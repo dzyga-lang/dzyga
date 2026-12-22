@@ -1,0 +1,170 @@
+//! Готовые функции с блоком. Они написаны на IR, а не на Rust: вызов блока не занимает
+//! стек Rust, и `break` с `return` снимают их так же, как функции из файла.
+
+use dzyga_syntax::Span;
+
+use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, Ty, Var, VarId};
+
+/// По порядку номеров: `LOOP`, `EACH`, `MAP`, `SELECT`.
+pub fn builtins() -> Vec<Function> {
+    vec![loop_forever(), each(), map(), select()]
+}
+
+fn loop_forever() -> Function {
+    let mut code = Code::new("loop", 0);
+    let pass = code.block();
+    code.call_block(pass, Vec::new());
+    code.end(pass, End::Jump(pass));
+    code.function
+}
+
+fn each() -> Function {
+    let mut code = Code::new("each", 1);
+    let walk = code.walk();
+    code.call_block(walk.pass, vec![walk.item]);
+    code.end(walk.pass, End::Jump(walk.step));
+    code.end(walk.after, End::Return(walk.array));
+    code.function
+}
+
+fn map() -> Function {
+    let mut code = Code::new("map", 1);
+    let walk = code.walk();
+    let result = code.emit(START, InstrKind::Array(Vec::new()));
+    let value = code.call_block(walk.pass, vec![walk.item]);
+    let push = InstrKind::Binary(BinaryOp::Push, result, value);
+    code.emit(walk.pass, push);
+    code.end(walk.pass, End::Jump(walk.step));
+    code.end(walk.after, End::Return(result));
+    code.function
+}
+
+fn select() -> Function {
+    let mut code = Code::new("select", 1);
+    let walk = code.walk();
+    let result = code.emit(START, InstrKind::Array(Vec::new()));
+    let keep = code.block();
+    let condition = code.call_block(walk.pass, vec![walk.item]);
+    let choice = End::Branch {
+        condition,
+        yes: keep,
+        no: walk.step,
+    };
+    code.end(walk.pass, choice);
+    let push = InstrKind::Binary(BinaryOp::Push, result, walk.item);
+    code.emit(keep, push);
+    code.end(keep, End::Jump(walk.step));
+    code.end(walk.after, End::Return(result));
+    code.function
+}
+
+/// Выполнение начинается с этого блока.
+const START: usize = 0;
+
+/// Обход массива из первого параметра. Концы блоков `pass` и `after` дописывает метод.
+struct Walk {
+    array: VarId,
+    item: VarId,
+    pass: usize,
+    step: usize,
+    after: usize,
+}
+
+struct Code {
+    function: Function,
+}
+
+impl Code {
+    fn new(name: &str, params: usize) -> Self {
+        let mut code = Self {
+            function: Function {
+                name: name.into(),
+                params,
+                outer: None,
+                vars: Vec::new(),
+                blocks: Vec::new(),
+            },
+        };
+        for _ in 0..params {
+            code.var();
+        }
+        code
+    }
+
+    fn walk(&mut self) -> Walk {
+        let array = 0;
+        self.block();
+        let check = self.block();
+        let pass = self.block();
+        let step = self.block();
+        let after = self.block();
+
+        let size = self.emit(START, InstrKind::Walk(array));
+        let index = self.emit(START, InstrKind::Int(0));
+        let one = self.emit(START, InstrKind::Int(1));
+        self.end(START, End::Jump(check));
+
+        let condition = self.emit(check, InstrKind::Binary(BinaryOp::Less, index, size));
+        let more = End::Branch {
+            condition,
+            yes: pass,
+            no: after,
+        };
+        self.end(check, more);
+
+        let args = vec![index];
+        let item = self.emit(
+            pass,
+            InstrKind::Index {
+                target: array,
+                args,
+            },
+        );
+        let next = InstrKind::Binary(BinaryOp::Add, index, one);
+        self.emit_to(step, index, next);
+        self.end(step, End::Jump(check));
+        self.emit(after, InstrKind::EndWalk);
+        Walk {
+            array,
+            item,
+            pass,
+            step,
+            after,
+        }
+    }
+
+    fn call_block(&mut self, block: usize, args: Vec<VarId>) -> VarId {
+        self.emit(block, InstrKind::CallBlock { level: 0, args })
+    }
+
+    fn var(&mut self) -> VarId {
+        let ty = Ty::Dynamic;
+        self.function.vars.push(Var { name: None, ty });
+        self.function.vars.len() - 1
+    }
+
+    fn block(&mut self) -> usize {
+        // Настоящий конец пишет `end`.
+        let end = End::Jump(0);
+        let instrs = Vec::new();
+        self.function.blocks.push(Block { instrs, end });
+        self.function.blocks.len() - 1
+    }
+
+    fn emit(&mut self, block: usize, kind: InstrKind) -> VarId {
+        let target = self.var();
+        self.emit_to(block, target, kind);
+        target
+    }
+
+    fn emit_to(&mut self, block: usize, target: VarId, kind: InstrKind) {
+        // Места в файле нет: о `panic` здесь сообщают на месте вызова.
+        let span = Span { start: 0, end: 0 };
+        let instr = Instr { target, kind, span };
+        self.function.blocks[block].instrs.push(instr);
+    }
+
+    fn end(&mut self, block: usize, end: End) {
+        self.function.blocks[block].end = end;
+    }
+}

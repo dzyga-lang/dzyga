@@ -445,11 +445,13 @@ fn repeated_constant() {
 
 #[test]
 fn constant_inside_other_code() {
-    let message = "константу создаём прямо в файле, а не внутри `def`, `if` или цикла";
+    let message = "константу создаём прямо в файле, а не внутри `def`, `if`, цикла или блока";
     check_error("while true\n  LIMIT = 5\nend", "LIMIT", message);
     check_error("for n in 1..2\n  LIMIT = 5\nend", "LIMIT", message);
     check_error("LIMIT = 5 if true", "LIMIT", message);
     check_error("def f\n  LIMIT = 5\nend", "LIMIT", message);
+    check_error("[1].each { |n| LIMIT = n }", "LIMIT", message);
+    check_error("loop do\n  LIMIT = 5\nend", "LIMIT", message);
 }
 
 #[test]
@@ -531,16 +533,24 @@ fn integer_that_does_not_fit() {
 #[test]
 fn constructions_of_next_stages() {
     let cases = [
-        ("items = [1, 2]", "[1, 2]", "массивы"),
-        ("x = 1\nputs x[0]", "x[0]", "индексы"),
-        ("x = 1\nx[0] = 2", "x[0]", "индексы"),
         ("x = 1\nx.name = 2", "x.name", "поля"),
         ("x = 1 ?? 2", "1 ?? 2", "`??`"),
         ("x = 1\nx ??= 2", "x ??= 2", "`??=`"),
         ("x = 1 <=> 2", "1 <=> 2", "`<=>`"),
-        ("x = 1 << 2", "1 << 2", "`<<`"),
         ("x = 1?.to_s", "1?.to_s", "`?.`"),
         ("x = try 1", "try 1", "`try`"),
+        (
+            "def add(a : Int, b : Int) : Int\n  a + b\nend\nx = try add(1, 2)",
+            "try add(1, 2)",
+            "`try`",
+        ),
+        ("try [1].each { |n| n }", "try [1].each { |n| n }", "`try`"),
+        ("x = [1][0..]", "0..", "диапазоны вне `for`"),
+        (
+            "x = 1\nfor n in (if true then 1..2 end)\nend",
+            "1..2",
+            "диапазоны вне `for`",
+        ),
         ("x = 1 rescue 2", "1 rescue 2", "`rescue`"),
         ("x = 1..2", "1..2", "диапазоны вне `for`"),
         ("puts self", "self", "`self`"),
@@ -548,17 +558,6 @@ fn constructions_of_next_stages() {
         ("exit 1", "exit 1", "`exit`"),
         ("x = gets", "gets", "`gets`"),
         ("dbg(1)", "dbg(1)", "`dbg`"),
-        (
-            "def f(&block : Int -> Int)\nend",
-            "&block : Int -> Int",
-            "блоки",
-        ),
-        ("for x in [1]\nend", "[1]", "массивы"),
-        (
-            "x = 1\nfor n in x\nend",
-            "x",
-            "`for` не по диапазону, пиши `for n in 1..5`",
-        ),
     ];
     for (source, place, what) in cases {
         check_error(source, place, &format!("пока не умею {what}"));
@@ -636,4 +635,306 @@ fn integer_becomes_float_in_later_assignment_and_in_if() {
 fn integer_stays_without_float() {
     check_line("speed : Int = 2", "%0 = 2");
     check_line("n = 2\nspeed : Float = n", "%2 = n.1");
+}
+
+#[test]
+fn integer_becomes_float_inside_an_array() {
+    check_line("prices : Array(Float) = [1, 2.5]", "%0 = 1.0");
+    check_line("prices : Array(Float)? = [1]", "%0 = 1.0");
+    check_line("prices : Array(Array(Float)) = [[1]]", "%0 = 1.0");
+    check_line("def f(a : Array(Float))\nend\nf([1])", "%0 = 1.0");
+    check_line("def f : Array(Float)\n  [1]\nend", "%0 = 1.0");
+    // Числа не прямо в `[ ]` и массив не той глубины.
+    check_line("prices : Array(Float) = [1 + 2]", "%0 = 1");
+    check_line("prices : Array(Float) = [[1]]", "%0 = 1");
+    check_line("price : Float = [1]", "%0 = 1");
+}
+
+#[test]
+fn integer_becomes_float_in_a_typed_block() {
+    let f = "def f(&block : Float -> Float)\n  try block.call(1)\nend\n";
+    check_line(&format!("{f}f {{ |x| x }}"), "%0 = 1.0");
+    check_line(&format!("{f}f {{ |x| 7 }}"), "%1 = 7.0");
+    check_line(&format!("{f}f {{ |x| next 7 }}"), "%1 = 7.0");
+}
+
+// Массивы и блоки
+
+#[test]
+fn block_is_a_separate_function() {
+    check(
+        "total = 0\n[1].each { |n| total += n }",
+        r#"
+fn <main>()
+b0:
+  %0 = 0
+  total.1 = %0
+  %2 = 1
+  %3 = [%2]
+  %4 = %3.each() { <block1> }
+  %5 = nil
+  return %5
+
+fn <block1>(n.0)
+b0:
+  %1 = ^1 total.1
+  %2 = n.0
+  %3 = %1 + %2
+  %4 = ^1 total.1 = %3
+  return %3
+"#,
+    );
+}
+
+#[test]
+fn leaving_nested_blocks() {
+    check(
+        "def f(&block : Int -> nil) : Int
+  loop do
+    loop { return try block.call(1) }
+    break 2
+  end
+end",
+        r#"
+fn <main>()
+b0:
+  %0 = nil
+  return %0
+
+fn f()
+b0:
+  %0 = call loop() { <block1> }
+  return %0
+
+fn <block1>()
+b0:
+  %0 = call loop() { <block2> }
+  %1 = 2
+  break %1
+
+fn <block2>()
+b0:
+  %0 = 1
+  %1 = call ^2 block(%0)
+  %2 = nil
+  return outer %2
+"#,
+    );
+}
+
+#[test]
+fn for_over_an_array_and_indexes() {
+    check(
+        "items = [1]\nfor n in items\n  items[0] += n\nend",
+        r#"
+fn <main>()
+b0:
+  %0 = 1
+  %1 = [%0]
+  items.2 = %1
+  %3 = items.2
+  %4 = walk %3
+  %5 = 0
+  %6 = %5
+  jump b1
+b1:
+  %7 = %6 < %4
+  if %7 then b2 else b4
+b2:
+  n.8 = %3[%6]
+  %9 = items.2
+  %10 = 0
+  %11 = %9[%10]
+  %12 = n.8
+  %13 = %11 + %12
+  %14 = %9[%10] = %13
+  jump b3
+b3:
+  %15 = 1
+  %6 = %6 + %15
+  jump b1
+b4:
+  %16 = end walk
+  %17 = nil
+  return %17
+"#,
+    );
+}
+
+const REPEAT: &str = "def repeat(times : Int, start : Int, &block : Int -> Int) : Int
+  try block.call(start)
+end
+";
+
+#[track_caller]
+fn check_repeat(call: &str, place: &str, message: &str) {
+    let source = format!("{REPEAT}{call}");
+    assert_eq!(errors(&source), [(place, message.to_string())]);
+}
+
+#[test]
+fn function_needs_a_block() {
+    let message = "`repeat` нужен блок: `{ ... }` или `do ... end` после вызова";
+    check_repeat("repeat(3, 1)", "repeat(3, 1)", message);
+    check_repeat("puts repeat(3, 1)", "repeat(3, 1)", message);
+}
+
+#[test]
+fn function_does_not_accept_a_block() {
+    check_error(
+        "def add(a : Int, b : Int) : Int\n  a + b\nend\nadd(1, 2) { |n| n }",
+        "{ |n| n }",
+        "`add` блок не принимает",
+    );
+    check_error(
+        "items = [1]\nputs items.map do |n|\nend",
+        "do |n|\nend",
+        "`puts` блок не принимает",
+    );
+    check_error("panic(\"a\") { 1 }", "{ 1 }", "`panic` блок не принимает");
+}
+
+#[test]
+fn number_of_block_parameters() {
+    let message = |given| {
+        format!(
+            "у блока для `repeat` должно быть параметров 1, а здесь {given}. \
+             Ненужный параметр пиши как `_`"
+        )
+    };
+    check_repeat("repeat(3, 1) { 5 }", "{ 5 }", &message(0));
+    check_repeat("repeat(3, 1) { |a, b| a }", "{ |a, b| a }", &message(2));
+    ir(&format!("{REPEAT}repeat(3, 1) {{ |_| 5 }}"));
+}
+
+#[track_caller]
+fn check_in_block_function(line: &str, place: &str, message: &str) {
+    let source = format!("def f(&block : Int -> Int)\n  {line}\nend");
+    assert_eq!(errors(&source), [(place, message.to_string())]);
+}
+
+#[test]
+fn arguments_of_block_call() {
+    check_in_block_function(
+        "try block.call(1, 2)",
+        "block.call(1, 2)",
+        "у блока `block` параметров 1, а аргументов здесь 2",
+    );
+    check_in_block_function(
+        "try block.call",
+        "block.call",
+        "у блока `block` параметров 1, а аргументов здесь 0",
+    );
+    check_in_block_function(
+        "try block.call(x: 1)",
+        "1",
+        "у `block.call` нет именованных аргументов",
+    );
+    check_in_block_function(
+        "try block.call(1) { 2 }",
+        "{ 2 }",
+        "`block.call` блок не принимает",
+    );
+}
+
+#[test]
+fn block_call_needs_try() {
+    let message = "перед `block.call` нужен `try`: `try block.call(...)`";
+    check_in_block_function("value = block.call(1)", "block.call(1)", message);
+    // `try` снаружи вложенного блока показывает другое: что прервётся `each`.
+    check_in_block_function(
+        "try [1].each { |n| block.call(n) }",
+        "block.call(n)",
+        message,
+    );
+    for line in [
+        "[1].each { |n| try block.call(n) }",
+        "try [1].each { |n| try block.call(n) }",
+        "x = try block.call(1) + block.call(2)",
+        "x = 1 + (try block.call(1))",
+    ] {
+        ir(&format!("def f(&block : Int -> Int)\n  {line}\nend"));
+    }
+}
+
+#[test]
+fn block_is_not_a_value() {
+    let message = "блок нельзя сохранить или передать, его можно только вызвать: \
+                   `try block.call(...)`";
+    for line in [
+        "saved = block",
+        "block",
+        "puts block",
+        "puts \"#{block}\"",
+        "x = [block]",
+        "block.to_s",
+        "[1].each { |n| puts block }",
+    ] {
+        check_in_block_function(line, "block", message);
+    }
+    check_error(
+        "def f(&block : Int -> Int) : Int\n  return block\nend",
+        "block",
+        message,
+    );
+    let replaced = "блок `block` заменить нельзя";
+    check_in_block_function("block = 1", "block", replaced);
+    check_in_block_function("block += 1", "block", replaced);
+}
+
+#[test]
+fn wrong_block_in_def() {
+    check_error(
+        "def f(&block : Int)\nend",
+        "Int",
+        "тип блока пишем как `Int -> Int`",
+    );
+    check_error(
+        "def f(&block = 1)\nend",
+        "1",
+        "у блока не бывает значения по умолчанию",
+    );
+}
+
+#[test]
+fn return_in_a_block() {
+    check_error("[1].each { |n| return }", "return", "`return` вне функции");
+    check_error(
+        "def f\n  [1].each { |n| return n }\nend",
+        "return n",
+        "`return` со значением, а тип результата не написан: `def имя(...) : Тип`",
+    );
+    check_error(
+        "def f : Int\n  loop { return }\nend",
+        "return",
+        "у функции есть тип результата, напиши значение: `return значение`",
+    );
+}
+
+#[test]
+fn wrong_loop() {
+    let message = "`loop` нужен блок: `{ ... }` или `do ... end` после вызова";
+    check_error("loop", "loop", message);
+    check_error("loop()", "loop()", message);
+    check_error(
+        "loop { |n| puts n }",
+        "{ |n| puts n }",
+        "у блока `loop` нет параметров",
+    );
+    check_error("loop 1 do\nend", "1", "у `loop` нет аргументов");
+    check_error("loop(1) { break }", "1", "у `loop` нет аргументов");
+    check_error("loop(x: 1) { break }", "1", "у `loop` нет параметра `x`");
+}
+
+#[test]
+fn errors_inside_a_block() {
+    let source = "[1].map { |n| nmae }";
+    assert_eq!(errors(source)[0].0, "nmae");
+}
+
+#[test]
+fn for_variable_with_a_name_taken_outside_the_block() {
+    let source = "n = 1\nloop do\n  for n in [1]\n  end\n  break\nend";
+    let warnings = lower(&parse(source).unwrap()).warnings;
+    assert_eq!(describe(source, warnings)[0].0, "for n in [1]");
 }

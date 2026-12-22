@@ -293,6 +293,42 @@ fn text_of_values() {
 }
 
 #[test]
+fn integer_in_array_where_float_is_written() {
+    check(
+        "prices : Array(Float) = [1, 2.5]\nputs prices",
+        "[1.0, 2.5]\n",
+    );
+    check(
+        "def first(items : Array(Float)) : Float\n  items.first\nend\nputs first([1, 2])",
+        "1.0\n",
+    );
+    check(
+        "rows : Array(Array(Float)) = [[1], [2]]\nputs rows",
+        "[[1.0], [2.0]]\n",
+    );
+    check(
+        "prices : Array(Float) = []\nprices << 3\nputs prices",
+        "[3]\n",
+    );
+}
+
+#[test]
+fn text_of_arrays() {
+    shows(&[
+        ("[1, 2]", "[1, 2]"),
+        ("[]", "[]"),
+        ("[[1], [2]]", "[[1], [2]]"),
+        (r#"["a, b", "c"]"#, r#"["a, b", "c"]"#),
+        ("[:ok, nil, true, 1.0]", "[:ok, nil, true, 1.0]"),
+        (r#"["\"\n"]"#, r#"["\"\n"]"#),
+        (r#"["\t\\"]"#, r#"["\t\\"]"#),
+        (r##"["\#{x} #1"]"##, r##"["\#{x} #1"]"##),
+        (r##""#{["a"]}""##, r#"["a"]"#),
+        (r#"["a"].to_s"#, r#"["a"]"#),
+    ]);
+}
+
+#[test]
 fn text_of_floats() {
     shows(&[
         ("7.to_f", "7.0"),

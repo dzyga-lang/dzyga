@@ -1,10 +1,11 @@
 //! Операции и методы простых значений. Ошибка это текст для `panic`.
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 use dzyga_ir::{BinaryOp, UnaryOp};
 
-use crate::value::Value;
+use crate::value::{Array, Value, check_nesting};
 
 pub type Outcome = Result<Value, String>;
 
@@ -23,8 +24,9 @@ pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
 
 pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
     match op {
-        BinaryOp::Eq => return equal(left, right, op).map(Value::Bool),
-        BinaryOp::NotEq => return equal(left, right, op).map(|same| Value::Bool(!same)),
+        BinaryOp::Eq => return equal(left, right, op, 0).map(Value::Bool),
+        BinaryOp::NotEq => return equal(left, right, op, 0).map(|same| Value::Bool(!same)),
+        BinaryOp::Push => return push(left, right),
         _ => {}
     }
     match (left, right) {
@@ -53,7 +55,19 @@ fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
     format!("`{}` не подходит для `{left}` и `{right}`", op.text())
 }
 
-fn equal(left: &Value, right: &Value, op: BinaryOp) -> Result<bool, String> {
+fn push(left: &Value, right: &Value) -> Outcome {
+    let Value::Array(array) = left else {
+        return Err(mismatch(BinaryOp::Push, left, right));
+    };
+    if array.is_walked() {
+        return Err("`<<` меняет размер массива, а его сейчас обходят".into());
+    }
+    array.items.borrow_mut().push(right.clone());
+    Ok(left.clone())
+}
+
+/// `depth` это сколько массивов уже вокруг этих значений.
+fn equal(left: &Value, right: &Value, op: BinaryOp, depth: usize) -> Result<bool, String> {
     Ok(match (left, right) {
         (Value::Nil, Value::Nil) => true,
         (Value::Nil, _) | (_, Value::Nil) => false,
@@ -62,6 +76,19 @@ fn equal(left: &Value, right: &Value, op: BinaryOp) -> Result<bool, String> {
         (Value::Float(a), Value::Float(b)) => a == b,
         (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => *a as f64 == *b,
         (Value::Str(a), Value::Str(b)) | (Value::Symbol(a), Value::Symbol(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => {
+            check_nesting(depth)?;
+            let (a, b) = (a.items.borrow(), b.items.borrow());
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            for (a, b) in a.iter().zip(b.iter()) {
+                if !equal(a, b, op, depth + 1)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
         _ => return Err(mismatch(op, left, right)),
     })
 }
@@ -151,8 +178,13 @@ pub fn bound(value: &Value) -> Outcome {
 }
 
 pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
+    if let Value::Array(array) = receiver
+        && let Some(result) = array_method(array, name, args)
+    {
+        return result;
+    }
     let result = match (receiver, name) {
-        (_, "to_s") => Value::Str(receiver.to_string().into()),
+        (_, "to_s") => Value::Str(receiver.text()?.into()),
         (Value::Int(n), "to_f") => Value::Float(*n as f64),
         (Value::Int(n), "abs") => n
             .checked_abs()
@@ -173,6 +205,149 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         Ok(result)
     } else {
         Err(format!("у метода `{name}` нет аргументов"))
+    }
+}
+
+/// Методы массива без блока. `None`, если такого метода нет.
+fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Option<Outcome> {
+    let needed = match name {
+        "include?" => 1,
+        "size" | "empty?" | "first" | "last" | "sum" | "sort" | "sort_in_place" => 0,
+        _ => return None,
+    };
+    if args.len() != needed {
+        let count = if needed == 0 {
+            "нет аргументов"
+        } else {
+            "должен быть один аргумент"
+        };
+        return Some(Err(format!("у метода `{name}` {count}")));
+    }
+    let edge = |item: Option<&Value>| Ok(item.cloned().unwrap_or(Value::Nil));
+    let items = array.items.borrow();
+    Some(match name {
+        "size" => Ok(size(&items)),
+        "empty?" => Ok(Value::Bool(items.is_empty())),
+        "first" => edge(items.first()),
+        "last" => edge(items.last()),
+        "include?" => include(&items, &args[0]),
+        "sum" => items.iter().try_fold(Value::Int(0), |sum, item| {
+            binary(BinaryOp::Add, &sum, item).map_err(|reason| format!("`sum`: {reason}"))
+        }),
+        "sort" => sorted(&items).map(Value::array),
+        _ => sorted(&items).map(|sorted| {
+            drop(items);
+            *array.items.borrow_mut() = sorted;
+            Value::Array(array.clone())
+        }),
+    })
+}
+
+fn size(items: &[Value]) -> Value {
+    Value::Int(i64::try_from(items.len()).expect("столько элементов не поместится в память"))
+}
+
+fn include(items: &[Value], wanted: &Value) -> Outcome {
+    for item in items {
+        if equal(item, wanted, BinaryOp::Eq, 0)? {
+            return Ok(Value::Bool(true));
+        }
+    }
+    Ok(Value::Bool(false))
+}
+
+fn sorted(items: &[Value]) -> Result<Vec<Value>, String> {
+    // Проверяем заранее: сортировка Rust может упасть, если порядок непоследовательный.
+    if let Some((first, rest)) = items.split_first() {
+        for item in rest {
+            binary(BinaryOp::Less, first, item)?;
+        }
+    }
+    let mut items = items.to_vec();
+    items.sort_by(order);
+    Ok(items)
+}
+
+/// Порядок чисел или строк для сортировки.
+fn order(left: &Value, right: &Value) -> Ordering {
+    match (left, right) {
+        (Value::Int(a), Value::Int(b)) => a.cmp(b),
+        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+        (Value::Int(a), Value::Float(b)) => int_with_float(*a, *b),
+        (Value::Float(a), Value::Int(b)) => int_with_float(*b, *a).reverse(),
+        (Value::Str(a), Value::Str(b)) => a.cmp(b),
+        _ => unreachable!("остальное `sorted` не пропускает"),
+    }
+}
+
+/// Большие `Int` в `Float` теряют точность, и два разных числа могут быть равны одному
+/// `Float`. Поэтому равные сравниваем ещё раз, уже точно.
+fn int_with_float(a: i64, b: f64) -> Ordering {
+    let rough = (a as f64).partial_cmp(&b).unwrap_or(Ordering::Equal);
+    rough.then_with(|| i128::from(a).cmp(&(b as i128)))
+}
+
+/// Массив для обхода через `for`.
+pub fn walked(value: &Value) -> Result<&Rc<Array>, String> {
+    match value {
+        Value::Array(array) => Ok(array),
+        _ => {
+            let ty = value.type_name();
+            Err(format!("`for` обходит диапазон или массив, а это `{ty}`"))
+        }
+    }
+}
+
+pub fn walked_size(array: &Array) -> Value {
+    size(&array.items.borrow())
+}
+
+pub fn index(target: &Value, args: &[Value]) -> Outcome {
+    let (array, position) = element(target, args)?;
+    Ok(array.items.borrow()[position].clone())
+}
+
+pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Outcome {
+    let (array, position) = element(target, args)?;
+    // Старое значение освобождаем, когда массив уже свободен.
+    let old = std::mem::replace(&mut array.items.borrow_mut()[position], value.clone());
+    drop(old);
+    Ok(value.clone())
+}
+
+/// Массив и номер элемента, который в нём точно есть.
+fn element<'a>(target: &'a Value, args: &[Value]) -> Result<(&'a Array, usize), String> {
+    let Value::Array(array) = target else {
+        let ty = target.type_name();
+        return Err(format!("`[]` не подходит для `{ty}`"));
+    };
+    let [index] = args else {
+        let given = args.len();
+        return Err(format!("у массива один индекс, а здесь {given}"));
+    };
+    let Value::Int(index) = index else {
+        let ty = index.type_name();
+        return Err(format!("индекс массива это `{ty}`, а нужен `Int`"));
+    };
+    let size = array.items.borrow().len();
+    match usize::try_from(*index) {
+        Ok(position) if position < size => Ok((array, position)),
+        _ => Err(format!(
+            "элемента с индексом {index} нет, размер массива {size}"
+        )),
+    }
+}
+
+/// Проверяет вызов метода массива, который написан на IR и принимает блок с одним параметром.
+/// `block` это число параметров блока.
+pub fn check_block_method(name: &str, args: usize, block: Option<usize>) -> Result<(), String> {
+    match block {
+        _ if args > 0 => Err(format!("у метода `{name}` нет аргументов")),
+        None => Err(format!("методу `{name}` нужен блок")),
+        Some(1) => Ok(()),
+        Some(given) => Err(format!(
+            "у блока для `{name}` должен быть один параметр, а здесь {given}"
+        )),
     }
 }
 

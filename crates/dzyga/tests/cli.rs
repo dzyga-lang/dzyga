@@ -45,9 +45,9 @@ fn run_source(name: &str, source: &str) -> (Option<i32>, String, String) {
 }
 
 #[test]
-fn runs_examples_of_stage_1a() {
+fn runs_examples() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for name in ["hello", "variables", "functions", "control_flow"] {
+    for name in ["hello", "variables", "functions", "control_flow", "blocks"] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);
         let expected = fs::read(examples.join(format!("{name}.out"))).unwrap();
@@ -115,17 +115,22 @@ fn warning_does_not_stop_the_program() {
 
 #[test]
 fn reports_construction_of_next_stage() {
-    let (code, _, stderr) = run_source("array", "items = [1, 2]");
+    let (code, _, stderr) = run_source("range", "x = 1..2");
     assert_eq!(code, Some(1));
-    assert!(stderr.contains(":1:9: пока не умею массивы"), "{stderr}");
-    assert!(stderr.ends_with("\n        ^^^^^^\n"), "{stderr}");
+    let message = ":1:5: пока не умею диапазоны вне `for`";
+    assert!(stderr.contains(message), "{stderr}");
+    assert!(stderr.ends_with("\n    ^^^^\n"), "{stderr}");
 }
 
 #[test]
-fn reports_builtin_functions_of_next_stages() {
+fn reports_exit_and_try_before_running() {
     for (name, last, message) in [
         ("exit", "exit 1", ":2:1: пока не умею `exit`"),
-        ("loop", "loop do\n  break\nend", ":2:6: пока не умею блоки"),
+        (
+            "try",
+            "x = try add(1, 2)\ndef add(a : Int, b : Int) : Int\n  a + b\nend",
+            ":2:5: пока не умею `try`",
+        ),
     ] {
         let (code, stdout, stderr) = run_source(name, &format!("puts 1\n{last}"));
         assert_eq!(code, Some(1), "{name}");
@@ -150,6 +155,24 @@ fn endless_recursion_is_a_panic() {
         stderr.contains(":2:3: panic: слишком глубокая рекурсия"),
         "{stderr}"
     );
+}
+
+#[test]
+fn endless_recursion_through_blocks_is_a_panic() {
+    let source = "def f\n  [1].each { |n| f }\nend\nf";
+    let (code, _, stderr) = run_source("block_recursion", source);
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("panic: слишком глубокая рекурсия"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn deeply_nested_array_does_not_crash() {
+    let source = "a = [1]\nfor _ in 1..1_000_000\n  a = [a]\nend\nputs \"конец\"";
+    let (code, stdout, _) = run_source("nested", source);
+    assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
 }
 
 #[test]

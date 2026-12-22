@@ -11,7 +11,8 @@ pub type ConstId = usize;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
-    /// Первая функция это команды самого файла.
+    /// Сначала команды самого файла, потом готовые `loop`, `each`, `map` и `select`.
+    /// Дальше функции из файла и тела блоков языка.
     pub functions: Vec<Function>,
     /// Имена констант.
     pub constants: Vec<String>,
@@ -19,6 +20,17 @@ pub struct Program {
 
 impl Program {
     pub const MAIN: FuncId = 0;
+    pub const LOOP: FuncId = 1;
+    pub const EACH: FuncId = 2;
+    pub const MAP: FuncId = 3;
+    pub const SELECT: FuncId = 4;
+    /// С этого номера идёт код из файла.
+    pub const FIRST_OWN: FuncId = 5;
+
+    /// Готовая функция: её инструкции не указывают на место в файле.
+    pub fn is_builtin(func: FuncId) -> bool {
+        (Self::LOOP..Self::FIRST_OWN).contains(&func)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +38,8 @@ pub struct Function {
     pub name: String,
     /// Сколько первых переменных это параметры.
     pub params: usize,
+    /// Есть у тела блока языка: функция, в тексте которой он написан.
+    pub outer: Option<FuncId>,
     pub vars: Vec<Var>,
     /// Выполнение начинается с первого блока.
     pub blocks: Vec<Block>,
@@ -60,6 +74,18 @@ pub enum End {
         no: BlockId,
     },
     Return(VarId),
+    /// `break` в блоке языка: прерывает вызов, которому передан блок, и даёт его результат.
+    Break(VarId),
+    /// `return` в блоке языка: завершает функцию, в тексте которой он написан.
+    ReturnOuter(VarId),
+}
+
+/// Переменная функции, внутри которой написан блок языка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OuterVar {
+    /// Сколько блоков языка между этим кодом и переменной, не меньше 1.
+    pub level: usize,
+    pub var: VarId,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +105,9 @@ pub enum InstrKind {
     Symbol(Rc<str>),
     Str(Rc<str>),
     Copy(VarId),
+    Outer(OuterVar),
+    /// Меняет внешнюю переменную, результат это её новое значение.
+    SetOuter(OuterVar, VarId),
     Const(ConstId),
     /// Записывает константу, результат это её значение.
     SetConst(ConstId, VarId),
@@ -88,7 +117,32 @@ pub enum InstrKind {
     Concat(Vec<VarId>),
     /// Граница диапазона в `for`: то же значение, если это `Int`.
     Bound(VarId),
-    Call(FuncId, Vec<VarId>),
+    Array(Vec<VarId>),
+    Index {
+        target: VarId,
+        args: Vec<VarId>,
+    },
+    /// Заменяет элемент, результат это его новое значение.
+    SetIndex {
+        target: VarId,
+        args: Vec<VarId>,
+        value: VarId,
+    },
+    /// Начинает обход массива, результат это его размер. До конца обхода размер не меняется.
+    Walk(VarId),
+    /// Заканчивает последний обход, начатый в этом вызове функции.
+    EndWalk,
+    Call {
+        func: FuncId,
+        args: Vec<VarId>,
+        /// Тело блока языка, который передали.
+        block: Option<FuncId>,
+    },
+    /// Вызывает блок, переданный функции на `level` блоков языка выше.
+    CallBlock {
+        level: usize,
+        args: Vec<VarId>,
+    },
     Puts(Vec<VarId>),
     /// Останавливает программу с этим текстом.
     Panic(VarId),
@@ -97,6 +151,7 @@ pub enum InstrKind {
         receiver: VarId,
         name: Rc<str>,
         args: Vec<VarId>,
+        block: Option<FuncId>,
     },
 }
 
@@ -124,6 +179,8 @@ pub enum BinaryOp {
     LessEq,
     Greater,
     GreaterEq,
+    /// `<<`
+    Push,
 }
 
 impl BinaryOp {
@@ -144,6 +201,7 @@ impl BinaryOp {
             Self::LessEq => "<=",
             Self::Greater => ">",
             Self::GreaterEq => ">=",
+            Self::Push => "<<",
         }
     }
 }

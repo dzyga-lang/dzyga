@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dzyga_syntax::ast::{Arg, Def, Expr, ExprKind, StrPiece, Type, TypeKind};
+use dzyga_syntax::ast::{Arg, CodeBlock, Def, Expr, ExprKind, StrPiece, Type, TypeKind};
 use dzyga_syntax::{lex, parse};
 
 /// Дерево со всеми скобками. `$x` это переменная, `x` имя, которое парсер не нашёл.
@@ -37,12 +37,14 @@ fn expr(e: &Expr) -> String {
             safe,
             name,
             args,
+            block,
         } => {
             let dot = if *safe { "?." } else { "." };
             let receiver = receiver
                 .as_ref()
                 .map_or(String::new(), |r| format!("{}{dot}", expr(r)));
-            format!("{receiver}{name}({})", list(args, arg))
+            let block = block.as_ref().map_or(String::new(), |b| code_block(b));
+            format!("{receiver}{name}({}){block}", list(args, arg))
         }
         ExprKind::Index { target, args } => format!("{}[{}]", expr(target), list(args, expr)),
         ExprKind::Unary { op, value } => format!("({}{})", op.text(), expr(value)),
@@ -94,10 +96,18 @@ fn expr(e: &Expr) -> String {
         }
         ExprKind::Return(None) => "return".into(),
         ExprKind::Return(Some(value)) => format!("return {}", expr(value)),
-        ExprKind::Break => "break".into(),
-        ExprKind::Next => "next".into(),
+        ExprKind::Break(None) => "break".into(),
+        ExprKind::Break(Some(value)) => format!("break {}", expr(value)),
+        ExprKind::Next(None) => "next".into(),
+        ExprKind::Next(Some(value)) => format!("next {}", expr(value)),
         ExprKind::Def(def) => show_def(def),
     }
+}
+
+/// Обе записи блока выглядят одинаково: ` {|a, b| ... }`.
+fn code_block(block: &CodeBlock) -> String {
+    let params = block.params.join(", ");
+    format!(" {{|{params}| {} }}", show(&block.body))
 }
 
 fn show_def(def: &Def) -> String {
@@ -388,6 +398,7 @@ fn assignments() {
     check("a[1] += 2", "a[1] += 2");
     check("self.name ??= 1", "self.name() ??= 1");
     check("MAX = 5", "MAX = 5");
+    check("a : Array(Int) = []", "a : Array(Int) = []");
     assert_eq!(error("a = b = 0"), "1:7 не ждали здесь: `=`");
     assert!(error("f(x = 1)").starts_with("1:5"));
     assert!(error("MAX += 5").contains("менять нельзя"));
@@ -421,10 +432,171 @@ fn conditions_and_loops() {
         "while true\n  next if a\n  break\nend",
         "while true { if a { next }; break }",
     );
-    assert_eq!(error("break"), "1:1 `break` вне цикла");
+    assert_eq!(error("break"), "1:1 `break` вне цикла и блока");
     assert_eq!(error("x = 1\nif a\n  b"), "2:1 не хватает `end` для `if`");
     assert!(error("while a do\nend").contains("новая строка"));
     assert!(error("end").contains("не ждали здесь: `end`"));
+}
+
+// Блоки
+
+#[test]
+fn both_forms_of_a_block() {
+    let expected = "a.map() {|n| f($n) }";
+    for source in [
+        "a.map { |n| f(n) }",
+        "a.map { |n|\n  f(n)\n}",
+        "a.map do |n| f(n) end",
+        "a.map do |n|\n  f(n)\nend",
+        "a.map() { |n| f n }",
+    ] {
+        check(source, expected);
+    }
+    check("loop { break }", "loop() {|| break }");
+    check("loop do\nend", "loop() {||  }");
+    check("f(1) { |a, b| a }", "f(1) {|a, b| $a }");
+    check("a.map { |_, _| 1 }", "a.map() {|_, _| 1 }");
+}
+
+#[test]
+fn chain_after_a_block() {
+    check(
+        "a.map { |n|\n  b = n * 2\n  b\n}.sort",
+        "a.map() {|n| b = ($n * 2); $b }.sort()",
+    );
+    check("a.map do |n|\n  n\nend.sort", "a.map() {|n| $n }.sort()");
+    check("a.map { |n| n }\n  .sort", "a.map() {|n| $n }.sort()");
+}
+
+#[test]
+fn pipe_opens_parameters_only_at_the_start() {
+    assert!(error("a.map { b |n| n }").contains("не ждали здесь: `|`"));
+    assert!(error("a.map { |n n }").contains("`,` или `|`"));
+    assert!(error("a.map { | | 1 }").contains("нужно имя параметра"));
+}
+
+#[test]
+fn unclosed_block() {
+    let brace = "не хватает `}` для `{`";
+    let word = "не хватает `end` для `do`";
+    assert_eq!(error("x = 1\na.map { |n|\n  n\n"), format!("2:7 {brace}"));
+    assert_eq!(error("x = 1\na.map do |n|\n  n\n"), format!("2:7 {word}"));
+    assert_eq!(error("def f\n  a { 1\nend"), format!("2:5 {brace}"));
+    assert_eq!(error("puts(a do\n  1\n)"), format!("1:8 {word}"));
+}
+
+#[test]
+fn block_inside_interpolation() {
+    check(
+        r##""#{a.map { |n| n * 2 }}""##,
+        "<#{a.map() {|n| ($n * 2) }}>",
+    );
+    check(
+        "\"\"\"\n#{\n  a.map do |n|\n    b = n\n    b\n  end\n}\"\"\"",
+        "<#{a.map() {|n| b = $n; $b }}>",
+    );
+}
+
+#[test]
+fn who_gets_the_block() {
+    check("a.sort.each do |n|\nend", "a.sort().each() {|n|  }");
+    check("repeat 3, 1 do |x|\nend", "repeat(3, 1) {|x|  }");
+    check("puts a.map do |n|\nend", "puts(a.map()) {|n|  }");
+    check("a.on b do\nend", "a.on(b) {||  }");
+    check("big = a.map do |n|\nend", "big = a.map() {|n|  }");
+    check("big = add 1, 2 do |n|\nend", "big = add(1, 2) {|n|  }");
+    check("puts(a.map do |n|\n  n\nend)", "puts(a.map() {|n| $n })");
+    check("puts [a.map do |n| n end]", "puts([a.map() {|n| $n }])");
+    check("puts a.map { |n| n }", "puts(a.map() {|n| $n })");
+    check(
+        "puts a.map { |n| n } do\nend",
+        "puts(a.map() {|n| $n }) {||  }",
+    );
+    // Команды внутри блока считаются отдельно.
+    check(
+        "f 1 do\n  a.each do |n|\n  end\nend",
+        "f(1) {|| a.each() {|n|  } }",
+    );
+    check(
+        "while (a.any do |n| n end)\nend",
+        "while a.any() {|n| $n } {  }",
+    );
+}
+
+#[test]
+fn do_after_a_loop_header() {
+    let message = "нужно: новая строка, а здесь `do`";
+    assert_eq!(error("while ready do\nend"), format!("1:13 {message}"));
+    assert_eq!(error("for n in items do\nend"), format!("1:16 {message}"));
+}
+
+#[test]
+fn block_goes_only_to_a_call() {
+    assert_eq!(
+        error("x = 1\nx { 2 }"),
+        "2:3 `x` это переменная, блок ей передать нельзя"
+    );
+    assert_eq!(
+        error("a.map { 1 } { 2 }"),
+        "1:13 у этого вызова блок уже есть"
+    );
+    assert!(error("1 do\nend").contains("не ждали здесь: `do`"));
+    assert!(error("a.b { 1 } = 2").contains("сюда нельзя присвоить"));
+}
+
+#[test]
+fn names_of_block_parameters() {
+    let taken = "`n` уже есть, назови параметр блока иначе";
+    assert_eq!(error("n = 1\na.each { |n| n }"), format!("2:11 {taken}"));
+    assert_eq!(
+        error("def f(n : Int)\n  a.each { |n| n }\nend"),
+        format!("2:13 {taken}")
+    );
+    assert_eq!(
+        error("a.each { |n| b.each { |n| n } }"),
+        format!("1:24 {taken}")
+    );
+    assert_eq!(error("a.each { |n, n| n }"), format!("1:14 {taken}"));
+    // После блока имя снова свободно.
+    check(
+        "a.b { |n| n }\na.b { |n| n }",
+        "a.b() {|n| $n }; a.b() {|n| $n }",
+    );
+}
+
+#[test]
+fn variable_from_a_block() {
+    assert_eq!(
+        error("a.each { |n| v = n }\nputs v"),
+        "2:6 `v` создана внутри блока и здесь не видна. Создай её до блока"
+    );
+    assert!(error("a.each { |n| n }\nputs n").starts_with("2:6"));
+    check("v = 1\na { v = 2 }\nv", "v = 1; a() {|| $v = 2 }; $v");
+    check(
+        "a { v = 1 }\nv { 2 }\ndef v\nend",
+        "a() {|| v = 1 }; v() {|| 2 }; def v() {  }",
+    );
+}
+
+#[test]
+fn value_of_next_and_break() {
+    check(
+        "a.map { |n|\n  next 0 if n < 0\n  break n\n}",
+        "a.map() {|n| if ($n < 0) { next 0 }; break $n }",
+    );
+    check("a { next if b }", "a() {|| if b { next } }");
+    check(
+        "while a\n  b { break 5 }\nend",
+        "while a { b() {|| break 5 } }",
+    );
+    for (word, source) in [
+        ("break", "while a\n  break 5\nend"),
+        ("next", "for n in 1..2\n  next 5\nend"),
+        ("break", "a {\n  while b\n    break 5\n  end\n}"),
+    ] {
+        let expected = format!("значение у `{word}` бывает только в блоке");
+        assert!(error(source).ends_with(&expected), "{source}");
+    }
 }
 
 #[test]
@@ -541,9 +713,9 @@ fn names_what_it_cannot_do_yet() {
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
         ("test \"x\" do\nend", "`test`"),
-        ("a.each do |n|\nend", "блоки"),
-        ("a.map { |n| n }", "блоки"),
-        ("a.map(&:name)", "блоки"),
+        ("a.map(&:name)", "`&` вместо блока"),
+        ("a.map(&double)", "`&` вместо блока"),
+        ("a.map &double", "`&` вместо блока"),
         ("->(x : Int) { x }", "лямбды"),
         ("v = {\"a\" => 1}", "`Hash`"),
         ("(1, 2)", "кортежи"),
@@ -583,6 +755,8 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "[".repeat(deep),
         "try ".repeat(deep),
         "if a\n".repeat(deep),
+        "a { ".repeat(deep),
+        "a do\n".repeat(deep),
         format!("def f(a : {}", "(".repeat(deep)),
     ] {
         assert!(error(&source).contains("слишком глубокая вложенность"));
@@ -591,7 +765,7 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
     assert!(error(&format!("a{}", ".b".repeat(deep))).contains("слишком длинное"));
 }
 
-const STAGE_1A: [&str; 4] = ["hello", "variables", "functions", "control_flow"];
+const EXAMPLES: [&str; 5] = ["hello", "variables", "functions", "control_flow", "blocks"];
 
 fn example(name: &str) -> String {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -601,7 +775,7 @@ fn example(name: &str) -> String {
 /// Дерево лежит рядом в `trees`. Обновить: `UPDATE_TREES=1 cargo test`.
 #[test]
 fn trees_of_examples() {
-    for name in STAGE_1A {
+    for name in EXAMPLES {
         let source = example(name);
         let body = parse(&source).unwrap_or_else(|e| panic!("{}", e[0].render(name, &source)));
         let tree: String = body.iter().map(|e| expr(e) + "\n").collect();
@@ -622,7 +796,7 @@ fn trees_of_examples() {
 /// Программа, оборванная в любом месте, даёт дерево или ошибку, но не падение.
 #[test]
 fn cut_examples_do_not_crash() {
-    for name in STAGE_1A {
+    for name in EXAMPLES {
         let source = example(name);
         for token in lex(&source).tokens {
             for cut in [&source[..token.span.start], &source[token.span.start..]] {

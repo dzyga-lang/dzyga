@@ -36,6 +36,8 @@ pub enum ExprKind {
         safe: bool,
         name: String,
         args: Vec<Arg>,
+        /// `{ |n| ... }` или `do |n| ... end` после вызова.
+        block: Option<Box<CodeBlock>>,
     },
     Index {
         target: Box<Expr>,
@@ -87,8 +89,9 @@ pub enum ExprKind {
         body: Body,
     },
     Return(Option<Box<Expr>>),
-    Break,
-    Next,
+    /// Значение бывает только у блока, в цикле его нет.
+    Break(Option<Box<Expr>>),
+    Next(Option<Box<Expr>>),
     Def(Box<Def>),
 }
 
@@ -103,6 +106,15 @@ pub struct Arg {
     /// Есть у именованного: `greeting: "Привет"`
     pub name: Option<String>,
     pub value: Expr,
+}
+
+/// Блок, который передают в вызов.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeBlock {
+    pub params: Vec<String>,
+    pub body: Body,
+    /// От `{` или `do` до конца блока.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
