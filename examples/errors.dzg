@@ -1,0 +1,93 @@
+# Ожидаемая ошибка. message есть у каждой, по умолчанию это имя ошибки.
+error NotFound
+  id : Int
+  message : String = "нет пользователя #{id}"
+end
+
+error Invalid
+  field : String
+end
+
+# raises обязателен: по сигнатуре видно, что может пойти не так.
+def find(id : Int) : String raises NotFound
+  raise NotFound.new(id: id) if id > 2
+  "user#{id}"
+end
+
+# try: ошибку получит тот, кто вызвал title.
+def title(id : Int) : String raises NotFound
+  name = try find(id)
+  "Имя: #{name}"
+end
+
+puts try title(1)
+
+# rescue в той же строке даёт значение вместо ошибки, try не нужен.
+# Пишем через переменную: puts title(5) rescue "гость" это (puts title(5)) rescue "гость".
+guest = title(5) rescue "гость"
+puts guest
+
+begin
+  puts try title(7)
+rescue e : NotFound
+  puts "не нашли #{e.id}: #{e.message}"
+end
+
+# begin возвращает значение. Если сама ошибка не нужна, имя не пишем.
+found = begin
+  try find(8)
+rescue NotFound
+  "никто"
+end
+puts found
+
+def rename(id : Int, name : String) : String raises NotFound, Invalid
+  raise Invalid.new(field: "name") if name == ""
+  user = try find(id)
+  "#{user} -> #{name}"
+end
+
+# rescue проверяются сверху вниз, finally выполняется всегда и последним.
+def report(id : Int, name : String)
+  puts try rename(id, name)
+rescue NotFound
+  puts "нет такого"
+rescue e : Error
+  puts "ошибка: #{e.message}"
+finally
+  puts "готово"
+end
+
+report(1, "Аня")
+report(9, "Аня")
+report(1, "")
+
+# finally сработает и после return.
+def visit(id : Int) : String raises NotFound
+  puts "открыли"
+  return try find(id)
+finally
+  puts "закрыли"
+end
+
+puts try visit(2)
+
+# Ошибка в блоке: внутренний try прерывает блок, внешний map.
+begin
+  puts try [1, 5].map { |id| try find(id) }
+rescue e : NotFound
+  puts e.message
+end
+
+# Всё обработано в блоке, внешний try не нужен.
+puts [1, 5].map { |id| find(id) rescue "гость" }
+
+users = [2, 6].map do |id|
+  try find(id)
+rescue NotFound
+  "никто"
+end
+puts users
+
+# С ! ошибка стала бы panic, поэтому try не нужен.
+puts find!(1)

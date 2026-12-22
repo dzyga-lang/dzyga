@@ -1,0 +1,68 @@
+# nil бывает только в типах с ?: в String? лежит строка или nil.
+class User
+  name : String
+  city : String? = nil
+end
+
+def find(id : Int) : User?
+  return User.new(name: "Аня", city: "Киев") if id == 1
+  return User.new(name: "Борис") if id == 2
+  nil
+end
+
+# ?. даёт nil, если слева nil. ?? подставляет значение вместо nil.
+puts find(1)?.city ?? "не указан"
+puts find(2)?.city ?? "не указан"
+puts find(3)?.city ?? "не указан"
+
+# Внутри if здесь уже User, а не User?.
+user = find(1)
+if user
+  puts user.name
+
+  # Поле могут изменить после проверки, поэтому сначала кладём его в переменную.
+  city = user.city
+  if city
+    puts city.size
+  end
+end
+
+# У && результат всегда Bool.
+puts user && user.city
+
+# После return здесь тоже User.
+def greet(user : User?) : String
+  return "Привет, гость!" if user == nil
+  "Привет, #{user.name}!"
+end
+
+puts greet(find(2))
+puts greet(find(3))
+
+# nil ловит ветка in nil.
+def describe(number : Int?) : String
+  in nil then "не число"
+  in 0   then "ноль"
+  in n   then "число #{n}"
+end
+
+puts describe("42".to_i)
+puts describe("0".to_i)
+puts describe("abc".to_i)
+
+# ??= записывает значение, если сейчас nil.
+port : Int? = nil
+port ??= 8080
+port ??= 3000
+puts port
+
+# if без else при ложном условии возвращает nil.
+spins = 3
+speed = if spins > 5 then "быстро" end
+puts speed ?? "медленно"
+
+# У пустого массива first это nil. С ! вместо nil был бы panic.
+empty : Array(Int) = []
+puts empty.first ?? 0
+puts [3, 4].first!
+puts find!(2).name

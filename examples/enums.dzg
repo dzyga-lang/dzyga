@@ -1,0 +1,64 @@
+# У варианта могут быть данные.
+enum Payment
+  pending
+  paid(sum : Int)
+  failed(reason : String)
+end
+
+# Ветка достаёт данные. После ветки с if нужна ещё одна без него.
+def next_step(payment : Payment, total : Int) : String
+  case payment
+    in :pending                  then "ждём оплату"
+    in :paid(sum) if sum < total then "не хватает #{total - sum}"
+    in :paid(_)                  then "отправляем"
+    in :failed(reason)           then "отказ: #{reason}"
+  end
+end
+
+puts next_step(:pending, 100)
+puts next_step(Payment.paid(70), 100)
+puts next_step(Payment.paid(100), 100)
+puts next_step(Payment.failed("карта"), 100)
+
+waiting : Payment = :pending
+puts waiting
+puts Payment.paid(100)
+puts Payment.failed("карта")
+
+# Равны, если совпали и вариант, и данные.
+puts waiting == :pending
+puts Payment.paid(100) == Payment.paid(100)
+puts Payment.paid(100) == Payment.paid(70)
+
+struct Point
+  x : Int
+  y : Int
+end
+
+# x: 0 сверяет поле, y: кладёт его в переменную.
+def place(point : Point) : String
+  in Point(x: 0, y: 0) then "центр"
+  in Point(x: 0, y:)   then "на оси, y = #{y}"
+  in _                 then "в стороне"
+end
+
+puts place(Point.new(x: 0, y: 0))
+puts place(Point.new(x: 0, y: 5))
+puts place(Point.new(x: 3, y: 5))
+
+class Animal
+  name : String
+end
+
+class Dog < Animal
+  tricks : Int = 0
+end
+
+# in d : Dog ловит наследника, d здесь уже Dog.
+def describe(animal : Animal) : String
+  in d : Dog then "#{d.name}, трюков: #{d.tricks}"
+  in a       then a.name
+end
+
+puts describe(Dog.new(name: "Рекс", tricks: 3))
+puts describe(Animal.new(name: "Улитка"))
