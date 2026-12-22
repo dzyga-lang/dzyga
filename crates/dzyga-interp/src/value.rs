@@ -3,11 +3,14 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use dzyga_ir::{Access, ClassId, FieldId, FuncId, Program};
+use dzyga_ir::{Access, ClassId, ConstId, FieldId, FuncId, Program};
 
-/// Сколько массивов и объектов можно вложить друг в друга при выводе и сравнении.
+/// Сколько массивов, объектов и структур можно вложить друг в друга при выводе, сравнении
+/// и копировании.
 /// Предел нужен и для массива, который лежит сам в себе.
 pub const MAX_NESTING: usize = 500;
+
+pub const DEEP_STRUCTS: &str = "слишком глубокая вложенность структур";
 
 const NOT_A_VALUE: &str = "ячейку программа не видит";
 
@@ -22,6 +25,12 @@ pub enum Value {
     Array(Rc<Array>),
     Lambda(Rc<Lambda>),
     Object(Rc<Object>),
+    /// У каждой переменной, поля и элемента массива свой `Rc`, общим он бывает только у места
+    /// и `Place`. Клон значения структуру не копирует, для этого есть `copy`.
+    Struct(Rc<Object>),
+    /// Структура или массив перед точкой, `[ ]` или `<<` и `self` структуры. Тоже не доходит
+    /// до программы.
+    Place(Rc<Place>),
     /// Переменная, которую видит лямбда. Лежит только в переменных IR, до программы не доходит.
     Cell(Rc<Cell>),
 }
@@ -37,8 +46,54 @@ impl Value {
             Self::Str(_) => "String",
             Self::Array(_) => "Array",
             Self::Lambda(_) => "лямбда",
-            Self::Object(object) => &object.class_name,
+            Self::Object(object) | Self::Struct(object) => &object.class_name,
+            Self::Place(place) => place.value.type_name(),
             Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
+        }
+    }
+
+    /// Само значение, если это место, где оно лежит.
+    pub fn inner(&self) -> &Self {
+        match self {
+            Self::Place(place) => &place.value,
+            _ => self,
+        }
+    }
+
+    /// Значение для другого места: структура копируется вместе со структурами внутри неё.
+    pub fn copy(&self) -> Result<Self, String> {
+        self.copy_at(0)
+    }
+
+    fn copy_at(&self, depth: usize) -> Result<Self, String> {
+        match self {
+            Self::Struct(object) => Ok(Self::Struct(Rc::new(object.copy(depth)?))),
+            Self::Place(place) => place.value.copy_at(depth),
+            _ => Ok(self.clone()),
+        }
+    }
+
+    /// То же значение, но структура остаётся там, где лежит. `lock` это почему её нельзя менять.
+    pub fn at(self, lock: Option<Lock>) -> Self {
+        let keep = match &self {
+            Self::Struct(_) => true,
+            // Массив общий, менять структуры в нём нельзя, только если он в константе.
+            Self::Array(_) => matches!(lock, Some(Lock::Constant(_))),
+            _ => false,
+        };
+        if keep {
+            Self::Place(Rc::new(Place { value: self, lock }))
+        } else {
+            self
+        }
+    }
+
+    /// Почему структуру нельзя менять. Без места это результат вызова, то есть копия.
+    pub fn lock(&self) -> Option<Lock> {
+        match self {
+            Self::Place(place) => place.lock.clone(),
+            Self::Struct(_) => Some(Lock::Copy),
+            _ => None,
         }
     }
 
@@ -74,11 +129,16 @@ impl Value {
         }
     }
 
-    /// Объект из переменной IR, где лежит именно он.
+    /// Объект или структура из переменной IR, где лежит именно она.
     pub fn as_object(&self) -> &Object {
-        match self {
-            Self::Object(object) => object,
-            _ => unreachable!("в этой переменной всегда объект"),
+        self.object()
+            .expect("в этой переменной всегда объект или структура")
+    }
+
+    pub fn object(&self) -> Option<&Rc<Object>> {
+        match self.inner() {
+            Self::Object(object) | Self::Struct(object) => Some(object),
+            _ => None,
         }
     }
 
@@ -99,7 +159,7 @@ impl Value {
         Ok(writer.pieces)
     }
 
-    /// Имя класса объекта, если это объект или массив, где он есть.
+    /// Имя класса объекта, если это объект или он есть внутри массива или структуры.
     pub fn object_inside(&self) -> Option<Rc<str>> {
         let mut values = vec![self.clone()];
         // Массив может лежать сам в себе, поэтому каждый смотрим один раз.
@@ -109,6 +169,9 @@ impl Value {
                 Self::Object(object) => return Some(object.class_name.clone()),
                 Self::Array(array) if seen.insert(Rc::as_ptr(&array)) => {
                     values.extend(array.items.borrow().iter().cloned());
+                }
+                Self::Struct(object) => {
+                    values.extend(object.fields.borrow().iter().flatten().cloned());
                 }
                 _ => {}
             }
@@ -121,8 +184,8 @@ impl Value {
 #[derive(Debug)]
 pub enum Piece {
     Text(String),
-    /// Объект, у которого надо вызвать свой `to_s`.
-    Object(Rc<Object>),
+    /// Объект или структура, у которой надо вызвать свой `to_s`.
+    Object(Value),
 }
 
 /// Собирает текст значения. Свой `to_s` отсюда не вызываем: он может изменить то, что
@@ -163,18 +226,20 @@ impl Writer<'_> {
                 self.text.push(']');
             }
             Value::Lambda(_) => out.push_str("<lambda>"),
-            Value::Object(object) => self.object(object, depth)?,
+            Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
+            Value::Place(place) => self.code(&place.value, depth)?,
             Value::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
         Ok(())
     }
 
-    fn object(&mut self, object: &Rc<Object>, depth: usize) -> Result<(), String> {
+    fn object(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
         let class = &self.program.classes[object.class];
         if class.method("to_s").is_some() {
             let text = std::mem::take(&mut self.text);
             self.pieces.push(Piece::Text(text));
-            self.pieces.push(Piece::Object(object.clone()));
+            let lock = Some(Lock::Operator("to_s".into()));
+            self.pieces.push(Piece::Object(value.copy()?.at(lock)));
             return Ok(());
         }
         self.text.push_str(&class.name);
@@ -183,7 +248,10 @@ impl Writer<'_> {
             return Ok(());
         }
         if depth >= MAX_NESTING {
-            return Err("слишком глубокая вложенность объектов".into());
+            return Err(match value {
+                Value::Struct(_) => DEEP_STRUCTS.into(),
+                _ => "слишком глубокая вложенность объектов".into(),
+            });
         }
         self.around.push(Rc::as_ptr(object));
         self.text.push('(');
@@ -259,7 +327,7 @@ impl Drop for Lambda {
     }
 }
 
-/// Объект класса.
+/// Объект класса или структура.
 #[derive(Debug)]
 pub struct Object {
     pub class: ClassId,
@@ -281,9 +349,25 @@ impl Object {
 
     pub fn get(&self, field: FieldId, program: &Program) -> Result<Value, String> {
         self.fields.borrow()[field].clone().ok_or_else(|| {
-            let name = &program.classes[self.class].fields[field].name;
-            let class = &self.class_name;
-            format!("у поля `{name}` класса `{class}` ещё нет значения")
+            let class = &program.classes[self.class];
+            let (name, class) = (&class.fields[field].name, class.title());
+            format!("у поля `{name}` {class} ещё нет значения")
+        })
+    }
+
+    fn copy(&self, depth: usize) -> Result<Self, String> {
+        if depth >= MAX_NESTING {
+            return Err(DEEP_STRUCTS.into());
+        }
+        let fields = self.fields.borrow();
+        let copies = fields.iter().map(|field| {
+            let copy = field.as_ref().map(|value| value.copy_at(depth + 1));
+            copy.transpose()
+        });
+        Ok(Self {
+            class: self.class,
+            class_name: self.class_name.clone(),
+            fields: RefCell::new(copies.collect::<Result<_, String>>()?),
         })
     }
 
@@ -306,6 +390,58 @@ impl Drop for Object {
     }
 }
 
+/// Где лежит структура. По массиву тоже надо знать, что он из константы.
+#[derive(Debug)]
+pub struct Place {
+    value: Value,
+    lock: Option<Lock>,
+}
+
+/// Почему структуру нельзя менять.
+#[derive(Clone, Debug)]
+pub enum Lock {
+    /// Результат вызова или другого выражения.
+    Copy,
+    Constant(ConstId),
+    /// Поле класса, которое отсюда нельзя записать.
+    Closed {
+        class: ClassId,
+        field: FieldId,
+    },
+    /// У поля свой сеттер. Здесь `user.position`, как это написано в коде.
+    Setter(Rc<str>),
+    /// Копия `self` в лямбде.
+    Lambda,
+    /// `self` в операторе или `to_s`.
+    Operator(Rc<str>),
+}
+
+impl Lock {
+    /// Текст `panic` о записи в это поле.
+    pub fn message(&self, program: &Program, class: ClassId, field: FieldId) -> String {
+        let class = &program.classes[class];
+        let (name, class) = (&class.fields[field].name, class.title());
+        let reason = match self {
+            Self::Copy => "это копия, изменение пропадёт".into(),
+            Self::Constant(id) => {
+                let constant = &program.constants[*id];
+                format!("она лежит в константе `{constant}`")
+            }
+            Self::Closed { class, field } => {
+                let class = &program.classes[*class];
+                let (field, class) = (&class.fields[*field].name, class.title());
+                format!("она лежит в поле `{field}` {class}, а оно не `writable`")
+            }
+            Self::Setter(path) => {
+                format!("у `{path}` свой сеттер, пиши `{path} = {path}.with({name}: ...)`")
+            }
+            Self::Lambda => "лямбда видит копию структуры".into(),
+            Self::Operator(name) => format!("`{name}` работает с копией"),
+        };
+        format!("поле `{name}` {class} менять нельзя: {reason}")
+    }
+}
+
 #[derive(Debug)]
 pub struct Cell(RefCell<Value>);
 
@@ -325,14 +461,21 @@ impl Drop for Cell {
     fn drop(&mut self) {
         let value = self.0.get_mut();
         // Простое значение внутри себя ничего не держит.
-        if matches!(value, Value::Array(_) | Value::Lambda(_) | Value::Object(_)) {
+        if matches!(
+            value,
+            Value::Array(_)
+                | Value::Lambda(_)
+                | Value::Object(_)
+                | Value::Struct(_)
+                | Value::Place(_)
+        ) {
             release(vec![std::mem::replace(value, Value::Nil)]);
         }
     }
 }
 
 /// Вложенные значения освобождаем циклом: рекурсия на миллионе уровней уронит процесс.
-/// Массивы, лямбды и объекты могут лежать друг в друге, поэтому цикл один на всех.
+/// Массивы, лямбды, объекты и структуры могут лежать друг в друге, поэтому цикл один на всех.
 fn release(mut values: Vec<Value>) {
     while let Some(value) = values.pop() {
         match value {
@@ -346,9 +489,14 @@ fn release(mut values: Vec<Value>) {
                     values.append(&mut lambda.cells);
                 }
             }
-            Value::Object(object) => {
+            Value::Object(object) | Value::Struct(object) => {
                 if let Some(mut object) = Rc::into_inner(object) {
                     values.extend(object.fields.get_mut().drain(..).flatten());
+                }
+            }
+            Value::Place(place) => {
+                if let Some(place) = Rc::into_inner(place) {
+                    values.push(place.value);
                 }
             }
             Value::Cell(cell) => {

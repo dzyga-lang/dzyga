@@ -1,13 +1,16 @@
-//! Имена после точки у объектов и текст значений. Для них может понадобиться несколько
+//! Имена после точки и операторы у объектов и структур и текст значений. Для них может понадобиться несколько
 //! вызовов кода программы: их по очереди запускает служебный вызов в стеке интерпретатора.
 
 use std::rc::Rc;
 
-use dzyga_ir::{Access, ClassId, FuncId, Method, MethodParam, Program, Written};
+use dzyga_ir::{
+    Access, BinaryOp, Class, ClassId, FieldId, FuncId, Method, MethodParam, Program, Written,
+};
 
+use crate::equal::{Search, equal};
 use crate::ops;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block};
-use crate::value::{Object, Piece, Value};
+use crate::value::{Lock, Object, Piece, Value};
 
 /// Служебный вызов: что уже готово и что осталось.
 pub enum Steps {
@@ -26,8 +29,23 @@ pub enum Steps {
     Text {
         text: String,
         rest: std::vec::IntoIter<Piece>,
-        /// Имя класса, `to_s` которого сейчас выполняется.
-        waits: Option<Rc<str>>,
+        /// Класс, `to_s` которого сейчас выполняется.
+        waits: Option<ClassId>,
+    },
+    /// Вызывает свои `==`.
+    Equal(Search),
+    /// Вызывает свой `<=>` и превращает его результат в результат `<` и других сравнений.
+    Order {
+        /// `None`, когда уже вызвали.
+        call: Option<Box<Frame>>,
+        class: ClassId,
+        op: BinaryOp,
+    },
+    /// Записывает поля копии для `with`.
+    With {
+        copy: Rc<Object>,
+        /// В обратном порядке.
+        rest: Vec<(FieldId, Value)>,
     },
 }
 
@@ -68,10 +86,8 @@ impl Steps {
             Self::Text { text, rest, waits } => {
                 if let Some(class) = waits.take() {
                     let Value::Str(part) = result else {
-                        let ty = result.type_name();
-                        return Err(format!(
-                            "`to_s` класса `{class}` вернул `{ty}`, а нужен `String`"
-                        ));
+                        let (class, ty) = (program.classes[class].title(), result.type_name());
+                        return Err(format!("`to_s` {class} вернул `{ty}`, а нужен `String`"));
                     };
                     text.push_str(&part);
                 }
@@ -79,16 +95,45 @@ impl Steps {
                     match piece {
                         Piece::Text(part) => text.push_str(&part),
                         Piece::Object(object) => {
-                            let class = &program.classes[object.class];
-                            let to_s = class.method("to_s").expect("свой `to_s` здесь есть");
-                            *waits = Some(class.name.clone());
-                            let args = vec![Value::Object(object)];
+                            let class = object.as_object().class;
+                            let to_s = program.classes[class].method("to_s");
+                            let to_s = to_s.expect("свой `to_s` здесь есть");
+                            *waits = Some(class);
+                            let args = vec![object];
                             let called = Frame::new(program, to_s.func, args, 0);
                             return Ok(Step::Call(Box::new(called)));
                         }
                     }
                 }
                 Ok(Step::Done(Value::Str(std::mem::take(text).into())))
+            }
+            Self::Equal(search) => search.next(program, &result),
+            Self::Order { call, class, op } => {
+                if let Some(call) = call.take() {
+                    return Ok(Step::Call(call));
+                }
+                let Value::Int(order) = result else {
+                    let (class, ty) = (program.classes[*class].title(), result.type_name());
+                    return Err(format!("`<=>` {class} вернул `{ty}`, а нужен `Int`"));
+                };
+                Ok(Step::Done(if *op == BinaryOp::Compare {
+                    result
+                } else {
+                    Value::Bool(ops::compare(*op, Some(order.cmp(&0))))
+                }))
+            }
+            Self::With { copy, rest } => {
+                let class = &program.classes[copy.class];
+                while let Some((field, value)) = rest.pop() {
+                    let Some(setter) = class.setter(&class.fields[field].name) else {
+                        copy.set(field, value);
+                        continue;
+                    };
+                    let args = vec![Value::Struct(copy.clone()).at(None), value];
+                    let called = Frame::new(program, setter.func, args, 0);
+                    return Ok(Step::Call(Box::new(called)));
+                }
+                Ok(Step::Done(Value::Struct(copy.clone())))
             }
         }
     }
@@ -122,12 +167,12 @@ pub fn call_method(
     let inside = call.class == Some(object.class);
     if let Some(method) = class.method(name) {
         if method.private && !inside {
-            return Err(private_method(name, &class.name));
+            return Err(private_method(name, class));
         }
         if name == "to_s" {
             return call.into_text(program);
         }
-        let title = format!("`{name}` класса `{}`", class.name);
+        let title = format!("`{name}` {}", class.title());
         let rest = arrange(method, &title, call.args, call.written)?;
         if method.block && call.block.is_none() {
             return Err(needs_block(&format!("{}.{name}", class.name)));
@@ -137,7 +182,7 @@ pub fn call_method(
         }
         let steps = Steps::Method {
             func: method.func,
-            ready: vec![Value::Object(object.clone())],
+            ready: vec![as_self(call.receiver)],
             rest,
             passed: accept(program, method.func, call.block)?,
             waits: false,
@@ -146,20 +191,207 @@ pub fn call_method(
     }
     if let Some(id) = class.field(name) {
         if class.fields[id].access == Access::Private && !inside {
-            return Err(private_field(name, &class.name));
+            return Err(private_field(name, class));
         }
         if !call.args.is_empty() || call.block.is_some() {
-            let class = &class.name;
+            let class = class.title();
             return Err(format!(
-                "`{name}` это поле класса `{class}`, аргументов и блока у него нет"
+                "`{name}` это поле {class}, аргументов и блока у него нет"
             ));
         }
-        return object.get(id, program).map(Called::Value);
+        return object.get(id, program)?.copy().map(Called::Value);
     }
     if name == "to_s" {
         return call.into_text(program);
     }
+    if name == "with" && class.is_struct() {
+        return with(call, class, inside);
+    }
     Err(format!("у `{}` нет метода `{name}`", class.name))
+}
+
+/// `self` для метода: структура остаётся там, где лежит.
+fn as_self(receiver: &Value) -> Value {
+    receiver.clone().at(receiver.lock())
+}
+
+/// `point.with(x: 5)`: копия, где у названных полей новые значения.
+fn with(call: MethodCall, class: &Class, inside: bool) -> Result<Called, String> {
+    if call.block.is_some() {
+        return Err(no_block("with"));
+    }
+    if call.args.len() > call.written.labels.len() {
+        return Err("в `with` нужно имя поля: `имя: значение`".into());
+    }
+    let mut values: Vec<Option<Value>> = vec![None; class.fields.len()];
+    for (i, (name, value)) in call.written.labels.iter().zip(call.args).enumerate() {
+        let Some(id) = class.field(name) else {
+            return Err(format!("у {} нет поля `{name}`", class.title()));
+        };
+        let field = &class.fields[id];
+        if field.access == Access::Private && !inside {
+            return Err(private_field(name, class));
+        }
+        if values[id].is_some() {
+            return Err(format!("в вызове `with` поле `{name}` уже есть"));
+        }
+        let int = field.float && call.written.ints.contains(&i);
+        values[id] = Some(if int { ops::exact_float(&value) } else { value });
+    }
+    let Value::Struct(copy) = call.receiver.copy()? else {
+        unreachable!("`with` есть только у структуры");
+    };
+    let rest = values.into_iter().enumerate().rev();
+    let rest = rest.filter_map(|(id, value)| Some((id, value?)));
+    let rest = rest.collect();
+    let steps = Steps::With { copy, rest };
+    Ok(Called::Frame(Box::new(Frame::steps(steps))))
+}
+
+/// `object.name` перед точкой, `[ ]` или `<<`: само поле без копии. Если имя это метод или
+/// геттер, вызываем его, и структура из него это уже копия.
+pub fn member(
+    program: &Program,
+    target: &Value,
+    name: &str,
+    path: &Rc<str>,
+    from: Option<ClassId>,
+) -> Result<Called, String> {
+    if let Some(object) = target.object() {
+        let class = &program.classes[object.class];
+        let field = class.field(name).filter(|_| class.method(name).is_none());
+        if let Some(id) = field {
+            let inside = from == Some(object.class);
+            let access = class.fields[id].access;
+            if access == Access::Private && !inside {
+                return Err(private_field(name, class));
+            }
+            let lock = target.lock().or_else(|| {
+                if class.setter(name).is_some() {
+                    Some(Lock::Setter(path.clone()))
+                } else if access == Access::Read && !inside {
+                    let class = object.class;
+                    Some(Lock::Closed { class, field: id })
+                } else {
+                    None
+                }
+            });
+            return Ok(Called::Value(object.get(id, program)?.at(lock)));
+        }
+    }
+    let call = MethodCall {
+        receiver: target,
+        name,
+        args: Vec::new(),
+        written: &Written::default(),
+        block: None,
+        class: from,
+    };
+    call.call(program)
+}
+
+// Операторы
+
+/// Свой оператор левого значения.
+fn own_operator<'a>(program: &'a Program, target: &Value, name: &str) -> Option<&'a Method> {
+    program.classes[target.object()?.class].method(name)
+}
+
+/// `left op right`. `int` значит, что справа в коде стоит целое число.
+pub fn binary(
+    program: &Program,
+    op: BinaryOp,
+    left: &Value,
+    right: &Value,
+    int: bool,
+) -> Result<Called, String> {
+    if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+        return equal(program, op, left, right);
+    }
+    let order = op == BinaryOp::Compare || ops::is_order(op);
+    let name = if order { "<=>" } else { op.text() };
+    let Some(method) = own_operator(program, left, name) else {
+        return ops::binary(op, left, right).map(Called::Value);
+    };
+    let receiver = if op == BinaryOp::Push {
+        as_self(left)
+    } else {
+        left.inner().clone().at(Some(Lock::Operator(name.into())))
+    };
+    let right = for_param(&method.params[0], right.clone(), int);
+    let called = Box::new(Frame::new(program, method.func, vec![receiver, right], 0));
+    if !order {
+        return Ok(Called::Frame(called));
+    }
+    let steps = Steps::Order {
+        call: Some(called),
+        class: left.as_object().class,
+        op,
+    };
+    Ok(Called::Frame(Box::new(Frame::steps(steps))))
+}
+
+/// `target[args]`. Структуру из массива не копирует, это решает тот, кто вызвал.
+pub fn index(
+    program: &Program,
+    target: &Value,
+    args: Vec<Value>,
+    written: &Written,
+) -> Result<Called, String> {
+    match own_operator(program, target, "[]") {
+        Some(method) => {
+            check_indexes(program, target, method, method.params.len(), args.len())?;
+            Ok(call_index(program, target, method, args, written))
+        }
+        None => ops::index(target, &args).map(Called::Value),
+    }
+}
+
+/// `target[args] = value`, значение последнее в `args`.
+pub fn set_index(
+    program: &Program,
+    target: &Value,
+    args: Vec<Value>,
+    written: &Written,
+) -> Result<Called, String> {
+    if let Some(method) = own_operator(program, target, "[]=") {
+        let (need, given) = (method.params.len() - 1, args.len() - 1);
+        check_indexes(program, target, method, need, given)?;
+        return Ok(call_index(program, target, method, args, written));
+    }
+    let (value, args) = args.split_last().expect("значение есть всегда");
+    ops::set_index(target, args, value)?;
+    Ok(Called::Value(Value::Nil))
+}
+
+fn check_indexes(
+    program: &Program,
+    target: &Value,
+    method: &Method,
+    need: usize,
+    given: usize,
+) -> Result<(), String> {
+    if need == given {
+        return Ok(());
+    }
+    let class = program.classes[target.as_object().class].title();
+    let name = &method.name;
+    Err(format!(
+        "у `{name}` {class} индексов {need}, а здесь {given}"
+    ))
+}
+
+fn call_index(
+    program: &Program,
+    target: &Value,
+    method: &Method,
+    args: Vec<Value>,
+    written: &Written,
+) -> Called {
+    let params = method.params.iter().zip(args).enumerate();
+    let args = params.map(|(i, (param, value))| for_param(param, value, written.ints.contains(&i)));
+    let args = std::iter::once(as_self(target)).chain(args).collect();
+    Called::Frame(Box::new(Frame::new(program, method.func, args, 0)))
 }
 
 /// Раскладывает аргументы по параметрам метода, результат в обратном порядке.
@@ -223,7 +455,7 @@ pub fn set_name(
     int: bool,
     from: Option<ClassId>,
 ) -> Result<Called, String> {
-    let Value::Object(object) = target else {
+    let Some(object) = target.object() else {
         let ty = target.type_name();
         return Err(format!("у `{ty}` нет поля `{name}`"));
     };
@@ -231,10 +463,10 @@ pub fn set_name(
     let inside = from == Some(object.class);
     if let Some(setter) = class.setter(name) {
         if setter.private && !inside {
-            return Err(private_method(&setter.name, &class.name));
+            return Err(private_method(&setter.name, class));
         }
         let value = for_param(&setter.params[0], value.clone(), int);
-        let args = vec![target.clone(), value];
+        let args = vec![as_self(target), value];
         let called = Frame::new(program, setter.func, args, 0);
         return Ok(Called::Frame(Box::new(called)));
     }
@@ -244,7 +476,7 @@ pub fn set_name(
     };
     let field = &class.fields[id];
     match field.access {
-        Access::Private if !inside => return Err(private_field(name, &class.name)),
+        Access::Private if !inside => return Err(private_field(name, class)),
         Access::Read if !inside => {
             let class = &class.name;
             return Err(format!(
@@ -252,6 +484,9 @@ pub fn set_name(
             ));
         }
         _ => {}
+    }
+    if let Some(lock) = target.lock() {
+        return Err(lock.message(program, object.class, id));
     }
     let value = if field.float && int {
         ops::exact_float(value)
@@ -262,10 +497,12 @@ pub fn set_name(
     Ok(Called::Value(value))
 }
 
-fn private_method(name: &str, class: &str) -> String {
-    format!("`{name}` это `private` метод класса `{class}`, снаружи его вызвать нельзя")
+fn private_method(name: &str, class: &Class) -> String {
+    let class = class.title();
+    format!("`{name}` это `private` метод {class}, снаружи его вызвать нельзя")
 }
 
-fn private_field(name: &str, class: &str) -> String {
-    format!("`{name}` это `private` поле класса `{class}`, снаружи оно не видно")
+fn private_field(name: &str, class: &Class) -> String {
+    let class = class.title();
+    format!("`{name}` это `private` поле {class}, снаружи оно не видно")
 }

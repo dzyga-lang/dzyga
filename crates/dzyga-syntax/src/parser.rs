@@ -1,6 +1,6 @@
 use crate::ast::{
-    Arg, BlockArg, Body, Class, CodeBlock, Def, Expr, ExprKind, Field, Lambda, Mark, Method, Param,
-    StrPiece, Type, TypeKind,
+    Arg, BlockArg, Body, Class, ClassKind, CodeBlock, Def, Expr, ExprKind, Field, Lambda, Mark,
+    Method, Param, StrPiece, Type, TypeKind,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
 
@@ -223,7 +223,8 @@ impl Parser<'_> {
                 let kind = ExprKind::Def(Box::new(def));
                 Expr { kind, span }
             }
-            Some(TokenKind::Keyword(Keyword::Class)) => self.class()?,
+            Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class)?,
+            Some(TokenKind::Keyword(Keyword::Struct)) => self.class(ClassKind::Struct)?,
             Some(TokenKind::Keyword(Keyword::While)) => self.while_loop()?,
             Some(TokenKind::Keyword(Keyword::For)) => self.for_loop()?,
             Some(TokenKind::Keyword(Keyword::Return)) => self.return_value()?,
@@ -477,11 +478,12 @@ impl Parser<'_> {
         let mut name = match self.peek() {
             Some(TokenKind::Name(name)) => name.clone(),
             Some(TokenKind::Keyword(Keyword::SelfKw)) => return self.unsupported("`def self.`"),
-            Some(TokenKind::Op(_)) => return self.unsupported("операторы в `def`"),
+            Some(TokenKind::Op(op)) if !is_punctuation(*op) => self.operator(*op)?,
             _ => return self.expected("имя функции"),
         };
         self.pos += 1;
-        if self.at_op(Op::Assign) && !self.space_before() {
+        let is_operator = !name.starts_with(|c: char| c.is_alphabetic() || c == '_');
+        if !is_operator && self.at_op(Op::Assign) && !self.space_before() {
             if self.class_fields.is_none() {
                 let message = format!("сеттер `{name}=` бывает только в классе");
                 return fail(name_span, message);
@@ -543,9 +545,51 @@ impl Parser<'_> {
         Ok((def, self.span_from(word.start)))
     }
 
-    // Классы
+    /// Оператор после `def`. Останавливается на его последнем токене.
+    fn operator(&mut self, op: Op) -> Parsed<String> {
+        let span = self.span();
+        if self.class_fields.is_none() {
+            return fail(span, "операторы бывают только в `class` и `struct`");
+        }
+        let text = op.text();
+        match op {
+            Op::Plus
+            | Op::Minus
+            | Op::Star
+            | Op::Slash
+            | Op::Percent
+            | Op::EqEq
+            | Op::Compare
+            | Op::Shl => Ok(text.into()),
+            Op::LBracket => {
+                let tight = |t: Option<&Token>, op: Op| {
+                    t.is_some_and(|t| t.kind == TokenKind::Op(op) && !t.space_before)
+                };
+                if !tight(self.tokens.get(self.pos + 1), Op::RBracket) {
+                    return fail(span, "этот оператор пишем слитно: `[]`");
+                }
+                self.pos += 1;
+                if self.next_is(Op::Assign) {
+                    self.pos += 1;
+                    if self.space_before() {
+                        return fail(self.span(), "этот оператор пишем слитно: `[]=`");
+                    }
+                    return Ok("[]=".into());
+                }
+                Ok("[]".into())
+            }
+            Op::NotEq => fail(span, "`!=` не определяют, он получается из `==`"),
+            Op::Less | Op::LessEq | Op::Greater | Op::GreaterEq => fail(
+                span,
+                format!("`{text}` не определяют, он получается из `<=>`"),
+            ),
+            _ => fail(span, format!("оператор `{text}` определить нельзя")),
+        }
+    }
 
-    fn class(&mut self) -> Parsed<Expr> {
+    // Классы и структуры
+
+    fn class(&mut self, kind: ClassKind) -> Parsed<Expr> {
         let word = self.span();
         if self.in_def || self.depth > 1 {
             return self.nested_class();
@@ -555,16 +599,31 @@ impl Parser<'_> {
         let name = match self.peek() {
             Some(TokenKind::Const(name)) => name.clone(),
             Some(TokenKind::Name(_)) => {
-                return fail(name_span, "имя класса пишем с большой буквы: `class User`");
+                let message = match kind {
+                    ClassKind::Class => "имя класса пишем с большой буквы: `class User`",
+                    ClassKind::Struct => "имя структуры пишем с большой буквы: `struct Point`",
+                };
+                return fail(name_span, message);
             }
-            _ => return self.expected("имя класса"),
+            _ => {
+                return self.expected(match kind {
+                    ClassKind::Class => "имя класса",
+                    ClassKind::Struct => "имя структуры",
+                });
+            }
         };
         self.pos += 1;
         if self.at_op(Op::Less) {
-            return self.unsupported("наследование");
+            return match kind {
+                ClassKind::Class => self.unsupported("наследование"),
+                ClassKind::Struct => fail(self.span(), "у `struct` нет наследования"),
+            };
         }
         if self.at_op(Op::LParen) {
-            return self.unsupported("классы с параметрами");
+            return self.unsupported(match kind {
+                ClassKind::Class => "классы с параметрами",
+                ClassKind::Struct => "структуры с параметрами",
+            });
         }
         self.newline_after_header()?;
         self.skip_newlines();
@@ -574,6 +633,7 @@ impl Parser<'_> {
         let outer_gone = std::mem::take(&mut self.gone);
         let outer_reads = self.gone_reads.len();
         let mut class = Class {
+            kind,
             name,
             name_span,
             fields: Vec::new(),
@@ -597,7 +657,11 @@ impl Parser<'_> {
     }
 
     fn nested_class<T>(&self) -> Parsed<T> {
-        fail(self.span(), "`class` внутри другого кода писать нельзя")
+        let word = self.text(self.span());
+        fail(
+            self.span(),
+            format!("`{word}` внутри другого кода писать нельзя"),
+        )
     }
 
     /// Имена полей во всём теле класса, которое начинается здесь: строки `имя : Тип`.
@@ -693,7 +757,18 @@ impl Parser<'_> {
                 return fail(first, message);
             }
         }
+        if class.kind == ClassKind::Struct
+            && matches!(self.peek(), Some(TokenKind::Name(word)) if word == "lazy")
+            && self.reject_declaration().is_err()
+        {
+            return fail(self.span(), "у `struct` нет `lazy`");
+        }
         self.reject_declaration()?;
+        // Чем названо место, если конструкции в нём пока нет.
+        let inside = match class.kind {
+            ClassKind::Class => "внутри класса",
+            ClassKind::Struct => "внутри структуры",
+        };
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 if let Some((Mark::Writable, span)) = mark {
@@ -707,7 +782,9 @@ impl Parser<'_> {
                 });
                 Ok(())
             }
-            Some(TokenKind::Keyword(Keyword::Class)) => self.unsupported("классы внутри класса"),
+            Some(TokenKind::Keyword(Keyword::Class)) => {
+                self.unsupported(&format!("классы {inside}"))
+            }
             Some(TokenKind::Keyword(
                 word @ (Keyword::Struct
                 | Keyword::Enum
@@ -715,12 +792,12 @@ impl Parser<'_> {
                 | Keyword::Mixin
                 | Keyword::Macro
                 | Keyword::Include),
-            )) => self.unsupported(&format!("`{}` внутри класса", word.text())),
+            )) => self.unsupported(&format!("`{}` {inside}", word.text())),
             Some(TokenKind::Const(_)) if self.next_is(Op::Assign) || self.next_is(Op::Colon) => {
-                self.unsupported("константы внутри класса")
+                self.unsupported(&format!("константы {inside}"))
             }
             Some(TokenKind::Name(_)) => {
-                let field = self.field(mark)?;
+                let field = self.field(mark, class.kind)?;
                 if class.fields.iter().any(|known| known.name == field.name) {
                     let start = field.span.start;
                     let end = start + field.name.len();
@@ -734,12 +811,15 @@ impl Parser<'_> {
                 let message = format!("`{}` это слово языка, назови поле иначе", word.text());
                 fail(self.span(), message)
             }
-            _ => self.not_a_member(),
+            _ => self.not_a_member(class.kind),
         }
     }
 
-    fn not_a_member<T>(&self) -> Parsed<T> {
-        let message = "прямо в классе могут быть только поля и `def`";
+    fn not_a_member<T>(&self, kind: ClassKind) -> Parsed<T> {
+        let message = match kind {
+            ClassKind::Class => "прямо в классе могут быть только поля и `def`",
+            ClassKind::Struct => "прямо в структуре могут быть только поля и `def`",
+        };
         fail(self.span(), message)
     }
 
@@ -760,14 +840,14 @@ impl Parser<'_> {
         next.is_some_and(|t| t.kind == TokenKind::Op(op))
     }
 
-    fn field(&mut self, mark: Option<(Mark, Span)>) -> Parsed<Field> {
+    fn field(&mut self, mark: Option<(Mark, Span)>, kind: ClassKind) -> Parsed<Field> {
         let name_span = self.span();
         let ends = matches!(
             self.tokens.get(self.pos + 1).map(|t| &t.kind),
             None | Some(TokenKind::Newline)
         );
         if !(ends || self.next_is(Op::Colon) || self.next_is(Op::Assign)) {
-            return self.not_a_member();
+            return self.not_a_member(kind);
         }
         let name = self.name("нужно имя поля")?;
         if name.ends_with(['?', '!']) {
@@ -1570,10 +1650,9 @@ impl Parser<'_> {
             TokenKind::Op(op @ (Op::At | Op::Dollar)) => {
                 return self.unsupported(&format!("`{}`", op.text()));
             }
-            TokenKind::Keyword(Keyword::Class) => return self.nested_class(),
+            TokenKind::Keyword(Keyword::Class | Keyword::Struct) => return self.nested_class(),
             TokenKind::Keyword(
-                word @ (Keyword::Struct
-                | Keyword::Enum
+                word @ (Keyword::Enum
                 | Keyword::Module
                 | Keyword::Mixin
                 | Keyword::Macro
@@ -1866,6 +1945,14 @@ fn mark(word: &str) -> Option<Mark> {
         "writable" => Some(Mark::Writable),
         _ => None,
     }
+}
+
+/// Знаки, которые не похожи на оператор после `def`.
+fn is_punctuation(op: Op) -> bool {
+    matches!(
+        op,
+        Op::LParen | Op::RParen | Op::RBracket | Op::LBrace | Op::RBrace | Op::Comma | Op::Colon
+    )
 }
 
 fn is_assign(op: Op) -> bool {

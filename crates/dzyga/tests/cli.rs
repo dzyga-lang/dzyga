@@ -55,6 +55,7 @@ fn runs_examples() {
         "blocks",
         "lambdas",
         "fields",
+        "classes",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

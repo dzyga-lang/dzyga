@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
+pub use dzyga_syntax::ast::ClassKind;
 
 /// Номер переменной внутри функции.
 pub type VarId = usize;
@@ -37,17 +38,28 @@ impl Program {
     }
 }
 
-/// Описание класса. По нему при запуске ищем имена после точки.
+/// Описание класса или структуры. По нему при запуске ищем имена после точки.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
+    pub kind: ClassKind,
     pub name: Rc<str>,
     /// В этом порядке значения лежат в объекте.
     pub fields: Vec<Field>,
-    /// Вместе с геттерами и сеттерами, у сеттера имя с `=` на конце.
+    /// Вместе с геттерами и сеттерами, у сеттера имя с `=` на конце. У оператора это сам
+    /// оператор.
     pub methods: Vec<Method>,
 }
 
 impl Class {
+    pub fn is_struct(&self) -> bool {
+        self.kind == ClassKind::Struct
+    }
+
+    /// Для текста `panic`, в родительном падеже: класса `User`.
+    pub fn title(&self) -> String {
+        title(self.kind, &self.name)
+    }
+
     pub fn field(&self, name: &str) -> Option<FieldId> {
         self.fields.iter().position(|field| &*field.name == name)
     }
@@ -59,6 +71,13 @@ impl Class {
     pub fn setter(&self, field: &str) -> Option<&Method> {
         let is_setter = |method: &&Method| method.name.strip_suffix('=') == Some(field);
         self.methods.iter().find(is_setter)
+    }
+}
+
+pub(crate) fn title(kind: ClassKind, name: &str) -> String {
+    match kind {
+        ClassKind::Class => format!("класса `{name}`"),
+        ClassKind::Struct => format!("структуры `{name}`"),
     }
 }
 
@@ -202,8 +221,24 @@ pub enum InstrKind {
     Float(f64),
     Symbol(Rc<str>),
     Str(Rc<str>),
+    /// Значение переменной. Структуру копирует, как и остальные чтения: `Outer`, `Load`,
+    /// `Const`, `Field`, `Index` и `Method`, если это чтение поля.
     Copy(VarId),
+    /// Кладёт в переменную готовое значение. Оно больше никому не нужно, поэтому без копии.
+    Move(VarId),
     Outer(OuterVar),
+    /// То же чтение, но без копии: дальше будет точка, `[ ]` или `<<`. Структура остаётся
+    /// там, где лежит, и вместе с ней помним, можно ли её менять.
+    Place(Box<InstrKind>),
+    /// `x.name` без аргументов, тоже без копии. Если это не поле, то обычный вызов.
+    Member {
+        object: VarId,
+        name: Rc<str>,
+        /// Как `x.name` написано в коде, для текста `panic`.
+        path: Rc<str>,
+    },
+    /// Копия `self` структуры для лямбды. Менять её нельзя.
+    Snapshot(VarId),
     /// Меняет внешнюю переменную, результат это её новое значение.
     SetOuter(OuterVar, VarId),
     /// Новая ячейка в куче с этим значением. Её видят и функция, и лямбды.
@@ -224,7 +259,13 @@ pub enum InstrKind {
     /// Записывает константу, результат это её значение.
     SetConst(ConstId, VarId),
     Unary(UnaryOp, VarId),
-    Binary(BinaryOp, VarId, VarId),
+    Binary {
+        op: BinaryOp,
+        left: VarId,
+        right: VarId,
+        /// Справа в коде стоит целое число.
+        int: bool,
+    },
     /// Переводит значение в строку, как для вывода.
     Text(VarId),
     /// Склеивает готовые строки.
@@ -235,12 +276,14 @@ pub enum InstrKind {
     Index {
         target: VarId,
         args: Vec<VarId>,
+        written: Written,
     },
-    /// Заменяет элемент, результат это его новое значение.
+    /// Заменяет элемент или вызывает свой `[]=`. Результат никому не нужен.
     SetIndex {
         target: VarId,
+        /// Индексы, последним новое значение.
         args: Vec<VarId>,
-        value: VarId,
+        written: Written,
     },
     /// Начинает обход массива, результат это его размер. До конца обхода размер не меняется.
     Walk(VarId),
@@ -260,7 +303,7 @@ pub enum InstrKind {
     },
     /// Новый объект, у полей ещё нет значений.
     New(ClassId),
-    /// Проверяет, что у всех полей нового объекта есть значения.
+    /// Проверяет, что у всех полей нового объекта есть значения. Результат это он сам.
     Ready(VarId),
     /// Само поле объекта этого класса, мимо геттера.
     Field {
@@ -297,6 +340,19 @@ pub enum InstrKind {
     },
 }
 
+impl InstrKind {
+    /// Операция над готовыми значениями.
+    pub fn binary(op: BinaryOp, left: VarId, right: VarId) -> Self {
+        let int = false;
+        Self::Binary {
+            op,
+            left,
+            right,
+            int,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
     Neg,
@@ -321,6 +377,8 @@ pub enum BinaryOp {
     LessEq,
     Greater,
     GreaterEq,
+    /// `<=>`
+    Compare,
     /// `<<`
     Push,
 }
@@ -343,6 +401,7 @@ impl BinaryOp {
             Self::LessEq => "<=",
             Self::Greater => ">",
             Self::GreaterEq => ">=",
+            Self::Compare => "<=>",
             Self::Push => "<<",
         }
     }

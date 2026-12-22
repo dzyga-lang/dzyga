@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{BinaryOp, UnaryOp};
 
-use crate::value::{Array, Value, check_nesting};
+use crate::value::{Array, Value};
 
 pub type Outcome = Result<Value, String>;
 
@@ -22,12 +22,11 @@ pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
     }
 }
 
+/// Без своих операторов. `==` и `!=` здесь нет, они в `equal`.
 pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
-    match op {
-        BinaryOp::Eq => return equal(left, right, op, 0).map(Value::Bool),
-        BinaryOp::NotEq => return equal(left, right, op, 0).map(|same| Value::Bool(!same)),
-        BinaryOp::Push => return push(left, right),
-        _ => {}
+    let left = left.inner();
+    if op == BinaryOp::Push {
+        return push(left, right);
     }
     match (left, right) {
         (Value::Int(a), Value::Int(b)) => ints(op, *a, *b),
@@ -41,16 +40,17 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
         (Value::Str(a), Value::Str(b)) if is_order(op) => {
             Ok(Value::Bool(compare(op, Some(a.cmp(b)))))
         }
+        (Value::Str(a), Value::Str(b)) if op == BinaryOp::Compare => Ok(sign(a.cmp(b))),
         _ => Err(mismatch(op, left, right)),
     }
 }
 
-fn is_order(op: BinaryOp) -> bool {
+pub fn is_order(op: BinaryOp) -> bool {
     use BinaryOp::{Greater, GreaterEq, Less, LessEq};
     matches!(op, Less | LessEq | Greater | GreaterEq)
 }
 
-fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
+pub fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
     let (left, right) = (left.type_name(), right.type_name());
     format!("`{}` не подходит для `{left}` и `{right}`", op.text())
 }
@@ -64,35 +64,6 @@ fn push(left: &Value, right: &Value) -> Outcome {
     }
     array.items.borrow_mut().push(right.clone());
     Ok(left.clone())
-}
-
-/// `depth` это сколько массивов уже вокруг этих значений.
-fn equal(left: &Value, right: &Value, op: BinaryOp, depth: usize) -> Result<bool, String> {
-    Ok(match (left, right) {
-        (Value::Nil, Value::Nil) => true,
-        (Value::Nil, _) | (_, Value::Nil) => false,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => a == b,
-        (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => *a as f64 == *b,
-        (Value::Str(a), Value::Str(b)) | (Value::Symbol(a), Value::Symbol(b)) => a == b,
-        (Value::Array(a), Value::Array(b)) => {
-            check_nesting(depth)?;
-            let (a, b) = (a.items.borrow(), b.items.borrow());
-            if a.len() != b.len() {
-                return Ok(false);
-            }
-            for (a, b) in a.iter().zip(b.iter()) {
-                if !equal(a, b, op, depth + 1)? {
-                    return Ok(false);
-                }
-            }
-            true
-        }
-        (Value::Lambda(a), Value::Lambda(b)) => Rc::ptr_eq(a, b),
-        (Value::Object(a), Value::Object(b)) if a.class == b.class => Rc::ptr_eq(a, b),
-        _ => return Err(mismatch(op, left, right)),
-    })
 }
 
 fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
@@ -111,6 +82,7 @@ fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
         BinaryOp::WrappingAdd => Some(a.wrapping_add(b)),
         BinaryOp::WrappingSub => Some(a.wrapping_sub(b)),
         BinaryOp::WrappingMul => Some(a.wrapping_mul(b)),
+        BinaryOp::Compare => return Ok(sign(a.cmp(&b))),
         _ => return Ok(Value::Bool(compare(op, a.partial_cmp(&b)))),
     };
     result
@@ -149,6 +121,10 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
         BinaryOp::WrappingAdd | BinaryOp::WrappingSub | BinaryOp::WrappingMul => {
             return Err(mismatch(op, left, right));
         }
+        BinaryOp::Compare => {
+            // `NaN` в программе не получить.
+            return Ok(sign(a.partial_cmp(&b).unwrap_or(Ordering::Equal)));
+        }
         _ => return Ok(Value::Bool(compare(op, a.partial_cmp(&b)))),
     };
     if result.is_finite() {
@@ -158,8 +134,13 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
     }
 }
 
+/// Результат `<=>`.
+fn sign(order: Ordering) -> Value {
+    Value::Int(order as i64)
+}
+
 /// `None` бывает только у `NaN`, а его в программе не получить.
-fn compare(op: BinaryOp, order: Option<Ordering>) -> bool {
+pub fn compare(op: BinaryOp, order: Option<Ordering>) -> bool {
     order.is_some_and(|order| match op {
         BinaryOp::Less => order.is_lt(),
         BinaryOp::LessEq => order.is_le(),
@@ -229,14 +210,14 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Option<Outcome
         };
         return Some(Err(format!("у метода `{name}` {count}")));
     }
-    let edge = |item: Option<&Value>| Ok(item.cloned().unwrap_or(Value::Nil));
+    let edge = |item: Option<&Value>| item.map_or(Ok(Value::Nil), Value::copy);
     let items = array.items.borrow();
     Some(match name {
         "size" => Ok(size(&items)),
         "empty?" => Ok(Value::Bool(items.is_empty())),
         "first" => edge(items.first()),
         "last" => edge(items.last()),
-        "include?" => include(&items, &args[0]),
+        "include?" => unreachable!("`include?` выполняет `equal`"),
         "sum" => items.iter().try_fold(Value::Int(0), |sum, item| {
             binary(BinaryOp::Add, &sum, item).map_err(|reason| format!("`sum`: {reason}"))
         }),
@@ -253,15 +234,6 @@ fn size(items: &[Value]) -> Value {
     Value::Int(i64::try_from(items.len()).expect("столько элементов не поместится в память"))
 }
 
-fn include(items: &[Value], wanted: &Value) -> Outcome {
-    for item in items {
-        if equal(item, wanted, BinaryOp::Eq, 0)? {
-            return Ok(Value::Bool(true));
-        }
-    }
-    Ok(Value::Bool(false))
-}
-
 fn sorted(items: &[Value]) -> Result<Vec<Value>, String> {
     // Проверяем заранее: сортировка Rust может упасть, если порядок непоследовательный.
     if let Some((first, rest)) = items.split_first() {
@@ -269,7 +241,10 @@ fn sorted(items: &[Value]) -> Result<Vec<Value>, String> {
             binary(BinaryOp::Less, first, item)?;
         }
     }
-    let mut items = items.to_vec();
+    let mut items = items
+        .iter()
+        .map(Value::copy)
+        .collect::<Result<Vec<_>, _>>()?;
     items.sort_by(order);
     Ok(items)
 }
@@ -308,22 +283,23 @@ pub fn walked_size(array: &Array) -> Value {
     size(&array.items.borrow())
 }
 
+/// Сам элемент, без копии структуры.
 pub fn index(target: &Value, args: &[Value]) -> Outcome {
     let (array, position) = element(target, args)?;
     Ok(array.items.borrow()[position].clone())
 }
 
-pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Outcome {
+pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), String> {
     let (array, position) = element(target, args)?;
     // Старое значение освобождаем, когда массив уже свободен.
     let old = std::mem::replace(&mut array.items.borrow_mut()[position], value.clone());
     drop(old);
-    Ok(value.clone())
+    Ok(())
 }
 
 /// Массив и номер элемента, который в нём точно есть.
 fn element<'a>(target: &'a Value, args: &[Value]) -> Result<(&'a Array, usize), String> {
-    let Value::Array(array) = target else {
+    let Value::Array(array) = target.inner() else {
         let ty = target.type_name();
         return Err(format!("`[]` не подходит для `{ty}`"));
     };

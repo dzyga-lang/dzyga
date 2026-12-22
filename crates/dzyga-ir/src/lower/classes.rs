@@ -1,14 +1,18 @@
-//! Классы: описание, проверки имён, создание объекта и свои поля и методы внутри класса.
+//! Классы и структуры: описание, проверки имён, создание объекта и свои поля и методы внутри класса.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use dzyga_syntax::ast::{Arg, BlockArg, Class, Def, Expr, ExprKind, Mark, Method, Type, TypeKind};
+use dzyga_syntax::ast::{
+    Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Method, Type, TypeKind,
+};
 use dzyga_syntax::{Op, Span};
 
 use super::{
-    Builder, Context, Hint, LocalKind, Place, Signature, compound, hint, is_int, lower_def,
+    Builder, Context, Hint, Item, LocalKind, Place, Signature, hint, is_int, lower_def,
     no_field_args, written,
 };
+use crate::ir::title;
 use crate::names::SELF;
 use crate::{
     Access, ClassId, End, Field, FieldId, FuncId, Function, InstrKind, MethodParam, VarId,
@@ -17,7 +21,20 @@ use crate::{
 /// Типы, которые есть в языке сами.
 const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "Symbol", "Array"];
 
+/// Для совета: назови класс иначе.
+pub fn accusative(kind: ClassKind) -> &'static str {
+    match kind {
+        ClassKind::Class => "класс",
+        ClassKind::Struct => "структуру",
+    }
+}
+
+fn is_operator(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+}
+
 pub struct ClassInfo {
+    kind: ClassKind,
     pub name: Rc<str>,
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
@@ -37,6 +54,10 @@ struct MethodInfo {
 }
 
 impl ClassInfo {
+    fn title(&self) -> String {
+        title(self.kind, &self.name)
+    }
+
     /// Поле это или метод класса.
     pub fn has(&self, name: &str) -> bool {
         self.field(name).is_some() || self.method(name).is_some()
@@ -77,6 +98,7 @@ impl ClassInfo {
             }
         });
         crate::Class {
+            kind: self.kind,
             name: self.name.clone(),
             fields: fields.collect(),
             methods: methods.collect(),
@@ -117,11 +139,19 @@ impl Context {
     pub fn collect_class(&mut self, class: &Class, next_id: &mut FuncId) {
         let name = &class.name;
         if BUILTIN_TYPES.contains(&name.as_str()) {
-            let message = format!("`{name}` это встроенный тип, назови класс иначе");
+            let what = accusative(class.kind);
+            let message = format!("`{name}` это встроенный тип, назови {what} иначе");
             self.error(class.name_span, message);
         }
-        if self.class(name).is_some() {
-            self.error(class.name_span, format!("класс `{name}` уже есть"));
+        if let Some(known) = self.class(name) {
+            let what = match self.classes[known].kind {
+                ClassKind::Class => "класс",
+                ClassKind::Struct => "структура",
+            };
+            self.error(class.name_span, format!("{what} `{name}` уже есть"));
+        }
+        if class.kind == ClassKind::Struct {
+            self.check_struct_fields(class);
         }
         let mut take_id = || {
             *next_id += 1;
@@ -130,6 +160,7 @@ impl Context {
         let fields = class.fields.iter().map(|field| FieldInfo {
             name: field.name.as_str().into(),
             access: match field.mark {
+                None if class.kind == ClassKind::Struct => Access::ReadWrite,
                 None => Access::Read,
                 Some((Mark::Writable, _)) => Access::ReadWrite,
                 Some((Mark::Private, _)) => Access::Private,
@@ -138,6 +169,7 @@ impl Context {
             default: field.default.as_ref().map(|_| take_id()),
         });
         let mut info = ClassInfo {
+            kind: class.kind,
             name: name.as_str().into(),
             fields: fields.collect(),
             methods: Vec::new(),
@@ -145,7 +177,12 @@ impl Context {
         for method in &class.methods {
             let name = &method.def.name;
             if info.method(name).is_some() {
-                self.error(method.span, format!("метод `{name}` уже есть"));
+                let what = if is_operator(name) {
+                    "оператор"
+                } else {
+                    "метод"
+                };
+                self.error(method.span, format!("{what} `{name}` уже есть"));
             }
             self.check_method(class, method);
             info.methods.push(MethodInfo {
@@ -157,11 +194,86 @@ impl Context {
         self.classes.push(Rc::new(info));
     }
 
+    fn check_struct_fields(&mut self, class: &Class) {
+        for field in &class.fields {
+            if let Some((Mark::Writable, span)) = field.mark {
+                let message = "`writable` в `struct` не нужен: поле и так можно менять";
+                self.error(span, message);
+            }
+            if field.name == "with" {
+                let message = "`with` у структуры уже есть, назови поле иначе";
+                self.error(field.span, message);
+            }
+        }
+    }
+
+    /// Структура лежит прямо в поле, поэтому внутри самой себя она заняла бы бесконечно много
+    /// места. Обходим без рекурсии: цепочка структур в файле может быть любой длины.
+    pub fn check_nested_structs(&mut self, items: &[Item]) {
+        let structs: Vec<&Class> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Class(_, class) if class.kind == ClassKind::Struct => Some(*class),
+                _ => None,
+            })
+            .collect();
+        let numbers: HashMap<&str, usize> = structs
+            .iter()
+            .enumerate()
+            .map(|(number, class)| (class.name.as_str(), number))
+            .collect();
+        let mut seen = vec![false; structs.len()];
+        let mut around = vec![false; structs.len()];
+        for first in 0..structs.len() {
+            // Структура и номер её поля, которое смотрим следующим.
+            let mut path = vec![(first, 0)];
+            while let Some((number, next)) = path.last_mut() {
+                let number = *number;
+                if *next == 0 {
+                    if seen[number] {
+                        path.pop();
+                        continue;
+                    }
+                    around[number] = true;
+                }
+                let Some(field) = structs[number].fields.get(*next) else {
+                    seen[number] = true;
+                    around[number] = false;
+                    path.pop();
+                    continue;
+                };
+                *next += 1;
+                let Some(inner) = direct_type(&field.ty).and_then(|name| numbers.get(name)) else {
+                    continue;
+                };
+                if around[*inner] {
+                    let message = format!(
+                        "структура `{}` получается внутри самой себя. Сделай её `class` или \
+                         положи в массив",
+                        structs[*inner].name
+                    );
+                    self.error(field.ty.span, message);
+                } else {
+                    path.push((*inner, 0));
+                }
+            }
+        }
+    }
+
     fn check_method(&mut self, class: &Class, method: &Method) {
         let def = &method.def;
         let field = |name: &str| class.fields.iter().find(|field| field.name == name);
-        if def.name == "new" {
-            self.error(method.span, "`new` у класса уже есть, он создаётся сам");
+        if is_operator(&def.name) {
+            self.check_operator(method);
+        } else if def.name == "new" {
+            let message = match class.kind {
+                ClassKind::Class => "`new` у класса уже есть, он создаётся сам",
+                ClassKind::Struct => "`new` у структуры уже есть, он создаётся сам",
+            };
+            self.error(method.span, message);
+        } else if def.name == "with" && class.kind == ClassKind::Struct {
+            let message = "`with` у структуры уже есть, он создаётся сам";
+            self.error(method.span, message);
         } else if let Some(name) = def.name.strip_suffix('=') {
             self.check_setter(name, def, method.span);
             let Some(field) = field(name) else {
@@ -169,6 +281,7 @@ impl Context {
             };
             if let Some((Mark::Writable, span)) = field.mark
                 && !method.private
+                && class.kind == ClassKind::Class
             {
                 let message = format!(
                     "у поля `{name}` есть открытый сеттер, поэтому `writable` здесь не нужен"
@@ -206,11 +319,60 @@ impl Context {
         }
     }
 
-    fn check_to_s(&mut self, method: &Method) {
-        let is_string = |ty: &Type| match &ty.kind {
-            TypeKind::Named { path, args } => args.is_empty() && *path == ["String"],
-            _ => false,
+    fn check_operator(&mut self, method: &Method) {
+        let def = &method.def;
+        let name = def.name.as_str();
+        if method.private {
+            let message = format!("оператор `{name}` не может быть `private`");
+            self.error(method.span, message);
+        }
+        for param in &def.params {
+            if param.block {
+                self.error(param.span, "у оператора не бывает блока");
+            } else if let Some(default) = &param.default {
+                let message = "у параметра оператора не бывает значения по умолчанию";
+                self.error(default.span, message);
+            }
+        }
+        let count = def.params.len();
+        let problem = match name {
+            "[]" if count == 0 => Some("у `[]` нужен хотя бы один параметр".into()),
+            "[]=" if count < 2 => {
+                Some("у `[]=` не меньше двух параметров: индекс и новое значение".into())
+            }
+            "[]" | "[]=" => None,
+            _ if count != 1 => Some(format!(
+                "у оператора `{name}` должен быть один параметр: `def {name}(other : Тип)`"
+            )),
+            _ => None,
         };
+        if let Some(message) = problem {
+            self.error(method.span, message);
+        }
+        let need = match name {
+            "==" => Some("Bool"),
+            "<=>" => Some("Int"),
+            _ => None,
+        };
+        match (&def.result, need) {
+            (Some(ty), _) if name == "[]=" => self.error(ty.span, "у `[]=` нет типа результата"),
+            (Some(ty), Some(need)) if !is_named(ty, need) => {
+                let message = format!("`{name}` возвращает `{need}`, напиши `: {need}`");
+                self.error(ty.span, message);
+            }
+            (None, Some(need)) => {
+                let message = format!("у `{name}` нужен тип результата, напиши `: {need}`");
+                self.error(method.span, message);
+            }
+            (None, None) if !["<<", "[]="].contains(&name) => {
+                let message = format!("у `{name}` нужен тип результата: `def {name}(...) : Тип`");
+                self.error(method.span, message);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_to_s(&mut self, method: &Method) {
         let def = &method.def;
         if method.private {
             self.error(
@@ -222,13 +384,32 @@ impl Context {
             self.error(method.span, "у `to_s` нет параметров");
         }
         match &def.result {
-            Some(ty) if is_string(ty) => {}
+            Some(ty) if is_named(ty, "String") => {}
             Some(ty) => self.error(ty.span, "`to_s` возвращает строку, напиши `: String`"),
             None => {
                 let message = "у `to_s` нужен тип результата: `def to_s : String`";
                 self.error(method.span, message);
             }
         }
+    }
+}
+
+fn is_named(ty: &Type, name: &str) -> bool {
+    match &ty.kind {
+        TypeKind::Named { path, args } => args.is_empty() && *path == [name],
+        _ => false,
+    }
+}
+
+/// Имя типа, значение которого лежит прямо в поле. Массив и лямбда держат его отдельно.
+fn direct_type(ty: &Type) -> Option<&str> {
+    match &ty.kind {
+        TypeKind::Named { path, args } if args.is_empty() => match path.as_slice() {
+            [name] => Some(name),
+            _ => None,
+        },
+        TypeKind::Optional(ty) => direct_type(ty),
+        _ => None,
     }
 }
 
@@ -256,6 +437,20 @@ impl Builder<'_> {
         self.cx.classes[self.class?].method(name).cloned()
     }
 
+    pub fn in_struct(&self) -> bool {
+        let class = self.class.map(|id| &self.cx.classes[id]);
+        class.is_some_and(|class| class.kind == ClassKind::Struct)
+    }
+
+    pub fn not_a_value(&self, name: &str) -> String {
+        let class = self.cx.class(name).map(|id| self.cx.classes[id].kind);
+        let (what, create) = match class {
+            Some(ClassKind::Struct) => ("структура", "Новую"),
+            _ => ("класс", "Объект"),
+        };
+        format!("`{name}` это {what}, а не значение. {create} создают так: `{name}.new(...)`")
+    }
+
     /// Можно ли здесь писать `self`.
     pub fn has_self(&self) -> bool {
         self.class.is_some() && self.default_of.is_none()
@@ -263,7 +458,11 @@ impl Builder<'_> {
 
     pub fn self_value(&mut self, span: Span) -> VarId {
         if self.has_self() {
-            return self.object(span);
+            let object = self.object(span);
+            if self.in_struct() {
+                return self.emit(InstrKind::Copy(object), span);
+            }
+            return object;
         }
         let message = if self.class.is_some() {
             "в значении поля `self` нет: объект ещё не готов"
@@ -274,8 +473,8 @@ impl Builder<'_> {
         self.emit(InstrKind::Nil, span)
     }
 
-    /// Объект, в классе которого написан код. Он не меняется, поэтому копия не нужна.
-    fn object(&mut self, span: Span) -> VarId {
+    /// Объект, в классе которого написан код. В структуре это место, где она лежит.
+    pub fn object(&mut self, span: Span) -> VarId {
         let (level, id, cell) = match self.local(SELF) {
             Some((level, LocalKind::Var { id, cell, .. })) => (level, *id, *cell),
             _ => unreachable!("внутри класса `self` есть всегда"),
@@ -283,7 +482,10 @@ impl Builder<'_> {
         if level == 0 && !cell {
             return id;
         }
-        let read = self.read(level, id, cell, span);
+        let mut read = self.read(level, id, cell, span);
+        if self.in_struct() {
+            read = InstrKind::Place(Box::new(read));
+        }
         self.emit(read, span)
     }
 
@@ -300,14 +502,30 @@ impl Builder<'_> {
         }
     }
 
-    pub fn read_field(&mut self, field: &OwnField, span: Span) -> VarId {
+    /// Инструкция, которая читает своё поле.
+    pub fn field(&mut self, field: &OwnField, span: Span) -> InstrKind {
         self.check_field(field, span);
-        let read = InstrKind::Field {
+        InstrKind::Field {
             object: self.object(span),
             class: field.class,
             field: field.id,
-        };
+        }
+    }
+
+    pub fn read_field(&mut self, field: &OwnField, span: Span) -> VarId {
+        let read = self.field(field, span);
         self.emit(read, span)
+    }
+
+    /// В лямбде `self` структуры это копия: запись в её поле пропала бы.
+    fn check_snapshot(&mut self, field: &OwnField, span: Span) {
+        if self.in_struct() && matches!(self.place, Place::Lambda(_)) {
+            let message = format!(
+                "поле `{}` в лямбде менять нельзя: лямбда видит копию структуры",
+                field.name
+            );
+            self.cx.error(span, message);
+        }
     }
 
     /// `count = 5` и `count += 1`, где `count` это поле.
@@ -319,6 +537,7 @@ impl Builder<'_> {
         value: &Expr,
         span: Span,
     ) -> VarId {
+        self.check_snapshot(field, place);
         let value = if op == Op::Assign {
             self.check_field(field, place);
             self.value_as(value, &field.hint)
@@ -340,12 +559,6 @@ impl Builder<'_> {
         self.emit(write, span);
     }
 
-    /// Новое значение для `+=` и других составных присваиваний.
-    fn combine(&mut self, op: Op, old: VarId, value: &Expr, span: Span) -> VarId {
-        let value = self.value(value);
-        self.emit(InstrKind::Binary(compound(op), old, value), span)
-    }
-
     /// `x.name = 5` и `x.name += 1`. Значение это то, что написано справа, а не то, что
     /// записал сеттер.
     pub fn assign_name(
@@ -360,7 +573,14 @@ impl Builder<'_> {
         if matches!(object.kind, ExprKind::SelfRef) && self.has_self() {
             return self.assign_self(name, place, op, value, span);
         }
-        let object = self.value(object);
+        if let ExprKind::Const(constant) = &object.kind
+            && self.cx.constant(constant).is_some()
+        {
+            let message = format!("константу `{constant}` менять нельзя, её поля тоже");
+            self.cx.error(place, message);
+            return self.value(value);
+        }
+        let object = self.place(object);
         let int = op == Op::Assign && is_int(value);
         let value = if op == Op::Assign {
             self.value(value)
@@ -391,9 +611,12 @@ impl Builder<'_> {
         let setter = class.setter(name);
         let field = self.own_field(name);
         if setter.is_none() && field.is_none() {
-            let message = format!("у класса `{}` нет поля или сеттера `{name}`", class.name);
+            let message = format!("у {} нет поля или сеттера `{name}`", class.title());
             self.cx.error(place, message);
             return self.value(value);
+        }
+        if let (None, Some(field)) = (setter, &field) {
+            self.check_snapshot(field, place);
         }
         let value = if op == Op::Assign {
             let hint = match (setter, &field) {
@@ -447,17 +670,50 @@ impl Builder<'_> {
             let object = self.object(span);
             return self.emit(InstrKind::Text(object), span);
         }
+        if name == "with" && self.in_struct() {
+            return self.self_with(args, block, span);
+        }
         let message = if field.is_some() {
             no_field_args(name)
         } else if name == "to_s" {
             "у `to_s` нет аргументов и блока".to_string()
         } else {
             let class = self.own_class().expect("`self` есть только в классе");
-            format!("у класса `{}` нет поля или метода `{name}`", class.name)
+            format!("у {} нет поля или метода `{name}`", class.title())
         };
         self.cx.error(span, message);
         self.check_rest(name, args, block);
         self.emit(InstrKind::Nil, span)
+    }
+
+    /// `self.with(x: 5)`: имена полей проверяем до запуска.
+    fn self_with(&mut self, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
+        let class = self.own_class().expect("`self` есть только в классе");
+        let receiver = self.object(span);
+        let mut values = Vec::new();
+        for arg in args {
+            let field = arg.name.as_ref().and_then(|name| class.field(name));
+            let hint = field.map(|id| class.fields[id].hint.clone());
+            values.push(self.value_as(&arg.value, &hint.unwrap_or_default()));
+            let problem = match (&arg.name, field) {
+                (None, _) => "в `with` нужно имя поля: `имя: значение`".into(),
+                (Some(name), None) => format!("у {} нет поля `{name}`", class.title()),
+                (Some(_), Some(_)) => continue,
+            };
+            self.cx.error(arg.value.span, problem);
+        }
+        if let Some(block) = block {
+            self.method_block("with", Some(block));
+            self.no_block("with", block);
+        }
+        let call = InstrKind::Method {
+            receiver,
+            name: "with".into(),
+            args: values,
+            written: written(args),
+            block: None,
+        };
+        self.emit(call, span)
     }
 
     /// Ищет ошибки в аргументах вызова, который уже не получился.
@@ -503,7 +759,7 @@ impl Builder<'_> {
     ) -> VarId {
         let class = self.cx.classes[id].clone();
         if name != "new" {
-            let message = format!("у класса `{}` нет метода `{name}`", class.name);
+            let message = format!("у {} нет метода `{name}`", class.title());
             self.cx.error(span, message);
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
@@ -517,7 +773,7 @@ impl Builder<'_> {
             let value = self.value_as(&arg.value, &hint.unwrap_or_default());
             let problem = match (&arg.name, field) {
                 (None, _) => format!("в `{new}` нужно имя поля: `имя: значение`"),
-                (Some(name), None) => format!("у класса `{}` нет поля `{name}`", class.name),
+                (Some(name), None) => format!("у {} нет поля `{name}`", class.title()),
                 (Some(name), Some(id)) => {
                     let field = &class.fields[id];
                     if field.access != Access::Private || field.default.is_none() {
@@ -571,7 +827,6 @@ impl Builder<'_> {
                 self.emit(write, span);
             }
         }
-        self.emit(InstrKind::Ready(object), span);
-        object
+        self.emit(InstrKind::Ready(object), span)
     }
 }

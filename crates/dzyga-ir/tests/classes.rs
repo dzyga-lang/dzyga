@@ -398,8 +398,8 @@ b0:
   %1 = call Counter.@count(%0)
   %2 = %0.@count = %1
   %3 = ready %0
-  c.4 = %0
-  %5 = c.4
+  c.4 = %3
+  %5 = place c.4
   %6 = 2
   %7 = %5.add(%6) int 0 label by
   %8 = nil

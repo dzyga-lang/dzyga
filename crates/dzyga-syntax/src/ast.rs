@@ -144,13 +144,22 @@ pub struct CodeBlock {
     pub span: Span,
 }
 
+/// Класс или структура.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
+    pub kind: ClassKind,
     pub name: String,
     pub name_span: Span,
     /// По порядку в файле, имена не повторяются.
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
+}
+
+/// Каким словом описан тип.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassKind {
+    Class,
+    Struct,
 }
 
 /// `private name : String = ""`
@@ -181,7 +190,7 @@ pub struct Method {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Def {
-    /// У сеттера вместе с `=`: `email=`.
+    /// У сеттера вместе с `=`: `email=`. У оператора это сам оператор: `+`, `[]=`.
     pub name: String,
     pub params: Vec<Param>,
     pub result: Option<Type>,

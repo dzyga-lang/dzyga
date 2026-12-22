@@ -32,7 +32,7 @@ fn map() -> Function {
     let walk = code.walk();
     let result = code.emit(START, InstrKind::Array(Vec::new()));
     let value = code.call_block(walk.pass, vec![walk.item]);
-    let push = InstrKind::Binary(BinaryOp::Push, result, value);
+    let push = InstrKind::binary(BinaryOp::Push, result, value);
     code.emit(walk.pass, push);
     code.end(walk.pass, End::Jump(walk.step));
     code.end(walk.after, End::Return(result));
@@ -44,14 +44,16 @@ fn select() -> Function {
     let walk = code.walk();
     let result = code.emit(START, InstrKind::Array(Vec::new()));
     let keep = code.block();
-    let condition = code.call_block(walk.pass, vec![walk.item]);
+    // Блок получает свою копию: в результат идёт сам элемент, что бы блок с ней ни сделал.
+    let copy = code.emit(walk.pass, InstrKind::Copy(walk.item));
+    let condition = code.call_block(walk.pass, vec![copy]);
     let choice = End::Branch {
         condition,
         yes: keep,
         no: walk.step,
     };
     code.end(walk.pass, choice);
-    let push = InstrKind::Binary(BinaryOp::Push, result, walk.item);
+    let push = InstrKind::binary(BinaryOp::Push, result, walk.item);
     code.emit(keep, push);
     code.end(keep, End::Jump(walk.step));
     code.end(walk.after, End::Return(result));
@@ -109,7 +111,7 @@ impl Code {
         let one = self.emit(START, InstrKind::Int(1));
         self.end(START, End::Jump(check));
 
-        let condition = self.emit(check, InstrKind::Binary(BinaryOp::Less, index, size));
+        let condition = self.emit(check, InstrKind::binary(BinaryOp::Less, index, size));
         let more = End::Branch {
             condition,
             yes: pass,
@@ -123,9 +125,10 @@ impl Code {
             InstrKind::Index {
                 target: array,
                 args,
+                written: Written::default(),
             },
         );
-        let next = InstrKind::Binary(BinaryOp::Add, index, one);
+        let next = InstrKind::binary(BinaryOp::Add, index, one);
         self.emit_to(step, index, next);
         self.end(step, End::Jump(check));
         self.emit(after, InstrKind::EndWalk);

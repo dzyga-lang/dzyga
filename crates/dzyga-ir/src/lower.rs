@@ -17,7 +17,7 @@ use crate::{
     BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, FieldId, FuncId, Function, Instr,
     InstrKind, OuterVar, Program, Ty, UnaryOp, Var, VarId, Written,
 };
-use classes::{ClassInfo, lower_class};
+use classes::{ClassInfo, accusative, lower_class};
 
 const BUILTINS: &[&str] = &["puts", "panic", "loop"];
 /// Встроенные функции следующих этапов.
@@ -218,10 +218,12 @@ impl Context {
             if let Item::Class(_, class) = item
                 && self.constant(&class.name).is_some()
             {
-                let message = format!("`{}` это уже константа, назови класс иначе", class.name);
+                let what = accusative(class.kind);
+                let message = format!("`{}` это уже константа, назови {what} иначе", class.name);
                 self.error(class.name_span, message);
             }
         }
+        self.check_nested_structs(&items);
         self.first_block = next_id;
         items
     }
@@ -543,7 +545,7 @@ impl<'a> Builder<'a> {
             let cell = self.cell(level, var, span);
             self.emit(InstrKind::Store { cell, value }, span);
         } else if level == 0 {
-            self.emit_to(var, InstrKind::Copy(value), span);
+            self.emit_to(var, InstrKind::Move(value), span);
         } else {
             self.emit(InstrKind::SetOuter(OuterVar { level, var }, value), span);
         }
@@ -590,6 +592,14 @@ impl<'a> Builder<'a> {
             }
             // Функции и классы уже собраны.
             ExprKind::Def(_) | ExprKind::Class(_) => {}
+            ExprKind::Assign {
+                target,
+                ty,
+                op,
+                value,
+            } => {
+                self.assign(target, ty.as_ref(), *op, value, expr.span);
+            }
             _ => {
                 self.value(expr);
             }
@@ -663,7 +673,7 @@ impl<'a> Builder<'a> {
             return self.body(body);
         };
         let value = self.scoped(|b| b.tail(body, hint, span));
-        self.emit_to(result, InstrKind::Copy(value), span);
+        self.emit_to(result, InstrKind::Move(value), span);
     }
 
     fn while_loop(&mut self, condition: &Expr, body: &Body) {
@@ -715,7 +725,7 @@ impl<'a> Builder<'a> {
         }
 
         // Счётчик отдельно от переменной цикла: её в теле можно менять.
-        let counter = self.emit(InstrKind::Copy(first), items.span);
+        let counter = self.emit(InstrKind::Move(first), items.span);
         let check = self.block();
         let pass = self.block();
         let step = self.block();
@@ -729,7 +739,7 @@ impl<'a> Builder<'a> {
             } else {
                 BinaryOp::LessEq
             };
-            let more = self.emit(InstrKind::Binary(op, counter, last), items.span);
+            let more = self.emit(InstrKind::binary(op, counter, last), items.span);
             self.branch(more, pass, after);
         } else {
             self.end(End::Jump(pass));
@@ -742,6 +752,7 @@ impl<'a> Builder<'a> {
                 Some(target) => InstrKind::Index {
                     target,
                     args: vec![counter],
+                    written: Written::default(),
                 },
                 None => InstrKind::Copy(counter),
             };
@@ -754,13 +765,13 @@ impl<'a> Builder<'a> {
         self.f.current = step;
         if let (Some(last), false) = (last, exclusive) {
             // Конец может быть самым большим `Int`, поэтому сначала сравниваем.
-            let done = self.emit(InstrKind::Binary(BinaryOp::Eq, counter, last), items.span);
+            let done = self.emit(InstrKind::binary(BinaryOp::Eq, counter, last), items.span);
             let more = self.block();
             self.branch(done, after, more);
             self.f.current = more;
         }
         let one = self.emit(InstrKind::Int(1), items.span);
-        let next = InstrKind::Binary(BinaryOp::Add, counter, one);
+        let next = InstrKind::binary(BinaryOp::Add, counter, one);
         self.emit_to(counter, next, items.span);
         self.end(End::Jump(check));
         self.f.current = after;
@@ -802,6 +813,7 @@ impl<'a> Builder<'a> {
         });
     }
 
+    /// Результат лежит и в самом месте, поэтому как значение его берут через копию.
     fn assign(
         &mut self,
         target: &Expr,
@@ -869,7 +881,7 @@ impl<'a> Builder<'a> {
                 self.assigned.push(name.clone());
                 let value = self.value_as(value, &hint);
                 self.assigned.pop();
-                self.declare(name, hint, InstrKind::Copy(value), span);
+                self.declare(name, hint, InstrKind::Move(value), span);
                 return value;
             };
             let value = self.value_as(value, &hint);
@@ -884,8 +896,7 @@ impl<'a> Builder<'a> {
         };
         let old = self.read(level, var, cell, target.span);
         let old = self.emit(old, target.span);
-        let value = self.value(value);
-        let new = self.emit(InstrKind::Binary(compound(op), old, value), span);
+        let new = self.combine(op, old, value, span);
         self.write(level, var, cell, new, span);
         new
     }
@@ -900,25 +911,45 @@ impl<'a> Builder<'a> {
         value: &Expr,
         span: Span,
     ) -> VarId {
-        let target = self.value(array);
-        let args: Vec<VarId> = args.iter().map(|arg| self.value(arg)).collect();
+        let target = self.place(array);
+        let mut written = indexes(args);
+        let mut args: Vec<VarId> = args.iter().map(|arg| self.value(arg)).collect();
         let value = if op == Op::Assign {
+            if is_int(value) {
+                written.ints.push(args.len());
+            }
             self.value(value)
         } else {
             let read = InstrKind::Index {
                 target,
                 args: args.clone(),
+                written: written.clone(),
             };
             let old = self.emit(read, place);
-            let value = self.value(value);
-            self.emit(InstrKind::Binary(compound(op), old, value), span)
+            self.combine(op, old, value, span)
         };
+        args.push(value);
         let write = InstrKind::SetIndex {
             target,
             args,
-            value,
+            written,
         };
-        self.emit(write, place)
+        self.emit(write, place);
+        value
+    }
+
+    /// Новое значение для `+=` и других составных присваиваний.
+    fn combine(&mut self, op: Op, left: VarId, value: &Expr, span: Span) -> VarId {
+        let int = is_int(value);
+        let right = self.value(value);
+        let op = compound(op);
+        let binary = InstrKind::Binary {
+            op,
+            left,
+            right,
+            int,
+        };
+        self.emit(binary, span)
     }
 
     // Выражения
@@ -958,10 +989,7 @@ impl<'a> Builder<'a> {
             ExprKind::Const(name) => match self.cx.constant(name) {
                 Some(id) => InstrKind::Const(id),
                 None if self.cx.class(name).is_some() => {
-                    let message = format!(
-                        "`{name}` это класс, а не значение. Объект создают так: `{name}.new(...)`"
-                    );
-                    self.cx.error(span, message);
+                    self.cx.error(span, self.not_a_value(name));
                     InstrKind::Nil
                 }
                 None => {
@@ -1004,7 +1032,7 @@ impl<'a> Builder<'a> {
                     return self.call_value(receiver, args, block.as_ref(), span);
                 }
                 InstrKind::Method {
-                    receiver: self.value(receiver),
+                    receiver: self.place(receiver),
                     args: args.iter().map(|arg| self.value(&arg.value)).collect(),
                     name: name.as_str().into(),
                     written: written(args),
@@ -1024,7 +1052,7 @@ impl<'a> Builder<'a> {
                 ty,
                 op,
                 value,
-            } => return self.assign(target, ty.as_ref(), *op, value, span),
+            } => InstrKind::Copy(self.assign(target, ty.as_ref(), *op, value, span)),
             ExprKind::While { .. }
             | ExprKind::For { .. }
             | ExprKind::Return(_)
@@ -1045,10 +1073,7 @@ impl<'a> Builder<'a> {
                 InstrKind::Array(items.collect())
             }
             ExprKind::Path { .. } => self.unsupported(span, "`::`"),
-            ExprKind::Index { target, args } => InstrKind::Index {
-                target: self.value(target),
-                args: args.iter().map(|arg| self.value(arg)).collect(),
-            },
+            ExprKind::Index { target, args } => self.index(target, args),
             ExprKind::Range { .. } => self.unsupported(span, "диапазоны вне `for`"),
             ExprKind::Try(value) => {
                 let calls = self.cx.block_calls;
@@ -1069,6 +1094,67 @@ impl<'a> Builder<'a> {
             ExprKind::Rescue { .. } => self.unsupported(span, "`rescue`"),
         };
         self.emit(kind, span)
+    }
+
+    fn index(&mut self, target: &Expr, args: &[Expr]) -> InstrKind {
+        InstrKind::Index {
+            target: self.place(target),
+            args: args.iter().map(|arg| self.value(arg)).collect(),
+            written: indexes(args),
+        }
+    }
+
+    /// То, что стоит перед точкой, `[ ]` или `<<`. Структуру здесь не копируем: её могут
+    /// менять прямо на месте. Результат вызова и других выражений это уже копия.
+    fn place(&mut self, expr: &Expr) -> VarId {
+        let span = expr.span;
+        let read = match &expr.kind {
+            ExprKind::SelfRef if self.has_self() => return self.object(span),
+            ExprKind::Local(name) => match self.local(name) {
+                Some((level, LocalKind::Var { id, cell, .. })) => {
+                    let (id, cell) = (*id, *cell);
+                    self.read(level, id, cell, span)
+                }
+                _ => return self.value(expr),
+            },
+            ExprKind::Const(name) => match self.cx.constant(name) {
+                Some(id) => InstrKind::Const(id),
+                None => return self.value(expr),
+            },
+            ExprKind::Name(name) => match self.own_field(name) {
+                Some(field) => self.field(&field, span),
+                None => return self.value(expr),
+            },
+            ExprKind::Index { target, args } => self.index(target, args),
+            ExprKind::Call {
+                receiver: Some(receiver),
+                safe: false,
+                name,
+                args,
+                block: None,
+            } if args.is_empty() && self.may_be_field(receiver, name) => {
+                let object = self.place(receiver);
+                let member = InstrKind::Member {
+                    object,
+                    name: name.as_str().into(),
+                    path: path(expr).into(),
+                };
+                return self.emit(member, span);
+            }
+            _ => return self.value(expr),
+        };
+        self.emit(InstrKind::Place(Box::new(read)), span)
+    }
+
+    /// Может ли `receiver.name` быть полем. Остальное проверяет обычный вызов.
+    fn may_be_field(&self, receiver: &Expr, name: &str) -> bool {
+        match &receiver.kind {
+            ExprKind::SelfRef => {
+                self.has_self() && self.own_method(name).is_none() && self.own_field(name).is_some()
+            }
+            ExprKind::Const(constant) => self.cx.constant(constant).is_some(),
+            _ => name != "call",
+        }
     }
 
     fn unsupported(&mut self, span: Span, what: &str) -> InstrKind {
@@ -1126,15 +1212,27 @@ impl<'a> Builder<'a> {
             Op::LessEq => BinaryOp::LessEq,
             Op::Greater => BinaryOp::Greater,
             Op::GreaterEq => BinaryOp::GreaterEq,
+            Op::Compare => BinaryOp::Compare,
             Op::Shl => BinaryOp::Push,
             _ => {
                 let kind = self.unsupported(span, &format!("`{}`", op.text()));
                 return self.emit(kind, span);
             }
         };
-        let left = self.value(left);
+        let int = is_int(right);
+        let left = if op == BinaryOp::Push {
+            self.place(left)
+        } else {
+            self.value(left)
+        };
         let right = self.value(right);
-        self.emit(InstrKind::Binary(op, left, right), span)
+        let binary = InstrKind::Binary {
+            op,
+            left,
+            right,
+            int,
+        };
+        self.emit(binary, span)
     }
 
     /// `&&` и `||`: правую часть вычисляем, только если она нужна.
@@ -1313,7 +1411,7 @@ impl<'a> Builder<'a> {
             owner = name;
             ty = field.hint.lambda;
         }
-        let receiver = self.value(receiver);
+        let receiver = self.place(receiver);
         let args_ready = match &ty {
             Some(ty) => self.typed_args(&format!("лямбды `{owner}`"), owner, Some(ty), args, span),
             None => args.iter().map(|arg| self.value(&arg.value)).collect(),
@@ -1494,7 +1592,14 @@ impl<'a> Builder<'a> {
             let kind = match kind {
                 LocalKind::Var { id, hint, .. } => {
                     let (id, hint) = (*id, hint.clone());
-                    cells.push(self.cell(level, id, span));
+                    // Лямбда живёт дольше метода, а структура может исчезнуть или измениться.
+                    cells.push(if name == SELF && self.in_struct() {
+                        let object = self.object(span);
+                        let copy = self.emit(InstrKind::Snapshot(object), span);
+                        self.emit(InstrKind::NewCell(copy), span)
+                    } else {
+                        self.cell(level, id, span)
+                    });
                     code.vars.push(Var {
                         name: Some(name.clone()),
                         ty: Ty::Dynamic,
@@ -1683,6 +1788,31 @@ fn is_int(expr: &Expr) -> bool {
 
 fn no_field_args(name: &str) -> String {
     format!("`{name}` это поле, аргументов и блока у него нет")
+}
+
+/// Как место написано в коде. Сложные части не повторяем.
+fn path(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Local(name) | ExprKind::Name(name) | ExprKind::Const(name) => name.clone(),
+        ExprKind::SelfRef => "self".into(),
+        ExprKind::Call {
+            receiver: Some(receiver),
+            name,
+            args,
+            block: None,
+            ..
+        } if args.is_empty() => format!("{}.{name}", path(receiver)),
+        ExprKind::Index { target, .. } => format!("{}[...]", path(target)),
+        _ => "...".into(),
+    }
+}
+
+fn indexes(args: &[Expr]) -> Written {
+    let ints = (0..args.len()).filter(|i| is_int(&args[*i]));
+    Written {
+        ints: ints.collect(),
+        labels: Vec::new(),
+    }
 }
 
 fn written(args: &[Arg]) -> Written {

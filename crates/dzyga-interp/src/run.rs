@@ -4,9 +4,10 @@ use std::rc::Rc;
 use dzyga_ir::{BlockId, BlockSource, ClassId, End, FuncId, InstrKind, Program, VarId, Written};
 use dzyga_syntax::Error;
 
+use crate::equal;
 use crate::ops;
-use crate::steps::{Steps, call_method, set_name, text};
-use crate::value::{Lambda, Object, Value, Walk};
+use crate::steps::{Steps, binary, call_method, index, member, set_index, set_name, text};
+use crate::value::{Lambda, Lock, Object, Value, Walk};
 
 /// Сколько вызовов может быть друг в друге.
 const MAX_CALLS: usize = 10_000;
@@ -223,17 +224,19 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
 
         let frame = &frames[top];
         let vars = &frame.vars;
-        let value = match &instr.kind {
+        let (kind, place) = as_read(&instr.kind);
+        let value = match kind {
             InstrKind::Nil => Ok(Value::Nil),
             InstrKind::Bool(value) => Ok(Value::Bool(*value)),
             InstrKind::Int(value) => Ok(Value::Int(*value)),
             InstrKind::Float(value) => Ok(Value::Float(*value)),
             InstrKind::Symbol(name) => Ok(Value::Symbol(name.clone())),
             InstrKind::Str(text) => Ok(Value::Str(text.clone())),
-            InstrKind::Copy(from) => Ok(vars[*from].clone()),
+            InstrKind::Copy(from) => read(vars[*from].clone(), place, None),
+            InstrKind::Move(from) => Ok(vars[*from].clone()),
             InstrKind::Outer(from) => {
                 let owner = home(&frames, top, from.level);
-                Ok(frames[owner].vars[from.var].clone())
+                read(frames[owner].vars[from.var].clone(), place, None)
             }
             InstrKind::SetOuter(to, value) => {
                 let value = vars[*value].clone();
@@ -242,7 +245,7 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 Ok(value)
             }
             InstrKind::NewCell(value) => Ok(Value::cell(vars[*value].clone())),
-            InstrKind::Load(cell) => Ok(vars[*cell].as_cell().get()),
+            InstrKind::Load(cell) => read(vars[*cell].as_cell().get(), place, None),
             InstrKind::Store { cell, value } => {
                 let value = vars[*value].clone();
                 vars[*cell].as_cell().set(value.clone());
@@ -252,10 +255,16 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 let (func, cells) = (*func, frame.all(cells));
                 Ok(Value::Lambda(Rc::new(Lambda { func, cells })))
             }
-            InstrKind::Const(id) => constants[*id].clone().ok_or_else(|| {
-                let name = &program.constants[*id];
-                format!("константа `{name}` ещё не получила значение")
-            }),
+            InstrKind::Snapshot(value) => {
+                vars[*value].copy().map(|copy| copy.at(Some(Lock::Lambda)))
+            }
+            InstrKind::Const(id) => match &constants[*id] {
+                Some(value) => read(value.clone(), place, Some(Lock::Constant(*id))),
+                None => {
+                    let name = &program.constants[*id];
+                    Err(format!("константа `{name}` ещё не получила значение"))
+                }
+            },
             InstrKind::SetConst(id, value) => match vars[*value].object_inside() {
                 None => {
                     constants[*id] = Some(vars[*value].clone());
@@ -269,19 +278,12 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 }
             },
             InstrKind::Unary(op, value) => ops::unary(*op, &vars[*value]),
-            InstrKind::Binary(op, left, right) => ops::binary(*op, &vars[*left], &vars[*right]),
             InstrKind::Concat(parts) => {
                 let text: String = parts.iter().map(|id| vars[*id].as_str()).collect();
                 Ok(Value::Str(text.into()))
             }
             InstrKind::Bound(value) => ops::bound(&vars[*value]),
             InstrKind::Array(items) => Ok(Value::array(frame.all(items))),
-            InstrKind::Index { target, args } => ops::index(&vars[*target], &frame.all(args)),
-            InstrKind::SetIndex {
-                target,
-                args,
-                value,
-            } => ops::set_index(&vars[*target], &frame.all(args), &vars[*value]),
             InstrKind::Walk(array) => match ops::walked(&vars[*array]) {
                 Ok(array) => {
                     let (walk, size) = (Walk::new(array), ops::walked_size(array));
@@ -295,13 +297,19 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 Ok(Value::Nil)
             }
             InstrKind::New(class) => {
-                let object = Object::new(program, *class);
-                Ok(Value::Object(Rc::new(object)))
+                let object = Rc::new(Object::new(program, *class));
+                Ok(if program.classes[*class].is_struct() {
+                    // Пока `new` не закончился, структуру меняют на месте, в том числе сеттеры.
+                    Value::Struct(object).at(None)
+                } else {
+                    Value::Object(object)
+                })
             }
             InstrKind::Ready(object) => {
-                let object = vars[*object].as_object();
+                let value = vars[*object].inner();
+                let object = value.as_object();
                 match object.missing() {
-                    None => Ok(Value::Nil),
+                    None => Ok(value.clone()),
                     Some(field) => {
                         let class = &program.classes[object.class];
                         let (name, class) = (&class.fields[field].name, &class.name);
@@ -312,7 +320,9 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 }
             }
             InstrKind::Field { object, field, .. } => {
-                vars[*object].as_object().get(*field, program)
+                let object = &vars[*object];
+                let value = object.as_object().get(*field, program);
+                value.and_then(|value| read(value, place, object.lock()))
             }
             InstrKind::SetField {
                 object,
@@ -321,25 +331,36 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 ..
             } => {
                 let value = vars[*value].clone();
-                vars[*object].as_object().set(*field, value.clone());
-                Ok(value)
+                let (place, object) = (&vars[*object], vars[*object].as_object());
+                match place.lock() {
+                    Some(lock) => Err(lock.message(program, object.class, *field)),
+                    None => {
+                        object.set(*field, value.clone());
+                        Ok(value)
+                    }
+                }
             }
             InstrKind::Puts(text) => {
                 writeln!(out, "{}", text.map_or("", |id| vars[id].as_str()))?;
                 Ok(Value::Nil)
             }
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
-            InstrKind::Text(_) | InstrKind::SetName { .. } | InstrKind::Method { .. } => {
-                match call(program, &frames, &instr.kind) {
-                    Ok(Called::Value(value)) => Ok(value),
-                    Ok(Called::Frame(mut called)) => {
-                        called.target = instr.target;
-                        push(program, &mut frames, *called)?;
-                        continue;
-                    }
-                    Err(reason) => Err(reason),
+            InstrKind::Place(_) => unreachable!("внутри `Place` обычное чтение"),
+            InstrKind::Text(_)
+            | InstrKind::Binary { .. }
+            | InstrKind::Index { .. }
+            | InstrKind::SetIndex { .. }
+            | InstrKind::SetName { .. }
+            | InstrKind::Member { .. }
+            | InstrKind::Method { .. } => match call(program, &frames, kind, place) {
+                Ok(Called::Value(value)) => Ok(value),
+                Ok(Called::Frame(mut called)) => {
+                    called.target = instr.target;
+                    push(program, &mut frames, *called)?;
+                    continue;
                 }
-            }
+                Err(reason) => Err(reason),
+            },
             InstrKind::Call { func, args, block } => {
                 let mut called = Frame::new(program, *func, frame.all(args), instr.target);
                 let block = block.as_ref().map(|block| passed(&frames, top, block));
@@ -388,13 +409,60 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
     }
 }
 
+/// Само чтение и нужно ли от него место, а не значение.
+fn as_read(kind: &InstrKind) -> (&InstrKind, bool) {
+    match kind {
+        InstrKind::Place(read) => (read, true),
+        _ => (kind, false),
+    }
+}
+
+/// То, что прочитали: копия для нового места или само место.
+fn read(value: Value, place: bool, lock: Option<Lock>) -> ops::Outcome {
+    if place {
+        Ok(value.at(lock))
+    } else {
+        value.copy()
+    }
+}
+
 /// Инструкции, которым может понадобиться код программы.
-fn call(program: &Program, frames: &[Frame], kind: &InstrKind) -> Result<Called, String> {
+fn call(
+    program: &Program,
+    frames: &[Frame],
+    kind: &InstrKind,
+    place: bool,
+) -> Result<Called, String> {
     let top = frames.len() - 1;
     let frame = &frames[top];
     let class = program.functions[frame.func].class;
     match kind {
         InstrKind::Text(value) => text(program, &frame.vars[*value]),
+        InstrKind::Binary {
+            op,
+            left,
+            right,
+            int,
+        } => binary(program, *op, &frame.vars[*left], &frame.vars[*right], *int),
+        InstrKind::Index {
+            target,
+            args,
+            written,
+        } => {
+            let target = &frame.vars[*target];
+            match index(program, target, frame.all(args), written)? {
+                Called::Value(value) => read(value, place, target.lock()).map(Called::Value),
+                called => Ok(called),
+            }
+        }
+        InstrKind::SetIndex {
+            target,
+            args,
+            written,
+        } => set_index(program, &frame.vars[*target], frame.all(args), written),
+        InstrKind::Member { object, name, path } => {
+            member(program, &frame.vars[*object], name, path, class)
+        }
         InstrKind::SetName {
             object,
             name,
@@ -454,12 +522,13 @@ pub enum Step {
 }
 
 impl MethodCall<'_> {
-    fn call(self, program: &Program) -> Result<Called, String> {
+    pub fn call(self, program: &Program) -> Result<Called, String> {
         let name = self.name;
-        if let Value::Object(object) = self.receiver {
+        if let Some(object) = self.receiver.object() {
             return call_method(program, object, self);
         }
-        if let (Value::Lambda(lambda), "call") = (self.receiver, name) {
+        let receiver = self.receiver.inner();
+        if let (Value::Lambda(lambda), "call") = (receiver, name) {
             if !self.written.labels.is_empty() {
                 return Err("у `call` нет именованных аргументов".into());
             }
@@ -470,21 +539,27 @@ impl MethodCall<'_> {
             let called = Frame::lambda(program, lambda, self.args, self.written, 0);
             return Ok(Called::Frame(Box::new(called)));
         }
-        if let Some(func) = array_function(self.receiver, name) {
+        if let Some(func) = array_function(receiver, name) {
             if !self.args.is_empty() {
                 return Err(no_args(name));
             }
             if self.block.is_none() {
                 return Err(needs_block(name));
             }
-            let called = Frame::new(program, func, vec![self.receiver.clone()], 0);
+            let called = Frame::new(program, func, vec![receiver.clone()], 0);
             let called = called.with_block(accept(program, func, self.block)?);
             return Ok(Called::Frame(Box::new(called)));
         }
         if name == "to_s" {
             return self.into_text(program);
         }
-        let value = ops::method(self.receiver, name, &self.args)?;
+        if let (Value::Array(array), "include?", [wanted]) = (receiver, name, &self.args[..]) {
+            if self.block.is_some() {
+                return Err(no_block(name));
+            }
+            return equal::include(program, array, wanted);
+        }
+        let value = ops::method(receiver, name, &self.args)?;
         if self.block.is_some() {
             return Err(no_block(name));
         }

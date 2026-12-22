@@ -1,0 +1,22 @@
+class Counter
+  name : String
+  count : Int = 0
+  def increment(by : Int = 1) { count += $by }
+  def to_s() : String { <#{name} ": " #{count}> }
+end
+struct Point
+  x : Int
+  y : Int
+  def +(other : Point) : Point { Point.new(x: (x + $other.x()), y: (y + $other.y())) }
+end
+clicks = Counter.new(name: <"Клики">)
+same = $clicks
+$same.increment()
+$same.increment(by: 4)
+puts($clicks)
+start = Point.new(x: 1, y: 2)
+moved = $start
+$moved.x() = 10
+puts(<#{$start.x()} ", " #{$moved.x()}>)
+sum = ($start + $moved)
+puts(<#{$sum.x()} ", " #{$sum.y()}>)

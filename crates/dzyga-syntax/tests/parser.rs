@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Class, Def, Expr, ExprKind, Mark, Param, StrPiece, Type, TypeKind,
+    Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Param, StrPiece, Type, TypeKind,
 };
 use dzyga_syntax::{lex, parse};
 
@@ -150,7 +150,11 @@ fn show_def(def: &Def) -> String {
 
 /// Поля и методы на отдельных строках: сначала все поля, потом все методы.
 fn show_class(class: &Class) -> String {
-    let mut text = format!("class {}\n", class.name);
+    let word = match class.kind {
+        ClassKind::Class => "class",
+        ClassKind::Struct => "struct",
+    };
+    let mut text = format!("{word} {}\n", class.name);
     for field in &class.fields {
         let mark = match field.mark {
             Some((Mark::Private, _)) => "private ",
@@ -883,18 +887,29 @@ fn reports_all_text_errors_but_first_parse_error() {
 #[test]
 fn names_what_it_cannot_do_yet() {
     let cases = [
-        ("struct Point\nend", "`struct`"),
+        ("enum Status\nend", "`enum`"),
+        ("struct Pair(T)\nend", "структуры с параметрами"),
         ("class Admin < User\nend", "наследование"),
         ("class Stack(T)\nend", "классы с параметрами"),
         ("class A\n  def self.guest\n  end\nend", "`def self.`"),
-        (
-            "class A\n  def ==(other : User) : Bool\n  end\nend",
-            "операторы в `def`",
-        ),
         ("class A\n  MAX = 5\nend", "константы внутри класса"),
         ("class A\n  lazy total : Int = 5\nend", "`lazy`"),
         ("class A\n  private lazy total : Int = 5\nend", "`lazy`"),
         ("class A\n  class Item\n  end\nend", "классы внутри класса"),
+        (
+            "class A\n  struct Item\n  end\nend",
+            "`struct` внутри класса",
+        ),
+        ("struct A\n  def self.zero\n  end\nend", "`def self.`"),
+        ("struct A\n  MAX = 5\nend", "константы внутри структуры"),
+        (
+            "struct A\n  class Item\n  end\nend",
+            "классы внутри структуры",
+        ),
+        (
+            "struct A\n  struct Item\n  end\nend",
+            "`struct` внутри структуры",
+        ),
         ("class A\n  include B\nend", "`include` внутри класса"),
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
@@ -1141,7 +1156,114 @@ fn method_with_the_name_of_a_closed_variable() {
     parse(&class).unwrap();
 }
 
-const EXAMPLES: [&str; 7] = [
+// Структуры
+
+#[test]
+fn struct_with_fields_and_an_operator() {
+    let body = parse(&example("classes")).unwrap();
+    let ExprKind::Class(point) = &body[1].kind else {
+        panic!("{:?}", body[1]);
+    };
+    assert_eq!((point.kind, &*point.name), (ClassKind::Struct, "Point"));
+    let fields: Vec<&str> = point.fields.iter().map(|f| f.name.as_str()).collect();
+    let methods: Vec<&str> = point.methods.iter().map(|m| m.def.name.as_str()).collect();
+    assert_eq!((fields, methods), (vec!["x", "y"], vec!["+"]));
+    check(
+        "struct A\n  private a : Int = 0\n  def a=(v : Int)\n    a = v\n  end\nend",
+        "struct A\n  private a : Int = 0\n  def a=(v : Int) { a = $v }\nend",
+    );
+}
+
+#[test]
+fn errors_in_structs() {
+    let cases = [
+        (
+            "struct point\nend",
+            "1:8 имя структуры пишем с большой буквы",
+        ),
+        (
+            "struct Point < Base\nend",
+            "1:14 у `struct` нет наследования",
+        ),
+        (
+            "struct A\n  lazy total : Int = 5\nend",
+            "2:3 у `struct` нет `lazy`",
+        ),
+        (
+            "struct A\n  private lazy total : Int = 5\nend",
+            "2:11 у `struct` нет `lazy`",
+        ),
+        ("if a\n  struct Point\n  end\nend", "2:3 `struct` внутри"),
+        ("def f\n  struct Point\n  end\nend", "2:3 `struct` внутри"),
+        ("x = struct Point\nend", "1:5 `struct` внутри"),
+        ("puts 1\nstruct A\n  x : Int\n", "2:1 не хватает `end`"),
+        (
+            "struct A\n  5\nend",
+            "2:3 прямо в структуре могут быть только поля и `def`",
+        ),
+        (
+            "struct A\n  def f\n    def g\n    end\n  end\nend",
+            "3:5 `def` внутри",
+        ),
+    ];
+    for (source, expected) in cases {
+        let message = error(source);
+        assert!(message.starts_with(expected), "{message}");
+    }
+    // `lazy` остаётся обычным именем.
+    check("struct A\n  lazy : Int\nend", "struct A\n  lazy : Int\nend");
+}
+
+#[test]
+fn operators_in_def() {
+    for op in ["+", "-", "*", "/", "%", "==", "<=>", "[]", "[]=", "<<"] {
+        for word in ["class", "struct"] {
+            let source =
+                format!("{word} A\n  def {op}(a : Int) : Int\n    a\n  end\n  x : Int\nend");
+            let tree = format!("{word} A\n  x : Int\n  def {op}(a : Int) : Int {{ $a }}\nend");
+            check(&source, &tree);
+        }
+    }
+    check(
+        "struct A\n  def - : A\n  end\nend",
+        "struct A\n  def -() : A {  }\nend",
+    );
+}
+
+#[test]
+fn wrong_operators_in_def() {
+    let cases = [
+        ("[ ](i : Int) : Int", "2:7 этот оператор пишем слитно: `[]`"),
+        ("[] =(i : Int)", "2:10 этот оператор пишем слитно: `[]=`"),
+        ("+ (a : A) : A", "2:9 нужно: новая строка"),
+        ("&&(a : A) : Bool", "2:7 оператор `&&` определить нельзя"),
+        ("+%(a : A) : A", "2:7 оператор `+%` определить нельзя"),
+        ("!(a : A) : A", "2:7 оператор `!` определить нельзя"),
+        (
+            "!=(a : A) : Bool",
+            "2:7 `!=` не определяют, он получается из `==`",
+        ),
+        (
+            "<(a : A) : Bool",
+            "2:7 `<` не определяют, он получается из `<=>`",
+        ),
+        (
+            ">=(a : A) : Bool",
+            "2:7 `>=` не определяют, он получается из `<=>`",
+        ),
+        ("(a : A)", "2:7 нужно: имя функции"),
+    ];
+    for (def, expected) in cases {
+        let message = error(&format!("struct A\n  def {def}\n  end\nend"));
+        assert!(message.starts_with(expected), "{message}");
+    }
+    assert_eq!(
+        error("def +(other : Int) : Int\nend"),
+        "1:5 операторы бывают только в `class` и `struct`"
+    );
+}
+
+const EXAMPLES: [&str; 8] = [
     "hello",
     "variables",
     "functions",
@@ -1149,6 +1271,7 @@ const EXAMPLES: [&str; 7] = [
     "blocks",
     "lambdas",
     "fields",
+    "classes",
 ];
 
 fn example(name: &str) -> String {
