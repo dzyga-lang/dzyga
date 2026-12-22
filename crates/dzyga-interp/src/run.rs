@@ -1,10 +1,11 @@
 use std::io::{self, Write};
+use std::rc::Rc;
 
-use dzyga_ir::{BlockId, End, FuncId, InstrKind, Program, VarId};
+use dzyga_ir::{BlockId, BlockSource, End, FuncId, InstrKind, Program, VarId, Written};
 use dzyga_syntax::Error;
 
 use crate::ops;
-use crate::value::{Value, Walk};
+use crate::value::{Lambda, Value, Walk};
 
 /// Сколько вызовов может быть друг в друге.
 const MAX_CALLS: usize = 10_000;
@@ -23,15 +24,42 @@ impl From<io::Error> for Stop {
     }
 }
 
-/// Блок языка, переданный в вызов.
-#[derive(Clone, Copy)]
+/// То, что передали в вызов как блок.
+#[derive(Clone)]
 struct Passed {
-    func: FuncId,
-    /// Номер вызова в стеке, внутри которого блок написан. Блок не живёт дольше него.
-    home: usize,
+    code: PassedCode,
+    /// Результат заменяем на `nil`: так написано в типе у того, кто передал.
+    discard: bool,
 }
 
-/// Вызов функции или блока, который сейчас выполняется.
+#[derive(Clone)]
+enum PassedCode {
+    Block {
+        func: FuncId,
+        /// Номер вызова в стеке, внутри которого блок написан. Блок не живёт дольше него.
+        home: usize,
+    },
+    Lambda(Rc<Lambda>),
+}
+
+impl Passed {
+    fn func(&self) -> FuncId {
+        match &self.code {
+            PassedCode::Block { func, .. } => *func,
+            PassedCode::Lambda(lambda) => lambda.func,
+        }
+    }
+
+    /// Как назвать в тексте `panic`, в родительном падеже.
+    fn what(&self) -> &'static str {
+        match self.code {
+            PassedCode::Block { .. } => "блока",
+            PassedCode::Lambda(_) => "лямбды",
+        }
+    }
+}
+
+/// Вызов функции, блока или лямбды, который сейчас выполняется.
 struct Frame {
     func: FuncId,
     vars: Vec<Value>,
@@ -44,6 +72,8 @@ struct Frame {
     passed: Option<Passed>,
     /// У тела блока языка: номер вызова, внутри которого блок написан.
     home: Option<usize>,
+    /// Вместо результата вызвавшая функция получит `nil`.
+    discard: bool,
     /// Массивы, которые этот вызов сейчас обходит.
     walks: Vec<Walk>,
 }
@@ -59,8 +89,26 @@ impl Frame {
             target,
             passed: None,
             home: None,
+            discard: false,
             walks: Vec::new(),
         }
+    }
+
+    /// Вызов лямбды. Число аргументов уже проверили.
+    fn lambda(
+        program: &Program,
+        lambda: &Lambda,
+        mut args: Vec<Value>,
+        written: &Written,
+        target: VarId,
+    ) -> Self {
+        for i in &program.functions[lambda.func].float_params {
+            if written.ints.contains(i) {
+                args[*i] = ops::exact_float(&args[*i]);
+            }
+        }
+        let vars = lambda.cells.iter().cloned().chain(args).collect();
+        Self::new(program, lambda.func, vars, target)
     }
 
     fn all(&self, ids: &[VarId]) -> Vec<Value> {
@@ -114,6 +162,12 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                     (function, frames[function].target, value)
                 }
             };
+            // Для `break` это вызов, которому передали блок, у него `discard` не бывает.
+            let value = if frames[left].discard {
+                Value::Nil
+            } else {
+                value
+            };
             frames.truncate(left);
             let Some(caller) = frames.last_mut() else {
                 return Ok(());
@@ -142,6 +196,17 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 let owner = home(&frames, top, to.level);
                 frames[owner].vars[to.var] = value.clone();
                 Ok(value)
+            }
+            InstrKind::NewCell(value) => Ok(Value::cell(vars[*value].clone())),
+            InstrKind::Load(cell) => Ok(vars[*cell].as_cell().get()),
+            InstrKind::Store { cell, value } => {
+                let value = vars[*value].clone();
+                vars[*cell].as_cell().set(value.clone());
+                Ok(value)
+            }
+            InstrKind::Lambda { func, cells } => {
+                let (func, cells) = (*func, frame.all(cells));
+                Ok(Value::Lambda(Rc::new(Lambda { func, cells })))
             }
             InstrKind::Const(id) => constants[*id].clone().ok_or_else(|| {
                 let name = &program.constants[*id];
@@ -199,53 +264,67 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 receiver,
                 name,
                 args,
+                written,
                 block,
             } => {
                 let receiver = &vars[*receiver];
                 let args = frame.all(args);
-                match array_function(receiver, name) {
-                    Some(func) => {
-                        let params = block.map(|id| program.functions[id].params);
-                        match ops::check_block_method(name, args.len(), params) {
-                            Ok(()) => {
-                                let args = vec![receiver.clone()];
-                                let mut called = Frame::new(program, func, args, instr.target);
-                                called.passed = block.map(|func| Passed { func, home: top });
-                                push(program, &mut frames, called)?;
-                                continue;
-                            }
-                            Err(reason) => Err(reason),
-                        }
+                let method = Method {
+                    receiver,
+                    name,
+                    args,
+                    written,
+                };
+                let block = block.as_ref().map(|block| passed(&frames, top, block));
+                match block.transpose().and_then(|b| method.call(program, b)) {
+                    Ok(Called::Value(value)) => Ok(value),
+                    Ok(Called::Frame(mut called)) => {
+                        called.target = instr.target;
+                        push(program, &mut frames, *called)?;
+                        continue;
                     }
-                    None => match ops::method(receiver, name, &args) {
-                        Ok(_) if block.is_some() => {
-                            Err(format!("метод `{name}` блок не принимает"))
-                        }
-                        result => result,
-                    },
+                    Err(reason) => Err(reason),
                 }
             }
             InstrKind::Call { func, args, block } => {
                 let mut called = Frame::new(program, *func, frame.all(args), instr.target);
-                called.passed = block.map(|func| Passed { func, home: top });
-                push(program, &mut frames, called)?;
-                continue;
-            }
-            InstrKind::CallBlock { level, args } => {
-                let owner = home(&frames, top, *level);
-                let passed = frames[owner].passed.expect("блок передали: это проверено");
-                let need = program.functions[passed.func].params;
-                if need == args.len() {
-                    let args = frame.all(args);
-                    let mut called = Frame::new(program, passed.func, args, instr.target);
-                    called.home = Some(passed.home);
-                    push(program, &mut frames, called)?;
-                    continue;
+                let block = block.as_ref().map(|block| passed(&frames, top, block));
+                match block.transpose().and_then(|b| accept(program, *func, b)) {
+                    Ok(block) => {
+                        called.passed = block;
+                        push(program, &mut frames, called)?;
+                        continue;
+                    }
+                    Err(reason) => Err(reason),
                 }
-                let given = args.len();
-                Err(format!(
-                    "у блока параметров {need}, а передали аргументов {given}"
-                ))
+            }
+            InstrKind::CallBlock {
+                level,
+                args,
+                written,
+            } => {
+                let owner = home(&frames, top, *level);
+                let passed = frames[owner].passed.as_ref();
+                let passed = passed.expect("блок передали: это проверено");
+                match check_count(program, passed.func(), passed.what(), args.len()) {
+                    Ok(()) => {
+                        let args = frame.all(args);
+                        let mut called = match &passed.code {
+                            PassedCode::Block { func, home } => {
+                                let mut called = Frame::new(program, *func, args, instr.target);
+                                called.home = Some(*home);
+                                called
+                            }
+                            PassedCode::Lambda(lambda) => {
+                                Frame::lambda(program, lambda, args, written, instr.target)
+                            }
+                        };
+                        called.discard = passed.discard;
+                        push(program, &mut frames, called)?;
+                        continue;
+                    }
+                    Err(reason) => Err(reason),
+                }
             }
         };
         match value {
@@ -253,6 +332,120 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             Err(reason) => return Err(panic(program, &frames, reason)),
         }
     }
+}
+
+/// Вызов метода, где всё уже вычислено.
+struct Method<'a> {
+    receiver: &'a Value,
+    name: &'a str,
+    args: Vec<Value>,
+    written: &'a Written,
+}
+
+/// Метод либо сразу даёт результат, либо его надо выполнить.
+enum Called {
+    Value(Value),
+    /// Куда записать результат, решает тот, кто вызвал.
+    Frame(Box<Frame>),
+}
+
+impl Method<'_> {
+    fn call(self, program: &Program, block: Option<Passed>) -> Result<Called, String> {
+        let name = self.name;
+        if let (Value::Lambda(lambda), "call") = (self.receiver, name) {
+            if self.written.label.is_some() {
+                return Err("у `call` нет именованных аргументов".into());
+            }
+            if block.is_some() {
+                return Err(no_block(name));
+            }
+            check_count(program, lambda.func, "лямбды", self.args.len())?;
+            let called = Frame::lambda(program, lambda, self.args, self.written, 0);
+            return Ok(Called::Frame(Box::new(called)));
+        }
+        if let Some(func) = array_function(self.receiver, name) {
+            if !self.args.is_empty() {
+                return Err(format!("у метода `{name}` нет аргументов"));
+            }
+            if block.is_none() {
+                return Err(format!("методу `{name}` нужен блок"));
+            }
+            let mut called = Frame::new(program, func, vec![self.receiver.clone()], 0);
+            called.passed = accept(program, func, block)?;
+            return Ok(Called::Frame(Box::new(called)));
+        }
+        let value = ops::method(self.receiver, name, &self.args)?;
+        if block.is_some() {
+            return Err(no_block(name));
+        }
+        Ok(Called::Value(value))
+    }
+}
+
+fn no_block(name: &str) -> String {
+    format!("метод `{name}` блок не принимает")
+}
+
+/// Блок или лямбда, которую передают из вызова `top`.
+fn passed(frames: &[Frame], top: usize, block: &BlockSource) -> Result<Passed, String> {
+    match block {
+        BlockSource::Code(func) => {
+            let (func, home) = (*func, top);
+            let code = PassedCode::Block { func, home };
+            let discard = false;
+            Ok(Passed { code, discard })
+        }
+        BlockSource::Value { value, discard } => match &frames[top].vars[*value] {
+            Value::Lambda(lambda) => Ok(Passed {
+                code: PassedCode::Lambda(lambda.clone()),
+                discard: *discard,
+            }),
+            other => {
+                let ty = other.type_name();
+                Err(format!("после `&` нужна лямбда, а это `{ty}`"))
+            }
+        },
+        // Место, где написан блок, не меняется, поэтому `break` прервёт первую функцию.
+        BlockSource::Own { level, discard } => {
+            let own = frames[home(frames, top, *level)].passed.clone();
+            let mut own = own.expect("блок передали: это проверено");
+            own.discard |= discard;
+            Ok(own)
+        }
+    }
+}
+
+/// Подходит ли блок функции `func` по числу параметров.
+fn accept(
+    program: &Program,
+    func: FuncId,
+    block: Option<Passed>,
+) -> Result<Option<Passed>, String> {
+    let function = &program.functions[func];
+    if let (Some(block), Some(need)) = (&block, function.block_params) {
+        let given = program.functions[block.func()].params;
+        if need != given {
+            let (what, name) = (block.what(), &function.name);
+            let need = match need {
+                0 => "не должно быть параметров".into(),
+                1 => "должен быть один параметр".into(),
+                _ => format!("должно быть параметров {need}"),
+            };
+            return Err(format!("у {what} для `{name}` {need}, а здесь {given}"));
+        }
+    }
+    Ok(block)
+}
+
+/// Проверяет число аргументов в вызове блока или лямбды.
+fn check_count(program: &Program, func: FuncId, what: &str, given: usize) -> Result<(), String> {
+    let need = program.functions[func].params;
+    if need == given {
+        return Ok(());
+    }
+    Err(format!(
+        "у {what} параметров {need}, а передали аргументов {given}"
+    ))
 }
 
 /// Готовая функция для метода массива с блоком.

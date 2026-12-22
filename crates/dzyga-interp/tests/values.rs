@@ -224,6 +224,28 @@ fn equality() {
 }
 
 #[test]
+fn equality_of_lambdas() {
+    check(
+        "double = ->(x : Int) { x * 2 }\na = double\nputs a == double, [double].include?(a)",
+        "true\ntrue\n",
+    );
+    shows(&[
+        ("->() { 5 } == ->() { 5 }", "false"),
+        ("->() { 5 } == nil", "false"),
+    ]);
+    // Каждый раз создаётся другая лямбда, даже если код один.
+    check(
+        "def f : (() -> Int)\n  ->() { 5 }\nend\nputs f == f, f != f",
+        "false\ntrue\n",
+    );
+    check_panic(
+        "puts(->() { 5 } == 5)",
+        "->() { 5 } == 5",
+        "`==` не подходит для `лямбда` и `Int`",
+    );
+}
+
+#[test]
 fn equality_of_different_types() {
     check_panic(
         "puts(:ok == \"ok\")",
@@ -248,6 +270,7 @@ fn operation_for_wrong_types() {
         ("\"a\" < 1", "`<` не подходит для `String` и `Int`"),
         ("\"a\" * \"b\"", "`*` не подходит для `String` и `String`"),
         ("-(\"a\")", "`-` не подходит для `String`"),
+        ("->() { 5 } + 1", "`+` не подходит для `лямбда` и `Int`"),
     ];
     for (code, message) in cases {
         check_panic(&format!("puts({code})"), code, message);
@@ -326,6 +349,15 @@ fn text_of_arrays() {
         (r##""#{["a"]}""##, r#"["a"]"#),
         (r#"["a"].to_s"#, r#"["a"]"#),
     ]);
+}
+
+#[test]
+fn text_of_lambdas() {
+    let double = "double = ->(x : Int) { x * 2 }";
+    check(
+        &format!("{double}\nputs double, \"#{{double}}\", [double], double.to_s"),
+        "<lambda>\n<lambda>\n[<lambda>]\n<lambda>\n",
+    );
 }
 
 #[test]

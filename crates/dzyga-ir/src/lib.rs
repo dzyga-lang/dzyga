@@ -4,6 +4,7 @@
 mod builtins;
 mod ir;
 mod lower;
+mod names;
 mod text;
 
 pub use ir::*;

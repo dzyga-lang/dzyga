@@ -36,8 +36,7 @@ pub enum ExprKind {
         safe: bool,
         name: String,
         args: Vec<Arg>,
-        /// `{ |n| ... }` или `do |n| ... end` после вызова.
-        block: Option<Box<CodeBlock>>,
+        block: Option<BlockArg>,
     },
     Index {
         target: Box<Expr>,
@@ -93,6 +92,7 @@ pub enum ExprKind {
     Break(Option<Box<Expr>>),
     Next(Option<Box<Expr>>),
     Def(Box<Def>),
+    Lambda(Box<Lambda>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,7 +108,33 @@ pub struct Arg {
     pub value: Expr,
 }
 
-/// Блок, который передают в вызов.
+/// Что передают в вызов как блок.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BlockArg {
+    /// `{ |n| ... }` или `do |n| ... end` после вызова.
+    Code(Box<CodeBlock>),
+    /// `&double`. Место вместе с `&`.
+    Value { value: Box<Expr>, span: Span },
+}
+
+impl BlockArg {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Code(block) => block.span,
+            Self::Value { span, .. } => *span,
+        }
+    }
+}
+
+/// `->(a : Int, b) { ... }` или то же с `do ... end`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lambda {
+    /// Без `&block` и значений по умолчанию.
+    pub params: Vec<Param>,
+    pub body: Body,
+}
+
+/// Блок, который написан после вызова.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodeBlock {
     pub params: Vec<String>,

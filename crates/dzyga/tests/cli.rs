@@ -47,7 +47,14 @@ fn run_source(name: &str, source: &str) -> (Option<i32>, String, String) {
 #[test]
 fn runs_examples() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for name in ["hello", "variables", "functions", "control_flow", "blocks"] {
+    for name in [
+        "hello",
+        "variables",
+        "functions",
+        "control_flow",
+        "blocks",
+        "lambdas",
+    ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);
         let expected = fs::read(examples.join(format!("{name}.out"))).unwrap();
@@ -166,6 +173,31 @@ fn endless_recursion_through_blocks_is_a_panic() {
         stderr.contains("panic: слишком глубокая рекурсия"),
         "{stderr}"
     );
+}
+
+#[test]
+fn endless_recursion_through_a_lambda_is_a_panic() {
+    let source = "f = ->() { 0 }\nf = ->() { f.call }\nf.call";
+    let (code, _, stderr) = run_source("lambda_recursion", source);
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains(":2:12: panic: слишком глубокая рекурсия"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn long_chain_of_lambdas_does_not_crash() {
+    let source = "def wrap(f : () -> Int) : (() -> Int)
+  ->() { f.call }
+end
+f = ->() { 0 }
+for _ in 1..1_000_000
+  f = wrap(f)
+end
+puts \"конец\"";
+    let (code, stdout, _) = run_source("lambda_chain", source);
+    assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
 }
 
 #[test]

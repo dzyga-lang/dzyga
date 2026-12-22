@@ -445,19 +445,21 @@ fn repeated_constant() {
 
 #[test]
 fn constant_inside_other_code() {
-    let message = "константу создаём прямо в файле, а не внутри `def`, `if`, цикла или блока";
+    let message = "константу создаём прямо в файле, а не внутри `def`, `if`, цикла, \
+                   блока или лямбды";
     check_error("while true\n  LIMIT = 5\nend", "LIMIT", message);
     check_error("for n in 1..2\n  LIMIT = 5\nend", "LIMIT", message);
     check_error("LIMIT = 5 if true", "LIMIT", message);
     check_error("def f\n  LIMIT = 5\nend", "LIMIT", message);
     check_error("[1].each { |n| LIMIT = n }", "LIMIT", message);
     check_error("loop do\n  LIMIT = 5\nend", "LIMIT", message);
+    check_error("f = ->() { LIMIT = 5 }", "LIMIT", message);
 }
 
 #[test]
 fn return_outside_a_function() {
-    check_error("return 1", "return 1", "`return` вне функции");
-    check_error("return if true", "return", "`return` вне функции");
+    check_error("return 1", "return 1", "`return` вне функции и лямбды");
+    check_error("return if true", "return", "`return` вне функции и лямбды");
 }
 
 #[test]
@@ -715,7 +717,7 @@ b0:
 fn <block2>()
 b0:
   %0 = 1
-  %1 = call ^2 block(%0)
+  %1 = call ^2 block(%0) int 0
   %2 = nil
   return outer %2
 "#,
@@ -809,7 +811,8 @@ fn number_of_block_parameters() {
 
 #[track_caller]
 fn check_in_block_function(line: &str, place: &str, message: &str) {
-    let source = format!("def f(&block : Int -> Int)\n  {line}\nend");
+    let source =
+        format!("def f(&block : Int -> Int)\n  {line}\nend\ndef save(x : Int)\nend\n{REPEAT}");
     assert_eq!(errors(&source), [(place, message.to_string())]);
 }
 
@@ -859,8 +862,8 @@ fn block_call_needs_try() {
 
 #[test]
 fn block_is_not_a_value() {
-    let message = "блок нельзя сохранить или передать, его можно только вызвать: \
-                   `try block.call(...)`";
+    let message = "блок нельзя сохранить, его можно только вызвать, `try block.call(...)`, \
+                   или передать дальше, `&block`";
     for line in [
         "saved = block",
         "block",
@@ -869,6 +872,8 @@ fn block_is_not_a_value() {
         "x = [block]",
         "block.to_s",
         "[1].each { |n| puts block }",
+        "save(block)",
+        "f = ->() { block }",
     ] {
         check_in_block_function(line, "block", message);
     }
@@ -879,6 +884,7 @@ fn block_is_not_a_value() {
     );
     let replaced = "блок `block` заменить нельзя";
     check_in_block_function("block = 1", "block", replaced);
+    check_in_block_function("->() { block = 1 }", "block", replaced);
     check_in_block_function("block += 1", "block", replaced);
 }
 
@@ -898,7 +904,11 @@ fn wrong_block_in_def() {
 
 #[test]
 fn return_in_a_block() {
-    check_error("[1].each { |n| return }", "return", "`return` вне функции");
+    check_error(
+        "[1].each { |n| return }",
+        "return",
+        "`return` вне функции и лямбды",
+    );
     check_error(
         "def f\n  [1].each { |n| return n }\nend",
         "return n",
@@ -935,6 +945,222 @@ fn errors_inside_a_block() {
 #[test]
 fn for_variable_with_a_name_taken_outside_the_block() {
     let source = "n = 1\nloop do\n  for n in [1]\n  end\n  break\nend";
+    let warnings = lower(&parse(source).unwrap()).warnings;
+    assert_eq!(describe(source, warnings)[0].0, "for n in [1]");
+}
+
+// Лямбды
+
+#[test]
+fn variables_of_a_lambda_live_in_cells() {
+    check(
+        "def adder(n : Int) : (Int -> Int)\n  other = 5\n  ->(x : Float) { x + n }\nend\nputs adder(1).call(3)",
+        r#"
+fn <main>()
+b0:
+  %0 = 1
+  %1 = call adder(%0)
+  %2 = 3
+  %3 = %1.call(%2) int 0
+  %4 = puts(%3)
+  %5 = nil
+  return %5
+
+fn adder(n.0)
+b0:
+  n.0 = cell n.0
+  %1 = 5
+  other.2 = %1
+  %3 = <lambda1>[n.0]
+  return %3
+
+fn <lambda1>[n.0](x.1)
+b0:
+  %2 = x.1
+  %3 = *n.0
+  %4 = %2 + %3
+  return %4
+"#,
+    );
+}
+
+#[test]
+fn block_uses_the_cell_too() {
+    check(
+        "n = 0\nf = ->() { n }\nloop { n = 1 }",
+        r#"
+fn <main>()
+b0:
+  %0 = 0
+  %1 = %0
+  n.2 = cell %1
+  %3 = <lambda1>[n.2]
+  f.4 = %3
+  %5 = call loop() { <block2> }
+  %6 = nil
+  return %6
+
+fn <lambda1>[n.0]()
+b0:
+  %1 = *n.0
+  return %1
+
+fn <block2>()
+b0:
+  %0 = 1
+  %1 = ^1 n.2
+  %2 = *%1 = %0
+  return %0
+"#,
+    );
+}
+
+#[test]
+fn no_cells_without_lambdas() {
+    let text = ir("def f(n : Int, &block : Int -> Int)
+  total = n
+  for i in 1..n
+    total += try block.call(i)
+  end
+  [1].each { |x| total += x }
+  [1].map(&block)
+end
+f(1) { |n| n }");
+    assert!(!text.contains("cell") && !text.contains('*'), "{text}");
+}
+
+const APPLY: &str = "def apply(value : Int, change : Int -> Int) : Int
+  change.call(value)
+end
+";
+
+#[test]
+fn arguments_of_a_typed_lambda() {
+    let check_line = |line: &str, place: &str, message: &str| {
+        let source = format!("def f(change : Int -> Int)\n  {line}\nend");
+        assert_eq!(errors(&source), [(place, message.to_string())]);
+    };
+    check_line(
+        "change.call(1, 2)",
+        "change.call(1, 2)",
+        "у лямбды `change` параметров 1, а аргументов здесь 2",
+    );
+    check_line(
+        "change.call(x: 1)",
+        "1",
+        "у `change.call` нет именованных аргументов",
+    );
+    // Тип действует и внутри блока, и внутри другой лямбды.
+    check_line(
+        "->() { [1].each { |n| change.call } }",
+        "change.call",
+        "у лямбды `change` параметров 1, а аргументов здесь 0",
+    );
+    check_error(
+        "def f(change : (Int -> Int)?)\n  change.call(1, 2)\nend",
+        "change.call(1, 2)",
+        "у лямбды `change` параметров 1, а аргументов здесь 2",
+    );
+    check_error(
+        "f : Int -> Int = ->(x) { x }\nf.call",
+        "f.call",
+        "у лямбды `f` параметров 1, а аргументов здесь 0",
+    );
+}
+
+#[test]
+fn lambda_has_other_parameters_than_its_type() {
+    let message = |given| {
+        format!(
+            "по типу у лямбды должно быть параметров 1, а здесь {given}. \
+             Ненужный параметр пиши как `_`"
+        )
+    };
+    let source = format!("{APPLY}apply(5, ->(a, b) {{ a }})");
+    assert_eq!(errors(&source), [("->(a, b) { a }", message(2))]);
+    check_error("f : Int -> Int = ->() { 1 }", "->() { 1 }", &message(0));
+    check_repeat("repeat(3, 1, &->() { 1 })", "->() { 1 }", &message(0));
+    ir(&format!("{REPEAT}f = ->() {{ 1 }}\nrepeat(3, 1, &f)"));
+    check_error(
+        "def f : (Int -> Int)\n  return ->() { 1 }\nend",
+        "->() { 1 }",
+        &message(0),
+    );
+}
+
+#[test]
+fn lambda_does_not_see_the_variable_it_is_assigned_to() {
+    check_error(
+        "f = ->(x : Int) { f.call(x) }",
+        "f",
+        "переменной `f` ещё нет, она появится после этого присваивания",
+    );
+    ir("def f : Int\n  1\nend\nf = ->() { f + 1 }");
+}
+
+#[test]
+fn block_inside_a_lambda() {
+    let call = "`block.call` внутри лямбды нельзя: она может жить дольше блока";
+    check_in_block_function("->(x : Int) { try block.call(x) }", "block.call(x)", call);
+    check_in_block_function("->(x : Int) { block.call(x) }", "block.call(x)", call);
+    check_in_block_function(
+        "->() { [1].each { |n| try block.call(n) } }",
+        "block.call(n)",
+        call,
+    );
+    check_in_block_function(
+        "->() { [1].each(&block) }",
+        "&block",
+        "`&block` внутри лямбды нельзя: она может жить дольше блока",
+    );
+}
+
+#[test]
+fn lambda_for_a_function_with_or_without_a_block() {
+    ir(&format!(
+        "{REPEAT}double = ->(x : Int) {{ x }}\nrepeat(3, 1, &double)"
+    ));
+    let double = "double = ->(x : Int) { x }\n";
+    check_error(
+        &format!("def add(a : Int, b : Int) : Int\n  a + b\nend\n{double}add(1, 2, &double)"),
+        "&double",
+        "`add` блок не принимает",
+    );
+    check_error(
+        &format!("{double}puts(&double)"),
+        "&double",
+        "`puts` блок не принимает",
+    );
+    check_error(
+        "f = ->() { 1 }\nloop(&f)",
+        "&f",
+        "лямбда не может остановить `loop`, напиши блок: `loop { ... }`",
+    );
+}
+
+#[test]
+fn own_block_with_other_parameters() {
+    check_error(
+        &format!("{REPEAT}def f(&block : (Int, Int) -> Int) : Int\n  repeat(3, 1, &block)\nend"),
+        "&block",
+        "у блока `block` параметров 2, а у блока для `repeat` должно быть 1",
+    );
+    check_in_block_function(
+        "loop(&block)",
+        "&block",
+        "у блока `block` параметров 1, а у блока для `loop` должно быть 0",
+    );
+}
+
+#[test]
+fn try_before_a_lambda() {
+    let source = "double = ->(x : Int) { x }\ntry double.call(5)";
+    check_error(source, "try double.call(5)", "пока не умею `try`");
+}
+
+#[test]
+fn for_variable_with_a_name_taken_outside_the_lambda() {
+    let source = "n = 1\nf = ->() {\n  for n in [1]\n  end\n}";
     let warnings = lower(&parse(source).unwrap()).warnings;
     assert_eq!(describe(source, warnings)[0].0, "for n in [1]");
 }

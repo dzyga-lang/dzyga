@@ -89,6 +89,7 @@ fn equal(left: &Value, right: &Value, op: BinaryOp, depth: usize) -> Result<bool
             }
             true
         }
+        (Value::Lambda(a), Value::Lambda(b)) => Rc::ptr_eq(a, b),
         _ => return Err(mismatch(op, left, right)),
     })
 }
@@ -338,16 +339,11 @@ fn element<'a>(target: &'a Value, args: &[Value]) -> Result<(&'a Array, usize), 
     }
 }
 
-/// Проверяет вызов метода массива, который написан на IR и принимает блок с одним параметром.
-/// `block` это число параметров блока.
-pub fn check_block_method(name: &str, args: usize, block: Option<usize>) -> Result<(), String> {
-    match block {
-        _ if args > 0 => Err(format!("у метода `{name}` нет аргументов")),
-        None => Err(format!("методу `{name}` нужен блок")),
-        Some(1) => Ok(()),
-        Some(given) => Err(format!(
-            "у блока для `{name}` должен быть один параметр, а здесь {given}"
-        )),
+/// Целое число из кода для параметра `Float`. Если точно не перевести, остаётся целым.
+pub fn exact_float(value: &Value) -> Value {
+    match value {
+        Value::Int(n) if (*n as f64) as i128 == i128::from(*n) => Value::Float(*n as f64),
+        _ => value.clone(),
     }
 }
 

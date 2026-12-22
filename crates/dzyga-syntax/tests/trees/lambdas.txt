@@ -1,0 +1,20 @@
+double = ->(x : Int) { ($x * 2) }
+puts($double.call(5))
+puts([1, 2, 3].map() &$double.sum())
+def apply_twice(value : Int, change : fn(Int) -> [Int]) : Int { $change.call($change.call($value)) }
+puts(apply_twice(5, $double))
+puts(apply_twice(5, ->(x) { ($x + 1) }))
+def adder(n : Int) : fn(Int) -> [Int] { ->(x : Int) { ($x + $n) } }
+add_ten = adder(10)
+puts($add_ten.call(5))
+def combine(a : Int, b : Int, how : fn(Int, Int) -> [Int]) : Int { $how.call($a, $b) }
+puts(combine(3, 4, ->(a, b) { ($a * $b) }))
+total = 0
+add = ->(x : Int) { $total += $x }
+$add.call(3)
+$add.call(4)
+puts($total)
+limit = ->(x : Int) { if ($x > 100) { return 100 }; $x }
+puts($limit.call(500))
+positive = ->(x : Int) { if ($x < 0) { return 0 }; $x }
+puts($positive.call((-5)))

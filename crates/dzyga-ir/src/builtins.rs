@@ -3,7 +3,7 @@
 
 use dzyga_syntax::Span;
 
-use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, Ty, Var, VarId};
+use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, Ty, Var, VarId, Written};
 
 /// По порядку номеров: `LOOP`, `EACH`, `MAP`, `SELECT`.
 pub fn builtins() -> Vec<Function> {
@@ -79,7 +79,11 @@ impl Code {
         let mut code = Self {
             function: Function {
                 name: name.into(),
+                cells: 0,
                 params,
+                float_params: Vec::new(),
+                // У методов массива в блок идёт элемент, у `loop` ничего.
+                block_params: Some(params),
                 outer: None,
                 vars: Vec::new(),
                 blocks: Vec::new(),
@@ -134,7 +138,12 @@ impl Code {
     }
 
     fn call_block(&mut self, block: usize, args: Vec<VarId>) -> VarId {
-        self.emit(block, InstrKind::CallBlock { level: 0, args })
+        let call = InstrKind::CallBlock {
+            level: 0,
+            args,
+            written: Written::default(),
+        };
+        self.emit(block, call)
     }
 
     fn var(&mut self) -> VarId {

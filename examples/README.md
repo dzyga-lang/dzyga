@@ -4,7 +4,7 @@
 
 На примерах согласуем синтаксис, потом они становятся тестами для интерпретатора и компилятора.
 
-Уже запускаются `hello`, `variables`, `functions`, `control_flow` и `blocks`, `cargo test` сверяет их вывод с `.out`:
+Уже запускаются `hello`, `variables`, `functions`, `control_flow`, `blocks` и `lambdas`, `cargo test` сверяет их вывод с `.out`:
 
 ```bash
 cargo run -- run examples/hello.dzg

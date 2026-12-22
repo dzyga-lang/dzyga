@@ -4,7 +4,9 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use crate::{Block, End, FuncId, Function, InstrKind, OuterVar, Program, UnaryOp, VarId};
+use crate::{
+    Block, BlockSource, End, Function, InstrKind, OuterVar, Program, UnaryOp, VarId, Written,
+};
 
 impl Display for Program {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
@@ -15,9 +17,13 @@ impl Display for Program {
             if id != Self::MAIN {
                 writeln!(f)?;
             }
-            let params: Vec<VarId> = (0..function.params).collect();
-            let params = list(function, &params);
-            writeln!(f, "fn {}({params})", function.name)?;
+            let vars: Vec<VarId> = (0..function.cells + function.params).collect();
+            let (cells, params) = vars.split_at(function.cells);
+            write!(f, "fn {}", function.name)?;
+            if !cells.is_empty() {
+                write!(f, "[{}]", list(function, cells))?;
+            }
+            writeln!(f, "({})", list(function, params))?;
             for (id, block) in function.blocks.iter().enumerate() {
                 writeln!(f, "b{id}:")?;
                 self.write_block(f, function, block)?;
@@ -43,6 +49,13 @@ impl Program {
                 InstrKind::Outer(from) => write!(f, "{}", self.outer_var(function, *from)),
                 InstrKind::SetOuter(to, value) => {
                     write!(f, "{} = {}", self.outer_var(function, *to), var(value))
+                }
+                InstrKind::NewCell(value) => write!(f, "cell {}", var(value)),
+                InstrKind::Load(cell) => write!(f, "*{}", var(cell)),
+                InstrKind::Store { cell, value } => write!(f, "*{} = {}", var(cell), var(value)),
+                InstrKind::Lambda { func, cells } => {
+                    let name = &self.functions[*func].name;
+                    write!(f, "{name}[{}]", list(function, cells))
                 }
                 InstrKind::Const(id) => write!(f, "{}", self.constants[*id]),
                 InstrKind::SetConst(id, value) => {
@@ -77,11 +90,16 @@ impl Program {
                 InstrKind::EndWalk => write!(f, "end walk"),
                 InstrKind::Call { func, args, block } => {
                     let name = &self.functions[*func].name;
-                    let block = self.passed(*block);
+                    let block = self.passed(function, block.as_ref());
                     write!(f, "call {name}({}){block}", list(function, args))
                 }
-                InstrKind::CallBlock { level, args } => {
-                    write!(f, "call ^{level} block({})", list(function, args))
+                InstrKind::CallBlock {
+                    level,
+                    args,
+                    written,
+                } => {
+                    let args = list(function, args);
+                    write!(f, "call ^{level} block({args}){}", note(written))
                 }
                 InstrKind::Puts(args) => write!(f, "puts({})", list(function, args)),
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
@@ -89,11 +107,13 @@ impl Program {
                     receiver,
                     name,
                     args,
+                    written,
                     block,
                 } => {
-                    let block = self.passed(*block);
+                    let block = self.passed(function, block.as_ref());
                     let args = list(function, args);
-                    write!(f, "{}.{name}({args}){block}", var(receiver))
+                    let written = note(written);
+                    write!(f, "{}.{name}({args}){written}{block}", var(receiver))
                 }
             }?;
             writeln!(f)?;
@@ -118,11 +138,29 @@ impl Program {
         format!("^{} {}", outer.level, var(owner, outer.var))
     }
 
-    fn passed(&self, block: Option<FuncId>) -> String {
-        block.map_or(String::new(), |id| {
-            format!(" {{ {} }}", self.functions[id].name)
-        })
+    fn passed(&self, function: &Function, block: Option<&BlockSource>) -> String {
+        let (source, discard) = match block {
+            None => return String::new(),
+            Some(BlockSource::Code(id)) => return format!(" {{ {} }}", self.functions[*id].name),
+            Some(BlockSource::Value { value, discard }) => (var(function, *value), discard),
+            Some(BlockSource::Own { level, discard }) => (format!("^{level} block"), discard),
+        };
+        let discard = if *discard { " -> nil" } else { "" };
+        format!(" &{source}{discard}")
     }
+}
+
+/// Какие аргументы `call` записаны целым числом и есть ли у них имя.
+fn note(written: &Written) -> String {
+    let mut text = String::new();
+    if !written.ints.is_empty() {
+        let ints: Vec<String> = written.ints.iter().map(usize::to_string).collect();
+        text += &format!(" int {}", ints.join(", "));
+    }
+    if let Some(label) = &written.label {
+        text += &format!(" label {label}");
+    }
+    text
 }
 
 fn var(function: &Function, id: VarId) -> String {

@@ -1,10 +1,14 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt::Write;
 use std::rc::Rc;
+
+use dzyga_ir::FuncId;
 
 /// Сколько массивов можно вложить друг в друга при выводе и сравнении.
 /// Предел нужен и для массива, который лежит сам в себе.
 pub const MAX_NESTING: usize = 500;
+
+const NOT_A_VALUE: &str = "ячейку программа не видит";
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -15,6 +19,9 @@ pub enum Value {
     Symbol(Rc<str>),
     Str(Rc<str>),
     Array(Rc<Array>),
+    Lambda(Rc<Lambda>),
+    /// Переменная, которую видит лямбда. Лежит только в переменных IR, до программы не доходит.
+    Cell(Rc<Cell>),
 }
 
 impl Value {
@@ -27,6 +34,8 @@ impl Value {
             Self::Symbol(_) => "Symbol",
             Self::Str(_) => "String",
             Self::Array(_) => "Array",
+            Self::Lambda(_) => "лямбда",
+            Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
     }
 
@@ -38,8 +47,20 @@ impl Value {
     pub fn array(items: Vec<Value>) -> Self {
         Self::Array(Rc::new(Array {
             items: RefCell::new(items),
-            walks: Cell::new(0),
+            walks: std::cell::Cell::new(0),
         }))
+    }
+
+    pub fn cell(value: Value) -> Self {
+        Self::Cell(Rc::new(Cell(RefCell::new(value))))
+    }
+
+    /// Ячейка из переменной IR, где лежит именно она.
+    pub fn as_cell(&self) -> &Cell {
+        match self {
+            Self::Cell(cell) => cell,
+            _ => unreachable!("в этой переменной всегда ячейка"),
+        }
     }
 
     /// Текст для `puts`, `to_s` и `#{}`. Ошибка это текст для `panic`.
@@ -77,6 +98,8 @@ impl Value {
                 }
                 out.push(']');
             }
+            Self::Lambda(_) => out.push_str("<lambda>"),
+            Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
         Ok(())
     }
@@ -109,7 +132,7 @@ fn write_quoted(text: &str, out: &mut String) {
 pub struct Array {
     pub items: RefCell<Vec<Value>>,
     /// Сколько раз массив сейчас обходят. Пока не 0, размер менять нельзя.
-    walks: Cell<usize>,
+    walks: std::cell::Cell<usize>,
 }
 
 impl Array {
@@ -118,16 +141,71 @@ impl Array {
     }
 }
 
-/// Вложенные массивы освобождаем циклом: рекурсия на миллионе уровней уронит процесс.
 impl Drop for Array {
     fn drop(&mut self) {
-        let mut values = std::mem::take(self.items.get_mut());
-        while let Some(value) = values.pop() {
-            if let Value::Array(array) = value
-                && let Some(mut array) = Rc::into_inner(array)
-            {
-                values.append(array.items.get_mut());
+        release(std::mem::take(self.items.get_mut()));
+    }
+}
+
+#[derive(Debug)]
+pub struct Lambda {
+    pub func: FuncId,
+    /// Ячейки переменных, которые лямбда видит снаружи.
+    pub cells: Vec<Value>,
+}
+
+impl Drop for Lambda {
+    fn drop(&mut self) {
+        release(std::mem::take(&mut self.cells));
+    }
+}
+
+#[derive(Debug)]
+pub struct Cell(RefCell<Value>);
+
+impl Cell {
+    pub fn get(&self) -> Value {
+        self.0.borrow().clone()
+    }
+
+    pub fn set(&self, value: Value) {
+        // Старое значение освобождаем, когда ячейка уже свободна.
+        let old = self.0.replace(value);
+        drop(old);
+    }
+}
+
+impl Drop for Cell {
+    fn drop(&mut self) {
+        let value = self.0.get_mut();
+        // Простое значение внутри себя ничего не держит.
+        if matches!(value, Value::Array(_) | Value::Lambda(_)) {
+            release(vec![std::mem::replace(value, Value::Nil)]);
+        }
+    }
+}
+
+/// Вложенные значения освобождаем циклом: рекурсия на миллионе уровней уронит процесс.
+/// Массив может лежать в лямбде, а лямбда в массиве, поэтому цикл один на всех.
+fn release(mut values: Vec<Value>) {
+    while let Some(value) = values.pop() {
+        match value {
+            Value::Array(array) => {
+                if let Some(mut array) = Rc::into_inner(array) {
+                    values.append(array.items.get_mut());
+                }
             }
+            Value::Lambda(lambda) => {
+                if let Some(mut lambda) = Rc::into_inner(lambda) {
+                    values.append(&mut lambda.cells);
+                }
+            }
+            Value::Cell(cell) => {
+                if let Some(mut cell) = Rc::into_inner(cell) {
+                    values.push(std::mem::replace(cell.0.get_mut(), Value::Nil));
+                }
+            }
+            _ => {}
         }
     }
 }

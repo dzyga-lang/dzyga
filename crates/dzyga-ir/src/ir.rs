@@ -12,7 +12,7 @@ pub type ConstId = usize;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     /// Сначала команды самого файла, потом готовые `loop`, `each`, `map` и `select`.
-    /// Дальше функции из файла и тела блоков языка.
+    /// Дальше функции из файла, тела блоков языка и лямбды.
     pub functions: Vec<Function>,
     /// Имена констант.
     pub constants: Vec<String>,
@@ -36,8 +36,15 @@ impl Program {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
-    /// Сколько первых переменных это параметры.
+    /// Есть у лямбды: сколько первых переменных это ячейки того, что она видит снаружи.
+    pub cells: usize,
+    /// Сколько следующих переменных это параметры.
     pub params: usize,
+    /// Номера параметров лямбды, у которых написан `Float`.
+    pub float_params: Vec<usize>,
+    /// Сколько параметров должно быть у блока, который передают сюда. `None`, если блока нет
+    /// или его тип не написан.
+    pub block_params: Option<usize>,
     /// Есть у тела блока языка: функция, в тексте которой он написан.
     pub outer: Option<FuncId>,
     pub vars: Vec<Var>,
@@ -88,6 +95,30 @@ pub struct OuterVar {
     pub var: VarId,
 }
 
+/// Что передают в вызов как блок.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BlockSource {
+    /// Тело блока языка, написанного после вызова.
+    Code(FuncId),
+    /// `&f`. Лямбда ли это, видно только при запуске.
+    Value {
+        value: VarId,
+        /// Результат лямбды заменяем на `nil`: так написано в типе переменной.
+        discard: bool,
+    },
+    /// `&block`: блок, переданный функции на `level` блоков языка выше.
+    Own { level: usize, discard: bool },
+}
+
+/// Как записаны аргументы `call`. Какую лямбду вызываем, видно только при запуске.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Written {
+    /// Номера аргументов, где в коде стоит целое число.
+    pub ints: Vec<usize>,
+    /// Имя первого именованного аргумента.
+    pub label: Option<Rc<str>>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instr {
     /// Куда записать результат.
@@ -108,6 +139,20 @@ pub enum InstrKind {
     Outer(OuterVar),
     /// Меняет внешнюю переменную, результат это её новое значение.
     SetOuter(OuterVar, VarId),
+    /// Новая ячейка в куче с этим значением. Её видят и функция, и лямбды.
+    NewCell(VarId),
+    /// Значение из ячейки.
+    Load(VarId),
+    /// Меняет значение в ячейке, результат это новое значение.
+    Store {
+        cell: VarId,
+        value: VarId,
+    },
+    /// Создаёт лямбду с этими ячейками.
+    Lambda {
+        func: FuncId,
+        cells: Vec<VarId>,
+    },
     Const(ConstId),
     /// Записывает константу, результат это её значение.
     SetConst(ConstId, VarId),
@@ -135,13 +180,14 @@ pub enum InstrKind {
     Call {
         func: FuncId,
         args: Vec<VarId>,
-        /// Тело блока языка, который передали.
-        block: Option<FuncId>,
+        block: Option<BlockSource>,
     },
     /// Вызывает блок, переданный функции на `level` блоков языка выше.
     CallBlock {
         level: usize,
         args: Vec<VarId>,
+        /// Имён здесь нет: у `block.call` это ошибка до запуска.
+        written: Written,
     },
     Puts(Vec<VarId>),
     /// Останавливает программу с этим текстом.
@@ -151,7 +197,9 @@ pub enum InstrKind {
         receiver: VarId,
         name: Rc<str>,
         args: Vec<VarId>,
-        block: Option<FuncId>,
+        /// Заполнено только у `call`.
+        written: Written,
+        block: Option<BlockSource>,
     },
 }
 

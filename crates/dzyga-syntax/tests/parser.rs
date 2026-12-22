@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dzyga_syntax::ast::{Arg, CodeBlock, Def, Expr, ExprKind, StrPiece, Type, TypeKind};
+use dzyga_syntax::ast::{Arg, BlockArg, Def, Expr, ExprKind, Param, StrPiece, Type, TypeKind};
 use dzyga_syntax::{lex, parse};
 
 /// Дерево со всеми скобками. `$x` это переменная, `x` имя, которое парсер не нашёл.
@@ -43,7 +43,7 @@ fn expr(e: &Expr) -> String {
             let receiver = receiver
                 .as_ref()
                 .map_or(String::new(), |r| format!("{}{dot}", expr(r)));
-            let block = block.as_ref().map_or(String::new(), |b| code_block(b));
+            let block = block.as_ref().map_or(String::new(), block_arg);
             format!("{receiver}{name}({}){block}", list(args, arg))
         }
         ExprKind::Index { target, args } => format!("{}[{}]", expr(target), list(args, expr)),
@@ -101,26 +101,37 @@ fn expr(e: &Expr) -> String {
         ExprKind::Next(None) => "next".into(),
         ExprKind::Next(Some(value)) => format!("next {}", expr(value)),
         ExprKind::Def(def) => show_def(def),
+        ExprKind::Lambda(lambda) => {
+            let params = list(&lambda.params, param);
+            format!("->({params}) {{ {} }}", show(&lambda.body))
+        }
     }
 }
 
-/// Обе записи блока выглядят одинаково: ` {|a, b| ... }`.
-fn code_block(block: &CodeBlock) -> String {
-    let params = block.params.join(", ");
-    format!(" {{|{params}| {} }}", show(&block.body))
+/// Обе записи блока выглядят одинаково: ` {|a, b| ... }`. Лямбда вместо блока: ` &$f`.
+fn block_arg(block: &BlockArg) -> String {
+    match block {
+        BlockArg::Code(block) => {
+            let params = block.params.join(", ");
+            format!(" {{|{params}| {} }}", show(&block.body))
+        }
+        BlockArg::Value { value, .. } => format!(" &{}", expr(value)),
+    }
+}
+
+fn param(p: &Param) -> String {
+    let mut text = if p.block { "&" } else { "" }.to_string() + &p.name;
+    if let Some(t) = &p.ty {
+        text += &format!(" : {}", ty(t));
+    }
+    if let Some(value) = &p.default {
+        text += &format!(" = {}", expr(value));
+    }
+    text
 }
 
 fn show_def(def: &Def) -> String {
-    let params = list(&def.params, |p| {
-        let mut text = if p.block { "&" } else { "" }.to_string() + &p.name;
-        if let Some(t) = &p.ty {
-            text += &format!(" : {}", ty(t));
-        }
-        if let Some(value) = &p.default {
-            text += &format!(" = {}", expr(value));
-        }
-        text
-    });
+    let params = list(&def.params, param);
     let mut head = format!("def {}({params})", def.name);
     if let Some(result) = &def.result {
         head += &format!(" : {}", ty(result));
@@ -599,6 +610,144 @@ fn value_of_next_and_break() {
     }
 }
 
+// Лямбды
+
+#[test]
+fn both_forms_of_a_lambda() {
+    check("f = ->(a : Int, b) { a }", "f = ->(a : Int, b) { $a }");
+    check("->() { 5 }", "->() { 5 }");
+    check("->() { }", "->() {  }");
+    let body = "\n  return 100 if x > 100\n  x\n";
+    let expected = "->(x : Int) { if ($x > 100) { return 100 }; $x }";
+    check(&format!("->(x : Int) do{body}end"), expected);
+    check(&format!("->(x : Int) {{{body}}}"), expected);
+    check(
+        "->(\n  a : Int,\n  b : Int -> Int,\n) { a }",
+        "->(a : Int, b : fn(Int) -> [Int]) { $a }",
+    );
+    check(
+        "->(x : Int) { x + 1 }.call(2)",
+        "->(x : Int) { ($x + 1) }.call(2)",
+    );
+}
+
+#[test]
+fn lambda_takes_its_own_body() {
+    check(
+        "each_item 5, ->(x) do\n  x\nend",
+        "each_item(5, ->(x) { $x })",
+    );
+    check(
+        "a.each_item ->(x) { x } do |n|\n  n\nend",
+        "a.each_item(->(x) { $x }) {|n| $n }",
+    );
+    check(
+        "while ->() do 5 end.call\n  a\nend",
+        "while ->() { 5 }.call() { a }",
+    );
+}
+
+#[test]
+fn wrong_lambda() {
+    let body = "нужно: тело лямбды, `{ ... }` или `do ... end`, а здесь";
+    let cases = [
+        (
+            "f = -> { 5 }",
+            "1:5 у лямбды нужны скобки: `->() { ... }`".to_string(),
+        ),
+        ("->(x : Int)\n{ x }", format!("1:12 {body} конец строки")),
+        ("->(x : Int)", format!("1:12 {body} конец кода")),
+        (
+            "f = ->(x : Int) do\n  x\n",
+            "1:17 не хватает `end` для `do`".to_string(),
+        ),
+        (
+            "f = ->(x : Int) {\n  x\n",
+            "1:17 не хватает `}` для `{`".to_string(),
+        ),
+        (
+            "->(x : Int = 1) { x }",
+            "1:12 у параметра лямбды не бывает значения по умолчанию".to_string(),
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(error(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn lambda_inside_interpolation() {
+    check(r##""#{->() { 5 }.call}""##, "<#{->() { 5 }.call()}>");
+}
+
+#[test]
+fn names_of_lambda_parameters() {
+    let taken = "`x` уже есть, назови параметр лямбды иначе";
+    assert_eq!(error("x = 1\n->(x : Int) { x }"), format!("2:4 {taken}"));
+    assert_eq!(
+        error("def f(x : Int)\n  ->(x) { x }\nend"),
+        format!("2:6 {taken}")
+    );
+    assert_eq!(
+        error("->(a, a) { a }"),
+        "1:7 `a` уже есть, назови параметр лямбды иначе"
+    );
+    check("->(_, _) { 1 }", "->(_, _) { 1 }");
+    // После лямбды имя снова свободно.
+    check("->(n) { n }\n->(n) { n }", "->(n) { $n }; ->(n) { $n }");
+}
+
+#[test]
+fn variable_from_a_lambda() {
+    assert_eq!(
+        error("f = ->() { v = 1 }\nputs v"),
+        "2:6 `v` создана внутри лямбды и здесь не видна. Создай её до лямбды"
+    );
+    assert!(error("f = ->(n) { n }\nputs n").starts_with("2:6"));
+    // Своей переменной лямбда ещё не видит.
+    check(
+        "f = ->(x : Int) { f.call(x) }",
+        "f = ->(x : Int) { f.call($x) }",
+    );
+}
+
+#[test]
+fn break_and_next_in_a_lambda() {
+    for (source, place, word) in [
+        ("->(x : Int) { break }", "1:15", "break"),
+        ("->(x : Int) { next x }", "1:15", "next"),
+        ("while a\n  f = ->() { break }\nend", "2:14", "break"),
+        ("a.each { ->() { next } }", "1:17", "next"),
+    ] {
+        let expected = format!("{place} `{word}` в лямбде нет, выйти из неё можно через `return`");
+        assert_eq!(error(source), expected);
+    }
+    check(
+        "->() {\n  while a\n    break\n  end\n  b { next 5 }\n}",
+        "->() { while a { break }; b() {|| next 5 } }",
+    );
+}
+
+#[test]
+fn lambda_instead_of_a_block() {
+    check("a.map(&double)", "a.map() &double");
+    check("a.map &double", "a.map() &double");
+    check("repeat 3, n: 1, &double", "repeat(3, n: 1) &double");
+    check("a(\n  1,\n  &b.c(2),\n)", "a(1) &b.c(2)");
+    check("a.map(&->(x) { x }).sum", "a.map() &->(x) { $x }.sum()");
+    let last = "аргумент с `&` должен быть последним";
+    assert_eq!(error("repeat(&double, 3, 1)"), format!("1:8 {last}"));
+    assert_eq!(error("repeat(&a, &b)"), format!("1:8 {last}"));
+    assert_eq!(
+        error("items.map(&double) { |n| n }"),
+        "1:20 у этого вызова блок уже есть"
+    );
+    assert_eq!(
+        error("items.map &double do |n|\n  n\nend"),
+        "1:19 у этого вызова блок уже есть"
+    );
+}
+
 #[test]
 fn defs() {
     check("def f\nend", "def f() {  }");
@@ -713,10 +862,8 @@ fn names_what_it_cannot_do_yet() {
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
         ("test \"x\" do\nend", "`test`"),
-        ("a.map(&:name)", "`&` вместо блока"),
-        ("a.map(&double)", "`&` вместо блока"),
-        ("a.map &double", "`&` вместо блока"),
-        ("->(x : Int) { x }", "лямбды"),
+        ("a.map(&:name)", "`&:name`"),
+        ("a.map &:name", "`&:name`"),
         ("v = {\"a\" => 1}", "`Hash`"),
         ("(1, 2)", "кортежи"),
         ("a, b = f", "присваивание нескольким переменным"),
@@ -737,6 +884,7 @@ fn names_what_it_cannot_do_yet() {
             "{message}"
         );
     }
+    assert!(error("a.map(&:name)").starts_with("1:7 "));
     // Те же слова как обычные имена.
     check("test = 1\ntest + 1", "test = 1; ($test + 1)");
     check(
@@ -757,6 +905,8 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "if a\n".repeat(deep),
         "a { ".repeat(deep),
         "a do\n".repeat(deep),
+        "->() { ".repeat(deep),
+        "a(&->() do\n".repeat(deep),
         format!("def f(a : {}", "(".repeat(deep)),
     ] {
         assert!(error(&source).contains("слишком глубокая вложенность"));
@@ -765,7 +915,14 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
     assert!(error(&format!("a{}", ".b".repeat(deep))).contains("слишком длинное"));
 }
 
-const EXAMPLES: [&str; 5] = ["hello", "variables", "functions", "control_flow", "blocks"];
+const EXAMPLES: [&str; 6] = [
+    "hello",
+    "variables",
+    "functions",
+    "control_flow",
+    "blocks",
+    "lambdas",
+];
 
 fn example(name: &str) -> String {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
