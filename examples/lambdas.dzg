@@ -1,0 +1,52 @@
+# Лямбда это обычное значение, тип этой: Int -> Int.
+double = ->(x : Int) { x * 2 }
+puts double.call(5)
+
+# Лямбда вместо блока.
+puts [1, 2, 3].map(&double).sum
+
+# Лямбда как аргумент.
+def apply_twice(value : Int, change : Int -> Int) : Int
+  change.call(change.call(value))
+end
+
+puts apply_twice(5, double)
+# Тип x известен из сигнатуры.
+puts apply_twice(5, ->(x) { x + 1 })
+
+# Функция возвращает лямбду, та помнит n.
+def adder(n : Int) : (Int -> Int)
+  ->(x : Int) { x + n }
+end
+
+add_ten = adder(10)
+puts add_ten.call(5)
+
+# Два аргумента.
+def combine(a : Int, b : Int, how : (Int, Int) -> Int) : Int
+  how.call(a, b)
+end
+
+puts combine(3, 4, ->(a, b) { a * b })
+
+# Лямбда может менять переменную снаружи.
+total = 0
+add = ->(x : Int) { total += x }
+add.call(3)
+add.call(4)
+puts total
+
+# Несколько строк: do ... end или { }. return выходит только из лямбды.
+limit = ->(x : Int) do
+  return 100 if x > 100
+  x
+end
+
+puts limit.call(500)
+
+positive = ->(x : Int) {
+  return 0 if x < 0
+  x
+}
+
+puts positive.call(-5)
