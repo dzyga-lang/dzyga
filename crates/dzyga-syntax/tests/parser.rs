@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dzyga_syntax::ast::{Arg, BlockArg, Def, Expr, ExprKind, Param, StrPiece, Type, TypeKind};
+use dzyga_syntax::ast::{
+    Arg, BlockArg, Class, Def, Expr, ExprKind, Mark, Param, StrPiece, Type, TypeKind,
+};
 use dzyga_syntax::{lex, parse};
 
 /// Дерево со всеми скобками. `$x` это переменная, `x` имя, которое парсер не нашёл.
@@ -101,6 +103,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Next(None) => "next".into(),
         ExprKind::Next(Some(value)) => format!("next {}", expr(value)),
         ExprKind::Def(def) => show_def(def),
+        ExprKind::Class(class) => show_class(class),
         ExprKind::Lambda(lambda) => {
             let params = list(&lambda.params, param);
             format!("->({params}) {{ {} }}", show(&lambda.body))
@@ -143,6 +146,28 @@ fn show_def(def: &Def) -> String {
         head += &format!(" forall {}", def.forall.join(", "));
     }
     format!("{head} {{ {} }}", show(&def.body))
+}
+
+/// Поля и методы на отдельных строках: сначала все поля, потом все методы.
+fn show_class(class: &Class) -> String {
+    let mut text = format!("class {}\n", class.name);
+    for field in &class.fields {
+        let mark = match field.mark {
+            Some((Mark::Private, _)) => "private ",
+            Some((Mark::Writable, _)) => "writable ",
+            None => "",
+        };
+        text += &format!("  {mark}{} : {}", field.name, ty(&field.ty));
+        if let Some(value) = &field.default {
+            text += &format!(" = {}", expr(value));
+        }
+        text += "\n";
+    }
+    for method in &class.methods {
+        let private = if method.private { "private " } else { "" };
+        text += &format!("  {private}{}\n", show_def(&method.def));
+    }
+    text + "end"
 }
 
 fn arg(arg: &Arg) -> String {
@@ -858,7 +883,19 @@ fn reports_all_text_errors_but_first_parse_error() {
 #[test]
 fn names_what_it_cannot_do_yet() {
     let cases = [
-        ("class A\nend", "`class`"),
+        ("struct Point\nend", "`struct`"),
+        ("class Admin < User\nend", "наследование"),
+        ("class Stack(T)\nend", "классы с параметрами"),
+        ("class A\n  def self.guest\n  end\nend", "`def self.`"),
+        (
+            "class A\n  def ==(other : User) : Bool\n  end\nend",
+            "операторы в `def`",
+        ),
+        ("class A\n  MAX = 5\nend", "константы внутри класса"),
+        ("class A\n  lazy total : Int = 5\nend", "`lazy`"),
+        ("class A\n  private lazy total : Int = 5\nend", "`lazy`"),
+        ("class A\n  class Item\n  end\nend", "классы внутри класса"),
+        ("class A\n  include B\nend", "`include` внутри класса"),
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
         ("test \"x\" do\nend", "`test`"),
@@ -885,6 +922,7 @@ fn names_what_it_cannot_do_yet() {
         );
     }
     assert!(error("a.map(&:name)").starts_with("1:7 "));
+    assert!(error("class Admin < User\nend").starts_with("1:13 "));
     // Те же слова как обычные имена.
     check("test = 1\ntest + 1", "test = 1; ($test + 1)");
     check(
@@ -915,13 +953,202 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
     assert!(error(&format!("a{}", ".b".repeat(deep))).contains("слишком длинное"));
 }
 
-const EXAMPLES: [&str; 6] = [
+// Классы
+
+#[test]
+fn class_with_fields_and_methods() {
+    let body = parse(&example("fields")).unwrap();
+    let ExprKind::Class(class) = &body[0].kind else {
+        panic!("{:?}", body[0]);
+    };
+    assert_eq!(class.name, "User");
+    assert_eq!((class.fields.len(), class.methods.len()), (4, 5));
+    check("class Empty\nend", "class Empty\nend");
+}
+
+#[test]
+fn errors_in_classes() {
+    let cases = [
+        ("class user\nend", "1:7 имя класса пишем с большой буквы"),
+        (
+            "class A\n  puts 1\nend",
+            "2:3 прямо в классе могут быть только поля и `def`",
+        ),
+        (
+            "class A\n  5\nend",
+            "2:3 прямо в классе могут быть только поля и `def`",
+        ),
+        ("class A end", "1:9 нужно: новая строка"),
+        ("if a\n  class User\n  end\nend", "2:3 `class` внутри"),
+        ("def f\n  class User\n  end\nend", "2:3 `class` внутри"),
+        ("f { class User\n  end }", "1:5 `class` внутри"),
+        ("while a\n  class User\n  end\nend", "2:3 `class` внутри"),
+        (
+            "f = ->() do\n  class User\n  end\nend",
+            "2:3 `class` внутри",
+        ),
+        ("x = class User\nend", "1:5 `class` внутри"),
+        (
+            "class A\n  def f\n    class B\n    end\n  end\nend",
+            "3:5 `class` внутри",
+        ),
+        ("puts 1\nclass A\n  x : Int\n", "2:1 не хватает `end`"),
+        (
+            "class A\n  def f\n    def g\n    end\n  end\nend",
+            "3:5 `def` внутри",
+        ),
+    ];
+    for (source, expected) in cases {
+        let message = error(source);
+        assert!(message.starts_with(expected), "{message}");
+    }
+}
+
+#[test]
+fn fields() {
+    check(
+        "class A\n  a : Int\n  private b : Int? = nil\n  writable c : Array(Int) = [\n    1\n  ]\n  private def f\n  end\nend",
+        "class A\n  a : Int\n  private b : Int? = nil\n  writable c : Array(Int) = [1]\n  private def f() {  }\nend",
+    );
+    // Слова пометок остаются обычными именами.
+    check(
+        "class A\n  private : Int\n  private writable : Int\nend",
+        "class A\n  private : Int\n  private writable : Int\nend",
+    );
+    let cases = [
+        (
+            "count = 0",
+            "2:3 у поля нужен тип, например `count : Int = 0`",
+        ),
+        ("name", "2:3 у поля нужен тип, например `name : Int = 0`"),
+        (
+            "name: String",
+            "2:7 перед типом нужен пробел: `name : String`",
+        ),
+        ("private writable name : String", "2:11 пометка уже есть"),
+        ("writable private name : String", "2:12 пометка уже есть"),
+        (
+            "writable def name : String\n  end",
+            "2:3 `writable` бывает только у поля",
+        ),
+        ("private", "2:3 после `private` нужно поле или `def`"),
+        ("name : String\n  name : Int", "3:3 поле `name` уже есть"),
+        ("next : Int", "2:3 `next` это слово языка"),
+        ("ready? : Bool", "2:3 у поля в имени не бывает `?` и `!`"),
+        ("ready! : Bool", "2:3 у поля в имени не бывает `?` и `!`"),
+    ];
+    for (line, expected) in cases {
+        let message = error(&format!("class A\n  {line}\nend"));
+        assert!(message.starts_with(expected), "{message}");
+    }
+}
+
+#[test]
+fn setters() {
+    check(
+        "class A\n  def email=(value : String)\n  end\nend",
+        "class A\n  def email=(value : String) {  }\nend",
+    );
+    assert_eq!(
+        error("def email=(value : String)\nend"),
+        "1:5 сеттер `email=` бывает только в классе"
+    );
+    assert!(error("class A\n  def ok?=(v : Int)\n  end\nend").starts_with("2:7 у сеттера"));
+}
+
+/// Программа с методом, поля стоят ниже него.
+fn method(body: &str) -> String {
+    format!(
+        "class A\n  def f(name : Int)\n    {body}\n  end\n  private count : Int = 0\n  name : Int\nend"
+    )
+}
+
+/// Дерево тела этого метода.
+fn method_tree(body: &str) -> String {
+    let tree = show(&parse(&method(body)).unwrap());
+    let tree = tree.split_once("def f(name : Int) { ").unwrap().1;
+    tree.strip_suffix(" }\nend").unwrap().to_string()
+}
+
+#[test]
+fn field_is_not_a_variable() {
+    assert_eq!(method_tree("count = 1\ncount"), "count = 1; count");
+    assert_eq!(
+        method_tree("count = 1 if name > 10"),
+        "if ($name > 10) { count = 1 }"
+    );
+    assert_eq!(
+        method_tree("[1].each { |n| count = n }\ncount"),
+        "[1].each() {|n| count = $n }; count"
+    );
+    assert!(error(&method("other = 1 if name > 10")).starts_with("3:5 `other` больше"));
+    assert_eq!(
+        error(&method("count -1")),
+        "3:11 непонятный минус, напиши `count - 1` или `count(-1)`"
+    );
+    // За классом это снова обычное имя.
+    let source = method("count") + "\ncount = 1\ncount";
+    assert!(show(&parse(&source).unwrap()).ends_with("count = 1; $count"));
+}
+
+#[test]
+fn finds_fields_after_any_code() {
+    let bodies = [
+        "return if name > 1",
+        "x = if name > 1 then 1 else 2 end",
+        "x = [1, 2].size if name > 1\n",
+        "loop do\n  break if name > 1\nend",
+        "f(if: 1, end: 2)",
+        "g(\n  other: 1\n)",
+        "while true\n  for n in 1..2\n    n if true\n  end\nend",
+        "h = ->() { if true then 1 end }",
+        "\"#{if true then 1 end}\"",
+        "[1].each { |n| if n > 1 then n end }",
+        "total : Int = 0",
+    ];
+    for body in bodies {
+        let code = format!("x = 1\n{body}\ncount = 5\ncount");
+        assert!(method_tree(&code).ends_with("count = 5; count"), "{body}");
+    }
+}
+
+#[test]
+fn taken_field_names() {
+    let cases = [
+        ("count : Int = 0", "3:5 `count` это поле"),
+        ("for count in 1..2\nend", "3:9 `count` это поле"),
+        ("[1].each { |count| 1 }", "3:17 `count` это поле"),
+        ("g = ->(count : Int) { 1 }", "3:12 `count` это поле"),
+        ("name = 1", "3:5 `name` здесь параметр"),
+        ("name += 1", "3:5 `name` здесь параметр"),
+        ("self = 1", "3:5 сюда нельзя присвоить"),
+    ];
+    for (body, expected) in cases {
+        let message = error(&method(body));
+        assert!(message.starts_with(expected), "{message}");
+    }
+    assert!(error(&method("name = 1")).ends_with("через `self.name`"));
+}
+
+#[test]
+fn method_with_the_name_of_a_closed_variable() {
+    let body = "if true\n      v = 1\n    end\n    v";
+    assert!(error(&method(body)).contains("создана внутри `if`"));
+    let class = method(body).replace(
+        "  name : Int\n",
+        "  name : Int\n  def v : Int\n    1\n  end\n",
+    );
+    parse(&class).unwrap();
+}
+
+const EXAMPLES: [&str; 7] = [
     "hello",
     "variables",
     "functions",
     "control_flow",
     "blocks",
     "lambdas",
+    "fields",
 ];
 
 fn example(name: &str) -> String {

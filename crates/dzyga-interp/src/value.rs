@@ -1,10 +1,11 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use dzyga_ir::FuncId;
+use dzyga_ir::{Access, ClassId, FieldId, FuncId, Program};
 
-/// Сколько массивов можно вложить друг в друга при выводе и сравнении.
+/// Сколько массивов и объектов можно вложить друг в друга при выводе и сравнении.
 /// Предел нужен и для массива, который лежит сам в себе.
 pub const MAX_NESTING: usize = 500;
 
@@ -20,12 +21,13 @@ pub enum Value {
     Str(Rc<str>),
     Array(Rc<Array>),
     Lambda(Rc<Lambda>),
+    Object(Rc<Object>),
     /// Переменная, которую видит лямбда. Лежит только в переменных IR, до программы не доходит.
     Cell(Rc<Cell>),
 }
 
 impl Value {
-    pub fn type_name(&self) -> &'static str {
+    pub fn type_name(&self) -> &str {
         match self {
             Self::Nil => "nil",
             Self::Bool(_) => "Bool",
@@ -35,6 +37,7 @@ impl Value {
             Self::Str(_) => "String",
             Self::Array(_) => "Array",
             Self::Lambda(_) => "лямбда",
+            Self::Object(object) => &object.class_name,
             Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
     }
@@ -63,44 +66,140 @@ impl Value {
         }
     }
 
-    /// Текст для `puts`, `to_s` и `#{}`. Ошибка это текст для `panic`.
-    pub fn text(&self) -> Result<String, String> {
-        let mut out = String::new();
+    /// Готовая строка: её дала инструкция `Text` или кусок строки из кода.
+    pub fn as_str(&self) -> &str {
         match self {
-            Self::Nil => {}
-            Self::Symbol(text) | Self::Str(text) => out.push_str(text),
-            _ => self.write_code(&mut out, 0)?,
+            Self::Str(text) => text,
+            _ => unreachable!("в этой переменной всегда строка"),
         }
-        Ok(out)
     }
 
-    /// Значение, как его пишут в коде. Так оно выглядит внутри массива.
-    fn write_code(&self, out: &mut String, depth: usize) -> Result<(), String> {
+    /// Объект из переменной IR, где лежит именно он.
+    pub fn as_object(&self) -> &Object {
         match self {
-            Self::Nil => out.push_str("nil"),
-            Self::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
-            Self::Int(value) => write!(out, "{value}").expect("в строку пишем всегда"),
+            Self::Object(object) => object,
+            _ => unreachable!("в этой переменной всегда объект"),
+        }
+    }
+
+    /// Текст для `puts`, `to_s` и `#{}`. Ошибка это текст для `panic`.
+    pub fn text(&self, program: &Program) -> Result<Vec<Piece>, String> {
+        let mut writer = Writer {
+            program,
+            pieces: Vec::new(),
+            text: String::new(),
+            around: Vec::new(),
+        };
+        match self {
+            Self::Nil => {}
+            Self::Symbol(text) | Self::Str(text) => writer.text.push_str(text),
+            _ => writer.code(self, 0)?,
+        }
+        writer.pieces.push(Piece::Text(writer.text));
+        Ok(writer.pieces)
+    }
+
+    /// Имя класса объекта, если это объект или массив, где он есть.
+    pub fn object_inside(&self) -> Option<Rc<str>> {
+        let mut values = vec![self.clone()];
+        // Массив может лежать сам в себе, поэтому каждый смотрим один раз.
+        let mut seen = HashSet::new();
+        while let Some(value) = values.pop() {
+            match value {
+                Self::Object(object) => return Some(object.class_name.clone()),
+                Self::Array(array) if seen.insert(Rc::as_ptr(&array)) => {
+                    values.extend(array.items.borrow().iter().cloned());
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+/// Часть текста значения.
+#[derive(Debug)]
+pub enum Piece {
+    Text(String),
+    /// Объект, у которого надо вызвать свой `to_s`.
+    Object(Rc<Object>),
+}
+
+/// Собирает текст значения. Свой `to_s` отсюда не вызываем: он может изменить то, что
+/// сейчас обходим.
+struct Writer<'a> {
+    program: &'a Program,
+    pieces: Vec<Piece>,
+    /// Текст после последней готовой части.
+    text: String,
+    /// Объекты, внутри которых мы сейчас находимся.
+    around: Vec<*const Object>,
+}
+
+impl Writer<'_> {
+    /// Значение, как его пишут в коде. Так оно выглядит внутри массива.
+    fn code(&mut self, value: &Value, depth: usize) -> Result<(), String> {
+        let out = &mut self.text;
+        match value {
+            Value::Nil => out.push_str("nil"),
+            Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+            Value::Int(value) => write!(out, "{value}").expect("в строку пишем всегда"),
             // `{:?}` даёт самую короткую запись и всегда с `.0` или степенью.
-            Self::Float(value) => write!(out, "{value:?}").expect("в строку пишем всегда"),
-            Self::Symbol(name) => {
+            Value::Float(value) => write!(out, "{value:?}").expect("в строку пишем всегда"),
+            Value::Symbol(name) => {
                 out.push(':');
                 out.push_str(name);
             }
-            Self::Str(text) => write_quoted(text, out),
-            Self::Array(array) => {
+            Value::Str(text) => write_quoted(text, out),
+            Value::Array(array) => {
                 check_nesting(depth)?;
                 out.push('[');
                 for (i, item) in array.items.borrow().iter().enumerate() {
                     if i > 0 {
-                        out.push_str(", ");
+                        self.text.push_str(", ");
                     }
-                    item.write_code(out, depth + 1)?;
+                    self.code(item, depth + 1)?;
                 }
-                out.push(']');
+                self.text.push(']');
             }
-            Self::Lambda(_) => out.push_str("<lambda>"),
-            Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
+            Value::Lambda(_) => out.push_str("<lambda>"),
+            Value::Object(object) => self.object(object, depth)?,
+            Value::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
+        Ok(())
+    }
+
+    fn object(&mut self, object: &Rc<Object>, depth: usize) -> Result<(), String> {
+        let class = &self.program.classes[object.class];
+        if class.method("to_s").is_some() {
+            let text = std::mem::take(&mut self.text);
+            self.pieces.push(Piece::Text(text));
+            self.pieces.push(Piece::Object(object.clone()));
+            return Ok(());
+        }
+        self.text.push_str(&class.name);
+        if self.around.contains(&Rc::as_ptr(object)) {
+            self.text.push_str("(...)");
+            return Ok(());
+        }
+        if depth >= MAX_NESTING {
+            return Err("слишком глубокая вложенность объектов".into());
+        }
+        self.around.push(Rc::as_ptr(object));
+        self.text.push('(');
+        let mut first = true;
+        for (id, field) in class.fields.iter().enumerate() {
+            if field.access == Access::Private {
+                continue;
+            }
+            if !std::mem::take(&mut first) {
+                self.text.push_str(", ");
+            }
+            write!(self.text, "{}: ", field.name).expect("в строку пишем всегда");
+            self.code(&object.get(id, self.program)?, depth + 1)?;
+        }
+        self.text.push(')');
+        self.around.pop();
         Ok(())
     }
 }
@@ -160,6 +259,53 @@ impl Drop for Lambda {
     }
 }
 
+/// Объект класса.
+#[derive(Debug)]
+pub struct Object {
+    pub class: ClassId,
+    /// Имя класса, чтобы назвать его в `panic` без программы.
+    class_name: Rc<str>,
+    /// `None`, пока `new` не дал полю значение.
+    fields: RefCell<Vec<Option<Value>>>,
+}
+
+impl Object {
+    pub fn new(program: &Program, class: ClassId) -> Self {
+        let info = &program.classes[class];
+        Self {
+            class,
+            class_name: info.name.clone(),
+            fields: RefCell::new(vec![None; info.fields.len()]),
+        }
+    }
+
+    pub fn get(&self, field: FieldId, program: &Program) -> Result<Value, String> {
+        self.fields.borrow()[field].clone().ok_or_else(|| {
+            let name = &program.classes[self.class].fields[field].name;
+            let class = &self.class_name;
+            format!("у поля `{name}` класса `{class}` ещё нет значения")
+        })
+    }
+
+    pub fn set(&self, field: FieldId, value: Value) {
+        // Старое значение освобождаем, когда поля уже свободны.
+        let old = self.fields.borrow_mut()[field].replace(value);
+        drop(old);
+    }
+
+    /// Первое поле без значения.
+    pub fn missing(&self) -> Option<FieldId> {
+        self.fields.borrow().iter().position(Option::is_none)
+    }
+}
+
+impl Drop for Object {
+    fn drop(&mut self) {
+        let fields = std::mem::take(self.fields.get_mut());
+        release(fields.into_iter().flatten().collect());
+    }
+}
+
 #[derive(Debug)]
 pub struct Cell(RefCell<Value>);
 
@@ -179,14 +325,14 @@ impl Drop for Cell {
     fn drop(&mut self) {
         let value = self.0.get_mut();
         // Простое значение внутри себя ничего не держит.
-        if matches!(value, Value::Array(_) | Value::Lambda(_)) {
+        if matches!(value, Value::Array(_) | Value::Lambda(_) | Value::Object(_)) {
             release(vec![std::mem::replace(value, Value::Nil)]);
         }
     }
 }
 
 /// Вложенные значения освобождаем циклом: рекурсия на миллионе уровней уронит процесс.
-/// Массив может лежать в лямбде, а лямбда в массиве, поэтому цикл один на всех.
+/// Массивы, лямбды и объекты могут лежать друг в друге, поэтому цикл один на всех.
 fn release(mut values: Vec<Value>) {
     while let Some(value) = values.pop() {
         match value {
@@ -198,6 +344,11 @@ fn release(mut values: Vec<Value>) {
             Value::Lambda(lambda) => {
                 if let Some(mut lambda) = Rc::into_inner(lambda) {
                     values.append(&mut lambda.cells);
+                }
+            }
+            Value::Object(object) => {
+                if let Some(mut object) = Rc::into_inner(object) {
+                    values.extend(object.fields.get_mut().drain(..).flatten());
                 }
             }
             Value::Cell(cell) => {

@@ -54,6 +54,7 @@ fn runs_examples() {
         "control_flow",
         "blocks",
         "lambdas",
+        "fields",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);
@@ -197,6 +198,20 @@ for _ in 1..1_000_000
 end
 puts \"конец\"";
     let (code, stdout, _) = run_source("lambda_chain", source);
+    assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
+}
+
+#[test]
+fn long_chain_of_objects_does_not_crash() {
+    let source = "class Node
+  prev : Node?
+end
+node = Node.new(prev: nil)
+for _ in 1..1_000_000
+  node = Node.new(prev: node)
+end
+puts \"конец\"";
+    let (code, stdout, _) = run_source("object_chain", source);
     assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
 }
 

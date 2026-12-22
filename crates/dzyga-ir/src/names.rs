@@ -3,19 +3,23 @@
 
 use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, StrPiece};
 
+/// Под этим именем `self` лежит среди переменных метода.
+pub const SELF: &str = "self";
+
 /// Имена внутри лямбд, написанных в этом коде. Лишнее имя не мешает: у переменной просто
-/// будет ячейка.
-pub fn names_in_lambdas(body: &[Expr]) -> Vec<String> {
-    collect(body, false)
+/// будет ячейка. `is_own` говорит, поле это или метод своего класса: такому имени нужен `self`.
+pub fn names_in_lambdas(body: &[Expr], is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
+    collect(body, false, is_own)
 }
 
 /// Имена во всём коде, вместе с блоками и лямбдами в нём.
-pub fn names(body: &[Expr]) -> Vec<String> {
-    collect(body, true)
+pub fn names(body: &[Expr], is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
+    collect(body, true, is_own)
 }
 
-fn collect(body: &[Expr], in_lambda: bool) -> Vec<String> {
+fn collect(body: &[Expr], in_lambda: bool, is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut found = Names {
+        is_own,
         in_lambda,
         names: Vec::new(),
     };
@@ -23,16 +27,23 @@ fn collect(body: &[Expr], in_lambda: bool) -> Vec<String> {
     found.names
 }
 
-struct Names {
+struct Names<'a> {
+    is_own: &'a dyn Fn(&str) -> bool,
     in_lambda: bool,
     /// Без повторов, по порядку в файле.
     names: Vec<String>,
 }
 
-impl Names {
+impl Names<'_> {
     fn add(&mut self, name: &str) {
         if self.in_lambda && !self.names.iter().any(|known| known == name) {
             self.names.push(name.to_string());
+        }
+    }
+
+    fn own(&mut self, name: &str) {
+        if (self.is_own)(name) {
+            self.add(SELF);
         }
     }
 
@@ -51,17 +62,18 @@ impl Names {
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Local(name) => self.add(name),
+            ExprKind::Name(name) => self.own(name),
+            ExprKind::SelfRef => self.add(SELF),
             ExprKind::Nil
-            | ExprKind::SelfRef
             | ExprKind::Bool(_)
             | ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Symbol(_)
-            | ExprKind::Name(_)
             | ExprKind::Const(_)
             | ExprKind::Path { .. }
             // Функция внешних переменных не видит.
-            | ExprKind::Def(_) => {}
+            | ExprKind::Def(_)
+            | ExprKind::Class(_) => {}
             ExprKind::Str(pieces) => {
                 for piece in pieces {
                     if let StrPiece::Value(value) = piece {
@@ -72,12 +84,14 @@ impl Names {
             ExprKind::Array(items) => self.body(items),
             ExprKind::Call {
                 receiver,
+                name,
                 args,
                 block,
                 ..
             } => {
-                if let Some(receiver) = receiver {
-                    self.expr(receiver);
+                match receiver {
+                    Some(receiver) => self.expr(receiver),
+                    None => self.own(name),
                 }
                 self.args(args);
                 match block {

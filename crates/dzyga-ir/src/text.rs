@@ -1,5 +1,6 @@
 //! Текстовый вид IR для тестов и отладки.
 //! `x.0` это переменная из программы, `%1` промежуточное значение.
+//! `self.0.@count` это само поле, `self.0.count()` может оказаться геттером.
 //! `^1 x.0` это переменная на один блок языка выше. Готовые функции вроде `each` не показываем.
 
 use std::fmt::{self, Display, Formatter};
@@ -72,6 +73,7 @@ impl Program {
                 InstrKind::Binary(op, left, right) => {
                     write!(f, "{} {} {}", var(left), op.text(), var(right))
                 }
+                InstrKind::Text(value) => write!(f, "text {}", var(value)),
                 InstrKind::Concat(parts) => write!(f, "concat {}", list(function, parts)),
                 InstrKind::Bound(value) => write!(f, "bound {}", var(value)),
                 InstrKind::Array(items) => write!(f, "[{}]", list(function, items)),
@@ -101,7 +103,37 @@ impl Program {
                     let args = list(function, args);
                     write!(f, "call ^{level} block({args}){}", note(written))
                 }
-                InstrKind::Puts(args) => write!(f, "puts({})", list(function, args)),
+                InstrKind::New(class) => write!(f, "new {}", self.classes[*class].name),
+                InstrKind::Ready(object) => write!(f, "ready {}", var(object)),
+                InstrKind::Field {
+                    object,
+                    class,
+                    field,
+                } => {
+                    let field = &self.classes[*class].fields[*field].name;
+                    write!(f, "{}.@{field}", var(object))
+                }
+                InstrKind::SetField {
+                    object,
+                    class,
+                    field,
+                    value,
+                } => {
+                    let field = &self.classes[*class].fields[*field].name;
+                    write!(f, "{}.@{field} = {}", var(object), var(value))
+                }
+                InstrKind::SetName {
+                    object,
+                    name,
+                    value,
+                    int,
+                } => {
+                    let int = if *int { " int" } else { "" };
+                    write!(f, "{}.{name} = {}{int}", var(object), var(value))
+                }
+                InstrKind::Puts(text) => {
+                    write!(f, "puts({})", text.as_ref().map_or(String::new(), var))
+                }
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
                 InstrKind::Method {
                     receiver,
@@ -150,15 +182,15 @@ impl Program {
     }
 }
 
-/// Какие аргументы `call` записаны целым числом и есть ли у них имя.
+/// Какие аргументы записаны целым числом и какие у них имена.
 fn note(written: &Written) -> String {
     let mut text = String::new();
     if !written.ints.is_empty() {
         let ints: Vec<String> = written.ints.iter().map(usize::to_string).collect();
         text += &format!(" int {}", ints.join(", "));
     }
-    if let Some(label) = &written.label {
-        text += &format!(" label {label}");
+    if !written.labels.is_empty() {
+        text += &format!(" label {}", written.labels.join(", "));
     }
     text
 }

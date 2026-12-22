@@ -1,11 +1,12 @@
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use dzyga_ir::{BlockId, BlockSource, End, FuncId, InstrKind, Program, VarId, Written};
+use dzyga_ir::{BlockId, BlockSource, ClassId, End, FuncId, InstrKind, Program, VarId, Written};
 use dzyga_syntax::Error;
 
 use crate::ops;
-use crate::value::{Lambda, Value, Walk};
+use crate::steps::{Steps, call_method, set_name, text};
+use crate::value::{Lambda, Object, Value, Walk};
 
 /// Сколько вызовов может быть друг в друге.
 const MAX_CALLS: usize = 10_000;
@@ -26,7 +27,7 @@ impl From<io::Error> for Stop {
 
 /// То, что передали в вызов как блок.
 #[derive(Clone)]
-struct Passed {
+pub struct Passed {
     code: PassedCode,
     /// Результат заменяем на `nil`: так написано в типе у того, кто передал.
     discard: bool,
@@ -60,7 +61,10 @@ impl Passed {
 }
 
 /// Вызов функции, блока или лямбды, который сейчас выполняется.
-struct Frame {
+pub struct Frame {
+    /// Есть у служебного вызова: его ведёт интерпретатор, своего кода у него нет.
+    /// Результат каждого шага приходит в первую переменную.
+    steps: Option<Box<Steps>>,
     func: FuncId,
     vars: Vec<Value>,
     block: BlockId,
@@ -79,14 +83,35 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(program: &Program, func: FuncId, mut args: Vec<Value>, target: VarId) -> Self {
+    pub fn new(program: &Program, func: FuncId, mut args: Vec<Value>, target: VarId) -> Self {
         args.resize(program.functions[func].vars.len(), Value::Nil);
         Self {
+            steps: None,
             func,
             vars: args,
             block: 0,
             next: 0,
             target,
+            passed: None,
+            home: None,
+            discard: false,
+            walks: Vec::new(),
+        }
+    }
+
+    pub fn with_block(mut self, passed: Option<Passed>) -> Self {
+        self.passed = passed;
+        self
+    }
+
+    pub fn steps(steps: Steps) -> Self {
+        Self {
+            steps: Some(Box::new(steps)),
+            func: Program::MAIN,
+            vars: vec![Value::Nil],
+            block: 0,
+            next: 0,
+            target: 0,
             passed: None,
             home: None,
             discard: false,
@@ -131,6 +156,25 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
     loop {
         let top = frames.len() - 1;
         let frame = &mut frames[top];
+        if let Some(steps) = &mut frame.steps {
+            let result = std::mem::replace(&mut frame.vars[0], Value::Nil);
+            let target = frame.target;
+            match steps.next(program, result) {
+                Ok(Step::Call(called)) => push(program, &mut frames, *called)?,
+                Ok(Step::Last(mut called)) => {
+                    called.target = target;
+                    frames.pop();
+                    push(program, &mut frames, *called)?;
+                }
+                Ok(Step::Done(value)) => {
+                    frames.pop();
+                    let caller = frames.last_mut().expect("служебный вызов не первый");
+                    caller.vars[target] = value;
+                }
+                Err(reason) => return Err(panic(program, &frames, reason)),
+            }
+            continue;
+        }
         let block = &program.functions[frame.func].blocks[frame.block];
         let Some(instr) = block.instrs.get(frame.next) else {
             // Сколько вызовов останется, куда записать результат и сам результат.
@@ -212,16 +256,23 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 let name = &program.constants[*id];
                 format!("константа `{name}` ещё не получила значение")
             }),
-            InstrKind::SetConst(id, value) => {
-                constants[*id] = Some(vars[*value].clone());
-                Ok(vars[*value].clone())
-            }
+            InstrKind::SetConst(id, value) => match vars[*value].object_inside() {
+                None => {
+                    constants[*id] = Some(vars[*value].clone());
+                    Ok(vars[*value].clone())
+                }
+                Some(class) => {
+                    let name = &program.constants[*id];
+                    Err(format!(
+                        "в константу `{name}` нельзя положить объект класса `{class}`"
+                    ))
+                }
+            },
             InstrKind::Unary(op, value) => ops::unary(*op, &vars[*value]),
             InstrKind::Binary(op, left, right) => ops::binary(*op, &vars[*left], &vars[*right]),
             InstrKind::Concat(parts) => {
-                let parts = parts.iter().map(|id| vars[*id].text());
-                let text: Result<String, String> = parts.collect();
-                text.map(|text| Value::Str(text.into()))
+                let text: String = parts.iter().map(|id| vars[*id].as_str()).collect();
+                Ok(Value::Str(text.into()))
             }
             InstrKind::Bound(value) => ops::bound(&vars[*value]),
             InstrKind::Array(items) => Ok(Value::array(frame.all(items))),
@@ -243,40 +294,43 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 frames[top].walks.pop();
                 Ok(Value::Nil)
             }
-            InstrKind::Puts(args) => {
-                let mut result = Ok(Value::Nil);
-                for id in args {
-                    match vars[*id].text() {
-                        Ok(text) => writeln!(out, "{text}")?,
-                        Err(reason) => {
-                            result = Err(reason);
-                            break;
-                        }
+            InstrKind::New(class) => {
+                let object = Object::new(program, *class);
+                Ok(Value::Object(Rc::new(object)))
+            }
+            InstrKind::Ready(object) => {
+                let object = vars[*object].as_object();
+                match object.missing() {
+                    None => Ok(Value::Nil),
+                    Some(field) => {
+                        let class = &program.classes[object.class];
+                        let (name, class) = (&class.fields[field].name, &class.name);
+                        Err(format!(
+                            "после `{class}.new` у поля `{name}` нет значения: сеттер его не записал"
+                        ))
                     }
                 }
-                if args.is_empty() {
-                    writeln!(out)?;
-                }
-                result
             }
-            InstrKind::Panic(text) => Err(vars[*text].text().unwrap_or_else(|reason| reason)),
-            InstrKind::Method {
-                receiver,
-                name,
-                args,
-                written,
-                block,
+            InstrKind::Field { object, field, .. } => {
+                vars[*object].as_object().get(*field, program)
+            }
+            InstrKind::SetField {
+                object,
+                field,
+                value,
+                ..
             } => {
-                let receiver = &vars[*receiver];
-                let args = frame.all(args);
-                let method = Method {
-                    receiver,
-                    name,
-                    args,
-                    written,
-                };
-                let block = block.as_ref().map(|block| passed(&frames, top, block));
-                match block.transpose().and_then(|b| method.call(program, b)) {
+                let value = vars[*value].clone();
+                vars[*object].as_object().set(*field, value.clone());
+                Ok(value)
+            }
+            InstrKind::Puts(text) => {
+                writeln!(out, "{}", text.map_or("", |id| vars[id].as_str()))?;
+                Ok(Value::Nil)
+            }
+            InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
+            InstrKind::Text(_) | InstrKind::SetName { .. } | InstrKind::Method { .. } => {
+                match call(program, &frames, &instr.kind) {
                     Ok(Called::Value(value)) => Ok(value),
                     Ok(Called::Frame(mut called)) => {
                         called.target = instr.target;
@@ -334,29 +388,82 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
     }
 }
 
-/// Вызов метода, где всё уже вычислено.
-struct Method<'a> {
-    receiver: &'a Value,
-    name: &'a str,
-    args: Vec<Value>,
-    written: &'a Written,
+/// Инструкции, которым может понадобиться код программы.
+fn call(program: &Program, frames: &[Frame], kind: &InstrKind) -> Result<Called, String> {
+    let top = frames.len() - 1;
+    let frame = &frames[top];
+    let class = program.functions[frame.func].class;
+    match kind {
+        InstrKind::Text(value) => text(program, &frame.vars[*value]),
+        InstrKind::SetName {
+            object,
+            name,
+            value,
+            int,
+        } => {
+            let value = &frame.vars[*value];
+            set_name(program, &frame.vars[*object], name, value, *int, class)
+        }
+        InstrKind::Method {
+            receiver,
+            name,
+            args,
+            written,
+            block,
+        } => {
+            let block = block.as_ref().map(|block| passed(frames, top, block));
+            let method = MethodCall {
+                receiver: &frame.vars[*receiver],
+                name,
+                args: frame.all(args),
+                written,
+                block: block.transpose()?,
+                class,
+            };
+            method.call(program)
+        }
+        _ => unreachable!("остальные инструкции выполняет `execute`"),
+    }
 }
 
-/// Метод либо сразу даёт результат, либо его надо выполнить.
-enum Called {
+/// Вызов метода, где всё уже вычислено.
+pub struct MethodCall<'a> {
+    pub receiver: &'a Value,
+    pub name: &'a str,
+    pub args: Vec<Value>,
+    pub written: &'a Written,
+    pub block: Option<Passed>,
+    /// Класс, в тексте которого написан вызов.
+    pub class: Option<ClassId>,
+}
+
+/// Инструкция либо сразу даёт результат, либо надо выполнить код программы.
+pub enum Called {
     Value(Value),
     /// Куда записать результат, решает тот, кто вызвал.
     Frame(Box<Frame>),
 }
 
-impl Method<'_> {
-    fn call(self, program: &Program, block: Option<Passed>) -> Result<Called, String> {
+/// Что служебному вызову делать дальше.
+pub enum Step {
+    /// Выполнить этот вызов и вернуться.
+    Call(Box<Frame>),
+    /// Выполнить этот вызов вместо себя.
+    Last(Box<Frame>),
+    Done(Value),
+}
+
+impl MethodCall<'_> {
+    fn call(self, program: &Program) -> Result<Called, String> {
         let name = self.name;
+        if let Value::Object(object) = self.receiver {
+            return call_method(program, object, self);
+        }
         if let (Value::Lambda(lambda), "call") = (self.receiver, name) {
-            if self.written.label.is_some() {
+            if !self.written.labels.is_empty() {
                 return Err("у `call` нет именованных аргументов".into());
             }
-            if block.is_some() {
+            if self.block.is_some() {
                 return Err(no_block(name));
             }
             check_count(program, lambda.func, "лямбды", self.args.len())?;
@@ -365,24 +472,45 @@ impl Method<'_> {
         }
         if let Some(func) = array_function(self.receiver, name) {
             if !self.args.is_empty() {
-                return Err(format!("у метода `{name}` нет аргументов"));
+                return Err(no_args(name));
             }
-            if block.is_none() {
-                return Err(format!("методу `{name}` нужен блок"));
+            if self.block.is_none() {
+                return Err(needs_block(name));
             }
-            let mut called = Frame::new(program, func, vec![self.receiver.clone()], 0);
-            called.passed = accept(program, func, block)?;
+            let called = Frame::new(program, func, vec![self.receiver.clone()], 0);
+            let called = called.with_block(accept(program, func, self.block)?);
             return Ok(Called::Frame(Box::new(called)));
         }
+        if name == "to_s" {
+            return self.into_text(program);
+        }
         let value = ops::method(self.receiver, name, &self.args)?;
-        if block.is_some() {
+        if self.block.is_some() {
             return Err(no_block(name));
         }
         Ok(Called::Value(value))
     }
+
+    pub fn into_text(self, program: &Program) -> Result<Called, String> {
+        if !self.args.is_empty() {
+            return Err(no_args(self.name));
+        }
+        if self.block.is_some() {
+            return Err(no_block(self.name));
+        }
+        text(program, self.receiver)
+    }
 }
 
-fn no_block(name: &str) -> String {
+fn no_args(name: &str) -> String {
+    format!("у метода `{name}` нет аргументов")
+}
+
+pub fn needs_block(name: &str) -> String {
+    format!("методу `{name}` нужен блок")
+}
+
+pub fn no_block(name: &str) -> String {
     format!("метод `{name}` блок не принимает")
 }
 
@@ -416,7 +544,7 @@ fn passed(frames: &[Frame], top: usize, block: &BlockSource) -> Result<Passed, S
 }
 
 /// Подходит ли блок функции `func` по числу параметров.
-fn accept(
+pub fn accept(
     program: &Program,
     func: FuncId,
     block: Option<Passed>,
@@ -474,11 +602,11 @@ fn push(program: &Program, frames: &mut Vec<Frame>, called: Frame) -> Result<(),
 }
 
 /// Место это инструкция, которая сейчас выполняется. У готовых функций места в файле нет,
-/// поэтому для них берём место вызова.
+/// поэтому для них берём место вызова. У служебных вызовов тоже.
 fn panic(program: &Program, frames: &[Frame], reason: String) -> Stop {
     let mut frames = frames.iter().rev();
     let frame = frames
-        .find(|frame| !Program::is_builtin(frame.func))
+        .find(|frame| frame.steps.is_none() && !Program::is_builtin(frame.func))
         .expect("первый вызов это команды файла");
     let block = &program.functions[frame.func].blocks[frame.block];
     let span = block.instrs[frame.next - 1].span;

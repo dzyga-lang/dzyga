@@ -66,7 +66,7 @@ pub enum ExprKind {
     },
     Assign {
         /// `Local`, `Name`, `Const`, `Index` или `Call` без аргументов.
-        /// `Name` это новая переменная или поле, парсер их не различает.
+        /// `Name` это новая переменная или поле своего класса.
         target: Box<Expr>,
         ty: Option<Type>,
         /// `Assign`, `PlusAssign` и другие.
@@ -92,6 +92,7 @@ pub enum ExprKind {
     Break(Option<Box<Expr>>),
     Next(Option<Box<Expr>>),
     Def(Box<Def>),
+    Class(Box<Class>),
     Lambda(Box<Lambda>),
 }
 
@@ -144,7 +145,43 @@ pub struct CodeBlock {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Class {
+    pub name: String,
+    pub name_span: Span,
+    /// По порядку в файле, имена не повторяются.
+    pub fields: Vec<Field>,
+    pub methods: Vec<Method>,
+}
+
+/// `private name : String = ""`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub mark: Option<(Mark, Span)>,
+    pub ty: Type,
+    pub default: Option<Expr>,
+    /// Без пометки.
+    pub span: Span,
+}
+
+/// Слово перед полем или методом.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Private,
+    Writable,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Method {
+    pub private: bool,
+    pub def: Def,
+    /// Без `private`.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Def {
+    /// У сеттера вместе с `=`: `email=`.
     pub name: String,
     pub params: Vec<Param>,
     pub result: Option<Type>,

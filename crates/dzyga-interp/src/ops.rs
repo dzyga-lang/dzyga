@@ -90,6 +90,7 @@ fn equal(left: &Value, right: &Value, op: BinaryOp, depth: usize) -> Result<bool
             true
         }
         (Value::Lambda(a), Value::Lambda(b)) => Rc::ptr_eq(a, b),
+        (Value::Object(a), Value::Object(b)) if a.class == b.class => Rc::ptr_eq(a, b),
         _ => return Err(mismatch(op, left, right)),
     })
 }
@@ -178,6 +179,7 @@ pub fn bound(value: &Value) -> Outcome {
     }
 }
 
+/// Методы без блока. `to_s` здесь нет: у объекта он может быть свой.
 pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
     if let Value::Array(array) = receiver
         && let Some(result) = array_method(array, name, args)
@@ -185,7 +187,6 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         return result;
     }
     let result = match (receiver, name) {
-        (_, "to_s") => Value::Str(receiver.text()?.into()),
         (Value::Int(n), "to_f") => Value::Float(*n as f64),
         (Value::Int(n), "abs") => n
             .checked_abs()
@@ -197,6 +198,10 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         (Value::Float(n), "round") => to_int(n.round(), *n, name)?,
         (Value::Str(text), "to_i") => parse_int(text).map_or(Value::Nil, Value::Int),
         (Value::Str(text), "to_f") => parse_float(text).map_or(Value::Nil, Value::Float),
+        (Value::Str(text), "strip") => {
+            Value::Str(text.trim_matches([' ', '\t', '\n', '\r']).into())
+        }
+        (Value::Str(text), "downcase") => Value::Str(text.to_lowercase().into()),
         _ => {
             let ty = receiver.type_name();
             return Err(format!("у `{ty}` нет метода `{name}`"));

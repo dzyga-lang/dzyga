@@ -370,3 +370,19 @@ fn text_of_floats() {
         ("1.5e-9", "1.5e-9"),
     ]);
 }
+
+#[test]
+fn strip_and_downcase() {
+    shows(&[
+        (r#""[#{"  a b\n".strip}]""#, "[a b]"),
+        (r#""[#{"\t a\t".strip}]""#, "[a]"),
+        (r#""Anya АНЯ 1".downcase"#, "anya аня 1"),
+    ]);
+    check(
+        "a = \" A \"\nb = a.strip\nc = a.downcase\nputs \"[#{a}]\"",
+        "[ A ]\n",
+    );
+    check_panic("5.strip", "5.strip", "у `Int` нет метода `strip`");
+    let message = "у метода `strip` нет аргументов";
+    check_panic("\"a\".strip(1)", "\"a\".strip(1)", message);
+}

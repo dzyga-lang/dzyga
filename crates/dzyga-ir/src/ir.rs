@@ -8,12 +8,16 @@ pub type VarId = usize;
 pub type BlockId = usize;
 pub type FuncId = usize;
 pub type ConstId = usize;
+pub type ClassId = usize;
+/// Номер поля в объекте.
+pub type FieldId = usize;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     /// Сначала команды самого файла, потом готовые `loop`, `each`, `map` и `select`.
-    /// Дальше функции из файла, тела блоков языка и лямбды.
+    /// Дальше функции и методы из файла, тела блоков языка и лямбды.
     pub functions: Vec<Function>,
+    pub classes: Vec<Class>,
     /// Имена констант.
     pub constants: Vec<String>,
 }
@@ -33,9 +37,72 @@ impl Program {
     }
 }
 
+/// Описание класса. По нему при запуске ищем имена после точки.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Class {
+    pub name: Rc<str>,
+    /// В этом порядке значения лежат в объекте.
+    pub fields: Vec<Field>,
+    /// Вместе с геттерами и сеттерами, у сеттера имя с `=` на конце.
+    pub methods: Vec<Method>,
+}
+
+impl Class {
+    pub fn field(&self, name: &str) -> Option<FieldId> {
+        self.fields.iter().position(|field| &*field.name == name)
+    }
+
+    pub fn method(&self, name: &str) -> Option<&Method> {
+        self.methods.iter().find(|method| &*method.name == name)
+    }
+
+    pub fn setter(&self, field: &str) -> Option<&Method> {
+        let is_setter = |method: &&Method| method.name.strip_suffix('=') == Some(field);
+        self.methods.iter().find(is_setter)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub name: Rc<str>,
+    pub access: Access,
+    /// Написан ли тип `Float`.
+    pub float: bool,
+}
+
+/// Что можно делать с полем вне текста класса.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    ReadWrite,
+    Private,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Method {
+    pub name: Rc<str>,
+    pub private: bool,
+    /// Первый параметр этой функции `self`, в `params` его нет.
+    pub func: FuncId,
+    pub params: Vec<MethodParam>,
+    /// Нужен ли методу блок.
+    pub block: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MethodParam {
+    pub name: Rc<str>,
+    /// Написан ли тип `Float`.
+    pub float: bool,
+    /// Функция значения по умолчанию от `self` и предыдущих параметров.
+    pub default: Option<FuncId>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
+    /// Класс, в тексте которого написан этот код.
+    pub class: Option<ClassId>,
     /// Есть у лямбды: сколько первых переменных это ячейки того, что она видит снаружи.
     pub cells: usize,
     /// Сколько следующих переменных это параметры.
@@ -110,13 +177,13 @@ pub enum BlockSource {
     Own { level: usize, discard: bool },
 }
 
-/// Как записаны аргументы `call`. Какую лямбду вызываем, видно только при запуске.
+/// Как записаны аргументы. Какой метод или какую лямбду вызываем, видно только при запуске.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Written {
     /// Номера аргументов, где в коде стоит целое число.
     pub ints: Vec<usize>,
-    /// Имя первого именованного аргумента.
-    pub label: Option<Rc<str>>,
+    /// Имена именованных аргументов по порядку. Они идут после обычных.
+    pub labels: Vec<Rc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,7 +225,9 @@ pub enum InstrKind {
     SetConst(ConstId, VarId),
     Unary(UnaryOp, VarId),
     Binary(BinaryOp, VarId, VarId),
-    /// Строка со вставками: значения переводятся в текст и склеиваются.
+    /// Переводит значение в строку, как для вывода.
+    Text(VarId),
+    /// Склеивает готовые строки.
     Concat(Vec<VarId>),
     /// Граница диапазона в `for`: то же значение, если это `Int`.
     Bound(VarId),
@@ -189,15 +258,40 @@ pub enum InstrKind {
         /// Имён здесь нет: у `block.call` это ошибка до запуска.
         written: Written,
     },
-    Puts(Vec<VarId>),
-    /// Останавливает программу с этим текстом.
+    /// Новый объект, у полей ещё нет значений.
+    New(ClassId),
+    /// Проверяет, что у всех полей нового объекта есть значения.
+    Ready(VarId),
+    /// Само поле объекта этого класса, мимо геттера.
+    Field {
+        object: VarId,
+        class: ClassId,
+        field: FieldId,
+    },
+    /// Меняет само поле, мимо сеттера. Результат это новое значение.
+    SetField {
+        object: VarId,
+        class: ClassId,
+        field: FieldId,
+        value: VarId,
+    },
+    /// `x.name = value`: сеттер или поле ищем при запуске.
+    SetName {
+        object: VarId,
+        name: Rc<str>,
+        value: VarId,
+        /// Справа в коде стоит целое число.
+        int: bool,
+    },
+    /// Печатает готовую строку. Без неё печатает пустую.
+    Puts(Option<VarId>),
+    /// Останавливает программу с этой готовой строкой.
     Panic(VarId),
-    /// Метод ищем при запуске, по типу значения.
+    /// Метод ищем при запуске, по типу значения. Чтение поля через точку тоже здесь.
     Method {
         receiver: VarId,
         name: Rc<str>,
         args: Vec<VarId>,
-        /// Заполнено только у `call`.
         written: Written,
         block: Option<BlockSource>,
     },

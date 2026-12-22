@@ -1,5 +1,6 @@
 use crate::ast::{
-    Arg, BlockArg, Body, CodeBlock, Def, Expr, ExprKind, Lambda, Param, StrPiece, Type, TypeKind,
+    Arg, BlockArg, Body, Class, CodeBlock, Def, Expr, ExprKind, Field, Lambda, Mark, Method, Param,
+    StrPiece, Type, TypeKind,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
 
@@ -43,6 +44,7 @@ pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
         gone: Vec::new(),
         gone_reads: Vec::new(),
         in_def: false,
+        class_fields: None,
         around: Vec::new(),
         no_do: false,
         depth: 0,
@@ -74,6 +76,8 @@ struct Parser<'a> {
     /// Где такое имя прочитали снаружи. Ошибка, если это не функция из файла.
     gone_reads: Vec<(String, Error)>,
     in_def: bool,
+    /// Есть внутри класса: имена всех его полей, и тех, что ниже.
+    class_fields: Option<Vec<String>>,
     /// Циклы, блоки и лямбды вокруг, последний самый близкий.
     around: Vec<Around>,
     /// Слово `do` здесь не наше: его ждёт вызов без скобок, или это заголовок цикла.
@@ -214,7 +218,12 @@ impl Parser<'_> {
         self.enter()?;
         let start = self.start();
         let mut statement = match self.peek() {
-            Some(TokenKind::Keyword(Keyword::Def)) => self.def()?,
+            Some(TokenKind::Keyword(Keyword::Def)) => {
+                let (def, span) = self.def()?;
+                let kind = ExprKind::Def(Box::new(def));
+                Expr { kind, span }
+            }
+            Some(TokenKind::Keyword(Keyword::Class)) => self.class()?,
             Some(TokenKind::Keyword(Keyword::While)) => self.while_loop()?,
             Some(TokenKind::Keyword(Keyword::For)) => self.for_loop()?,
             Some(TokenKind::Keyword(Keyword::Return)) => self.return_value()?,
@@ -222,14 +231,15 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(Keyword::Next)) => self.leave(ExprKind::Next)?,
             _ => self.assignment()?,
         };
-        let is_def = matches!(statement.kind, ExprKind::Def(_));
-        if !is_def && self.eat_keyword(Keyword::If) {
+        let declaration = matches!(statement.kind, ExprKind::Def(_) | ExprKind::Class(_));
+        if !declaration && self.eat_keyword(Keyword::If) {
             if let ExprKind::Assign {
                 target,
                 op: Op::Assign,
                 ..
             } = &statement.kind
                 && let ExprKind::Name(name) = &target.kind
+                && !self.is_field(name)
             {
                 return fail(
                     target.span,
@@ -262,7 +272,9 @@ impl Parser<'_> {
 
     fn for_loop(&mut self) -> Parsed<Expr> {
         let word = self.bump_span();
+        let name_span = self.span();
         let name = self.name("после `for` нужно имя переменной")?;
+        self.not_a_field(&name, name_span, "переменную")?;
         if !self.eat_keyword(Keyword::In) {
             return self.expected("`in`");
         }
@@ -365,6 +377,18 @@ impl Parser<'_> {
             return fail(target.span, "сюда нельзя присвоить значение");
         }
         let mut new_local = None;
+        if let ExprKind::Local(name) | ExprKind::Name(name) = &target.kind {
+            if ty.is_some() {
+                self.not_a_field(name, target.span, "переменную")?;
+            }
+            // Переменной с именем поля не бывает, значит, это параметр метода.
+            if matches!(target.kind, ExprKind::Local(_)) && self.is_field(name) {
+                let message = format!(
+                    "`{name}` здесь параметр, менять его нельзя. Поле пиши через `self.{name}`"
+                );
+                return fail(target.span, message);
+            }
+        }
         match &target.kind {
             ExprKind::Local(name) | ExprKind::Name(name) if !name.ends_with(['?', '!']) => {
                 if op == Op::Assign {
@@ -391,6 +415,7 @@ impl Parser<'_> {
         // Имя видно только после присваивания: в `x = x` справа ещё не эта переменная.
         if let Some(name) = new_local
             && !self.locals.contains(&name)
+            && !self.is_field(&name)
         {
             self.locals.push(name);
         }
@@ -442,12 +467,14 @@ impl Parser<'_> {
 
     // Функции
 
-    fn def(&mut self) -> Parsed<Expr> {
+    /// Функция или метод и место от `def` до `end`.
+    fn def(&mut self) -> Parsed<(Def, Span)> {
         let word = self.bump_span();
         if self.in_def || self.depth > 1 {
             return fail(word, "`def` внутри другого кода писать нельзя");
         }
-        let name = match self.peek() {
+        let name_span = self.span();
+        let mut name = match self.peek() {
             Some(TokenKind::Name(name)) => name.clone(),
             Some(TokenKind::Keyword(Keyword::SelfKw)) => return self.unsupported("`def self.`"),
             Some(TokenKind::Op(_)) => return self.unsupported("операторы в `def`"),
@@ -455,7 +482,15 @@ impl Parser<'_> {
         };
         self.pos += 1;
         if self.at_op(Op::Assign) && !self.space_before() {
-            return self.unsupported("сеттеры");
+            if self.class_fields.is_none() {
+                let message = format!("сеттер `{name}=` бывает только в классе");
+                return fail(name_span, message);
+            }
+            if name.ends_with(['?', '!']) {
+                return fail(name_span, "у сеттера в имени не бывает `?` и `!`");
+            }
+            self.pos += 1;
+            name.push('=');
         }
         let outer = std::mem::take(&mut self.locals);
         let outer_gone = std::mem::take(&mut self.gone);
@@ -505,7 +540,278 @@ impl Parser<'_> {
             forall,
             body,
         };
-        Ok(self.expr(word.start, ExprKind::Def(Box::new(def))))
+        Ok((def, self.span_from(word.start)))
+    }
+
+    // Классы
+
+    fn class(&mut self) -> Parsed<Expr> {
+        let word = self.span();
+        if self.in_def || self.depth > 1 {
+            return self.nested_class();
+        }
+        self.pos += 1;
+        let name_span = self.span();
+        let name = match self.peek() {
+            Some(TokenKind::Const(name)) => name.clone(),
+            Some(TokenKind::Name(_)) => {
+                return fail(name_span, "имя класса пишем с большой буквы: `class User`");
+            }
+            _ => return self.expected("имя класса"),
+        };
+        self.pos += 1;
+        if self.at_op(Op::Less) {
+            return self.unsupported("наследование");
+        }
+        if self.at_op(Op::LParen) {
+            return self.unsupported("классы с параметрами");
+        }
+        self.newline_after_header()?;
+        self.skip_newlines();
+
+        self.class_fields = Some(self.find_fields());
+        let outer = std::mem::take(&mut self.locals);
+        let outer_gone = std::mem::take(&mut self.gone);
+        let outer_reads = self.gone_reads.len();
+        let mut class = Class {
+            name,
+            name_span,
+            fields: Vec::new(),
+            methods: Vec::new(),
+        };
+        while self.peek().is_some() && !self.at_keyword(Keyword::End) {
+            self.member(&mut class)?;
+            self.end_of_line()?;
+            self.skip_newlines();
+        }
+        self.close(word)?;
+        self.locals = outer;
+        self.gone = outer_gone;
+        self.class_fields = None;
+        // Имя из закрытого тела может быть и методом этого класса.
+        let reads = self.gone_reads.split_off(outer_reads);
+        let is_method = |name: &str| class.methods.iter().any(|m| m.def.name == name);
+        let unknown = reads.into_iter().filter(|(name, _)| !is_method(name));
+        self.gone_reads.extend(unknown);
+        Ok(self.expr(word.start, ExprKind::Class(Box::new(class))))
+    }
+
+    fn nested_class<T>(&self) -> Parsed<T> {
+        fail(self.span(), "`class` внутри другого кода писать нельзя")
+    }
+
+    /// Имена полей во всём теле класса, которое начинается здесь: строки `имя : Тип`.
+    /// Они нужны заранее, метод может стоять выше поля.
+    fn find_fields(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        // Сколько скобок и тел с `end` открыто.
+        let mut open = 0_usize;
+        let mut line_start = true;
+        for (i, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            let next = self.tokens.get(i + 1);
+            let colon = next.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon));
+            let label = colon && next.is_some_and(|t| !t.space_before);
+            match &token.kind {
+                TokenKind::Newline => {
+                    line_start = true;
+                    continue;
+                }
+                TokenKind::Name(name) if line_start && open == 0 => {
+                    if colon {
+                        names.push(name.clone());
+                    } else if mark(name).is_some() {
+                        continue;
+                    }
+                }
+                TokenKind::Op(Op::LParen | Op::LBracket | Op::LBrace) => open += 1,
+                TokenKind::Keyword(word) if !label && self.opens_body(i, *word) => open += 1,
+                TokenKind::Op(Op::RParen | Op::RBracket | Op::RBrace)
+                | TokenKind::Keyword(Keyword::End)
+                    if !label =>
+                {
+                    if open == 0 {
+                        break;
+                    }
+                    open -= 1;
+                }
+                _ => {}
+            }
+            line_start = false;
+        }
+        names
+    }
+
+    /// Нужен ли этому слову свой `end`. `if` в конце команды он не нужен.
+    fn opens_body(&self, at: usize, word: Keyword) -> bool {
+        match word {
+            Keyword::Def
+            | Keyword::Class
+            | Keyword::Struct
+            | Keyword::Enum
+            | Keyword::Module
+            | Keyword::Mixin
+            | Keyword::Macro
+            | Keyword::While
+            | Keyword::For
+            | Keyword::Case
+            | Keyword::Do
+            | Keyword::Begin => true,
+            Keyword::If => match self.tokens[at - 1].kind {
+                TokenKind::Newline => true,
+                TokenKind::Op(op) => !matches!(
+                    op,
+                    Op::RParen | Op::RBracket | Op::RBrace | Op::Range | Op::RangeExclusive
+                ),
+                TokenKind::Keyword(before) => !matches!(
+                    before,
+                    Keyword::End
+                        | Keyword::Nil
+                        | Keyword::True
+                        | Keyword::False
+                        | Keyword::SelfKw
+                        | Keyword::Return
+                        | Keyword::Break
+                        | Keyword::Next
+                ),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Поле или метод вместе с пометкой.
+    fn member(&mut self, class: &mut Class) -> Parsed<()> {
+        let mark = self.mark();
+        if let Some((_, first)) = mark {
+            if self.mark().is_some() {
+                let second = self.tokens[self.pos - 1].span;
+                let message = format!("пометка уже есть: `{}`", self.text(first));
+                return fail(second, message);
+            }
+            if self.peek().is_none() || self.at_newline() {
+                let message = format!("после `{}` нужно поле или `def`", self.text(first));
+                return fail(first, message);
+            }
+        }
+        self.reject_declaration()?;
+        match self.peek() {
+            Some(TokenKind::Keyword(Keyword::Def)) => {
+                if let Some((Mark::Writable, span)) = mark {
+                    return fail(span, "`writable` бывает только у поля");
+                }
+                let (def, span) = self.def()?;
+                class.methods.push(Method {
+                    private: mark.is_some(),
+                    def,
+                    span,
+                });
+                Ok(())
+            }
+            Some(TokenKind::Keyword(Keyword::Class)) => self.unsupported("классы внутри класса"),
+            Some(TokenKind::Keyword(
+                word @ (Keyword::Struct
+                | Keyword::Enum
+                | Keyword::Module
+                | Keyword::Mixin
+                | Keyword::Macro
+                | Keyword::Include),
+            )) => self.unsupported(&format!("`{}` внутри класса", word.text())),
+            Some(TokenKind::Const(_)) if self.next_is(Op::Assign) || self.next_is(Op::Colon) => {
+                self.unsupported("константы внутри класса")
+            }
+            Some(TokenKind::Name(_)) => {
+                let field = self.field(mark)?;
+                if class.fields.iter().any(|known| known.name == field.name) {
+                    let start = field.span.start;
+                    let end = start + field.name.len();
+                    let message = format!("поле `{}` уже есть", field.name);
+                    return fail(Span { start, end }, message);
+                }
+                class.fields.push(field);
+                Ok(())
+            }
+            Some(TokenKind::Keyword(word)) if self.next_is(Op::Colon) => {
+                let message = format!("`{}` это слово языка, назови поле иначе", word.text());
+                fail(self.span(), message)
+            }
+            _ => self.not_a_member(),
+        }
+    }
+
+    fn not_a_member<T>(&self) -> Parsed<T> {
+        let message = "прямо в классе могут быть только поля и `def`";
+        fail(self.span(), message)
+    }
+
+    /// `private` или `writable`. Поле с таким именем тоже бывает: `writable : Bool`.
+    fn mark(&mut self) -> Option<(Mark, Span)> {
+        let Some(TokenKind::Name(word)) = self.peek() else {
+            return None;
+        };
+        let mark = mark(word)?;
+        if self.next_is(Op::Colon) {
+            return None;
+        }
+        Some((mark, self.bump_span()))
+    }
+
+    fn next_is(&self, op: Op) -> bool {
+        let next = self.tokens.get(self.pos + 1);
+        next.is_some_and(|t| t.kind == TokenKind::Op(op))
+    }
+
+    fn field(&mut self, mark: Option<(Mark, Span)>) -> Parsed<Field> {
+        let name_span = self.span();
+        let ends = matches!(
+            self.tokens.get(self.pos + 1).map(|t| &t.kind),
+            None | Some(TokenKind::Newline)
+        );
+        if !(ends || self.next_is(Op::Colon) || self.next_is(Op::Assign)) {
+            return self.not_a_member();
+        }
+        let name = self.name("нужно имя поля")?;
+        if name.ends_with(['?', '!']) {
+            return fail(name_span, "у поля в имени не бывает `?` и `!`");
+        }
+        let colon = self.span();
+        let spaced = self.space_before();
+        if !self.eat_op(Op::Colon) {
+            let message = format!("у поля нужен тип, например `{name} : Int = 0`");
+            return fail(name_span, message);
+        }
+        let ty_start = self.start();
+        let ty = self.ty()?;
+        if !spaced {
+            let ty = self.text(self.span_from(ty_start));
+            let message = format!("перед типом нужен пробел: `{name} : {ty}`");
+            return fail(colon, message);
+        }
+        let default = if self.eat_op(Op::Assign) {
+            self.skip_newlines();
+            Some(self.value()?)
+        } else {
+            None
+        };
+        Ok(Field {
+            name,
+            mark,
+            ty,
+            default,
+            span: self.span_from(name_span.start),
+        })
+    }
+
+    fn is_field(&self, name: &str) -> bool {
+        let fields = self.class_fields.iter().flatten();
+        fields.into_iter().any(|field| field == name)
+    }
+
+    /// Имя поля своего класса занято: `what` так назвать нельзя.
+    fn not_a_field(&self, name: &str, span: Span, what: &str) -> Parsed<()> {
+        if name != "_" && self.is_field(name) {
+            return fail(span, format!("`{name}` это поле, назови {what} иначе"));
+        }
+        Ok(())
     }
 
     fn params(&mut self) -> Parsed<Vec<Param>> {
@@ -1078,6 +1384,7 @@ impl Parser<'_> {
             let message = format!("`{name}` уже есть, назови параметр {owner} иначе");
             return fail(span, message);
         }
+        self.not_a_field(&name, span, &format!("параметр {owner}"))?;
         self.locals.push(name.clone());
         Ok(name)
     }
@@ -1263,9 +1570,9 @@ impl Parser<'_> {
             TokenKind::Op(op @ (Op::At | Op::Dollar)) => {
                 return self.unsupported(&format!("`{}`", op.text()));
             }
+            TokenKind::Keyword(Keyword::Class) => return self.nested_class(),
             TokenKind::Keyword(
-                word @ (Keyword::Class
-                | Keyword::Struct
+                word @ (Keyword::Struct
                 | Keyword::Enum
                 | Keyword::Module
                 | Keyword::Mixin
@@ -1551,6 +1858,14 @@ fn fail<T>(span: Span, message: impl Into<String>) -> Parsed<T> {
         span,
         message: message.into(),
     }))
+}
+
+fn mark(word: &str) -> Option<Mark> {
+    match word {
+        "private" => Some(Mark::Private),
+        "writable" => Some(Mark::Writable),
+        _ => None,
+    }
 }
 
 fn is_assign(op: Op) -> bool {

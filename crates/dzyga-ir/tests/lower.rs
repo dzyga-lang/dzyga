@@ -68,14 +68,32 @@ b0:
   %5 = ""
   %6 = "a"
   %7 = 1
-  %8 = concat %6, %7
-  %9 = nil
-  %10 = !%9
-  %11 = 2
-  %12 = %11.to_f()
-  %13 = puts(%0, %1, %2, %3, %4, %5, %8, %10, %12)
-  %14 = nil
-  return %14
+  %8 = text %7
+  %9 = concat %6, %8
+  %10 = nil
+  %11 = !%10
+  %12 = 2
+  %13 = %12.to_f()
+  %14 = text %0
+  %15 = puts(%14)
+  %16 = text %1
+  %17 = puts(%16)
+  %18 = text %2
+  %19 = puts(%18)
+  %20 = text %3
+  %21 = puts(%20)
+  %22 = text %4
+  %23 = puts(%22)
+  %24 = text %5
+  %25 = puts(%24)
+  %26 = text %9
+  %27 = puts(%26)
+  %28 = text %11
+  %29 = puts(%28)
+  %30 = text %13
+  %31 = puts(%30)
+  %32 = nil
+  return %32
 "#,
     );
 }
@@ -114,9 +132,12 @@ b0:
   %4 = true
   if %4 then b2 else b3
 b1:
-  %7 = puts(%2, %3)
-  %8 = nil
-  return %8
+  %7 = text %2
+  %8 = puts(%7)
+  %9 = text %3
+  %10 = puts(%9)
+  %11 = nil
+  return %11
 b2:
   %5 = 2
   x.1 = %5
@@ -174,11 +195,12 @@ b0:
   %0 = true
   if %0 then b2 else b3
 b1:
-  %3 = nil
-  return %3
+  %4 = nil
+  return %4
 b2:
   %1 = 1
-  %2 = puts(%1)
+  %2 = text %1
+  %3 = puts(%2)
   jump b1
 b3:
   jump b1
@@ -223,8 +245,8 @@ b2:
   %1 = 1
   if %1 then b5 else b6
 b3:
-  %4 = nil
-  return %4
+  %5 = nil
+  return %5
 b4:
   jump b3
 b5:
@@ -287,15 +309,16 @@ b1:
 b2:
   n.6 = %4
   %7 = n.6
-  %8 = puts(%7)
+  %8 = text %7
+  %9 = puts(%8)
   jump b3
 b3:
-  %9 = 1
-  %4 = %4 + %9
+  %10 = 1
+  %4 = %4 + %10
   jump b1
 b4:
-  %10 = nil
-  return %10
+  %11 = nil
+  return %11
 "#,
     );
 }
@@ -535,7 +558,6 @@ fn integer_that_does_not_fit() {
 #[test]
 fn constructions_of_next_stages() {
     let cases = [
-        ("x = 1\nx.name = 2", "x.name", "поля"),
         ("x = 1 ?? 2", "1 ?? 2", "`??`"),
         ("x = 1\nx ??= 2", "x ??= 2", "`??=`"),
         ("x = 1 <=> 2", "1 <=> 2", "`<=>`"),
@@ -555,7 +577,6 @@ fn constructions_of_next_stages() {
         ),
         ("x = 1 rescue 2", "1 rescue 2", "`rescue`"),
         ("x = 1..2", "1..2", "диапазоны вне `for`"),
-        ("puts self", "self", "`self`"),
         ("A = 1\nputs A::B", "A::B", "`::`"),
         ("exit 1", "exit 1", "`exit`"),
         ("x = gets", "gets", "`gets`"),
@@ -962,9 +983,10 @@ b0:
   %1 = call adder(%0)
   %2 = 3
   %3 = %1.call(%2) int 0
-  %4 = puts(%3)
-  %5 = nil
-  return %5
+  %4 = text %3
+  %5 = puts(%4)
+  %6 = nil
+  return %6
 
 fn adder(n.0)
 b0:

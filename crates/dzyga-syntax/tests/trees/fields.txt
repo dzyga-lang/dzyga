@@ -1,0 +1,21 @@
+class User
+  name : String
+  email : String
+  writable theme : String = <"light">
+  private password : String = <>
+  def email() : String { email.downcase() }
+  def email=(value : String) { email = $value.strip() }
+  def password=(value : String) { password = $value }
+  def password?(value : String) : Bool { (password == $value) }
+  def rename(name : String) { self.name() = $name }
+end
+user = User.new(name: <"Аня">, email: <"  Anya@Example.com ">)
+puts($user.name())
+puts(<"[" #{$user.email()} "]">)
+$user.theme() = <"dark">
+puts($user.theme())
+$user.rename(<"Анна">)
+puts($user.name())
+$user.password() = <"секрет">
+puts($user.password?(<"секрет">))
+puts($user.password?(<"другой">))

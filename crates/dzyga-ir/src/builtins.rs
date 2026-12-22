@@ -79,6 +79,7 @@ impl Code {
         let mut code = Self {
             function: Function {
                 name: name.into(),
+                class: None,
                 cells: 0,
                 params,
                 float_params: Vec::new(),
