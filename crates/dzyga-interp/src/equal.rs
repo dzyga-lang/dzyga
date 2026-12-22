@@ -62,6 +62,14 @@ pub fn include(program: &Program, array: &Array, wanted: &Value) -> Result<Calle
     Ok(found(op, false))
 }
 
+/// Тот же ли это объект.
+pub fn same(left: &Value, right: &Value) -> bool {
+    match (left.inner(), right.inner()) {
+        (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 fn found(op: BinaryOp, same: bool) -> Called {
     Called::Value(result(op, same))
 }
@@ -168,12 +176,15 @@ impl Pairs<'_> {
                 true
             }
             (Value::Lambda(a), Value::Lambda(b)) => Rc::ptr_eq(a, b),
-            (Value::Object(a), Value::Object(b)) if a.class == b.class => {
-                if self.has_own(a) {
-                    self.calls.push((left.clone(), right.clone()));
-                    true
-                } else {
-                    Rc::ptr_eq(a, b)
+            (Value::Object(a), Value::Object(b)) if self.program.related(a.class, b.class) => {
+                match self.program.classes[a.class].method("==") {
+                    // Свой `==` ждёт объект класса, где он объявлен впервые.
+                    Some(method) if self.program.inherits(b.class, method.owner) => {
+                        self.calls.push((left.clone(), right.clone()));
+                        true
+                    }
+                    Some(_) => false,
+                    None => Rc::ptr_eq(a, b),
                 }
             }
             (Value::Struct(a), Value::Struct(b)) if a.class == b.class => {

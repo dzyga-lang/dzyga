@@ -56,6 +56,7 @@ fn runs_examples() {
         "lambdas",
         "fields",
         "classes",
+        "inheritance",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

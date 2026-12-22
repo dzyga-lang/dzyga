@@ -6,7 +6,7 @@ use dzyga_syntax::Error;
 
 use crate::equal;
 use crate::ops;
-use crate::steps::{Steps, binary, call_method, index, member, set_index, set_name, text};
+use crate::steps::{Steps, binary, call_method, index, member, plain, set_index, set_name, text};
 use crate::value::{Lambda, Lock, Object, Value, Walk};
 
 /// Сколько вызовов может быть друг в друге.
@@ -324,6 +324,14 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 let value = object.as_object().get(*field, program);
                 value.and_then(|value| read(value, place, object.lock()))
             }
+            InstrKind::ParentPlace { object, field, .. } => {
+                let object = vars[*object].as_object();
+                let class = &program.classes[object.class];
+                let name = &class.fields[*field].name;
+                let setter = class.setter(name);
+                let lock = setter.map(|_| Lock::Setter(format!("self.{name}").into()));
+                object.get(*field, program).map(|value| value.at(lock))
+            }
             InstrKind::SetField {
                 object,
                 field,
@@ -346,7 +354,12 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             }
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
             InstrKind::Place(_) => unreachable!("внутри `Place` обычное чтение"),
+            InstrKind::Same(left, right) => {
+                let same = equal::same(&vars[*left], &vars[*right]);
+                Ok(Value::Bool(same))
+            }
             InstrKind::Text(_)
+            | InstrKind::Plain(_)
             | InstrKind::Binary { .. }
             | InstrKind::Index { .. }
             | InstrKind::SetIndex { .. }
@@ -438,6 +451,7 @@ fn call(
     let class = program.functions[frame.func].class;
     match kind {
         InstrKind::Text(value) => text(program, &frame.vars[*value]),
+        InstrKind::Plain(value) => plain(program, &frame.vars[*value]),
         InstrKind::Binary {
             op,
             left,

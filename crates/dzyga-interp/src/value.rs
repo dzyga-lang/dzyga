@@ -144,19 +144,21 @@ impl Value {
 
     /// Текст для `puts`, `to_s` и `#{}`. Ошибка это текст для `panic`.
     pub fn text(&self, program: &Program) -> Result<Vec<Piece>, String> {
-        let mut writer = Writer {
-            program,
-            pieces: Vec::new(),
-            text: String::new(),
-            around: Vec::new(),
-        };
+        let mut writer = Writer::new(program);
         match self {
             Self::Nil => {}
             Self::Symbol(text) | Self::Str(text) => writer.text.push_str(text),
             _ => writer.code(self, 0)?,
         }
-        writer.pieces.push(Piece::Text(writer.text));
-        Ok(writer.pieces)
+        Ok(writer.finish())
+    }
+
+    /// Обычный вид этого объекта. У значений внутри него свой `to_s` вызываем как всегда.
+    pub fn plain_text(&self, program: &Program) -> Result<Vec<Piece>, String> {
+        let mut writer = Writer::new(program);
+        let object = self.object().expect("`super` бывает только у объекта");
+        writer.fields(self, object, 0)?;
+        Ok(writer.finish())
     }
 
     /// Имя класса объекта, если это объект или он есть внутри массива или структуры.
@@ -199,7 +201,21 @@ struct Writer<'a> {
     around: Vec<*const Object>,
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    fn new(program: &'a Program) -> Self {
+        Self {
+            program,
+            pieces: Vec::new(),
+            text: String::new(),
+            around: Vec::new(),
+        }
+    }
+
+    fn finish(mut self) -> Vec<Piece> {
+        self.pieces.push(Piece::Text(self.text));
+        self.pieces
+    }
+
     /// Значение, как его пишут в коде. Так оно выглядит внутри массива.
     fn code(&mut self, value: &Value, depth: usize) -> Result<(), String> {
         let out = &mut self.text;
@@ -242,6 +258,12 @@ impl Writer<'_> {
             self.pieces.push(Piece::Object(value.copy()?.at(lock)));
             return Ok(());
         }
+        self.fields(value, object, depth)
+    }
+
+    /// `User(name: "Аня")`
+    fn fields(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
+        let class = &self.program.classes[object.class];
         self.text.push_str(&class.name);
         if self.around.contains(&Rc::as_ptr(object)) {
             self.text.push_str("(...)");

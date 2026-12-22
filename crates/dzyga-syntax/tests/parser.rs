@@ -48,6 +48,12 @@ fn expr(e: &Expr) -> String {
             let block = block.as_ref().map_or(String::new(), block_arg);
             format!("{receiver}{name}({}){block}", list(args, arg))
         }
+        ExprKind::Super { args, block } => {
+            let args = args.as_ref();
+            let args = args.map_or(String::new(), |args| format!("({})", list(args, arg)));
+            let block = block.as_ref().map_or(String::new(), block_arg);
+            format!("super{args}{block}")
+        }
         ExprKind::Index { target, args } => format!("{}[{}]", expr(target), list(args, expr)),
         ExprKind::Unary { op, value } => format!("({}{})", op.text(), expr(value)),
         ExprKind::Binary { op, left, right } => {
@@ -93,7 +99,9 @@ fn expr(e: &Expr) -> String {
         ExprKind::While { condition, body } => {
             format!("while {} {{ {} }}", expr(condition), show(body))
         }
-        ExprKind::For { name, items, body } => {
+        ExprKind::For {
+            name, items, body, ..
+        } => {
             format!("for {name} in {} {{ {} }}", expr(items), show(body))
         }
         ExprKind::Return(None) => "return".into(),
@@ -115,7 +123,7 @@ fn expr(e: &Expr) -> String {
 fn block_arg(block: &BlockArg) -> String {
     match block {
         BlockArg::Code(block) => {
-            let params = block.params.join(", ");
+            let params = list(&block.params, |param| param.name.clone());
             format!(" {{|{params}| {} }}", show(&block.body))
         }
         BlockArg::Value { value, .. } => format!(" &{}", expr(value)),
@@ -154,7 +162,9 @@ fn show_class(class: &Class) -> String {
         ClassKind::Class => "class",
         ClassKind::Struct => "struct",
     };
-    let mut text = format!("{word} {}\n", class.name);
+    let parent = class.parent.as_ref();
+    let parent = parent.map_or(String::new(), |parent| format!(" < {}", parent.name));
+    let mut text = format!("{word} {}{parent}\n", class.name);
     for field in &class.fields {
         let mark = match field.mark {
             Some((Mark::Private, _)) => "private ",
@@ -889,7 +899,8 @@ fn names_what_it_cannot_do_yet() {
     let cases = [
         ("enum Status\nend", "`enum`"),
         ("struct Pair(T)\nend", "структуры с параметрами"),
-        ("class Admin < User\nend", "наследование"),
+        ("class IntStack < Stack(Int)\nend", "родителя с параметрами"),
+        ("class Client < Http::Client\nend", "`::` в имени родителя"),
         ("class Stack(T)\nend", "классы с параметрами"),
         ("class A\n  def self.guest\n  end\nend", "`def self.`"),
         ("class A\n  MAX = 5\nend", "константы внутри класса"),
@@ -937,7 +948,6 @@ fn names_what_it_cannot_do_yet() {
         );
     }
     assert!(error("a.map(&:name)").starts_with("1:7 "));
-    assert!(error("class Admin < User\nend").starts_with("1:13 "));
     // Те же слова как обычные имена.
     check("test = 1\ntest + 1", "test = 1; ($test + 1)");
     check(
@@ -1156,6 +1166,148 @@ fn method_with_the_name_of_a_closed_variable() {
     parse(&class).unwrap();
 }
 
+#[test]
+fn method_of_an_ancestor_with_the_name_of_a_closed_variable() {
+    let dog = "class Dog < Animal
+  def f
+    if true
+      voice = 1
+    end
+    puts voice
+  end
+end
+";
+    let method = "  def voice : String\n    \"\"\n  end\n";
+    let gone = "6:10 `voice` создана внутри `if`";
+    parse(&format!("{dog}class Animal\n{method}end")).unwrap();
+    parse(&format!(
+        "{dog}class Animal < Base\nend\nclass Base\n{method}end"
+    ))
+    .unwrap();
+    for others in [
+        String::new(),
+        "class Animal\nend".into(),
+        format!("class Animal\n  private{method}end"),
+        format!("class Cat\n{method}end"),
+        // По кругу: здесь это не зависает, об ошибке скажет перевод в IR.
+        "class Animal < Dog\nend".into(),
+        "class Animal < Animal\nend".into(),
+    ] {
+        assert!(error(&format!("{dog}{others}")).starts_with(gone));
+    }
+    // Чтение прямо в файле к классам не относится.
+    let source = format!("class Animal\n{method}end\nif true\n  voice = 1\nend\nputs voice");
+    assert!(error(&source).contains("создана внутри `if`"));
+}
+
+// Наследование
+
+#[test]
+fn parent_of_a_class() {
+    let body = parse(&example("inheritance")).unwrap();
+    let parents = body.iter().filter_map(|e| match &e.kind {
+        ExprKind::Class(class) => {
+            let parent = class.parent.as_ref().map(|parent| parent.name.as_str());
+            Some((class.name.as_str(), parent))
+        }
+        _ => None,
+    });
+    let expected = [
+        ("Animal", None),
+        ("Dog", Some("Animal")),
+        ("Puppy", Some("Dog")),
+    ];
+    assert_eq!(parents.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn wrong_parent() {
+    let cases = [
+        (
+            "class Dog <\nend",
+            "1:12 нужно: имя родителя, а здесь конец строки",
+        ),
+        (
+            "class Dog < animal\nend",
+            "1:13 имя родителя пишем с большой буквы: `class Dog < Animal`",
+        ),
+        (
+            "class Dog < Animal, Walker\nend",
+            "1:19 у класса может быть только один родитель",
+        ),
+        ("class Dog < Animal puts 1\nend", "1:20 нужно: новая строка"),
+    ];
+    for (source, expected) in cases {
+        let message = error(source);
+        assert!(message.starts_with(expected), "{message}");
+    }
+}
+
+#[test]
+fn super_is_a_call() {
+    let cases = [
+        ("super", "super"),
+        ("super()", "super()"),
+        ("super(x.strip)", "super($x.strip())"),
+        ("super x.strip", "super($x.strip())"),
+        ("super x, by: 2", "super($x, by: 2)"),
+        ("super [1]", "super([1])"),
+        ("super[1]", "super[1]"),
+        ("super.strip", "super.strip()"),
+        ("super\n  .strip", "super.strip()"),
+        ("super - 1", "(super - 1)"),
+        ("super(-1)", "super((-1))"),
+        ("\"#{super}!\"", "<#{super} \"!\">"),
+        ("return super if x", "if $x { return super }"),
+        ("super if x", "if $x { super }"),
+        ("puts super", "puts(super)"),
+        ("super || x", "(super || $x)"),
+    ];
+    for (source, expected) in cases {
+        check_locals(source, expected);
+    }
+}
+
+#[test]
+fn super_with_a_block() {
+    let block = error("super { |n| puts n }");
+    let message = "у `super` с блоком нужны скобки: `super(...) { ... }`";
+    assert_eq!(block, format!("1:7 {message}"));
+    assert_eq!(error("super do |n|\nend"), format!("1:7 {message}"));
+    let (plain, with_block) = (show(&parse("f() { |n| 1 }").unwrap()), "f()");
+    let tail = plain.strip_prefix(with_block).unwrap();
+    check("super() { |n| 1 }", &format!("super(){tail}"));
+    check("super(2) do |n|\n  1\nend", &format!("super(2){tail}"));
+    check("super 2 do |n|\n  1\nend", &format!("super(2){tail}"));
+    check(
+        "super(&f)",
+        &show(&parse("f(&f)").unwrap()).replacen('f', "super", 1),
+    );
+}
+
+#[test]
+fn wrong_super() {
+    assert_eq!(
+        error("super -1"),
+        "1:7 непонятный минус, напиши `super - 1` или `super(-1)`"
+    );
+    for source in ["super = 5", "super += 5", "super() = 5"] {
+        assert_eq!(error(source), "1:1 сюда нельзя присвоить значение");
+    }
+    assert_eq!(
+        error("puts super 1"),
+        "1:6 здесь нужны скобки: `super(...)`"
+    );
+}
+
+#[test]
+fn field_below_super_with_trailing_if() {
+    check(
+        "class A < B\n  def f\n    x = 1\n    super if x\n  end\n  x : Int\nend",
+        "class A < B\n  x : Int\n  def f() { x = 1; if x { super } }\nend",
+    );
+}
+
 // Структуры
 
 #[test]
@@ -1263,7 +1415,7 @@ fn wrong_operators_in_def() {
     );
 }
 
-const EXAMPLES: [&str; 8] = [
+const EXAMPLES: [&str; 9] = [
     "hello",
     "variables",
     "functions",
@@ -1272,6 +1424,7 @@ const EXAMPLES: [&str; 8] = [
     "lambdas",
     "fields",
     "classes",
+    "inheritance",
 ];
 
 fn example(name: &str) -> String {

@@ -1,6 +1,8 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::ast::{
-    Arg, BlockArg, Body, Class, ClassKind, CodeBlock, Def, Expr, ExprKind, Field, Lambda, Mark,
-    Method, Param, StrPiece, Type, TypeKind,
+    Arg, BlockArg, BlockParam, Body, Class, ClassKind, CodeBlock, Def, Expr, ExprKind, Field,
+    Lambda, Mark, Method, Param, Parent, StrPiece, Type, TypeKind,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
 
@@ -45,6 +47,7 @@ pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
         gone_reads: Vec::new(),
         in_def: false,
         class_fields: None,
+        parent: None,
         around: Vec::new(),
         no_do: false,
         depth: 0,
@@ -74,10 +77,12 @@ struct Parser<'a> {
     /// Переменные из уже закрытых тел и чем было это тело: `if` в кавычках или `блока`.
     gone: Vec<(String, &'static str)>,
     /// Где такое имя прочитали снаружи. Ошибка, если это не функция из файла.
-    gone_reads: Vec<(String, Error)>,
+    gone_reads: Vec<GoneRead>,
     in_def: bool,
     /// Есть внутри класса: имена всех его полей, и тех, что ниже.
     class_fields: Option<Vec<String>>,
+    /// Имя родителя у класса, который сейчас читаем.
+    parent: Option<String>,
     /// Циклы, блоки и лямбды вокруг, последний самый близкий.
     around: Vec<Around>,
     /// Слово `do` здесь не наше: его ждёт вызов без скобок, или это заголовок цикла.
@@ -87,6 +92,14 @@ struct Parser<'a> {
     command_at: Option<usize>,
     /// Относится ли `raises` к типу лямбды. В результате `def` без скобок это ошибки `def`.
     lambda_raises: bool,
+}
+
+/// Чтение переменной, которой здесь уже нет.
+struct GoneRead {
+    name: String,
+    /// Родитель класса, в тексте которого оно стоит: имя может быть и оттуда.
+    parent: Option<String>,
+    error: Error,
 }
 
 /// К чему относятся `break` и `next`.
@@ -117,8 +130,10 @@ impl Parser<'_> {
                 .any(|e| matches!(&e.kind, ExprKind::Def(def) if def.name == name))
         };
         let gone_reads = std::mem::take(&mut self.gone_reads);
-        match gone_reads.into_iter().find(|(name, _)| !is_def(name)) {
-            Some((_, error)) => Err(Box::new(error)),
+        let classes = classes_by_name(&body);
+        let is_known = |read: &GoneRead| is_def(&read.name) || is_inherited(&classes, read);
+        match gone_reads.into_iter().find(|read| !is_known(read)) {
+            Some(read) => Err(Box::new(read.error)),
             None => Ok(body),
         }
     }
@@ -286,7 +301,15 @@ impl Parser<'_> {
         let body = self.loop_body("`for`")?;
         self.forget_locals(visible, "`for`");
         self.close(word)?;
-        Ok(self.expr(word.start, ExprKind::For { name, items, body }))
+        Ok(self.expr(
+            word.start,
+            ExprKind::For {
+                name,
+                name_span,
+                items,
+                body,
+            },
+        ))
     }
 
     fn newline_after_header(&mut self) -> Parsed<()> {
@@ -613,11 +636,8 @@ impl Parser<'_> {
             }
         };
         self.pos += 1;
-        if self.at_op(Op::Less) {
-            return match kind {
-                ClassKind::Class => self.unsupported("наследование"),
-                ClassKind::Struct => fail(self.span(), "у `struct` нет наследования"),
-            };
+        if kind == ClassKind::Struct && self.at_op(Op::Less) {
+            return fail(self.span(), "у `struct` нет наследования");
         }
         if self.at_op(Op::LParen) {
             return self.unsupported(match kind {
@@ -625,9 +645,15 @@ impl Parser<'_> {
                 ClassKind::Struct => "структуры с параметрами",
             });
         }
+        let parent = if self.eat_op(Op::Less) {
+            Some(self.parent()?)
+        } else {
+            None
+        };
         self.newline_after_header()?;
         self.skip_newlines();
 
+        self.parent = parent.as_ref().map(|parent| parent.name.clone());
         self.class_fields = Some(self.find_fields());
         let outer = std::mem::take(&mut self.locals);
         let outer_gone = std::mem::take(&mut self.gone);
@@ -636,6 +662,7 @@ impl Parser<'_> {
             kind,
             name,
             name_span,
+            parent,
             fields: Vec::new(),
             methods: Vec::new(),
         };
@@ -648,12 +675,35 @@ impl Parser<'_> {
         self.locals = outer;
         self.gone = outer_gone;
         self.class_fields = None;
+        self.parent = None;
         // Имя из закрытого тела может быть и методом этого класса.
         let reads = self.gone_reads.split_off(outer_reads);
         let is_method = |name: &str| class.methods.iter().any(|m| m.def.name == name);
-        let unknown = reads.into_iter().filter(|(name, _)| !is_method(name));
+        let unknown = reads.into_iter().filter(|read| !is_method(&read.name));
         self.gone_reads.extend(unknown);
         Ok(self.expr(word.start, ExprKind::Class(Box::new(class))))
+    }
+
+    /// Имя после `<`.
+    fn parent(&mut self) -> Parsed<Parent> {
+        let span = self.span();
+        let name = match self.peek() {
+            Some(TokenKind::Const(name)) => name.clone(),
+            Some(TokenKind::Name(_)) => {
+                let message = "имя родителя пишем с большой буквы: `class Dog < Animal`";
+                return fail(span, message);
+            }
+            _ => return self.expected("имя родителя"),
+        };
+        self.pos += 1;
+        match self.peek() {
+            Some(TokenKind::Op(Op::LParen)) => self.unsupported("родителя с параметрами"),
+            Some(TokenKind::Op(Op::ColonColon)) => self.unsupported("`::` в имени родителя"),
+            Some(TokenKind::Op(Op::Comma)) => {
+                fail(self.span(), "у класса может быть только один родитель")
+            }
+            _ => Ok(Parent { name, span }),
+        }
     }
 
     fn nested_class<T>(&self) -> Parsed<T> {
@@ -733,6 +783,7 @@ impl Parser<'_> {
                         | Keyword::True
                         | Keyword::False
                         | Keyword::SelfKw
+                        | Keyword::Super
                         | Keyword::Return
                         | Keyword::Break
                         | Keyword::Next
@@ -1228,6 +1279,9 @@ impl Parser<'_> {
                 ExprKind::Name(_) | ExprKind::Call { .. } => {
                     matches!(self.tokens[self.pos - 1].kind, TokenKind::Name(_))
                 }
+                ExprKind::Super { args: None, .. } => {
+                    self.tokens[self.pos - 1].kind == TokenKind::Keyword(Keyword::Super)
+                }
                 _ => false,
             };
             let spaced = self.space_before();
@@ -1277,15 +1331,10 @@ impl Parser<'_> {
                     let message = format!("`{name}` это переменная, блок ей передать нельзя");
                     return fail(self.span(), message);
                 }
-                Some(TokenKind::Op(Op::LBrace))
-                    if matches!(expr.kind, ExprKind::Name(_) | ExprKind::Call { .. }) =>
-                {
+                Some(TokenKind::Op(Op::LBrace)) if takes_block(&expr.kind) => {
                     expr = self.with_block(start, expr)?;
                 }
-                Some(TokenKind::Keyword(Keyword::Do))
-                    if !self.no_do
-                        && matches!(expr.kind, ExprKind::Name(_) | ExprKind::Call { .. }) =>
-                {
+                Some(TokenKind::Keyword(Keyword::Do)) if !self.no_do && takes_block(&expr.kind) => {
                     expr = self.with_block(start, expr)?;
                 }
                 Some(TokenKind::Op(Op::Minus)) if bare && spaced && !self.space_after() => {
@@ -1329,12 +1378,18 @@ impl Parser<'_> {
             }
         })?;
         let mut call = self.make_call(callee)?;
-        if let ExprKind::Call {
-            args: list, block, ..
-        } = &mut call.kind
-        {
-            *list = args.list;
-            *block = args.block;
+        match &mut call.kind {
+            ExprKind::Call {
+                args: list, block, ..
+            } => {
+                *list = args.list;
+                *block = args.block;
+            }
+            ExprKind::Super { args: list, block } => {
+                *list = Some(args.list);
+                *block = args.block;
+            }
+            _ => {}
         }
         if !self.no_do && self.at_keyword(Keyword::Do) {
             return self.with_block(start, call);
@@ -1345,7 +1400,7 @@ impl Parser<'_> {
     /// Имя, после которого идут аргументы или блок, это вызов.
     fn make_call(&mut self, callee: Expr) -> Parsed<Expr> {
         let kind = match callee.kind {
-            ExprKind::Call { .. } => callee.kind,
+            ExprKind::Call { .. } | ExprKind::Super { .. } => callee.kind,
             ExprKind::Name(name) => {
                 self.forget_gone_read(callee.span);
                 ExprKind::Call {
@@ -1368,8 +1423,12 @@ impl Parser<'_> {
 
     /// Вызов вместе с блоком, который начинается здесь.
     fn with_block(&mut self, start: usize, callee: Expr) -> Parsed<Expr> {
+        if matches!(callee.kind, ExprKind::Super { args: None, .. }) {
+            let message = "у `super` с блоком нужны скобки: `super(...) { ... }`";
+            return fail(self.span(), message);
+        }
         let mut call = self.make_call(callee)?;
-        if let ExprKind::Call { block, .. } = &mut call.kind {
+        if let ExprKind::Call { block, .. } | ExprKind::Super { block, .. } = &mut call.kind {
             if block.is_some() {
                 return fail(self.span(), "у этого вызова блок уже есть");
             }
@@ -1476,13 +1535,15 @@ impl Parser<'_> {
         )
     }
 
-    fn block_params(&mut self) -> Parsed<Vec<String>> {
+    fn block_params(&mut self) -> Parsed<Vec<BlockParam>> {
         let mut params = Vec::new();
         if !self.eat_op(Op::Pipe) {
             return Ok(params);
         }
         loop {
-            params.push(self.new_param("блока")?);
+            let span = self.span();
+            let name = self.new_param("блока")?;
+            params.push(BlockParam { name, span });
             if self.eat_op(Op::Pipe) {
                 return Ok(params);
             }
@@ -1633,6 +1694,7 @@ impl Parser<'_> {
                 return self.unsupported(&format!("макрос `{tag}\"...\"`"));
             }
             TokenKind::Name(name) => return self.name_or_call(start, name),
+            TokenKind::Keyword(Keyword::Super) => return self.super_call(start),
             // `-2` это одно число: `-2.abs` даёт 2.
             TokenKind::Op(Op::Minus) if self.at_negative_number() => {
                 self.pos += 1;
@@ -1660,8 +1722,7 @@ impl Parser<'_> {
                 | Keyword::Include
                 | Keyword::Case
                 | Keyword::Begin
-                | Keyword::Raise
-                | Keyword::Super),
+                | Keyword::Raise),
             ) => return self.unsupported(&format!("`{}`", word.text())),
             _ => return self.unexpected(),
         };
@@ -1689,6 +1750,21 @@ impl Parser<'_> {
         Ok(self.expr(start, kind))
     }
 
+    fn super_call(&mut self, start: usize) -> Parsed<Expr> {
+        self.pos += 1;
+        let kind = match self.call_args()? {
+            Some(args) => ExprKind::Super {
+                args: Some(args.list),
+                block: args.block,
+            },
+            None => ExprKind::Super {
+                args: None,
+                block: None,
+            },
+        };
+        Ok(self.expr(start, kind))
+    }
+
     fn note_gone(&mut self, name: &str, start: usize) {
         let Some((_, word)) = self.gone.iter().rev().find(|(gone, _)| gone == name) else {
             return;
@@ -1702,12 +1778,16 @@ impl Parser<'_> {
             span: self.span_from(start),
             message: format!("`{name}` создана внутри {word} и здесь не видна. {hint}"),
         };
-        self.gone_reads.push((name.to_string(), error));
+        self.gone_reads.push(GoneRead {
+            name: name.to_string(),
+            parent: self.parent.clone(),
+            error,
+        });
     }
 
     /// Имя оказалось новой переменной или вызовом с аргументами, а не чтением.
     fn forget_gone_read(&mut self, name: Span) {
-        self.gone_reads.retain(|(_, error)| error.span != name);
+        self.gone_reads.retain(|read| read.error.span != name);
     }
 
     fn parens(&mut self) -> Parsed<Expr> {
@@ -1937,6 +2017,46 @@ fn fail<T>(span: Span, message: impl Into<String>) -> Parsed<T> {
         span,
         message: message.into(),
     }))
+}
+
+fn classes_by_name(body: &[Expr]) -> HashMap<&str, &Class> {
+    let mut classes = HashMap::new();
+    for expr in body {
+        if let ExprKind::Class(class) = &expr.kind {
+            classes.entry(class.name.as_str()).or_insert(&**class);
+        }
+    }
+    classes
+}
+
+/// Есть ли такое поле или метод у предка. `private` наследнику не видно. Классы могут
+/// наследовать друг друга по кругу, об этом скажет перевод в IR.
+fn is_inherited(classes: &HashMap<&str, &Class>, read: &GoneRead) -> bool {
+    let mut seen = HashSet::new();
+    let mut next = read.parent.as_deref();
+    while let Some(class) = next.and_then(|name| classes.get(name)) {
+        if !seen.insert(class.name.as_str()) {
+            return false;
+        }
+        let is_private = |field: &Field| matches!(field.mark, Some((Mark::Private, _)));
+        let mut fields = class.fields.iter();
+        let mut methods = class.methods.iter();
+        if fields.any(|field| field.name == read.name && !is_private(field))
+            || methods.any(|method| method.def.name == read.name && !method.private)
+        {
+            return true;
+        }
+        next = class.parent.as_ref().map(|parent| parent.name.as_str());
+    }
+    false
+}
+
+/// Может ли после этого стоять блок. О `super` без скобок скажет `with_block`.
+fn takes_block(callee: &ExprKind) -> bool {
+    matches!(
+        callee,
+        ExprKind::Name(_) | ExprKind::Call { .. } | ExprKind::Super { .. }
+    )
 }
 
 fn mark(word: &str) -> Option<Mark> {

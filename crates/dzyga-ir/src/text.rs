@@ -2,6 +2,7 @@
 //! `x.0` это переменная из программы, `%1` промежуточное значение.
 //! `self.0.@count` это само поле, `self.0.count()` может оказаться геттером.
 //! `place x.0` читает структуру без копии, `place x.0.name` тоже.
+//! `super.1` это второй параметр метода, который лямбда взяла для `super` без скобок.
 //! `^1 x.0` это переменная на один блок языка выше. Готовые функции вроде `each` не показываем.
 
 use std::fmt::{self, Display, Formatter};
@@ -93,6 +94,8 @@ impl Program {
                     write!(f, "{} {} {}{int}", var(left), op.text(), var(right))
                 }
                 InstrKind::Text(value) => write!(f, "text {}", var(value)),
+                InstrKind::Plain(value) => write!(f, "plain text {}", var(value)),
+                InstrKind::Same(left, right) => write!(f, "{} same {}", var(left), var(right)),
                 InstrKind::Concat(parts) => write!(f, "concat {}", list(function, parts)),
                 InstrKind::Bound(value) => write!(f, "bound {}", var(value)),
                 InstrKind::Array(items) => write!(f, "[{}]", list(function, items)),
@@ -138,6 +141,14 @@ impl Program {
                 } => {
                     let field = &self.classes[*class].fields[*field].name;
                     write!(f, "{}.@{field}", var(object))
+                }
+                InstrKind::ParentPlace {
+                    object,
+                    class,
+                    field,
+                } => {
+                    let field = &self.classes[*class].fields[*field].name;
+                    write!(f, "parent place {}.@{field}", var(object))
                 }
                 InstrKind::SetField {
                     object,

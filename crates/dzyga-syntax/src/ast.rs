@@ -38,6 +38,12 @@ pub enum ExprKind {
         args: Vec<Arg>,
         block: Option<BlockArg>,
     },
+    /// Вызов метода родителя.
+    Super {
+        /// `None` у `super` без скобок и аргументов: родителю уходят параметры метода.
+        args: Option<Vec<Arg>>,
+        block: Option<BlockArg>,
+    },
     Index {
         target: Box<Expr>,
         args: Vec<Expr>,
@@ -84,6 +90,7 @@ pub enum ExprKind {
     },
     For {
         name: String,
+        name_span: Span,
         items: Box<Expr>,
         body: Body,
     },
@@ -138,9 +145,15 @@ pub struct Lambda {
 /// Блок, который написан после вызова.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodeBlock {
-    pub params: Vec<String>,
+    pub params: Vec<BlockParam>,
     pub body: Body,
     /// От `{` или `do` до конца блока.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockParam {
+    pub name: String,
     pub span: Span,
 }
 
@@ -150,9 +163,17 @@ pub struct Class {
     pub kind: ClassKind,
     pub name: String,
     pub name_span: Span,
+    /// `Animal` в `class Dog < Animal`. У структуры его не бывает.
+    pub parent: Option<Parent>,
     /// По порядку в файле, имена не повторяются.
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parent {
+    pub name: String,
+    pub span: Span,
 }
 
 /// Каким словом описан тип.

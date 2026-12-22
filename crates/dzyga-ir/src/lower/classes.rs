@@ -1,6 +1,8 @@
 //! Классы и структуры: описание, проверки имён, создание объекта и свои поля и методы внутри класса.
 
-use std::collections::HashMap;
+mod inherit;
+
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
@@ -15,7 +17,8 @@ use super::{
 use crate::ir::title;
 use crate::names::SELF;
 use crate::{
-    Access, ClassId, End, Field, FieldId, FuncId, Function, InstrKind, MethodParam, VarId,
+    Access, BlockSource, ClassId, End, Field, FieldId, FuncId, Function, InstrKind, MethodParam,
+    VarId, Written,
 };
 
 /// Типы, которые есть в языке сами.
@@ -33,47 +36,83 @@ fn is_operator(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
 
+/// Сначала здесь только то, что написано в самом классе, остальное добавляет `inherit`.
 pub struct ClassInfo {
+    id: ClassId,
     kind: ClassKind,
     pub name: Rc<str>,
+    pub parent: Option<ClassId>,
+    /// Ошибка с родителем этого класса или его предка: что есть у объекта, неизвестно.
+    pub broken: bool,
+    /// Сначала поля родителя.
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
+    /// Методы, геттеры и сеттеры, которые есть и у наследников: их выбирают при запуске.
+    overridden: HashSet<Rc<str>>,
 }
 
+#[derive(Clone)]
 struct FieldInfo {
     name: Rc<str>,
     access: Access,
     hint: Hint,
     default: Option<FuncId>,
+    /// Класс, где поле объявлено впервые.
+    owner: ClassId,
+    /// Написано ли поле в тексте этого класса: только такое пишут голым именем.
+    own: bool,
 }
 
+#[derive(Clone)]
 struct MethodInfo {
     name: Rc<str>,
     private: bool,
     signature: Rc<Signature>,
+    /// Класс, где метод с этим именем объявлен впервые.
+    owner: ClassId,
+    /// Класс, в тексте которого написан этот метод.
+    from: ClassId,
 }
 
 impl ClassInfo {
-    fn title(&self) -> String {
+    pub fn title(&self) -> String {
         title(self.kind, &self.name)
     }
 
-    /// Поле это или метод класса.
+    /// Видно ли в тексте класса поле или метод с этим именем.
     pub fn has(&self, name: &str) -> bool {
-        self.field(name).is_some() || self.method(name).is_some()
+        self.visible_field(name).is_some() || self.visible_method(name).is_some()
     }
 
+    /// Поле объекта, даже если оно `private` у предка.
     fn field(&self, name: &str) -> Option<FieldId> {
         self.fields.iter().position(|field| &*field.name == name)
     }
 
-    fn method(&self, name: &str) -> Option<&Rc<Signature>> {
-        let method = self.methods.iter().find(|method| &*method.name == name)?;
-        Some(&method.signature)
+    fn visible_field(&self, name: &str) -> Option<FieldId> {
+        let field = self.field(name)?;
+        self.sees_field(&self.fields[field]).then_some(field)
+    }
+
+    fn sees_field(&self, field: &FieldInfo) -> bool {
+        field.access != Access::Private || field.owner == self.id
+    }
+
+    /// Метод объекта, даже если он `private` у предка.
+    fn method(&self, name: &str) -> Option<&MethodInfo> {
+        self.methods.iter().find(|method| &*method.name == name)
+    }
+
+    fn visible_method(&self, name: &str) -> Option<&MethodInfo> {
+        self.method(name).filter(|method| self.sees_method(method))
+    }
+
+    fn sees_method(&self, method: &MethodInfo) -> bool {
+        !method.private || method.owner == self.id
     }
 
     fn setter(&self, field: &str) -> Option<&Rc<Signature>> {
-        self.method(&format!("{field}="))
+        Some(&self.method(&setter_name(field))?.signature)
     }
 
     /// То, что нужно при запуске.
@@ -81,6 +120,7 @@ impl ClassInfo {
         let fields = self.fields.iter().map(|field| Field {
             name: field.name.clone(),
             access: field.access,
+            owner: field.owner,
             float: field.hint.float == Some(0),
         });
         let methods = self.methods.iter().map(|method| {
@@ -92,6 +132,7 @@ impl ClassInfo {
             crate::Method {
                 name: method.name.clone(),
                 private: method.private,
+                owner: method.owner,
                 func: method.signature.id,
                 params: params.collect(),
                 block: method.signature.block.is_some(),
@@ -100,29 +141,36 @@ impl ClassInfo {
         crate::Class {
             kind: self.kind,
             name: self.name.clone(),
+            parent: self.parent,
             fields: fields.collect(),
             methods: methods.collect(),
         }
     }
 }
 
-/// Поле класса, в тексте которого стоит его голое имя.
+fn setter_name(field: &str) -> String {
+    format!("{field}=")
+}
+
+/// Поле, которое в тексте класса видно по голому имени.
 pub struct OwnField {
     name: Rc<str>,
     class: ClassId,
     id: FieldId,
     pub hint: Hint,
+    /// Предок, где поле объявлено. `None`, если оно написано в этом классе.
+    pub parent: Option<ClassId>,
 }
 
 /// Сначала значения полей по умолчанию, потом методы: в таком порядке розданы номера.
 pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut Vec<Function>) {
-    for (i, field) in class.fields.iter().enumerate() {
+    for field in &class.fields {
         let Some(default) = &field.default else {
             continue;
         };
         let code = std::slice::from_ref(default);
         let mut function = Builder::new(cx, Place::Field, Some(id), functions.len(), code);
-        function.default_of = Some(i);
+        function.default_of = function.cx.classes[id].field(&field.name);
         function.params(std::iter::once((SELF, Hint::default(), default.span)));
         let value = function.value_as(default, &hint(Some(&field.ty)));
         function.end(End::Return(value));
@@ -153,6 +201,7 @@ impl Context {
         if class.kind == ClassKind::Struct {
             self.check_struct_fields(class);
         }
+        let id = self.classes.len();
         let mut take_id = || {
             *next_id += 1;
             *next_id - 1
@@ -167,12 +216,18 @@ impl Context {
             },
             hint: hint(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
+            owner: id,
+            own: true,
         });
         let mut info = ClassInfo {
+            id,
             kind: class.kind,
             name: name.as_str().into(),
+            parent: None,
+            broken: false,
             fields: fields.collect(),
             methods: Vec::new(),
+            overridden: HashSet::new(),
         };
         for method in &class.methods {
             let name = &method.def.name;
@@ -184,11 +239,12 @@ impl Context {
                 };
                 self.error(method.span, format!("{what} `{name}` уже есть"));
             }
-            self.check_method(class, method);
             info.methods.push(MethodInfo {
                 name: name.as_str().into(),
                 private: method.private,
                 signature: Rc::new(self.signature(&method.def, next_id)),
+                owner: id,
+                from: id,
             });
         }
         self.classes.push(Rc::new(info));
@@ -260,9 +316,9 @@ impl Context {
         }
     }
 
-    fn check_method(&mut self, class: &Class, method: &Method) {
+    /// `info` это описание класса вместе с полями родителя.
+    fn check_method(&mut self, class: &Class, info: &ClassInfo, method: &Method) {
         let def = &method.def;
-        let field = |name: &str| class.fields.iter().find(|field| field.name == name);
         if is_operator(&def.name) {
             self.check_operator(method);
         } else if def.name == "new" {
@@ -276,10 +332,13 @@ impl Context {
             self.error(method.span, message);
         } else if let Some(name) = def.name.strip_suffix('=') {
             self.check_setter(name, def, method.span);
-            let Some(field) = field(name) else {
+            let Some(field) = info.visible_field(name) else {
                 return;
             };
-            if let Some((Mark::Writable, span)) = field.mark
+            // У повторённого поля родителя пометку убрать нельзя.
+            let written = class.fields.iter().find(|field| field.name == name);
+            if let Some((Mark::Writable, span)) = written.and_then(|field| field.mark)
+                && info.fields[field].owner == info.id
                 && !method.private
                 && class.kind == ClassKind::Class
             {
@@ -294,7 +353,7 @@ impl Context {
             }
         } else if def.name == "to_s" {
             self.check_to_s(method);
-        } else if field(&def.name).is_some() && !def.params.is_empty() {
+        } else if info.visible_field(&def.name).is_some() && !def.params.is_empty() {
             let message = format!("`{0}` это поле, у его геттера нет параметров", def.name);
             self.error(method.span, message);
         }
@@ -423,9 +482,10 @@ impl Builder<'_> {
     pub fn own_field(&self, name: &str) -> Option<OwnField> {
         let class = self.class?;
         let info = &self.cx.classes[class];
-        let id = info.field(name)?;
+        let id = info.visible_field(name)?;
         let field = &info.fields[id];
         Some(OwnField {
+            parent: (!field.own).then_some(field.owner),
             name: field.name.clone(),
             class,
             id,
@@ -434,7 +494,51 @@ impl Builder<'_> {
     }
 
     pub fn own_method(&self, name: &str) -> Option<Rc<Signature>> {
-        self.cx.classes[self.class?].method(name).cloned()
+        let method = self.cx.classes[self.class?].visible_method(name)?;
+        Some(method.signature.clone())
+    }
+
+    /// Есть ли у наследников свой метод с этим именем.
+    fn is_overridden(&self, name: &str) -> bool {
+        let class = self.class.map(|id| &self.cx.classes[id]);
+        class.is_some_and(|class| class.overridden.contains(name))
+    }
+
+    /// Ошибка о `private` методе предка.
+    pub fn hidden_method(&self, name: &str) -> Option<String> {
+        let info = &self.cx.classes[self.class?];
+        let method = info.method(name).filter(|m| !info.sees_method(m))?;
+        let owner = self.cx.classes[method.owner].title();
+        Some(format!(
+            "`{name}` это `private` метод {owner}, наследнику он не виден"
+        ))
+    }
+
+    /// Ошибка о `private` поле или методе предка.
+    pub fn hidden(&self, name: &str) -> Option<String> {
+        if let Some(message) = self.hidden_method(name) {
+            return Some(message);
+        }
+        let info = &self.cx.classes[self.class?];
+        let field = &info.fields[info.field(name)?];
+        if info.sees_field(field) {
+            return None;
+        }
+        let owner = self.cx.classes[field.owner].title();
+        Some(format!(
+            "`{name}` это `private` поле {owner}, наследнику оно не видно"
+        ))
+    }
+
+    /// Имя открытого поля родителя занято: `what` так назвать нельзя.
+    pub fn check_name(&mut self, name: &str, span: Span, what: &str) {
+        if name != "_"
+            && let Some(parent) = self.own_field(name).and_then(|field| field.parent)
+        {
+            let parent = self.cx.classes[parent].title();
+            let message = format!("`{name}` это поле {parent}, назови {what} иначе");
+            self.cx.error(span, message);
+        }
     }
 
     pub fn in_struct(&self) -> bool {
@@ -493,13 +597,18 @@ impl Builder<'_> {
 
     /// В значении поля по умолчанию видны только поля выше.
     fn check_field(&mut self, field: &OwnField, span: Span) {
-        if self.default_of.is_some_and(|current| field.id >= current) {
-            let message = format!(
-                "у поля `{}` здесь ещё нет значения: видны только поля, объявленные выше",
-                field.name
-            );
-            self.cx.error(span, message);
-        }
+        let Some(current) = self.default_of.filter(|current| field.id >= *current) else {
+            return;
+        };
+        let class = &self.cx.classes[field.class];
+        let current = &class.fields[current];
+        let reason = if current.owner != class.id && class.fields[field.id].owner == class.id {
+            format!("поле родителя `{}` получает его раньше", current.name)
+        } else {
+            "видны только поля, объявленные выше".to_string()
+        };
+        let message = format!("у поля `{}` здесь ещё нет значения: {reason}", field.name);
+        self.cx.error(span, message);
     }
 
     /// Инструкция, которая читает своё поле.
@@ -510,6 +619,17 @@ impl Builder<'_> {
             class: field.class,
             field: field.id,
         }
+    }
+
+    /// Поле родителя перед точкой, `[ ]` или `<<`.
+    pub fn parent_place(&mut self, field: &OwnField, span: Span) -> VarId {
+        self.check_field(field, span);
+        let place = InstrKind::ParentPlace {
+            object: self.object(span),
+            class: field.class,
+            field: field.id,
+        };
+        self.emit(place, span)
     }
 
     pub fn read_field(&mut self, field: &OwnField, span: Span) -> VarId {
@@ -608,18 +728,27 @@ impl Builder<'_> {
     /// `self.name = 5`: сеттер или поле известны заранее.
     fn assign_self(&mut self, name: &str, place: Span, op: Op, value: &Expr, span: Span) -> VarId {
         let class = self.own_class().expect("`self` есть только в классе");
-        let setter = class.setter(name);
+        let setter_name = setter_name(name);
+        let setter = self.own_method(&setter_name);
         let field = self.own_field(name);
-        if setter.is_none() && field.is_none() {
-            let message = format!("у {} нет поля или сеттера `{name}`", class.title());
+        let problem = match (&setter, &field) {
+            (Some(_), _) => None,
+            (None, Some(_)) => self.hidden_method(&setter_name),
+            (None, None) => {
+                let hidden = self.hidden_method(&setter_name);
+                let unknown = || format!("у {} нет поля или сеттера `{name}`", class.title());
+                Some(hidden.or_else(|| self.hidden(name)).unwrap_or_else(unknown))
+            }
+        };
+        if let Some(message) = problem {
             self.cx.error(place, message);
             return self.value(value);
         }
-        if let (None, Some(field)) = (setter, &field) {
+        if let (None, Some(field)) = (&setter, &field) {
             self.check_snapshot(field, place);
         }
         let value = if op == Op::Assign {
-            let hint = match (setter, &field) {
+            let hint = match (&setter, &field) {
                 (Some(setter), _) => setter.params.first().map(|param| param.hint.clone()),
                 (None, field) => field.as_ref().map(|field| field.hint.clone()),
             };
@@ -628,7 +757,19 @@ impl Builder<'_> {
             let old = self.self_call(name, &[], None, place);
             self.combine(op, old, value, span)
         };
-        match (setter, &field) {
+        if self.is_overridden(&setter_name) {
+            let object = self.object(place);
+            let write = InstrKind::SetName {
+                object,
+                name: name.into(),
+                value,
+                // Тип уже учли: он такой же, как у наследника.
+                int: false,
+            };
+            self.emit(write, place);
+            return value;
+        }
+        match (&setter, &field) {
             (Some(setter), _) => {
                 let object = self.object(place);
                 self.call_setter(setter, object, value, place);
@@ -661,9 +802,17 @@ impl Builder<'_> {
         if let Some(signature) = self.own_method(name) {
             return self.call_method(name, &signature, args, block, span);
         }
+        if let Some(message) = self.hidden_method(name) {
+            self.cx.error(span, message);
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
         let plain = args.is_empty() && block.is_none();
         let field = self.own_field(name);
         if let (Some(field), true) = (&field, plain) {
+            if self.is_overridden(name) {
+                return self.call_later(name, Vec::new(), Written::default(), None, span);
+            }
             return self.read_field(field, span);
         }
         if name == "to_s" && plain {
@@ -677,6 +826,8 @@ impl Builder<'_> {
             no_field_args(name)
         } else if name == "to_s" {
             "у `to_s` нет аргументов и блока".to_string()
+        } else if let Some(message) = self.hidden(name) {
+            message
         } else {
             let class = self.own_class().expect("`self` есть только в классе");
             format!("у {} нет поля или метода `{name}`", class.title())
@@ -745,7 +896,36 @@ impl Builder<'_> {
         if name == "to_s" && args.is_empty() && block.is_none() {
             return self.emit(InstrKind::Text(object), span);
         }
-        self.call_function(name, signature, Some(object), args, block, span)
+        if !self.is_overridden(name) {
+            return self.call_function(name, signature, Some(object), args, block, span);
+        }
+        let (_, values) = self.arguments(name, signature, args, span);
+        // Целые числа для `Float` уже стали дробными: типы у наследника такие же.
+        let written = Written {
+            ints: Vec::new(),
+            ..written(args)
+        };
+        let block = self.passed_block(name, signature, block, span);
+        self.call_later(name, values, written, block, span)
+    }
+
+    /// Вызов у `self`, для которого метод или геттер выбирают при запуске.
+    fn call_later(
+        &mut self,
+        name: &str,
+        args: Vec<VarId>,
+        written: Written,
+        block: Option<BlockSource>,
+        span: Span,
+    ) -> VarId {
+        let call = InstrKind::Method {
+            receiver: self.object(span),
+            name: name.into(),
+            args,
+            written,
+            block,
+        };
+        self.emit(call, span)
     }
 
     /// `User.new(...)`. Других методов у самого класса пока нет.
@@ -761,6 +941,10 @@ impl Builder<'_> {
         if name != "new" {
             let message = format!("у {} нет метода `{name}`", class.title());
             self.cx.error(span, message);
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
+        if class.broken {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }

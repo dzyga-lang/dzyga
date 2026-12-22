@@ -5,6 +5,9 @@ use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, StrPiece};
 
 /// Под этим именем `self` лежит среди переменных метода.
 pub const SELF: &str = "self";
+/// Вместо этого имени лямбда берёт все параметры метода: `super` без скобок передаёт их
+/// родителю.
+pub const SUPER: &str = "super";
 
 /// Имена внутри лямбд, написанных в этом коде. Лишнее имя не мешает: у переменной просто
 /// будет ячейка. `is_own` говорит, поле это или метод своего класса: такому имени нужен `self`.
@@ -59,6 +62,14 @@ impl Names<'_> {
         }
     }
 
+    fn block(&mut self, block: Option<&BlockArg>) {
+        match block {
+            Some(BlockArg::Code(block)) => self.body(&block.body),
+            Some(BlockArg::Value { value, .. }) => self.expr(value),
+            None => {}
+        }
+    }
+
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Local(name) => self.add(name),
@@ -94,11 +105,15 @@ impl Names<'_> {
                     None => self.own(name),
                 }
                 self.args(args);
-                match block {
-                    Some(BlockArg::Code(block)) => self.body(&block.body),
-                    Some(BlockArg::Value { value, .. }) => self.expr(value),
-                    None => {}
+                self.block(block.as_ref());
+            }
+            ExprKind::Super { args, block } => {
+                self.add(SELF);
+                match args {
+                    Some(args) => self.args(args),
+                    None => self.add(SUPER),
                 }
+                self.block(block.as_ref());
             }
             ExprKind::Index { target, args } => {
                 self.expr(target);
@@ -139,7 +154,9 @@ impl Names<'_> {
                 self.expr(condition);
                 self.body(body);
             }
-            ExprKind::For { name, items, body } => {
+            ExprKind::For {
+                name, items, body, ..
+            } => {
                 // Имя нужно и здесь: по нему лямбда предупредит, что снаружи такое уже есть.
                 self.add(name);
                 self.expr(items);

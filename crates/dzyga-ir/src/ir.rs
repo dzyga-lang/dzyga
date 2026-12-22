@@ -32,6 +32,21 @@ impl Program {
     /// С этого номера идёт код из файла.
     pub const FIRST_OWN: FuncId = 5;
 
+    /// Сам ли это класс `ancestor` или его наследник.
+    pub fn inherits(&self, class: ClassId, ancestor: ClassId) -> bool {
+        self.line(class).any(|id| id == ancestor)
+    }
+
+    /// Есть ли у классов общий предок. Сам класс здесь тоже предок.
+    pub fn related(&self, a: ClassId, b: ClassId) -> bool {
+        self.line(a).last() == self.line(b).last()
+    }
+
+    /// Класс, его родитель, родитель родителя и так далее.
+    fn line(&self, class: ClassId) -> impl Iterator<Item = ClassId> {
+        std::iter::successors(Some(class), |id| self.classes[*id].parent)
+    }
+
     /// Готовая функция: её инструкции не указывают на место в файле.
     pub fn is_builtin(func: FuncId) -> bool {
         (Self::LOOP..Self::FIRST_OWN).contains(&func)
@@ -43,9 +58,10 @@ impl Program {
 pub struct Class {
     pub kind: ClassKind,
     pub name: Rc<str>,
-    /// В этом порядке значения лежат в объекте.
+    pub parent: Option<ClassId>,
+    /// В этом порядке значения лежат в объекте. Сначала поля родителя с теми же номерами.
     pub fields: Vec<Field>,
-    /// Вместе с геттерами и сеттерами, у сеттера имя с `=` на конце. У оператора это сам
+    /// Вместе с методами родителя, которые класс не переопределил. Вместе с геттерами и сеттерами, у сеттера имя с `=` на конце. У оператора это сам
     /// оператор.
     pub methods: Vec<Method>,
 }
@@ -85,6 +101,8 @@ pub(crate) fn title(kind: ClassKind, name: &str) -> String {
 pub struct Field {
     pub name: Rc<str>,
     pub access: Access,
+    /// Класс, где поле объявлено. У повторённого поля это родитель.
+    pub owner: ClassId,
     /// Написан ли тип `Float`.
     pub float: bool,
 }
@@ -101,6 +119,8 @@ pub enum Access {
 pub struct Method {
     pub name: Rc<str>,
     pub private: bool,
+    /// Класс, где метод с этим именем объявлен впервые.
+    pub owner: ClassId,
     /// Первый параметр этой функции `self`, в `params` его нет.
     pub func: FuncId,
     pub params: Vec<MethodParam>,
@@ -268,6 +288,10 @@ pub enum InstrKind {
     },
     /// Переводит значение в строку, как для вывода.
     Text(VarId),
+    /// Обычный вид объекта: его свой `to_s` не вызываем.
+    Plain(VarId),
+    /// Тот же ли это объект.
+    Same(VarId, VarId),
     /// Склеивает готовые строки.
     Concat(Vec<VarId>),
     /// Граница диапазона в `for`: то же значение, если это `Int`.
@@ -307,6 +331,13 @@ pub enum InstrKind {
     Ready(VarId),
     /// Само поле объекта этого класса, мимо геттера.
     Field {
+        object: VarId,
+        class: ClassId,
+        field: FieldId,
+    },
+    /// Поле родителя по голому имени в наследнике, без копии: дальше будет точка, `[ ]` или
+    /// `<<`. Геттер не вызывает, но если у поля есть сеттер, структуру в нём менять нельзя.
+    ParentPlace {
         object: VarId,
         class: ClassId,
         field: FieldId,

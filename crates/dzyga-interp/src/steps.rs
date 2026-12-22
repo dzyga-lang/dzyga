@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Access, BinaryOp, Class, ClassId, FieldId, FuncId, Method, MethodParam, Program, Written,
+    Access, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Method, MethodParam, Program, Written,
 };
 
 use crate::equal::{Search, equal};
@@ -144,7 +144,15 @@ pub fn text(program: &Program, value: &Value) -> Result<Called, String> {
     if let Value::Str(_) = value {
         return Ok(Called::Value(value.clone()));
     }
-    let mut pieces = value.text(program)?;
+    into_text(value.text(program)?)
+}
+
+/// Обычный вид объекта, даже если у него есть свой `to_s`.
+pub fn plain(program: &Program, value: &Value) -> Result<Called, String> {
+    into_text(value.plain_text(program)?)
+}
+
+fn into_text(mut pieces: Vec<Piece>) -> Result<Called, String> {
     if let [Piece::Text(text)] = pieces.as_mut_slice() {
         return Ok(Called::Value(Value::Str(std::mem::take(text).into())));
     }
@@ -164,11 +172,8 @@ pub fn call_method(
 ) -> Result<Called, String> {
     let class = &program.classes[object.class];
     let name = call.name;
-    let inside = call.class == Some(object.class);
     if let Some(method) = class.method(name) {
-        if method.private && !inside {
-            return Err(private_method(name, class));
-        }
+        check_method(program, method, call.class)?;
         if name == "to_s" {
             return call.into_text(program);
         }
@@ -190,9 +195,7 @@ pub fn call_method(
         return Ok(Called::Frame(Box::new(Frame::steps(steps))));
     }
     if let Some(id) = class.field(name) {
-        if class.fields[id].access == Access::Private && !inside {
-            return Err(private_field(name, class));
-        }
+        check_read(program, &class.fields[id], call.class)?;
         if !call.args.is_empty() || call.block.is_some() {
             let class = class.title();
             return Err(format!(
@@ -205,7 +208,7 @@ pub fn call_method(
         return call.into_text(program);
     }
     if name == "with" && class.is_struct() {
-        return with(call, class, inside);
+        return with(program, call, class);
     }
     Err(format!("у `{}` нет метода `{name}`", class.name))
 }
@@ -216,7 +219,7 @@ fn as_self(receiver: &Value) -> Value {
 }
 
 /// `point.with(x: 5)`: копия, где у названных полей новые значения.
-fn with(call: MethodCall, class: &Class, inside: bool) -> Result<Called, String> {
+fn with(program: &Program, call: MethodCall, class: &Class) -> Result<Called, String> {
     if call.block.is_some() {
         return Err(no_block("with"));
     }
@@ -229,9 +232,7 @@ fn with(call: MethodCall, class: &Class, inside: bool) -> Result<Called, String>
             return Err(format!("у {} нет поля `{name}`", class.title()));
         };
         let field = &class.fields[id];
-        if field.access == Access::Private && !inside {
-            return Err(private_field(name, class));
-        }
+        check_read(program, field, call.class)?;
         if values[id].is_some() {
             return Err(format!("в вызове `with` поле `{name}` уже есть"));
         }
@@ -261,15 +262,12 @@ pub fn member(
         let class = &program.classes[object.class];
         let field = class.field(name).filter(|_| class.method(name).is_none());
         if let Some(id) = field {
-            let inside = from == Some(object.class);
-            let access = class.fields[id].access;
-            if access == Access::Private && !inside {
-                return Err(private_field(name, class));
-            }
+            let field = &class.fields[id];
+            check_read(program, field, from)?;
             let lock = target.lock().or_else(|| {
                 if class.setter(name).is_some() {
                     Some(Lock::Setter(path.clone()))
-                } else if access == Access::Read && !inside {
+                } else if field.access == Access::Read && !in_family(program, field, from) {
                     let class = object.class;
                     Some(Lock::Closed { class, field: id })
                 } else {
@@ -460,11 +458,8 @@ pub fn set_name(
         return Err(format!("у `{ty}` нет поля `{name}`"));
     };
     let class = &program.classes[object.class];
-    let inside = from == Some(object.class);
     if let Some(setter) = class.setter(name) {
-        if setter.private && !inside {
-            return Err(private_method(&setter.name, class));
-        }
+        check_method(program, setter, from)?;
         let value = for_param(&setter.params[0], value.clone(), int);
         let args = vec![as_self(target), value];
         let called = Frame::new(program, setter.func, args, 0);
@@ -475,15 +470,12 @@ pub fn set_name(
         return Err(format!("у `{class}` нет поля или сеттера `{name}`"));
     };
     let field = &class.fields[id];
-    match field.access {
-        Access::Private if !inside => return Err(private_field(name, class)),
-        Access::Read if !inside => {
-            let class = &class.name;
-            return Err(format!(
-                "поле `{name}` класса `{class}` снаружи менять нельзя: оно не `writable`"
-            ));
-        }
-        _ => {}
+    check_read(program, field, from)?;
+    if field.access == Access::Read && !in_family(program, field, from) {
+        let class = &class.name;
+        return Err(format!(
+            "поле `{name}` класса `{class}` снаружи менять нельзя: оно не `writable`"
+        ));
     }
     if let Some(lock) = target.lock() {
         return Err(lock.message(program, object.class, id));
@@ -497,12 +489,32 @@ pub fn set_name(
     Ok(Called::Value(value))
 }
 
-fn private_method(name: &str, class: &Class) -> String {
-    let class = class.title();
-    format!("`{name}` это `private` метод {class}, снаружи его вызвать нельзя")
+// Доступ. Решает класс, где имя объявлено, а не класс объекта. `from` это класс, в тексте
+// которого написан код.
+
+/// `private` метод вызывают только из текста его класса.
+fn check_method(program: &Program, method: &Method, from: Option<ClassId>) -> Result<(), String> {
+    if !method.private || from == Some(method.owner) {
+        return Ok(());
+    }
+    let (name, class) = (&method.name, program.classes[method.owner].title());
+    Err(format!(
+        "`{name}` это `private` метод {class}, снаружи его вызвать нельзя"
+    ))
 }
 
-fn private_field(name: &str, class: &Class) -> String {
-    let class = class.title();
-    format!("`{name}` это `private` поле {class}, снаружи оно не видно")
+/// `private` поле видно только в тексте его класса.
+fn check_read(program: &Program, field: &Field, from: Option<ClassId>) -> Result<(), String> {
+    if field.access != Access::Private || from == Some(field.owner) {
+        return Ok(());
+    }
+    let (name, class) = (&field.name, program.classes[field.owner].title());
+    Err(format!(
+        "`{name}` это `private` поле {class}, снаружи оно не видно"
+    ))
+}
+
+/// Написан ли код в классе этого поля или в его наследнике.
+fn in_family(program: &Program, field: &Field, from: Option<ClassId>) -> bool {
+    from.is_some_and(|from| program.inherits(from, field.owner))
 }

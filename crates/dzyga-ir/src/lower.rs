@@ -12,7 +12,7 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Error, Op, Span};
 
 use crate::builtins::builtins;
-use crate::names::{SELF, names, names_in_lambdas};
+use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::{
     BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, FieldId, FuncId, Function, Instr,
     InstrKind, OuterVar, Program, Ty, UnaryOp, Var, VarId, Written,
@@ -50,6 +50,8 @@ pub fn lower(body: &[Expr]) -> Lowered {
     for item in items {
         match item {
             Item::Def(def) => lower_def(&mut cx, def, None, &mut functions),
+            // О неверном родителе уже сказали, а без него ошибкой стало бы каждое имя оттуда.
+            Item::Class(id, _) if cx.classes[id].broken => {}
             Item::Class(id, class) => lower_class(&mut cx, id, class, &mut functions),
         }
     }
@@ -96,6 +98,7 @@ fn lower_def(cx: &mut Context, def: &Def, class: Option<ClassId>, functions: &mu
         let name = block.name.clone();
         function.f.locals.push(Local { name, kind });
     }
+    function.keep_params();
     let end = end_of(&def.body);
     let result = if def.result.is_some() {
         function.tail(&def.body, &hint(def.result.as_ref()), end)
@@ -120,6 +123,7 @@ fn lower_def(cx: &mut Context, def: &Def, class: Option<ClassId>, functions: &mu
         let code = std::slice::from_ref(default);
         let id = functions.len();
         let mut function = Builder::with_params(cx, def, class, id, &params[..i], code);
+        function.in_param = true;
         let value = function.value_as(default, &hint(param.ty.as_ref()));
         function.end(End::Return(value));
         functions.push(function.finish(format!("{full_name}.{}", param.name), own + i));
@@ -224,6 +228,7 @@ impl Context {
             }
         }
         self.check_nested_structs(&items);
+        self.inherit(&items);
         self.first_block = next_id;
         items
     }
@@ -327,6 +332,10 @@ struct Builder<'a> {
     place: Place<'a>,
     /// Класс, в тексте которого написан код.
     class: Option<ClassId>,
+    /// Функция или метод вокруг, в том числе вокруг лямбды.
+    def: Option<&'a Def>,
+    /// Значение ли это параметра по умолчанию.
+    in_param: bool,
     /// Есть в значении поля по умолчанию: его номер. Видны только поля выше.
     default_of: Option<FieldId>,
     /// Новые переменные, значение которых сейчас вычисляем.
@@ -410,6 +419,8 @@ impl<'a> Builder<'a> {
             cx,
             place,
             class,
+            def: None,
+            in_param: false,
             default_of: None,
             assigned: Vec::new(),
             f: Code::new(id, in_lambdas),
@@ -426,6 +437,7 @@ impl<'a> Builder<'a> {
         body: &[Expr],
     ) -> Self {
         let mut builder = Self::new(cx, Place::Def(def), class, id, body);
+        builder.def = Some(def);
         let own = class.map(|_| (SELF, Hint::default(), end_of(body)));
         let params = params.iter();
         let params = params.map(|p| (&*p.name, hint(p.ty.as_ref()), p.span));
@@ -498,8 +510,11 @@ impl<'a> Builder<'a> {
     /// Параметры: их значения уже лежат в первых переменных, ячейки создаём на том же месте.
     fn params<'p>(&mut self, params: impl Iterator<Item = (&'p str, Hint, Span)>) {
         let mut cells = Vec::new();
+        // `super` без скобок в лямбде берёт все параметры метода, даже `_`.
+        let of_method = matches!(self.place, Place::Def(_)) && self.outer.is_empty();
+        let for_super = of_method && self.f.in_lambdas.contains(SUPER);
         for (name, hint, span) in params {
-            let cell = self.f.in_lambdas.contains(name);
+            let cell = for_super || self.f.in_lambdas.contains(name);
             let id = self.local_var(name, cell, hint);
             if cell {
                 cells.push((id, span));
@@ -567,7 +582,15 @@ impl<'a> Builder<'a> {
                 expr.span,
             ),
             ExprKind::While { condition, body } => self.while_loop(condition, body),
-            ExprKind::For { name, items, body } => self.for_loop(name, items, body, expr.span),
+            ExprKind::For {
+                name,
+                name_span,
+                items,
+                body,
+            } => {
+                self.check_name(name, *name_span, "переменную");
+                self.for_loop(name, items, body, expr.span);
+            }
             ExprKind::Return(value) => self.return_value(value.as_deref(), expr.span),
             // Без цикла вокруг они относятся к блоку языка, остальное не пропускает парсер.
             ExprKind::Break(value) => {
@@ -851,10 +874,38 @@ impl<'a> Builder<'a> {
             } => return self.assign_name(object, name, target.span, op, value, span),
             _ => unreachable!("другое слева не пропускает парсер"),
         };
-        if matches!(target.kind, ExprKind::Name(_))
-            && let Some(field) = self.own_field(name)
-        {
-            return self.assign_field(&field, target.span, op, value, span);
+        if let Some(field) = self.own_field(name) {
+            let is_param = || {
+                self.def
+                    .is_some_and(|d| d.params.iter().any(|p| p.name == *name))
+            };
+            match (&target.kind, field.parent) {
+                (ExprKind::Name(_), None) => {
+                    return self.assign_field(&field, target.span, op, value, span);
+                }
+                (ExprKind::Name(_), Some(_)) if ty.is_some() => {
+                    self.check_name(name, target.span, "переменную");
+                }
+                (ExprKind::Name(_), Some(parent)) => {
+                    let parent = self.cx.classes[parent].title();
+                    let message = format!(
+                        "`{name}` это поле {parent}, в наследнике его пишут через `self.{name}`"
+                    );
+                    self.cx.error(target.span, message);
+                    if op != Op::Assign {
+                        return self.value(value);
+                    }
+                }
+                // Поле своего класса здесь уже не пропустил парсер.
+                (_, Some(_)) if is_param() => {
+                    let message = format!(
+                        "`{name}` здесь параметр, менять его нельзя. Поле пиши через `self.{name}`"
+                    );
+                    self.cx.error(target.span, message);
+                    return self.value(value);
+                }
+                _ => {}
+            }
         }
 
         let known = match target.kind {
@@ -1011,6 +1062,9 @@ impl<'a> Builder<'a> {
                 block,
                 ..
             } => return self.call(name, args, block.as_ref(), span),
+            ExprKind::Super { args, block } => {
+                return self.super_call(args.as_deref(), block.as_ref(), span);
+            }
             ExprKind::Call { safe: true, .. } => self.unsupported(span, "`?.`"),
             ExprKind::Call {
                 receiver: Some(receiver),
@@ -1122,6 +1176,7 @@ impl<'a> Builder<'a> {
                 None => return self.value(expr),
             },
             ExprKind::Name(name) => match self.own_field(name) {
+                Some(field) if field.parent.is_some() => return self.parent_place(&field, span),
                 Some(field) => self.field(&field, span),
                 None => return self.value(expr),
             },
@@ -1150,7 +1205,10 @@ impl<'a> Builder<'a> {
     fn may_be_field(&self, receiver: &Expr, name: &str) -> bool {
         match &receiver.kind {
             ExprKind::SelfRef => {
-                self.has_self() && self.own_method(name).is_none() && self.own_field(name).is_some()
+                self.has_self()
+                    && self.own_method(name).is_none()
+                    && self.hidden_method(name).is_none()
+                    && self.own_field(name).is_some()
             }
             ExprKind::Const(constant) => self.cx.constant(constant).is_some(),
             _ => name != "call",
@@ -1280,6 +1338,8 @@ impl<'a> Builder<'a> {
     fn unknown_name(&mut self, name: &str, span: Span) -> InstrKind {
         let message = if self.assigned.iter().any(|new| new == name) {
             format!("переменной `{name}` ещё нет, она появится после этого присваивания")
+        } else if let Some(message) = self.hidden(name) {
+            message
         } else {
             format!("`{name}` не знаю: нет ни переменной, ни функции с таким именем")
         };
@@ -1306,6 +1366,8 @@ impl<'a> Builder<'a> {
             self.cx.unsupported(span, &format!("`{name}`"));
         } else if self.own_field(name).is_some() {
             self.cx.error(span, no_field_args(name));
+        } else if let Some(message) = self.hidden(name) {
+            self.cx.error(span, message);
         } else {
             self.cx.error(span, format!("функции `{name}` нет"));
         }
@@ -1585,7 +1647,12 @@ impl<'a> Builder<'a> {
         let mut cells = Vec::new();
         let own = self.class.map(|id| self.cx.classes[id].clone());
         let is_own = |name: &str| own.as_ref().is_some_and(|class| class.has(name));
-        for name in names(&lambda.body, &is_own) {
+        let names = names(&lambda.body, &is_own);
+        let names = names.into_iter().flat_map(|name| match self.def {
+            Some(def) if name == SUPER => super_params(def),
+            _ => vec![name],
+        });
+        for name in names.collect::<Vec<_>>() {
             let Some((level, kind)) = self.local(&name) else {
                 continue;
             };
@@ -1623,6 +1690,10 @@ impl<'a> Builder<'a> {
         let outer = std::mem::take(&mut self.outer);
         let around = std::mem::replace(&mut self.f, code);
         let params = &lambda.params;
+        for param in params {
+            let (start, end) = (param.span.start, param.span.start + param.name.len());
+            self.check_name(&param.name, Span { start, end }, "параметр лямбды");
+        }
         self.params(
             params
                 .iter()
@@ -1660,8 +1731,11 @@ impl<'a> Builder<'a> {
         code.result = result.clone();
         self.outer.push(std::mem::replace(&mut self.f, code));
 
+        for param in &block.params {
+            self.check_name(&param.name, param.span, "параметр блока");
+        }
         let params = block.params.iter();
-        self.params(params.map(|name| (&**name, Hint::default(), block.span)));
+        self.params(params.map(|p| (&*p.name, Hint::default(), block.span)));
         let value = self.tail(&block.body, &result, block.span);
         self.end(End::Return(value));
 
@@ -1684,8 +1758,43 @@ impl<'a> Builder<'a> {
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
+        let (values, _) = self.arguments(name, signature, args, span);
+        let mut ready: Vec<VarId> = object.into_iter().collect();
+        for (param, value) in signature.params.iter().zip(values) {
+            let value = match (value, param.default) {
+                (Some(value), _) => value,
+                (None, Some(default)) => {
+                    let call = InstrKind::Call {
+                        func: default,
+                        args: ready.clone(),
+                        block: None,
+                    };
+                    self.emit(call, span)
+                }
+                // Об этом уже сказали.
+                (None, None) => self.emit(InstrKind::Nil, span),
+            };
+            ready.push(value);
+        }
+        let call = InstrKind::Call {
+            func: signature.id,
+            args: ready,
+            block: self.passed_block(name, signature, block, span),
+        };
+        self.emit(call, span)
+    }
+
+    /// Аргументы по порядку параметров и они же, как написаны в вызове.
+    fn arguments(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        args: &[Arg],
+        span: Span,
+    ) -> (Vec<Option<VarId>>, Vec<VarId>) {
         let params = &signature.params;
         let mut values: Vec<Option<VarId>> = vec![None; params.len()];
+        let mut written = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             let index = match &arg.name {
                 None => i,
@@ -1696,6 +1805,7 @@ impl<'a> Builder<'a> {
             };
             let hint = params.get(index).map(|param| param.hint.clone());
             let value = self.value_as(&arg.value, &hint.unwrap_or_default());
+            written.push(value);
             let problem = match (values.get_mut(index), &arg.name) {
                 (Some(slot @ None), _) => {
                     *slot = Some(value);
@@ -1710,33 +1820,13 @@ impl<'a> Builder<'a> {
             self.cx.error(arg.value.span, problem);
         }
 
-        let mut ready: Vec<VarId> = object.into_iter().collect();
-        for (param, value) in params.iter().zip(values) {
-            let value = match (value, param.default) {
-                (Some(value), _) => value,
-                (None, Some(default)) => {
-                    let call = InstrKind::Call {
-                        func: default,
-                        args: ready.clone(),
-                        block: None,
-                    };
-                    self.emit(call, span)
-                }
-                (None, None) => {
-                    let message =
-                        format!("в вызове `{name}` не хватает аргумента `{}`", param.name);
-                    self.cx.error(span, message);
-                    self.emit(InstrKind::Nil, span)
-                }
-            };
-            ready.push(value);
+        for (param, value) in params.iter().zip(&values) {
+            if value.is_none() && param.default.is_none() {
+                let message = format!("в вызове `{name}` не хватает аргумента `{}`", param.name);
+                self.cx.error(span, message);
+            }
         }
-        let call = InstrKind::Call {
-            func: signature.id,
-            args: ready,
-            block: self.passed_block(name, signature, block, span),
-        };
-        self.emit(call, span)
+        (values, written)
     }
 
     fn passed_block(
@@ -1775,6 +1865,13 @@ impl<'a> Builder<'a> {
         let need = ty.map(|ty| ty.params.len());
         self.block_arg(name, block, need, ty.map(|ty| &ty.result))
     }
+}
+
+/// Под этими именами параметры метода видит `super` без скобок. Настоящее имя может занять
+/// переменная `for`, а `_` бывает несколько раз.
+fn super_params(def: &Def) -> Vec<String> {
+    let names = def.params.iter().enumerate();
+    names.map(|(i, _)| format!("{SUPER}.{i}")).collect()
 }
 
 /// Стоит ли в коде целое число.
