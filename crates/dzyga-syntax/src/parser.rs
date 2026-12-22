@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Arg, BlockArg, BlockParam, Body, Class, ClassKind, CodeBlock, Def, Expr, ExprKind, Field,
-    Lambda, Mark, Method, Module, Param, Parent, StrPiece, Type, TypeKind,
+    Arg, BlockArg, BlockParam, Body, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr,
+    ExprKind, Field, FieldPattern, Lambda, Mark, Method, Module, Param, Pattern, PatternKind,
+    StrPiece, Type, TypeKind, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
 
@@ -133,6 +134,9 @@ struct Args {
 impl Parser<'_> {
     fn program(&mut self) -> Parsed<Body> {
         let body = self.statements()?;
+        if self.at_keyword(Keyword::In) {
+            return self.lost_branch();
+        }
         if self.peek().is_some() {
             return self.unexpected();
         }
@@ -229,7 +233,7 @@ impl Parser<'_> {
             return self.unsupported(&format!("`{word}`"));
         }
         if self.at_keyword(Keyword::In) {
-            return self.unsupported("ветки `in`");
+            return self.lost_branch();
         }
         self.unexpected()
     }
@@ -247,6 +251,7 @@ impl Parser<'_> {
             }
             Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class)?,
             Some(TokenKind::Keyword(Keyword::Struct)) => self.class(ClassKind::Struct)?,
+            Some(TokenKind::Keyword(Keyword::Enum)) => self.enumeration()?,
             Some(TokenKind::Keyword(Keyword::Module)) => self.module()?,
             Some(TokenKind::Keyword(Keyword::While)) => self.while_loop()?,
             Some(TokenKind::Keyword(Keyword::For)) => self.for_loop()?,
@@ -257,7 +262,7 @@ impl Parser<'_> {
         };
         let declaration = matches!(
             statement.kind,
-            ExprKind::Def(_) | ExprKind::Class(_) | ExprKind::Module(_)
+            ExprKind::Def(_) | ExprKind::Class(_) | ExprKind::Enum(_) | ExprKind::Module(_)
         );
         if !declaration && self.eat_keyword(Keyword::If) {
             if let ExprKind::Assign {
@@ -578,7 +583,11 @@ impl Parser<'_> {
         {
             return self.unsupported(&format!("`{word}`"));
         }
-        let body = self.statements()?;
+        let body = if self.at_keyword(Keyword::In) {
+            vec![self.def_branches(word, &params)?]
+        } else {
+            self.statements()?
+        };
         self.close(word)?;
         self.locals = outer;
         self.gone = outer_gone;
@@ -736,14 +745,15 @@ impl Parser<'_> {
             }
             Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
             Some(TokenKind::Keyword(Keyword::Struct)) => self.class(ClassKind::Struct),
+            Some(TokenKind::Keyword(Keyword::Enum)) => self.enumeration(),
             Some(TokenKind::Keyword(Keyword::Module)) => self.module(),
             Some(TokenKind::Keyword(
-                word @ (Keyword::Enum | Keyword::Mixin | Keyword::Macro | Keyword::Include),
+                word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
             )) => self.unsupported(&format!("`{}` внутри модуля", word.text())),
             _ if self.at_constant() => self.assignment(),
             _ => fail(
                 self.span(),
-                "прямо в модуле могут быть только `def`, константы, классы, структуры и модули",
+                "прямо в модуле могут быть только `def`, константы, классы, структуры, `enum` и модули",
             ),
         }
     }
@@ -855,7 +865,7 @@ impl Parser<'_> {
     }
 
     /// Имя после `<`.
-    fn parent(&mut self) -> Parsed<Parent> {
+    fn parent(&mut self) -> Parsed<TypePath> {
         let start = self.start();
         let mut path = Vec::new();
         loop {
@@ -877,11 +887,441 @@ impl Parser<'_> {
             Some(TokenKind::Op(Op::Comma)) => {
                 fail(self.span(), "у класса может быть только один родитель")
             }
-            _ => Ok(Parent {
+            _ => Ok(TypePath {
                 path,
                 span: self.span_from(start),
             }),
         }
+    }
+
+    // `enum`
+
+    fn enumeration(&mut self) -> Parsed<Expr> {
+        let word = self.span();
+        if self.in_def || self.depth > self.level {
+            return self.nested_declaration();
+        }
+        self.pos += 1;
+        let name_span = self.span();
+        let name = match self.peek() {
+            Some(TokenKind::Const(name)) => name.clone(),
+            Some(TokenKind::Name(_)) => {
+                let message = "имя `enum` пишем с большой буквы: `enum Status`";
+                return fail(name_span, message);
+            }
+            _ => return self.expected("имя `enum`"),
+        };
+        self.pos += 1;
+        self.no_path("enum", &name)?;
+        if self.at_op(Op::LParen) {
+            return self.unsupported("`enum` с параметрами");
+        }
+        self.newline_after_header()?;
+        self.skip_newlines();
+        let mut variants: Vec<Variant> = Vec::new();
+        while self.peek().is_some() && !self.at_keyword(Keyword::End) {
+            let span = self.span();
+            let variant = self.variant()?;
+            if variants.iter().any(|known| known.name == variant.name) {
+                return fail(span, format!("вариант `{}` уже есть", variant.name));
+            }
+            variants.push(variant);
+            self.end_of_line()?;
+            self.skip_newlines();
+        }
+        self.close(word)?;
+        if variants.is_empty() {
+            let message = format!("в `enum {name}` нужен хотя бы один вариант");
+            return fail(self.span_from(word.start), message);
+        }
+        let kind = ExprKind::Enum(Box::new(Enum {
+            name,
+            name_span,
+            variants,
+        }));
+        Ok(self.expr(word.start, kind))
+    }
+
+    fn variant(&mut self) -> Parsed<Variant> {
+        let span = self.span();
+        let next = self.tokens.get(self.pos + 1);
+        let opens = next.is_some_and(|t| t.kind == TokenKind::Op(Op::LParen) && !t.space_before);
+        let ends = matches!(
+            next.map(|t| &t.kind),
+            None | Some(TokenKind::Newline | TokenKind::Keyword(Keyword::End))
+        );
+        let name = match self.peek() {
+            Some(TokenKind::Keyword(Keyword::Def)) => {
+                return self.unsupported("методы в `enum`");
+            }
+            Some(TokenKind::Name(name)) if name.ends_with(['?', '!']) => {
+                return fail(span, "у варианта в имени не бывает `?` и `!`");
+            }
+            Some(TokenKind::Name(name)) if opens || ends => name.clone(),
+            Some(TokenKind::Const(_)) if opens || ends => {
+                return fail(span, "имя варианта пишем с маленькой буквы: `ok`");
+            }
+            _ => {
+                return fail(
+                    span,
+                    "здесь нужен вариант, например `ok` или `paid(sum : Int)`",
+                );
+            }
+        };
+        self.pos += 1;
+        let mut data: Vec<VariantData> = Vec::new();
+        if !opens {
+            return Ok(Variant { name, data });
+        }
+        self.pos += 1;
+        self.skip_newlines();
+        while !self.eat_op(Op::RParen) {
+            let span = self.span();
+            if self.at_op(Op::Amp) {
+                return fail(span, "в варианте нельзя хранить блок");
+            }
+            let field = self.name("нужно имя данных")?;
+            if data.iter().any(|known| known.name == field) {
+                return fail(span, format!("`{field}` в этом варианте уже есть"));
+            }
+            if !self.eat_op(Op::Colon) {
+                let message = format!("нужен тип, например `{field} : Int`");
+                return fail(span, message);
+            }
+            let ty = self.ty()?;
+            if self.at_op(Op::Assign) {
+                let message = "у данных варианта не бывает значения по умолчанию";
+                return fail(self.span(), message);
+            }
+            data.push(VariantData { name: field, ty });
+            self.comma_or(Op::RParen)?;
+        }
+        if data.is_empty() {
+            let message = format!("вариант без данных пишем без скобок: `{name}`");
+            return fail(self.span_from(span.start), message);
+        }
+        Ok(Variant { name, data })
+    }
+
+    // Ветки `in`
+
+    /// `in` там, где веток не бывает.
+    fn lost_branch<T>(&self) -> Parsed<T> {
+        let message =
+            "ветки `in` бывают в `case` и сразу после заголовка `def`, здесь напиши `case`";
+        fail(self.span(), message)
+    }
+
+    /// Ветки прямо в `def` сверяют его параметры. Местом у них само слово `def`.
+    fn def_branches(&mut self, word: Span, params: &[Param]) -> Parsed<Expr> {
+        let count = params.iter().filter(|param| !param.block).count();
+        if count == 0 {
+            let message = "параметров нет, сверять в ветках `in` нечего";
+            return fail(self.span(), message);
+        }
+        let branches = self.branches(Some(count))?;
+        let value = None;
+        Ok(Expr {
+            kind: ExprKind::Case { value, branches },
+            span: word,
+        })
+    }
+
+    // Отдельно от `primary`, чтобы вложенные скобки занимали меньше стека.
+    fn case(&mut self) -> Parsed<Expr> {
+        let word = self.bump_span();
+        if self.at_newline() || self.peek().is_none() {
+            return self.expected("значение после `case`");
+        }
+        let value = Some(Box::new(self.value()?));
+        if self.at_op(Op::Comma) {
+            return fail(self.span(), "у `case` может быть только одно значение");
+        }
+        self.newline_after_header()?;
+        self.skip_newlines();
+        if self.peek().is_some() && !self.at_keyword(Keyword::In) {
+            return self.expected("ветка `in`");
+        }
+        let branches = self.with_do(true, |p| p.branches(None))?;
+        self.close(word)?;
+        Ok(self.expr(word.start, ExprKind::Case { value, branches }))
+    }
+
+    /// Ветки до `end`. `params` это число параметров у `def`, в `case` его нет.
+    fn branches(&mut self, params: Option<usize>) -> Parsed<Vec<Branch>> {
+        let mut branches = Vec::new();
+        while self.at_keyword(Keyword::In) {
+            branches.push(self.branch(params)?);
+        }
+        if self.at_keyword(Keyword::Else) {
+            return fail(
+                self.span(),
+                "`else` здесь нет, для остальных значений пиши `in _`",
+            );
+        }
+        Ok(branches)
+    }
+
+    fn branch(&mut self, params: Option<usize>) -> Parsed<Branch> {
+        self.pos += 1;
+        let start = self.start();
+        let mut patterns = Vec::new();
+        let mut names = Vec::new();
+        loop {
+            patterns.push(self.pattern(&mut names)?);
+            if !self.at_op(Op::Comma) {
+                break;
+            }
+            if params.is_none() {
+                let message = "у `case` одно значение, поэтому и образец в ветке один";
+                return fail(self.span(), message);
+            }
+            self.pos += 1;
+            self.skip_newlines();
+        }
+        if let Some(count) = params
+            && count != patterns.len()
+        {
+            let message = format!(
+                "в ветке нужно по образцу на параметр: параметров {count}, а образцов {}",
+                patterns.len()
+            );
+            return fail(self.span_from(start), message);
+        }
+        let visible = self.locals.len();
+        self.locals.extend(names);
+        let condition = if self.eat_keyword(Keyword::If) {
+            Some(self.with_do(true, Self::value)?)
+        } else {
+            None
+        };
+        if !self.eat_keyword(Keyword::Then) && !self.at_newline() {
+            return self.expected("`then` или новая строка");
+        }
+        let word = "ветки `in`";
+        let body = self.body(word)?;
+        self.forget_locals(visible, word);
+        Ok(Branch {
+            patterns,
+            condition,
+            body,
+        })
+    }
+
+    /// `names` это имена, которые уже есть в этой ветке.
+    fn pattern(&mut self, names: &mut Vec<String>) -> Parsed<Pattern> {
+        self.enter()?;
+        let start = self.start();
+        let kind = match self.peek().cloned() {
+            Some(TokenKind::Name(name)) => self.name_pattern(name, names)?,
+            Some(TokenKind::Symbol(name)) => {
+                self.pos += 1;
+                let data = self.data_patterns(&name, names)?;
+                PatternKind::Variant { name, data }
+            }
+            Some(TokenKind::Const(_)) => self.struct_pattern(names)?,
+            Some(TokenKind::Str { tag: None, parts }) => {
+                if parts.iter().any(|part| matches!(part, StrPart::Code(_))) {
+                    return fail(self.span(), "в строке после `in` не бывает `#{}`");
+                }
+                PatternKind::Literal(self.primary()?)
+            }
+            Some(
+                TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::Keyword(Keyword::Nil | Keyword::True | Keyword::False),
+            ) => PatternKind::Literal(self.primary()?),
+            Some(TokenKind::Op(Op::Minus)) if self.at_negative_number() => {
+                PatternKind::Literal(self.primary()?)
+            }
+            Some(TokenKind::Op(Op::LBracket)) => {
+                return self.unsupported("разбирать массивы в ветке `in`");
+            }
+            Some(TokenKind::Op(Op::LParen)) => {
+                return self.unsupported("разбирать кортежи в ветке `in`");
+            }
+            _ => return self.expected("образец: значение, имя или `_`"),
+        };
+        match self.peek() {
+            Some(TokenKind::Op(Op::Range | Op::RangeExclusive)) => {
+                return self.unsupported("диапазоны в ветке `in`");
+            }
+            Some(TokenKind::Op(Op::Pipe)) => {
+                return self.unsupported("несколько вариантов в одной ветке `in`");
+            }
+            _ => {}
+        }
+        self.depth -= 1;
+        Ok(Pattern {
+            kind,
+            span: self.span_from(start),
+        })
+    }
+
+    /// `_`, `name` или `name : Dog`
+    fn name_pattern(&mut self, name: String, names: &mut Vec<String>) -> Parsed<PatternKind> {
+        let span = self.bump_span();
+        let name = if name == "_" {
+            None
+        } else {
+            self.branch_name(&name, span, names)?;
+            Some(name)
+        };
+        if self.at_op(Op::Colon) {
+            if !self.space_before() {
+                let name = self.text(span);
+                let message = format!("перед типом нужен пробел: `{name} : Dog`");
+                return fail(self.span(), message);
+            }
+            self.pos += 1;
+            let path = self.type_path("имя класса")?;
+            return Ok(PatternKind::Class { name, path });
+        }
+        Ok(name.map_or(PatternKind::Any, PatternKind::Name))
+    }
+
+    /// Новая переменная ветки. Имя снаружи занять можно, поле и повтор нельзя.
+    fn branch_name(&self, name: &str, span: Span, names: &mut Vec<String>) -> Parsed<()> {
+        if name.ends_with(['?', '!']) {
+            return fail(span, "у переменной в имени не бывает `?` и `!`");
+        }
+        self.not_a_field(name, span, "переменную")?;
+        if names.iter().any(|known| known == name) {
+            return fail(span, format!("`{name}` в этой ветке уже есть"));
+        }
+        names.push(name.to_string());
+        Ok(())
+    }
+
+    /// Образцы в скобках после `:paid`, если скобки есть.
+    fn data_patterns(&mut self, name: &str, names: &mut Vec<String>) -> Parsed<Vec<Pattern>> {
+        let mut data = Vec::new();
+        if !self.at_op(Op::LParen) || self.space_before() {
+            return Ok(data);
+        }
+        let start = self.bump_span().start;
+        self.skip_newlines();
+        while !self.eat_op(Op::RParen) {
+            if self.at_label() {
+                let message = "данные варианта идут по порядку, имена здесь не пишем";
+                return fail(self.span(), message);
+            }
+            data.push(self.pattern(names)?);
+            self.comma_or(Op::RParen)?;
+        }
+        if data.is_empty() {
+            let message = format!("вариант без данных пишем без скобок: `:{name}`");
+            return fail(self.span_from(start), message);
+        }
+        Ok(data)
+    }
+
+    /// Имя и `:` вплотную.
+    fn at_label(&self) -> bool {
+        let next = self.tokens.get(self.pos + 1);
+        matches!(self.peek(), Some(TokenKind::Name(_)))
+            && next.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before)
+    }
+
+    /// `Point(x: 0, y:)`
+    fn struct_pattern(&mut self, names: &mut Vec<String>) -> Parsed<PatternKind> {
+        let path = self.type_path("имя структуры")?;
+        let name = self.text(path.span).to_string();
+        if self.at_op(Op::Dot) {
+            let from = self
+                .tokens
+                .get(self.pos + 1)
+                .map_or(self.end, |t| t.span.start);
+            self.pos += 1;
+            self.name("после точки нужно имя")?;
+            let mut end = self.tokens[self.pos - 1].span.end;
+            if self.at_op(Op::LParen) && !self.space_before() {
+                end = self.closing_bracket();
+            }
+            let pattern = &self.source[from..end];
+            let message = format!("в ветке имя `enum` не пишем: `:{pattern}`");
+            return fail(Span { end, ..path.span }, message);
+        }
+        if !self.at_op(Op::LParen) || self.space_before() {
+            let message =
+                format!("константу в ветке не пишем, сравни в условии: `in n if n == {name}`");
+            return fail(path.span, message);
+        }
+        let open = self.bump_span().start;
+        let mut fields: Vec<FieldPattern> = Vec::new();
+        self.skip_newlines();
+        while !self.eat_op(Op::RParen) {
+            let name_span = self.span();
+            if !self.at_label() {
+                let message = format!("у полей нужны имена: `{name}(x: ...)`");
+                return fail(name_span, message);
+            }
+            let field = self.name("нужно имя поля")?;
+            if fields.iter().any(|known| known.name == field) {
+                return fail(name_span, format!("поле `{field}` в этой ветке уже есть"));
+            }
+            self.pos += 1;
+            let short = matches!(
+                self.peek(),
+                None | Some(TokenKind::Newline | TokenKind::Op(Op::Comma | Op::RParen))
+            );
+            let pattern = if short {
+                self.branch_name(&field, name_span, names)?;
+                Pattern {
+                    kind: PatternKind::Name(field.clone()),
+                    span: name_span,
+                }
+            } else {
+                self.pattern(names)?
+            };
+            fields.push(FieldPattern {
+                name: field,
+                name_span,
+                pattern,
+            });
+            self.comma_or(Op::RParen)?;
+        }
+        if fields.is_empty() {
+            let message = format!("назови хотя бы одно поле: `{name}(x: ...)`");
+            return fail(self.span_from(open), message);
+        }
+        Ok(PatternKind::Struct { path, fields })
+    }
+
+    /// Имя с большой буквы, можно с `::`.
+    fn type_path(&mut self, what: &str) -> Parsed<TypePath> {
+        let start = self.start();
+        let mut path = Vec::new();
+        loop {
+            let Some(TokenKind::Const(name)) = self.peek() else {
+                return self.expected(what);
+            };
+            path.push(name.clone());
+            self.pos += 1;
+            if !self.eat_op(Op::ColonColon) {
+                break;
+            }
+        }
+        Ok(TypePath {
+            path,
+            span: self.span_from(start),
+        })
+    }
+
+    /// Где кончается скобка, перед которой стоим. Если её не закрыли, то сама скобка.
+    fn closing_bracket(&self) -> usize {
+        let mut open = 0_usize;
+        for token in &self.tokens[self.pos..] {
+            match token.kind {
+                TokenKind::Op(Op::LParen) => open += 1,
+                TokenKind::Op(Op::RParen) => open -= 1,
+                _ => {}
+            }
+            if open == 0 {
+                return token.span.end;
+            }
+        }
+        self.span().end
     }
 
     fn nested_declaration<T>(&self) -> Parsed<T> {
@@ -1028,8 +1468,15 @@ impl Parser<'_> {
                 self.span(),
                 "модуль бывает только прямо в файле и в другом модуле",
             ),
+            Some(TokenKind::Keyword(Keyword::Enum)) => {
+                self.unmarked(mark)?;
+                self.enter()?;
+                class.items.push(self.enumeration()?);
+                self.depth -= 1;
+                Ok(())
+            }
             Some(TokenKind::Keyword(
-                word @ (Keyword::Enum | Keyword::Mixin | Keyword::Macro | Keyword::Include),
+                word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
             )) => self.unsupported(&format!("`{}` {inside}", word.text())),
             _ if self.at_constant() => {
                 self.unmarked(mark)?;
@@ -1067,10 +1514,10 @@ impl Parser<'_> {
     fn not_a_member<T>(&self, kind: ClassKind) -> Parsed<T> {
         let message = match kind {
             ClassKind::Class => {
-                "прямо в классе могут быть только поля, `def`, константы, классы и структуры"
+                "прямо в классе могут быть только поля, `def`, константы, классы, структуры и `enum`"
             }
             ClassKind::Struct => {
-                "прямо в структуре могут быть только поля, `def`, константы, классы и структуры"
+                "прямо в структуре могут быть только поля, `def`, константы, классы, структуры и `enum`"
             }
         };
         fail(self.span(), message)
@@ -1672,6 +2119,9 @@ impl Parser<'_> {
         self.around.push(around);
         let body = self.statements()?;
         self.around.pop();
+        if self.at_keyword(Keyword::In) {
+            return self.lost_branch();
+        }
         let handler = self.at_keyword(Keyword::Rescue) || self.at_keyword(Keyword::Finally);
         if handler || !braces && !self.at_closing_bracket() {
             self.close(open)?;
@@ -1897,13 +2347,14 @@ impl Parser<'_> {
         let kind = match kind {
             TokenKind::Int(value) => ExprKind::Int(value),
             TokenKind::Float(value) => ExprKind::Float(value),
-            TokenKind::Symbol(name) => ExprKind::Symbol(name),
+            TokenKind::Symbol(name) => return self.symbol(name),
             TokenKind::Const(name) => ExprKind::Const(name),
             TokenKind::Keyword(Keyword::Nil) => ExprKind::Nil,
             TokenKind::Keyword(Keyword::True) => ExprKind::Bool(true),
             TokenKind::Keyword(Keyword::False) => ExprKind::Bool(false),
             TokenKind::Keyword(Keyword::SelfKw) => ExprKind::SelfRef,
             TokenKind::Keyword(Keyword::If) => return self.if_value(),
+            TokenKind::Keyword(Keyword::Case) => return self.case(),
             TokenKind::Str { tag: None, parts } => ExprKind::Str(self.string(&parts)?),
             TokenKind::Str { tag: Some(tag), .. } => {
                 return self.unsupported(&format!("макрос `{tag}\"...\"`"));
@@ -1927,16 +2378,16 @@ impl Parser<'_> {
             TokenKind::Op(op @ (Op::At | Op::Dollar)) => {
                 return self.unsupported(&format!("`{}`", op.text()));
             }
-            TokenKind::Keyword(Keyword::Class | Keyword::Struct | Keyword::Module) => {
+            TokenKind::Keyword(
+                Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module,
+            ) => {
                 return self.nested_declaration();
             }
             TokenKind::Keyword(
-                word @ (Keyword::Enum
-                | Keyword::Mixin
+                word @ (Keyword::Mixin
                 | Keyword::Macro
                 | Keyword::Quote
                 | Keyword::Include
-                | Keyword::Case
                 | Keyword::Begin
                 | Keyword::Raise),
             ) => return self.unsupported(&format!("`{}`", word.text())),
@@ -1944,6 +2395,17 @@ impl Parser<'_> {
         };
         self.pos += 1;
         Ok(self.expr(start, kind))
+    }
+
+    fn symbol(&mut self, name: String) -> Parsed<Expr> {
+        let span = self.bump_span();
+        if self.at_op(Op::LParen) && !self.space_before() {
+            let data = &self.source[span.end..self.closing_bracket()];
+            let message =
+                format!("вариант с данными пишем с именем `enum`, например `Payment.{name}{data}`");
+            return fail(span, message);
+        }
+        Ok(self.expr(span.start, ExprKind::Symbol(name)))
     }
 
     // Отдельно от `primary`, чтобы вложенные скобки занимали меньше стека.

@@ -1,0 +1,248 @@
+//! Ветки `in`. Каждая становится проверками слева направо: не подошло, переходим к следующей.
+
+use dzyga_syntax::Span;
+use dzyga_syntax::ast::{
+    Branch, ClassKind, Expr, ExprKind, FieldPattern, Pattern, PatternKind, TypePath,
+};
+
+use super::classes::BUILTIN_TYPES;
+use super::scopes::{Missing, Named};
+use super::{Builder, Hint, LocalKind, Place};
+use crate::{BlockId, ClassId, End, InstrKind, VarId, Written};
+
+/// Значение, которое сверяют, и что известно из его типа.
+type Checked = (VarId, Hint);
+
+impl Builder<'_> {
+    /// `value` нет у веток прямо в `def`: они сверяют его параметры. `result` это переменная
+    /// для значения, если оно нужно.
+    pub fn case(
+        &mut self,
+        value: Option<&Expr>,
+        branches: &[Branch],
+        result: Option<VarId>,
+        hint: &Hint,
+        span: Span,
+    ) {
+        let (values, def, place) = match value {
+            Some(value) => {
+                let known = self.known(value);
+                let end = span.start + "case".len();
+                let place = Span { end, ..span };
+                (vec![(self.value(value), known)], None, place)
+            }
+            None => {
+                let Place::Def(def) = self.place else {
+                    unreachable!("без значения ветки бывают только в `def`");
+                };
+                (self.params_now(span), Some(def.name.as_str().into()), span)
+            }
+        };
+        let after = self.block();
+        for branch in branches {
+            let next = self.block();
+            self.scoped(|b| {
+                for (pattern, value) in branch.patterns.iter().zip(&values) {
+                    b.pattern(pattern, value, next);
+                }
+                if let Some(condition) = &branch.condition {
+                    let condition = b.value(condition);
+                    b.check(condition, next);
+                }
+                b.branch_body(&branch.body, result, hint, place);
+            });
+            self.end(End::Jump(after));
+            self.f.current = next;
+        }
+        let values = values.into_iter().map(|(value, _)| value).collect();
+        self.emit(InstrKind::NoBranch { def, values }, place);
+        self.end(End::Jump(after));
+        self.f.current = after;
+    }
+
+    /// Значения параметров `def` до первой ветки. Берём по номеру: `_` бывает несколько раз.
+    fn params_now(&mut self, span: Span) -> Vec<Checked> {
+        let first = usize::from(self.object);
+        let params = self.def.iter().flat_map(|def| &def.params);
+        let count = params.filter(|param| !param.block).count();
+        let mut values = Vec::new();
+        for i in first..first + count {
+            let LocalKind::Var { id, cell, hint } = self.f.locals[i].kind.clone() else {
+                unreachable!("блок среди параметров последний");
+            };
+            let read = self.read(0, id, cell, span);
+            values.push((self.emit(read, span), hint));
+        }
+        values
+    }
+
+    /// Что известно о типе значения: он написан у переменной, параметра или своего поля.
+    fn known(&mut self, value: &Expr) -> Hint {
+        match &value.kind {
+            ExprKind::Local(name) => match self.local(name) {
+                Some((_, LocalKind::Var { hint, .. })) => hint.clone(),
+                _ => Hint::default(),
+            },
+            ExprKind::Name(name) => self
+                .own_field(name)
+                .map_or_else(Hint::default, |field| field.hint),
+            _ => Hint::default(),
+        }
+    }
+
+    /// Идём дальше, если условие верно, иначе к следующей ветке.
+    fn check(&mut self, condition: VarId, next: BlockId) {
+        let yes = self.block();
+        self.branch(condition, yes, next);
+        self.f.current = yes;
+    }
+
+    /// Сверяет значение с образцом. Имена создаём и после ошибки, чтобы не ругаться на них ниже.
+    fn pattern(&mut self, pattern: &Pattern, checked: &Checked, next: BlockId) {
+        let span = pattern.span;
+        let (value, hint) = checked;
+        let value = *value;
+        match &pattern.kind {
+            PatternKind::Any => {}
+            PatternKind::Name(name) => self.branch_name(name, value, span),
+            PatternKind::Literal(literal) => {
+                let literal = self.value(literal);
+                let same = self.emit(InstrKind::IsLiteral { value, literal }, span);
+                self.check(same, next);
+            }
+            PatternKind::Variant { name, data } => {
+                let known = hint.own_enum().map(|id| self.cx.enums[id].clone());
+                let variant = known.as_ref().map(|e| e.about.matched(name, data.len()));
+                let variant = match variant.transpose() {
+                    Ok(variant) => variant,
+                    Err(problem) => {
+                        let end = span.start + 1 + name.len();
+                        self.cx.error(Span { end, ..span }, problem);
+                        None
+                    }
+                };
+                let is_variant = InstrKind::IsVariant {
+                    value,
+                    name: name.as_str().into(),
+                    count: data.len(),
+                };
+                let same = self.emit(is_variant, span);
+                self.check(same, next);
+                for (index, pattern) in data.iter().enumerate() {
+                    if pattern.kind == PatternKind::Any {
+                        continue;
+                    }
+                    let hint = known.as_ref().zip(variant);
+                    let hint = hint.map(|(known, id)| known.data[id].params[index].hint.clone());
+                    let part = self.emit(InstrKind::Data { value, index }, pattern.span);
+                    self.pattern(pattern, &(part, hint.unwrap_or_default()), next);
+                }
+            }
+            PatternKind::Struct { path, fields } => {
+                let class = self.branch_struct(path);
+                if let Some(class) = class {
+                    let same = self.emit(InstrKind::IsClass { value, class }, span);
+                    self.check(same, next);
+                }
+                for field in fields {
+                    let hint = class.and_then(|class| self.branch_field(class, field));
+                    // Как `point.x`: через геттер, если он есть.
+                    let read = InstrKind::Method {
+                        receiver: value,
+                        name: field.name.as_str().into(),
+                        args: Vec::new(),
+                        written: Written::default(),
+                        block: None,
+                    };
+                    let part = self.emit(read, field.name_span);
+                    self.pattern(&field.pattern, &(part, hint.unwrap_or_default()), next);
+                }
+            }
+            PatternKind::Class { name, path } => {
+                if let Some(class) = self.branch_class(path) {
+                    let same = self.emit(InstrKind::IsClass { value, class }, span);
+                    self.check(same, next);
+                }
+                if let Some(name) = name {
+                    let end = span.start + name.len();
+                    self.branch_name(name, value, Span { end, ..span });
+                }
+            }
+        }
+    }
+
+    /// Новая переменная ветки. Структуру она получает копией.
+    fn branch_name(&mut self, name: &str, value: VarId, span: Span) {
+        self.check_name(name, span, "переменную");
+        self.declare(name, Hint::default(), InstrKind::Copy(value), span);
+    }
+
+    /// То, что названо в ветке. `what` это что там должно быть.
+    fn branch_type(&mut self, path: &TypePath, what: &str) -> Option<Named> {
+        let name = path.path.join("::");
+        let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
+        let message = if BUILTIN_TYPES.contains(&name.as_str()) {
+            format!("`{name}` это встроенный тип, а здесь нужно имя {what}")
+        } else {
+            match self.cx.find_path(self.scope, &names) {
+                Ok(found @ Named::Class(_)) => return Some(found),
+                Ok(Named::Enum(_)) => format!("`{name}` это `enum`, а здесь нужно имя {what}"),
+                Ok(Named::Module(_)) => format!("`{name}` это модуль, а здесь нужно имя {what}"),
+                Ok(Named::Const(_)) => {
+                    format!("`{name}` это константа, а здесь нужно имя {what}")
+                }
+                Err(Missing::Error(_)) if names.len() == 1 => format!("{what} `{name}` нет"),
+                Err(Missing::Error(message)) => message,
+                Err(Missing::Told | Missing::Parent(_)) => return None,
+            }
+        };
+        self.cx.error(path.span, message);
+        None
+    }
+
+    fn branch_class(&mut self, path: &TypePath) -> Option<ClassId> {
+        let Some(Named::Class(id)) = self.branch_type(path, "класса") else {
+            return None;
+        };
+        if self.cx.classes[id].kind == ClassKind::Struct {
+            let name = path.path.join("::");
+            let message = format!(
+                "`{name}` это структура, а здесь нужно имя класса. Поля структуры разбирают \
+                 так: `in {name}(поле: ...)`"
+            );
+            self.cx.error(path.span, message);
+            return None;
+        }
+        Some(id)
+    }
+
+    fn branch_struct(&mut self, path: &TypePath) -> Option<ClassId> {
+        let Some(Named::Class(id)) = self.branch_type(path, "структуры") else {
+            return None;
+        };
+        if self.cx.classes[id].kind == ClassKind::Class {
+            let name = path.path.join("::");
+            let last = path.path.last().expect("в пути есть хотя бы одно имя");
+            let short = last.chars().next().map(|c| c.to_lowercase().to_string());
+            let short = short.unwrap_or_default();
+            let message = format!(
+                "`{name}` это класс, а поля в ветке разбирают только у структуры. \
+                 Пиши `in {short} : {name}`"
+            );
+            self.cx.error(path.span, message);
+            return None;
+        }
+        Some(id)
+    }
+
+    /// Проверяет, что это поле здесь видно. Результат это то, что известно из его типа.
+    fn branch_field(&mut self, class: ClassId, field: &FieldPattern) -> Option<Hint> {
+        match self.cx.classes[class].readable(&field.name, self.class) {
+            Ok(hint) => Some(hint),
+            Err(problem) => {
+                self.cx.error(field.name_span, problem);
+                None
+            }
+        }
+    }
+}

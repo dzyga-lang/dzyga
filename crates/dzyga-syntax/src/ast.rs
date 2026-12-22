@@ -84,6 +84,11 @@ pub enum ExprKind {
         branches: Vec<(Expr, Body)>,
         otherwise: Option<Body>,
     },
+    Case {
+        /// `None` у веток прямо в `def`: они сверяют его параметры.
+        value: Option<Box<Expr>>,
+        branches: Vec<Branch>,
+    },
     While {
         condition: Box<Expr>,
         body: Body,
@@ -100,6 +105,7 @@ pub enum ExprKind {
     Next(Option<Box<Expr>>),
     Def(Box<Def>),
     Class(Box<Class>),
+    Enum(Box<Enum>),
     Module(Box<Module>),
     Lambda(Box<Lambda>),
 }
@@ -158,12 +164,81 @@ pub struct BlockParam {
     pub span: Span,
 }
 
+/// `in :paid(sum) if sum < total then ...`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Branch {
+    /// В `case` один, в `def` по одному на параметр.
+    pub patterns: Vec<Pattern>,
+    pub condition: Option<Expr>,
+    pub body: Body,
+}
+
+/// С чем сверяют значение в ветке.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatternKind {
+    /// `_`
+    Any,
+    /// Имя забирает любое значение.
+    Name(String),
+    /// Число, строка без вставок, `true`, `false` или `nil`.
+    Literal(Expr),
+    /// `:pending` и `:paid(sum)`. Без скобок данных нет.
+    Variant { name: String, data: Vec<Pattern> },
+    /// `Point(x: 0, y:)`
+    Struct {
+        path: TypePath,
+        fields: Vec<FieldPattern>,
+    },
+    /// `d : Dog`
+    Class {
+        /// `None` у `_ : Dog`.
+        name: Option<String>,
+        path: TypePath,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldPattern {
+    pub name: String,
+    pub name_span: Span,
+    /// У `y:` это имя `y`.
+    pub pattern: Pattern,
+}
+
+/// `enum Payment`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Enum {
+    pub name: String,
+    pub name_span: Span,
+    /// Хотя бы один, имена не повторяются.
+    pub variants: Vec<Variant>,
+}
+
+/// `paid(sum : Int)`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Variant {
+    pub name: String,
+    pub data: Vec<VariantData>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VariantData {
+    pub name: String,
+    pub ty: Type,
+}
+
 /// `module Shop`
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
     pub name: String,
     pub name_span: Span,
-    /// Только функции, константы, классы, структуры и модули.
+    /// Только функции, константы, классы, структуры, `enum` и модули.
     pub body: Body,
 }
 
@@ -174,16 +249,17 @@ pub struct Class {
     pub name: String,
     pub name_span: Span,
     /// `Animal` в `class Dog < Animal`. У структуры его не бывает.
-    pub parent: Option<Parent>,
+    pub parent: Option<TypePath>,
     /// По порядку в файле, имена не повторяются.
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
-    /// Константы, классы и структуры прямо в теле, по порядку в файле.
+    /// Константы, классы, структуры и `enum` прямо в теле, по порядку в файле.
     pub items: Body,
 }
 
+/// Имя типа не в сигнатуре: родитель класса или тип в ветке `in`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Parent {
+pub struct TypePath {
     /// `Http::Client` это два имени.
     pub path: Vec<String>,
     pub span: Span,

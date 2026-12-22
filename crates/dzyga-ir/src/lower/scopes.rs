@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Class, ClassKind, Expr, ExprKind, Module};
+use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
 use super::classes::BUILTIN_TYPES;
+use super::enums::EnumInfo;
 use super::{Context, Item, Signature, is_builtin};
-use crate::{ClassId, ConstId, FuncId};
+use crate::{ClassId, ConstId, EnumId, FuncId};
 
 pub type ScopeId = usize;
 
@@ -31,6 +32,7 @@ pub struct Scope {
 pub enum Named {
     Const(ConstId),
     Class(ClassId),
+    Enum(EnumId),
     Module(ScopeId),
 }
 
@@ -109,6 +111,7 @@ impl Context {
                     }
                 }
                 ExprKind::Class(class) => self.collect_nested(scope, class, items, next_id),
+                ExprKind::Enum(declared) => self.collect_enum(scope, declared, items),
                 ExprKind::Module(module) => {
                     let inner = self.collect_module(scope, module);
                     self.collect_body(inner, &module.body, items, next_id);
@@ -157,6 +160,16 @@ impl Context {
         self.collect_body(scope, &class.items, items, next_id);
     }
 
+    fn collect_enum<'a>(&mut self, scope: ScopeId, declared: &'a Enum, items: &mut Vec<Item<'a>>) {
+        self.check_type_name(&declared.name, declared.name_span, "`enum`");
+        let id = self.enums.len();
+        let name = self.scopes[scope].full_name(&declared.name);
+        self.enums
+            .push(Rc::new(EnumInfo::new(declared, name, scope)));
+        items.push(Item::Enum(id, declared));
+        self.declare(scope, &declared.name, Named::Enum(id), declared.name_span);
+    }
+
     fn collect_module(&mut self, outer: ScopeId, module: &Module) -> ScopeId {
         self.check_type_name(&module.name, module.name_span, "модуль");
         let scope = self.scopes.len();
@@ -196,6 +209,7 @@ impl Context {
                 };
                 (span, format!("{what} `{name}` уже есть"))
             }
+            (Named::Enum(_), _) => (span, format!("`enum` `{name}` уже есть")),
             (Named::Module(_), _) => (span, format!("модуль `{name}` уже есть")),
         };
         self.error(span, message);
@@ -206,6 +220,7 @@ impl Context {
         match named {
             Named::Const(_) => "константу",
             Named::Class(id) => accusative(self.classes[id].kind),
+            Named::Enum(_) => "`enum`",
             Named::Module(_) => "модуль",
         }
     }
@@ -272,6 +287,11 @@ impl Context {
                     let message = format!("`{name}` это константа, `::` после неё не бывает");
                     return Err(Missing::Error(message));
                 }
+                Named::Enum(id) => {
+                    let name = &self.enums[id].about.name;
+                    let message = format!("`{name}` это `enum`, `::` после него не бывает");
+                    return Err(Missing::Error(message));
+                }
                 Named::Class(id) => {
                     let next = self.find_in_class(id, name, parent)?;
                     let what = match self.classes[id].kind {
@@ -304,11 +324,11 @@ impl Context {
         self.follow(found, rest, &|id| Ok(self.classes[id].parent))
     }
 
-    /// Класс или структура, которую называет тип.
-    pub fn find_type(&self, scope: ScopeId, path: &[String]) -> Option<ClassId> {
+    /// Класс, структура или `enum`, который называет тип.
+    pub fn find_type(&self, scope: ScopeId, path: &[String]) -> Option<Named> {
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
         match self.find_path(scope, &path) {
-            Ok(Named::Class(id)) => Some(id),
+            Ok(found @ (Named::Class(_) | Named::Enum(_))) => Some(found),
             _ => None,
         }
     }
@@ -339,6 +359,7 @@ impl Context {
         let what = match self.follow(found, &path[1..], parent)? {
             Named::Class(id) if self.classes[id].kind == ClassKind::Class => return Ok(id),
             Named::Class(_) => "структура",
+            Named::Enum(_) => "`enum`",
             Named::Module(_) => "модуль",
             Named::Const(_) => "константа",
         };

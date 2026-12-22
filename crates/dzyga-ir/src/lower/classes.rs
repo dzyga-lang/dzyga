@@ -11,14 +11,14 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Op, Span};
 
 use super::{
-    Builder, Context, Hint, Item, LocalKind, Named, Owner, Place, ScopeId, Signature, hint, is_int,
+    Builder, Context, Hint, Item, LocalKind, Named, Owner, Place, ScopeId, Signature, literal,
     lower_def, no_field_args, path, written,
 };
 use crate::ir::title;
 use crate::names::SELF;
 use crate::{
     Access, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function, InstrKind,
-    MethodParam, VarId, Written,
+    Literal, MethodParam, VarId, Written,
 };
 
 /// Типы, которые есть в языке сами.
@@ -129,6 +129,28 @@ impl ClassInfo {
         format!("`{name}` это {what}, а не значение. {create} создают так: `{name}.new(...)`")
     }
 
+    /// Что известно о значении `x.name`, где `name` это поле, а код написан в тексте класса
+    /// `from`. Если есть геттер, читаем через него.
+    pub fn readable(&self, name: &str, from: Option<ClassId>) -> Result<Hint, String> {
+        let title = self.title();
+        let field = self.field(name);
+        let field = &self.fields[field.ok_or_else(|| format!("у {title} нет поля `{name}`"))?];
+        let (private, owner, hint, what) = match self.method(name) {
+            Some(getter) => {
+                let hint = &getter.signature.result;
+                (getter.private, getter.owner, hint, "`private` геттер")
+            }
+            None => {
+                let private = field.access == Access::Private;
+                (private, field.owner, &field.hint, "`private` поле")
+            }
+        };
+        if private && from != Some(owner) {
+            return Err(format!("`{name}` это {what} {title}, снаружи его не видно"));
+        }
+        Ok(hint.clone())
+    }
+
     fn setter(&self, field: &str) -> Option<&Rc<Signature>> {
         Some(&self.method(&setter_name(field))?.signature)
     }
@@ -139,12 +161,12 @@ impl ClassInfo {
             name: field.name.clone(),
             access: field.access,
             owner: field.owner,
-            float: field.hint.float == Some(0),
+            wanted: field.hint.wanted(),
         });
         let methods = self.methods.iter().map(|method| {
             let params = method.signature.params.iter().map(|param| MethodParam {
                 name: param.name.as_str().into(),
-                float: param.hint.float == Some(0),
+                wanted: param.hint.wanted(),
                 default: param.default,
             });
             crate::Method {
@@ -210,7 +232,8 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         let mut function = Builder::new(cx, Place::Value, owner(true), functions.len(), code);
         function.default_of = function.cx.classes[id].field(&field.name);
         function.params(std::iter::once((SELF, Hint::default(), default.span)));
-        let value = function.value_as(default, &hint(Some(&field.ty)));
+        let hint = function.hint(Some(&field.ty));
+        let value = function.value_as(default, &hint);
         function.end(End::Return(value));
         let name = format!("{}.@{}", function.cx.classes[id].name, field.name);
         functions.push(function.finish(name, 1));
@@ -247,7 +270,7 @@ impl Context {
                 Some((Mark::Writable, _)) => Access::ReadWrite,
                 Some((Mark::Private, _)) => Access::Private,
             },
-            hint: hint(Some(&field.ty)),
+            hint: Hint::default(),
             default: field.default.as_ref().map(|_| take_id()),
             owner: id,
             own: true,
@@ -293,6 +316,32 @@ impl Context {
             });
         }
         self.classes.push(Rc::new(info));
+    }
+
+    /// Подсказки о типах полей и методов. Здесь ещё только то, что написано в самом классе.
+    pub fn fill_class(&mut self, id: ClassId, class: &Class) {
+        let scope = self.classes[id].scope;
+        let info = Rc::get_mut(&mut self.classes[id]).expect("описание ещё никому не отдали");
+        let mut fields = std::mem::take(&mut info.fields);
+        let mut methods = std::mem::take(&mut info.methods);
+        let mut class_methods = std::mem::take(&mut info.class_methods);
+        for (known, field) in fields.iter_mut().zip(&class.fields) {
+            known.hint = self.hint(scope, Some(&field.ty));
+        }
+        let (mut on_object, mut on_class) = (methods.iter_mut(), class_methods.iter_mut());
+        for method in &class.methods {
+            let known = if method.on_class {
+                on_class.next()
+            } else {
+                on_object.next()
+            };
+            let known = known.expect("метод уже собран");
+            self.fill_signature(scope, &method.def, &mut known.signature);
+        }
+        let info = Rc::get_mut(&mut self.classes[id]).expect("описание ещё никому не отдали");
+        info.fields = fields;
+        info.methods = methods;
+        info.class_methods = class_methods;
     }
 
     fn check_struct_fields(&mut self, class: &Class) {
@@ -344,7 +393,11 @@ impl Context {
                 *next += 1;
                 let inner = direct_type(&field.ty)
                     .and_then(|path| self.find_type(self.classes[id].scope, path));
-                let Some(inner) = inner.and_then(|id| numbers.get(&id)) else {
+                // Вариант `enum` лежит отдельно, как объект класса.
+                let Some(Named::Class(inner)) = inner else {
+                    continue;
+                };
+                let Some(inner) = numbers.get(&inner) else {
                     continue;
                 };
                 if around[*inner] {
@@ -808,7 +861,10 @@ impl Builder<'_> {
             return self.value(value);
         }
         let object = self.place(object);
-        let int = op == Op::Assign && is_int(value);
+        let literal = match op {
+            Op::Assign => literal(value),
+            _ => Literal::Other,
+        };
         let value = if op == Op::Assign {
             self.value(value)
         } else {
@@ -826,7 +882,7 @@ impl Builder<'_> {
             object,
             name: name.into(),
             value,
-            int,
+            literal,
         };
         self.emit(write, place);
         value
@@ -871,7 +927,7 @@ impl Builder<'_> {
                 name: name.into(),
                 value,
                 // Тип уже учли: он такой же, как у наследника.
-                int: false,
+                literal: Literal::Other,
             };
             self.emit(write, place);
             return value;
@@ -1011,10 +1067,11 @@ impl Builder<'_> {
             return self.call_function(name, signature, Some(object), args, block, span);
         }
         let (_, values) = self.arguments(name, signature, args, span);
-        // Целые числа для `Float` уже стали дробными: типы у наследника такие же.
+        // Числа для `Float` уже стали дробными, а символы вариантами: типы у наследника
+        // такие же.
         let written = Written {
-            ints: Vec::new(),
-            ..written(args)
+            labels: written(args).labels,
+            ..Written::default()
         };
         let block = self.passed_block(name, signature, block, span);
         self.call_later(name, values, written, block, span)

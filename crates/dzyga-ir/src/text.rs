@@ -8,7 +8,8 @@
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
-    Block, BlockSource, End, Function, InstrKind, OuterVar, Program, UnaryOp, VarId, Written,
+    Block, BlockSource, End, Function, InstrKind, Literal, OuterVar, Program, UnaryOp, VarId,
+    Written,
 };
 
 impl Display for Program {
@@ -88,10 +89,10 @@ impl Program {
                     op,
                     left,
                     right,
-                    int,
+                    literal,
                 } => {
-                    let int = if *int { " int" } else { "" };
-                    write!(f, "{} {} {}{int}", var(left), op.text(), var(right))
+                    let literal = literal_note(*literal);
+                    write!(f, "{} {} {}{literal}", var(left), op.text(), var(right))
                 }
                 InstrKind::Text(value) => write!(f, "text {}", var(value)),
                 InstrKind::Plain(value) => write!(f, "plain text {}", var(value)),
@@ -132,6 +133,24 @@ impl Program {
                     let args = list(function, args);
                     write!(f, "call ^{level} block({args}){}", note(written))
                 }
+                InstrKind::Variant { of, variant, data } => {
+                    let of = &self.enums[*of];
+                    let name = &of.variants[*variant].name;
+                    write!(f, "{}.{name}({})", of.name, list(function, data))
+                }
+                InstrKind::IsLiteral { value, literal } => {
+                    write!(f, "{} is {}", var(value), var(literal))
+                }
+                InstrKind::IsVariant { value, name, count } => {
+                    write!(f, "{} is :{name}({count})", var(value))
+                }
+                InstrKind::IsClass { value, class } => {
+                    write!(f, "{} is {}", var(value), self.classes[*class].name)
+                }
+                InstrKind::Data { value, index } => write!(f, "data {} {index}", var(value)),
+                InstrKind::NoBranch { values, .. } => {
+                    write!(f, "no branch for {}", list(function, values))
+                }
                 InstrKind::New(class) => write!(f, "new {}", self.classes[*class].name),
                 InstrKind::Ready(object) => write!(f, "ready {}", var(object)),
                 InstrKind::Field {
@@ -163,10 +182,10 @@ impl Program {
                     object,
                     name,
                     value,
-                    int,
+                    literal,
                 } => {
-                    let int = if *int { " int" } else { "" };
-                    write!(f, "{}.{name} = {}{int}", var(object), var(value))
+                    let literal = literal_note(*literal);
+                    write!(f, "{}.{name} = {}{literal}", var(object), var(value))
                 }
                 InstrKind::Puts(text) => {
                     write!(f, "puts({})", text.as_ref().map_or(String::new(), var))
@@ -219,12 +238,24 @@ impl Program {
     }
 }
 
-/// Какие аргументы записаны целым числом и какие у них имена.
+fn literal_note(literal: Literal) -> &'static str {
+    match literal {
+        Literal::Int => " int",
+        Literal::Symbol => " symbol",
+        Literal::Other => "",
+    }
+}
+
+/// Какие аргументы записаны целым числом или символом и какие у них имена.
 fn note(written: &Written) -> String {
     let mut text = String::new();
     if !written.ints.is_empty() {
         let ints: Vec<String> = written.ints.iter().map(usize::to_string).collect();
         text += &format!(" int {}", ints.join(", "));
+    }
+    if !written.symbols.is_empty() {
+        let symbols: Vec<String> = written.symbols.iter().map(usize::to_string).collect();
+        text += &format!(" symbol {}", symbols.join(", "));
     }
     if !written.labels.is_empty() {
         text += &format!(" label {}", written.labels.join(", "));

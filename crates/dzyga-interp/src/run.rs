@@ -4,10 +4,11 @@ use std::rc::Rc;
 use dzyga_ir::{BlockId, BlockSource, ClassId, End, FuncId, InstrKind, Program, VarId, Written};
 use dzyga_syntax::Error;
 
+use crate::branches;
 use crate::equal;
 use crate::ops;
 use crate::steps::{Steps, binary, call_method, index, member, plain, set_index, set_name, text};
-use crate::value::{Lambda, Lock, Object, Value, Walk};
+use crate::value::{Lambda, Lock, Object, Value, Variant, Walk};
 
 /// Сколько вызовов может быть друг в друге.
 const MAX_CALLS: usize = 10_000;
@@ -127,14 +128,13 @@ impl Frame {
         mut args: Vec<Value>,
         written: &Written,
         target: VarId,
-    ) -> Self {
-        for i in &program.functions[lambda.func].float_params {
-            if written.ints.contains(i) {
-                args[*i] = ops::exact_float(&args[*i]);
-            }
+    ) -> Result<Self, String> {
+        for (i, wanted) in &program.functions[lambda.func].wanted_params {
+            let value = std::mem::replace(&mut args[*i], Value::Nil);
+            args[*i] = ops::typed(program, Some(*wanted), value, written.literal(*i))?;
         }
         let vars = lambda.cells.iter().cloned().chain(args).collect();
-        Self::new(program, lambda.func, vars, target)
+        Ok(Self::new(program, lambda.func, vars, target))
     }
 
     fn all(&self, ids: &[VarId]) -> Vec<Value> {
@@ -296,6 +296,27 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 frames[top].walks.pop();
                 Ok(Value::Nil)
             }
+            InstrKind::Variant { of, variant, data } => {
+                Ok(Variant::value(program, *of, *variant, frame.all(data)))
+            }
+            InstrKind::IsLiteral { value, literal } => {
+                branches::is_literal(program, &vars[*value], &vars[*literal])
+            }
+            InstrKind::IsVariant { value, name, count } => {
+                branches::is_variant(program, &vars[*value], name, *count)
+            }
+            InstrKind::IsClass { value, class } => {
+                branches::is_class(program, &vars[*value], *class)
+            }
+            InstrKind::Data { value, index } => match &vars[*value] {
+                Value::Variant(variant) => variant.data[*index].copy(),
+                _ => unreachable!("это вариант: ветка уже проверила"),
+            },
+            InstrKind::NoBranch { def, values } => Err(branches::no_branch(
+                program,
+                def.as_deref(),
+                &frame.all(values),
+            )),
             InstrKind::New(class) => {
                 let object = Rc::new(Object::new(program, *class));
                 Ok(if program.classes[*class].is_struct() {
@@ -397,19 +418,24 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 match check_count(program, passed.func(), passed.what(), args.len()) {
                     Ok(()) => {
                         let args = frame.all(args);
-                        let mut called = match &passed.code {
+                        let called = match &passed.code {
                             PassedCode::Block { func, home } => {
                                 let mut called = Frame::new(program, *func, args, instr.target);
                                 called.home = Some(*home);
-                                called
+                                Ok(called)
                             }
                             PassedCode::Lambda(lambda) => {
                                 Frame::lambda(program, lambda, args, written, instr.target)
                             }
                         };
-                        called.discard = passed.discard;
-                        push(program, &mut frames, called)?;
-                        continue;
+                        match called {
+                            Ok(mut called) => {
+                                called.discard = passed.discard;
+                                push(program, &mut frames, called)?;
+                                continue;
+                            }
+                            Err(reason) => Err(reason),
+                        }
                     }
                     Err(reason) => Err(reason),
                 }
@@ -456,8 +482,11 @@ fn call(
             op,
             left,
             right,
-            int,
-        } => binary(program, *op, &frame.vars[*left], &frame.vars[*right], *int),
+            literal,
+        } => {
+            let (left, right) = (&frame.vars[*left], &frame.vars[*right]);
+            binary(program, *op, left, right, *literal)
+        }
         InstrKind::Index {
             target,
             args,
@@ -481,10 +510,10 @@ fn call(
             object,
             name,
             value,
-            int,
+            literal,
         } => {
             let value = &frame.vars[*value];
-            set_name(program, &frame.vars[*object], name, value, *int, class)
+            set_name(program, &frame.vars[*object], name, value, *literal, class)
         }
         InstrKind::Method {
             receiver,
@@ -550,7 +579,7 @@ impl MethodCall<'_> {
                 return Err(no_block(name));
             }
             check_count(program, lambda.func, "лямбды", self.args.len())?;
-            let called = Frame::lambda(program, lambda, self.args, self.written, 0);
+            let called = Frame::lambda(program, lambda, self.args, self.written, 0)?;
             return Ok(Called::Frame(Box::new(called)));
         }
         if let Some(func) = array_function(receiver, name) {

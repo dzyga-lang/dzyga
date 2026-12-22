@@ -85,6 +85,7 @@ impl Names<'_> {
             // Функция внешних переменных не видит.
             | ExprKind::Def(_)
             | ExprKind::Class(_)
+            | ExprKind::Enum(_)
             | ExprKind::Module(_) => {}
             ExprKind::Str(pieces) => {
                 for piece in pieces {
@@ -149,6 +150,18 @@ impl Names<'_> {
                 }
                 if let Some(body) = otherwise {
                     self.body(body);
+                }
+            }
+            // Параметры, которые сверяют ветки `def`, искать не надо: они в самой функции.
+            ExprKind::Case { value, branches } => {
+                if let Some(value) = value {
+                    self.expr(value);
+                }
+                for branch in branches {
+                    if let Some(condition) = &branch.condition {
+                        self.expr(condition);
+                    }
+                    self.body(&branch.body);
                 }
             }
             ExprKind::While { condition, body } => {

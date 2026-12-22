@@ -1,0 +1,125 @@
+//! `enum`: описание и создание варианта.
+
+use std::rc::Rc;
+
+use dzyga_syntax::Span;
+use dzyga_syntax::ast::{Arg, BlockArg, Enum};
+
+use super::{Builder, Context, Hint, ParamInfo, ScopeId, Signature};
+use crate::{EnumId, InstrKind, VarId, Variant};
+
+pub struct EnumInfo {
+    /// Тело, где он объявлен.
+    scope: ScopeId,
+    pub about: crate::Enum,
+    /// Данные каждого варианта как параметры функции. Номер функции здесь ничего не значит.
+    pub data: Vec<Signature>,
+}
+
+impl EnumInfo {
+    /// `name` это полное имя.
+    pub fn new(declared: &Enum, name: String, scope: ScopeId) -> Self {
+        let variants = declared.variants.iter().map(|variant| Variant {
+            name: variant.name.as_str().into(),
+            data: variant
+                .data
+                .iter()
+                .map(|d| d.name.as_str().into())
+                .collect(),
+        });
+        let data = declared.variants.iter().map(|variant| {
+            let params = variant.data.iter().map(|data| ParamInfo {
+                name: data.name.clone(),
+                hint: Hint::default(),
+                default: None,
+            });
+            Signature {
+                id: 0,
+                params: params.collect(),
+                result: Hint::default(),
+                block: None,
+            }
+        });
+        Self {
+            scope,
+            about: crate::Enum {
+                name: name.into(),
+                variants: variants.collect(),
+            },
+            data: data.collect(),
+        }
+    }
+
+    /// Ошибка, когда имя `enum` написано как значение.
+    pub fn not_a_value(&self) -> String {
+        let (name, first) = (&self.about.name, &self.about.variants[0].name);
+        format!("`{name}` это `enum`, а не значение. Вариант пишут так: `{name}.{first}`")
+    }
+}
+
+impl Context {
+    pub fn fill_enum(&mut self, id: EnumId, declared: &Enum) {
+        let scope = self.enums[id].scope;
+        let variants = declared.variants.iter();
+        let hints: Vec<Vec<Hint>> = variants
+            .map(|variant| {
+                let data = variant.data.iter();
+                data.map(|data| self.hint(scope, Some(&data.ty))).collect()
+            })
+            .collect();
+        let info = Rc::get_mut(&mut self.enums[id]).expect("описание ещё никому не отдали");
+        for (signature, hints) in info.data.iter_mut().zip(hints) {
+            for (param, hint) in signature.params.iter_mut().zip(hints) {
+                param.hint = hint;
+            }
+        }
+    }
+}
+
+impl Builder<'_> {
+    /// `Payment.pending` и `Payment.paid(100)`
+    pub fn variant_call(
+        &mut self,
+        id: EnumId,
+        name: &str,
+        args: &[Arg],
+        block: Option<&BlockArg>,
+        span: Span,
+    ) -> VarId {
+        let info = self.cx.enums[id].clone();
+        let full_name = format!("{}.{name}", info.about.name);
+        let problem = match info.about.variant(name) {
+            Ok(variant) if args.is_empty() || !info.data[variant].params.is_empty() => {
+                let (values, _) = self.arguments(&full_name, &info.data[variant], args, span);
+                if let Some(block) = block {
+                    self.method_block(name, Some(block));
+                    self.no_block(&full_name, block);
+                }
+                // О том, чего не хватает, уже сказали.
+                let data = values.into_iter().flatten().collect();
+                let of = id;
+                return self.emit(InstrKind::Variant { of, variant, data }, span);
+            }
+            Ok(_) => format!("у варианта `{name}` нет данных, пиши `{full_name}`"),
+            Err(problem) => problem,
+        };
+        self.cx.error(span, problem);
+        self.check_rest(name, args, block);
+        self.emit(InstrKind::Nil, span)
+    }
+
+    /// `:pending` там, где ждут этот `enum`.
+    pub fn symbol_variant(&mut self, of: EnumId, name: &str, span: Span) -> InstrKind {
+        match self.cx.enums[of].about.by_symbol(name) {
+            Ok(variant) => InstrKind::Variant {
+                of,
+                variant,
+                data: Vec::new(),
+            },
+            Err(problem) => {
+                self.cx.error(span, problem);
+                InstrKind::Nil
+            }
+        }
+    }
+}

@@ -3,9 +3,9 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use dzyga_ir::{Access, ClassId, ConstId, FieldId, FuncId, Program};
+use dzyga_ir::{Access, ClassId, ConstId, EnumId, FieldId, FuncId, Program};
 
-/// Сколько массивов, объектов и структур можно вложить друг в друга при выводе, сравнении
+/// Сколько массивов, объектов, структур и вариантов можно вложить друг в друга при выводе, сравнении
 /// и копировании.
 /// Предел нужен и для массива, который лежит сам в себе.
 pub const MAX_NESTING: usize = 500;
@@ -28,6 +28,8 @@ pub enum Value {
     /// У каждой переменной, поля и элемента массива свой `Rc`, общим он бывает только у места
     /// и `Place`. Клон значения структуру не копирует, для этого есть `copy`.
     Struct(Rc<Object>),
+    /// Вариант `enum`. Менять его нельзя, поэтому он бывает общим.
+    Variant(Rc<Variant>),
     /// Структура или массив перед точкой, `[ ]` или `<<` и `self` структуры. Тоже не доходит
     /// до программы.
     Place(Rc<Place>),
@@ -47,6 +49,7 @@ impl Value {
             Self::Array(_) => "Array",
             Self::Lambda(_) => "лямбда",
             Self::Object(object) | Self::Struct(object) => &object.class_name,
+            Self::Variant(variant) => &variant.enum_name,
             Self::Place(place) => place.value.type_name(),
             Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
@@ -161,16 +164,30 @@ impl Value {
         Ok(writer.finish())
     }
 
-    /// Имя класса объекта, если это объект или он есть внутри массива или структуры.
+    /// Текст для `panic`: свой `to_s` не вызываем, он сам может упасть и закрыть причину.
+    pub fn shown(&self, program: &Program) -> String {
+        let mut writer = Writer::new(program);
+        writer.own_to_s = false;
+        match writer.code(self, 0) {
+            Ok(()) => writer.text,
+            Err(_) => format!("`{}`", self.type_name()),
+        }
+    }
+
+    /// Имя класса объекта, если это объект или он есть внутри массива, структуры или варианта.
     pub fn object_inside(&self) -> Option<Rc<str>> {
         let mut values = vec![self.clone()];
-        // Массив может лежать сам в себе, поэтому каждый смотрим один раз.
-        let mut seen = HashSet::new();
+        // Массив может лежать сам в себе, а вариант сразу в нескольких местах, поэтому каждый
+        // смотрим один раз.
+        let mut seen: HashSet<*const ()> = HashSet::new();
         while let Some(value) = values.pop() {
             match value {
                 Self::Object(object) => return Some(object.class_name.clone()),
-                Self::Array(array) if seen.insert(Rc::as_ptr(&array)) => {
+                Self::Array(array) if seen.insert(Rc::as_ptr(&array).cast()) => {
                     values.extend(array.items.borrow().iter().cloned());
+                }
+                Self::Variant(variant) if seen.insert(Rc::as_ptr(&variant).cast()) => {
+                    values.extend(variant.data.iter().cloned());
                 }
                 Self::Struct(object) => {
                     values.extend(object.fields.borrow().iter().flatten().cloned());
@@ -199,6 +216,8 @@ struct Writer<'a> {
     text: String,
     /// Объекты, внутри которых мы сейчас находимся.
     around: Vec<*const Object>,
+    /// Вызывать ли свой `to_s`.
+    own_to_s: bool,
 }
 
 impl<'a> Writer<'a> {
@@ -208,6 +227,7 @@ impl<'a> Writer<'a> {
             pieces: Vec::new(),
             text: String::new(),
             around: Vec::new(),
+            own_to_s: true,
         }
     }
 
@@ -231,7 +251,7 @@ impl<'a> Writer<'a> {
             }
             Value::Str(text) => write_quoted(text, out),
             Value::Array(array) => {
-                check_nesting(depth)?;
+                check_nesting(depth, "массивов")?;
                 out.push('[');
                 for (i, item) in array.items.borrow().iter().enumerate() {
                     if i > 0 {
@@ -243,15 +263,33 @@ impl<'a> Writer<'a> {
             }
             Value::Lambda(_) => out.push_str("<lambda>"),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
+            Value::Variant(variant) => self.variant(variant, depth)?,
             Value::Place(place) => self.code(&place.value, depth)?,
             Value::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
         Ok(())
     }
 
+    /// `pending` или `paid(sum: 100)`
+    fn variant(&mut self, variant: &Variant, depth: usize) -> Result<(), String> {
+        let about = &self.program.enums[variant.of].variants[variant.variant];
+        self.text.push_str(&about.name);
+        if variant.data.is_empty() {
+            return Ok(());
+        }
+        check_nesting(depth, "вариантов")?;
+        for (i, (name, value)) in about.data.iter().zip(&variant.data).enumerate() {
+            let before = if i == 0 { "(" } else { ", " };
+            write!(self.text, "{before}{name}: ").expect("в строку пишем всегда");
+            self.code(value, depth + 1)?;
+        }
+        self.text.push(')');
+        Ok(())
+    }
+
     fn object(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
         let class = &self.program.classes[object.class];
-        if class.method("to_s").is_some() {
+        if self.own_to_s && class.method("to_s").is_some() {
             let text = std::mem::take(&mut self.text);
             self.pieces.push(Piece::Text(text));
             let lock = Some(Lock::Operator("to_s".into()));
@@ -294,11 +332,12 @@ impl<'a> Writer<'a> {
     }
 }
 
-pub fn check_nesting(depth: usize) -> Result<(), String> {
+/// `what` это что вложено, в родительном падеже.
+pub fn check_nesting(depth: usize, what: &str) -> Result<(), String> {
     if depth < MAX_NESTING {
         Ok(())
     } else {
-        Err("слишком глубокая вложенность массивов".into())
+        Err(format!("слишком глубокая вложенность {what}"))
     }
 }
 
@@ -346,6 +385,33 @@ pub struct Lambda {
 impl Drop for Lambda {
     fn drop(&mut self) {
         release(std::mem::take(&mut self.cells));
+    }
+}
+
+#[derive(Debug)]
+pub struct Variant {
+    pub of: EnumId,
+    /// Имя `enum`, чтобы назвать его в `panic` без программы.
+    enum_name: Rc<str>,
+    /// Номер варианта.
+    pub variant: usize,
+    pub data: Vec<Value>,
+}
+
+impl Variant {
+    pub fn value(program: &Program, of: EnumId, variant: usize, data: Vec<Value>) -> Value {
+        Value::Variant(Rc::new(Self {
+            of,
+            enum_name: program.enums[of].name.clone(),
+            variant,
+            data,
+        }))
+    }
+}
+
+impl Drop for Variant {
+    fn drop(&mut self) {
+        release(std::mem::take(&mut self.data));
     }
 }
 
@@ -489,6 +555,7 @@ impl Drop for Cell {
                 | Value::Lambda(_)
                 | Value::Object(_)
                 | Value::Struct(_)
+                | Value::Variant(_)
                 | Value::Place(_)
         ) {
             release(vec![std::mem::replace(value, Value::Nil)]);
@@ -497,7 +564,7 @@ impl Drop for Cell {
 }
 
 /// Вложенные значения освобождаем циклом: рекурсия на миллионе уровней уронит процесс.
-/// Массивы, лямбды, объекты и структуры могут лежать друг в друге, поэтому цикл один на всех.
+/// Массивы, лямбды, объекты, структуры и варианты могут лежать друг в друге, поэтому цикл один на всех.
 fn release(mut values: Vec<Value>) {
     while let Some(value) = values.pop() {
         match value {
@@ -514,6 +581,11 @@ fn release(mut values: Vec<Value>) {
             Value::Object(object) | Value::Struct(object) => {
                 if let Some(mut object) = Rc::into_inner(object) {
                     values.extend(object.fields.get_mut().drain(..).flatten());
+                }
+            }
+            Value::Variant(variant) => {
+                if let Some(mut variant) = Rc::into_inner(variant) {
+                    values.append(&mut variant.data);
                 }
             }
             Value::Place(place) => {

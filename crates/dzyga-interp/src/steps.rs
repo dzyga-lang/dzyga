@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Access, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Method, MethodParam, Program, Written,
+    Access, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method, MethodParam,
+    Program, Written,
 };
 
 use crate::equal::{Search, equal};
@@ -178,7 +179,7 @@ pub fn call_method(
             return call.into_text(program);
         }
         let title = format!("`{name}` {}", class.title());
-        let rest = arrange(method, &title, call.args, call.written)?;
+        let rest = arrange(program, method, &title, call.args, call.written)?;
         if method.block && call.block.is_none() {
             return Err(needs_block(&format!("{}.{name}", class.name)));
         }
@@ -245,8 +246,8 @@ fn with(program: &Program, call: MethodCall, class: &Class) -> Result<Called, St
         if values[id].is_some() {
             return Err(format!("в вызове `with` поле `{name}` уже есть"));
         }
-        let int = field.float && call.written.ints.contains(&i);
-        values[id] = Some(if int { ops::exact_float(&value) } else { value });
+        let literal = call.written.literal(i);
+        values[id] = Some(ops::typed(program, field.wanted, value, literal)?);
     }
     let Value::Struct(copy) = call.receiver.copy()? else {
         unreachable!("`with` есть только у структуры");
@@ -304,13 +305,13 @@ fn own_operator<'a>(program: &'a Program, target: &Value, name: &str) -> Option<
     program.classes[target.object()?.class].method(name)
 }
 
-/// `left op right`. `int` значит, что справа в коде стоит целое число.
+/// `left op right`. `literal` это что в коде стоит справа.
 pub fn binary(
     program: &Program,
     op: BinaryOp,
     left: &Value,
     right: &Value,
-    int: bool,
+    literal: Literal,
 ) -> Result<Called, String> {
     if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
         return equal(program, op, left, right);
@@ -325,7 +326,7 @@ pub fn binary(
     } else {
         left.inner().clone().at(Some(Lock::Operator(name.into())))
     };
-    let right = for_param(&method.params[0], right.clone(), int);
+    let right = for_param(program, &method.params[0], right.clone(), literal)?;
     let called = Box::new(Frame::new(program, method.func, vec![receiver, right], 0));
     if !order {
         return Ok(Called::Frame(called));
@@ -348,7 +349,7 @@ pub fn index(
     match own_operator(program, target, "[]") {
         Some(method) => {
             check_indexes(program, target, method, method.params.len(), args.len())?;
-            Ok(call_index(program, target, method, args, written))
+            call_index(program, target, method, args, written)
         }
         None => ops::index(target, &args).map(Called::Value),
     }
@@ -364,7 +365,7 @@ pub fn set_index(
     if let Some(method) = own_operator(program, target, "[]=") {
         let (need, given) = (method.params.len() - 1, args.len() - 1);
         check_indexes(program, target, method, need, given)?;
-        return Ok(call_index(program, target, method, args, written));
+        return call_index(program, target, method, args, written);
     }
     let (value, args) = args.split_last().expect("значение есть всегда");
     ops::set_index(target, args, value)?;
@@ -394,15 +395,21 @@ fn call_index(
     method: &Method,
     args: Vec<Value>,
     written: &Written,
-) -> Called {
+) -> Result<Called, String> {
     let params = method.params.iter().zip(args).enumerate();
-    let args = params.map(|(i, (param, value))| for_param(param, value, written.ints.contains(&i)));
-    let args = std::iter::once(as_self(target)).chain(args).collect();
-    Called::Frame(Box::new(Frame::new(program, method.func, args, 0)))
+    let args = params.map(|(i, (param, value))| {
+        let literal = written.literal(i);
+        for_param(program, param, value, literal)
+    });
+    let args = std::iter::once(Ok(as_self(target))).chain(args);
+    let args = args.collect::<Result<_, String>>()?;
+    let called = Frame::new(program, method.func, args, 0);
+    Ok(Called::Frame(Box::new(called)))
 }
 
 /// Раскладывает аргументы по параметрам метода, результат в обратном порядке.
 fn arrange(
+    program: &Program,
     method: &Method,
     title: &str,
     args: Vec<Value>,
@@ -429,8 +436,8 @@ fn arrange(
             let name = &params[index].name;
             return Err(format!("в вызове {title} аргумент `{name}` уже есть"));
         }
-        let int = written.ints.contains(&i);
-        values[index] = Some(for_param(&params[index], value, int));
+        let literal = written.literal(i);
+        values[index] = Some(for_param(program, &params[index], value, literal)?);
     }
     let ready = params.iter().zip(values).map(|(param, value)| {
         let default = param.default.map(Param::Default);
@@ -444,13 +451,13 @@ fn arrange(
     Ok(ready)
 }
 
-/// Целое число из кода для параметра `Float` становится дробным.
-fn for_param(param: &MethodParam, value: Value, int: bool) -> Value {
-    if param.float && int {
-        ops::exact_float(&value)
-    } else {
-        value
-    }
+fn for_param(
+    program: &Program,
+    param: &MethodParam,
+    value: Value,
+    literal: Literal,
+) -> ops::Outcome {
+    ops::typed(program, param.wanted, value, literal)
 }
 
 /// `object.name = value`: сеттер или само поле.
@@ -459,17 +466,22 @@ pub fn set_name(
     target: &Value,
     name: &str,
     value: &Value,
-    int: bool,
+    literal: Literal,
     from: Option<ClassId>,
 ) -> Result<Called, String> {
     let Some(object) = target.object() else {
         let ty = target.type_name();
-        return Err(format!("у `{ty}` нет поля `{name}`"));
+        return Err(match target.inner() {
+            Value::Variant(_) => {
+                format!("у `{ty}` нет поля `{name}`: это `enum`, менять его нельзя")
+            }
+            _ => format!("у `{ty}` нет поля `{name}`"),
+        });
     };
     let class = &program.classes[object.class];
     if let Some(setter) = class.setter(name) {
         check_method(program, setter, from)?;
-        let value = for_param(&setter.params[0], value.clone(), int);
+        let value = for_param(program, &setter.params[0], value.clone(), literal)?;
         let args = vec![as_self(target), value];
         let called = Frame::new(program, setter.func, args, 0);
         return Ok(Called::Frame(Box::new(called)));
@@ -489,11 +501,7 @@ pub fn set_name(
     if let Some(lock) = target.lock() {
         return Err(lock.message(program, object.class, id));
     }
-    let value = if field.float && int {
-        ops::exact_float(value)
-    } else {
-        value.clone()
-    };
+    let value = ops::typed(program, field.wanted, value.clone(), literal)?;
     object.set(id, value.clone());
     Ok(Called::Value(value))
 }

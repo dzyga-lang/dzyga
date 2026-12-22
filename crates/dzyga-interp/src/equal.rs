@@ -151,8 +151,8 @@ struct Pairs<'a> {
 }
 
 impl Pairs<'_> {
-    /// Равны ли значения, если свой `==` везде вернёт `true`. `depth` это сколько массивов
-    /// и структур уже вокруг.
+    /// Равны ли значения, если свой `==` везде вернёт `true`. `depth` это сколько массивов,
+    /// структур и вариантов уже вокруг.
     fn equal(&mut self, left: &Value, right: &Value, depth: usize) -> Result<bool, String> {
         Ok(match (left.inner(), right.inner()) {
             (Value::Nil, Value::Nil) => true,
@@ -163,7 +163,7 @@ impl Pairs<'_> {
             (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => *a as f64 == *b,
             (Value::Str(a), Value::Str(b)) | (Value::Symbol(a), Value::Symbol(b)) => a == b,
             (Value::Array(a), Value::Array(b)) => {
-                check_nesting(depth)?;
+                check_nesting(depth, "массивов")?;
                 let (a, b) = (a.items.borrow(), b.items.borrow());
                 if a.len() != b.len() {
                     return Ok(false);
@@ -203,6 +203,22 @@ impl Pairs<'_> {
                     }
                 }
                 true
+            }
+            (Value::Variant(a), Value::Variant(b)) if a.of == b.of => {
+                if a.variant != b.variant {
+                    return Ok(false);
+                }
+                check_nesting(depth, "вариантов")?;
+                for (a, b) in a.data.iter().zip(&b.data) {
+                    if !self.equal(a, b, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Value::Variant(variant), Value::Symbol(name))
+            | (Value::Symbol(name), Value::Variant(variant)) => {
+                self.program.enums[variant.of].compared(name)? == variant.variant
             }
             _ => return Err(mismatch(self.op, left, right)),
         })

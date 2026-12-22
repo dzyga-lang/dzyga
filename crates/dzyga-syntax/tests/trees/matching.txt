@@ -1,0 +1,17 @@
+enum Status
+  ok
+  error
+end
+def report(status : Status, text : String) { case params in :ok, _ { puts(<"готово">) } in :error, <"сеть"> { puts(<"нет связи">) } in :error, $message { puts(<"ошибка: " #{$message}>) } }
+report(:ok, <>)
+report(:error, <"сеть">)
+report(:error, <"диск">)
+def fib(n : Int) : Int { case params in 0 { 0 } in 1 { 1 } in _ { (fib(($n - 1)) + fib(($n - 2))) } }
+puts(fib(10))
+def size(n : Int) : String { case params in 0 { <"пусто"> } in $x if ($x < 10) { left = (10 - $x); <"мало, до десяти ещё " #{$left}> } in _ { <"много"> } }
+puts(size(0))
+puts(size(7))
+puts(size(25))
+def label(status : Status) : String { text = case $status in :ok { <"зелёный"> } in :error { <"красный"> }; <"Цвет: " #{$text}> }
+puts(label(:ok))
+puts(label(:error))

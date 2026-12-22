@@ -10,6 +10,7 @@ pub type BlockId = usize;
 pub type FuncId = usize;
 pub type ConstId = usize;
 pub type ClassId = usize;
+pub type EnumId = usize;
 /// Номер поля в объекте.
 pub type FieldId = usize;
 
@@ -19,6 +20,7 @@ pub struct Program {
     /// Дальше функции и методы из файла, тела блоков языка и лямбды.
     pub functions: Vec<Function>,
     pub classes: Vec<Class>,
+    pub enums: Vec<Enum>,
     /// Имена констант.
     pub constants: Vec<String>,
 }
@@ -100,14 +102,93 @@ pub(crate) fn title(kind: ClassKind, name: &str) -> String {
     }
 }
 
+/// Описание `enum`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Enum {
+    /// Полное имя: `Shop::Status`.
+    pub name: Rc<str>,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Variant {
+    pub name: Rc<str>,
+    /// Имена данных по порядку.
+    pub data: Vec<Rc<str>>,
+}
+
+/// Ошибка здесь это текст и для ошибки до запуска, и для `panic`.
+impl Enum {
+    pub fn variant(&self, name: &str) -> Result<usize, String> {
+        let found = self.variants.iter().position(|v| &*v.name == name);
+        found.ok_or_else(|| format!("в `enum {}` нет варианта `{name}`", self.name))
+    }
+
+    /// Вариант без данных, который записан символом.
+    pub fn by_symbol(&self, name: &str) -> Result<usize, String> {
+        let id = self.variant(name)?;
+        if self.variants[id].data.is_empty() {
+            return Ok(id);
+        }
+        let path = &self.name;
+        Err(format!(
+            "у варианта `{name}` есть данные, пиши `{path}.{name}(...)`"
+        ))
+    }
+
+    /// Вариант, с которым сравнивают символ через `==`.
+    pub fn compared(&self, name: &str) -> Result<usize, String> {
+        let id = self.variant(name)?;
+        if self.variants[id].data.is_empty() {
+            return Ok(id);
+        }
+        let pattern = self.pattern(id);
+        Err(format!(
+            "у варианта `{name}` есть данные, с символом его не сравнить. \
+             Проверь его веткой `in {pattern}`"
+        ))
+    }
+
+    /// Вариант из ветки `in`, где для данных написано `count` образцов.
+    pub fn matched(&self, name: &str, count: usize) -> Result<usize, String> {
+        let id = self.variant(name)?;
+        let need = self.variants[id].data.len();
+        if need == count {
+            return Ok(id);
+        }
+        let pattern = self.pattern(id);
+        Err(format!(
+            "у варианта `{name}` данных {need}, а в ветке их {count}, пиши `{pattern}`"
+        ))
+    }
+
+    /// Ветка, которая подходит этому варианту с любыми данными: `:paid(_)`.
+    fn pattern(&self, id: usize) -> String {
+        let variant = &self.variants[id];
+        let data = vec!["_"; variant.data.len()].join(", ");
+        if data.is_empty() {
+            format!(":{}", variant.name)
+        } else {
+            format!(":{}({data})", variant.name)
+        }
+    }
+}
+
+/// Тип места, для которого в нём важно, что написано в коде: `2` или `:ok`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    Float,
+    Enum(EnumId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub name: Rc<str>,
     pub access: Access,
     /// Класс, где поле объявлено. У повторённого поля это родитель.
     pub owner: ClassId,
-    /// Написан ли тип `Float`.
-    pub float: bool,
+    /// Есть, если написан тип `Float` или `enum`.
+    pub wanted: Option<Wanted>,
 }
 
 /// Что можно делать с полем вне текста класса.
@@ -142,8 +223,8 @@ pub struct ClassMethod {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MethodParam {
     pub name: Rc<str>,
-    /// Написан ли тип `Float`.
-    pub float: bool,
+    /// Есть, если написан тип `Float` или `enum`.
+    pub wanted: Option<Wanted>,
     /// Функция значения по умолчанию от `self` и предыдущих параметров.
     pub default: Option<FuncId>,
 }
@@ -157,8 +238,8 @@ pub struct Function {
     pub cells: usize,
     /// Сколько следующих переменных это параметры.
     pub params: usize,
-    /// Номера параметров лямбды, у которых написан `Float`.
-    pub float_params: Vec<usize>,
+    /// Номера параметров лямбды, у которых написан `Float` или `enum`.
+    pub wanted_params: Vec<(usize, Wanted)>,
     /// Сколько параметров должно быть у блока, который передают сюда. `None`, если блока нет
     /// или его тип не написан.
     pub block_params: Option<usize>,
@@ -227,13 +308,47 @@ pub enum BlockSource {
     Own { level: usize, discard: bool },
 }
 
+/// Что стоит в коде на месте значения.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Literal {
+    /// Целое число.
+    Int,
+    /// Символ.
+    Symbol,
+    #[default]
+    Other,
+}
+
 /// Как записаны аргументы. Какой метод или какую лямбду вызываем, видно только при запуске.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Written {
     /// Номера аргументов, где в коде стоит целое число.
     pub ints: Vec<usize>,
+    /// Номера аргументов, где в коде стоит символ.
+    pub symbols: Vec<usize>,
     /// Имена именованных аргументов по порядку. Они идут после обычных.
     pub labels: Vec<Rc<str>>,
+}
+
+impl Written {
+    /// Добавляет аргумент с этим номером.
+    pub fn add(&mut self, arg: usize, literal: Literal) {
+        match literal {
+            Literal::Int => self.ints.push(arg),
+            Literal::Symbol => self.symbols.push(arg),
+            Literal::Other => {}
+        }
+    }
+
+    pub fn literal(&self, arg: usize) -> Literal {
+        if self.ints.contains(&arg) {
+            Literal::Int
+        } else if self.symbols.contains(&arg) {
+            Literal::Symbol
+        } else {
+            Literal::Other
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,8 +409,8 @@ pub enum InstrKind {
         op: BinaryOp,
         left: VarId,
         right: VarId,
-        /// Справа в коде стоит целое число.
-        int: bool,
+        /// Что в коде стоит справа.
+        literal: Literal,
     },
     /// Переводит значение в строку, как для вывода.
     Text(VarId),
@@ -336,6 +451,41 @@ pub enum InstrKind {
         /// Имён здесь нет: у `block.call` это ошибка до запуска.
         written: Written,
     },
+    /// Вариант `enum` с этими данными.
+    Variant {
+        of: EnumId,
+        /// Номер варианта.
+        variant: usize,
+        data: Vec<VarId>,
+    },
+    // Проверки веток `in`. Результат `Bool`, значение чужого типа даёт `panic`.
+    /// Равно ли значение литералу из ветки.
+    IsLiteral {
+        value: VarId,
+        literal: VarId,
+    },
+    /// Тот ли это вариант или символ. `count` это сколько данных у него в ветке.
+    IsVariant {
+        value: VarId,
+        name: Rc<str>,
+        count: usize,
+    },
+    /// Структура ли это `class`, а если это класс, то его ли объект или объект наследника.
+    IsClass {
+        value: VarId,
+        class: ClassId,
+    },
+    /// Данные варианта с этим номером. Какой это вариант, уже проверили.
+    Data {
+        value: VarId,
+        index: usize,
+    },
+    /// Ни одна ветка не подошла этим значениям: останавливает программу.
+    NoBranch {
+        /// Функция, в которой стоят ветки. Нет у `case`.
+        def: Option<Rc<str>>,
+        values: Vec<VarId>,
+    },
     /// Новый объект, у полей ещё нет значений.
     New(ClassId),
     /// Проверяет, что у всех полей нового объекта есть значения. Результат это он сам.
@@ -365,8 +515,8 @@ pub enum InstrKind {
         object: VarId,
         name: Rc<str>,
         value: VarId,
-        /// Справа в коде стоит целое число.
-        int: bool,
+        /// Что в коде стоит справа.
+        literal: Literal,
     },
     /// Печатает готовую строку. Без неё печатает пустую.
     Puts(Option<VarId>),
@@ -385,12 +535,11 @@ pub enum InstrKind {
 impl InstrKind {
     /// Операция над готовыми значениями.
     pub fn binary(op: BinaryOp, left: VarId, right: VarId) -> Self {
-        let int = false;
         Self::Binary {
             op,
             left,
             right,
-            int,
+            literal: Literal::Other,
         }
     }
 }

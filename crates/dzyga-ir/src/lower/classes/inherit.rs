@@ -17,7 +17,7 @@ impl Context {
     pub fn inherit(&mut self, items: &[Item]) {
         let classes = items.iter().filter_map(|item| match item {
             Item::Class(_, class) => Some(*class),
-            Item::Def(..) | Item::Const(..) => None,
+            Item::Def(..) | Item::Enum(..) | Item::Const(..) => None,
         });
         let classes: Vec<&Class> = classes.collect();
         let found = self.find_parents(&classes);
@@ -57,6 +57,7 @@ impl Context {
             class.broken = broken[id];
             class.parent = parents[id].filter(|_| !broken[id]);
         }
+        self.fill_hints(items);
         for id in order.into_iter().filter(|id| !broken[*id]) {
             self.add_inherited(id, parents[id], &classes);
         }

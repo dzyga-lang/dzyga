@@ -84,7 +84,7 @@ impl Code {
                 class: None,
                 cells: 0,
                 params,
-                float_params: Vec::new(),
+                wanted_params: Vec::new(),
                 // У методов массива в блок идёт элемент, у `loop` ничего.
                 block_params: Some(params),
                 outer: None,

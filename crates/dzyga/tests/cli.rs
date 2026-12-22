@@ -58,6 +58,8 @@ fn runs_examples() {
         "classes",
         "inheritance",
         "modules",
+        "matching",
+        "enums",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);
@@ -233,4 +235,19 @@ fn very_long_expression_does_not_crash() {
     }
     let (status, stdout, _) = run_source("long", &format!("puts {code}"));
     assert_eq!((status, stdout.as_str()), (Some(0), "90001\n"));
+}
+
+#[test]
+fn long_chain_of_variants_does_not_crash() {
+    let source = "enum List
+  empty
+  more(rest : List)
+end
+list : List = :empty
+for _ in 1..1_000_000
+  list = List.more(list)
+end
+puts \"конец\"";
+    let (code, stdout, _) = run_source("variant_chain", source);
+    assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
 }

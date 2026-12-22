@@ -1,5 +1,6 @@
 //! Выполняет IR.
 
+mod branches;
 mod equal;
 mod ops;
 mod run;

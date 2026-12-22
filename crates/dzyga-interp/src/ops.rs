@@ -3,9 +3,9 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use dzyga_ir::{BinaryOp, UnaryOp};
+use dzyga_ir::{BinaryOp, Literal, Program, UnaryOp, Wanted};
 
-use crate::value::{Array, Value};
+use crate::value::{Array, Value, Variant};
 
 pub type Outcome = Result<Value, String>;
 
@@ -183,6 +183,12 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
             Value::Str(text.trim_matches([' ', '\t', '\n', '\r']).into())
         }
         (Value::Str(text), "downcase") => Value::Str(text.to_lowercase().into()),
+        (Value::Variant(_), _) => {
+            let ty = receiver.type_name();
+            return Err(format!(
+                "у `{ty}` нет метода `{name}`, данные варианта достают веткой `in`"
+            ));
+        }
         _ => {
             let ty = receiver.type_name();
             return Err(format!("у `{ty}` нет метода `{name}`"));
@@ -320,8 +326,21 @@ fn element<'a>(target: &'a Value, args: &[Value]) -> Result<(&'a Array, usize), 
     }
 }
 
-/// Целое число из кода для параметра `Float`. Если точно не перевести, остаётся целым.
-pub fn exact_float(value: &Value) -> Value {
+/// Значение для места, у которого написан тип `Float` или `enum`: целое число из кода
+/// становится дробным, а символ вариантом. `literal` это что стоит в коде.
+pub fn typed(program: &Program, wanted: Option<Wanted>, value: Value, literal: Literal) -> Outcome {
+    match (wanted, literal, &value) {
+        (Some(Wanted::Float), Literal::Int, _) => Ok(exact_float(&value)),
+        (Some(Wanted::Enum(id)), Literal::Symbol, Value::Symbol(name)) => {
+            let variant = program.enums[id].by_symbol(name)?;
+            Ok(Variant::value(program, id, variant, Vec::new()))
+        }
+        _ => Ok(value),
+    }
+}
+
+/// Если точно не перевести, остаётся целым.
+fn exact_float(value: &Value) -> Value {
     match value {
         Value::Int(n) if (*n as f64) as i128 == i128::from(*n) => Value::Float(*n as f64),
         _ => value.clone(),

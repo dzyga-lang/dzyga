@@ -1,24 +1,28 @@
 //! Перевод дерева в IR. Здесь же проверяем имена и аргументы.
 
+mod branches;
 mod classes;
+mod enums;
 mod scopes;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Class, CodeBlock, Def, Expr, ExprKind, Lambda, Param, StrPiece, Type,
-    TypeKind,
+    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, Param, StrPiece,
+    Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Span};
 
 use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::{
-    BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, FieldId, FuncId, Function, Instr,
-    InstrKind, OuterVar, Program, Ty, UnaryOp, Var, VarId, Written,
+    BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, EnumId, FieldId, FuncId,
+    Function, Instr, InstrKind, Literal, OuterVar, Program, Ty, UnaryOp, Var, VarId, Wanted,
+    Written,
 };
 use classes::{ClassInfo, ClassRule, lower_class};
+use enums::EnumInfo;
 use scopes::{BodyConst, Missing, Named, Scope, ScopeId, path_names};
 
 const BUILTINS: &[&str] = &["puts", "panic", "loop"];
@@ -58,13 +62,15 @@ pub fn lower(body: &[Expr]) -> Lowered {
             // О неверном родителе уже сказали, а без него ошибкой стало бы каждое имя оттуда.
             Item::Class(id, _) if cx.classes[id].broken => {}
             Item::Const(scope, ..) if cx.in_broken(scope) => {}
+            Item::Enum(..) => {}
             Item::Class(id, class) => lower_class(&mut cx, id, class, &mut functions),
             Item::Const(scope, id, ty, value) => {
                 let owner = Owner::scope(&cx, scope);
                 let code = std::slice::from_ref(value);
                 let mut function =
                     Builder::new(&mut cx, Place::Value, owner, functions.len(), code);
-                let value = function.value_as(value, &hint(ty));
+                let hint = function.hint(ty);
+                let value = function.value_as(value, &hint);
                 function.end(End::Return(value));
                 let name = function.cx.constants[id].clone();
                 functions.push(function.finish(name, 0));
@@ -82,6 +88,7 @@ pub fn lower(body: &[Expr]) -> Lowered {
         Ok(Program {
             functions,
             classes: cx.classes.iter().map(|class| class.describe()).collect(),
+            enums: cx.enums.iter().map(|info| info.about.clone()).collect(),
             constants: cx.constants,
         })
     } else {
@@ -98,6 +105,8 @@ enum Item<'a> {
     /// Функция файла или модуля.
     Def(ScopeId, &'a Def),
     Class(ClassId, &'a Class),
+    /// Своих функций у `enum` нет.
+    Enum(EnumId, &'a Enum),
     /// Константа из тела модуля или класса: её тип и значение.
     Const(ScopeId, ConstId, Option<&'a Type>, &'a Expr),
 }
@@ -143,7 +152,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     let mut function = Builder::with_params(cx, def, owner, functions.len(), &params, &def.body);
     if let Some(block) = def.params.iter().find(|p| p.block) {
         let kind = LocalKind::Block {
-            ty: block_type(block.ty.as_ref()),
+            ty: function.cx.block_type(owner.scope, block.ty.as_ref()),
             in_lambda: false,
         };
         let name = block.name.clone();
@@ -152,7 +161,8 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     function.keep_params();
     let end = end_of(&def.body);
     let result = if def.result.is_some() {
-        function.tail(&def.body, &hint(def.result.as_ref()), end)
+        let hint = function.hint(def.result.as_ref());
+        function.tail(&def.body, &hint, end)
     } else {
         for statement in &def.body {
             function.statement(statement);
@@ -162,7 +172,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     function.end(End::Return(result));
     let mut function = function.finish(full_name.clone(), own + params.len());
     let block = def.params.iter().find(|p| p.block);
-    let block_type = block.and_then(|p| block_type(p.ty.as_ref()));
+    let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
     function.block_params = block_type.map(|ty| ty.params.len());
     functions.push(function);
 
@@ -175,7 +185,8 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         let id = functions.len();
         let mut function = Builder::with_params(cx, def, owner, id, &params[..i], code);
         function.in_param = true;
-        let value = function.value_as(default, &hint(param.ty.as_ref()));
+        let hint = function.hint(param.ty.as_ref());
+        let value = function.value_as(default, &hint);
         function.end(End::Return(value));
         functions.push(function.finish(format!("{full_name}.{}", param.name), own + i));
     }
@@ -187,6 +198,7 @@ struct Context {
     /// Тела с именами, первое это сам файл.
     scopes: Vec<Scope>,
     classes: Vec<Rc<ClassInfo>>,
+    enums: Vec<Rc<EnumInfo>>,
     /// Полные имена констант.
     constants: Vec<String>,
     /// Константы из тел, которые ещё не отнесли к командам файла.
@@ -203,9 +215,11 @@ struct Context {
     block_calls: usize,
 }
 
+/// Подсказки о типах здесь появляются, когда известны все имена, см. `fill_hints`.
 struct Signature {
     id: FuncId,
     params: Vec<ParamInfo>,
+    result: Hint,
     /// Есть у функции с `&block`.
     block: Option<Option<Rc<FunctionType>>>,
 }
@@ -221,13 +235,44 @@ struct FunctionType {
 /// Что известно о значении из типа, написанного для этого места.
 #[derive(Clone, Default)]
 struct Hint {
-    float: Float,
+    float: Depth,
+    /// Где символ из кода становится вариантом этого `enum`.
+    of_enum: Option<(EnumId, usize)>,
     lambda: Option<Rc<FunctionType>>,
 }
 
 /// Где целое число из кода становится `Float`: `Some(0)` само число, `Some(1)` числа
 /// прямо в `[ ]`, `Some(2)` в массивах внутри него и так далее.
-type Float = Option<usize>;
+type Depth = Option<usize>;
+
+impl Hint {
+    /// Подсказка для значений прямо в `[ ]`.
+    fn item(&self) -> Self {
+        let deeper = |depth: usize| depth.checked_sub(1);
+        Self {
+            float: self.float.and_then(deeper),
+            of_enum: self
+                .of_enum
+                .and_then(|(id, depth)| Some((id, deeper(depth)?))),
+            lambda: None,
+        }
+    }
+
+    /// `enum`, если это тип самого значения, а не элементов массива.
+    fn own_enum(&self) -> Option<EnumId> {
+        self.of_enum
+            .filter(|(_, depth)| *depth == 0)
+            .map(|(id, _)| id)
+    }
+
+    /// То, что нужно знать при запуске.
+    fn wanted(&self) -> Option<Wanted> {
+        if self.float == Some(0) {
+            return Some(Wanted::Float);
+        }
+        self.own_enum().map(Wanted::Enum)
+    }
+}
 
 struct ParamInfo {
     name: String,
@@ -270,7 +315,7 @@ impl Context {
         let mut block = None;
         for param in &def.params {
             if param.block {
-                block = Some(block_type(param.ty.as_ref()));
+                block = Some(None);
                 let is_function = |ty: &Type| matches!(ty.kind, TypeKind::Function { .. });
                 if let Some(ty) = param.ty.as_ref().filter(|ty| !is_function(ty)) {
                     self.error(ty.span, "тип блока пишем как `Int -> Int`");
@@ -283,11 +328,102 @@ impl Context {
             }
             params.push(ParamInfo {
                 name: param.name.clone(),
-                hint: hint(param.ty.as_ref()),
+                hint: Hint::default(),
                 default: param.default.as_ref().map(|_| take_id()),
             });
         }
-        Signature { id, params, block }
+        Signature {
+            id,
+            params,
+            result: Hint::default(),
+            block,
+        }
+    }
+
+    /// Дополняет сигнатуры, поля и данные вариантов тем, что известно из типов. Делаем это
+    /// вторым обходом: `enum` может быть объявлен ниже.
+    fn fill_hints(&mut self, items: &[Item]) {
+        let mut seen = HashSet::new();
+        for item in items {
+            match item {
+                Item::Def(scope, def) => {
+                    // О втором `def` с тем же именем уже сказали, сигнатура здесь от первого.
+                    if !seen.insert((*scope, def.name.as_str())) {
+                        continue;
+                    }
+                    let functions = &mut self.scopes[*scope].functions;
+                    let mut signature = functions.remove(&def.name).expect("она уже собрана");
+                    self.fill_signature(*scope, def, &mut signature);
+                    let functions = &mut self.scopes[*scope].functions;
+                    functions.insert(def.name.clone(), signature);
+                }
+                Item::Class(id, class) => self.fill_class(*id, class),
+                Item::Enum(id, declared) => self.fill_enum(*id, declared),
+                Item::Const(..) => {}
+            }
+        }
+    }
+
+    fn fill_signature(&self, scope: ScopeId, def: &Def, signature: &mut Rc<Signature>) {
+        let signature = Rc::get_mut(signature).expect("сигнатуры ещё никому не отдали");
+        signature.result = self.hint(scope, def.result.as_ref());
+        let mut params = signature.params.iter_mut();
+        for param in &def.params {
+            if param.block {
+                signature.block = Some(self.block_type(scope, param.ty.as_ref()));
+            } else if let Some(known) = params.next() {
+                known.hint = self.hint(scope, param.ty.as_ref());
+            }
+        }
+    }
+
+    // Что известно из типа. `scope` это тело, где тип написан.
+
+    fn hint(&self, scope: ScopeId, ty: Option<&Type>) -> Hint {
+        Hint {
+            float: float_depth(ty),
+            of_enum: self.enum_depth(scope, ty),
+            lambda: self.lambda_type(scope, ty),
+        }
+    }
+
+    /// Какой `enum` написан в типе и сколько `Array` вокруг него. `?` не считаем.
+    fn enum_depth(&self, scope: ScopeId, ty: Option<&Type>) -> Option<(EnumId, usize)> {
+        match &ty?.kind {
+            TypeKind::Named { path, args } => match (path.as_slice(), args.as_slice()) {
+                ([name], [item]) if name == "Array" => {
+                    let (id, depth) = self.enum_depth(scope, Some(item))?;
+                    Some((id, depth + 1))
+                }
+                (_, []) => match self.find_type(scope, path)? {
+                    Named::Enum(id) => Some((id, 0)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            TypeKind::Optional(ty) => self.enum_depth(scope, Some(ty)),
+            _ => None,
+        }
+    }
+
+    /// Тип лямбды, `?` после него не считаем.
+    fn lambda_type(&self, scope: ScopeId, ty: Option<&Type>) -> Option<Rc<FunctionType>> {
+        match &ty?.kind {
+            TypeKind::Optional(ty) => self.lambda_type(scope, Some(ty)),
+            _ => self.block_type(scope, ty),
+        }
+    }
+
+    fn block_type(&self, scope: ScopeId, ty: Option<&Type>) -> Option<Rc<FunctionType>> {
+        let TypeKind::Function { params, result, .. } = &ty?.kind else {
+            return None;
+        };
+        let params = params.iter().map(|ty| self.hint(scope, Some(ty)));
+        Some(Rc::new(FunctionType {
+            params: params.collect(),
+            result: self.hint(scope, Some(result)),
+            nil: result.kind == TypeKind::Nil,
+        }))
     }
 
     /// Имена, которым нужна ячейка: они встречаются в лямбдах внутри этого кода.
@@ -418,7 +554,7 @@ impl Code {
             class,
             cells: 0,
             params,
-            float_params: Vec::new(),
+            wanted_params: Vec::new(),
             block_params: None,
             outer,
             vars: self.vars,
@@ -457,10 +593,20 @@ impl<'a> Builder<'a> {
         let mut builder = Self::new(cx, Place::Def(def), owner, id, body);
         builder.def = Some(def);
         let own = owner.object.then(|| (SELF, Hint::default(), end_of(body)));
-        let params = params.iter();
-        let params = params.map(|p| (&*p.name, hint(p.ty.as_ref()), p.span));
+        let params = builder.typed(params.iter().copied());
         builder.params(own.into_iter().chain(params));
         builder
+    }
+
+    /// Что известно из типа, написанного в этом коде.
+    fn hint(&self, ty: Option<&Type>) -> Hint {
+        self.cx.hint(self.scope, ty)
+    }
+
+    /// Параметры и что известно из их типов.
+    fn typed<'p>(&self, params: impl Iterator<Item = &'p Param>) -> Vec<(&'p str, Hint, Span)> {
+        let params = params.map(|p| (&*p.name, self.hint(p.ty.as_ref()), p.span));
+        params.collect()
     }
 
     fn finish(self, name: String, params: usize) -> Function {
@@ -599,6 +745,15 @@ impl<'a> Builder<'a> {
                 &Hint::default(),
                 expr.span,
             ),
+            ExprKind::Case { value, branches } => {
+                self.case(
+                    value.as_deref(),
+                    branches,
+                    None,
+                    &Hint::default(),
+                    expr.span,
+                );
+            }
             ExprKind::While { condition, body } => self.while_loop(condition, body),
             ExprKind::For {
                 name,
@@ -631,8 +786,8 @@ impl<'a> Builder<'a> {
                 };
                 self.end(end);
             }
-            // Функции и классы уже собраны, на их месте вычисляем только константы.
-            ExprKind::Def(_) => {}
+            // Функции и типы уже собраны, на их месте вычисляем только константы.
+            ExprKind::Def(_) | ExprKind::Enum(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
                 for constant in constants.unwrap_or_default() {
@@ -852,7 +1007,7 @@ impl<'a> Builder<'a> {
                     }
                     _ => None,
                 };
-                (hint(def.result.as_ref()), problem)
+                (self.hint(def.result.as_ref()), problem)
             }
         };
         if let Some(message) = problem {
@@ -882,7 +1037,8 @@ impl<'a> Builder<'a> {
         let name = match &target.kind {
             ExprKind::Local(name) | ExprKind::Name(name) => name,
             ExprKind::Const(name) => {
-                let value = self.value_as(value, &hint(ty));
+                let hint = self.hint(ty);
+                let value = self.value_as(value, &hint);
                 let in_file = matches!(self.place, Place::File);
                 if !in_file || self.f.nested > 0 || !self.outer.is_empty() {
                     let message = "константу создаём прямо в файле, а не внутри `def`, `if`, цикла, \
@@ -941,11 +1097,12 @@ impl<'a> Builder<'a> {
             }
         }
 
+        let written = self.hint(ty);
         let known = match target.kind {
             ExprKind::Local(_) => match self.local(name) {
                 Some((level, LocalKind::Var { id, cell, hint })) => {
                     if ty.is_some() {
-                        *hint = self::hint(ty);
+                        *hint = written.clone();
                     }
                     Some((level, *id, *cell, hint.clone()))
                 }
@@ -961,7 +1118,7 @@ impl<'a> Builder<'a> {
         if op == Op::Assign {
             let Some((level, var, cell, hint)) = known else {
                 // Новое имя видно только после присваивания.
-                let hint = hint(ty);
+                let hint = written;
                 self.assigned.push(name.clone());
                 let value = self.value_as(value, &hint);
                 self.assigned.pop();
@@ -1004,9 +1161,7 @@ impl<'a> Builder<'a> {
         let mut written = indexes(args);
         let mut args: Vec<VarId> = args.iter().map(|arg| self.value(arg)).collect();
         let value = if op == Op::Assign {
-            if is_int(value) {
-                written.ints.push(args.len());
-            }
+            written.add(args.len(), literal(value));
             self.value(value)
         } else {
             let read = InstrKind::Index {
@@ -1029,14 +1184,14 @@ impl<'a> Builder<'a> {
 
     /// Новое значение для `+=` и других составных присваиваний.
     fn combine(&mut self, op: Op, left: VarId, value: &Expr, span: Span) -> VarId {
-        let int = is_int(value);
+        let literal = literal(value);
         let right = self.value(value);
         let op = compound(op);
         let binary = InstrKind::Binary {
             op,
             left,
             right,
-            int,
+            literal,
         };
         self.emit(binary, span)
     }
@@ -1048,7 +1203,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Значение для места, тип которого написан: там целое число из кода станет дробным,
-    /// а у лямбды проверим число параметров.
+    /// символ вариантом `enum`, а у лямбды проверим число параметров.
     fn value_as(&mut self, expr: &Expr, hint: &Hint) -> VarId {
         let span = expr.span;
         let kind = match &expr.kind {
@@ -1056,7 +1211,10 @@ impl<'a> Builder<'a> {
             ExprKind::Bool(value) => InstrKind::Bool(*value),
             ExprKind::Int(value) => self.int(*value, false, hint.float, span),
             ExprKind::Float(value) => InstrKind::Float(*value),
-            ExprKind::Symbol(name) => InstrKind::Symbol(name.as_str().into()),
+            ExprKind::Symbol(name) => match hint.own_enum() {
+                Some(id) => self.symbol_variant(id, name, span),
+                None => InstrKind::Symbol(name.as_str().into()),
+            },
             ExprKind::Str(pieces) => self.string(pieces, span),
             // Копия нужна, чтобы присваивание дальше в той же строке не изменило значение.
             ExprKind::Local(name) => match self.local(name) {
@@ -1108,6 +1266,9 @@ impl<'a> Builder<'a> {
                     Some(Named::Class(id)) => {
                         return self.class_call(id, name, args, block.as_ref(), span);
                     }
+                    Some(Named::Enum(id)) => {
+                        return self.variant_call(id, name, args, block.as_ref(), span);
+                    }
                     Some(Named::Module(scope)) => {
                         return self.module_call(scope, name, args, block.as_ref(), span);
                     }
@@ -1132,6 +1293,11 @@ impl<'a> Builder<'a> {
                 self.if_else(branches, otherwise.as_ref(), Some(result), hint, span);
                 return result;
             }
+            ExprKind::Case { value, branches } => {
+                let result = self.var(None);
+                self.case(value.as_deref(), branches, Some(result), hint, span);
+                return result;
+            }
             ExprKind::Assign {
                 target,
                 ty,
@@ -1145,16 +1311,14 @@ impl<'a> Builder<'a> {
             | ExprKind::Next(_)
             | ExprKind::Def(_)
             | ExprKind::Class(_)
+            | ExprKind::Enum(_)
             | ExprKind::Module(_) => {
                 self.statement(expr);
                 InstrKind::Nil
             }
             ExprKind::SelfRef => return self.self_value(span),
             ExprKind::Array(items) => {
-                let hint = Hint {
-                    float: hint.float.and_then(|depth| depth.checked_sub(1)),
-                    lambda: None,
-                };
+                let hint = hint.item();
                 let items = items.iter().map(|item| self.value_as(item, &hint));
                 InstrKind::Array(items.collect())
             }
@@ -1196,6 +1360,7 @@ impl<'a> Builder<'a> {
         let message = match self.cx.find_path(self.scope, &path) {
             Ok(Named::Const(id)) => return InstrKind::Const(id),
             Ok(Named::Class(id)) => self.cx.classes[id].not_a_value(),
+            Ok(Named::Enum(id)) => self.cx.enums[id].not_a_value(),
             Ok(Named::Module(scope)) => {
                 let name = &self.cx.scopes[scope].name;
                 format!("`{name}` это модуль, а не значение. Функцию вызывают так: `{name}.имя`")
@@ -1279,7 +1444,7 @@ impl<'a> Builder<'a> {
         InstrKind::Nil
     }
 
-    fn int(&mut self, value: u64, negative: bool, float: Float, span: Span) -> InstrKind {
+    fn int(&mut self, value: u64, negative: bool, float: Depth, span: Span) -> InstrKind {
         let wide = i128::from(value);
         let Ok(value) = i64::try_from(if negative { -wide } else { wide }) else {
             self.cx.error(span, "число не помещается в `Int`");
@@ -1336,7 +1501,7 @@ impl<'a> Builder<'a> {
                 return self.emit(kind, span);
             }
         };
-        let int = is_int(right);
+        let literal = literal(right);
         let left = if op == BinaryOp::Push {
             self.place(left)
         } else {
@@ -1347,7 +1512,7 @@ impl<'a> Builder<'a> {
             op,
             left,
             right,
-            int,
+            literal,
         };
         self.emit(binary, span)
     }
@@ -1764,11 +1929,11 @@ impl<'a> Builder<'a> {
             let (start, end) = (param.span.start, param.span.start + param.name.len());
             self.check_name(&param.name, Span { start, end }, "параметр лямбды");
         }
-        self.params(
-            params
-                .iter()
-                .map(|p| (&*p.name, hint(p.ty.as_ref()), p.span)),
-        );
+        let typed = self.typed(params.iter());
+        let wanted = typed.iter().enumerate();
+        let wanted = wanted.filter_map(|(i, (_, hint, _))| Some((i, hint.wanted()?)));
+        let wanted = wanted.collect();
+        self.params(typed.into_iter());
         let value = self.tail(&lambda.body, &result, span);
         self.end(End::Return(value));
         let code = std::mem::replace(&mut self.f, around);
@@ -1783,10 +1948,7 @@ impl<'a> Builder<'a> {
             None,
         );
         function.cells = cells.len();
-        let is_float = |p: &Param| float_depth(p.ty.as_ref()) == Some(0);
-        function.float_params = (0..params.len())
-            .filter(|i| is_float(&params[*i]))
-            .collect();
+        function.wanted_params = wanted;
         self.cx.blocks[index] = Some(function);
         InstrKind::Lambda { func, cells }
     }
@@ -1964,12 +2126,17 @@ fn super_params(def: &Def) -> Vec<String> {
     names.map(|(i, _)| format!("{SUPER}.{i}")).collect()
 }
 
-/// Стоит ли в коде целое число.
-fn is_int(expr: &Expr) -> bool {
+/// Стоит ли в коде целое число или символ.
+fn literal(expr: &Expr) -> Literal {
     match &expr.kind {
-        ExprKind::Int(_) => true,
-        ExprKind::Unary { op, value } => *op == Op::Minus && matches!(value.kind, ExprKind::Int(_)),
-        _ => false,
+        ExprKind::Int(_) => Literal::Int,
+        ExprKind::Symbol(_) => Literal::Symbol,
+        ExprKind::Unary { op, value }
+            if *op == Op::Minus && matches!(value.kind, ExprKind::Int(_)) =>
+        {
+            Literal::Int
+        }
+        _ => Literal::Other,
     }
 }
 
@@ -1996,20 +2163,23 @@ fn path(expr: &Expr) -> String {
 }
 
 fn indexes(args: &[Expr]) -> Written {
-    let ints = (0..args.len()).filter(|i| is_int(&args[*i]));
-    Written {
-        ints: ints.collect(),
-        labels: Vec::new(),
+    let mut written = Written::default();
+    for (i, arg) in args.iter().enumerate() {
+        written.add(i, literal(arg));
     }
+    written
 }
 
 fn written(args: &[Arg]) -> Written {
-    let ints = (0..args.len()).filter(|i| is_int(&args[*i].value));
     let labels = args.iter().filter_map(|arg| arg.name.as_deref());
-    Written {
-        ints: ints.collect(),
+    let mut written = Written {
         labels: labels.map(Rc::from).collect(),
+        ..Written::default()
+    };
+    for (i, arg) in args.iter().enumerate() {
+        written.add(i, literal(&arg.value));
     }
+    written
 }
 
 /// Операция из `+=` и других составных присваиваний.
@@ -2025,7 +2195,7 @@ fn compound(op: Op) -> BinaryOp {
 }
 
 /// Написан ли в типе `Float` и сколько `Array` вокруг него. `?` не считаем.
-fn float_depth(ty: Option<&Type>) -> Float {
+fn float_depth(ty: Option<&Type>) -> Depth {
     match &ty?.kind {
         TypeKind::Named { path, args } => match (path.as_slice(), args.as_slice()) {
             ([name], []) if name == "Float" => Some(0),
@@ -2035,32 +2205,6 @@ fn float_depth(ty: Option<&Type>) -> Float {
         TypeKind::Optional(ty) => float_depth(Some(ty)),
         _ => None,
     }
-}
-
-fn hint(ty: Option<&Type>) -> Hint {
-    Hint {
-        float: float_depth(ty),
-        lambda: lambda_type(ty),
-    }
-}
-
-/// Тип лямбды, `?` после него не считаем.
-fn lambda_type(ty: Option<&Type>) -> Option<Rc<FunctionType>> {
-    match &ty?.kind {
-        TypeKind::Optional(ty) => lambda_type(Some(ty)),
-        _ => block_type(ty),
-    }
-}
-
-fn block_type(ty: Option<&Type>) -> Option<Rc<FunctionType>> {
-    let TypeKind::Function { params, result, .. } = &ty?.kind else {
-        return None;
-    };
-    Some(Rc::new(FunctionType {
-        params: params.iter().map(|ty| hint(Some(ty))).collect(),
-        result: hint(Some(result)),
-        nil: result.kind == TypeKind::Nil,
-    }))
 }
 
 /// Место последней команды.

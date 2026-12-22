@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Param, StrPiece, Type, TypeKind,
+    Arg, BlockArg, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Mark, Param, Pattern,
+    PatternKind, StrPiece, Type, TypeKind,
 };
 use dzyga_syntax::{lex, parse};
 
@@ -96,6 +97,11 @@ fn expr(e: &Expr) -> String {
             }
             format!("if {}", parts.join(" "))
         }
+        ExprKind::Case { value, branches } => {
+            let value = value.as_ref().map_or("params".into(), |value| expr(value));
+            let branches: Vec<String> = branches.iter().map(branch).collect();
+            format!("case {value} {}", branches.join(" "))
+        }
         ExprKind::While { condition, body } => {
             format!("while {} {{ {} }}", expr(condition), show(body))
         }
@@ -112,6 +118,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Next(Some(value)) => format!("next {}", expr(value)),
         ExprKind::Def(def) => show_def(def),
         ExprKind::Class(class) => show_class(class),
+        ExprKind::Enum(declared) => show_enum(declared),
         ExprKind::Module(module) => {
             format!("module {}\n{}end", module.name, items(&module.body))
         }
@@ -120,6 +127,45 @@ fn expr(e: &Expr) -> String {
             format!("->({params}) {{ {} }}", show(&lambda.body))
         }
     }
+}
+
+/// `in образцы if условие { тело }`
+fn branch(branch: &Branch) -> String {
+    let condition = branch.condition.as_ref();
+    let condition = condition.map_or(String::new(), |c| format!(" if {}", expr(c)));
+    let patterns = list(&branch.patterns, pattern);
+    format!("in {patterns}{condition} {{ {} }}", show(&branch.body))
+}
+
+fn pattern(p: &Pattern) -> String {
+    match &p.kind {
+        PatternKind::Any => "_".into(),
+        PatternKind::Name(name) => format!("${name}"),
+        PatternKind::Literal(value) => expr(value),
+        PatternKind::Variant { name, data } if data.is_empty() => format!(":{name}"),
+        PatternKind::Variant { name, data } => format!(":{name}({})", list(data, pattern)),
+        PatternKind::Struct { path, fields } => {
+            let fields = list(fields, |f| format!("{}: {}", f.name, pattern(&f.pattern)));
+            format!("{}({fields})", path.path.join("::"))
+        }
+        PatternKind::Class { name, path } => {
+            let name = name.as_ref().map_or("_".into(), |name| format!("${name}"));
+            format!("{name} : {}", path.path.join("::"))
+        }
+    }
+}
+
+fn show_enum(declared: &Enum) -> String {
+    let mut text = format!("enum {}\n", declared.name);
+    for variant in &declared.variants {
+        text += &format!("  {}", variant.name);
+        if !variant.data.is_empty() {
+            let data = list(&variant.data, |d| format!("{} : {}", d.name, ty(&d.ty)));
+            text += &format!("({data})");
+        }
+        text += "\n";
+    }
+    text + "end"
 }
 
 /// Обе записи блока выглядят одинаково: ` {|a, b| ... }`. Лямбда вместо блока: ` &$f`.
@@ -915,18 +961,27 @@ fn reports_all_text_errors_but_first_parse_error() {
 #[test]
 fn names_what_it_cannot_do_yet() {
     let cases = [
-        ("enum Status\nend", "`enum`"),
+        ("enum Option(T)\n  none\nend", "`enum` с параметрами"),
+        ("enum A\n  def text : String\n  end\nend", "методы в `enum`"),
+        (
+            "case a\n  in [a, b] then 1\nend",
+            "разбирать массивы в ветке `in`",
+        ),
+        (
+            "case a\n  in (a, b) then 1\nend",
+            "разбирать кортежи в ветке `in`",
+        ),
+        ("case a\n  in 1..5 then 1\nend", "диапазоны в ветке `in`"),
+        (
+            "case a\n  in :ok | :error then 1\nend",
+            "несколько вариантов в одной ветке `in`",
+        ),
         ("struct Pair(T)\nend", "структуры с параметрами"),
         ("class IntStack < Stack(Int)\nend", "родителя с параметрами"),
         ("class Stack(T)\nend", "классы с параметрами"),
         ("class A\n  lazy total : Int = 5\nend", "`lazy`"),
         ("class A\n  private lazy total : Int = 5\nend", "`lazy`"),
         ("class A\n  include B\nend", "`include` внутри класса"),
-        ("class A\n  enum Status\n  end\nend", "`enum` внутри класса"),
-        (
-            "module A\n  enum Status\n  end\nend",
-            "`enum` внутри модуля",
-        ),
         ("module A\n  actor Account\n  end\nend", "`actor`"),
         (
             "module A\n  internal class Parser\n  end\nend",
@@ -940,10 +995,8 @@ fn names_what_it_cannot_do_yet() {
         ("v = {\"a\" => 1}", "`Hash`"),
         ("(1, 2)", "кортежи"),
         ("a, b = f", "присваивание нескольким переменным"),
-        ("case a\nend", "`case`"),
         ("sql\"x\"", "макрос `sql\"...\"`"),
         ("def f\n  1\nrescue A\nend", "`rescue`"),
-        ("def f(n : Int)\n  in 0 then 0\nend", "ветки `in`"),
         ("def f(n : Int)\n  requires n > 0\nend", "`requires`"),
         ("def f(a : borrow Int)\nend", "`borrow`"),
         ("f(move a)", "`move`"),
@@ -979,6 +1032,8 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "a { ".repeat(deep),
         "a do\n".repeat(deep),
         "->() { ".repeat(deep),
+        "case a\nin _\n".repeat(deep),
+        "case ".repeat(deep),
         "module A\n".repeat(1000),
         "class A\n".repeat(1000),
         "a(&->() do\n".repeat(deep),
@@ -1361,7 +1416,8 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "прямо в модуле могут быть только `def`, константы, классы, структуры и модули";
+    let only =
+        "прямо в модуле могут быть только `def`, константы, классы, структуры, `enum` и модули";
     let cases = [
         ("module shop\nend", "1:8 имя модуля пишем с большой буквы"),
         ("module\nend", "1:7 нужно: имя модуля"),
@@ -1647,7 +1703,302 @@ fn wrong_operators_in_def() {
     );
 }
 
-const EXAMPLES: [&str; 10] = [
+#[track_caller]
+fn check_errors(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        let message = error(source);
+        assert!(message.starts_with(expected), "{source}\n{message}");
+    }
+}
+
+/// Как `check_errors`, но это образец в `case`: он начинается в `2:6`.
+#[track_caller]
+fn pattern_errors(cases: &[(&str, &str)]) {
+    for (pattern, expected) in cases {
+        let message = error(&format!("case v\n  in {pattern} then 1\nend"));
+        assert!(message.starts_with(expected), "{pattern}\n{message}");
+    }
+}
+
+// `enum`
+
+#[test]
+fn enum_of_the_example() {
+    let body = parse(&example("enums")).unwrap();
+    assert_eq!(
+        expr(&body[0]),
+        "enum Payment\n  pending\n  paid(sum : Int)\n  failed(reason : String)\nend"
+    );
+}
+
+#[test]
+fn enum_in_other_bodies() {
+    check(
+        "module A\n  enum B\n    error\n    test\n    key\n  end\nend",
+        "module A\n  enum B\n    error\n    test\n    key\n  end\nend",
+    );
+    check(
+        "class A\n  enum B\n    ok\n  end\nend",
+        "class A\n  enum B\n    ok\n  end\nend",
+    );
+    check(
+        "struct A\n  enum B\n    ok(\n      a : Int,\n      b : Array(B)?,\n    )\n  end\nend",
+        "struct A\n  enum B\n    ok(a : Int, b : Array(B)?)\n  end\nend",
+    );
+}
+
+#[test]
+fn errors_in_enums() {
+    check_errors(&[
+        ("enum status\n  ok\nend", "1:6 имя `enum` пишем с большой"),
+        ("enum\n  ok\nend", "1:5 нужно: имя `enum`"),
+        (
+            "enum Status\n  Ok\nend",
+            "2:3 имя варианта пишем с маленькой",
+        ),
+        ("enum Status\n  Ok(a : Int)\nend", "2:3 имя варианта пишем"),
+        (
+            "enum Status\n  ok?\nend",
+            "2:3 у варианта в имени не бывает",
+        ),
+        (
+            "enum Shop::Status\n  ok\nend",
+            "1:10 в имени здесь нет `::`, пиши `enum Status` внутри `module Shop`",
+        ),
+        ("enum Status\nend", "1:1 в `enum Status` нужен хотя бы один"),
+        ("enum Status\n  ok\n  ok\nend", "3:3 вариант `ok` уже есть"),
+        (
+            "x = Payment::pending",
+            "1:14 вызывают через точку: `Payment.pending`",
+        ),
+        ("enum A\n  MAX = 5\nend", "2:3 здесь нужен вариант"),
+        ("enum A\n  private ok\nend", "2:3 здесь нужен вариант"),
+        ("enum A\n  ok error\nend", "2:3 здесь нужен вариант"),
+        ("if a\n  enum B\n    ok\n  end\nend", "2:3 `enum` внутри"),
+        ("def f\n  enum B\n    ok\n  end\nend", "2:3 `enum` внутри"),
+        ("x = enum B\n  ok\nend", "1:5 `enum` внутри"),
+        (
+            "case a\n  in 0\n    enum B\n      ok\n    end\nend",
+            "3:5 `enum` внутри",
+        ),
+        (
+            "case a\n  in 0\n    class B\n    end\nend",
+            "3:5 `class` внутри",
+        ),
+        (
+            "case a\n  in 0\n    module B\n    end\nend",
+            "3:5 `module` внутри",
+        ),
+        ("puts 1\nenum A\n  ok\n", "2:1 не хватает `end`"),
+        ("class A\n  private enum B\n  ok\nend\nend", "2:3 `private`"),
+        (
+            "enum A\n  paid(sum)\nend",
+            "2:8 нужен тип, например `sum : Int`",
+        ),
+        (
+            "enum A\n  ok()\nend",
+            "2:3 вариант без данных пишем без скобок: `ok`",
+        ),
+        (
+            "enum A\n  paid(sum : Int = 0)\nend",
+            "2:18 у данных варианта",
+        ),
+        (
+            "enum A\n  run(&block)\nend",
+            "2:7 в варианте нельзя хранить блок",
+        ),
+        (
+            "enum A\n  pair(a : Int, a : Int)\nend",
+            "2:17 `a` в этом варианте",
+        ),
+        (
+            "p = :paid(100)",
+            "1:5 вариант с данными пишем с именем `enum`, например `Payment.paid(100)`",
+        ),
+        ("p = :paid(1", "1:5 вариант с данными"),
+    ]);
+}
+
+// Ветки
+
+#[test]
+fn branches_of_the_example() {
+    let body = parse(&example("matching")).unwrap();
+    let ExprKind::Def(size) = &body[7].kind else {
+        panic!("{:?}", body[7]);
+    };
+    assert_eq!(size.name, "size");
+    assert_eq!(
+        show(&size.body),
+        "case params in 0 { <\"пусто\"> } \
+         in $x if ($x < 10) { left = (10 - $x); <\"мало, до десяти ещё \" #{$left}> } \
+         in _ { <\"много\"> }"
+    );
+}
+
+#[test]
+fn patterns() {
+    check(
+        "case v\n  in :dot(Shop::Point(x: -1, y:)) then y\nend",
+        "case v in :dot(Shop::Point(x: (-1), y: $y)) { $y }",
+    );
+    check(
+        "case v\n  in 1.5 then 1\n  in \"a\"\n  in true then 2\n  in nil then 3\n  in _ : A::B then 4\n  \
+         in d : Dog then d\nend",
+        "case v in 1.5 { 1 } in <\"a\"> {  } in true { 2 } in nil { 3 } in _ : A::B { 4 } \
+         in $d : Dog { $d }",
+    );
+    check(
+        "def f(a : Int, b : Int, &c : Int -> Int)\n  in _,\n    _ then 1\nend",
+        "def f(a : Int, b : Int, &c : fn(Int) -> [Int]) { case params in _, _ { 1 } }",
+    );
+    check(
+        "case v\n  in P(\n    x: 0,\n    y:\n  ) then y\nend",
+        "case v in P(x: 0, y: $y) { $y }",
+    );
+}
+
+#[test]
+fn case_is_a_value() {
+    check(
+        "text = case status\n  in :ok then 1\n  in :error then 2\nend\nputs text",
+        "text = case status in :ok { 1 } in :error { 2 }; puts($text)",
+    );
+    check(
+        "case v\n  in x then puts x if x > 0\nend",
+        "case v in $x { if ($x > 0) { puts($x) } }",
+    );
+    check(
+        "case v\n  in 0\n    case 1\n      in 1 then 2\n    end\n  in 3 then 4\nend",
+        "case v in 0 { case 1 in 1 { 2 } } in 3 { 4 }",
+    );
+}
+
+#[test]
+fn errors_in_patterns() {
+    pattern_errors(&[
+        ("then 5", "2:6 нужно: образец"),
+        (
+            "MAX",
+            "2:6 константу в ветке не пишем, сравни в условии: `in n if n == MAX`",
+        ),
+        ("\"a#{x}\"", "2:6 в строке после `in` не бывает `#{}`"),
+        (
+            "Payment.paid(sum)",
+            "2:6 в ветке имя `enum` не пишем: `:paid(sum)`",
+        ),
+        (
+            "Payment.pending",
+            "2:6 в ветке имя `enum` не пишем: `:pending`",
+        ),
+        (
+            ":pending()",
+            "2:14 вариант без данных пишем без скобок: `:pending`",
+        ),
+        ("Point()", "2:11 назови хотя бы одно поле"),
+        ("Point(0, 5)", "2:12 у полей нужны имена"),
+        ("Point(x: 0, x: 1)", "2:18 поле `x` в этой ветке уже есть"),
+        (":paid(sum: 5)", "2:12 данные варианта идут по порядку"),
+        (":pair(a, a)", "2:15 `a` в этой ветке уже есть"),
+        ("P(a:, b: a)", "2:15 `a` в этой ветке уже есть"),
+        ("d: Dog", "2:7 перед типом нужен пробел: `d : Dog`"),
+        ("d : 5", "2:10 нужно: имя класса"),
+        ("0, 1", "2:7 у `case` одно значение"),
+        ("ok?", "2:6 у переменной в имени"),
+        ("n + 1", "2:8 нужно: `then` или новая строка"),
+        ("f(1)", "2:7 нужно: `then` или новая строка"),
+        ("0 \"ноль\"", "2:8 нужно: `then` или новая строка"),
+    ]);
+    let deep = format!("case v\n  in {} then 1\nend", ":a(".repeat(100_000));
+    assert!(error(&deep).contains("слишком глубокая вложенность"));
+}
+
+#[test]
+fn errors_in_case() {
+    check_errors(&[
+        (
+            "case\n  in 0 then 1\nend",
+            "1:5 нужно: значение после `case`",
+        ),
+        (
+            "case a, b\n  in 0 then 1\nend",
+            "1:7 у `case` может быть только одно",
+        ),
+        ("case a\nend", "2:1 нужно: ветка `in`"),
+        ("case a\n  puts 1\nend", "2:3 нужно: ветка `in`"),
+        (
+            "case a\n  in 0 then 1\n  else 2\nend",
+            "3:3 `else` здесь нет, для остальных значений пиши `in _`",
+        ),
+        ("x = 1\ncase x\n  in 0 then 1\n", "2:1 не хватает `end`"),
+        ("x = 1\ncase x\n", "2:1 не хватает `end`"),
+    ]);
+}
+
+#[test]
+fn errors_in_branches_of_def() {
+    check_errors(&[
+        (
+            "def report(a : Int, b : Int)\n  in :ok then 1\nend",
+            "2:6 в ветке нужно по образцу на параметр: параметров 2, а образцов 1",
+        ),
+        (
+            "def f(a : Int, b : Int)\n  in a, a then 1\nend",
+            "2:9 `a` в этой",
+        ),
+        ("def f : Int\n  in _ then 1\nend", "2:3 параметров нет"),
+        (
+            "def f(&b : Int -> Int)\n  in _ then 1\nend",
+            "2:3 параметров нет",
+        ),
+        (
+            "def f(n : Int)\n  in 0 then 1\n  else 2\nend",
+            "3:3 `else` здесь нет",
+        ),
+    ]);
+    for (source, place) in [
+        ("def f(n : Int)\n  puts n\n  in 0 then 1\nend", "3:3"),
+        ("f = ->(n : Int) do\n  in 0 then 1\nend", "2:3"),
+        ("f = ->(n : Int) { in 0 then 1 }", "1:19"),
+        ("f(1) { |n| in 0 then 1 }", "1:12"),
+        ("if a\n  in 0 then 1\nend", "2:3"),
+        ("while a\n  in 0 then 1\nend", "2:3"),
+        ("in 0 then 1", "1:1"),
+    ] {
+        let message = error(source);
+        let expected = format!("{place} ветки `in` бывают в `case`");
+        assert!(message.starts_with(&expected), "{source}\n{message}");
+    }
+}
+
+#[test]
+fn names_of_a_branch_are_seen_only_inside() {
+    let message = "`sum` создана внутри ветки `in` и здесь не видна";
+    let source = "case p\n  in :paid(sum) then puts sum\nend\nputs sum";
+    assert!(error(source).starts_with(&format!("4:6 {message}")));
+    let source = "case p\n  in 0\n    sum = 1\n  in _ then sum\nend";
+    assert!(error(source).starts_with(&format!("4:13 {message}")));
+    check(
+        "def sum : Int\n  1\nend\ncase p\n  in sum then sum\nend\nsum",
+        "def sum() : Int { 1 }; case p in $sum { $sum }; sum",
+    );
+}
+
+#[test]
+fn name_of_a_field_in_a_branch() {
+    for pattern in ["name", "Point(name:)", ":failed(name)", "name : Dog"] {
+        for def in ["def f", "def self.f"] {
+            let source = format!(
+                "class A\n  name : Int\n  {def}(x : Int)\n    case x\n      in {pattern} then 1\n    end\n  end\nend"
+            );
+            let column = 10 + pattern.find("name").unwrap();
+            let expected = format!("5:{column} `name` это поле, назови переменную иначе");
+            assert_eq!(error(&source), expected);
+        }
+    }
+}
+
+const EXAMPLES: [&str; 12] = [
     "hello",
     "variables",
     "functions",
@@ -1658,6 +2009,8 @@ const EXAMPLES: [&str; 10] = [
     "classes",
     "inheritance",
     "modules",
+    "matching",
+    "enums",
 ];
 
 fn example(name: &str) -> String {

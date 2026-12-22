@@ -1,0 +1,34 @@
+enum Payment
+  pending
+  paid(sum : Int)
+  failed(reason : String)
+end
+def next_step(payment : Payment, total : Int) : String { case $payment in :pending { <"ждём оплату"> } in :paid($sum) if ($sum < $total) { <"не хватает " #{($total - $sum)}> } in :paid(_) { <"отправляем"> } in :failed($reason) { <"отказ: " #{$reason}> } }
+puts(next_step(:pending, 100))
+puts(next_step(Payment.paid(70), 100))
+puts(next_step(Payment.paid(100), 100))
+puts(next_step(Payment.failed(<"карта">), 100))
+waiting : Payment = :pending
+puts($waiting)
+puts(Payment.paid(100))
+puts(Payment.failed(<"карта">))
+puts(($waiting == :pending))
+puts((Payment.paid(100) == Payment.paid(100)))
+puts((Payment.paid(100) == Payment.paid(70)))
+struct Point
+  x : Int
+  y : Int
+end
+def place(point : Point) : String { case params in Point(x: 0, y: 0) { <"центр"> } in Point(x: 0, y: $y) { <"на оси, y = " #{$y}> } in _ { <"в стороне"> } }
+puts(place(Point.new(x: 0, y: 0)))
+puts(place(Point.new(x: 0, y: 5)))
+puts(place(Point.new(x: 3, y: 5)))
+class Animal
+  name : String
+end
+class Dog < Animal
+  tricks : Int = 0
+end
+def describe(animal : Animal) : String { case params in $d : Dog { <#{$d.name()} ", трюков: " #{$d.tricks()}> } in $a { $a.name() } }
+puts(describe(Dog.new(name: <"Рекс">, tricks: 3)))
+puts(describe(Animal.new(name: <"Улитка">)))
