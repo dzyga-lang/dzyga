@@ -1,0 +1,7 @@
+name = <"Дзиґа">
+spins = 3
+speed : Float = 1.5
+puts(<#{$name} ": " #{$spins} " оборота, скорость " #{$speed}>)
+$spins += 1
+puts(<"Теперь " #{$spins}>)
+puts(<"Удвоили: " #{($spins * 2)}>)

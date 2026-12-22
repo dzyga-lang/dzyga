@@ -1,0 +1,152 @@
+//! Дерево программы.
+
+use crate::{Op, Span};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+pub type Body = Vec<Expr>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExprKind {
+    Nil,
+    SelfRef,
+    Bool(bool),
+    Int(u64),
+    Float(f64),
+    Symbol(String),
+    Str(Vec<StrPiece>),
+    Array(Vec<Expr>),
+    /// Переменная или параметр: парсер видел, где она появилась.
+    Local(String),
+    /// Другое имя без скобок: поле или метод без аргументов.
+    Name(String),
+    Const(String),
+    /// `Http::Url`
+    Path {
+        scope: Box<Expr>,
+        name: String,
+    },
+    Call {
+        receiver: Option<Box<Expr>>,
+        /// `x?.y`
+        safe: bool,
+        name: String,
+        args: Vec<Arg>,
+    },
+    Index {
+        target: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    /// `!x` или `-x`
+    Unary {
+        op: Op,
+        value: Box<Expr>,
+    },
+    Binary {
+        op: Op,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Range {
+        start: Box<Expr>,
+        /// `None` у открытого диапазона: `1..`
+        end: Option<Box<Expr>>,
+        exclusive: bool,
+    },
+    Try(Box<Expr>),
+    /// `value rescue fallback`
+    Rescue {
+        value: Box<Expr>,
+        fallback: Box<Expr>,
+    },
+    Assign {
+        /// `Local`, `Name`, `Const`, `Index` или `Call` без аргументов.
+        /// `Name` это новая переменная или поле, парсер их не различает.
+        target: Box<Expr>,
+        ty: Option<Type>,
+        /// `Assign`, `PlusAssign` и другие.
+        op: Op,
+        value: Box<Expr>,
+    },
+    If {
+        /// Условие и тело: `if`, потом все `elsif`.
+        branches: Vec<(Expr, Body)>,
+        otherwise: Option<Body>,
+    },
+    While {
+        condition: Box<Expr>,
+        body: Body,
+    },
+    For {
+        name: String,
+        items: Box<Expr>,
+        body: Body,
+    },
+    Return(Option<Box<Expr>>),
+    Break,
+    Next,
+    Def(Box<Def>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StrPiece {
+    Text(String),
+    Value(Expr),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arg {
+    /// Есть у именованного: `greeting: "Привет"`
+    pub name: Option<String>,
+    pub value: Expr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Def {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub result: Option<Type>,
+    pub raises: Vec<Type>,
+    pub forall: Vec<String>,
+    pub body: Body,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub name: String,
+    /// `&block`
+    pub block: bool,
+    /// Обязателен в `strict`, это проверяют вместе с типами.
+    pub ty: Option<Type>,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Type {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypeKind {
+    Nil,
+    /// `Int`, `Array(T)`, `Http::Url`
+    Named {
+        path: Vec<String>,
+        args: Vec<Type>,
+    },
+    /// `T?`
+    Optional(Box<Type>),
+    Tuple(Vec<Type>),
+    /// `(Int, String) -> Bool`
+    Function {
+        params: Vec<Type>,
+        result: Box<Type>,
+        raises: Vec<Type>,
+    },
+}

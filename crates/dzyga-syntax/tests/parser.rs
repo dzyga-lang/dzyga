@@ -1,0 +1,635 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dzyga_syntax::ast::{Arg, Def, Expr, ExprKind, StrPiece, Type, TypeKind};
+use dzyga_syntax::{lex, parse};
+
+/// Дерево со всеми скобками. `$x` это переменная, `x` имя, которое парсер не нашёл.
+fn show(body: &[Expr]) -> String {
+    let lines: Vec<String> = body.iter().map(expr).collect();
+    lines.join("; ")
+}
+
+fn expr(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Nil => "nil".into(),
+        ExprKind::SelfRef => "self".into(),
+        ExprKind::Bool(value) => value.to_string(),
+        ExprKind::Int(value) => value.to_string(),
+        ExprKind::Float(value) => format!("{value:?}"),
+        ExprKind::Symbol(name) => format!(":{name}"),
+        ExprKind::Str(pieces) => {
+            let pieces: Vec<String> = pieces
+                .iter()
+                .map(|piece| match piece {
+                    StrPiece::Text(text) => format!("{text:?}"),
+                    StrPiece::Value(value) => format!("#{{{}}}", expr(value)),
+                })
+                .collect();
+            format!("<{}>", pieces.join(" "))
+        }
+        ExprKind::Array(items) => format!("[{}]", list(items, expr)),
+        ExprKind::Local(name) => format!("${name}"),
+        ExprKind::Name(name) | ExprKind::Const(name) => name.clone(),
+        ExprKind::Path { scope, name } => format!("{}::{name}", expr(scope)),
+        ExprKind::Call {
+            receiver,
+            safe,
+            name,
+            args,
+        } => {
+            let dot = if *safe { "?." } else { "." };
+            let receiver = receiver
+                .as_ref()
+                .map_or(String::new(), |r| format!("{}{dot}", expr(r)));
+            format!("{receiver}{name}({})", list(args, arg))
+        }
+        ExprKind::Index { target, args } => format!("{}[{}]", expr(target), list(args, expr)),
+        ExprKind::Unary { op, value } => format!("({}{})", op.text(), expr(value)),
+        ExprKind::Binary { op, left, right } => {
+            format!("({} {} {})", expr(left), op.text(), expr(right))
+        }
+        ExprKind::Range {
+            start,
+            end,
+            exclusive,
+        } => {
+            let dots = if *exclusive { "..." } else { ".." };
+            let end = end.as_ref().map_or(String::new(), |e| expr(e));
+            format!("({}{dots}{end})", expr(start))
+        }
+        ExprKind::Try(value) => format!("(try {})", expr(value)),
+        ExprKind::Rescue { value, fallback } => {
+            format!("({} rescue {})", expr(value), expr(fallback))
+        }
+        ExprKind::Assign {
+            target,
+            ty: declared,
+            op,
+            value,
+        } => {
+            let declared = declared
+                .as_ref()
+                .map_or(String::new(), |t| format!(" : {}", ty(t)));
+            format!("{}{declared} {} {}", expr(target), op.text(), expr(value))
+        }
+        ExprKind::If {
+            branches,
+            otherwise,
+        } => {
+            let mut parts: Vec<String> = branches
+                .iter()
+                .map(|(condition, body)| format!("{} {{ {} }}", expr(condition), show(body)))
+                .collect();
+            if let Some(body) = otherwise {
+                parts.push(format!("else {{ {} }}", show(body)));
+            }
+            format!("if {}", parts.join(" "))
+        }
+        ExprKind::While { condition, body } => {
+            format!("while {} {{ {} }}", expr(condition), show(body))
+        }
+        ExprKind::For { name, items, body } => {
+            format!("for {name} in {} {{ {} }}", expr(items), show(body))
+        }
+        ExprKind::Return(None) => "return".into(),
+        ExprKind::Return(Some(value)) => format!("return {}", expr(value)),
+        ExprKind::Break => "break".into(),
+        ExprKind::Next => "next".into(),
+        ExprKind::Def(def) => show_def(def),
+    }
+}
+
+fn show_def(def: &Def) -> String {
+    let params = list(&def.params, |p| {
+        let mut text = if p.block { "&" } else { "" }.to_string() + &p.name;
+        if let Some(t) = &p.ty {
+            text += &format!(" : {}", ty(t));
+        }
+        if let Some(value) = &p.default {
+            text += &format!(" = {}", expr(value));
+        }
+        text
+    });
+    let mut head = format!("def {}({params})", def.name);
+    if let Some(result) = &def.result {
+        head += &format!(" : {}", ty(result));
+    }
+    if !def.raises.is_empty() {
+        head += &format!(" raises {}", list(&def.raises, ty));
+    }
+    if !def.forall.is_empty() {
+        head += &format!(" forall {}", def.forall.join(", "));
+    }
+    format!("{head} {{ {} }}", show(&def.body))
+}
+
+fn arg(arg: &Arg) -> String {
+    let name = arg
+        .name
+        .as_ref()
+        .map_or(String::new(), |n| format!("{n}: "));
+    name + &expr(&arg.value)
+}
+
+fn ty(t: &Type) -> String {
+    match &t.kind {
+        TypeKind::Nil => "nil".into(),
+        TypeKind::Named { path, args } if args.is_empty() => path.join("::"),
+        TypeKind::Named { path, args } => format!("{}({})", path.join("::"), list(args, ty)),
+        TypeKind::Optional(inner) => format!("{}?", ty(inner)),
+        TypeKind::Tuple(items) => format!("tuple({})", list(items, ty)),
+        TypeKind::Function {
+            params,
+            result,
+            raises,
+        } => {
+            let raises = if raises.is_empty() {
+                String::new()
+            } else {
+                format!(" raises {}", list(raises, ty))
+            };
+            format!("fn({}) -> [{}{raises}]", list(params, ty), ty(result))
+        }
+    }
+}
+
+fn list<T>(items: &[T], show: impl Fn(&T) -> String) -> String {
+    let items: Vec<String> = items.iter().map(show).collect();
+    items.join(", ")
+}
+
+#[track_caller]
+fn check(source: &str, expected: &str) {
+    match parse(source) {
+        Ok(body) => assert_eq!(show(&body), expected, "{source}"),
+        Err(errors) => panic!("{}", errors[0].render("test", source)),
+    }
+}
+
+/// Как `check`, но `x`, `y` и `items` уже переменные.
+#[track_caller]
+fn check_locals(source: &str, expected: &str) {
+    check(
+        &format!("x = 1\ny = 2\nitems = 3\n{source}"),
+        &format!("x = 1; y = 2; items = 3; {expected}"),
+    );
+}
+
+/// Первая ошибка: `строка:столбец сообщение`.
+#[track_caller]
+fn error(source: &str) -> String {
+    let errors = parse(source).expect_err(source);
+    let (line, col) = errors[0].line_col(source);
+    format!("{line}:{col} {}", errors[0].message)
+}
+
+#[test]
+fn neighbour_levels_of_precedence() {
+    check("-a.b", "(-a.b())");
+    check("!a.b(1)", "(!a.b(1))");
+    check("-a * -b", "((-a) * (-b))");
+    check("a + b * c", "(a + (b * c))");
+    check("a * b + c", "((a * b) + c)");
+    check("a -% b *% c", "(a -% (b *% c))");
+    check("a << b + c", "(a << (b + c))");
+    check("a ?? b << c", "(a ?? (b << c))");
+    check("a < b ?? c", "(a < (b ?? c))");
+    check("a ?? b < c", "((a ?? b) < c)");
+    check("a == b < c", "(a == (b < c))");
+    check("a < b == c", "((a < b) == c)");
+    check("a && b == c", "(a && (b == c))");
+    check("a || b && c", "(a || (b && c))");
+    check("a && b || c", "((a && b) || c)");
+    check("a..b || c", "(a..(b || c))");
+    check("try a..b", "(try (a..b))");
+    check("try a rescue b", "((try a) rescue b)");
+    check("v = try a rescue b", "v = ((try a) rescue b)");
+    check("a.v = b if c", "if c { a.v() = b }");
+}
+
+#[test]
+fn same_level_goes_left_to_right() {
+    check("a - b - c", "((a - b) - c)");
+    check("a / b * c % d", "(((a / b) * c) % d)");
+    check("a ?? b ?? c", "((a ?? b) ?? c)");
+    check("(a - b) * c", "((a - b) * c)");
+    check("a - (b - c)", "(a - (b - c))");
+}
+
+#[test]
+fn comparisons_and_ranges_do_not_chain() {
+    let message = "два сравнения подряд писать нельзя, соедини их через `&&`";
+    assert_eq!(error("a < b < c"), format!("1:7 {message}"));
+    assert_eq!(error("a == b != c"), format!("1:8 {message}"));
+    assert_eq!(error("a..b..c"), "1:5 два диапазона подряд писать нельзя");
+}
+
+#[test]
+fn try_in_the_middle_needs_parens() {
+    check("a + (try b)", "(a + (try b))");
+    check("puts try f(1)", "puts((try f(1)))");
+    check("try f 1", "(try f(1))");
+    assert!(error("a + try b").contains("берём в скобки"));
+}
+
+#[test]
+fn sign_after_name_and_space() {
+    check_locals("x -1", "($x - 1)");
+    check_locals("x - 1", "($x - 1)");
+    check_locals("x-1", "($x - 1)");
+    check("foo - 1", "(foo - 1)");
+    check("foo-1", "(foo - 1)");
+    check_locals("items [1]", "$items[1]");
+    check("foo [1]", "foo([1])");
+    check("foo[1]", "foo[1]");
+    check("foo (1) * 2", "foo((1 * 2))");
+    check("foo(1) * 2", "(foo(1) * 2)");
+    check("foo *x", "(foo * x)");
+    check("foo :x", "foo(:x)");
+    check("foo : Int = 1", "foo : Int = 1");
+    check("foo !x", "foo((!x))");
+    check("x?.y", "x?.y()");
+    check("x.blank?().to_s", "x.blank?().to_s()");
+    check("a.b [1]", "a.b([1])");
+    check("a.b[1]", "a.b()[1]");
+    check("(foo) -1", "(foo - 1)");
+}
+
+#[test]
+fn unclear_minus() {
+    assert_eq!(
+        error("foo -1"),
+        "1:5 непонятный минус, напиши `foo - 1` или `foo(-1)`"
+    );
+    assert_eq!(
+        error("a.b -x"),
+        "1:5 непонятный минус, напиши `a.b - x` или `a.b(-x)`"
+    );
+}
+
+#[test]
+fn variable_is_known_only_after_assignment() {
+    check("x = x\nx = x", "x = x; $x = $x");
+    // `+=` переменную не создаёт: это может быть поле.
+    check("n += 1\nn", "n += 1; n");
+    // Снаружи переменная из тела не видна.
+    assert!(error("if a\n  v = 1\n  v\nend\nv").starts_with("5:1"));
+    assert!(error("for n in 1..2\n  n\nend\nn").starts_with("4:1"));
+    // `def` не видит переменные верхнего уровня, а они его параметры.
+    check(
+        "x = 1\ndef f(a : Int)\n  x\n  a\nend\nx\na",
+        "x = 1; def f(a : Int) { x; $a }; $x; a",
+    );
+}
+
+#[test]
+fn variable_lives_until_end() {
+    assert_eq!(
+        error("if a\n  v = 1\nend\nputs v"),
+        "4:6 `v` создана внутри `if` и здесь не видна. Напиши `v = if ...` или создай её до `if`"
+    );
+    assert_eq!(
+        error("while a\n  v = 1\nend\nputs \"#{v}\""),
+        "4:9 `v` создана внутри `while` и здесь не видна. Создай её до `while`"
+    );
+    assert!(error("if a\n  v = 1\nelse\n  v\nend").starts_with("4:3"));
+    assert!(error("if a\n  v = 1\nend\nv += 1").starts_with("4:1"));
+    // Новая переменная с тем же именем, вызов с аргументом и своя функция.
+    check("if a\n  v = 1\nend\nv = 2\nv", "if a { v = 1 }; v = 2; $v");
+    check("if a\n  v = 1\nend\nv 2", "if a { v = 1 }; v(2)");
+    check(
+        "if a\n  v = 1\nend\nv\ndef v\nend",
+        "if a { v = 1 }; v; def v() {  }",
+    );
+    // Переменная, созданная до `if`, внутри меняется.
+    check("v = 1\nif a\n  v = 2\nend\nv", "v = 1; if a { $v = 2 }; $v");
+}
+
+#[test]
+fn new_variable_with_trailing_if() {
+    assert_eq!(
+        error("v = 1 if a"),
+        "1:1 `v` больше нигде не видна, напиши `v = if ... then ... end`"
+    );
+    check(
+        "v = 1\nv = try a rescue b if c",
+        "v = 1; if c { $v = ((try a) rescue b) }",
+    );
+    check("v = 1\nv = 2 if a", "v = 1; if a { $v = 2 }");
+    check("v += 1 if a", "if a { v += 1 }");
+}
+
+#[test]
+fn minus_next_to_number_is_part_of_it() {
+    check("-2.abs", "(-2).abs()");
+    check("-1.5.round", "(-1.5).round()");
+    check("a * -2.abs", "(a * (-2).abs())");
+    check("-a.abs", "(-a.abs())");
+    check("a - 2.abs", "(a - 2.abs())");
+    check("-1..5", "((-1)..5)");
+}
+
+#[test]
+fn comma_before_closing_bracket() {
+    check("f(\n  1,\n  2,\n)", "f(1, 2)");
+    check("[\n  1,\n]", "[1]");
+    check(
+        "def f(\n  a : Hash(\n    Int,\n    Int,\n  ),\n)\nend",
+        "def f(a : Hash(Int, Int)) {  }",
+    );
+    for bad in ["f(1,)", "[1,]", "f(,)", "f(\n,\n)"] {
+        assert!(error(bad).contains("не ждали здесь"), "{bad}");
+    }
+}
+
+#[test]
+fn calls() {
+    check("puts 1, 2", "puts(1, 2)");
+    check("f(1, b: 2, if: 3)", "f(1, b: 2, if: 3)");
+    check("f name: 1", "f(name: 1)");
+    check("x = 1\nf(x:, y:)", "x = 1; f(x: $x, y: y)");
+    check("a.b(1).c 2", "a.b(1).c(2)");
+    check("v = add 1, 2", "v = add(1, 2)");
+    check("Http::Url.new(1)", "Http::Url.new(1)");
+    check("f(\n  1,\n  2\n)", "f(1, 2)");
+    check("puts a if b", "if b { puts(a) }");
+    check("puts f(1) rescue 2", "(puts(f(1)) rescue 2)");
+    assert_eq!(error("puts add 2, 3"), "1:6 здесь нужны скобки: `add(...)`");
+    assert!(error("f(a: 1, 2)").contains("после именованного нельзя"));
+    assert!(error("f(a: 1, a: 2)").contains("уже есть"));
+    assert!(error("f(1,)").contains("не ждали здесь: `)`"));
+}
+
+#[test]
+fn lines() {
+    check("a +\n  b", "(a + b)");
+    check("v =\n  1", "v = 1");
+    check("a\n  # пояснение\n  .b\n  ?.c", "a.b()?.c()");
+    check("a # раз\n- b", "a; (-b)");
+    check("[1,\n 2]", "[1, 2]");
+    check("v = 1..\nb", "v = (1..); b");
+    check("", "");
+    check("\n\n# пусто\n", "");
+    assert!(error("a b c d e)").contains("скобки"));
+    assert_eq!(error("1 2"), "1:3 не ждали здесь: `2`");
+}
+
+#[test]
+fn open_ranges() {
+    check_locals("items[2..]", "$items[(2..)]");
+    check("for n in 1..\n  n\nend", "for n in (1..) { $n }");
+    check("1...5", "(1...5)");
+}
+
+#[test]
+fn assignments() {
+    check("a.b = 1", "a.b() = 1");
+    check("a[1] += 2", "a[1] += 2");
+    check("self.name ??= 1", "self.name() ??= 1");
+    check("MAX = 5", "MAX = 5");
+    assert_eq!(error("a = b = 0"), "1:7 не ждали здесь: `=`");
+    assert!(error("f(x = 1)").starts_with("1:5"));
+    assert!(error("MAX += 5").contains("менять нельзя"));
+    for bad in [
+        "1 = 2",
+        "a() = 1",
+        "a.b() = 1",
+        "a?.b = 1",
+        "a + b = 1",
+        "a? = 1",
+        "(a) = 1",
+    ] {
+        assert!(error(bad).contains("сюда нельзя присвоить"), "{bad}");
+    }
+    assert!(error("x: Int = 1").contains("нужен пробел"));
+    assert!(error("x : Int").contains("значение переменной"));
+}
+
+#[test]
+fn conditions_and_loops() {
+    check(
+        "if a then 1 elsif b then 2 else 3 end",
+        "if a { 1 } b { 2 } else { 3 }",
+    );
+    check("if a\nelse\nend", "if a {  } else {  }");
+    check(
+        "v = if a then 1 else 2 end + 3",
+        "v = (if a { 1 } else { 2 } + 3)",
+    );
+    check(
+        "while true\n  next if a\n  break\nend",
+        "while true { if a { next }; break }",
+    );
+    assert_eq!(error("break"), "1:1 `break` вне цикла");
+    assert_eq!(error("x = 1\nif a\n  b"), "2:1 не хватает `end` для `if`");
+    assert!(error("while a do\nend").contains("новая строка"));
+    assert!(error("end").contains("не ждали здесь: `end`"));
+}
+
+#[test]
+fn defs() {
+    check("def f\nend", "def f() {  }");
+    check("def end(a : Int)\nend", "def end(a : Int) {  }");
+    check(
+        "def f(a : T, b : Int = 1 + 2) : T? raises NotFound, Timeout forall T\n  return if a\nend",
+        "def f(a : T, b : Int = (1 + 2)) : T? raises NotFound, Timeout forall T { if $a { return } }",
+    );
+    check(
+        "def f(\n  a : Int,\n  b : Int\n)\nend",
+        "def f(a : Int, b : Int) {  }",
+    );
+    assert!(error("def f\n  def g\n  end\nend").contains("внутри другого кода"));
+    assert!(error("if a\n  def g\n  end\nend").contains("внутри другого кода"));
+    assert!(error("def f(a : Int, a : Int)\nend").contains("уже есть"));
+    assert!(error("def f(&a : Int -> Int, b : Int)\nend").contains("последним"));
+}
+
+#[test]
+fn types() {
+    let cases = [
+        ("Array(Int)?", "Array(Int)?"),
+        ("Hash(String, Http::Url)", "Hash(String, Http::Url)"),
+        ("(Int, String)", "tuple(Int, String)"),
+        ("Int -> nil", "fn(Int) -> [nil]"),
+        ("() -> Int", "fn() -> [Int]"),
+        ("(Int, String) -> Bool", "fn(Int, String) -> [Bool]"),
+        (
+            "((Int, String)) -> Bool",
+            "fn(tuple(Int, String)) -> [Bool]",
+        ),
+        ("(Int -> Int)?", "fn(Int) -> [Int]?"),
+        ("Int -> User raises A, B", "fn(Int) -> [User raises A, B]"),
+    ];
+    for (source, expected) in cases {
+        check(
+            &format!("def f(a : {source}, b : Int)\nend"),
+            &format!("def f(a : {expected}, b : Int) {{  }}"),
+        );
+    }
+    check(
+        "def f : (Int -> User raises A) raises B\nend",
+        "def f() : fn(Int) -> [User raises A] raises B {  }",
+    );
+    check(
+        "def f(\n  a : Int -> User raises A,\n  b : Int\n)\nend",
+        "def f(a : fn(Int) -> [User raises A], b : Int) {  }",
+    );
+    check("def f raises A,\n  B\nend", "def f() raises A, B {  }");
+    check(
+        "h : Int -> User raises A = g",
+        "h : fn(Int) -> [User raises A] = g",
+    );
+    assert_eq!(
+        error("def f : Int -> User raises A\nend"),
+        "1:9 тип лямбды берём в скобки: `(Int -> User)`"
+    );
+}
+
+#[test]
+fn strings_see_the_same_variables() {
+    check(
+        r##"x = 1; "#{x}""##.replace("; ", "\n").as_str(),
+        "x = 1; <#{$x}>",
+    );
+    check(r##""a#{f 1}b""##, r##"<"a" #{f(1)} "b">"##);
+    check("\"\"\"\n#{a +\n b}\"\"\"", "<#{(a + b)}>");
+    assert!(error(r##""#{}""##).contains("нужно выражение"));
+    assert_eq!(error(r##""a #{1 2}""##), "1:8 не ждали здесь: `2`");
+}
+
+#[test]
+fn minus_inside_interpolation() {
+    check(
+        r##"x = 1
+"#{x -1}""##,
+        "x = 1; <#{($x - 1)}>",
+    );
+    assert!(error(r##""#{x -1}""##).starts_with("1:6 непонятный минус"));
+}
+
+#[test]
+fn errors_point_to_the_right_place() {
+    let cases = [
+        ("greet(name: \"Аня\", \"Привет\")", "1:20 обычный аргумент"),
+        ("x: Int = 1", "1:2 перед типом нужен пробел: `x : Int`"),
+        ("f(1, 2,)", "1:8 не ждали здесь: `)`"),
+        ("def f\n  def g\n  end\nend", "2:3 `def` внутри"),
+        ("if a\n  def g\n  end\nend", "2:3 `def` внутри"),
+        ("def f(a : Int, a : Int)\nend", "1:16 параметр `a` уже есть"),
+        ("next", "1:1 `next` вне цикла"),
+        ("for n in 1..2 do\nend", "1:15 нужно: новая строка"),
+        ("1 = 2", "1:1 сюда нельзя присвоить"),
+        ("a + try b", "1:5 `try` посередине"),
+    ];
+    for (source, expected) in cases {
+        let message = error(source);
+        assert!(message.starts_with(expected), "{message}");
+    }
+}
+
+#[test]
+fn reports_all_text_errors_but_first_parse_error() {
+    assert_eq!(parse("a ; b ` c").unwrap_err().len(), 2);
+    assert_eq!(parse("1 2\n3 4").unwrap_err().len(), 1);
+}
+
+#[test]
+fn names_what_it_cannot_do_yet() {
+    let cases = [
+        ("class A\nend", "`class`"),
+        ("actor Account\nend", "`actor`"),
+        ("private def f\nend", "`private`"),
+        ("test \"x\" do\nend", "`test`"),
+        ("a.each do |n|\nend", "блоки"),
+        ("a.map { |n| n }", "блоки"),
+        ("a.map(&:name)", "блоки"),
+        ("->(x : Int) { x }", "лямбды"),
+        ("v = {\"a\" => 1}", "`Hash`"),
+        ("(1, 2)", "кортежи"),
+        ("a, b = f", "присваивание нескольким переменным"),
+        ("case a\nend", "`case`"),
+        ("sql\"x\"", "макрос `sql\"...\"`"),
+        ("def f\n  1\nrescue A\nend", "`rescue`"),
+        ("def f(n : Int)\n  in 0 then 0\nend", "ветки `in`"),
+        ("def f(n : Int)\n  requires n > 0\nend", "`requires`"),
+        ("def f(a : borrow Int)\nend", "`borrow`"),
+        ("f(move a)", "`move`"),
+        ("internal class A\nend", "`internal`"),
+        ("Stack(Int).new", "тип с параметрами в выражении"),
+    ];
+    for (source, what) in cases {
+        let message = error(source);
+        assert!(
+            message.ends_with(&format!("пока не умею {what}")),
+            "{message}"
+        );
+    }
+    // Те же слова как обычные имена.
+    check("test = 1\ntest + 1", "test = 1; ($test + 1)");
+    check(
+        "test = 1\ntest - 1\ntest [0]",
+        "test = 1; ($test - 1); $test[0]",
+    );
+    check("error(1)", "error(1)");
+}
+
+#[test]
+fn too_deep_or_long_is_an_error_not_a_crash() {
+    let deep = 100_000;
+    for source in [
+        "(".repeat(deep),
+        "-".repeat(deep),
+        "[".repeat(deep),
+        "try ".repeat(deep),
+        "if a\n".repeat(deep),
+        format!("def f(a : {}", "(".repeat(deep)),
+    ] {
+        assert!(error(&source).contains("слишком глубокая вложенность"));
+    }
+    assert!(error(&format!("1{}", " + 1".repeat(deep))).contains("слишком длинное"));
+    assert!(error(&format!("a{}", ".b".repeat(deep))).contains("слишком длинное"));
+}
+
+const STAGE_1A: [&str; 4] = ["hello", "variables", "functions", "control_flow"];
+
+fn example(name: &str) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    fs::read_to_string(dir.join(format!("{name}.dzg"))).unwrap()
+}
+
+/// Дерево лежит рядом в `trees`. Обновить: `UPDATE_TREES=1 cargo test`.
+#[test]
+fn trees_of_examples() {
+    for name in STAGE_1A {
+        let source = example(name);
+        let body = parse(&source).unwrap_or_else(|e| panic!("{}", e[0].render(name, &source)));
+        let tree: String = body.iter().map(|e| expr(e) + "\n").collect();
+        let path: PathBuf = [
+            env!("CARGO_MANIFEST_DIR"),
+            "tests/trees",
+            &format!("{name}.txt"),
+        ]
+        .iter()
+        .collect();
+        if std::env::var_os("UPDATE_TREES").is_some() {
+            fs::write(&path, &tree).unwrap();
+        }
+        assert_eq!(tree, fs::read_to_string(&path).unwrap(), "{name}");
+    }
+}
+
+/// Программа, оборванная в любом месте, даёт дерево или ошибку, но не падение.
+#[test]
+fn cut_examples_do_not_crash() {
+    for name in STAGE_1A {
+        let source = example(name);
+        for token in lex(&source).tokens {
+            for cut in [&source[..token.span.start], &source[token.span.start..]] {
+                if let Err(errors) = parse(cut) {
+                    errors[0].render(name, cut);
+                }
+            }
+        }
+    }
+}

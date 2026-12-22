@@ -1,0 +1,9 @@
+def fizz(n : Int) : String { if (($n % 15) == 0) { <"FizzBuzz"> } (($n % 3) == 0) { <"Fizz"> } (($n % 5) == 0) { <"Buzz"> } else { $n.to_s() } }
+for n in (1..5) { puts(fizz($n)) }
+puts(fizz(15))
+left = 10
+steps = 0
+while ($left > 1) { $left -= 3; $steps += 1 }
+puts(<"Шагов: " #{$steps} ", осталось: " #{$left}>)
+size = if ($steps > 2) { <"много"> } else { <"мало"> }
+puts($size)

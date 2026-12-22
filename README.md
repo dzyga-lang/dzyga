@@ -16,4 +16,5 @@ cargo test
 ## Что где лежит
 
 - `crates/dzyga`: команда `dzyga`
+- `crates/dzyga-syntax`: разбор текста программ: лексер и парсер этапа 1а
 - `examples`: программы на Dzyga с ожидаемым выводом
