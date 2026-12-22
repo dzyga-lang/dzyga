@@ -1,0 +1,25 @@
+# Тип массива выводится: Array(Int).
+numbers = [5, 2, 8, 1]
+
+puts numbers.map { |n| n * 10 }.sum
+puts numbers.select { |n| n > 1 }.size
+
+numbers.sort.each do |n|
+  puts n
+end
+
+# Своя функция с блоком. Int -> Int это тип блока.
+def repeat(times : Int, start : Int, &block : Int -> Int) : Int
+  value = start
+  for _ in 1..times
+    value = block.call(value)
+  end
+  value
+end
+
+puts repeat(3, 1) { |x| x * 2 }
+
+# Блок видит переменные снаружи и может их менять.
+total = 0
+numbers.each { |n| total += n }
+puts total

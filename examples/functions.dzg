@@ -1,0 +1,20 @@
+# Типы аргументов и результата обязательны.
+# Результат функции это её последнее выражение.
+def add(a : Int, b : Int) : Int
+  a + b
+end
+
+# Функция ничего не возвращает: тип результата не пишем.
+def greet(name : String, greeting : String = "Привет")
+  puts "#{greeting}, #{name}!"
+end
+
+def factorial(n : Int) : Int
+  return 1 if n <= 1
+  n * factorial(n - 1)
+end
+
+puts add(2, 3)
+greet("Аня")
+greet("Борис", greeting: "Здравствуй")
+puts factorial(10)

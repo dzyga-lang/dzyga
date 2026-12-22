@@ -1,0 +1,29 @@
+def fizz(n : Int) : String
+  if n % 15 == 0
+    "FizzBuzz"
+  elsif n % 3 == 0
+    "Fizz"
+  elsif n % 5 == 0
+    "Buzz"
+  else
+    n.to_s
+  end
+end
+
+# 1..5 включает 5, 1...5 не включает.
+for n in 1..5
+  puts fizz(n)
+end
+puts fizz(15)
+
+left = 10
+steps = 0
+while left > 1
+  left -= 3
+  steps += 1
+end
+puts "Шагов: #{steps}, осталось: #{left}"
+
+# if возвращает значение.
+size = if steps > 2 then "много" else "мало" end
+puts size

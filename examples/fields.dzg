@@ -1,0 +1,48 @@
+class User
+  name : String                    # читать можно всем, менять только внутри
+  email : String                   # свои геттер и сеттер ниже
+  writable theme : String = "light"
+  private password : String = ""
+
+  # email без self это само поле.
+  def email : String
+    email.downcase
+  end
+
+  def email=(value : String)
+    email = value.strip
+  end
+
+  # Только запись: прочитать пароль снаружи нельзя.
+  def password=(value : String)
+    password = value
+  end
+
+  def password?(value : String) : Bool
+    password == value
+  end
+
+  # Параметр называется как поле, поэтому поле пишем через self.
+  def rename(name : String)
+    self.name = name
+  end
+end
+
+# new пишет email через сеттер: пробелы убраны.
+user = User.new(name: "Аня", email: "  Anya@Example.com ")
+puts user.name
+puts "[#{user.email}]"
+
+user.theme = "dark"
+puts user.theme
+
+user.rename("Анна")
+puts user.name
+
+user.password = "секрет"
+puts user.password?("секрет")
+puts user.password?("другой")
+
+# Не соберётся:
+# user.name = "Оля"    поле не writable
+# puts user.password   поле private

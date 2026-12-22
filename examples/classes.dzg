@@ -1,0 +1,39 @@
+# Типы полей обязательны. new с именованными аргументами создаётся сам.
+class Counter
+  name : String
+  count : Int = 0
+
+  # Поля доступны без @.
+  def increment(by : Int = 1)
+    count += by
+  end
+
+  def to_s : String
+    "#{name}: #{count}"
+  end
+end
+
+struct Point
+  x : Int
+  y : Int
+
+  def +(other : Point) : Point
+    Point.new(x: x + other.x, y: y + other.y)
+  end
+end
+
+# class передаётся по ссылке: это один и тот же счётчик.
+clicks = Counter.new(name: "Клики")
+same = clicks
+same.increment
+same.increment(by: 4)
+puts clicks
+
+# struct копируется: start не меняется.
+start = Point.new(x: 1, y: 2)
+moved = start
+moved.x = 10
+puts "#{start.x}, #{moved.x}"
+
+sum = start + moved
+puts "#{sum.x}, #{sum.y}"
