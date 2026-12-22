@@ -1,0 +1,40 @@
+class Animal
+  name : String
+
+  def voice : String
+    "..."
+  end
+
+  def to_s : String
+    "#{name}: #{voice}"
+  end
+end
+
+# new принимает поля родителя и свои.
+class Dog < Animal
+  tricks : Int = 0
+
+  def voice : String
+    "гав"
+  end
+
+  # super вызывает метод родителя с теми же аргументами.
+  def to_s : String
+    "#{super}, трюков: #{tricks}"
+  end
+end
+
+class Puppy < Dog
+  def voice : String
+    "#{super}-#{super}"
+  end
+end
+
+# Наследника можно передать туда, где ждут родителя.
+def introduce(animal : Animal)
+  puts animal
+end
+
+introduce(Animal.new(name: "Улитка"))
+introduce(Dog.new(name: "Рекс", tricks: 3))
+introduce(Puppy.new(name: "Бим"))

@@ -9,10 +9,11 @@ numbers.sort.each do |n|
 end
 
 # Своя функция с блоком. Int -> Int это тип блока.
+# try нужен всегда: блок может бросить ошибку.
 def repeat(times : Int, start : Int, &block : Int -> Int) : Int
   value = start
   for _ in 1..times
-    value = block.call(value)
+    value = try block.call(value)
   end
   value
 end

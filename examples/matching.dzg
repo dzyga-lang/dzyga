@@ -1,0 +1,49 @@
+enum Status
+  ok
+  error
+end
+
+# Ветки проверяются сверху вниз. _ подходит всегда, имя забирает значение.
+def report(status : Status, text : String)
+  in :ok, _          then puts "готово"
+  in :error, "сеть"  then puts "нет связи"
+  in :error, message then puts "ошибка: #{message}"
+end
+
+report(:ok, "")
+report(:error, "сеть")
+report(:error, "диск")
+
+# Ветка возвращает своё последнее выражение.
+def fib(n : Int) : Int
+  in 0 then 0
+  in 1 then 1
+  in _ then fib(n - 1) + fib(n - 2)
+end
+
+puts fib(10)
+
+# После if идёт дополнительное условие. Длинную ветку пишем с новой строки.
+def size(n : Int) : String
+  in 0 then "пусто"
+  in x if x < 10
+    left = 10 - x
+    "мало, до десяти ещё #{left}"
+  in _ then "много"
+end
+
+puts size(0)
+puts size(7)
+puts size(25)
+
+# case выбирает ветку внутри метода и тоже возвращает значение.
+def label(status : Status) : String
+  text = case status
+    in :ok    then "зелёный"
+    in :error then "красный"
+  end
+  "Цвет: #{text}"
+end
+
+puts label(:ok)
+puts label(:error)
