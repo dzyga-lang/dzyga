@@ -1,0 +1,12 @@
+[package]
+name = "dzyga-interp"
+description = "Интерпретатор Dzyga"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dzyga-ir = { path = "../dzyga-ir" }
+dzyga-syntax = { path = "../dzyga-syntax" }

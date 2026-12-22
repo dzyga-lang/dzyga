@@ -1,0 +1,602 @@
+use dzyga_ir::lower;
+use dzyga_syntax::{Error, parse};
+
+/// Текстовый IR программы.
+fn ir(source: &str) -> String {
+    let lowered = lower(&parse(source).unwrap());
+    lowered.program.unwrap().to_string()
+}
+
+/// Ошибки: код, на который указывает каждая, и её текст.
+fn errors(source: &str) -> Vec<(&str, String)> {
+    describe(
+        source,
+        lower(&parse(source).unwrap()).program.err().unwrap(),
+    )
+}
+
+fn describe(source: &str, errors: Vec<Error>) -> Vec<(&str, String)> {
+    errors
+        .into_iter()
+        .map(|e| (&source[e.span.start..e.span.end], e.message))
+        .collect()
+}
+
+#[track_caller]
+fn check(source: &str, expected: &str) {
+    let actual = ir(source);
+    assert_eq!(actual.trim(), expected.trim(), "\n{actual}");
+}
+
+#[track_caller]
+fn check_error(source: &str, place: &str, message: &str) {
+    assert_eq!(errors(source), [(place, message.to_string())]);
+}
+
+#[test]
+fn small_function() {
+    check(
+        "def add(a : Int, b : Int) : Int\n  a + b\nend",
+        r#"
+fn <main>()
+b0:
+  %0 = nil
+  return %0
+
+fn add(a.0, b.1)
+b0:
+  %2 = a.0
+  %3 = b.1
+  %4 = %2 + %3
+  return %4
+"#,
+    );
+}
+
+#[test]
+fn values_and_operators() {
+    check(
+        "puts(nil, true, -5, 1.5, :ok, \"\", \"a#{1}\", !nil, 2.to_f)",
+        r#"
+fn <main>()
+b0:
+  %0 = nil
+  %1 = true
+  %2 = -5
+  %3 = 1.5
+  %4 = :ok
+  %5 = ""
+  %6 = "a"
+  %7 = 1
+  %8 = concat %6, %7
+  %9 = nil
+  %10 = !%9
+  %11 = 2
+  %12 = %11.to_f()
+  %13 = puts(%0, %1, %2, %3, %4, %5, %8, %10, %12)
+  %14 = nil
+  return %14
+"#,
+    );
+}
+
+#[test]
+fn variables_and_constants() {
+    check(
+        "MAX = 5\nx = MAX\nx += 1",
+        r#"
+fn <main>()
+b0:
+  %0 = 5
+  %1 = MAX = %0
+  %2 = MAX
+  x.3 = %2
+  %4 = x.3
+  %5 = 1
+  %6 = %4 + %5
+  x.3 = %6
+  %7 = nil
+  return %7
+"#,
+    );
+}
+
+#[test]
+fn assignment_later_in_the_line_does_not_change_the_left_side() {
+    check(
+        "x = 1\nputs(x, if true then x = 2 end)",
+        r#"
+fn <main>()
+b0:
+  %0 = 1
+  x.1 = %0
+  %2 = x.1
+  %4 = true
+  if %4 then b2 else b3
+b1:
+  %7 = puts(%2, %3)
+  %8 = nil
+  return %8
+b2:
+  %5 = 2
+  x.1 = %5
+  %3 = %5
+  jump b1
+b3:
+  %6 = nil
+  %3 = %6
+  jump b1
+"#,
+    );
+}
+
+#[test]
+fn if_with_value() {
+    check(
+        "size = if 3 > 2 then \"много\" elsif nil then \"средне\" end",
+        r#"
+fn <main>()
+b0:
+  %1 = 3
+  %2 = 2
+  %3 = %1 > %2
+  if %3 then b2 else b3
+b1:
+  size.8 = %0
+  %9 = nil
+  return %9
+b2:
+  %4 = "много"
+  %0 = %4
+  jump b1
+b3:
+  %5 = nil
+  if %5 then b4 else b5
+b4:
+  %6 = "средне"
+  %0 = %6
+  jump b1
+b5:
+  %7 = nil
+  %0 = %7
+  jump b1
+"#,
+    );
+}
+
+#[test]
+fn if_without_value() {
+    check(
+        "puts 1 if true",
+        r#"
+fn <main>()
+b0:
+  %0 = true
+  if %0 then b2 else b3
+b1:
+  %3 = nil
+  return %3
+b2:
+  %1 = 1
+  %2 = puts(%1)
+  jump b1
+b3:
+  jump b1
+"#,
+    );
+}
+
+#[test]
+fn logic() {
+    check(
+        "a = 1 && 2",
+        r#"
+fn <main>()
+b0:
+  %1 = 1
+  %0 = bool %1
+  if %0 then b1 else b2
+b1:
+  %2 = 2
+  %0 = bool %2
+  jump b2
+b2:
+  a.3 = %0
+  %4 = nil
+  return %4
+"#,
+    );
+}
+
+#[test]
+fn while_with_break_and_next() {
+    check(
+        "while true\n  next if 1\n  break\n  puts 2\nend",
+        r#"
+fn <main>()
+b0:
+  jump b1
+b1:
+  %0 = true
+  if %0 then b2 else b3
+b2:
+  %1 = 1
+  if %1 then b5 else b6
+b3:
+  %4 = nil
+  return %4
+b4:
+  jump b3
+b5:
+  jump b1
+b6:
+  jump b4
+"#,
+    );
+}
+
+#[test]
+fn for_with_end() {
+    check(
+        "for n in 1..3\n  next\nend",
+        r#"
+fn <main>()
+b0:
+  %0 = 1
+  %1 = bound %0
+  %2 = 3
+  %3 = bound %2
+  %4 = %1
+  jump b1
+b1:
+  %5 = %4 <= %3
+  if %5 then b2 else b4
+b2:
+  n.6 = %4
+  jump b3
+b3:
+  %7 = %4 == %3
+  if %7 then b4 else b5
+b4:
+  %9 = nil
+  return %9
+b5:
+  %8 = 1
+  %4 = %4 + %8
+  jump b1
+"#,
+    );
+}
+
+#[test]
+fn for_without_last_number() {
+    check(
+        "for n in 1...3\n  puts n\nend",
+        r#"
+fn <main>()
+b0:
+  %0 = 1
+  %1 = bound %0
+  %2 = 3
+  %3 = bound %2
+  %4 = %1
+  jump b1
+b1:
+  %5 = %4 < %3
+  if %5 then b2 else b4
+b2:
+  n.6 = %4
+  %7 = n.6
+  %8 = puts(%7)
+  jump b3
+b3:
+  %9 = 1
+  %4 = %4 + %9
+  jump b1
+b4:
+  %10 = nil
+  return %10
+"#,
+    );
+}
+
+#[test]
+fn for_without_end() {
+    check(
+        "for n in 1..\n  break\nend",
+        r#"
+fn <main>()
+b0:
+  %0 = 1
+  %1 = bound %0
+  %2 = %1
+  jump b1
+b1:
+  jump b2
+b2:
+  n.3 = %2
+  jump b4
+b3:
+  %4 = 1
+  %2 = %2 + %4
+  jump b1
+b4:
+  %5 = nil
+  return %5
+"#,
+    );
+}
+
+#[test]
+fn return_and_default_value() {
+    check(
+        "def f(a : Int, b : Int = a) : Int\n  return b if a\n  5\nend\nf(1)",
+        r#"
+fn <main>()
+b0:
+  %0 = 1
+  %1 = call f.b(%0)
+  %2 = call f(%0, %1)
+  %3 = nil
+  return %3
+
+fn f(a.0, b.1)
+b0:
+  %2 = a.0
+  if %2 then b2 else b3
+b1:
+  %4 = 5
+  return %4
+b2:
+  %3 = b.1
+  return %3
+b3:
+  jump b1
+
+fn f.b(a.0)
+b0:
+  %1 = a.0
+  return %1
+"#,
+    );
+}
+
+#[test]
+fn function_without_result_returns_nil() {
+    check(
+        "def f\n  return 1 if 2\n  5\nend",
+        r#"
+fn <main>()
+b0:
+  %0 = nil
+  return %0
+
+fn f()
+b0:
+  %0 = 2
+  if %0 then b2 else b3
+b1:
+  %3 = 5
+  %4 = nil
+  return %4
+b2:
+  %1 = 1
+  %2 = nil
+  return %2
+b3:
+  jump b1
+"#,
+    );
+}
+
+// Ошибки до запуска
+
+const GREET: &str = "def greet(name : String, greeting : String = \"Привет\")\nend\n";
+
+#[track_caller]
+fn check_call(call: &str, place: &str, message: &str) {
+    let source = format!("{GREET}{call}");
+    assert_eq!(errors(&source), [(place, message.to_string())]);
+}
+
+#[test]
+fn unknown_name() {
+    check_error(
+        "name = 1\nputs nmae",
+        "nmae",
+        "`nmae` не знаю: нет ни переменной, ни функции с таким именем",
+    );
+    check_error("foo(1)", "foo(1)", "функции `foo` нет");
+    check_error("puts MAX", "MAX", "константы `MAX` нет");
+}
+
+#[test]
+fn unknown_name_inside_default_value() {
+    check_error(
+        "def f(a : Int = b)\nend",
+        "b",
+        "`b` не знаю: нет ни переменной, ни функции с таким именем",
+    );
+}
+
+#[test]
+fn compound_assignment_needs_a_variable() {
+    check_error(
+        "count += 1",
+        "count",
+        "переменной `count` ещё нет, сначала напиши `count = ...`",
+    );
+}
+
+#[test]
+fn repeated_function() {
+    let second = "def greet\n  1\nend";
+    let source = format!("def greet\nend\n{second}");
+    check_error(&source, second, "функция `greet` уже есть");
+}
+
+#[test]
+fn repeated_constant() {
+    check_error(
+        "MAX = 5\nMAX = 6",
+        "MAX = 6",
+        "константа `MAX` уже есть, менять её нельзя",
+    );
+}
+
+#[test]
+fn constant_inside_other_code() {
+    let message = "константу создаём прямо в файле, а не внутри `def`, `if` или цикла";
+    check_error("while true\n  LIMIT = 5\nend", "LIMIT", message);
+    check_error("for n in 1..2\n  LIMIT = 5\nend", "LIMIT", message);
+    check_error("LIMIT = 5 if true", "LIMIT", message);
+    check_error("def f\n  LIMIT = 5\nend", "LIMIT", message);
+}
+
+#[test]
+fn return_outside_a_function() {
+    check_error("return 1", "return 1", "`return` вне функции");
+    check_error("return if true", "return", "`return` вне функции");
+}
+
+#[test]
+fn wrong_arguments() {
+    check_call(
+        "greet()",
+        "greet()",
+        "в вызове `greet` не хватает аргумента `name`",
+    );
+    check_call(
+        "greet",
+        "greet",
+        "в вызове `greet` не хватает аргумента `name`",
+    );
+    check_call(
+        "greet(\"Аня\", greting: \"Привет\")",
+        "\"Привет\"",
+        "у `greet` нет параметра `greting`",
+    );
+    check_call(
+        "greet(\"Аня\", \"Привет\", 3)",
+        "3",
+        "лишний аргумент: у `greet` параметров 2",
+    );
+    check_call(
+        "greet(\"Аня\", name: \"Борис\")",
+        "\"Борис\"",
+        "аргумент `name` уже есть",
+    );
+    check_error("puts(to: 1)", "1", "у `puts` нет параметра `to`");
+}
+
+#[test]
+fn panic_needs_one_text() {
+    let message = "у `panic` должен быть один аргумент: `panic \"текст\"`";
+    check_error("panic", "panic", message);
+    check_error("panic 1, 2", "panic 1, 2", message);
+}
+
+#[test]
+fn integer_that_does_not_fit() {
+    let message = "число не помещается в `Int`";
+    check_error("puts 9223372036854775808", "9223372036854775808", message);
+    check_error("x = -9223372036854775809", "-9223372036854775809", message);
+}
+
+#[test]
+fn constructions_of_next_stages() {
+    let cases = [
+        ("items = [1, 2]", "[1, 2]", "массивы"),
+        ("x = 1\nputs x[0]", "x[0]", "индексы"),
+        ("x = 1\nx[0] = 2", "x[0]", "индексы"),
+        ("x = 1\nx.name = 2", "x.name", "поля"),
+        ("x = 1 ?? 2", "1 ?? 2", "`??`"),
+        ("x = 1\nx ??= 2", "x ??= 2", "`??=`"),
+        ("x = 1 <=> 2", "1 <=> 2", "`<=>`"),
+        ("x = 1 << 2", "1 << 2", "`<<`"),
+        ("x = 1?.to_s", "1?.to_s", "`?.`"),
+        ("x = try 1", "try 1", "`try`"),
+        ("x = 1 rescue 2", "1 rescue 2", "`rescue`"),
+        ("x = 1..2", "1..2", "диапазоны вне `for`"),
+        ("puts self", "self", "`self`"),
+        ("A = 1\nputs A::B", "A::B", "`::`"),
+        ("exit 1", "exit 1", "`exit`"),
+        (
+            "def f(&block : Int -> Int)\nend",
+            "&block : Int -> Int",
+            "блоки",
+        ),
+        ("for x in [1]\nend", "[1]", "массивы"),
+        (
+            "x = 1\nfor n in x\nend",
+            "x",
+            "`for` не по диапазону, пиши `for n in 1..5`",
+        ),
+    ];
+    for (source, place, what) in cases {
+        check_error(source, place, &format!("пока не умею {what}"));
+    }
+}
+
+#[test]
+fn all_errors_in_file_order() {
+    let source = "a = b\ndef f\n  c\nend\nd";
+    let places: Vec<&str> = errors(source).into_iter().map(|(place, _)| place).collect();
+    assert_eq!(places, ["b", "c", "d"]);
+}
+
+#[test]
+fn code_after_return_is_checked_too() {
+    let source = "def f\n  return\n  nmae\nend";
+    assert_eq!(errors(source)[0].0, "nmae");
+}
+
+#[test]
+fn for_variable_with_a_taken_name() {
+    let source = "n = 10\nfor n in 1..3\nend";
+    let lowered = lower(&parse(source).unwrap());
+    assert!(lowered.program.is_ok());
+    let message = "`n` уже есть, в цикле это другая переменная, снаружи `n` не изменится";
+    assert_eq!(
+        describe(source, lowered.warnings),
+        [("for n in 1..3", message.to_string())]
+    );
+}
+
+#[test]
+fn no_warning_when_the_name_is_free() {
+    let source = "for n in 1..3\nend\nfor n in 1..3\nend";
+    assert!(lower(&parse(source).unwrap()).warnings.is_empty());
+}
+
+// Целое число там, где написан `Float`
+
+#[track_caller]
+fn check_line(source: &str, line: &str) {
+    let ir = ir(source);
+    assert!(ir.lines().any(|l| l.trim() == line), "{ir}");
+}
+
+#[test]
+fn integer_becomes_float() {
+    check_line("speed : Float = 2", "%0 = 2.0");
+    check_line("speed : Float = -2", "%0 = -2.0");
+    check_line("SPEED : Float = 2", "%0 = 2.0");
+    check_line("def half(x : Float)\nend\nhalf(3)", "%0 = 3.0");
+    check_line("def half(x : Float)\nend\nhalf(x: 3)", "%0 = 3.0");
+    check_line("def half(x : Float = 3)\nend", "%0 = 3.0");
+    check_line("def f : Float\n  3\nend", "%0 = 3.0");
+    check_line("def f : Float\n  return 3\nend", "%0 = 3.0");
+}
+
+#[test]
+fn integer_becomes_float_in_later_assignment_and_in_if() {
+    check_line("speed : Float = 2\nspeed = 3", "%2 = 3.0");
+    check_line("speed : Float = if true then 3 end", "%2 = 3.0");
+}
+
+#[test]
+fn integer_stays_without_float() {
+    check_line("speed : Int = 2", "%0 = 2");
+    check_line("n = 2\nspeed : Float = n", "%2 = n.1");
+}

@@ -1,0 +1,9 @@
+//! Промежуточный код Dzyga: функции из блоков с переходами.
+//! Его выполняет интерпретатор, потом он же пойдёт в LLVM.
+
+mod ir;
+mod lower;
+mod text;
+
+pub use ir::*;
+pub use lower::{Lowered, lower};

@@ -5,6 +5,26 @@ version = 4
 [[package]]
 name = "dzyga"
 version = "0.0.1"
+dependencies = [
+ "dzyga-interp",
+ "dzyga-ir",
+ "dzyga-syntax",
+]
+
+[[package]]
+name = "dzyga-interp"
+version = "0.0.1"
+dependencies = [
+ "dzyga-ir",
+ "dzyga-syntax",
+]
+
+[[package]]
+name = "dzyga-ir"
+version = "0.0.1"
+dependencies = [
+ "dzyga-syntax",
+]
 
 [[package]]
 name = "dzyga-syntax"

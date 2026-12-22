@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::Path;
 use std::process::{Command, Output};
 
 fn dzyga(args: &[&str]) -> Output {
@@ -28,4 +30,121 @@ fn rejects_unknown_arguments() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8(out.stderr).unwrap().contains("нет-такой"));
+}
+
+// dzyga run
+
+/// Запускает программу из временного файла `имя.dzg`.
+fn run_source(name: &str, source: &str) -> (Option<i32>, String, String) {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.dzg"));
+    fs::write(&path, source).unwrap();
+    let out = dzyga(&["run", path.to_str().unwrap()]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    (out.status.code(), stdout, stderr)
+}
+
+#[test]
+fn runs_examples_of_stage_1a() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for name in ["hello", "variables", "functions", "control_flow"] {
+        let program = examples.join(format!("{name}.dzg"));
+        let out = dzyga(&["run", program.to_str().unwrap()]);
+        let expected = fs::read(examples.join(format!("{name}.out"))).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}");
+        assert!(out.stdout == expected, "{name}: вывод не совпал с .out");
+        assert!(out.stderr.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn runs_empty_file() {
+    let nothing = (Some(0), String::new(), String::new());
+    assert_eq!(run_source("empty", ""), nothing);
+    assert_eq!(run_source("comment", "# пусто\n"), nothing);
+}
+
+#[test]
+fn run_needs_exactly_one_file() {
+    for args in [&["run"][..], &["run", "a.dzg", "b.dzg"]] {
+        let out = dzyga(args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("dzyga run ФАЙЛ.dzg"), "{stderr}");
+    }
+}
+
+#[test]
+fn reports_missing_file() {
+    let out = dzyga(&["run", "missing.dzg"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("`missing.dzg`: такого файла нет"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn error_in_the_last_line_stops_everything() {
+    // Ошибка в тексте, в разборе и в именах.
+    for (name, last, place) in [
+        ("text_error", "x = 'a'", ":2:5: "),
+        ("parse_error", "puts 1 +", ":2:9: "),
+        ("name_error", "puts nmae", ":2:6: "),
+    ] {
+        let (code, stdout, stderr) = run_source(name, &format!("puts \"a\"\n{last}"));
+        assert_eq!(code, Some(1), "{name}");
+        assert_eq!(stdout, "", "{name}");
+        assert!(stderr.contains(place), "{stderr}");
+    }
+}
+
+#[test]
+fn warning_does_not_stop_the_program() {
+    let source = "n = 10\nfor n in 1..2\n  puts n\nend\nputs n\n";
+    let (code, stdout, stderr) = run_source("warning", source);
+    assert_eq!(code, Some(0));
+    assert_eq!(stdout, "1\n2\n10\n");
+    assert!(
+        stderr.contains(":2:1: предупреждение: `n` уже есть"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn reports_construction_of_next_stage() {
+    let (code, _, stderr) = run_source("array", "items = [1, 2]");
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains(":1:9: пока не умею массивы"), "{stderr}");
+    assert!(stderr.ends_with("\n        ^^^^^^\n"), "{stderr}");
+}
+
+#[test]
+fn panic_keeps_output_and_shows_place() {
+    let (code, stdout, stderr) = run_source("panic", "puts \"a\"\nputs 1 / 0");
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "a\n");
+    assert!(stderr.contains(":2:6: panic: деление на ноль"), "{stderr}");
+}
+
+#[test]
+fn endless_recursion_is_a_panic() {
+    let (code, _, stderr) = run_source("recursion", "def f\n  f\nend\nf");
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains(":2:3: panic: слишком глубокая рекурсия"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn very_long_expression_does_not_crash() {
+    let mut code = "1".to_string();
+    for _ in 0..100 {
+        code = format!("({code}){}", " + 1".repeat(900));
+    }
+    let (status, stdout, _) = run_source("long", &format!("puts {code}"));
+    assert_eq!((status, stdout.as_str()), (Some(0), "90001\n"));
 }

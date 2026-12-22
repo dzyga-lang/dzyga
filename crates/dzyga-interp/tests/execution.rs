@@ -1,0 +1,280 @@
+//! Сценарии спеки `execution`. Ошибки до запуска проверяют тесты `dzyga-ir`.
+
+mod common;
+use common::{check, check_panic, execute};
+
+#[test]
+fn puts_prints_every_argument() {
+    check("puts 1, 2", "1\n2\n");
+    check("puts\nputs()", "\n\n");
+    check("x = puts(1)\nputs(x == nil)", "1\ntrue\n");
+}
+
+#[test]
+fn function_without_arguments_is_called_by_name() {
+    check("def answer : Int\n  42\nend\nputs answer", "42\n");
+}
+
+#[test]
+fn variable_wins_over_function() {
+    check("def x : Int\n  1\nend\nx = 2\nputs(x, x())", "2\n1\n");
+}
+
+#[test]
+fn variable_changes_in_a_loop() {
+    check(
+        "total = 0\nfor n in 1..4\n  total += n\nend\nputs total",
+        "10\n",
+    );
+}
+
+#[test]
+fn compound_assignments() {
+    check(
+        "x = 7\nx += 3\nx -= 1\nx *= 4\nx /= 5\nx %= 4\nputs x",
+        "3\n",
+    );
+}
+
+#[test]
+fn assignment_at_the_end_is_the_value() {
+    check("def f : Int\n  x = 5\nend\nputs f", "5\n");
+    check("def f : Int\n  x = 5\n  x += 1\nend\nputs f", "6\n");
+    check("y = if true then x = 5 end\nputs y", "5\n");
+}
+
+#[test]
+fn assignment_later_in_the_line_does_not_change_the_left_side() {
+    check("x = 1\nputs(x, if true then x = 2 end, x)", "1\n2\n2\n");
+}
+
+#[test]
+fn constant_in_a_function() {
+    check("MAX = 5\ndef max : Int\n  MAX\nend\nputs max", "5\n");
+}
+
+#[test]
+fn constant_read_before_assignment() {
+    check_panic(
+        "def max : Int\n  MAX\nend\nputs max\nMAX = 5",
+        "MAX",
+        "константа `MAX` ещё не получила значение",
+    );
+}
+
+#[test]
+fn call_before_definition() {
+    check("greet\ndef greet\n  puts \"Привет\"\nend", "Привет\n");
+}
+
+#[test]
+fn arguments_by_name_and_default() {
+    let greet = "def greet(name : String, greeting : String = \"Привет\")\n  \
+                 puts \"#{greeting}, #{name}!\"\nend\n";
+    let calls = "greet(\"Аня\")\ngreet(\"Борис\", greeting: \"Здравствуй\")\n\
+                 greet(greeting: \"Эй\", name: \"Вера\")";
+    check(
+        &format!("{greet}{calls}"),
+        "Привет, Аня!\nЗдравствуй, Борис!\nЭй, Вера!\n",
+    );
+}
+
+#[test]
+fn default_value_sees_previous_parameters_and_runs_every_time() {
+    let source = "def next_id(from : Int) : Int
+  puts \"считаем\"
+  from + 1
+end
+def f(a : Int, b : Int = next_id(a), c : Int = a + b) : Int
+  c
+end
+puts f(1)
+puts f(10)
+puts f(1, 1)";
+    check(source, "считаем\n3\nсчитаем\n21\n2\n");
+}
+
+#[test]
+fn function_result() {
+    check(
+        "def add(a : Int, b : Int) : Int\n  a + b\nend\nputs add(2, 3)",
+        "5\n",
+    );
+    check("def f\n  5\nend\nputs(f == nil)", "true\n");
+    check("def f\n  return 5\nend\nputs(f == nil)", "true\n");
+}
+
+#[test]
+fn early_return() {
+    let source = "def f(n : Int) : Int
+  return 1 if n <= 1
+  puts \"дальше\"
+  2
+end
+puts f(1)
+puts f(2)";
+    check(source, "1\nдальше\n2\n");
+}
+
+#[test]
+fn return_from_a_loop() {
+    let source = "def f : Int
+  for a in 1..
+    while true
+      return a if a > 2
+      break
+    end
+  end
+end
+puts f";
+    check(source, "3\n");
+}
+
+#[test]
+fn condition_with_value_or_nil() {
+    check("n = \"42\".to_i\nputs \"да\" if n", "да\n");
+    check(
+        "n = \"abc\".to_i\nputs \"да\" if n\nputs \"конец\"",
+        "конец\n",
+    );
+}
+
+#[test]
+fn logic_skips_the_right_side() {
+    let check_fn = "def check : Bool\n  puts \"check\"\n  true\nend\n";
+    check(
+        &format!("{check_fn}puts(false && check())\nputs(1 || check())"),
+        "false\ntrue\n",
+    );
+    check(&format!("{check_fn}puts(true && check())"), "check\ntrue\n");
+}
+
+#[test]
+fn logic_returns_bool() {
+    check(
+        "puts(!nil, !1, 1 && 2, nil || 3, nil || false)",
+        "true\nfalse\ntrue\ntrue\nfalse\n",
+    );
+}
+
+#[test]
+fn value_of_if() {
+    check(
+        "size = if 3 > 2 then \"много\" else \"мало\" end\nputs size",
+        "много\n",
+    );
+    check(
+        "size = if 1 > 2\n  1\nelsif 2 > 1\n  puts \"b\"\n  2\nend\nputs size",
+        "b\n2\n",
+    );
+    check("size = if 1 > 2 then 1 end\nputs(size == nil)", "true\n");
+}
+
+#[test]
+fn while_with_false_condition() {
+    check("while false\n  puts 1\nend\nputs 2", "2\n");
+}
+
+#[test]
+fn break_and_next_in_nested_loops() {
+    let source = "for a in 1..3
+  next if a == 2
+  for b in 1..3
+    break if b == 2
+    puts \"#{a} #{b}\"
+  end
+end";
+    check(source, "1 1\n3 1\n");
+}
+
+#[test]
+fn next_in_while_checks_the_condition() {
+    check(
+        "n = 0\nwhile n < 4\n  n += 1\n  next if n % 2 == 0\n  puts n\nend",
+        "1\n3\n",
+    );
+}
+
+#[test]
+fn for_over_a_range() {
+    check("for n in 1..3\n  puts n\nend", "1\n2\n3\n");
+    check("for n in 1...3\n  puts n\nend", "1\n2\n");
+    check("for n in 5..1\n  puts n\nend\nputs 0", "0\n");
+    check(
+        "for n in 1..\n  break if n == 5\nend\nputs \"дальше\"",
+        "дальше\n",
+    );
+}
+
+#[test]
+fn for_up_to_the_biggest_integer() {
+    let source = "for n in 9223372036854775806..9223372036854775807\n  puts n\nend";
+    check(source, "9223372036854775806\n9223372036854775807\n");
+}
+
+#[test]
+fn range_bounds_are_computed_once() {
+    let source = "def last : Int\n  puts \"last\"\n  2\nend\nfor n in 1..last\n  puts n\nend";
+    check(source, "last\n1\n2\n");
+}
+
+#[test]
+fn changing_the_loop_variable_does_not_change_the_loop() {
+    check("for n in 1..3\n  puts n\n  n = 10\nend", "1\n2\n3\n");
+}
+
+#[test]
+fn loop_variable_is_a_new_one() {
+    check("n = 10\nfor n in 1..3\nend\nputs n", "10\n");
+}
+
+#[test]
+fn range_bound_of_wrong_type() {
+    check_panic(
+        "for n in 1..2.5\nend",
+        "2.5",
+        "граница диапазона это `Float`, а нужен `Int`",
+    );
+}
+
+#[test]
+fn endless_recursion() {
+    let source = "def f : Int\n  1 + f\nend\nputs f";
+    check_panic(source, "f", "слишком глубокая рекурсия");
+}
+
+#[test]
+fn recursion_within_the_limit() {
+    let sum = "def sum(n : Int) : Int\n  return 0 if n == 0\n  n + sum(n - 1)\nend\n";
+    check(&format!("{sum}puts sum(9_999)"), "49995000\n");
+    assert!(execute(&format!("{sum}puts sum(10_000)")).1.is_some());
+}
+
+#[test]
+fn output_before_panic_is_kept() {
+    let (out, panic) = execute("puts \"a\"\nputs 1 / 0");
+    assert_eq!(out, "a\n");
+    assert_eq!(panic.unwrap().0, "1 / 0");
+}
+
+#[test]
+fn program_stops_itself() {
+    let source = "n = -1\nputs \"a\"\npanic \"плохое число #{n}\" if n < 0\nputs \"b\"";
+    let (out, panic) = execute(source);
+    assert_eq!(out, "a\n");
+    let message = "panic: плохое число -1".to_string();
+    assert_eq!(panic, Some(("panic \"плохое число #{n}\"", message)));
+}
+
+#[test]
+fn break_leaves_only_the_inner_while() {
+    let source = "a = 0
+while a < 2
+  a += 1
+  while true
+    break
+  end
+  puts a
+end";
+    check(source, "1\n2\n");
+}

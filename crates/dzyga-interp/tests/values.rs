@@ -1,0 +1,239 @@
+//! Сценарии спеки `values`.
+
+mod common;
+use common::{check, check_panic, execute};
+
+/// Значение каждого выражения, как его печатает `puts`.
+#[track_caller]
+fn shows(cases: &[(&str, &str)]) {
+    for (code, expected) in cases {
+        assert_eq!(
+            execute(&format!("puts({code})")),
+            (format!("{expected}\n"), None),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn overflow() {
+    let max = "9223372036854775807";
+    let min = "-9223372036854775808";
+    for code in [
+        format!("{max} + 1"),
+        format!("{min} - 1"),
+        format!("{max} * 2"),
+        format!("{min} / -1"),
+        format!("-({min})"),
+    ] {
+        let source = format!("puts({code})");
+        let (place, message) = execute(&source).1.unwrap();
+        assert_eq!(place, code);
+        assert!(
+            message.starts_with("panic: переполнение `Int`"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn smallest_integer() {
+    shows(&[
+        ("-9223372036854775808", "-9223372036854775808"),
+        ("-9223372036854775808 % -1", "0"),
+    ]);
+}
+
+#[test]
+fn wrapping_operations() {
+    shows(&[
+        ("9223372036854775807 +% 1", "-9223372036854775808"),
+        ("-9223372036854775808 -% 1", "9223372036854775807"),
+        ("9223372036854775807 *% 2", "-2"),
+    ]);
+}
+
+#[test]
+fn integer_division() {
+    shows(&[
+        ("7 / 2", "3"),
+        ("7 % 2", "1"),
+        ("-7 / 2", "-4"),
+        ("-7 % 3", "2"),
+        ("7 / -2", "-4"),
+        ("7 % -3", "-2"),
+        ("-7 / -2", "3"),
+        ("-7 % -3", "-1"),
+        ("-6 / 2", "-3"),
+        ("-6 % 3", "0"),
+    ]);
+}
+
+#[test]
+fn division_by_zero() {
+    for code in ["5 / 0", "5 % 0", "1.0 / 0", "1 / 0.0", "1.0 % 0"] {
+        check_panic(&format!("puts {code}"), code, "деление на ноль");
+    }
+}
+
+#[test]
+fn integers_with_floats() {
+    shows(&[
+        ("1 + 1.5", "2.5"),
+        ("7 / 2.0", "3.5"),
+        ("7.to_f / 2", "3.5"),
+        ("2 - 0.5", "1.5"),
+        ("2 * 1.5", "3.0"),
+        ("-7.5 % 2", "0.5"),
+        ("1 == 1.0", "true"),
+        ("1 != 1.0", "false"),
+        ("2 < 2.5", "true"),
+        ("2.5 >= 3", "false"),
+    ]);
+}
+
+#[test]
+fn integer_in_code_where_float_is_written() {
+    check("speed : Float = 2\nputs speed", "2.0\n");
+    check("SPEED : Float = 2\nputs SPEED", "2.0\n");
+    check(
+        "def half(x : Float) : Float\n  x / 2\nend\nputs half(3)",
+        "1.5\n",
+    );
+    check("def two : Float\n  2\nend\nputs two", "2.0\n");
+}
+
+#[test]
+fn number_conversion() {
+    shows(&[
+        ("-2.5.to_i", "-2"),
+        ("-2.5.floor", "-3"),
+        ("-2.5.round", "-3"),
+        ("2.5.round", "3"),
+        ("2.4.round", "2"),
+        ("7.to_f", "7.0"),
+        ("-9223372036854775808.0.to_i", "-9223372036854775808"),
+    ]);
+}
+
+#[test]
+fn absolute_value() {
+    shows(&[("-2.abs", "2"), ("2.abs", "2"), ("-2.5.abs", "2.5")]);
+    let code = "-9223372036854775808.abs";
+    let message = "переполнение `Int`: (-9223372036854775808).abs";
+    check_panic(&format!("puts({code})"), code, message);
+}
+
+#[test]
+fn float_too_big_for_integer() {
+    for method in ["to_i", "floor", "round"] {
+        let code = format!("1e300.{method}");
+        let message = format!("`{method}`: 1e300 не помещается в `Int`");
+        check_panic(&format!("puts {code}"), &code, &message);
+    }
+    // 2^63: на единицу больше самого большого `Int`.
+    let code = "9223372036854775808.0.to_i";
+    let source = format!("puts {code}");
+    assert_eq!(execute(&source).1.unwrap().0, code);
+}
+
+#[test]
+fn number_from_string() {
+    shows(&[
+        ("\"42\".to_i", "42"),
+        ("\"-42\".to_i", "-42"),
+        ("\"abc\".to_i == nil", "true"),
+        ("\"42abc\".to_i == nil", "true"),
+        ("\"\".to_i == nil", "true"),
+        ("\"1.5\".to_f", "1.5"),
+        ("\"-2\".to_f", "-2.0"),
+        ("\"1e3\".to_f", "1000.0"),
+        ("\"1.5x\".to_f == nil", "true"),
+        ("\"inf\".to_f == nil", "true"),
+        ("\"NaN\".to_f == nil", "true"),
+    ]);
+}
+
+#[test]
+fn equality() {
+    shows(&[
+        ("\"аб\" == \"аб\"", "true"),
+        ("\"аб\" != \"аб\"", "false"),
+        (":ok == :ok", "true"),
+        (":ok == :no", "false"),
+        ("true == false", "false"),
+        ("nil == nil", "true"),
+        ("nil == 1", "false"),
+        ("\"a\" != nil", "true"),
+    ]);
+}
+
+#[test]
+fn equality_of_different_types() {
+    check_panic(
+        "puts(:ok == \"ok\")",
+        ":ok == \"ok\"",
+        "`==` не подходит для `Symbol` и `String`",
+    );
+    check_panic(
+        "puts(1 != true)",
+        "1 != true",
+        "`!=` не подходит для `Int` и `Bool`",
+    );
+}
+
+#[test]
+fn operation_for_wrong_types() {
+    let cases = [
+        ("1 + \"a\"", "`+` не подходит для `Int` и `String`"),
+        ("nil < 1", "`<` не подходит для `nil` и `Int`"),
+        ("1.5 +% 1", "`+%` не подходит для `Float` и `Int`"),
+        ("-(\"a\")", "`-` не подходит для `String`"),
+    ];
+    for (code, message) in cases {
+        check_panic(&format!("puts({code})"), code, message);
+    }
+}
+
+#[test]
+fn adding_strings() {
+    check_panic(
+        "puts \"a\" + \"b\"",
+        "\"a\" + \"b\"",
+        "`+` не складывает `String` и `String`, пиши `\"#{a}#{b}\"`",
+    );
+}
+
+#[test]
+fn unknown_method() {
+    check_panic("puts 5.size", "5.size", "у `Int` нет метода `size`");
+    check_panic(
+        "puts 5.to_s(2)",
+        "5.to_s(2)",
+        "у метода `to_s` нет аргументов",
+    );
+}
+
+#[test]
+fn text_of_values() {
+    check("puts \"#{1} #{true} #{:ok}\"", "1 true ok\n");
+    check("puts \"[#{nil}]\"", "[]\n");
+    check("puts nil", "\n");
+    shows(&[
+        ("\"a\"", "a"),
+        (":ok", "ok"),
+        ("1.5.to_s", "1.5"),
+        ("\"[#{nil.to_s}]\"", "[]"),
+    ]);
+}
+
+#[test]
+fn text_of_floats() {
+    shows(&[
+        ("7.to_f", "7.0"),
+        ("0.1 + 0.2", "0.30000000000000004"),
+        ("1e5", "100000.0"),
+        ("1e300", "1e300"),
+        ("1.5e-9", "1.5e-9"),
+    ]);
+}
