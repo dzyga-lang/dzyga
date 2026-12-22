@@ -35,8 +35,17 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
         (Value::Str(_), Value::Str(_)) if op == BinaryOp::Add => {
             Err("`+` не складывает `String` и `String`, пиши `\"#{a}#{b}\"`".into())
         }
+        // Порядок байтов UTF-8 совпадает с порядком кодов символов.
+        (Value::Str(a), Value::Str(b)) if is_order(op) => {
+            Ok(Value::Bool(compare(op, Some(a.cmp(b)))))
+        }
         _ => Err(mismatch(op, left, right)),
     }
+}
+
+fn is_order(op: BinaryOp) -> bool {
+    use BinaryOp::{Greater, GreaterEq, Less, LessEq};
+    matches!(op, Less | LessEq | Greater | GreaterEq)
 }
 
 fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
@@ -95,7 +104,7 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
     if b == 0.0 && matches!(op, BinaryOp::Div | BinaryOp::Rem) {
         return Err("деление на ноль".into());
     }
-    Ok(Value::Float(match op {
+    let result = match op {
         BinaryOp::Add => a + b,
         BinaryOp::Sub => a - b,
         BinaryOp::Mul => a * b,
@@ -112,10 +121,15 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
             return Err(mismatch(op, left, right));
         }
         _ => return Ok(Value::Bool(compare(op, a.partial_cmp(&b)))),
-    }))
+    };
+    if result.is_finite() {
+        Ok(Value::Float(result))
+    } else {
+        Err(format!("переполнение `Float`: {a:?} {} {b:?}", op.text()))
+    }
 }
 
-/// `None` бывает у `NaN`: любое сравнение с ним ложно.
+/// `None` бывает только у `NaN`, а его в программе не получить.
 fn compare(op: BinaryOp, order: Option<Ordering>) -> bool {
     order.is_some_and(|order| match op {
         BinaryOp::Less => order.is_lt(),

@@ -77,6 +77,41 @@ fn division_by_zero() {
 }
 
 #[test]
+fn float_overflow() {
+    let cases = [
+        ("1e300 * 1e300", "1e300 * 1e300"),
+        ("1e308 + 1e308", "1e308 + 1e308"),
+        ("-1e308 - 1e308", "-1e308 - 1e308"),
+        ("1e300 / 1e-300", "1e300 / 1e-300"),
+        ("1e308 * 10", "1e308 * 10.0"),
+    ];
+    for (code, text) in cases {
+        let message = format!("переполнение `Float`: {text}");
+        check_panic(&format!("puts({code})"), code, &message);
+    }
+    check_panic(
+        "x = 1e300\nx *= 1e300",
+        "x *= 1e300",
+        "переполнение `Float`: 1e300 * 1e300",
+    );
+    shows(&[("1e300 * 10", "1e301"), ("1e-300 * 1e-300", "0.0")]);
+}
+
+#[test]
+fn string_order() {
+    shows(&[
+        ("\"a\" < \"b\"", "true"),
+        ("\"b\" < \"a\"", "false"),
+        ("\"ab\" > \"a\"", "true"),
+        ("\"a\" <= \"a\"", "true"),
+        ("\"a\" >= \"b\"", "false"),
+        ("\"\" < \"a\"", "true"),
+        ("\"Я\" < \"а\"", "true"),
+        ("\"ё\" > \"я\"", "true"),
+    ]);
+}
+
+#[test]
 fn integers_with_floats() {
     shows(&[
         ("1 + 1.5", "2.5"),
@@ -101,6 +136,17 @@ fn integer_in_code_where_float_is_written() {
         "1.5\n",
     );
     check("def two : Float\n  2\nend\nputs two", "2.0\n");
+    check("speed : Float? = 2\nputs speed", "2.0\n");
+    check(
+        "speed : Float = if true then 1 else 2 end\nputs speed",
+        "1.0\n",
+    );
+    check("speed : Float = 2.5\nspeed = 3\nputs speed", "3.0\n");
+}
+
+#[test]
+fn computed_integer_stays_integer() {
+    check("x : Float = 1 + 2\nputs x", "3\n");
 }
 
 #[test]
@@ -142,6 +188,15 @@ fn number_from_string() {
     shows(&[
         ("\"42\".to_i", "42"),
         ("\"-42\".to_i", "-42"),
+        ("\"+5\".to_i", "5"),
+        ("\"-5\".to_i", "-5"),
+        ("\" 42 \".to_i == nil", "true"),
+        ("\"1_000\".to_i == nil", "true"),
+        ("\"1.5\".to_i == nil", "true"),
+        ("\"99999999999999999999\".to_i == nil", "true"),
+        ("\"1e999\".to_f == nil", "true"),
+        ("\".5\".to_f == nil", "true"),
+        ("\"5.\".to_f == nil", "true"),
         ("\"abc\".to_i == nil", "true"),
         ("\"42abc\".to_i == nil", "true"),
         ("\"\".to_i == nil", "true"),
@@ -188,6 +243,10 @@ fn operation_for_wrong_types() {
         ("1 + \"a\"", "`+` не подходит для `Int` и `String`"),
         ("nil < 1", "`<` не подходит для `nil` и `Int`"),
         ("1.5 +% 1", "`+%` не подходит для `Float` и `Int`"),
+        (":a < :b", "`<` не подходит для `Symbol` и `Symbol`"),
+        ("true > false", "`>` не подходит для `Bool` и `Bool`"),
+        ("\"a\" < 1", "`<` не подходит для `String` и `Int`"),
+        ("\"a\" * \"b\"", "`*` не подходит для `String` и `String`"),
         ("-(\"a\")", "`-` не подходит для `String`"),
     ];
     for (code, message) in cases {
@@ -207,6 +266,12 @@ fn adding_strings() {
 #[test]
 fn unknown_method() {
     check_panic("puts 5.size", "5.size", "у `Int` нет метода `size`");
+    for method in ["round", "floor", "to_i"] {
+        let code = format!("7.{method}");
+        let message = format!("у `Int` нет метода `{method}`");
+        check_panic(&format!("puts {code}"), &code, &message);
+    }
+    check_panic("puts 1.5.to_f", "1.5.to_f", "у `Float` нет метода `to_f`");
     check_panic(
         "puts 5.to_s(2)",
         "5.to_s(2)",

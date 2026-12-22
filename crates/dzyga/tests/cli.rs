@@ -122,6 +122,19 @@ fn reports_construction_of_next_stage() {
 }
 
 #[test]
+fn reports_builtin_functions_of_next_stages() {
+    for (name, last, message) in [
+        ("exit", "exit 1", ":2:1: пока не умею `exit`"),
+        ("loop", "loop do\n  break\nend", ":2:6: пока не умею блоки"),
+    ] {
+        let (code, stdout, stderr) = run_source(name, &format!("puts 1\n{last}"));
+        assert_eq!(code, Some(1), "{name}");
+        assert_eq!(stdout, "", "{name}");
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
+#[test]
 fn panic_keeps_output_and_shows_place() {
     let (code, stdout, stderr) = run_source("panic", "puts \"a\"\nputs 1 / 0");
     assert_eq!(code, Some(1));

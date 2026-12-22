@@ -101,7 +101,10 @@ fn function_result() {
         "5\n",
     );
     check("def f\n  5\nend\nputs(f == nil)", "true\n");
-    check("def f\n  return 5\nend\nputs(f == nil)", "true\n");
+    check(
+        "def f\n  puts 1\n  return if true\n  puts 2\nend\nputs(f == nil)",
+        "1\ntrue\n",
+    );
 }
 
 #[test]
@@ -226,6 +229,10 @@ fn changing_the_loop_variable_does_not_change_the_loop() {
 #[test]
 fn loop_variable_is_a_new_one() {
     check("n = 10\nfor n in 1..3\nend\nputs n", "10\n");
+    check(
+        "def f(n : Int)\n  for n in 1..2\n    puts n\n  end\n  puts n\nend\nf(10)",
+        "1\n2\n10\n",
+    );
 }
 
 #[test]

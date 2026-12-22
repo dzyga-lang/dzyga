@@ -15,6 +15,10 @@ const BUILTINS: &[&str] = &["puts", "panic"];
 /// Встроенные функции следующих этапов.
 const LATER_FUNCTIONS: &[&str] = &["gets", "exit", "loop", "dbg"];
 
+fn is_builtin(name: &str) -> bool {
+    BUILTINS.contains(&name) || LATER_FUNCTIONS.contains(&name)
+}
+
 pub struct Lowered {
     /// Программа или все найденные ошибки по порядку в файле.
     pub program: Result<Program, Vec<Error>>,
@@ -111,6 +115,11 @@ impl Context {
                 ExprKind::Def(def) => {
                     defs.push(&**def);
                     let signature = self.signature(def, &mut next_id);
+                    if is_builtin(&def.name) {
+                        let message =
+                            format!("`{}` это встроенная функция, назови свою иначе", def.name);
+                        self.error(statement.span, message);
+                    }
                     if self.functions.contains_key(&def.name) {
                         let message = format!("функция `{}` уже есть", def.name);
                         self.error(statement.span, message);
@@ -466,10 +475,20 @@ impl<'a> Builder<'a> {
     }
 
     fn return_value(&mut self, value: Option<&Expr>, span: Span) {
-        if self.def.is_none() {
-            self.cx.error(span, "`return` вне функции");
-        }
         let ty = self.def.and_then(|def| def.result.as_ref());
+        let problem = match (self.def, ty, value) {
+            (None, ..) => Some("`return` вне функции"),
+            (_, None, Some(_)) => {
+                Some("`return` со значением, а тип результата не написан: `def имя(...) : Тип`")
+            }
+            (_, Some(_), None) => {
+                Some("у функции есть тип результата, напиши значение: `return значение`")
+            }
+            _ => None,
+        };
+        if let Some(message) = problem {
+            self.cx.error(span, message);
+        }
         let value = value.map(|value| self.value_as(value, is_float(ty)));
         let result = match value {
             Some(value) if ty.is_some() => value,

@@ -364,7 +364,7 @@ b0:
 #[test]
 fn function_without_result_returns_nil() {
     check(
-        "def f\n  return 1 if 2\n  5\nend",
+        "def f\n  return if 2\n  5\nend",
         r#"
 fn <main>()
 b0:
@@ -376,13 +376,12 @@ b0:
   %0 = 2
   if %0 then b2 else b3
 b1:
-  %3 = 5
-  %4 = nil
-  return %4
+  %2 = 5
+  %3 = nil
+  return %3
 b2:
-  %1 = 1
-  %2 = nil
-  return %2
+  %1 = nil
+  return %1
 b3:
   jump b1
 "#,
@@ -460,6 +459,32 @@ fn return_outside_a_function() {
 }
 
 #[test]
+fn return_value_without_result_type() {
+    let message = "`return` со значением, а тип результата не написан: `def имя(...) : Тип`";
+    check_error("def f\n  return 5\nend", "return 5", message);
+    check_error("def f\n  return nil\nend", "return nil", message);
+}
+
+#[test]
+fn return_without_value_in_a_function_with_result() {
+    check_error(
+        "def f(n : Int) : Int\n  return if n > 0\n  1\nend",
+        "return",
+        "у функции есть тип результата, напиши значение: `return значение`",
+    );
+}
+
+#[test]
+fn function_with_a_builtin_name() {
+    for name in ["puts", "panic", "exit", "gets", "loop", "dbg"] {
+        let def = format!("def {name}(x : Int)\nend");
+        let message = format!("`{name}` это встроенная функция, назови свою иначе");
+        // Вызов второй ошибки не даёт.
+        check_error(&format!("{def}\n{name}(1)"), &def, &message);
+    }
+}
+
+#[test]
 fn wrong_arguments() {
     check_call(
         "greet()",
@@ -521,6 +546,8 @@ fn constructions_of_next_stages() {
         ("puts self", "self", "`self`"),
         ("A = 1\nputs A::B", "A::B", "`::`"),
         ("exit 1", "exit 1", "`exit`"),
+        ("x = gets", "gets", "`gets`"),
+        ("dbg(1)", "dbg(1)", "`dbg`"),
         (
             "def f(&block : Int -> Int)\nend",
             "&block : Int -> Int",
@@ -561,6 +588,16 @@ fn for_variable_with_a_taken_name() {
         describe(source, lowered.warnings),
         [("for n in 1..3", message.to_string())]
     );
+}
+
+#[test]
+fn for_variable_with_a_parameter_name() {
+    let source = "def f(n : Int)\n  for n in 1..2\n  end\nend";
+    let lowered = lower(&parse(source).unwrap());
+    assert!(lowered.program.is_ok());
+    let warnings = describe(source, lowered.warnings);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].1.starts_with("`n` уже есть"), "{warnings:?}");
 }
 
 #[test]
