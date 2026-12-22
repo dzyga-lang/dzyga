@@ -84,7 +84,8 @@ impl Names<'_> {
             | ExprKind::Path { .. }
             // Функция внешних переменных не видит.
             | ExprKind::Def(_)
-            | ExprKind::Class(_) => {}
+            | ExprKind::Class(_)
+            | ExprKind::Module(_) => {}
             ExprKind::Str(pieces) => {
                 for piece in pieces {
                     if let StrPiece::Value(value) = piece {

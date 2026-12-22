@@ -112,6 +112,9 @@ fn expr(e: &Expr) -> String {
         ExprKind::Next(Some(value)) => format!("next {}", expr(value)),
         ExprKind::Def(def) => show_def(def),
         ExprKind::Class(class) => show_class(class),
+        ExprKind::Module(module) => {
+            format!("module {}\n{}end", module.name, items(&module.body))
+        }
         ExprKind::Lambda(lambda) => {
             let params = list(&lambda.params, param);
             format!("->({params}) {{ {} }}", show(&lambda.body))
@@ -156,14 +159,16 @@ fn show_def(def: &Def) -> String {
     format!("{head} {{ {} }}", show(&def.body))
 }
 
-/// Поля и методы на отдельных строках: сначала все поля, потом все методы.
+/// Поля и методы на отдельных строках: сначала все поля, потом все методы, потом остальное.
 fn show_class(class: &Class) -> String {
     let word = match class.kind {
         ClassKind::Class => "class",
         ClassKind::Struct => "struct",
     };
     let parent = class.parent.as_ref();
-    let parent = parent.map_or(String::new(), |parent| format!(" < {}", parent.name));
+    let parent = parent.map_or(String::new(), |parent| {
+        format!(" < {}", parent.path.join("::"))
+    });
     let mut text = format!("{word} {}{parent}\n", class.name);
     for field in &class.fields {
         let mark = match field.mark {
@@ -179,9 +184,22 @@ fn show_class(class: &Class) -> String {
     }
     for method in &class.methods {
         let private = if method.private { "private " } else { "" };
-        text += &format!("  {private}{}\n", show_def(&method.def));
+        let def = show_def(&method.def);
+        let def = if method.on_class {
+            def.replacen("def ", "def self.", 1)
+        } else {
+            def
+        };
+        text += &format!("  {private}{def}\n");
     }
-    text + "end"
+    text + &items(&class.items) + "end"
+}
+
+/// Тело модуля или константы и типы класса, с отступом.
+fn items(body: &[Expr]) -> String {
+    let lines: Vec<String> = body.iter().map(expr).collect();
+    let lines = lines.iter().flat_map(|text| text.lines());
+    lines.map(|line| format!("  {line}\n")).collect()
 }
 
 fn arg(arg: &Arg) -> String {
@@ -900,28 +918,20 @@ fn names_what_it_cannot_do_yet() {
         ("enum Status\nend", "`enum`"),
         ("struct Pair(T)\nend", "структуры с параметрами"),
         ("class IntStack < Stack(Int)\nend", "родителя с параметрами"),
-        ("class Client < Http::Client\nend", "`::` в имени родителя"),
         ("class Stack(T)\nend", "классы с параметрами"),
-        ("class A\n  def self.guest\n  end\nend", "`def self.`"),
-        ("class A\n  MAX = 5\nend", "константы внутри класса"),
         ("class A\n  lazy total : Int = 5\nend", "`lazy`"),
         ("class A\n  private lazy total : Int = 5\nend", "`lazy`"),
-        ("class A\n  class Item\n  end\nend", "классы внутри класса"),
-        (
-            "class A\n  struct Item\n  end\nend",
-            "`struct` внутри класса",
-        ),
-        ("struct A\n  def self.zero\n  end\nend", "`def self.`"),
-        ("struct A\n  MAX = 5\nend", "константы внутри структуры"),
-        (
-            "struct A\n  class Item\n  end\nend",
-            "классы внутри структуры",
-        ),
-        (
-            "struct A\n  struct Item\n  end\nend",
-            "`struct` внутри структуры",
-        ),
         ("class A\n  include B\nend", "`include` внутри класса"),
+        ("class A\n  enum Status\n  end\nend", "`enum` внутри класса"),
+        (
+            "module A\n  enum Status\n  end\nend",
+            "`enum` внутри модуля",
+        ),
+        ("module A\n  actor Account\n  end\nend", "`actor`"),
+        (
+            "module A\n  internal class Parser\n  end\nend",
+            "`internal`",
+        ),
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
         ("test \"x\" do\nend", "`test`"),
@@ -969,6 +979,8 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "a { ".repeat(deep),
         "a do\n".repeat(deep),
         "->() { ".repeat(deep),
+        "module A\n".repeat(1000),
+        "class A\n".repeat(1000),
         "a(&->() do\n".repeat(deep),
         format!("def f(a : {}", "(".repeat(deep)),
     ] {
@@ -997,11 +1009,11 @@ fn errors_in_classes() {
         ("class user\nend", "1:7 имя класса пишем с большой буквы"),
         (
             "class A\n  puts 1\nend",
-            "2:3 прямо в классе могут быть только поля и `def`",
+            "2:3 прямо в классе могут быть только поля, `def`, константы",
         ),
         (
             "class A\n  5\nend",
-            "2:3 прямо в классе могут быть только поля и `def`",
+            "2:3 прямо в классе могут быть только поля, `def`, константы",
         ),
         ("class A end", "1:9 нужно: новая строка"),
         ("if a\n  class User\n  end\nend", "2:3 `class` внутри"),
@@ -1207,15 +1219,15 @@ fn parent_of_a_class() {
     let body = parse(&example("inheritance")).unwrap();
     let parents = body.iter().filter_map(|e| match &e.kind {
         ExprKind::Class(class) => {
-            let parent = class.parent.as_ref().map(|parent| parent.name.as_str());
+            let parent = class.parent.as_ref().map(|parent| parent.path.join("::"));
             Some((class.name.as_str(), parent))
         }
         _ => None,
     });
     let expected = [
         ("Animal", None),
-        ("Dog", Some("Animal")),
-        ("Puppy", Some("Dog")),
+        ("Dog", Some("Animal".to_string())),
+        ("Puppy", Some("Dog".to_string())),
     ];
     assert_eq!(parents.collect::<Vec<_>>(), expected);
 }
@@ -1308,6 +1320,226 @@ fn field_below_super_with_trailing_if() {
     );
 }
 
+#[test]
+fn parent_from_a_module() {
+    check(
+        "class Client < Http::Client\nend",
+        "class Client < Http::Client\nend",
+    );
+    assert!(error("class A < Http::\nend").starts_with("1:17 нужно: имя родителя"));
+    assert!(error("class A < Http::client\nend").starts_with("1:17 имя родителя пишем"));
+}
+
+// Модули
+
+#[test]
+fn module_of_the_example() {
+    let body = parse(&example("modules")).unwrap();
+    let ExprKind::Module(shop) = &body[0].kind else {
+        panic!("{:?}", body[0]);
+    };
+    assert_eq!(shop.name, "Shop");
+    let [currency, format, item] = shop.body.as_slice() else {
+        panic!("{:?}", shop.body);
+    };
+    assert_eq!(expr(currency), "CURRENCY = <\"грн\">");
+    assert!(matches!(&format.kind, ExprKind::Def(def) if def.name == "format"));
+    let ExprKind::Class(item) = &item.kind else {
+        panic!("{item:?}");
+    };
+    assert_eq!(item.name, "Item");
+    assert_eq!((item.fields.len(), item.methods.len()), (2, 2));
+}
+
+#[test]
+fn module_inside_a_module() {
+    check(
+        "module A\n  module B\n    X : Int = 1\n  end\n  struct C\n  end\nend\nmodule D\nend",
+        "module A\n  module B\n    X : Int = 1\n  end\n  struct C\n  end\nend; module D\nend",
+    );
+}
+
+#[test]
+fn errors_in_modules() {
+    let only = "прямо в модуле могут быть только `def`, константы, классы, структуры и модули";
+    let cases = [
+        ("module shop\nend", "1:8 имя модуля пишем с большой буквы"),
+        ("module\nend", "1:7 нужно: имя модуля"),
+        (
+            "module Shop::Cart\nend",
+            "1:12 в имени здесь нет `::`, пиши `module Cart` внутри `module Shop`",
+        ),
+        ("module A\n  puts 1\nend", &format!("2:3 {only}")),
+        ("module A\n  x = 5\nend", &format!("2:3 {only}")),
+        ("module A\n  name : String\nend", &format!("2:3 {only}")),
+        ("module A\n  if a\n  end\nend", &format!("2:3 {only}")),
+        ("if a\n  module Shop\n  end\nend", "2:3 `module` внутри"),
+        ("def f\n  module Shop\n  end\nend", "2:3 `module` внутри"),
+        ("while a\n  module Shop\n  end\nend", "2:3 `module` внутри"),
+        ("f { module Shop\n  end }", "1:5 `module` внутри"),
+        ("f = ->() { module Shop\n  end }", "1:12 `module` внутри"),
+        ("x = module Shop\nend", "1:5 `module` внутри"),
+        ("puts 1\nmodule A\n  X = 1\n", "2:1 не хватает `end`"),
+        ("module A\n  def f\n  end\n", "1:1 не хватает `end`"),
+        (
+            "module A\n  def f\n    def g\n    end\n  end\nend",
+            "3:5 `def` внутри",
+        ),
+        (
+            "module A\n  X = f { def g\n  end }\nend",
+            "2:11 `def` внутри",
+        ),
+        (
+            "module A\n  private def f\n  end\nend",
+            "2:3 `private` бывает только в классе",
+        ),
+        (
+            "module A\n  MAX += 5\nend",
+            "2:3 константу `MAX` менять нельзя",
+        ),
+        ("module A\n  def email=(v : Int)\n  end\nend", "2:7 сеттер"),
+    ];
+    for (source, expected) in cases {
+        let message = error(source);
+        assert!(message.starts_with(expected), "{message}");
+    }
+}
+
+#[test]
+fn names_through_colons() {
+    check("puts Shop::Cart::MAX", "puts(Shop::Cart::MAX)");
+    assert_eq!(
+        error("Shop::format(50)"),
+        "1:7 вызывают через точку: `Shop.format`"
+    );
+    assert_eq!(
+        error("Shop.CURRENCY"),
+        "1:6 имя с большой буквы берут через `::`: `Shop::CURRENCY`"
+    );
+    assert_eq!(
+        error("puts Shop::Cart.MAX"),
+        "1:17 имя с большой буквы берут через `::`: `Shop::Cart::MAX`"
+    );
+    assert_eq!(
+        error("Shop::MAX = 6"),
+        "1:1 константу `Shop::MAX` снаружи ни создать, ни изменить нельзя"
+    );
+}
+
+#[test]
+fn def_self() {
+    check(
+        "class User\n  private def self.create(name : String, age : Int = 1) : User raises Invalid\n  end\n  def self.b\n  end\nend",
+        "class User\n  private def self.create(name : String, age : Int = 1) : User raises Invalid {  }\n  def self.b() {  }\nend",
+    );
+    let cases = [
+        (
+            "class A\n  def self\n  end\nend",
+            "2:11 нужно: точка и имя метода",
+        ),
+        ("class A\n  def self.\n  end\nend", "2:12 нужно: имя метода"),
+        (
+            "module A\n  def self.format\n  end\nend",
+            "2:7 в модуле `self.` не нужен, пиши `def format`",
+        ),
+        (
+            "def self.format\nend",
+            "1:5 `def self.` бывает только в классе и структуре",
+        ),
+        // Параметр с именем поля: `self` в совете здесь не помог бы.
+        (
+            "class A\n  name : Int\n  def self.f(name : Int)\n    name = 1\n  end\nend",
+            "4:5 `name` здесь параметр, менять его нельзя. Заведи переменную",
+        ),
+        // После `def self.` обычный метод читаем как раньше.
+        (
+            "class A\n  x : Int\n  def self.f\n  end\n  def g(x : Int)\n    x = 1\n  end\nend",
+            "6:5 `x` здесь параметр, менять его нельзя. Поле пиши через `self.x`",
+        ),
+    ];
+    for (source, expected) in cases {
+        let message = error(source);
+        assert!(message.starts_with(expected), "{message}");
+    }
+}
+
+#[test]
+fn block_parameter_with_the_name_of_a_field_in_def_self() {
+    for (body, expected) in [
+        (
+            "[1].each { |name| puts name }",
+            "4:17 `name` это поле, назови параметр блока иначе",
+        ),
+        (
+            "->(name : Int) { name }",
+            "4:8 `name` это поле, назови параметр лямбды иначе",
+        ),
+    ] {
+        let source = format!("class A\n  name : String\n  def self.f\n    {body}\n  end\nend");
+        assert_eq!(error(&source), expected);
+    }
+}
+
+#[test]
+fn constants_and_types_in_a_class() {
+    check(
+        "class A\n  MAX = 5\n  class Item\n    price : Int\n    def f\n      price = 1\n      x = 2\n    end\n  end\n  RATE : Float = 2\n  struct Size\n    w : Int\n  end\n  def g\n    x = 1\n    x\n    price = 3\n    price\n  end\n  x : Int\nend",
+        "class A\n  x : Int\n  def g() { x = 1; x; price = 3; $price }\n  MAX = 5\n  class Item\n    price : Int\n    def f() { price = 1; x = 2 }\n  end\n  RATE : Float = 2\n  struct Size\n    w : Int\n  end\nend",
+    );
+    let module = "модуль бывает только прямо в файле и в другом модуле";
+    let private = "`private` бывает только у поля и `def`";
+    let cases = [
+        ("module Shop\n  end", format!("2:3 {module}")),
+        ("private MAX = 5", format!("2:3 {private}")),
+        ("private class Item\n  end", format!("2:3 {private}")),
+        (
+            "writable MAX = 5",
+            "2:3 `writable` бывает только у поля".into(),
+        ),
+        ("MAX += 5", "2:3 константу `MAX` менять нельзя".into()),
+    ];
+    for (line, expected) in cases {
+        for word in ["class", "struct"] {
+            assert_eq!(error(&format!("{word} A\n  {line}\nend")), expected);
+        }
+    }
+    let path = "::`, пиши `class Item` внутри `module Shop`";
+    let message = error("class Shop::Item\nend");
+    assert!(message.starts_with("1:11 ") && message.ends_with(path));
+}
+
+#[test]
+fn function_of_a_module_with_the_name_of_a_closed_variable() {
+    let read = "if true\n      v = 1\n    end\n    puts v";
+    let function = format!("  def f\n    {read}\n  end\n");
+    let v = "  def v : Int\n    1\n  end\n";
+    let class = format!("  class A\n  {function}  end\n");
+    for good in [
+        format!("module Shop\n{function}{v}end"),
+        format!("module Shop\n  module Cart\n{function}  end\n{v}end"),
+        format!("module Shop\n{class}{v}end"),
+        format!("module Shop\n{function}end\ndef v\nend"),
+        format!(
+            "class A\n{}{}end",
+            function.replace("def ", "def self."),
+            v.replace("def ", "def self.")
+        ),
+        format!("class A < Shop::B\n{function}end\nmodule Shop\n  class B\n{v}  end\nend"),
+    ] {
+        if let Err(errors) = parse(&good) {
+            panic!("{}", errors[0].render("test", &good));
+        }
+    }
+    for bad in [
+        format!("module Shop\n{function}end"),
+        format!("module Shop\n{function}end\nmodule Bank\n{v}end"),
+        // Методы внешнего класса вложенному не видны.
+        format!("class Order\n{class}{v}end"),
+    ] {
+        assert!(error(&bad).contains("создана внутри `if`"), "{bad}");
+    }
+}
+
 // Структуры
 
 #[test]
@@ -1351,7 +1583,7 @@ fn errors_in_structs() {
         ("puts 1\nstruct A\n  x : Int\n", "2:1 не хватает `end`"),
         (
             "struct A\n  5\nend",
-            "2:3 прямо в структуре могут быть только поля и `def`",
+            "2:3 прямо в структуре могут быть только поля, `def`, константы",
         ),
         (
             "struct A\n  def f\n    def g\n    end\n  end\nend",
@@ -1415,7 +1647,7 @@ fn wrong_operators_in_def() {
     );
 }
 
-const EXAMPLES: [&str; 9] = [
+const EXAMPLES: [&str; 10] = [
     "hello",
     "variables",
     "functions",
@@ -1425,6 +1657,7 @@ const EXAMPLES: [&str; 9] = [
     "fields",
     "classes",
     "inheritance",
+    "modules",
 ];
 
 fn example(name: &str) -> String {

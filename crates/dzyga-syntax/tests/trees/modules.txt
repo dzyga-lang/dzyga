@@ -1,0 +1,14 @@
+module Shop
+  CURRENCY = <"грн">
+  def format(price : Int) : String { <#{$price} " " #{CURRENCY}> }
+  class Item
+    name : String
+    price : Int
+    def self.free(name : String) : Item { new(name: $name, price: 0) }
+    def to_s() : String { <#{name} ": " #{Shop.format(price)}> }
+  end
+end
+puts(Shop::CURRENCY)
+puts(Shop.format(50))
+puts(Shop::Item.new(name: <"Чай">, price: 120))
+puts(Shop::Item.free(<"Пакет">))

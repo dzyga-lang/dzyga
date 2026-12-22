@@ -577,7 +577,6 @@ fn constructions_of_next_stages() {
         ),
         ("x = 1 rescue 2", "1 rescue 2", "`rescue`"),
         ("x = 1..2", "1..2", "диапазоны вне `for`"),
-        ("A = 1\nputs A::B", "A::B", "`::`"),
         ("exit 1", "exit 1", "`exit`"),
         ("x = gets", "gets", "`gets`"),
         ("dbg(1)", "dbg(1)", "`dbg`"),

@@ -1,6 +1,7 @@
 //! Перевод дерева в IR. Здесь же проверяем имена и аргументы.
 
 mod classes;
+mod scopes;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -17,7 +18,8 @@ use crate::{
     BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, FieldId, FuncId, Function, Instr,
     InstrKind, OuterVar, Program, Ty, UnaryOp, Var, VarId, Written,
 };
-use classes::{ClassInfo, accusative, lower_class};
+use classes::{ClassInfo, ClassRule, lower_class};
+use scopes::{BodyConst, Missing, Named, Scope, ScopeId, path_names};
 
 const BUILTINS: &[&str] = &["puts", "panic", "loop"];
 /// Встроенные функции следующих этапов.
@@ -39,7 +41,7 @@ pub fn lower(body: &[Expr]) -> Lowered {
     let mut cx = Context::default();
     let items = cx.collect(body);
 
-    let mut main = Builder::new(&mut cx, Place::File, None, Program::MAIN, body);
+    let mut main = Builder::new(&mut cx, Place::File, Owner::FILE, Program::MAIN, body);
     for statement in body {
         main.statement(statement);
     }
@@ -49,12 +51,28 @@ pub fn lower(body: &[Expr]) -> Lowered {
     functions.extend(builtins());
     for item in items {
         match item {
-            Item::Def(def) => lower_def(&mut cx, def, None, &mut functions),
+            Item::Def(scope, def) => {
+                let owner = Owner::scope(&cx, scope);
+                lower_def(&mut cx, def, owner, &mut functions);
+            }
             // О неверном родителе уже сказали, а без него ошибкой стало бы каждое имя оттуда.
             Item::Class(id, _) if cx.classes[id].broken => {}
+            Item::Const(scope, ..) if cx.in_broken(scope) => {}
             Item::Class(id, class) => lower_class(&mut cx, id, class, &mut functions),
+            Item::Const(scope, id, ty, value) => {
+                let owner = Owner::scope(&cx, scope);
+                let code = std::slice::from_ref(value);
+                let mut function =
+                    Builder::new(&mut cx, Place::Value, owner, functions.len(), code);
+                let value = function.value_as(value, &hint(ty));
+                function.end(End::Return(value));
+                let name = function.cx.constants[id].clone();
+                functions.push(function.finish(name, 0));
+            }
         }
     }
+    // Без ошибок номера, розданные заранее, совпадают с местом функций в списке.
+    debug_assert!(!cx.errors.is_empty() || functions.len() == cx.first_block);
     let blocks = std::mem::take(&mut cx.blocks);
     functions.extend(blocks.into_iter().map(|b| b.expect("тело блока готово")));
 
@@ -77,19 +95,52 @@ pub fn lower(body: &[Expr]) -> Lowered {
 
 /// То, из чего получаются функции IR.
 enum Item<'a> {
-    Def(&'a Def),
+    /// Функция файла или модуля.
+    Def(ScopeId, &'a Def),
     Class(ClassId, &'a Class),
+    /// Константа из тела модуля или класса: её тип и значение.
+    Const(ScopeId, ConstId, Option<&'a Type>, &'a Expr),
 }
 
-/// `class` есть у метода: тогда первый параметр функции это `self`.
-fn lower_def(cx: &mut Context, def: &Def, class: Option<ClassId>, functions: &mut Vec<Function>) {
-    let full_name = match class {
-        Some(id) => format!("{}.{}", cx.classes[id].name, def.name),
-        None => def.name.clone(),
+/// Где написан код.
+#[derive(Clone, Copy)]
+struct Owner {
+    /// Тело, с которого начинается поиск имён.
+    scope: ScopeId,
+    /// Класс, в тексте которого написан код. У класса, вложенного в другой, это он сам.
+    class: Option<ClassId>,
+    /// Есть ли объект: в `def self.` и значении константы его нет.
+    object: bool,
+}
+
+impl Owner {
+    const FILE: Self = Self {
+        scope: Scope::FILE,
+        class: None,
+        object: false,
     };
-    let own = usize::from(class.is_some());
+
+    /// Код без объекта прямо в этом теле.
+    fn scope(cx: &Context, scope: ScopeId) -> Self {
+        Self {
+            scope,
+            class: cx.scopes[scope].class,
+            object: false,
+        }
+    }
+}
+
+/// Если у кода есть объект, первый параметр функции это `self`.
+fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Function>) {
+    let scope = &cx.scopes[owner.scope].name;
+    let full_name = match owner.class {
+        _ if owner.scope == Scope::FILE => def.name.clone(),
+        Some(_) if !owner.object => format!("{scope}.self.{}", def.name),
+        _ => format!("{scope}.{}", def.name),
+    };
+    let own = usize::from(owner.object);
     let params: Vec<_> = def.params.iter().filter(|p| !p.block).collect();
-    let mut function = Builder::with_params(cx, def, class, functions.len(), &params, &def.body);
+    let mut function = Builder::with_params(cx, def, owner, functions.len(), &params, &def.body);
     if let Some(block) = def.params.iter().find(|p| p.block) {
         let kind = LocalKind::Block {
             ty: block_type(block.ty.as_ref()),
@@ -122,7 +173,7 @@ fn lower_def(cx: &mut Context, def: &Def, class: Option<ClassId>, functions: &mu
         };
         let code = std::slice::from_ref(default);
         let id = functions.len();
-        let mut function = Builder::with_params(cx, def, class, id, &params[..i], code);
+        let mut function = Builder::with_params(cx, def, owner, id, &params[..i], code);
         function.in_param = true;
         let value = function.value_as(default, &hint(param.ty.as_ref()));
         function.end(End::Return(value));
@@ -133,9 +184,15 @@ fn lower_def(cx: &mut Context, def: &Def, class: Option<ClassId>, functions: &mu
 /// То, что известно обо всём файле.
 #[derive(Default)]
 struct Context {
-    functions: HashMap<String, Rc<Signature>>,
+    /// Тела с именами, первое это сам файл.
+    scopes: Vec<Scope>,
     classes: Vec<Rc<ClassInfo>>,
+    /// Полные имена констант.
     constants: Vec<String>,
+    /// Константы из тел, которые ещё не отнесли к командам файла.
+    body_constants: Vec<BodyConst>,
+    /// Где в файле начинается `module` или `class` и какие в нём константы.
+    constants_at: HashMap<usize, Vec<BodyConst>>,
     errors: Vec<Error>,
     warnings: Vec<Error>,
     /// Тела блоков языка и лямбд. `None`, пока тело ещё переводим.
@@ -181,56 +238,25 @@ struct ParamInfo {
 impl Context {
     /// Собирает функции, классы и константы: ими можно пользоваться и выше их описания.
     fn collect<'a>(&mut self, body: &'a [Expr]) -> Vec<Item<'a>> {
+        self.scopes.push(Scope::new(None, None, "".into()));
         let mut items = Vec::new();
         let mut next_id = Program::FIRST_OWN;
         for statement in body {
-            match &statement.kind {
-                ExprKind::Def(def) => {
-                    items.push(Item::Def(def));
-                    let signature = self.signature(def, &mut next_id);
-                    if is_builtin(&def.name) {
-                        let message =
-                            format!("`{}` это встроенная функция, назови свою иначе", def.name);
-                        self.error(statement.span, message);
-                    }
-                    if self.functions.contains_key(&def.name) {
-                        let message = format!("функция `{}` уже есть", def.name);
-                        self.error(statement.span, message);
-                    } else {
-                        self.functions.insert(def.name.clone(), Rc::new(signature));
-                    }
-                }
-                ExprKind::Class(class) => {
-                    items.push(Item::Class(self.classes.len(), class));
-                    self.collect_class(class, &mut next_id);
-                }
-                ExprKind::Assign { target, .. } => {
-                    let ExprKind::Const(name) = &target.kind else {
-                        continue;
-                    };
-                    if self.constant(name).is_some() {
-                        let message = format!("константа `{name}` уже есть, менять её нельзя");
-                        self.error(statement.span, message);
-                    } else {
-                        self.constants.push(name.clone());
-                    }
-                }
-                _ => {}
-            }
+            let one = std::slice::from_ref(statement);
+            self.collect_body(Scope::FILE, one, &mut items, &mut next_id);
+            let constants = std::mem::take(&mut self.body_constants);
+            self.constants_at.insert(statement.span.start, constants);
         }
-        for item in &items {
-            if let Item::Class(_, class) = item
-                && self.constant(&class.name).is_some()
-            {
-                let what = accusative(class.kind);
-                let message = format!("`{}` это уже константа, назови {what} иначе", class.name);
-                self.error(class.name_span, message);
-            }
-        }
-        self.check_nested_structs(&items);
         self.inherit(&items);
+        self.check_nested_structs(&items);
         self.first_block = next_id;
         items
+    }
+
+    /// Прямо в теле класса с неверным родителем.
+    fn in_broken(&self, scope: ScopeId) -> bool {
+        let class = self.scopes[scope].class;
+        class.is_some_and(|id| self.classes[id].broken)
     }
 
     /// Номера раздаём в том же порядке, в каком `lower_def` и `lower_class` добавляют функции.
@@ -268,14 +294,6 @@ impl Context {
     fn for_cells(&self, body: &[Expr], class: Option<ClassId>) -> Rc<HashSet<String>> {
         let is_own = |name: &str| class.is_some_and(|id| self.classes[id].has(name));
         Rc::new(names_in_lambdas(body, &is_own).into_iter().collect())
-    }
-
-    fn class(&self, name: &str) -> Option<ClassId> {
-        self.classes.iter().position(|class| &*class.name == name)
-    }
-
-    fn constant(&self, name: &str) -> Option<ConstId> {
-        self.constants.iter().position(|known| known == name)
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
@@ -320,8 +338,8 @@ struct Loop {
 enum Place<'a> {
     File,
     Def(&'a Def),
-    /// Значение поля по умолчанию.
-    Field,
+    /// Значение поля по умолчанию или константы из тела.
+    Value,
     /// Что известно о результате лямбды.
     Lambda(Hint),
 }
@@ -330,8 +348,12 @@ enum Place<'a> {
 struct Builder<'a> {
     cx: &'a mut Context,
     place: Place<'a>,
+    /// Тело, с которого начинается поиск имён.
+    scope: ScopeId,
     /// Класс, в тексте которого написан код.
     class: Option<ClassId>,
+    /// Есть ли у кода объект. В `def self.` и значении константы есть класс, но не объект.
+    object: bool,
     /// Функция или метод вокруг, в том числе вокруг лямбды.
     def: Option<&'a Def>,
     /// Значение ли это параметра по умолчанию.
@@ -407,18 +429,14 @@ impl Code {
 
 impl<'a> Builder<'a> {
     /// `body` это код, который потом соберут.
-    fn new(
-        cx: &'a mut Context,
-        place: Place<'a>,
-        class: Option<ClassId>,
-        id: FuncId,
-        body: &[Expr],
-    ) -> Self {
-        let in_lambdas = cx.for_cells(body, class);
+    fn new(cx: &'a mut Context, place: Place<'a>, owner: Owner, id: FuncId, body: &[Expr]) -> Self {
+        let in_lambdas = cx.for_cells(body, owner.class);
         Self {
             cx,
             place,
-            class,
+            scope: owner.scope,
+            class: owner.class,
+            object: owner.object,
             def: None,
             in_param: false,
             default_of: None,
@@ -431,14 +449,14 @@ impl<'a> Builder<'a> {
     fn with_params(
         cx: &'a mut Context,
         def: &'a Def,
-        class: Option<ClassId>,
+        owner: Owner,
         id: FuncId,
         params: &[&Param],
         body: &[Expr],
     ) -> Self {
-        let mut builder = Self::new(cx, Place::Def(def), class, id, body);
+        let mut builder = Self::new(cx, Place::Def(def), owner, id, body);
         builder.def = Some(def);
-        let own = class.map(|_| (SELF, Hint::default(), end_of(body)));
+        let own = owner.object.then(|| (SELF, Hint::default(), end_of(body)));
         let params = params.iter();
         let params = params.map(|p| (&*p.name, hint(p.ty.as_ref()), p.span));
         builder.params(own.into_iter().chain(params));
@@ -613,8 +631,20 @@ impl<'a> Builder<'a> {
                 };
                 self.end(end);
             }
-            // Функции и классы уже собраны.
-            ExprKind::Def(_) | ExprKind::Class(_) => {}
+            // Функции и классы уже собраны, на их месте вычисляем только константы.
+            ExprKind::Def(_) => {}
+            ExprKind::Class(_) | ExprKind::Module(_) => {
+                let constants = self.cx.constants_at.remove(&expr.span.start);
+                for constant in constants.unwrap_or_default() {
+                    let call = InstrKind::Call {
+                        func: constant.func,
+                        args: Vec::new(),
+                        block: None,
+                    };
+                    let value = self.emit(call, constant.span);
+                    self.emit(InstrKind::SetConst(constant.id, value), constant.span);
+                }
+            }
             ExprKind::Assign {
                 target,
                 ty,
@@ -810,7 +840,7 @@ impl<'a> Builder<'a> {
 
     fn return_value(&mut self, value: Option<&Expr>, span: Span) {
         let (hint, problem) = match &self.place {
-            Place::File | Place::Field => (Hint::default(), Some("`return` вне функции и лямбды")),
+            Place::File | Place::Value => (Hint::default(), Some("`return` вне функции и лямбды")),
             Place::Lambda(hint) => (hint.clone(), None),
             Place::Def(def) => {
                 let problem = match (&def.result, value) {
@@ -860,7 +890,10 @@ impl<'a> Builder<'a> {
                     self.cx.error(target.span, message);
                     return value;
                 }
-                let id = self.cx.constant(name).expect("константы уже собраны");
+                // Если имя занял класс, об этом уже сказали.
+                let Some(Named::Const(id)) = self.cx.scopes[Scope::FILE].own(name) else {
+                    return value;
+                };
                 return self.emit(InstrKind::SetConst(id, value), span);
             }
             ExprKind::Index {
@@ -874,11 +907,11 @@ impl<'a> Builder<'a> {
             } => return self.assign_name(object, name, target.span, op, value, span),
             _ => unreachable!("другое слева не пропускает парсер"),
         };
+        if let Some(problem) = self.assign_without_object(target, name) {
+            self.cx.error(target.span, problem);
+            return self.value(value);
+        }
         if let Some(field) = self.own_field(name) {
-            let is_param = || {
-                self.def
-                    .is_some_and(|d| d.params.iter().any(|p| p.name == *name))
-            };
             match (&target.kind, field.parent) {
                 (ExprKind::Name(_), None) => {
                     return self.assign_field(&field, target.span, op, value, span);
@@ -897,7 +930,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 // Поле своего класса здесь уже не пропустил парсер.
-                (_, Some(_)) if is_param() => {
+                (_, Some(_)) if self.is_param(name) => {
                     let message = format!(
                         "`{name}` здесь параметр, менять его нельзя. Поле пиши через `self.{name}`"
                     );
@@ -950,6 +983,11 @@ impl<'a> Builder<'a> {
         let new = self.combine(op, old, value, span);
         self.write(level, var, cell, new, span);
         new
+    }
+
+    fn is_param(&self, name: &str) -> bool {
+        let params = self.def.iter().flat_map(|def| &def.params);
+        params.into_iter().any(|param| param.name == name)
     }
 
     /// `items[i] = x` и `items[i] += x`: массив и индекс вычисляем один раз.
@@ -1037,17 +1075,7 @@ impl<'a> Builder<'a> {
                 None => self.unknown_name(name, span),
             },
             ExprKind::Name(name) => return self.bare_name(name, span),
-            ExprKind::Const(name) => match self.cx.constant(name) {
-                Some(id) => InstrKind::Const(id),
-                None if self.cx.class(name).is_some() => {
-                    self.cx.error(span, self.not_a_value(name));
-                    InstrKind::Nil
-                }
-                None => {
-                    self.cx.error(span, format!("константы `{name}` нет"));
-                    InstrKind::Nil
-                }
-            },
+            ExprKind::Const(_) | ExprKind::Path { .. } => self.constant(expr),
             ExprKind::Unary { op, value } => match (op, &value.kind) {
                 (Op::Minus, ExprKind::Int(value)) => self.int(*value, true, hint.float, span),
                 (Op::Minus, ExprKind::Float(value)) => InstrKind::Float(-value),
@@ -1076,11 +1104,14 @@ impl<'a> Builder<'a> {
                 if matches!(receiver.kind, ExprKind::SelfRef) && self.has_self() {
                     return self.self_call(name, args, block.as_ref(), span);
                 }
-                if let ExprKind::Const(class) = &receiver.kind
-                    && self.cx.constant(class).is_none()
-                    && let Some(class) = self.cx.class(class)
-                {
-                    return self.class_call(class, name, args, block.as_ref(), span);
+                match self.named(receiver) {
+                    Some(Named::Class(id)) => {
+                        return self.class_call(id, name, args, block.as_ref(), span);
+                    }
+                    Some(Named::Module(scope)) => {
+                        return self.module_call(scope, name, args, block.as_ref(), span);
+                    }
+                    Some(Named::Const(_)) | None => {}
                 }
                 if name == "call" {
                     return self.call_value(receiver, args, block.as_ref(), span);
@@ -1113,7 +1144,8 @@ impl<'a> Builder<'a> {
             | ExprKind::Break(_)
             | ExprKind::Next(_)
             | ExprKind::Def(_)
-            | ExprKind::Class(_) => {
+            | ExprKind::Class(_)
+            | ExprKind::Module(_) => {
                 self.statement(expr);
                 InstrKind::Nil
             }
@@ -1126,7 +1158,6 @@ impl<'a> Builder<'a> {
                 let items = items.iter().map(|item| self.value_as(item, &hint));
                 InstrKind::Array(items.collect())
             }
-            ExprKind::Path { .. } => self.unsupported(span, "`::`"),
             ExprKind::Index { target, args } => self.index(target, args),
             ExprKind::Range { .. } => self.unsupported(span, "диапазоны вне `for`"),
             ExprKind::Try(value) => {
@@ -1150,6 +1181,32 @@ impl<'a> Builder<'a> {
         self.emit(kind, span)
     }
 
+    /// Что значит `Shop` или `Shop::Item`. `None`, если такого нет или это другое выражение.
+    fn named(&self, expr: &Expr) -> Option<Named> {
+        self.cx.find_path(self.scope, &path_names(expr)?).ok()
+    }
+
+    /// Значение константы, а для класса, модуля и неизвестного имени ошибка.
+    fn constant(&mut self, expr: &Expr) -> InstrKind {
+        let Some(path) = path_names(expr) else {
+            let message = "перед `::` может быть только имя модуля или класса";
+            self.cx.error(expr.span, message);
+            return InstrKind::Nil;
+        };
+        let message = match self.cx.find_path(self.scope, &path) {
+            Ok(Named::Const(id)) => return InstrKind::Const(id),
+            Ok(Named::Class(id)) => self.cx.classes[id].not_a_value(),
+            Ok(Named::Module(scope)) => {
+                let name = &self.cx.scopes[scope].name;
+                format!("`{name}` это модуль, а не значение. Функцию вызывают так: `{name}.имя`")
+            }
+            Err(Missing::Error(message)) => message,
+            Err(Missing::Told | Missing::Parent(_)) => return InstrKind::Nil,
+        };
+        self.cx.error(expr.span, message);
+        InstrKind::Nil
+    }
+
     fn index(&mut self, target: &Expr, args: &[Expr]) -> InstrKind {
         InstrKind::Index {
             target: self.place(target),
@@ -1171,9 +1228,9 @@ impl<'a> Builder<'a> {
                 }
                 _ => return self.value(expr),
             },
-            ExprKind::Const(name) => match self.cx.constant(name) {
-                Some(id) => InstrKind::Const(id),
-                None => return self.value(expr),
+            ExprKind::Const(_) | ExprKind::Path { .. } => match self.named(expr) {
+                Some(Named::Const(id)) => InstrKind::Const(id),
+                _ => return self.value(expr),
             },
             ExprKind::Name(name) => match self.own_field(name) {
                 Some(field) if field.parent.is_some() => return self.parent_place(&field, span),
@@ -1210,7 +1267,9 @@ impl<'a> Builder<'a> {
                     && self.hidden_method(name).is_none()
                     && self.own_field(name).is_some()
             }
-            ExprKind::Const(constant) => self.cx.constant(constant).is_some(),
+            ExprKind::Const(_) | ExprKind::Path { .. } => {
+                matches!(self.named(receiver), Some(Named::Const(_)))
+            }
             _ => name != "call",
         }
     }
@@ -1327,7 +1386,9 @@ impl<'a> Builder<'a> {
         if self.own_method(name).is_some() {
             return self.call(name, &[], None, span);
         }
-        let known = self.cx.functions.contains_key(name) || BUILTINS.contains(&name);
+        let known = self.class_rule(name).is_some()
+            || self.cx.function(self.scope, name).is_some()
+            || BUILTINS.contains(&name);
         if known || LATER_FUNCTIONS.contains(&name) {
             return self.call(name, &[], None, span);
         }
@@ -1351,7 +1412,16 @@ impl<'a> Builder<'a> {
         if let Some(signature) = self.own_method(name) {
             return self.call_method(name, &signature, args, block, span);
         }
-        if let Some(signature) = self.cx.functions.get(name).cloned() {
+        match self.class_rule(name) {
+            Some(ClassRule::Call(id)) => return self.class_call(id, name, args, block, span),
+            Some(ClassRule::Wrong(message)) => {
+                self.cx.error(span, message);
+                self.check_rest(name, args, block);
+                return self.emit(InstrKind::Nil, span);
+            }
+            None => {}
+        }
+        if let Some(signature) = self.cx.function(self.scope, name) {
             return self.call_function(name, &signature, None, args, block, span);
         }
         let values: Vec<VarId> = args.iter().map(|arg| self.value(&arg.value)).collect();
@@ -1748,6 +1818,26 @@ impl<'a> Builder<'a> {
         id
     }
 
+    /// `Shop.format(50)`
+    fn module_call(
+        &mut self,
+        scope: ScopeId,
+        name: &str,
+        args: &[Arg],
+        block: Option<&BlockArg>,
+        span: Span,
+    ) -> VarId {
+        let module = &self.cx.scopes[scope];
+        let full_name = format!("{}.{name}", module.name);
+        if let Some(signature) = module.functions.get(name).cloned() {
+            return self.call_function(&full_name, &signature, None, args, block, span);
+        }
+        let message = format!("в модуле `{}` нет функции `{name}`", module.name);
+        self.cx.error(span, message);
+        self.check_rest(name, args, block);
+        self.emit(InstrKind::Nil, span)
+    }
+
     /// `object` есть у метода: это его `self`.
     fn call_function(
         &mut self,
@@ -1892,6 +1982,7 @@ fn path(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Local(name) | ExprKind::Name(name) | ExprKind::Const(name) => name.clone(),
         ExprKind::SelfRef => "self".into(),
+        ExprKind::Path { scope, name } => format!("{}::{name}", path(scope)),
         ExprKind::Call {
             receiver: Some(receiver),
             name,

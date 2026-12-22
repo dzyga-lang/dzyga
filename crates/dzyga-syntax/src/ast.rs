@@ -100,6 +100,7 @@ pub enum ExprKind {
     Next(Option<Box<Expr>>),
     Def(Box<Def>),
     Class(Box<Class>),
+    Module(Box<Module>),
     Lambda(Box<Lambda>),
 }
 
@@ -157,6 +158,15 @@ pub struct BlockParam {
     pub span: Span,
 }
 
+/// `module Shop`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Module {
+    pub name: String,
+    pub name_span: Span,
+    /// Только функции, константы, классы, структуры и модули.
+    pub body: Body,
+}
+
 /// Класс или структура.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
@@ -168,11 +178,14 @@ pub struct Class {
     /// По порядку в файле, имена не повторяются.
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
+    /// Константы, классы и структуры прямо в теле, по порядку в файле.
+    pub items: Body,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parent {
-    pub name: String,
+    /// `Http::Client` это два имени.
+    pub path: Vec<String>,
     pub span: Span,
 }
 
@@ -204,6 +217,8 @@ pub enum Mark {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Method {
     pub private: bool,
+    /// `def self.guest`: метод самого класса, а не объекта.
+    pub on_class: bool,
     pub def: Def,
     /// Без `private`.
     pub span: Span,

@@ -57,6 +57,7 @@ impl Program {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
+    /// Полное имя: `Shop::Item`.
     pub name: Rc<str>,
     pub parent: Option<ClassId>,
     /// В этом порядке значения лежат в объекте. Сначала поля родителя с теми же номерами.
@@ -64,6 +65,8 @@ pub struct Class {
     /// Вместе с методами родителя, которые класс не переопределил. Вместе с геттерами и сеттерами, у сеттера имя с `=` на конце. У оператора это сам
     /// оператор.
     pub methods: Vec<Method>,
+    /// `def self.`: их вызывают напрямую, здесь они только для подсказки в `panic`.
+    pub class_methods: Vec<ClassMethod>,
 }
 
 impl Class {
@@ -126,6 +129,14 @@ pub struct Method {
     pub params: Vec<MethodParam>,
     /// Нужен ли методу блок.
     pub block: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassMethod {
+    pub name: Rc<str>,
+    pub private: bool,
+    /// Класс, где метод с этим именем объявлен впервые.
+    pub owner: ClassId,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -11,26 +11,18 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Op, Span};
 
 use super::{
-    Builder, Context, Hint, Item, LocalKind, Place, Signature, hint, is_int, lower_def,
-    no_field_args, written,
+    Builder, Context, Hint, Item, LocalKind, Named, Owner, Place, ScopeId, Signature, hint, is_int,
+    lower_def, no_field_args, path, written,
 };
 use crate::ir::title;
 use crate::names::SELF;
 use crate::{
-    Access, BlockSource, ClassId, End, Field, FieldId, FuncId, Function, InstrKind, MethodParam,
-    VarId, Written,
+    Access, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function, InstrKind,
+    MethodParam, VarId, Written,
 };
 
 /// Типы, которые есть в языке сами.
-const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "Symbol", "Array"];
-
-/// Для совета: назови класс иначе.
-pub fn accusative(kind: ClassKind) -> &'static str {
-    match kind {
-        ClassKind::Class => "класс",
-        ClassKind::Struct => "структуру",
-    }
-}
+pub const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "Symbol", "Array"];
 
 fn is_operator(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
@@ -39,14 +31,19 @@ fn is_operator(name: &str) -> bool {
 /// Сначала здесь только то, что написано в самом классе, остальное добавляет `inherit`.
 pub struct ClassInfo {
     id: ClassId,
-    kind: ClassKind,
+    pub kind: ClassKind,
+    /// Полное имя: `Shop::Item`.
     pub name: Rc<str>,
+    /// Тело этого класса.
+    pub scope: ScopeId,
     pub parent: Option<ClassId>,
     /// Ошибка с родителем этого класса или его предка: что есть у объекта, неизвестно.
     pub broken: bool,
     /// Сначала поля родителя.
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
+    /// `def self.`, тоже вместе с родительскими.
+    class_methods: Vec<MethodInfo>,
     /// Методы, геттеры и сеттеры, которые есть и у наследников: их выбирают при запуске.
     overridden: HashSet<Rc<str>>,
 }
@@ -111,6 +108,27 @@ impl ClassInfo {
         !method.private || method.owner == self.id
     }
 
+    /// `def self.` этого класса или предка, даже если он `private` у предка.
+    fn class_method(&self, name: &str) -> Option<&MethodInfo> {
+        let mut methods = self.class_methods.iter();
+        methods.find(|method| &*method.name == name)
+    }
+
+    fn visible_class_method(&self, name: &str) -> Option<&MethodInfo> {
+        self.class_method(name)
+            .filter(|method| self.sees_method(method))
+    }
+
+    /// Ошибка, когда имя класса написано как значение.
+    pub fn not_a_value(&self) -> String {
+        let (what, create) = match self.kind {
+            ClassKind::Struct => ("структура", "Новую"),
+            ClassKind::Class => ("класс", "Объект"),
+        };
+        let name = &self.name;
+        format!("`{name}` это {what}, а не значение. {create} создают так: `{name}.new(...)`")
+    }
+
     fn setter(&self, field: &str) -> Option<&Rc<Signature>> {
         Some(&self.method(&setter_name(field))?.signature)
     }
@@ -138,12 +156,18 @@ impl ClassInfo {
                 block: method.signature.block.is_some(),
             }
         });
+        let class_methods = self.class_methods.iter().map(|method| ClassMethod {
+            name: method.name.clone(),
+            private: method.private,
+            owner: method.owner,
+        });
         crate::Class {
             kind: self.kind,
             name: self.name.clone(),
             parent: self.parent,
             fields: fields.collect(),
             methods: methods.collect(),
+            class_methods: class_methods.collect(),
         }
     }
 }
@@ -162,42 +186,51 @@ pub struct OwnField {
     pub parent: Option<ClassId>,
 }
 
+/// Что значит в тексте класса голое имя, которое не поле и не метод объекта этого кода.
+pub enum ClassRule {
+    /// `new` или `def self.` этого класса.
+    Call(ClassId),
+    /// Имя есть, но отсюда его так не пишут. Функцию с тем же именем молча не берём.
+    Wrong(String),
+}
+
 /// Сначала значения полей по умолчанию, потом методы: в таком порядке розданы номера.
 pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut Vec<Function>) {
+    let scope = cx.classes[id].scope;
+    let owner = |object| Owner {
+        scope,
+        class: Some(id),
+        object,
+    };
     for field in &class.fields {
         let Some(default) = &field.default else {
             continue;
         };
         let code = std::slice::from_ref(default);
-        let mut function = Builder::new(cx, Place::Field, Some(id), functions.len(), code);
+        let mut function = Builder::new(cx, Place::Value, owner(true), functions.len(), code);
         function.default_of = function.cx.classes[id].field(&field.name);
         function.params(std::iter::once((SELF, Hint::default(), default.span)));
         let value = function.value_as(default, &hint(Some(&field.ty)));
         function.end(End::Return(value));
-        functions.push(function.finish(format!("{}.@{}", class.name, field.name), 1));
+        let name = format!("{}.@{}", function.cx.classes[id].name, field.name);
+        functions.push(function.finish(name, 1));
     }
     for method in &class.methods {
-        lower_def(cx, &method.def, Some(id), functions);
+        lower_def(cx, &method.def, owner(!method.on_class), functions);
     }
 }
 
 // Объявление
 
 impl Context {
-    pub fn collect_class(&mut self, class: &Class, next_id: &mut FuncId) {
-        let name = &class.name;
-        if BUILTIN_TYPES.contains(&name.as_str()) {
-            let what = accusative(class.kind);
-            let message = format!("`{name}` это встроенный тип, назови {what} иначе");
-            self.error(class.name_span, message);
-        }
-        if let Some(known) = self.class(name) {
-            let what = match self.classes[known].kind {
-                ClassKind::Class => "класс",
-                ClassKind::Struct => "структура",
-            };
-            self.error(class.name_span, format!("{what} `{name}` уже есть"));
-        }
+    /// `name` это полное имя.
+    pub fn collect_class(
+        &mut self,
+        class: &Class,
+        name: Rc<str>,
+        scope: ScopeId,
+        next_id: &mut FuncId,
+    ) {
         if class.kind == ClassKind::Struct {
             self.check_struct_fields(class);
         }
@@ -222,24 +255,36 @@ impl Context {
         let mut info = ClassInfo {
             id,
             kind: class.kind,
-            name: name.as_str().into(),
+            name,
+            scope,
             parent: None,
             broken: false,
             fields: fields.collect(),
             methods: Vec::new(),
+            class_methods: Vec::new(),
             overridden: HashSet::new(),
         };
         for method in &class.methods {
             let name = &method.def.name;
-            if info.method(name).is_some() {
-                let what = if is_operator(name) {
-                    "оператор"
-                } else {
-                    "метод"
+            let known = if method.on_class {
+                info.class_method(name)
+            } else {
+                info.method(name)
+            };
+            if known.is_some() {
+                let what = match name {
+                    _ if method.on_class => "метод самого класса",
+                    name if is_operator(name) => "оператор",
+                    _ => "метод",
                 };
                 self.error(method.span, format!("{what} `{name}` уже есть"));
             }
-            info.methods.push(MethodInfo {
+            let methods = if method.on_class {
+                &mut info.class_methods
+            } else {
+                &mut info.methods
+            };
+            methods.push(MethodInfo {
                 name: name.as_str().into(),
                 private: method.private,
                 signature: Rc::new(self.signature(&method.def, next_id)),
@@ -266,18 +311,15 @@ impl Context {
     /// Структура лежит прямо в поле, поэтому внутри самой себя она заняла бы бесконечно много
     /// места. Обходим без рекурсии: цепочка структур в файле может быть любой длины.
     pub fn check_nested_structs(&mut self, items: &[Item]) {
-        let structs: Vec<&Class> = items
+        let structs: Vec<(ClassId, &Class)> = items
             .iter()
             .filter_map(|item| match item {
-                Item::Class(_, class) if class.kind == ClassKind::Struct => Some(*class),
+                Item::Class(id, class) if class.kind == ClassKind::Struct => Some((*id, *class)),
                 _ => None,
             })
             .collect();
-        let numbers: HashMap<&str, usize> = structs
-            .iter()
-            .enumerate()
-            .map(|(number, class)| (class.name.as_str(), number))
-            .collect();
+        let numbers = structs.iter().enumerate();
+        let numbers: HashMap<ClassId, usize> = numbers.map(|(n, (id, _))| (*id, n)).collect();
         let mut seen = vec![false; structs.len()];
         let mut around = vec![false; structs.len()];
         for first in 0..structs.len() {
@@ -292,21 +334,24 @@ impl Context {
                     }
                     around[number] = true;
                 }
-                let Some(field) = structs[number].fields.get(*next) else {
+                let (id, class) = structs[number];
+                let Some(field) = class.fields.get(*next) else {
                     seen[number] = true;
                     around[number] = false;
                     path.pop();
                     continue;
                 };
                 *next += 1;
-                let Some(inner) = direct_type(&field.ty).and_then(|name| numbers.get(name)) else {
+                let inner = direct_type(&field.ty)
+                    .and_then(|path| self.find_type(self.classes[id].scope, path));
+                let Some(inner) = inner.and_then(|id| numbers.get(&id)) else {
                     continue;
                 };
                 if around[*inner] {
                     let message = format!(
                         "структура `{}` получается внутри самой себя. Сделай её `class` или \
                          положи в массив",
-                        structs[*inner].name
+                        self.classes[structs[*inner].0].name
                     );
                     self.error(field.ty.span, message);
                 } else {
@@ -319,7 +364,13 @@ impl Context {
     /// `info` это описание класса вместе с полями родителя.
     fn check_method(&mut self, class: &Class, info: &ClassInfo, method: &Method) {
         let def = &method.def;
-        if is_operator(&def.name) {
+        if method.on_class && is_operator(&def.name) {
+            let message = "оператор бывает только у объекта, `self.` перед ним не пишут";
+            self.error(method.span, message);
+        } else if method.on_class && def.name.ends_with('=') {
+            let message = "сеттер бывает только у объекта, `self.` перед ним не пишут";
+            self.error(method.span, message);
+        } else if is_operator(&def.name) {
             self.check_operator(method);
         } else if def.name == "new" {
             let message = match class.kind {
@@ -327,6 +378,8 @@ impl Context {
                 ClassKind::Struct => "`new` у структуры уже есть, он создаётся сам",
             };
             self.error(method.span, message);
+        } else if method.on_class {
+            // Остальные имена поля и методы объекта не занимают.
         } else if def.name == "with" && class.kind == ClassKind::Struct {
             let message = "`with` у структуры уже есть, он создаётся сам";
             self.error(method.span, message);
@@ -461,12 +514,9 @@ fn is_named(ty: &Type, name: &str) -> bool {
 }
 
 /// Имя типа, значение которого лежит прямо в поле. Массив и лямбда держат его отдельно.
-fn direct_type(ty: &Type) -> Option<&str> {
+fn direct_type(ty: &Type) -> Option<&[String]> {
     match &ty.kind {
-        TypeKind::Named { path, args } if args.is_empty() => match path.as_slice() {
-            [name] => Some(name),
-            _ => None,
-        },
+        TypeKind::Named { path, args } if args.is_empty() => Some(path),
         TypeKind::Optional(ty) => direct_type(ty),
         _ => None,
     }
@@ -480,6 +530,11 @@ impl Builder<'_> {
     }
 
     pub fn own_field(&self, name: &str) -> Option<OwnField> {
+        self.class_field(name).filter(|_| self.object)
+    }
+
+    /// Видимое поле класса, даже если объекта здесь нет.
+    fn class_field(&self, name: &str) -> Option<OwnField> {
         let class = self.class?;
         let info = &self.cx.classes[class];
         let id = info.visible_field(name)?;
@@ -495,7 +550,62 @@ impl Builder<'_> {
 
     pub fn own_method(&self, name: &str) -> Option<Rc<Signature>> {
         let method = self.cx.classes[self.class?].visible_method(name)?;
-        Some(method.signature.clone())
+        self.object.then(|| method.signature.clone())
+    }
+
+    /// Правила класса для голого имени. Поля и методы объекта этого кода уже проверили.
+    pub fn class_rule(&self, name: &str) -> Option<ClassRule> {
+        let id = self.class?;
+        let info = &self.cx.classes[id];
+        let method = info.visible_class_method(name);
+        let field = self.class_field(name).is_some();
+        if self.object {
+            let method = method.filter(|_| !field)?;
+            return Some(ClassRule::Wrong(self.through_class(method)));
+        }
+        if name == "new" || method.is_some() {
+            return Some(ClassRule::Call(id));
+        }
+        let what = if field {
+            "поле"
+        } else if info.visible_method(name).is_some() {
+            "метод объекта"
+        } else {
+            return None;
+        };
+        let message = format!("`{name}` это {what}, а {}", self.no_object());
+        Some(ClassRule::Wrong(message))
+    }
+
+    /// Почему `def self.` нельзя вызвать у объекта.
+    fn through_class(&self, method: &MethodInfo) -> String {
+        let (name, class) = (&method.name, &self.cx.classes[method.from].name);
+        format!("`{name}` это метод самого класса, пиши `{class}.{name}`")
+    }
+
+    /// Код есть в классе, но объекта у него нет.
+    fn no_object(&self) -> &'static str {
+        if self.def.is_some() {
+            "объекта в `def self.` нет"
+        } else {
+            "объекта в значении константы нет"
+        }
+    }
+
+    /// Ошибка в присваивании имени поля там, где объекта нет.
+    pub fn assign_without_object(&self, target: &Expr, name: &str) -> Option<String> {
+        if self.object || self.class_field(name).is_none() {
+            return None;
+        }
+        if matches!(target.kind, ExprKind::Name(_)) {
+            let no_object = self.no_object();
+            return Some(format!(
+                "`{name}` это поле, а {no_object}. Назови переменную иначе"
+            ));
+        }
+        self.is_param(name).then(|| {
+            format!("`{name}` здесь параметр, менять его нельзя. Заведи переменную с другим именем")
+        })
     }
 
     /// Есть ли у наследников свой метод с этим именем.
@@ -507,7 +617,12 @@ impl Builder<'_> {
     /// Ошибка о `private` методе предка.
     pub fn hidden_method(&self, name: &str) -> Option<String> {
         let info = &self.cx.classes[self.class?];
-        let method = info.method(name).filter(|m| !info.sees_method(m))?;
+        let method = if self.object {
+            info.method(name)
+        } else {
+            info.class_method(name)
+        };
+        let method = method.filter(|m| !info.sees_method(m))?;
         let owner = self.cx.classes[method.owner].title();
         Some(format!(
             "`{name}` это `private` метод {owner}, наследнику он не виден"
@@ -520,7 +635,7 @@ impl Builder<'_> {
             return Some(message);
         }
         let info = &self.cx.classes[self.class?];
-        let field = &info.fields[info.field(name)?];
+        let field = &info.fields[info.field(name).filter(|_| self.object)?];
         if info.sees_field(field) {
             return None;
         }
@@ -533,7 +648,7 @@ impl Builder<'_> {
     /// Имя открытого поля родителя занято: `what` так назвать нельзя.
     pub fn check_name(&mut self, name: &str, span: Span, what: &str) {
         if name != "_"
-            && let Some(parent) = self.own_field(name).and_then(|field| field.parent)
+            && let Some(parent) = self.class_field(name).and_then(|field| field.parent)
         {
             let parent = self.cx.classes[parent].title();
             let message = format!("`{name}` это поле {parent}, назови {what} иначе");
@@ -546,18 +661,9 @@ impl Builder<'_> {
         class.is_some_and(|class| class.kind == ClassKind::Struct)
     }
 
-    pub fn not_a_value(&self, name: &str) -> String {
-        let class = self.cx.class(name).map(|id| self.cx.classes[id].kind);
-        let (what, create) = match class {
-            Some(ClassKind::Struct) => ("структура", "Новую"),
-            _ => ("класс", "Объект"),
-        };
-        format!("`{name}` это {what}, а не значение. {create} создают так: `{name}.new(...)`")
-    }
-
     /// Можно ли здесь писать `self`.
     pub fn has_self(&self) -> bool {
-        self.class.is_some() && self.default_of.is_none()
+        self.object && self.default_of.is_none()
     }
 
     pub fn self_value(&mut self, span: Span) -> VarId {
@@ -568,10 +674,12 @@ impl Builder<'_> {
             }
             return object;
         }
-        let message = if self.class.is_some() {
-            "в значении поля `self` нет: объект ещё не готов"
+        let message = if self.default_of.is_some() {
+            "в значении поля `self` нет: объект ещё не готов".to_string()
+        } else if self.class.is_some() {
+            format!("`self` здесь писать нельзя: {}", self.no_object())
         } else {
-            "`self` бывает только в методах класса"
+            "`self` бывает только в методах класса".to_string()
         };
         self.cx.error(span, message);
         self.emit(InstrKind::Nil, span)
@@ -693,9 +801,8 @@ impl Builder<'_> {
         if matches!(object.kind, ExprKind::SelfRef) && self.has_self() {
             return self.assign_self(name, place, op, value, span);
         }
-        if let ExprKind::Const(constant) = &object.kind
-            && self.cx.constant(constant).is_some()
-        {
+        if let Some(Named::Const(_)) = self.named(object) {
+            let constant = path(object);
             let message = format!("константу `{constant}` менять нельзя, её поля тоже");
             self.cx.error(place, message);
             return self.value(value);
@@ -830,7 +937,11 @@ impl Builder<'_> {
             message
         } else {
             let class = self.own_class().expect("`self` есть только в классе");
-            format!("у {} нет поля или метода `{name}`", class.title())
+            if let Some(method) = class.visible_class_method(name) {
+                self.through_class(method)
+            } else {
+                format!("у {} нет поля или метода `{name}`", class.title())
+            }
         };
         self.cx.error(span, message);
         self.check_rest(name, args, block);
@@ -868,7 +979,7 @@ impl Builder<'_> {
     }
 
     /// Ищет ошибки в аргументах вызова, который уже не получился.
-    fn check_rest(&mut self, name: &str, args: &[Arg], block: Option<&BlockArg>) {
+    pub fn check_rest(&mut self, name: &str, args: &[Arg], block: Option<&BlockArg>) {
         for arg in args {
             self.value(&arg.value);
         }
@@ -928,7 +1039,7 @@ impl Builder<'_> {
         self.emit(call, span)
     }
 
-    /// `User.new(...)`. Других методов у самого класса пока нет.
+    /// `User.new(...)` или `User.guest`.
     pub fn class_call(
         &mut self,
         id: ClassId,
@@ -938,13 +1049,36 @@ impl Builder<'_> {
         span: Span,
     ) -> VarId {
         let class = self.cx.classes[id].clone();
-        if name != "new" {
-            let message = format!("у {} нет метода `{name}`", class.title());
-            self.cx.error(span, message);
+        if class.broken {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        if class.broken {
+        if name != "new" {
+            let message = match class.class_method(name) {
+                Some(method) if !method.private || self.class == Some(method.owner) => {
+                    let name = format!("{}.{name}", class.name);
+                    let signature = &method.signature;
+                    return self.call_function(&name, signature, None, args, block, span);
+                }
+                Some(method) => {
+                    let owner = self.cx.classes[method.owner].title();
+                    format!(
+                        "`{name}` это `private` метод {owner}, вызвать его можно только из \
+                         текста этого класса"
+                    )
+                }
+                None if class.visible_method(name).is_some() => {
+                    format!(
+                        "`{name}` это метод объекта {}, его вызывают у объекта",
+                        class.title()
+                    )
+                }
+                None if class.visible_field(name).is_some() => {
+                    format!("`{name}` это поле {}, его читают у объекта", class.title())
+                }
+                None => format!("у {} нет метода `{name}`", class.title()),
+            };
+            self.cx.error(span, message);
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }

@@ -4,9 +4,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Class, ClassKind, Def, Field, Method, Type, TypeKind};
+use dzyga_syntax::ast::{Arg, BlockArg, Class, Def, Field, Method, Type, TypeKind};
 
-use super::{BUILTIN_TYPES, ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
+use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
+use crate::lower::scopes::{Missing, ScopeId};
 use crate::lower::{Builder, Context, Hint, Item, LocalKind, super_params};
 use crate::{Access, BlockSource, ClassId, FieldId, InstrKind, VarId};
 
@@ -16,21 +17,16 @@ impl Context {
     pub fn inherit(&mut self, items: &[Item]) {
         let classes = items.iter().filter_map(|item| match item {
             Item::Class(_, class) => Some(*class),
-            Item::Def(_) => None,
+            Item::Def(..) | Item::Const(..) => None,
         });
         let classes: Vec<&Class> = classes.collect();
-        let mut broken = vec![false; classes.len()];
-        let mut parents = vec![None; classes.len()];
-        for (id, class) in classes.iter().enumerate() {
-            match self.find_parent(class) {
-                Ok(parent) => parents[id] = parent,
-                Err((span, message)) => {
-                    self.error(span, message);
-                    broken[id] = true;
-                }
-            }
-        }
+        let found = self.find_parents(&classes);
+        let mut broken: Vec<bool> = found.iter().map(Result::is_err).collect();
+        let mut parents: Vec<Option<ClassId>> =
+            found.into_iter().map(|p| p.unwrap_or_default()).collect();
 
+        // Классы в таком порядке, что родитель раньше наследника.
+        let mut order = Vec::new();
         let mut ready = vec![false; classes.len()];
         let mut around = vec![false; classes.len()];
         for first in 0..classes.len() {
@@ -40,10 +36,7 @@ impl Context {
             while let Some(id) = next.filter(|id| !ready[*id]) {
                 if around[id] {
                     let last = *path.last().expect("этот класс уже встретили");
-                    let parent = classes[last].parent.as_ref();
-                    let span = parent.expect("родитель здесь есть").span;
-                    let message = format!("класс `{}` наследует сам себя", classes[id].name);
-                    self.error(span, message);
+                    self.circle(classes[last], id);
                     parents[last] = None;
                     broken[last] = true;
                     break;
@@ -54,31 +47,79 @@ impl Context {
             }
             for id in path.into_iter().rev() {
                 ready[id] = true;
-                broken[id] |= parents[id].is_some_and(|parent: ClassId| broken[parent]);
-                if broken[id] {
-                    self.class_mut(id).broken = true;
-                } else {
-                    self.add_inherited(id, parents[id], &classes);
-                }
+                broken[id] |= parents[id].is_some_and(|parent| broken[parent]);
+                order.push(id);
             }
+        }
+        // Типы в сигнатурах ищем и у предков других классов, поэтому сначала родители у всех.
+        for id in 0..classes.len() {
+            let class = self.class_mut(id);
+            class.broken = broken[id];
+            class.parent = parents[id].filter(|_| !broken[id]);
+        }
+        for id in order.into_iter().filter(|id| !broken[*id]) {
+            self.add_inherited(id, parents[id], &classes);
         }
     }
 
-    fn find_parent(&self, class: &Class) -> Result<Option<ClassId>, (Span, String)> {
-        let Some(parent) = &class.parent else {
-            return Ok(None);
-        };
-        let name = &parent.name;
-        let message = if BUILTIN_TYPES.contains(&name.as_str()) {
-            format!("`{name}` это встроенный тип, наследовать можно только класс")
-        } else {
-            match self.class(name) {
-                Some(id) if self.classes[id].kind == ClassKind::Class => return Ok(Some(id)),
-                Some(_) => format!("`{name}` это структура, наследовать можно только класс"),
-                None => format!("класса `{name}` нет"),
+    fn circle(&mut self, class: &Class, ancestor: ClassId) {
+        let span = class.parent.as_ref().expect("родитель здесь есть").span;
+        let name = &self.classes[ancestor].name;
+        let message = format!("класс `{name}` наследует сам себя");
+        self.error(span, message);
+    }
+
+    /// Находит родителя каждого класса. `Err`, если родитель неверный: ошибка уже записана.
+    /// Для `Admin::Item` сначала может понадобиться родитель `Admin`.
+    fn find_parents(&mut self, classes: &[&Class]) -> Vec<Result<Option<ClassId>, ()>> {
+        #[derive(Clone, Copy)]
+        enum State {
+            New,
+            Searching,
+            Done(Result<Option<ClassId>, ()>),
+        }
+        let mut states = vec![State::New; classes.len()];
+        for first in 0..classes.len() {
+            if !matches!(states[first], State::New) {
+                continue;
             }
-        };
-        Err((parent.span, message))
+            states[first] = State::Searching;
+            let mut path = vec![first];
+            while let Some(id) = path.last().copied() {
+                let known = |class: ClassId| match states[class] {
+                    State::Done(Ok(parent)) => Ok(parent),
+                    State::Done(Err(())) => Err(Missing::Told),
+                    State::New | State::Searching => Err(Missing::Parent(class)),
+                };
+                let parent = classes[id].parent.as_ref();
+                let found = parent.map(|parent| self.find_parent(id, &parent.path, &known));
+                let result = match found.transpose() {
+                    Ok(parent) => Ok(parent),
+                    Err(Missing::Parent(other)) if matches!(states[other], State::New) => {
+                        states[other] = State::Searching;
+                        path.push(other);
+                        continue;
+                    }
+                    Err(Missing::Parent(other)) => {
+                        self.circle(classes[id], other);
+                        Err(())
+                    }
+                    Err(Missing::Error(message)) => {
+                        let span = parent.expect("его и искали").span;
+                        self.error(span, message);
+                        Err(())
+                    }
+                    Err(Missing::Told) => Err(()),
+                };
+                states[id] = State::Done(result);
+                path.pop();
+            }
+        }
+        let results = states.into_iter().map(|state| match state {
+            State::Done(result) => result,
+            State::New | State::Searching => unreachable!("обошли все классы"),
+        });
+        results.collect()
     }
 
     fn class_mut(&mut self, id: ClassId) -> &mut ClassInfo {
@@ -90,28 +131,31 @@ impl Context {
         let class = classes[id];
         let parent = parent_id.map(|parent| self.classes[parent].clone());
         let own = self.class_mut(id);
-        own.parent = parent_id;
         let own_fields = std::mem::take(&mut own.fields);
         let own_methods = std::mem::take(&mut own.methods);
+        let own_class_methods = std::mem::take(&mut own.class_methods);
         let mut info = ClassInfo {
             id,
             kind: own.kind,
             name: own.name.clone(),
+            scope: own.scope,
             parent: parent_id,
             broken: false,
             fields: Vec::new(),
             methods: Vec::new(),
+            class_methods: Vec::new(),
             overridden: HashSet::new(),
         };
         if let Some(parent) = &parent {
             let fields = parent.fields.iter().cloned();
             info.fields = fields.map(|f| FieldInfo { own: false, ..f }).collect();
             info.methods = parent.methods.clone();
+            info.class_methods = parent.class_methods.clone();
         }
 
         for (field, written) in own_fields.into_iter().zip(&class.fields) {
             if let Some(parent) = &parent {
-                self.check_field_name(parent, written, classes);
+                self.check_field_name(parent, info.scope, written, classes);
             }
             match info.field(&field.name) {
                 Some(known) if info.fields[known].access != Access::Private => {
@@ -125,7 +169,9 @@ impl Context {
         }
 
         let names: Vec<Rc<str>> = own_methods.iter().map(|m| m.name.clone()).collect();
-        for (method, written) in own_methods.into_iter().zip(&class.methods) {
+        let (on_class, on_object): (Vec<&Method>, Vec<&Method>) =
+            class.methods.iter().partition(|method| method.on_class);
+        for (method, written) in own_methods.into_iter().zip(on_object) {
             let errors = self.errors.len();
             self.check_method(class, &info, written);
             let known = info.methods.iter().position(|m| m.name == method.name);
@@ -136,16 +182,25 @@ impl Context {
             if let Some(parent) = &parent
                 && self.errors.len() == errors
             {
-                self.check_override(parent, written, classes);
+                self.check_override(parent, info.scope, written, classes);
             }
-            match known {
-                Some(known) if !info.methods[known].private => {
-                    let owner = info.methods[known].owner;
-                    info.methods[known] = MethodInfo { owner, ..method };
-                }
-                Some(known) => info.methods[known] = method,
-                None => info.methods.push(method),
+            add_method(&mut info.methods, known, method);
+        }
+        for (method, written) in own_class_methods.into_iter().zip(on_class) {
+            let errors = self.errors.len();
+            self.check_method(class, &info, written);
+            let mut methods = info.class_methods.iter();
+            let known = methods.position(|m| m.name == method.name);
+            if known.is_some_and(|known| info.class_methods[known].from == id) {
+                continue;
             }
+            if let Some(known) = known
+                && self.errors.len() == errors
+            {
+                let known = &info.class_methods[known];
+                self.check_class_override(known, info.scope, written, classes);
+            }
+            add_method(&mut info.class_methods, known, method);
         }
         *self.class_mut(id) = info;
         drop(parent);
@@ -169,7 +224,14 @@ impl Context {
 
     // Имена, которые уже есть у родителя
 
-    fn check_field_name(&mut self, parent: &ClassInfo, field: &Field, classes: &[&Class]) {
+    /// `scope` здесь и дальше это тело класса, который проверяем.
+    fn check_field_name(
+        &mut self,
+        parent: &ClassInfo,
+        scope: ScopeId,
+        field: &Field,
+        classes: &[&Class],
+    ) {
         let name = &field.name;
         if let Some(id) = parent.field(name) {
             let known = &parent.fields[id];
@@ -184,7 +246,8 @@ impl Context {
             let first = first.expect("поле объявлено в этом классе");
             let mark = |field: &Field| field.mark.map(|(mark, _)| mark);
             let ty = show_type(&first.ty);
-            if mark(first) != mark(field) || !same_type(&first.ty, &field.ty) {
+            let types = self.types(self.classes[known.owner].scope, scope);
+            if mark(first) != mark(field) || !types.same(&first.ty, &field.ty) {
                 let word = match known.access {
                     Access::ReadWrite => "writable ",
                     _ => "",
@@ -215,22 +278,18 @@ impl Context {
         }
     }
 
-    fn check_override(&mut self, parent: &ClassInfo, method: &Method, classes: &[&Class]) {
+    fn check_override(
+        &mut self,
+        parent: &ClassInfo,
+        scope: ScopeId,
+        method: &Method,
+        classes: &[&Class],
+    ) {
         let name = &method.def.name;
         let base = field_name(name);
         // Открытый метод переопределяют, даже если поле за геттером или сеттером `private`.
         if let Some(known) = parent.method(name).filter(|known| !known.private) {
-            let owner = self.classes[known.from].title();
-            if method.private {
-                let message =
-                    format!("`{name}` это открытый метод {owner}, `private` здесь лишний");
-                self.error(method.span, message);
-                return;
-            }
-            let mut methods = classes[known.from].methods.iter();
-            let known = methods.find(|method| method.def.name == *name);
-            let known = &known.expect("метод написан в этом классе").def;
-            self.check_signature(method, known, &owner);
+            self.check_open(known, scope, method, classes);
             return;
         }
         let field = parent.field(base).map(|id| &parent.fields[id]);
@@ -271,8 +330,66 @@ impl Context {
         }
     }
 
+    /// `known` это `def self.` предка с тем же именем.
+    fn check_class_override(
+        &mut self,
+        known: &MethodInfo,
+        scope: ScopeId,
+        method: &Method,
+        classes: &[&Class],
+    ) {
+        if known.private {
+            let owner = self.classes[known.owner].title();
+            let message = format!(
+                "`{}` это `private` метод {owner}, назови метод иначе",
+                known.name
+            );
+            self.error(method.span, message);
+            return;
+        }
+        self.check_open(known, scope, method, classes);
+    }
+
+    /// Сверяет метод с открытым методом предка.
+    fn check_open(
+        &mut self,
+        known: &MethodInfo,
+        scope: ScopeId,
+        method: &Method,
+        classes: &[&Class],
+    ) {
+        let name = &method.def.name;
+        let from = &self.classes[known.from];
+        let (owner, from_scope) = (from.title(), from.scope);
+        if method.private {
+            let message = format!("`{name}` это открытый метод {owner}, `private` здесь лишний");
+            self.error(method.span, message);
+            return;
+        }
+        let mut methods = classes[known.from].methods.iter();
+        let known = methods.find(|m| m.def.name == *name && m.on_class == method.on_class);
+        let known = known.expect("метод написан в этом классе");
+        self.check_signature(method, scope, known, from_scope, &owner);
+    }
+
+    /// Сравнивает типы из этих двух тел.
+    fn types(&self, left: ScopeId, right: ScopeId) -> Types<'_> {
+        Types {
+            cx: self,
+            left,
+            right,
+        }
+    }
+
     /// Сверяет метод с методом родителя. `raises` и сами значения по умолчанию не смотрим.
-    fn check_signature(&mut self, method: &Method, known: &Def, owner: &str) {
+    fn check_signature(
+        &mut self,
+        method: &Method,
+        scope: ScopeId,
+        known: &Method,
+        known_scope: ScopeId,
+        owner: &str,
+    ) {
         let def = &method.def;
         let name = &def.name;
         let shape = |def: &Def| -> Vec<(String, bool, bool)> {
@@ -281,27 +398,40 @@ impl Context {
             params.collect()
         };
         let need = format!("как у {owner}: `{}`", show_signature(known));
+        let known = &known.def;
         if shape(def) != shape(known) {
             let message = format!("параметры `{name}` должны быть {need}");
             self.error(method.span, message);
             return;
         }
-        let same = |a: &Option<Type>, b: &Option<Type>| match (a, b) {
-            (Some(a), Some(b)) => same_type(a, b),
+        let same = |cx: &Self, a: &Option<Type>, b: &Option<Type>| match (a, b) {
+            (Some(a), Some(b)) => cx.types(scope, known_scope).same(a, b),
             (None, None) => true,
             _ => false,
         };
         for (param, known) in def.params.iter().zip(&known.params) {
-            if !same(&param.ty, &known.ty) {
+            if !same(self, &param.ty, &known.ty) {
                 let span = param.ty.as_ref().map_or(param.span, |ty| ty.span);
                 let message = format!("тип параметра `{}` должен быть {need}", param.name);
                 self.error(span, message);
             }
         }
-        if !same(&def.result, &known.result) {
+        if !same(self, &def.result, &known.result) {
             let span = def.result.as_ref().map_or(method.span, |ty| ty.span);
             self.error(span, format!("тип результата `{name}` должен быть {need}"));
         }
+    }
+}
+
+/// `known` это номер метода предка с тем же именем.
+fn add_method(methods: &mut Vec<MethodInfo>, known: Option<usize>, method: MethodInfo) {
+    match known {
+        Some(known) if !methods[known].private => {
+            let owner = methods[known].owner;
+            methods[known] = MethodInfo { owner, ..method };
+        }
+        Some(known) => methods[known] = method,
+        None => methods.push(method),
     }
 }
 
@@ -315,40 +445,57 @@ fn field_name(method: &str) -> &str {
 
 // Типы: одинаковы ли они и как их показать
 
-fn same_types(a: &[Type], b: &[Type]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_type(a, b))
+/// Тела, в которых написаны два типа: одна запись в них может значить разное.
+struct Types<'a> {
+    cx: &'a Context,
+    left: ScopeId,
+    right: ScopeId,
 }
 
-/// Одинаково ли написаны типы. Место в файле не важно.
-fn same_type(a: &Type, b: &Type) -> bool {
-    match (&a.kind, &b.kind) {
-        (TypeKind::Nil, TypeKind::Nil) => true,
-        (
-            TypeKind::Named { path, args },
-            TypeKind::Named {
-                path: other,
-                args: others,
-            },
-        ) => path == other && same_types(args, others),
-        (TypeKind::Optional(a), TypeKind::Optional(b)) => same_type(a, b),
-        (TypeKind::Tuple(a), TypeKind::Tuple(b)) => same_types(a, b),
-        (
-            TypeKind::Function {
-                params,
-                result,
-                raises,
-            },
-            TypeKind::Function {
-                params: other_params,
-                result: other_result,
-                raises: other_raises,
-            },
-        ) => {
-            same_types(params, other_params)
-                && same_type(result, other_result)
-                && same_types(raises, other_raises)
+impl Types<'_> {
+    fn all_same(&self, a: &[Type], b: &[Type]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.same(a, b))
+    }
+
+    /// Найденные имена сравниваем как типы, остальные как текст.
+    fn same_name(&self, a: &[String], b: &[String]) -> bool {
+        let left = self.cx.find_type(self.left, a);
+        match (left, self.cx.find_type(self.right, b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => a == b,
         }
-        _ => false,
+    }
+
+    fn same(&self, a: &Type, b: &Type) -> bool {
+        match (&a.kind, &b.kind) {
+            (TypeKind::Nil, TypeKind::Nil) => true,
+            (
+                TypeKind::Named { path, args },
+                TypeKind::Named {
+                    path: other,
+                    args: others,
+                },
+            ) => self.same_name(path, other) && self.all_same(args, others),
+            (TypeKind::Optional(a), TypeKind::Optional(b)) => self.same(a, b),
+            (TypeKind::Tuple(a), TypeKind::Tuple(b)) => self.all_same(a, b),
+            (
+                TypeKind::Function {
+                    params,
+                    result,
+                    raises,
+                },
+                TypeKind::Function {
+                    params: other_params,
+                    result: other_result,
+                    raises: other_raises,
+                },
+            ) => {
+                self.all_same(params, other_params)
+                    && self.same(result, other_result)
+                    && self.all_same(raises, other_raises)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -386,7 +533,8 @@ fn show_type(ty: &Type) -> String {
 }
 
 /// Первая строка `def`. Вместо значений по умолчанию многоточие: они могут быть другими.
-fn show_signature(def: &Def) -> String {
+fn show_signature(method: &Method) -> String {
+    let def = &method.def;
     let params = def.params.iter().map(|param| {
         let block = if param.block { "&" } else { "" };
         let ty = param.ty.as_ref();
@@ -411,7 +559,8 @@ fn show_signature(def: &Def) -> String {
         }
         Some(ty) => format!(" : {}", show_type(ty)),
     };
-    format!("def {}{params}{result}", def.name)
+    let on_class = if method.on_class { "self." } else { "" };
+    format!("def {on_class}{}{params}{result}", def.name)
 }
 
 /// Что вызывает `super`, если своего метода у предков нет.
@@ -432,8 +581,9 @@ impl Builder<'_> {
             return;
         }
         for (i, name) in super_params(def).into_iter().enumerate() {
-            // Самая первая переменная это `self`.
-            let kind = self.f.locals[i + 1].kind.clone();
+            // Перед параметрами может быть `self`.
+            let first = usize::from(self.object);
+            let kind = self.f.locals[first + i].kind.clone();
             self.f.locals.push(crate::lower::Local { name, kind });
         }
     }
@@ -450,6 +600,7 @@ impl Builder<'_> {
             (Some(_), Some(_)) if self.in_param => {
                 "`super` в значении параметра по умолчанию писать нельзя".into()
             }
+            (Some(_), None) => "`super` в значении константы писать нельзя".into(),
             (Some(class), Some(def)) => {
                 let class = &self.cx.classes[class];
                 match class.parent {
@@ -457,7 +608,7 @@ impl Builder<'_> {
                     None => format!("у {} нет родителя, `super` вызвать нечего", class.title()),
                 }
             }
-            _ => "`super` бывает только в методах класса".into(),
+            (None, _) => "`super` бывает только в методах класса".into(),
         };
         self.wrong_super(problem, args, block, span)
     }
@@ -484,13 +635,18 @@ impl Builder<'_> {
     ) -> VarId {
         let name = &def.name;
         let parent = self.cx.classes[parent].clone();
-        if let Some(method) = parent.method(name) {
+        let method = if self.object {
+            parent.method(name)
+        } else {
+            parent.class_method(name)
+        };
+        if let Some(method) = method {
             let signature = &method.signature;
-            let object = self.object(span);
+            let object = self.object.then(|| self.object(span));
             if let Some(args) = args {
-                return self.call_function(name, signature, Some(object), args, block, span);
+                return self.call_function(name, signature, object, args, block, span);
             }
-            let mut values = vec![object];
+            let mut values: Vec<VarId> = object.into_iter().collect();
             let mut block = None;
             for (param, local) in def.params.iter().zip(super_params(def)) {
                 if param.block {
@@ -505,6 +661,12 @@ impl Builder<'_> {
                 block,
             };
             return self.emit(call, span);
+        }
+
+        if !self.object {
+            let title = parent.title();
+            let message = format!("у {title} и его предков нет метода `self.{name}`");
+            return self.wrong_super(message, args, block, span);
         }
 
         let field = parent.field(field_name(name));

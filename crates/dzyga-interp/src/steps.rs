@@ -210,7 +210,16 @@ pub fn call_method(
     if name == "with" && class.is_struct() {
         return with(program, call, class);
     }
-    Err(format!("у `{}` нет метода `{name}`", class.name))
+    let hint = class
+        .class_methods
+        .iter()
+        .find(|method| {
+            &*method.name == name && (!method.private || call.class == Some(method.owner))
+        })
+        .map_or(String::new(), |_| {
+            format!(", это метод самого класса: `{}.{name}`", class.name)
+        });
+    Err(format!("у `{}` нет метода `{name}`{hint}", class.name))
 }
 
 /// `self` для метода: структура остаётся там, где лежит.
