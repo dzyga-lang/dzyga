@@ -280,3 +280,44 @@ fn named_arguments_of_built_in_methods() {
         check_panic(&format!("x = {code}"), code, &message);
     }
 }
+
+#[test]
+fn repeated_string() {
+    shows(&[
+        (r#""-" * 5"#, r#""-----""#),
+        (r#""ab" * 3"#, r#""ababab""#),
+        (r#""é" * 2"#, r#""éé""#),
+        (r#""ab" * 0"#, r#""""#),
+        (r#""" * 5"#, r#""""#),
+        (r#""" * 9223372036854775807"#, r#""""#),
+        (r#""ab" * (1 + 1)"#, r#""abab""#),
+    ]);
+    check("a = \"ab\"\nb = a\na *= 2\nputs a, b", "abab\nab\n");
+    check("depth = 2\nputs \"#{\"  \" * depth}x\"", "    x\n");
+}
+
+#[test]
+fn wrong_repeat() {
+    let long = "`*`: the result is longer than 1000000000 bytes";
+    stops(&[
+        (
+            r#""a" * -1"#,
+            "`*`: a string cannot be repeated -1 times, the number is negative",
+        ),
+        (r#""ab" * 500000001"#, long),
+        (r#""a" * 9223372036854775807"#, long),
+        (
+            r#""a" * 2.5"#,
+            "`*` does not work with `String` and `Float`",
+        ),
+        (r#""a" * nil"#, "`*` does not work with `String` and `nil`"),
+        (
+            r#""a" * "b""#,
+            "`*` does not work with `String` and `String`",
+        ),
+        (
+            r#"3 * "a""#,
+            "`*` does not work with `Int` and `String`, write the string first: `\"...\" * 3`",
+        ),
+    ]);
+}

@@ -36,6 +36,11 @@ puts "Anya".upcase
 
 # A table.
 prices = {"tea" => 5, "coffee" => 120}
+puts "Prices"
+puts "-" * 12
 prices.each do |name, price|
   puts "#{name.ljust(8, ".")}#{price.to_s.rjust(4)}"
 end
+line = "="
+line *= 12
+puts line

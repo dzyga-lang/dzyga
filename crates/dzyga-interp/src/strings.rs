@@ -29,9 +29,9 @@ pub const METHODS: &[&str] = &[
 /// What `strip` removes and `split` without an argument splits by.
 const SPACES: [char; 4] = [' ', '\t', '\n', '\r'];
 
-/// The longest result of `ljust` and `rjust` in bytes. The system can agree to give more memory
+/// The longest result of `ljust`, `rjust` and `*` in bytes. The system can agree to give more memory
 /// than it has, so we do not wait for its refusal.
-const MAX_PADDED: u128 = 1_000_000_000;
+const MAX_BYTES: u128 = 1_000_000_000;
 
 /// Calls one of `METHODS`.
 pub fn method(text: &str, name: &str, args: &[Value]) -> Outcome {
@@ -183,6 +183,22 @@ fn split(text: &str, separator: &str) -> Value {
     )
 }
 
+/// `text * count`
+pub fn repeat(text: &str, count: i64) -> Outcome {
+    let Ok(times) = u64::try_from(count) else {
+        return Err(format!(
+            "`*`: a string cannot be repeated {count} times, the number is negative"
+        ));
+    };
+    if u128::from(times) * text.len() as u128 > MAX_BYTES {
+        return Err(format!("`*`: the result is longer than {MAX_BYTES} bytes"));
+    }
+    // An empty string fits any number of times.
+    let times = if text.is_empty() { 0 } else { times };
+    let times = usize::try_from(times).expect("it is not more than `MAX_BYTES`");
+    Ok(Value::Str(text.repeat(times).into()))
+}
+
 /// What to add to the text so that it has `width` characters.
 fn padding(text: &str, name: &str, width: i64, fill: &str) -> Result<String, String> {
     let fill_size = fill.chars().count();
@@ -199,9 +215,9 @@ fn padding(text: &str, name: &str, width: i64, fill: &str) -> Result<String, Str
     let (whole, rest) = (missing / fill_size, missing % fill_size);
     let tail: String = fill.chars().take(rest).collect();
     let bytes = whole as u128 * fill.len() as u128 + (tail.len() + text.len()) as u128;
-    if bytes > MAX_PADDED {
+    if bytes > MAX_BYTES {
         return Err(format!(
-            "`{name}`: the result is longer than {MAX_PADDED} bytes"
+            "`{name}`: the result is longer than {MAX_BYTES} bytes"
         ));
     }
     Ok(fill.repeat(whole) + &tail)

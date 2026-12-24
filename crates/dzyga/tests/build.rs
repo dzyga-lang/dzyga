@@ -332,6 +332,15 @@ fn clang_fails() {
 // What the build checks
 
 #[test]
+fn string_repeated_in_the_wrong_order() {
+    let folder = save("repeat_order", "puts 2 * \"a\"");
+    let (code, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
+    assert_eq!(code, Some(1));
+    let expected = "a.dzg:1:6: `*` does not work with `Int` and `String`";
+    assert!(errors.contains(expected), "{errors}");
+}
+
+#[test]
 fn not_supported_yet() {
     for (i, (source, place, what)) in [
         ("names = [\"a\", \"b\"]", "1:10", "a string in an array"),
@@ -350,6 +359,7 @@ fn not_supported_yet() {
             "1:6",
             "method `split` of a string",
         ),
+        ("puts \"a\" * 2", "1:6", "an operation with a string"),
         ("puts 5.to_s", "1:6", "method `to_s`"),
         ("puts (1, 2)", "1:6", "a tuple"),
         ("puts gets()", "1:6", "`gets`"),

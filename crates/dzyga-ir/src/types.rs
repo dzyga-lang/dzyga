@@ -596,10 +596,11 @@ impl Known<'_> {
         let numbers = left.is_number() && right.is_number();
         let ints = left == Ty::Int && right == Ty::Int;
         let bools = left == Ty::Bool && right == Ty::Bool;
+        let repeat = op == Mul && left == Ty::Text && right == Ty::Int;
         // Strings have their own rules, and `nil` can be compared with anything.
         let texts = left == Ty::Text && right == Ty::Text;
         let with_nil = matches!(op, Eq | NotEq) && (left == Ty::Nil || right == Ty::Nil);
-        if !left.is_known() || !right.is_known() || texts || with_nil {
+        if !left.is_known() || !right.is_known() || texts || repeat || with_nil {
             return Ok(unknown(&[left, right]));
         }
         match op {

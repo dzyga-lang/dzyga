@@ -19,4 +19,9 @@ puts(<"a-b-c">.sub(<"-">, <"+">))
 puts(<"a-b-c">.gsub(<"-">, <"+">))
 puts(<"Anya">.upcase())
 prices = hash{<"tea"> => 5, <"coffee"> => 120}
+puts(<"Prices">)
+puts((<"-"> * 12))
 $prices.each() {|name, price| puts(<#{$name.ljust(8, <".">)} #{$price.to_s().rjust(4)}>) }
+line = <"=">
+$line *= 12
+puts($line)

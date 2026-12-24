@@ -47,6 +47,13 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
         (Value::Str(_), Value::Str(_)) if op == BinaryOp::Add => {
             Err("`+` does not join `String` and `String`, write `\"#{a}#{b}\"`".into())
         }
+        (Value::Str(text), Value::Int(count)) if op == BinaryOp::Mul => {
+            strings::repeat(text, *count)
+        }
+        (Value::Int(count), Value::Str(_)) if op == BinaryOp::Mul => Err(format!(
+            "{}, write the string first: `\"...\" * {count}`",
+            mismatch(op, left, right)
+        )),
         // The order of UTF-8 bytes is the same as the order of character codes.
         (Value::Str(a), Value::Str(b)) if op.is_order() => {
             Ok(Value::Bool(compare(op, Some(a.cmp(b)))))
