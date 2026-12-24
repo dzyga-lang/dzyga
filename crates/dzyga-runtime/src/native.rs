@@ -1,0 +1,267 @@
+//! The part of a compiled program that is written in Rust. The program calls these functions by
+//! name, so names and parameters here must match `dzyga-native/src/llvm.rs`.
+
+use std::io::{self, Write};
+use std::process::exit;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+
+use crate::{
+    STACK_SIZE, TOO_DEEP, ZERO_DIVISION, abs_overflow, float_overflow, float_text,
+    int_out_of_range, int_overflow, neg_overflow, negative_shift, shift_overflow, wrong_output,
+};
+
+/// Output is written in parts of this size.
+const BUFFER: usize = 8 * 1024;
+
+/// A piece of text inside the program.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Text {
+    start: *const u8,
+    len: usize,
+}
+
+impl Text {
+    /// # Safety
+    /// `start` and `len` must describe UTF-8 text that lives as long as the program.
+    unsafe fn get(self) -> &'static str {
+        // SAFETY: the caller promises this.
+        unsafe { str::from_utf8_unchecked(std::slice::from_raw_parts(self.start, self.len)) }
+    }
+}
+
+/// A place in the program that can panic. The message is ready except for the reason.
+#[repr(C)]
+pub struct Site {
+    before: Text,
+    after: Text,
+}
+
+struct Output {
+    /// What is not written yet.
+    ready: Vec<u8>,
+    /// The line or the panic reason that is being put together.
+    line: Vec<u8>,
+}
+
+static OUTPUT: Mutex<Output> = Mutex::new(Output {
+    ready: Vec::new(),
+    line: Vec::new(),
+});
+
+fn output() -> MutexGuard<'static, Output> {
+    OUTPUT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write_ready(output: &mut Output) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    let result = out.write_all(&output.ready).and_then(|()| out.flush());
+    output.ready.clear();
+    result
+}
+
+fn stop_if_failed(result: io::Result<()>) {
+    if let Err(error) = result {
+        eprintln!("{}", wrong_output(&error));
+        exit(1);
+    }
+}
+
+fn panic(site: &Site, reason: &str) -> ! {
+    // The panic matters more than output that could not be written.
+    let _ = write_ready(&mut output());
+    // SAFETY: the compiler writes both texts into the program.
+    let (before, after) = unsafe { (site.before.get(), site.after.get()) };
+    eprintln!("{before}{reason}{after}");
+    exit(1);
+}
+
+/// # Safety
+/// `text` must be a constant of the program.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_text(start: *const u8, len: usize) {
+    // SAFETY: the caller promises this.
+    let text = unsafe { Text { start, len }.get() };
+    output().line.extend_from_slice(text.as_bytes());
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_text_int(value: i64) {
+    let _ = write!(output().line, "{value}");
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_text_float(value: f64) {
+    let text = float_text(value);
+    output().line.extend_from_slice(text.as_bytes());
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_text_bool(value: bool) {
+    let _ = write!(output().line, "{value}");
+}
+
+/// Prints the line that is ready.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_puts() {
+    let mut output = output();
+    let output = &mut *output;
+    output.ready.append(&mut output.line);
+    output.ready.push(b'\n');
+    if output.ready.len() >= BUFFER {
+        stop_if_failed(write_ready(output));
+    }
+}
+
+/// `panic` from the program: the reason is the line that is ready.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_panic(site: &Site) -> ! {
+    let line = std::mem::take(&mut output().line);
+    panic(site, &String::from_utf8_lossy(&line));
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_panic_zero(site: &Site) -> ! {
+    panic(site, ZERO_DIVISION);
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_panic_deep(site: &Site) -> ! {
+    panic(site, TOO_DEEP);
+}
+
+/// # Safety
+/// The text must be a constant of the program, here and below.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_panic_int(
+    site: &Site,
+    op: *const u8,
+    len: usize,
+    a: i64,
+    b: i64,
+) -> ! {
+    // SAFETY: the caller promises this.
+    let op = unsafe { Text { start: op, len }.get() };
+    panic(site, &int_overflow(a, op, b));
+}
+
+/// # Safety
+/// See `dzyga_panic_int`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_panic_float(
+    site: &Site,
+    op: *const u8,
+    len: usize,
+    a: f64,
+    b: f64,
+) -> ! {
+    // SAFETY: the caller promises this.
+    let op = unsafe { Text { start: op, len }.get() };
+    panic(site, &float_overflow(a, op, b));
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_panic_neg(site: &Site, value: i64) -> ! {
+    panic(site, &neg_overflow(value));
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_panic_abs(site: &Site, value: i64) -> ! {
+    panic(site, &abs_overflow(value));
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_panic_shift(site: &Site, a: i64, places: i64) -> ! {
+    panic(site, &shift_overflow(a, places));
+}
+
+/// # Safety
+/// See `dzyga_panic_int`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_panic_places(
+    site: &Site,
+    op: *const u8,
+    len: usize,
+    places: i64,
+) -> ! {
+    // SAFETY: the caller promises this.
+    let op = unsafe { Text { start: op, len }.get() };
+    panic(site, &negative_shift(op, places));
+}
+
+/// # Safety
+/// See `dzyga_panic_int`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_panic_to_int(
+    site: &Site,
+    name: *const u8,
+    len: usize,
+    value: f64,
+) -> ! {
+    // SAFETY: the caller promises this.
+    let name = unsafe { Text { start: name, len }.get() };
+    panic(site, &int_out_of_range(name, value));
+}
+
+/// Runs the commands of the program on a big stack and writes the rest of its output.
+pub fn start(program: extern "C" fn()) -> i32 {
+    let thread = thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(move || program());
+    match thread {
+        // A compiled program does not unwind, it can only end the whole process.
+        Ok(thread) => drop(thread.join()),
+        Err(error) => {
+            eprintln!("dzyga: could not start the program: {error}");
+            return 1;
+        }
+    }
+    stop_if_failed(write_ready(&mut output()));
+    0
+}
+
+#[cfg(dzyga_native)]
+mod entry {
+    unsafe extern "C" {
+        /// The commands of the file.
+        safe fn dzyga_main();
+        #[cfg(unix)]
+        fn signal(signal: i32, action: usize) -> usize;
+    }
+
+    extern "C" fn program() {
+        dzyga_main();
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn main() -> i32 {
+        // Like in every Rust program: writing to a closed pipe is an error, not a silent death.
+        #[cfg(unix)]
+        // SAFETY: 13 is `SIGPIPE` and 1 is `SIG_IGN` both on macOS and Linux.
+        unsafe {
+            signal(13, 1);
+        }
+        super::start(program)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_goes_to_the_output_after_the_previous_one() {
+        let first = "n = ";
+        // SAFETY: the text is a constant.
+        unsafe { dzyga_text(first.as_ptr(), first.len()) };
+        dzyga_text_int(-5);
+        dzyga_puts();
+        dzyga_text_float(7.0);
+        dzyga_text_bool(true);
+        dzyga_puts();
+        dzyga_puts();
+        let output = std::mem::take(&mut output().ready);
+        assert_eq!(String::from_utf8(output).unwrap(), "n = -5\n7.0true\n\n");
+    }
+}

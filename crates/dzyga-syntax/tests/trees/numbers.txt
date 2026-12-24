@@ -1,0 +1,15 @@
+def power(base : Int, times : Int = 2) : Int { result = 1; for _ in (1..$times) { $result *= $base }; $result }
+def half(x : Float) : Float { ($x / 2) }
+def prime?(n : Int) : Bool { if ($n < 2) { return false }; i = 2; while (($i * $i) <= $n) { if (($n % $i) == 0) { return false }; $i += 1 }; true }
+def report(n : Int) { puts(<#{$n} ": " #{if prime?($n) { 1 } else { 0 }}>) }
+puts(power(3), power(2, times: 10))
+puts(half(3), (7 / 2), ((-7) / 2), ((-7) % 3), (7.5 % 2))
+puts((0.1 + 0.2), (1e300 * 10), 1e16, 5e-324, (-0.0))
+puts((1 == 1.0), (2 < 2.5), (true != false), ((!true) || (3 > 2)))
+puts(2.5.round(), 2.5.to_i(), 7.to_f(), (9223372036854775807 +% 1))
+puts((10 ^ 6), (1 << 40), (17 >> 2), (5 <=> 3))
+n = 5
+while true { $n += 1; if (($n % 2) == 0) { next }; if ($n > 11) { break }; report($n) }
+limit : Float = 3
+size = (($limit > 2) ? 10 : 20)
+puts(<"size " #{$size} ", limit " #{$limit}>)

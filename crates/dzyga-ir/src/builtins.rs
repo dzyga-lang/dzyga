@@ -102,6 +102,7 @@ impl Code {
                 // У методов массива в блок идёт элемент, у `loop` ничего.
                 block_params: Some(params),
                 outer: None,
+                result: Ty::Dynamic,
                 vars: Vec::new(),
                 regions: Vec::new(),
                 blocks: Vec::new(),

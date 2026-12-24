@@ -1,3 +1,4 @@
+mod build;
 mod console;
 mod project;
 mod test;
@@ -18,12 +19,16 @@ const HELP: &str = "\
 Dzyga, язык программирования
 
 Использование: dzyga run [--watch] ФАЙЛ.dzg [АРГУМЕНТЫ]
+               dzyga build [-o PATH] FILE.dzg
                dzyga test [ФАЙЛ.dzg]
                dzyga console
                dzyga [ОПЦИЯ]
 
   run ФАЙЛ.dzg     запустить программу, аргументы после файла она получит в ARGS
       --watch      запускать программу заново после каждой правки, пишется до имени файла
+  build FILE.dzg   compile the program into an executable file, `clang` 15 or newer is needed.
+                   For now only numbers, functions, conditions and loops
+      -o PATH      where to put it, by default the name of the program in the current folder
   test [ФАЙЛ.dzg]  выполнить тесты из файла, а без него тесты всего проекта
   console          вводить код по строкам и сразу видеть ответ. Имена проекта видны, выйти:
                    exit, Ctrl+D или Ctrl+C
@@ -32,9 +37,6 @@ Dzyga, язык программирования
   -h, --help       показать эту справку
 
 Корень проекта это папка со Spinfile. Файлы .dzg в ней и во вложенных папках видят друг друга.";
-
-/// Дерево обходим рекурсией, а длинное выражение внутри скобок бывает очень глубоким.
-const STACK_SIZE: usize = 512 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -60,6 +62,12 @@ fn main() -> ExitCode {
                 watch::watch
             };
             return with_args(command, Path::new(file), args);
+        }
+        ["build", ..] => {
+            return match build::request(&args[1..]) {
+                Ok(request) => in_thread(|| build::build(&request)),
+                Err(problem) => wrong_usage(&problem),
+            };
         }
         ["test"] => {
             return match project::current_root() {
@@ -129,7 +137,8 @@ fn with_args(
 fn in_thread(command: impl FnOnce() -> Result<u8, ()> + Send) -> ExitCode {
     let result = thread::scope(|scope| {
         thread::Builder::new()
-            .stack_size(STACK_SIZE)
+            // Дерево обходим рекурсией, а длинное выражение внутри скобок бывает очень глубоким.
+            .stack_size(dzyga_runtime::STACK_SIZE)
             .spawn_scoped(scope, command)
             .map(|thread| thread.join().unwrap_or(Err(())))
     });
@@ -190,7 +199,7 @@ fn prepare(path: &Path, show: Show) -> Result<(Project, Program), ()> {
 }
 
 fn wrong_output(error: io::Error) {
-    eprintln!("dzyga: не получилось записать вывод: {error}");
+    eprintln!("{}", dzyga_runtime::wrong_output(&error));
 }
 
 /// Запускает программу и даёт её код выхода. О проблеме сообщает сам.

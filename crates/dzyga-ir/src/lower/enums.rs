@@ -6,7 +6,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Enum};
 
 use super::{Builder, Context, Hint, ParamInfo, ScopeId, Signature, split_bang};
-use crate::{Bang, EnumId, InstrKind, VarId, Variant};
+use crate::{Bang, EnumId, InstrKind, Ty, VarId, Variant};
 
 pub struct EnumInfo {
     /// Тело, где он объявлен.
@@ -29,6 +29,7 @@ impl EnumInfo {
         });
         let data = declared.variants.iter().map(|variant| {
             let params = variant.data.iter().map(|data| ParamInfo {
+                ty: Ty::Dynamic,
                 name: data.name.clone(),
                 rest: false,
                 hint: Hint::default(),
