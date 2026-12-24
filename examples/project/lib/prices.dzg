@@ -1,0 +1,9 @@
+# Это тот же модуль, что в cart.dzg и item.dzg.
+module Shop
+  STEP = 100
+  CURRENCY = "грн"
+
+  def format(price : Int) : String
+    "#{price} #{CURRENCY}"
+  end
+end

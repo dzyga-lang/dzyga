@@ -15,7 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dzyga_ir::{Lowered, Program, lower_tests};
+use dzyga_ir::{Lowered, lower_project_tests, lower_tests};
 use dzyga_syntax::{Error, Span, Tree};
 
 use crate::project::Project;
@@ -55,28 +55,50 @@ impl Outcome {
     }
 }
 
-/// Проект из нескольких файлов сюда пока не попадает.
-fn lower_one(trees: &[Tree]) -> Lowered {
-    lower_tests(&trees[0].body)
+/// В проекте запущенного файла нет, а файл сам по себе вычисляет константы по порядку строк.
+fn lower_for(project: &Project) -> impl Fn(&[Tree]) -> Lowered {
+    |trees| {
+        if project.is_real() {
+            lower_project_tests(trees, &project.sources)
+        } else {
+            lower_tests(&trees[0].body)
+        }
+    }
 }
 
-/// Проверяет файл, выполняет его тесты и даёт код выхода. О проблеме сообщает сам.
+/// Проверяет файл вместе с его проектом, выполняет тесты этого файла и даёт код выхода. О
+/// проблеме сообщает сам.
 pub fn test(path: &Path) -> Result<u8, ()> {
-    let project = Project::read(path)?;
-    if project.code().len() > 1 {
-        eprintln!("dzyga: пока не умею `dzyga test` в проекте из нескольких файлов");
-        return Err(());
-    }
-    let program = compile(&project, lower_one, true)?;
+    let (project, main) = Project::read(path)?;
+    run_tests(&project, Some(main))
+}
+
+/// То же для тестов всего проекта с этим корнем.
+pub fn test_all(root: &Path) -> Result<u8, ()> {
+    run_tests(&Project::read_all(root)?, None)
+}
+
+/// `only` это номер файла, если нужны тесты только из него.
+fn run_tests(project: &Project, only: Option<usize>) -> Result<u8, ()> {
+    let program = compile(project, lower_for(project), true)?;
+    let only = only.map(|file| project.code()[file].start);
+    let is_chosen = |test: &usize| {
+        let file = project.sources.file(program.tests[*test].span.start);
+        only.is_none_or(|start| file.start == start)
+    };
+    let tests: Vec<usize> = (0..program.tests.len()).filter(is_chosen).collect();
     let mut out = BufWriter::new(io::stdout().lock());
-    if program.tests.is_empty() {
+    if tests.is_empty() {
         let printed = writeln!(out, "Тестов нет").and_then(|()| out.flush());
         return printed.map(|()| 0).map_err(wrong_output);
     }
 
     let run = Run {
-        project: &project,
-        places: program.tests.iter().map(|test| test.name_span).collect(),
+        project,
+        tests: tests
+            .iter()
+            .map(|test| (*test, program.tests[*test].name_span))
+            .collect(),
         next: AtomicUsize::new(0),
         stopped: AtomicBool::new(false),
         starting: Mutex::new(()),
@@ -84,7 +106,7 @@ pub fn test(path: &Path) -> Result<u8, ()> {
     let cores = thread::available_parallelism().map_or(1, usize::from);
     let (send, outcomes) = mpsc::channel();
     thread::scope(|scope| {
-        for _ in 0..cores.min(run.places.len()) {
+        for _ in 0..cores.min(tests.len()) {
             let (run, done) = (&run, send.clone());
             let started = thread::Builder::new().spawn_scoped(scope, move || run.work(&done));
             if let Err(error) = started {
@@ -93,45 +115,48 @@ pub fn test(path: &Path) -> Result<u8, ()> {
             }
         }
         drop(send);
-        let result = print(&program, &project, &outcomes, &mut out);
+        let report = Report::new(&program, &project.sources, only.is_none());
+        let result = print(report, &tests, &outcomes, &mut out);
         // Процессы, которые ещё работают, больше не нужны.
         run.stopped.store(true, Ordering::Relaxed);
         result
     })
 }
 
-/// Печатает тесты по порядку в файле: каждый ждёт все, что выше.
+/// Печатает тесты по порядку: каждый ждёт все, что выше. `tests` это их номера в программе, ответы
+/// приходят с местом в этом списке.
 fn print(
-    program: &Program,
-    project: &Project,
+    mut report: Report,
+    tests: &[usize],
     outcomes: &Receiver<(usize, io::Result<Outcome>)>,
     out: &mut dyn Write,
 ) -> Result<u8, ()> {
-    let mut report = Report::new(program, &project.sources);
     let mut ready = BTreeMap::new();
     let mut next = 0;
-    while next < program.tests.len() {
-        let (test, outcome) = outcomes.recv().expect("на каждый тест есть ответ");
+    while next < tests.len() {
+        let (place, outcome) = outcomes.recv().expect("на каждый тест есть ответ");
         let outcome = outcome.map_err(|error| {
             eprintln!("dzyga: не получилось запустить процесс с тестами: {error}");
         })?;
-        ready.insert(test, outcome);
+        ready.insert(place, outcome);
         while let Some(outcome) = ready.remove(&next) {
-            report.test(next, outcome, out).map_err(wrong_output)?;
+            report
+                .test(tests[next], outcome, out)
+                .map_err(wrong_output)?;
             next += 1;
         }
         out.flush().map_err(wrong_output)?;
     }
-    report.end(out).map_err(wrong_output)?;
+    report.end(tests.len(), out).map_err(wrong_output)?;
     Ok(u8::from(report.has_failed()))
 }
 
 /// Один прогон: общее для потоков, у каждого из которых свой процесс.
 struct Run<'a> {
     project: &'a Project,
-    /// Места названий всех тестов.
-    places: Vec<Span>,
-    /// Тест, который возьмёт следующий свободный процесс.
+    /// Номера тестов, которые нужно выполнить, и места их названий.
+    tests: Vec<(usize, Span)>,
+    /// Место в `tests`, которое возьмёт следующий свободный процесс.
     next: AtomicUsize,
     /// Отчёт больше никому не нужен.
     stopped: AtomicBool,
@@ -145,23 +170,28 @@ impl Run<'_> {
     fn work(&self, done: &mpsc::Sender<(usize, io::Result<Outcome>)>) {
         let mut process = None;
         loop {
-            let test = self.next.fetch_add(1, Ordering::Relaxed);
-            if test >= self.places.len() {
+            let place = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(&(test, name)) = self.tests.get(place) else {
                 return;
-            }
-            let Some(outcome) = self.outcome(&mut process, test).transpose() else {
+            };
+            let Some(outcome) = self.outcome(&mut process, test, name).transpose() else {
                 return;
             };
             let failed = outcome.is_err();
-            if done.send((test, outcome)).is_err() || failed {
+            if done.send((place, outcome)).is_err() || failed {
                 return;
             }
         }
     }
 
-    /// Выполняет тест в процессе, а если его нет, запускает новый. `None`, если команда
-    /// заканчивается раньше.
-    fn outcome(&self, process: &mut Option<Process>, test: usize) -> io::Result<Option<Outcome>> {
+    /// Выполняет тест в процессе, а если его нет, запускает новый. `name` это место названия.
+    /// `None`, если команда заканчивается раньше.
+    fn outcome(
+        &self,
+        process: &mut Option<Process>,
+        test: usize,
+        name: Span,
+    ) -> io::Result<Option<Outcome>> {
         if process.is_none() {
             let started = process.insert(self.start()?);
             // Время теста не включает запуск процесса. Если он не запустился до конца, об этом
@@ -191,7 +221,7 @@ impl Run<'_> {
             outcome.add(message);
         }
         let error = Error {
-            span: self.places[test],
+            span: name,
             message: reason,
         };
         let failure = error.render(&self.project.sources);

@@ -89,13 +89,13 @@ fn folder_named_spinfile_is_not_a_root() {
 fn root_of_a_link_is_near_the_real_file() {
     let folder = Folder::new(&["shop/Spinfile", "shop/main.dzg", "bin/other.dzg"]);
     folder.link(&folder.path("shop/main.dzg"), "bin/shop.dzg");
-    let project = Project::read(&folder.path("bin/shop.dzg")).unwrap();
+    let (project, main) = Project::read(&folder.path("bin/shop.dzg")).unwrap();
     let files = project.sources.files().iter();
     let names: Vec<_> = files.map(|file| Path::new(&file.name)).collect();
     let spinfile = folder.path("shop/Spinfile");
     // Файл называем так, как его написали.
     assert_eq!(names, [&*spinfile, &*folder.path("bin/shop.dzg")]);
-    assert_eq!(project.main, 1);
+    assert_eq!((project.code, main), (1, 0));
 }
 
 // «Файлы проекта»

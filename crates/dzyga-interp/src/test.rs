@@ -22,8 +22,8 @@ pub struct TestEnv<'a> {
     pub failed: &'a mut dyn FnMut(Error) -> io::Result<()>,
 }
 
-/// Выполняет тест с этим номером из программы, которую дал `lower_tests`. Он прошёл, если
-/// поломок не было. Каждый вызов начинает с нуля. `Err`, если не получилось записать вывод.
+/// Выполняет тест с этим номером из программы, которую дал `lower_tests` или
+/// `lower_project_tests`. Он прошёл, если поломок не было. Каждый вызов начинает с нуля. `Err`, если не получилось записать вывод.
 pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> {
     let test = &program.tests[test];
     let nothing = &mut io::empty();

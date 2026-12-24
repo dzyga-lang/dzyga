@@ -1,0 +1,15 @@
+# Запуск из папки проекта: dzyga test
+
+describe Shop::Cart do
+  let cart = Shop::Cart.new
+
+  it "сначала пустая" do
+    assert cart.total == 0
+  end
+
+  it "складывает цены" do
+    cart.add(Shop::Item.new(name: "Чай", price: 120))
+    cart.add(Shop::Item.new(name: "Мёд", price: 250))
+    assert cart.total == 370
+  end
+end

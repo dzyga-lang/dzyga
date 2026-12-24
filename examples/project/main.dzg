@@ -1,0 +1,9 @@
+# Запуск: dzyga run examples/project/main.dzg
+# Выполняются команды только этого файла, остальные видны без подключения.
+
+cart = Shop::Cart.new
+cart.add(Shop::Item.new(name: "Чай", price: 120))
+cart.add(Shop::Item.new(name: "Мёд", price: 250))
+
+puts cart
+puts "Доставка: #{delivery(cart.total)}"

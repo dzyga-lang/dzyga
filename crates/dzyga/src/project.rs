@@ -18,21 +18,28 @@ const SPINFILE: &str = "Spinfile";
 pub struct Project {
     /// `Spinfile`, если он есть, стоит первым, дальше файлы с кодом по порядку.
     pub sources: Sources,
-    /// Номер первого файла с кодом.
+    /// Номер первого файла с кодом. Ноль, если проекта нет: `Spinfile` стоит раньше кода.
     pub code: usize,
-    /// Номер файла, который дали команде.
-    pub main: usize,
+}
+
+/// Файл, который дали команде. Его уже прочитали.
+struct Given<'a> {
+    /// Имя, как его написали.
+    name: String,
+    /// Настоящий путь.
+    real: &'a Path,
+    text: String,
 }
 
 impl Project {
-    /// Читает файл и весь его проект. О проблеме сообщает сам.
-    pub fn read(path: &Path) -> Result<Self, ()> {
+    /// Читает файл и весь его проект. Второе это номер файла среди файлов с кодом. О проблеме
+    /// сообщает сам.
+    pub fn read(path: &Path) -> Result<(Self, usize), ()> {
         let name = path.display().to_string();
         let text = read_text(path, &name)?;
-        let mut sources = Sources::default();
         // У канала вроде `/dev/stdin` настоящего пути может и не быть, проекта у него тоже нет.
         let real = fs::canonicalize(path).ok();
-        if let Some(real) = real
+        if let Some(real) = &real
             && let Some(root) = real.parent().and_then(find_root)
         {
             let current = if path.is_absolute() {
@@ -40,43 +47,53 @@ impl Project {
             } else {
                 fs::canonicalize(".").ok()
             };
-            let shown = |path: &Path| shown_path(path, current.as_deref());
-            read_spinfile(&mut sources, &root, shown)?;
-            let (files, problems) = find_files(&root, Some(&real));
-            for (path, error) in &problems {
-                cannot_read(&shown(path), error);
-            }
-            let mut all_read = problems.is_empty();
-            let code = sources.files().len();
-            let mut main = code;
-            for path in &files {
-                if *path == real {
-                    // Второй раз не читаем: файл могли изменить.
-                    main = sources.files().len();
-                    sources.add(&*name, &*text);
-                    continue;
-                }
-                let name = shown(path);
-                match read_text(path, &name) {
-                    Ok(text) => sources.add(name, text),
-                    Err(()) => all_read = false,
-                }
-            }
-            if !all_read {
-                return Err(());
-            }
-            return Ok(Self {
-                sources,
-                code,
-                main,
-            });
+            let given = Given { name, real, text };
+            return Self::read_files(&root, current.as_deref(), Some(given));
         }
-        sources.add(name, text);
-        Ok(Self {
-            sources,
-            code: 0,
-            main: 0,
-        })
+        let sources = Sources::one(name, text);
+        Ok((Self { sources, code: 0 }, 0))
+    }
+
+    /// Читает весь проект с этим корнем. Файлы называет путём от текущей папки. О проблеме
+    /// сообщает сам.
+    pub fn read_all(root: &Path) -> Result<Self, ()> {
+        let current = fs::canonicalize(".").ok();
+        let (project, _) = Self::read_files(root, current.as_deref(), None)?;
+        Ok(project)
+    }
+
+    fn read_files(
+        root: &Path,
+        current: Option<&Path>,
+        mut given: Option<Given>,
+    ) -> Result<(Self, usize), ()> {
+        let mut sources = Sources::default();
+        let shown = |path: &Path| shown_path(path, current);
+        read_spinfile(&mut sources, root, shown)?;
+        let (files, problems) = find_files(root, given.as_ref().map(|given| given.real));
+        for (path, error) in &problems {
+            cannot_read(&shown(path), error);
+        }
+        let mut all_read = problems.is_empty();
+        let code = sources.files().len();
+        let mut main = 0;
+        for path in &files {
+            // Второй раз не читаем: файл могли изменить.
+            if let Some(given) = given.take_if(|given| given.real == path) {
+                main = sources.files().len() - code;
+                sources.add(given.name, given.text);
+                continue;
+            }
+            let name = shown(path);
+            match read_text(path, &name) {
+                Ok(text) => sources.add(name, text),
+                Err(()) => all_read = false,
+            }
+        }
+        if !all_read {
+            return Err(());
+        }
+        Ok((Self { sources, code }, main))
     }
 
     /// Файлы с кодом по порядку.
@@ -84,9 +101,9 @@ impl Project {
         &self.sources.files()[self.code..]
     }
 
-    /// Номер запущенного файла среди файлов с кодом.
-    pub fn main_code(&self) -> usize {
-        self.main - self.code
+    /// Лежит ли программа в проекте, пусть и из одного файла.
+    pub fn is_real(&self) -> bool {
+        self.code > 0
     }
 
     /// Разбирает все файлы с кодом. Ошибки показывает из всех сразу.
@@ -143,6 +160,11 @@ fn cannot_read(name: &str, error: &io::Error) {
         _ => error.to_string(),
     };
     eprintln!("dzyga: не получилось прочитать `{name}`: {reason}");
+}
+
+/// Корень проекта, в котором находится текущая папка.
+pub fn current_root() -> Option<PathBuf> {
+    find_root(&fs::canonicalize(".").ok()?)
 }
 
 /// Ближайшая папка со `Spinfile`: эта или выше. Путь к папке должен быть настоящим.

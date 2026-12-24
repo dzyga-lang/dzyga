@@ -10,6 +10,10 @@ use super::Outcome;
 pub struct Report<'a> {
     program: &'a Program,
     sources: &'a Sources,
+    /// Печатать ли путь файла перед его тестами.
+    with_files: bool,
+    /// Начало файла, путь которого напечатан последним.
+    file: Option<usize>,
     /// Группы, названия которых уже напечатаны, снаружи внутрь.
     open: Vec<ClassId>,
     /// Номера упавших тестов и их поломки.
@@ -17,10 +21,12 @@ pub struct Report<'a> {
 }
 
 impl<'a> Report<'a> {
-    pub fn new(program: &'a Program, sources: &'a Sources) -> Self {
+    pub fn new(program: &'a Program, sources: &'a Sources, with_files: bool) -> Self {
         Self {
             program,
             sources,
+            with_files,
+            file: None,
             open: Vec::new(),
             failed: Vec::new(),
         }
@@ -30,18 +36,24 @@ impl<'a> Report<'a> {
         !self.failed.is_empty()
     }
 
-    /// Строка теста, над ней новые группы, под ней его вывод.
+    /// Строка теста, над ней новый файл и новые группы, под ней его вывод.
     pub fn test(&mut self, id: usize, outcome: Outcome, out: &mut dyn Write) -> io::Result<()> {
         let test = &self.program.tests[id];
+        let file = self.sources.file(test.span.start);
+        if self.with_files && self.file.replace(file.start) != Some(file.start) {
+            writeln!(out, "{}", file.name)?;
+        }
+        let outside = usize::from(self.with_files);
+        // Группы из разных файлов это разные классы, даже с одним названием.
         let same = self.open.iter().zip(&test.groups);
         let same = same.take_while(|(open, group)| open == group).count();
         for (depth, group) in test.groups.iter().enumerate().skip(same) {
             let name = &self.program.classes[*group].name;
-            writeln!(out, "{}{name}", "  ".repeat(depth))?;
+            writeln!(out, "{}{name}", "  ".repeat(outside + depth))?;
         }
         self.open.clone_from(&test.groups);
 
-        let indent = "  ".repeat(test.groups.len());
+        let indent = "  ".repeat(outside + test.groups.len());
         let passed = outcome.failures.is_empty();
         let mark = if passed { '✓' } else { '✗' };
         writeln!(out, "{indent}{mark} {}", test.name)?;
@@ -61,8 +73,8 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
-    /// Раздел об упавших и число тестов.
-    pub fn end(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// Раздел об упавших и число тестов, `count` это сколько их было.
+    pub fn end(&self, count: usize, out: &mut dyn Write) -> io::Result<()> {
         if self.has_failed() {
             writeln!(out, "\nУпали:")?;
         }
@@ -76,7 +88,6 @@ impl<'a> Report<'a> {
                 writeln!(out, "{failure}")?;
             }
         }
-        let count = self.program.tests.len();
         if self.has_failed() {
             writeln!(out, "\nТестов: {count}, упало: {}", self.failed.len())?;
         } else {

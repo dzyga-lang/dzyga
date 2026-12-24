@@ -7,7 +7,7 @@ use std::{process, thread};
 
 use dzyga_interp::{TestEnv, run_test};
 
-use super::lower_one;
+use super::lower_for;
 use super::messages::{self, Message};
 use crate::compile;
 
@@ -34,7 +34,7 @@ pub fn serve() -> Result<u8, ()> {
     thread::Builder::new().spawn(watch).map_err(quiet)?;
 
     // Об ошибках и предупреждениях уже сказала команда.
-    let program = compile(&project, lower_one, false)?;
+    let program = compile(&project, lower_for(&project), false)?;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;
     for test in numbers {

@@ -212,6 +212,51 @@ fn own_assert_raises_belongs_to_its_file() {
     check(&[("lib/a.dzg", own), ("main.dzg", main)], "1\n");
 }
 
+/// Со скобками вплотную это обычный вызов, в каком бы файле ни лежала функция.
+#[test]
+fn functions_named_like_words_of_tests() {
+    for word in [
+        "assert",
+        "it",
+        "let",
+        "before",
+        "after",
+        "describe",
+        "context",
+        "assert_raises",
+    ] {
+        let own = format!("def {word}(n : Int)\n  puts n\nend");
+        let calls = format!(
+            "{word}(1)\ndef f\n  {word}(2)\nend\nf\nmodule M\n  def g\n    {word}(3)\n  end\nend\nM.g"
+        );
+        check(&[("lib/a.dzg", &own), ("main.dzg", &calls)], "1\n2\n3\n");
+        check(&[("main.dzg", &calls), ("z.dzg", &own)], "1\n2\n3\n");
+    }
+}
+
+#[test]
+fn assert_call_without_a_visible_function() {
+    let message = "`assert` пишем через пробел: `assert x`";
+    let call = "x = 1\nassert(x)\nassert(x)";
+    // Функция в модуле и метод чужого класса отсюда не видны.
+    let own = "module Checks\n  def assert(x : Int)\n  end\nend\n\
+               class A\n  def assert(x : Int)\n  end\nend";
+    let found = errors(&[("lib/a.dzg", own), ("main.dzg", call)], "main.dzg");
+    assert_eq!(
+        found,
+        [("main.dzg:2".into(), "assert(x)".into(), message.into())]
+    );
+}
+
+#[test]
+fn assert_call_of_a_module_and_a_parent() {
+    let own = "module Checks\n  def assert(x : Int)\n    puts x\n  end\nend\n\
+               class A\n  def assert(x : Int)\n    puts x\n  end\nend";
+    let calls = "module Checks\n  def f\n    assert(1)\n  end\nend\n\
+                 class B < A\n  def f\n    assert(2)\n  end\nend\nChecks.f\nB.new.f";
+    check(&[("lib/a.dzg", own), ("main.dzg", calls)], "1\n2\n");
+}
+
 // «Ошибки в файлах проекта»
 
 #[test]

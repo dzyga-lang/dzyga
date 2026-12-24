@@ -1,0 +1,20 @@
+module Shop
+  # STEP лежит в prices.dzg, порядок файлов не важен.
+  FREE_FROM = STEP * 4
+
+  class Cart
+    items : Array(Item) = []
+
+    def add(item : Item)
+      items << item
+    end
+
+    def total : Int
+      items.map(&:price).sum
+    end
+
+    def to_s : String
+      "Товаров: #{items.size}, итого #{format(total)}"
+    end
+  end
+end

@@ -1,0 +1,6 @@
+module Shop
+  struct Item
+    name : String
+    price : Int
+  end
+end

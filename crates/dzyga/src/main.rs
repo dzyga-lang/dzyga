@@ -16,14 +16,16 @@ const HELP: &str = "\
 Dzyga, язык программирования
 
 Использование: dzyga run ФАЙЛ.dzg [АРГУМЕНТЫ]
-               dzyga test ФАЙЛ.dzg
+               dzyga test [ФАЙЛ.dzg]
                dzyga [ОПЦИЯ]
 
-  run ФАЙЛ.dzg   запустить программу, аргументы после файла она получит в ARGS
-  test ФАЙЛ.dzg  выполнить тесты из файла
+  run ФАЙЛ.dzg     запустить программу, аргументы после файла она получит в ARGS
+  test [ФАЙЛ.dzg]  выполнить тесты из файла, а без него тесты всего проекта
 
-  -V, --version  показать версию
-  -h, --help     показать эту справку";
+  -V, --version    показать версию
+  -h, --help       показать эту справку
+
+Корень проекта это папка со Spinfile. Файлы .dzg в ней и во вложенных папках видят друг друга.";
 
 /// Дерево обходим рекурсией, а длинное выражение внутри скобок бывает очень глубоким.
 const STACK_SIZE: usize = 512 * 1024 * 1024;
@@ -36,8 +38,14 @@ fn main() -> ExitCode {
     match words[..] {
         ["-V" | "--version"] => println!("dzyga {}", env!("CARGO_PKG_VERSION")),
         [] | ["-h" | "--help"] => println!("{HELP}"),
-        ["run" | "test"] => return wrong_usage("не указан файл"),
+        ["run"] => return wrong_usage("не указан файл"),
         ["run", ..] => return run_with_args(Path::new(&args[1]), &args[2..]),
+        ["test"] => {
+            return match project::current_root() {
+                Some(root) => in_thread(|| test::test_all(&root)),
+                None => wrong_usage("не указан файл, а `Spinfile` нет ни в этой папке, ни выше"),
+            };
+        }
         ["test", option] if option.starts_with('-') => {
             return wrong_usage(&format!("не понимаю `{option}`"));
         }
@@ -121,8 +129,8 @@ fn wrong_output(error: io::Error) {
 
 /// Запускает программу и даёт её код выхода. О проблеме сообщает сам.
 fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
-    let project = Project::read(path)?;
-    let lower = |trees: &[Tree]| lower_files(trees, project.main_code(), &project.sources);
+    let (project, main) = Project::read(path)?;
+    let lower = |trees: &[Tree]| lower_files(trees, main, &project.sources);
     let program = compile(&project, lower, true)?;
     let mut out = BufWriter::new(io::stdout().lock());
     let env = Env {

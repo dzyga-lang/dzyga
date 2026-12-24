@@ -46,36 +46,48 @@ pub struct Lowered {
 
 /// Переводит дерево, которое дал `dzyga_syntax::parse`.
 pub fn lower(body: &[Expr]) -> Lowered {
-    lower_as(&[body], 0, None, false)
+    lower_as(&[body], Some(0), None, false)
 }
 
 /// Та же программа для запуска тестов: команды файла проверены, но выполняются из них только
 /// константы.
 pub fn lower_tests(body: &[Expr]) -> Lowered {
-    lower_as(&[body], 0, None, true)
+    lower_as(&[body], Some(0), None, true)
 }
 
 /// Переводит все файлы проекта вместе. Выполняются команды только из `main`, это его номер в
 /// `trees`.
 pub fn lower_files(trees: &[Tree], main: usize, sources: &Sources) -> Lowered {
-    let bodies: Vec<&[Expr]> = trees.iter().map(|tree| &*tree.body).collect();
     let main_name = &sources.file(trees[main].start).name;
-    lower_as(&bodies, main, Some((sources, main_name)), false)
+    let project = Some((sources, Some(&**main_name)));
+    lower_as(&bodies(trees), Some(main), project, false)
 }
 
-/// `project` это файлы проекта и имя запущенного.
+/// Переводит все файлы проекта для запуска тестов. Запущенного файла нет: команды проверены во
+/// всех, а константы каждого вычисляются как у остальных файлов.
+pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
+    lower_as(&bodies(trees), None, Some((sources, None)), true)
+}
+
+fn bodies(trees: &[Tree]) -> Vec<&[Expr]> {
+    trees.iter().map(|tree| &*tree.body).collect()
+}
+
+/// `project` это файлы проекта и имя запущенного, если он есть.
 fn lower_as(
     files: &[&[Expr]],
-    main: usize,
-    project: Option<(&Sources, &str)>,
+    main: Option<usize>,
+    project: Option<(&Sources, Option<&str>)>,
     only_constants: bool,
 ) -> Lowered {
     let mut cx = Context::default();
     if let Some((sources, main_name)) = project {
         cx.files = sources.files().iter().map(|file| file.start).collect();
-        let others = files.iter().enumerate().filter(|(id, _)| *id != main);
-        for (_, body) in others {
-            cx.check_no_commands(body, main_name);
+        if let Some(main_name) = main_name {
+            let others = files.iter().enumerate().filter(|(id, _)| Some(*id) != main);
+            for (_, body) in others {
+                cx.check_no_commands(body, main_name);
+            }
         }
     }
     let items = cx.collect(files, main);
@@ -83,7 +95,9 @@ fn lower_as(
         cx.name_other_places(sources);
     }
 
-    let body = files[main];
+    // Когда запущенного файла нет, команды всех файлов идут в главную функцию, но обходятся.
+    let skipped = if main.is_none() { files } else { &[] };
+    let body = main.map_or(&[][..], |main| files[main]);
     let others = std::mem::take(&mut cx.other_constants);
     let mut main = Builder::new(&mut cx, Place::File, Owner::FILE, Program::MAIN, body);
     // Чтение константы без значения само вызывает её функцию.
@@ -97,6 +111,9 @@ fn lower_as(
         } else {
             main.statement(statement);
         }
+    }
+    for body in skipped {
+        main.skipped_file(body);
     }
     let nil = main.emit(InstrKind::Nil, end_of(body));
     main.end(End::Return(nil));
@@ -121,6 +138,10 @@ fn lower_as(
                 let code = std::slice::from_ref(value);
                 let mut function =
                     Builder::new(&mut cx, Place::Value, owner, functions.len(), code);
+                if let Some(span) = function.cx.constants[id].span {
+                    let vars = function.cx.vars_around.remove(&span.start);
+                    function.file_vars = vars.unwrap_or_default();
+                }
                 let hint = function.hint(ty);
                 let value = function.value_as(value, &hint);
                 let constant = &function.cx.constants[id];
@@ -295,6 +316,9 @@ struct Context {
     body_constants: Vec<BodyConst>,
     /// Где в файле начинается `module` или `class` и какие в нём константы.
     constants_at: HashMap<usize, Vec<BodyConst>>,
+    /// Где начинается константа файла, которую вычисляют для тестов проекта, и какие переменные
+    /// этого файла стоят выше неё.
+    vars_around: HashMap<usize, Vec<String>>,
     errors: Vec<Error>,
     warnings: Vec<Error>,
     /// Тела блоков языка и лямбд. `None`, пока тело ещё переводим.
@@ -441,7 +465,7 @@ struct ParamInfo {
 
 impl Context {
     /// Собирает функции, классы и константы: ими можно пользоваться и выше их описания.
-    fn collect<'a>(&mut self, files: &[&'a [Expr]], main: usize) -> Vec<Item<'a>> {
+    fn collect<'a>(&mut self, files: &[&'a [Expr]], main: Option<usize>) -> Vec<Item<'a>> {
         self.scopes.push(Scope::new(None, None, "".into()));
         self.constants.push(Constant {
             name: ARGS.into(),
@@ -451,7 +475,7 @@ impl Context {
         let mut items = Vec::new();
         let mut next_id = Program::FIRST_OWN;
         for (file, body) in files.iter().enumerate() {
-            self.in_main = file == main;
+            self.in_main = Some(file) == main;
             if !self.in_main {
                 self.collect_body(Scope::FILE, body, &mut items, &mut next_id);
                 self.other_constants.append(&mut self.body_constants);
@@ -1107,6 +1131,27 @@ impl<'a> Builder<'a> {
                 self.f.current = after;
             }
         }
+    }
+
+    /// Файл проекта, когда запускают тесты: команды проверяем и обходим. Константы здесь не
+    /// вычисляем, у каждой своя функция.
+    fn skipped_file(&mut self, body: &[Expr]) {
+        self.f.in_lambdas = self.cx.for_cells(body, None);
+        for statement in body {
+            match &statement.kind {
+                ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Const(_)) => {
+                    let vars = self.f.locals.iter().map(|local| local.name.clone());
+                    let vars: Vec<String> = vars.collect();
+                    if !vars.is_empty() {
+                        self.cx.vars_around.insert(statement.span.start, vars);
+                    }
+                }
+                _ if is_declaration(statement) => {}
+                _ => self.only_constant(statement),
+            }
+        }
+        // Переменные одного файла в другом не видны.
+        self.f.locals.clear();
     }
 
     /// Значение, а если его не написали, то `nil`.

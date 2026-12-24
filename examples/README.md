@@ -4,6 +4,8 @@
 
 На примерах согласуем синтаксис, потом они становятся тестами для интерпретатора и компилятора.
 
+Пример из нескольких файлов это папка со `Spinfile`, сейчас такой один: `project`.
+
 Уже запускаются `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `script` и `tests`, `cargo test` сверяет их вывод с `.out`:
 
 ```bash
@@ -20,6 +22,25 @@ cargo run -- run examples/script.dzg 100 < examples/script.in
 
 ```bash
 cargo run -- test examples/tests.dzg
+```
+
+`project` это проект из нескольких файлов:
+
+| Файлы | Что в них |
+|---|---|
+| `Spinfile` | отмечает корень проекта |
+| `main.dzg` | команды программы, её вывод в `main.out` |
+| `lib/` | функция, класс, структура и константы, модуль `Shop` разложен по трём файлам |
+| `tests/` | тесты, отчёт в `test.out` |
+
+```bash
+cargo run -- run examples/project/main.dzg
+```
+
+`dzyga test` без файла выполняет тесты всего проекта, её запускают из его папки:
+
+```bash
+(cd examples/project && cargo run -- test)
 ```
 
 Остальным нужны следующие этапы:

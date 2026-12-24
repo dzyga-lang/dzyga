@@ -1,0 +1,4 @@
+# Функция без модуля тоже видна во всех файлах.
+def delivery(total : Int) : String
+  if total >= Shop::FREE_FROM then "бесплатно" else Shop.format(Shop::STEP) end
+end

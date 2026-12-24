@@ -823,19 +823,6 @@ fn spinfile_that_cannot_be_read() {
     assert!(stderr.contains("`Spinfile`: нет доступа"), "{stderr}");
 }
 
-#[test]
-fn tests_of_many_files_are_not_supported_yet() {
-    let files: [(&str, &[u8]); 3] = [
-        ("Spinfile", b""),
-        ("main.dzg", b"puts 1"),
-        ("lib/a.dzg", b"def f\nend"),
-    ];
-    let folder = save_project("tests_of_many_files", &files);
-    let (code, stdout, stderr) = dzyga_in(&folder, &["test", "main.dzg"]);
-    assert_eq!((code, stdout.as_str()), (Some(1), ""));
-    assert!(stderr.contains("пока не умею"), "{stderr}");
-}
-
 /// Запускает `file` из папки `from` этого проекта.
 fn run_in(folder: &Path, from: &str, file: &str) -> (Option<i32>, String, String) {
     dzyga_in(&folder.join(from), &["run", file])
@@ -1169,14 +1156,16 @@ fn wrong_call_of_test() {
         assert!(out.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains(problem), "{stderr}");
-        assert!(stderr.contains("dzyga test ФАЙЛ.dzg"), "{stderr}");
+        assert!(stderr.contains("dzyga test [ФАЙЛ.dzg]"), "{stderr}");
     }
 }
 
 #[test]
 fn help_names_test_but_not_the_hidden_command() {
     let help = String::from_utf8(dzyga(&["--help"]).stdout).unwrap();
-    assert!(help.contains("dzyga test ФАЙЛ.dzg"), "{help}");
+    assert!(help.contains("dzyga test [ФАЙЛ.dzg]"), "{help}");
+    assert!(help.contains("тесты всего проекта"), "{help}");
+    assert!(help.contains("Корень проекта"), "{help}");
     assert!(!help.contains("__"), "{help}");
 }
 
@@ -1387,6 +1376,331 @@ fn endless_tests_are_stopped() {
 
 fn cores() -> usize {
     thread::available_parallelism().map_or(1, usize::from)
+}
+
+// Тесты проекта
+
+/// `dzyga test` в этой папке, `args` идут после `test`.
+fn test_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    dzyga_in(folder, &[&["test"], args].concat())
+}
+
+/// Отчёт такой, поток ошибок пустой.
+#[track_caller]
+fn check_tests(folder: &Path, args: &[&str], code: i32, expected: &str) {
+    let done = (Some(code), expected.to_string(), String::new());
+    assert_eq!(test_in(folder, args), done);
+}
+
+/// Команды из `examples/README.md`.
+#[test]
+fn example_with_a_project() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let folder = examples.join("project");
+    let expected = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+    let out = dzyga_in_repo(&["run", "examples/project/main.dzg"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        out.stdout == expected("main.out").as_bytes(),
+        "вывод не совпал с .out"
+    );
+    assert!(out.stderr.is_empty());
+    check_tests(&folder, &[], 0, &expected("test.out"));
+}
+
+#[test]
+fn tests_of_one_file_in_a_project() {
+    let a = "describe \"a\" do\n  it \"1\" do\n    puts hello\n  end\nend\n\
+             test \"упал\" do\n  assert hello == \"\"\nend";
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("lib/text.dzg", HELLO),
+        ("tests/a.dzg", a.as_bytes()),
+        ("tests/b.dzg", b"test \"b\" do\nend"),
+        ("tests/c.dzg", b""),
+    ];
+    let folder = save_project("one_file_of_tests", &files);
+    let expected = "a\n  ✓ 1\n    | привет\n✗ упал\n\nУпали:\n\n1. упал (tests/a.dzg:6)\n\
+                    tests/a.dzg:7:10: assert не прошёл\n  слева:  \"привет\"\n  справа: \"\"\n  разница: символ 1: \"п\" и ничего\n  \
+                    assert hello == \"\"\n         ^^^^^^^^^^^\n\nТестов: 2, упало: 1\n";
+    check_tests(&folder, &["tests/a.dzg"], 1, expected);
+    // Второй файл стоит в программе после первого, номера его тестов начинаются не с нуля.
+    let expected = "✓ b\n\nТестов: 1, все прошли\n";
+    check_tests(&folder, &["tests/b.dzg"], 0, expected);
+    check_tests(&folder.join("tests"), &["b.dzg"], 0, expected);
+    check_tests(&folder, &["tests/c.dzg"], 0, "Тестов нет\n");
+}
+
+#[test]
+fn commands_of_a_project_do_not_run_in_tests() {
+    // `x` в двух файлах это разные переменные, в `main.dzg` её меняет лямбда.
+    let main = "puts \"a\"\nx = 1\nadd = ->() { x += 1 }\nadd.call\nexit 3";
+    let load = "x = \"b\"\nputs x\nloop { }";
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("main.dzg", main.as_bytes()),
+        ("bin/load.dzg", load.as_bytes()),
+        ("tests/a.dzg", b"test \"a\" do\n  puts 1\nend\nputs \"c\""),
+    ];
+    let folder = save_project("commands_and_tests", &files);
+    let expected = "tests/a.dzg\n  ✓ a\n    | 1\n\nТестов: 1, все прошли\n";
+    check_tests(&folder, &[], 0, expected);
+    let expected = "✓ a\n  | 1\n\nТестов: 1, все прошли\n";
+    check_tests(&folder, &["tests/a.dzg"], 0, expected);
+
+    // Переменная из `bin/load.dzg` в `main.dzg` не видна.
+    fs::write(folder.join("main.dzg"), "puts x").unwrap();
+    let (code, stdout, stderr) = test_in(&folder, &[]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.starts_with("main.dzg:1:6: `x` не знаю"), "{stderr}");
+}
+
+#[test]
+fn error_in_another_file_stops_the_tests() {
+    let files: [(&str, &[u8]); 3] = [
+        ("Spinfile", b""),
+        ("lib/a.dzg", b"def f\n  helo\nend"),
+        ("tests/a.dzg", b"test \"a\" do\n  puts 1\nend"),
+    ];
+    let folder = save_project("error_near_tests", &files);
+    for args in [&["tests/a.dzg"][..], &[]] {
+        let (code, stdout, stderr) = test_in(&folder, args);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""));
+        assert!(stderr.starts_with("lib/a.dzg:2:3: `helo`"), "{stderr}");
+    }
+}
+
+/// Все процессы работают с текстами, которые команда прочитала в начале.
+#[test]
+fn another_file_changes_during_the_tests() {
+    let tests: String = (0..40)
+        .map(|n| format!("test \"{n}\" do\n  slow\n  puts {n}\nend\n"))
+        .collect();
+    let tests = format!("test \"начало\" do\nend\n{tests}");
+    let slow = SLOW.replace("500_000", "50_000");
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("lib/slow.dzg", slow.as_bytes()),
+        ("tests/a.dzg", tests.as_bytes()),
+    ];
+    let folder = save_project("changed_project", &files);
+    let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("test")
+        .current_dir(&folder)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = Running(child);
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut text = String::new();
+    for _ in 0..2 {
+        stdout.read_line(&mut text).unwrap();
+    }
+    fs::write(
+        folder.join("lib/slow.dzg"),
+        "def slow\n  panic \"новый\"\nend",
+    )
+    .unwrap();
+    stdout.read_to_string(&mut text).unwrap();
+    let expected: String = (0..40).map(|n| format!("  ✓ {n}\n    | {n}\n")).collect();
+    let expected = format!("tests/a.dzg\n  ✓ начало\n{expected}\nТестов: 41, все прошли\n");
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn own_assert_in_another_file() {
+    let check = "def assert(x : Int)\n  puts \"своя #{x}\"\nend";
+    let tests = "test \"проверка\" do\n  assert 1 == 1\nend\ntest \"вызов\" do\n  assert(5)\nend\n\
+                 test \"упал\" do\n  assert 1 == 2\nend";
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("lib/check.dzg", check.as_bytes()),
+        ("tests/a.dzg", tests.as_bytes()),
+    ];
+    let folder = save_project("own_assert", &files);
+    let (code, stdout, stderr) = test_in(&folder, &["tests/a.dzg"]);
+    assert_eq!((code, stderr.as_str()), (Some(1), ""));
+    let start = "✓ проверка\n✓ вызов\n  | своя 5\n✗ упал\n";
+    assert!(stdout.starts_with(start), "{stdout}");
+    assert!(
+        stdout.contains("tests/a.dzg:8:10: assert не прошёл"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn constants_in_tests_of_a_project() {
+    let files: [(&str, &[u8]); 4] = [
+        ("Spinfile", b""),
+        ("main.dzg", b"MAX = 5\nputs MAX"),
+        ("lib/a.dzg", b"LIMIT = MAX + 1"),
+        ("tests/a.dzg", b"test \"a\" do\n  assert LIMIT == 6\nend"),
+    ];
+    let folder = save_project("constants_in_tests", &files);
+    let expected = "tests/a.dzg\n  ✓ a\n\nТестов: 1, все прошли\n";
+    check_tests(&folder, &[], 0, expected);
+
+    // Проект из одного файла это тоже проект: константу ниже прочитать можно.
+    let source =
+        b"A = B + 1\nmodule M\n  C = A\nend\nB = 1\ntest \"a\" do\n  assert M::C == 2\nend";
+    let folder = save_project(
+        "constants_in_one_file",
+        &[("Spinfile", b""), ("a.dzg", source)],
+    );
+    let expected = "✓ a\n\nТестов: 1, все прошли\n";
+    check_tests(&folder, &["a.dzg"], 0, expected);
+}
+
+#[test]
+fn constant_from_a_variable_in_a_project() {
+    let source = "base = 5\nLIMIT = base + 1\ntest \"a\" do\n  puts 1\nend";
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("a.dzg", b"base = 1"),
+        ("b.dzg", source.as_bytes()),
+        // Здесь это не переменная файла, а опечатка.
+        ("c.dzg", b"MAX = base"),
+    ];
+    let folder = save_project("constant_from_a_variable", &files);
+    let (code, stdout, stderr) = test_in(&folder, &[]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    let errors: Vec<&str> = stderr.lines().filter(|l| l.contains(".dzg:")).collect();
+    assert_eq!(errors.len(), 2, "{stderr}");
+    assert!(
+        errors[0].starts_with("b.dzg:2:9: `base` это переменная"),
+        "{stderr}"
+    );
+    assert!(
+        errors[1].starts_with("c.dzg:1:7: `base` не знаю"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn broken_constant_in_a_project_fails_every_test() {
+    let files: [(&str, &[u8]); 4] = [
+        ("Spinfile", b""),
+        ("lib/a.dzg", b"\nLIMIT = 1 / 0"),
+        ("tests/a.dzg", b"test \"a\" do\nend"),
+        ("tests/b.dzg", b"test \"b\" do\nend"),
+    ];
+    let folder = save_project("broken_constant", &files);
+    let (code, stdout, stderr) = test_in(&folder, &[]);
+    assert_eq!((code, stderr.as_str()), (Some(1), ""));
+    assert_eq!(
+        stdout.matches("lib/a.dzg:2:9: panic").count(),
+        2,
+        "{stdout}"
+    );
+}
+
+#[test]
+fn tests_from_a_folder_inside_a_project() {
+    let files: [(&str, &[u8]); 4] = [
+        ("shop/Spinfile", b""),
+        ("shop/lib/a.dzg", b"test \"a\" do\nend"),
+        ("shop/tests/b.dzg", b"test \"b\" do\nend"),
+        ("other.dzg", b"("),
+    ];
+    let folder = save_project("tests_from_a_folder", &files);
+    let expected = "a.dzg\n  ✓ a\n../tests/b.dzg\n  ✓ b\n\nТестов: 2, все прошли\n";
+    check_tests(&folder.join("shop/lib"), &[], 0, expected);
+    // Выше корня проекта нет.
+    let (code, stdout, stderr) = test_in(&folder, &[]);
+    assert_eq!((code, stdout.as_str()), (Some(2), ""));
+    assert!(stderr.contains("не указан файл"), "{stderr}");
+}
+
+#[test]
+fn project_without_tests() {
+    let files: [(&str, &[u8]); 2] = [("Spinfile", b""), ("main.dzg", b"puts 1")];
+    let folder = save_project("project_without_tests", &files);
+    check_tests(&folder, &[], 0, "Тестов нет\n");
+    // И совсем без файлов.
+    fs::remove_file(folder.join("main.dzg")).unwrap();
+    check_tests(&folder, &[], 0, "Тестов нет\n");
+}
+
+#[test]
+fn wrong_call_of_test_in_a_project() {
+    let test = b"test \"a\" do\n  puts 1\nend";
+    let files: [(&str, &[u8]); 3] = [("Spinfile", b""), ("a.dzg", test), ("b.dzg", b"")];
+    let folder = save_project("wrong_call_in_a_project", &files);
+    for args in [
+        &["a.dzg", "b.dzg"][..],
+        &["--native", "a.dzg"],
+        &["--native"],
+    ] {
+        let (code, stdout, stderr) = test_in(&folder, args);
+        assert_eq!((code, stdout.as_str()), (Some(2), ""), "{args:?}");
+        assert!(stderr.contains("dzyga test [ФАЙЛ.dzg]"), "{stderr}");
+    }
+    for (file, problem) in [("missing.dzg", "такого файла нет"), (".", "это папка")]
+    {
+        let (code, stdout, stderr) = test_in(&folder, &[file]);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{file}");
+        assert!(stderr.contains(problem), "{stderr}");
+    }
+}
+
+#[test]
+fn error_in_spinfile_stops_the_tests() {
+    let files: [(&str, &[u8]); 2] = [
+        ("shop/Spinfile", b"#\ndzyga \"0.2\"\n"),
+        ("shop/a.dzg", b"test \"a\" do\nend"),
+    ];
+    let folder = save_project("spinfile_and_tests", &files);
+    let (code, stdout, stderr) = test_in(&folder.join("shop"), &[]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.starts_with("Spinfile:2:7: "), "{stderr}");
+}
+
+#[test]
+fn report_of_a_project() {
+    let test = "test \"складывает\" do\n  puts \"раз\\nдва\"\nend\n\
+                describe \"счёт\" do\n  it \"пустой\" do\n    puts 1\n  end\nend";
+    let second = "describe \"счёт\" do\n  it \"пустой\" do\n  end\n  context \"c\" do\n    \
+                  it \"d\" do\n    end\n  end\nend\ntest \"складывает\" do\nend";
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("lib/empty.dzg", b"def f\nend"),
+        ("tests/b.dzg", second.as_bytes()),
+        ("tests/a.dzg", test.as_bytes()),
+    ];
+    let folder = save_project("report_of_a_project", &files);
+    let expected = "tests/a.dzg\n  ✓ складывает\n    | раз\n    | два\n  счёт\n    ✓ пустой\n      \
+                    | 1\ntests/b.dzg\n  счёт\n    ✓ пустой\n    c\n      ✓ d\n  ✓ складывает\n\n\
+                    Тестов: 5, все прошли\n";
+    for _ in 0..3 {
+        check_tests(&folder, &[], 0, expected);
+    }
+
+    let two = b"test \"a\" do\nend";
+    let files: [(&str, &[u8]); 3] = [
+        ("Spinfile", b""),
+        ("tests/a.dzg", two),
+        ("tests/b.dzg", two),
+    ];
+    let folder = save_project("two_files_with_tests", &files);
+    let expected = "tests/a.dzg\n  ✓ a\ntests/b.dzg\n  ✓ a\n\nТестов: 2, все прошли\n";
+    check_tests(&folder, &[], 0, expected);
+}
+
+#[test]
+fn failure_in_another_file() {
+    let files: [(&str, &[u8]); 3] = [
+        ("Spinfile", b""),
+        ("lib/a.dzg", b"def positive(n : Int)\n  assert n > 0\nend"),
+        (
+            "tests/a.dzg",
+            b"describe \"a\" do\n  it \"b\" do\n  end\n  it \"c\" do\n    positive(-1)\n  end\nend",
+        ),
+    ];
+    let folder = save_project("failure_in_a_file", &files);
+    let expected = "tests/a.dzg\n  a\n    ✓ b\n    ✗ c\n\nУпали:\n\n1. a c (tests/a.dzg:4)\n\
+                    lib/a.dzg:2:10: assert не прошёл\n  слева:  -1\n  справа: 0\n  assert n > 0\n         \
+                    ^^^^^\n\nТестов: 2, упало: 1\n";
+    check_tests(&folder, &[], 1, expected);
 }
 
 // Процессы с тестами

@@ -66,7 +66,8 @@ pub struct Tree {
     /// Начало файла среди остальных.
     pub start: usize,
     pub body: Body,
-    /// Чтения закрытых переменных, для которых в самом файле нет функции или метода.
+    /// Чтения закрытых переменных и вызовы `assert(...)`, для которых в самом файле нет функции или
+    /// метода.
     gone_reads: Vec<GoneRead>,
 }
 
@@ -106,8 +107,8 @@ pub fn parse_one(source: &str, base: usize) -> Result<Tree, Vec<Error>> {
     parser.program().map_err(|error| vec![*error])
 }
 
-/// Проверяет чтения закрытых переменных: такое имя может быть функцией или методом из любого
-/// файла. От каждого файла не больше одной ошибки.
+/// Проверяет чтения закрытых переменных и `assert(...)`: такое имя может быть функцией или методом
+/// из любого файла. От каждого файла не больше одной ошибки.
 pub fn check_together(trees: &[Tree]) -> Result<(), Vec<Error>> {
     if trees.iter().all(|tree| tree.gone_reads.is_empty()) {
         return Ok(());
@@ -173,7 +174,7 @@ struct Parser<'a> {
     locals: Vec<String>,
     /// Переменные из уже закрытых тел и чем было это тело: `if` в кавычках или `блока`.
     gone: Vec<(String, &'static str)>,
-    /// Где такое имя прочитали снаружи. Ошибка, если это не функция из файла.
+    /// Где такое имя прочитали снаружи. Ошибка, если это не функция из файла. Здесь же `assert(...)`.
     gone_reads: Vec<GoneRead>,
     in_def: bool,
     /// Внутри `def self.`: объекта там нет.
@@ -207,7 +208,7 @@ struct Parser<'a> {
     tests: HashSet<String>,
 }
 
-/// Чтение переменной, которой здесь уже нет.
+/// Чтение переменной, которой здесь уже нет, или `assert(...)`.
 struct GoneRead {
     name: String,
     /// Модули вокруг, снаружи внутрь.
@@ -1325,10 +1326,11 @@ impl Parser<'_> {
         fail(span, message)
     }
 
-    /// `assert(1 == 1)`, когда своей функции нет. Вызов уже прочитали.
-    fn no_assert_call(&self, name: &str, start: usize) -> Parsed<()> {
+    /// `assert(1 == 1)`, когда в файле своей функции нет. Она может быть в другом, поэтому об
+    /// ошибке скажет `check_together`. Вызов уже прочитали.
+    fn note_assert_call(&mut self, name: &str, start: usize) {
         if name != "assert" || self.own_words.contains(&name) {
-            return Ok(());
+            return;
         }
         let span = self.span_from(start);
         let text = self.text(span);
@@ -1339,7 +1341,7 @@ impl Parser<'_> {
             condition
         };
         let message = format!("`assert` пишем через пробел: `assert {example}`");
-        fail(span, message)
+        self.note_unknown(name, Error { span, message });
     }
 
     /// `test "название" do ... end`, стоим на первом слове.
@@ -4059,7 +4061,7 @@ impl Parser<'_> {
     fn name_or_call(&mut self, start: usize, name: String) -> Parsed<Expr> {
         self.pos += 1;
         let kind = if let Some(args) = self.call_args()? {
-            self.no_assert_call(&name, start)?;
+            self.note_assert_call(&name, start);
             ExprKind::Call {
                 receiver: None,
                 safe: false,
@@ -4106,6 +4108,11 @@ impl Parser<'_> {
             span: self.span_from(start),
             message: format!("`{name}` создана внутри {word} и здесь не видна. {hint}"),
         };
+        self.note_unknown(name, error);
+    }
+
+    /// Ошибка, если такой функции или метода не окажется и в других файлах.
+    fn note_unknown(&mut self, name: &str, error: Error) {
         self.gone_reads.push(GoneRead {
             name: name.to_string(),
             modules: self.modules.clone(),
