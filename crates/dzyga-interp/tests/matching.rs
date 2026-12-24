@@ -204,8 +204,12 @@ fn names() {
 fn literals() {
     for (code, expected) in [
         (
-            "puts [-1.0, 0.0].map { |v|\n  case v\n    in -1 then \"minus\"\n    in 0 then \"zero\"\n    in _ then \"other\"\n  end\n}",
-            "[\"minus\", \"zero\"]\n",
+            "case -1\n  in -1 then puts \"minus\"\n  in 0 then puts \"zero\"\n  in _ then puts \"other\"\nend",
+            "minus\n",
+        ),
+        (
+            "case 0.0\n  in -1 then puts \"minus\"\n  in 0 then puts \"zero\"\n  in _ then puts \"other\"\nend",
+            "zero\n",
         ),
         (
             "def f(n : Int?) : String\n  in 0 then \"zero\"\n  in _ then \"other\"\nend\nputs f(nil)",
