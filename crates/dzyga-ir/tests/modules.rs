@@ -1,14 +1,14 @@
-//! Ошибки в модулях, константах и типах из тел, которые видны до запуска.
+//! Errors in modules, constants and types from bodies that are seen before the run.
 
 use dzyga_ir::lower;
 use dzyga_syntax::{Sources, parse};
 
-/// Одна ошибка: место, номер его начала и текст.
+/// One error: the place, the number of its start and the text.
 fn error(source: &str) -> (usize, &str, String) {
     let tree =
         parse(source).unwrap_or_else(|e| panic!("{}", e[0].render(&Sources::one("test", source))));
     let errors = lower(&tree).program.err();
-    let mut errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let mut errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     assert_eq!(errors.len(), 1, "{errors:?}\n{source}");
     let e = errors.remove(0);
     (e.span.start, &source[e.span.start..e.span.end], e.message)
@@ -20,7 +20,7 @@ fn check_error(source: &str, place: &str, message: &str) {
     assert_eq!((found, text.as_str()), (place, message), "\n{source}");
 }
 
-/// То же, но место должно быть последним таким в программе.
+/// The same, but the place must be the last one like it in the program.
 #[track_caller]
 fn check_last(source: &str, place: &str, message: &str) {
     check_error(source, place, message);
@@ -35,7 +35,7 @@ fn check_ok(source: &str) {
 }
 
 const SHOP: &str = "module Shop
-  CURRENCY = \"грн\"
+  CURRENCY = \"UAH\"
   def format(price : Int) : String
     \"#{price}\"
   end
@@ -53,37 +53,37 @@ fn shop(code: &str, place: &str, message: &str) {
     check_last(&format!("{SHOP}{code}"), place, message);
 }
 
-// Объявление
+// Declaration
 
 #[test]
 fn names_are_taken() {
     check_last(
         "module Shop\nend\nmodule Shop\nend",
         "Shop",
-        "модуль `Shop` уже есть",
+        "module `Shop` already exists",
     );
     check_last(
         "module Shop\nend\nclass Shop\nend",
         "Shop",
-        "модуль `Shop` уже есть",
+        "module `Shop` already exists",
     );
     check_last(
         "module Shop\nend\nstruct Shop\nend",
         "Shop",
-        "модуль `Shop` уже есть",
+        "module `Shop` already exists",
     );
     check_last(
         "class Shop\nend\nmodule Shop\nend",
         "Shop",
-        "класс `Shop` уже есть",
+        "class `Shop` already exists",
     );
-    let constant = "`Shop` это уже константа, назови модуль иначе";
+    let constant = "`Shop` is already a constant, choose another name for the module";
     check_error("module Shop\nend\nShop = 5", "Shop", constant);
     check_error("Shop = 5\nmodule Shop\nend", "Shop", constant);
     check_error(
         "module String\nend",
         "String",
-        "`String` это встроенный тип, назови модуль иначе",
+        "`String` is a built-in type, choose another name for the module",
     );
 }
 
@@ -93,12 +93,12 @@ fn names_are_taken_inside_a_body() {
         check_last(
             &format!("{outer}\n  class Item\n  end\n  class Item\n  end\nend"),
             "Item",
-            "класс `Item` уже есть",
+            "class `Item` already exists",
         );
         check_error(
             &format!("{outer}\n  MAX = 5\n  MAX = 6\nend"),
             "MAX = 6",
-            "константа `MAX` уже есть, менять её нельзя",
+            "constant `MAX` already exists, it cannot be changed",
         );
     }
 }
@@ -108,31 +108,35 @@ fn not_a_value() {
     shop(
         "x = Shop",
         "Shop",
-        "`Shop` это модуль, а не значение. Функцию вызывают так: `Shop.имя`",
+        "`Shop` is a module, not a value. Call a function like this: `Shop.name`",
     );
     shop(
         "x = Shop::Item",
         "Shop::Item",
-        "`Shop::Item` это класс, а не значение. Объект создают так: `Shop::Item.new(...)`",
+        "`Shop::Item` is a class, not a value. Create an object like this: `Shop::Item.new(...)`",
     );
 }
 
-// Функции модуля
+// Functions of a module
 
 #[test]
 fn wrong_calls_of_a_module() {
     shop(
         "Shop.format()",
         "Shop.format()",
-        "в вызове `Shop.format` не хватает аргумента `price`",
+        "missing argument `price` in the call to `Shop.format`",
     );
     shop(
         "Shop.fromat(5)",
         "Shop.fromat(5)",
-        "в модуле `Shop` нет функции `fromat`",
+        "module `Shop` has no function `fromat`",
     );
-    shop("Shop.new", "Shop.new", "в модуле `Shop` нет функции `new`");
-    shop("format(5)", "format(5)", "функции `format` нет");
+    shop(
+        "Shop.new",
+        "Shop.new",
+        "module `Shop` has no function `new`",
+    );
+    shop("format(5)", "format(5)", "there is no function `format`");
 }
 
 #[test]
@@ -141,30 +145,31 @@ fn function_twice() {
     check_last(
         &format!("module Shop\n  {f}\n  {f}\nend"),
         f,
-        "функция `format` уже есть",
+        "function `format` already exists",
     );
 }
 
 #[test]
 fn code_of_a_module_does_not_see() {
-    let unknown = |name| format!("`{name}` не знаю: нет ни переменной, ни функции с таким именем");
+    let unknown =
+        |name| format!("unknown name `{name}`: there is no variable or function called that");
     for (body, place, message) in [
         ("def f : Int\n    x\n  end", "x", unknown("x")),
         ("MAX = x", "x", unknown("x")),
         (
             "def f\n    self\n  end",
             "self",
-            "`self` бывает только в методах класса".into(),
+            "`self` is only allowed in methods of a class".into(),
         ),
         (
             "def f\n    super\n  end",
             "super",
-            "`super` бывает только в методах класса".into(),
+            "`super` is only allowed in methods of a class".into(),
         ),
         (
             "def f : Int\n    LIMTI\n  end",
             "LIMTI",
-            "константы `LIMTI` нет".into(),
+            "there is no constant `LIMTI`".into(),
         ),
     ] {
         check_last(
@@ -175,34 +180,34 @@ fn code_of_a_module_does_not_see() {
     }
 }
 
-// Имена через `::`
+// Names through `::`
 
 #[test]
 fn unknown_names_in_a_path() {
     shop(
         "Shop::Itm.new",
         "Shop::Itm",
-        "в модуле `Shop` нет имени `Itm`",
+        "there is no name `Itm` in module `Shop`",
     );
     shop(
         "LIMIT = 5\nputs Shop::LIMIT",
         "Shop::LIMIT",
-        "в модуле `Shop` нет имени `LIMIT`",
+        "there is no name `LIMIT` in module `Shop`",
     );
     shop(
         "puts Shop::CURRENCY::X",
         "Shop::CURRENCY::X",
-        "`Shop::CURRENCY` это константа, `::` после неё не бывает",
+        "`Shop::CURRENCY` is a constant, it cannot have `::` after it",
     );
-    shop("puts Shp::X", "Shp::X", "ни модуля, ни класса `Shp` нет");
+    shop("puts Shp::X", "Shp::X", "there is no module or class `Shp`");
     shop(
         "puts 5::X",
         "5::X",
-        "перед `::` может быть только имя модуля или класса",
+        "only the name of a module or a class can stand before `::`",
     );
 }
 
-// Константы
+// Constants
 
 #[test]
 fn constant_of_a_module_cannot_change() {
@@ -210,31 +215,35 @@ fn constant_of_a_module_cannot_change() {
         shop(
             code,
             "Shop::ORIGIN.x",
-            "константу `Shop::ORIGIN` менять нельзя, её поля тоже",
+            "constant `Shop::ORIGIN` cannot be changed, neither can its fields",
         );
     }
 }
 
 #[test]
 fn constant_of_a_class_has_no_object() {
-    let none = "объекта в значении константы нет";
+    let none = "there is no object in the value of a constant";
     for (value, place, message) in [
-        ("name", "name", format!("`name` это поле, а {none}")),
-        ("run", "run", format!("`run` это метод объекта, а {none}")),
+        ("name", "name", format!("`name` is a field, but {none}")),
+        (
+            "run",
+            "run",
+            format!("`run` is an object method, but {none}"),
+        ),
         (
             "self",
             "self",
-            format!("`self` здесь писать нельзя: {none}"),
+            format!("`self` is not allowed here: {none}"),
         ),
         (
             "super",
             "super",
-            "`super` в значении константы писать нельзя".into(),
+            "`super` is not allowed in the value of a constant".into(),
         ),
         (
             "[1].map { |n| return n }",
             "return n",
-            "`return` вне функции и лямбды".into(),
+            "`return` outside a function or a lambda".into(),
         ),
     ] {
         let source = format!(
@@ -244,7 +253,7 @@ fn constant_of_a_class_has_no_object() {
     }
 }
 
-// Типы в теле класса
+// Types in the body of a class
 
 #[test]
 fn nested_class_does_not_see_the_outer_one() {
@@ -254,7 +263,8 @@ fn nested_class_does_not_see_the_outer_one() {
         )
     };
     for name in ["total", "free"] {
-        let message = format!("`{name}` не знаю: нет ни переменной, ни функции с таким именем");
+        let message =
+            format!("unknown name `{name}`: there is no variable or function called that");
         check_last(&order(name), name, &message);
     }
 }
@@ -273,16 +283,16 @@ class Admin < User
   end
 end",
         "LIMIT",
-        "константы `LIMIT` нет",
+        "there is no constant `LIMIT`",
     );
 }
 
-// Структура внутри самой себя
+// A struct inside itself
 
 #[test]
 fn struct_inside_itself() {
-    let message = "структура `Shop::Node` получается внутри самой себя. Сделай её `class` или \
-                   положи в массив";
+    let message =
+        "struct `Shop::Node` ends up inside itself. Make it a `class` or put it into an array";
     for ty in ["Shop::Node?", "Node"] {
         check_last(
             &format!("module Shop\n  struct Node\n    prev : {ty}\n  end\nend"),
@@ -295,25 +305,28 @@ fn struct_inside_itself() {
     );
 }
 
-// Родитель
+// Parent
 
 #[test]
 fn wrong_parent() {
     let http = "module Http\n  URL = 1\n  struct Req\n  end\nend\n";
     for (parent, message) in [
-        ("Http::Clint", "в модуле `Http` нет имени `Clint`"),
-        ("Http", "`Http` это модуль, наследовать можно только класс"),
+        ("Http::Clint", "there is no name `Clint` in module `Http`"),
+        (
+            "Http",
+            "`Http` is a module, only a class can be inherited from",
+        ),
         (
             "Http::Req",
-            "`Http::Req` это структура, наследовать можно только класс",
+            "`Http::Req` is a struct, only a class can be inherited from",
         ),
         (
             "Http::URL",
-            "`Http::URL` это константа, наследовать можно только класс",
+            "`Http::URL` is a constant, only a class can be inherited from",
         ),
-        ("Htp::Client", "ни модуля, ни класса `Htp` нет"),
+        ("Htp::Client", "there is no module or class `Htp`"),
     ] {
-        // Из-за неверного родителя других ошибок быть не должно.
+        // A wrong parent must not cause other errors.
         let source = format!(
             "{http}class Client < {parent}\n  X = load\n  def f\n    run\n  end\nend\nclass Next < Client::Deep\nend\nputs Client::MAX, Client.guest, Client.new(a: 1)"
         );
@@ -326,22 +339,22 @@ fn circles() {
     check_error(
         "class A < A::B\n  class B < A\n  end\nend",
         "A",
-        "класс `A` наследует сам себя",
+        "class `A` inherits from itself",
     );
-    // `X` нет ни у `A`, ни у `B`, но искать его по кругу бесконечно нельзя.
+    // Neither `A` nor `B` has `X`, but it must not be searched for in a circle forever.
     check_error(
         "class A < B\nend\nclass B < A\nend\nclass C < A::X\nend",
         "A",
-        "класс `A` наследует сам себя",
+        "class `A` inherits from itself",
     );
     check_error(
         "class A < A::B\nend",
         "A::B",
-        "класс `A` наследует сам себя",
+        "class `A` inherits from itself",
     );
 }
 
-// Типы в сигнатуре
+// Types in a signature
 
 #[test]
 fn types_in_a_signature() {
@@ -376,7 +389,7 @@ end"
     assert_eq!(start, wrong.rfind("item : Item)").unwrap() + 7);
     assert_eq!(
         message,
-        "тип параметра `item` должен быть как у класса `Shop::Base`: \
-         `def add(item : Item) : Array(Item)`"
+        "the type of parameter `item` must be the same as in class `Shop::Base`: `def add(item : \
+         Item) : Array(Item)`"
     );
 }

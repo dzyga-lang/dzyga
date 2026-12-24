@@ -1,10 +1,10 @@
 class User
-  name : String                    # читать можно всем, менять только внутри
-  email : String                   # свои геттер и сеттер ниже
+  name : String                    # anyone can read it, only the class can change it
+  email : String                   # its own getter and setter are below
   writable theme : String = "light"
   private password : String = ""
 
-  # email без self это само поле.
+  # email without self is the field itself.
   def email : String
     email.downcase
   end
@@ -13,7 +13,7 @@ class User
     email = value.strip
   end
 
-  # Только запись: прочитать пароль снаружи нельзя.
+  # Write only: the password cannot be read from outside.
   def password=(value : String)
     password = value
   end
@@ -22,27 +22,27 @@ class User
     password == value
   end
 
-  # Параметр называется как поле, поэтому поле пишем через self.
+  # The parameter has the same name as the field, so the field is written with self.
   def rename(name : String)
     self.name = name
   end
 end
 
-# new пишет email через сеттер: пробелы убраны.
-user = User.new(name: "Аня", email: "  Anya@Example.com ")
+# new writes email through the setter: the spaces are removed.
+user = User.new(name: "Anya", email: "  Anya@Example.com ")
 puts user.name
 puts "[#{user.email}]"
 
 user.theme = "dark"
 puts user.theme
 
-user.rename("Анна")
+user.rename("Anna")
 puts user.name
 
-user.password = "секрет"
-puts user.password?("секрет")
-puts user.password?("другой")
+user.password = "secret"
+puts user.password?("secret")
+puts user.password?("other")
 
-# Не соберётся:
-# user.name = "Оля"    поле не writable
-# puts user.password   поле private
+# This will not compile:
+# user.name = "Olya"   the field is not writable
+# puts user.password   the field is private

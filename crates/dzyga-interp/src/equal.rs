@@ -1,5 +1,5 @@
-//! Сравнение через `==`. Свой `==` это код программы, поэтому сначала собираем пары, для
-//! которых его надо вызвать, а вызывает их по одной служебный вызов.
+//! Comparison with `==`. An own `==` is program code, so first we collect the pairs that need it,
+//! and then a service call calls it for them one by one.
 
 use std::rc::Rc;
 
@@ -12,43 +12,43 @@ use crate::steps::Steps;
 use crate::table::Table;
 use crate::value::{Array, DEEP_STRUCTS, Lock, MAX_NESTING, Object, Value, Variant, check_nesting};
 
-/// Сравнение двух значений слева направо.
+/// A comparison of two values from left to right.
 struct Comparison {
-    /// Что ещё проверить кодом программы, в обратном порядке.
+    /// What else to check with program code, in reverse order.
     calls: Vec<Check>,
-    /// Что получится, если всё это равно.
+    /// The result if all of this is equal.
     end: Result<bool, String>,
 }
 
 enum Check {
-    /// Свой `==` левого значения.
+    /// The own `==` of the left value.
     Own(Value, Value),
-    /// Есть ли в этом `Hash` или `Set` такой ключ и то же ли при нём значение. У ключа свой
-    /// `hash` или `==`.
+    /// Whether this `Hash` or `Set` has such a key with the same value. The key has its own
+    /// `hash` or `==`.
     Entry {
         key: Value,
         value: Value,
         table: Rc<Table>,
-        /// Сколько коллекций и другого вокруг `value`.
+        /// How many collections and other things are around `value`.
         depth: usize,
         strict: bool,
     },
-    /// Чем кончилось сравнение вложенных значений, когда всё перед этим равно.
+    /// How the comparison of nested values ended when everything before it is equal.
     End(Result<bool, String>),
 }
 
-/// Ищет первое значение, равное `wanted`.
+/// Looks for the first value equal to `wanted`.
 pub struct Search {
     now: Comparison,
-    /// Остальные значения в обратном порядке. Есть только у `include?`.
+    /// The other values in reverse order. Only `include?` has them.
     rest: Vec<Value>,
     wanted: Value,
     op: BinaryOp,
-    /// Ждём ли результат своего `==`.
+    /// Whether we are waiting for the result of an own `==`.
     waits: bool,
 }
 
-/// `left == right` или `left != right`.
+/// `left == right` or `left != right`.
 pub fn equal(
     program: &Program,
     op: BinaryOp,
@@ -69,7 +69,7 @@ pub fn include(program: &Program, array: &Array, wanted: &Value) -> Result<Calle
     for (i, item) in items.iter().enumerate() {
         let now = compare(program, op, item, wanted, 0, true);
         if !now.calls.is_empty() {
-            // Свой `==` может изменить массив, поэтому остальное запоминаем.
+            // An own `==` can change the array, so we remember the rest.
             let rest = items[i + 1..].iter().rev().map(Value::copy);
             let rest = rest.collect::<Result<_, String>>()?;
             return Ok(Search::frame(now, rest, wanted, op));
@@ -81,8 +81,8 @@ pub fn include(program: &Program, array: &Array, wanted: &Value) -> Result<Calle
     Ok(found(op, false))
 }
 
-/// Равны ли два ключа с одним `hash`. Те, что сравнить нельзя, здесь просто разные: иначе
-/// `panic` зависел бы от того, совпал ли `hash` случайно.
+/// Whether two keys with the same `hash` are equal. Keys that cannot be compared are just different
+/// here: otherwise `panic` would depend on whether the `hash` matched by accident.
 pub fn same_key(program: &Program, left: &Value, right: &Value) -> Result<Called, String> {
     let op = BinaryOp::Eq;
     let now = compare(program, op, left, right, 0, false);
@@ -92,7 +92,7 @@ pub fn same_key(program: &Program, left: &Value, right: &Value) -> Result<Called
     Ok(Search::frame(now, Vec::new(), right, op))
 }
 
-/// Тот же ли это объект.
+/// Whether it is the same object.
 pub fn same(left: &Value, right: &Value) -> bool {
     match (left.inner(), right.inner()) {
         (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
@@ -120,10 +120,10 @@ impl Search {
         Called::Frame(Box::new(Frame::steps(Steps::Equal(search))))
     }
 
-    /// `value` это результат прошлого вызова.
+    /// `value` is the result of the previous call.
     pub fn next(&mut self, program: &Program, value: &Value) -> Result<Step, String> {
         if std::mem::take(&mut self.waits) {
-            let check = self.now.calls.pop().expect("это сейчас проверяли");
+            let check = self.now.calls.pop().expect("this was just being checked");
             self.checked(program, check, value)?;
         }
         loop {
@@ -133,7 +133,7 @@ impl Search {
                     Check::End(_) => {
                         self.waits = false;
                         let Some(Check::End(end)) = self.now.calls.pop() else {
-                            unreachable!("она последняя");
+                            unreachable!("it is the last one");
                         };
                         if !end? {
                             self.now.calls.clear();
@@ -142,9 +142,9 @@ impl Search {
                         continue;
                     }
                     Check::Own(left, right) => {
-                        let object = left.object().expect("свой `==` есть только у объекта");
+                        let object = left.object().expect("only an object has its own `==`");
                         let method = program.classes[object.class].method("==");
-                        let func = method.expect("свой `==` здесь есть").func;
+                        let func = method.expect("there is an own `==` here").func;
                         let args = vec![left.clone(), right.clone()];
                         return Ok(Step::Call(Box::new(Frame::new(program, func, args, 0))));
                     }
@@ -153,7 +153,7 @@ impl Search {
                             Called::Frame(frame) => return Ok(Step::Call(frame)),
                             Called::Value(found) => {
                                 self.waits = false;
-                                let check = self.now.calls.pop().expect("она последняя");
+                                let check = self.now.calls.pop().expect("it is the last one");
                                 self.checked(program, check, &found)?;
                             }
                         }
@@ -171,15 +171,15 @@ impl Search {
         }
     }
 
-    /// Учитывает результат этой проверки.
+    /// Takes the result of this check into account.
     fn checked(&mut self, program: &Program, check: Check, result: &Value) -> Result<(), String> {
         let same = match (check, result) {
             (Check::Own(..), Value::Bool(same)) => *same,
             (Check::Own(left, _), _) => {
-                let object = left.object().expect("свой `==` есть только у объекта");
+                let object = left.object().expect("only an object has its own `==`");
                 let class = program.classes[object.class].title();
                 let ty = result.type_name();
-                return Err(format!("`==` {class} вернул `{ty}`, а нужен `Bool`"));
+                return Err(format!("`==` of {class} returned `{ty}`, expected `Bool`"));
             }
             (
                 Check::Entry {
@@ -190,7 +190,7 @@ impl Search {
                 },
                 Value::Tuple(found),
             ) => {
-                // Ключ есть, осталось сравнить значения, а потом всё, что было дальше.
+                // The key is there, what is left is the values and then everything after them.
                 let other = &found.parts[0];
                 let inner = compare(program, self.op, &value, other, depth, strict);
                 self.now.calls.push(Check::End(inner.end));
@@ -198,7 +198,7 @@ impl Search {
                 return Ok(());
             }
             (Check::Entry { .. }, _) => false,
-            (Check::End(_), _) => unreachable!("она ничего не вызывает"),
+            (Check::End(_), _) => unreachable!("it does not call anything"),
         };
         if !same {
             self.now = Comparison {
@@ -210,7 +210,7 @@ impl Search {
     }
 }
 
-/// `strict` это ошибка ли, когда типы разные.
+/// `strict` is whether different types are an error.
 fn compare(
     program: &Program,
     op: BinaryOp,
@@ -240,11 +240,11 @@ struct Pairs<'a> {
     calls: Vec<Check>,
 }
 
-/// `equal` вызывает сама себя, поэтому каждый вид значений разбирает отдельный метод: так она
-/// занимает меньше стека.
+/// `equal` calls itself, so each kind of values has a separate method: this way it
+/// takes less stack.
 impl Pairs<'_> {
-    /// Равны ли значения, если свой `==` везде вернёт `true`. `depth` это сколько коллекций,
-    /// структур, вариантов и кортежей уже вокруг.
+    /// Whether the values are equal if every own `==` returns `true`. `depth` is how many
+    /// collections, structs, variants and tuples are already around.
     fn equal(&mut self, left: &Value, right: &Value, depth: usize) -> Result<bool, String> {
         match (left.inner(), right.inner()) {
             (Value::Nil, Value::Nil) => Ok(true),
@@ -257,7 +257,7 @@ impl Pairs<'_> {
             }
             (Value::Str(a), Value::Str(b)) | (Value::Symbol(a), Value::Symbol(b)) => Ok(a == b),
             (Value::Array(a), Value::Array(b)) => {
-                check_nesting(depth, "массивов")?;
+                check_nesting(depth, "arrays")?;
                 self.all(&a.items.borrow(), &b.items.borrow(), depth)
             }
             (Value::Hash(a), Value::Hash(b)) => {
@@ -273,7 +273,7 @@ impl Pairs<'_> {
                 if a.len() != b.len() {
                     return self.different_tuples(a.len(), b.len());
                 }
-                check_nesting(depth, "кортежей")?;
+                check_nesting(depth, "tuples")?;
                 self.all(a, b, depth)
             }
             (Value::Range(a), Value::Range(b)) => Ok(a == b),
@@ -295,14 +295,14 @@ impl Pairs<'_> {
                 if a.class != b.class {
                     return Ok(false);
                 }
-                check_nesting(depth, "ошибок")?;
+                check_nesting(depth, "errors")?;
                 self.fields(a, b, depth)
             }
             (Value::Variant(a), Value::Variant(b)) if a.of == b.of => {
                 if a.variant != b.variant {
                     return Ok(false);
                 }
-                check_nesting(depth, "вариантов")?;
+                check_nesting(depth, "variants")?;
                 self.all(&a.data, &b.data, depth)
             }
             (Value::Variant(variant), Value::Symbol(name))
@@ -312,7 +312,7 @@ impl Pairs<'_> {
         }
     }
 
-    /// Равны ли эти значения попарно. Разное число значений это «не равны».
+    /// Whether these values are equal in pairs. A different number of values means "not equal".
     fn all(&mut self, left: &[Value], right: &[Value], depth: usize) -> Result<bool, String> {
         if left.len() != right.len() {
             return Ok(false);
@@ -331,14 +331,14 @@ impl Pairs<'_> {
         }
         let op = self.op.text();
         Err(format!(
-            "`{op}` не подходит: слева кортеж, в котором частей {left}, а справа {right}"
+            "`{op}` does not work: the tuple on the left has parts: {left}, on the right: {right}"
         ))
     }
 
     fn objects(&mut self, left: &Value, right: &Value) -> bool {
         let (a, b) = (left.as_object(), right.as_object());
         match self.program.classes[a.class].method("==") {
-            // Свой `==` ждёт объект класса, где он объявлен впервые.
+            // An own `==` expects an object of the class where it was first declared.
             Some(method) if self.program.inherits(b.class, method.owner) => {
                 self.calls.push(Check::Own(left.clone(), right.clone()));
                 true
@@ -373,14 +373,14 @@ impl Pairs<'_> {
         }
     }
 
-    /// Есть ли в `b` все ключи из `a` и те же ли при них значения.
+    /// Whether `b` has all the keys from `a` with the same values.
     fn tables(&mut self, a: &Table, b: &Rc<Table>, depth: usize) -> Result<bool, String> {
         if a.size() != b.size() {
             return Ok(false);
         }
         let mut same = true;
         a.each(|key, value| {
-            // Когда нашли разницу, остальное не смотрим.
+            // Once a difference is found, we do not look at the rest.
             if same {
                 same = match self.other_value(key, value, b, depth + 1)? {
                     Other::Value(other) => self.equal(value, &other, depth + 1)?,
@@ -393,7 +393,7 @@ impl Pairs<'_> {
         Ok(same)
     }
 
-    /// Значение при таком же ключе в другой коллекции. `depth` это сколько всего вокруг `value`.
+    /// The value under the same key in the other collection. `depth` is how much is around `value`.
     fn other_value(
         &mut self,
         key: &Value,
@@ -429,6 +429,6 @@ impl Pairs<'_> {
 enum Other {
     Value(Value),
     Missing,
-    /// Нужен код программы, проверку уже отложили.
+    /// Program code is needed, the check is already postponed.
     Later,
 }

@@ -1,5 +1,6 @@
-//! Вызовы с `*items`. Сколько в них аргументов, видно только при запуске, поэтому раздаёт их
-//! инструкция `Spread`. Вызов без `*` сюда не попадает. Здесь же `*items` в `[ ]` и `Set[ ]`.
+//! Calls with `*items`. How many arguments they have is seen only at run time, so the `Spread`
+//! instruction matches them to parameters. A call without `*` does not get here. `*items` in `[ ]`
+//! and `Set[ ]` is here too.
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, Expr, ExprKind};
@@ -10,7 +11,7 @@ use crate::{
 };
 
 impl Signature {
-    /// То, что о параметрах нужно знать при запуске.
+    /// What must be known about the parameters at run time.
     pub fn describe_params(&self) -> Vec<MethodParam> {
         let params = self.params.iter().map(|param| MethodParam {
             name: param.name.as_str().into(),
@@ -23,8 +24,8 @@ impl Signature {
 }
 
 impl Builder<'_> {
-    /// Массив для `[a, *b, c]`. Значения считаем слева направо, а `*b` сразу копируем: дальше
-    /// `b` может измениться.
+    /// The array for `[a, *b, c]`. Values are computed left to right, and `*b` is copied at once:
+    /// `b` may change later.
     pub fn joined(&mut self, items: &[Expr], hint: &Hint, span: Span) -> VarId {
         let mut arrays = Vec::new();
         let mut plain = Vec::new();
@@ -48,7 +49,7 @@ impl Builder<'_> {
         }
     }
 
-    /// `values` это значения `args`, у `*items` уже разложенные в массив.
+    /// `values` are the values of `args`, those of `*items` are already unpacked into an array.
     pub fn spread(
         &self,
         call: SpreadCall,
@@ -66,7 +67,7 @@ impl Builder<'_> {
         }))
     }
 
-    /// Вызов метода, который ищут при запуске.
+    /// A call of a method that is looked up at run time.
     pub fn method_call(
         &self,
         receiver: VarId,
@@ -95,16 +96,16 @@ impl Builder<'_> {
         }
     }
 
-    /// Ошибка о каждом `*items` там, где число аргументов известно заранее.
+    /// An error about each `*items` where the number of arguments is known in advance.
     pub fn no_splats(&mut self, name: &str, args: &[Arg]) {
         for arg in args.iter().filter(|arg| arg.is_splat()) {
-            let message = format!("в вызове `{name}` не бывает `*`, пиши аргументы по одному");
+            let message = format!("a call to `{name}` cannot have `*`, write arguments one by one");
             self.cx.error(arg.value.span, message);
         }
     }
 
-    /// Аргументы блока или лямбды с этим типом. Всего их столько, сколько параметров, поэтому
-    /// места после последнего `*items` считаем с конца.
+    /// Arguments of a block or a lambda with this type. There are as many of them as parameters, so
+    /// the places after the last `*items` are counted from the end.
     pub fn typed_spread(
         &mut self,
         what: &str,
@@ -132,17 +133,17 @@ impl Builder<'_> {
             }
             plain += 1;
             if let Some(label) = &arg.name {
-                let message = format!("у `{name}.call` нет именованных аргументов");
+                let message = format!("`{name}.call` has no named arguments");
                 self.cx.error(label.span(), message);
             } else if plain > need {
-                let message = format!("лишний аргумент: у {what} параметров {need}");
+                let message = format!("extra argument: {what} expects arguments: {need}");
                 self.cx.error(arg.value.span, message);
             }
         }
         values
     }
 
-    /// `puts(*items)`: каждый элемент на своей строке, а без аргументов пустая строка.
+    /// `puts(*items)`: each element on its own line, and an empty line without arguments.
     pub fn puts_spread(&mut self, values: Vec<VarId>, args: &[Arg], span: Span) -> VarId {
         let items = self.spread(SpreadCall::Array, values, args, None);
         let items = self.emit(items, span);

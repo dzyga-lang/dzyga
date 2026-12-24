@@ -1,13 +1,13 @@
 use dzyga_ir::lower;
 use dzyga_syntax::{Error, parse};
 
-/// Текстовый IR программы.
+/// The text IR of a program.
 fn ir(source: &str) -> String {
     let lowered = lower(&parse(source).unwrap());
     lowered.program.unwrap().to_string()
 }
 
-/// Ошибки: код, на который указывает каждая, и её текст.
+/// Errors: the code each one points to, and its text.
 fn errors(source: &str) -> Vec<(&str, String)> {
     describe(
         source,
@@ -155,7 +155,7 @@ b3:
 #[test]
 fn if_with_value() {
     check(
-        "size = if 3 > 2 then \"много\" elsif nil then \"средне\" end",
+        "size = if 3 > 2 then \"many\" elsif nil then \"some\" end",
         r#"
 fn <main>()
 b0:
@@ -168,14 +168,14 @@ b1:
   %9 = nil
   return %9
 b2:
-  %4 = "много"
+  %4 = "many"
   %0 = %4
   jump b1
 b3:
   %5 = nil
   if %5 then b4 else b5
 b4:
-  %6 = "средне"
+  %6 = "some"
   %0 = %6
   jump b1
 b5:
@@ -412,9 +412,9 @@ b3:
     );
 }
 
-// Ошибки до запуска
+// Errors before the run
 
-const GREET: &str = "def greet(name : String, greeting : String = \"Привет\")\nend\n";
+const GREET: &str = "def greet(name : String, greeting : String = \"Hello\")\nend\n";
 
 #[track_caller]
 fn check_call(call: &str, place: &str, message: &str) {
@@ -427,10 +427,10 @@ fn unknown_name() {
     check_error(
         "name = 1\nputs nmae",
         "nmae",
-        "`nmae` не знаю: нет ни переменной, ни функции с таким именем",
+        "unknown name `nmae`: there is no variable or function called that",
     );
-    check_error("foo(1)", "foo(1)", "функции `foo` нет");
-    check_error("puts MAX", "MAX", "константы `MAX` нет");
+    check_error("foo(1)", "foo(1)", "there is no function `foo`");
+    check_error("puts MAX", "MAX", "there is no constant `MAX`");
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn unknown_name_inside_default_value() {
     check_error(
         "def f(a : Int = b)\nend",
         "b",
-        "`b` не знаю: нет ни переменной, ни функции с таким именем",
+        "unknown name `b`: there is no variable or function called that",
     );
 }
 
@@ -447,7 +447,7 @@ fn compound_assignment_needs_a_variable() {
     check_error(
         "count += 1",
         "count",
-        "переменной `count` ещё нет, сначала напиши `count = ...`",
+        "there is no variable `count` yet, first write `count = ...`",
     );
 }
 
@@ -455,7 +455,7 @@ fn compound_assignment_needs_a_variable() {
 fn repeated_function() {
     let second = "def greet\n  1\nend";
     let source = format!("def greet\nend\n{second}");
-    check_error(&source, second, "функция `greet` уже есть");
+    check_error(&source, second, "function `greet` already exists");
 }
 
 #[test]
@@ -463,14 +463,14 @@ fn repeated_constant() {
     check_error(
         "MAX = 5\nMAX = 6",
         "MAX = 6",
-        "константа `MAX` уже есть, менять её нельзя",
+        "constant `MAX` already exists, it cannot be changed",
     );
 }
 
 #[test]
 fn constant_inside_other_code() {
-    let message = "константу создаём прямо в файле, а не внутри `def`, `if`, цикла, \
-                   блока или лямбды";
+    let message = "a constant is created right in the file, not inside a `def`, an `if`, a loop, a \
+                   block or a lambda";
     check_error("while true\n  LIMIT = 5\nend", "LIMIT", message);
     check_error("for n in 1..2\n  LIMIT = 5\nend", "LIMIT", message);
     check_error("LIMIT = 5 if true", "LIMIT", message);
@@ -482,13 +482,22 @@ fn constant_inside_other_code() {
 
 #[test]
 fn return_outside_a_function() {
-    check_error("return 1", "return 1", "`return` вне функции и лямбды");
-    check_error("return if true", "return", "`return` вне функции и лямбды");
+    check_error(
+        "return 1",
+        "return 1",
+        "`return` outside a function or a lambda",
+    );
+    check_error(
+        "return if true",
+        "return",
+        "`return` outside a function or a lambda",
+    );
 }
 
 #[test]
 fn return_value_without_result_type() {
-    let message = "`return` со значением, а тип результата не написан: `def имя(...) : Тип`";
+    let message =
+        "`return` with a value, but the result type is not written: `def name(...) : Type`";
     check_error("def f\n  return 5\nend", "return 5", message);
     check_error("def f\n  return nil\nend", "return nil", message);
 }
@@ -498,7 +507,7 @@ fn return_without_value_in_a_function_with_result() {
     check_error(
         "def f(n : Int) : Int\n  return if n > 0\n  1\nend",
         "return",
-        "у функции есть тип результата, напиши значение: `return значение`",
+        "the function has a result type, write the value: `return value`",
     );
 }
 
@@ -506,8 +515,8 @@ fn return_without_value_in_a_function_with_result() {
 fn function_with_a_builtin_name() {
     for name in ["puts", "panic", "exit", "gets", "loop", "dbg"] {
         let def = format!("def {name}(x : Int)\nend");
-        let message = format!("`{name}` это встроенная функция, назови свою иначе");
-        // Вызов второй ошибки не даёт.
+        let message = format!("`{name}` is a built-in function, choose another name for yours");
+        // The call does not give a second error.
         check_error(&format!("{def}\n{name}(1)"), &def, &message);
     }
 }
@@ -517,51 +526,51 @@ fn wrong_arguments() {
     check_call(
         "greet()",
         "greet()",
-        "в вызове `greet` не хватает аргумента `name`",
+        "missing argument `name` in the call to `greet`",
     );
     check_call(
         "greet",
         "greet",
-        "в вызове `greet` не хватает аргумента `name`",
+        "missing argument `name` in the call to `greet`",
     );
     check_call(
-        "greet(\"Аня\", greting: \"Привет\")",
-        "\"Привет\"",
-        "у `greet` нет параметра `greting`",
+        "greet(\"Anya\", greting: \"Hello\")",
+        "\"Hello\"",
+        "`greet` has no parameter `greting`",
     );
     check_call(
-        "greet(\"Аня\", \"Привет\", 3)",
+        "greet(\"Anya\", \"Hello\", 3)",
         "3",
-        "лишний аргумент: у `greet` параметров 2",
+        "extra argument: `greet` expects arguments: 2",
     );
     check_call(
-        "greet(\"Аня\", name: \"Борис\")",
-        "\"Борис\"",
-        "аргумент `name` уже есть",
+        "greet(\"Anya\", name: \"Boris\")",
+        "\"Boris\"",
+        "argument `name` is given twice",
     );
-    check_error("puts(to: 1)", "1", "у `puts` нет параметра `to`");
+    check_error("puts(to: 1)", "1", "`puts` has no parameter `to`");
 }
 
 #[test]
 fn panic_needs_one_text() {
-    let message = "у `panic` должен быть один аргумент: `panic \"текст\"`";
+    let message = "`panic` must have one argument: `panic \"text\"`";
     check_error("panic", "panic", message);
     check_error("panic 1, 2", "panic 1, 2", message);
 }
 
 #[test]
 fn exit_takes_one_plain_argument() {
-    let one = "у `exit` один аргумент, это код выхода: `exit 1`";
+    let one = "`exit` takes one argument, the exit code: `exit 1`";
     check_error("exit 1, 2", "exit 1, 2", one);
-    check_error("exit(code: 1)", "1", "у `exit` нет параметра `code`");
-    check_error("exit(1, code: 1)", "1", "у `exit` нет параметра `code`");
+    check_error("exit(code: 1)", "1", "`exit` has no parameter `code`");
+    check_error("exit(1, code: 1)", "1", "`exit` has no parameter `code`");
     check_error(
         "codes = [1]\nexit(*codes)",
         "*codes",
-        "в вызове `exit` не бывает `*`, пиши аргументы по одному",
+        "a call to `exit` cannot have `*`, write arguments one by one",
     );
-    check_error("exit { 1 }", "{ 1 }", "`exit` блок не принимает");
-    let bang = "`!` после `exit` ничего не меняет: тип там не `T?`. Пиши `exit`";
+    check_error("exit { 1 }", "{ 1 }", "`exit` does not take a block");
+    let bang = "`!` after `exit` changes nothing: the type there is not `T?`. Write `exit`";
     check_error("exit!", "exit!", bang);
     check_error("exit!(1)", "exit!(1)", bang);
 }
@@ -585,15 +594,15 @@ b0:
 
 #[test]
 fn gets_takes_nothing() {
-    let nothing = "у `gets` нет аргументов";
+    let nothing = "`gets` takes no arguments";
     check_error("gets(1)", "1", nothing);
     check_error("items = [1]\ngets(*items)", "*items", nothing);
     check_error(
         "gets(chomp: true)",
         "true",
-        "у `gets` нет параметра `chomp`",
+        "`gets` has no parameter `chomp`",
     );
-    check_error("gets { 1 }", "{ 1 }", "`gets` блок не принимает");
+    check_error("gets { 1 }", "{ 1 }", "`gets` does not take a block");
 }
 
 #[test]
@@ -614,21 +623,22 @@ b0:
 
 #[test]
 fn args_name_is_taken() {
-    let message = |what: &str| format!("`ARGS` это аргументы программы, назови {what} иначе");
+    let message =
+        |what: &str| format!("`ARGS` is the program arguments, choose another name for {what}");
     for (declaration, what) in [
-        ("ARGS = []", "константу"),
-        ("class ARGS\nend", "класс"),
-        ("struct ARGS\n  x : Int\nend", "структуру"),
-        ("enum ARGS\n  a\nend", "`enum`"),
-        ("module ARGS\nend", "модуль"),
-        ("error ARGS\nend", "ошибку"),
+        ("ARGS = []", "the constant"),
+        ("class ARGS\nend", "the class"),
+        ("struct ARGS\n  x : Int\nend", "the struct"),
+        ("enum ARGS\n  a\nend", "the `enum`"),
+        ("module ARGS\nend", "the module"),
+        ("error ARGS\nend", "the error"),
     ] {
         for source in [
             format!("{declaration}\nputs 1"),
             format!("module Shop\n{declaration}\nend"),
             format!("class User\n{declaration}\nend"),
         ] {
-            // Не у всех типов бывают вложенные, остальное отсекает парсер.
+            // Not all types can have nested ones, the parser rejects the rest.
             if parse(&source).is_ok() {
                 check_error(&source, "ARGS", &message(what));
             } else {
@@ -643,40 +653,40 @@ fn args_is_not_a_type() {
     check_error(
         "class User < ARGS\nend",
         "ARGS",
-        "`ARGS` это константа, наследовать можно только класс",
+        "`ARGS` is a constant, only a class can be inherited from",
     );
     check_error(
         "module Shop\nend\nputs Shop::ARGS",
         "Shop::ARGS",
-        "в модуле `Shop` нет имени `ARGS`",
+        "there is no name `ARGS` in module `Shop`",
     );
 }
 
-/// Одна ошибка: вызов относится к своей функции.
+/// One error: the call belongs to the own function.
 #[test]
 fn own_exit_is_one_error() {
     let def = "def exit(n : Int)\nend";
-    let message = "`exit` это встроенная функция, назови свою иначе";
+    let message = "`exit` is a built-in function, choose another name for yours";
     check_error(&format!("{def}\nexit 1"), def, message);
 }
 
 #[test]
 fn integer_that_does_not_fit() {
-    let message = "число не помещается в `Int`";
+    let message = "the number does not fit in `Int`";
     check_error("puts 9223372036854775808", "9223372036854775808", message);
     check_error("x = -9223372036854775809", "-9223372036854775809", message);
 }
 
 #[test]
 fn dbg_takes_one_plain_argument() {
-    let one = "у `dbg` должен быть один обычный аргумент: `dbg(x)`";
+    let one = "`dbg` must have one ordinary argument: `dbg(x)`";
     check_error("dbg", "dbg", one);
     check_error("dbg()", "dbg()", one);
     check_error("dbg(1, 2)", "dbg(1, 2)", one);
     check_error("items = [1]\ndbg(*items)", "dbg(*items)", one);
-    check_error("dbg(x: 1)", "1", "у `dbg` нет параметра `x`");
-    check_error("dbg(1) { 2 }", "{ 2 }", "`dbg` блок не принимает");
-    let bang = "`!` после `dbg` ничего не меняет: тип там не `T?`. Пиши `dbg`";
+    check_error("dbg(x: 1)", "1", "`dbg` has no parameter `x`");
+    check_error("dbg(1) { 2 }", "{ 2 }", "`dbg` does not take a block");
+    let bang = "`!` after `dbg` changes nothing: the type there is not `T?`. Write `dbg`";
     check_error("dbg!(1)", "dbg!(1)", bang);
 }
 
@@ -697,7 +707,7 @@ b0:
     );
 }
 
-/// Число и символ внутри `dbg` следуют типу так же, как без него.
+/// A number and a symbol inside `dbg` follow the type the same way as without it.
 #[test]
 fn types_go_through_dbg() {
     let status = "enum Status\n  ok\nend\n";
@@ -718,7 +728,7 @@ fn types_go_through_dbg() {
     check_line("x = [1]\nx.f(-dbg(3))", "%8 = %3.f(%7) int 0");
 }
 
-/// Свой метод `dbg` это обычный вызов.
+/// An own `dbg` method is an ordinary call.
 #[test]
 fn own_dbg_method_is_an_ordinary_call() {
     check_line(
@@ -745,7 +755,8 @@ fn for_variable_with_a_taken_name() {
     let source = "n = 10\nfor n in 1..3\nend";
     let lowered = lower(&parse(source).unwrap());
     assert!(lowered.program.is_ok());
-    let message = "`n` уже есть, в цикле это другая переменная, снаружи `n` не изменится";
+    let message =
+        "`n` already exists, in the loop it is another variable, `n` outside will not change";
     assert_eq!(
         describe(source, lowered.warnings),
         [("for n in 1..3", message.to_string())]
@@ -759,7 +770,10 @@ fn for_variable_with_a_parameter_name() {
     assert!(lowered.program.is_ok());
     let warnings = describe(source, lowered.warnings);
     assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].1.starts_with("`n` уже есть"), "{warnings:?}");
+    assert!(
+        warnings[0].1.starts_with("`n` already exists"),
+        "{warnings:?}"
+    );
 }
 
 #[test]
@@ -768,7 +782,7 @@ fn no_warning_when_the_name_is_free() {
     assert!(lower(&parse(source).unwrap()).warnings.is_empty());
 }
 
-// Целое число там, где написан `Float`
+// An integer where `Float` is written
 
 #[track_caller]
 fn check_line(source: &str, line: &str) {
@@ -807,7 +821,7 @@ fn integer_becomes_float_inside_an_array() {
     check_line("prices : Array(Array(Float)) = [[1]]", "%0 = 1.0");
     check_line("def f(a : Array(Float))\nend\nf([1])", "%0 = 1.0");
     check_line("def f : Array(Float)\n  [1]\nend", "%0 = 1.0");
-    // Числа не прямо в `[ ]` и массив не той глубины.
+    // The numbers are not right in `[ ]`, and the array has another depth.
     check_line("prices : Array(Float) = [1 + 2]", "%0 = 1");
     check_line("prices : Array(Float) = [[1]]", "%0 = 1");
     check_line("price : Float = [1]", "%0 = 1");
@@ -821,7 +835,7 @@ fn integer_becomes_float_in_a_typed_block() {
     check_line(&format!("{f}f {{ |x| next 7 }}"), "%1 = 7.0");
 }
 
-// Массивы и блоки
+// Arrays and blocks
 
 #[test]
 fn block_is_a_separate_function() {
@@ -938,7 +952,7 @@ fn check_repeat(call: &str, place: &str, message: &str) {
 
 #[test]
 fn function_needs_a_block() {
-    let message = "`repeat` нужен блок: `{ ... }` или `do ... end` после вызова";
+    let message = "`repeat` needs a block: `{ ... }` or `do ... end` after the call";
     check_repeat("repeat(3, 1)", "repeat(3, 1)", message);
     check_repeat("puts repeat(3, 1)", "repeat(3, 1)", message);
 }
@@ -948,22 +962,26 @@ fn function_does_not_accept_a_block() {
     check_error(
         "def add(a : Int, b : Int) : Int\n  a + b\nend\nadd(1, 2) { |n| n }",
         "{ |n| n }",
-        "`add` блок не принимает",
+        "`add` does not take a block",
     );
     check_error(
         "items = [1]\nputs items.map do |n|\nend",
         "do |n|\nend",
-        "`puts` блок не принимает",
+        "`puts` does not take a block",
     );
-    check_error("panic(\"a\") { 1 }", "{ 1 }", "`panic` блок не принимает");
+    check_error(
+        "panic(\"a\") { 1 }",
+        "{ 1 }",
+        "`panic` does not take a block",
+    );
 }
 
 #[test]
 fn number_of_block_parameters() {
     let message = |given| {
         format!(
-            "у блока для `repeat` должно быть параметров 1, а здесь {given}. \
-             Ненужный параметр пиши как `_`"
+            "the block for `repeat` must have parameters: 1, got: {given}. Write an unneeded \
+             parameter as `_`"
         )
     };
     check_repeat("repeat(3, 1) { 5 }", "{ 5 }", &message(0));
@@ -983,30 +1001,30 @@ fn arguments_of_block_call() {
     check_in_block_function(
         "try block.call(1, 2)",
         "block.call(1, 2)",
-        "у блока `block` параметров 1, а аргументов здесь 2",
+        "block `block` expects arguments: 1, got: 2",
     );
     check_in_block_function(
         "try block.call",
         "block.call",
-        "у блока `block` параметров 1, а аргументов здесь 0",
+        "block `block` expects arguments: 1, got: 0",
     );
     check_in_block_function(
         "try block.call(x: 1)",
         "1",
-        "у `block.call` нет именованных аргументов",
+        "`block.call` has no named arguments",
     );
     check_in_block_function(
         "try block.call(1) { 2 }",
         "{ 2 }",
-        "`block.call` блок не принимает",
+        "`block.call` does not take a block",
     );
 }
 
 #[test]
 fn block_call_needs_try() {
-    let message = "перед `block.call` нужен `try`: `try block.call(...)`";
+    let message = "`try` is needed before `block.call`: `try block.call(...)`";
     check_in_block_function("value = block.call(1)", "block.call(1)", message);
-    // `try` снаружи вложенного блока показывает другое: что прервётся `each`.
+    // A `try` outside a nested block shows something else: that `each` is interrupted.
     check_in_block_function(
         "try [1].each { |n| block.call(n) }",
         "block.call(n)",
@@ -1023,8 +1041,8 @@ fn block_call_needs_try() {
 
 #[test]
 fn block_is_not_a_value() {
-    let message = "блок нельзя сохранить, его можно только вызвать, `try block.call(...)`, \
-                   или передать дальше, `&block`";
+    let message = "a block cannot be saved, it can only be called, `try block.call(...)`, or \
+                   passed on, `&block`";
     for line in [
         "saved = block",
         "block",
@@ -1043,7 +1061,7 @@ fn block_is_not_a_value() {
         "block",
         message,
     );
-    let replaced = "блок `block` заменить нельзя";
+    let replaced = "block `block` cannot be replaced";
     check_in_block_function("block = 1", "block", replaced);
     check_in_block_function("->() { block = 1 }", "block", replaced);
     check_in_block_function("block += 1", "block", replaced);
@@ -1054,12 +1072,12 @@ fn wrong_block_in_def() {
     check_error(
         "def f(&block : Int)\nend",
         "Int",
-        "тип блока пишем как `Int -> Int`",
+        "write the block type like this: `Int -> Int`",
     );
     check_error(
         "def f(&block = 1)\nend",
         "1",
-        "у блока не бывает значения по умолчанию",
+        "a block cannot have a default value",
     );
 }
 
@@ -1068,33 +1086,33 @@ fn return_in_a_block() {
     check_error(
         "[1].each { |n| return }",
         "return",
-        "`return` вне функции и лямбды",
+        "`return` outside a function or a lambda",
     );
     check_error(
         "def f\n  [1].each { |n| return n }\nend",
         "return n",
-        "`return` со значением, а тип результата не написан: `def имя(...) : Тип`",
+        "`return` with a value, but the result type is not written: `def name(...) : Type`",
     );
     check_error(
         "def f : Int\n  loop { return }\nend",
         "return",
-        "у функции есть тип результата, напиши значение: `return значение`",
+        "the function has a result type, write the value: `return value`",
     );
 }
 
 #[test]
 fn wrong_loop() {
-    let message = "`loop` нужен блок: `{ ... }` или `do ... end` после вызова";
+    let message = "`loop` needs a block: `{ ... }` or `do ... end` after the call";
     check_error("loop", "loop", message);
     check_error("loop()", "loop()", message);
     check_error(
         "loop { |n| puts n }",
         "{ |n| puts n }",
-        "у блока `loop` нет параметров",
+        "the `loop` block has no parameters",
     );
-    check_error("loop 1 do\nend", "1", "у `loop` нет аргументов");
-    check_error("loop(1) { break }", "1", "у `loop` нет аргументов");
-    check_error("loop(x: 1) { break }", "1", "у `loop` нет параметра `x`");
+    check_error("loop 1 do\nend", "1", "`loop` takes no arguments");
+    check_error("loop(1) { break }", "1", "`loop` takes no arguments");
+    check_error("loop(x: 1) { break }", "1", "`loop` has no parameter `x`");
 }
 
 #[test]
@@ -1110,7 +1128,7 @@ fn for_variable_with_a_name_taken_outside_the_block() {
     assert_eq!(describe(source, warnings)[0].0, "for n in [1]");
 }
 
-// Лямбды
+// Lambdas
 
 #[test]
 fn variables_of_a_lambda_live_in_cells() {
@@ -1206,28 +1224,28 @@ fn arguments_of_a_typed_lambda() {
     check_line(
         "change.call(1, 2)",
         "change.call(1, 2)",
-        "у лямбды `change` параметров 1, а аргументов здесь 2",
+        "lambda `change` expects arguments: 1, got: 2",
     );
     check_line(
         "change.call(x: 1)",
         "1",
-        "у `change.call` нет именованных аргументов",
+        "`change.call` has no named arguments",
     );
-    // Тип действует и внутри блока, и внутри другой лямбды.
+    // The type works both inside a block and inside another lambda.
     check_line(
         "->() { [1].each { |n| change.call } }",
         "change.call",
-        "у лямбды `change` параметров 1, а аргументов здесь 0",
+        "lambda `change` expects arguments: 1, got: 0",
     );
     check_error(
         "def f(change : (Int -> Int)?)\n  change.call(1, 2)\nend",
         "change.call(1, 2)",
-        "у лямбды `change` параметров 1, а аргументов здесь 2",
+        "lambda `change` expects arguments: 1, got: 2",
     );
     check_error(
         "f : Int -> Int = ->(x) { x }\nf.call",
         "f.call",
-        "у лямбды `f` параметров 1, а аргументов здесь 0",
+        "lambda `f` expects arguments: 1, got: 0",
     );
 }
 
@@ -1235,8 +1253,8 @@ fn arguments_of_a_typed_lambda() {
 fn lambda_has_other_parameters_than_its_type() {
     let message = |given| {
         format!(
-            "по типу у лямбды должно быть параметров 1, а здесь {given}. \
-             Ненужный параметр пиши как `_`"
+            "by its type the lambda must have parameters: 1, got: {given}. Write an unneeded \
+             parameter as `_`"
         )
     };
     let source = format!("{APPLY}apply(5, ->(a, b) {{ a }})");
@@ -1256,14 +1274,14 @@ fn lambda_does_not_see_the_variable_it_is_assigned_to() {
     check_error(
         "f = ->(x : Int) { f.call(x) }",
         "f",
-        "переменной `f` ещё нет, она появится после этого присваивания",
+        "there is no variable `f` yet, it will appear after this assignment",
     );
     ir("def f : Int\n  1\nend\nf = ->() { f + 1 }");
 }
 
 #[test]
 fn block_inside_a_lambda() {
-    let call = "`block.call` внутри лямбды нельзя: она может жить дольше блока";
+    let call = "`block.call` is not allowed inside a lambda: the lambda may outlive the block";
     check_in_block_function("->(x : Int) { try block.call(x) }", "block.call(x)", call);
     check_in_block_function("->(x : Int) { block.call(x) }", "block.call(x)", call);
     check_in_block_function(
@@ -1274,7 +1292,7 @@ fn block_inside_a_lambda() {
     check_in_block_function(
         "->() { [1].each(&block) }",
         "&block",
-        "`&block` внутри лямбды нельзя: она может жить дольше блока",
+        "`&block` is not allowed inside a lambda: the lambda may outlive the block",
     );
 }
 
@@ -1287,17 +1305,17 @@ fn lambda_for_a_function_with_or_without_a_block() {
     check_error(
         &format!("def add(a : Int, b : Int) : Int\n  a + b\nend\n{double}add(1, 2, &double)"),
         "&double",
-        "`add` блок не принимает",
+        "`add` does not take a block",
     );
     check_error(
         &format!("{double}puts(&double)"),
         "&double",
-        "`puts` блок не принимает",
+        "`puts` does not take a block",
     );
     check_error(
         "f = ->() { 1 }\nloop(&f)",
         "&f",
-        "лямбда не может остановить `loop`, напиши блок: `loop { ... }`",
+        "a lambda cannot stop `loop`, write a block: `loop { ... }`",
     );
 }
 
@@ -1306,12 +1324,12 @@ fn own_block_with_other_parameters() {
     check_error(
         &format!("{REPEAT}def f(&block : (Int, Int) -> Int) : Int\n  repeat(3, 1, &block)\nend"),
         "&block",
-        "у блока `block` параметров 2, а у блока для `repeat` должно быть 1",
+        "block `block` has parameters: 2, but the block for `repeat` must have: 1",
     );
     check_in_block_function(
         "loop(&block)",
         "&block",
-        "у блока `block` параметров 1, а у блока для `loop` должно быть 0",
+        "block `block` has parameters: 1, but the block for `loop` must have: 0",
     );
 }
 
@@ -1341,7 +1359,7 @@ fn for_variable_with_a_name_taken_outside_the_lambda() {
     assert_eq!(describe(source, warnings)[0].0, "for n in [1]");
 }
 
-// `&:имя`
+// `&:name`
 
 #[test]
 fn method_name_is_a_block_with_one_parameter() {
@@ -1355,18 +1373,22 @@ fn wrong_method_name_instead_of_a_block() {
     check_error(
         &format!("{f}f(&:abs)"),
         "&:abs",
-        "у блока для `f` должно быть параметров 2, а у `&:abs` он один",
+        "the block for `f` must have parameters: 2, but `&:abs` has only one",
     );
-    check_error("puts(&:name)", "&:name", "`puts` блок не принимает");
-    check_error("def g\nend\ng(&:name)", "&:name", "`g` блок не принимает");
+    check_error("puts(&:name)", "&:name", "`puts` does not take a block");
+    check_error(
+        "def g\nend\ng(&:name)",
+        "&:name",
+        "`g` does not take a block",
+    );
     check_error(
         "loop(&:name)",
         "&:name",
-        "у блока `loop` нет параметров, `&:name` вызвать не у чего",
+        "the `loop` block has no parameters, there is nothing to call `&:name` on",
     );
 }
 
-// Диапазоны
+// Ranges
 
 #[test]
 fn range_outside_of_a_loop() {

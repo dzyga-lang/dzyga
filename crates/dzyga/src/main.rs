@@ -15,25 +15,26 @@ use dzyga_syntax::{Error, Tree};
 use project::Project;
 
 const HELP: &str = "\
-Dzyga, язык программирования
+Dzyga, a programming language
 
-Использование: dzyga run [--watch] ФАЙЛ.dzg [АРГУМЕНТЫ]
-               dzyga test [ФАЙЛ.dzg]
-               dzyga console
-               dzyga [ОПЦИЯ]
+Usage: dzyga run [--watch] FILE.dzg [ARGS]
+       dzyga test [FILE.dzg]
+       dzyga console
+       dzyga [OPTION]
 
-  run ФАЙЛ.dzg     запустить программу, аргументы после файла она получит в ARGS
-      --watch      запускать программу заново после каждой правки, пишется до имени файла
-  test [ФАЙЛ.dzg]  выполнить тесты из файла, а без него тесты всего проекта
-  console          вводить код по строкам и сразу видеть ответ. Имена проекта видны, выйти:
-                   exit, Ctrl+D или Ctrl+C
+  run FILE.dzg     run a program, it gets the arguments after the file in ARGS
+      --watch      run the program again after every change, goes before the file name
+  test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file
+  console          type code line by line and see the answer at once. Project names are visible,
+                   to leave: exit, Ctrl+D or Ctrl+C
 
-  -V, --version    показать версию
-  -h, --help       показать эту справку
+  -V, --version    show the version
+  -h, --help       show this help
 
-Корень проекта это папка со Spinfile. Файлы .dzg в ней и во вложенных папках видят друг друга.";
+The project root is the directory with a Spinfile. The .dzg files in it and in nested directories
+see each other.";
 
-/// Дерево обходим рекурсией, а длинное выражение внутри скобок бывает очень глубоким.
+/// The tree is walked by recursion, and a long expression inside parentheses can be very deep.
 const STACK_SIZE: usize = 512 * 1024 * 1024;
 
 fn main() -> ExitCode {
@@ -45,14 +46,14 @@ fn main() -> ExitCode {
         ["-V" | "--version"] => println!("dzyga {}", env!("CARGO_PKG_VERSION")),
         [] | ["-h" | "--help"] => println!("{HELP}"),
         ["run", ref rest @ ..] => {
-            // Опции только до имени файла.
+            // Options only go before the file name.
             let count = rest.iter().take_while(|word| word.starts_with('-')).count();
             let options = &rest[..count];
             if let Some(option) = options.iter().find(|option| **option != "--watch") {
-                return wrong_usage(&format!("не понимаю `{option}`"));
+                return wrong_usage(&format!("unknown option `{option}`"));
             }
             let Some((file, args)) = args[1 + count..].split_first() else {
-                return wrong_usage("не указан файл");
+                return wrong_usage("no file given");
             };
             let command = if options.is_empty() {
                 run
@@ -64,40 +65,40 @@ fn main() -> ExitCode {
         ["test"] => {
             return match project::current_root() {
                 Some(root) => in_thread(|| test::test_all(&root)),
-                None => wrong_usage("не указан файл, а `Spinfile` нет ни в этой папке, ни выше"),
+                None => wrong_usage("no file given, and there is no `Spinfile` here or above"),
             };
         }
         ["test", option] if option.starts_with('-') => {
-            return wrong_usage(&format!("не понимаю `{option}`"));
+            return wrong_usage(&format!("unknown option `{option}`"));
         }
         ["test", _] => return in_thread(|| test::test(Path::new(&args[1]))),
         ["test", ref rest @ ..] => {
-            // Сначала об опции: `dzyga test --native a.dzg`.
+            // The option comes first: `dzyga test --native a.dzg`.
             let option = rest.iter().find(|word| word.starts_with('-'));
             let problem = match option {
-                Some(option) => format!("не понимаю `{option}`"),
-                None => format!("`dzyga test` берёт один файл, а `{}` лишний", rest[1]),
+                Some(option) => format!("unknown option `{option}`"),
+                None => format!("`dzyga test` takes one file, `{}` is extra", rest[1]),
             };
             return wrong_usage(&problem);
         }
         ["console"] => return in_thread(console::console),
         ["console", extra, ..] => {
             let problem = if extra.starts_with('-') {
-                format!("не понимаю `{extra}`")
+                format!("unknown option `{extra}`")
             } else {
-                format!("`dzyga console` запускают без аргументов, а `{extra}` лишний")
+                format!("`dzyga console` takes no arguments, `{extra}` is extra")
             };
             return wrong_usage(&problem);
         }
         [watch::PROCESS, command, _, ..] => {
             let Ok(command) = command.parse() else {
-                return wrong_usage(&format!("не понимаю `{command}`"));
+                return wrong_usage(&format!("cannot read number `{command}`"));
             };
             let run = |path: &Path, args| watch::process(command, path, args);
             return with_args(run, Path::new(&args[2]), &args[3..]);
         }
         [test::PROCESS] => return in_thread(test::process::serve),
-        _ => return wrong_usage(&format!("не понимаю `{}`", words.join(" "))),
+        _ => return wrong_usage(&format!("unknown command `{}`", words.join(" "))),
     }
     ExitCode::SUCCESS
 }
@@ -107,7 +108,7 @@ fn wrong_usage(problem: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Всё после имени файла получает программа, даже `--help` и `--`.
+/// The program gets everything after the file name, even `--help` and `--`.
 fn with_args(
     command: impl FnOnce(&Path, Vec<String>) -> Result<u8, ()> + Send,
     path: &Path,
@@ -117,7 +118,7 @@ fn with_args(
     for (i, arg) in args.iter().enumerate() {
         let Some(text) = arg.to_str() else {
             let number = i + 1;
-            eprintln!("dzyga: аргумент программы номер {number} не в UTF-8: {arg:?}");
+            eprintln!("dzyga: program argument number {number} is not UTF-8: {arg:?}");
             return ExitCode::from(2);
         };
         texts.push(text.to_string());
@@ -125,7 +126,7 @@ fn with_args(
     in_thread(|| command(path, texts))
 }
 
-/// Выполняет команду с большим стеком. `Err`, если о проблеме уже сказали.
+/// Runs the command with a big stack. `Err` if the problem has already been reported.
 fn in_thread(command: impl FnOnce() -> Result<u8, ()> + Send) -> ExitCode {
     let result = thread::scope(|scope| {
         thread::Builder::new()
@@ -137,23 +138,23 @@ fn in_thread(command: impl FnOnce() -> Result<u8, ()> + Send) -> ExitCode {
         Ok(Ok(code)) => ExitCode::from(code),
         Ok(Err(())) => ExitCode::FAILURE,
         Err(error) => {
-            eprintln!("dzyga: не получилось начать работу: {error}");
+            eprintln!("dzyga: could not start: {error}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// Что печатать при проверке.
+/// What to print when checking.
 #[derive(Clone, Copy, PartialEq)]
 enum Show {
-    /// Ошибки и предупреждения.
+    /// Errors and warnings.
     All,
-    /// То же, но если ошибок нет, то ничего.
+    /// The same, but nothing if there are no errors.
     IfBroken,
     Nothing,
 }
 
-/// Разбирает и проверяет все файлы.
+/// Parses and checks all files.
 fn compile(
     project: &Project,
     lower: impl Fn(&[Tree]) -> Lowered,
@@ -172,16 +173,16 @@ fn compile(
     lowered.program.map_err(print)
 }
 
-/// Предупреждения в том виде, в каком их показывают.
+/// Warnings the way they are shown.
 fn as_warnings(warnings: Vec<Error>) -> Vec<Error> {
     let warnings = warnings.into_iter().map(|mut warning| {
-        warning.message = format!("предупреждение: {}", warning.message);
+        warning.message = format!("warning: {}", warning.message);
         warning
     });
     warnings.collect()
 }
 
-/// Читает и проверяет программу. О проблеме сообщает сам.
+/// Reads and checks the program. Reports a problem itself.
 fn prepare(path: &Path, show: Show) -> Result<(Project, Program), ()> {
     let (project, main) = Project::read(path)?;
     let lower = |trees: &[Tree]| lower_files(trees, main, &project.sources);
@@ -190,15 +191,15 @@ fn prepare(path: &Path, show: Show) -> Result<(Project, Program), ()> {
 }
 
 fn wrong_output(error: io::Error) {
-    eprintln!("dzyga: не получилось записать вывод: {error}");
+    eprintln!("dzyga: could not write the output: {error}");
 }
 
-/// Запускает программу и даёт её код выхода. О проблеме сообщает сам.
+/// Runs the program and returns its exit code. Reports a problem itself.
 fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     run_to(&mut BufWriter::new(io::stdout().lock()), path, args)
 }
 
-/// То же, но вывод программы идёт в `out`.
+/// The same, but the output of the program goes to `out`.
 fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>) -> Result<u8, ()> {
     let (project, program) = prepare(path, Show::All)?;
     let env = Env {

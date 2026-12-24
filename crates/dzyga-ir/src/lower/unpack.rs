@@ -1,4 +1,4 @@
-//! Разбор на части: `a, b = t`, `a, *rest = items`, `|(a, b)|` и `for (a, b) in items`.
+//! Unpacking into parts: `a, b = t`, `a, *rest = items`, `|(a, b)|` and `for (a, b) in items`.
 
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ impl Builder<'_> {
         }
     }
 
-    /// `a, (b, _), *rest = value`. Результат это само значение справа.
+    /// `a, (b, _), *rest = value`. The result is the value on the right itself.
     pub fn unpack(&mut self, slots: &[Slot], value: &Expr, span: Span) -> VarId {
         for (name, span) in slots.iter().flat_map(Slot::names) {
             self.check_unpacked(name, span);
@@ -48,26 +48,28 @@ impl Builder<'_> {
         tuple
     }
 
-    /// Можно ли записать в это имя. Своё поле слева уже не пропустил парсер.
+    /// Whether this name can be written to. The parser has already rejected an own field on the
+    /// left.
     fn check_unpacked(&mut self, name: &str, span: Span) {
         if self.is_param(name) && self.class_field(name).is_some() {
             let advice = if self.object {
-                format!("Поле пиши через `self.{name}`")
+                format!("Write the field as `self.{name}`")
             } else {
-                "Заведи переменную с другим именем".into()
+                "Create a variable with another name".into()
             };
-            let message = format!("`{name}` здесь параметр, менять его нельзя. {advice}");
+            let message = format!("`{name}` is a parameter here, it cannot be changed. {advice}");
             self.cx.error(span, message);
         } else if let Some((_, LocalKind::Block { .. })) = self.local(name) {
             self.cx
-                .error(span, format!("блок `{name}` заменить нельзя"));
+                .error(span, format!("block `{name}` cannot be replaced"));
         } else {
-            self.check_name(name, span, "переменную");
+            self.check_name(name, span, "the variable");
         }
     }
 
-    /// Что известно о кортеже из типов переменных слева. `written` это сколько в нём частей, если
-    /// он записан прямо здесь: без этого не видно, куда попадут места после `*rest`.
+    /// What is known about the tuple from the types of the variables on the left. `written` is how
+    /// many parts it has if it is written right here: without that it is unknown which parts the
+    /// places after `*rest` take.
     fn slots_hint(&mut self, slots: &[Slot], written: usize) -> Hint {
         let mut hints = Vec::new();
         for (i, slot) in slots.iter().enumerate() {
@@ -95,9 +97,9 @@ impl Builder<'_> {
         }
     }
 
-    /// Проверяет кортеж вместе с вложенными и только потом даёт имена и чтения частей: до
-    /// первой записи известно, что подходит всё. `places` это места, как они написаны, если это
-    /// присваивание.
+    /// Checks the tuple together with the nested ones and only then gives names and reads the
+    /// parts: before the first write it is known that everything matches. `places` are the places
+    /// as written, if this is an assignment.
     fn parts<'s>(
         &mut self,
         slots: &'s [Slot],
@@ -150,11 +152,11 @@ impl Builder<'_> {
         parts
     }
 
-    /// Новые переменные для этого места: одна или по одной на часть кортежа.
+    /// New variables for this place: one, or one for each part of the tuple.
     pub fn declare_parts(&mut self, slot: &Slot, value: VarId) {
         match &slot.kind {
             SlotKind::Skip => {}
-            SlotKind::Rest(_) => unreachable!("`*` бывает только слева от `=`"),
+            SlotKind::Rest(_) => unreachable!("`*` is only allowed to the left of `=`"),
             SlotKind::Name(name) => {
                 self.declare(name, Hint::default(), InstrKind::Move(value), slot.span);
             }
@@ -171,7 +173,7 @@ pub fn is_group(slot: &Slot) -> bool {
     matches!(slot.kind, SlotKind::Group(_))
 }
 
-/// Как место записано в коде: `name`, `_`, `(a, _)` или `*rest`.
+/// How the place is written in the code: `name`, `_`, `(a, _)` or `*rest`.
 pub fn slot_text(slot: &Slot) -> String {
     match &slot.kind {
         SlotKind::Skip => "_".into(),

@@ -1,17 +1,17 @@
-//! Слова из Ruby, которых в языке нет. У нас это обычные имена.
+//! Words from Ruby that the language does not have. Here they are ordinary names.
 
-/// Что писать вместо такого слова. `None`, если это не слово из Ruby.
+/// What to write instead of such a word. `None` if it is not a word from Ruby.
 pub fn ruby_hint(name: &str) -> Option<String> {
     let advice = match name {
-        "unless" => "пиши `if !(...)`",
-        "until" => "пиши `while !(...)`",
-        "ensure" => "пиши `finally`",
-        "yield" => "возьми блок параметром `&block` и вызови его: `try block.call(...)`",
-        "and" => "пиши `&&`",
-        "or" => "пиши `||`",
-        "not" => "пиши `!`",
-        "when" => "ветку `case` пиши так: `in 1`",
+        "unless" => "write `if !(...)`",
+        "until" => "write `while !(...)`",
+        "ensure" => "write `finally`",
+        "yield" => "take the block as the parameter `&block` and call it: `try block.call(...)`",
+        "and" => "write `&&`",
+        "or" => "write `||`",
+        "not" => "write `!`",
+        "when" => "write a `case` branch like this: `in 1`",
         _ => return None,
     };
-    Some(format!("слова `{name}` нет, {advice}"))
+    Some(format!("there is no `{name}` keyword, {advice}"))
 }

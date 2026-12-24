@@ -1,4 +1,4 @@
-//! Ошибки в `enum` и ветках `in`, которые видны до запуска.
+//! Errors in `enum` and `in` branches that are seen before the run.
 
 use dzyga_ir::lower;
 use dzyga_syntax::{Sources, parse};
@@ -24,10 +24,10 @@ struct Order
 end
 ";
 
-/// Код, на который указывает каждая ошибка, и её текст.
+/// The code each error points to, and its text.
 fn errors(source: &str) -> Vec<(&str, String)> {
     let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     let found = errors.into_iter();
     found
         .map(|e| (&source[e.span.start..e.span.end], e.message))
@@ -41,7 +41,7 @@ fn check_error(source: &str, place: &str, message: &str) {
     assert_eq!(found, [(place, message)], "{source}");
 }
 
-/// Каждый код после `TYPES` даёт ровно одну ошибку.
+/// Each code after `TYPES` gives exactly one error.
 #[track_caller]
 fn check_errors(cases: &[(&str, &str, &str)]) {
     for (code, place, message) in cases {
@@ -58,7 +58,7 @@ fn check_ok(source: &str) {
     assert!(lowered.warnings.is_empty());
 }
 
-// Объявление
+// Declaration
 
 #[test]
 fn taken_names() {
@@ -66,38 +66,42 @@ fn taken_names() {
         (
             "enum S\n  ok\nend\nenum S\n  ok\nend",
             "S",
-            "`enum` `S` уже есть",
+            "`enum` `S` already exists",
         ),
         (
             "enum S\n  ok\nend\nclass S\nend",
             "S",
-            "`enum` `S` уже есть",
+            "`enum` `S` already exists",
         ),
         (
             "module S\nend\nenum S\n  ok\nend",
             "S",
-            "модуль `S` уже есть",
+            "module `S` already exists",
         ),
-        ("class S\nend\nenum S\n  ok\nend", "S", "класс `S` уже есть"),
+        (
+            "class S\nend\nenum S\n  ok\nend",
+            "S",
+            "class `S` already exists",
+        ),
         (
             "enum S\n  ok\nend\nS = 5",
             "S",
-            "`S` это уже константа, назови `enum` иначе",
+            "`S` is already a constant, choose another name for the `enum`",
         ),
         (
             "S = 5\nenum S\n  ok\nend",
             "S",
-            "`S` это уже константа, назови `enum` иначе",
+            "`S` is already a constant, choose another name for the `enum`",
         ),
         (
             "enum Symbol\n  ok\nend",
             "Symbol",
-            "`Symbol` это встроенный тип, назови `enum` иначе",
+            "`Symbol` is a built-in type, choose another name for the `enum`",
         ),
         (
             "enum S\n  ok\nend\nclass A < S\nend",
             "S",
-            "`S` это `enum`, наследовать можно только класс",
+            "`S` is an `enum`, only a class can be inherited from",
         ),
     ] {
         check_error(source, place, message);
@@ -110,12 +114,12 @@ fn enum_is_not_a_value() {
         (
             "x = Status",
             "Status",
-            "`Status` это `enum`, а не значение. Вариант пишут так: `Status.ok`",
+            "`Status` is an `enum`, not a value. Write a variant like this: `Status.ok`",
         ),
         (
             "x = Status::Ok",
             "Status::Ok",
-            "`Status` это `enum`, `::` после него не бывает",
+            "`Status` is an `enum`, it cannot have `::` after it",
         ),
     ]);
 }
@@ -126,38 +130,42 @@ fn wrong_variants() {
         (
             "Payment.payed(100)",
             "Payment.payed(100)",
-            "в `enum Payment` нет варианта `payed`",
+            "`enum Payment` has no variant `payed`",
         ),
         (
             "Payment.new",
             "Payment.new",
-            "в `enum Payment` нет варианта `new`",
+            "`enum Payment` has no variant `new`",
         ),
         (
             "Payment.paid",
             "Payment.paid",
-            "в вызове `Payment.paid` не хватает аргумента `sum`",
+            "missing argument `sum` in the call to `Payment.paid`",
         ),
         (
             "Payment.pending(5)",
             "Payment.pending(5)",
-            "у варианта `pending` нет данных, пиши `Payment.pending`",
+            "variant `pending` has no data, write `Payment.pending`",
         ),
         (
             "Payment.paid(1, 2)",
             "2",
-            "лишний аргумент: у `Payment.paid` параметров 1",
+            "extra argument: `Payment.paid` expects arguments: 1",
         ),
-        ("Payment.paid(1, sum: 2)", "2", "аргумент `sum` уже есть"),
+        (
+            "Payment.paid(1, sum: 2)",
+            "2",
+            "argument `sum` is given twice",
+        ),
         (
             "Payment.paid(1) { 2 }",
             "{ 2 }",
-            "`Payment.paid` блок не принимает",
+            "`Payment.paid` does not take a block",
         ),
         (
             "Payment.pending { 2 }",
             "{ 2 }",
-            "`Payment.pending` блок не принимает",
+            "`Payment.pending` does not take a block",
         ),
     ]);
     let unknown = errors("enum P\n  paid(sum : Int)\nend\nP.paid(sun: 1)").remove(0);
@@ -165,14 +173,14 @@ fn wrong_variants() {
         unknown,
         (
             "P.paid(sun: 1)",
-            "в вызове `P.paid` не хватает аргумента `sum`".into()
+            "missing argument `sum` in the call to `P.paid`".into()
         )
     );
 }
 
 #[test]
 fn wrong_symbols() {
-    let missing = "в `enum Payment` нет варианта `pendng`";
+    let missing = "`enum Payment` has no variant `pendng`";
     check_errors(&[
         ("p : Payment = :pendng", ":pendng", missing),
         ("p : Payment = :pending\np = :pendng", ":pendng", missing),
@@ -194,7 +202,7 @@ fn wrong_symbols() {
         (
             "p : Payment = :paid",
             ":paid",
-            "у варианта `paid` есть данные, пиши `Payment.paid(...)`",
+            "variant `paid` has data, write `Payment.paid(...)`",
         ),
     ]);
 }
@@ -204,7 +212,7 @@ fn structs_inside_enums() {
     check_ok("struct Node\n  rest : Link\nend\nenum Link\n  stop\n  more(node : Node)\nend");
 }
 
-/// Одно имя в сигнатурах сравниваем как тип, а не как текст.
+/// The same name in signatures is compared as a type, not as text.
 #[test]
 fn enum_in_the_signature_of_a_child() {
     check_ok(
@@ -216,16 +224,16 @@ class B < Shop::A\n  def f(s : Shop::Status)\n  end\nend",
   class A\n    def f(s : Status)\n    end\n  end\nend
 class B < Shop::A\n  def f(s : Status)\n  end\nend",
         "Status",
-        "тип параметра `s` должен быть как у класса `Shop::A`: `def f(s : Status)`",
+        "the type of parameter `s` must be the same as in class `Shop::A`: `def f(s : Status)`",
     );
 }
 
-// Ветки
+// Branches
 
 #[test]
 fn wrong_variants_in_branches() {
-    let missing = "в `enum Status` нет варианта `okk`";
-    let need = "у варианта `paid` данных 1, а в ветке их 0, пиши `:paid(_)`";
+    let missing = "`enum Status` has no variant `okk`";
+    let need = "variant `paid` has data: 1, but the branch has: 0, write `:paid(_)`";
     check_errors(&[
         ("def f(s : Status)\n  in :okk then 1\nend", ":okk", missing),
         (
@@ -251,12 +259,12 @@ fn wrong_variants_in_branches() {
         (
             "def f(p : Payment)\n  case p\n    in :paid(a, b) then a\n  end\nend",
             ":paid",
-            "у варианта `paid` данных 1, а в ветке их 2, пиши `:paid(_)`",
+            "variant `paid` has data: 1, but the branch has: 2, write `:paid(_)`",
         ),
         (
             "def f(p : Payment)\n  in :pending(a) then a\nend",
             ":pending",
-            "у варианта `pending` данных 0, а в ветке их 1, пиши `:pending`",
+            "variant `pending` has data: 0, but the branch has: 1, write `:pending`",
         ),
         (
             "def f(o : Order)\n  in Order(status: :okk) then 1\nend",
@@ -282,32 +290,33 @@ fn wrong_structs_in_branches() {
         (
             "case 1\n  in Point(z: 0) then 1\nend",
             "z",
-            "у структуры `Point` нет поля `z`",
+            "struct `Point` has no field `z`",
         ),
         (
             "case 1\n  in Point(z:) then z\nend",
             "z",
-            "у структуры `Point` нет поля `z`",
+            "struct `Point` has no field `z`",
         ),
         (
             "case 1\n  in Point(code: 0) then 1\nend",
             "code",
-            "`code` это `private` поле структуры `Point`, снаружи его не видно",
+            "`code` is a `private` field of struct `Point`, it is not visible from outside",
         ),
         (
-            "case 1\n  in User(name: \"Аня\") then 1\nend",
+            "case 1\n  in User(name: \"Anya\") then 1\nend",
             "User",
-            "`User` это класс, а поля в ветке разбирают только у структуры. Пиши `in u : User`",
+            "`User` is a class, but only a struct has its fields unpacked in a branch. Write `in u \
+             : User`",
         ),
         (
             "case 1\n  in Status(name: 1) then 1\nend",
             "Status",
-            "`Status` это `enum`, а здесь нужно имя структуры",
+            "`Status` is an `enum`, but a valid struct name is needed here",
         ),
         (
             "case 1\n  in Pont(x: 1) then 1\nend",
             "Pont",
-            "структуры `Pont` нет",
+            "there is no struct `Pont`",
         ),
     ]);
     check_ok(&format!(
@@ -321,28 +330,28 @@ fn wrong_classes_in_branches() {
         (
             "case 1\n  in n : Int then n\nend",
             "Int",
-            "`Int` это встроенный тип, а здесь нужно имя класса",
+            "`Int` is a built-in type, but a valid class name is needed here",
         ),
         (
             "case 1\n  in p : Point then p\nend",
             "Point",
-            "`Point` это структура, а здесь нужно имя класса. Поля структуры разбирают так: \
-             `in Point(поле: ...)`",
+            "`Point` is a struct, but a valid class name is needed here. Unpack fields of a struct \
+             like this: `in Point(field: ...)`",
         ),
         (
             "case 1\n  in s : Status then s\nend",
             "Status",
-            "`Status` это `enum`, а здесь нужно имя класса",
+            "`Status` is an `enum`, but a valid class name is needed here",
         ),
         (
             "case 1\n  in d : Dgo then d\nend",
             "Dgo",
-            "класса `Dgo` нет",
+            "there is no class `Dgo`",
         ),
         (
             "case 1\n  in d : Zoo::Dgo then d\nend",
             "Zoo::Dgo",
-            "ни модуля, ни класса `Zoo` нет",
+            "there is no module or class `Zoo`",
         ),
     ]);
 }
@@ -355,20 +364,21 @@ fn name_of_a_parent_field_in_a_branch() {
                 "{TYPES}class Dog\n  tricks : Int = 0\nend\nclass Puppy < Dog\n  {def}(v : Int)\n    \
                  case v\n      in {pattern} then 1\n    end\n  end\nend"
             );
-            let message = "`tricks` это поле класса `Dog`, назови переменную иначе";
+            let message =
+                "`tricks` is a field of class `Dog`, choose another name for the variable";
             check_error(&source, "tricks", message);
         }
     }
 }
 
-/// Имя в ветке закрывает внешнее, об этом не предупреждаем.
+/// A name in a branch hides the outer one, there is no warning about it.
 #[test]
 fn name_in_a_branch_hides_the_outer_one_silently() {
     check_ok("total = 5\ncase 7\n  in total then puts total\nend\nputs total");
     check_ok("def f(text : String, n : Int) : Int\n  in _, text then text\nend\nputs f(\"a\", 5)");
 }
 
-/// Проверки и переходы веток видны в IR: из него потом получится LLVM.
+/// Checks and jumps of branches are seen in the IR: LLVM will be made from it later.
 #[test]
 fn branches_are_checks_and_jumps() {
     let source = "def f(n : Int) : Int\n  in 0 then 1\n  in x if x then x\nend";
@@ -411,6 +421,6 @@ fn too_big_bounds_in_a_branch() {
         ("-9223372036854775809..0", "-9223372036854775809"),
     ] {
         let source = format!("case 1\n  in {range} then 1\nend");
-        check_error(&source, place, "число не помещается в `Int`");
+        check_error(&source, place, "the number does not fit in `Int`");
     }
 }

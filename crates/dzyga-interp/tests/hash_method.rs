@@ -1,10 +1,10 @@
-//! Метод `hash`: встроенный и свой.
+//! The `hash` method: built-in and own.
 
 mod common;
 
 use common::{check, check_panic, execute};
 
-/// Все сравнения должны дать `true`.
+/// All comparisons must give `true`.
 #[track_caller]
 fn all_true(before: &str, comparisons: &[&str]) {
     for comparison in comparisons {
@@ -32,12 +32,12 @@ const USER: &str = "class User
     (id, city).hash
   end
 end
-a = User.new(id: 1, city: \"Киев\")
-b = User.new(id: 1, city: \"Киев\")
-c = User.new(id: 2, city: \"Киев\")
+a = User.new(id: 1, city: \"Kyiv\")
+b = User.new(id: 1, city: \"Kyiv\")
+c = User.new(id: 2, city: \"Kyiv\")
 ";
 
-// Встроенный
+// Built-in
 
 #[test]
 fn equal_values() {
@@ -99,11 +99,11 @@ fn object_without_its_own_hash() {
 #[test]
 fn not_a_key() {
     let message =
-        |ty| format!("у `{ty}` нет `hash`, ключом `Hash` и значением `Set` он быть не может");
+        |ty| format!("`{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`");
     for (code, ty) in [
         ("[1].hash", "Array"),
         ("(1, [2]).hash", "Array"),
-        ("(1, ->(n : Int) { n }).hash", "лямбда"),
+        ("(1, ->(n : Int) { n }).hash", "lambda"),
         ("Card.new(tags: []).hash", "Array"),
         ("Tag.list([1]).hash", "Array"),
     ] {
@@ -116,22 +116,22 @@ fn not_a_key() {
 
 #[test]
 fn extra_argument() {
-    let message = "у метода `hash` нет аргументов";
+    let message = "method `hash` takes no arguments";
     check_panic("5.hash(1)", "5.hash(1)", message);
     check_panic(&format!("{USER}a.hash(1)"), "a.hash(1)", message);
     check_panic(
         "5.hash { 1 }",
         "5.hash { 1 }",
-        "метод `hash` блок не принимает",
+        "method `hash` does not take a block",
     );
     check_panic(
         "5.hash!",
         "5.hash!",
-        "`!` после `hash` ничего не меняет: тип там не `T?`. Пиши `hash`",
+        "`!` after `hash` changes nothing: the type there is not `T?`. Write `hash`",
     );
 }
 
-// Свой
+// Own
 
 #[test]
 fn own_hash() {
@@ -139,7 +139,7 @@ fn own_hash() {
         USER,
         &[
             "a.hash == b.hash",
-            "a.hash == (1, \"Киев\").hash",
+            "a.hash == (1, \"Kyiv\").hash",
             "a.hash != c.hash",
             "(a, 1).hash == (b, 1).hash",
             "((0, a), b, 5).hash == ((0, b), a, 5).hash",
@@ -270,7 +270,7 @@ fn hash_works_with_a_copy_of_a_struct() {
     check_panic(
         "struct A\n  x : Int\n  def hash : Int\n    x += 1\n    x\n  end\nend\nA.new(x: 1).hash",
         "x += 1",
-        "поле `x` структуры `A` менять нельзя: `hash` работает с копией",
+        "field `x` of struct `A` cannot be changed: `hash` works with a copy",
     );
 }
 
@@ -278,7 +278,7 @@ fn hash_works_with_a_copy_of_a_struct() {
 fn own_hash_returns_not_an_int() {
     let class =
         "class A\n  def hash : Int\n    \"a\"\n  end\n  def bare : Int\n    hash\n  end\nend\n";
-    let message = "`hash` класса `A` вернул `String`, а нужен `Int`";
+    let message = "`hash` of class `A` returned `String`, expected `Int`";
     for (code, place) in [
         ("A.new.hash", "A.new.hash"),
         ("(A.new, 1).hash", "(A.new, 1).hash"),
@@ -309,7 +309,7 @@ fn hash_calls_itself() {
     for body in ["self.hash", "(self, 1).hash"] {
         let source = format!("class A\n  def hash : Int\n    {body}\n  end\nend\nA.new.hash");
         let (_, message) = execute(&source).1.unwrap();
-        assert_eq!(message, "panic: слишком глубокая рекурсия");
+        assert_eq!(message, "panic: recursion is too deep");
     }
 }
 
@@ -319,6 +319,6 @@ fn deep_values() {
         "enum E\n  of(e : E?)\nend\ne = E.of(nil)\ni = 0\nwhile i < 1000\n  e = E.of(e)\n  i += 1\nend
 e.hash",
         "e.hash",
-        "слишком глубокая вложенность вариантов",
+        "variants nested too deep",
     );
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Упаковать собранную команду: release/archive.sh 0.1.0 aarch64-apple-darwin
-# Архив и его sha256 ложатся в target/dist.
+# Pack the built command: release/archive.sh 0.1.0 aarch64-apple-darwin
+# The archive and its sha256 go to target/dist.
 set -eu
 cd "$(dirname "$0")/.."
 

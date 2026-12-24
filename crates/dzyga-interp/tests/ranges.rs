@@ -1,4 +1,4 @@
-//! Сценарии спеки `ranges`. Ошибки до запуска проверяют тесты `dzyga-ir`.
+//! Scenarios of the `ranges` spec. Errors before the run are checked by the `dzyga-ir` tests.
 
 mod common;
 use common::{check, check_panic, execute};
@@ -6,7 +6,7 @@ use common::{check, check_panic, execute};
 const MAX: &str = "9223372036854775807";
 const MIN: &str = "-9223372036854775808";
 
-/// Каждое выражение печатает свою строку.
+/// Each expression prints its own line.
 #[track_caller]
 fn check_values(cases: &[(&str, &str)]) {
     for (code, expected) in cases {
@@ -15,7 +15,7 @@ fn check_values(cases: &[(&str, &str)]) {
     }
 }
 
-// Диапазон это значение
+// A range is a value
 
 #[test]
 fn range_is_a_value() {
@@ -29,7 +29,7 @@ fn range_is_a_value() {
     );
     check("n = 3\nr = 1..n\nn = 5\nputs r", "1..3\n");
     check("puts 1 + 1..2 * 3", "2..6\n");
-    check("puts(if 5..1 then \"да\" else \"нет\" end)", "да\n");
+    check("puts(if 5..1 then \"yes\" else \"no\" end)", "yes\n");
     check(
         "r = 1..2\nf = ->() { r }\nputs f.call, [r, 3..], {1 => r}, (r, 1)",
         "1..2\n[1..2, 3..]\n{1 => 1..2}\n(1..2, 1)\n",
@@ -48,12 +48,12 @@ fn bound_is_not_an_integer() {
         ("x = 1..nil", "nil", "nil"),
         ("x = nil..", "nil", "nil"),
     ] {
-        let message = format!("граница диапазона это `{ty}`, а нужен `Int`");
+        let message = format!("the bound of a range is `{ty}`, expected `Int`");
         check_panic(code, place, &message);
     }
 }
 
-// Вывод
+// Output
 
 #[test]
 fn text_of_a_range() {
@@ -62,12 +62,12 @@ fn text_of_a_range() {
         "1..3\n1...3\n1..\n1...\n-2..2\n",
     );
     check(
-        "puts \"дни #{1..3}\", (1..3).to_s, [1..3]",
-        "дни 1..3\n1..3\n[1..3]\n",
+        "puts \"days #{1..3}\", (1..3).to_s, [1..3]",
+        "days 1..3\n1..3\n[1..3]\n",
     );
 }
 
-// Сравнение
+// Comparison
 
 #[test]
 fn comparing_ranges() {
@@ -85,16 +85,16 @@ fn comparing_ranges() {
     check_panic(
         "(1..3) == [1, 2, 3]",
         "(1..3) == [1, 2, 3]",
-        "`==` не подходит для `Range` и `Array`",
+        "`==` does not work with `Range` and `Array`",
     );
     for op in ["<", "<=", ">", ">=", "<=>"] {
         let code = format!("(1..3) {op} (1..4)");
-        let message = format!("`{op}` не подходит для `Range` и `Range`");
+        let message = format!("`{op}` does not work with `Range` and `Range`");
         check_panic(&code, &code, &message);
     }
 }
 
-// Обход с блоком
+// Iteration with a block
 
 #[test]
 fn each_over_a_range() {
@@ -148,7 +148,7 @@ fn biggest_ranges_start_at_once() {
     );
 }
 
-// Методы
+// Methods
 
 #[test]
 fn size_and_sum() {
@@ -164,7 +164,7 @@ fn size_and_sum() {
         ("(1..1_000_000_000).sum", "500000000500000000"),
         ("(1..9223372036854775807).size", MAX),
     ]);
-    // Чисел больше, чем помещается в `Int`, а сумма маленькая.
+    // There are more numbers than fit in `Int`, but the sum is small.
     check(
         &format!("puts ({MIN}..{MAX}).sum"),
         "-9223372036854775808\n",
@@ -202,7 +202,7 @@ fn search_in_a_range() {
         ("(1..3).include?(nil)", "false"),
         ("(1..).include?(1000)", "true"),
         ("(1..).include?(0)", "false"),
-        // Рядом с такими числами соседние `Int` в `Float` не различить.
+        // Near such numbers `Float` cannot tell neighbouring `Int`s apart.
         ("(1..9007199254740993).include?(9007199254740992.0)", "true"),
         ("(9007199254740993..).include?(9007199254740992.0)", "false"),
         ("(1..9223372036854775807).include?(1e300)", "false"),
@@ -211,19 +211,27 @@ fn search_in_a_range() {
     check_panic(
         "(1..3).include?(\"a\")",
         "(1..3).include?(\"a\")",
-        "`include?`: в `Range` ищут число, а это `String`",
+        "`include?` looks for a number in `Range`, found `String`",
     );
 }
 
 #[test]
 fn too_many_numbers() {
     for (range, name, reason) in [
-        (format!("-1..{MAX}"), "size", "не помещается в `Int`"),
-        (format!("{MIN}..{MAX}"), "size", "не помещается в `Int`"),
-        (format!("1..{MAX}"), "sum", "не помещается в `Int`"),
-        (format!("{MIN}..-1"), "sum", "не помещается в `Int`"),
-        (format!("1..{MAX}"), "to_a", "не хватает памяти"),
-        (format!("{MIN}..{MAX}"), "to_a", "не хватает памяти"),
+        (format!("-1..{MAX}"), "size", "does not fit in `Int`"),
+        (format!("{MIN}..{MAX}"), "size", "does not fit in `Int`"),
+        (format!("1..{MAX}"), "sum", "does not fit in `Int`"),
+        (format!("{MIN}..-1"), "sum", "does not fit in `Int`"),
+        (
+            format!("1..{MAX}"),
+            "to_a",
+            "not enough memory for the numbers of `1..9223372036854775807`",
+        ),
+        (
+            format!("{MIN}..{MAX}"),
+            "to_a",
+            "not enough memory for the numbers of `-9223372036854775808..9223372036854775807`",
+        ),
     ] {
         let code = format!("({range}).{name}");
         let (_, panic) = execute(&code);
@@ -236,7 +244,7 @@ fn too_many_numbers() {
     }
 }
 
-// Без конца
+// Without an end
 
 #[test]
 fn endless_range() {
@@ -244,14 +252,14 @@ fn endless_range() {
     check("puts (1...).map { |n| break n if n > 3 }", "4\n");
     for name in ["size", "sum", "to_a"] {
         let code = format!("(1..).{name}");
-        let message = format!("`{name}`: у диапазона `1..` нет конца");
+        let message = format!("`{name}`: range `1..` has no end");
         check_panic(&code, &code, &message);
     }
 }
 
 #[test]
 fn numbers_have_run_out() {
-    let overflow = format!("переполнение `Int`: {MAX} + 1");
+    let overflow = format!("`Int` overflow: {MAX} + 1");
     for (code, place) in [
         (format!("({MAX}..).each {{ |n| puts n }}"), None),
         (format!("r = {MAX}..\nfor n in r\n  puts n\nend"), Some("r")),
@@ -263,26 +271,29 @@ fn numbers_have_run_out() {
     }
 }
 
-// Неверные вызовы
+// Wrong calls
 
 #[test]
 fn wrong_calls() {
     for (code, message) in [
-        ("(1..3).sort", "у `Range` нет метода `sort`"),
-        ("(1..3).map", "методу `map` нужен блок"),
-        ("(1..3).size { |n| n }", "метод `size` блок не принимает"),
+        ("(1..3).sort", "`Range` has no method `sort`"),
+        ("(1..3).map", "method `map` needs a block"),
+        (
+            "(1..3).size { |n| n }",
+            "method `size` does not take a block",
+        ),
         (
             "(1..3).each { |a, b| puts a }",
-            "у блока для `each` должен быть один параметр, а здесь 2",
+            "the block for `each` must have one parameter, got: 2",
         ),
-        ("(1..3).size(1)", "у метода `size` нет аргументов"),
+        ("(1..3).size(1)", "method `size` takes no arguments"),
+        ("(1..3).include?", "method `include?` takes one argument"),
         (
-            "(1..3).include?",
-            "у метода `include?` должен быть один аргумент",
+            "(1..3).each(1) { |n| n }",
+            "method `each` takes no arguments",
         ),
-        ("(1..3).each(1) { |n| n }", "у метода `each` нет аргументов"),
-        ("(1..3) + 1", "`+` не подходит для `Range` и `Int`"),
-        ("-(1..3)", "`-` не подходит для `Range`"),
+        ("(1..3) + 1", "`+` does not work with `Range` and `Int`"),
+        ("-(1..3)", "`-` does not work with `Range`"),
     ] {
         check_panic(code, code, message);
     }
@@ -297,22 +308,22 @@ fn wrong_calls() {
 #[test]
 fn index_of_a_range() {
     for (code, message) in [
-        ("r[0]", "`[]` не подходит для `Range`"),
-        ("r[0..1]", "`[]` не подходит для `Range`"),
-        ("r << 4", "`<<` не подходит для `Range` и `Int`"),
+        ("r[0]", "`[]` does not work with `Range`"),
+        ("r[0..1]", "`[]` does not work with `Range`"),
+        ("r << 4", "`<<` does not work with `Range` and `Int`"),
     ] {
         check_panic(&format!("r = 1..3\n{code}"), code, message);
     }
     let (_, panic) = execute("r = 1..3\nr[0] = 5");
-    assert_eq!(panic.unwrap().1, "panic: `[]` не подходит для `Range`");
+    assert_eq!(panic.unwrap().1, "panic: `[]` does not work with `Range`");
 }
 
 #[test]
 fn method_after_a_range_without_brackets() {
-    check_panic("1..3.size", "3.size", "у `Int` нет метода `size`");
+    check_panic("1..3.size", "3.size", "`Int` has no method `size`");
 }
 
-// Без начала
+// Without a start
 
 #[test]
 fn range_without_a_start() {
@@ -339,13 +350,13 @@ fn range_without_a_start() {
     check_panic(
         "x = (..5).include?(\"a\")",
         "(..5).include?(\"a\")",
-        "`include?`: в `Range` ищут число, а это `String`",
+        "`include?` looks for a number in `Range`, found `String`",
     );
 }
 
 #[test]
 fn nothing_to_start_from() {
-    let walk = "у диапазона `..5` нет начала, обойти его нельзя";
+    let walk = "range `..5` has no start, it cannot be iterated";
     for method in ["each", "map", "select"] {
         let code = format!("(..5).{method} {{ |n| puts n }}");
         assert_eq!(
@@ -358,7 +369,7 @@ fn nothing_to_start_from() {
     }
     for name in ["size", "sum", "to_a"] {
         let code = format!("(..5).{name}");
-        let message = format!("`{name}`: у диапазона `..5` нет начала");
+        let message = format!("`{name}`: range `..5` has no start");
         check_panic(&format!("x = {code}"), &code, &message);
     }
     for (source, place) in [
@@ -372,10 +383,10 @@ fn nothing_to_start_from() {
     check_panic(
         "puts(*(..5))",
         "*(..5)",
-        "у диапазона `..5` нет начала, разложить его через `*` нельзя",
+        "range `..5` has no start, it cannot be spread with `*`",
     );
     for (bound, name) in [("2.5", "Float"), ("nil", "nil")] {
-        let message = format!("граница диапазона это `{name}`, а нужен `Int`");
+        let message = format!("the bound of a range is `{name}`, expected `Int`");
         check_panic(&format!("x = ..{bound}"), bound, &message);
         check_panic(&format!("for n in ..{bound}\nend"), bound, &message);
     }

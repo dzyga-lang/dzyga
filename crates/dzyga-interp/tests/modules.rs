@@ -1,12 +1,12 @@
-//! Модули, константы и типы в теле класса, поиск имён.
+//! Modules, constants and types in a class body, name lookup.
 
 mod common;
 
 use common::{check, check_panic, execute};
 
 const SHOP: &str = "module Shop
-  CURRENCY = \"ГРН\"
-  def format(price : Int, unit : String = \"грн\") : String
+  CURRENCY = \"UAH\"
+  def format(price : Int, unit : String = \"UAH\") : String
     \"#{price} #{unit}\"
   end
   def twice(&block : Int -> nil)
@@ -32,11 +32,11 @@ fn shop(code: &str, expected: &str) {
     check(&format!("{SHOP}{code}"), expected);
 }
 
-// Модуль и его функции
+// A module and its functions
 
 #[test]
 fn module_below() {
-    check(&format!("puts Shop.format(50)\n{SHOP}"), "50 грн\n");
+    check(&format!("puts Shop.format(50)\n{SHOP}"), "50 UAH\n");
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn module_inside_a_module() {
 fn functions_of_a_module() {
     shop(
         "puts Shop.format(5), Shop.format(5, unit: \"$\")",
-        "5 грн\n5 $\n",
+        "5 UAH\n5 $\n",
     );
     shop("Shop.twice { |n| puts n }", "1\n1\n");
 }
@@ -102,13 +102,13 @@ end
     );
 }
 
-// Имена через `::`
+// Names through `::`
 
 #[test]
 fn constant_and_class() {
     shop(
         "puts Shop::CURRENCY.downcase, Shop::Item.new(price: 5).price",
-        "грн\n5\n",
+        "uah\n5\n",
     );
 }
 
@@ -118,7 +118,7 @@ fn full_name_in_text() {
     check_panic(
         &format!("{SHOP}Shop::Item.new(price: 5).run"),
         "Shop::Item.new(price: 5).run",
-        "у `Shop::Item` нет метода `run`",
+        "`Shop::Item` has no method `run`",
     );
 }
 
@@ -130,7 +130,7 @@ fn struct_in_a_module() {
     );
 }
 
-// Константы в теле
+// Constants in a body
 
 #[test]
 fn constant_of_a_class() {
@@ -184,7 +184,7 @@ fn constant_is_read_too_early() {
     check_panic(
         &format!("puts Shop::CURRENCY\n{SHOP}"),
         "Shop::CURRENCY",
-        "константа `Shop::CURRENCY` ещё не получила значение",
+        "constant `Shop::CURRENCY` has no value yet",
     );
 }
 
@@ -199,9 +199,9 @@ fn integer_in_a_float_constant() {
 #[test]
 fn object_in_a_constant() {
     check_panic(
-        "class User\n  name : String\nend\nmodule Shop\n  ADMIN = User.new(name: \"Аня\")\nend",
-        "ADMIN = User.new(name: \"Аня\")",
-        "в константу `Shop::ADMIN` нельзя положить объект класса `User`",
+        "class User\n  name : String\nend\nmodule Shop\n  ADMIN = User.new(name: \"Anya\")\nend",
+        "ADMIN = User.new(name: \"Anya\")",
+        "constant `Shop::ADMIN` cannot hold an object of class `User`",
     );
 }
 
@@ -237,7 +237,7 @@ fn one_constant_name_in_the_file_and_in_a_module() {
     );
 }
 
-// Типы в теле класса
+// Types in a class body
 
 const ORDER: &str = "class Order
   private code : Int = 7
@@ -270,12 +270,12 @@ fn private_between_nested_classes() {
     check_panic(
         &format!("{ORDER}Order::Item.new(price: 1).outer(Order.new)"),
         "order.code",
-        "`code` это `private` поле класса `Order`, снаружи оно не видно",
+        "`code` is a `private` field of class `Order`, it is not visible from outside",
     );
     check_panic(
         &format!("{ORDER}Order.new.inner(Order::Item.new(price: 1))"),
         "item.code",
-        "`code` это `private` поле класса `Order::Item`, снаружи оно не видно",
+        "`code` is a `private` field of class `Order::Item`, it is not visible from outside",
     );
 }
 
@@ -296,7 +296,7 @@ puts Item.new, Shop::Item.new, Order::Item.new",
     );
 }
 
-// Поиск констант и типов
+// Lookup of constants and types
 
 #[test]
 fn names_around_a_class() {
@@ -304,7 +304,7 @@ fn names_around_a_class() {
         "class Item
 end
 module Shop
-  CURRENCY = \"грн\"
+  CURRENCY = \"UAH\"
   class Item
     price : Int
     def currency : String
@@ -318,7 +318,7 @@ module Shop
   end
 end
 puts Shop::Cart.new.item, Shop::Item.new(price: 1).currency",
-        "Shop::Item(price: 5)\nгрн\n",
+        "Shop::Item(price: 5)\nUAH\n",
     );
 }
 
@@ -359,7 +359,7 @@ puts Shop::Item.new.limit",
     );
 }
 
-// Поиск функций
+// Lookup of functions
 
 #[test]
 fn functions_around() {
@@ -405,7 +405,7 @@ puts Shop.label, Shop.ask, Shop::Deep.label, Shop::Item.new(price: 1).both, Shop
     );
 }
 
-// Константы и типы родителя
+// Constants and types of the parent
 
 #[test]
 fn constants_of_the_parent() {
@@ -438,7 +438,7 @@ puts Admin::MAX_NAME, User::MAX_NAME, Admin.new.limit",
     );
 }
 
-// Родитель
+// The parent
 
 #[test]
 fn parent_from_a_module() {

@@ -1,10 +1,10 @@
-//! Сценарии спеки `arrays` и цикла `for` по массиву из `execution`.
+//! Scenarios of the `arrays` spec and of the `for` loop over an array from `execution`.
 
 mod common;
 use common::{check, check_panic, execute};
 
 const EMPTY: &str = "items : Array(Int) = []\n";
-const WALKED: &str = "`<<` меняет размер массива, а его сейчас обходят";
+const WALKED: &str = "`<<` changes the size of the array, but it is being iterated";
 
 #[test]
 fn new_array() {
@@ -32,11 +32,20 @@ fn reading_by_index() {
     check("puts [5, 2, 8][0]\nputs [[1, 2]][0][1]", "5\n2\n");
     let items = "items = [5, 2, 8]\n";
     for (code, message) in [
-        ("items[3]", "элемента с индексом 3 нет, размер массива 3"),
-        ("items[-1]", "элемента с индексом -1 нет, размер массива 3"),
-        ("items[\"a\"]", "индекс массива это `String`, а нужен `Int`"),
-        ("items[0, 1]", "у массива один индекс, а здесь 2"),
-        ("5[0]", "`[]` не подходит для `Int`"),
+        (
+            "items[3]",
+            "there is no element with index 3, the array size is 3",
+        ),
+        (
+            "items[-1]",
+            "there is no element with index -1, the array size is 3",
+        ),
+        (
+            "items[\"a\"]",
+            "the array index is `String`, expected `Int`",
+        ),
+        ("items[0, 1]", "an array takes one index, got: 2"),
+        ("5[0]", "`[]` does not work with `Int`"),
     ] {
         check_panic(&format!("{items}x = {code}"), code, message);
     }
@@ -46,7 +55,7 @@ fn reading_by_index() {
 fn writing_by_index() {
     check("items = [1, 2]\nitems[0] = 5\nputs items", "[5, 2]\n");
     check("items = [1, 2]\nitems[1] *= 5\nputs items", "[1, 10]\n");
-    let message = "элемента с индексом 2 нет, размер массива 2";
+    let message = "there is no element with index 2, the array size is 2";
     check_panic("items = [1, 2]\nitems[2] = 1", "items[2]", message);
     check_panic("items = [1, 2]\nitems[2] += 1", "items[2]", message);
 }
@@ -70,12 +79,16 @@ puts items";
 #[test]
 fn adding_an_element() {
     check(&format!("{EMPTY}items << 1 << 2\nputs items"), "[1, 2]\n");
-    check_panic("nil << 1", "nil << 1", "`<<` не подходит для `nil` и `Int`");
+    check_panic(
+        "nil << 1",
+        "nil << 1",
+        "`<<` does not work with `nil` and `Int`",
+    );
     check("puts 1 << 2", "4\n");
     check_panic(
         "\"a\" << \"b\"",
         "\"a\" << \"b\"",
-        "`<<` не подходит для `String` и `String`",
+        "`<<` does not work with `String` and `String`",
     );
 }
 
@@ -89,10 +102,10 @@ puts items.select { |n| n > 1 }
 puts items",
         "[50, 20, 80, 10]\n[5, 2, 8]\n[5, 2, 8, 1]\n",
     );
-    // «Да» по правилам условия.
+    // "Yes" by the rules of a condition.
     check("puts [1, nil, 0, false].select { |n| n }", "[1, 0]\n");
     check(
-        &format!("{EMPTY}puts items.map {{ |n| panic \"вызвали\" }}"),
+        &format!("{EMPTY}puts items.map {{ |n| panic \"called\" }}"),
         "[]\n",
     );
 }
@@ -124,7 +137,7 @@ fn array_does_not_grow_while_walked() {
         "items << n",
         WALKED,
     );
-    // Внутренний обход закончился, внешний ещё идёт.
+    // The inner iteration has ended, the outer one still goes on.
     for inner in ["items.each { |m| m }", "for m in items\n  break\nend"] {
         let source = format!("items = [1]\nitems.each do |n|\n{inner}\nitems << 2\nend");
         check_panic(&source, "items << 2", WALKED);
@@ -157,7 +170,7 @@ fn array_grows_after_the_walk() {
         "items.map { |n| break }",
         "for n in items\n  next\nend",
         "for n in items\n  break\nend",
-        // `return` и `break` снимают вызов, внутри которого идёт `for`.
+        // `return` and `break` remove the call that `for` runs in.
         "leave(items)",
         "leave_from_block(items)",
         "pass(items) { |n| break }",
@@ -197,8 +210,8 @@ fn sorting() {
         "items = [3, 1, 2]\nputs items.sort_in_place\nputs items",
         "[1, 2, 3]\n[1, 2, 3]\n",
     );
-    check("puts [\"б\", \"а\", \"Я\"].sort", "[\"Я\", \"а\", \"б\"]\n");
-    // Равные сохраняют порядок.
+    check("puts [\"β\", \"α\", \"Ω\"].sort", "[\"Ω\", \"α\", \"β\"]\n");
+    // Equal ones keep their order.
     check(
         "puts [2, 1.0, 1, 0.5].sort\nputs [2, 1, 1.0].sort",
         "[0.5, 1.0, 1, 2]\n[1, 1.0, 2]\n",
@@ -208,7 +221,7 @@ fn sorting() {
 
 #[test]
 fn sorting_big_integers_with_floats() {
-    // Все три равны через `Float`, но целые между собой различаются.
+    // All three are equal through `Float`, but the integers are different.
     check(
         "puts [9007199254740993, 9007199254740992.0, 9007199254740992].sort",
         "[9007199254740992.0, 9007199254740992, 9007199254740993]\n",
@@ -218,14 +231,14 @@ fn sorting_big_integers_with_floats() {
 #[test]
 fn sorting_what_has_no_order() {
     for (items, types) in [
-        ("[1, \"a\"]", "`Int` и `String`"),
-        ("[1, 2, nil]", "`Int` и `nil`"),
-        ("[true, false]", "`Bool` и `Bool`"),
-        ("[[1], [2]]", "`Array` и `Array`"),
+        ("[1, \"a\"]", "`Int` and `String`"),
+        ("[1, 2, nil]", "`Int` and `nil`"),
+        ("[true, false]", "`Bool` and `Bool`"),
+        ("[[1], [2]]", "`Array` and `Array`"),
     ] {
         for method in ["sort", "sort_in_place"] {
             let code = format!("{items}.{method}");
-            check_panic(&code, &code, &format!("`<` не подходит для {types}"));
+            check_panic(&code, &code, &format!("`<` does not work with {types}"));
         }
     }
 }
@@ -239,7 +252,7 @@ fn sum() {
     check_panic(
         "[\"a\", \"b\"].sum",
         "[\"a\", \"b\"].sum",
-        "`sum`: `+` не подходит для `Int` и `String`",
+        "`sum`: `+` does not work with `Int` and `String`",
     );
     assert!(execute("[9223372036854775807, 1].sum").1.is_some());
 }
@@ -263,25 +276,22 @@ fn simple_methods() {
 #[test]
 fn wrong_call_of_a_method() {
     for (code, message) in [
-        ("[1].map", "методу `map` нужен блок"),
-        ("[1].size { |n| n }", "метод `size` блок не принимает"),
+        ("[1].map", "method `map` needs a block"),
+        ("[1].size { |n| n }", "method `size` does not take a block"),
         (
             "[1].each { puts \"x\" }",
-            "у блока для `each` должен быть один параметр, а здесь 0",
+            "the block for `each` must have one parameter, got: 0",
         ),
         (
             "[1].each { |a, b| puts a }",
-            "у блока для `each` должен быть один параметр, а здесь 2",
+            "the block for `each` must have one parameter, got: 2",
         ),
-        ("[1].sort_all", "у `Array` нет метода `sort_all`"),
-        ("[1].sort_all { 1 }", "у `Array` нет метода `sort_all`"),
-        ("5.each { |n| n }", "у `Int` нет метода `each`"),
-        ("[1].size(2)", "у метода `size` нет аргументов"),
-        ("[1].each(2) { |n| n }", "у метода `each` нет аргументов"),
-        (
-            "[1].include?",
-            "у метода `include?` должен быть один аргумент",
-        ),
+        ("[1].sort_all", "`Array` has no method `sort_all`"),
+        ("[1].sort_all { 1 }", "`Array` has no method `sort_all`"),
+        ("5.each { |n| n }", "`Int` has no method `each`"),
+        ("[1].size(2)", "method `size` takes no arguments"),
+        ("[1].each(2) { |n| n }", "method `each` takes no arguments"),
+        ("[1].include?", "method `include?` takes one argument"),
     ] {
         check_panic(code, code, message);
     }
@@ -301,18 +311,18 @@ fn comparing_arrays() {
     check_panic(
         "[1] == [\"a\"]",
         "[1] == [\"a\"]",
-        "`==` не подходит для `Int` и `String`",
+        "`==` does not work with `Int` and `String`",
     );
     for op in ["<", "<=", ">", ">="] {
         let code = format!("[1] {op} [2]");
-        let message = format!("`{op}` не подходит для `Array` и `Array`");
+        let message = format!("`{op}` does not work with `Array` and `Array`");
         check_panic(&code, &code, &message);
     }
 }
 
 #[test]
 fn array_inside_itself() {
-    let message = "слишком глубокая вложенность массивов";
+    let message = "arrays nested too deep";
     for code in ["puts a", "a == a", "\"#{a}\"", "a.to_s", "panic a"] {
         check_panic(&format!("a = [1]\na << a\n{code}"), code, message);
     }
@@ -320,8 +330,8 @@ fn array_inside_itself() {
 
 #[test]
 fn many_levels() {
-    let source = "a = [1]\nfor _ in 1..200_000\n  a = [a]\nend\nputs \"конец\"";
-    check(source, "конец\n");
+    let source = "a = [1]\nfor _ in 1..200_000\n  a = [a]\nend\nputs \"end\"";
+    check(source, "end\n");
 }
 
 #[test]
@@ -342,11 +352,11 @@ fn for_over_an_array() {
     check_panic(
         "x = 5\nfor n in x\nend",
         "x",
-        "`for` обходит диапазон, массив, `Hash` или `Set`, а это `Int`",
+        "`for` iterates over a range, an array, `Hash` or `Set`, found `Int`",
     );
 }
 
-// Срез
+// Slices
 
 const ITEMS: &str = "items = [5, 2, 8, 1]\n";
 
@@ -405,9 +415,9 @@ puts points[0].x, part[0].x"
         "[Point(x: 1, y: 2)]\n[Point(x: 9, y: 2)]\n",
     );
     check(
-        "class User\n  writable name : String\nend\nusers = [User.new(name: \"Аня\")]
-users[0..][0].name = \"Борис\"\nputs users[0].name",
-        "Борис\n",
+        "class User\n  writable name : String\nend\nusers = [User.new(name: \"Anya\")]
+users[0..][0].name = \"Boris\"\nputs users[0].name",
+        "Boris\n",
     );
 }
 
@@ -437,7 +447,8 @@ fn slice_bounds() {
 fn slice_outside_of_an_array() {
     for part in ["4..", "5..0", "9223372036854775807.."] {
         let code = format!("[1, 2, 3][{part}]");
-        let message = format!("срез `{part}` начинается за концом массива, размер массива 3");
+        let message =
+            format!("slice `{part}` starts after the end of the array, the array size is 3");
         check_panic(&code, &code, &message);
     }
     for (part, advice) in [
@@ -456,8 +467,9 @@ fn slice_outside_of_an_array() {
     ] {
         let code = format!("[1, 2, 3][{part}]");
         let message = format!(
-            "в срезе `{part}` отрицательная граница, а счёта с конца нет, размер массива 3. \
-             Пиши `items[{advice}]`"
+            "slice `{part}` has a negative bound, but there is no counting from the end, \
+             the array size is 3. \
+             Write `items[{advice}]`"
         );
         check_panic(&code, &code, &message);
     }
@@ -470,16 +482,16 @@ fn range_as_an_index_of_other_types() {
         ("Set[1][0..1]", "Set"),
         ("(1..3)[0..1]", "Range"),
     ] {
-        check_panic(code, code, &format!("`[]` не подходит для `{ty}`"));
+        check_panic(code, code, &format!("`[]` does not work with `{ty}`"));
     }
     let (_, panic) = execute("t = (1, 2)\nt[0..1]");
     let message = panic.unwrap().1;
     assert!(
-        message.contains("`[]` не подходит для `кортеж`"),
+        message.contains("`[]` does not work with `tuple`"),
         "{message}"
     );
-    check("puts({1..3 => \"мало\"}[1..3])", "мало\n");
-    check("part = 1..3\nputs({1..3 => \"мало\"}[part])", "мало\n");
+    check("puts({1..3 => \"few\"}[1..3])", "few\n");
+    check("part = 1..3\nputs({1..3 => \"few\"}[part])", "few\n");
     for kind in ["class", "struct"] {
         check(
             &format!(
@@ -493,13 +505,13 @@ fn range_as_an_index_of_other_types() {
 
 #[test]
 fn wrong_slices() {
-    let two = "у массива один индекс, а здесь 2";
+    let two = "an array takes one index, got: 2";
     check_panic("[1, 2][0, 2]", "[1, 2][0, 2]", two);
     check_panic("[1, 2][0..1, 2]", "[1, 2][0..1, 2]", two);
     let source = "items = [1, 2]\nbegin\n  items[0..1] = [7, 8]\nfinally\n  puts items\nend";
     let (out, panic) = execute(source);
     assert_eq!(out, "[1, 2]\n");
-    let message = "panic: индекс массива это `Range`, а нужен `Int`";
+    let message = "panic: the array index is `Range`, expected `Int`";
     assert_eq!(panic.unwrap().1, message);
 }
 
@@ -520,7 +532,7 @@ fn slice_without_a_start() {
         "class Book\n  def [](part : Range) : Range\n    part\n  end\nend\nputs Book.new[..2]",
         "..2\n",
     );
-    check("puts({..3 => \"мало\"}[..3])", "мало\n");
+    check("puts({..3 => \"few\"}[..3])", "few\n");
     for (part, advice) in [
         ("..-1", "0.."),
         ("..-2", "..items.size - 2"),
@@ -528,8 +540,9 @@ fn slice_without_a_start() {
     ] {
         let code = format!("[1, 2, 3][{part}]");
         let message = format!(
-            "в срезе `{part}` отрицательная граница, а счёта с конца нет, размер массива 3. \
-             Пиши `items[{advice}]`"
+            "slice `{part}` has a negative bound, but there is no counting from the end, \
+             the array size is 3. \
+             Write `items[{advice}]`"
         );
         check_panic(&format!("x = {code}"), &code, &message);
     }

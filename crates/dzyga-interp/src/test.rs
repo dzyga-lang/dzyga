@@ -1,4 +1,4 @@
-//! Запуск одного теста.
+//! Running a single test.
 
 use std::io::{self, Write};
 use std::rc::Rc;
@@ -11,19 +11,20 @@ use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
 use crate::value::{Object, Value};
 
-/// Куда пишет тест. Ввод и `ARGS` у него всегда пустые.
+/// Where a test writes. Its input and `ARGS` are always empty.
 pub struct TestEnv<'a> {
-    /// Файлы программы: по ним `dbg` называет место и выражение.
+    /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
     pub out: &'a mut dyn Write,
-    /// Поток ошибок для `dbg`.
+    /// The error stream for `dbg`.
     pub errors: &'a mut dyn Write,
-    /// Получает каждую поломку сразу: после неё `after` может и не закончиться.
+    /// Gets every failure at once: `after` may never finish after it.
     pub failed: &'a mut dyn FnMut(Error) -> io::Result<()>,
 }
 
-/// Выполняет тест с этим номером из программы, которую дал `lower_tests` или
-/// `lower_project_tests`. Он прошёл, если поломок не было. Каждый вызов начинает с нуля. `Err`, если не получилось записать вывод.
+/// Runs the test with this number from the program that `lower_tests` or
+/// `lower_project_tests` gave. It passed if there were no failures. Every call starts from
+/// scratch. `Err` if the output could not be written.
 pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> {
     let test = &program.tests[test];
     let nothing = &mut io::empty();
@@ -34,11 +35,11 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         sources: env.sources,
     };
     let mut constants = no_constants(program, Vec::new());
-    // Объект группы: значения `let` у всех частей теста общие.
+    // The object of the group: all parts of the test share the `let` values.
     let object = test.groups.last();
     let object = object.map(|group| Value::Object(Rc::new(Object::new(program, *group))));
     let around = Vec::from_iter(object);
-    // Поломка заканчивает только свою часть теста. Константы у всех частей одни.
+    // A failure ends only its own part of the test. All parts share the same constants.
     let mut passes = |func: FuncId, args: &[Value]| -> io::Result<bool> {
         let args = args.to_vec();
         let result = execute(program, func, args, &mut constants, &mut input, &mut output);
@@ -66,13 +67,13 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
     output.out.flush()
 }
 
-/// Что показать о тесте, который остановился раньше конца.
+/// What to show about a test that stopped before the end.
 fn failure(stop: Stop) -> io::Result<Error> {
     match stop {
         Stop::Panic(error) | Stop::Raised(error) => Ok(error),
         Stop::Exit { code, span } => Ok(Error {
             span,
-            message: format!("тест вызвал exit {code}"),
+            message: format!("test called exit {code}"),
         }),
         Stop::Output(error) => Err(error),
     }

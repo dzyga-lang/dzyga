@@ -1,4 +1,4 @@
-//! Варианты `enum`: создание, символ вместо варианта, вывод и сравнение.
+//! Variants of `enum`: creating, a symbol instead of a variant, printing and comparing.
 
 mod common;
 
@@ -50,7 +50,7 @@ fn creates_variants() {
     shows("puts Limit.speed(3)", "speed(value: 3.0)\n");
 }
 
-// Символ вместо варианта. В массиве вариант виден без двоеточия.
+// A symbol instead of a variant. In an array a variant is shown without a colon.
 
 #[test]
 fn symbols_become_variants() {
@@ -145,7 +145,7 @@ fn symbols_through_a_dot() {
     ] {
         shows(&format!("{ORDER}{code}"), expected);
     }
-    let missing = "в `enum Status` нет варианта `okk`";
+    let missing = "`enum Status` has no variant `okk`";
     for code in [
         "order.mark(:okk)",
         "order.status = :okk",
@@ -160,16 +160,16 @@ fn symbols_through_a_dot() {
 #[test]
 fn shows_variants() {
     shows(
-        "puts waiting, Payment.paid(100), \"#{Payment.failed(\"карта\")}\", waiting.to_s
+        "puts waiting, Payment.paid(100), \"#{Payment.failed(\"card\")}\", waiting.to_s
 puts [waiting, Payment.paid(100)]
 class Order\n  payment : Payment\nend\nputs Order.new(payment: :pending)
 puts Tree.node(:leaf, Tree.node(:leaf, :leaf))",
-        "pending\npaid(sum: 100)\nfailed(reason: \"карта\")\npending\n[pending, paid(sum: 100)]
+        "pending\npaid(sum: 100)\nfailed(reason: \"card\")\npending\n[pending, paid(sum: 100)]
 Order(payment: pending)\nnode(left: leaf, right: node(left: leaf, right: leaf))\n",
     );
     check(
-        "class A\n  def to_s : String\n    \"свой\"\n  end\nend\nenum E\n  a(v : A)\nend\nputs E.a(A.new)",
-        "a(v: свой)\n",
+        "class A\n  def to_s : String\n    \"own\"\n  end\nend\nenum E\n  a(v : A)\nend\nputs E.a(A.new)",
+        "a(v: own)\n",
     );
 }
 
@@ -187,23 +187,26 @@ puts waiting == nil, Payment.failed(\"a\") == :pending",
 enum E\n  a(v : A)\nend\nputs E.a(A.new(n: 1)) == E.a(A.new(n: 1)), E.a(A.new(n: 1)) == E.a(A.new(n: 2))",
         "true\nfalse\n",
     );
-    let data = "у варианта `paid` есть данные, с символом его не сравнить. \
-                Проверь его веткой `in :paid(_)`";
+    let data = "variant `paid` has data, it cannot be compared with a symbol. \
+                Check it with the branch `in :paid(_)`";
     for (code, message) in [
         ("Payment.paid(100) == :paid", data),
         ("waiting == :paid", data),
         (
             "waiting == :pendng",
-            "в `enum Payment` нет варианта `pendng`",
+            "`enum Payment` has no variant `pendng`",
         ),
         (
             "waiting == Status.ok",
-            "`==` не подходит для `Payment` и `Status`",
+            "`==` does not work with `Payment` and `Status`",
         ),
-        ("waiting == 5", "`==` не подходит для `Payment` и `Int`"),
+        (
+            "waiting == 5",
+            "`==` does not work with `Payment` and `Int`",
+        ),
         (
             "Status.ok < Status.error",
-            "`<` не подходит для `Status` и `Status`",
+            "`<` does not work with `Status` and `Status`",
         ),
     ] {
         panics(code, code, message);
@@ -217,17 +220,17 @@ fn data_is_closed() {
         (
             "payment.sum",
             "payment.sum",
-            "у `Payment` нет метода `sum`, данные варианта достают веткой `in`",
+            "`Payment` has no method `sum`, get the data of a variant with an `in` branch",
         ),
         (
             "payment.sum = 5",
             "payment.sum",
-            "у `Payment` нет поля `sum`: это `enum`, менять его нельзя",
+            "`Payment` has no field `sum`: it is an `enum`, it cannot be changed",
         ),
         (
             "payment.sum.abs",
             "payment.sum",
-            "у `Payment` нет метода `sum`, данные варианта достают веткой `in`",
+            "`Payment` has no method `sum`, get the data of a variant with an `in` branch",
         ),
     ] {
         panics(&format!("{payment}{code}"), place, message);
@@ -250,7 +253,7 @@ case many\n  in :many(all) then all << 2\nend\nputs items",
 fn long_chain() {
     let chain = "t : Tree = :leaf\nu : Tree = :leaf\nfor _ in 1..100_000
   t = Tree.node(:leaf, t)\n  u = Tree.node(:leaf, u)\nend\n";
-    let deep = "слишком глубокая вложенность вариантов";
+    let deep = "variants nested too deep";
     shows(&format!("{chain}puts 1"), "1\n");
     panics(&format!("{chain}puts t"), "puts t", deep);
     panics(&format!("{chain}t == u"), "t == u", deep);
@@ -260,16 +263,16 @@ fn long_chain() {
 fn variants_in_constants() {
     shows("START : Status = :ok\nputs START", "ok\n");
     let owner = "class User\n  name : String\nend\nstruct Card\n  user : User\nend
-enum Owner\n  one(user : User)\n  card(card : Card)\nend\nu = User.new(name: \"Аня\")\n";
+enum Owner\n  one(user : User)\n  card(card : Card)\nend\nu = User.new(name: \"Anya\")\n";
     for code in [
         "BOSS = Owner.one(u)",
         "BOSS = Owner.card(Card.new(user: u))",
         "BOSS = [Owner.one(u)]",
     ] {
-        let message = "в константу `BOSS` нельзя положить объект класса `User`";
+        let message = "constant `BOSS` cannot hold an object of class `User`";
         check_panic(&format!("{owner}{code}"), code, message);
     }
-    // Один вариант лежит в нескольких местах, но обходим его один раз.
+    // One variant is in several places, but we visit it once.
     shows(
         "t : Tree = :leaf\nfor _ in 1..100\n  t = Tree.node(t, t)\nend\nBIG = t\nputs 1",
         "1\n",

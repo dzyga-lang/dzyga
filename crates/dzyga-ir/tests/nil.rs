@@ -1,12 +1,12 @@
-//! Ошибки до запуска из спек `nil` и `bang-calls`. В комментариях имена сценариев.
+//! Errors before the run from the specs `nil` and `bang-calls`. Comments have scenario names.
 
 use dzyga_ir::{Bang, Program, lower};
 use dzyga_syntax::parse;
 
-/// Ошибки: код, на который указывает каждая, и её текст.
+/// Errors: the code each one points to, and its text.
 fn errors(source: &str) -> Vec<(&str, String)> {
     let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     let errors = errors.into_iter();
     let errors = errors.map(|e| (&source[e.span.start..e.span.end], e.message));
     errors.collect()
@@ -22,10 +22,10 @@ fn program(source: &str) -> Program {
 }
 
 fn useless(name: &str) -> String {
-    format!("`!` после `{name}` ничего не меняет: тип там не `T?`. Пиши `{name}`")
+    format!("`!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`")
 }
 
-// Спека `nil`
+// The `nil` spec
 
 const TYPES: &str = "class User
   name : String
@@ -40,42 +40,42 @@ module Shop
 end
 ";
 
-// Имя типа или модуля.
+// Name of a type or a module.
 #[test]
 fn safe_dot_after_a_type() {
     for (code, what, right) in [
-        ("User?.new(name: \"Аня\")", "`User` это тип", "User.new"),
-        ("Status?.ok", "`Status` это тип", "Status.ok"),
-        ("Shop?.format(5)", "`Shop` это модуль", "Shop.format"),
+        ("User?.new(name: \"Anya\")", "`User` is a type", "User.new"),
+        ("Status?.ok", "`Status` is a type", "Status.ok"),
+        ("Shop?.format(5)", "`Shop` is a module", "Shop.format"),
     ] {
         check_error(
             &format!("{TYPES}{code}"),
             code,
-            &format!("{what}, `nil` там не бывает. Пиши через точку: `{right}`"),
+            &format!("{what}, it cannot be `nil`. Write it with a dot: `{right}`"),
         );
     }
 }
 
-// Блок.
+// Block.
 #[test]
 fn safe_dot_after_a_block() {
     check_error(
         "def f(&block : Int -> Int)\n  try block?.call(1)\nend",
         "block?.call(1)",
-        "блок есть всегда, пиши через точку: `block.call(...)`",
+        "a block always exists, write it with a dot: `block.call(...)`",
     );
 }
 
 #[test]
 fn unknown_symbol_near_coalesce() {
-    let message = "в `enum Status` нет варианта `okk`";
-    // Опечатка в символе (`??`).
+    let message = "`enum Status` has no variant `okk`";
+    // Typo in a symbol (`??`).
     check_error(
         &format!("{TYPES}status : Status? = nil\nputs status ?? :okk"),
         ":okk",
         message,
     );
-    // Опечатка в символе (`??=`).
+    // Typo in a symbol (`??=`).
     check_error(
         &format!("{TYPES}status : Status? = nil\nstatus ??= :okk"),
         ":okk",
@@ -83,39 +83,39 @@ fn unknown_symbol_near_coalesce() {
     );
 }
 
-// Переменной нет.
+// There is no variable.
 #[test]
 fn assign_without_a_variable() {
     check_error(
         "count ??= 1",
         "count",
-        "переменной `count` ещё нет, сначала напиши `count = ...`",
+        "there is no variable `count` yet, first write `count = ...`",
     );
 }
 
 #[test]
 fn assign_to_a_wrong_field() {
-    // Поле родителя голым именем.
+    // A parent field by its bare name.
     check_error(
-        "class User\n  city : String? = nil\nend\nclass Admin < User\n  def f\n    city ??= \"Киев\"\n  end\nend",
+        "class User\n  city : String? = nil\nend\nclass Admin < User\n  def f\n    city ??= \"Kyiv\"\n  end\nend",
         "city",
-        "`city` это поле класса `User`, в наследнике его пишут через `self.city`",
+        "`city` is a field of class `User`, in a subclass write it as `self.city`",
     );
-    // Поле структуры в лямбде.
+    // A struct field in a lambda.
     for (code, place) in [("x", "x"), ("self.x", "self.x")] {
         check_error(
             &format!(
                 "struct Point\n  x : Int?\n  def f : (() -> Int)\n    ->() {{ {code} ??= 1 }}\n  end\nend"
             ),
             place,
-            "поле `x` в лямбде менять нельзя: лямбда видит копию структуры",
+            "field `x` cannot be changed in a lambda: the lambda sees a copy of the struct",
         );
     }
-    // Поле константы.
+    // A field of a constant.
     check_error(
         "struct Point\n  x : Int?\nend\nORIGIN = Point.new(x: nil)\nORIGIN.x ??= 5",
         "ORIGIN.x",
-        "константу `ORIGIN` менять нельзя, её поля тоже",
+        "constant `ORIGIN` cannot be changed, neither can its fields",
     );
 }
 
@@ -154,7 +154,7 @@ b4:
     assert_eq!(ir.trim(), expected.trim(), "\n{ir}");
 }
 
-// Спека `bang-calls`
+// The `bang-calls` spec
 
 #[test]
 fn what_bang_does_is_known_for_methods_and_fields() {
@@ -195,23 +195,23 @@ fn code_of_a_call_with_bang() {
     assert!(ir.contains("%4 = %3.first!()\n  %5 = not nil %4\n"), "{ir}");
 }
 
-// `!`, который ничего не меняет
+// `!` that changes nothing
 
 #[test]
 fn useless_bang() {
-    // Функция.
+    // Function.
     let functions = "def add(a : Int) : Int\n  a\nend\ndef show(a : Int)\nend\n";
     for (code, name) in [("add!(1)", "add"), ("show!(1)", "show")] {
         check_error(&format!("{functions}{code}"), code, &useless(name));
     }
-    // `def self.` и функция модуля.
+    // `def self.` and a module function.
     let types =
         format!("{TYPES}class Admin\n  def self.guest : Admin\n    Admin.new\n  end\nend\n");
     for (code, name) in [
         ("Admin.guest!", "guest"),
         ("Shop.format!(5)", "format"),
-        // Создание и вариант.
-        ("User.new!(name: \"Аня\")", "new"),
+        // Creation and a variant.
+        ("User.new!(name: \"Anya\")", "new"),
         ("Status.ok!", "ok"),
     ] {
         check_error(&format!("{types}{code}"), code, &useless(name));
@@ -221,7 +221,7 @@ fn useless_bang() {
         "Payment.paid!(100)",
         &useless("paid"),
     );
-    // Встроенная функция.
+    // Built-in function.
     for (code, name) in [
         ("puts! 5", "puts"),
         ("puts!", "puts"),
@@ -232,7 +232,7 @@ fn useless_bang() {
     }
 }
 
-// Свой метод и поле.
+// Own method and field.
 #[test]
 fn useless_bang_inside_a_class() {
     for (code, name) in [
@@ -260,17 +260,17 @@ fn bang_after_super() {
         check_error(
             &source,
             code,
-            "у `super` не бывает `!`, пиши `super ?? panic(\"...\")`",
+            "`super` cannot have `!`, write `super ?? panic(\"...\")`",
         );
     }
 }
 
-// `!` у переменной, лямбды и блока
+// `!` after a variable, a lambda and a block
 
 #[test]
 fn bang_after_a_variable() {
-    let message = "`!` бывает только у вызова, пиши `x ?? panic(\"...\")`";
-    // Переменная.
+    let message = "`!` is only allowed in a call, write `x ?? panic(\"...\")`";
+    // Variable.
     check_error("x : Int? = 5\nputs x!", "x!", message);
     check_error("def f(x : Int?)\n  puts x!\nend", "x!", message);
     check_error("x : Int? = 5\nf = ->() { x! }", "x!", message);
@@ -278,14 +278,14 @@ fn bang_after_a_variable() {
     check_error(
         "def f(&block : Int -> Int)\n  block!\nend",
         "block!",
-        "`!` бывает только у вызова, пиши `block.call(...) ?? panic(\"...\")`",
+        "`!` is only allowed in a call, write `block.call(...) ?? panic(\"...\")`",
     );
 }
 
 #[test]
 fn bang_after_call() {
-    let message = |call: &str| format!("у `call` не бывает `!`, пиши `{call} ?? panic(\"...\")`");
-    // Тип лямбды написан.
+    let message = |call: &str| format!("`call` cannot have `!`, write `{call} ?? panic(\"...\")`");
+    // The lambda type is written.
     check_error(
         "def f(change : Int -> Int?)\n  change.call!(1)\nend",
         "change.call!(1)",
@@ -301,7 +301,7 @@ fn bang_after_call() {
         "change.call!(1)",
         &message("change.call(...)"),
     );
-    // Блок.
+    // Block.
     check_error(
         "def f(&block : Int -> Int?)\n  try block.call!(1)\nend",
         "block.call!(1)",
@@ -309,7 +309,8 @@ fn bang_after_call() {
     );
 }
 
-/// Аргументы и лямбда после `&` вычисляются до области вызова, значение по умолчанию внутри.
+/// Arguments and a lambda after `&` are computed before the region of the call, a default value
+/// inside it.
 #[test]
 fn region_of_a_call_with_bang() {
     let ir = program(
@@ -341,37 +342,37 @@ b4:
     assert_eq!(main, expected, "\n{ir}");
 }
 
-// Неверный вызов с `!`
+// Wrong call with `!`
 
 #[test]
 fn wrong_call_with_bang() {
-    // Нет функции.
-    check_error("fnd!(1)", "fnd!(1)", "функции `fnd` нет");
+    // There is no function.
+    check_error("fnd!(1)", "fnd!(1)", "there is no function `fnd`");
     check_error(
         "fnd!",
         "fnd!",
-        "`fnd` не знаю: нет ни переменной, ни функции с таким именем",
+        "unknown name `fnd`: there is no variable or function called that",
     );
-    // Не хватает аргумента.
+    // An argument is missing.
     let find = "def find(id : Int) : Int?\n  nil\nend\n";
     check_error(
         &format!("{find}find!"),
         "find!",
-        "в вызове `find` не хватает аргумента `id`",
+        "missing argument `id` in the call to `find`",
     );
     check_error(
         &format!("{find}find!(1) {{ 2 }}"),
         "{ 2 }",
-        "`find` блок не принимает",
+        "`find` does not take a block",
     );
     check_error(
         &format!("{TYPES}Shop.frmat!(1)"),
         "Shop.frmat!(1)",
-        "в модуле `Shop` нет функции `frmat`",
+        "module `Shop` has no function `frmat`",
     );
     check_error(
         &format!("{TYPES}User.gest!"),
         "User.gest!",
-        "у класса `User` нет метода `gest`",
+        "class `User` has no method `gest`",
     );
 }

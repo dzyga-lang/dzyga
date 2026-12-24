@@ -1,10 +1,10 @@
 ["100"]
-не число: сто
+not a number: hundred
 Report(limit: 100, prices: [250, 40, 100])
-считаю
+counting
 390
 390
 Report(limit: 100, prices: [250, 40, 100], total: 390)
 390
 [250, 100]
-конец
+end

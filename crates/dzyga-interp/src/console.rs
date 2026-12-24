@@ -1,4 +1,4 @@
-//! Состояние консоли между вводами: значения констант и переменных.
+//! The state of the console between inputs: the values of constants and variables.
 
 use std::io::Write;
 
@@ -10,24 +10,24 @@ use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
 use crate::value::Value;
 
-/// Куда пишет ввод консоли.
+/// Where a console input writes.
 pub struct Streams<'a> {
-    /// Проект и все вводы: по ним `dbg` называет место и выражение.
+    /// The project and all inputs: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
     pub out: &'a mut dyn Write,
-    /// Поток ошибок для `dbg`.
+    /// The error stream for `dbg`.
     pub errors: &'a mut dyn Write,
 }
 
-/// Значения, которые остаются между вводами.
+/// The values that stay between inputs.
 pub struct Session {
     constants: Vec<Option<Value>>,
-    /// Ячейки переменных консоли по порядку.
+    /// The cells of the console variables in order.
     cells: Vec<Value>,
 }
 
 impl Session {
-    /// Вычисляет константы проекта. `ARGS` пустой.
+    /// Computes the constants of the project. `ARGS` is empty.
     pub fn start(program: &Program, input: &mut Input, streams: Streams) -> Result<Self, Stop> {
         let mut session = Self {
             constants: no_constants(program, Vec::new()),
@@ -37,8 +37,8 @@ impl Session {
         Ok(session)
     }
 
-    /// Выполняет функцию ввода. Даёт текст последнего значения, а после объявления `None`.
-    /// Новым переменным даёт пустые ячейки, потом их нужно убрать через `keep`.
+    /// Runs the function of an input. Gives the text of the last value, or `None` after a
+    /// declaration. Gives new variables empty cells, they must be removed later with `keep`.
     pub fn run(
         &mut self,
         program: &Program,
@@ -56,8 +56,8 @@ impl Session {
         })
     }
 
-    /// Убирает переменные, до присваивания которых выполнение не дошло. О каждой говорит,
-    /// осталась ли она.
+    /// Removes the variables whose assignment was not reached. Says about each one
+    /// whether it stayed.
     pub fn keep(&mut self) -> Vec<bool> {
         let kept: Vec<bool> = self
             .cells

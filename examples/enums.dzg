@@ -1,31 +1,31 @@
-# У варианта могут быть данные.
+# A variant can have data.
 enum Payment
   pending
   paid(sum : Int)
   failed(reason : String)
 end
 
-# Ветка достаёт данные. После ветки с if нужна ещё одна без него.
+# A branch takes out the data. After a branch with if, one more without it is needed.
 def next_step(payment : Payment, total : Int) : String
   case payment
-    in :pending                  then "ждём оплату"
-    in :paid(sum) if sum < total then "не хватает #{total - sum}"
-    in :paid(_)                  then "отправляем"
-    in :failed(reason)           then "отказ: #{reason}"
+    in :pending                  then "waiting for payment"
+    in :paid(sum) if sum < total then "#{total - sum} short"
+    in :paid(_)                  then "shipping"
+    in :failed(reason)           then "declined: #{reason}"
   end
 end
 
 puts next_step(:pending, 100)
 puts next_step(Payment.paid(70), 100)
 puts next_step(Payment.paid(100), 100)
-puts next_step(Payment.failed("карта"), 100)
+puts next_step(Payment.failed("card"), 100)
 
 waiting : Payment = :pending
 puts waiting
 puts Payment.paid(100)
-puts Payment.failed("карта")
+puts Payment.failed("card")
 
-# Равны, если совпали и вариант, и данные.
+# Equal if both the variant and the data match.
 puts waiting == :pending
 puts Payment.paid(100) == Payment.paid(100)
 puts Payment.paid(100) == Payment.paid(70)
@@ -35,11 +35,11 @@ struct Point
   y : Int
 end
 
-# x: 0 сверяет поле, y: кладёт его в переменную.
+# x: 0 checks the field, y: puts it into a variable.
 def place(point : Point) : String
-  in Point(x: 0, y: 0) then "центр"
-  in Point(x: 0, y:)   then "на оси, y = #{y}"
-  in _                 then "в стороне"
+  in Point(x: 0, y: 0) then "center"
+  in Point(x: 0, y:)   then "on the axis, y = #{y}"
+  in _                 then "off the axes"
 end
 
 puts place(Point.new(x: 0, y: 0))
@@ -54,11 +54,11 @@ class Dog < Animal
   tricks : Int = 0
 end
 
-# in d : Dog ловит наследника, d здесь уже Dog.
+# in d : Dog catches the subclass, d is already a Dog here.
 def describe(animal : Animal) : String
-  in d : Dog then "#{d.name}, трюков: #{d.tricks}"
+  in d : Dog then "#{d.name}, tricks: #{d.tricks}"
   in a       then a.name
 end
 
-puts describe(Dog.new(name: "Рекс", tricks: 3))
-puts describe(Animal.new(name: "Улитка"))
+puts describe(Dog.new(name: "Rex", tricks: 3))
+puts describe(Animal.new(name: "Snail"))

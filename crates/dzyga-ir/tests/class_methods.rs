@@ -1,14 +1,14 @@
-//! Ошибки в `def self.`, которые видны до запуска.
+//! Errors in `def self.` that are seen before the run.
 
 use dzyga_ir::lower;
 use dzyga_syntax::{Sources, parse};
 
-/// Код, на который указывает каждая ошибка, и её текст.
+/// The code each error points to, and its text.
 fn errors(source: &str) -> Vec<(&str, String)> {
     let tree =
         parse(source).unwrap_or_else(|e| panic!("{}", e[0].render(&Sources::one("test", source))));
     let errors = lower(&tree).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     errors
         .into_iter()
         .map(|e| (&source[e.span.start..e.span.end], e.message))
@@ -49,13 +49,13 @@ class User
   end
 ";
 
-/// `USER` с этим кодом в конце класса и после него.
+/// `USER` with this code at the end of the class and after it.
 #[track_caller]
 fn user(inside: &str, after: &str, place: &str, message: &str) {
     check_error(&format!("{USER}{inside}\nend\n{after}"), place, message);
 }
 
-// Вызов
+// Call
 
 #[test]
 fn wrong_calls() {
@@ -63,86 +63,94 @@ fn wrong_calls() {
         "  def self.free(name : String) : User\n    new(name: name)\n  end",
         "User.free",
         "User.free",
-        "в вызове `User.free` не хватает аргумента `name`",
+        "missing argument `name` in the call to `User.free`",
     );
     user(
         "",
         "User.voice",
         "User.voice",
-        "`voice` это метод объекта класса `User`, его вызывают у объекта",
+        "`voice` is an object method of class `User`, call it on an object",
     );
     user(
         "",
         "User.name",
         "User.name",
-        "`name` это поле класса `User`, его читают у объекта",
+        "`name` is a field of class `User`, read it from an object",
     );
     user(
         "",
         "User.other",
         "User.other",
-        "у класса `User` нет метода `other`",
+        "class `User` has no method `other`",
     );
 }
 
-// Имена
+// Names
 
 #[test]
 fn wrong_names() {
     for (def, message) in [
         (
             "def self.guest\n  end",
-            "метод самого класса `guest` уже есть",
+            "class method `guest` already exists",
         ),
         (
             "def self.new : User\n  end",
-            "`new` у класса уже есть, он создаётся сам",
+            "a class already has `new`, it is created automatically",
         ),
         (
             "def self.name=(value : String)\n  end",
-            "сеттер бывает только у объекта, `self.` перед ним не пишут",
+            "only an object can have a setter, do not write `self.` before it",
         ),
         (
             "def self.+(other : User) : User\n    other\n  end",
-            "оператор бывает только у объекта, `self.` перед ним не пишут",
+            "only an object can have an operator, do not write `self.` before it",
         ),
     ] {
         user(&format!("  {def}"), "", def, message);
     }
 }
 
-// Что видно внутри
+// What is visible inside
 
 #[test]
 fn no_object_inside() {
-    let none = "объекта в `def self.` нет";
+    let none = "there is no object in `def self.`";
     for (body, place, message) in [
-        ("puts name", "name", format!("`name` это поле, а {none}")),
-        ("name(1)", "name(1)", format!("`name` это поле, а {none}")),
+        (
+            "puts name",
+            "name",
+            format!("`name` is a field, but {none}"),
+        ),
+        (
+            "name(1)",
+            "name(1)",
+            format!("`name` is a field, but {none}"),
+        ),
         (
             "voice",
             "voice",
-            format!("`voice` это метод объекта, а {none}"),
+            format!("`voice` is an object method, but {none}"),
         ),
         (
             "self",
             "self",
-            format!("`self` здесь писать нельзя: {none}"),
+            format!("`self` is not allowed here: {none}"),
         ),
         (
             "self.create(\"a\")",
             "self",
-            format!("`self` здесь писать нельзя: {none}"),
+            format!("`self` is not allowed here: {none}"),
         ),
         (
             "name = \"a\"",
             "name",
-            format!("`name` это поле, а {none}. Назови переменную иначе"),
+            format!("`name` is a field, but {none}. Choose another name for the variable"),
         ),
         (
             "->() { name }",
             "name",
-            format!("`name` это поле, а {none}"),
+            format!("`name` is a field, but {none}"),
         ),
     ] {
         user(
@@ -161,20 +169,21 @@ fn names_of_parent_fields_inside() {
         "",
         &admin("def self.f\n    name = \"a\""),
         "name",
-        "`name` это поле, а объекта в `def self.` нет. Назови переменную иначе",
+        "`name` is a field, but there is no object in `def self.`. Choose another name for the \
+         variable",
     );
     user(
         "",
         &admin("def self.f(name : String)\n    name = \"a\""),
         "name",
-        "`name` здесь параметр, менять его нельзя. Заведи переменную с другим именем",
+        "`name` is a parameter here, it cannot be changed. Create a variable with another name",
     );
 }
 
 #[test]
 fn bare_name_in_a_method() {
-    // Функция `guest` в файле тоже есть, но молча её не берём.
-    let message = "`guest` это метод самого класса, пиши `User.guest`";
+    // The file has a `guest` function too, but it is not taken silently.
+    let message = "`guest` is a class method, write `User.guest`";
     for body in ["guest", "guest()", "self.guest"] {
         user(&format!("  def f\n    {body}\n  end"), "", body, message);
     }
@@ -182,7 +191,7 @@ fn bare_name_in_a_method() {
     check_error(
         "class A\n  def self.next_code : Int\n    1\n  end\n  def f\n    next_code\n  end\nend",
         "next_code",
-        "`next_code` это метод самого класса, пиши `A.next_code`",
+        "`next_code` is a class method, write `A.next_code`",
     );
 }
 
@@ -190,8 +199,8 @@ fn bare_name_in_a_method() {
 
 #[test]
 fn private_def_self() {
-    let message = "`create` это `private` метод класса `User`, вызвать его можно только из текста \
-                   этого класса";
+    let message = "`create` is a `private` method of class `User`, it can be called only from the \
+                   text of this class";
     let call = "User.create(\"a\")";
     user("", call, call, message);
     user(
@@ -211,31 +220,33 @@ fn private_def_self() {
             "",
             &format!("class Admin < User\n  def self.f\n    {body}\n  end\nend"),
             body,
-            "`create` это `private` метод класса `User`, наследнику он не виден",
+            "`create` is a `private` method of class `User`, it is not visible to a subclass",
         );
     }
 }
 
-// Свой `def self.` вместо родительского
+// An own `def self.` instead of the parent one
 
 #[test]
 fn wrong_override() {
-    let need = "должен быть как у класса `User`: `def self.guest : User`";
+    let need = "must be the same as in class `User`: `def self.guest : User`";
     for (def, place, message) in [
         (
             "def self.guest : Admin\n    new(name: \"a\")\n  end",
             "Admin",
-            format!("тип результата `guest` {need}"),
+            format!("the result type of `guest` {need}"),
         ),
         (
             "def self.guest(name : String) : User\n    new(name: name)\n  end",
             "",
-            "параметры `guest` должны быть как у класса `User`: `def self.guest : User`".into(),
+            "parameters of `guest` must be the same as in class `User`: `def self.guest : User`"
+                .into(),
         ),
         (
             "def self.create : User\n    guest\n  end",
             "",
-            "`create` это `private` метод класса `User`, назови метод иначе".into(),
+            "`create` is a `private` method of class `User`, choose another name for the method"
+                .into(),
         ),
     ] {
         let place = if place.is_empty() { def } else { place };
@@ -247,7 +258,7 @@ fn wrong_override() {
         "",
         &format!("class Admin < User\n  private {def}\nend"),
         def,
-        "`guest` это открытый метод класса `User`, `private` здесь лишний",
+        "`guest` is a public method of class `User`, `private` is extra here",
     );
 }
 
@@ -274,14 +285,14 @@ fn wrong_super() {
         format!("class Admin < User\n  def self.{name} : String\n    super\n  end\nend")
     };
     for name in ["label", "to_s", "name"] {
-        let message = format!("у класса `User` и его предков нет метода `self.{name}`");
+        let message = format!("class `User` and its ancestors have no method `self.{name}`");
         user("", &admin(name), "super", &message);
     }
-    for (word, title) in [("class", "класса"), ("struct", "структуры")] {
+    for (word, title) in [("class", "class"), ("struct", "struct")] {
         check_error(
             &format!("{word} A\n  def self.f\n    super\n  end\nend"),
             "super",
-            &format!("у {title} `A` нет родителя, `super` вызвать нечего"),
+            &format!("{title} `A` has no parent, there is nothing for `super` to call"),
         );
     }
 }

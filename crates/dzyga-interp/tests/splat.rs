@@ -1,4 +1,4 @@
-//! `*parts` в `def` и `*items` в вызове.
+//! `*parts` in `def` and `*items` in a call.
 
 mod common;
 
@@ -141,13 +141,13 @@ fn wrong_parameters_after_rest_of_an_object() {
     panics(
         "calc.f(1, 2)",
         "calc.f(1, 2)",
-        "в вызове `f` класса `Calc` не хватает аргумента `b`. Его передают по имени: `b: ...`",
+        "missing argument `b` in the call to `f` of class `Calc`. Pass it by name: `b: ...`",
     );
     panics(
         "calc.f(a: [1], b: 2)",
         "calc.f(a: [1], b: 2)",
-        "в вызове `f` класса `Calc` `*a` по имени не передать, пиши сами значения или массив \
-         со звёздочкой: `*list`",
+        "in the call to `f` of class `Calc`: `*a` cannot be passed by name, write the values or \
+         an array with a star: `*list`",
     );
 }
 
@@ -212,8 +212,8 @@ fn source_does_not_change() {
 fn puts_with_a_splat() {
     shows(
         "puts(*[1, 2])\nputs(*[])\nputs()\nputs(0, *[1], *[], 2)\nputs 0, *[1]
-class A\n  def to_s : String\n    \"свой\"\n  end\nend\nputs(*[A.new, nil, [\"a\"]])",
-        "1\n2\n\n\n0\n1\n2\n0\n1\nсвой\n\n[\"a\"]\n",
+class A\n  def to_s : String\n    \"own\"\n  end\nend\nputs(*[A.new, nil, [\"a\"]])",
+        "1\n2\n\n\n0\n1\n2\n0\n1\nown\n\n[\"a\"]\n",
     );
 }
 
@@ -241,7 +241,7 @@ puts find!(*[7])",
     panics(
         "def find(*ids : Int) : Int?\n  ids.first\nend\nfind!(*[])",
         "find!(*[])",
-        "`find!` вместо значения получил `nil`",
+        "`find!` got `nil` instead of a value",
     );
     panics(
         "error Lost\nend\ndef find(*ids : Int) : Int raises Lost\n  raise Lost\nend\nfind!(*[1])",
@@ -309,32 +309,35 @@ fn splat_in_builtin_methods() {
     );
 }
 
-// Неверный `*items`
+// Wrong `*items`
 
 #[test]
 fn wrong_number_of_arguments() {
     for (call, message) in [
-        ("add(*[1])", "в вызове `add` не хватает аргумента `b`"),
+        ("add(*[1])", "missing argument `b` in the call to `add`"),
         (
             "add(*[1, 2, 3])",
-            "лишний аргумент: у `add` параметров 2, а передали 3",
+            "extra argument: `add` expects arguments: 2, got: 3",
         ),
-        ("add(*[1, 2], b: 5)", "в вызове `add` аргумент `b` уже есть"),
+        (
+            "add(*[1, 2], b: 5)",
+            "argument `b` is given twice in the call to `add`",
+        ),
         (
             "calc.add(*[1])",
-            "в вызове `add` класса `Calc` не хватает аргумента `b`",
+            "missing argument `b` in the call to `add` of class `Calc`",
         ),
         (
             "calc.add(*[1, 2, 3])",
-            "лишний аргумент: у `add` класса `Calc` параметров 2, а передали 3",
+            "extra argument: `add` of class `Calc` expects arguments: 2, got: 3",
         ),
         (
             "calc.add(*[1, 2], b: 5)",
-            "в вызове `add` класса `Calc` аргумент `b` уже есть",
+            "argument `b` is given twice in the call to `add` of class `Calc`",
         ),
         (
             "->(a, b) { a }.call(*[1])",
-            "у лямбды параметров 2, а передали аргументов 1",
+            "the lambda expects arguments: 2, got: 1",
         ),
     ] {
         panics(call, call, message);
@@ -353,7 +356,7 @@ fn not_a_collection() {
             panics(
                 &format!("{name}(*{value})"),
                 &format!("*{value}"),
-                &format!("после `*` нужен массив, `Set`, диапазон или кортеж, а это `{ty}`"),
+                &format!("expected an array, `Set`, a range or a tuple after `*`, found `{ty}`"),
             );
         }
     }
@@ -364,7 +367,7 @@ fn range_without_an_end() {
     panics(
         "count(*(1..))",
         "*(1..)",
-        "у диапазона `1..` нет конца, разложить его через `*` нельзя",
+        "range `1..` has no end, it cannot be spread with `*`",
     );
 }
 
@@ -373,7 +376,7 @@ fn no_splat_in_with() {
     panics(
         "p = Point.new(x: 1)\nitems = [2]\np.with(*items)",
         "*items",
-        "в `with` не бывает `*`, пиши поля: `имя: значение`",
+        "`with` cannot have `*`, write the fields: `name: value`",
     );
     shows(
         "class A\n  def with(*n : Int)\n    puts n\n  end\nend\nA.new.with(*[1])",
@@ -381,7 +384,7 @@ fn no_splat_in_with() {
     );
 }
 
-// Наследник и `super`
+// Subclass and `super`
 
 const ANIMAL: &str = "class Animal
   def feed(a : Int, *rest : Int, k : Int = 0)
@@ -423,7 +426,7 @@ Dog.new.feed(5, 6, 7)"
     );
 }
 
-// Пределы
+// Limits
 
 #[test]
 fn many_elements() {
@@ -435,12 +438,12 @@ def size(*n : Int) : Int\n  n.size\nend\nputs size(*(1..300000))",
     panics(
         "add(*(1..300000))",
         "add(*(1..300000))",
-        "лишний аргумент: у `add` параметров 2, а передали 300000",
+        "extra argument: `add` expects arguments: 2, got: 300000",
     );
     panics(
         "count(*(1..9000000000000000000))",
         "*(1..9000000000000000000)",
-        "слишком много аргументов: 9000000000000000000, а в вызове с `*` их не больше 10000000",
+        "too many arguments: 9000000000000000000, a call with `*` can have at most 10000000",
     );
 }
 
@@ -453,11 +456,11 @@ fn deep_recursion_is_a_panic() {
     ] {
         let source = format!("{TYPES}{code}");
         let (_, message) = execute(&source).1.unwrap();
-        assert_eq!(message, "panic: слишком глубокая рекурсия", "{code}");
+        assert_eq!(message, "panic: recursion is too deep", "{code}");
     }
 }
 
-// `*items` в `[ ]` и `Set[ ]`
+// `*items` in `[ ]` and `Set[ ]`
 
 #[test]
 fn splat_in_an_array() {
@@ -478,7 +481,7 @@ fn splat_in_an_array() {
     ] {
         check(&format!("{start}puts({code})"), &format!("{expected}\n"));
     }
-    // Предел в десять миллионов есть только у аргументов вызова.
+    // Only the arguments of a call have the limit of ten million.
     check("items = [*1..10_000_001]\nputs [*items].size", "10000001\n");
 }
 
@@ -523,23 +526,24 @@ puts [*a, grow.call, *a]",
 
 #[test]
 fn wrong_splat_in_an_array() {
-    let need = |name| format!("после `*` нужен массив, `Set`, диапазон или кортеж, а это `{name}`");
+    let need =
+        |name| format!("expected an array, `Set`, a range or a tuple after `*`, found `{name}`");
     check_panic("x = [*5]", "*5", &need("Int"));
     check_panic("x = [1, *nil]", "*nil", &need("nil"));
     check_panic("x = Set[*{\"a\" => 1}]", "*{\"a\" => 1}", &need("Hash"));
     check_panic(
         "x = [*(1..)]",
         "*(1..)",
-        "у диапазона `1..` нет конца, разложить его через `*` нельзя",
+        "range `1..` has no end, it cannot be spread with `*`",
     );
     check_panic(
         "x = [*(..5)]",
         "*(..5)",
-        "у диапазона `..5` нет начала, разложить его через `*` нельзя",
+        "range `..5` has no start, it cannot be spread with `*`",
     );
     check_panic(
         "x = [*(1..9223372036854775807)]",
         "*(1..9223372036854775807)",
-        "на массив не хватает памяти, элементов в нём 9223372036854775807",
+        "not enough memory for an array, its size is 9223372036854775807",
     );
 }

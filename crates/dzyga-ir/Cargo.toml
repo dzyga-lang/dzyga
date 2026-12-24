@@ -1,6 +1,6 @@
 [package]
 name = "dzyga-ir"
-description = "Промежуточный код Dzyga и перевод дерева в него"
+description = "Intermediate code of Dzyga and lowering of the tree into it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

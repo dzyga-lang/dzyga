@@ -1,12 +1,12 @@
-//! Ошибки в полях `lazy`, которые видны до запуска.
+//! Errors in `lazy` fields that are seen before the run.
 
 use dzyga_ir::lower;
 use dzyga_syntax::{Sources, parse};
 
-/// Код, на который указывает каждая ошибка, его номер строки и её текст.
+/// The code each error points to, its line number and its text.
 fn errors(source: &str) -> Vec<(usize, &str, String)> {
     let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     errors
         .into_iter()
         .map(|e| {
@@ -28,30 +28,30 @@ fn check_ok(source: &str) {
     }
 }
 
-// «`lazy` при создании»
+// `lazy` on creation
 
 #[test]
 fn argument_of_new() {
     let class = "class Order\n  price : Int = 1\n  lazy total : Int = 5\nend\n";
-    let message = "поле `total` это `lazy`, в `Order.new` его не передают";
+    let message = "field `total` is `lazy`, it is not passed to `Order.new`";
     check_error(&format!("{class}Order.new(total: 7)"), 5, "7", message);
     check_ok(&format!("{class}Order.new(price: 7)"));
 
     let private = class.replace("lazy", "private lazy");
     check_error(&format!("{private}Order.new(total: 7)"), 5, "7", message);
-    // Поле родителя.
+    // A parent field.
     let gift = "class Gift < Order\nend\nGift.new(total: 7)";
-    let message = "поле `total` это `lazy`, в `Gift.new` его не передают";
+    let message = "field `total` is `lazy`, it is not passed to `Gift.new`";
     check_error(&format!("{class}{gift}"), 7, "7", message);
 }
 
 #[test]
 fn value_of_another_field() {
-    let message = "поле `total` это `lazy`, в значении другого поля его писать нельзя: объект \
-                   ещё не готов";
+    let message = "field `total` is `lazy`, it is not allowed in the value of another field: the \
+                   object is not ready yet";
     let source = "class A\n  lazy total : Int = 5\n  double : Int = total * 2\nend";
     check_error(source, 3, "total", message);
-    // Порядок полей и чьё это поле не важны.
+    // The order of the fields and whose field it is do not matter.
     let source = "class A\n  double : Int = total * 2\n  lazy total : Int = 5\nend";
     check_error(source, 2, "total", message);
     let source =
@@ -59,20 +59,20 @@ fn value_of_another_field() {
     check_error(source, 5, "total", message);
 }
 
-// «Что видно в выражении `lazy`»
+// What is visible in a `lazy` expression
 
 #[test]
 fn return_and_super() {
     let class = |value: &str| {
         format!("class Order\n  prices : Array(Int) = []\n  lazy total : Int = {value}\nend")
     };
-    let message = "`return` вне функции и лямбды";
+    let message = "`return` outside a function or a lambda";
     let source = class("prices.each { |n| return n }");
     check_error(&source, 3, "return n", message);
-    let message = "`super` в выражении `lazy` писать нельзя";
+    let message = "`super` is not allowed in a `lazy` expression";
     check_error(&class("super"), 3, "super", message);
     check_error(&class("super()"), 3, "super()", message);
-    // У лямбды `return` свой.
+    // A lambda has its own `return`.
     check_ok("class A\n  lazy f : () -> Int = ->() { return 5 }\nend");
 }
 
@@ -107,11 +107,12 @@ end",
     );
 }
 
-// «Запись в `lazy`»
+// Writing to a `lazy` field
 
 #[test]
 fn setter() {
-    let message = "`total` это поле `lazy`, сеттера у него не бывает: снаружи его только читают";
+    let message =
+        "`total` is a `lazy` field, it cannot have a setter: from outside it is only read";
     let setter = "def total=(value : Int)\n    total = value\n  end";
     let source = format!("class Order\n  lazy total : Int = 5\n  {setter}\nend");
     check_error(&source, 3, setter, message);
@@ -129,12 +130,12 @@ fn setter() {
     check_error(&heir, 5, place, message);
 }
 
-// «`lazy` и наследник»
+// `lazy` and a subclass
 
 #[test]
 fn repeated_field_keeps_its_marks() {
     let cases = [
-        // «Обычное поле вместо `lazy`»
+        // An ordinary field instead of a `lazy` one
         (
             "lazy total : Int = 5",
             "total : Int = 0",
@@ -161,13 +162,15 @@ fn repeated_field_keeps_its_marks() {
         let source = format!("class Order\n  {parent}\nend\nclass Gift < Order\n  {own}\nend");
         let place = &own[own.find("total").unwrap()..];
         let message = format!(
-            "поле `total` уже есть у класса `Order`, тип и пометка должны быть как там: `{need}`"
+            "class `Order` already has field `total`, the type and the modifier must be the same: \
+             `{need}`"
         );
         check_error(&source, 5, place, &message);
     }
     let source = "class Order\n  private lazy total : Int = 5\nend\nclass Gift < Order\n  \
                   lazy total : Int = 0\nend";
-    let message = "`total` это `private` поле класса `Order`, назови поле иначе";
+    let message =
+        "`total` is a `private` field of class `Order`, choose another name for the field";
     check_error(source, 5, "total : Int = 0", message);
     check_ok(
         "class Order\n  lazy total : Int = 5\nend\nclass Gift < Order\n  \

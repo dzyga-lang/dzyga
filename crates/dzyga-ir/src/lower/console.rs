@@ -1,5 +1,5 @@
-//! Консоль: каждый ввод дописывает программу. Номера прежних функций, классов, `enum` и констант
-//! не меняются, поэтому прежние значения работают дальше.
+//! Console: each input is appended to the program. Numbers of the earlier functions, classes,
+//! `enum`s and constants do not change, so the earlier values keep working.
 
 use std::rc::Rc;
 
@@ -16,28 +16,30 @@ use crate::{ConstId, End, FuncId, InstrKind, Program};
 pub struct Console {
     cx: Context,
     program: Program,
-    /// Переменные консоли в том порядке, в каком ввод получает их ячейки.
+    /// Console variables in the order an input gets their cells.
     vars: Vec<(String, Hint)>,
-    /// Был ли ввод со своей функцией `assert_raises`: после него это обычное имя.
+    /// Whether there was an input with its own `assert_raises` function: after it this is an
+    /// ordinary name.
     own_check: bool,
 }
 
 pub struct Opened {
-    /// Консоль или все ошибки проекта.
+    /// The console or all errors of the project.
     pub console: Result<Console, Vec<Error>>,
     pub warnings: Vec<Error>,
 }
 
 pub struct Added {
-    /// Функция ввода. Первыми параметрами она получает ячейки переменных консоли, прежних и новых.
-    /// Возвращает текст последнего значения, а после объявления `nil`.
+    /// The function of the input. Its first parameters are the cells of the console variables,
+    /// earlier and new ones.
+    /// Returns the text of the last value, and `nil` after a declaration.
     pub func: Result<FuncId, Vec<Error>>,
     pub warnings: Vec<Error>,
 }
 
 impl Console {
-    /// Консоль, в которой видны имена проекта. Команды его файлов проверены, но не выполняются.
-    /// `Program::MAIN` вычисляет константы.
+    /// A console that sees the names of the project. Commands of its files are checked but not run.
+    /// `Program::MAIN` computes the constants.
     pub fn open(trees: &[Tree], sources: &Sources) -> Opened {
         let mut cx = Context {
             in_console: true,
@@ -47,7 +49,7 @@ impl Console {
         let program = lower_in(&mut cx, &bodies(trees), None, project, true);
         let warnings = std::mem::take(&mut cx.warnings);
         let console = program.map(|program| {
-            // У групп тестов тоже есть номера классов.
+            // Test groups have class numbers too.
             let groups = cx.classes.len();
             let no_text = || Rc::new(no_text(ClassKind::Class));
             cx.old_classes.resize_with(groups, no_text);
@@ -65,12 +67,12 @@ impl Console {
         &self.program
     }
 
-    /// Имена переменных: с ними разбирают следующий ввод.
+    /// Names of the variables: the next input is parsed with them.
     pub fn vars(&self) -> Vec<String> {
         self.vars.iter().map(|(name, _)| name.clone()).collect()
     }
 
-    /// Дописывает ввод. Если в нём есть ошибки, всё остаётся как было.
+    /// Appends an input. If it has errors, everything stays as it was.
     pub fn add(&mut self, tree: &Tree) -> Added {
         let mut cx = self.cx.for_input(tree.start);
         let first = self.program.functions.len();
@@ -124,12 +126,12 @@ impl Console {
         }
     }
 
-    /// После выполнения ввода оставляет то, до чего оно дошло. `vars` говорит о каждой
-    /// переменной по порядку, есть ли у неё значение, `has_value` то же о константе.
+    /// After an input has run, keeps what the run got to. `vars` says for each variable in order
+    /// whether it has a value, `has_value` says the same about a constant.
     pub fn keep(&mut self, vars: &[bool], has_value: impl Fn(ConstId) -> bool) {
         let mut kept = vars.iter();
         self.vars.retain(|_| kept.next() == Some(&true));
-        // Место нужно совету дождаться, пока выполнение дойдёт до константы, а здесь не дойдёт.
+        // The place is for the advice to wait until the run gets to the constant, here it will not.
         for (id, constant) in self.program.constants.iter_mut().enumerate() {
             if constant.span.is_some() && !has_value(id) {
                 constant.span = None;
@@ -139,7 +141,7 @@ impl Console {
 }
 
 impl Context {
-    /// Имена те же, а всё остальное для ввода, который начинается с `start`.
+    /// The same names, and everything else is for the input that starts at `start`.
     fn for_input(&self, start: usize) -> Self {
         let mut files = self.files.clone();
         files.push(start);
@@ -160,8 +162,8 @@ impl Context {
     fn check_no_tests(&mut self, body: &[Expr]) {
         for statement in body {
             if matches!(statement.kind, ExprKind::Test(_) | ExprKind::Group(_)) {
-                let message = "тесты консоль не выполняет. Напиши их в файл и запусти: \
-                               `dzyga test файл.dzg`";
+                let message = "the console does not run tests. Write them to a file and run: \
+                               `dzyga test file.dzg`";
                 self.error(statement.span, message);
             }
         }
@@ -169,8 +171,8 @@ impl Context {
 }
 
 impl Builder<'_> {
-    /// Функция ввода. Из `vars` первые `known` уже были, остальным ввод даёт значения и здесь же
-    /// получает то, что известно из их типов.
+    /// The function of an input. The first `known` of `vars` already existed, the input gives
+    /// values to the others and also gets here what is known from their types.
     fn input(
         cx: &mut Context,
         body: &[Expr],
@@ -187,7 +189,7 @@ impl Builder<'_> {
                 input.f.given.insert(name.clone(), cell);
             }
         }
-        let (last, before) = body.split_last().expect("пустой ввод не выполняют");
+        let (last, before) = body.split_last().expect("an empty input is not run");
         for statement in before {
             input.statement(statement);
         }

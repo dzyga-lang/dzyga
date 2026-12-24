@@ -4,6 +4,6 @@ puts(fizz(15))
 left = 10
 steps = 0
 while ($left > 1) { $left -= 3; $steps += 1 }
-puts(<"Шагов: " #{$steps} ", осталось: " #{$left}>)
-size = if ($steps > 2) { <"много"> } else { <"мало"> }
+puts(<"Steps: " #{$steps} ", left: " #{$left}>)
+size = if ($steps > 2) { <"many"> } else { <"few"> }
 puts($size)

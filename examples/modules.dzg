@@ -1,8 +1,8 @@
-# module группирует имена: функции, классы и константы.
+# module groups names: functions, classes and constants.
 module Shop
-  CURRENCY = "грн"
+  CURRENCY = "UAH"
 
-  # В модуле пишем просто def, без self.
+  # In a module we write just def, without self.
   def format(price : Int) : String
     "#{price} #{CURRENCY}"
   end
@@ -11,7 +11,7 @@ module Shop
     name : String
     price : Int
 
-    # Метод самого класса.
+    # A method of the class itself.
     def self.free(name : String) : Item
       new(name: name, price: 0)
     end
@@ -24,5 +24,5 @@ end
 
 puts Shop::CURRENCY
 puts Shop.format(50)
-puts Shop::Item.new(name: "Чай", price: 120)
-puts Shop::Item.free("Пакет")
+puts Shop::Item.new(name: "Tea", price: 120)
+puts Shop::Item.free("Bag")

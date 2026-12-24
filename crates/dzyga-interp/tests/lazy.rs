@@ -2,12 +2,12 @@ mod common;
 
 use common::{check, check_panic, execute};
 
-/// `total` это 60 и говорит, что его считают.
+/// `total` is 60 and says when it is being computed.
 const ORDER: &str = "class Order
   prices : Array(Int) = [10, 20, 30]
   lazy total : Int = sum
   def sum : Int
-    puts \"считаю\"
+    puts \"counting\"
     prices.sum
   end
   def inside : Int
@@ -31,23 +31,23 @@ fn check_order(code: &str, expected: &str) {
     check(&format!("{ORDER}{code}"), expected);
 }
 
-// «Когда считается `lazy`»
+// When `lazy` is computed
 
 #[test]
 fn computed_once() {
-    // «Два чтения»
-    check_order("puts order.total\nputs order.total", "считаю\n60\n60\n");
-    // «Чтение внутри класса»
-    check_order("puts order.inside\nputs order.total", "считаю\n120\n60\n");
-    // Чтение посреди выражения не повторяет то, что уже выполнили.
+    // Two reads
+    check_order("puts order.total\nputs order.total", "counting\n60\n60\n");
+    // A read inside the class
+    check_order("puts order.inside\nputs order.total", "counting\n120\n60\n");
+    // A read in the middle of an expression does not repeat what has already run.
     check_order(
-        "def one : Int\n  puts \"один\"\n  1\nend\nputs one + order.total + one",
-        "один\nсчитаю\nодин\n62\n",
+        "def one : Int\n  puts \"one\"\n  1\nend\nputs one + order.total + one",
+        "one\ncounting\none\n62\n",
     );
-    // «Данные изменились»
+    // The data has changed
     check_order(
         "puts order.total\norder.push(5)\nputs order.total",
-        "считаю\n60\n60\n",
+        "counting\n60\n60\n",
     );
 }
 
@@ -63,8 +63,8 @@ fn not_read() {
 fn remembers_nil_and_false() {
     check(
         "class A
-  lazy city : String? = say(\"город\", nil)
-  lazy ready : Bool = say(\"готов\", false)
+  lazy city : String? = say(\"city\", nil)
+  lazy ready : Bool = say(\"ready\", false)
 end
 def say(text : String, value : Bool?) : Bool?
   puts text
@@ -73,7 +73,7 @@ end
 a = A.new
 p = [a.city, a.city, a.ready, a.ready]
 puts p",
-        "город\nготов\n[nil, nil, false, false]\n",
+        "city\nready\n[nil, nil, false, false]\n",
     );
 }
 
@@ -102,7 +102,7 @@ orders = [Order.new(n: 1), Order.new(n: 2)]
     check_panic(
         &format!("{class}orders[0].city!"),
         "orders[0].city!",
-        "`city!` вместо значения получил `nil`",
+        "`city!` got `nil` instead of a value",
     );
 }
 
@@ -110,11 +110,11 @@ orders = [Order.new(n: 1), Order.new(n: 2)]
 fn read_with_empty_splat_and_safe_dot() {
     check_order(
         "puts order?.total\nputs order.total(*[])",
-        "считаю\n60\n60\n",
+        "counting\n60\n60\n",
     );
 }
 
-// «Что видно в выражении `lazy`»
+// What is visible in the expression of a `lazy`
 
 #[test]
 fn fields_and_methods_below() {
@@ -123,11 +123,11 @@ fn fields_and_methods_below() {
   lazy label : String = \"#{self.title}: #{size}\"
   size : Int
   def title : String
-    \"размер\"
+    \"size\"
   end
 end
 puts A.new(size: 3).label",
-        "размер: 3\n",
+        "size: 3\n",
     );
 }
 
@@ -135,8 +135,8 @@ puts A.new(size: 3).label",
 fn another_lazy() {
     check(
         "class A
-  lazy tax : Int = say(\"налог\", total / 5)
-  lazy total : Int = say(\"сумма\", 60)
+  lazy tax : Int = say(\"tax\", total / 5)
+  lazy total : Int = say(\"sum\", 60)
   def say(text : String, n : Int) : Int
     puts text
     n
@@ -144,7 +144,7 @@ fn another_lazy() {
 end
 a = A.new
 puts a.tax, a.total, a.tax",
-        "сумма\nналог\n12\n60\n12\n",
+        "sum\ntax\n12\n60\n12\n",
     );
 }
 
@@ -181,7 +181,7 @@ puts a.later.call, a.big, a.first",
     );
 }
 
-// «`lazy` при создании»
+// `lazy` on creation
 
 #[test]
 fn setter_during_new() {
@@ -194,23 +194,23 @@ fn setter_during_new() {
     email = \"#{{label}} #{{value}}\"
   end
 end
-a = A.new(name: \"Аня\", email: \"x\")
+a = A.new(name: \"Anya\", email: \"x\")
 puts a.email"
         )
     };
     check_panic(
         &class("email : String\n  name : String"),
         "name",
-        "у поля `name` класса `A` ещё нет значения",
+        "field `name` of class `A` has no value yet",
     );
-    check(&class("name : String\n  email : String"), "Аня x\n");
+    check(&class("name : String\n  email : String"), "Anya x\n");
 }
 
-// «Запись в `lazy`»
+// Writing to a `lazy`
 
 #[test]
 fn write_from_outside() {
-    let message = "поле `total` класса `Order` снаружи менять нельзя: оно `lazy`";
+    let message = "field `total` of class `Order` cannot be changed from outside: it is `lazy`";
     let source = format!("{ORDER}order.total = 5");
     assert_eq!(
         execute(&source),
@@ -241,8 +241,8 @@ puts a.total",
 
 #[test]
 fn compound_write() {
-    check_order("order.add\nputs order.total", "считаю\n61\n");
-    // У `??=` посчитанное значение остаётся.
+    check_order("order.add\nputs order.total", "counting\n61\n");
+    // With `??=` the computed value stays.
     check(
         "class A
   lazy a : Int? = nil
@@ -283,8 +283,8 @@ gift = Gift.new
 gift.shift
 puts gift.position
 order.position.x = 7";
-    let message = "panic: поле `x` структуры `Point` менять нельзя: она лежит в поле `position` \
-                   класса `Order`, а оно `lazy`";
+    let message = "panic: field `x` of struct `Point` cannot be changed: the struct is in field \
+                   `position` of class `Order`, and the field is `lazy`";
     assert_eq!(
         execute(source),
         (
@@ -305,7 +305,7 @@ fn private_lazy() {
         check_panic(
             &format!("{class}Order.new.total"),
             "Order.new.total",
-            "`total` это `private` поле класса `Order`, снаружи оно не видно",
+            "`total` is a `private` field of class `Order`, it is not visible from outside",
         );
     }
     check(
@@ -321,7 +321,7 @@ puts Order.new.show",
     );
 }
 
-// «Геттер к `lazy`»
+// A getter for a `lazy`
 
 #[test]
 fn getter() {
@@ -350,12 +350,12 @@ puts Gift.new.total, Order.new.total",
     );
 }
 
-// «`lazy` и наследник»
+// `lazy` and a subclass
 
 #[test]
 fn field_of_the_parent() {
     let gift = "class Gift < Order\nend\nputs Gift.new(prices: [1, 2]).total";
-    check_order(gift, "считаю\n3\n");
+    check_order(gift, "counting\n3\n");
 }
 
 #[test]
@@ -390,13 +390,14 @@ fn write_from_an_heir() {
     );
 }
 
-// «Выражение вызывает само себя»
+// The expression calls itself
 
 #[test]
 fn reads_itself() {
     let message = |name: &str| {
         format!(
-            "поле `{name}` класса `Order` ещё считается, а его выражение снова читает это же поле"
+            "field `{name}` of class `Order` is still being computed, but its expression reads the \
+             same field again"
         )
     };
     check_panic(
@@ -408,7 +409,7 @@ fn reads_itself() {
     check_panic(circle, "a", &message("a"));
 }
 
-/// Записанное во время вычисления читать можно, а останется результат выражения.
+/// What is written during the computation can be read, but the result of the expression stays.
 #[test]
 fn written_while_computing() {
     check(
@@ -441,11 +442,11 @@ fn same_field_of_another_object() {
     );
 }
 
-// «Прерванное вычисление»
+// Interrupted computation
 
 const FIND: &str = "error NotFound
   id : Int
-  message : String = \"нет #{id}\"
+  message : String = \"no #{id}\"
 end
 def find(id : Int) : String raises NotFound
   raise NotFound.new(id: id)
@@ -461,24 +462,24 @@ end
 begin
   A.new.user
 rescue NotFound
-  puts \"поймали\"
+  puts \"caught\"
 finally
-  puts \"конец\"
+  puts \"end\"
 end"
     );
-    let message = "panic: из `lazy` поля `user` класса `A` вышла ошибка `NotFound: нет 7`. \
-                   Поймай её в самом выражении или сделай поле методом";
+    let message = "panic: `lazy` field `user` of class `A` raised error `NotFound: no 7`. \
+                   Catch it in the expression itself or make the field a method";
     let place = "raise NotFound.new(id: id)";
     assert_eq!(
         execute(&source),
-        ("конец\n".into(), Some((place, message.into())))
+        ("end\n".into(), Some((place, message.into())))
     );
-    // `rescue` в конце строки снаружи её тоже не ловит.
+    // A `rescue` at the end of the line outside does not catch it either.
     let source = format!(
         "{FIND}class A
   lazy user : String = try find(7)
 end
-puts A.new.user rescue \"гость\""
+puts A.new.user rescue \"guest\""
     );
     assert_eq!(
         execute(&source),
@@ -491,12 +492,12 @@ fn error_caught_inside() {
     check(
         &format!(
             "{FIND}class A
-  lazy user : String = find(7) rescue \"гость\"
+  lazy user : String = find(7) rescue \"guest\"
 end
 a = A.new
 puts a.user, a.user"
         ),
-        "гость\nгость\n",
+        "guest\nguest\n",
     );
 }
 
@@ -507,7 +508,7 @@ fn read_again_in_finally() {
   lazy total : Int = count
   def count : Int
     tries << 1
-    panic(\"первый\") if tries.size == 1
+    panic(\"first\") if tries.size == 1
     5
   end
 end
@@ -516,10 +517,10 @@ order = Order.new
     let source = format!("{class}begin\n  order.total\nfinally\n  puts order.total\nend");
     let (out, panic) = execute(&source);
     assert_eq!(out, "5\n");
-    assert_eq!(panic.unwrap().1, "panic: первый");
+    assert_eq!(panic.unwrap().1, "panic: first");
 }
 
-/// Ошибка тоже снимает состояние «считается», и `finally` внутри выражения выполняется.
+/// An error also clears the "being computed" state, and `finally` inside the expression runs.
 #[test]
 fn read_again_after_an_error() {
     let source = format!(
@@ -530,10 +531,10 @@ fn read_again_after_an_error() {
     if tries.size == 1
       try find(1)
     else
-      \"второй\"
+      \"second\"
     end
   finally
-    puts \"внутри\"
+    puts \"inside\"
   end
 end
 order = Order.new
@@ -544,11 +545,11 @@ finally
 end"
     );
     let (out, panic) = execute(&source);
-    assert_eq!(out, "внутри\nвнутри\nвторой\n");
+    assert_eq!(out, "inside\ninside\nsecond\n");
     assert!(panic.unwrap().1.contains("NotFound"));
 }
 
-/// Когда вызов выражения не поместился в стек, поле тоже остаётся пустым.
+/// When the call of the expression did not fit on the stack, the field stays empty too.
 #[test]
 fn too_deep_read_leaves_the_field_empty() {
     let source = format!(
@@ -572,10 +573,10 @@ end"
     let source = source.replace("  puts node.tail!.tail\n", "");
     let (out, panic) = execute(&source);
     assert_eq!(out, "1\n5001\n");
-    assert_eq!(panic.unwrap().1, "panic: слишком глубокая рекурсия");
+    assert_eq!(panic.unwrap().1, "panic: recursion is too deep");
 }
 
-// «Поле `lazy`» из «Вывод объекта»
+// A `lazy` field in the output of an object
 
 #[test]
 fn text_of_an_object() {
@@ -590,19 +591,19 @@ order.total
 puts order, [order]",
         "Order(price: 5)\nOrder(price: 5)\nOrder(price: 5, total: 10)\n[Order(price: 5, total: 10)]\n",
     );
-    // Первое поле ещё не посчитали: лишней запятой нет.
+    // The first field is not computed yet: there is no extra comma.
     check(
         "class A\n  lazy a : Int = 1\n  b : Int = 2\nend\nputs A.new",
         "A(b: 2)\n",
     );
-    // Вывод во время вычисления.
+    // Output during the computation.
     check(
         "class A\n  lazy a : String = \"<#{self}>\"\nend\nputs A.new.a",
         "<A()>\n",
     );
 }
 
-// «Сравнение и ключи с `lazy`»
+// Comparison and keys with `lazy`
 
 #[test]
 fn key_and_equality() {
@@ -611,6 +612,6 @@ fn key_and_equality() {
 puts order == order, order == Order.new, set.include?(order)
 puts order.total
 puts set.include?(order), order == order",
-        "true\nfalse\ntrue\nсчитаю\n60\ntrue\ntrue\n",
+        "true\nfalse\ntrue\ncounting\n60\ntrue\ntrue\n",
     );
 }

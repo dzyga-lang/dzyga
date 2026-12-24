@@ -1,67 +1,67 @@
 # Dzyga
 
-Язык программирования: элегантность Ruby, скорость Rust в горячем коде, акторы как в Erlang.
+A programming language with the elegance of Ruby, the speed of Rust in hot code and actors like in Erlang.
 
-Компилятор написан на Rust. Проект в самом начале: команда `dzyga` запускает через интерпретатор программы и проекты с классами, модулями, коллекциями, ошибками и тестами. Проверки типов до запуска, пакетов, акторов и машинного кода ещё нет.
+The compiler is written in Rust. The project is at the very beginning: the `dzyga` command uses an interpreter to run programs and projects with classes, modules, collections, errors and tests. There are no type checks before running, packages, actors or machine code yet.
 
-## Установка
+## Installation
 
 ```bash
 brew install dzyga-lang/tap/dzyga
 ```
 
-или через [mise](https://mise.jdx.dev):
+or with [mise](https://mise.jdx.dev):
 
 ```bash
 mise use -g github:dzyga-lang/dzyga
 ```
 
-Готовые сборки есть для macOS и Linux, на ARM и x86-64.
+Prebuilt binaries are available for macOS and Linux, on ARM and x86-64.
 
-## Сборка
+## Building
 
-Нужен Rust 1.96 или новее.
+You need Rust 1.96 or newer.
 
 ```bash
 cargo run -- --version
 cargo test
 ```
 
-## Запуск программы
+## Running a program
 
 ```bash
 cargo run -- run examples/hello.dzg
 ```
 
-Сама команда: `dzyga run файл.dzg аргументы`. Аргументы программа получает в `ARGS`. Код выхода 0, если программа дошла до конца, свой у `exit код`, 1 при ошибке в программе или `panic`, 2 при неверном вызове команды.
+The command itself: `dzyga run file.dzg args`. The program gets the arguments in `ARGS`. The exit code is 0 if the program reached the end, the one you give to `exit`, 1 on an error in the program or a `panic`, 2 if the command is called incorrectly.
 
-`dzyga run --watch файл.dzg аргументы` следит за файлами проекта и после каждой правки запускает программу заново. Если в правке ошибка, показывает её, а старая программа работает дальше. Остановить: Ctrl+C.
+`dzyga run --watch file.dzg args` watches the project files and runs the program again after every change. If the change has an error, it is shown and the old program keeps running. Stop: Ctrl+C.
 
-## Проект из нескольких файлов
+## A project with several files
 
 ```bash
 cargo run -- run examples/project/main.dzg
 ```
 
-Корень проекта это папка с файлом `Spinfile`, в нём пока может быть только версия языка: `dzyga "0.1"`. Команда ищет его от папки файла вверх. Все файлы `.dzg` из этой папки и вложенных видят функции, константы, классы и модули друг друга, подключать ничего не нужно.
+The project root is the directory with a `Spinfile`, which for now can only contain the language version: `dzyga "0.1"`. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
 
-Команды выполняются только из запущенного файла, в остальных могут быть объявления, константы и тесты. Без `Spinfile` файл работает сам по себе.
+Commands are executed only from the file you run, the others can contain declarations, constants and tests. Without a `Spinfile` a file works on its own.
 
-## Тесты в программе
+## Tests in a program
 
 ```bash
 cargo run -- test examples/tests.dzg
 ```
 
-`dzyga test файл.dzg` выполняет тесты из файла и печатает отчёт. `dzyga test` без файла выполняет тесты всего проекта, запускать можно из любой его папки. Код выхода 0, если все прошли, 1, если упал хотя бы один или в программе ошибка.
+`dzyga test file.dzg` runs the tests from the file and prints a report. `dzyga test` without a file runs the tests of the whole project and can be started from any of its directories. The exit code is 0 if all tests passed, 1 if at least one failed or the program has an error.
 
-## Консоль
+## Console
 
 ```bash
 cargo run -- console
 ```
 
-`dzyga console` читает код по строкам, сразу выполняет и показывает ответ:
+`dzyga console` reads code line by line, runs it at once and shows the answer:
 
 ```
 dzyga 1> def twice(x : Int) : Int
@@ -71,25 +71,25 @@ dzyga 2> twice(4)
 => 8
 ```
 
-`*` в приглашении значит, что ввод ещё не закончен. Ctrl+D отменяет такой ввод, а на пустом приглашении закрывает консоль. `exit` тоже её закрывает. Ctrl+C останавливает консоль целиком, и всё введённое пропадает.
+`*` in the prompt means that the input is not finished yet. Ctrl+D cancels such input, and on an empty prompt it closes the console. `exit` closes it too. Ctrl+C stops the console completely, and everything you entered is lost.
 
-Функцию, класс или константу можно объявить заново, новое объявление работает для следующих вводов. В папке проекта видны все его имена, а команды его файлов не выполняются.
+A function, class or constant can be declared again, the new declaration works for the following inputs. In a project directory all project names are visible, and the commands in its files are not executed.
 
-Стрелок и истории пока нет. С ними консоль работает через `rlwrap`, если он установлен: `rlwrap dzyga console`.
+There are no arrow keys or history yet. The console gets them with `rlwrap` if it is installed: `rlwrap dzyga console`.
 
-## Что где лежит
+## What is where
 
-- `crates/dzyga`: команда `dzyga`
-- `crates/dzyga-syntax`: разбор текста программ: лексер и парсер этапа 1а
-- `crates/dzyga-ir`: промежуточный код (IR), проверка имён и аргументов
-- `crates/dzyga-interp`: интерпретатор, выполняет IR
-- `examples`: программы на Dzyga с ожидаемым выводом
-- `release`: упаковка архивов и формула Homebrew
+- `crates/dzyga`: the `dzyga` command
+- `crates/dzyga-syntax`: parsing of program text: the lexer and parser of stage 1a
+- `crates/dzyga-ir`: intermediate code (IR), checks of names and arguments
+- `crates/dzyga-interp`: the interpreter, runs the IR
+- `examples`: programs in Dzyga with their expected output
+- `release`: packing of the archives and the Homebrew formula
 
-## Новая версия
+## New version
 
-Поднять `version` в `Cargo.toml`, выполнить `cargo check`, чтобы обновился `Cargo.lock`, и отправить тег `v` с тем же номером. Остальное делает `.github/workflows/release.yml`.
+Raise `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and push a `v` tag with the same number. `.github/workflows/release.yml` does the rest.
 
-## Лицензия
+## License
 
-[MIT](LICENSE-MIT) или [Apache 2.0](LICENSE-APACHE) на выбор.
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your choice.

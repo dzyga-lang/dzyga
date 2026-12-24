@@ -24,34 +24,34 @@ use crate::steps::{
 use crate::table::Kind;
 use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
 
-/// Сколько вызовов может быть друг в друге.
+/// How many calls can be inside each other.
 const MAX_CALLS: usize = 10_000;
 
-/// То, что программа получает снаружи и куда пишет.
+/// What the program gets from outside and where it writes.
 pub struct Env<'a> {
-    /// Файлы программы: по ним `dbg` называет место и выражение.
+    /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
-    /// Аргументы программы: `ARGS`.
+    /// The arguments of the program: `ARGS`.
     pub args: Vec<String>,
-    /// Ввод для `gets`.
+    /// The input for `gets`.
     pub input: &'a mut dyn Read,
     pub out: &'a mut dyn Write,
-    /// Поток ошибок для `dbg`.
+    /// The error stream for `dbg`.
     pub errors: &'a mut dyn Write,
 }
 
-/// Почему программа остановилась раньше конца.
+/// Why the program stopped before the end.
 #[derive(Debug)]
 pub enum Stop {
     Panic(Error),
-    /// Ошибка программы, которую никто не поймал. Место это её первый `raise`.
+    /// An error of the program that nobody caught. The place is its first `raise`.
     Raised(Error),
-    /// `exit` с этим кодом. Место это сам вызов `exit`.
+    /// `exit` with this code. The place is the `exit` call itself.
     Exit {
         code: u8,
         span: Span,
     },
-    /// Не получилось записать вывод.
+    /// Could not write the output.
     Output(io::Error),
 }
 
@@ -61,11 +61,11 @@ impl From<io::Error> for Stop {
     }
 }
 
-/// То, что передали в вызов как блок.
+/// What was passed to the call as a block.
 #[derive(Clone)]
 pub struct Passed {
     code: PassedCode,
-    /// Результат заменяем на `nil`: так написано в типе у того, кто передал.
+    /// The result is replaced with `nil`: the type of the one who passed it says so.
     discard: bool,
 }
 
@@ -73,7 +73,8 @@ pub struct Passed {
 enum PassedCode {
     Block {
         func: FuncId,
-        /// Номер вызова в стеке, внутри которого блок написан. Блок не живёт дольше него.
+        /// The number of the call on the stack that the block is written in. The block does not
+        /// outlive it.
         home: usize,
     },
     Lambda(Rc<Lambda>),
@@ -87,38 +88,38 @@ impl Passed {
         }
     }
 
-    /// Как назвать в тексте `panic`, в родительном падеже.
+    /// What to call it in the `panic` text.
     fn what(&self) -> &'static str {
         match self.code {
-            PassedCode::Block { .. } => "блока",
-            PassedCode::Lambda(_) => "лямбды",
+            PassedCode::Block { .. } => "the block",
+            PassedCode::Lambda(_) => "the lambda",
         }
     }
 }
 
-/// Вызов функции, блока или лямбды, который сейчас выполняется.
+/// A call of a function, a block or a lambda that is running now.
 pub struct Frame {
-    /// Есть у служебного вызова: его ведёт интерпретатор, своего кода у него нет.
-    /// Результат каждого шага приходит в первую переменную.
+    /// Present for a service call: the interpreter drives it, it has no code of its own.
+    /// The result of each step comes to the first variable.
     steps: Option<Box<Steps>>,
     func: FuncId,
     vars: Vec<Value>,
     block: BlockId,
-    /// Следующая инструкция блока.
+    /// The next instruction of the block.
     next: usize,
-    /// Куда вызвавшая функция запишет результат.
+    /// Where the calling function will write the result.
     target: VarId,
-    /// Блок языка, который передали в этот вызов.
+    /// The language block that was passed to this call.
     passed: Option<Passed>,
-    /// У тела блока языка: номер вызова, внутри которого блок написан.
+    /// For the body of a language block: the number of the call that the block is written in.
     home: Option<usize>,
-    /// Вместо результата вызвавшая функция получит `nil`.
+    /// The calling function gets `nil` instead of the result.
     discard: bool,
-    /// Коллекции, которые этот вызов сейчас обходит.
+    /// The collections that this call is iterating now.
     walks: Vec<Walk>,
-    /// Выходы, которые ждут конца своего `finally`. Последний ждёт самый внутренний.
+    /// The exits that wait for the end of their `finally`. The last one waits for the innermost.
     waiting: Vec<Exit>,
-    /// Есть у вызова выражения `lazy` и функции константы: то, что он считает.
+    /// Present for a call of a `lazy` expression and of a constant's function: what it computes.
     pending: Option<Box<Pending>>,
 }
 
@@ -168,7 +169,7 @@ impl Frame {
         }
     }
 
-    /// Вызов лямбды. Число аргументов уже проверили.
+    /// A call of a lambda. The number of arguments is already checked.
     fn lambda(
         program: &Program,
         lambda: &Lambda,
@@ -184,7 +185,7 @@ impl Frame {
         Ok(Self::new(program, lambda.func, vars, target))
     }
 
-    /// Что получит вызвавшая функция.
+    /// What the calling function will get.
     fn result(&self, value: VarId) -> Value {
         if self.discard {
             Value::Nil
@@ -193,10 +194,11 @@ impl Frame {
         }
     }
 
-    /// Ищет от внутренней области к внешней ту, которая перехватит этот выход, и переходит в неё.
-    /// Если такой нет, отдаёт выход для вызова ниже: из `finally` он мог смениться.
+    /// Looks from the inner region to the outer one for a region that catches this exit, and goes
+    /// into it.
+    /// If there is none, gives the exit for the call below: it could have changed in `finally`.
     fn catch(&mut self, program: &Program, mut exit: Exit) -> Option<Exit> {
-        // У служебного вызова своего кода нет, а значит, и областей.
+        // A service call has no code of its own, so it has no regions either.
         if let Some(steps) = &self.steps {
             return Some(match &**steps {
                 Steps::Assert(failed) => broken_assert(program, failed, &exit),
@@ -224,7 +226,7 @@ impl Frame {
                     return None;
                 }
                 (RegionKind::Bang, Exit::Raise(Value::Error(error))) => {
-                    // В области только сам вызов, он сейчас и выполняется.
+                    // The region has only the call itself, and it is running now.
                     let span = function.blocks[self.block].instrs[self.next - 1].span;
                     let message = format!("panic: {}", error.title(program));
                     exit = Exit::Panic(Error { span, message });
@@ -238,7 +240,7 @@ impl Frame {
                 }
                 (RegionKind::FinallyBody, new) => {
                     let old = self.waiting.pop();
-                    let old = old.expect("в `finally` входят только с выходом");
+                    let old = old.expect("`finally` is entered only with an exit");
                     exit = match (&old, &new) {
                         (Exit::Panic(_), _) | (_, Exit::Resume) => old,
                         (Exit::Quit { .. }, Exit::Panic(_) | Exit::Quit { .. }) => new,
@@ -261,7 +263,7 @@ impl Frame {
     }
 }
 
-/// Выполняет программу. Вывод сбрасывает перед выходом, в том числе при `panic` и `exit`.
+/// Runs the program. Flushes the output before leaving, also on `panic` and `exit`.
 pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
     let mut input = Input::new(env.input);
     let mut output = Output {
@@ -281,14 +283,14 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
     )
     .map(|_| ());
     let flushed = output.out.flush();
-    // О `panic` и ошибке сказать важнее, а `exit 0` не должен скрыть, что вывод пропал.
+    // `panic` and an error are more important, and `exit 0` must not hide that the output is lost.
     if matches!(result, Ok(()) | Err(Stop::Exit { .. })) {
         flushed?;
     }
     result
 }
 
-/// Значения констант до запуска: есть только `ARGS`.
+/// The values of constants before the start: there is only `ARGS`.
 pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> {
     let mut constants = vec![None; program.constants.len()];
     let args = args.into_iter().map(|arg| Value::Str(arg.into()));
@@ -296,7 +298,7 @@ pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> 
     constants
 }
 
-/// Выполняет функцию с этими аргументами и всё, что она вызовет. Даёт её результат.
+/// Runs the function with these arguments and everything it calls. Gives its result.
 pub fn execute(
     program: &Program,
     func: FuncId,
@@ -305,7 +307,7 @@ pub fn execute(
     input: &mut Input,
     output: &mut Output,
 ) -> Result<Value, Stop> {
-    // Свой стек вместо стека Rust: глубокая рекурсия не роняет процесс.
+    // Our own stack instead of the Rust stack: deep recursion does not crash the process.
     let mut frames = vec![Frame::new(program, func, args, 0)];
     loop {
         let top = frames.len() - 1;
@@ -322,7 +324,9 @@ pub fn execute(
                 }
                 Ok(Step::Done(value)) => {
                     frames.pop();
-                    let caller = frames.last_mut().expect("служебный вызов не первый");
+                    let caller = frames
+                        .last_mut()
+                        .expect("a service call is not the first one");
                     caller.vars[target] = value;
                 }
                 Ok(Step::Fail(error)) => {
@@ -353,7 +357,7 @@ pub fn execute(
                     };
                     if let Some(pending) = pending {
                         pending.store(value);
-                        // Значение уже есть: повторяем то же чтение.
+                        // The value is already there: repeat the same read.
                         caller.next -= 1;
                     } else {
                         caller.vars[target] = value;
@@ -367,8 +371,8 @@ pub fn execute(
                 End::Resume => leave(program, &mut frames, Exit::Resume)?,
                 End::Break(value) => {
                     let value = frame.vars[*value].clone();
-                    let home = frame.home.expect("`break` бывает только в блоке");
-                    // Сразу над местом, где написан блок, стоит вызов, которому его передали.
+                    let home = frame.home.expect("`break` is only in a block");
+                    // Right above the call where the block is written is the call it was passed to.
                     let last = home + 1;
                     leave(program, &mut frames, Exit::Result { last, value })?;
                 }
@@ -443,7 +447,7 @@ pub fn execute(
                 Some(class) => {
                     let name = &program.constants[*id].name;
                     Err(format!(
-                        "в константу `{name}` нельзя положить объект класса `{class}`"
+                        "constant `{name}` cannot hold an object of class `{class}`"
                     ))
                 }
             },
@@ -468,7 +472,7 @@ pub fn execute(
             InstrKind::Join(arrays) => spread::join(vars, arrays),
             InstrKind::CheckWith(value) => match vars[*value].inner() {
                 Value::Struct(_) => {
-                    Err("в `with` не бывает `*`, пиши поля: `имя: значение`".into())
+                    Err("`with` cannot have `*`, write the fields: `name: value`".into())
                 }
                 _ => Ok(Value::Nil),
             },
@@ -522,7 +526,7 @@ pub fn execute(
             }
             InstrKind::Data { value, index } => match &vars[*value] {
                 Value::Variant(variant) => variant.data[*index].copy(),
-                _ => unreachable!("это вариант: ветка уже проверила"),
+                _ => unreachable!("this is a variant: the branch has already checked it"),
             },
             InstrKind::NoBranch { def, values } => Err(branches::no_branch(
                 program,
@@ -532,7 +536,7 @@ pub fn execute(
             InstrKind::New(class) => {
                 let object = Rc::new(Object::new(program, *class));
                 Ok(match program.classes[*class].kind {
-                    // Пока `new` не закончился, структуру меняют на месте, в том числе сеттеры.
+                    // Until `new` has finished, the struct is changed in place, also by setters.
                     ClassKind::Struct => Value::Struct(object).at(None),
                     ClassKind::Error => Raised::draft(object),
                     ClassKind::Class => Value::Object(object),
@@ -547,7 +551,8 @@ pub fn execute(
                         let class = &program.classes[object.class];
                         let (name, class) = (&class.fields[field].name, &class.name);
                         Err(format!(
-                            "после `{class}.new` у поля `{name}` нет значения: сеттер его не записал"
+                            "field `{name}` has no value after `{class}.new`: the setter did not \
+                             write it"
                         ))
                     }
                 }
@@ -607,7 +612,7 @@ pub fn execute(
                 (Value::Nil, Some(object)) if keeps_nil(program, &vars[*object], name) => {
                     Ok(Value::Nil)
                 }
-                (Value::Nil, _) => Err(format!("`{name}` вместо значения получил `nil`")),
+                (Value::Nil, _) => Err(format!("`{name}` got `nil` instead of a value")),
                 (value, _) => Ok(value.clone()),
             },
             InstrKind::Puts(text) => {
@@ -619,7 +624,8 @@ pub fn execute(
                 Ok(Value::Nil)
             }
             InstrKind::Gets => {
-                // Иначе вопрос появился бы после ответа. На каждой строке сбрасывать дорого.
+                // Otherwise the question would appear after the answer. Flushing on every line is
+                // expensive.
                 if input.may_wait() {
                     output.out.flush()?;
                 }
@@ -632,7 +638,7 @@ pub fn execute(
                 Value::Error(error) => Ok(Value::Error(error.clone())),
                 other => {
                     let ty = other.type_name();
-                    Err(format!("после `raise` нужна ошибка, а это `{ty}`"))
+                    Err(format!("expected an error after `raise`, found `{ty}`"))
                 }
             },
             InstrKind::Assert { value, .. } if vars[*value].truth() => Ok(Value::Nil),
@@ -642,7 +648,7 @@ pub fn execute(
                     None => (None, vec![*value]),
                 };
                 let failed = Failed::new(instr.span, op, frame.all(&values));
-                // Место для него есть всегда: иначе вместо `assert` сказали бы о рекурсии.
+                // There is always room for it: otherwise we would report recursion, not `assert`.
                 frames.push(Frame::steps(Steps::Assert(failed)));
                 continue;
             }
@@ -656,7 +662,7 @@ pub fn execute(
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
             InstrKind::Exit(code) => match vars[*code].inner() {
                 Value::Int(code) => {
-                    // Система хранит только младшие 8 бит.
+                    // The system keeps only the lower 8 bits.
                     let exit = Exit::Quit {
                         code: *code as u8,
                         span: instr.span,
@@ -666,10 +672,12 @@ pub fn execute(
                 }
                 other => {
                     let ty = other.type_name();
-                    Err(format!("код в `exit` это `Int`, а здесь `{ty}`"))
+                    Err(format!(
+                        "expected `Int` as the code in `exit`, found `{ty}`"
+                    ))
                 }
             },
-            InstrKind::Place(_) => unreachable!("внутри `Place` обычное чтение"),
+            InstrKind::Place(_) => unreachable!("inside `Place` there is an ordinary read"),
             InstrKind::Same(left, right) => {
                 let same = equal::same(&vars[*left], &vars[*right]);
                 Ok(Value::Bool(same))
@@ -732,43 +740,43 @@ pub fn execute(
     }
 }
 
-/// Выход, который прерывает вызовы или проходит через `finally`.
+/// An exit that interrupts calls or goes through `finally`.
 enum Exit {
-    /// Переход в блок того же вызова.
+    /// A jump to a block of the same call.
     Jump(BlockId),
-    /// Конец тела `finally`: дальше идёт выход, который ждал.
+    /// The end of the `finally` body: the exit that was waiting goes on.
     Resume,
-    /// `break` и `return` из блока языка, `return` через `finally`: `value` становится
-    /// результатом вызова с номером `last`, он прерывается последним.
+    /// `break` and `return` from a language block, `return` through `finally`: `value` becomes
+    /// the result of the call with the number `last`, which is interrupted last.
     Result {
         last: usize,
         value: Value,
     },
-    /// Ошибка программы.
+    /// An error of the program.
     Raise(Value),
     Panic(Error),
-    /// `exit` с этим кодом.
+    /// `exit` with this code.
     Quit {
         code: u8,
         span: Span,
     },
 }
 
-/// Код программы прервал показ значений: проверка всё равно не прошла.
+/// Program code interrupted showing the values: the check has failed anyway.
 fn broken_assert(program: &Program, failed: &Failed, exit: &Exit) -> Exit {
     let reason = match exit {
         Exit::Panic(error) => error.message.clone(),
-        Exit::Quit { code, .. } => format!("сработал `exit {code}`"),
+        Exit::Quit { code, .. } => format!("`exit {code}` was called"),
         Exit::Raise(Value::Error(error)) => error.title(program),
         Exit::Raise(_) | Exit::Result { .. } | Exit::Jump(_) | Exit::Resume => {
-            unreachable!("из своего вызова выходят только `panic`, `exit` и ошибка")
+            unreachable!("only `panic`, `exit` and an error leave their own call")
         }
     };
     Exit::Panic(failed.broken(&reason))
 }
 
-/// Снимает вызовы по одному, пока выход не дойдёт до места или его не перехватит область.
-/// После этого программа идёт дальше с верхнего вызова. `Err` это конец программы.
+/// Removes calls one by one until the exit reaches its place or a region catches it.
+/// After that the program goes on from the top call. `Err` is the end of the program.
 fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(), Stop> {
     while let Some(frame) = frames.last_mut() {
         let Some(further) = frame.catch(program, exit) else {
@@ -781,13 +789,13 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
             (further, _) => further,
         };
         let (target, discard) = (frame.target, frame.discard);
-        // Вместе с вызовом заканчиваются его обходы, поиск ключа и вычисление `lazy`.
+        // The call's iterations, key lookup and `lazy` computation end together with it.
         frames.pop();
         if let Exit::Result { last, value } = &exit
             && *last == frames.len()
         {
             let caller = frames.last_mut();
-            let caller = caller.expect("блок написан внутри вызова, который кто-то вызвал");
+            let caller = caller.expect("the block is written inside a call that somebody called");
             caller.vars[target] = if discard { Value::Nil } else { value.clone() };
             return Ok(());
         }
@@ -796,16 +804,16 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
         Exit::Panic(error) => Stop::Panic(error),
         Exit::Quit { code, span } => Stop::Exit { code, span },
         Exit::Raise(Value::Error(error)) => Stop::Raised(Error {
-            span: error.place.expect("место записал `raise`"),
+            span: error.place.expect("`raise` has recorded the place"),
             message: error.title(program),
         }),
-        Exit::Raise(_) => unreachable!("бросают только ошибку: `Raised` уже проверил"),
-        Exit::Result { .. } => unreachable!("вызов, который прерывают, есть в стеке"),
-        Exit::Jump(_) | Exit::Resume => unreachable!("они не выходят из своего вызова"),
+        Exit::Raise(_) => unreachable!("only an error is raised: `Raised` has already checked"),
+        Exit::Result { .. } => unreachable!("the call being interrupted is on the stack"),
+        Exit::Jump(_) | Exit::Resume => unreachable!("they do not leave their own call"),
     })
 }
 
-/// Вызов, который даст значение константе, или текст `panic`.
+/// The call that will give the constant a value, or a `panic` text.
 #[cold]
 fn start_constant(
     program: &Program,
@@ -824,7 +832,7 @@ fn start_constant(
     lazy::start_constant(program, sources, id, span, computing)
 }
 
-/// Само чтение и нужно ли от него место, а не значение.
+/// The read itself and whether it needs a place and not a value.
 fn as_read(kind: &InstrKind) -> (&InstrKind, bool) {
     match kind {
         InstrKind::Place(read) => (read, true),
@@ -832,7 +840,7 @@ fn as_read(kind: &InstrKind) -> (&InstrKind, bool) {
     }
 }
 
-/// То, что прочитали: копия для нового места или само место.
+/// What was read: a copy for a new place or the place itself.
 pub fn read(value: Value, place: bool, lock: Option<Lock>) -> ops::Outcome {
     if place {
         Ok(value.at(lock))
@@ -841,7 +849,7 @@ pub fn read(value: Value, place: bool, lock: Option<Lock>) -> ops::Outcome {
     }
 }
 
-/// Инструкции, которым может понадобиться код программы.
+/// The instructions that may need program code.
 fn call(
     program: &Program,
     frames: &[Frame],
@@ -866,7 +874,7 @@ fn call(
         InstrKind::NewSet(items) => new_set(program, frame.all(items)),
         InstrKind::SetFrom(array) => match &frame.vars[*array] {
             Value::Array(array) => new_set(program, array.items.take()),
-            _ => unreachable!("элементы для `Set` уже собраны в массив"),
+            _ => unreachable!("the elements for `Set` are already collected into an array"),
         },
         InstrKind::Binary {
             op,
@@ -923,11 +931,11 @@ fn call(
             method.call(program)
         }
         InstrKind::Spread(spread) => spread_call(program, frames, spread),
-        _ => unreachable!("остальные инструкции выполняет `execute`"),
+        _ => unreachable!("the other instructions are run by `execute`"),
     }
 }
 
-/// `block.call(...)`: блок, переданный функции на `level` блоков языка выше.
+/// `block.call(...)`: the block passed to the function `level` language blocks above.
 fn call_block(
     program: &Program,
     frames: &[Frame],
@@ -937,7 +945,7 @@ fn call_block(
 ) -> Result<Frame, String> {
     let owner = home(frames, frames.len() - 1, level);
     let passed = frames[owner].passed.as_ref();
-    let passed = passed.expect("блок передали: это проверено");
+    let passed = passed.expect("the block was passed: this is checked");
     if let Err(reason) = check_count(program, passed.func(), passed.what(), args.len()) {
         return Err(reason + &unpack_hint(program, passed, &args));
     }
@@ -953,7 +961,7 @@ fn call_block(
     Ok(called)
 }
 
-/// Вызов, где есть `*items`.
+/// A call that has `*items`.
 fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<Called, String> {
     let top = frames.len() - 1;
     let frame = &frames[top];
@@ -1001,35 +1009,35 @@ fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<C
     }
 }
 
-/// Вызов метода, где всё уже вычислено.
+/// A method call where everything is already computed.
 pub struct MethodCall<'a> {
     pub receiver: &'a Value,
-    /// Без `!`.
+    /// Without `!`.
     pub name: &'a str,
-    /// Стоит ли после имени `!`.
+    /// Whether there is `!` after the name.
     pub bang: bool,
     pub args: Vec<Value>,
     pub written: &'a Written,
     pub block: Option<Passed>,
-    /// Класс, в тексте которого написан вызов.
+    /// The class whose text contains the call.
     pub class: Option<ClassId>,
 }
 
-/// Инструкция либо сразу даёт результат, либо надо выполнить код программы.
+/// An instruction either gives a result at once or needs to run program code.
 pub enum Called {
     Value(Value),
-    /// Куда записать результат, решает тот, кто вызвал.
+    /// The caller decides where to write the result.
     Frame(Box<Frame>),
 }
 
-/// Что служебному вызову делать дальше.
+/// What the service call should do next.
 pub enum Step {
-    /// Выполнить этот вызов и вернуться.
+    /// Run this call and come back.
     Call(Box<Frame>),
-    /// Выполнить этот вызов вместо себя.
+    /// Run this call instead of itself.
     Last(Box<Frame>),
     Done(Value),
-    /// Остановить программу: это бывает только у `assert`.
+    /// Stop the program: only `assert` does this.
     Fail(Error),
 }
 
@@ -1045,12 +1053,12 @@ impl MethodCall<'_> {
         }
         if let (Value::Lambda(lambda), "call") = (receiver, name) {
             if !self.written.labels.is_empty() {
-                return Err("у `call` нет именованных аргументов".into());
+                return Err("`call` cannot have named arguments".into());
             }
             if self.block.is_some() {
                 return Err(no_block(name));
             }
-            check_count(program, lambda.func, "лямбды", self.args.len())?;
+            check_count(program, lambda.func, "the lambda", self.args.len())?;
             let called = Frame::lambda(program, lambda, self.args, self.written, 0)?;
             return Ok(Called::Frame(Box::new(called)));
         }
@@ -1093,7 +1101,7 @@ impl MethodCall<'_> {
         Ok(Called::Value(value))
     }
 
-    /// `bang` это что `!` может сделать у найденного метода или поля.
+    /// `bang` is what `!` can do for the method or field that was found.
     pub fn check_bang(&self, bang: Bang) -> Result<(), String> {
         if self.bang {
             bang.check(self.name)?;
@@ -1111,7 +1119,7 @@ impl MethodCall<'_> {
         hash::hash(program, self.receiver)
     }
 
-    /// У метода нет ни аргументов, ни блока.
+    /// The method has neither arguments nor a block.
     fn check_empty(&self) -> Result<(), String> {
         if !self.args.is_empty() {
             return Err(no_args(self.name));
@@ -1123,7 +1131,7 @@ impl MethodCall<'_> {
     }
 }
 
-/// Меняет ли что-то `!` у встроенного метода. О методе, которого нет, скажет сам вызов.
+/// Whether `!` changes anything for a built-in method. The call itself reports a missing method.
 fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
     if let (Value::Lambda(_), "call") = (receiver, name) {
         return Err(Bang::after_call("f.call(...)"));
@@ -1140,31 +1148,31 @@ fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
     if known { bang.check(name) } else { Ok(()) }
 }
 
-/// Может ли метод объекта, который вызвали как `written`, вернуть `nil` и с `!`.
+/// Whether a method of an object, called as `written`, can return `nil` even with `!`.
 fn keeps_nil(program: &Program, receiver: &Value, written: &str) -> bool {
     let Some(object) = receiver.object() else {
         return false;
     };
     let name = written
         .strip_suffix('!')
-        .expect("здесь только вызовы с `!`");
+        .expect("only calls with `!` are here");
     let method = program.classes[object.class].method(name);
     method.is_some_and(|method| method.bang.keeps_nil())
 }
 
 fn no_args(name: &str) -> String {
-    format!("у метода `{name}` нет аргументов")
+    format!("method `{name}` takes no arguments")
 }
 
 pub fn needs_block(name: &str) -> String {
-    format!("методу `{name}` нужен блок")
+    format!("method `{name}` needs a block")
 }
 
 pub fn no_block(name: &str) -> String {
-    format!("метод `{name}` блок не принимает")
+    format!("method `{name}` does not take a block")
 }
 
-/// Блок или лямбда, которую передают из вызова `top`.
+/// The block or the lambda that is passed from the call `top`.
 fn passed(frames: &[Frame], top: usize, block: &BlockSource) -> Result<Passed, String> {
     match block {
         BlockSource::Code(func) => {
@@ -1180,20 +1188,21 @@ fn passed(frames: &[Frame], top: usize, block: &BlockSource) -> Result<Passed, S
             }),
             other => {
                 let ty = other.type_name();
-                Err(format!("после `&` нужна лямбда, а это `{ty}`"))
+                Err(format!("expected a lambda after `&`, found `{ty}`"))
             }
         },
-        // Место, где написан блок, не меняется, поэтому `break` прервёт первую функцию.
+        // The place where the block is written does not change, so `break` interrupts the first
+        // function.
         BlockSource::Own { level, discard } => {
             let own = frames[home(frames, top, *level)].passed.clone();
-            let mut own = own.expect("блок передали: это проверено");
+            let mut own = own.expect("the block was passed: this is checked");
             own.discard |= discard;
             Ok(own)
         }
     }
 }
 
-/// Подходит ли блок функции `func` по числу параметров.
+/// Whether the block fits the function `func` by the number of parameters.
 pub fn accept(
     program: &Program,
     func: FuncId,
@@ -1205,28 +1214,26 @@ pub fn accept(
         if need != given {
             let (what, name) = (block.what(), &function.name);
             let need = match need {
-                0 => "не должно быть параметров".into(),
-                1 => "должен быть один параметр".into(),
-                _ => format!("должно быть параметров {need}"),
+                0 => "must have no parameters".into(),
+                1 => "must have one parameter".into(),
+                _ => format!("must have parameters: {need}"),
             };
-            return Err(format!("у {what} для `{name}` {need}, а здесь {given}"));
+            return Err(format!("{what} for `{name}` {need}, got: {given}"));
         }
     }
     Ok(block)
 }
 
-/// Проверяет число аргументов в вызове блока или лямбды.
+/// Checks the number of arguments in a call of a block or a lambda.
 fn check_count(program: &Program, func: FuncId, what: &str, given: usize) -> Result<(), String> {
     let need = program.functions[func].params;
     if need == given {
         return Ok(());
     }
-    Err(format!(
-        "у {what} параметров {need}, а передали аргументов {given}"
-    ))
+    Err(format!("{what} expects arguments: {need}, got: {given}"))
 }
 
-/// Совет, когда в блок пришёл один кортеж, а параметров столько, сколько в нём частей.
+/// The advice when a block got one tuple and has as many parameters as the tuple has parts.
 fn unpack_hint(program: &Program, passed: &Passed, args: &[Value]) -> String {
     let function = &program.functions[passed.func()];
     match (&passed.code, args) {
@@ -1237,19 +1244,22 @@ fn unpack_hint(program: &Program, passed: &Passed, args: &[Value]) -> String {
             let names: Vec<&str> = params
                 .map(|var| var.name.as_deref().unwrap_or("_"))
                 .collect();
-            format!(". Кортеж разбирают в скобках: `|({})|`", names.join(", "))
+            format!(
+                ". Unpack a tuple in parentheses: `|({})|`",
+                names.join(", ")
+            )
         }
         _ => String::new(),
     }
 }
 
-/// Совет для блока, который получит элементы этой коллекции. Есть ли там кортежи, судим по
-/// первому.
+/// The advice for a block that gets the elements of this collection. The first element tells
+/// whether there are tuples in it.
 fn items_hint(program: &Program, passed: &Passed, items: &Value) -> String {
     let first = match items {
         Value::Array(array) => array.items.borrow().first().cloned(),
         Value::Set(table) => table.sample(),
-        Value::Hash(_) => return ". `Hash` даёт ключ и значение: `|key, value|`".into(),
+        Value::Hash(_) => return ". `Hash` gives a key and a value: `|key, value|`".into(),
         _ => None,
     };
     first.map_or(String::new(), |first| {
@@ -1262,7 +1272,7 @@ fn new_set(program: &Program, items: Vec<Value>) -> Result<Called, String> {
     keys::build(program, Kind::Set, pairs.collect())
 }
 
-/// Готовая функция для метода коллекции с блоком.
+/// The built-in function for a collection method with a block.
 fn block_function(receiver: &Value, name: &str) -> Option<FuncId> {
     match (receiver, name) {
         (Value::Array(_) | Value::Set(_) | Value::Range(_), "each") => Some(Program::EACH),
@@ -1273,30 +1283,32 @@ fn block_function(receiver: &Value, name: &str) -> Option<FuncId> {
     }
 }
 
-/// Номер вызова на `level` блоков языка выше.
+/// The number of the call `level` language blocks above.
 fn home(frames: &[Frame], from: usize, level: usize) -> usize {
     (0..level).fold(from, |frame, _| {
-        frames[frame].home.expect("над блоком языка есть функция")
+        frames[frame]
+            .home
+            .expect("there is a function above a language block")
     })
 }
 
-/// Начинает вызов. Если он не помещается, это `panic`.
+/// Starts a call. If there is no room for it, this is a `panic`.
 fn push(program: &Program, frames: &mut Vec<Frame>, called: Frame) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
-        let exit = panic(program, frames, "слишком глубокая рекурсия".into());
+        let exit = panic(program, frames, "recursion is too deep".into());
         return leave(program, frames, exit);
     }
     frames.push(called);
     Ok(())
 }
 
-/// Место это инструкция, которая сейчас выполняется. У готовых функций места в файле нет,
-/// поэтому для них берём место вызова. У служебных вызовов тоже.
+/// The place is the instruction that is running now. Built-in functions have no place in a file,
+/// so for them we take the place of the call. The same for service calls.
 fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
     let mut frames = frames.iter().rev();
     let frame = frames
         .find(|frame| frame.steps.is_none() && !Program::is_builtin(frame.func))
-        .expect("первый вызов это код из файла");
+        .expect("the first call is code from a file");
     let block = &program.functions[frame.func].blocks[frame.block];
     let span = block.instrs[frame.next - 1].span;
     let message = format!("panic: {reason}");

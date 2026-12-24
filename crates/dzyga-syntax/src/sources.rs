@@ -1,7 +1,7 @@
 use crate::Span;
 
-/// Тексты всех файлов программы. Они стоят на одной линейке друг за другом, и `Span` это место
-/// на ней, а не в файле.
+/// The texts of all files of the program. They stand on one ruler one after another, and `Span`
+/// is a place on it, not in a file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     files: Vec<SourceFile>,
@@ -9,22 +9,22 @@ pub struct Sources {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceFile {
-    /// Имя, которое показываем человеку.
+    /// The name that we show to a person.
     pub name: String,
     pub text: String,
-    /// Где файл начинается на линейке.
+    /// Where the file starts on the ruler.
     pub start: usize,
 }
 
 impl Sources {
-    /// Один файл, он стоит с нуля.
+    /// One file, it starts at zero.
     pub fn one(name: impl Into<String>, text: impl Into<String>) -> Self {
         let mut sources = Self::default();
         sources.add(name, text);
         sources
     }
 
-    /// Ставит файл после остальных.
+    /// Puts a file after the others.
     pub fn add(&mut self, name: impl Into<String>, text: impl Into<String>) {
         let start = self.next_start();
         self.files.push(SourceFile {
@@ -34,9 +34,9 @@ impl Sources {
         });
     }
 
-    /// Где начнётся следующий файл.
+    /// Where the next file will start.
     pub fn next_start(&self) -> usize {
-        // Лишний байт отделяет конец одного файла от начала следующего.
+        // An extra byte separates the end of one file from the start of the next.
         let last = self.files.last();
         last.map_or(0, |last| last.start + last.text.len() + 1)
     }
@@ -45,13 +45,14 @@ impl Sources {
         &self.files
     }
 
-    /// Файл, в котором стоит это место.
+    /// The file that contains this place.
     pub fn file(&self, at: usize) -> &SourceFile {
         let after = self.files.partition_point(|file| file.start <= at);
         &self.files[after - 1]
     }
 
-    /// Строка и столбец этого места в его файле, с единицы. Столбец считаем в символах.
+    /// The line and column of this place in its file, from one. The column is counted in
+    /// characters.
     pub fn line_col(&self, at: usize) -> (usize, usize) {
         let file = self.file(at);
         let before = &file.text[..at - file.start];
@@ -60,7 +61,7 @@ impl Sources {
         (line, before[line_start..].chars().count() + 1)
     }
 
-    /// Код, который стоит на этом месте.
+    /// The code that stands at this place.
     pub fn text(&self, span: Span) -> &str {
         let file = self.file(span.start);
         &file.text[span.start - file.start..span.end - file.start]

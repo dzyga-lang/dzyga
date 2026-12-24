@@ -11,14 +11,14 @@ use crate::ops;
 use crate::range::Range;
 use crate::table::Table;
 
-/// Сколько коллекций, объектов, структур, ошибок, вариантов и кортежей можно вложить друг в друга при
-/// выводе, сравнении, копировании и вычислении `hash`.
-/// Предел нужен и для массива, который лежит сам в себе.
+/// How many collections, objects, structs, errors, variants and tuples can be nested in each other
+/// when printing, comparing, copying and computing `hash`.
+/// An array that contains itself needs the limit too.
 pub const MAX_NESTING: usize = 500;
 
-pub const DEEP_STRUCTS: &str = "слишком глубокая вложенность структур";
+pub const DEEP_STRUCTS: &str = "structs nested too deep";
 
-const NOT_A_VALUE: &str = "ячейку программа не видит";
+const NOT_A_VALUE: &str = "the program does not see a cell";
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -31,23 +31,23 @@ pub enum Value {
     Array(Rc<Array>),
     Hash(Rc<Table>),
     Set(Rc<Table>),
-    /// За `Rc`, чтобы остальные значения не стали больше.
+    /// Behind `Rc`, so that the other values do not get bigger.
     Range(Rc<Range>),
     Lambda(Rc<Lambda>),
     Object(Rc<Object>),
-    /// У каждой переменной, поля и элемента массива свой `Rc`, общим он бывает только у места
-    /// и `Place`. Клон значения структуру не копирует, для этого есть `copy`.
+    /// Every variable, field and array element has its own `Rc`, only a place and `Place`
+    /// can share it. Cloning the value does not copy the struct, `copy` is for that.
     Struct(Rc<Object>),
-    /// Менять её нельзя, а структуры из неё достают копией, поэтому она бывает общей.
+    /// It cannot be changed, and structs are taken out of it as copies, so it can be shared.
     Error(Rc<Raised>),
-    /// Вариант `enum`. Менять его нельзя, поэтому он бывает общим.
+    /// A variant of an `enum`. It cannot be changed, so it can be shared.
     Variant(Rc<Variant>),
-    /// Менять его нельзя, а структуры из него достают копией, поэтому он тоже бывает общим.
+    /// It cannot be changed, and structs are taken out of it as copies, so it can be shared too.
     Tuple(Rc<Tuple>),
-    /// Структура, массив или `Hash` перед точкой, `[ ]` или `<<` и `self` структуры. Тоже не доходит
-    /// до программы.
+    /// A struct, an array or `Hash` before a dot, `[ ]` or `<<`, and `self` of a struct. It does
+    /// not reach the program either.
     Place(Rc<Place>),
-    /// Переменная, которую видит лямбда. Лежит только в переменных IR, до программы не доходит.
+    /// A variable that a lambda sees. Stored only in IR variables, does not reach the program.
     Cell(Rc<Cell>),
 }
 
@@ -63,17 +63,17 @@ impl Value {
             Self::Array(_) => "Array",
             Self::Hash(table) | Self::Set(table) => table.kind.name(),
             Self::Range(_) => "Range",
-            Self::Lambda(_) => "лямбда",
+            Self::Lambda(_) => "lambda",
             Self::Object(object) | Self::Struct(object) => &object.class_name,
             Self::Error(error) => &error.object.class_name,
             Self::Variant(variant) => &variant.enum_name,
-            Self::Tuple(_) => "кортеж",
+            Self::Tuple(_) => "tuple",
             Self::Place(place) => place.value.type_name(),
             Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
     }
 
-    /// Само значение, если это место, где оно лежит.
+    /// The value itself, if this is a place where it is stored.
     pub fn inner(&self) -> &Self {
         match self {
             Self::Place(place) => &place.value,
@@ -81,7 +81,7 @@ impl Value {
         }
     }
 
-    /// Значение для другого места: структура копируется вместе со структурами внутри неё.
+    /// The value for another place: a struct is copied together with the structs inside it.
     pub fn copy(&self) -> Result<Self, String> {
         self.copy_at(0)
     }
@@ -94,12 +94,12 @@ impl Value {
         }
     }
 
-    /// То же значение, но структура остаётся там, где лежит. `lock` это почему её нельзя менять.
+    /// The same value, but a struct stays where it is stored. `lock` is why it cannot be changed.
     pub fn at(self, lock: Option<Lock>) -> Self {
         let keep = match &self {
             Self::Struct(_) => true,
-            // Коллекция общая, менять структуры в ней нельзя, только если она в константе или
-            // в ошибке.
+            // A collection is shared, the structs in it are locked only if it is in a constant or
+            // in an error.
             Self::Array(_) | Self::Hash(_) => {
                 matches!(lock, Some(Lock::Constant(_) | Lock::Error))
             }
@@ -112,7 +112,8 @@ impl Value {
         }
     }
 
-    /// Почему структуру нельзя менять. Без места это результат вызова, то есть копия.
+    /// Why the struct cannot be changed. Without a place it is the result of a call, that is, a
+    /// copy.
     pub fn lock(&self) -> Option<Lock> {
         match self {
             Self::Place(place) => place.lock.clone(),
@@ -122,7 +123,7 @@ impl Value {
         }
     }
 
-    /// Как значение понимает условие: `false` и `nil` это «нет».
+    /// How a condition understands the value: `false` and `nil` mean "no".
     pub fn truth(&self) -> bool {
         !matches!(self, Self::Nil | Self::Bool(false))
     }
@@ -142,8 +143,8 @@ impl Value {
         Self::Cell(Rc::new(Cell(RefCell::new(value))))
     }
 
-    /// Ячейка переменной консоли, которой ещё ничего не присвоили. Внутри лежит то, чего
-    /// в обычной ячейке не бывает: другая ячейка.
+    /// The cell of a console variable that has not been assigned yet. Inside is something
+    /// that an ordinary cell never has: another cell.
     pub fn empty_cell() -> Self {
         Self::cell(Self::cell(Self::Nil))
     }
@@ -152,26 +153,26 @@ impl Value {
         matches!(&*self.as_cell().0.borrow(), Self::Cell(_))
     }
 
-    /// Ячейка из переменной IR, где лежит именно она.
+    /// The cell from an IR variable that holds exactly a cell.
     pub fn as_cell(&self) -> &Cell {
         match self {
             Self::Cell(cell) => cell,
-            _ => unreachable!("в этой переменной всегда ячейка"),
+            _ => unreachable!("this variable always holds a cell"),
         }
     }
 
-    /// Готовая строка: её дала инструкция `Text` или кусок строки из кода.
+    /// A ready string: it came from the `Text` instruction or a piece of a string in the code.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Str(text) => text,
-            _ => unreachable!("в этой переменной всегда строка"),
+            _ => unreachable!("this variable always holds a string"),
         }
     }
 
-    /// Объект, структура или ошибка из переменной IR, где лежит именно она.
+    /// An object, a struct or an error from an IR variable that holds exactly that.
     pub fn as_object(&self) -> &Rc<Object> {
         self.object()
-            .expect("в этой переменной всегда объект, структура или ошибка")
+            .expect("this variable always holds an object, a struct or an error")
     }
 
     pub fn object(&self) -> Option<&Rc<Object>> {
@@ -182,7 +183,7 @@ impl Value {
         }
     }
 
-    /// Текст для `puts`, `to_s` и `#{}`. Ошибка это текст для `panic`.
+    /// The text for `puts`, `to_s` and `#{}`. The error is a text for `panic`.
     pub fn text(&self, program: &Program) -> Result<Vec<Piece>, String> {
         let mut writer = Writer::new(program);
         match self {
@@ -193,22 +194,22 @@ impl Value {
         Ok(writer.finish())
     }
 
-    /// Текст значения, как его пишут в коде: так оно выглядит внутри массива.
+    /// The text of the value as it is written in code: this is how it looks inside an array.
     pub fn code_text(&self, program: &Program) -> Result<Vec<Piece>, String> {
         let mut writer = Writer::new(program);
         writer.code(self, 0)?;
         Ok(writer.finish())
     }
 
-    /// Обычный вид этого объекта. У значений внутри него свой `to_s` вызываем как всегда.
+    /// The usual look of this object. For the values inside it we call their own `to_s` as always.
     pub fn plain_text(&self, program: &Program) -> Result<Vec<Piece>, String> {
         let mut writer = Writer::new(program);
-        let object = self.object().expect("`super` бывает только у объекта");
+        let object = self.object().expect("only an object has `super`");
         writer.fields(self, object, 0)?;
         Ok(writer.finish())
     }
 
-    /// Текст для `panic`: свой `to_s` не вызываем, он сам может упасть и закрыть причину.
+    /// The text for `panic`: we do not call an own `to_s`, it can fail itself and hide the reason.
     pub fn shown(&self, program: &Program) -> String {
         let mut writer = Writer::new(program);
         writer.own_to_s = false;
@@ -218,12 +219,12 @@ impl Value {
         }
     }
 
-    /// Имя класса объекта, если это объект или он есть внутри коллекции, структуры, ошибки,
-    /// варианта или кортежа.
+    /// The class name of the object, if this is an object or there is one inside a collection, a
+    /// struct, an error, a variant or a tuple.
     pub fn object_inside(&self) -> Option<Rc<str>> {
         let mut values = vec![self.clone()];
-        // Массив может лежать сам в себе, а вариант, кортеж и ошибка сразу в нескольких местах,
-        // поэтому каждый смотрим один раз.
+        // An array can contain itself, and a variant, a tuple and an error can be in several places
+        // at once, so we look at each one only once.
         let mut seen: HashSet<*const ()> = HashSet::new();
         while let Some(value) = values.pop() {
             match value {
@@ -256,24 +257,24 @@ impl Value {
     }
 }
 
-/// Часть текста значения.
+/// A part of the text of a value.
 #[derive(Debug)]
 pub enum Piece {
     Text(String),
-    /// Объект или структура, у которой надо вызвать свой `to_s`.
+    /// An object or a struct whose own `to_s` must be called.
     Object(Value),
 }
 
-/// Собирает текст значения. Свой `to_s` отсюда не вызываем: он может изменить то, что
-/// сейчас обходим.
+/// Builds the text of a value. An own `to_s` is not called from here: it can change what
+/// we are iterating now.
 struct Writer<'a> {
     program: &'a Program,
     pieces: Vec<Piece>,
-    /// Текст после последней готовой части.
+    /// The text after the last ready part.
     text: String,
-    /// Объекты, внутри которых мы сейчас находимся.
+    /// The objects we are inside of now.
     around: Vec<*const Object>,
-    /// Вызывать ли свой `to_s`.
+    /// Whether to call an own `to_s`.
     own_to_s: bool,
 }
 
@@ -293,22 +294,22 @@ impl<'a> Writer<'a> {
         self.pieces
     }
 
-    /// Значение, как его пишут в коде. Так оно выглядит внутри массива.
+    /// The value as it is written in code. This is how it looks inside an array.
     fn code(&mut self, value: &Value, depth: usize) -> Result<(), String> {
         let out = &mut self.text;
         match value {
             Value::Nil => out.push_str("nil"),
             Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
-            Value::Int(value) => write!(out, "{value}").expect("в строку пишем всегда"),
-            // `{:?}` даёт самую короткую запись и всегда с `.0` или степенью.
-            Value::Float(value) => write!(out, "{value:?}").expect("в строку пишем всегда"),
+            Value::Int(value) => write!(out, "{value}").expect("writing to a string works"),
+            // `{:?}` gives the shortest form, always with `.0` or an exponent.
+            Value::Float(value) => write!(out, "{value:?}").expect("writing to a string works"),
             Value::Symbol(name) => {
                 out.push(':');
                 out.push_str(name);
             }
             Value::Str(text) => write_quoted(text, out),
             Value::Array(array) => {
-                check_nesting(depth, "массивов")?;
+                check_nesting(depth, "arrays")?;
                 self.list("[", &array.items.borrow(), "]", depth)?;
             }
             Value::Hash(table) => {
@@ -320,10 +321,10 @@ impl<'a> Writer<'a> {
                 self.set(table, depth)?;
             }
             Value::Tuple(tuple) => {
-                check_nesting(depth, "кортежей")?;
+                check_nesting(depth, "tuples")?;
                 self.list("(", &tuple.parts, ")", depth)?;
             }
-            Value::Range(range) => write!(out, "{range}").expect("в строку пишем всегда"),
+            Value::Range(range) => write!(out, "{range}").expect("writing to a string works"),
             Value::Lambda(_) => out.push_str("<lambda>"),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
             Value::Error(error) => self.error(value, &error.object, depth)?,
@@ -334,7 +335,7 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Значения через запятую между `open` и `close`.
+    /// Values separated by commas between `open` and `close`.
     fn list(
         &mut self,
         open: &str,
@@ -379,17 +380,17 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// `pending` или `paid(sum: 100)`
+    /// `pending` or `paid(sum: 100)`
     fn variant(&mut self, variant: &Variant, depth: usize) -> Result<(), String> {
         let about = &self.program.enums[variant.of].variants[variant.variant];
         self.text.push_str(&about.name);
         if variant.data.is_empty() {
             return Ok(());
         }
-        check_nesting(depth, "вариантов")?;
+        check_nesting(depth, "variants")?;
         for (i, (name, value)) in about.data.iter().zip(&variant.data).enumerate() {
             let before = if i == 0 { "(" } else { ", " };
-            write!(self.text, "{before}{name}: ").expect("в строку пишем всегда");
+            write!(self.text, "{before}{name}: ").expect("writing to a string works");
             self.code(value, depth + 1)?;
         }
         self.text.push(')');
@@ -408,27 +409,28 @@ impl<'a> Writer<'a> {
         self.fields(value, object, depth)
     }
 
-    /// Текст из `message`, без кавычек даже внутри массива. Без `to_s` это имя и поля.
+    /// The text from `message`, without quotes even inside an array. Without `to_s` it is the name
+    /// and the fields.
     fn error(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
         if !self.own_to_s {
             return self.fields(value, object, depth);
         }
         let message = self.program.classes[object.class].field("message");
-        let message = message.expect("`message` есть у каждой ошибки");
+        let message = message.expect("every error has `message`");
         match object.get(message, self.program)? {
             Value::Str(text) | Value::Symbol(text) => {
                 self.text.push_str(&text);
                 Ok(())
             }
-            // До проверки типов там может лежать что угодно.
+            // Until types are checked, anything can be there.
             other => {
-                check_nesting(depth, "ошибок")?;
+                check_nesting(depth, "errors")?;
                 self.code(&other, depth + 1)
             }
         }
     }
 
-    /// `User(name: "Аня")`
+    /// `User(name: "Anya")`
     fn fields(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
         let class = &self.program.classes[object.class];
         self.text.push_str(&class.name);
@@ -439,8 +441,8 @@ impl<'a> Writer<'a> {
         if depth >= MAX_NESTING {
             return Err(match value {
                 Value::Struct(_) => DEEP_STRUCTS.into(),
-                Value::Error(_) => "слишком глубокая вложенность ошибок".into(),
-                _ => "слишком глубокая вложенность объектов".into(),
+                Value::Error(_) => "errors nested too deep".into(),
+                _ => "objects nested too deep".into(),
             });
         }
         self.around.push(Rc::as_ptr(object));
@@ -454,7 +456,7 @@ impl<'a> Writer<'a> {
             if !std::mem::take(&mut first) {
                 self.text.push_str(", ");
             }
-            write!(self.text, "{}: ", field.name).expect("в строку пишем всегда");
+            write!(self.text, "{}: ", field.name).expect("writing to a string works");
             self.code(&object.get(id, self.program)?, depth + 1)?;
         }
         self.text.push(')');
@@ -463,12 +465,12 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// `what` это что вложено, в родительном падеже.
+/// `what` is what is nested.
 pub fn check_nesting(depth: usize, what: &str) -> Result<(), String> {
     if depth < MAX_NESTING {
         Ok(())
     } else {
-        Err(format!("слишком глубокая вложенность {what}"))
+        Err(format!("{what} nested too deep"))
     }
 }
 
@@ -490,7 +492,8 @@ fn write_quoted(text: &str, out: &mut String) {
 #[derive(Debug)]
 pub struct Array {
     pub items: RefCell<Vec<Value>>,
-    /// Сколько раз массив сейчас обходят. Пока не 0, размер менять нельзя.
+    /// How many times the array is being iterated now. While it is not 0, the size cannot be
+    /// changed.
     walks: std::cell::Cell<usize>,
 }
 
@@ -509,7 +512,7 @@ impl Drop for Array {
 #[derive(Debug)]
 pub struct Lambda {
     pub func: FuncId,
-    /// Ячейки переменных, которые лямбда видит снаружи.
+    /// The cells of the variables that the lambda sees from outside.
     pub cells: Vec<Value>,
 }
 
@@ -522,9 +525,9 @@ impl Drop for Lambda {
 #[derive(Debug)]
 pub struct Variant {
     pub of: EnumId,
-    /// Имя `enum`, чтобы назвать его в `panic` без программы.
+    /// The name of the `enum`, to name it in `panic` without the program.
     enum_name: Rc<str>,
-    /// Номер варианта.
+    /// The number of the variant.
     pub variant: usize,
     pub data: Vec<Value>,
 }
@@ -548,7 +551,7 @@ impl Drop for Variant {
 
 #[derive(Debug)]
 pub struct Tuple {
-    /// Две или больше.
+    /// Two or more.
     pub parts: Vec<Value>,
 }
 
@@ -558,11 +561,11 @@ impl Drop for Tuple {
     }
 }
 
-/// Ошибка программы, созданная через `new`.
+/// An error of the program created with `new`.
 #[derive(Debug)]
 pub struct Raised {
     pub object: Rc<Object>,
-    /// Где её бросили. `None`, пока не бросали.
+    /// Where it was raised. `None` until it is raised.
     pub place: Option<Span>,
 }
 
@@ -571,14 +574,14 @@ impl Raised {
         Value::Error(Rc::new(Self { object, place }))
     }
 
-    /// Имя и `message`, а если это одно и то же, то один раз.
+    /// The name and `message`, or just one of them if they are the same.
     pub fn title(&self, program: &Program) -> String {
         let class = &program.classes[self.object.class];
         let message = class.field("message");
-        let message = message.expect("`message` есть у каждой ошибки");
+        let message = message.expect("every error has `message`");
         let message = match self.object.get(message, program) {
             Ok(Value::Str(text) | Value::Symbol(text)) => text,
-            // До проверки типов там может лежать что угодно.
+            // Until types are checked, anything can be there.
             Ok(other) => other.shown(program).into(),
             Err(_) => class.name.clone(),
         };
@@ -588,28 +591,28 @@ impl Raised {
         format!("{}: {message}", class.name)
     }
 
-    /// Ошибка внутри `new`: место без `lock`, поэтому её поля ещё можно записать.
+    /// An error inside `new`: a place without `lock`, so its fields can still be written.
     pub fn draft(object: Rc<Object>) -> Value {
         let value = Self::value(object, None);
         Value::Place(Rc::new(Place { value, lock: None }))
     }
 }
 
-/// Поля объекта класса, структуры или ошибки.
+/// The fields of an object of a class, a struct or an error.
 #[derive(Debug)]
 pub struct Object {
     pub class: ClassId,
-    /// Имя класса, чтобы назвать его в `panic` без программы.
+    /// The name of the class, to name it in `panic` without the program.
     class_name: Rc<str>,
     fields: RefCell<Vec<Slot>>,
 }
 
-/// Место поля в объекте.
+/// The place of a field in an object.
 #[derive(Clone, Debug)]
 enum Slot {
-    /// `new` ещё не дал полю значение или `lazy` ещё не считали.
+    /// `new` has not given the field a value yet, or `lazy` has not been computed yet.
     Empty,
-    /// Выражение `lazy` сейчас выполняется.
+    /// The `lazy` expression is running now.
     Computing,
     Ready(Value),
 }
@@ -645,25 +648,26 @@ impl Object {
             .ok_or_else(|| self.no_value(field, program))
     }
 
-    /// Значение поля, если оно уже есть.
+    /// The value of the field, if there is one already.
     pub fn value(&self, field: FieldId) -> Option<Value> {
         self.fields.borrow()[field].value().cloned()
     }
 
-    /// Все значения, которые уже есть.
+    /// All the values that are already there.
     fn values(&self) -> Vec<Value> {
         let fields = self.fields.borrow();
         fields.iter().filter_map(Slot::value).cloned().collect()
     }
 
-    /// Текст `panic` о чтении поля без значения.
+    /// The `panic` text about reading a field without a value.
     pub fn no_value(&self, field: FieldId, program: &Program) -> String {
         let class = &program.classes[self.class];
         let (name, class) = (&class.fields[field].name, class.title());
-        format!("у поля `{name}` {class} ещё нет значения")
+        format!("field `{name}` of {class} has no value yet")
     }
 
-    /// Отмечает, что `lazy` без значения начали считать. `false`, если его уже считают.
+    /// Marks that computing a `lazy` without a value has started. `false` if it is already being
+    /// computed.
     pub fn start(&self, field: FieldId) -> bool {
         let slot = &mut self.fields.borrow_mut()[field];
         let empty = matches!(slot, Slot::Empty);
@@ -673,7 +677,7 @@ impl Object {
         empty
     }
 
-    /// Считать `lazy` закончили. Если значения нет, следующее чтение начнёт заново.
+    /// Computing `lazy` is over. If there is no value, the next read will start again.
     pub fn stop(&self, field: FieldId) {
         let slot = &mut self.fields.borrow_mut()[field];
         if matches!(slot, Slot::Computing) {
@@ -698,12 +702,12 @@ impl Object {
     }
 
     pub fn set(&self, field: FieldId, value: Value) {
-        // Старое значение освобождаем, когда поля уже свободны.
+        // Drop the old value when the fields are already free.
         let old = std::mem::replace(&mut self.fields.borrow_mut()[field], Slot::Ready(value));
         drop(old);
     }
 
-    /// Первое поле без значения, кроме `lazy`.
+    /// The first field without a value, except `lazy`.
     pub fn missing(&self, program: &Program) -> Option<FieldId> {
         let fields = self.fields.borrow();
         let mut empty = (0..fields.len()).filter(|id| fields[*id].value().is_none());
@@ -718,61 +722,62 @@ impl Drop for Object {
     }
 }
 
-/// Где лежит структура. По массиву и `Hash` тоже надо знать, что они из константы.
+/// Where the struct is stored. For an array and `Hash` we also need to know they are from a
+/// constant.
 #[derive(Debug)]
 pub struct Place {
     value: Value,
     lock: Option<Lock>,
 }
 
-/// Почему структуру нельзя менять.
+/// Why the struct cannot be changed.
 #[derive(Clone, Debug)]
 pub enum Lock {
-    /// Результат вызова или другого выражения.
+    /// The result of a call or of another expression.
     Copy,
     Constant(ConstId),
-    /// Поле класса, которое отсюда нельзя записать.
+    /// A field of a class that cannot be written from here.
     Closed {
         class: ClassId,
         field: FieldId,
     },
-    /// У поля свой сеттер. Здесь `user.position`, как это написано в коде.
+    /// The field has its own setter. Here is `user.position` as it is written in the code.
     Setter(Rc<str>),
-    /// Копия `self` в лямбде.
+    /// The copy of `self` in a lambda.
     Lambda,
-    /// `self` в операторе или `to_s`.
+    /// `self` in an operator or `to_s`.
     Operator(Rc<str>),
-    /// Сама ошибка или то, что в ней лежит.
+    /// The error itself or something stored in it.
     Error,
 }
 
 impl Lock {
-    /// Текст `panic` о записи в это поле.
+    /// The `panic` text about writing to this field.
     pub fn message(&self, program: &Program, class: ClassId, field: FieldId) -> String {
         let class = &program.classes[class];
         let of_error = class.kind == ClassKind::Error;
         let (name, class) = (&class.fields[field].name, class.title());
         let reason = match self {
-            Self::Copy => "это копия, изменение пропадёт".into(),
+            Self::Copy => "it is a copy, the change would be lost".into(),
             Self::Constant(id) => {
                 let constant = &program.constants[*id].name;
-                format!("она лежит в константе `{constant}`")
+                format!("the struct is in constant `{constant}`")
             }
             Self::Closed { class, field } => {
                 let class = &program.classes[*class];
                 let (field, class) = (&class.fields[*field], class.title());
                 let (name, why) = (&field.name, field.closed());
-                format!("она лежит в поле `{name}` {class}, а оно {why}")
+                format!("the struct is in field `{name}` of {class}, and the field is {why}")
             }
             Self::Setter(path) => {
-                format!("у `{path}` свой сеттер, пиши `{path} = {path}.with({name}: ...)`")
+                format!("`{path}` has its own setter, write `{path} = {path}.with({name}: ...)`")
             }
-            Self::Lambda => "лямбда видит копию структуры".into(),
-            Self::Operator(name) => format!("`{name}` работает с копией"),
-            Self::Error if of_error => "ошибки не меняются".into(),
-            Self::Error => "она лежит в ошибке, а ошибки не меняются".into(),
+            Self::Lambda => "the lambda sees a copy of the struct".into(),
+            Self::Operator(name) => format!("`{name}` works with a copy"),
+            Self::Error if of_error => "errors never change".into(),
+            Self::Error => "the struct is in an error, and errors never change".into(),
         };
-        format!("поле `{name}` {class} менять нельзя: {reason}")
+        format!("field `{name}` of {class} cannot be changed: {reason}")
     }
 }
 
@@ -785,7 +790,7 @@ impl Cell {
     }
 
     pub fn set(&self, value: Value) {
-        // Старое значение освобождаем, когда ячейка уже свободна.
+        // Drop the old value when the cell is already free.
         let old = self.0.replace(value);
         drop(old);
     }
@@ -794,7 +799,7 @@ impl Cell {
 impl Drop for Cell {
     fn drop(&mut self) {
         let value = self.0.get_mut();
-        // Простое значение внутри себя ничего не держит.
+        // A simple value holds nothing inside.
         if matches!(
             value,
             Value::Array(_)
@@ -813,9 +818,9 @@ impl Drop for Cell {
     }
 }
 
-/// Вложенные значения освобождаем циклом: рекурсия на миллионе уровней уронит процесс.
-/// Коллекции, лямбды, объекты, структуры, ошибки, варианты и кортежи могут лежать друг в друге, поэтому
-/// цикл один на всех.
+/// We free nested values in a loop: recursion over a million levels would crash the process.
+/// Collections, lambdas, objects, structs, errors, variants and tuples can be inside each other, so
+/// there is one loop for all of them.
 pub fn release(mut values: Vec<Value>) {
     while let Some(value) = values.pop() {
         match value {
@@ -870,11 +875,11 @@ pub fn release(mut values: Vec<Value>) {
     }
 }
 
-/// Обход коллекции. Заканчивается, когда это значение уничтожают.
+/// An iteration over a collection. It ends when this value is dropped.
 pub enum Walk {
     Array(Rc<Array>),
     Table(Rc<Table>),
-    /// Менять его нельзя, поэтому и закрывать не надо.
+    /// It cannot be changed, so there is no need to lock it.
     Range(Rc<Range>),
 }
 
@@ -889,7 +894,7 @@ impl Walk {
         Self::Table(table.clone())
     }
 
-    /// До конца обхода он не меняется.
+    /// It does not change until the end of the iteration.
     pub fn size(&self) -> Value {
         match self {
             Self::Array(array) => ops::size(array.items.borrow().len()),

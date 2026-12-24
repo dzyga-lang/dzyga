@@ -1,4 +1,4 @@
-//! Сценарии спеки `blocks`. Ошибки до запуска проверяют тесты `dzyga-ir`.
+//! Scenarios of the `blocks` spec. The tests of `dzyga-ir` check errors before the start.
 
 mod common;
 use common::{check, check_panic};
@@ -41,7 +41,7 @@ fn block_without_type() {
     check_panic(
         &format!("{f}f {{ |a, b| a }}"),
         "block.call(1)",
-        "у блока параметров 2, а передали аргументов 1",
+        "the block expects arguments: 2, got: 1",
     );
 }
 
@@ -141,8 +141,8 @@ fn next_in_a_block() {
 #[test]
 fn break_in_a_block() {
     check(
-        "x = [1, 2, 3].map { |n| break }\nputs [x]\nputs \"дальше\"",
-        "[nil]\nдальше\n",
+        "x = [1, 2, 3].map { |n| break }\nputs [x]\nputs \"next\"",
+        "[nil]\nnext\n",
     );
     check(
         &format!("{REPEAT}puts repeat(3, 1) {{ |x| break 7 }}"),
@@ -151,7 +151,7 @@ fn break_in_a_block() {
     check(
         "def f(&block : Int -> nil)
   try [1, 2].each { |n| try block.call(n) }
-  puts \"остаток\"
+  puts \"rest\"
 end
 x = f { |n| break n * 5 }
 puts x",
@@ -197,14 +197,14 @@ end
         "def f : Int
   [1, 2].each do |a|
     [1, 2].each { |b| return a * 10 + b if b == 2 }
-    puts \"остаток\"
+    puts \"rest\"
   end
   0
 end
 puts f",
         "12\n",
     );
-    // Блок вызвала другая функция, `return` проходит и сквозь неё.
+    // Another function called the block, `return` passes through it too.
     check(
         &format!("{REPEAT}def f : Int\n  repeat(3, 1) {{ |x| return 9 }}\n  0\nend\nputs f"),
         "9\n",
@@ -228,10 +228,10 @@ fn loops() {
 
 #[test]
 fn endless_recursion_through_blocks() {
-    let message = "слишком глубокая рекурсия";
+    let message = "recursion is too deep";
     let (_, panic) = common::execute("def f\n  [1].each { |n| f }\nend\nf");
     assert_eq!(panic.unwrap().1, format!("panic: {message}"));
-    // Предел может сработать и внутри готового `each`: место всё равно в файле.
+    // The limit can also be hit inside the built-in `each`: the place is in the file anyway.
     for calls in ["f", "g", "h"] {
         let source = format!(
             "def f\n  [1].each {{ |n| f }}\nend\ndef g\n  f\nend\ndef h\n  g\nend\n{calls}"
@@ -242,7 +242,7 @@ fn endless_recursion_through_blocks() {
     }
 }
 
-// `try` перед вызовом с блоком. Ошибки до запуска проверяет `dzyga-ir`.
+// `try` before a call with a block. `dzyga-ir` checks errors before the start.
 
 const FIND: &str = "error NotFound
   id : Int
@@ -255,7 +255,7 @@ end
 
 #[test]
 fn error_leaves_a_call_with_a_block() {
-    // Есть `try`.
+    // There is `try`.
     check(
         &format!(
             "{FIND}begin\n  puts try [1, 5].map {{ |id| try find(id) }}\n\
@@ -268,7 +268,7 @@ fn error_leaves_a_call_with_a_block() {
         &format!("{FIND}try [1, 2].each do |id|\n  puts try find(id)\nend"),
         "user1\nuser2\n",
     );
-    // `rescue` после вызова.
+    // `rescue` after the call.
     check(
         &format!("{FIND}names = [1, 5].map {{ |id| try find(id) }} rescue []\nputs names"),
         "[]\n",
@@ -280,7 +280,7 @@ fn error_leaves_a_call_with_a_block() {
     );
 }
 
-// Часть ошибок.
+// Some of the errors.
 #[test]
 fn rescue_in_a_block_may_miss_an_error() {
     check(
@@ -295,17 +295,17 @@ begin
   [5, 0].map do |id|
     try load(id)
   rescue NotFound
-    puts \"нет\"
+    puts \"no\"
   end
 rescue Invalid
   puts \"Invalid\"
 end"
         ),
-        "нет\nInvalid\n",
+        "no\nInvalid\n",
     );
 }
 
-// `rescue` в той же строке.
+// `rescue` on the same line.
 #[test]
 fn block_call_with_rescue() {
     check(
@@ -317,12 +317,12 @@ fn block_call_with_rescue() {
     );
 }
 
-// `&:имя` вместо блока
+// `&:name` instead of a block
 
 const USER: &str = "class User
   name : String
   def greeting : String
-    \"Привет, #{name}!\"
+    \"Hello, #{name}!\"
   end
   private def secret : Int
     name.size
@@ -331,16 +331,16 @@ const USER: &str = "class User
     users.map(&:secret)
   end
 end
-users = [User.new(name: \"Аня\"), User.new(name: \"Борис\")]
+users = [User.new(name: \"Anya\"), User.new(name: \"Boris\")]
 ";
 
 #[test]
 fn method_name_reads_a_field_or_calls_a_method() {
     check(
         &format!("{USER}puts users.map(&:name)\nputs users.map(&:greeting)"),
-        "[\"Аня\", \"Борис\"]\n[\"Привет, Аня!\", \"Привет, Борис!\"]\n",
+        "[\"Anya\", \"Boris\"]\n[\"Hello, Anya!\", \"Hello, Boris!\"]\n",
     );
-    check("puts [\" а \", \"б\"].map(&:strip)", "[\"а\", \"б\"]\n");
+    check("puts [\" a \", \"b\"].map(&:strip)", "[\"a\", \"b\"]\n");
     check("puts [[1], [], [2, 3]].select(&:empty?)", "[[]]\n");
     check("names = [1, -2].map &:abs\nputs names", "[1, 2]\n");
     check("puts Set[1, 2].each(&:to_s)", "Set[1, 2]\n");
@@ -355,18 +355,18 @@ fn method_name_of_a_child() {
 end
 class Dog < Animal
   def sound : String
-    \"гав\"
+    \"woof\"
   end
 end
 class Cat < Animal
   def sound : String
-    \"мяу\"
+    \"meow\"
   end
 end
 ";
     check(
         &format!("{animals}puts [Dog.new, Cat.new].map(&:sound)"),
-        "[\"гав\", \"мяу\"]\n",
+        "[\"woof\", \"meow\"]\n",
     );
 }
 
@@ -414,13 +414,13 @@ puts B.new.f { |n| n * 10 }",
     );
     check(
         &format!("{USER}f = ->() {{ users.map(&:name) }}\nputs f.call"),
-        "[\"Аня\", \"Борис\"]\n",
+        "[\"Anya\", \"Boris\"]\n",
     );
     check(
         &format!(
             "{USER}def names(all : Array(User)) : Array(String)\n  all.map(&:name)\nend\nputs names(users)"
         ),
-        "[\"Аня\", \"Борис\"]\n",
+        "[\"Anya\", \"Boris\"]\n",
     );
     check(
         "puts [[1, -2], [-3]].map { |a| a.map(&:abs) }",
@@ -432,9 +432,9 @@ puts B.new.f { |n| n * 10 }",
 fn method_name_with_a_bang() {
     check("puts [\"1\", \"20\"].map(&:to_i!)", "[1, 20]\n");
     check_panic(
-        "[\"1\", \"а\"].map(&:to_i!)",
+        "[\"1\", \"a\"].map(&:to_i!)",
         "&:to_i!",
-        "`to_i!` вместо значения получил `nil`",
+        "`to_i!` got `nil` instead of a value",
     );
 }
 
@@ -448,11 +448,11 @@ fn method_name_calls_lambdas() {
 
 #[test]
 fn method_name_and_private() {
-    check(&format!("{USER}puts users[0].secrets(users)"), "[3, 5]\n");
+    check(&format!("{USER}puts users[0].secrets(users)"), "[4, 5]\n");
     check_panic(
         &format!("{USER}users.map(&:secret)"),
         "&:secret",
-        "`secret` это `private` метод класса `User`, снаружи его вызвать нельзя",
+        "`secret` is a `private` method of class `User`, it cannot be called from outside",
     );
 }
 
@@ -489,35 +489,35 @@ pages = [Page.new]
 begin
   pages.each(&:load)
 rescue NotFound
-  puts \"нет\"
+  puts \"no\"
 end",
-        "нет\n",
+        "no\n",
     );
 }
 
 #[test]
 fn wrong_method_names() {
-    check_panic("[1].map(&:nope)", "&:nope", "у `Int` нет метода `nope`");
+    check_panic("[1].map(&:nope)", "&:nope", "`Int` has no method `nope`");
     check_panic(
-        "[\"а\", nil].map(&:size)",
+        "[\"a\", nil].map(&:size)",
         "&:size",
-        "у `nil` нет метода `size`",
+        "`nil` has no method `size`",
     );
     check_panic(
         "[[1]].map(&:include?)",
         "&:include?",
-        "у метода `include?` должен быть один аргумент",
+        "method `include?` takes one argument",
     );
-    check_panic("[[1]].map(&:map)", "&:map", "методу `map` нужен блок");
+    check_panic("[[1]].map(&:map)", "&:map", "method `map` needs a block");
     check_panic(
         "{\"a\" => 1}.each(&:size)",
         "{\"a\" => 1}.each(&:size)",
-        "у блока для `each` должно быть параметров 2, а здесь 1. \
-         `Hash` даёт ключ и значение: `|key, value|`",
+        "the block for `each` must have parameters: 2, got: 1. \
+         `Hash` gives a key and a value: `|key, value|`",
     );
     check_panic(
         "name = :size\n[[1]].map(&name)",
         "[[1]].map(&name)",
-        "после `&` нужна лямбда, а это `Symbol`",
+        "expected a lambda after `&`, found `Symbol`",
     );
 }

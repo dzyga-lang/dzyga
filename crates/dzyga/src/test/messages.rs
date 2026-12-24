@@ -1,5 +1,5 @@
-//! Что говорят друг другу команда и процесс с тестами. Команда передаёт все файлы и номера
-//! тестов, обратно идут `Message`.
+//! What the command and the test process say to each other. The command sends all files and the
+//! numbers of tests, `Message`s come back.
 
 use std::io::{self, Read, Write};
 
@@ -7,17 +7,17 @@ use dzyga_syntax::Sources;
 
 use crate::project::Project;
 
-/// Перед каждым стоят его первая буква и длина.
+/// Each one is preceded by its first letter and length.
 #[derive(Debug, PartialEq)]
 pub enum Message {
-    /// Файл разобран, можно давать тест.
+    /// The file is parsed, a test can be given.
     Ready,
     Output(Vec<u8>),
-    /// Дальше вывод этого теста не показываем.
+    /// The rest of the output of this test is not shown.
     Cut,
-    /// Готовый текст поломки.
+    /// Ready text of a failure.
     Failed(String),
-    /// Тест закончился.
+    /// The test has ended.
     Done,
 }
 
@@ -35,7 +35,7 @@ impl Message {
         to.flush()
     }
 
-    /// Ошибка, если сообщений больше не будет.
+    /// An error if there will be no more messages.
     pub fn read(from: &mut dyn Read) -> io::Result<Self> {
         let mut letter = [0];
         from.read_exact(&mut letter)?;
@@ -59,7 +59,7 @@ fn write_bytes(to: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
 fn read_bytes(from: &mut dyn Read) -> io::Result<Vec<u8>> {
     let size = read_number(from)?;
     let mut bytes = Vec::new();
-    // Места берём столько, сколько пришло на самом деле.
+    // Take only as much memory as has really arrived.
     from.take(size as u64).read_to_end(&mut bytes)?;
     if bytes.len() < size {
         return Err(io::ErrorKind::UnexpectedEof.into());
@@ -85,7 +85,7 @@ fn read_text(from: &mut dyn Read) -> io::Result<String> {
     String::from_utf8(read_bytes(from)?).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-/// Имена и тексты файлов, перед ними их число, номер первого с кодом.
+/// Names and texts of files, before them their count and the number of the first one with code.
 pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
     let files = project.sources.files();
     write_number(to, files.len())?;
@@ -119,7 +119,7 @@ mod tests {
     fn files_arrive_unchanged() {
         let mut sources = Sources::default();
         sources.add("Spinfile", "");
-        sources.add("lib/ёж.dzg", "puts \"ёж\"\r\n");
+        sources.add("lib/éé.dzg", "puts \"éé\"\r\n");
         sources.add("main.dzg", "x = 1\n");
         let sent = Project { sources, code: 1 };
         let mut bytes = Vec::new();
@@ -127,7 +127,7 @@ mod tests {
         let got = read_project(&mut &bytes[..]).unwrap();
         assert_eq!(got.sources, sent.sources);
         assert_eq!(got.code, sent.code);
-        // Команда остановилась посередине.
+        // The command stopped halfway.
         for end in 0..bytes.len() {
             assert!(read_project(&mut &bytes[..end]).is_err(), "{end}");
         }

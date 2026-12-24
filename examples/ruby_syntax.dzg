@@ -1,15 +1,15 @@
-# *parts собирает остальные аргументы в массив. Параметр после него передаём по имени.
+# *parts collects the other arguments into an array. A parameter after it is passed by name.
 def log(level : Symbol, *parts : String, mark : String = "-")
   puts "#{level}: #{parts.size}"
   parts.each { |part| puts "#{mark} #{part}" }
 end
 
 log(:info)
-log(:info, "старт", "порт 80")
+log(:info, "start", "port 80")
 
-# *items в вызове раскладывает коллекцию по аргументам.
-items = ["два", "три"]
-log(:warn, "один", *items, mark: "*")
+# *items in a call spreads the collection into arguments.
+items = ["two", "three"]
+log(:warn, "one", *items, mark: "*")
 puts(*items)
 
 def add(a : Int, b : Int) : Int
@@ -23,15 +23,15 @@ def each_name(*names : String, &block : String -> nil)
   try names.each { |name| try block.call(name) }
 end
 
-each_name("Аня", *items) { |name| puts name }
+each_name("Anya", *items) { |name| puts name }
 
-# В ветке несколько образцов через | и диапазон.
+# A branch has several patterns with | and a range.
 def size(n : Int) : String
-  in 0         then "пусто"
-  in 1 | 2     then "мало"
-  in 3..9      then "много"
-  in -1 | 10.. then "без счёта"
-  in _         then "ошибка"
+  in 0         then "empty"
+  in 1 | 2     then "few"
+  in 3..9      then "many"
+  in -1 | 10.. then "countless"
+  in _         then "error"
 end
 
 puts [0, 2, 9, 10, -1, -5].map { |n| size(n) }
@@ -47,21 +47,21 @@ error Invalid
   field : String
 end
 
-# new можно не писать, если у всех полей есть значения.
+# new can be left out if all fields have values.
 def load(id : Int) : String raises NotFound, Timeout, Invalid
   raise Timeout if id == 0
   raise Invalid.new(field: "id") if id < 0
-  names = {1 => "Аня"}
+  names = {1 => "Anya"}
   names[id] ?? raise NotFound.new(id: id)
 end
 
-# Один rescue ловит несколько ошибок.
+# One rescue catches several errors.
 def report(id : Int)
   puts try load(id)
 rescue NotFound, Timeout
-  puts "попробуй позже"
+  puts "try later"
 rescue e : Error
-  puts "ошибка: #{e.message}"
+  puts "error: #{e.message}"
 end
 
 report(1)
@@ -69,7 +69,7 @@ report(5)
 report(0)
 report(-1)
 
-# Всё, что ниже private, видно только внутри класса.
+# Everything below private is visible only inside the class.
 class Account
   owner : String
 
@@ -82,15 +82,15 @@ class Account
   balance : Int = 100
 
   def state : String
-    balance > 0 ? "есть деньги" : "пусто"
+    balance > 0 ? "has money" : "empty"
   end
 end
 
-account = Account.new(owner: "Аня")
+account = Account.new(owner: "Anya")
 puts account.show(true)
 puts account.show(false)
 
-# Короткий if. Вокруг ? и : нужны пробелы.
+# A short if. Spaces are needed around ? and :.
 n = 5
-puts n > 3 ? "больше" : "меньше"
-puts n < 3 ? "мало" : n < 10 ? "средне" : "много"
+puts n > 3 ? "more" : "less"
+puts n < 3 ? "few" : n < 10 ? "some" : "many"

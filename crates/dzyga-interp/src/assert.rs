@@ -1,5 +1,5 @@
-//! Непройденный `assert`: текст сторон и место, где они отличаются. Свои `to_s`, `hash` и `==`
-//! это код программы, поэтому всё собирает служебный вызов.
+//! A failed `assert`: the text of both sides and the place where they differ. The program's own
+//! `to_s`, `hash` and `==` are program code, so a service call puts everything together.
 
 use std::rc::Rc;
 
@@ -13,8 +13,8 @@ use crate::steps::shown;
 use crate::table::Table;
 use crate::value::{Object, Value};
 
-/// Текст непройденного `assert_raises`. `span` это его место, `raised` это ошибка, которая пришла
-/// вместо ожидаемой.
+/// The text of a failed `assert_raises`. `span` is its place, `raised` is the error that came
+/// instead of the expected one.
 pub fn no_error(
     program: &Program,
     sources: &Sources,
@@ -22,55 +22,55 @@ pub fn no_error(
     expected: &str,
     raised: Option<&Value>,
 ) -> String {
-    let mut message = format!("assert_raises не прошёл\n  ждали:    {expected}\n  получили: ");
+    let mut message = format!("assert_raises failed\n  expected: {expected}\n  got:      ");
     let Some(Value::Error(error)) = raised else {
-        return message + "ошибки не было";
+        return message + "no error";
     };
     message += &error.title(program);
-    let place = error.place.expect("место записал `raise`");
+    let place = error.place.expect("`raise` has recorded the place");
     let (line, _) = sources.line_col(place.start);
     let file = sources.file(place.start);
     if file.start == sources.file(span.start).start {
-        message + &format!("\n  строка:   {line}")
+        message + &format!("\n  line:     {line}")
     } else {
-        // Номер без имени приняли бы за строку файла с проверкой.
-        message + &format!("\n  строка:   {}:{line}", file.name)
+        // A number without a name would be taken for a line of the file with the check.
+        message + &format!("\n  line:     {}:{line}", file.name)
     }
 }
 
-/// То, чего нет с одной из сторон.
-const NOTHING: &str = "ничего";
+/// Something that one of the sides does not have.
+const NOTHING: &str = "nothing";
 
 pub struct Failed {
-    /// Условие без `try`.
+    /// The condition without `try`.
     span: Span,
-    /// Есть у сравнения: тогда сторон две.
+    /// Present for a comparison: then there are two sides.
     op: Option<BinaryOp>,
-    /// Стороны или одно полученное значение.
+    /// The sides or the single value we got.
     values: Vec<Value>,
-    /// Готовый текст сторон.
+    /// The ready text of the sides.
     texts: Vec<String>,
-    /// Строка о разнице.
+    /// The line about the difference.
     difference: Option<String>,
-    /// Что ещё сравнить, в обратном порядке. До начала поиска пусто.
+    /// What else to compare, in reverse order. Empty until the search starts.
     pairs: Vec<Pair>,
     state: State,
 }
 
 enum State {
-    /// Показываем стороны.
+    /// Showing the sides.
     Sides,
-    /// Берём следующую пару.
+    /// Taking the next pair.
     Search,
-    /// Ждём, есть ли ключ в другой стороне.
+    /// Waiting to learn whether the other side has the key.
     Key(Pair),
-    /// Ждём, равны ли значения.
+    /// Waiting to learn whether the values are equal.
     Same(Pair),
-    /// Показываем отличие: осталось показать это, в обратном порядке.
+    /// Showing the difference: this is what is left to show, in reverse order.
     Difference { rest: Vec<Shown>, text: String },
 }
 
-/// Значения с одного места в обеих сторонах. `None`, если его там нет.
+/// The values at the same place in both sides. `None` if the side has no such place.
 struct Pair {
     place: Place,
     left: Option<Value>,
@@ -79,7 +79,7 @@ struct Pair {
 
 enum Place {
     Index(usize),
-    /// Ключ и в какой стороне его ещё надо искать.
+    /// The key and the side where we still have to look for it.
     Key(Value, Option<(Side, Rc<Table>)>),
     Field(Rc<str>),
 }
@@ -90,7 +90,7 @@ enum Side {
     Right,
 }
 
-/// Часть строки о разнице.
+/// A part of the line about the difference.
 enum Shown {
     Text(String),
     Value(Value),
@@ -109,7 +109,7 @@ impl Failed {
         }
     }
 
-    /// `result` это результат прошлого вызова.
+    /// `result` is the result of the previous call.
     pub fn next(&mut self, program: &Program, mut result: Value) -> Result<Step, String> {
         loop {
             let called = match std::mem::replace(&mut self.state, State::Search) {
@@ -131,7 +131,7 @@ impl Failed {
                         return Ok(self.finish());
                     };
                     if let Place::Key(key, Some((_, table))) = &pair.place {
-                        // Ключа другого типа там точно нет.
+                        // A key of another type is certainly not there.
                         if check_type(program, table, key).is_err() {
                             self.state = pair.difference();
                             continue;
@@ -157,7 +157,7 @@ impl Failed {
                         && let Some((side, _)) = other.take()
                     {
                         match side {
-                            // Этот ключ уже сравнили, когда шли по ключам слева.
+                            // This key was already compared when we went through the left keys.
                             Side::Left if found.is_some() => continue,
                             Side::Left => {}
                             Side::Right => pair.right = found,
@@ -199,13 +199,13 @@ impl Failed {
         }
     }
 
-    /// Готовит поиск разницы. `false`, если искать нечего.
+    /// Prepares the search for the difference. `false` if there is nothing to search for.
     fn start_search(&mut self, program: &Program) -> bool {
         if self.op != Some(BinaryOp::Eq) {
             return false;
         }
         if self.texts[0] == self.texts[1] {
-            let same = "текст одинаковый, но это не равные значения";
+            let same = "same text, but the values are not equal";
             self.difference = Some(same.to_string());
             return false;
         }
@@ -225,7 +225,7 @@ impl Failed {
                 self.pairs = pairs.collect();
             }
             (Value::Hash(left), Value::Hash(right)) => {
-                // Сначала ключи слева, потом те, что есть только справа.
+                // First the keys on the left, then those that are only on the right.
                 self.pairs = entries(left, right, Side::Right);
                 self.pairs.extend(entries(right, left, Side::Left));
             }
@@ -244,28 +244,26 @@ impl Failed {
     fn finish(&self) -> Step {
         let mut message = self.sides();
         if let Some(difference) = &self.difference {
-            message += &format!("\n  разница: {difference}");
+            message += &format!("\n  difference: {difference}");
         }
         Step::Fail(self.error(message))
     }
 
-    /// Показать значения не вышло: `reason` это почему.
+    /// The values could not be shown: `reason` says why.
     pub fn broken(&self, reason: &str) -> Error {
         let reason = reason.lines().next().unwrap_or_default();
         let reason = reason.strip_prefix("panic: ").unwrap_or(reason);
         let message = self.sides();
-        self.error(format!(
-            "{message}\n  значения показать не получилось: {reason}"
-        ))
+        self.error(format!("{message}\n  could not show the values: {reason}"))
     }
 
-    /// Начало текста и стороны, которые уже готовы.
+    /// The start of the text and the sides that are already ready.
     fn sides(&self) -> String {
         let names: &[&str] = match self.op {
-            Some(_) => &["слева:  ", "справа: "],
-            None => &["получилось: "],
+            Some(_) => &["left:  ", "right: "],
+            None => &["got: "],
         };
-        let mut message = "assert не прошёл".to_string();
+        let mut message = "assert failed".to_string();
         for (name, text) in names.iter().zip(&self.texts) {
             message += &format!("\n  {name}{text}");
         }
@@ -278,7 +276,7 @@ impl Failed {
     }
 }
 
-/// Забирает готовый текст, если прошлый вызов показывал значение.
+/// Takes the ready text if the previous call was showing a value.
 fn ready_text(result: &mut Value) -> Option<String> {
     match std::mem::replace(result, Value::Nil) {
         Value::Str(text) => Some(text.to_string()),
@@ -287,7 +285,7 @@ fn ready_text(result: &mut Value) -> Option<String> {
 }
 
 impl Pair {
-    /// Значения здесь разные: показываем место и их самих.
+    /// The values here are different: show the place and the values.
     fn difference(self) -> State {
         let mut parts = Vec::new();
         match self.place {
@@ -305,7 +303,7 @@ impl Pair {
         };
         parts.push(Shown::Text(": ".into()));
         parts.push(value(self.left));
-        parts.push(Shown::Text(" и ".into()));
+        parts.push(Shown::Text(" and ".into()));
         parts.push(value(self.right));
         parts.reverse();
         State::Difference {
@@ -315,7 +313,8 @@ impl Pair {
     }
 }
 
-/// Записи `table` в паре с тем, что при этом ключе лежит в `other`. `side` это сторона `other`.
+/// The entries of `table` paired with what `other` has under the same key. `side` is the side of
+/// `other`.
 fn entries(table: &Table, other: &Rc<Table>, side: Side) -> Vec<Pair> {
     let mut pairs = Vec::new();
     let Ok(()) = table.each(|key, value| {
@@ -331,7 +330,8 @@ fn entries(table: &Table, other: &Rc<Table>, side: Side) -> Vec<Pair> {
     pairs
 }
 
-/// Поля структур одного типа. `private` не показываем, как и в тексте структуры.
+/// The fields of structs of the same type. `private` ones are not shown, as in the text of a
+/// struct.
 fn fields(program: &Program, left: &Object, right: &Object) -> Vec<Pair> {
     let fields = program.classes[left.class].fields.iter().enumerate();
     let visible = fields.filter(|(_, field)| field.access != Access::Private);
@@ -343,16 +343,16 @@ fn fields(program: &Program, left: &Object, right: &Object) -> Vec<Pair> {
     pairs.collect()
 }
 
-/// Первое отличие в строках: символ, а если строк текста несколько, то строка.
+/// The first difference between strings: a character, or a line if the text has several lines.
 fn strings(left: &str, right: &str) -> State {
     let lines = left.contains('\n') || right.contains('\n');
     let (what, (index, a, b)) = if lines {
         (
-            "строка",
+            "line",
             first_difference(left.split('\n'), right.split('\n')),
         )
     } else {
-        ("символ", first_difference(chars(left), chars(right)))
+        ("character", first_difference(chars(left), chars(right)))
     };
     let value = |text: Option<String>| match text {
         Some(text) => Shown::Value(Value::Str(text.into())),
@@ -361,7 +361,7 @@ fn strings(left: &str, right: &str) -> State {
     let mut rest = vec![
         Shown::Text(format!("{what} {}: ", index + 1)),
         value(a),
-        Shown::Text(" и ".into()),
+        Shown::Text(" and ".into()),
         value(b),
     ];
     rest.reverse();
@@ -374,7 +374,8 @@ fn chars(text: &str) -> impl Iterator<Item = &str> {
         .map(|(at, c)| &text[at..at + c.len_utf8()])
 }
 
-/// Номер первой пары, где части разные, и сами части. Строки не равны, поэтому она есть.
+/// The number of the first pair where the parts differ, and the parts. The strings are not equal,
+/// so there is one.
 fn first_difference<'a>(
     mut left: impl Iterator<Item = &'a str>,
     mut right: impl Iterator<Item = &'a str>,

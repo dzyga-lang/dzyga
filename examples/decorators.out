@@ -1,9 +1,9 @@
 -> temperature
-попытка 1: нет связи
-попытка 2: нет связи
+attempt 1: no connection
+attempt 2: no connection
 <- temperature
 4
 -> temperature
-попытка 1: нет связи
-попытка 2: нет связи
-не вышло: нет связи
+attempt 1: no connection
+attempt 2: no connection
+failed: no connection

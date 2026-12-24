@@ -1,4 +1,4 @@
-//! `Set`: создание, добавление, методы, обход, вывод и сравнение.
+//! `Set`: creation, adding, methods, iteration, output and comparison.
 
 mod common;
 
@@ -11,7 +11,7 @@ fn check_ids_panic(code: &str, place: &str, message: &str) {
     check_panic(&format!("{IDS}{code}"), place, message);
 }
 
-// Создание
+// Creation
 
 #[test]
 fn repeated_value() {
@@ -36,7 +36,7 @@ fn two_variables() {
     check("a = Set[1]\nb = a\nb << 2\nputs a", "Set[1, 2]\n");
 }
 
-// Добавление
+// Adding
 
 #[test]
 fn new_and_old_values() {
@@ -54,7 +54,7 @@ fn chain_of_pushes() {
     );
 }
 
-// Методы
+// Methods
 
 #[test]
 fn search_and_removal() {
@@ -76,13 +76,13 @@ fn unknown_method() {
         ("ids.keys", "keys"),
         ("ids.key?(1)", "key?"),
     ] {
-        check_ids_panic(code, code, &format!("у `Set` нет метода `{name}`"));
+        check_ids_panic(code, code, &format!("`Set` has no method `{name}`"));
     }
 }
 
 #[test]
 fn index() {
-    let message = "`[]` не подходит для `Set`";
+    let message = "`[]` does not work with `Set`";
     check_ids_panic("puts ids[0]", "ids[0]", message);
     check_ids_panic("ids[0] = 5", "ids[0]", message);
 }
@@ -90,14 +90,14 @@ fn index() {
 #[test]
 fn wrong_arguments() {
     for (code, message) in [
+        ("ids.include?", "method `include?` takes one argument"),
+        ("ids.size(1)", "method `size` takes no arguments"),
+        ("ids.each", "method `each` needs a block"),
         (
-            "ids.include?",
-            "у метода `include?` должен быть один аргумент",
+            "ids.delete(1) { 1 }",
+            "method `delete` does not take a block",
         ),
-        ("ids.size(1)", "у метода `size` нет аргументов"),
-        ("ids.each", "методу `each` нужен блок"),
-        ("ids.delete(1) { 1 }", "метод `delete` блок не принимает"),
-        ("ids.size { 1 }", "метод `size` блок не принимает"),
+        ("ids.size { 1 }", "method `size` does not take a block"),
     ] {
         check_ids_panic(code, code, message);
     }
@@ -108,7 +108,7 @@ fn removal_with_a_bang() {
     check_ids_panic(
         "ids.delete!(2)",
         "ids.delete!(2)",
-        "`!` после `delete` ничего не меняет: тип там не `T?`. Пиши `delete`",
+        "`!` after `delete` changes nothing: the type there is not `T?`. Write `delete`",
     );
     let source = "class A
   def ==(other : A) : Bool
@@ -122,12 +122,12 @@ fn removal_with_a_bang() {
 end
 ids = Set[A.new]\nputs ids.size\nids.delete!(A.new)";
     let (out, panic) = execute(source);
-    // До поиска, а значит и до удаления, дело не дошло.
+    // It did not get to the lookup, so nothing was deleted either.
     assert_eq!(out, "hash\n1\n");
     assert_eq!(panic.unwrap().0, "ids.delete!(A.new)");
 }
 
-// Обход
+// Iteration
 
 #[test]
 fn each() {
@@ -152,21 +152,21 @@ fn two_names() {
     check_ids_panic(
         "for a, b in ids\nend",
         "ids",
-        "`Set` даёт по одному значению, кортеж разбирают в скобках: `for (a, b) in`",
+        "`Set` gives one value at a time, unpack a tuple in parentheses: `for (a, b) in`",
     );
-    let message = "у блока для `each` должен быть один параметр, а здесь 2";
+    let message = "the block for `each` must have one parameter, got: 2";
     check_ids_panic(
         "ids.each { |a, b| puts a }",
         "ids.each { |a, b| puts a }",
         message,
     );
     let code = "Set[(1, 2)].each { |a, b| puts a }";
-    let hint = ". Кортеж разбирают в скобках: `|(a, b)|`";
+    let hint = ". Unpack a tuple in parentheses: `|(a, b)|`";
     check_panic(code, code, &format!("{message}{hint}"));
 }
 
-const PUSHED: &str = "`<<` меняет размер `Set`, а его сейчас обходят";
-const DELETED: &str = "`delete` меняет размер `Set`, а его сейчас обходят";
+const PUSHED: &str = "`<<` changes the size of `Set`, but it is being iterated";
+const DELETED: &str = "`delete` changes the size of `Set`, but it is being iterated";
 
 #[test]
 fn new_value_during_a_walk() {
@@ -213,7 +213,7 @@ fn changes_after_any_exit() {
     }
 }
 
-// Вывод и сравнение
+// Output and comparison
 
 #[test]
 fn output() {
@@ -236,15 +236,15 @@ puts Set[(1, \"a\")] == Set[(1.0, \"a\")], Set[] == Set[]",
 #[test]
 fn comparison_with_another_type() {
     for (code, message) in [
-        ("Set[1] == [1]", "`==` не подходит для `Set` и `Array`"),
-        ("Set[1] < Set[2]", "`<` не подходит для `Set` и `Set`"),
-        ("Set[1] + Set[2]", "`+` не подходит для `Set` и `Set`"),
+        ("Set[1] == [1]", "`==` does not work with `Set` and `Array`"),
+        ("Set[1] < Set[2]", "`<` does not work with `Set` and `Set`"),
+        ("Set[1] + Set[2]", "`+` does not work with `Set` and `Set`"),
     ] {
         check_panic(&format!("puts({code})"), code, message);
     }
 }
 
-// Структуры и вложенность
+// Structs and nesting
 
 #[test]
 fn struct_is_copied() {

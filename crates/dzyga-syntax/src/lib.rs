@@ -1,4 +1,4 @@
-//! Разбор текста программ на Dzyga: лексер и парсер.
+//! Parsing the text of Dzyga programs: the lexer and the parser.
 
 pub mod ast;
 mod error;

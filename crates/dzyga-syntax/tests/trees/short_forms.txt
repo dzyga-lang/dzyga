@@ -5,14 +5,14 @@ end
 class User
   name : String
   email : String?
-  def greeting() : String { <"Привет, " #{name} "!"> }
+  def greeting() : String { <"Hello, " #{name} "!"> }
 end
 def user(name : String, email : String? = nil) : User { User.new(name: $name, email: $email) }
-users = [user(<"Аня">, <"anya@example.com">), user(<"Борис">)]
+users = [user(<"Anya">, <"anya@example.com">), user(<"Boris">)]
 puts($users.map() &:name)
 puts($users.map() &:greeting)
 puts($users.select() &:email.size())
-puts([<" Да ">, <"НЕТ">].map() &:strip.map() &:downcase)
+puts([<" Yes ">, <"NO">].map() &:strip.map() &:downcase)
 puts([<"1">, <"20">].map() &:to_i!.sum())
 puts(1000000)
 point = Point.new(x: 1, y: 2)
@@ -24,7 +24,7 @@ puts($week.size())
 puts($week.sum())
 puts($week.include?(7))
 puts($week.select() {|n| (($n % 3) == 0) })
-for day in $week { if ($day > 2) { break }; puts(<"день " #{$day}>) }
+for day in $week { if ($day > 2) { break }; puts(<"day " #{$day}>) }
 puts((1...4).map() {|n| ($n * $n) })
 puts((1...4).to_a())
 found = (1..).each() {|n| if (($n * $n) > 50) { break $n } }

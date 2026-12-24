@@ -1,9 +1,9 @@
-//! Сценарии спеки `values`.
+//! Scenarios of the `values` spec.
 
 mod common;
 use common::{check, check_panic, execute};
 
-/// Значение каждого выражения, как его печатает `puts`.
+/// The value of each expression as `puts` prints it.
 #[track_caller]
 fn shows(cases: &[(&str, &str)]) {
     for (code, expected) in cases {
@@ -29,10 +29,7 @@ fn overflow() {
         let source = format!("puts({code})");
         let (place, message) = execute(&source).1.unwrap();
         assert_eq!(place, code);
-        assert!(
-            message.starts_with("panic: переполнение `Int`"),
-            "{message}"
-        );
+        assert!(message.starts_with("panic: `Int` overflow"), "{message}");
     }
 }
 
@@ -72,7 +69,7 @@ fn integer_division() {
 #[test]
 fn division_by_zero() {
     for code in ["5 / 0", "5 % 0", "1.0 / 0", "1 / 0.0", "1.0 % 0"] {
-        check_panic(&format!("puts {code}"), code, "деление на ноль");
+        check_panic(&format!("puts {code}"), code, "division by zero");
     }
 }
 
@@ -86,13 +83,13 @@ fn float_overflow() {
         ("1e308 * 10", "1e308 * 10.0"),
     ];
     for (code, text) in cases {
-        let message = format!("переполнение `Float`: {text}");
+        let message = format!("`Float` overflow: {text}");
         check_panic(&format!("puts({code})"), code, &message);
     }
     check_panic(
         "x = 1e300\nx *= 1e300",
         "x *= 1e300",
-        "переполнение `Float`: 1e300 * 1e300",
+        "`Float` overflow: 1e300 * 1e300",
     );
     shows(&[("1e300 * 10", "1e301"), ("1e-300 * 1e-300", "0.0")]);
 }
@@ -106,8 +103,8 @@ fn string_order() {
         ("\"a\" <= \"a\"", "true"),
         ("\"a\" >= \"b\"", "false"),
         ("\"\" < \"a\"", "true"),
-        ("\"Я\" < \"а\"", "true"),
-        ("\"ё\" > \"я\"", "true"),
+        ("\"Ω\" < \"α\"", "true"),
+        ("\"é\" > \"z\"", "true"),
     ]);
 }
 
@@ -166,7 +163,7 @@ fn number_conversion() {
 fn absolute_value() {
     shows(&[("-2.abs", "2"), ("2.abs", "2"), ("-2.5.abs", "2.5")]);
     let code = "-9223372036854775808.abs";
-    let message = "переполнение `Int`: (-9223372036854775808).abs";
+    let message = "`Int` overflow: (-9223372036854775808).abs";
     check_panic(&format!("puts({code})"), code, message);
 }
 
@@ -174,10 +171,10 @@ fn absolute_value() {
 fn float_too_big_for_integer() {
     for method in ["to_i", "floor", "round"] {
         let code = format!("1e300.{method}");
-        let message = format!("`{method}`: 1e300 не помещается в `Int`");
+        let message = format!("`{method}`: 1e300 does not fit in `Int`");
         check_panic(&format!("puts {code}"), &code, &message);
     }
-    // 2^63: на единицу больше самого большого `Int`.
+    // 2^63: one more than the biggest `Int`.
     let code = "9223372036854775808.0.to_i";
     let source = format!("puts {code}");
     assert_eq!(execute(&source).1.unwrap().0, code);
@@ -212,8 +209,8 @@ fn number_from_string() {
 #[test]
 fn equality() {
     shows(&[
-        ("\"аб\" == \"аб\"", "true"),
-        ("\"аб\" != \"аб\"", "false"),
+        ("\"αβ\" == \"αβ\"", "true"),
+        ("\"αβ\" != \"αβ\"", "false"),
         (":ok == :ok", "true"),
         (":ok == :no", "false"),
         ("true == false", "false"),
@@ -233,7 +230,7 @@ fn equality_of_lambdas() {
         ("->() { 5 } == ->() { 5 }", "false"),
         ("->() { 5 } == nil", "false"),
     ]);
-    // Каждый раз создаётся другая лямбда, даже если код один.
+    // Each time another lambda is created, even if the code is the same.
     check(
         "def f : (() -> Int)\n  ->() { 5 }\nend\nputs f == f, f != f",
         "false\ntrue\n",
@@ -241,7 +238,7 @@ fn equality_of_lambdas() {
     check_panic(
         "puts(->() { 5 } == 5)",
         "->() { 5 } == 5",
-        "`==` не подходит для `лямбда` и `Int`",
+        "`==` does not work with `lambda` and `Int`",
     );
 }
 
@@ -250,27 +247,33 @@ fn equality_of_different_types() {
     check_panic(
         "puts(:ok == \"ok\")",
         ":ok == \"ok\"",
-        "`==` не подходит для `Symbol` и `String`",
+        "`==` does not work with `Symbol` and `String`",
     );
     check_panic(
         "puts(1 != true)",
         "1 != true",
-        "`!=` не подходит для `Int` и `Bool`",
+        "`!=` does not work with `Int` and `Bool`",
     );
 }
 
 #[test]
 fn operation_for_wrong_types() {
     let cases = [
-        ("1 + \"a\"", "`+` не подходит для `Int` и `String`"),
-        ("nil < 1", "`<` не подходит для `nil` и `Int`"),
-        ("1.5 +% 1", "`+%` не подходит для `Float` и `Int`"),
-        (":a < :b", "`<` не подходит для `Symbol` и `Symbol`"),
-        ("true > false", "`>` не подходит для `Bool` и `Bool`"),
-        ("\"a\" < 1", "`<` не подходит для `String` и `Int`"),
-        ("\"a\" * \"b\"", "`*` не подходит для `String` и `String`"),
-        ("-(\"a\")", "`-` не подходит для `String`"),
-        ("->() { 5 } + 1", "`+` не подходит для `лямбда` и `Int`"),
+        ("1 + \"a\"", "`+` does not work with `Int` and `String`"),
+        ("nil < 1", "`<` does not work with `nil` and `Int`"),
+        ("1.5 +% 1", "`+%` does not work with `Float` and `Int`"),
+        (":a < :b", "`<` does not work with `Symbol` and `Symbol`"),
+        ("true > false", "`>` does not work with `Bool` and `Bool`"),
+        ("\"a\" < 1", "`<` does not work with `String` and `Int`"),
+        (
+            "\"a\" * \"b\"",
+            "`*` does not work with `String` and `String`",
+        ),
+        ("-(\"a\")", "`-` does not work with `String`"),
+        (
+            "->() { 5 } + 1",
+            "`+` does not work with `lambda` and `Int`",
+        ),
     ];
     for (code, message) in cases {
         check_panic(&format!("puts({code})"), code, message);
@@ -282,23 +285,23 @@ fn adding_strings() {
     check_panic(
         "puts \"a\" + \"b\"",
         "\"a\" + \"b\"",
-        "`+` не складывает `String` и `String`, пиши `\"#{a}#{b}\"`",
+        "`+` does not join `String` and `String`, write `\"#{a}#{b}\"`",
     );
 }
 
 #[test]
 fn unknown_method() {
-    check_panic("puts 5.size", "5.size", "у `Int` нет метода `size`");
+    check_panic("puts 5.size", "5.size", "`Int` has no method `size`");
     for method in ["round", "floor", "to_i"] {
         let code = format!("7.{method}");
-        let message = format!("у `Int` нет метода `{method}`");
+        let message = format!("`Int` has no method `{method}`");
         check_panic(&format!("puts {code}"), &code, &message);
     }
-    check_panic("puts 1.5.to_f", "1.5.to_f", "у `Float` нет метода `to_f`");
+    check_panic("puts 1.5.to_f", "1.5.to_f", "`Float` has no method `to_f`");
     check_panic(
         "puts 5.to_s(2)",
         "5.to_s(2)",
-        "у метода `to_s` нет аргументов",
+        "method `to_s` takes no arguments",
     );
 }
 
@@ -343,7 +346,7 @@ fn number_and_symbol_in_a_hash() {
         "prices : Hash(String, Float) = {\"a\" => 2}\nputs prices",
         "{\"a\" => 2.0}\n",
     );
-    // `ok` без двоеточия это вариант, а не символ.
+    // `ok` without a colon is a variant, not a symbol.
     check(
         &format!("{STATUS}rates : Hash(Status, Float) = {{:ok => 1, :failed => -2}}\nputs rates"),
         "{ok => 1.0, failed => -2.0}\n",
@@ -465,28 +468,28 @@ fn strip_and_downcase() {
     shows(&[
         (r#""[#{"  a b\n".strip}]""#, "[a b]"),
         (r#""[#{"\t a\t".strip}]""#, "[a]"),
-        (r#""Anya АНЯ 1".downcase"#, "anya аня 1"),
+        (r#""Anya ÉTÉ 1".downcase"#, "anya été 1"),
     ]);
     check(
         "a = \" A \"\nb = a.strip\nc = a.downcase\nputs \"[#{a}]\"",
         "[ A ]\n",
     );
-    check_panic("5.strip", "5.strip", "у `Int` нет метода `strip`");
-    let message = "у метода `strip` нет аргументов";
+    check_panic("5.strip", "5.strip", "`Int` has no method `strip`");
+    let message = "method `strip` takes no arguments";
     check_panic("\"a\".strip(1)", "\"a\".strip(1)", message);
 }
 
 #[test]
 fn size_of_a_string() {
-    // Флаг это два символа Unicode.
-    check("puts \"Киев\".size, \"\".size, \"🇺🇦\".size", "4\n0\n2\n");
-    let message = "у метода `size` нет аргументов";
+    // A flag is two Unicode characters.
+    check("puts \"café\".size, \"\".size, \"🇺🇦\".size", "4\n0\n2\n");
+    let message = "method `size` takes no arguments";
     check_panic("\"a\".size(1)", "\"a\".size(1)", message);
 }
 
 #[test]
 fn extra_zero_in_a_string() {
-    // В коде лишний ноль это ошибка, в строке нет.
+    // An extra zero is an error in code, but not in a string.
     shows(&[("\"010\".to_i", "10")]);
 }
 
@@ -511,27 +514,30 @@ fn bit_operators() {
 #[test]
 fn bit_operators_need_integers() {
     for (code, message) in [
-        ("1 & 2.0", "`&` не подходит для `Int` и `Float`"),
-        ("\"a\" | \"b\"", "`|` не подходит для `String` и `String`"),
-        ("[1] & [1]", "`&` не подходит для `Array` и `Array`"),
-        ("5 ^ nil", "`^` не подходит для `Int` и `nil`"),
-        ("~1.5", "`~` не подходит для `Float`"),
+        ("1 & 2.0", "`&` does not work with `Int` and `Float`"),
+        (
+            "\"a\" | \"b\"",
+            "`|` does not work with `String` and `String`",
+        ),
+        ("[1] & [1]", "`&` does not work with `Array` and `Array`"),
+        ("5 ^ nil", "`^` does not work with `Int` and `nil`"),
+        ("~1.5", "`~` does not work with `Float`"),
         (
             "true & false",
-            "`&` не подходит для `Bool` и `Bool`, пиши `&&`",
+            "`&` does not work with `Bool` and `Bool`, write `&&`",
         ),
         (
             "true | false",
-            "`|` не подходит для `Bool` и `Bool`, пиши `||`",
+            "`|` does not work with `Bool` and `Bool`, write `||`",
         ),
         (
             "true ^ false",
-            "`^` не подходит для `Bool` и `Bool`, пиши `!=`",
+            "`^` does not work with `Bool` and `Bool`, write `!=`",
         ),
-        ("~true", "`~` не подходит для `Bool`, пиши `!`"),
-        ("1.5 << 2", "`<<` не подходит для `Float` и `Int`"),
-        ("1 << 2.0", "`<<` не подходит для `Int` и `Float`"),
-        ("[1] >> 1", "`>>` не подходит для `Array` и `Int`"),
+        ("~true", "`~` does not work with `Bool`, write `!`"),
+        ("1.5 << 2", "`<<` does not work with `Float` and `Int`"),
+        ("1 << 2.0", "`<<` does not work with `Int` and `Float`"),
+        ("[1] >> 1", "`>>` does not work with `Array` and `Int`"),
     ] {
         check_panic(&format!("x = {code}"), code, message);
     }
@@ -553,13 +559,12 @@ fn shifts() {
         ("8 >> 4294967296", "0"),
     ]);
     for code in ["1 << 63", "1 << 64", "3 << 62", "1 << 4294967296"] {
-        let message =
-            format!("переполнение `Int`: {code}. Лишние биты отбрасывает `*%`: `a *% (1 << n)`");
+        let message = format!("`Int` overflow: {code}. `*%` drops the extra bits: `a *% (1 << n)`");
         check_panic(&format!("x = {code}"), code, &message);
     }
     for op in ["<<", ">>"] {
         let code = format!("8 {op} -1");
-        let message = format!("сдвиг `{op}` на отрицательное число -1");
+        let message = format!("shift `{op}` by a negative number -1");
         check_panic(&format!("x = {code}"), &code, &message);
     }
 }

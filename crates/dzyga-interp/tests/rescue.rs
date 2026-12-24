@@ -1,13 +1,14 @@
-//! Сценарии спеки `rescue`: `raise`, `try`, `begin` и `rescue`. `finally` в `finally.rs`.
+//! Scenarios of the `rescue` spec: `raise`, `try`, `begin` and `rescue`. `finally` is in
+//! `finally.rs`.
 
 mod common;
 
 use common::{check, check_panic, execute, launch};
 
-/// `find` и `title` те же, что в `examples/errors.dzg`.
+/// `find` and `title` are the same as in `examples/errors.dzg`.
 const START: &str = "error NotFound
   id : Int
-  message : String = \"нет пользователя #{id}\"
+  message : String = \"no user #{id}\"
 end
 error Invalid
   field : String
@@ -18,7 +19,7 @@ def find(id : Int) : String raises NotFound
 end
 def title(id : Int) : String raises NotFound
   name = try find(id)
-  \"Имя: #{name}\"
+  \"Name: #{name}\"
 end
 ";
 
@@ -32,7 +33,7 @@ fn panics(code: &str, place: &str, message: &str) {
     check_panic(&format!("{START}{code}"), place, message);
 }
 
-/// Ошибку никто не поймал: вывод до неё, место `raise` и текст.
+/// Nobody caught the error: the output before it, the place of `raise` and the text.
 #[track_caller]
 fn uncaught(code: &str, expected: &str, place: &str, text: &str) {
     let source = format!("{START}{code}");
@@ -41,11 +42,11 @@ fn uncaught(code: &str, expected: &str, place: &str, text: &str) {
     assert_eq!(stop, Some((place, text.to_string())));
 }
 
-/// `code` бросает `NotFound`, и её ловит `rescue` вокруг.
+/// `code` raises `NotFound`, and the `rescue` around catches it.
 #[track_caller]
 fn caught(before: &str, code: &str) {
     let source = format!(
-        "{before}\nbegin\n  {code}\n  puts \"дальше\"\nrescue e : NotFound\n  puts e.id\nend"
+        "{before}\nbegin\n  {code}\n  puts \"next\"\nrescue e : NotFound\n  puts e.id\nend"
     );
     shows(&source, "7\n");
 }
@@ -60,7 +61,7 @@ fn raise_goes_through_functions() {
 #[test]
 fn rest_of_the_code_does_not_run() {
     shows(
-        "x = 1\nbegin\n  x = try find(8)\n  puts \"дальше\"\nrescue NotFound\nend\nputs x",
+        "x = 1\nbegin\n  x = try find(8)\n  puts \"next\"\nrescue NotFound\nend\nputs x",
         "1\n",
     );
     shows(
@@ -79,16 +80,16 @@ end
 begin
   try [1, 7, 2].map { |id| try f.call(id) }
 rescue e : NotFound
-  puts \"нет #{e.id}\"
+  puts \"no #{e.id}\"
 end",
-        "1\n7\nнет 7\n",
+        "1\n7\nno 7\n",
     );
-    // Блок вызывает своя функция, и ошибка проходит через неё.
+    // The block is called by our own function, and the error goes through it.
     caught(
-        "def each_id(&block : Int -> nil)\n  try block.call(7)\n  puts \"остаток\"\nend",
+        "def each_id(&block : Int -> nil)\n  try block.call(7)\n  puts \"rest\"\nend",
         "try each_id { |id| try find(id) }",
     );
-    // Готовый `loop` и лямбда после `&`.
+    // The built-in `loop` and a lambda after `&`.
     caught("", "try loop { try find(7) }");
     caught("f = ->(id : Int) { try find(id) }", "[7].each(&f)");
 }
@@ -110,7 +111,7 @@ fn raise_in_methods_and_modules() {
     );
 }
 
-/// Код, который запускает сам язык.
+/// Code that the language itself runs.
 #[test]
 fn raise_goes_through_the_language() {
     let class = |method: &str| {
@@ -140,7 +141,7 @@ fn raise_goes_through_the_language() {
     for code in ["a.hash", "(a, 1).hash", "Set[a]", "{a => 1}"] {
         caught(&hash, code);
     }
-    // `new` вызывает сеттер раньше, чем начнётся `begin`, поэтому ошибка не для каждого числа.
+    // `new` calls the setter before `begin` starts, so not every number gives an error.
     let setter = class("def age=(value : Int)");
     let setter = setter.replace("(id: 7)", "(id: 7) if value == 5\n    age = value");
     caught(&setter, "a.age = 5");
@@ -156,7 +157,7 @@ fn raise_in_default_values() {
     caught("struct User\n  name : String = find(7)\nend", "User.new");
     caught("error Bad\n  name : String = find(7)\nend", "Bad.new");
     caught("def show(name : String = find(7))\nend", "try show");
-    // Сеттер работает и внутри `new`, и внутри `with`.
+    // The setter works both inside `new` and inside `with`.
     let setter = "struct Point
   x : Int
   def x=(value : Int)
@@ -169,11 +170,11 @@ p = Point.new(x: 1)";
     caught(setter, "p.with(x: 6)");
 }
 
-// Что можно бросить
+// What can be raised
 
 #[test]
 fn raise_needs_an_error() {
-    let message = "после `raise` нужна ошибка, а это `Int`";
+    let message = "expected an error after `raise`, found `Int`";
     panics("x = 5\nraise x", "raise x", message);
     panics(
         "x = 5\nbegin\n  raise x\nrescue Error\n  puts 1\nend",
@@ -186,7 +187,7 @@ fn raise_needs_an_error() {
 
 #[test]
 fn try_changes_nothing() {
-    shows("puts try title(1)", "Имя: user1\n");
+    shows("puts try title(1)", "Name: user1\n");
     shows(
         "def two : Int raises NotFound\n  2\nend\nputs 1 + (try two)",
         "3\n",
@@ -195,21 +196,22 @@ fn try_changes_nothing() {
     shows(&format!("{add}puts try add(1, 2)"), "3\n");
     shows(&format!("{add}x = try add(1, 2)\nputs x"), "3\n");
     shows("puts try 5", "5\n");
-    // Структура остаётся на своём месте.
+    // The struct stays in its place.
     shows(
         "struct Point\n  x : Int\nend\np = Point.new(x: 1)\n(try p).x = 5\nputs p.x",
         "5\n",
     );
 }
 
-// Значение `begin`
+// The value of `begin`
 
 #[test]
 fn value_of_begin() {
-    let begin =
-        |id: i32| format!("x = begin\n  try find({id})\nrescue NotFound\n  \"никто\"\nend\nputs x");
+    let begin = |id: i32| {
+        format!("x = begin\n  try find({id})\nrescue NotFound\n  \"nobody\"\nend\nputs x")
+    };
     shows(&begin(1), "user1\n");
-    shows(&begin(8), "никто\n");
+    shows(&begin(8), "nobody\n");
     shows(
         "x = begin\n  try find(8)\nrescue NotFound\nend\nputs [x]",
         "[nil]\n",
@@ -226,7 +228,7 @@ fn begin_changes_outer_variables() {
         )
     };
     shows(&source("count = 0\n"), "2\n");
-    // То же, когда переменная лежит в ячейке.
+    // The same when the variable is in a cell.
     shows(&source("count = 0\nf = ->() { count }\n"), "2\n");
     shows(
         "count = 0\n[1, 8].each do |id|\n  try find(id)\n  count += 1\nrescue NotFound\n  count += 10\nend\nputs count",
@@ -241,13 +243,13 @@ fn leaving_begin() {
   begin
     return try find(id)
   rescue NotFound
-    return \"никто\"
+    return \"nobody\"
   end
-  \"остаток\"
+  \"rest\"
 end
 puts f(1)
 puts f(8)",
-        "user1\nникто\n",
+        "user1\nnobody\n",
     );
     shows(
         "for id in [1, 7, 2, 8]
@@ -256,18 +258,18 @@ puts f(8)",
     puts try find(id)
   rescue NotFound
     break if id == 8
-    puts \"нет\"
+    puts \"no\"
   end
 end
-puts \"конец\"",
-        "user1\nнет\nконец\n",
+puts \"end\"",
+        "user1\nno\nend\n",
     );
-    // `break` и `return` из блока проходят через `rescue` мимо.
+    // `break` and `return` from a block go past `rescue`.
     shows(
         "def f(&block : Int -> nil)
   try block.call(1)
 rescue Error
-  puts \"поймали\"
+  puts \"caught\"
 end
 def g : Int
   f { |n| return 5 }
@@ -280,7 +282,7 @@ puts g",
     );
 }
 
-// Выбор `rescue`
+// Choosing a `rescue`
 
 const REPORT: &str = "def rename(id : Int, name : String) : String raises NotFound, Invalid
   raise Invalid.new(field: \"name\") if name == \"\"
@@ -290,17 +292,17 @@ end
 def report(id : Int, name : String)
   puts try rename(id, name)
 rescue NotFound
-  puts \"нет такого\"
+  puts \"not found\"
 rescue e : Error
-  puts \"ошибка: #{e.message}\"
+  puts \"error: #{e.message}\"
 end
 ";
 
 #[test]
 fn first_that_fits() {
     shows(
-        &format!("{REPORT}report(1, \"Аня\")\nreport(9, \"Аня\")\nreport(1, \"\")"),
-        "user1 -> Аня\nнет такого\nошибка: Invalid\n",
+        &format!("{REPORT}report(1, \"Anya\")\nreport(9, \"Anya\")\nreport(1, \"\")"),
+        "user1 -> Anya\nnot found\nerror: Invalid\n",
     );
     shows(
         "begin\n  try find(8)\nrescue Error\n  puts 1\nrescue NotFound\n  puts 2\nend",
@@ -341,7 +343,7 @@ rescue e : Error
 end",
         "Invalid\n",
     );
-    // `begin` внутри `rescue`.
+    // `begin` inside `rescue`.
     shows(
         "begin\n  try find(8)\nrescue NotFound\n  begin\n    try find(9)\n  rescue e : NotFound\n    puts e.id\n  end\nend",
         "9\n",
@@ -366,13 +368,13 @@ end",
     );
 }
 
-// Имя ошибки
+// The name of the error
 
 #[test]
 fn name_of_the_error() {
     shows(
         "begin\n  try find(7)\nrescue e : NotFound\n  puts e.id\n  puts e.message\nend",
-        "7\nнет пользователя 7\n",
+        "7\nno user 7\n",
     );
     shows(
         "e = 5\nbegin\n  try find(7)\nrescue e : NotFound\n  puts e.id\nend\nputs e",
@@ -388,7 +390,7 @@ fn name_of_the_error() {
     );
 }
 
-/// У каждого прохода цикла своя `e`.
+/// Each iteration of the loop has its own `e`.
 #[test]
 fn lambdas_keep_their_own_errors() {
     shows(
@@ -407,13 +409,13 @@ end",
     );
 }
 
-// `rescue` без `begin`
+// `rescue` without `begin`
 
 #[test]
 fn rescue_in_a_function() {
     shows(
-        "def name(id : Int) : String\n  try find(id)\nrescue NotFound\n  \"никто\"\nend\nputs name(1)\nputs name(8)",
-        "user1\nникто\n",
+        "def name(id : Int) : String\n  try find(id)\nrescue NotFound\n  \"nobody\"\nend\nputs name(1)\nputs name(8)",
+        "user1\nnobody\n",
     );
     shows(
         "def f\n  try find(8)\nrescue NotFound\n  5\nend\nputs [f]",
@@ -429,7 +431,7 @@ fn rescue_in_methods() {
   def load
     try find(8)
   rescue NotFound
-    puts \"метод #{sum}\"
+    puts \"method #{sum}\"
   end
   def self.load
     try find(8)
@@ -440,13 +442,13 @@ fn rescue_in_methods() {
     sum = value
     try find(value)
   rescue e : NotFound
-    puts \"сеттер #{e.id}\"
+    puts \"setter #{e.id}\"
   end
   def +(other : Money) : Money
     try find(8)
     other
   rescue NotFound
-    puts \"оператор\"
+    puts \"operator\"
     self
   end
 end
@@ -455,66 +457,64 @@ m.load
 Money.load
 m.sum = 8
 puts (m + Money.new(sum: 2)).sum",
-        "метод 1\nself.\nсеттер 8\nоператор\n8\n",
+        "method 1\nself.\nsetter 8\noperator\n8\n",
     );
 }
 
 #[test]
 fn rescue_in_blocks_and_lambdas() {
     shows(
-        "users = [2, 6].map do |id|\n  try find(id)\nrescue NotFound\n  \"никто\"\nend\nputs users",
-        "[\"user2\", \"никто\"]\n",
+        "users = [2, 6].map do |id|\n  try find(id)\nrescue NotFound\n  \"nobody\"\nend
+puts users",
+        "[\"user2\", \"nobody\"]\n",
     );
     shows(
-        "f = ->(id : Int) do\n  try find(id)\nrescue NotFound\n  \"никто\"\nend\nputs f.call(8)\nputs f.call(1)",
-        "никто\nuser1\n",
+        "f = ->(id : Int) do\n  try find(id)\nrescue NotFound\n  \"nobody\"\nend\nputs f.call(8)\nputs f.call(1)",
+        "nobody\nuser1\n",
     );
 }
 
 #[test]
 fn rescue_after_branches() {
     shows(
-        "def text(n : Int) : String\n  in 0 then try find(8)\n  in _ then \"есть\"\nrescue NotFound\n  \"нет\"\nend\nputs text(0)\nputs text(1)",
-        "нет\nесть\n",
+        "def text(n : Int) : String\n  in 0 then try find(8)\n  in _ then \"found\"\nrescue NotFound\n  \"no\"\nend\nputs text(0)\nputs text(1)",
+        "no\nfound\n",
     );
 }
 
 #[test]
 fn default_value_is_outside() {
     let source = |show: &str, call: &str| {
-        format!("{show}\nbegin\n  {call}\nrescue NotFound\n  puts \"снаружи\"\nend")
+        format!("{show}\nbegin\n  {call}\nrescue NotFound\n  puts \"outside\"\nend")
     };
     let show =
-        "def show(name : String = find(8))\n  puts name\nrescue NotFound\n  puts \"внутри\"\nend";
-    shows(&source(show, "show"), "снаружи\n");
+        "def show(name : String = find(8))\n  puts name\nrescue NotFound\n  puts \"inside\"\nend";
+    shows(&source(show, "show"), "outside\n");
     let class = format!("class User\n{show}\nend");
-    shows(&source(&class, "User.new.show"), "снаружи\n");
+    shows(&source(&class, "User.new.show"), "outside\n");
 }
 
-// `rescue` в конце строки
+// `rescue` at the end of a line
 
 #[test]
 fn rescue_in_line() {
     shows(
-        "guest = title(5) rescue \"гость\"\nname = title(1) rescue \"гость\"\nputs guest\nputs name",
-        "гость\nИмя: user1\n",
+        "guest = title(5) rescue \"guest\"\nname = title(1) rescue \"guest\"\nputs guest\nputs name",
+        "guest\nName: user1\n",
     );
     shows(
         "def load : String\n  puts \"load\"\n  \"\"\nend\nx = find(1) rescue load()\nputs x",
         "user1\n",
     );
+    shows("puts title(5) rescue \"guest\"\nputs \"next\"", "next\n");
+    shows("puts (title(5) rescue \"guest\")", "guest\n");
     shows(
-        "puts title(5) rescue \"гость\"\nputs \"дальше\"",
-        "дальше\n",
-    );
-    shows("puts (title(5) rescue \"гость\")", "гость\n");
-    shows(
-        "puts [1, 5].map { |id| find(id) rescue \"гость\" }",
-        "[\"user1\", \"гость\"]\n",
+        "puts [1, 5].map { |id| find(id) rescue \"guest\" }",
+        "[\"user1\", \"guest\"]\n",
     );
     shows(
-        "def f : String\n  return find(8) rescue \"никто\"\nend\nputs f",
-        "никто\n",
+        "def f : String\n  return find(8) rescue \"nobody\"\nend\nputs f",
+        "nobody\n",
     );
 }
 
@@ -539,27 +539,27 @@ fn rescue_after_a_block() {
     );
 }
 
-// `panic` не ловится
+// `panic` is not caught
 
 #[test]
 fn panic_is_not_caught() {
     let begin = |code: &str| format!("begin\n  {code}\nrescue Error\n  puts 1\nend");
-    panics(&begin("1 / 0"), "1 / 0", "деление на ноль");
-    panics(&begin("panic \"стоп\""), "panic \"стоп\"", "стоп");
+    panics(&begin("1 / 0"), "1 / 0", "division by zero");
+    panics(&begin("panic \"stop\""), "panic \"stop\"", "stop");
     let (out, stop) = execute("x = [1][5] rescue 0\nputs x");
     assert_eq!(out, "");
     let (place, message) = stop.unwrap();
     assert_eq!(place, "[1][5]");
     assert!(message.starts_with("panic: "), "{message}");
-    // И глубокую рекурсию тоже.
+    // Deep recursion is not caught either.
     panics(
         "def f\n  f\nrescue Error\n  puts 1\nend\nbegin\n  f\nrescue Error\n  puts 2\nend",
         "f",
-        "слишком глубокая рекурсия",
+        "recursion is too deep",
     );
 }
 
-// Повторный `raise`
+// Raising again
 
 const AGAIN: &str = "def again
   try find(7)
@@ -573,13 +573,13 @@ end
 fn raise_again() {
     shows(
         &format!("{AGAIN}begin\n  try again\nrescue e : NotFound\n  puts e.id\nend"),
-        "нет пользователя 7\n7\n",
+        "no user 7\n7\n",
     );
     uncaught(
         &format!("{AGAIN}try again"),
-        "нет пользователя 7\n",
+        "no user 7\n",
         "raise NotFound.new(id: id)",
-        "NotFound: нет пользователя 7",
+        "NotFound: no user 7",
     );
 }
 
@@ -594,23 +594,23 @@ end
 raise MISSING if true",
         "",
         "raise MISSING",
-        "NotFound: нет пользователя 7",
+        "NotFound: no user 7",
     );
     let source = format!(
         "{START}MISSING = NotFound.new(id: 7)\nbegin\n  raise MISSING\nrescue NotFound\nend\nraise MISSING"
     );
     let Some(dzyga_interp::Stop::Raised(error)) = launch(&source).1 else {
-        panic!("ошибку никто не ловил");
+        panic!("nobody caught the error");
     };
     assert_eq!(error.span.start, source.rfind("raise MISSING").unwrap());
 }
 
-// Непойманная ошибка
+// Uncaught error
 
 #[test]
 fn nobody_caught() {
     let raise = "raise NotFound.new(id: id)";
-    let text = "NotFound: нет пользователя 7";
+    let text = "NotFound: no user 7";
     uncaught("puts \"a\"\nputs try title(7)", "a\n", raise, text);
     uncaught("try [1, 7].each { |id| try find(id) }", "", raise, text);
     uncaught(
@@ -621,12 +621,12 @@ fn nobody_caught() {
     );
     let invalid = "raise Invalid.new(field: \"name\")";
     uncaught(invalid, "", invalid, "Invalid");
-    // До проверки типов в `message` бывает не только строка.
+    // Before the type check `message` can hold more than a string.
     let odd = "raise Invalid.new(field: \"a\", message: [1])";
     uncaught(odd, "", odd, "Invalid: [1]");
 }
 
-// Коллекции после ошибки
+// Collections after an error
 
 #[test]
 fn walks_end_with_the_error() {
@@ -691,7 +691,7 @@ puts items"
     assert!(message.starts_with("panic: "), "{message}");
 }
 
-/// Поиск ключа прервали: коллекция прежняя, и её снова можно менять.
+/// The key lookup was interrupted: the collection is as before, and it can be changed again.
 #[test]
 fn search_ends_with_the_error() {
     let key = |method: &str| {
@@ -731,7 +731,7 @@ good = Key.new(id: 2)
         ] {
             shows(
                 &format!(
-                    "{}begin\n  {code}\n  puts \"дальше\"\nrescue NotFound\nend
+                    "{}begin\n  {code}\n  puts \"next\"\nrescue NotFound\nend
 puts ids.size
 puts ages.size
 ids << good
@@ -746,7 +746,7 @@ puts ages.size",
     }
 }
 
-// Число и символ
+// A number and a symbol
 
 #[test]
 fn numbers_follow_the_type() {
@@ -790,18 +790,18 @@ puts [other] == [Status.bad]",
     );
 }
 
-// Много ошибок и глубокие вызовы
+// Many errors and deep calls
 
 #[test]
 fn error_from_a_deep_call() {
     let deep = "def deep(n : Int)\n  try find(7) if n == 0\n  try deep(n - 1)\nend\n";
     shows(
         &format!(
-            "{deep}begin\n  try deep(5000)\nrescue e : NotFound\n  puts e.id\nend\nputs \"дальше\""
+            "{deep}begin\n  try deep(5000)\nrescue e : NotFound\n  puts e.id\nend\nputs \"next\""
         ),
-        "7\nдальше\n",
+        "7\nnext\n",
     );
-    // На каждом уровне ловят и бросают снова.
+    // At each level the error is caught and raised again.
     shows(
         "def deep(n : Int)
   try find(7) if n == 0
@@ -828,7 +828,7 @@ fn many_rescues() {
     check(&format!("{source}end"), "9999\n");
 }
 
-// Что не проверяется до этапа 2б
+// What is not checked before stage 2b
 
 #[test]
 fn not_checked_yet() {
@@ -836,7 +836,7 @@ fn not_checked_yet() {
         "puts title(7)",
         "",
         "raise NotFound.new(id: id)",
-        "NotFound: нет пользователя 7",
+        "NotFound: no user 7",
     );
     shows(
         "def f\n  raise NotFound.new(id: 1)\nend\nbegin\n  f\nrescue NotFound\n  puts 1\nend",
@@ -857,7 +857,7 @@ class B < A\n  def load : Int{raises}\n    2\n  end\nend\nputs B.new.load"
     }
 }
 
-// Несколько типов в `rescue`
+// Several types in `rescue`
 
 const MORE: &str = "error Timeout\nend\n";
 
@@ -874,13 +874,13 @@ for n in 1..3
   begin
     try f(n)
   rescue NotFound, Timeout
-    puts \"первый\"
+    puts \"first\"
   rescue Invalid
-    puts \"второй\"
+    puts \"second\"
   end
 end"
         ),
-        "первый\nпервый\nвторой\n",
+        "first\nfirst\nsecond\n",
     );
     shows(
         &format!(
@@ -936,7 +936,7 @@ puts items"
     );
 }
 
-// `raise` без `new`
+// `raise` without `new`
 
 #[test]
 fn raise_without_new() {
@@ -950,7 +950,7 @@ begin\n  raise Shop::Lost\nrescue e : Shop::Lost\n  puts e.id\nend"
     );
     shows(
         "def tick : Int
-  puts \"считаю\"
+  puts \"counting\"
   1
 end
 error Late
@@ -963,7 +963,7 @@ for _ in 1..2
     puts e.at
   end
 end",
-        "считаю\n1\nсчитаю\n1\n",
+        "counting\n1\ncounting\n1\n",
     );
     shows(
         "MISSING = NotFound.new(id: 7)\nbegin\n  raise MISSING\nrescue e : NotFound\n  puts e.id\nend",
@@ -971,14 +971,14 @@ end",
     );
 }
 
-// `raise` после `??`
+// `raise` after `??`
 
 const NAMES: &str = "def name(id : Int) : String?
-  in 1 then \"Аня\"
+  in 1 then \"Anya\"
   in _ then nil
 end
 def lost(id : Int) : NotFound
-  puts \"новая\"
+  puts \"new\"
   NotFound.new(id: id)
 end
 ";
@@ -987,26 +987,26 @@ end
 fn raise_after_coalesce() {
     shows(
         &format!("{NAMES}name = name(1) ?? raise lost(1)\nputs name"),
-        "Аня\n",
+        "Anya\n",
     );
     shows(
         &format!(
             "{NAMES}begin\n  puts(name(9) ?? raise lost(9))\nrescue e : NotFound\n  puts e.id\nend"
         ),
-        "новая\n9\n",
+        "new\n9\n",
     );
     shows(
         &format!(
             "{NAMES}def load(id : Int) : String raises NotFound\n  name(id) ?? raise NotFound.new(id: id)\nend
 puts try load(1)\nbegin\n  try load(9)\nrescue e : NotFound\n  puts e.id\nend"
         ),
-        "Аня\n9\n",
+        "Anya\n9\n",
     );
     shows(
         &format!(
-            "{MORE}begin\n  begin\n    x = nil ?? raise Timeout\n    puts x\n  finally\n    puts \"конец\"\n  end\nrescue Timeout\n  puts \"поймали\"\nend"
+            "{MORE}begin\n  begin\n    x = nil ?? raise Timeout\n    puts x\n  finally\n    puts \"end\"\n  end\nrescue Timeout\n  puts \"caught\"\nend"
         ),
-        "конец\nпоймали\n",
+        "end\ncaught\n",
     );
 }
 
@@ -1016,21 +1016,21 @@ fn place_of_raise_after_coalesce() {
         "puts 1\nx = nil ?? raise NotFound.new(id: 9)",
         "1\n",
         "raise NotFound.new(id: 9)",
-        "NotFound: нет пользователя 9",
+        "NotFound: no user 9",
     );
 }
 
-/// Ошибка из части `?:` летит как обычно, и `try` вокруг её видит.
+/// An error from a part of `?:` flies as usual, and the `try` around sees it.
 #[test]
 fn raise_inside_a_ternary() {
-    let map = "[1, 2].map { |n| n == 1 ? \"один\" : (name(9) ?? raise lost(n)) }";
+    let map = "[1, 2].map { |n| n == 1 ? \"one\" : (name(9) ?? raise lost(n)) }";
     shows(
         &format!("{NAMES}begin\n  puts try {map}\nrescue e : NotFound\n  puts e.id\nend"),
-        "новая\n2\n",
+        "new\n2\n",
     );
 }
 
-// `raise` после `||`, `&&` и в `?:`
+// `raise` after `||`, `&&` and in `?:`
 
 const LOGIC: &str = "error Timeout
 end
@@ -1038,7 +1038,7 @@ def check(age : Int) : Bool raises Invalid
   age > 0 || raise Invalid.new(field: \"age\")
 end
 def label(n : Int) : String raises Invalid
-  n > 0 ? \"№#{n}\" : raise Invalid.new(field: \"n\")
+  n > 0 ? \"No. #{n}\" : raise Invalid.new(field: \"n\")
 end
 ";
 
@@ -1050,7 +1050,7 @@ fn raise_after_or() {
         ),
         "true\nage\n",
     );
-    // Без `new`.
+    // Without `new`.
     uncaught(
         "error Timeout\nend\nputs true || raise Timeout\nputs false || raise Timeout",
         "true\n",
@@ -1061,8 +1061,8 @@ fn raise_after_or() {
 
 #[test]
 fn raise_after_and() {
-    let code = "[false, true].each do |done|\n  x = done && raise Timeout\n  puts x\nrescue Timeout\n  puts \"поймали\"\nend";
-    shows(&format!("{LOGIC}{code}"), "false\nпоймали\n");
+    let code = "[false, true].each do |done|\n  x = done && raise Timeout\n  puts x\nrescue Timeout\n  puts \"caught\"\nend";
+    shows(&format!("{LOGIC}{code}"), "false\ncaught\n");
 }
 
 #[test]
@@ -1071,7 +1071,7 @@ fn raise_in_both_parts_of_a_ternary() {
         &format!(
             "{LOGIC}begin\n  puts try label(5)\n  puts try label(0)\nrescue e : Invalid\n  puts e.field\nend"
         ),
-        "№5\nn\n",
+        "No. 5\nn\n",
     );
     shows(
         &format!("{LOGIC}bad = false\nx = bad ? raise Timeout : 5\nputs x"),
@@ -1083,10 +1083,10 @@ fn raise_in_both_parts_of_a_ternary() {
     );
 }
 
-/// Если бросать не надо, выражение после `raise` не вычисляется.
+/// If there is nothing to raise, the expression after `raise` is not computed.
 #[test]
 fn value_after_raise_is_lazy() {
-    let make = "def make : Invalid\n  puts \"создали\"\n  Invalid.new(field: \"a\")\nend\nok = true\nbad = false\n";
+    let make = "def make : Invalid\n  puts \"created\"\n  Invalid.new(field: \"a\")\nend\nok = true\nbad = false\n";
     shows(
         &format!(
             "{make}ok || raise make()\nbad && raise make()\nx = ok ? 1 : raise make()\ny = bad ? raise make() : 2\nputs x, y"

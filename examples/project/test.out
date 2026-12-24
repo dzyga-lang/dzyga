@@ -1,8 +1,8 @@
 tests/cart.dzg
   Shop::Cart
-    ✓ сначала пустая
-    ✓ складывает цены
+    ✓ starts empty
+    ✓ adds prices
 tests/delivery.dzg
-  ✓ дорогой заказ везём бесплатно
+  ✓ an expensive order ships free
 
-Тестов: 3, все прошли
+Tests: 3, all passed

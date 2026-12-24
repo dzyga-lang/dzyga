@@ -1,34 +1,34 @@
-//! Спека `bang-calls`: вызовы с `!`. В комментариях имена сценариев.
+//! The `bang-calls` spec: calls with `!`. The comments have the names of scenarios.
 
 mod common;
 
 use common::{check, check_panic};
 
-/// Текст `panic`, когда вместо значения там `nil`.
+/// The `panic` text when there is `nil` instead of a value.
 fn got_nil(name: &str) -> String {
-    format!("`{name}` вместо значения получил `nil`")
+    format!("`{name}` got `nil` instead of a value")
 }
 
 fn useless(name: &str) -> String {
-    format!("`!` после `{name}` ничего не меняет: тип там не `T?`. Пиши `{name}`")
+    format!("`!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`")
 }
 
 const FIND: &str = "class User
   name : String
 end
 def find(id : Int) : User?
-  return User.new(name: \"Борис\") if id == 2
+  return User.new(name: \"Boris\") if id == 2
   nil
 end
 ";
 
-// Вызов с `!`
+// A call with `!`
 
 #[test]
 fn function() {
-    // Есть значение.
-    check(&format!("{FIND}puts find!(2).name"), "Борис\n");
-    // Вместо значения `nil`.
+    // There is a value.
+    check(&format!("{FIND}puts find!(2).name"), "Boris\n");
+    // `nil` instead of a value.
     check_panic(
         &format!("{FIND}puts find!(3).name"),
         "find!(3)",
@@ -38,7 +38,7 @@ fn function() {
     check("def ready : Bool?\n  false\nend\nputs ready!", "false\n");
 }
 
-// Метод, `def self.` и модуль.
+// A method, `def self.` and a module.
 #[test]
 fn method_and_module() {
     let source = "class User
@@ -61,7 +61,7 @@ repo = User.new
     }
 }
 
-// Внутри класса.
+// Inside a class.
 #[test]
 fn inside_a_class() {
     for call in ["find!(3)", "self.find!(3)"] {
@@ -75,7 +75,7 @@ fn inside_a_class() {
     }
 }
 
-// Аргументы и блок.
+// Arguments and a block.
 #[test]
 fn arguments_and_block() {
     let pick = "def pick(from : Float, step : Int = 1, &block : Float -> Bool) : Float?
@@ -89,14 +89,14 @@ end
         "pick!(3) { |n| n > 5 }",
         &got_nil("pick!"),
     );
-    // То же у метода объекта.
+    // The same for a method of an object.
     check(
         &format!("class A\n{pick}end\nputs A.new.pick!(3) {{ |n| n > 1 }}"),
         "3.0\n",
     );
 }
 
-// После `?.`.
+// After `?.`.
 #[test]
 fn after_a_safe_dot() {
     check("items : Array(Int)? = nil\nputs [items?.first!]", "[nil]\n");
@@ -107,7 +107,7 @@ fn after_a_safe_dot() {
     );
 }
 
-// `!` вызывает текущий метод
+// `!` calls the current method
 
 #[test]
 fn current_method() {
@@ -135,9 +135,9 @@ class Cache < Repo
 end
 cache = Cache.new
 ";
-    // Наследник.
+    // A subclass.
     check(&format!("{source}puts cache.find!"), "5\n");
-    // Из кода родителя.
+    // From the code of the parent.
     check(
         &format!("{source}puts cache.bare, cache.through_self"),
         "5\n5\n",
@@ -147,20 +147,20 @@ cache = Cache.new
         "find!",
         &got_nil("find!"),
     );
-    // `def self.` наследника.
+    // `def self.` of a subclass.
     check(&format!("{source}puts Cache.find!"), "6\n");
 }
 
-// `!` у встроенных методов
+// `!` on built-in methods
 
 #[test]
 fn builtin_methods() {
-    // Есть значение.
+    // There is a value.
     check(
         "puts [3, 4].first!, [3, 4].last!, \"42\".to_i!, \"1.5\".to_f!",
         "3\n4\n42\n1.5\n",
     );
-    // Вместо значения `nil`.
+    // `nil` instead of a value.
     for (call, name) in [
         ("items.first!", "first!"),
         ("items.last!", "last!"),
@@ -172,11 +172,11 @@ fn builtin_methods() {
     }
 }
 
-// `!` у поля
+// `!` on a field
 
 #[test]
 fn field() {
-    // Значение и `nil`.
+    // A value and `nil`.
     let user = "class User
   city : String?
   private token : String? = nil
@@ -187,30 +187,30 @@ fn field() {
     self.city!
   end
 end
-a = User.new(city: \"Киев\")
+a = User.new(city: \"Kyiv\")
 b = User.new(city: nil)
 ";
     check(
         &format!("{user}puts a.city!, a.bare, a.through_self"),
-        "Киев\nКиев\nКиев\n",
+        "Kyiv\nKyiv\nKyiv\n",
     );
     check_panic(&format!("{user}b.city!"), "b.city!", &got_nil("city!"));
-    // Внутри класса.
+    // Inside the class.
     check_panic(&format!("{user}b.bare"), "city!", &got_nil("city!"));
     check_panic(
         &format!("{user}b.through_self"),
         "self.city!",
         &got_nil("city!"),
     );
-    // `private` поле.
+    // A `private` field.
     check_panic(
         &format!("{user}a.token!"),
         "a.token!",
-        "`token` это `private` поле класса `User`, снаружи оно не видно",
+        "`token` is a `private` field of class `User`, it is not visible from outside",
     );
 }
 
-// Мимо геттера.
+// Past the getter.
 #[test]
 fn bare_field_is_read_without_the_getter() {
     let source = "class User
@@ -223,9 +223,9 @@ fn bare_field_is_read_without_the_getter() {
     puts self.city!
   end
 end
-User.new(city: \"Киев\").show";
+User.new(city: \"Kyiv\").show";
     let (out, panic) = common::execute(source);
-    assert_eq!(out, "Киев\n");
+    assert_eq!(out, "Kyiv\n");
     let panic = panic.unwrap();
     assert_eq!(
         panic,
@@ -233,7 +233,7 @@ User.new(city: \"Киев\").show";
     );
 }
 
-// Структура.
+// A struct.
 #[test]
 fn field_with_a_struct_is_a_copy() {
     let source = "struct Point
@@ -254,7 +254,7 @@ user = User.new(position: Point.new(x: 1))
         let source = format!("{source}{code}");
         let (found, message) = common::execute(&source).1.unwrap();
         assert_eq!(found, place);
-        assert!(message.contains("копи"), "{message}");
+        assert!(message.contains("a copy"), "{message}");
     }
     check(
         &format!("{source}p = user.position!\np.x = 5\nputs user.position!.x"),
@@ -266,7 +266,7 @@ user = User.new(position: Point.new(x: 1))
 fn field_and_method_in_a_lambda() {
     check(
         "class User
-  city : String? = \"Киев\"
+  city : String? = \"Kyiv\"
   def find : Int?
     7
   end
@@ -275,11 +275,11 @@ fn field_and_method_in_a_lambda() {
   end
 end
 puts User.new.later.call",
-        "Киев 7\n",
+        "Kyiv 7\n",
     );
 }
 
-// `!`, который ничего не меняет
+// A `!` that changes nothing
 
 #[test]
 fn useless_bang_after_a_dot() {
@@ -295,11 +295,11 @@ fn useless_bang_after_a_dot() {
 end
 calc = Calc.new
 ";
-    // Через точку.
+    // Through a dot.
     for (call, name) in [
         ("calc.add!(1)", "add"),
         ("calc.show!", "show"),
-        // Поле через точку.
+        // A field through a dot.
         ("calc.name!", "name"),
         ("calc.to_s!", "to_s"),
     ] {
@@ -307,7 +307,7 @@ calc = Calc.new
         assert_eq!(common::execute(&source).0, "", "{call}");
         check_panic(&source, call, &useless(name));
     }
-    // Встроенный метод.
+    // A built-in method.
     for (call, name) in [
         ("[3].size!", "size"),
         ("2.5.to_i!", "to_i"),
@@ -325,9 +325,9 @@ calc = Calc.new
     );
 }
 
-// `!` у переменной, лямбды и блока
+// `!` on a variable, a lambda and a block
 
-// Тип не написан.
+// The type is not written.
 #[test]
 fn lambda_without_a_type() {
     let source = "handlers = [->(x : Int) { puts x }]\nhandlers[0].call!(1)";
@@ -335,7 +335,7 @@ fn lambda_without_a_type() {
     check_panic(
         source,
         "handlers[0].call!(1)",
-        "у `call` не бывает `!`, пиши `f.call(...) ?? panic(\"...\")`",
+        "`call` cannot have `!`, write `f.call(...) ?? panic(\"...\")`",
     );
 }
 
@@ -347,11 +347,11 @@ fn own_method_named_call() {
     );
 }
 
-// `!` у функции с `raises`
+// `!` on a function with `raises`
 
 const RAISES: &str = "error NotFound
   id : Int
-  message : String = \"нет пользователя #{id}\"
+  message : String = \"no user #{id}\"
 end
 error Invalid
   field : String
@@ -362,29 +362,29 @@ def find(id : Int) : String raises NotFound
 end
 ";
 
-/// `code` останавливается на вызове `call`, который получил `NotFound` с `id` 5.
+/// `code` stops at the call `call`, which got `NotFound` with `id` 5.
 #[track_caller]
 fn check_raised(code: &str, call: &str) {
     let source = format!("{RAISES}{code}");
-    check_panic(&source, call, "NotFound: нет пользователя 5");
+    check_panic(&source, call, "NotFound: no user 5");
 }
 
 #[test]
 fn error_becomes_a_panic() {
-    // Функция.
+    // A function.
     check(&format!("{RAISES}puts find!(1)"), "user1\n");
-    // Ошибка.
+    // An error.
     check_raised("find!(5)", "find!(5)");
     check_raised("def run\n  find!(5)\nend\nrun", "find!(5)");
-    // Поймать нельзя.
-    check_raised("x = find!(5) rescue \"гость\"", "find!(5)");
+    // It cannot be caught.
+    check_raised("x = find!(5) rescue \"guest\"", "find!(5)");
     check_raised("begin\n  find!(5)\nrescue Error\n  puts 1\nend", "find!(5)");
-    // Имя вместо текста.
+    // A name instead of a text.
     let source = "error Empty\nend\ndef f raises Empty\n  raise Empty.new\nend\nf!";
     check_panic(source, "f!", "Empty");
 }
 
-// Ошибка и `nil`, без результата.
+// An error and `nil`, without a result.
 #[test]
 fn error_and_nil() {
     let source = "class Repo
@@ -416,7 +416,7 @@ repo = Repo.new
         ("repo.find!(1)", "repo.find!(5)", "find!"),
     ] {
         check_panic(&source(one), one, &got_nil(name));
-        check_panic(&source(five), five, "NotFound: нет пользователя 5");
+        check_panic(&source(five), five, "NotFound: no user 5");
     }
     check(
         &source("x = save!(1)\nputs [x, repo.save!(1), Repo.save!(1)]\nrepo.bare"),
@@ -424,7 +424,7 @@ repo = Repo.new
     );
 }
 
-// Через точку.
+// Through a dot.
 #[test]
 fn raises_after_a_dot() {
     let body = "    raise NotFound.new(id: id)\n  end\n";
@@ -455,7 +455,7 @@ const REPO: &str = "class Repo
 end
 ";
 
-// Наследник без `raises`.
+// A subclass without `raises`.
 #[test]
 fn heir_without_raises() {
     let source = format!(
@@ -482,7 +482,7 @@ puts cache.find!, cache.bare, cache.own, Cache.load!, Last.new.find!, Last.new.b
     check_raised(&format!("{REPO}Repo.new.bare"), "find!");
 }
 
-/// `private` метод предка здесь не виден, это другой метод.
+/// The `private` method of the ancestor is not visible here, this is another method.
 #[test]
 fn private_method_of_the_parent_says_nothing() {
     let source = "class A
@@ -531,7 +531,7 @@ end
     }
 }
 
-// Ошибка из блока.
+// An error from a block.
 #[test]
 fn error_from_a_block() {
     let each_id = "def each_id(&block : Int -> nil) raises NotFound
@@ -540,7 +540,7 @@ end
 ";
     let call = "each_id! { |id| try find(id) }";
     check_raised(&format!("{each_id}{call}"), call);
-    // `break` и `return` из такого блока работают как обычно.
+    // `break` and `return` from such a block work as usual.
     check(
         &format!(
             "{RAISES}{each_id}def f : Int\n  each_id! {{ |id| return id }}\n  0\nend\n\
@@ -550,7 +550,7 @@ end
     );
 }
 
-// Ошибка из аргумента.
+// An error from an argument.
 #[test]
 fn error_from_an_argument() {
     let source = "def next_id : Int raises Invalid
@@ -579,15 +579,13 @@ repo = Repo.new
         "repo.with_block!(&(try later))",
     ] {
         check(
-            &format!(
-                "{RAISES}{source}begin\n  {call}\nrescue e : Invalid\n  puts \"поймали\"\nend"
-            ),
-            "поймали\n",
+            &format!("{RAISES}{source}begin\n  {call}\nrescue e : Invalid\n  puts \"caught\"\nend"),
+            "caught\n",
         );
     }
 }
 
-/// Значение по умолчанию в вызове не написано, поэтому ошибка из него выходит из `show`.
+/// The default value is not written in the call, so its error leaves from `show`.
 #[test]
 fn error_from_a_default_value() {
     let show = "  def show(name : String = find(5)) : String raises NotFound\n    name\n  end\n";
@@ -602,21 +600,22 @@ fn finally_runs_before_the_panic() {
         "{RAISES}def load : String raises NotFound
   try find(5)
 finally
-  puts \"закрыли\"
+  puts \"closed\"
 end
 begin
   load!
 rescue Error
-  puts \"не здесь\"
+  puts \"not here\"
 finally
-  puts \"снаружи\"
+  puts \"outside\"
 end"
     );
-    assert_eq!(common::execute(&source).0, "закрыли\nснаружи\n");
-    check_panic(&source, "load!", "NotFound: нет пользователя 5");
+    assert_eq!(common::execute(&source).0, "closed\noutside\n");
+    check_panic(&source, "load!", "NotFound: no user 5");
 }
 
-/// После `panic` обходы и цикл вокруг ни на что не влияют, а без ошибки цикл идёт дальше.
+/// After a `panic` the iterations and the loop around affect nothing, and without an error the loop
+/// goes on.
 #[test]
 fn bang_in_a_loop() {
     check(
@@ -626,23 +625,23 @@ fn bang_in_a_loop() {
     check_raised("for id in [1, 5]\n  find!(id)\nend", "find!(id)");
 }
 
-// Неверный вызов с `!`
+// A wrong call with `!`
 
 #[test]
 fn wrong_call() {
-    // Нет метода.
-    check_panic("[1].frst!", "[1].frst!", "у `Array` нет метода `frst`");
-    check_panic("nil.first!", "nil.first!", "у `nil` нет метода `first`");
-    // `private` метод.
+    // There is no such method.
+    check_panic("[1].frst!", "[1].frst!", "`Array` has no method `frst`");
+    check_panic("nil.first!", "nil.first!", "`nil` has no method `first`");
+    // A `private` method.
     let repo = "class Repo\n  private def find : Int?\n    1\n  end\n  def get(n : Int) : Int?\n    n\n  end\nend\nrepo = Repo.new\n";
     check_panic(
         &format!("{repo}repo.find!"),
         "repo.find!",
-        "`find` это `private` метод класса `Repo`, снаружи его вызвать нельзя",
+        "`find` is a `private` method of class `Repo`, it cannot be called from outside",
     );
     check_panic(
         &format!("{repo}repo.get!"),
         "repo.get!",
-        "в вызове `get` класса `Repo` не хватает аргумента `n`",
+        "missing argument `n` in the call to `get` of class `Repo`",
     );
 }

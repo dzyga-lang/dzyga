@@ -8,34 +8,34 @@ class User
   email : String?
 
   def greeting : String
-    "Привет, #{name}!"
+    "Hello, #{name}!"
   end
 end
 
-# name: это то же, что name: name.
+# name: is the same as name: name.
 def user(name : String, email : String? = nil) : User
   User.new(name:, email:)
 end
 
-users = [user("Аня", "anya@example.com"), user("Борис")]
+users = [user("Anya", "anya@example.com"), user("Boris")]
 
-# &:name это то же, что { |u| u.name }.
+# &:name is the same as { |u| u.name }.
 puts users.map(&:name)
 puts users.map(&:greeting)
 puts users.select(&:email).size
-puts [" Да ", "НЕТ"].map(&:strip).map(&:downcase)
+puts [" Yes ", "NO"].map(&:strip).map(&:downcase)
 
-# ! после имени работает как обычно: nil станет panic.
+# ! after the name works as usual: nil becomes a panic.
 puts ["1", "20"].map(&:to_i!).sum
 
 puts 1_000_000
 
-# with даёт копию, другой только x.
+# with gives a copy, only x is different.
 point = Point.new(x: 1, y: 2)
 puts point.with(x: 5)
 puts point
 
-# Диапазон это обычное значение, его тип Range.
+# A range is an ordinary value, its type is Range.
 week = 1..7
 puts week
 puts week.size
@@ -45,27 +45,27 @@ puts week.select { |n| n % 3 == 0 }
 
 for day in week
   break if day > 2
-  puts "день #{day}"
+  puts "day #{day}"
 end
 
-# 1...4 не включает 4.
+# 1...4 does not include 4.
 puts (1...4).map { |n| n * n }
 puts (1...4).to_a
 
-# 1.. без конца, выходим через break.
+# 1.. has no end, we leave with break.
 found = (1..).each { |n| break n if n * n > 50 }
 puts found
 
-# Срез это новый массив.
+# A slice is a new array.
 items = [5, 2, 8, 1]
 puts items[2..]
 puts items[0...2]
 
-# Конец может быть дальше последнего элемента.
+# The end may be beyond the last element.
 puts items[1..10]
 puts items[4..]
 
-# Диапазон для среза можно передать в функцию.
+# A range for a slice can be passed to a function.
 def page(items : Array(Int), part : Range) : Array(Int)
   items[part]
 end

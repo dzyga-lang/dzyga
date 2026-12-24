@@ -1,4 +1,4 @@
-//! `def self.` в классе и структуре.
+//! `def self.` in a class and a struct.
 
 mod common;
 
@@ -8,7 +8,7 @@ const USER: &str = "class User
   name : String
   private token : String = \"t\"
   def self.guest : User
-    create(\"Гость\")
+    create(\"Guest\")
   end
   private def self.create(name : String) : User
     new(name: name)
@@ -20,7 +20,7 @@ const USER: &str = "class User
     \"u#{n}\"
   end
   def other : User
-    User.create(\"Другой\")
+    User.create(\"Other\")
   end
   def again : User
     User.guest
@@ -33,11 +33,11 @@ fn user(code: &str, expected: &str) {
     check(&format!("{USER}{code}"), expected);
 }
 
-// Вызов
+// Calls
 
 #[test]
 fn creates_an_object() {
-    user("puts User.guest.name", "Гость\n");
+    user("puts User.guest.name", "Guest\n");
     check(
         "struct Point\n  x : Int\n  y : Int\n  def self.zero : Point\n    new(x: 0, y: 0)\n  end\nend\nputs Point.zero",
         "Point(x: 0, y: 0)\n",
@@ -48,7 +48,7 @@ fn creates_an_object() {
 fn call_above_the_class() {
     check(
         &format!("puts User.guest\n{USER}"),
-        "User(name: \"Гость\")\n",
+        "User(name: \"Guest\")\n",
     );
 }
 
@@ -86,13 +86,13 @@ fn call_on_an_object() {
     check_panic(
         &format!("{USER}user = User.guest\nuser.guest"),
         "user.guest",
-        "у `User` нет метода `guest`, это метод самого класса: `User.guest`",
+        "`User` has no method `guest`, it is a method of the class itself: `User.guest`",
     );
-    // `private` снаружи всё равно не вызвать.
+    // A `private` one still cannot be called from outside.
     check_panic(
         &format!("{USER}User.guest.create"),
         "User.guest.create",
-        "у `User` нет метода `create`",
+        "`User` has no method `create`",
     );
 }
 
@@ -101,10 +101,10 @@ fn one_name_for_the_class_and_the_object() {
     check(
         "class User
   def title : String
-    \"объект\"
+    \"object\"
   end
   def self.title : String
-    \"класс\"
+    \"class\"
   end
   def self.own : String
     title
@@ -114,11 +114,11 @@ fn one_name_for_the_class_and_the_object() {
   end
 end
 puts User.new.title, User.title, User.own, User.new.mine",
-        "объект\nкласс\nкласс\nобъект\n",
+        "object\nclass\nclass\nobject\n",
     );
 }
 
-// Имена внутри
+// Names inside
 
 #[test]
 fn parameter_with_the_name_of_a_field() {
@@ -130,8 +130,8 @@ fn parameter_with_the_name_of_a_field() {
     new(name: name, price: 0)
   end
 end
-puts Item.free(\"Пакет\")",
-        "Item(name: \"Пакет\", price: 0)\n",
+puts Item.free(\"Bag\")",
+        "Item(name: \"Bag\", price: 0)\n",
     );
 }
 
@@ -162,7 +162,7 @@ puts A.all, A.later.call",
 fn from_a_method_of_the_object() {
     user(
         "puts User.guest.again, User.guest.other",
-        "User(name: \"Гость\")\nUser(name: \"Другой\")\n",
+        "User(name: \"Guest\")\nUser(name: \"Other\")\n",
     );
 }
 
@@ -174,13 +174,13 @@ fn from_a_default_of_a_field() {
     );
 }
 
-// Наследник
+// Subclass
 
 #[test]
 fn method_of_the_parent() {
     user(
         "class Admin < User\n  def self.root : User\n    guest\n  end\nend\nputs Admin.guest, Admin.root",
-        "User(name: \"Гость\")\nUser(name: \"Гость\")\n",
+        "User(name: \"Guest\")\nUser(name: \"Guest\")\n",
     );
 }
 

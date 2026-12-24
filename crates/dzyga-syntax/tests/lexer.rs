@@ -3,8 +3,8 @@ use std::path::Path;
 
 use dzyga_syntax::{Keyword, Sources, StrPart, Token, TokenKind, lex};
 
-/// Токены одной строкой: `n:` имя, `c:` константа, `k:` слово языка, `s:` символ.
-/// `_` перед токеном значит, что перед ним был пробел.
+/// Tokens on one line: `n:` name, `c:` constant, `k:` language keyword, `s:` symbol.
+/// `_` before a token means that there was a space before it.
 fn show(tokens: &[Token]) -> String {
     let words: Vec<String> = tokens
         .iter()
@@ -47,7 +47,7 @@ fn check(source: &str, expected: &str) {
     assert_eq!(show(&lexed.tokens), expected, "{source}");
 }
 
-/// Ошибки в виде `строка:столбец сообщение`.
+/// Errors in the form `line:column message`.
 fn errors(source: &str) -> Vec<String> {
     lex(source)
         .errors
@@ -110,16 +110,16 @@ fn hex_numbers() {
     check("0xFF 0xff 0xFFFF_0000", "255 _255 _4294901760");
     check("0x1e5", "485");
     check("0xFFFFFFFFFFFFFFFF", "18446744073709551615");
-    assert_eq!(errors("0x"), ["1:1 после `0x` нужны цифры"]);
-    assert_eq!(errors("0xZZ"), ["1:1 не понимаю число `0xZZ`"]);
+    assert_eq!(errors("0x"), ["1:1 digits are needed after `0x`"]);
+    assert_eq!(errors("0xZZ"), ["1:1 cannot read number `0xZZ`"]);
     assert_eq!(
         errors("0x1FFFFFFFFFFFFFFFF"),
-        ["1:1 слишком большое целое число"]
+        ["1:1 the integer is too big"]
     );
     for bad in ["0x_F", "0xF_", "0xF__F"] {
         assert_eq!(
             errors(bad),
-            ["1:1 `_` в числе ставим только между цифрами"],
+            ["1:1 `_` in a number is only allowed between digits"],
             "{bad}"
         );
     }
@@ -128,14 +128,14 @@ fn hex_numbers() {
 #[test]
 fn binary_and_octal_numbers() {
     check("0b1010 0b1111_0000 0o17", "10 _240 _15");
-    assert_eq!(errors("0b"), ["1:1 после `0b` нужны цифры"]);
+    assert_eq!(errors("0b"), ["1:1 digits are needed after `0b`"]);
     for bad in ["0b12", "0o8", "0B1", "0O7", "0XFF", "0b1e5"] {
-        assert_eq!(errors(bad), [format!("1:1 не понимаю число `{bad}`")]);
+        assert_eq!(errors(bad), [format!("1:1 cannot read number `{bad}`")]);
     }
     for bad in ["0b_1", "0b1_", "0o1__7"] {
         assert_eq!(
             errors(bad),
-            ["1:1 `_` в числе ставим только между цифрами"],
+            ["1:1 `_` in a number is only allowed between digits"],
             "{bad}"
         );
     }
@@ -143,7 +143,7 @@ fn binary_and_octal_numbers() {
 
 #[test]
 fn extra_zero() {
-    let octal = ", восьмеричное число пиши `0o";
+    let octal = " or, for an octal number, `0o";
     for (bad, short, octal) in [
         ("010", "10", format!("{octal}10`")),
         ("007", "7", format!("{octal}7`")),
@@ -153,7 +153,7 @@ fn extra_zero() {
         ("01.5", "1.5", String::new()),
         ("00.5", "0.5", String::new()),
     ] {
-        let message = format!("1:1 лишний ноль в начале числа, пиши `{short}`{octal}");
+        let message = format!("1:1 extra zero at the start of the number, write `{short}`{octal}");
         assert_eq!(errors(bad), [message], "{bad}");
         let end = lex(bad).errors[0].span.end;
         assert_eq!(end, bad.len(), "{bad}");
@@ -177,12 +177,12 @@ fn powers_of_ten() {
     check("1e5 1.5e-3 2e+3", "100000.0 _0.0015 _2000.0");
     check("1_0e1_0", "100000000000.0");
     check("1e5.to_i", "100000.0 . n:to_i");
-    assert_eq!(errors("1e"), ["1:1 не понимаю число `1e`"]);
-    assert_eq!(errors("1e999"), ["1:1 слишком большое дробное число"]);
+    assert_eq!(errors("1e"), ["1:1 cannot read number `1e`"]);
+    assert_eq!(errors("1e999"), ["1:1 the float is too big"]);
     for bad in ["1_e5", "1e5_"] {
         assert_eq!(
             errors(bad),
-            ["1:1 `_` в числе ставим только между цифрами"],
+            ["1:1 `_` in a number is only allowed between digits"],
             "{bad}"
         );
     }
@@ -195,12 +195,18 @@ fn wrapping_operators() {
 
 #[test]
 fn operators_from_other_languages() {
-    assert_eq!(errors("a ||= 1"), ["1:3 оператора `||=` нет, пиши `??=`"]);
-    assert_eq!(errors("a ** 2"), ["1:3 оператора `**` нет"]);
+    assert_eq!(
+        errors("a ||= 1"),
+        ["1:3 there is no `||=` operator, write `??=`"]
+    );
+    assert_eq!(errors("a ** 2"), ["1:3 there is no `**` operator"]);
     check("a || b", "n:a _|| _n:b");
-    assert_eq!(errors("user&.name"), ["1:5 оператора `&.` нет, пиши `?.`"]);
-    assert!(errors("a =~ b")[0].starts_with("1:3 оператора `=~` нет"));
-    assert_eq!(errors("a !~ b"), ["1:3 оператора `!~` нет"]);
+    assert_eq!(
+        errors("user&.name"),
+        ["1:5 there is no `&.` operator, write `?.`"]
+    );
+    assert!(errors("a =~ b")[0].starts_with("1:3 there is no `=~` operator"));
+    assert_eq!(errors("a !~ b"), ["1:3 there is no `!~` operator"]);
     check("a = ~b", "n:a _= _~ n:b");
 }
 
@@ -248,7 +254,7 @@ fn operators() {
 fn strings() {
     check(r#""""#, "<>");
     check(r#""a\n\t\"\\\#{x}""#, r##"<"a\n\t\"\\#{x}">"##);
-    check("\"цена # 5\"", "<\"цена # 5\">");
+    check("\"price # 5\"", "<\"price # 5\">");
     check(r##""a#{x + 1}b""##, r#"<"a" {n:x _+ _1} "b">"#);
     check(
         r##""#{names.map { |n| "<#{n}>" }}!""##,
@@ -268,12 +274,12 @@ fn triple_quotes_remove_common_indent() {
         "html\"\"\"\n  #{a}\n  b \"c\"\n\"\"\"",
         r#"html<{n:a} "\nb \"c\"\n">"#,
     );
-    check("\"\"\"раз\"\"\"", "<\"раз\">");
+    check("\"\"\"one\"\"\"", "<\"one\">");
 }
 
 #[test]
 fn comments_and_newlines() {
-    check("x # раз\n\n# два", "n:x _# раз NL NL # два");
+    check("x # one\n\n# two", "n:x _# one NL NL # two");
     check("a\r\nb", "n:a NL n:b");
     check("# x\r\n", "# x NL");
 }
@@ -281,46 +287,46 @@ fn comments_and_newlines() {
 #[test]
 fn reports_errors_with_position() {
     assert_eq!(
-        errors("a\nпривет = 1"),
-        ["2:1 имена пишем латиницей, а здесь `привет`"]
+        errors("a\nτιμή = 1"),
+        ["2:1 names are written in Latin letters, found `τιμή`"]
     );
-    assert_eq!(errors("\"привет\" ; 1"), ["1:10 не понимаю символ `;`"]);
+    assert_eq!(errors("\"γειά\" ; 1"), ["1:8 unexpected character `;`"]);
     assert_eq!(errors("'x'").len(), 2);
     assert_eq!(
         errors("x = \"abc\ny"),
-        ["1:5 строка не закрыта, нужна `\"`"]
+        ["1:5 the string is not closed, `\"` is needed"]
     );
     assert_eq!(
         errors("\"\"\"\nabc"),
-        ["1:1 строка не закрыта, нужна `\"\"\"`"]
+        ["1:1 the string is not closed, `\"\"\"` is needed"]
     );
     assert_eq!(
         errors("99999999999999999999"),
-        ["1:1 слишком большое целое число"]
+        ["1:1 the integer is too big"]
     );
-    assert_eq!(errors("12abc"), ["1:1 не понимаю число `12abc`"]);
+    assert_eq!(errors("12abc"), ["1:1 cannot read number `12abc`"]);
     for bad in ["1__0", "1_", "1_.5", "1.5_"] {
         assert_eq!(
             errors(bad),
-            ["1:1 `_` в числе ставим только между цифрами"],
+            ["1:1 `_` in a number is only allowed between digits"],
             "{bad}"
         );
     }
-    assert!(errors("\"\\q\"")[0].starts_with("1:2 не знаю `\\q`"));
+    assert!(errors("\"\\q\"")[0].starts_with("1:2 unknown `\\q`"));
 }
 
 #[test]
 fn error_texts() {
-    assert_eq!(errors("'x'")[0], "1:1 строки пишем в двойных кавычках");
+    assert_eq!(errors("'x'")[0], "1:1 strings are written in double quotes");
     assert_eq!(
         errors(r#""\q""#),
-        [r#"1:2 не знаю `\q`, есть `\n`, `\t`, `\"`, `\\` и `\#`"#]
+        [r#"1:2 unknown `\q`, there are `\n`, `\t`, `\"`, `\\` and `\#`"#]
     );
 }
 
 #[test]
-fn cyrillic_in_string_and_comment() {
-    check("puts \"Привет\" # вывод", "n:puts _<\"Привет\"> _# вывод");
+fn non_ascii_in_string_and_comment() {
+    check("puts \"γειά\" # έξοδος", "n:puts _<\"γειά\"> _# έξοδος");
 }
 
 #[test]
@@ -348,8 +354,8 @@ fn unclosed_interpolation_does_not_eat_next_line() {
     assert_eq!(
         errors(source),
         [
-            "1:3 вставка не закрыта, нужна `}`",
-            "1:1 строка не закрыта, нужна `\"`"
+            "1:3 the interpolation is not closed, `}` is needed",
+            "1:1 the string is not closed, `\"` is needed"
         ]
     );
     assert!(show(&lex(source).tokens).ends_with("NL n:y _= _1"));
@@ -368,28 +374,25 @@ fn deep_nesting_is_an_error_not_a_crash() {
     assert!(
         errors(&source)
             .iter()
-            .any(|e| e.contains("слишком много вложенных строк"))
+            .any(|e| e.contains("too many nested strings"))
     );
 }
 
 #[test]
 fn renders_error() {
-    let source = "x = 1\nпуть = 2\n";
+    let source = "x = 1\nτιμή = 2\n";
     assert_eq!(
         lex(source).errors[0].render(&Sources::one("a.dzg", source)),
-        "a.dzg:2:1: имена пишем латиницей, а здесь `путь`\nпуть = 2\n^^^^"
+        "a.dzg:2:1: names are written in Latin letters, found `τιμή`\nτιμή = 2\n^^^^"
     );
 }
 
-/// Между токенами могут быть только пробелы: лексер ничего не потерял.
+/// There can only be spaces between tokens: the lexer has not lost anything.
 fn check_gaps(source: &str, tokens: &[Token], start: usize) {
     let mut pos = start;
     for token in tokens {
         let gap = &source[pos..token.span.start];
-        assert!(
-            gap.chars().all(|c| c == ' ' || c == '\t'),
-            "потеряли {gap:?}"
-        );
+        assert!(gap.chars().all(|c| c == ' ' || c == '\t'), "lost {gap:?}");
         assert_eq!(token.space_before, !gap.is_empty());
         pos = token.span.end;
         if let TokenKind::Str { parts, .. } = &token.kind {
@@ -422,5 +425,5 @@ fn reads_all_examples() {
         assert!(source[end..].trim().is_empty(), "{}", path.display());
         count += 1;
     }
-    assert!(count > 0, "не нашли примеров");
+    assert!(count > 0, "no examples found");
 }

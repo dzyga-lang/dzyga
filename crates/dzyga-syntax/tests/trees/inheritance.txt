@@ -5,13 +5,13 @@ class Animal
 end
 class Dog < Animal
   tricks : Int = 0
-  def voice() : String { <"гав"> }
-  def to_s() : String { <#{super} ", трюков: " #{tricks}> }
+  def voice() : String { <"woof"> }
+  def to_s() : String { <#{super} ", tricks: " #{tricks}> }
 end
 class Puppy < Dog
   def voice() : String { <#{super} "-" #{super}> }
 end
 def introduce(animal : Animal) { puts($animal) }
-introduce(Animal.new(name: <"Улитка">))
-introduce(Dog.new(name: <"Рекс">, tricks: 3))
-introduce(Puppy.new(name: <"Бим">))
+introduce(Animal.new(name: <"Snail">))
+introduce(Dog.new(name: <"Rex">, tricks: 3))
+introduce(Puppy.new(name: <"Bim">))

@@ -4,12 +4,12 @@ class Report
   lazy total : Int = sum
   lazy big : Array(Int) = prices.select() {|price| ($price >= limit) }
   def add(price : Int) { (prices << $price) }
-  private def sum() : Int { puts(<"считаю">); prices.sum() }
+  private def sum() : Int { puts(<"counting">); prices.sum() }
 end
 puts(ARGS)
 report = Report.new(limit: ({ARGS.first()?.to_i()} ?? 0))
 bad = 0
 line = gets
-while $line { price = $line.to_i(); if $price { $report.add($price) } else { puts(<"не число: " #{$line}>); $bad += 1 }; $line = gets }
-begin { puts($report); puts($report.total()); puts($report.total()); puts($report); $report.add(5); puts($report.total()); puts($report.big()); if ($bad > 0) { exit(3) }; puts(<"ошибок нет">) } finally { puts(<"конец">) }
-puts(<"сюда не дойдём">)
+while $line { price = $line.to_i(); if $price { $report.add($price) } else { puts(<"not a number: " #{$line}>); $bad += 1 }; $line = gets }
+begin { puts($report); puts($report.total()); puts($report.total()); puts($report); $report.add(5); puts($report.total()); puts($report.big()); if ($bad > 0) { exit(3) }; puts(<"no errors">) } finally { puts(<"end">) }
+puts(<"we never get here">)

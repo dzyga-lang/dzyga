@@ -1,17 +1,17 @@
-Имя: user1
-гость
-не нашли 7: нет пользователя 7
-никто
-user1 -> Аня
-готово
-нет такого
-готово
-ошибка: Invalid
-готово
-открыли
-закрыли
+Name: user1
+guest
+could not find 7: no user 7
+nobody
+user1 -> Anya
+done
+not found
+done
+error: Invalid
+done
+opened
+closed
 user2
-нет пользователя 5
-["user1", "гость"]
-["user2", "никто"]
+no user 5
+["user1", "guest"]
+["user2", "nobody"]
 user1

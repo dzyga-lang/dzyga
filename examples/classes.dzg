@@ -1,9 +1,9 @@
-# Типы полей обязательны. new с именованными аргументами создаётся сам.
+# Field types are required. new with named arguments is created automatically.
 class Counter
   name : String
   count : Int = 0
 
-  # Поля доступны без @.
+  # Fields are available without @.
   def increment(by : Int = 1)
     count += by
   end
@@ -22,14 +22,14 @@ struct Point
   end
 end
 
-# class передаётся по ссылке: это один и тот же счётчик.
-clicks = Counter.new(name: "Клики")
+# class is passed by reference: this is the same counter.
+clicks = Counter.new(name: "Clicks")
 same = clicks
 same.increment
 same.increment(by: 4)
 puts clicks
 
-# struct копируется: start не меняется.
+# struct is copied: start does not change.
 start = Point.new(x: 1, y: 2)
 moved = start
 moved.x = 10

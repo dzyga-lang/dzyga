@@ -1,4 +1,4 @@
-//! Дерево программы.
+//! The program tree.
 
 use crate::{Op, Span};
 
@@ -20,15 +20,15 @@ pub enum ExprKind {
     Symbol(String),
     Str(Vec<StrPiece>),
     Array(Vec<Expr>),
-    /// `{"a" => 1}`: ключи и значения по порядку в коде.
+    /// `{"a" => 1}`: keys and values in the order of the code.
     Hash(Vec<(Expr, Expr)>),
     /// `Set[1, 2]`
     Set(Vec<Expr>),
-    /// `(a, b)`, частей две или больше.
+    /// `(a, b)`, two parts or more.
     Tuple(Vec<Expr>),
-    /// Переменная или параметр: парсер видел, где она появилась.
+    /// A variable or a parameter: the parser saw where it appeared.
     Local(String),
-    /// Другое имя без скобок: поле или метод без аргументов.
+    /// Another name without parentheses: a field or a method without arguments.
     Name(String),
     Const(String),
     /// `Http::Url`
@@ -44,12 +44,13 @@ pub enum ExprKind {
         args: Vec<Arg>,
         block: Option<BlockArg>,
     },
-    /// Вся цепочка, где есть `?.`, до самого конца: `a?.b.c[0]`. Если слева от `?.` стоит
-    /// `nil`, её остаток пропускаем.
+    /// The whole chain with `?.` up to its very end: `a?.b.c[0]`. If there is `nil` to the left
+    /// of `?.`, the rest of the chain is skipped.
     Chain(Box<Expr>),
-    /// Вызов метода родителя.
+    /// A call of the parent's method.
     Super {
-        /// `None` у `super` без скобок и аргументов: родителю уходят параметры метода.
+        /// `None` for `super` without parentheses and arguments: the parent gets the parameters
+        /// of the method.
         args: Option<Vec<Arg>>,
         block: Option<BlockArg>,
     },
@@ -57,7 +58,7 @@ pub enum ExprKind {
         target: Box<Expr>,
         args: Vec<Expr>,
     },
-    /// `!x` или `-x`
+    /// `!x` or `-x`
     Unary {
         op: Op,
         value: Box<Expr>,
@@ -68,15 +69,15 @@ pub enum ExprKind {
         right: Box<Expr>,
     },
     Range {
-        /// `None` у `..5`. Хотя бы одна граница есть всегда.
+        /// `None` for `..5`. There is always at least one bound.
         start: Option<Box<Expr>>,
-        /// `None` у открытого диапазона: `1..`
+        /// `None` for an open range: `1..`
         end: Option<Box<Expr>>,
         exclusive: bool,
     },
     Try(Box<Expr>),
-    /// `*items` в вызове, `[ ]` и `Set[ ]`. Стоит только прямо в `Arg.value`, где у аргумента нет
-    /// имени, и прямо в элементе.
+    /// `*items` in a call, `[ ]` and `Set[ ]`. Only directly in `Arg.value` when the argument has
+    /// no name, and directly in an element.
     Splat(Box<Expr>),
     /// `condition ? yes : no`
     Ternary {
@@ -90,26 +91,26 @@ pub enum ExprKind {
         fallback: Box<Expr>,
     },
     Assign {
-        /// `Local`, `Name`, `Const`, `Index` или `Call` без аргументов.
-        /// `Name` это новая переменная или поле своего класса. `Chain` здесь не бывает.
+        /// `Local`, `Name`, `Const`, `Index` or `Call` without arguments.
+        /// `Name` is a new variable or a field of the own class. `Chain` never appears here.
         target: Box<Expr>,
         ty: Option<Type>,
-        /// `Assign`, `PlusAssign` и другие.
+        /// `Assign`, `PlusAssign` and others.
         op: Op,
         value: Box<Expr>,
     },
-    /// `a, (b, _) = value`. Мест два или больше, имена не повторяются, `Rest` не больше одного.
+    /// `a, (b, _) = value`. Two slots or more, names do not repeat, at most one `Rest`.
     Unpack {
         slots: Vec<Slot>,
         value: Box<Expr>,
     },
     If {
-        /// Условие и тело: `if`, потом все `elsif`.
+        /// The condition and the body: `if`, then all `elsif`.
         branches: Vec<(Expr, Body)>,
         otherwise: Option<Body>,
     },
     Case {
-        /// `None` у веток прямо в `def`: они сверяют его параметры.
+        /// `None` for branches directly in `def`: they match its parameters.
         value: Option<Box<Expr>>,
         branches: Vec<Branch>,
     },
@@ -118,54 +119,54 @@ pub enum ExprKind {
         body: Body,
     },
     For {
-        /// Одно или два: `for name, age in ages`. Имена не повторяются.
+        /// One or two: `for name, age in ages`. Names do not repeat.
         slots: Vec<Slot>,
         items: Box<Expr>,
         body: Body,
     },
     Return(Option<Box<Expr>>),
-    /// Значение бывает только у блока, в цикле его нет.
+    /// Only a block can have a value, a loop has none.
     Break(Option<Box<Expr>>),
     Next(Option<Box<Expr>>),
-    /// Отдельная команда, то, что справа от `??`, `||` и `&&`, или часть `?:`.
+    /// A separate statement, what is to the right of `??`, `||` and `&&`, or a part of `?:`.
     Raise(Box<Expr>),
-    /// `begin ... end`. У `def`, блока и лямбды с `rescue` или `finally` в конце всё тело это
-    /// одна такая команда.
+    /// `begin ... end`. For a `def`, block or lambda with `rescue` or `finally` at the end the
+    /// whole body is one such statement.
     Begin(Box<Begin>),
     Def(Box<Def>),
     Class(Box<Class>),
     Enum(Box<Enum>),
     Module(Box<Module>),
     Lambda(Box<Lambda>),
-    /// `assert a == b`, внутри условие. Всегда отдельная команда.
+    /// `assert a == b`, the condition is inside. Always a separate statement.
     Assert(Box<Expr>),
-    /// `test "название" do ... end`, бывает только прямо в файле.
+    /// `test "name" do ... end`, only allowed directly in a file.
     Test(Box<Test>),
-    /// `describe Account do ... end`, бывает только прямо в файле.
+    /// `describe Account do ... end`, only allowed directly in a file.
     Group(Box<Group>),
 }
 
-/// `test` или `it`. Своё место есть у всего теста: от слова до `end`.
+/// `test` or `it`. The whole test has its own place: from the word to `end`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Test {
-    /// Не пустое. В одной группе и прямо в файле не повторяется.
+    /// Not empty. Does not repeat in one group and directly in a file.
     pub name: String,
     pub name_span: Span,
     pub body: Body,
 }
 
-/// `describe` или `context`.
+/// `describe` or `context`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     pub name: GroupName,
     pub name_span: Span,
-    /// По порядку в файле.
+    /// In the order of the file.
     pub items: Vec<GroupItem>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GroupName {
-    /// `describe "вход"`
+    /// `describe "login"`
     Text(String),
     /// `describe Shop::Cart`
     Path(Vec<String>),
@@ -174,7 +175,7 @@ pub enum GroupName {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupItem {
     pub kind: GroupItemKind,
-    /// От первого слова до конца.
+    /// From the first word to the end.
     pub span: Span,
 }
 
@@ -187,10 +188,10 @@ pub enum GroupItemKind {
     Group(Group),
 }
 
-/// `let balance : Int = 100`. Чтение такого имени в дереве это `Name`.
+/// `let balance : Int = 100`. A read of such a name in the tree is a `Name`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Let {
-    /// В одной группе не повторяется.
+    /// Does not repeat in one group.
     pub name: String,
     pub name_span: Span,
     pub ty: Option<Type>,
@@ -200,20 +201,20 @@ pub struct Let {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Begin {
     pub body: Body,
-    /// По порядку в коде.
+    /// In the order of the code.
     pub rescues: Vec<RescuePart>,
     pub finally: Option<Body>,
 }
 
-/// `rescue e : NotFound, Timeout` с новой строки и команды после него.
+/// `rescue e : NotFound, Timeout` on a new line and the statements after it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RescuePart {
-    /// Новая переменная, видна только в `body`.
+    /// A new variable, only visible in `body`.
     pub name: Option<(String, Span)>,
-    /// Хотя бы один.
+    /// At least one.
     pub types: Vec<TypePath>,
     pub body: Body,
-    /// От `rescue` до конца последнего типа.
+    /// From `rescue` to the end of the last type.
     pub span: Span,
 }
 
@@ -225,24 +226,24 @@ pub enum StrPiece {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arg {
-    /// Есть у именованного: `greeting: "Привет"`
+    /// A named argument has it: `greeting: "Hello"`
     pub name: Option<Label>,
     pub value: Expr,
 }
 
 impl Arg {
-    /// Записан ли аргумент как `*items`.
+    /// Whether the argument is written as `*items`.
     pub fn is_splat(&self) -> bool {
         matches!(self.value.kind, ExprKind::Splat(_))
     }
 }
 
-/// Имя аргумента в вызове.
+/// The name of an argument in a call.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
-    /// `Box<str>`, чтобы вместе с местом имя занимало столько же, сколько `String`.
+    /// `Box<str>`, so that the name with its place takes as much space as a `String`.
     pub name: Box<str>,
-    /// Где имя начинается.
+    /// Where the name starts.
     pub start: usize,
 }
 
@@ -255,14 +256,14 @@ impl Label {
     }
 }
 
-/// Что передают в вызов как блок.
+/// What is passed to a call as a block.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BlockArg {
-    /// `{ |n| ... }` или `do |n| ... end` после вызова.
+    /// `{ |n| ... }` or `do |n| ... end` after a call.
     Code(Box<CodeBlock>),
-    /// `&double`. Место вместе с `&`.
+    /// `&double`. The place includes `&`.
     Value { value: Box<Expr>, span: Span },
-    /// `&:name`: блок, который вызывает этот метод у своего параметра.
+    /// `&:name`: a block that calls this method on its parameter.
     Method(Box<MethodName>),
 }
 
@@ -276,33 +277,33 @@ impl BlockArg {
     }
 }
 
-/// `&:name` после вызова.
+/// `&:name` after a call.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MethodName {
-    /// Вместе с `?` или `!`.
+    /// Together with `?` or `!`.
     pub name: String,
-    /// Вместе с `&`.
+    /// Together with `&`.
     pub span: Span,
 }
 
-/// `->(a : Int, b) { ... }` или то же с `do ... end`.
+/// `->(a : Int, b) { ... }` or the same with `do ... end`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lambda {
-    /// Без `&block` и значений по умолчанию.
+    /// Without `&block` and default values.
     pub params: Vec<Param>,
     pub body: Body,
 }
 
-/// Блок, который написан после вызова.
+/// A block that is written after a call.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodeBlock {
     pub params: Vec<Slot>,
     pub body: Body,
-    /// От `{` или `do` до конца блока.
+    /// From `{` or `do` to the end of the block.
     pub span: Span,
 }
 
-/// Куда попадает значение: параметр блока, место в `for` или слева от `=` через запятую.
+/// Where a value goes: a block parameter, a slot in `for` or to the left of `=` with commas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
     pub kind: SlotKind,
@@ -314,14 +315,14 @@ pub enum SlotKind {
     /// `_`
     Skip,
     Name(String),
-    /// `(a, b)` разбирает кортеж. Мест внутри два или больше.
+    /// `(a, b)` unpacks a tuple. There are two slots or more inside.
     Group(Vec<Slot>),
-    /// `*rest` или `*_` слева от `=`: всё, что не забрали другие места. У `*_` имени нет.
+    /// `*rest` or `*_` to the left of `=`: all that the other slots did not take. `*_` has no name.
     Rest(Option<String>),
 }
 
 impl Slot {
-    /// Все имена слева направо, вместе с теми, что в скобках. `_` сюда не входит.
+    /// All names from left to right, together with those in parentheses. `_` is not included.
     pub fn names(&self) -> Vec<(&str, Span)> {
         match &self.kind {
             SlotKind::Skip | SlotKind::Rest(None) => Vec::new(),
@@ -338,13 +339,13 @@ impl Slot {
 /// `in :paid(sum) if sum < total then ...`
 #[derive(Clone, Debug, PartialEq)]
 pub struct Branch {
-    /// В `case` один, в `def` по одному на параметр.
+    /// One in `case`, one for each parameter in `def`.
     pub patterns: Vec<Pattern>,
     pub condition: Option<Expr>,
     pub body: Body,
 }
 
-/// С чем сверяют значение в ветке.
+/// What a value is matched with in a branch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
     pub kind: PatternKind,
@@ -355,11 +356,11 @@ pub struct Pattern {
 pub enum PatternKind {
     /// `_`
     Any,
-    /// Имя забирает любое значение.
+    /// A name takes any value.
     Name(String),
-    /// Число, строка без вставок, `true`, `false` или `nil`.
+    /// A number, a string without interpolation, `true`, `false` or `nil`.
     Literal(Expr),
-    /// `:pending` и `:paid(sum)`. Без скобок данных нет.
+    /// `:pending` and `:paid(sum)`. Without parentheses there is no data.
     Variant { name: String, data: Vec<Pattern> },
     /// `Point(x: 0, y:)`
     Struct {
@@ -368,24 +369,24 @@ pub enum PatternKind {
     },
     /// `d : Dog`
     Class {
-        /// `None` у `_ : Dog`.
+        /// `None` for `_ : Dog`.
         name: Option<String>,
         path: TypePath,
     },
-    /// `1 | 2..5`: подходит любой. Их два или больше, новых имён внутри нет.
+    /// `1 | 2..5`: any of them fits. There are two or more, with no new names inside.
     Either(Vec<Pattern>),
-    /// `3..9`. Границы это целые числа, в том числе с минусом.
+    /// `3..9`. The bounds are integers, negative ones too.
     Range {
-        /// `None` у `..5`. Хотя бы одна граница есть всегда.
+        /// `None` for `..5`. There is always at least one bound.
         start: Option<Box<Expr>>,
-        /// `None` у `10..`
+        /// `None` for `10..`
         end: Option<Box<Expr>>,
         exclusive: bool,
     },
 }
 
 impl Pattern {
-    /// Первое новое имя в образце и его место.
+    /// The first new name in the pattern and its place.
     pub fn first_name(&self) -> Option<(&str, Span)> {
         match &self.kind {
             PatternKind::Name(name) => Some((name, self.span)),
@@ -412,7 +413,7 @@ impl Pattern {
 pub struct FieldPattern {
     pub name: String,
     pub name_span: Span,
-    /// У `y:` это имя `y`.
+    /// For `y:` it is the name `y`.
     pub pattern: Pattern,
 }
 
@@ -421,7 +422,7 @@ pub struct FieldPattern {
 pub struct Enum {
     pub name: String,
     pub name_span: Span,
-    /// Хотя бы один, имена не повторяются.
+    /// At least one, names do not repeat.
     pub variants: Vec<Variant>,
 }
 
@@ -443,37 +444,38 @@ pub struct VariantData {
 pub struct Module {
     pub name: String,
     pub name_span: Span,
-    /// Только функции, константы, классы, структуры, `enum`, `error` и модули.
+    /// Only functions, constants, classes, structs, `enum`, `error` and modules.
     pub body: Body,
 }
 
-/// Класс, структура или `error`.
+/// A class, a struct or an `error`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
     pub name: String,
     pub name_span: Span,
-    /// `Animal` в `class Dog < Animal`. У структуры и `error` его не бывает.
+    /// `Animal` in `class Dog < Animal`. A struct and an `error` never have it.
     pub parent: Option<TypePath>,
-    /// По порядку в файле, имена не повторяются.
+    /// In the order of the file, names do not repeat.
     pub fields: Vec<Field>,
-    /// У `error` пусто, как и `items`.
+    /// Empty for `error`, and so is `items`.
     pub methods: Vec<Method>,
-    /// Константы, классы, структуры, `enum` и `error` прямо в теле, по порядку в файле.
+    /// Constants, classes, structs, `enum` and `error` directly in the body, in the order of the
+    /// file.
     pub items: Body,
-    /// Где стоят строки с одним `private`, по порядку в файле.
+    /// Where the lines with only `private` are, in the order of the file.
     pub privates: Vec<Span>,
 }
 
-/// Имя типа не в сигнатуре: родитель класса или тип в ветке `in`.
+/// A type name outside a signature: the parent of a class or a type in an `in` branch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypePath {
-    /// `Http::Client` это два имени.
+    /// `Http::Client` is two names.
     pub path: Vec<String>,
     pub span: Span,
 }
 
-/// Каким словом описан тип.
+/// Which word declares the type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClassKind {
     Class,
@@ -485,17 +487,17 @@ pub enum ClassKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub name: String,
-    /// `private` может стоять и отдельной строкой выше, тогда место указывает на неё.
+    /// `private` can also be a separate line above, then the place points at it.
     pub mark: Option<(Mark, Span)>,
-    /// `lazy total : Int = ...`. Выражение тогда есть всегда, `writable` не бывает.
+    /// `lazy total : Int = ...`. Then there is always an expression, and never `writable`.
     pub lazy: bool,
     pub ty: Type,
     pub default: Option<Expr>,
-    /// Без пометки.
+    /// Without a modifier.
     pub span: Span,
 }
 
-/// Слово перед полем или методом.
+/// The word before a field or a method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
     Private,
@@ -504,19 +506,19 @@ pub enum Mark {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Method {
-    /// Где стоит `private`: перед `def` или отдельной строкой выше. На `def self.` строка не
-    /// действует.
+    /// Where `private` is: before `def` or on a separate line above. The line does not affect
+    /// `def self.`.
     pub private: Option<Span>,
-    /// `def self.guest`: метод самого класса, а не объекта.
+    /// `def self.guest`: a method of the class itself, not of an object.
     pub on_class: bool,
     pub def: Def,
-    /// Без `private`.
+    /// Without `private`.
     pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Def {
-    /// У сеттера вместе с `=`: `email=`. У оператора это сам оператор: `+`, `[]=`.
+    /// For a setter together with `=`: `email=`. For an operator it is the operator: `+`, `[]=`.
     pub name: String,
     pub params: Vec<Param>,
     pub result: Option<Type>,
@@ -530,10 +532,10 @@ pub struct Param {
     pub name: String,
     /// `&block`
     pub block: bool,
-    /// `*parts`: массив из остальных аргументов, `ty` это тип одного элемента. Такой параметр
-    /// один.
+    /// `*parts`: an array of the remaining arguments, `ty` is the type of one element. There is
+    /// only one such parameter.
     pub rest: bool,
-    /// Обязателен в `strict`, это проверяют вместе с типами.
+    /// Required in `strict`, this is checked together with the types.
     pub ty: Option<Type>,
     pub default: Option<Expr>,
     pub span: Span,

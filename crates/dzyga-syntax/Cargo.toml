@@ -1,6 +1,6 @@
 [package]
 name = "dzyga-syntax"
-description = "Разбор текста программ на Dzyga"
+description = "Parsing the text of Dzyga programs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

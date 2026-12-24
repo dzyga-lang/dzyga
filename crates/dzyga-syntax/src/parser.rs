@@ -9,12 +9,12 @@ use crate::ast::{
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
 
-/// Сколько выражений можно вложить друг в друга.
+/// How many expressions can be nested in each other.
 const MAX_DEPTH: usize = 128;
-/// Сколько операторов или вызовов может быть в одной цепочке.
+/// How many operators or calls can be in one chain.
 const MAX_CHAIN: usize = 1000;
 
-/// Слова, с которых начинается объявление, если дальше имя.
+/// Words that start a declaration if a name comes next.
 const DECLARATIONS: &[&str] = &[
     "actor",
     "single",
@@ -27,35 +27,36 @@ const DECLARATIONS: &[&str] = &[
     "use",
     "shared",
 ];
-/// Слова перед полем, `def` или объявлением.
+/// Words before a field, a `def` or a declaration.
 const MODIFIERS: &[&str] = &[
     "private", "internal", "writable", "lazy", "abstract", "secret", "key",
 ];
-/// Слова тестов. Своя функция с таким именем остаётся функцией, если это не само место слова.
+/// Words of tests. An own function with such a name stays a function, except in the word's own
+/// place.
 const TEST_WORDS: &[&str] = &[
     "assert", "describe", "context", "it", "let", "before", "after",
 ];
 
-const ONLY_LOCALS: &str = "когда слева от `=` несколько имён, это могут быть только переменные, `_` и такие же группы в скобках";
-const INT_BOUND: &str = "границы диапазона в ветке это целые числа, остальное сравни в условии: \
+const ONLY_LOCALS: &str = "when there are several names to the left of `=`, they can only be variables, `_` and the same groups in parentheses";
+const INT_BOUND: &str = "range bounds in a branch are integers, compare the rest in a condition: \
                          `in n if n <= ...`";
-const NO_END: &str = "после `..` нужен конец диапазона: `..5`";
-const SPACES: &str = "вокруг `?` и `:` нужны пробелы: `a ? b : c`";
-const NO_SECOND: &str = "после `?` нужны `:` и второе значение: `a ? b : c`";
-const SHORT_TUPLE: &str = "в кортеже минимум два значения";
-/// Чем была для `gone` часть кода, у которой свои `rescue` или `finally`, но нет `begin`.
-const GUARDED: &str = "тела с `rescue` или `finally`";
-const IN_GROUP: &str = "прямо в `describe` и `context` могут быть только `it`, `let`, `before`, \
-                        `after`, `describe` и `context`";
-/// Имя из `rescue e : NotFound`.
+const NO_END: &str = "the end of the range is needed after `..`: `..5`";
+const SPACES: &str = "spaces are needed around `?` and `:`: `a ? b : c`";
+const NO_SECOND: &str = "`:` and a second value are needed after `?`: `a ? b : c`";
+const SHORT_TUPLE: &str = "a tuple has at least two values";
+/// What a part of the code with its own `rescue` or `finally` but no `begin` was for `gone`.
+const GUARDED: &str = "the body with `rescue` or `finally`";
+const IN_GROUP: &str = "directly in `describe` and `context` there can only be `it`, `let`, \
+                        `before`, `after`, `describe` and `context`";
+/// The name from `rescue e : NotFound`.
 const RESCUED: &str = "`rescue`";
 
-/// Разбирает файл. Если ошибок нет в тексте, но есть в разборе, вернёт только первую.
+/// Parses a file. If the text has no errors but parsing does, returns only the first one.
 pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
     parse_at(source, 0)
 }
 
-/// То же для файла, который начинается с `base`: оттуда считаем все места.
+/// The same for a file that starts at `base`: all places are counted from there.
 pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
     let trees = [parse_one(source, base)?];
     check_together(&trees)?;
@@ -63,32 +64,32 @@ pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
     Ok(tree.body)
 }
 
-/// Дерево одного из файлов проекта. Когда разобраны все, их проверяет `check_together`.
+/// The tree of one of the project files. When all are parsed, `check_together` checks them.
 pub struct Tree {
-    /// Начало файла среди остальных.
+    /// The start of the file among the others.
     pub start: usize,
     pub body: Body,
-    /// Переменные, которые видны после последней строки, вместе с известными заранее.
+    /// Variables visible after the last line, together with those known in advance.
     pub locals: Vec<String>,
-    /// Чтения закрытых переменных и вызовы `assert(...)`, для которых в самом файле нет функции или
-    /// метода.
+    /// Reads of closed variables and `assert(...)` calls for which the file itself has no function
+    /// or method.
     gone_reads: Vec<GoneRead>,
 }
 
-/// Почему текст не разобрали.
+/// Why the text was not parsed.
 #[derive(Debug)]
 pub struct Broken {
     pub errors: Vec<Error>,
-    /// Не хватило текста: с продолжением он может стать верным.
+    /// The text ended too early: with more text it can become correct.
     pub unfinished: bool,
 }
 
-/// Разбирает один файл проекта, который начинается с `base`.
+/// Parses one project file that starts at `base`.
 pub fn parse_one(source: &str, base: usize) -> Result<Tree, Vec<Error>> {
     parse_part(source, base, &[]).map_err(|broken| broken.errors)
 }
 
-/// Разбирает часть программы, которую вводят по частям. `locals` это переменные из прошлых частей.
+/// Parses a part of a program that is entered in parts. `locals` are variables from past parts.
 pub fn parse_part(source: &str, base: usize, locals: &[String]) -> Result<Tree, Broken> {
     let lexed = lex_at(source, base);
     if !lexed.errors.is_empty() {
@@ -127,24 +128,24 @@ pub fn parse_part(source: &str, base: usize, locals: &[String]) -> Result<Tree, 
         tests: HashSet::new(),
     };
     parser.program().map_err(|error| Broken {
-        // Ошибка в самом конце кода значит, что дальше ждали что-то ещё.
+        // An error at the very end of the code means that something else was expected next.
         unfinished: parser.ran_out.get() || error.span.start == base + source.len(),
         errors: vec![*error],
     })
 }
 
-/// Проверяет чтения закрытых переменных и `assert(...)`: такое имя может быть функцией или методом
-/// из любого файла. От каждого файла не больше одной ошибки.
+/// Checks reads of closed variables and `assert(...)`: such a name can be a function or a method
+/// from any file. At most one error from each file.
 pub fn check_together(trees: &[Tree]) -> Result<(), Vec<Error>> {
     check_from(trees, 0)
 }
 
-/// То же, когда к проверенным деревьям добавили последнее.
+/// The same when the last tree was added to trees that are already checked.
 pub fn check_last(trees: &[Tree]) -> Result<(), Vec<Error>> {
     check_from(trees, trees.len() - 1)
 }
 
-/// `first` это номер первого дерева, которое ещё не проверяли.
+/// `first` is the number of the first tree that is not checked yet.
 fn check_from(trees: &[Tree], first: usize) -> Result<(), Vec<Error>> {
     if trees[first..].iter().all(|tree| tree.gone_reads.is_empty()) {
         return Ok(());
@@ -155,8 +156,8 @@ fn check_from(trees: &[Tree], first: usize) -> Result<(), Vec<Error>> {
     for (file, tree) in trees.iter().enumerate().skip(first) {
         let is_known = |read: &&GoneRead| {
             let mut found = functions.get(&*read.name).into_iter().flatten();
-            // Функции модулей из своего файла уже проверил парсер. Вторая часть модуля в том же
-            // файле это ошибка, о ней скажет перевод в IR.
+            // The parser has already checked module functions from its own file. A second part of a
+            // module in the same file is an error, the translation to IR will report it.
             found.any(|function| {
                 function.is_visible_in(&read.modules)
                     && (function.modules.is_empty() || function.file != file)
@@ -179,14 +180,14 @@ fn without_comments(tokens: &[Token]) -> Vec<Token> {
     code.cloned().collect()
 }
 
-/// Слова тестов, которые файл объявляет сам.
+/// Words of tests that the file declares itself.
 fn own_words(tokens: &[Token]) -> Vec<&'static str> {
     let mut own = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
         if token.kind != TokenKind::Keyword(Keyword::Def) {
             continue;
         }
-        // После `def self.` имя стоит на два токена дальше.
+        // After `def self.` the name is two tokens further.
         let dot = tokens.get(at + 2).map(|t| &t.kind) == Some(&TokenKind::Op(Op::Dot));
         let name = tokens.get(if dot { at + 3 } else { at + 1 });
         if let Some(TokenKind::Name(name)) = name.map(|t| &t.kind) {
@@ -200,87 +201,91 @@ type Parsed<T> = Result<T, Box<Error>>;
 
 struct Parser<'a> {
     source: &'a str,
-    /// Начало файла среди остальных. Текст по месту берёт только `text`.
+    /// The start of the file among the others. Only `text` takes text by place.
     base: usize,
     tokens: Vec<Token>,
     pos: usize,
-    /// Где кончается код, который сейчас читаем: конец файла или `#{}`.
+    /// Where the code that we are reading now ends: the end of the file or of `#{}`.
     end: usize,
-    /// Ошибка разбора в том, что кончился текст, хотя её место раньше.
+    /// The parse error is that the text ended, although its place is earlier.
     ran_out: Cell<bool>,
-    /// Переменные и параметры, видимые в этом месте.
+    /// Variables and parameters visible at this place.
     locals: Vec<String>,
-    /// Переменные из уже закрытых тел и чем было это тело: `if` в кавычках или `блока`.
+    /// Variables from closed bodies and what that body was: "`if`" or "the block".
     gone: Vec<(String, &'static str)>,
-    /// Где такое имя прочитали снаружи. Ошибка, если это не функция из файла. Здесь же `assert(...)`.
+    /// Where such a name was read outside. An error if it is not a function from the file.
+    /// `assert(...)` is here too.
     gone_reads: Vec<GoneRead>,
     in_def: bool,
-    /// Внутри `def self.`: объекта там нет.
+    /// Inside `def self.`: there is no object there.
     on_class: bool,
-    /// Имена модулей вокруг, снаружи внутрь.
+    /// Names of the modules around, from outer to inner.
     modules: Vec<String>,
-    /// Прямо в модуле. У класса внутри модуля вместо этого есть `class_fields`.
+    /// Directly in a module. A class inside a module has `class_fields` instead.
     in_module: bool,
-    /// Глубина, на которой стоит то, что написано прямо в файле, модуле или классе.
+    /// The depth of what is written directly in a file, a module or a class.
     level: usize,
-    /// Есть внутри класса: имена всех его полей, и тех, что ниже.
+    /// Present inside a class: names of all its fields, also those below.
     class_fields: Option<Vec<String>>,
-    /// Последнее имя в пути родителя у класса, который сейчас читаем.
+    /// The last name in the parent path of the class that we are reading now.
     parent: Option<String>,
-    /// Циклы, блоки и лямбды вокруг, последний самый близкий.
+    /// Loops, blocks and lambdas around, the last one is the closest.
     around: Vec<Around>,
-    /// Слово `do` здесь не наше: его ждёт вызов без скобок, или это заголовок цикла.
+    /// The word `do` here is not ours: a call without parentheses waits for it, or this is a loop
+    /// header.
     no_do: bool,
     depth: usize,
-    /// Номер токена, с которого можно начать вызов без скобок.
+    /// The number of the token that can start a call without parentheses.
     command_at: Option<usize>,
-    /// Номер токена, с которого начинается часть `?:`, если мы внутри неё.
+    /// The number of the token that starts a part of `?:`, if we are inside it.
     part_at: Option<usize>,
-    /// Глубина команд прямо в теле ветки `case`, если мы в нём.
+    /// The depth of statements directly in the body of a `case` branch, if we are in it.
     case_body: Option<usize>,
-    /// Относится ли `raises` к типу лямбды. В результате `def` без скобок это ошибки `def`.
+    /// Whether `raises` belongs to the lambda type. In a `def` result without parentheses these are
+    /// the errors of the `def`.
     lambda_raises: bool,
-    /// Какие слова из `TEST_WORDS` в файле объявлены через `def`.
+    /// Which words from `TEST_WORDS` are declared in the file with `def`.
     own_words: Vec<&'static str>,
-    /// Имена `let` из групп вокруг, и тех, что ниже.
+    /// Names of `let` from the groups around, also those below.
     lets: Vec<String>,
-    /// Названия тестов, которые уже встретились в этой группе или прямо в файле.
+    /// Test names already seen in this group or directly in the file.
     tests: HashSet<String>,
 }
 
-/// Чтение переменной, которой здесь уже нет, или `assert(...)`.
+/// A read of a variable that is no longer here, or `assert(...)`.
 struct GoneRead {
     name: String,
-    /// Модули вокруг, снаружи внутрь.
+    /// Modules around, from outer to inner.
     modules: Vec<String>,
-    /// Родитель класса, в тексте которого оно стоит: имя может быть и оттуда.
+    /// The parent of the class whose text contains it: the name can come from there too.
     parent: Option<String>,
-    /// Стоит ли оно в классе, который ещё не дочитали. Во вложенном классе методов внешнего нет.
+    /// Whether it is in a class that is not read to the end yet. A nested class does not have the
+    /// methods of the outer one.
     in_class: bool,
     error: Error,
 }
 
-/// К чему относятся `break` и `next`.
+/// What `break` and `next` belong to.
 #[derive(Clone, Copy, PartialEq)]
 enum Around {
     Loop,
     Block,
-    /// Прямо в лямбде они не работают.
+    /// Directly in a lambda they do not work.
     Lambda,
 }
 
-/// Чьи места читаем: от этого зависит, какие имена можно занять.
+/// Whose slots we are reading: this decides which names can be taken.
 #[derive(Clone, Copy, PartialEq)]
 enum Owner {
-    /// Имя, которое видно вокруг, занять нельзя.
+    /// A name visible around cannot be taken.
     Block,
-    /// Имя снаружи занять можно, внутри цикла это другая переменная.
+    /// A name from outside can be taken, inside the loop it is another variable.
     For,
-    /// Переменная, которая уже есть, получит новое значение.
+    /// A variable that already exists gets a new value.
     Assign,
 }
 
-/// Аргументы вызова.
+/// The arguments of a call.
 #[derive(Default)]
 struct Args {
     list: Vec<Arg>,
@@ -308,7 +313,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Команды до слова, которое закрывает тело, или до конца файла.
+    /// Statements up to the word that closes the body, or to the end of the file.
     fn statements(&mut self) -> Parsed<Body> {
         self.with_do(true, Self::statement_list)
     }
@@ -327,7 +332,7 @@ impl Parser<'_> {
         Ok(body)
     }
 
-    /// Тело конструкции. Переменные, созданные внутри, снаружи не видны.
+    /// The body of a construct. Variables created inside are not visible outside.
     fn body(&mut self, word: &'static str) -> Parsed<Body> {
         let visible = self.locals.len();
         let body = self.statements()?;
@@ -355,7 +360,7 @@ impl Parser<'_> {
         word || self.at_closing_bracket()
     }
 
-    /// Читает часть кода, где `do` можно или нельзя отдать вызову.
+    /// Reads a part of the code where `do` can or cannot be given to a call.
     fn with_do<T>(
         &mut self,
         allowed: bool,
@@ -378,7 +383,7 @@ impl Parser<'_> {
         }
     }
 
-    /// `end` для конструкции, которая началась со слова `word`.
+    /// `end` for the construct that started with the word `word`.
     fn close(&mut self, word: Span) -> Parsed<()> {
         if self.eat_keyword(Keyword::End) {
             return Ok(());
@@ -386,7 +391,7 @@ impl Parser<'_> {
         if self.peek().is_none() {
             self.note_end();
             let name = self.text(word);
-            return fail(word, format!("не хватает `end` для `{name}`"));
+            return fail(word, format!("missing `end` for `{name}`"));
         }
         if self.at_handler() {
             return self.lost_handler();
@@ -397,7 +402,7 @@ impl Parser<'_> {
         self.unexpected()
     }
 
-    // Команды
+    // Statements
 
     fn statement(&mut self) -> Parsed<Expr> {
         self.enter()?;
@@ -441,7 +446,8 @@ impl Parser<'_> {
                 return fail(
                     target.span,
                     format!(
-                        "`{name}` больше нигде не видна, напиши `{name} = if ... then ... end`"
+                        "`{name}` is not visible anywhere else, write `{name} = if ... then ... \
+                         end`"
                     ),
                 );
             }
@@ -449,7 +455,7 @@ impl Parser<'_> {
                 let created = &self.locals[visible..];
                 let mut names = slots.iter().flat_map(Slot::names);
                 if let Some((name, span)) = names.find(|(n, _)| created.iter().any(|c| c == n)) {
-                    let message = format!("`{name}` больше нигде не видна, создай её выше");
+                    let message = format!("`{name}` is not visible anywhere else, create it above");
                     return fail(span, message);
                 }
             }
@@ -466,16 +472,16 @@ impl Parser<'_> {
         Ok(statement)
     }
 
-    // Отдельно от `statement`, чтобы вложенные команды занимали меньше стека.
-    /// `return`, `break`, `next` или `raise`.
-    /// Ошибка, если строка начинается с `..`: так пишут продолжение прошлой строки.
+    // Separate from `statement`, so that nested statements take less stack.
+    /// `return`, `break`, `next` or `raise`.
+    /// An error if a line starts with `..`: that is how people continue the previous line.
     fn no_dots_first(&self) -> Parsed<()> {
         let first = self.pos == 0 || self.tokens[self.pos - 1].kind == TokenKind::Newline;
         if !(first && self.at_range()) {
             return Ok(());
         }
-        let message = "строка не может начинаться с `..`: возьми диапазон в скобки, `(..5)`, \
-                       или перенеси `..` на прошлую строку";
+        let message = "a line cannot start with `..`: put the range in parentheses, `(..5)`, \
+                       or move `..` to the previous line";
         fail(self.span(), message)
     }
 
@@ -497,7 +503,7 @@ impl Parser<'_> {
         ) || self.is_error(self.pos)
     }
 
-    /// `class`, `struct`, `enum`, `module` или `error`.
+    /// `class`, `struct`, `enum`, `module` or `error`.
     fn type_declaration(&mut self) -> Parsed<Expr> {
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
@@ -508,8 +514,8 @@ impl Parser<'_> {
         }
     }
 
-    /// Начинается ли с этого токена `error NotFound`. В остальных местах `error` это обычное
-    /// имя, в том числе в `error NotFound.new` и `error LIMIT, 5`.
+    /// Whether `error NotFound` starts at this token. In other places `error` is an ordinary
+    /// name, also in `error NotFound.new` and `error LIMIT, 5`.
     fn is_error(&self, at: usize) -> bool {
         let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
         matches!(kind(at), Some(TokenKind::Name(word)) if word == "error")
@@ -523,7 +529,7 @@ impl Parser<'_> {
             )
     }
 
-    /// `error timeout`, а дальше только поля и `end`: так объявляют, а не вызывают.
+    /// `error timeout`, and then only fields and `end`: that is a declaration, not a call.
     fn is_error_in_lowercase(&self) -> bool {
         let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
         let newline = Some(&TokenKind::Newline);
@@ -551,7 +557,7 @@ impl Parser<'_> {
         }
     }
 
-    // Ошибки
+    // Errors
 
     fn raise(&mut self) -> Parsed<Expr> {
         let start = self.start();
@@ -561,18 +567,19 @@ impl Parser<'_> {
                 ExprKind::Const(_) | ExprKind::Path { .. } => self.text(value.span),
                 _ => "NotFound",
             };
-            let message = format!("текст передают в `new`: `raise {name}.new(message: ...)`");
+            let message = format!("the text is passed to `new`: `raise {name}.new(message: ...)`");
             return fail(self.span(), message);
         }
         Ok(self.expr(start, ExprKind::Raise(value)))
     }
 
-    /// `raise` и ошибка после него. `command` говорит, можно ли там вызов без скобок.
+    /// `raise` and the error after it. `command` says if a call without parentheses is allowed
+    /// there.
     fn raised(&mut self, command: bool) -> Parsed<Box<Expr>> {
         let word = self.bump_span();
         if !self.starts_operand() {
-            let message = "после `raise` нужна ошибка: `raise NotFound.new(...)`. Пойманную в \
-                           `rescue e : Error` бросают дальше так: `raise e`";
+            let message = "an error is needed after `raise`: `raise NotFound.new(...)`. To pass \
+                           on one caught in `rescue e : Error`, write `raise e`";
             return fail(word, message);
         }
         let inside = command.then_some(self.pos);
@@ -580,18 +587,18 @@ impl Parser<'_> {
         let value = Box::new(self.try_value()?);
         self.command_at = outer;
         if let ExprKind::Str(_) = value.kind {
-            let message = "бросают только ошибку, а не строку. Для ошибки в коде есть \
-                           `panic \"...\"`, для ожидаемой объяви свою `error`";
+            let message = "only an error can be raised, not a string. For a bug in the code there \
+                           is `panic \"...\"`, for an expected failure declare your own `error`";
             return fail(value.span, message);
         }
         if self.at_keyword(Keyword::Rescue) {
-            let message = "ловить в той же строке то, что сам бросил, нельзя";
+            let message = "what is raised in a line cannot be caught in the same line";
             return fail(self.span(), message);
         }
         Ok(value)
     }
 
-    // Эти функции отдельно от `binary`, чтобы вложенные выражения занимали меньше стека.
+    // These functions are separate from `binary`, so that nested expressions take less stack.
     fn join(&self, op: Op, left: Expr, right: Box<Expr>) -> Expr {
         let start = left.span.start;
         let left = Box::new(left);
@@ -599,21 +606,21 @@ impl Parser<'_> {
     }
 
     fn two_comparisons(&self) -> Parsed<Expr> {
-        let message = "два сравнения подряд писать нельзя, соедини их через `&&`";
+        let message = "two comparisons in a row are not allowed, join them with `&&`";
         fail(self.span(), message)
     }
 
     fn try_inside(&self) -> Parsed<Expr> {
-        let message = "`try` посередине выражения берём в скобки: `(try ...)`";
+        let message = "put `try` in the middle of an expression in parentheses: `(try ...)`";
         fail(self.span(), message)
     }
 
-    /// `left ?? raise e`, `left || raise e` или `left && raise e`, стоим на `raise`. Ему
-    /// достаётся всё до конца выражения.
+    /// `left ?? raise e`, `left || raise e` or `left && raise e`, we are at `raise`. It gets
+    /// everything up to the end of the expression.
     fn or_raise(&mut self, op: Op, left: Expr) -> Parsed<Expr> {
         self.enter()?;
         let raise = self.start();
-        // В аргументе вызов без скобок писать нельзя и здесь.
+        // In an argument a call without parentheses is not allowed here either.
         let first = self.pos + 1;
         let value = self.raised(self.command_at.is_some())?;
         if op != Op::Coalesce {
@@ -624,7 +631,7 @@ impl Parser<'_> {
         Ok(self.join(op, left, right))
     }
 
-    /// `raise e` в одной из частей `?:`.
+    /// `raise e` in one of the parts of `?:`.
     fn raise_in_part(&mut self) -> Parsed<Box<Expr>> {
         let start = self.start();
         let first = self.pos + 1;
@@ -635,17 +642,17 @@ impl Parser<'_> {
         Ok(Box::new(self.expr(start, ExprKind::Raise(value))))
     }
 
-    /// Ошибка, если в том, что досталось `raise`, вне скобок есть `&&`, `||` или `?:`: в Ruby
-    /// `a && raise(e) || b` читается иначе. `first` это номер токена после `raise`.
+    /// An error if what `raise` got has `&&`, `||` or `?:` outside parentheses: in Ruby
+    /// `a && raise(e) || b` reads differently. `first` is the number of the token after `raise`.
     fn no_logic_after_raise(&self, first: usize) -> Parsed<()> {
-        // Сколько скобок и тел с `end` открыто.
+        // How many brackets and bodies with `end` are open.
         let mut open = 0_usize;
         for at in first..self.pos {
             let before = &self.tokens[at - 1].kind;
             let label = self.tokens.get(at + 1);
             let label =
                 label.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before);
-            // `x.end` и `if: 1` это имена.
+            // `x.end` and `if: 1` are names.
             if label || matches!(before, TokenKind::Op(Op::Dot | Op::SafeDot)) {
                 continue;
             }
@@ -655,8 +662,8 @@ impl Parser<'_> {
                 | TokenKind::Keyword(Keyword::End) => open = open.saturating_sub(1),
                 TokenKind::Keyword(word) if self.opens_body(at, word) => open += 1,
                 TokenKind::Op(Op::AndAnd | Op::OrOr | Op::Question) if open == 0 => {
-                    let message = "`raise` забирает всё до конца выражения, поэтому часть с ним \
-                                   возьми в скобки: `(a && raise e) || b`";
+                    let message = "`raise` takes everything up to the end of the expression, so \
+                                   put the part with it in parentheses: `(a && raise e) || b`";
                     return fail(self.tokens[at].span, message);
                 }
                 _ => {}
@@ -669,16 +676,17 @@ impl Parser<'_> {
         self.at_keyword(Keyword::Rescue) || self.at_keyword(Keyword::Finally)
     }
 
-    /// `rescue` или `finally` там, где их не бывает.
+    /// `rescue` or `finally` where they are not allowed.
     fn lost_handler<T>(&self) -> Parsed<T> {
         let word = self.text(self.span());
         let message = format!(
-            "`{word}` бывает в `begin` и в конце тела `def` и `do ... end`, здесь напиши `begin`"
+            "`{word}` is only allowed in `begin` and at the end of the body of `def` and `do ... \
+             end`, write `begin` here"
         );
         fail(self.span(), message)
     }
 
-    // Отдельно от `primary`, чтобы вложенные скобки занимали меньше стека.
+    // Separate from `primary`, so that nested parentheses take less stack.
     fn begin(&mut self) -> Parsed<Expr> {
         let word = self.bump_span();
         let visible = self.locals.len();
@@ -688,8 +696,9 @@ impl Parser<'_> {
         Ok(self.expr(word.start, ExprKind::Begin(begin)))
     }
 
-    /// Тело `def`, блока или лямбды вместе с `rescue` и `finally` после него, если они есть.
-    /// `visible` это сколько переменных было до тела, `word` чем оно станет для кода снаружи.
+    /// The body of a `def`, block or lambda together with `rescue` and `finally` after it, if any.
+    /// `visible` is how many variables there were before the body, `word` is what it will be called
+    /// for the code outside.
     fn guarded(&mut self, body: Body, visible: usize, word: &'static str) -> Parsed<Body> {
         if !self.at_handler() {
             return Ok(body);
@@ -704,13 +713,16 @@ impl Parser<'_> {
         }
         let mut read = self.tokens[..self.pos].iter().rev();
         let last = read.find(|t| t.kind != TokenKind::Newline);
-        let end = last.expect("`rescue` или `finally` уже прочитали").span.end;
+        let end = last
+            .expect("`rescue` or `finally` is already read")
+            .span
+            .end;
         let kind = ExprKind::Begin(begin);
         let span = Span { start, end };
         Ok(vec![Expr { kind, span }])
     }
 
-    /// `rescue` и `finally` после тела. Переменные из одной части в других не видны.
+    /// `rescue` and `finally` after a body. Variables from one part are not visible in the others.
     fn handlers(&mut self, body: Body, visible: usize, word: &'static str) -> Parsed<Box<Begin>> {
         self.forget_locals(visible, word);
         let mut begin = Box::new(Begin {
@@ -721,13 +733,13 @@ impl Parser<'_> {
         while self.at_handler() {
             let name = self.text(self.span());
             if self.tokens[self.pos - 1].kind != TokenKind::Newline {
-                return fail(self.span(), format!("`{name}` пишем с новой строки"));
+                return fail(self.span(), format!("write `{name}` on a new line"));
             }
             if begin.finally.is_some() {
                 let message = if name == "finally" {
-                    "`finally` здесь уже есть"
+                    "`finally` already exists here"
                 } else {
-                    "`finally` идёт последним, `rescue` пишем до него"
+                    "`finally` comes last, write `rescue` before it"
                 };
                 return fail(self.span(), message);
             }
@@ -738,13 +750,14 @@ impl Parser<'_> {
             }
         }
         if self.at_keyword(Keyword::Else) {
-            let message = "`else` здесь нет, допиши эти строки в конец тела, до `rescue`";
+            let message =
+                "there is no `else` here, add these lines to the end of the body, before `rescue`";
             return fail(self.span(), message);
         }
         Ok(begin)
     }
 
-    /// `rescue e : NotFound, Timeout` и команды после него.
+    /// `rescue e : NotFound, Timeout` and the statements after it.
     fn rescue(&mut self, word: &'static str) -> Parsed<RescuePart> {
         let rescue = self.bump_span();
         let name = self.rescue_name(rescue)?;
@@ -759,10 +772,10 @@ impl Parser<'_> {
                     _ => "e",
                 };
                 let types = self.type_texts(&types);
-                let message = format!("имя пишем перед типом: `rescue {name} : {types}`");
+                let message = format!("write the name before the type: `rescue {name} : {types}`");
                 return fail(self.span(), message);
             }
-            _ => return self.expected("новая строка"),
+            _ => return self.expected("new line"),
         }
         let visible = self.locals.len();
         self.locals
@@ -777,24 +790,24 @@ impl Parser<'_> {
         })
     }
 
-    /// Типы через запятую. `name` это имя перед первым, если оно есть.
+    /// Types separated by commas. `name` is the name before the first one, if any.
     fn rescue_types(&mut self, name: Option<&str>) -> Parsed<Vec<TypePath>> {
-        let mut types = vec![self.type_path("имя ошибки")?];
+        let mut types = vec![self.type_path("error name")?];
         while self.eat_op(Op::Comma) {
             self.skip_newlines();
             if !(matches!(self.peek(), Some(TokenKind::Name(_))) && self.next_is(Op::Colon)) {
-                types.push(self.type_path("имя ошибки")?);
+                types.push(self.type_path("error name")?);
                 continue;
             }
             let span = self.bump_span();
             self.pos += 1;
             if let Some(TokenKind::Const(_)) = self.peek() {
-                types.push(self.type_path("имя ошибки")?);
+                types.push(self.type_path("error name")?);
             }
             let name = name.unwrap_or(self.text(span));
             let types = self.type_texts(&types);
             let message = format!(
-                "имя у `rescue` одно, пиши его перед первым типом: `rescue {name} : {types}`"
+                "`rescue` has one name, write it before the first type: `rescue {name} : {types}`"
             );
             return fail(span, message);
         }
@@ -806,13 +819,13 @@ impl Parser<'_> {
         types.join(", ")
     }
 
-    /// Имя и `:` после `rescue`, если они есть.
+    /// The name and `:` after `rescue`, if any.
     fn rescue_name(&mut self, rescue: Span) -> Parsed<Option<(String, Span)>> {
         let span = self.span();
         let name = match self.peek() {
             None | Some(TokenKind::Newline | TokenKind::Op(Op::FatArrow)) => {
-                let message = "после `rescue` нужен тип: `rescue Error` ловит любую ошибку, \
-                               `rescue e : Error` ещё и даёт ей имя";
+                let message = "a type is needed after `rescue`: `rescue Error` catches any error, \
+                               `rescue e : Error` also gives it a name";
                 return fail(rescue, message);
             }
             Some(TokenKind::Name(name)) => name.clone(),
@@ -820,23 +833,26 @@ impl Parser<'_> {
         };
         self.pos += 1;
         if !self.at_op(Op::Colon) {
-            let message = format!("после имени нужен тип: `rescue {name} : Error`");
+            let message = format!("a type is needed after the name: `rescue {name} : Error`");
             return fail(span, message);
         }
         if !self.space_before() {
-            let message = format!("перед типом нужен пробел: `rescue {name} : Error`");
+            let message = format!("a space is needed before the type: `rescue {name} : Error`");
             return fail(self.span(), message);
         }
         self.pos += 1;
         if name == "_" {
             let types = self.rescue_types(None)?;
             let types = self.type_texts(&types);
-            return fail(span, format!("если имя не нужно, пиши `rescue {types}`"));
+            return fail(
+                span,
+                format!("if the name is not needed, write `rescue {types}`"),
+            );
         }
         if name.ends_with(['?', '!']) {
-            return fail(span, "у переменной в имени не бывает `?` и `!`");
+            return fail(span, "a variable name cannot have `?` or `!`");
         }
-        self.not_a_field(&name, span, "переменную")?;
+        self.not_a_field(&name, span, "the variable")?;
         Ok(Some((name, span)))
     }
 
@@ -856,7 +872,7 @@ impl Parser<'_> {
         while self.eat_op(Op::Comma) {
             self.skip_newlines();
             if slots.len() == 2 {
-                let message = "в `for` не больше двух имён, кортеж разбирают в скобках: \
+                let message = "`for` has at most two names, a tuple is unpacked in parentheses: \
                                `for (a, b, c) in ...`";
                 return fail(self.span(), message);
             }
@@ -882,7 +898,7 @@ impl Parser<'_> {
         if self.at_newline() {
             return Ok(());
         }
-        self.expected("новая строка")
+        self.expected("new line")
     }
 
     fn loop_body(&mut self, word: &'static str) -> Parsed<Body> {
@@ -901,7 +917,7 @@ impl Parser<'_> {
         Ok(self.expr(start, ExprKind::Return(value)))
     }
 
-    /// Значение после `return`, `break` или `next`, если оно есть.
+    /// The value after `return`, `break` or `next`, if any.
     fn optional_value(&mut self) -> Parsed<Option<Box<Expr>>> {
         if !self.starts_operand() && !self.at_range() {
             return Ok(None);
@@ -909,20 +925,24 @@ impl Parser<'_> {
         Ok(Some(Box::new(self.value()?)))
     }
 
-    /// `break` или `next`.
+    /// `break` or `next`.
     fn leave(&mut self, kind: fn(Option<Box<Expr>>) -> ExprKind) -> Parsed<Expr> {
         let word = self.bump_span();
         let Some(around) = self.around.last().copied() else {
-            return fail(word, format!("`{}` вне цикла и блока", self.text(word)));
+            return fail(
+                word,
+                format!("`{}` outside a loop or a block", self.text(word)),
+            );
         };
         if around == Around::Lambda {
             let word_text = self.text(word);
-            let message = format!("`{word_text}` в лямбде нет, выйти из неё можно через `return`");
+            let message =
+                format!("there is no `{word_text}` in a lambda, use `return` to leave it");
             return fail(word, message);
         }
         let value = self.optional_value()?;
         if value.is_some() && around == Around::Loop {
-            let message = format!("значение у `{}` бывает только в блоке", self.text(word));
+            let message = format!("`{}` can only have a value in a block", self.text(word));
             return fail(self.span_from(word.start), message);
         }
         if let Some(value) = &value {
@@ -943,7 +963,7 @@ impl Parser<'_> {
                 let name = self.text(self.span());
                 return fail(
                     colon.span,
-                    format!("перед типом нужен пробел: `{name} : Int`"),
+                    format!("a space is needed before the type: `{name} : Int`"),
                 );
             }
             let colon_span = colon.span;
@@ -951,10 +971,13 @@ impl Parser<'_> {
             self.pos += 1;
             let ty = self.ty()?;
             if self.at_op(Op::Comma) && self.assigns_after_comma() {
-                return fail(colon_span, "когда переменных несколько, тип у них не пишем");
+                return fail(
+                    colon_span,
+                    "when there are several variables, their type is not written",
+                );
             }
             if !self.at_op(Op::Assign) {
-                return self.expected("`=` и значение переменной");
+                return self.expected("`=` and variable value");
             }
             return self.assign(start, target, Some(ty));
         }
@@ -974,7 +997,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Токены команды отсюда и до её конца, без того, что внутри скобок.
+    /// The tokens of the statement from here to its end, without what is inside brackets.
     fn rest_of_command(&self) -> Vec<&Token> {
         let mut found: Vec<&Token> = Vec::new();
         let mut open = 0_usize;
@@ -991,7 +1014,7 @@ impl Parser<'_> {
                         found.push(token);
                     }
                 }
-                // После запятой команда продолжается на новой строке.
+                // After a comma the statement goes on on a new line.
                 TokenKind::Newline if outside => {
                     if found
                         .last()
@@ -1021,7 +1044,7 @@ impl Parser<'_> {
         found
     }
 
-    /// Есть ли в этой команде запятая, а после неё `=`, `+=` или другое присваивание.
+    /// Whether this statement has a comma and after it `=`, `+=` or another assignment.
     fn assigns_after_comma(&self) -> bool {
         let rest = self.rest_of_command();
         let mut after = rest
@@ -1030,12 +1053,12 @@ impl Parser<'_> {
         after.any(|t| matches!(t.kind, TokenKind::Op(op) if is_assign(op)))
     }
 
-    /// Начинается ли здесь `a, b = t`, `(a, b), c = t` или `*a, b = t`.
+    /// Whether `a, b = t`, `(a, b), c = t` or `*a, b = t` starts here.
     fn at_unpack(&self) -> bool {
         match self.peek() {
             Some(TokenKind::Name(_)) => self.next_is(Op::Comma) && self.assigns_after_comma(),
             Some(TokenKind::Op(Op::LParen)) => {
-                // Дальше сразу идёт закрывающая скобка: то, что внутри, пропущено.
+                // The closing bracket comes right after: what is inside is skipped.
                 let after = self.rest_of_command().get(2).map(|t| &t.kind);
                 after == Some(&TokenKind::Op(Op::Comma)) && self.assigns_after_comma()
             }
@@ -1057,7 +1080,10 @@ impl Parser<'_> {
             if !self.at_op(Op::Star) {
                 slots.push(self.slot(Owner::Assign, &mut names)?);
             } else if slots.iter().any(|s| matches!(s.kind, SlotKind::Rest(_))) {
-                return fail(self.span(), "слева от `=` бывает только одно место с `*`");
+                return fail(
+                    self.span(),
+                    "there can only be one slot with `*` to the left of `=`",
+                );
             } else {
                 slots.push(self.rest_slot(&mut names)?);
             }
@@ -1070,12 +1096,12 @@ impl Parser<'_> {
             Some(TokenKind::Op(Op::Assign)) => self.pos += 1,
             Some(TokenKind::Op(op)) if is_assign(*op) => {
                 let message = format!(
-                    "`{}` работает с одной переменной, для нескольких есть только `=`",
+                    "`{}` works with one variable, for several there is only `=`",
                     op.text()
                 );
                 return fail(self.span(), message);
             }
-            _ => return self.expected("`,` или `=`"),
+            _ => return self.expected("`,` or `=`"),
         }
         self.skip_newlines();
         self.no_star_value()?;
@@ -1088,24 +1114,24 @@ impl Parser<'_> {
         if let [only] = &slots[..] {
             return self.only_rest(only, value.span);
         }
-        // Как в `x = x`: справа новых переменных ещё нет.
+        // As in `x = x`: the new variables do not exist on the right yet.
         names.retain(|name| !self.locals.contains(name));
         self.locals.extend(names);
         Ok(self.expr(start, ExprKind::Unpack { slots, value }))
     }
 
-    /// `*rest` или `*_`, стоим на `*`.
+    /// `*rest` or `*_`, we are at `*`.
     fn rest_slot(&mut self, names: &mut Vec<String>) -> Parsed<Slot> {
         let start = self.bump_span().start;
         let span = self.span();
         match self.peek() {
             Some(TokenKind::Name(_)) => {}
             Some(TokenKind::Op(op)) if *op == Op::Comma || is_assign(*op) => {
-                let message = "после `*` нужно имя, а ненужное пропускает `*_`";
+                let message = "a name is needed after `*`, and `*_` skips what is not needed";
                 return fail(self.span_from(start), message);
             }
             _ => {
-                let message = "после `*` слева от `=` бывает только переменная или `_`";
+                let message = "after `*` to the left of `=` there can only be a variable or `_`";
                 return fail(Span { start, ..span }, message);
             }
         }
@@ -1114,7 +1140,7 @@ impl Parser<'_> {
             error
         })?;
         if names.contains(&name) {
-            return fail(span, format!("`{name}` здесь уже есть"));
+            return fail(span, format!("`{name}` already exists here"));
         }
         let name = (name != "_").then_some(name);
         names.extend(name.clone());
@@ -1124,18 +1150,19 @@ impl Parser<'_> {
         })
     }
 
-    /// `*a = items`: разбирать нечего.
+    /// `*a = items`: there is nothing to unpack.
     fn only_rest(&self, slot: &Slot, value: Span) -> Parsed<Expr> {
-        let mut message = "вместе с `*` слева от `=` нужно ещё одно место".to_string();
+        let mut message =
+            "one more slot is needed to the left of `=` together with `*`".to_string();
         if let Some((name, _)) = slot.names().first() {
             let value = self.text(value);
             let value = if value.contains('\n') { "items" } else { value };
-            message += &format!(", а копию коллекции даёт `{name} = [*{value}]`");
+            message += &format!(", and `{name} = [*{value}]` makes a copy of a collection");
         }
         fail(slot.span, message)
     }
 
-    /// `x = *items`: в Ruby это массив.
+    /// `x = *items`: in Ruby this is an array.
     fn no_star_value(&self) -> Parsed<()> {
         let next = self.tokens.get(self.pos + 1);
         if !self.at_op(Op::Star) || !next.is_some_and(|t| starts_expression(&t.kind)) {
@@ -1147,22 +1174,22 @@ impl Parser<'_> {
         if items.contains('\n') {
             items = "*items";
         }
-        let message = format!("новый массив пишем в скобках: `[{items}]`");
+        let message = format!("write a new array in brackets: `[{items}]`");
         fail(self.span(), message)
     }
 
-    /// Имя, `_` или группа в скобках. `names` это имена, которые уже заняты рядом.
+    /// A name, `_` or a group in parentheses. `names` are the names already taken nearby.
     fn slot(&mut self, owner: Owner, names: &mut Vec<String>) -> Parsed<Slot> {
         let span = self.span();
         if self.at_op(Op::LParen) {
             return self.slot_group(owner, names);
         }
         let name = match owner {
-            Owner::Block => self.new_param("блока")?,
+            Owner::Block => self.new_param("block")?,
             Owner::For => {
-                let name = self.name("после `for` нужно имя переменной")?;
-                no_bang(&name, span, "переменной")?;
-                self.not_a_field(&name, span, "переменную")?;
+                let name = self.name("a variable name is needed after `for`")?;
+                no_bang(&name, span, "a variable")?;
+                self.not_a_field(&name, span, "the variable")?;
                 name
             }
             Owner::Assign => self.assigned_name()?,
@@ -1171,10 +1198,10 @@ impl Parser<'_> {
             let kind = SlotKind::Skip;
             return Ok(Slot { kind, span });
         }
-        // Повтор в блоке уже нашёл `new_param`.
+        // `new_param` has already found a repeat in a block.
         if owner != Owner::Block {
             if names.contains(&name) {
-                return fail(span, format!("`{name}` здесь уже есть"));
+                return fail(span, format!("`{name}` already exists here"));
             }
             names.push(name.clone());
         }
@@ -1189,8 +1216,8 @@ impl Parser<'_> {
         let mut slots = Vec::new();
         while !self.eat_op(Op::RParen) {
             if self.at_op(Op::Star) {
-                let message = "`*` в скобках не бывает: они разбирают кортеж, и частей в нём \
-                               столько, сколько имён";
+                let message = "`*` is not allowed in parentheses: they unpack a tuple, and it has \
+                               as many parts as there are names";
                 return fail(self.span(), message);
             }
             slots.push(self.slot(owner, names)?);
@@ -1201,7 +1228,7 @@ impl Parser<'_> {
             self.comma_or(Op::RParen)?;
         }
         if slots.len() < 2 {
-            let message = "в скобках минимум два имени: они разбирают кортеж";
+            let message = "at least two names are needed in parentheses: they unpack a tuple";
             return fail(self.span_from(start), message);
         }
         self.depth -= 1;
@@ -1211,15 +1238,15 @@ impl Parser<'_> {
         })
     }
 
-    /// Переменная слева от `=`, когда их там несколько.
+    /// A variable to the left of `=` when there are several of them.
     fn assigned_name(&mut self) -> Parsed<String> {
         let span = self.span();
         let name = self.name(ONLY_LOCALS)?;
         if name.ends_with(['?', '!']) {
-            return fail(span, "сюда нельзя присвоить значение");
+            return fail(span, "a value cannot be assigned here");
         }
         if self.at_op(Op::Colon) {
-            let message = "когда переменных несколько, тип у них не пишем";
+            let message = "when there are several variables, their type is not written";
             return fail(self.span(), message);
         }
         let ends = match self.peek() {
@@ -1233,11 +1260,11 @@ impl Parser<'_> {
         if self.locals.contains(&name) {
             self.not_a_field_param(&name, span)?;
         }
-        self.not_a_field(&name, span, "переменную")?;
+        self.not_a_field(&name, span, "the variable")?;
         Ok(name)
     }
 
-    /// `1, 2` там, где нужно одно значение. `start` это начало первого, стоим после него.
+    /// `1, 2` where one value is needed. `start` is the start of the first, we are after it.
     fn no_loose_tuple(&self, lead: &str, start: usize) -> Parsed<()> {
         if !self.at_op(Op::Comma) {
             return Ok(());
@@ -1254,7 +1281,7 @@ impl Parser<'_> {
         }
         fail(
             span,
-            format!("несколько значений берём в скобки: `{example}`"),
+            format!("put several values in parentheses: `{example}`"),
         )
     }
 
@@ -1270,18 +1297,20 @@ impl Parser<'_> {
                 start: first.span.start,
                 end: last.span.end,
             });
-            let message = format!("слева от `=` скобки вокруг всех имён не нужны: `{names} = ...`");
+            let message = format!(
+                "parentheses around all names to the left of `=` are not needed: `{names} = ...`"
+            );
             return fail(target.span, message);
         }
-        // `(x) = 1` и `user.name() = 1`. Скобка в конце типа не мешает.
+        // `(x) = 1` and `user.name() = 1`. A parenthesis at the end of a type is fine.
         if ty.is_none() && self.tokens[self.pos - 1].kind == TokenKind::Op(Op::RParen) {
-            return fail(target.span, "сюда нельзя присвоить значение");
+            return fail(target.span, "a value cannot be assigned here");
         }
         let mut new_local = None;
         if let ExprKind::Local(name) | ExprKind::Name(name) = &target.kind {
             self.not_a_let_target(name, target.span)?;
             if ty.is_some() {
-                self.not_a_field(name, target.span, "переменную")?;
+                self.not_a_field(name, target.span, "the variable")?;
             }
             if matches!(target.kind, ExprKind::Local(_)) {
                 self.not_a_field_param(name, target.span)?;
@@ -1295,12 +1324,13 @@ impl Parser<'_> {
                 }
             }
             ExprKind::Const(name) if op != Op::Assign => {
-                return fail(target.span, format!("константу `{name}` менять нельзя"));
+                return fail(target.span, format!("constant `{name}` cannot be changed"));
             }
             ExprKind::Const(_) | ExprKind::Index { .. } => {}
             ExprKind::Path { .. } => {
                 let path = self.text(target.span);
-                let message = format!("константу `{path}` снаружи ни создать, ни изменить нельзя");
+                let message =
+                    format!("constant `{path}` cannot be created or changed from outside");
                 return fail(target.span, message);
             }
             ExprKind::Call {
@@ -1310,7 +1340,7 @@ impl Parser<'_> {
                 args,
                 block: None,
             } if args.is_empty() && !name.ends_with(['?', '!']) => {}
-            _ => return fail(target.span, "сюда нельзя присвоить значение"),
+            _ => return fail(target.span, "a value cannot be assigned here"),
         }
         self.pos += 1;
         self.skip_newlines();
@@ -1323,7 +1353,8 @@ impl Parser<'_> {
             end: value.span.start,
         });
         self.no_loose_tuple(lead, value.span.start)?;
-        // Имя видно только после присваивания: в `x = x` справа ещё не эта переменная.
+        // The name is visible only after the assignment: in `x = x` the right side is not this
+        // variable yet.
         if let Some(name) = new_local
             && !self.locals.contains(&name)
             && !self.is_field(&name)
@@ -1342,7 +1373,7 @@ impl Parser<'_> {
         ))
     }
 
-    /// Без этого `actor Account` прочитали бы как вызов `actor(Account)`.
+    /// Without this `actor Account` would be read as the call `actor(Account)`.
     fn reject_declaration(&self) -> Parsed<()> {
         let Some(TokenKind::Name(word)) = self.peek() else {
             return Ok(());
@@ -1351,7 +1382,10 @@ impl Parser<'_> {
         let next = self.tokens.get(self.pos + 1);
         if self.is_error_in_lowercase() {
             let span = next.map_or(self.span(), |t| t.span);
-            return fail(span, "имя ошибки пишем с большой буквы: `error NotFound`");
+            return fail(
+                span,
+                "the name of an error starts with a capital letter: `error NotFound`",
+            );
         }
         let name_follows = next.is_some_and(|t| {
             t.space_before
@@ -1375,10 +1409,10 @@ impl Parser<'_> {
             && !self.locals.iter().any(|name| name == word)
             && next.is_some_and(|t| t.space_before && starts_expression(&t.kind));
         if declares && word == "lazy" {
-            return fail(self.span(), "`lazy` бывает только у поля класса");
+            return fail(self.span(), "`lazy` is only allowed on a class field");
         }
         if taken && word == "test" {
-            return fail(self.span(), "`test` бывает только прямо в файле");
+            return fail(self.span(), "`test` is only allowed directly in a file");
         }
         if declares || taken {
             return self.unsupported(&format!("`{word}`"));
@@ -1386,9 +1420,9 @@ impl Parser<'_> {
         Ok(())
     }
 
-    // Тесты
+    // Tests
 
-    /// Начинается ли здесь тест, группа или `assert`. `word` это имя, на котором стоим.
+    /// Whether a test, a group or `assert` starts here. `word` is the name we are at.
     fn at_test_word(&self, word: &str) -> bool {
         let Some(next) = self.tokens.get(self.pos + 1).filter(|t| t.space_before) else {
             return false;
@@ -1420,7 +1454,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Стоит ли после `describe` имя или строка, а сразу за ними `do`.
+    /// Whether there is a name or a string after `describe` and `do` right after them.
     fn at_group(&self) -> bool {
         let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
         let mut at = self.pos + 1;
@@ -1438,14 +1472,17 @@ impl Parser<'_> {
         kind(at + 1) == Some(&TokenKind::Keyword(Keyword::Do))
     }
 
-    /// Команда, которая начинается со слова из `at_test_word`.
+    /// A statement that starts with a word from `at_test_word`.
     fn test_word(&mut self) -> Parsed<Expr> {
         let start = self.start();
         let word = self.text(self.span());
         let kind = match word {
             "assert" => return self.assert(),
             "test" | "describe" if self.depth > 1 => {
-                return fail(self.span(), format!("`{word}` бывает только прямо в файле"));
+                return fail(
+                    self.span(),
+                    format!("`{word}` is only allowed directly in a file"),
+                );
             }
             "test" => ExprKind::Test(Box::new(self.test()?)),
             "describe" => {
@@ -1457,14 +1494,15 @@ impl Parser<'_> {
                 ExprKind::Group(Box::new(group))
             }
             _ => {
-                let message = format!("`{word}` бывает только внутри `describe`, прямо в группе");
+                let message =
+                    format!("`{word}` is only allowed inside `describe`, directly in the group");
                 return fail(self.span(), message);
             }
         };
         Ok(self.expr(start, kind))
     }
 
-    /// `assert` и условие.
+    /// `assert` and the condition.
     fn assert(&mut self) -> Parsed<Expr> {
         let start = self.bump_span().start;
         let outer = self.command_at.replace(self.pos);
@@ -1472,11 +1510,11 @@ impl Parser<'_> {
         self.command_at = outer;
         match self.peek() {
             Some(TokenKind::Op(Op::Comma)) => {
-                let message = "у `assert` только условие, своего текста у него нет";
+                let message = "`assert` only has a condition, it has no text of its own";
                 return fail(self.span(), message);
             }
             Some(TokenKind::Op(op)) if is_assign(*op) => {
-                let message = "`assert` проверяет условие, сравнивают через `==`";
+                let message = "`assert` checks a condition, values are compared with `==`";
                 return fail(self.span(), message);
             }
             Some(TokenKind::Keyword(Keyword::Rescue)) => {
@@ -1486,7 +1524,8 @@ impl Parser<'_> {
                 if value.contains('\n') {
                     value = "try load(5) rescue false";
                 }
-                let message = format!("условие с `rescue` берём в скобки: `assert ({value})`");
+                let message =
+                    format!("put a condition with `rescue` in parentheses: `assert ({value})`");
                 return fail(rescue, message);
             }
             _ => {}
@@ -1494,7 +1533,7 @@ impl Parser<'_> {
         Ok(self.expr(start, ExprKind::Assert(condition)))
     }
 
-    /// `assert` и `stub` внутри выражения. Имя `name` уже прочитали.
+    /// `assert` and `stub` inside an expression. The name `name` is already read.
     fn inside_expression(&self, name: &str) -> Parsed<()> {
         if !matches!(name, "assert" | "stub")
             || !self.space_before()
@@ -1504,14 +1543,14 @@ impl Parser<'_> {
         }
         let span = self.tokens[self.pos - 1].span;
         if name == "stub" {
-            return fail(span, "пока не умею `stub`");
+            return fail(span, "not supported yet: `stub`");
         }
-        let message = "`assert` это отдельная команда, внутри выражения её не пишут";
+        let message = "`assert` is a separate statement, it is not allowed inside an expression";
         fail(span, message)
     }
 
-    /// `assert(1 == 1)`, когда в файле своей функции нет. Она может быть в другом, поэтому об
-    /// ошибке скажет `check_together`. Вызов уже прочитали.
+    /// `assert(1 == 1)` when the file has no own function. It can be in another one, so
+    /// `check_together` will report the error. The call is already read.
     fn note_assert_call(&mut self, name: &str, start: usize) {
         if name != "assert" || self.own_words.contains(&name) {
             return;
@@ -1524,16 +1563,16 @@ impl Parser<'_> {
         } else {
             condition
         };
-        let message = format!("`assert` пишем через пробел: `assert {example}`");
+        let message = format!("write `assert` with a space: `assert {example}`");
         self.note_unknown(name, Error { span, message });
     }
 
-    /// `test "название" do ... end`, стоим на первом слове.
+    /// `test "name" do ... end`, we are at the first word.
     fn test(&mut self) -> Parsed<Test> {
         let word = self.bump_span();
         let (name, name_span) = self.title(word)?;
         if !self.tests.insert(name.clone()) {
-            return fail(name_span, format!("тест `{name}` здесь уже есть"));
+            return fail(name_span, format!("test `{name}` already exists here"));
         }
         self.open_body()?;
         let body = self.test_body(word)?;
@@ -1544,65 +1583,66 @@ impl Parser<'_> {
         })
     }
 
-    /// Название в кавычках после слова `word`.
+    /// The name in quotes after the word `word`.
     fn title(&mut self, word: Span) -> Parsed<(String, Span)> {
         let span = self.span();
         let word = self.text(word);
         let Some(TokenKind::Str { tag: None, parts }) = self.peek() else {
-            let message = format!("после `{word}` нужно название в кавычках: `{word} \"...\" do`");
+            let message = format!("a name in quotes is needed after `{word}`: `{word} \"...\" do`");
             return fail(span, message);
         };
         let mut name = String::new();
         for part in parts {
             match part {
                 StrPart::Text(text) => name.push_str(text),
-                StrPart::Code(_) => return fail(span, "в названии не бывает `#{}`"),
+                StrPart::Code(_) => return fail(span, "the name cannot have `#{}`"),
             }
         }
         if name.is_empty() {
-            return fail(span, "название не может быть пустым");
+            return fail(span, "the name cannot be empty");
         }
         self.pos += 1;
         Ok((name, span))
     }
 
-    /// `do` после названия.
+    /// `do` after the name.
     fn open_body(&mut self) -> Parsed<()> {
         if self.eat_op(Op::Comma) {
             self.skip_newlines();
             if self.at_label() {
                 let name = self.text(self.span());
-                return self.unsupported(&format!("`{name}:` после названия"));
+                return self.unsupported(&format!("`{name}:` after the name"));
             }
-            return self.unsupported("аргументы после названия");
+            return self.unsupported("arguments after the name");
         }
         if !self.eat_keyword(Keyword::Do) {
             return self.expected("`do`");
         }
         if self.at_op(Op::Pipe) {
-            return fail(self.span(), "параметров у этого `do` не бывает");
+            return fail(self.span(), "this `do` cannot have parameters");
         }
         Ok(())
     }
 
-    /// Команды теста, `before` или `after` и `end`. Переменных снаружи в нём не видно.
+    /// The statements of a test, `before` or `after` and `end`. Variables from outside are not
+    /// visible in it.
     fn test_body(&mut self, word: Span) -> Parsed<Body> {
         let outer = std::mem::take(&mut self.locals);
         let outer_gone = std::mem::take(&mut self.gone);
         let body = self.statements()?;
-        let body = self.guarded(body, 0, "теста")?;
+        let body = self.guarded(body, 0, "the test")?;
         self.close(word)?;
         self.locals = outer;
         self.gone = outer_gone;
         Ok(body)
     }
 
-    /// `describe Account do ... end`, стоим на первом слове.
+    /// `describe Account do ... end`, we are at the first word.
     fn group(&mut self) -> Parsed<Group> {
         self.enter()?;
         let word = self.bump_span();
         let (name, name_span) = if let Some(TokenKind::Const(_)) = self.peek() {
-            let path = self.type_path("имя с большой буквы")?;
+            let path = self.type_path("name with a capital letter")?;
             (GroupName::Path(path.path), path.span)
         } else {
             let (name, span) = self.title(word)?;
@@ -1618,7 +1658,7 @@ impl Parser<'_> {
         while self.peek().is_some() && !self.at_keyword(Keyword::End) {
             let start = self.start();
             let kind = self.group_item(&mut lets)?;
-            // Переменные из значения `let` дальше не видны.
+            // Variables from the value of `let` are not visible further.
             self.locals.clear();
             self.gone.clear();
             let span = self.span_from(start);
@@ -1640,21 +1680,21 @@ impl Parser<'_> {
         })
     }
 
-    /// Одна часть группы. `lets` это имена `let`, которые в ней уже встретились.
+    /// One part of a group. `lets` are the `let` names already seen in it.
     fn group_item(&mut self, lets: &mut HashSet<String>) -> Parsed<GroupItemKind> {
         let span = self.span();
         let word = match self.peek() {
             Some(TokenKind::Name(word)) => word.as_str(),
             _ => return fail(span, IN_GROUP),
         };
-        // `it = 5`, `before.call` и `let(5)` это обычный код.
+        // `it = 5`, `before.call` and `let(5)` are ordinary code.
         let next = self.tokens.get(self.pos + 1);
         let ordinary = next.is_some_and(|t| {
             matches!(t.kind, TokenKind::Op(op) if op != Op::LBrace && (op != Op::LParen || !t.space_before))
         });
         match word {
             "test" if !ordinary => {
-                let message = format!("{IN_GROUP}. Тест здесь пишут через `it`");
+                let message = format!("{IN_GROUP}. Write a test here with `it`");
                 fail(span, message)
             }
             "it" if !ordinary => Ok(GroupItemKind::Test(self.test()?)),
@@ -1666,7 +1706,7 @@ impl Parser<'_> {
         }
     }
 
-    /// `before do ... end` или `after do ... end`, стоим на первом слове.
+    /// `before do ... end` or `after do ... end`, we are at the first word.
     fn hook(&mut self) -> Parsed<Body> {
         let word = self.bump_span();
         if self.at_keyword(Keyword::Do)
@@ -1679,40 +1719,40 @@ impl Parser<'_> {
         }
         if self.at_label() {
             let name = self.text(self.span());
-            return self.unsupported(&format!("`{name}:` у `{}`", self.text(word)));
+            return self.unsupported(&format!("`{name}:` for `{}`", self.text(word)));
         }
-        self.unsupported(&format!("аргументы у `{}`", self.text(word)))
+        self.unsupported(&format!("arguments for `{}`", self.text(word)))
     }
 
-    /// `let balance : Int = 100`, стоим на `let`.
+    /// `let balance : Int = 100`, we are at `let`.
     fn let_value(&mut self, known: &mut HashSet<String>) -> Parsed<Let> {
         let word = self.bump_span();
         let name_span = self.span();
         let name = match self.peek() {
             Some(TokenKind::Name(name)) if name != "_" => name.clone(),
             Some(TokenKind::Const(_)) => {
-                let message = "имя `let` пишем с маленькой буквы: `let balance = 100`";
+                let message = "the name of a `let` starts with a small letter: `let balance = 100`";
                 return fail(name_span, message);
             }
             _ => {
                 return fail(
                     word,
-                    "после `let` нужны имя и значение: `let balance = 100`",
+                    "a name and a value are needed after `let`: `let balance = 100`",
                 );
             }
         };
         if name.ends_with(['?', '!']) {
-            return fail(name_span, "у `let` в имени не бывает `?` и `!`");
+            return fail(name_span, "a `let` name cannot have `?` or `!`");
         }
         if !known.insert(name.clone()) {
-            let message = format!("`let {name}` в этой группе уже есть");
+            let message = format!("`let {name}` already exists in this group");
             return fail(name_span, message);
         }
         self.pos += 1;
         let mut ty = None;
         if self.at_op(Op::Colon) {
             if !self.space_before() {
-                let message = format!("перед типом нужен пробел: `let {name} : Int = 0`");
+                let message = format!("a space is needed before the type: `let {name} : Int = 0`");
                 return fail(self.span(), message);
             }
             self.pos += 1;
@@ -1721,10 +1761,10 @@ impl Parser<'_> {
         if self.peek().is_none() || self.at_newline() || self.at_keyword(Keyword::End) {
             let span = self.span_from(word.start);
             let text = self.text(span);
-            return fail(span, format!("у `let` нужно значение: `{text} = ...`"));
+            return fail(span, format!("`let` needs a value: `{text} = ...`"));
         }
         if !self.eat_op(Op::Assign) {
-            return self.expected("`=` и значение");
+            return self.expected("`=` and value");
         }
         self.skip_newlines();
         let value = self.with_do(true, Self::value)?;
@@ -1741,11 +1781,11 @@ impl Parser<'_> {
         })
     }
 
-    /// Имена всех `let` прямо в группе, тело которой начинается здесь. Они нужны заранее:
-    /// тест может стоять выше.
+    /// Names of all `let` directly in the group whose body starts here. They are needed in advance:
+    /// a test can be above.
     fn find_lets(&self) -> Vec<String> {
         let mut names = Vec::new();
-        // Сколько скобок и тел с `end` открыто.
+        // How many brackets and bodies with `end` are open.
         let mut open = 0_usize;
         let mut line_start = true;
         for (i, token) in self.tokens.iter().enumerate().skip(self.pos) {
@@ -1783,53 +1823,53 @@ impl Parser<'_> {
         self.lets.iter().any(|known| known == name)
     }
 
-    /// В `let` записать нельзя.
+    /// A `let` cannot be written to.
     fn not_a_let_target(&self, name: &str, span: Span) -> Parsed<()> {
         if !self.is_let(name) {
             return Ok(());
         }
         let message = format!(
-            "`{name}` это `let`, менять его нельзя. Другое значение дают в `context`: \
+            "`{name}` is a `let`, it cannot be changed. Give another value in a `context`: \
              `let {name} = ...`"
         );
         fail(span, message)
     }
 
-    // Функции
+    // Functions
 
-    /// Функция или метод и место от `def` до `end`.
+    /// A function or a method and the place from `def` to `end`.
     fn def(&mut self) -> Parsed<(Def, Span)> {
         let (_, def, span) = self.method()?;
         Ok((def, span))
     }
 
-    /// То же и был ли после `def` `self.`.
+    /// The same and whether there was `self.` after `def`.
     fn method(&mut self) -> Parsed<(bool, Def, Span)> {
         let word = self.bump_span();
         if self.in_def || self.depth > self.level {
-            return fail(word, "`def` внутри другого кода писать нельзя");
+            return fail(word, "`def` inside other code is not allowed");
         }
         self.on_class = self.def_self()?;
         let name_span = self.span();
         let mut name = match self.peek() {
             Some(TokenKind::Name(name)) => name.clone(),
             Some(TokenKind::Op(op)) if !is_punctuation(*op) => self.operator(*op)?,
-            _ if self.on_class => return self.expected("имя метода"),
-            _ => return self.expected("имя функции"),
+            _ if self.on_class => return self.expected("method name"),
+            _ => return self.expected("function name"),
         };
         if let Some(base) = name.strip_suffix('!') {
-            let message = format!("`{name}` не объявляют: он сам получается из `def {base}`");
+            let message = format!("`{name}` is not declared: it comes from `def {base}` by itself");
             return fail(name_span, message);
         }
         self.pos += 1;
         let is_operator = !name.starts_with(|c: char| c.is_alphabetic() || c == '_');
         if !is_operator && self.at_op(Op::Assign) && !self.space_before() {
             if self.class_fields.is_none() {
-                let message = format!("сеттер `{name}=` бывает только в классе");
+                let message = format!("setter `{name}=` is only allowed in a class");
                 return fail(name_span, message);
             }
             if name.ends_with('?') {
-                return fail(name_span, "у сеттера в имени не бывает `?` и `!`");
+                return fail(name_span, "a setter name cannot have `?` or `!`");
             }
             self.pos += 1;
             name.push('=');
@@ -1848,17 +1888,20 @@ impl Parser<'_> {
             self.lambda_raises = false;
             let ty = self.ty()?;
             self.lambda_raises = true;
-            // У типа в скобках место начинается после скобки.
+            // For a type in parentheses the place starts after the parenthesis.
             if matches!(ty.kind, TypeKind::Function { .. }) && ty.span.start == start {
                 let text = self.text(ty.span);
-                return fail(ty.span, format!("тип лямбды берём в скобки: `({text})`"));
+                return fail(
+                    ty.span,
+                    format!("put the lambda type in parentheses: `({text})`"),
+                );
             }
             result = Some(ty);
         }
         let raises = self.raises()?;
         let forall = self.forall()?;
         if !self.at_newline() {
-            return self.expected("новая строка");
+            return self.expected("new line");
         }
         self.skip_newlines();
         if let Some(TokenKind::Name(word)) = self.peek()
@@ -1875,7 +1918,7 @@ impl Parser<'_> {
         } else {
             self.statements()?
         };
-        let body = self.guarded(body, visible, "функции")?;
+        let body = self.guarded(body, visible, "the function")?;
         self.close(word)?;
         self.locals = outer;
         self.gone = outer_gone;
@@ -1892,9 +1935,9 @@ impl Parser<'_> {
         Ok((on_class, def, self.span_from(word.start)))
     }
 
-    /// Читает `self.` после `def`, если он там есть.
+    /// Reads `self.` after `def`, if it is there.
     fn def_self(&mut self) -> Parsed<bool> {
-        // Без точки лексер считает `self` обычным именем.
+        // Without a dot the lexer takes `self` for an ordinary name.
         let found = match self.peek() {
             Some(TokenKind::Keyword(Keyword::SelfKw)) => true,
             Some(TokenKind::Name(name)) => name == "self",
@@ -1906,27 +1949,27 @@ impl Parser<'_> {
         if self.class_fields.is_none() {
             let name = match self.tokens.get(self.pos + 2).map(|t| &t.kind) {
                 Some(TokenKind::Name(name)) if self.next_is(Op::Dot) => name,
-                _ => "имя",
+                _ => "name",
             };
             let message = if self.in_module {
-                format!("в модуле `self.` не нужен, пиши `def {name}`")
+                format!("`self.` is not needed in a module, write `def {name}`")
             } else {
-                "`def self.` бывает только в классе и структуре".to_string()
+                "`def self.` is only allowed in a class or a struct".to_string()
             };
             return fail(self.span(), message);
         }
         self.pos += 1;
         if !self.eat_op(Op::Dot) {
-            return self.expected("точка и имя метода");
+            return self.expected("dot and method name");
         }
         Ok(true)
     }
 
-    /// Оператор после `def`. Останавливается на его последнем токене.
+    /// The operator after `def`. Stops at its last token.
     fn operator(&mut self, op: Op) -> Parsed<String> {
         let span = self.span();
         if self.class_fields.is_none() {
-            return fail(span, "операторы бывают только в `class` и `struct`");
+            return fail(span, "operators are only allowed in `class` and `struct`");
         }
         let text = op.text();
         match op {
@@ -1943,28 +1986,28 @@ impl Parser<'_> {
                     t.is_some_and(|t| t.kind == TokenKind::Op(op) && !t.space_before)
                 };
                 if !tight(self.tokens.get(self.pos + 1), Op::RBracket) {
-                    return fail(span, "этот оператор пишем слитно: `[]`");
+                    return fail(span, "write this operator without spaces: `[]`");
                 }
                 self.pos += 1;
                 if self.next_is(Op::Assign) {
                     self.pos += 1;
                     if self.space_before() {
-                        return fail(self.span(), "этот оператор пишем слитно: `[]=`");
+                        return fail(self.span(), "write this operator without spaces: `[]=`");
                     }
                     return Ok("[]=".into());
                 }
                 Ok("[]".into())
             }
-            Op::NotEq => fail(span, "`!=` не определяют, он получается из `==`"),
+            Op::NotEq => fail(span, "`!=` is not defined, it comes from `==`"),
             Op::Less | Op::LessEq | Op::Greater | Op::GreaterEq => fail(
                 span,
-                format!("`{text}` не определяют, он получается из `<=>`"),
+                format!("`{text}` is not defined, it comes from `<=>`"),
             ),
-            _ => fail(span, format!("оператор `{text}` определить нельзя")),
+            _ => fail(span, format!("operator `{text}` cannot be defined")),
         }
     }
 
-    // Модули
+    // Modules
 
     fn module(&mut self) -> Parsed<Expr> {
         let word = self.span();
@@ -1976,10 +2019,10 @@ impl Parser<'_> {
         let name = match self.peek() {
             Some(TokenKind::Const(name)) => name.clone(),
             Some(TokenKind::Name(_)) => {
-                let message = "имя модуля пишем с большой буквы: `module Shop`";
+                let message = "the name of a module starts with a capital letter: `module Shop`";
                 return fail(name_span, message);
             }
-            _ => return self.expected("имя модуля"),
+            _ => return self.expected("module name"),
         };
         self.pos += 1;
         self.no_path("module", &name)?;
@@ -2006,7 +2049,7 @@ impl Parser<'_> {
         self.modules.pop();
         self.in_module = outer_module;
         self.level = outer_level;
-        // Имя из закрытого тела может быть и функцией этого модуля.
+        // A name from a closed body can also be a function of this module.
         let reads = self.gone_reads.split_off(outer_reads);
         let unknown = reads.into_iter().filter(|read| !has_def(&body, &read.name));
         self.gone_reads.extend(unknown);
@@ -2021,9 +2064,11 @@ impl Parser<'_> {
     fn module_member(&mut self) -> Parsed<Expr> {
         match self.mark() {
             Some((Mark::Private, span)) => {
-                return fail(span, "`private` бывает только в классе и структуре");
+                return fail(span, "`private` is only allowed in a class or a struct");
             }
-            Some((Mark::Writable, span)) => return fail(span, "`writable` бывает только у поля"),
+            Some((Mark::Writable, span)) => {
+                return fail(span, "`writable` is only allowed on a field");
+            }
             None => {}
         }
         self.reject_declaration()?;
@@ -2036,39 +2081,41 @@ impl Parser<'_> {
             _ if self.at_type_declaration() => self.type_declaration(),
             Some(TokenKind::Keyword(
                 word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
-            )) => self.unsupported(&format!("`{}` внутри модуля", word.text())),
+            )) => self.unsupported(&format!("`{}` inside a module", word.text())),
             _ if self.at_constant() => self.assignment(),
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "прямо в модуле могут быть только `def`, константы, классы, структуры, `enum`, `error` и модули",
+                "directly in a module there can only be `def`, constants, classes, structs, `enum`, `error` and modules",
             ),
         }
     }
 
-    /// Имя с большой буквы, а за ним тип или присваивание.
+    /// A name that starts with a capital letter, and then a type or an assignment.
     fn at_constant(&self) -> bool {
         let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
         matches!(self.peek(), Some(TokenKind::Const(_)))
             && matches!(next, Some(TokenKind::Op(op)) if *op == Op::Colon || is_assign(*op))
     }
 
-    /// `module Shop::Cart` и `class Shop::Item` так не пишут. Стоим после первого имени.
+    /// `module Shop::Cart` and `class Shop::Item` are not allowed. We are after the first name.
     fn no_path(&self, word: &str, first: &str) -> Parsed<()> {
         if !self.at_op(Op::ColonColon) {
             return Ok(());
         }
         let name = match self.tokens.get(self.pos + 1).map(|t| &t.kind) {
             Some(TokenKind::Const(name)) => name,
-            _ => "Имя",
+            _ => "Name",
         };
         fail(
             self.span(),
-            format!("в имени здесь нет `::`, пиши `{word} {name}` внутри `module {first}`"),
+            format!(
+                "the name here cannot have `::`, write `{word} {name}` inside `module {first}`"
+            ),
         )
     }
 
-    // Классы, структуры и `error`
+    // Classes, structs and `error`
 
     fn class(&mut self, kind: ClassKind) -> Parsed<Expr> {
         let word = self.span();
@@ -2081,39 +2128,46 @@ impl Parser<'_> {
             Some(TokenKind::Const(name)) => name.clone(),
             Some(TokenKind::Name(_)) => {
                 let message = match kind {
-                    ClassKind::Class => "имя класса пишем с большой буквы: `class User`",
-                    ClassKind::Struct => "имя структуры пишем с большой буквы: `struct Point`",
-                    ClassKind::Error => "имя ошибки пишем с большой буквы: `error NotFound`",
+                    ClassKind::Class => {
+                        "the name of a class starts with a capital letter: `class User`"
+                    }
+                    ClassKind::Struct => {
+                        "the name of a struct starts with a capital letter: `struct Point`"
+                    }
+                    ClassKind::Error => {
+                        "the name of an error starts with a capital letter: `error NotFound`"
+                    }
                 };
                 return fail(name_span, message);
             }
             _ => {
                 return self.expected(match kind {
-                    ClassKind::Class => "имя класса",
-                    ClassKind::Struct => "имя структуры",
-                    ClassKind::Error => "имя ошибки",
+                    ClassKind::Class => "class name",
+                    ClassKind::Struct => "struct name",
+                    ClassKind::Error => "error name",
                 });
             }
         };
         self.pos += 1;
         self.no_path(self.text(word), &name)?;
         if kind == ClassKind::Struct && self.at_op(Op::Less) {
-            return fail(self.span(), "у `struct` нет наследования");
+            return fail(self.span(), "`struct` has no inheritance");
         }
         if kind == ClassKind::Error {
             if self.at_op(Op::Less) {
-                return fail(self.span(), "у `error` не бывает родителя");
+                return fail(self.span(), "`error` cannot have a parent");
             }
             if self.at_op(Op::LParen) {
-                let message = "у `error` не бывает параметров, поля пишем внутри с новой строки";
+                let message =
+                    "`error` cannot have parameters, write the fields inside on a new line";
                 return fail(self.span(), message);
             }
         }
         if self.at_op(Op::LParen) {
             return self.unsupported(if kind == ClassKind::Class {
-                "классы с параметрами"
+                "classes with parameters"
             } else {
-                "структуры с параметрами"
+                "structs with parameters"
             });
         }
         let parent = if self.eat_op(Op::Less) {
@@ -2153,7 +2207,7 @@ impl Parser<'_> {
         self.class_fields = outer_fields;
         self.parent = outer_parent;
         self.level = outer_level;
-        // Имя из закрытого тела может быть и методом этого класса.
+        // A name from a closed body can also be a method of this class.
         let reads = self.gone_reads.split_off(outer_reads);
         let is_method = |name: &str| class.methods.iter().any(|m| m.def.name == name);
         for mut read in reads {
@@ -2165,7 +2219,7 @@ impl Parser<'_> {
         Ok(self.expr(word.start, ExprKind::Class(Box::new(class))))
     }
 
-    /// Имя после `<`.
+    /// The name after `<`.
     fn parent(&mut self) -> Parsed<TypePath> {
         let start = self.start();
         let mut path = Vec::new();
@@ -2173,10 +2227,11 @@ impl Parser<'_> {
             match self.peek() {
                 Some(TokenKind::Const(name)) => path.push(name.clone()),
                 Some(TokenKind::Name(_)) => {
-                    let message = "имя родителя пишем с большой буквы: `class Dog < Animal`";
+                    let message =
+                        "the name of a parent starts with a capital letter: `class Dog < Animal`";
                     return fail(self.span(), message);
                 }
-                _ => return self.expected("имя родителя"),
+                _ => return self.expected("parent name"),
             }
             self.pos += 1;
             if !self.eat_op(Op::ColonColon) {
@@ -2184,10 +2239,8 @@ impl Parser<'_> {
             }
         }
         match self.peek() {
-            Some(TokenKind::Op(Op::LParen)) => self.unsupported("родителя с параметрами"),
-            Some(TokenKind::Op(Op::Comma)) => {
-                fail(self.span(), "у класса может быть только один родитель")
-            }
+            Some(TokenKind::Op(Op::LParen)) => self.unsupported("a parent with parameters"),
+            Some(TokenKind::Op(Op::Comma)) => fail(self.span(), "a class can only have one parent"),
             _ => Ok(TypePath {
                 path,
                 span: self.span_from(start),
@@ -2207,15 +2260,15 @@ impl Parser<'_> {
         let name = match self.peek() {
             Some(TokenKind::Const(name)) => name.clone(),
             Some(TokenKind::Name(_)) => {
-                let message = "имя `enum` пишем с большой буквы: `enum Status`";
+                let message = "the name of an `enum` starts with a capital letter: `enum Status`";
                 return fail(name_span, message);
             }
-            _ => return self.expected("имя `enum`"),
+            _ => return self.expected("`enum` name"),
         };
         self.pos += 1;
         self.no_path("enum", &name)?;
         if self.at_op(Op::LParen) {
-            return self.unsupported("`enum` с параметрами");
+            return self.unsupported("`enum` with parameters");
         }
         self.newline_after_header()?;
         self.skip_newlines();
@@ -2224,7 +2277,7 @@ impl Parser<'_> {
             let span = self.span();
             let variant = self.variant()?;
             if variants.iter().any(|known| known.name == variant.name) {
-                return fail(span, format!("вариант `{}` уже есть", variant.name));
+                return fail(span, format!("variant `{}` already exists", variant.name));
             }
             variants.push(variant);
             self.end_of_line()?;
@@ -2232,7 +2285,7 @@ impl Parser<'_> {
         }
         self.close(word)?;
         if variants.is_empty() {
-            let message = format!("в `enum {name}` нужен хотя бы один вариант");
+            let message = format!("`enum {name}` needs at least one variant");
             return fail(self.span_from(word.start), message);
         }
         let kind = ExprKind::Enum(Box::new(Enum {
@@ -2253,22 +2306,25 @@ impl Parser<'_> {
         );
         let name = match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
-                return self.unsupported("методы в `enum`");
+                return self.unsupported("methods in `enum`");
             }
             Some(TokenKind::Name(name)) if ends && name == "private" => {
-                return fail(span, "`private` бывает только в классе и структуре");
+                return fail(span, "`private` is only allowed in a class or a struct");
             }
             Some(TokenKind::Name(name)) if name.ends_with(['?', '!']) => {
-                return fail(span, "у варианта в имени не бывает `?` и `!`");
+                return fail(span, "a variant name cannot have `?` or `!`");
             }
             Some(TokenKind::Name(name)) if opens || ends => name.clone(),
             Some(TokenKind::Const(_)) if opens || ends => {
-                return fail(span, "имя варианта пишем с маленькой буквы: `ok`");
+                return fail(
+                    span,
+                    "the name of a variant starts with a small letter: `ok`",
+                );
             }
             _ => {
                 return fail(
                     span,
-                    "здесь нужен вариант, например `ok` или `paid(sum : Int)`",
+                    "a variant is needed here, for example `ok` or `paid(sum : Int)`",
                 );
             }
         };
@@ -2282,46 +2338,46 @@ impl Parser<'_> {
         while !self.eat_op(Op::RParen) {
             let span = self.span();
             if self.at_op(Op::Amp) {
-                return fail(span, "в варианте нельзя хранить блок");
+                return fail(span, "a variant cannot store a block");
             }
-            self.no_rest_mark("варианта")?;
-            let field = self.name("нужно имя данных")?;
+            self.no_rest_mark("a variant")?;
+            let field = self.name("a data name is needed")?;
             if data.iter().any(|known| known.name == field) {
-                return fail(span, format!("`{field}` в этом варианте уже есть"));
+                return fail(span, format!("`{field}` already exists in this variant"));
             }
             if !self.eat_op(Op::Colon) {
-                let message = format!("нужен тип, например `{field} : Int`");
+                let message = format!("a type is needed, for example `{field} : Int`");
                 return fail(span, message);
             }
             let ty = self.ty()?;
             if self.at_op(Op::Assign) {
-                let message = "у данных варианта не бывает значения по умолчанию";
+                let message = "variant data cannot have a default value";
                 return fail(self.span(), message);
             }
             data.push(VariantData { name: field, ty });
             self.comma_or(Op::RParen)?;
         }
         if data.is_empty() {
-            let message = format!("вариант без данных пишем без скобок: `{name}`");
+            let message = format!("write a variant without data without parentheses: `{name}`");
             return fail(self.span_from(span.start), message);
         }
         Ok(Variant { name, data })
     }
 
-    // Ветки `in`
+    // `in` branches
 
-    /// `in` там, где веток не бывает.
+    /// `in` where branches are not allowed.
     fn lost_branch<T>(&self) -> Parsed<T> {
-        let message =
-            "ветки `in` бывают в `case` и сразу после заголовка `def`, здесь напиши `case`";
+        let message = "`in` branches are only allowed in `case` and right after the `def` header, \
+                       write `case` here";
         fail(self.span(), message)
     }
 
-    /// Ветки прямо в `def` сверяют его параметры. Местом у них само слово `def`.
+    /// Branches directly in `def` match its parameters. Their place is the word `def` itself.
     fn def_branches(&mut self, word: Span, params: &[Param]) -> Parsed<Expr> {
         let count = params.iter().filter(|param| !param.block).count();
         if count == 0 {
-            let message = "параметров нет, сверять в ветках `in` нечего";
+            let message = "there are no parameters, `in` branches have nothing to match";
             return fail(self.span(), message);
         }
         let branches = self.branches(Some(count))?;
@@ -2332,15 +2388,15 @@ impl Parser<'_> {
         })
     }
 
-    // Отдельно от `primary`, чтобы вложенные скобки занимали меньше стека.
+    // Separate from `primary`, so that nested parentheses take less stack.
     fn case(&mut self) -> Parsed<Expr> {
         let word = self.bump_span();
         if self.at_newline() || self.peek().is_none() {
-            return self.expected("значение после `case`");
+            return self.expected("value after `case`");
         }
         let value = Some(Box::new(self.value()?));
         if self.at_op(Op::Comma) {
-            return fail(self.span(), "у `case` может быть только одно значение");
+            return fail(self.span(), "`case` can only have one value");
         }
         self.newline_after_header()?;
         self.skip_newlines();
@@ -2348,14 +2404,14 @@ impl Parser<'_> {
             if self.at_name("when") {
                 return self.ruby_word(self.span());
             }
-            return self.expected("ветка `in`");
+            return self.expected("`in` branch");
         }
         let branches = self.with_do(true, |p| p.branches(None))?;
         self.close(word)?;
         Ok(self.expr(word.start, ExprKind::Case { value, branches }))
     }
 
-    /// Ветки до `end`. `params` это число параметров у `def`, в `case` его нет.
+    /// Branches up to `end`. `params` is the number of parameters of `def`, `case` has none.
     fn branches(&mut self, params: Option<usize>) -> Parsed<Vec<Branch>> {
         let mut branches = Vec::new();
         while self.at_keyword(Keyword::In) {
@@ -2364,7 +2420,7 @@ impl Parser<'_> {
         if self.at_keyword(Keyword::Else) {
             return fail(
                 self.span(),
-                "`else` здесь нет, для остальных значений пиши `in _`",
+                "there is no `else` here, write `in _` for all other values",
             );
         }
         Ok(branches)
@@ -2381,7 +2437,7 @@ impl Parser<'_> {
                 break;
             }
             if params.is_none() {
-                let message = "у `case` одно значение, поэтому и образец в ветке один";
+                let message = "`case` has one value, so a branch has one pattern too";
                 return fail(self.span(), message);
             }
             self.pos += 1;
@@ -2391,7 +2447,7 @@ impl Parser<'_> {
             && count != patterns.len()
         {
             let message = format!(
-                "в ветке нужно по образцу на параметр: параметров {count}, а образцов {}",
+                "a branch needs one pattern for each parameter: parameters: {count}, patterns: {}",
                 patterns.len()
             );
             return fail(self.span_from(start), message);
@@ -2404,9 +2460,9 @@ impl Parser<'_> {
             None
         };
         if !self.eat_keyword(Keyword::Then) && !self.at_newline() {
-            return self.expected("`then` или новая строка");
+            return self.expected("`then` or new line");
         }
-        let word = "ветки `in`";
+        let word = "the `in` branch";
         let outer = self.case_body.take();
         if params.is_none() {
             self.case_body = Some(self.depth + 1);
@@ -2421,8 +2477,8 @@ impl Parser<'_> {
         })
     }
 
-    /// Образец, в том числе несколько через `|`. `names` это имена, которые уже есть в этой
-    /// ветке.
+    /// A pattern, also several joined with `|`. `names` are the names that this branch already
+    /// has.
     fn pattern(&mut self, names: &mut Vec<String>) -> Parsed<Pattern> {
         let first = self.one_pattern(names)?;
         if !self.at_op(Op::Pipe) {
@@ -2433,8 +2489,8 @@ impl Parser<'_> {
         loop {
             if let Some((name, span)) = patterns.last().and_then(Pattern::first_name) {
                 let message = format!(
-                    "в образце с `|` новых имён не бывает: `{name}` было бы не всегда. \
-                     Пиши `_` или отдельные ветки `in`"
+                    "a pattern with `|` cannot have new names: `{name}` would not always exist. \
+                     Write `_` or separate `in` branches"
                 );
                 return fail(span, message);
             }
@@ -2450,7 +2506,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Образец без `|`.
+    /// A pattern without `|`.
     fn one_pattern(&mut self, names: &mut Vec<String>) -> Parsed<Pattern> {
         self.enter()?;
         let start = self.start();
@@ -2464,7 +2520,7 @@ impl Parser<'_> {
             Some(TokenKind::Const(_)) => self.struct_pattern(names)?,
             Some(TokenKind::Str { tag: None, parts }) => {
                 if parts.iter().any(|part| matches!(part, StrPart::Code(_))) {
-                    return fail(self.span(), "в строке после `in` не бывает `#{}`");
+                    return fail(self.span(), "a string after `in` cannot have `#{}`");
                 }
                 PatternKind::Literal(self.primary()?)
             }
@@ -2477,13 +2533,13 @@ impl Parser<'_> {
                 PatternKind::Literal(self.primary()?)
             }
             Some(TokenKind::Op(Op::LBracket)) => {
-                return self.unsupported("разбирать массивы в ветке `in`");
+                return self.unsupported("unpacking arrays in an `in` branch");
             }
             Some(TokenKind::Op(Op::LParen)) => {
-                return self.unsupported("разбирать кортежи в ветке `in`");
+                return self.unsupported("unpacking tuples in an `in` branch");
             }
             Some(TokenKind::Op(Op::Range | Op::RangeExclusive)) => self.range_pattern(None)?,
-            _ => return self.expected("образец: значение, имя или `_`"),
+            _ => return self.expected("pattern: value, name or `_`"),
         };
         if self.at_range() && !matches!(kind, PatternKind::Range { .. }) {
             kind = self.range_pattern(Some((kind, self.span_from(start))))?;
@@ -2495,7 +2551,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `3..9`, стоим на `..`. `first` это то, что перед ним, и его место.
+    /// `3..9`, we are at `..`. `first` is what comes before it, and its place.
     fn range_pattern(&mut self, first: Option<(PatternKind, Span)>) -> Parsed<PatternKind> {
         let start = match first {
             None => None,
@@ -2525,7 +2581,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `_`, `name` или `name : Dog`
+    /// `_`, `name` or `name : Dog`
     fn name_pattern(&mut self, name: String, names: &mut Vec<String>) -> Parsed<PatternKind> {
         let span = self.bump_span();
         let name = if name == "_" {
@@ -2537,30 +2593,30 @@ impl Parser<'_> {
         if self.at_op(Op::Colon) {
             if !self.space_before() {
                 let name = self.text(span);
-                let message = format!("перед типом нужен пробел: `{name} : Dog`");
+                let message = format!("a space is needed before the type: `{name} : Dog`");
                 return fail(self.span(), message);
             }
             self.pos += 1;
-            let path = self.type_path("имя класса")?;
+            let path = self.type_path("class name")?;
             return Ok(PatternKind::Class { name, path });
         }
         Ok(name.map_or(PatternKind::Any, PatternKind::Name))
     }
 
-    /// Новая переменная ветки. Имя снаружи занять можно, поле и повтор нельзя.
+    /// A new variable of the branch. A name from outside can be taken, a field and a repeat cannot.
     fn branch_name(&self, name: &str, span: Span, names: &mut Vec<String>) -> Parsed<()> {
         if name.ends_with(['?', '!']) {
-            return fail(span, "у переменной в имени не бывает `?` и `!`");
+            return fail(span, "a variable name cannot have `?` or `!`");
         }
-        self.not_a_field(name, span, "переменную")?;
+        self.not_a_field(name, span, "the variable")?;
         if names.iter().any(|known| known == name) {
-            return fail(span, format!("`{name}` в этой ветке уже есть"));
+            return fail(span, format!("`{name}` is already used in this branch"));
         }
         names.push(name.to_string());
         Ok(())
     }
 
-    /// Образцы в скобках после `:paid`, если скобки есть.
+    /// Patterns in parentheses after `:paid`, if there are parentheses.
     fn data_patterns(&mut self, name: &str, names: &mut Vec<String>) -> Parsed<Vec<Pattern>> {
         let mut data = Vec::new();
         if !self.at_op(Op::LParen) || self.space_before() {
@@ -2570,20 +2626,20 @@ impl Parser<'_> {
         self.skip_newlines();
         while !self.eat_op(Op::RParen) {
             if self.at_label() {
-                let message = "данные варианта идут по порядку, имена здесь не пишем";
+                let message = "variant data goes in order, names are not written here";
                 return fail(self.span(), message);
             }
             data.push(self.pattern(names)?);
             self.comma_or(Op::RParen)?;
         }
         if data.is_empty() {
-            let message = format!("вариант без данных пишем без скобок: `:{name}`");
+            let message = format!("write a variant without data without parentheses: `:{name}`");
             return fail(self.span_from(start), message);
         }
         Ok(data)
     }
 
-    /// Имя и `:` вплотную.
+    /// A name and `:` right after it.
     fn at_label(&self) -> bool {
         let next = self.tokens.get(self.pos + 1);
         matches!(self.peek(), Some(TokenKind::Name(_)))
@@ -2592,7 +2648,7 @@ impl Parser<'_> {
 
     /// `Point(x: 0, y:)`
     fn struct_pattern(&mut self, names: &mut Vec<String>) -> Parsed<PatternKind> {
-        let path = self.type_path("имя структуры")?;
+        let path = self.type_path("struct name")?;
         let name = self.text(path.span).to_string();
         if self.at_op(Op::Dot) {
             let from = self
@@ -2600,18 +2656,21 @@ impl Parser<'_> {
                 .get(self.pos + 1)
                 .map_or(self.end, |t| t.span.start);
             self.pos += 1;
-            self.name("после точки нужно имя")?;
+            self.name("a name is needed after the dot")?;
             let mut end = self.tokens[self.pos - 1].span.end;
             if self.at_op(Op::LParen) && !self.space_before() {
                 end = self.closing_bracket();
             }
             let pattern = self.text(Span { start: from, end });
-            let message = format!("в ветке имя `enum` не пишем: `:{pattern}`");
+            let message =
+                format!("the name of the `enum` is not written in a branch: `:{pattern}`");
             return fail(Span { end, ..path.span }, message);
         }
         if !self.at_op(Op::LParen) || self.space_before() {
-            let message =
-                format!("константу в ветке не пишем, сравни в условии: `in n if n == {name}`");
+            let message = format!(
+                "a constant is not allowed in a branch, compare in a condition: `in n if n == \
+                 {name}`"
+            );
             return fail(path.span, message);
         }
         let open = self.bump_span().start;
@@ -2620,12 +2679,15 @@ impl Parser<'_> {
         while !self.eat_op(Op::RParen) {
             let name_span = self.span();
             if !self.at_label() {
-                let message = format!("у полей нужны имена: `{name}(x: ...)`");
+                let message = format!("fields need names: `{name}(x: ...)`");
                 return fail(name_span, message);
             }
-            let field = self.name("нужно имя поля")?;
+            let field = self.name("a field name is needed")?;
             if fields.iter().any(|known| known.name == field) {
-                return fail(name_span, format!("поле `{field}` в этой ветке уже есть"));
+                return fail(
+                    name_span,
+                    format!("field `{field}` is already used in this branch"),
+                );
             }
             self.pos += 1;
             let short = matches!(
@@ -2649,13 +2711,13 @@ impl Parser<'_> {
             self.comma_or(Op::RParen)?;
         }
         if fields.is_empty() {
-            let message = format!("назови хотя бы одно поле: `{name}(x: ...)`");
+            let message = format!("name at least one field: `{name}(x: ...)`");
             return fail(self.span_from(open), message);
         }
         Ok(PatternKind::Struct { path, fields })
     }
 
-    /// Имя с большой буквы, можно с `::`.
+    /// A name that starts with a capital letter, `::` is allowed.
     fn type_path(&mut self, what: &str) -> Parsed<TypePath> {
         let start = self.start();
         let mut path = Vec::new();
@@ -2675,7 +2737,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Где кончается скобка, перед которой стоим. Если её не закрыли, то сама скобка.
+    /// Where the bracket we are at ends. If it is not closed, then the bracket itself.
     fn closing_bracket(&self) -> usize {
         let mut open = 0_usize;
         for token in &self.tokens[self.pos..] {
@@ -2695,18 +2757,18 @@ impl Parser<'_> {
         let word = self.text(self.span());
         fail(
             self.span(),
-            format!("`{word}` внутри другого кода писать нельзя"),
+            format!("`{word}` inside other code is not allowed"),
         )
     }
 
-    /// Имена полей во всём теле класса, которое начинается здесь: строки `имя : Тип`.
-    /// Они нужны заранее, метод может стоять выше поля.
+    /// Names of the fields in the whole class body that starts here: lines `name : Type`.
+    /// They are needed in advance, a method can be above a field.
     fn find_fields(&self) -> Vec<String> {
         let mut names = Vec::new();
-        // Сколько скобок и тел с `end` открыто.
+        // How many brackets and bodies with `end` are open.
         let mut open = 0_usize;
         let mut line_start = true;
-        // Внутри значения поля, после `=`.
+        // Inside the value of a field, after `=`.
         let mut in_value = false;
         let mut last = self.pos;
         for (i, token) in self.tokens.iter().enumerate().skip(self.pos) {
@@ -2748,7 +2810,7 @@ impl Parser<'_> {
         names
     }
 
-    /// Продолжается ли значение на новой строке, если старая кончилась этим токеном.
+    /// Whether the value goes on on a new line if the old one ended with this token.
     fn goes_on(&self, last: usize) -> bool {
         let token = &self.tokens[last];
         match token.kind {
@@ -2758,7 +2820,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Нужен ли этому слову свой `end`. `if` в конце команды он не нужен.
+    /// Whether this word needs its own `end`. `if` at the end of a statement does not.
     fn opens_body(&self, at: usize, word: Keyword) -> bool {
         match word {
             Keyword::Def
@@ -2797,7 +2859,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Поле или метод вместе с пометкой, константа или тип.
+    /// A field or a method together with its modifier, a constant or a type.
     fn member(&mut self, class: &mut Class) -> Parsed<()> {
         if class.kind == ClassKind::Error {
             return self.error_member(class);
@@ -2807,7 +2869,7 @@ impl Parser<'_> {
         if let Some((kind, first)) = mark {
             if self.mark().is_some() {
                 let second = self.tokens[self.pos - 1].span;
-                let message = format!("пометка уже есть: `{}`", self.text(first));
+                let message = format!("there is already a modifier: `{}`", self.text(first));
                 return fail(second, message);
             }
             if self.peek().is_none() || self.at_newline() || self.at_keyword(Keyword::End) {
@@ -2817,12 +2879,13 @@ impl Parser<'_> {
                 }
                 return fail(
                     first,
-                    "после `writable` нужно поле, например `writable name : String`",
+                    "a field is needed after `writable`, for example `writable name : String`",
                 );
             }
             if let Some(TokenKind::Symbol(name)) = self.peek() {
                 let message = format!(
-                    "имя после `{}` не пишут: поставь его перед самим `def {name}` или полем",
+                    "a name is not written after `{}`: put it right before `def {name}` or the \
+                     field",
                     self.text(first)
                 );
                 return fail(self.span(), message);
@@ -2832,20 +2895,20 @@ impl Parser<'_> {
             && matches!(self.peek(), Some(TokenKind::Name(word)) if word == "lazy")
             && self.reject_declaration().is_err()
         {
-            return fail(self.span(), "у `struct` нет `lazy`");
+            return fail(self.span(), "`struct` cannot have `lazy`");
         }
         let lazy = class.kind == ClassKind::Class && self.lazy_mark(mark)?;
         self.reject_declaration()?;
-        // Чем названо место, если конструкции в нём пока нет.
+        // What the place is called if it does not have the construct yet.
         let inside = if class.kind == ClassKind::Class {
-            "внутри класса"
+            "inside a class"
         } else {
-            "внутри структуры"
+            "inside a struct"
         };
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 if let Some((Mark::Writable, span)) = mark {
-                    return fail(span, "`writable` бывает только у поля");
+                    return fail(span, "`writable` is only allowed on a field");
                 }
                 let (on_class, def, span) = self.method()?;
                 let above = class.privates.last().filter(|_| !on_class);
@@ -2859,7 +2922,7 @@ impl Parser<'_> {
             }
             Some(TokenKind::Keyword(Keyword::Module)) => fail(
                 self.span(),
-                "модуль бывает только прямо в файле и в другом модуле",
+                "a module is only allowed directly in a file and in another module",
             ),
             _ if self.at_type_declaration() => {
                 self.unmarked(mark)?;
@@ -2879,8 +2942,8 @@ impl Parser<'_> {
             _ => {
                 let above = class.privates.last().map(|span| (Mark::Private, *span));
                 if let (Some(_), Some((Mark::Writable, span))) = (above, mark) {
-                    let message = "поле уже `private`: выше стоит `private` отдельной строкой. \
-                                   Для `writable` перенеси поле выше неё";
+                    let message = "the field is already `private`: there is a separate `private` \
+                                   line above. For `writable` move the field above it";
                     return fail(span, message);
                 }
                 self.field_member(mark.or(above), lazy, class)
@@ -2888,7 +2951,7 @@ impl Parser<'_> {
         }
     }
 
-    /// `public` и `protected` из Ruby. Поле с таким именем бывает: `public : Bool`.
+    /// `public` and `protected` from Ruby. A field can have such a name: `public : Bool`.
     fn no_public(&self) -> Parsed<()> {
         let Some(TokenKind::Name(word)) = self.peek() else {
             return Ok(());
@@ -2905,35 +2968,38 @@ impl Parser<'_> {
         if !(alone && matches!(&**word, "public" | "protected")) {
             return Ok(());
         }
-        let message = format!("`{word}` в языке нет: открытое пиши выше строки `private`");
+        let message =
+            format!("there is no `{word}` keyword. Everything above the `private` line is open");
         fail(self.span(), message)
     }
 
-    /// В `error` бывают только поля без пометок.
+    /// `error` can only have fields without modifiers.
     fn error_member(&mut self, class: &mut Class) -> Parsed<()> {
         if let Some((_, span)) = self.mark() {
             let word = self.text(span);
-            let message =
-                format!("у полей `error` не бывает `{word}`: их видно всем и менять нельзя");
+            let message = format!(
+                "`error` fields cannot have `{word}`: everyone sees them and they cannot be changed"
+            );
             return fail(span, message);
         }
         if self.at_lazy() {
-            let message = "у полей `error` не бывает `lazy`: значения дают в `new`";
+            let message = "`error` fields cannot have `lazy`: values are given in `new`";
             return fail(self.span(), message);
         }
         self.field_member(None, false, class)
     }
 
-    /// Стоит ли здесь пометка `lazy`. Поле с таким именем тоже бывает: `lazy : Bool`.
+    /// Whether the `lazy` modifier is here. A field can have such a name too: `lazy : Bool`.
     fn at_lazy(&self) -> bool {
         matches!(self.peek(), Some(TokenKind::Name(word)) if word == "lazy")
             && !self.next_is(Op::Colon)
             && !self.next_is(Op::Assign)
     }
 
-    /// Читает `lazy` перед полем, если он там есть. `before` это пометка перед ним.
+    /// Reads `lazy` before a field, if it is there. `before` is the modifier before it.
     fn lazy_mark(&mut self, before: Option<(Mark, Span)>) -> Parsed<bool> {
-        const ONLY_READ: &str = "`lazy` не бывает `writable`: снаружи такое поле только читают";
+        const ONLY_READ: &str =
+            "`lazy` cannot be `writable`: such a field is only read from outside";
         if !self.at_lazy() {
             return Ok(false);
         }
@@ -2942,24 +3008,24 @@ impl Parser<'_> {
         }
         let word = self.bump_span();
         if self.peek().is_none() || self.at_newline() || self.at_keyword(Keyword::End) {
-            let message = "после `lazy` нужно поле со значением: `lazy total : Int = 5`";
+            let message = "a field with a value is needed after `lazy`: `lazy total : Int = 5`";
             return fail(word, message);
         }
         match self.mark() {
             Some((Mark::Writable, span)) => return fail(span, ONLY_READ),
             Some((Mark::Private, span)) => {
-                let message = "`private` пишут первым: `private lazy total : Int = 5`";
+                let message = "`private` comes first: `private lazy total : Int = 5`";
                 return fail(span, message);
             }
             None => {}
         }
         if self.at_lazy() {
-            return fail(self.span(), "пометка уже есть: `lazy`");
+            return fail(self.span(), "there is already a modifier: `lazy`");
         }
         let keyword = matches!(self.peek(), Some(TokenKind::Keyword(_)));
         if (keyword && !self.next_is(Op::Colon)) || self.at_type_declaration() || self.at_constant()
         {
-            return fail(word, "`lazy` бывает только у поля");
+            return fail(word, "`lazy` is only allowed on a field");
         }
         Ok(true)
     }
@@ -2976,26 +3042,31 @@ impl Parser<'_> {
                 if class.fields.iter().any(|known| known.name == field.name) {
                     let start = field.span.start;
                     let end = start + field.name.len();
-                    let message = format!("поле `{}` уже есть", field.name);
+                    let message = format!("field `{}` already exists", field.name);
                     return fail(Span { start, end }, message);
                 }
                 class.fields.push(field);
                 Ok(())
             }
             Some(TokenKind::Keyword(word)) if self.next_is(Op::Colon) => {
-                let message = format!("`{}` это слово языка, назови поле иначе", word.text());
+                let message = format!(
+                    "`{}` is a keyword, choose another name for the field",
+                    word.text()
+                );
                 fail(self.span(), message)
             }
             _ => self.not_a_member(class.kind),
         }
     }
 
-    /// Перед константой и типом пометки не бывает.
+    /// A constant and a type cannot have a modifier before them.
     fn unmarked(&self, mark: Option<(Mark, Span)>) -> Parsed<()> {
         match mark {
             None => Ok(()),
-            Some((Mark::Private, span)) => fail(span, "`private` бывает только у поля и `def`"),
-            Some((Mark::Writable, span)) => fail(span, "`writable` бывает только у поля"),
+            Some((Mark::Private, span)) => {
+                fail(span, "`private` is only allowed on a field and `def`")
+            }
+            Some((Mark::Writable, span)) => fail(span, "`writable` is only allowed on a field"),
         }
     }
 
@@ -3007,17 +3078,17 @@ impl Parser<'_> {
         }
         let message = match kind {
             ClassKind::Class => {
-                "прямо в классе могут быть только поля, `def`, константы, классы, структуры, `enum` и `error`"
+                "directly in a class there can only be fields, `def`, constants, classes, structs, `enum` and `error`"
             }
             ClassKind::Struct => {
-                "прямо в структуре могут быть только поля, `def`, константы, классы, структуры, `enum` и `error`"
+                "directly in a struct there can only be fields, `def`, constants, classes, structs, `enum` and `error`"
             }
-            ClassKind::Error => "в `error` бывают только поля, например `id : Int`",
+            ClassKind::Error => "`error` can only have fields, for example `id : Int`",
         };
         fail(self.span(), message)
     }
 
-    /// `private` или `writable`. Поле с таким именем тоже бывает: `writable : Bool`.
+    /// `private` or `writable`. A field can have such a name too: `writable : Bool`.
     fn mark(&mut self) -> Option<(Mark, Span)> {
         let Some(TokenKind::Name(word)) = self.peek() else {
             return None;
@@ -3043,22 +3114,22 @@ impl Parser<'_> {
         if !(ends || self.next_is(Op::Colon) || self.next_is(Op::Assign)) {
             return self.not_a_member(kind);
         }
-        let name = self.name("нужно имя поля")?;
+        let name = self.name("a field name is needed")?;
         if name.ends_with(['?', '!']) {
-            return fail(name_span, "у поля в имени не бывает `?` и `!`");
+            return fail(name_span, "a field name cannot have `?` or `!`");
         }
         let colon = self.span();
         let spaced = self.space_before();
         if !self.eat_op(Op::Colon) {
             let word = if lazy { "lazy " } else { "" };
-            let message = format!("у поля нужен тип, например `{word}{name} : Int = 0`");
+            let message = format!("a field needs a type, for example `{word}{name} : Int = 0`");
             return fail(name_span, message);
         }
         let ty_start = self.start();
         let ty = self.ty()?;
         if !spaced {
             let ty = self.text(self.span_from(ty_start));
-            let message = format!("перед типом нужен пробел: `{name} : {ty}`");
+            let message = format!("a space is needed before the type: `{name} : {ty}`");
             return fail(colon, message);
         }
         let default = if self.eat_op(Op::Assign) {
@@ -3066,7 +3137,7 @@ impl Parser<'_> {
             Some(self.value()?)
         } else if lazy {
             let ty = self.text(self.span_from(ty_start));
-            let message = format!("у поля `lazy` нужно значение: `lazy {name} : {ty} = ...`");
+            let message = format!("a `lazy` field needs a value: `lazy {name} : {ty} = ...`");
             return fail(name_span, message);
         } else {
             None
@@ -3086,28 +3157,34 @@ impl Parser<'_> {
         fields.into_iter().any(|field| field == name)
     }
 
-    /// Имя поля своего класса занято: `what` так назвать нельзя.
+    /// The name of a field of the own class is taken: `what` cannot be called that.
     fn not_a_field(&self, name: &str, span: Span, what: &str) -> Parsed<()> {
         if name != "_" && self.is_field(name) {
-            return fail(span, format!("`{name}` это поле, назови {what} иначе"));
+            return fail(
+                span,
+                format!("`{name}` is a field, choose another name for {what}"),
+            );
         }
         if self.is_let(name) {
-            return fail(span, format!("`{name}` это `let`, назови {what} иначе"));
+            return fail(
+                span,
+                format!("`{name}` is a `let`, choose another name for {what}"),
+            );
         }
         Ok(())
     }
 
-    /// Переменной с именем поля не бывает, значит, `name` это параметр метода.
+    /// A variable never has the name of a field, so `name` is a parameter of the method.
     fn not_a_field_param(&self, name: &str, span: Span) -> Parsed<()> {
         if !self.is_field(name) {
             return Ok(());
         }
         let advice = if self.on_class {
-            "Заведи переменную с другим именем".to_string()
+            "Create a variable with another name".to_string()
         } else {
-            format!("Поле пиши через `self.{name}`")
+            format!("Write the field as `self.{name}`")
         };
-        let message = format!("`{name}` здесь параметр, менять его нельзя. {advice}");
+        let message = format!("`{name}` is a parameter here, it cannot be changed. {advice}");
         fail(span, message)
     }
 
@@ -3118,17 +3195,17 @@ impl Parser<'_> {
         while !self.eat_op(Op::RParen) {
             let start = self.start();
             if params.last().is_some_and(|p| p.block) {
-                return fail(self.span(), "параметр с `&` должен быть последним");
+                return fail(self.span(), "the parameter with `&` must be last");
             }
             let block = self.eat_op(Op::Amp);
             let rest = !block && self.rest_mark(&params)?;
             self.no_group_param()?;
             let name_span = self.span();
-            let name = self.name("нужно имя параметра")?;
-            no_bang(&name, name_span, "параметра")?;
+            let name = self.name("a parameter name is needed")?;
+            no_bang(&name, name_span, "a parameter")?;
             if name != "_" && self.locals.contains(&name) {
                 let span = self.span_from(start);
-                return fail(span, format!("параметр `{name}` уже есть"));
+                return fail(span, format!("parameter `{name}` already exists"));
             }
             let ty = if self.eat_op(Op::Colon) {
                 Some(self.ty()?)
@@ -3137,7 +3214,7 @@ impl Parser<'_> {
             };
             if rest && self.at_op(Op::Assign) {
                 let message = format!(
-                    "у `*{name}` не бывает значения по умолчанию: без аргументов это пустой массив"
+                    "`*{name}` cannot have a default value: without arguments it is an empty array"
                 );
                 return fail(self.span(), message);
             }
@@ -3161,23 +3238,24 @@ impl Parser<'_> {
         Ok(params)
     }
 
-    /// Читает `*` перед именем параметра, если он там есть.
+    /// Reads `*` before the name of a parameter, if it is there.
     fn rest_mark(&mut self, params: &[Param]) -> Parsed<bool> {
         if !self.at_op(Op::Star) {
             return Ok(false);
         }
         if let Some(known) = params.iter().find(|param| param.rest) {
-            let message = format!("параметр с `*` уже есть: `*{}`", known.name);
+            let message = format!("a parameter with `*` already exists: `*{}`", known.name);
             return fail(self.span(), message);
         }
         self.pos += 1;
         Ok(true)
     }
 
-    /// `*` перед именем там, где он ничего не значит. `owner` это чей это параметр.
+    /// `*` before a name where it means nothing. `owner` is whose parameter it is.
     fn no_rest_mark(&self, owner: &str) -> Parsed<()> {
         if self.at_op(Op::Star) {
-            let message = format!("`*` бывает только у параметра `def`, у {owner} его нет");
+            let message =
+                format!("`*` is only allowed on a parameter of `def`, {owner} cannot have it");
             return fail(self.span(), message);
         }
         Ok(())
@@ -3190,7 +3268,7 @@ impl Parser<'_> {
         }
         loop {
             errors.push(self.named_type()?);
-            // После запятой может идти следующий параметр: `f : Int -> A raises B, x : Int`.
+            // After a comma the next parameter can come: `f : Int -> A raises B, x : Int`.
             let more = self.tokens[self.pos..]
                 .iter()
                 .skip(1)
@@ -3210,7 +3288,7 @@ impl Parser<'_> {
         }
         loop {
             let Some(TokenKind::Const(name)) = self.peek() else {
-                return self.expected("имя типа");
+                return self.expected("type name");
             };
             names.push(name.clone());
             self.pos += 1;
@@ -3221,7 +3299,7 @@ impl Parser<'_> {
         }
     }
 
-    // Типы
+    // Types
 
     fn ty(&mut self) -> Parsed<Type> {
         self.enter()?;
@@ -3295,7 +3373,7 @@ impl Parser<'_> {
         let mut path = Vec::new();
         loop {
             let Some(TokenKind::Const(name)) = self.peek() else {
-                return self.expected("тип");
+                return self.expected("type");
             };
             path.push(name.clone());
             self.pos += 1;
@@ -3325,9 +3403,9 @@ impl Parser<'_> {
         }
     }
 
-    // Выражения, от слабых операторов к сильным
+    // Expressions, from weak operators to strong ones
 
-    /// Выражение, которое может начаться с вызова без скобок.
+    /// An expression that can start with a call without parentheses.
     fn value(&mut self) -> Parsed<Expr> {
         let start = self.start();
         let outer = self.command_at.replace(self.pos);
@@ -3341,7 +3419,7 @@ impl Parser<'_> {
         Ok(self.expr(start, ExprKind::Rescue { value, fallback }))
     }
 
-    /// Аргумент: вызов без скобок внутри него писать нельзя.
+    /// An argument: a call without parentheses is not allowed inside it.
     fn arg_value(&mut self) -> Parsed<Expr> {
         let outer = self.command_at.take();
         let value = self.try_value()?;
@@ -3368,7 +3446,7 @@ impl Parser<'_> {
         Ok(self.expr(start, ExprKind::Try(value)))
     }
 
-    /// Диапазон, `?:` или то, что связывается сильнее.
+    /// A range, `?:` or something that binds tighter.
     fn range(&mut self) -> Parsed<Expr> {
         let first = self.pos;
         let value = self.binary(0)?;
@@ -3380,13 +3458,13 @@ impl Parser<'_> {
         }
     }
 
-    // Эти функции отдельно от `range`, чтобы вложенные выражения занимали меньше стека.
+    // These functions are separate from `range`, so that nested expressions take less stack.
 
     fn at_range(&self) -> bool {
         self.at_op(Op::Range) || self.at_op(Op::RangeExclusive)
     }
 
-    /// `start..end`, начало уже прочитали.
+    /// `start..end`, the start is already read.
     fn range_from(&mut self, start: Expr) -> Parsed<Expr> {
         let exclusive = self.at_op(Op::RangeExclusive);
         self.pos += 1;
@@ -3398,11 +3476,11 @@ impl Parser<'_> {
         self.range_end(start.span.start, Some(Box::new(start)), end, exclusive)
     }
 
-    /// `..end`. Минует `range`, иначе вложенным скобкам не хватает стека.
+    /// `..end`. Goes around `range`, otherwise nested parentheses run out of stack.
     fn range_to(&mut self) -> Parsed<Expr> {
         let exclusive = self.at_op(Op::RangeExclusive);
         let dots = self.bump_span();
-        // `1..` в конце строки это весь диапазон, а `..` без конца не бывает.
+        // `1..` at the end of a line is the whole range, but `..` without an end is not allowed.
         self.skip_newlines();
         if !self.starts_operand() {
             self.note_end();
@@ -3420,7 +3498,7 @@ impl Parser<'_> {
         exclusive: bool,
     ) -> Parsed<Expr> {
         if self.at_range() {
-            return fail(self.span(), "два диапазона подряд писать нельзя");
+            return fail(self.span(), "two ranges in a row are not allowed");
         }
         let kind = ExprKind::Range {
             start,
@@ -3434,7 +3512,7 @@ impl Parser<'_> {
         Ok(range)
     }
 
-    /// `condition ? yes : no`, условие уже прочитали.
+    /// `condition ? yes : no`, the condition is already read.
     fn ternary(&mut self, condition: Expr) -> Parsed<Expr> {
         self.enter()?;
         let question = self.span();
@@ -3450,7 +3528,7 @@ impl Parser<'_> {
         Ok(self.expr(start, ExprKind::Ternary { condition, yes, no }))
     }
 
-    /// Значение после `?` или `:`. Вызов без скобок в нём писать нельзя.
+    /// The value after `?` or `:`. A call without parentheses is not allowed in it.
     fn ternary_part(&mut self) -> Parsed<Box<Expr>> {
         self.skip_newlines();
         if self.at_keyword(Keyword::Try) {
@@ -3472,7 +3550,7 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    /// Стоит ли здесь `:` от `?:`. `question` это место `?`.
+    /// Whether the `:` of `?:` is here. `question` is the place of `?`.
     fn ternary_colon(&self, question: Span) -> Parsed<()> {
         self.no_word_after_value()?;
         match self.peek() {
@@ -3482,9 +3560,9 @@ impl Parser<'_> {
                 let next = self.tokens.get(self.after_newlines());
                 match next.map(|t| &t.kind) {
                     Some(TokenKind::Op(Op::Colon) | TokenKind::Symbol(_)) => {
-                        let message = "строка уже закончилась, поставь `:` в конце предыдущей \
-                                       строки: `a ? b :`";
-                        fail(next.expect("токен есть").span, message)
+                        let message = "the line has already ended, put `:` at the end of the \
+                                       previous line: `a ? b :`";
+                        fail(next.expect("there is a token").span, message)
                     }
                     _ => fail(question, NO_SECOND),
                 }
@@ -3496,7 +3574,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Ошибка, если с одной из сторон этого знака нет пробела.
+    /// An error if there is no space on one of the sides of this sign.
     fn spaces_around(&self) -> Parsed<()> {
         if self.space_before() && self.space_after() {
             return Ok(());
@@ -3504,8 +3582,8 @@ impl Parser<'_> {
         fail(self.span(), SPACES)
     }
 
-    /// `:` после значения, которое началось с токена `first`. Если `?` от `?:` прочитали как
-    /// часть имени или `?.`, говорим об этом. Иначе `:` разберёт тот, кто читал значение.
+    /// `:` after a value that started at the token `first`. If the `?` of `?:` was read as a part
+    /// of a name or as `?.`, we say so. Otherwise whoever read the value deals with `:`.
     fn lost_question(&self, first: usize, value: Expr) -> Parsed<Expr> {
         if self.part_at == Some(first) {
             return Ok(value);
@@ -3521,8 +3599,8 @@ impl Parser<'_> {
                         && self.tokens[at].space_before
                         && self.tokens[at - 1].kind != TokenKind::Newline =>
                 {
-                    let message = "`?.` это вызов с проверкой на `nil`, а в `a ? b : c` вокруг \
-                                   `?` нужны пробелы";
+                    let message = "`?.` is a call with a check for `nil`, and in `a ? b : c` \
+                                   spaces are needed around `?`";
                     return fail(self.tokens[at].span, message);
                 }
                 TokenKind::Name(_)
@@ -3543,19 +3621,20 @@ impl Parser<'_> {
         matches!(&self.tokens[at].kind, TokenKind::Name(name) if name.ends_with('?'))
     }
 
-    /// `ready? 1 : 2`: знак `?` относится к имени.
+    /// `ready? 1 : 2`: the `?` sign belongs to the name.
     fn name_with_question<T>(&self, at: usize) -> Parsed<T> {
         let span = self.tokens[at].span;
         let name = self.text(span);
         let short = name.trim_end_matches('?');
         let message = format!(
-            "`{name}` это имя вместе с `?`, а в `a ? b : c` знак `?` стоит отдельно, с пробелами. \
-             Если условие это `{name}`, пиши `{name} ? b : c`, а если `{short}`, то `{short} ? b : c`"
+            "`{name}` is a name together with `?`, and in `a ? b : c` the `?` sign is separate, \
+             with spaces. If the condition is `{name}`, write `{name} ? b : c`, and if it is \
+             `{short}`, then `{short} ? b : c`"
         );
         fail(span, message)
     }
 
-    /// Стоим ли в части `?:`, а не в скобках внутри неё.
+    /// Whether we are in a part of `?:` and not in brackets inside it.
     fn in_part(&self) -> bool {
         let Some(part) = self.part_at else {
             return false;
@@ -3571,7 +3650,7 @@ impl Parser<'_> {
         open == 0
     }
 
-    /// Есть ли дальше в этой строке и в этих скобках `:` с пробелом перед ним.
+    /// Whether there is a `:` with a space before it further in this line and in these brackets.
     fn colon_ahead(&self) -> bool {
         let mut open = 0_usize;
         for token in &self.tokens[self.pos..] {
@@ -3592,7 +3671,7 @@ impl Parser<'_> {
         false
     }
 
-    /// Операторы с силой не меньше `min`.
+    /// Operators with a strength of at least `min`.
     fn binary(&mut self, min: u8) -> Parsed<Expr> {
         let mut left = self.unary()?;
         let mut compared = None;
@@ -3620,7 +3699,7 @@ impl Parser<'_> {
             let right = Box::new(self.binary(power + 1)?);
             left = self.join(op, left, right);
         }
-        fail(self.span(), "слишком длинное выражение")
+        fail(self.span(), "expression is too long")
     }
 
     fn unary(&mut self) -> Parsed<Expr> {
@@ -3644,7 +3723,7 @@ impl Parser<'_> {
         Ok(expr)
     }
 
-    /// Минус вплотную к числу.
+    /// A minus right before a number.
     fn at_negative_number(&self) -> bool {
         self.at_op(Op::Minus)
             && self.tokens.get(self.pos + 1).is_some_and(|t| {
@@ -3652,14 +3731,14 @@ impl Parser<'_> {
             })
     }
 
-    /// Точки, индексы и вызовы после значения. Цепочку с `?.` отмечаем целиком.
+    /// Dots, indexes and calls after a value. A chain with `?.` is marked as a whole.
     fn postfix(&mut self) -> Parsed<Expr> {
         let mut safe_chain = false;
         let first = self.pos;
         let start = self.start();
         let mut expr = self.primary()?;
         for _ in 0..MAX_CHAIN {
-            // Следующая строка может начинаться с точки.
+            // The next line can start with a dot.
             let next = self.after_newlines();
             if matches!(
                 self.tokens.get(next).map(|t| &t.kind),
@@ -3667,7 +3746,7 @@ impl Parser<'_> {
             ) {
                 self.pos = next;
             }
-            // Имя без скобок может оказаться вызовом с аргументами.
+            // A name without parentheses can turn out to be a call with arguments.
             let bare = match &expr.kind {
                 ExprKind::Name(_) | ExprKind::Call { .. } => {
                     matches!(self.tokens[self.pos - 1].kind, TokenKind::Name(_))
@@ -3692,11 +3771,11 @@ impl Parser<'_> {
                     if !spaced
                         && matches!(expr.kind, ExprKind::Const(_) | ExprKind::Path { .. }) =>
                 {
-                    return self.unsupported("тип с параметрами в выражении");
+                    return self.unsupported("a type with parameters in an expression");
                 }
                 Some(TokenKind::Op(Op::LBrace)) if matches!(expr.kind, ExprKind::Local(_)) => {
                     let name = self.text(expr.span);
-                    let message = format!("`{name}` это переменная, блок ей передать нельзя");
+                    let message = format!("`{name}` is a variable, a block cannot be passed to it");
                     return fail(self.span(), message);
                 }
                 Some(TokenKind::Op(Op::LBrace)) if takes_block(&expr.kind) => {
@@ -3708,7 +3787,7 @@ impl Parser<'_> {
                 Some(TokenKind::Op(Op::Minus)) if bare && spaced && !self.space_after() => {
                     return self.unclear_minus(expr.span);
                 }
-                // `foo & x` это оператор, а `foo &x` вызов с лямбдой.
+                // `foo & x` is an operator, and `foo &x` is a call with a lambda.
                 Some(TokenKind::Op(Op::Amp)) if self.space_after() => {
                     return Ok(chained(expr, safe_chain));
                 }
@@ -3723,20 +3802,20 @@ impl Parser<'_> {
                 _ => return Ok(chained(expr, safe_chain)),
             }
         }
-        fail(self.span(), "слишком длинное выражение")
+        fail(self.span(), "expression is too long")
     }
 
-    /// `target[...]`, отдельно от `postfix` тоже ради стека.
+    /// `target[...]`, separate from `postfix` also because of the stack.
     fn index(&mut self, start: usize, target: Expr) -> Parsed<Expr> {
         let args = self.list(Op::RBracket)?;
         if args.is_empty() {
-            return fail(self.span_from(start), "в `[]` нужен индекс");
+            return fail(self.span_from(start), "`[]` needs an index");
         }
         let target = Box::new(target);
         Ok(self.expr(start, ExprKind::Index { target, args }))
     }
 
-    /// Вызов без скобок там, где он не разрешён. Стоим на первом аргументе.
+    /// A call without parentheses where it is not allowed. We are at the first argument.
     fn no_parens(&self, callee: Span) -> Parsed<Expr> {
         let name = self.text(callee);
         let in_part = self.in_part();
@@ -3750,10 +3829,13 @@ impl Parser<'_> {
         if ruby_hint(name).is_some() {
             return self.ruby_call(callee);
         }
-        fail(callee, format!("здесь нужны скобки: `{name}(...)`"))
+        fail(
+            callee,
+            format!("parentheses are needed here: `{name}(...)`"),
+        )
     }
 
-    // Отдельно от `postfix`, чтобы вложенные выражения занимали меньше стека.
+    // Separate from `postfix`, so that nested expressions take less stack.
     fn after_dot(&mut self, start: usize, receiver: Expr, safe: bool) -> Parsed<Expr> {
         self.pos += 1;
         self.skip_newlines();
@@ -3761,10 +3843,11 @@ impl Parser<'_> {
             && matches!(receiver.kind, ExprKind::Const(_) | ExprKind::Path { .. })
         {
             let scope = self.text(receiver.span);
-            let message = format!("имя с большой буквы берут через `::`: `{scope}::{name}`");
+            let message =
+                format!("a name with a capital letter is taken with `::`: `{scope}::{name}`");
             return fail(self.span(), message);
         }
-        let name = self.name("после точки нужно имя")?;
+        let name = self.name("a name is needed after the dot")?;
         let args = self.call_args()?.unwrap_or_default();
         let kind = ExprKind::Call {
             receiver: Some(Box::new(receiver)),
@@ -3776,30 +3859,30 @@ impl Parser<'_> {
         Ok(self.expr(start, kind))
     }
 
-    /// `Http::Url`, стоим на `::`.
+    /// `Http::Url`, we are at `::`.
     fn path(&mut self, start: usize, scope: Expr) -> Parsed<Expr> {
         self.pos += 1;
         let name = match self.peek() {
             Some(TokenKind::Const(name)) => name.clone(),
             Some(TokenKind::Name(name)) => {
                 let scope = self.text(scope.span);
-                let message = format!("вызывают через точку: `{scope}.{name}`");
+                let message = format!("a call is written with a dot: `{scope}.{name}`");
                 return fail(self.span(), message);
             }
-            _ => return self.expected("имя с большой буквы"),
+            _ => return self.expected("name with a capital letter"),
         };
         self.pos += 1;
         let scope = Box::new(scope);
         Ok(self.expr(start, ExprKind::Path { scope, name }))
     }
 
-    // Слова из Ruby
+    // Words from Ruby
 
     fn at_name(&self, name: &str) -> bool {
         matches!(self.peek(), Some(TokenKind::Name(found)) if found == name)
     }
 
-    /// Стоит ли здесь через пробел значение, как в `foo 1`.
+    /// Whether there is a value here after a space, as in `foo 1`.
     fn value_follows(&self, at: usize) -> bool {
         let Some(token) = self.tokens.get(at) else {
             return false;
@@ -3815,23 +3898,26 @@ impl Parser<'_> {
             }
     }
 
-    /// Ошибка со словом, которого у нас нет, и его заменой.
+    /// An error with a word that we do not have and its replacement.
     fn ruby_word<T>(&self, word: Span) -> Parsed<T> {
         fail(word, ruby_hint(self.text(word)).unwrap_or_default())
     }
 
-    /// То же там, где слово похоже на вызов без скобок своей функции с таким именем.
+    /// The same where the word looks like a call without parentheses of an own function with that
+    /// name.
     fn ruby_call<T>(&self, word: Span) -> Parsed<T> {
         let name = self.text(word);
         let hint = ruby_hint(name).unwrap_or_default();
         fail(
             word,
-            format!("{hint}. Свою функцию с таким именем вызывай со скобками: `{name}(...)`"),
+            format!(
+                "{hint}. Call your own function with this name with parentheses: `{name}(...)`"
+            ),
         )
     }
 
-    /// `unless x` и `until x`, само слово уже прочитали. Имя искать поздно: раньше нашёлся бы
-    /// лишний `end`.
+    /// `unless x` and `until x`, the word itself is already read. Looking for the name later is too
+    /// late: the extra `end` would be found first.
     fn no_unless(&self, name: &str) -> Parsed<()> {
         if matches!(name, "unless" | "until")
             && !self.is_field(name)
@@ -3842,7 +3928,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `ready and go`: `and` или `or` между именем и значением.
+    /// `ready and go`: `and` or `or` between a name and a value.
     fn no_and(&self) -> Parsed<()> {
         if let Some(TokenKind::Name(name)) = self.peek()
             && matches!(name.as_str(), "and" | "or")
@@ -3854,7 +3940,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `when 1` с начала строки прямо в теле ветки `case`.
+    /// `when 1` at the start of a line directly in the body of a `case` branch.
     fn no_when(&self) -> Parsed<()> {
         if self.case_body == Some(self.depth)
             && self.at_name("when")
@@ -3867,7 +3953,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Слово из Ruby после законченного выражения: обычного имени здесь быть не может.
+    /// A word from Ruby after a finished expression: an ordinary name cannot be here.
     fn no_word_after_value(&self) -> Parsed<()> {
         match self.peek() {
             Some(TokenKind::Name(name))
@@ -3887,11 +3973,11 @@ impl Parser<'_> {
             .map_or("1", |t| self.text(t.span));
         fail(
             self.span(),
-            format!("непонятный минус, напиши `{name} - {right}` или `{name}(-{right})`"),
+            format!("unclear minus, write `{name} - {right}` or `{name}(-{right})`"),
         )
     }
 
-    /// Вызов без скобок: `puts x, y`.
+    /// A call without parentheses: `puts x, y`.
     fn command(&mut self, start: usize, callee: Expr) -> Parsed<Expr> {
         let args = self.with_do(false, |p| {
             let mut args = Args::default();
@@ -3923,7 +4009,7 @@ impl Parser<'_> {
         Ok(self.expr(start, call.kind))
     }
 
-    /// Имя, после которого идут аргументы или блок, это вызов.
+    /// A name followed by arguments or a block is a call.
     fn make_call(&mut self, callee: Expr) -> Parsed<Expr> {
         let kind = match callee.kind {
             ExprKind::Call { .. } | ExprKind::Super { .. } => callee.kind,
@@ -3937,7 +4023,7 @@ impl Parser<'_> {
                     block: None,
                 }
             }
-            _ => return fail(callee.span, "это нельзя вызвать"),
+            _ => return fail(callee.span, "this cannot be called"),
         };
         Ok(Expr {
             kind,
@@ -3945,12 +4031,12 @@ impl Parser<'_> {
         })
     }
 
-    // Блоки
+    // Blocks
 
-    /// Вызов вместе с блоком, который начинается здесь.
+    /// A call together with the block that starts here.
     fn with_block(&mut self, start: usize, callee: Expr) -> Parsed<Expr> {
         if matches!(callee.kind, ExprKind::Super { args: None, .. }) {
-            let message = "у `super` с блоком нужны скобки: `super(...) { ... }`";
+            let message = "`super` with a block needs parentheses: `super(...) { ... }`";
             return fail(self.span(), message);
         }
         let mut call = self.make_call(callee)?;
@@ -3960,13 +4046,14 @@ impl Parser<'_> {
         };
         if let ExprKind::Call { block, .. } | ExprKind::Super { block, .. } = &mut call.kind {
             if block.is_some() {
-                return fail(self.span(), "у этого вызова блок уже есть");
+                return fail(self.span(), "this call already has a block");
             }
             let open = self.pos;
             let code = match self.code_block() {
                 Err(_) if self.at_hash_arrow(open) => {
                     let message = format!(
-                        "`{{` после вызова открывает блок, `Hash` берём в скобки: `{name}({{...}})`"
+                        "`{{` after a call opens a block, put a `Hash` in parentheses: \
+                         `{name}({{...}})`"
                     );
                     return fail(self.tokens[open].span, message);
                 }
@@ -3977,7 +4064,7 @@ impl Parser<'_> {
         Ok(self.expr(start, call.kind))
     }
 
-    /// Споткнулись ли о `=>` в первой же команде блока, который открыт в `open`.
+    /// Whether we tripped over `=>` in the very first statement of the block opened at `open`.
     fn at_hash_arrow(&self, open: usize) -> bool {
         let inside = self.tokens[open + 1..self.pos.max(open + 1)].iter();
         let mut inside = inside.skip_while(|t| t.kind == TokenKind::Newline);
@@ -3996,14 +4083,14 @@ impl Parser<'_> {
             && depth == 0
     }
 
-    /// `{ |a, b| ... }` или `do |a, b| ... end`
+    /// `{ |a, b| ... }` or `do |a, b| ... end`
     fn code_block(&mut self) -> Parsed<CodeBlock> {
         let braces = self.at_op(Op::LBrace);
         let open = self.bump_span();
         let visible = self.locals.len();
         let params = self.block_params()?;
         let body = self.closed_body(open, braces, Around::Block)?;
-        self.forget_locals(visible, "блока");
+        self.forget_locals(visible, "the block");
         Ok(CodeBlock {
             params,
             body,
@@ -4011,16 +4098,16 @@ impl Parser<'_> {
         })
     }
 
-    /// Команды и `}` или `end` после них. `open` это `{` или `do`, его уже прочитали.
+    /// Statements and `}` or `end` after them. `open` is `{` or `do`, it is already read.
     fn closed_body(&mut self, open: Span, braces: bool, around: Around) -> Parsed<Body> {
         let visible = self.locals.len();
         self.around.push(around);
         let mut body = self.statements()?;
         if !braces {
             let word = if around == Around::Lambda {
-                "лямбды"
+                "the lambda"
             } else {
-                "блока"
+                "the block"
             };
             body = self.guarded(body, visible, word)?;
         }
@@ -4030,8 +4117,9 @@ impl Parser<'_> {
         }
         if self.at_handler() {
             let word = self.text(self.span());
-            let message =
-                format!("`{word}` в `{{ }}` не бывает, напиши `do ... end` или внутри `begin`");
+            let message = format!(
+                "`{{ }}` cannot have `{word}`, write `do ... end` or put it inside `begin`"
+            );
             return fail(self.span(), message);
         }
         if !braces && !self.at_closing_bracket() {
@@ -4039,27 +4127,27 @@ impl Parser<'_> {
         } else if !(braces && self.eat_op(Op::RBrace)) {
             self.note_end();
             let (end, start) = if braces { ("}", "{") } else { ("end", "do") };
-            return fail(open, format!("не хватает `{end}` для `{start}`"));
+            return fail(open, format!("missing `{end}` for `{start}`"));
         }
         Ok(body)
     }
 
-    /// `->(a : Int, b) { ... }` или `->(a : Int, b) do ... end`
+    /// `->(a : Int, b) { ... }` or `->(a : Int, b) do ... end`
     fn lambda(&mut self) -> Parsed<Expr> {
         let arrow = self.bump_span();
         if !self.at_op(Op::LParen) {
-            return fail(arrow, "у лямбды нужны скобки: `->() { ... }`");
+            return fail(arrow, "a lambda needs parentheses: `->() { ... }`");
         }
         let visible = self.locals.len();
         let params = self.lambda_params()?;
         let braces = self.at_op(Op::LBrace);
-        // `do` берём и там, где вызову его отдать нельзя: он точно относится к лямбде.
+        // `do` is taken even where it cannot be given to a call: it surely belongs to the lambda.
         if !braces && !self.at_keyword(Keyword::Do) {
-            return self.expected("тело лямбды, `{ ... }` или `do ... end`");
+            return self.expected("lambda body, `{ ... }` or `do ... end`");
         }
         let open = self.bump_span();
         let body = self.closed_body(open, braces, Around::Lambda)?;
-        self.forget_locals(visible, "лямбды");
+        self.forget_locals(visible, "the lambda");
         let lambda = Lambda { params, body };
         Ok(self.expr(arrow.start, ExprKind::Lambda(Box::new(lambda))))
     }
@@ -4071,15 +4159,15 @@ impl Parser<'_> {
         while !self.eat_op(Op::RParen) {
             let start = self.start();
             self.no_group_param()?;
-            self.no_rest_mark("лямбды")?;
-            let name = self.new_param("лямбды")?;
+            self.no_rest_mark("a lambda")?;
+            let name = self.new_param("lambda")?;
             let ty = if self.eat_op(Op::Colon) {
                 Some(self.ty()?)
             } else {
                 None
             };
             if self.at_op(Op::Assign) {
-                let message = "у параметра лямбды не бывает значения по умолчанию";
+                let message = "a lambda parameter cannot have a default value";
                 return fail(self.span(), message);
             }
             params.push(Param {
@@ -4095,24 +4183,25 @@ impl Parser<'_> {
         Ok(params)
     }
 
-    /// `(a, b)` в параметрах `def` и лямбды.
+    /// `(a, b)` in the parameters of a `def` and a lambda.
     fn no_group_param(&self) -> Parsed<()> {
         if self.at_op(Op::LParen) {
-            return self.unsupported("разбирать кортежи в параметрах `def` и лямбды");
+            return self.unsupported("unpacking tuples in the parameters of `def` and a lambda");
         }
         Ok(())
     }
 
-    /// Имя параметра блока или лямбды. Имя, которое видно вокруг, занять нельзя.
+    /// The name of a block or lambda parameter. A name visible around cannot be taken.
     fn new_param(&mut self, owner: &str) -> Parsed<String> {
         let span = self.span();
-        let name = self.name("нужно имя параметра")?;
-        no_bang(&name, span, "параметра")?;
+        let name = self.name("a parameter name is needed")?;
+        no_bang(&name, span, "a parameter")?;
         if name != "_" && self.locals.contains(&name) {
-            let message = format!("`{name}` уже есть, назови параметр {owner} иначе");
+            let message =
+                format!("`{name}` already exists, choose another name for the {owner} parameter");
             return fail(span, message);
         }
-        self.not_a_field(&name, span, &format!("параметр {owner}"))?;
+        self.not_a_field(&name, span, &format!("the {owner} parameter"))?;
         self.locals.push(name.clone());
         Ok(name)
     }
@@ -4130,18 +4219,18 @@ impl Parser<'_> {
             return Ok(params);
         }
         loop {
-            self.no_rest_mark("блока")?;
+            self.no_rest_mark("a block")?;
             params.push(self.slot(Owner::Block, &mut Vec::new())?);
             if self.eat_op(Op::Pipe) {
                 return Ok(params);
             }
             if !self.eat_op(Op::Comma) {
-                return self.expected("`,` или `|`");
+                return self.expected("`,` or `|`");
             }
         }
     }
 
-    /// Аргументы в скобках, если скобка стоит вплотную.
+    /// Arguments in parentheses, if the parenthesis comes right after.
     fn call_args(&mut self) -> Parsed<Option<Args>> {
         if !self.at_op(Op::LParen) || self.space_before() {
             return Ok(None);
@@ -4160,7 +4249,7 @@ impl Parser<'_> {
 
     fn arg(&mut self, args: &mut Args) -> Parsed<()> {
         if let Some(block) = &args.block {
-            return fail(block.span(), "аргумент с `&` должен быть последним");
+            return fail(block.span(), "the argument with `&` must be last");
         }
         if self.at_op(Op::Amp) {
             args.block = Some(self.block_value()?);
@@ -4174,9 +4263,9 @@ impl Parser<'_> {
         self.plain_arg(star, value, &mut args.list)
     }
 
-    // Эти функции отдельно от `arg`, чтобы вложенные вызовы занимали меньше стека.
+    // These functions are separate from `arg`, so that nested calls take less stack.
 
-    /// Имя аргумента, если дальше стоит `имя:`. Само имя ещё не прочитано.
+    /// The name of an argument if `name:` comes next. The name itself is not read yet.
     fn label(&self) -> Parsed<Option<String>> {
         let next = self.tokens.get(self.pos + 1);
         if self.peek() == Some(&TokenKind::Name("move".to_string()))
@@ -4194,19 +4283,19 @@ impl Parser<'_> {
         })
     }
 
-    /// Читает `*` перед аргументом, если он там есть, и отдаёт его место.
+    /// Reads `*` before an argument, if it is there, and returns its place.
     fn star(&mut self) -> Parsed<Option<usize>> {
         if !self.at_op(Op::Star) {
             return Ok(None);
         }
         let star = self.bump_span();
         if !self.peek().is_some_and(starts_expression) {
-            return fail(star, "после `*` нужна коллекция: `*items`");
+            return fail(star, "a collection is needed after `*`: `*items`");
         }
         Ok(Some(star.start))
     }
 
-    /// Значение, перед которым была `*`, если `star` есть.
+    /// The value that had `*` before it, if there is a `star`.
     fn starred(&self, star: Option<usize>, value: Expr) -> Expr {
         match star {
             Some(start) => self.expr(start, ExprKind::Splat(Box::new(value))),
@@ -4214,17 +4303,20 @@ impl Parser<'_> {
         }
     }
 
-    /// Обычный аргумент, который уже прочитали. `star` это место `*` перед ним.
+    /// A positional argument that is already read. `star` is the place of the `*` before it.
     fn plain_arg(&self, star: Option<usize>, value: Expr, args: &mut Vec<Arg>) -> Parsed<()> {
         let value = self.starred(star, value);
         if args.last().is_some_and(|a| a.name.is_some()) {
-            return fail(value.span, "обычный аргумент после именованного нельзя");
+            return fail(
+                value.span,
+                "a positional argument after a named one is not allowed",
+            );
         }
         args.push(Arg { name: None, value });
         Ok(())
     }
 
-    /// `name: value`, стоим на имени.
+    /// `name: value`, we are at the name.
     fn named_arg(&mut self, name: String, args: &mut Vec<Arg>) -> Parsed<()> {
         self.new_label(&name, args)?;
         let start = self.start();
@@ -4243,12 +4335,12 @@ impl Parser<'_> {
     fn new_label(&self, name: &str, args: &[Arg]) -> Parsed<()> {
         let known = |a: &Arg| a.name.as_ref().is_some_and(|known| *known.name == *name);
         if args.iter().any(known) {
-            return fail(self.span(), format!("аргумент `{name}` уже есть"));
+            return fail(self.span(), format!("argument `{name}` is given twice"));
         }
         Ok(())
     }
 
-    /// `name:` без значения то же, что `name: name`.
+    /// `name:` without a value is the same as `name: name`.
     fn at_short_arg(&self) -> bool {
         matches!(
             self.tokens.get(self.pos + 2).map(|t| &t.kind),
@@ -4266,7 +4358,7 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    /// `&double` или `&:name`
+    /// `&double` or `&:name`
     fn block_value(&mut self) -> Parsed<BlockArg> {
         let start = self.bump_span().start;
         if self.at_op(Op::Colon) || matches!(self.peek(), Some(TokenKind::Symbol(_))) {
@@ -4277,7 +4369,7 @@ impl Parser<'_> {
         Ok(BlockArg::Value { value, span })
     }
 
-    /// `&:name`, `&` уже прочитали.
+    /// `&:name`, `&` is already read.
     fn block_method(&mut self, start: usize) -> Parsed<BlockArg> {
         let name = match self.peek() {
             Some(TokenKind::Symbol(name))
@@ -4286,7 +4378,7 @@ impl Parser<'_> {
                 name.clone()
             }
             _ => {
-                let message = "после `&:` нужно имя метода с маленькой буквы: `&:name`";
+                let message = "a method name with a small letter is needed after `&:`: `&:name`";
                 return fail(self.span(), message);
             }
         };
@@ -4295,7 +4387,7 @@ impl Parser<'_> {
         Ok(BlockArg::Method(Box::new(MethodName { name, span })))
     }
 
-    /// Выражения через запятую в скобках.
+    /// Expressions separated by commas in brackets.
     fn list(&mut self, close: Op) -> Parsed<Vec<Expr>> {
         self.pos += 1;
         self.with_do(true, |p| {
@@ -4309,7 +4401,7 @@ impl Parser<'_> {
         })
     }
 
-    /// То же для `[ ]` и `Set[ ]`: перед элементом может быть `*`.
+    /// The same for `[ ]` and `Set[ ]`: there can be `*` before an element.
     fn items(&mut self) -> Parsed<Vec<Expr>> {
         self.pos += 1;
         self.with_do(true, |p| {
@@ -4325,8 +4417,8 @@ impl Parser<'_> {
         })
     }
 
-    /// После элемента списка идёт запятая и следующий элемент или закрывающая скобка.
-    /// Если скобка на новой строке, запятая перед ней разрешена.
+    /// After a list element comes a comma and the next element, or the closing bracket.
+    /// If the bracket is on a new line, a comma before it is allowed.
     fn comma_or(&mut self, close: Op) -> Parsed<()> {
         if self.eat_op(Op::Comma) {
             let one_line = !self.at_newline();
@@ -4340,7 +4432,7 @@ impl Parser<'_> {
         if self.at_op(close) {
             return Ok(());
         }
-        self.expected(&format!("`,` или `{}`", close.text()))
+        self.expected(&format!("`,` or `{}`", close.text()))
     }
 
     fn primary(&mut self) -> Parsed<Expr> {
@@ -4365,11 +4457,11 @@ impl Parser<'_> {
             TokenKind::Keyword(Keyword::Begin) => return self.begin(),
             TokenKind::Str { tag: None, parts } => ExprKind::Str(self.string(&parts)?),
             TokenKind::Str { tag: Some(tag), .. } => {
-                return self.unsupported(&format!("макрос `{tag}\"...\"`"));
+                return self.unsupported(&format!("macro `{tag}\"...\"`"));
             }
             TokenKind::Name(name) => return self.name_or_call(start, name),
             TokenKind::Keyword(Keyword::Super) => return self.super_call(start),
-            // `-2` это одно число: `-2.abs` даёт 2.
+            // `-2` is one number: `-2.abs` gives 2.
             TokenKind::Op(Op::Minus) if self.at_negative_number() => {
                 self.pos += 1;
                 let value = Box::new(self.primary()?);
@@ -4382,7 +4474,7 @@ impl Parser<'_> {
                 return Ok(self.expr(start, ExprKind::Array(items)));
             }
             TokenKind::Op(Op::Range | Op::RangeExclusive) => {
-                let message = "диапазон без начала здесь берём в скобки: `(..5)`";
+                let message = "put a range without a start in parentheses here: `(..5)`";
                 return fail(self.span(), message);
             }
             TokenKind::Op(Op::LBrace) => return self.hash(),
@@ -4401,8 +4493,8 @@ impl Parser<'_> {
             TokenKind::Keyword(Keyword::Raise) => {
                 return fail(
                     self.span(),
-                    "`raise` это отдельная команда, внутри выражения её пишут только после `??`, \
-                     `||`, `&&` и в `a ? b : c`",
+                    "`raise` is a separate statement, inside an expression it is only allowed \
+                     after `??`, `||`, `&&` and in `a ? b : c`",
                 );
             }
             _ => return self.unexpected(),
@@ -4418,14 +4510,16 @@ impl Parser<'_> {
                 start: span.end,
                 end: self.closing_bracket(),
             });
-            let message =
-                format!("вариант с данными пишем с именем `enum`, например `Payment.{name}{data}`");
+            let message = format!(
+                "write a variant with data with the name of its `enum`, for example \
+                 `Payment.{name}{data}`"
+            );
             return fail(span, message);
         }
         Ok(self.expr(span.start, ExprKind::Symbol(name)))
     }
 
-    // Отдельно от `primary`, чтобы вложенные скобки занимали меньше стека.
+    // Separate from `primary`, so that nested parentheses take less stack.
     fn name_or_call(&mut self, start: usize, name: String) -> Parsed<Expr> {
         self.pos += 1;
         let kind = if let Some(args) = self.call_args()? {
@@ -4468,19 +4562,19 @@ impl Parser<'_> {
             return;
         };
         let hint = match *word {
-            "`if`" => format!("Напиши `{name} = if ...` или создай её до `if`"),
-            GUARDED => "Возьми код в `begin` и создай её до него".to_string(),
-            RESCUED => "Ошибку видно только в этом `rescue`".to_string(),
-            word => format!("Создай её до {word}"),
+            "`if`" => format!("Write `{name} = if ...` or create it before `if`"),
+            GUARDED => "Put the code in `begin` and create it before that".to_string(),
+            RESCUED => "The error is only visible in this `rescue`".to_string(),
+            word => format!("Create it before {word}"),
         };
         let error = Error {
             span: self.span_from(start),
-            message: format!("`{name}` создана внутри {word} и здесь не видна. {hint}"),
+            message: format!("`{name}` is created inside {word} and is not visible here. {hint}"),
         };
         self.note_unknown(name, error);
     }
 
-    /// Ошибка, если такой функции или метода не окажется и в других файлах.
+    /// An error if there is no such function or method in the other files either.
     fn note_unknown(&mut self, name: &str, error: Error) {
         self.gone_reads.push(GoneRead {
             name: name.to_string(),
@@ -4491,7 +4585,7 @@ impl Parser<'_> {
         });
     }
 
-    /// Имя оказалось новой переменной или вызовом с аргументами, а не чтением.
+    /// The name turned out to be a new variable or a call with arguments, not a read.
     fn forget_gone_read(&mut self, name: Span) {
         self.gone_reads.retain(|read| read.error.span != name);
     }
@@ -4514,9 +4608,9 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    // `tuple` и `hash` сами меняют `no_do`: замыкание для `with_do` занимало бы стек.
+    // `tuple` and `hash` change `no_do` themselves: a closure for `with_do` would take stack.
 
-    /// `(a, b)`, первое значение уже прочитали.
+    /// `(a, b)`, the first value is already read.
     fn tuple(&mut self, start: usize, first: Expr) -> Parsed<Expr> {
         let mut items = vec![first];
         if self.next_is(Op::RParen) {
@@ -4536,11 +4630,14 @@ impl Parser<'_> {
         Ok(self.expr(start, ExprKind::Tuple(items)))
     }
 
-    /// `Set[1, 2]`, стоим на `Set`.
+    /// `Set[1, 2]`, we are at `Set`.
     fn set(&mut self) -> Parsed<Expr> {
         let start = self.bump_span().start;
         if self.space_before() {
-            return fail(self.span(), "между `Set` и `[` пробел не нужен: `Set[...]`");
+            return fail(
+                self.span(),
+                "no space is needed between `Set` and `[`: `Set[...]`",
+            );
         }
         let items = self.items()?;
         Ok(self.expr(start, ExprKind::Set(items)))
@@ -4565,7 +4662,7 @@ impl Parser<'_> {
         Ok(self.expr(self.tokens[open].span.start, ExprKind::Hash(pairs)))
     }
 
-    /// Ошибка, если вместо ключа стоит `a:`. `open` это номер токена `{`.
+    /// An error if there is `a:` instead of a key. `open` is the number of the `{` token.
     fn before_key(&self, open: usize) -> Parsed<()> {
         self.hash_goes_on(open)?;
         let next = self.tokens.get(self.pos + 1);
@@ -4579,12 +4676,13 @@ impl Parser<'_> {
         }
         let name = self.text(self.span());
         let message = format!(
-            "записи `{{{name}: ...}}` нет: пиши ключ `\"{name}\" => ...` или заведи `struct`"
+            "there is no `{{{name}: ...}}` form: write the key as `\"{name}\" => ...` or create a \
+             `struct`"
         );
         fail(self.span(), message)
     }
 
-    /// Читает `=>` после ключа.
+    /// Reads `=>` after a key.
     fn hash_arrow(&mut self, open: usize, key: Span) -> Parsed<()> {
         if self.eat_op(Op::FatArrow) {
             self.skip_newlines();
@@ -4593,20 +4691,20 @@ impl Parser<'_> {
         self.hash_goes_on(open)?;
         match self.peek() {
             Some(TokenKind::Op(Op::Colon)) => {
-                let message = format!("после ключа нужно `=>`: `{} => ...`", self.text(key));
+                let message = format!("`=>` is needed after the key: `{} => ...`", self.text(key));
                 fail(self.span(), message)
             }
             Some(TokenKind::Op(Op::Comma | Op::RBrace)) => {
-                let message = "у `Hash` после ключа идёт `=>` и значение, \
-                               а значения без ключей хранит `Set`: `Set[1, 2]`";
+                let message = "in a `Hash` the key is followed by `=>` and a value, \
+                               and values without keys are stored in a `Set`: `Set[1, 2]`";
                 fail(key, message)
             }
-            _ => self.expected("`=>` и значение"),
+            _ => self.expected("`=>` and value"),
         }
     }
 
-    /// Ошибка, если `{` не закрыли: код кончился, закрылась скобка снаружи или пошла новая
-    /// строка, а `}` дальше нет.
+    /// An error if `{` is not closed: the code ended, an outer bracket closed or a new line
+    /// started, and there is no `}` further.
     fn hash_goes_on(&self, open: usize) -> Parsed<()> {
         let next = self.tokens.get(self.after_newlines()).map(|t| &t.kind);
         let lost = match next {
@@ -4618,12 +4716,12 @@ impl Parser<'_> {
             if next.is_none() {
                 self.note_code_end();
             }
-            return fail(self.tokens[open].span, "не хватает `}` для `{`");
+            return fail(self.tokens[open].span, "missing `}` for `{`");
         }
         Ok(())
     }
 
-    /// Есть ли у скобки с этим номером пара.
+    /// Whether the bracket with this number has a pair.
     fn is_closed(&self, open: usize) -> bool {
         let mut depth = 0_usize;
         for token in &self.tokens[open..] {
@@ -4646,7 +4744,7 @@ impl Parser<'_> {
             self.pos += 1;
             let condition = self.value()?;
             if !self.eat_keyword(Keyword::Then) && !self.at_newline() {
-                return self.expected("`then` или новая строка");
+                return self.expected("`then` or new line");
             }
             branches.push((condition, self.body("`if`")?));
         }
@@ -4675,14 +4773,14 @@ impl Parser<'_> {
                 StrPart::Code(code) => code,
             };
             let mut code = without_comments(code);
-            // Переносы внутри нужны блоку из нескольких строк, по краям они лишние.
+            // A block of several lines needs the line breaks inside, at the edges they are extra.
             let is_code = |t: &Token| t.kind != TokenKind::Newline;
             code.truncate(code.iter().rposition(is_code).map_or(0, |last| last + 1));
             code.drain(..code.iter().position(is_code).unwrap_or(0));
             let Some(last) = code.last() else {
-                return fail(string, "в `#{}` нужно выражение");
+                return fail(string, "`#{}` needs an expression");
             };
-            // Читаем вставку тем же парсером: переменные в ней те же.
+            // The interpolation is read with the same parser: its variables are the same.
             let end = std::mem::replace(&mut self.end, last.span.end);
             let tokens = std::mem::replace(&mut self.tokens, code);
             let pos = std::mem::take(&mut self.pos);
@@ -4698,19 +4796,19 @@ impl Parser<'_> {
         Ok(pieces)
     }
 
-    /// Запоминает для ошибки, что текст кончился, если это так.
+    /// Remembers for the error that the text ended, if it did.
     fn note_end(&self) {
         if self.peek().is_none() {
             self.note_code_end();
         }
     }
 
-    /// То же, когда кода дальше точно нет. Конец `#{}` это не конец текста.
+    /// The same when there is surely no more code. The end of `#{}` is not the end of the text.
     fn note_code_end(&self) {
         self.ran_out.set(self.end == self.base + self.source.len());
     }
 
-    // Токены
+    // Tokens
 
     fn peek(&self) -> Option<&TokenKind> {
         self.tokens.get(self.pos).map(|t| &t.kind)
@@ -4740,7 +4838,7 @@ impl Parser<'_> {
         found
     }
 
-    /// Слово, занятое только в своём месте.
+    /// A word reserved only in its own place.
     fn eat_word(&mut self, word: &str) -> bool {
         let found = matches!(self.peek(), Some(TokenKind::Name(name)) if name == word);
         self.pos += usize::from(found);
@@ -4782,14 +4880,15 @@ impl Parser<'_> {
             .is_none_or(|t| t.space_before || t.kind == TokenKind::Newline)
     }
 
-    /// Есть ли дальше выражение. `if` не считаем: это условие в конце строки.
+    /// Whether an expression comes next. `if` does not count: it is a condition at the end of a
+    /// line.
     fn starts_operand(&self) -> bool {
         !self.at_keyword(Keyword::If) && self.peek().is_some_and(starts_expression)
     }
 
-    // Места и ошибки
+    // Places and errors
 
-    /// Место текущего токена, в конце файла пустое.
+    /// The place of the current token, empty at the end of the file.
     fn span(&self) -> Span {
         let end = Span {
             start: self.end,
@@ -4808,7 +4907,7 @@ impl Parser<'_> {
         span
     }
 
-    /// От `start` до конца последнего прочитанного токена.
+    /// From `start` to the end of the last token read.
     fn span_from(&self, start: usize) -> Span {
         let end = self.tokens[self.pos - 1].span.end;
         Span { start, end }
@@ -4828,16 +4927,16 @@ impl Parser<'_> {
     fn enter(&mut self) -> Parsed<()> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            return fail(self.span(), "слишком глубокая вложенность");
+            return fail(self.span(), "code nested too deep");
         }
         Ok(())
     }
 
     fn found(&self) -> String {
         match self.peek() {
-            None => "конец кода".to_string(),
-            Some(TokenKind::Newline) => "конец строки".to_string(),
-            Some(TokenKind::Str { .. }) => "строка".to_string(),
+            None => "end of code".to_string(),
+            Some(TokenKind::Newline) => "end of line".to_string(),
+            Some(TokenKind::Str { .. }) => "string".to_string(),
             Some(_) => format!("`{}`", self.text(self.span())),
         }
     }
@@ -4845,7 +4944,7 @@ impl Parser<'_> {
     fn unexpected<T>(&self) -> Parsed<T> {
         self.no_word_after_value()?;
         if self.at_op(Op::Question) {
-            let message = "`?` ставь в той же строке, что и условие: `a ? b : c`";
+            let message = "put `?` on the same line as the condition: `a ? b : c`";
             return fail(self.span(), message);
         }
         // `x?1:2`
@@ -4855,19 +4954,19 @@ impl Parser<'_> {
         {
             return self.name_with_question(self.pos - 1);
         }
-        fail(self.span(), format!("не ждали здесь: {}", self.found()))
+        fail(self.span(), format!("unexpected {}", self.found()))
     }
 
     fn expected<T>(&self, what: &str) -> Parsed<T> {
         self.no_word_after_value()?;
         fail(
             self.span(),
-            format!("нужно: {what}, а здесь {}", self.found()),
+            format!("expected {what}, found {}", self.found()),
         )
     }
 
     fn unsupported<T>(&self, what: &str) -> Parsed<T> {
-        fail(self.span(), format!("пока не умею {what}"))
+        fail(self.span(), format!("not supported yet: {what}"))
     }
 }
 
@@ -4878,7 +4977,7 @@ fn fail<T>(span: Span, message: impl Into<String>) -> Parsed<T> {
     }))
 }
 
-/// Готовая цепочка. `safe` говорит, есть ли в ней `?.`.
+/// A finished chain. `safe` says whether it has `?.`.
 fn chained(expr: Expr, safe: bool) -> Expr {
     if !safe {
         return expr;
@@ -4888,7 +4987,7 @@ fn chained(expr: Expr, safe: bool) -> Expr {
     Expr { kind, span }
 }
 
-/// `5` или `-5`.
+/// `5` or `-5`.
 fn is_int(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Int(_) => true,
@@ -4897,35 +4996,35 @@ fn is_int(expr: &Expr) -> bool {
     }
 }
 
-/// Имя с `!` это уже вызов, поэтому назвать так переменную или параметр нельзя.
+/// A name with `!` is already a call, so a variable or a parameter cannot be called that.
 fn no_bang(name: &str, span: Span, owner: &str) -> Parsed<()> {
     if name.ends_with('!') {
-        return fail(span, format!("у {owner} в имени не бывает `!`"));
+        return fail(span, format!("{owner} name cannot have `!`"));
     }
     Ok(())
 }
 
-/// Есть ли прямо в этом теле функция с таким именем.
+/// Whether there is a function with this name directly in this body.
 fn has_def(body: &[Expr], name: &str) -> bool {
     body.iter()
         .any(|e| matches!(&e.kind, ExprKind::Def(def) if def.name == name))
 }
 
-/// Где объявлена функция.
+/// Where a function is declared.
 struct FunctionPlace<'a> {
     file: usize,
-    /// Модули вокруг, снаружи внутрь.
+    /// Modules around, from outer to inner.
     modules: Vec<&'a str>,
 }
 
 impl FunctionPlace<'_> {
-    /// Видна ли она без имени модуля в коде внутри этих модулей.
+    /// Whether it is visible without the module name in code inside these modules.
     fn is_visible_in(&self, modules: &[String]) -> bool {
         self.modules.len() <= modules.len() && self.modules.iter().zip(modules).all(|(a, b)| a == b)
     }
 }
 
-/// Все функции файлов и модулей по имени.
+/// All functions of files and modules by name.
 fn functions_by_name(trees: &[Tree]) -> HashMap<&str, Vec<FunctionPlace<'_>>> {
     let mut functions: HashMap<&str, Vec<FunctionPlace>> = HashMap::new();
     for (file, tree) in trees.iter().enumerate() {
@@ -4951,8 +5050,8 @@ fn functions_by_name(trees: &[Tree]) -> HashMap<&str, Vec<FunctionPlace<'_>>> {
     functions
 }
 
-/// Все классы программы по последнему имени. Какой из одноимённых нужен, знает только перевод
-/// в IR.
+/// All classes of the program by the last name. Only the translation to IR knows which of those
+/// with the same name is needed.
 fn classes_by_name(trees: &[Tree]) -> HashMap<&str, Vec<&Class>> {
     let mut classes: HashMap<&str, Vec<&Class>> = HashMap::new();
     let mut bodies: Vec<&[Expr]> = trees.iter().map(|tree| &*tree.body).collect();
@@ -4971,8 +5070,9 @@ fn classes_by_name(trees: &[Tree]) -> HashMap<&str, Vec<&Class>> {
     classes
 }
 
-/// Может ли такое поле или метод быть у предка. `private` наследнику не видно. Если решили
-/// неправильно, о неизвестном имени скажет перевод в IR, как и о наследовании по кругу.
+/// Whether an ancestor can have such a field or method. A subclass does not see `private`. If
+/// the answer is wrong, the translation to IR reports the unknown name, and circular inheritance
+/// too.
 fn is_inherited(classes: &HashMap<&str, Vec<&Class>>, read: &GoneRead) -> bool {
     let mut seen = HashSet::new();
     let mut next: Vec<&str> = read.parent.as_deref().into_iter().collect();
@@ -4996,7 +5096,7 @@ fn is_inherited(classes: &HashMap<&str, Vec<&Class>>, read: &GoneRead) -> bool {
     false
 }
 
-/// Может ли после этого стоять блок. О `super` без скобок скажет `with_block`.
+/// Whether a block can come after this. `with_block` reports `super` without parentheses.
 fn takes_block(callee: &ExprKind) -> bool {
     matches!(
         callee,
@@ -5012,7 +5112,7 @@ fn mark(word: &str) -> Option<Mark> {
     }
 }
 
-/// Знаки, которые не похожи на оператор после `def`.
+/// Signs that do not look like an operator after `def`.
 fn is_punctuation(op: Op) -> bool {
     matches!(
         op,
@@ -5045,7 +5145,7 @@ fn is_comparison(op: Op) -> bool {
     )
 }
 
-/// Сила оператора, больше значит сильнее.
+/// The strength of an operator, more means stronger.
 fn binary_power(op: Op) -> Option<u8> {
     Some(match op {
         Op::OrOr => 0,
@@ -5099,13 +5199,13 @@ fn starts_expression(kind: &TokenKind) -> bool {
     }
 }
 
-/// Может ли с этого токена начаться аргумент вызова без скобок.
+/// Whether an argument of a call without parentheses can start with this token.
 fn starts_argument(kind: &TokenKind) -> bool {
-    // `foo - 1` это вычитание, `foo if x` условие, `foo { }` блок.
+    // `foo - 1` is a subtraction, `foo if x` is a condition, `foo { }` is a block.
     let other = matches!(
         kind,
         TokenKind::Op(Op::Minus | Op::LBrace) | TokenKind::Keyword(Keyword::If)
     );
-    // `&double` это лямбда вместо блока, её читает `arg`.
+    // `&double` is a lambda in place of a block, `arg` reads it.
     starts_expression(kind) && !other || *kind == TokenKind::Op(Op::Amp)
 }

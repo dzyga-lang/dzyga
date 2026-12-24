@@ -1,4 +1,4 @@
-//! Ветки `in`. Каждая становится проверками слева направо: не подошло, переходим к следующей.
+//! `in` branches. Each becomes checks from left to right: no match, go to the next one.
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{
@@ -10,12 +10,12 @@ use super::scopes::{Missing, Named};
 use super::{Builder, Hint, LocalKind, Place};
 use crate::{BlockId, ClassId, End, InstrKind, VarId, Written};
 
-/// Значение, которое сверяют, и что известно из его типа.
+/// The value being checked and what is known from its type.
 type Checked = (VarId, Hint);
 
 impl Builder<'_> {
-    /// `value` нет у веток прямо в `def`: они сверяют его параметры. `result` это переменная
-    /// для значения, если оно нужно.
+    /// Branches right in a `def` have no `value`: they check its parameters. `result` is the
+    /// variable for the value, if it is needed.
     pub fn case(
         &mut self,
         value: Option<&Expr>,
@@ -33,7 +33,7 @@ impl Builder<'_> {
             }
             None => {
                 let Place::Def(def) = self.place else {
-                    unreachable!("без значения ветки бывают только в `def`");
+                    unreachable!("branches without a value are only allowed in `def`");
                 };
                 (self.params_now(span), Some(def.name.as_str().into()), span)
             }
@@ -60,7 +60,7 @@ impl Builder<'_> {
         self.f.current = after;
     }
 
-    /// Значения параметров `def` до первой ветки. Берём по номеру: `_` бывает несколько раз.
+    /// Values of the `def` parameters before the first branch. Taken by number: `_` may repeat.
     fn params_now(&mut self, span: Span) -> Vec<Checked> {
         let first = usize::from(self.object);
         let params = self.def.iter().flat_map(|def| &def.params);
@@ -68,7 +68,7 @@ impl Builder<'_> {
         let mut values = Vec::new();
         for i in first..first + count {
             let LocalKind::Var { id, cell, hint } = self.f.locals[i].kind.clone() else {
-                unreachable!("блок среди параметров последний");
+                unreachable!("the block is the last parameter");
             };
             let read = self.read(0, id, cell, span);
             values.push((self.emit(read, span), hint));
@@ -76,7 +76,8 @@ impl Builder<'_> {
         values
     }
 
-    /// Что известно о типе значения: он написан у переменной, параметра или своего поля.
+    /// What is known about the type of the value: it is written for a variable, a parameter or an
+    /// own field.
     pub fn known(&mut self, value: &Expr) -> Hint {
         if let Some(value) = self.inside_dbg(value) {
             return self.known(value);
@@ -93,14 +94,15 @@ impl Builder<'_> {
         }
     }
 
-    /// Идём дальше, если условие верно, иначе к следующей ветке.
+    /// We go on if the condition is true, otherwise to the next branch.
     pub fn check(&mut self, condition: VarId, next: BlockId) {
         let yes = self.block();
         self.branch(condition, yes, next);
         self.f.current = yes;
     }
 
-    /// Сверяет значение с образцом. Имена создаём и после ошибки, чтобы не ругаться на них ниже.
+    /// Checks a value against a pattern. Names are created after an error too, so that they are not
+    /// reported below.
     fn pattern(&mut self, pattern: &Pattern, checked: &Checked, next: BlockId) {
         let span = pattern.span;
         let (value, hint) = checked;
@@ -127,10 +129,12 @@ impl Builder<'_> {
                 let inside = self.emit(InstrKind::InRange { value, range }, span);
                 self.check(inside, next);
             }
-            // Подошёл один: остальные не проверяем.
+            // One matched: the others are not checked.
             PatternKind::Either(patterns) => {
                 let found = self.block();
-                let (last, before) = patterns.split_last().expect("образцов два или больше");
+                let (last, before) = patterns
+                    .split_last()
+                    .expect("there are two or more patterns");
                 for pattern in before {
                     let other = self.block();
                     self.pattern(pattern, checked, other);
@@ -177,7 +181,7 @@ impl Builder<'_> {
                 }
                 for field in fields {
                     let hint = class.and_then(|class| self.branch_field(class, field));
-                    // Как `point.x`: через геттер, если он есть.
+                    // Like `point.x`: through the getter, if there is one.
                     let read = InstrKind::Method {
                         receiver: value,
                         name: field.name.as_str().into(),
@@ -203,13 +207,13 @@ impl Builder<'_> {
         }
     }
 
-    /// Новая переменная ветки. Структуру она получает копией.
+    /// A new variable of the branch. It gets a struct as a copy.
     fn branch_name(&mut self, name: &str, value: VarId, span: Span) {
-        self.check_name(name, span, "переменную");
+        self.check_name(name, span, "the variable");
         self.declare(name, Hint::default(), InstrKind::Copy(value), span);
     }
 
-    /// То, что названо в ветке. `what` это что там должно быть.
+    /// What is named in the branch. `what` is what must be there.
     fn branch_type(&mut self, path: &TypePath, what: &str) -> Option<Named> {
         let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
         let is_error = match self.cx.find_path(self.scope, &names) {
@@ -217,27 +221,33 @@ impl Builder<'_> {
             _ => names == ["Error"],
         };
         if is_error {
-            self.unsupported(path.span, "проверять ошибку в ветке `in`");
+            self.unsupported(path.span, "checking an error in an `in` branch");
             return None;
         }
         self.named_type(path, what)
     }
 
-    /// Класс, структура или `error` с этим именем. `what` это что должно быть на этом месте.
+    /// The class, struct or `error` with this name. `what` is what must be in this place.
     pub fn named_type(&mut self, path: &TypePath, what: &str) -> Option<Named> {
         let name = path.path.join("::");
         let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
         let message = if BUILTIN_TYPES.contains(&name.as_str()) {
-            format!("`{name}` это встроенный тип, а здесь нужно имя {what}")
+            format!("`{name}` is a built-in type, but a valid {what} name is needed here")
         } else {
             match self.cx.find_path(self.scope, &names) {
                 Ok(found @ Named::Class(_)) => return Some(found),
-                Ok(Named::Enum(_)) => format!("`{name}` это `enum`, а здесь нужно имя {what}"),
-                Ok(Named::Module(_)) => format!("`{name}` это модуль, а здесь нужно имя {what}"),
-                Ok(Named::Const(_)) => {
-                    format!("`{name}` это константа, а здесь нужно имя {what}")
+                Ok(Named::Enum(_)) => {
+                    format!("`{name}` is an `enum`, but a valid {what} name is needed here")
                 }
-                Err(Missing::Error(_)) if names.len() == 1 => format!("{what} `{name}` нет"),
+                Ok(Named::Module(_)) => {
+                    format!("`{name}` is a module, but a valid {what} name is needed here")
+                }
+                Ok(Named::Const(_)) => {
+                    format!("`{name}` is a constant, but a valid {what} name is needed here")
+                }
+                Err(Missing::Error(_)) if names.len() == 1 => {
+                    format!("there is no {what} `{name}`")
+                }
                 Err(Missing::Error(message)) => message,
                 Err(Missing::Told | Missing::Parent(_)) => return None,
             }
@@ -247,14 +257,14 @@ impl Builder<'_> {
     }
 
     fn branch_class(&mut self, path: &TypePath) -> Option<ClassId> {
-        let Some(Named::Class(id)) = self.branch_type(path, "класса") else {
+        let Some(Named::Class(id)) = self.branch_type(path, "class") else {
             return None;
         };
         if self.cx.classes[id].kind == ClassKind::Struct {
             let name = path.path.join("::");
             let message = format!(
-                "`{name}` это структура, а здесь нужно имя класса. Поля структуры разбирают \
-                 так: `in {name}(поле: ...)`"
+                "`{name}` is a struct, but a valid class name is needed here. Unpack fields of a \
+                 struct like this: `in {name}(field: ...)`"
             );
             self.cx.error(path.span, message);
             return None;
@@ -263,17 +273,17 @@ impl Builder<'_> {
     }
 
     fn branch_struct(&mut self, path: &TypePath) -> Option<ClassId> {
-        let Some(Named::Class(id)) = self.branch_type(path, "структуры") else {
+        let Some(Named::Class(id)) = self.branch_type(path, "struct") else {
             return None;
         };
         if self.cx.classes[id].kind == ClassKind::Class {
             let name = path.path.join("::");
-            let last = path.path.last().expect("в пути есть хотя бы одно имя");
+            let last = path.path.last().expect("a path has at least one name");
             let short = last.chars().next().map(|c| c.to_lowercase().to_string());
             let short = short.unwrap_or_default();
             let message = format!(
-                "`{name}` это класс, а поля в ветке разбирают только у структуры. \
-                 Пиши `in {short} : {name}`"
+                "`{name}` is a class, but only a struct has its fields unpacked in a branch. \
+                 Write `in {short} : {name}`"
             );
             self.cx.error(path.span, message);
             return None;
@@ -281,7 +291,7 @@ impl Builder<'_> {
         Some(id)
     }
 
-    /// Проверяет, что это поле здесь видно. Результат это то, что известно из его типа.
+    /// Checks that this field is visible here. The result is what is known from its type.
     fn branch_field(&mut self, class: ClassId, field: &FieldPattern) -> Option<Hint> {
         match self.cx.classes[class].readable(&field.name, self.class) {
             Ok(hint) => Some(hint),

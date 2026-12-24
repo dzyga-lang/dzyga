@@ -34,10 +34,10 @@ fn prints_help_without_arguments() {
 
 #[test]
 fn rejects_unknown_arguments() {
-    let out = dzyga(&["нет-такой"]);
+    let out = dzyga(&["no-such"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert!(String::from_utf8(out.stderr).unwrap().contains("нет-такой"));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("no-such"));
 }
 
 #[test]
@@ -45,26 +45,74 @@ fn help_names_watch() {
     let out = dzyga(&["--help"]);
     let help = String::from_utf8(out.stdout).unwrap();
     assert!(
-        help.contains("dzyga run [--watch] ФАЙЛ.dzg [АРГУМЕНТЫ]"),
+        help.contains("dzyga run [--watch] FILE.dzg [ARGS]"),
         "{help}"
     );
     let mut lines = help.lines().map(str::trim);
     let option = lines.find(|line| line.starts_with("--watch"));
-    assert!(option.unwrap().contains("после каждой правки"), "{help}");
+    assert!(option.unwrap().contains("after every change"), "{help}");
+}
+
+// Language of messages
+
+/// Every letter in the text of the command is Latin.
+#[track_caller]
+fn check_latin(text: &str) {
+    let mut letters = text.chars().filter(|c| c.is_alphabetic()).peekable();
+    assert!(letters.peek().is_some(), "no letters: {text:?}");
+    assert!(letters.all(|c| c.is_ascii()), "{text}");
+}
+
+/// Runs a program from the file `a.dzg` in its own directory. The path in messages is only the file
+/// name.
+fn run_by_name(name: &str, source: &str) -> (Option<i32>, String, String) {
+    let folder = save_project(name, &[("a.dzg", source.as_bytes())]);
+    dzyga_in(&folder, &["run", "a.dzg"])
+}
+
+#[test]
+fn help_is_in_english() {
+    let out = dzyga(&["--help"]);
+    assert!(out.status.success());
+    check_latin(&String::from_utf8(out.stdout).unwrap());
+}
+
+#[test]
+fn errors_before_the_start_are_in_english() {
+    for (name, source, place) in [
+        ("latin_syntax", "x = 5 +", "a.dzg:1:8: "),
+        ("latin_function", "missing(1)", "a.dzg:1:1: "),
+    ] {
+        let (code, stdout, stderr) = run_by_name(name, source);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{name}");
+        assert!(stderr.starts_with(place), "{stderr}");
+        check_latin(&stderr);
+    }
+}
+
+#[test]
+fn text_of_the_program_is_kept() {
+    let source = "panic \"τέλος\"";
+    let (code, stdout, stderr) = run_by_name("latin_panic", source);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.contains("panic: τέλος\n"), "{stderr}");
+    assert!(stderr.contains(&format!("\n{source}\n")), "{stderr}");
+    let own = stderr.replacen(&format!("\n{source}\n"), "\n", 1);
+    check_latin(&own.replacen("τέλος", "", 1));
 }
 
 // dzyga run
 
-/// Опции стоят до имени файла.
+/// Options go before the file name.
 #[test]
 fn wrong_options_of_run() {
     for (args, problem) in [
-        (&["run"][..], "не указан файл"),
-        (&["run", "--watch"], "не указан файл"),
-        (&["run", "--wach", "a.dzg"], "не понимаю `--wach`"),
+        (&["run"][..], "no file given"),
+        (&["run", "--watch"], "no file given"),
+        (&["run", "--wach", "a.dzg"], "unknown option `--wach`"),
         (
             &["run", "--watch", "--fast", "a.dzg"],
-            "не понимаю `--fast`",
+            "unknown option `--fast`",
         ),
     ] {
         let out = dzyga(args);
@@ -75,7 +123,7 @@ fn wrong_options_of_run() {
             stderr.starts_with(&format!("dzyga: {problem}\n")),
             "{stderr}"
         );
-        assert!(stderr.contains("Использование: dzyga run"), "{stderr}");
+        assert!(stderr.contains("Usage: dzyga run"), "{stderr}");
     }
 }
 
@@ -93,19 +141,19 @@ fn file_that_starts_with_a_dash() {
     assert_eq!(dzyga_in(&folder, &["run", "./-a.dzg"]), done);
 }
 
-/// Временный файл `имя.dzg` с этой программой.
+/// A temporary file `name.dzg` with this program.
 fn save(name: &str, source: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.dzg"));
     fs::write(&path, source).unwrap();
     path
 }
 
-/// Запускает программу из временного файла `имя.dzg`.
+/// Runs a program from a temporary file `name.dzg`.
 fn run_source(name: &str, source: &str) -> (Option<i32>, String, String) {
     run_with_args(name, source, &[])
 }
 
-/// То же с аргументами программы.
+/// The same with program arguments.
 fn run_with_args(name: &str, source: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let path = save(name, source);
     let out = dzyga(&[&["run", path.to_str().unwrap()], args].concat());
@@ -141,12 +189,15 @@ fn runs_examples() {
         let out = dzyga(&["run", program.to_str().unwrap()]);
         let expected = fs::read(examples.join(format!("{name}.out"))).unwrap();
         assert_eq!(out.status.code(), Some(0), "{name}");
-        assert!(out.stdout == expected, "{name}: вывод не совпал с .out");
+        assert!(
+            out.stdout == expected,
+            "{name}: the output differs from .out"
+        );
         assert!(out.stderr.is_empty(), "{name}");
     }
 }
 
-/// Команда из `examples/README.md`.
+/// The command from `examples/README.md`.
 #[test]
 fn runs_script_example() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -159,7 +210,7 @@ fn runs_script_example() {
         .unwrap();
     let expected = fs::read(examples.join("script.out")).unwrap();
     assert_eq!(out.status.code(), Some(3));
-    assert!(out.stdout == expected, "вывод не совпал с .out");
+    assert!(out.stdout == expected, "the output differs from .out");
     assert!(out.stderr.is_empty());
 }
 
@@ -167,7 +218,7 @@ fn runs_script_example() {
 fn runs_empty_file() {
     let nothing = (Some(0), String::new(), String::new());
     assert_eq!(run_source("empty", ""), nothing);
-    assert_eq!(run_source("comment", "# пусто\n"), nothing);
+    assert_eq!(run_source("comment", "# empty\n"), nothing);
 }
 
 #[test]
@@ -177,14 +228,14 @@ fn run_needs_exactly_one_file() {
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("dzyga run [--watch] ФАЙЛ.dzg [АРГУМЕНТЫ]"),
+        stderr.contains("dzyga run [--watch] FILE.dzg [ARGS]"),
         "{stderr}"
     );
 }
 
 #[test]
 fn second_file_is_an_argument() {
-    let other = save("second_file", "puts \"второй\"");
+    let other = save("second_file", "puts \"second\"");
     let other = other.to_str().unwrap();
     let (code, stdout, stderr) = run_with_args("first_file", "puts ARGS", &[other]);
     assert_eq!((code, stderr.as_str()), (Some(0), ""));
@@ -223,14 +274,17 @@ fn argument_that_is_not_utf8() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(stderr.contains("номер 2 не в UTF-8"), "{stderr}");
+    assert!(
+        stderr.contains("program argument number 2 is not UTF-8"),
+        "{stderr}"
+    );
 }
 
 #[test]
 fn question_is_seen_before_the_answer() {
     let path = save(
         "question",
-        "puts \"Имя?\"\nname = gets\nputs \"Привет, #{name}\"",
+        "puts \"Name?\"\nname = gets\nputs \"Hello, #{name}\"",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .arg("run")
@@ -242,7 +296,7 @@ fn question_is_seen_before_the_answer() {
     let mut child = Running(child);
     let mut stdin = child.0.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
-    // Читает другой поток: если вопроса нет, чтение само не закончится.
+    // Another thread reads: if there is no question, the reading will not end by itself.
     let (send, seen) = mpsc::channel();
     thread::spawn(move || {
         let mut line = String::new();
@@ -252,11 +306,11 @@ fn question_is_seen_before_the_answer() {
         stdout.read_to_string(&mut rest).unwrap();
         send.send(rest).unwrap();
     });
-    let question = seen.recv_timeout(LIMIT).expect("вопроса не видно");
-    assert_eq!(question, "Имя?\n");
-    stdin.write_all("Аня\n".as_bytes()).unwrap();
-    let answer = seen.recv_timeout(LIMIT).expect("программа не закончилась");
-    assert_eq!(answer, "Привет, Аня\n");
+    let question = seen.recv_timeout(LIMIT).expect("the question is not seen");
+    assert_eq!(question, "Name?\n");
+    stdin.write_all("Anya\n".as_bytes()).unwrap();
+    let answer = seen.recv_timeout(LIMIT).expect("the program did not end");
+    assert_eq!(answer, "Hello, Anya\n");
 }
 
 #[cfg(unix)]
@@ -273,7 +327,7 @@ fn folder_instead_of_input() {
     assert_eq!(out.stdout, b"1\n");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains(":2:6: panic: не получилось прочитать ввод: это папка"),
+        stderr.contains(":2:6: panic: could not read the input: it is a directory"),
         "{stderr}"
     );
 }
@@ -303,19 +357,19 @@ fn dbg_keeps_the_order_in_one_file() {
     assert_eq!(fs::read_to_string(both).unwrap(), expected);
 }
 
-/// В потоке ошибок только сам `panic`.
+/// The error stream has only the `panic` itself.
 #[test]
 fn dbg_with_a_panic_prints_nothing() {
     let (code, stdout, stderr) = run_source("dbg_panic", "dbg(1 / 0)");
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(
-        stderr.contains(":1:5: panic: деление на ноль\ndbg(1 / 0)\n"),
+        stderr.contains(":1:5: panic: division by zero\ndbg(1 / 0)\n"),
         "{stderr}"
     );
     assert_eq!(stderr.lines().count(), 3, "{stderr}");
 }
 
-/// Как `dzyga run a.dzg | head -1`: сообщение об ошибке, а не паника Rust.
+/// Like `dzyga run a.dzg | head -1`: an error message, not a Rust panic.
 #[test]
 fn closed_output_is_an_error_not_a_crash() {
     let path = save(
@@ -339,7 +393,7 @@ fn closed_output_is_an_error_not_a_crash() {
     let mut stderr = String::new();
     let mut from = child.0.stderr.take().unwrap();
     from.read_to_string(&mut stderr).unwrap();
-    assert!(stderr.contains("не получилось записать вывод"), "{stderr}");
+    assert!(stderr.contains("could not write the output"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert_eq!(child.0.wait().unwrap().code(), Some(1));
 }
@@ -349,15 +403,12 @@ fn reports_missing_file() {
     let out = dzyga(&["run", "missing.dzg"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(
-        stderr.contains("`missing.dzg`: такого файла нет"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("`missing.dzg`: no such file"), "{stderr}");
 }
 
 #[test]
 fn error_in_the_last_line_stops_everything() {
-    // Ошибка в тексте, в разборе и в именах.
+    // An error in the text, in parsing and in names.
     for (name, last, place) in [
         ("text_error", "x = 'a'", ":2:5: "),
         ("parse_error", "puts 1 +", ":2:9: "),
@@ -377,7 +428,7 @@ fn warning_does_not_stop_the_program() {
     assert_eq!(code, Some(0));
     assert_eq!(stdout, "1\n2\n10\n");
     assert!(
-        stderr.contains(":2:1: предупреждение: `n` уже есть"),
+        stderr.contains(":2:1: warning: `n` already exists"),
         "{stderr}"
     );
 }
@@ -397,7 +448,7 @@ end";
     let (code, stdout, stderr) = run_source("next_stage", source);
     assert_eq!(code, Some(1));
     assert_eq!(stdout, "");
-    assert!(stderr.contains(":8:12: пока не умею"), "{stderr}");
+    assert!(stderr.contains(":8:12: not supported yet"), "{stderr}");
     assert!(stderr.ends_with("\n           ^^^^^^^^\n"), "{stderr}");
 }
 
@@ -441,7 +492,7 @@ fn exit_and_panic() {
     }
 }
 
-/// Вывод больше буфера дописывается до завершения.
+/// Output bigger than the buffer is written before the exit.
 #[test]
 fn exit_keeps_long_output() {
     let source = "for n in 1..50_000\n  puts n\nend\nexit 3";
@@ -466,7 +517,7 @@ fn runs_try_before_a_call() {
 
 const FIND: &str = "error NotFound
   id : Int
-  message : String = \"нет пользователя #{id}\"
+  message : String = \"no user #{id}\"
 end
 def find(id : Int) : String raises NotFound
   raise NotFound.new(id: id) if id > 2
@@ -476,7 +527,7 @@ end
 
 #[test]
 fn uncaught_error_keeps_output_and_shows_place() {
-    let text = ":6:3: NotFound: нет пользователя 7\n  raise NotFound.new(id: id) if id > 2\n  ^^^";
+    let text = ":6:3: NotFound: no user 7\n  raise NotFound.new(id: id) if id > 2\n  ^^^";
     for (name, last) in [
         ("uncaught", "puts try find(7)"),
         ("uncaught_block", "try [7].each { |id| try find(id) }"),
@@ -519,7 +570,7 @@ fn panic_keeps_output_and_shows_place() {
     let (code, stdout, stderr) = run_source("panic", "puts \"a\"\nputs 1 / 0");
     assert_eq!(code, Some(1));
     assert_eq!(stdout, "a\n");
-    assert!(stderr.contains(":2:6: panic: деление на ноль"), "{stderr}");
+    assert!(stderr.contains(":2:6: panic: division by zero"), "{stderr}");
 }
 
 #[test]
@@ -528,23 +579,23 @@ fn finally_runs_before_the_program_stops() {
         (
             "finally_error",
             "raise NotFound.new(id: 7)",
-            ":10:3: NotFound: нет пользователя 7\n  raise NotFound",
+            ":10:3: NotFound: no user 7\n  raise NotFound",
         ),
         (
             "finally_panic",
             "1 / 0",
-            ":10:3: panic: деление на ноль\n  1 / 0",
+            ":10:3: panic: division by zero\n  1 / 0",
         ),
     ] {
-        let source = format!("{FIND}begin\n  {code}\nfinally\n  puts \"закрыли\"\nend\nputs 1");
+        let source = format!("{FIND}begin\n  {code}\nfinally\n  puts \"closed\"\nend\nputs 1");
         let (code, stdout, stderr) = run_source(name, &source);
         assert_eq!(code, Some(1), "{name}");
-        assert_eq!(stdout, "закрыли\n", "{name}");
+        assert_eq!(stdout, "closed\n", "{name}");
         assert!(stderr.contains(place), "{stderr}");
     }
 }
 
-/// Каждый проход уходит из `begin` по-своему.
+/// Each pass leaves `begin` in its own way.
 #[test]
 fn many_finally_in_a_loop() {
     let source = format!(
@@ -580,7 +631,7 @@ f(Counter.new)";
     let (code, stdout, stderr) = run_source("finally_recursion", source);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(
-        stderr.contains(":5:3: panic: слишком глубокая рекурсия"),
+        stderr.contains(":5:3: panic: recursion is too deep"),
         "{stderr}"
     );
 }
@@ -590,7 +641,7 @@ fn endless_recursion_is_a_panic() {
     let (code, _, stderr) = run_source("recursion", "def f\n  f\nend\nf");
     assert_eq!(code, Some(1));
     assert!(
-        stderr.contains(":2:3: panic: слишком глубокая рекурсия"),
+        stderr.contains(":2:3: panic: recursion is too deep"),
         "{stderr}"
     );
 }
@@ -600,10 +651,7 @@ fn endless_recursion_through_blocks_is_a_panic() {
     let source = "def f\n  [1].each { |n| f }\nend\nf";
     let (code, _, stderr) = run_source("block_recursion", source);
     assert_eq!(code, Some(1));
-    assert!(
-        stderr.contains("panic: слишком глубокая рекурсия"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("panic: recursion is too deep"), "{stderr}");
 }
 
 #[test]
@@ -612,7 +660,7 @@ fn endless_recursion_through_a_lambda_is_a_panic() {
     let (code, _, stderr) = run_source("lambda_recursion", source);
     assert_eq!(code, Some(1));
     assert!(
-        stderr.contains(":2:12: panic: слишком глубокая рекурсия"),
+        stderr.contains(":2:12: panic: recursion is too deep"),
         "{stderr}"
     );
 }
@@ -631,7 +679,7 @@ puts node.depth";
     let (code, stdout, stderr) = run_source("lazy_recursion", source);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(
-        stderr.contains(":3:23: panic: слишком глубокая рекурсия"),
+        stderr.contains(":3:23: panic: recursion is too deep"),
         "{stderr}"
     );
 }
@@ -645,9 +693,9 @@ f = ->() { 0 }
 for _ in 1..1_000_000
   f = wrap(f)
 end
-puts \"конец\"";
+puts \"end\"";
     let (code, stdout, _) = run_source("lambda_chain", source);
-    assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
+    assert_eq!((code, stdout.as_str()), (Some(0), "end\n"));
 }
 
 #[test]
@@ -659,16 +707,16 @@ node = Node.new(prev: nil)
 for _ in 1..1_000_000
   node = Node.new(prev: node)
 end
-puts \"конец\"";
+puts \"end\"";
     let (code, stdout, _) = run_source("object_chain", source);
-    assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
+    assert_eq!((code, stdout.as_str()), (Some(0), "end\n"));
 }
 
 #[test]
 fn deeply_nested_array_does_not_crash() {
-    let source = "a = [1]\nfor _ in 1..1_000_000\n  a = [a]\nend\nputs \"конец\"";
+    let source = "a = [1]\nfor _ in 1..1_000_000\n  a = [a]\nend\nputs \"end\"";
     let (code, stdout, _) = run_source("nested", source);
-    assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
+    assert_eq!((code, stdout.as_str()), (Some(0), "end\n"));
 }
 
 #[test]
@@ -691,9 +739,9 @@ list : List = :empty
 for _ in 1..1_000_000
   list = List.more(list)
 end
-puts \"конец\"";
+puts \"end\"";
     let (code, stdout, _) = run_source("variant_chain", source);
-    assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
+    assert_eq!((code, stdout.as_str()), (Some(0), "end\n"));
 }
 
 #[test]
@@ -701,7 +749,7 @@ fn failed_assert_stops_the_program() {
     let source = "puts \"a\"\nassert 1 == 2\nputs \"b\"";
     let (code, stdout, stderr) = run_source("failed_assert", source);
     assert_eq!((code, stdout.as_str()), (Some(1), "a\n"));
-    assert!(stderr.contains(":2:8: assert не прошёл\n"), "{stderr}");
+    assert!(stderr.contains(":2:8: assert failed\n"), "{stderr}");
     assert!(
         stderr.ends_with("\nassert 1 == 2\n       ^^^^^^\n"),
         "{stderr}"
@@ -714,8 +762,7 @@ fn failed_assert_raises_stops_the_program() {
     let (code, stdout, stderr) = run_source("failed_assert_raises", source);
     assert_eq!((code, stdout.as_str()), (Some(1), "a\n"));
     assert!(
-        stderr
-            .contains(":4:1: assert_raises не прошёл\n  ждали:    A\n  получили: ошибки не было\n"),
+        stderr.contains(":4:1: assert_raises failed\n  expected: A\n  got:      no error\n"),
         "{stderr}"
     );
     assert!(
@@ -729,8 +776,7 @@ fn exit_in_to_s_does_not_hide_a_failed_assert() {
     let source = "class A\n  def to_s : String\n    exit 0\n  end\nend\nassert A.new == A.new";
     let (code, _, stderr) = run_source("assert_and_exit", source);
     assert_eq!(code, Some(1));
-    for part in ["assert не прошёл", "значения показать не получилось"]
-    {
+    for part in ["assert failed", "could not show the values"] {
         assert!(stderr.contains(part), "{stderr}");
     }
 }
@@ -747,20 +793,23 @@ fn run_checks_tests() {
     let source = "puts \"a\"\ntest \"b\" do\n  assert addd(2, 3) == 5\nend";
     let (code, stdout, stderr) = run_source("typo_in_a_test", source);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
-    assert!(stderr.contains(":3:10: функции `addd` нет"), "{stderr}");
+    assert!(
+        stderr.contains(":3:10: there is no function `addd`"),
+        "{stderr}"
+    );
 }
 
 #[test]
 fn run_skips_the_tests_of_the_example() {
     let out = dzyga_in_repo(&["run", "examples/tests.dzg"]);
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "комиссия 2\n");
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "fee 2\n");
     assert!(out.stderr.is_empty());
 }
 
-// Проект
+// Project
 
-/// Запускает команду из этой папки.
+/// Runs the command from this directory.
 fn dzyga_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .args(args)
@@ -774,7 +823,7 @@ fn dzyga_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 
 #[test]
 fn good_spinfile() {
-    for (i, spinfile) in ["# Магазин\ndzyga \"0.1\"\n", "", "# пусто"]
+    for (i, spinfile) in ["# Shop\ndzyga \"0.1\"\n", "", "# empty"]
         .iter()
         .enumerate()
     {
@@ -784,7 +833,7 @@ fn good_spinfile() {
         let (code, stdout, stderr) = dzyga_in(&folder, &["run", "main.dzg"]);
         assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
         assert_eq!(stderr, "main.dzg:4:1: 1 + 1 = 2\n");
-        // `Spinfile` стоит на линейке раньше, но места в отчёте от этого не меняются.
+        // `Spinfile` comes earlier among the sources, but places in the report do not change.
         let (code, stdout, stderr) = dzyga_in(&folder, &["test", "main.dzg"]);
         assert_eq!((code, stderr.as_str()), (Some(1), ""));
         assert!(
@@ -798,7 +847,7 @@ fn good_spinfile() {
 fn error_in_spinfile() {
     let main = b"puts 1\ntest \"a\" do\nend";
     let files: [(&str, &[u8]); 2] = [
-        ("shop/Spinfile", b"# \xD0\x9C\ndzyga \"0.2\"\n"),
+        ("shop/Spinfile", b"# \xC3\xA9\ndzyga \"0.2\"\n"),
         ("shop/bin/main.dzg", main),
     ];
     let folder = save_project("error_in_spinfile", &files);
@@ -845,28 +894,28 @@ fn spinfile_that_cannot_be_read() {
     );
     let spinfile = folder.join("Spinfile");
     fs::set_permissions(&spinfile, fs::Permissions::from_mode(0o000)).unwrap();
-    // Для root закрытых файлов нет.
+    // For root there are no closed files.
     if fs::read(&spinfile).is_ok() {
         return;
     }
     let (code, stdout, stderr) = dzyga_in(&folder, &["run", "main.dzg"]);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
-    assert!(stderr.contains("`Spinfile`: нет доступа"), "{stderr}");
+    assert!(stderr.contains("`Spinfile`: access denied"), "{stderr}");
 }
 
-/// Запускает `file` из папки `from` этого проекта.
+/// Runs `file` from the `from` directory of this project.
 fn run_in(folder: &Path, from: &str, file: &str) -> (Option<i32>, String, String) {
     dzyga_in(&folder.join(from), &["run", file])
 }
 
-/// Программа дошла до конца, поток ошибок пустой.
+/// The program reached the end, the error stream is empty.
 #[track_caller]
 fn check_run(folder: &Path, file: &str, expected: &str) {
     let done = (Some(0), expected.to_string(), String::new());
     assert_eq!(run_in(folder, "", file), done);
 }
 
-/// Программа не началась, в потоке ошибок есть этот текст.
+/// The program did not start, the error stream has this text.
 #[track_caller]
 fn check_not_started(folder: &Path, file: &str, text: &str) {
     let (code, stdout, stderr) = run_in(folder, "", file);
@@ -874,7 +923,7 @@ fn check_not_started(folder: &Path, file: &str, text: &str) {
     assert!(stderr.contains(text), "{stderr}");
 }
 
-const HELLO: &[u8] = "def hello : String\n  \"привет\"\nend".as_bytes();
+const HELLO: &[u8] = "def hello : String\n  \"hello\"\nend".as_bytes();
 
 #[test]
 fn root_is_above_the_file() {
@@ -884,29 +933,29 @@ fn root_is_above_the_file() {
         ("shop/bin/start.dzg", b"puts hello"),
     ];
     let folder = save_project("root_above", &files);
-    check_run(&folder, "shop/bin/start.dzg", "привет\n");
+    check_run(&folder, "shop/bin/start.dzg", "hello\n");
 }
 
-/// Папка с тестами лежит внутри репозитория: `Spinfile` не должно быть и выше неё.
+/// The test directory is inside the repository: there must be no `Spinfile` above it either.
 #[test]
 fn file_without_a_project() {
     let folder = save_project("no_project", &[("a.dzg", b"puts hello"), ("b.dzg", HELLO)]);
-    check_not_started(&folder, "a.dzg", "a.dzg:1:6: `hello` не знаю");
+    check_not_started(&folder, "a.dzg", "a.dzg:1:6: unknown name `hello`");
 }
 
-/// Подсказка для слов из Ruby есть и в других файлах проекта.
+/// The hint for words from Ruby is also given in other project files.
 #[test]
 fn words_of_ruby_in_a_project() {
     for (name, code, text) in [
         (
             "ruby_unless",
             "def hello\n  puts 1 unless true\nend",
-            "lib.dzg:2:10: слова `unless` нет, пиши `if !(...)`",
+            "lib.dzg:2:10: there is no `unless` keyword, write `if !(...)`",
         ),
         (
             "ruby_yield",
             "def hello\n  yield 1\nend",
-            "lib.dzg:2:3: слова `yield` нет, возьми блок параметром `&block`",
+            "lib.dzg:2:3: there is no `yield` keyword, take the block as the parameter `&block`",
         ),
     ] {
         let files: [(&str, &[u8]); 3] = [
@@ -928,8 +977,12 @@ fn project_inside_a_project() {
         ("shop/tools/a.dzg", b"puts hello"),
     ];
     let folder = save_project("project_inside", &files);
-    check_not_started(&folder, "shop/tools/a.dzg", "shop/tools/a.dzg:1:6: `hello`");
-    check_run(&folder, "shop/main.dzg", "привет\n");
+    check_not_started(
+        &folder,
+        "shop/tools/a.dzg",
+        "shop/tools/a.dzg:1:6: unknown name `hello`",
+    );
+    check_run(&folder, "shop/main.dzg", "hello\n");
 }
 
 #[cfg(unix)]
@@ -945,7 +998,7 @@ fn links_in_a_project() {
     ];
     let folder = save_project("links", &files);
     let shop = fs::canonicalize(folder.join("shop")).unwrap();
-    // Ссылка на файл проекта снаружи, на сам корень и второе имя файла внутри.
+    // A link to a project file from outside, to the root itself and a second name of a file inside.
     symlink(shop.join("main.dzg"), folder.join("bin/shop.dzg")).unwrap();
     symlink(&shop, folder.join("shop/again")).unwrap();
     symlink(shop.join("lib/cart.dzg"), folder.join("shop/copy.dzg")).unwrap();
@@ -959,7 +1012,7 @@ fn files_of_a_project() {
         ("Spinfile", b""),
         ("lib/shop/cart.dzg", b"class Cart\n  n : Int = 1\nend"),
         ("main.dzg", b"puts Cart.new.n"),
-        // Дальше то, что в проект не входит.
+        // Below is what does not belong to the project.
         (".old/a.dzg", b"("),
         (".b.dzg", b"("),
         ("tools/Spinfile", b""),
@@ -969,8 +1022,13 @@ fn files_of_a_project() {
     ];
     let folder = save_project("files_of_a_project", &files);
     check_run(&folder, "main.dzg", "1\n");
-    // Скрытый файл входит, если запустили его самого, а команды `main.dzg` тогда лишние.
-    check_not_started(&folder, ".try.dzg", "main.dzg:1:1: запущен `.try.dzg`");
+    // A hidden file is included if it is the one being run, and then the commands of `main.dzg`
+    // are extra.
+    check_not_started(
+        &folder,
+        ".try.dzg",
+        "main.dzg:1:1: the file being run is `.try.dzg`",
+    );
     fs::write(folder.join("main.dzg"), "").unwrap();
     check_run(&folder, ".try.dzg", "2\n");
 }
@@ -988,7 +1046,7 @@ fn syntax_errors_of_all_files() {
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     let places = stderr.lines().filter(|line| line.contains(".dzg:"));
     let places: Vec<&str> = places.map(|line| line.split(':').next().unwrap()).collect();
-    // Имена проверяем, когда все файлы разобраны.
+    // Names are checked when all files are parsed.
     assert_eq!(places, ["lib/a.dzg", "lib/b.dzg"], "{stderr}");
 }
 
@@ -1025,10 +1083,10 @@ fn files_without_access() {
         let path = folder.join(closed);
         let before = fs::metadata(&path).unwrap().permissions();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        // Для root закрытых файлов нет.
+        // For root there are no closed files.
         let is_root = fs::read(folder.join("lib/a.dzg")).is_ok();
         let result = run_in(&folder, "", "main.dzg");
-        // Сначала возвращаем права: иначе папку не удалить и в следующий раз.
+        // Permissions come back first: otherwise the directory cannot be deleted next time either.
         fs::set_permissions(&path, before).unwrap();
         if is_root {
             return;
@@ -1036,7 +1094,7 @@ fn files_without_access() {
         let (code, stdout, stderr) = result;
         assert_eq!((code, stdout.as_str()), (Some(1), ""));
         assert!(
-            stderr.contains(&format!("`{closed}`: нет доступа")),
+            stderr.contains(&format!("`{closed}`: access denied")),
             "{stderr}"
         );
     }
@@ -1061,14 +1119,14 @@ fn panic_names_its_file() {
     ] {
         let (code, stdout, stderr) = run_in(&folder, from, file);
         assert_eq!((code, stdout.as_str()), (Some(1), ""));
-        let expected = format!("{name}:7:3: panic: деление на ноль\n  10 / x\n  ^^^^^^\n");
+        let expected = format!("{name}:7:3: panic: division by zero\n  10 / x\n  ^^^^^^\n");
         assert_eq!(stderr, expected);
     }
 }
 
 #[test]
 fn uncaught_error_dbg_and_warning_name_their_file() {
-    let find = "error Lost\n  message : String = \"нет\"\nend\ndef find(id : Int) raises Lost\n  \
+    let find = "error Lost\n  message : String = \"no\"\nend\ndef find(id : Int) raises Lost\n  \
                 dbg(id)\n  raise Lost\nend\ndef shadow\n  n = 1\n  for n in 1..2\n  end\nend";
     let files = [
         ("Spinfile", &b""[..]),
@@ -1080,16 +1138,16 @@ fn uncaught_error_dbg_and_warning_name_their_file() {
     assert_eq!((code, stdout.as_str()), (Some(1), "1\n"));
     let first = stderr.lines().next().unwrap();
     assert!(
-        first.starts_with("lib/find.dzg:10:3: предупреждение: "),
+        first.starts_with("lib/find.dzg:10:3: warning: "),
         "{stderr}"
     );
-    let end = "lib/find.dzg:5:3: id = 7\nlib/find.dzg:6:3: Lost: нет\n  raise Lost\n  ^^^^^^^^^^\n";
+    let end = "lib/find.dzg:5:3: id = 7\nlib/find.dzg:6:3: Lost: no\n  raise Lost\n  ^^^^^^^^^^\n";
     assert!(stderr.ends_with(end), "{stderr}");
 }
 
 #[test]
 fn error_from_a_constant_looks_uncaught() {
-    let a = "error Lost\n  message : String = \"нет\"\nend\ndef load : Int raises Lost\n  \
+    let a = "error Lost\n  message : String = \"no\"\nend\ndef load : Int raises Lost\n  \
              raise Lost\nend\nA = try load()";
     let files = [
         ("Spinfile", &b""[..]),
@@ -1101,7 +1159,7 @@ fn error_from_a_constant_looks_uncaught() {
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert_eq!(
         stderr,
-        "lib/a.dzg:5:3: Lost: нет\n  raise Lost\n  ^^^^^^^^^^\n"
+        "lib/a.dzg:5:3: Lost: no\n  raise Lost\n  ^^^^^^^^^^\n"
     );
 }
 
@@ -1117,10 +1175,10 @@ fn arguments_and_no_file_in_a_project() {
     assert_eq!(dzyga_in(&folder, &["run", "main.dzg", "x"]), done);
     let (code, stdout, stderr) = dzyga_in(&folder, &["run"]);
     assert_eq!((code, stdout.as_str()), (Some(2), ""));
-    assert!(stderr.contains("dzyga run [--watch] ФАЙЛ.dzg"), "{stderr}");
+    assert!(stderr.contains("dzyga run [--watch] FILE.dzg"), "{stderr}");
 }
 
-/// Программа из канала: настоящего файла у неё нет, проекта тоже.
+/// A program from a pipe: it has no real file and no project either.
 #[cfg(unix)]
 #[test]
 fn program_from_the_input() {
@@ -1147,16 +1205,16 @@ fn dzyga_in_repo(args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// Запускает тесты из временного файла `имя.dzg`. Вместо пути к нему в выводе `ФАЙЛ`.
+/// Runs tests from a temporary file `name.dzg`. In the output its path is replaced by `FILE`.
 fn test_source(name: &str, source: &str) -> (Option<i32>, String, String) {
     let path = save(name, source);
     let path = path.to_str().unwrap();
     let out = dzyga(&["test", path]);
-    let text = |bytes| String::from_utf8(bytes).unwrap().replace(path, "ФАЙЛ");
+    let text = |bytes| String::from_utf8(bytes).unwrap().replace(path, "FILE");
     (out.status.code(), text(out.stdout), text(out.stderr))
 }
 
-/// Все тесты прошли, вывод и поток ошибок такие.
+/// The exit code and the output are these, the error stream is empty.
 #[track_caller]
 fn check_report(name: &str, source: &str, code: i32, expected: &str) {
     let result = test_source(name, source);
@@ -1169,7 +1227,7 @@ fn tests_of_the_example() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let expected = fs::read(examples.join("tests.out")).unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout == expected, "вывод не совпал с .out");
+    assert!(out.stdout == expected, "the output differs from .out");
     assert!(out.stderr.is_empty());
 }
 
@@ -1177,10 +1235,10 @@ fn tests_of_the_example() {
 fn all_tests_passed() {
     check_report(
         "test_passed",
-        "puts \"старт\"\nexit 3\nLIMIT = 5\ntest \"a\" do\n  assert LIMIT == 5\nend\n\
+        "puts \"start\"\nexit 3\nLIMIT = 5\ntest \"a\" do\n  assert LIMIT == 5\nend\n\
          test \"b\" do\nend",
         0,
-        "✓ a\n✓ b\n\nТестов: 2, все прошли\n",
+        "✓ a\n✓ b\n\nTests: 2, all passed\n",
     );
 }
 
@@ -1191,7 +1249,7 @@ fn no_tests() {
         ("test_no_tests", "puts 1"),
         ("test_empty_group", "describe \"a\" do\n  let b = 1\nend"),
     ] {
-        check_report(name, source, 0, "Тестов нет\n");
+        check_report(name, source, 0, "No tests\n");
     }
 }
 
@@ -1200,35 +1258,35 @@ fn wrong_call_of_test() {
     let path = save("test_wrong_call", "test \"a\" do\n  puts 1\nend");
     let path = path.to_str().unwrap();
     for (args, problem) in [
-        (&["test"][..], "не указан файл"),
-        (&["test", path, "b.dzg"], "`b.dzg` лишний"),
-        (&["test", "--native", path], "не понимаю `--native`"),
-        (&["test", path, "--native"], "не понимаю `--native`"),
-        (&["test", "--native"], "не понимаю `--native`"),
+        (&["test"][..], "no file given"),
+        (&["test", path, "b.dzg"], "`b.dzg` is extra"),
+        (&["test", "--native", path], "unknown option `--native`"),
+        (&["test", path, "--native"], "unknown option `--native`"),
+        (&["test", "--native"], "unknown option `--native`"),
     ] {
         let out = dzyga(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains(problem), "{stderr}");
-        assert!(stderr.contains("dzyga test [ФАЙЛ.dzg]"), "{stderr}");
+        assert!(stderr.contains("dzyga test [FILE.dzg]"), "{stderr}");
     }
 }
 
 #[test]
 fn help_names_test_but_not_the_hidden_command() {
     let help = String::from_utf8(dzyga(&["--help"]).stdout).unwrap();
-    assert!(help.contains("dzyga test [ФАЙЛ.dzg]"), "{help}");
-    assert!(help.contains("тесты всего проекта"), "{help}");
-    assert!(help.contains("Корень проекта"), "{help}");
+    assert!(help.contains("dzyga test [FILE.dzg]"), "{help}");
+    assert!(help.contains("from the whole project"), "{help}");
+    assert!(help.contains("The project root"), "{help}");
     assert!(!help.contains("__"), "{help}");
 }
 
 #[test]
 fn file_with_tests_that_cannot_be_read() {
     for (file, problem) in [
-        ("missing.dzg", "`missing.dzg`: такого файла нет"),
-        (env!("CARGO_TARGET_TMPDIR"), "это папка"),
+        ("missing.dzg", "`missing.dzg`: no such file"),
+        (env!("CARGO_TARGET_TMPDIR"), "it is a directory"),
     ] {
         let out = dzyga(&["test", file]);
         assert_eq!(out.status.code(), Some(1));
@@ -1240,14 +1298,14 @@ fn file_with_tests_that_cannot_be_read() {
 
 #[test]
 fn errors_before_the_tests() {
-    // Ошибка в тексте, в разборе и в именах.
+    // An error in the text, in parsing and in names.
     for (name, code, place) in [
         ("test_text_error", "x = 'a'", ":5:7: "),
         ("test_parse_error", "puts 1 +", ":6:1: "),
         (
             "test_name_error",
             "assert addd(2, 3) == 5",
-            ":5:10: функции `addd` нет",
+            ":5:10: there is no function `addd`",
         ),
     ] {
         let source = format!("test \"a\" do\n  puts 1\nend\ntest \"b\" do\n  {code}\nend");
@@ -1262,7 +1320,7 @@ fn constant_from_a_variable_of_the_file() {
     let source = "base = 5\nLIMIT = base + 1\ntest \"a\" do\n  puts 1\nend";
     let (code, stdout, stderr) = test_source("test_base", source);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
-    assert!(stderr.contains(":2:9: `base` это переменная"), "{stderr}");
+    assert!(stderr.contains(":2:9: `base` is a variable"), "{stderr}");
     let result = run_source("run_base", source);
     assert_eq!(result, (Some(0), String::new(), String::new()));
 }
@@ -1272,22 +1330,22 @@ fn warning_is_printed_once() {
     let source = "n = 10\nfor n in 1..2\nend\ntest \"a\" do\nend\ntest \"b\" do\nend";
     let (code, stdout, stderr) = test_source("test_warning", source);
     assert_eq!(code, Some(0));
-    assert_eq!(stdout, "✓ a\n✓ b\n\nТестов: 2, все прошли\n");
-    assert_eq!(stderr.matches("предупреждение").count(), 1, "{stderr}");
+    assert_eq!(stdout, "✓ a\n✓ b\n\nTests: 2, all passed\n");
+    assert_eq!(stderr.matches("warning").count(), 1, "{stderr}");
 }
 
-/// Первый тест заканчивается последним, но в отчёте он первый. Отчёт каждый раз один и тот же.
+/// The first test ends last, but it is first in the report. The report is the same every time.
 #[test]
 fn report_is_in_file_order() {
     let source = "def slow\n  i = 0\n  while i < 300_000\n    i += 1\n  end\nend\n\
-                  test \"долгий\" do\n  slow\n  puts \"готово\"\nend\n\
-                  describe \"пустая\" do\n  context \"тоже\" do\n  end\nend\n\
+                  test \"long\" do\n  slow\n  puts \"done\"\nend\n\
+                  describe \"empty\" do\n  context \"too\" do\n  end\nend\n\
                   describe \"a\" do\n  it \"1\" do\n  end\n  context \"b\" do\n    it \"2\" do\n    \
                   end\n  end\n  it \"3\" do\n  end\nend\n\
                   describe \"a\" do\n  context \"c\" do\n    it \"4\" do\n    end\n  end\nend\n\
-                  test \"последний\" do\nend";
-    let expected = "✓ долгий\n  | готово\na\n  ✓ 1\n  b\n    ✓ 2\n  ✓ 3\na\n  c\n    ✓ 4\n\
-                    ✓ последний\n\nТестов: 6, все прошли\n";
+                  test \"last\" do\nend";
+    let expected = "✓ long\n  | done\na\n  ✓ 1\n  b\n    ✓ 2\n  ✓ 3\na\n  c\n    ✓ 4\n\
+                    ✓ last\n\nTests: 6, all passed\n";
     for _ in 0..3 {
         check_report("test_order", source, 0, expected);
     }
@@ -1295,21 +1353,21 @@ fn report_is_in_file_order() {
 
 #[test]
 fn failed_tests_are_explained_at_the_end() {
-    let source = "def positive(n : Int)\n  puts \"проверка\"\n  assert n > 0\nend\n\
-                  describe \"счёт\" do\n  after do\n    panic \"стоп\"\n  end\n\n  \
-                  it \"снимает\" do\n    positive(-1)\n  end\nend\n\
-                  test \"верный\" do\nend\ntest \"выход\" do\n  exit 0\nend";
+    let source = "def positive(n : Int)\n  puts \"check\"\n  assert n > 0\nend\n\
+                  describe \"account\" do\n  after do\n    panic \"stop\"\n  end\n\n  \
+                  it \"withdraws\" do\n    positive(-1)\n  end\nend\n\
+                  test \"correct\" do\nend\ntest \"exit\" do\n  exit 0\nend";
     check_report(
         "test_failed",
         source,
         1,
-        "счёт\n  ✗ снимает\n    | проверка\n✓ верный\n✗ выход\n\nУпали:\n\n\
-         1. счёт снимает (ФАЙЛ:10)\n\
-         ФАЙЛ:3:10: assert не прошёл\n  слева:  -1\n  справа: 0\n  assert n > 0\n         ^^^^^\n\
-         ФАЙЛ:7:5: panic: стоп\n    panic \"стоп\"\n    ^^^^^^^^^^^^\n\n\
-         2. выход (ФАЙЛ:16)\n\
-         ФАЙЛ:17:3: тест вызвал exit 0\n  exit 0\n  ^^^^^^\n\n\
-         Тестов: 3, упало: 2\n",
+        "account\n  ✗ withdraws\n    | check\n✓ correct\n✗ exit\n\nFailed:\n\n\
+         1. account withdraws (FILE:10)\n\
+         FILE:3:10: assert failed\n  left:  -1\n  right: 0\n  assert n > 0\n         ^^^^^\n\
+         FILE:7:5: panic: stop\n    panic \"stop\"\n    ^^^^^^^^^^^^\n\n\
+         2. exit (FILE:16)\n\
+         FILE:17:3: test called exit 0\n  exit 0\n  ^^^^^^\n\n\
+         Tests: 3, failed: 2\n",
     );
 }
 
@@ -1322,7 +1380,7 @@ fn output_of_tests_is_not_mixed() {
     let names = ["a", "b", "c", "d", "e", "f"];
     let source: String = names.iter().map(|name| test(name)).collect();
     let expected = names.map(|name| format!("✓ {name}\n  | {name}1\n  | {name}2\n  | {name}3\n"));
-    let expected = format!("{}\nТестов: 6, все прошли\n", expected.concat());
+    let expected = format!("{}\nTests: 6, all passed\n", expected.concat());
     check_report("test_output", &source, 0, &expected);
 }
 
@@ -1334,8 +1392,8 @@ fn puts_and_dbg_keep_the_order() {
         "test_dbg",
         source,
         0,
-        "a\n  ✓ b\n    | a\n    | ФАЙЛ:4:5: 1 = 1\n    | b\n    | \n    | \n\n\
-         Тестов: 1, все прошли\n",
+        "a\n  ✓ b\n    | a\n    | FILE:4:5: 1 = 1\n    | b\n    | \n    | \n\n\
+         Tests: 1, all passed\n",
     );
 }
 
@@ -1343,22 +1401,22 @@ fn puts_and_dbg_keep_the_order() {
 fn long_output_is_cut() {
     let test = |name: &str, code: &str| format!("test \"{name}\" do\n  {code}\nend\n");
     let source = [
-        test("много", "for n in 1..5000\n    puts n\n  end"),
-        test("ровно", "for n in 1..1000\n    puts n\n  end"),
-        // Одна строка в 3 мегабайта.
+        test("many", "for n in 1..5000\n    puts n\n  end"),
+        test("exact", "for n in 1..1000\n    puts n\n  end"),
+        // One line of about 4 megabytes.
         test(
-            "длинная",
-            "text = \"яя\"\n  for _ in 1..20\n    text = \"#{text}#{text}\"\n  end\n  \
+            "wide",
+            "text = \"éé\"\n  for _ in 1..20\n    text = \"#{text}#{text}\"\n  end\n  \
              puts \"a#{text}\"\n  puts 2",
         ),
     ];
     let (code, stdout, stderr) = test_source("test_long", &source.concat());
     assert_eq!((code, stderr.as_str()), (Some(0), ""));
     let numbers: String = (1..=1000).map(|n| format!("  | {n}\n")).collect();
-    let cut = "  | ... дальше не показано\n";
-    let start = format!("✓ много\n{numbers}{cut}✓ ровно\n{numbers}✓ длинная\n  | aяя");
+    let cut = "  | ... the rest is not shown\n";
+    let start = format!("✓ many\n{numbers}{cut}✓ exact\n{numbers}✓ wide\n  | aéé");
     assert!(stdout.starts_with(&start));
-    assert!(stdout.ends_with(&format!("я\n{cut}\nТестов: 3, все прошли\n")));
+    assert!(stdout.ends_with(&format!("é\n{cut}\nTests: 3, all passed\n")));
     assert!(stdout.len() < 1_200_000, "{}", stdout.len());
 }
 
@@ -1377,12 +1435,12 @@ fn tests_do_not_read_the_input() {
         .unwrap();
     let mut child = Running(child);
     let mut stdin = child.0.stdin.take().unwrap();
-    // Команда может закончиться раньше.
-    let _ = stdin.write_all("Аня\n".as_bytes());
+    // The command may end earlier.
+    let _ = stdin.write_all("Anya\n".as_bytes());
     let mut stdout = String::new();
     let mut from = child.0.stdout.take().unwrap();
     from.read_to_string(&mut stdout).unwrap();
-    assert_eq!(stdout, "✓ a\n\nТестов: 1, все прошли\n");
+    assert_eq!(stdout, "✓ a\n\nTests: 1, all passed\n");
 }
 
 #[test]
@@ -1393,34 +1451,34 @@ fn recursion_in_a_test() {
     assert_eq!((code, stderr.as_str()), (Some(1), ""));
     assert!(stdout.starts_with("✗ a\n✓ b\n"), "{stdout}");
     assert!(
-        stdout.contains(":2:3: panic: слишком глубокая рекурсия"),
+        stdout.contains(":2:3: panic: recursion is too deep"),
         "{stdout}"
     );
 }
 
-/// Все сценарии про 10 секунд сразу, чтобы ждать один раз.
+/// All scenarios about 10 seconds at once, to wait only once.
 #[test]
 fn endless_tests_are_stopped() {
-    let source = "describe \"вечный\" do\n  after do\n    puts \"убрали\"\n  end\n  \
-                  it \"первый\" do\n    puts \"a\"\n    loop { }\n  finally\n    puts \"конец\"\n  \
+    let source = "describe \"endless\" do\n  after do\n    puts \"cleaned up\"\n  end\n  \
+                  it \"first\" do\n    puts \"a\"\n    loop { }\n  finally\n    puts \"end\"\n  \
                   end\nend\n\
-                  describe \"второй\" do\n  after do\n    loop { puts 1 }\n  end\n  \
-                  it \"печатает\" do\n    assert false\n  end\nend\n\
-                  test \"верный\" do\nend";
+                  describe \"second\" do\n  after do\n    loop { puts 1 }\n  end\n  \
+                  it \"prints\" do\n    assert false\n  end\nend\n\
+                  test \"correct\" do\nend";
     let start = Instant::now();
     let (code, stdout, stderr) = test_source("test_endless", source);
     let time = start.elapsed();
     assert_eq!((code, stderr.as_str()), (Some(1), ""));
     let ones = "    | 1\n".repeat(1000);
     let expected = format!(
-        "вечный\n  ✗ первый\n    | a\nвторой\n  ✗ печатает\n{ones}    \
-         | ... дальше не показано\n✓ верный\n\nУпали:\n\n\
-         1. вечный первый (ФАЙЛ:5)\n\
-         ФАЙЛ:5:6: тест не закончился за 10 секунд\n  it \"первый\" do\n     ^^^^^^^^\n\n\
-         2. второй печатает (ФАЙЛ:16)\n\
-         ФАЙЛ:17:12: assert не прошёл\n  получилось: false\n    assert false\n           ^^^^^\n\
-         ФАЙЛ:16:6: тест не закончился за 10 секунд\n  it \"печатает\" do\n     ^^^^^^^^^^\n\n\
-         Тестов: 3, упало: 2\n"
+        "endless\n  ✗ first\n    | a\nsecond\n  ✗ prints\n{ones}    \
+         | ... the rest is not shown\n✓ correct\n\nFailed:\n\n\
+         1. endless first (FILE:5)\n\
+         FILE:5:6: test did not finish in 10 seconds\n  it \"first\" do\n     ^^^^^^^\n\n\
+         2. second prints (FILE:16)\n\
+         FILE:17:12: assert failed\n  got: false\n    assert false\n           ^^^^^\n\
+         FILE:16:6: test did not finish in 10 seconds\n  it \"prints\" do\n     ^^^^^^^^\n\n\
+         Tests: 3, failed: 2\n"
     );
     assert_eq!(stdout, expected);
     assert!(time >= Duration::from_secs(10), "{time:?}");
@@ -1433,21 +1491,21 @@ fn cores() -> usize {
     thread::available_parallelism().map_or(1, usize::from)
 }
 
-// Тесты проекта
+// Tests of a project
 
-/// `dzyga test` в этой папке, `args` идут после `test`.
+/// `dzyga test` in this directory, `args` go after `test`.
 fn test_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     dzyga_in(folder, &[&["test"], args].concat())
 }
 
-/// Отчёт такой, поток ошибок пустой.
+/// The report is this one, the error stream is empty.
 #[track_caller]
 fn check_tests(folder: &Path, args: &[&str], code: i32, expected: &str) {
     let done = (Some(code), expected.to_string(), String::new());
     assert_eq!(test_in(folder, args), done);
 }
 
-/// Команды из `examples/README.md`.
+/// Commands from `examples/README.md`.
 #[test]
 fn example_with_a_project() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -1457,7 +1515,7 @@ fn example_with_a_project() {
     assert_eq!(out.status.code(), Some(0));
     assert!(
         out.stdout == expected("main.out").as_bytes(),
-        "вывод не совпал с .out"
+        "the output differs from .out"
     );
     assert!(out.stderr.is_empty());
     check_tests(&folder, &[], 0, &expected("test.out"));
@@ -1466,7 +1524,7 @@ fn example_with_a_project() {
 #[test]
 fn tests_of_one_file_in_a_project() {
     let a = "describe \"a\" do\n  it \"1\" do\n    puts hello\n  end\nend\n\
-             test \"упал\" do\n  assert hello == \"\"\nend";
+             test \"fails\" do\n  assert hello == \"\"\nend";
     let files = [
         ("Spinfile", &b""[..]),
         ("lib/text.dzg", HELLO),
@@ -1475,20 +1533,21 @@ fn tests_of_one_file_in_a_project() {
         ("tests/c.dzg", b""),
     ];
     let folder = save_project("one_file_of_tests", &files);
-    let expected = "a\n  ✓ 1\n    | привет\n✗ упал\n\nУпали:\n\n1. упал (tests/a.dzg:6)\n\
-                    tests/a.dzg:7:10: assert не прошёл\n  слева:  \"привет\"\n  справа: \"\"\n  разница: символ 1: \"п\" и ничего\n  \
-                    assert hello == \"\"\n         ^^^^^^^^^^^\n\nТестов: 2, упало: 1\n";
+    let expected = "a\n  ✓ 1\n    | hello\n✗ fails\n\nFailed:\n\n1. fails (tests/a.dzg:6)\n\
+                    tests/a.dzg:7:10: assert failed\n  left:  \"hello\"\n  right: \"\"\n  difference: character 1: \"h\" and nothing\n  \
+                    assert hello == \"\"\n         ^^^^^^^^^^^\n\nTests: 2, failed: 1\n";
     check_tests(&folder, &["tests/a.dzg"], 1, expected);
-    // Второй файл стоит в программе после первого, номера его тестов начинаются не с нуля.
-    let expected = "✓ b\n\nТестов: 1, все прошли\n";
+    // The second file comes after the first in the program, the numbers of its tests do not start
+    // from zero.
+    let expected = "✓ b\n\nTests: 1, all passed\n";
     check_tests(&folder, &["tests/b.dzg"], 0, expected);
     check_tests(&folder.join("tests"), &["b.dzg"], 0, expected);
-    check_tests(&folder, &["tests/c.dzg"], 0, "Тестов нет\n");
+    check_tests(&folder, &["tests/c.dzg"], 0, "No tests\n");
 }
 
 #[test]
 fn commands_of_a_project_do_not_run_in_tests() {
-    // `x` в двух файлах это разные переменные, в `main.dzg` её меняет лямбда.
+    // `x` in two files are different variables, in `main.dzg` a lambda changes it.
     let main = "puts \"a\"\nx = 1\nadd = ->() { x += 1 }\nadd.call\nexit 3";
     let load = "x = \"b\"\nputs x\nloop { }";
     let files = [
@@ -1498,16 +1557,19 @@ fn commands_of_a_project_do_not_run_in_tests() {
         ("tests/a.dzg", b"test \"a\" do\n  puts 1\nend\nputs \"c\""),
     ];
     let folder = save_project("commands_and_tests", &files);
-    let expected = "tests/a.dzg\n  ✓ a\n    | 1\n\nТестов: 1, все прошли\n";
+    let expected = "tests/a.dzg\n  ✓ a\n    | 1\n\nTests: 1, all passed\n";
     check_tests(&folder, &[], 0, expected);
-    let expected = "✓ a\n  | 1\n\nТестов: 1, все прошли\n";
+    let expected = "✓ a\n  | 1\n\nTests: 1, all passed\n";
     check_tests(&folder, &["tests/a.dzg"], 0, expected);
 
-    // Переменная из `bin/load.dzg` в `main.dzg` не видна.
+    // The variable from `bin/load.dzg` is not visible in `main.dzg`.
     fs::write(folder.join("main.dzg"), "puts x").unwrap();
     let (code, stdout, stderr) = test_in(&folder, &[]);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
-    assert!(stderr.starts_with("main.dzg:1:6: `x` не знаю"), "{stderr}");
+    assert!(
+        stderr.starts_with("main.dzg:1:6: unknown name `x`"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1521,17 +1583,20 @@ fn error_in_another_file_stops_the_tests() {
     for args in [&["tests/a.dzg"][..], &[]] {
         let (code, stdout, stderr) = test_in(&folder, args);
         assert_eq!((code, stdout.as_str()), (Some(1), ""));
-        assert!(stderr.starts_with("lib/a.dzg:2:3: `helo`"), "{stderr}");
+        assert!(
+            stderr.starts_with("lib/a.dzg:2:3: unknown name `helo`"),
+            "{stderr}"
+        );
     }
 }
 
-/// Все процессы работают с текстами, которые команда прочитала в начале.
+/// All processes work with the texts that the command read at the start.
 #[test]
 fn another_file_changes_during_the_tests() {
     let tests: String = (0..40)
         .map(|n| format!("test \"{n}\" do\n  slow\n  puts {n}\nend\n"))
         .collect();
-    let tests = format!("test \"начало\" do\nend\n{tests}");
+    let tests = format!("test \"start\" do\nend\n{tests}");
     let slow = SLOW.replace("500_000", "50_000");
     let files = [
         ("Spinfile", &b""[..]),
@@ -1553,20 +1618,20 @@ fn another_file_changes_during_the_tests() {
     }
     fs::write(
         folder.join("lib/slow.dzg"),
-        "def slow\n  panic \"новый\"\nend",
+        "def slow\n  panic \"new\"\nend",
     )
     .unwrap();
     stdout.read_to_string(&mut text).unwrap();
     let expected: String = (0..40).map(|n| format!("  ✓ {n}\n    | {n}\n")).collect();
-    let expected = format!("tests/a.dzg\n  ✓ начало\n{expected}\nТестов: 41, все прошли\n");
+    let expected = format!("tests/a.dzg\n  ✓ start\n{expected}\nTests: 41, all passed\n");
     assert_eq!(text, expected);
 }
 
 #[test]
 fn own_assert_in_another_file() {
-    let check = "def assert(x : Int)\n  puts \"своя #{x}\"\nend";
-    let tests = "test \"проверка\" do\n  assert 1 == 1\nend\ntest \"вызов\" do\n  assert(5)\nend\n\
-                 test \"упал\" do\n  assert 1 == 2\nend";
+    let check = "def assert(x : Int)\n  puts \"own #{x}\"\nend";
+    let tests = "test \"check\" do\n  assert 1 == 1\nend\ntest \"call\" do\n  assert(5)\nend\n\
+                 test \"fails\" do\n  assert 1 == 2\nend";
     let files = [
         ("Spinfile", &b""[..]),
         ("lib/check.dzg", check.as_bytes()),
@@ -1575,10 +1640,10 @@ fn own_assert_in_another_file() {
     let folder = save_project("own_assert", &files);
     let (code, stdout, stderr) = test_in(&folder, &["tests/a.dzg"]);
     assert_eq!((code, stderr.as_str()), (Some(1), ""));
-    let start = "✓ проверка\n✓ вызов\n  | своя 5\n✗ упал\n";
+    let start = "✓ check\n✓ call\n  | own 5\n✗ fails\n";
     assert!(stdout.starts_with(start), "{stdout}");
     assert!(
-        stdout.contains("tests/a.dzg:8:10: assert не прошёл"),
+        stdout.contains("tests/a.dzg:8:10: assert failed"),
         "{stdout}"
     );
 }
@@ -1592,17 +1657,17 @@ fn constants_in_tests_of_a_project() {
         ("tests/a.dzg", b"test \"a\" do\n  assert LIMIT == 6\nend"),
     ];
     let folder = save_project("constants_in_tests", &files);
-    let expected = "tests/a.dzg\n  ✓ a\n\nТестов: 1, все прошли\n";
+    let expected = "tests/a.dzg\n  ✓ a\n\nTests: 1, all passed\n";
     check_tests(&folder, &[], 0, expected);
 
-    // Проект из одного файла это тоже проект: константу ниже прочитать можно.
+    // A project with one file is a project too: a constant below can be read.
     let source =
         b"A = B + 1\nmodule M\n  C = A\nend\nB = 1\ntest \"a\" do\n  assert M::C == 2\nend";
     let folder = save_project(
         "constants_in_one_file",
         &[("Spinfile", b""), ("a.dzg", source)],
     );
-    let expected = "✓ a\n\nТестов: 1, все прошли\n";
+    let expected = "✓ a\n\nTests: 1, all passed\n";
     check_tests(&folder, &["a.dzg"], 0, expected);
 }
 
@@ -1613,7 +1678,7 @@ fn constant_from_a_variable_in_a_project() {
         ("Spinfile", &b""[..]),
         ("a.dzg", b"base = 1"),
         ("b.dzg", source.as_bytes()),
-        // Здесь это не переменная файла, а опечатка.
+        // Here it is not a variable of the file but a typo.
         ("c.dzg", b"MAX = base"),
     ];
     let folder = save_project("constant_from_a_variable", &files);
@@ -1622,11 +1687,11 @@ fn constant_from_a_variable_in_a_project() {
     let errors: Vec<&str> = stderr.lines().filter(|l| l.contains(".dzg:")).collect();
     assert_eq!(errors.len(), 2, "{stderr}");
     assert!(
-        errors[0].starts_with("b.dzg:2:9: `base` это переменная"),
+        errors[0].starts_with("b.dzg:2:9: `base` is a variable"),
         "{stderr}"
     );
     assert!(
-        errors[1].starts_with("c.dzg:1:7: `base` не знаю"),
+        errors[1].starts_with("c.dzg:1:7: unknown name `base`"),
         "{stderr}"
     );
 }
@@ -1658,22 +1723,22 @@ fn tests_from_a_folder_inside_a_project() {
         ("other.dzg", b"("),
     ];
     let folder = save_project("tests_from_a_folder", &files);
-    let expected = "a.dzg\n  ✓ a\n../tests/b.dzg\n  ✓ b\n\nТестов: 2, все прошли\n";
+    let expected = "a.dzg\n  ✓ a\n../tests/b.dzg\n  ✓ b\n\nTests: 2, all passed\n";
     check_tests(&folder.join("shop/lib"), &[], 0, expected);
-    // Выше корня проекта нет.
+    // There is no project root above.
     let (code, stdout, stderr) = test_in(&folder, &[]);
     assert_eq!((code, stdout.as_str()), (Some(2), ""));
-    assert!(stderr.contains("не указан файл"), "{stderr}");
+    assert!(stderr.contains("no file given"), "{stderr}");
 }
 
 #[test]
 fn project_without_tests() {
     let files: [(&str, &[u8]); 2] = [("Spinfile", b""), ("main.dzg", b"puts 1")];
     let folder = save_project("project_without_tests", &files);
-    check_tests(&folder, &[], 0, "Тестов нет\n");
-    // И совсем без файлов.
+    check_tests(&folder, &[], 0, "No tests\n");
+    // And with no files at all.
     fs::remove_file(folder.join("main.dzg")).unwrap();
-    check_tests(&folder, &[], 0, "Тестов нет\n");
+    check_tests(&folder, &[], 0, "No tests\n");
 }
 
 #[test]
@@ -1688,10 +1753,9 @@ fn wrong_call_of_test_in_a_project() {
     ] {
         let (code, stdout, stderr) = test_in(&folder, args);
         assert_eq!((code, stdout.as_str()), (Some(2), ""), "{args:?}");
-        assert!(stderr.contains("dzyga test [ФАЙЛ.dzg]"), "{stderr}");
+        assert!(stderr.contains("dzyga test [FILE.dzg]"), "{stderr}");
     }
-    for (file, problem) in [("missing.dzg", "такого файла нет"), (".", "это папка")]
-    {
+    for (file, problem) in [("missing.dzg", "no such file"), (".", "it is a directory")] {
         let (code, stdout, stderr) = test_in(&folder, &[file]);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{file}");
         assert!(stderr.contains(problem), "{stderr}");
@@ -1712,10 +1776,10 @@ fn error_in_spinfile_stops_the_tests() {
 
 #[test]
 fn report_of_a_project() {
-    let test = "test \"складывает\" do\n  puts \"раз\\nдва\"\nend\n\
-                describe \"счёт\" do\n  it \"пустой\" do\n    puts 1\n  end\nend";
-    let second = "describe \"счёт\" do\n  it \"пустой\" do\n  end\n  context \"c\" do\n    \
-                  it \"d\" do\n    end\n  end\nend\ntest \"складывает\" do\nend";
+    let test = "test \"adds\" do\n  puts \"one\\ntwo\"\nend\n\
+                describe \"account\" do\n  it \"empty\" do\n    puts 1\n  end\nend";
+    let second = "describe \"account\" do\n  it \"empty\" do\n  end\n  context \"c\" do\n    \
+                  it \"d\" do\n    end\n  end\nend\ntest \"adds\" do\nend";
     let files = [
         ("Spinfile", &b""[..]),
         ("lib/empty.dzg", b"def f\nend"),
@@ -1723,9 +1787,9 @@ fn report_of_a_project() {
         ("tests/a.dzg", test.as_bytes()),
     ];
     let folder = save_project("report_of_a_project", &files);
-    let expected = "tests/a.dzg\n  ✓ складывает\n    | раз\n    | два\n  счёт\n    ✓ пустой\n      \
-                    | 1\ntests/b.dzg\n  счёт\n    ✓ пустой\n    c\n      ✓ d\n  ✓ складывает\n\n\
-                    Тестов: 5, все прошли\n";
+    let expected = "tests/a.dzg\n  ✓ adds\n    | one\n    | two\n  account\n    ✓ empty\n      \
+                    | 1\ntests/b.dzg\n  account\n    ✓ empty\n    c\n      ✓ d\n  ✓ adds\n\n\
+                    Tests: 5, all passed\n";
     for _ in 0..3 {
         check_tests(&folder, &[], 0, expected);
     }
@@ -1737,7 +1801,7 @@ fn report_of_a_project() {
         ("tests/b.dzg", two),
     ];
     let folder = save_project("two_files_with_tests", &files);
-    let expected = "tests/a.dzg\n  ✓ a\ntests/b.dzg\n  ✓ a\n\nТестов: 2, все прошли\n";
+    let expected = "tests/a.dzg\n  ✓ a\ntests/b.dzg\n  ✓ a\n\nTests: 2, all passed\n";
     check_tests(&folder, &[], 0, expected);
 }
 
@@ -1752,15 +1816,15 @@ fn failure_in_another_file() {
         ),
     ];
     let folder = save_project("failure_in_a_file", &files);
-    let expected = "tests/a.dzg\n  a\n    ✓ b\n    ✗ c\n\nУпали:\n\n1. a c (tests/a.dzg:4)\n\
-                    lib/a.dzg:2:10: assert не прошёл\n  слева:  -1\n  справа: 0\n  assert n > 0\n         \
-                    ^^^^^\n\nТестов: 2, упало: 1\n";
+    let expected = "tests/a.dzg\n  a\n    ✓ b\n    ✗ c\n\nFailed:\n\n1. a c (tests/a.dzg:4)\n\
+                    lib/a.dzg:2:10: assert failed\n  left:  -1\n  right: 0\n  assert n > 0\n         \
+                    ^^^^^\n\nTests: 2, failed: 1\n";
     check_tests(&folder, &[], 1, expected);
 }
 
-// Процессы с тестами
+// Processes with tests
 
-/// `dzyga test`, которую тест останавливает сам.
+/// `dzyga test` that the test stops itself.
 #[cfg(unix)]
 fn start_tests(path: &Path) -> Running {
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
@@ -1774,7 +1838,7 @@ fn start_tests(path: &Path) -> Running {
     Running(child)
 }
 
-/// Смотрит снова и снова, пока не получится ответ.
+/// Looks again and again until there is an answer.
 #[cfg(unix)]
 #[track_caller]
 fn wait_for<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
@@ -1783,7 +1847,7 @@ fn wait_for<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
         if let Some(found) = look() {
             return found;
         }
-        assert!(start.elapsed() < LIMIT, "не дождались: {what}");
+        assert!(start.elapsed() < LIMIT, "waited too long for {what}");
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -1794,32 +1858,30 @@ const SLOW: &str = "def slow\n  i = 0\n  while i < 500_000\n    i += 1\n  end\ne
 #[test]
 fn killed_process_fails_only_its_test() {
     let source = format!(
-        "{SLOW}test \"первый\" do\n  puts \"a\"\n  loop {{ }}\nend\ntest \"второй\" do\n  for _ in 1..4\n    slow\n  end\nend"
+        "{SLOW}test \"first\" do\n  puts \"a\"\n  loop {{ }}\nend\ntest \"second\" do\n  for _ in 1..4\n    slow\n  end\nend"
     );
     let path = save("test_killed", &source);
     let mut command = start_tests(&path);
     let id = command.0.id();
-    // Второй процесс заканчивается сам, остаётся тот, что выполняет первый тест.
+    // The second process ends by itself, the one that runs the first test stays.
     if cores() > 1 {
-        wait_for("двух процессов", || {
-            (children(id).len() == 2).then_some(())
-        });
+        wait_for("two processes", || (children(id).len() == 2).then_some(()));
     }
-    let process = wait_for("одного процесса", || match children(id)[..] {
+    let process = wait_for("one process", || match children(id)[..] {
         [process] => Some(process),
         _ => None,
     });
-    // Пусть успеет напечатать.
+    // Let it have time to print.
     thread::sleep(Duration::from_millis(1000));
     kill("KILL", process);
     let mut stdout = String::new();
     let mut from = command.0.stdout.take().unwrap();
     from.read_to_string(&mut stdout).unwrap();
     assert_eq!(command.0.wait().unwrap().code(), Some(1));
-    let expected = "✗ первый\n  | a\n✓ второй\n\nУпали:\n\n1. первый (ФАЙЛ:7)\n\
-                    ФАЙЛ:7:6: процесс с тестом остановился\ntest \"первый\" do\n     ^^^^^^^^\n\n\
-                    Тестов: 2, упало: 1\n";
-    assert_eq!(stdout.replace(path.to_str().unwrap(), "ФАЙЛ"), expected);
+    let expected = "✗ first\n  | a\n✓ second\n\nFailed:\n\n1. first (FILE:7)\n\
+                    FILE:7:6: the test process stopped\ntest \"first\" do\n     ^^^^^^^\n\n\
+                    Tests: 2, failed: 1\n";
+    assert_eq!(stdout.replace(path.to_str().unwrap(), "FILE"), expected);
 }
 
 #[cfg(unix)]
@@ -1829,12 +1891,12 @@ fn processes_end_with_the_command() {
         "test_stopped",
         "test \"a\" do\n  loop { }\nend\ntest \"b\" do\n  loop { puts 1 }\nend",
     );
-    // По одной: тесты живут 10 секунд, и последняя команда могла бы закончиться сама.
+    // One at a time: tests live for 10 seconds, and the last command could end by itself.
     for signal in ["KILL", "INT", "TERM"] {
         let mut command = start_tests(&path);
         let id = command.0.id();
         let need = cores().min(2);
-        let ids = wait_for("процессов", || {
+        let ids = wait_for("processes", || {
             let ids = children(id);
             (ids.len() == need).then_some(ids)
         });
@@ -1860,19 +1922,19 @@ fn closed_output_stops_the_tests() {
     let mut stderr = String::new();
     let mut from = command.0.stderr.take().unwrap();
     from.read_to_string(&mut stderr).unwrap();
-    assert!(stderr.contains("не получилось записать вывод"), "{stderr}");
+    assert!(stderr.contains("could not write the output"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert_eq!(command.0.wait().unwrap().code(), Some(1));
     check_gone(&ids);
 }
 
-/// Все процессы работают с текстом, который команда прочитала в начале.
+/// All processes work with the text that the command read at the start.
 #[test]
 fn file_changes_during_the_tests() {
     let tests: String = (0..40)
         .map(|n| format!("test \"{n}\" do\n  slow\n  puts {n}\nend\n"))
         .collect();
-    let source = format!("{SLOW}test \"начало\" do\nend\n{tests}");
+    let source = format!("{SLOW}test \"start\" do\nend\n{tests}");
     let path = save("test_changed", &source.replace("500_000", "50_000"));
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .arg("test")
@@ -1884,15 +1946,15 @@ fn file_changes_during_the_tests() {
     let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
     let mut text = String::new();
     stdout.read_line(&mut text).unwrap();
-    fs::write(&path, "test \"другой\" do\n  assert false\nend").unwrap();
+    fs::write(&path, "test \"other\" do\n  assert false\nend").unwrap();
     stdout.read_to_string(&mut text).unwrap();
     let expected: String = (0..40).map(|n| format!("✓ {n}\n  | {n}\n")).collect();
-    let expected = format!("✓ начало\n{expected}\nТестов: 41, все прошли\n");
+    let expected = format!("✓ start\n{expected}\nTests: 41, all passed\n");
     assert_eq!(text, expected);
 }
 
-/// Команда уже работает, а её файла больше нет. Файл с тестами это канал: пока в нём пусто,
-/// команда ждёт.
+/// The command is already running, but its file is gone. The file with tests is a pipe: while it
+/// is empty, the command waits.
 #[cfg(unix)]
 #[test]
 fn process_that_cannot_be_started() {
@@ -1911,11 +1973,14 @@ fn process_that_cannot_be_started() {
         .spawn()
         .unwrap();
     let mut child = Running(child);
-    // Откроется, когда команда начнёт читать.
+    // It opens when the command starts reading.
     let (send, opened) = mpsc::channel();
     let pipe = file.clone();
     thread::spawn(move || send.send(fs::OpenOptions::new().write(true).open(pipe)));
-    let mut pipe = opened.recv_timeout(LIMIT).expect("файл не читают").unwrap();
+    let mut pipe = opened
+        .recv_timeout(LIMIT)
+        .expect("the file is not read")
+        .unwrap();
     fs::remove_file(&program).unwrap();
     pipe.write_all(b"test \"a\" do\nend").unwrap();
     drop(pipe);
@@ -1923,7 +1988,7 @@ fn process_that_cannot_be_started() {
     let mut from = child.0.stderr.take().unwrap();
     from.read_to_string(&mut stderr).unwrap();
     assert!(
-        stderr.contains("не получилось запустить процесс с тестами"),
+        stderr.contains("could not start the test process"),
         "{stderr}"
     );
     assert_eq!(child.0.wait().unwrap().code(), Some(1));

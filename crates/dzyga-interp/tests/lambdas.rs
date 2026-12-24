@@ -1,9 +1,9 @@
-//! Лямбды: вызов, переменные снаружи, передача вместо блока.
+//! Lambdas: the call, variables from outside, passing instead of a block.
 
 mod common;
 use common::{check, check_panic};
 
-/// `double` и `adder` из `examples/lambdas.dzg`, `repeat` из `examples/blocks.dzg`.
+/// `double` and `adder` from `examples/lambdas.dzg`, `repeat` from `examples/blocks.dzg`.
 const COMMON: &str = "double = ->(x : Int) { x * 2 }
 def adder(n : Int) : (Int -> Int)
   ->(x : Int) { x + n }
@@ -27,7 +27,7 @@ fn check_common_panic(source: &str, place: &str, message: &str) {
     check_panic(&format!("{COMMON}{source}"), place, message);
 }
 
-// Вызов
+// Call
 
 #[test]
 fn calling_a_lambda() {
@@ -45,7 +45,7 @@ fn variables_are_new_in_every_call() {
     );
 }
 
-// Значение
+// Value
 
 #[test]
 fn lambda_is_a_value() {
@@ -69,22 +69,22 @@ puts apply_twice(5, double)",
 
 #[test]
 fn wrong_arguments() {
-    let count = |given| format!("у лямбды параметров 1, а передали аргументов {given}");
+    let count = |given| format!("the lambda expects arguments: 1, got: {given}");
     check_common_panic("double.call(1, 2)", "double.call(1, 2)", &count(2));
     check_common_panic("double.call", "double.call", &count(0));
     check_common_panic(
         "double.call(x: 5)",
         "double.call(x: 5)",
-        "у `call` нет именованных аргументов",
+        "`call` cannot have named arguments",
     );
-    let block = "метод `call` блок не принимает";
+    let block = "method `call` does not take a block";
     let call = "double.call(1) { |n| n }";
     check_common_panic(call, call, block);
     check_common_panic("double.call(1, &double)", "double.call(1, &double)", block);
-    check_panic("x = 5\nx.call", "x.call", "у `Int` нет метода `call`");
+    check_panic("x = 5\nx.call", "x.call", "`Int` has no method `call`");
 }
 
-// Написанный тип
+// Written type
 
 #[test]
 fn written_type() {
@@ -100,7 +100,7 @@ fn written_type() {
         "def f(change : Int -> nil) : Array(nil)\n  [1].map(&change)\nend\nputs f(->(x) { 5 })",
         "[nil]\n",
     );
-    // `nil` и тогда, когда из лямбды вышли через `return`, в том числе из блока.
+    // `nil` also when the lambda was left through `return`, including from a block.
     check(
         "f : Int -> nil = ->(x) { [x].each { |n| return n } }\nputs [f.call(1)], [1].map(&f)",
         "[nil]\n[nil]\n",
@@ -117,7 +117,7 @@ fn written_type_with_nil() {
     check_panic(
         &format!("{f}  change.call(1)\nend\nf(nil)"),
         "change.call(1)",
-        "у `nil` нет метода `call`",
+        "`nil` has no method `call`",
     );
     check(
         &format!(
@@ -155,7 +155,7 @@ fn float_parameter() {
         "def f(&block : Int -> Float) : Float\n  try block.call(0)\nend\nputs f(&->(x) { 1 })",
         "1.0\n",
     );
-    // Лямбду вызывают и через `block.call`.
+    // A lambda is also called through `block.call`.
     check(
         "def f(&block) : Float\n  try block.call(3)\nend\nputs f(&->(x : Float) { x / 2 })",
         "1.5\n",
@@ -179,7 +179,7 @@ fn lambda_where_the_type_is_known() {
     );
 }
 
-// Переменные снаружи
+// Variables from outside
 
 #[test]
 fn outer_variable_is_shared() {
@@ -259,7 +259,7 @@ end
 f",
         "11\n21\n3\n12\n22\n6\n",
     );
-    // Блок внутри лямбды видит и её переменные, и то, что снаружи.
+    // A block inside a lambda sees both its variables and what is outside.
     check(
         "total = 0
 f = ->(k : Int) {
@@ -273,7 +273,7 @@ f = ->(k : Int) {
 puts f.call(10), total",
         "30\n3\n",
     );
-    // Блок меняет переменную, которую держит лямбда.
+    // The block changes a variable that the lambda holds.
     check(
         "n = 0\nf = ->() { n }\n[1, 2].each { |x| n += x }\nputs f.call",
         "3\n",
@@ -327,7 +327,7 @@ fn return_leaves_only_the_lambda() {
     check(
         "limit = ->(x : Int) do
   return 100 if x > 100
-  puts \"остаток\"
+  puts \"rest\"
   x
 end
 puts limit.call(500)",
@@ -386,7 +386,7 @@ fn loop_inside_a_lambda() {
     );
 }
 
-// Лямбда вместо блока
+// A lambda instead of a block
 
 #[test]
 fn lambda_instead_of_a_block() {
@@ -412,7 +412,7 @@ fn value_after_ampersand_is_computed_once_and_last() {
   n
 end
 def make : (Int -> Int)
-  puts \"лямбда\"
+  puts \"lambda\"
   ->(x : Int) { x }
 end
 def f(a : Int, b : Int = say(2), &block : Int -> Int)
@@ -421,41 +421,41 @@ def f(a : Int, b : Int = say(2), &block : Int -> Int)
 end
 f(say(1), &make)
 puts [say(3), 4].map(&make)",
-        "1\n2\nлямбда\n3\nлямбда\n[3, 4]\n",
+        "1\n2\nlambda\n3\nlambda\n[3, 4]\n",
     );
 }
 
 #[test]
 fn wrong_value_after_ampersand() {
-    let not_lambda = "после `&` нужна лямбда, а это `Int`";
+    let not_lambda = "expected a lambda after `&`, found `Int`";
     check_panic("x = 5\n[1].map(&x)", "[1].map(&x)", not_lambda);
-    // Функция может блок и не вызвать, ошибка всё равно есть.
+    // The function may never call the block, the error is still there.
     check_panic("def f(&block)\nend\nf(&5)", "f(&5)", not_lambda);
     check_panic(
         "f = ->(a : Int, b : Int) { a }\n[1].each(&f)",
         "[1].each(&f)",
-        "у лямбды для `each` должен быть один параметр, а здесь 2",
+        "the lambda for `each` must have one parameter, got: 2",
     );
-    let message = "у лямбды для `repeat` должен быть один параметр, а здесь 0";
+    let message = "the lambda for `repeat` must have one parameter, got: 0";
     check_common_panic(
         "f = ->() { 1 }\nrepeat(3, 1, &f)",
         "repeat(3, 1, &f)",
         message,
     );
-    // Тип блока не написан, поэтому и лямбду на месте проверяем только при запуске.
+    // The type of the block is not written, so the lambda is checked only at run time.
     check_panic(
         "[1].each(&->() { 1 })",
         "[1].each(&->() { 1 })",
-        "у лямбды для `each` должен быть один параметр, а здесь 0",
+        "the lambda for `each` must have one parameter, got: 0",
     );
     check_common_panic(
         "[1].size(&double)",
         "[1].size(&double)",
-        "метод `size` блок не принимает",
+        "method `size` does not take a block",
     );
 }
 
-// Передача блока дальше
+// Passing a block on
 
 #[test]
 fn block_is_passed_on() {
@@ -487,7 +487,7 @@ puts total",
 puts f { |n| 5 }, f(&->(n) { 5 })",
         "[nil, nil]\n[nil, nil]\n",
     );
-    // `nil` из типа действует и через функцию, где тип не написан.
+    // `nil` from the type also works through a function where the type is not written.
     check(
         "def inner(&block) : Array(nil)\n  [1].map(&block)\nend
 def f(&block : Int -> nil) : Array(nil)\n  inner(&block)\nend
@@ -500,7 +500,7 @@ puts f { |n| 5 }",
 fn leaving_a_block_that_was_passed_on() {
     let f = "def f(items : Array(Int), &block : Int -> nil) : Int
   items.each(&block)
-  puts \"конец\"
+  puts \"end\"
   0
 end
 ";
@@ -532,23 +532,23 @@ fn wrong_block_passed_on() {
     check_panic(
         "def f(&block)\n  [1].each(&block)\nend\nf { |a, b| a }",
         "[1].each(&block)",
-        "у блока для `each` должен быть один параметр, а здесь 2",
+        "the block for `each` must have one parameter, got: 2",
     );
     check_panic(
         "def f(&block)\n  loop(&block)\nend\nf { |a| a }",
         "loop(&block)",
-        "у блока для `loop` не должно быть параметров, а здесь 1",
+        "the block for `loop` must have no parameters, got: 1",
     );
 }
 
-// Глубина
+// Depth
 
 #[test]
 fn endless_recursion_through_a_lambda() {
     check_panic(
         "f = ->() { 0 }\nf = ->() { f.call }\nf.call",
         "f.call",
-        "слишком глубокая рекурсия",
+        "recursion is too deep",
     );
 }
 

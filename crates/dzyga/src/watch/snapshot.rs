@@ -1,4 +1,4 @@
-//! Что прочитала бы команда `dzyga run` и что в этом изменилось.
+//! What the `dzyga run` command would read and what has changed in it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -13,19 +13,19 @@ use crate::project::{SPINFILE, current_folder, find_files, find_root, shown_path
 #[cfg(test)]
 mod tests;
 
-/// Состояние файла или причина, по которой его не посмотреть.
+/// State of a file or the reason why it cannot be looked at.
 type Mark = Result<State, ErrorKind>;
 
-/// По нему видно, что файл сохранили или заменили другим. Сам текст не читаем.
+/// Shows that the file was saved or replaced by another one. The text itself is not read.
 #[derive(Debug, PartialEq)]
 struct State {
-    /// На некоторых системах времени нет.
+    /// Some systems have no time.
     saved: Option<SystemTime>,
     size: u64,
-    /// Диск и номер файла на нём.
+    /// The disk and the number of the file on it.
     #[cfg(unix)]
     id: (u64, u64),
-    /// Права и вид: файл, папка, канал.
+    /// Permissions and kind: file, directory, pipe.
     #[cfg(unix)]
     mode: u32,
 }
@@ -45,23 +45,23 @@ fn mark(path: &Path) -> Mark {
     })
 }
 
-/// Все файлы, которые прочитала бы `dzyga run` в этот момент.
+/// All files that `dzyga run` would read at this moment.
 #[derive(Debug, PartialEq)]
 pub struct Snapshot {
-    /// Файл, который дали команде.
+    /// The file given to the command.
     given: Mark,
-    /// Его настоящий путь. `None`, если файла ещё ни разу не было.
+    /// Its real path. `None` if the file has never existed yet.
     real: Option<PathBuf>,
     root: Option<PathBuf>,
-    /// `Spinfile`, файлы проекта и папки, которые не прочитать. Пути настоящие.
+    /// `Spinfile`, project files and directories that cannot be read. The paths are real.
     files: BTreeMap<PathBuf, Mark>,
 }
 
-/// За чем следит команда.
+/// What the command watches.
 pub struct Watched {
-    /// Файл, как его написали.
+    /// The file as it was written.
     path: PathBuf,
-    /// Последний известный настоящий путь: у удалённого файла его не узнать.
+    /// The last known real path: it cannot be found out for a deleted file.
     real: Option<PathBuf>,
     current: Option<PathBuf>,
 }
@@ -84,7 +84,8 @@ impl Watched {
         let mut files: BTreeMap<PathBuf, Mark> = BTreeMap::new();
         if let Some(root) = &root {
             let (code, problems) = find_files(root, real.as_deref());
-            // Пути уже по порядку: собрать сразу быстрее, чем вставлять по одному.
+            // The paths are already in order: collecting at once is faster than inserting one by
+            // one.
             let marks = code.into_iter().map(|path| {
                 let mark = mark(&path);
                 (path, mark)
@@ -105,7 +106,7 @@ impl Watched {
         }
     }
 
-    /// Имена изменённых файлов по порядку, `Spinfile` первым.
+    /// Names of the changed files in order, `Spinfile` first.
     pub fn names(&self, changed: &Changed) -> Vec<String> {
         let given = self.real.as_ref().unwrap_or(&self.path);
         let mut places: BTreeSet<_> = changed.files.iter().collect();
@@ -130,12 +131,12 @@ enum Kind {
     Code,
 }
 
-/// Что изменилось.
+/// What has changed.
 #[derive(Debug, Default, PartialEq)]
 pub struct Changed {
-    /// Файл, который дали команде.
+    /// The file given to the command.
     given: bool,
-    /// Остальные файлы.
+    /// The other files.
     files: BTreeSet<(Kind, PathBuf)>,
 }
 
@@ -144,16 +145,17 @@ impl Changed {
         !self.given && self.files.is_empty()
     }
 
-    /// Добавляет разницу между снимками. Если они разные, что-то добавит всегда.
+    /// Adds the difference between snapshots. If they differ, it always adds something.
     fn add(&mut self, old: &Snapshot, new: &Snapshot) {
-        // Почти всегда снимки одинаковые, а поиск по путям дольше.
+        // Snapshots are almost always the same, and searching by paths takes longer.
         if old == new {
             return;
         }
         self.given |= old.given != new.given || old.real != new.real;
         let same_root = old.root == new.root;
         if !same_root && old.real == new.real {
-            // Обе папки над одним файлом. Появился или исчез `Spinfile` в той, что ближе к нему.
+            // Both directories are above the same file. A `Spinfile` appeared or disappeared in
+            // the one that is nearer to it.
             let roots = [&old.root, &new.root].into_iter().flatten();
             let nearest = roots.max_by_key(|root| root.components().count());
             let spinfile = nearest.map(|root| (Kind::Spinfile, root.join(SPINFILE)));
@@ -161,9 +163,9 @@ impl Changed {
         }
         for path in old.files.keys().chain(new.files.keys()) {
             let (before, after) = (old.files.get(path), new.files.get(path));
-            // С другим корнем файлы входят и выходят из проекта, хотя их никто не трогал.
+            // With another root files enter and leave the project though nobody touched them.
             let only_moved = !same_root && (before.is_none() || after.is_none());
-            // Об этом файле уже сказано в `given`.
+            // `given` already tells about this file.
             let is_given = [&old.real, &new.real]
                 .into_iter()
                 .any(|real| real.as_ref() == Some(path));
@@ -180,12 +182,12 @@ impl Changed {
     }
 }
 
-/// Решает, когда проверять новую версию.
+/// Decides when to check a new version.
 pub struct Changes {
-    /// Снимок, после которого проверяли прошлую.
+    /// The snapshot after which the previous one was checked.
     checked: Rc<Snapshot>,
     last: Rc<Snapshot>,
-    /// Всё, что менялось после проверки, даже если потом вернулось.
+    /// Everything that changed after the check, even if it was changed back later.
     changed: Changed,
 }
 
@@ -199,7 +201,7 @@ impl Changes {
         }
     }
 
-    /// Берёт следующий снимок. Ответ есть, если после правок файлы уже не меняются.
+    /// Takes the next snapshot. There is an answer if the files no longer change after edits.
     pub fn next(&mut self, new: Snapshot) -> Option<Changed> {
         let is_quiet = *self.last == new;
         self.changed.add(&self.last, &new);
@@ -207,8 +209,8 @@ impl Changes {
         if !is_quiet || self.changed.is_empty() {
             return None;
         }
-        // Между снимками `Spinfile` мог на время исчезнуть, и правки остальных файлов по
-        // соседним снимкам не видны.
+        // `Spinfile` could have disappeared for a while between snapshots, and then changes of
+        // other files are not visible in neighbouring snapshots.
         self.changed.add(&self.checked, &self.last);
         self.checked = Rc::clone(&self.last);
         Some(mem::take(&mut self.changed))

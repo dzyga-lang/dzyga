@@ -18,7 +18,7 @@ fn check_point(code: &str, expected: &str) {
     check(&format!("{POINT}{code}"), expected);
 }
 
-// Какие операторы можно определить
+// Which operators can be defined
 
 #[test]
 fn plus() {
@@ -62,7 +62,7 @@ a = A.new\nputs a - 1, a * 2, a / 3, a % 4",
     );
 }
 
-// Вызов оператора
+// Calling an operator
 
 #[test]
 fn number_on_a_side() {
@@ -74,7 +74,7 @@ fn number_on_a_side() {
     check_panic(
         &format!("{vec}2 * v"),
         "2 * v",
-        "`*` не подходит для `Int` и `Vec`",
+        "`*` does not work with `Int` and `Vec`",
     );
 }
 
@@ -89,11 +89,11 @@ fn compound_assignment() {
 #[test]
 fn no_operator() {
     for (code, message) in [
-        ("p - q", "`-` не подходит для `Point` и `Point`"),
-        ("p < q", "`<` не подходит для `Point` и `Point`"),
-        ("p <=> q", "`<=>` не подходит для `Point` и `Point`"),
-        ("p << q", "`<<` не подходит для `Point` и `Point`"),
-        ("p[0]", "`[]` не подходит для `Point`"),
+        ("p - q", "`-` does not work with `Point` and `Point`"),
+        ("p < q", "`<` does not work with `Point` and `Point`"),
+        ("p <=> q", "`<=>` does not work with `Point` and `Point`"),
+        ("p << q", "`<<` does not work with `Point` and `Point`"),
+        ("p[0]", "`[]` does not work with `Point`"),
     ] {
         check_panic(&format!("{POINT}{code}"), code, message);
     }
@@ -104,13 +104,13 @@ fn unary_minus() {
     check_panic(
         "struct Point\n  def -(other : Point) : Point\n    self\n  end\nend\np = Point.new\n-p",
         "-p",
-        "`-` не подходит для `Point`",
+        "`-` does not work with `Point`",
     );
 }
 
 #[test]
 fn operator_calls_itself() {
-    let deep = "слишком глубокая рекурсия";
+    let deep = "recursion is too deep";
     check_panic(
         "struct Point\n  def +(other : Point) : Point\n    self + other\n  end\nend
 Point.new + Point.new",
@@ -124,13 +124,13 @@ Point.new + Point.new",
     );
 }
 
-// Свой ==
+// Own ==
 
 const USER: &str = "class User
   id : Int
   name : String = \"\"
   def ==(other : User) : Bool
-    puts \"==\" if name == \"громкий\"
+    puts \"==\" if name == \"loud\"
     id == other.id
   end
   def hash : Int
@@ -140,7 +140,7 @@ end
 a = User.new(id: 1)
 b = User.new(id: 1)
 c = User.new(id: 2)
-loud = User.new(id: 3, name: \"громкий\")
+loud = User.new(id: 3, name: \"loud\")
 ";
 
 #[test]
@@ -162,7 +162,7 @@ fn own_equality() {
             "loud == nil, nil == loud, loud != nil",
             "false\nfalse\ntrue\n",
         ),
-        // Слева направо, до первого отличия.
+        // From left to right, up to the first difference.
         ("[a, loud] == [c, a], [loud] == [a, b]", "false\nfalse\n"),
         ("[a, 1] == [c, \"x\"]", "false\n"),
         ("[loud, 1] == [loud, 2]", "==\nfalse\n"),
@@ -172,12 +172,12 @@ fn own_equality() {
     check_panic(
         &format!("{USER}a == 5"),
         "a == 5",
-        "`==` не подходит для `User` и `Int`",
+        "`==` does not work with `User` and `Int`",
     );
     check_panic(
         &format!("{USER}[a, 1] == [b, \"x\"]"),
         "[a, 1] == [b, \"x\"]",
-        "`==` не подходит для `Int` и `String`",
+        "`==` does not work with `Int` and `String`",
     );
 }
 
@@ -228,11 +228,11 @@ fn equality_returns_not_a_bool() {
     check_panic(
         "class User\n  def ==(other : User) : Bool\n    5\n  end\n  def hash : Int\n    1\n  end\nend\na = User.new\na == User.new",
         "a == User.new",
-        "`==` класса `User` вернул `Int`, а нужен `Bool`",
+        "`==` of class `User` returned `Int`, expected `Bool`",
     );
 }
 
-// Свой <=>
+// Own <=>
 
 const VERSION: &str = "struct Version
   number : Int
@@ -250,7 +250,7 @@ fn own_order() {
         &format!("{VERSION}puts a < b, a >= b, a <=> b, a <= b, a > b, b <=> a, a <= a"),
         "true\nfalse\n-1\ntrue\nfalse\n1\ntrue\n",
     );
-    // На `==` не влияет.
+    // It does not affect `==`.
     check(
         "class A\n  def <=>(other : A) : Int\n    0\n  end\nend\nputs A.new == A.new",
         "false\n",
@@ -260,7 +260,7 @@ fn own_order() {
         check_panic(
             &format!("{wrong}{code}"),
             code,
-            "`<=>` класса `A` вернул `String`, а нужен `Int`",
+            "`<=>` of class `A` returned `String`, expected `Int`",
         );
     }
 }
@@ -272,27 +272,27 @@ fn sort_does_not_use_own_order() {
         check_panic(
             &format!("{VERSION}{code}"),
             &code,
-            "`<` не подходит для `Version` и `Version`",
+            "`<` does not work with `Version` and `Version`",
         );
     }
 }
 
-// Свои [] и []=
+// Own [] and []=
 
 const GRID: &str = "class Grid
   cells : Array(Int) = [0, 0, 0, 0]
   def [](row : Int, column : Int) : Int
-    puts \"чтение\"
+    puts \"read\"
     cells[row * 2 + column]
   end
   def []=(row : Int, column : Int, value : Int)
-    puts \"запись\"
+    puts \"write\"
     cells[row * 2 + column] = value
   end
 end
 grid = Grid.new
 def next_index : Int
-  puts \"индекс\"
+  puts \"index\"
   1
 end
 ";
@@ -301,26 +301,26 @@ end
 fn own_indexes() {
     check(
         &format!("{GRID}grid[0, 1] = 5\nputs grid[0, 1]"),
-        "запись\nчтение\n5\n",
+        "write\nread\n5\n",
     );
     check(
         &format!("{GRID}grid[0, next_index()] += 1\nputs grid.cells"),
-        "индекс\nчтение\nзапись\n[0, 1, 0, 0]\n",
+        "index\nread\nwrite\n[0, 1, 0, 0]\n",
     );
-    // Значение присваивания это правая часть.
+    // The value of the assignment is its right side.
     check(
         &format!("{GRID}x = if true then grid[0, 1] = 7 end\nputs x"),
-        "запись\n7\n",
+        "write\n7\n",
     );
     check_panic(
         &format!("{GRID}grid[0]"),
         "grid[0]",
-        "у `[]` класса `Grid` индексов 2, а здесь 1",
+        "`[]` of class `Grid` expects indexes: 2, got: 1",
     );
     check_panic(
         &format!("{GRID}grid[0] = 1"),
         "grid[0]",
-        "у `[]=` класса `Grid` индексов 2, а здесь 1",
+        "`[]=` of class `Grid` expects indexes: 2, got: 1",
     );
     check(
         "class A\n  def [](k : Float) : Float\n    k\n  end\n  def []=(k : Int, v : Float)\n    puts v
@@ -354,16 +354,16 @@ fn indexes_and_the_fields_of_a_struct() {
     check_panic(
         &format!("{BOARD}board[0].x = 5"),
         "board[0].x",
-        "поле `x` структуры `Cell` менять нельзя: это копия, изменение пропадёт",
+        "field `x` of struct `Cell` cannot be changed: it is a copy, the change would be lost",
     );
     check_panic(
         &format!("{BOARD}BOARD = Board.new\nBOARD[0] = 5"),
         "last = value",
-        "поле `last` структуры `Board` менять нельзя: она лежит в константе `BOARD`",
+        "field `last` of struct `Board` cannot be changed: the struct is in constant `BOARD`",
     );
 }
 
-// Оператор и поля структуры
+// Operators and struct fields
 
 #[test]
 fn push_changes_a_field() {
@@ -399,7 +399,7 @@ p = Point.new(x: 1)\n",
         check_panic(
             &format!("{}{code}", source(def)),
             "x += 1",
-            &format!("поле `x` структуры `Point` менять нельзя: `{name}` работает с копией"),
+            &format!("field `x` of struct `Point` cannot be changed: `{name}` works with a copy"),
         );
     }
     let (out, _) = execute(&format!(
@@ -409,24 +409,24 @@ p = Point.new(x: 1)\n",
     assert_eq!(out, "1\n");
 }
 
-// <=> у чисел и строк
+// <=> of numbers and strings
 
 #[test]
 fn order_of_simple_values() {
     check(
-        "puts 1 <=> 2, 2 <=> 2.0, \"b\" <=> \"a\", 2.5 <=> 1, \"а\" <=> \"а\", 1.5 <=> 2.5",
+        "puts 1 <=> 2, 2 <=> 2.0, \"b\" <=> \"a\", 2.5 <=> 1, \"α\" <=> \"α\", 1.5 <=> 2.5",
         "-1\n0\n1\n1\n0\n-1\n",
     );
     for (code, types) in [
-        ("1 <=> \"a\"", "`Int` и `String`"),
-        ("nil <=> nil", "`nil` и `nil`"),
-        ("[1] <=> [1]", "`Array` и `Array`"),
+        ("1 <=> \"a\"", "`Int` and `String`"),
+        ("nil <=> nil", "`nil` and `nil`"),
+        ("[1] <=> [1]", "`Array` and `Array`"),
     ] {
-        check_panic(code, code, &format!("`<=>` не подходит для {types}"));
+        check_panic(code, code, &format!("`<=>` does not work with {types}"));
     }
 }
 
-// Вывод структуры
+// Output of a struct
 
 #[test]
 fn text_of_a_struct() {
@@ -453,7 +453,7 @@ log <<= \"a\"
 puts same.lines",
         "[\"a\"]\n",
     );
-    // Структуру тоже можно: результат записываем обратно.
+    // It works for a struct too: the result is written back.
     check(
         "struct Total
   sum : Int = 0

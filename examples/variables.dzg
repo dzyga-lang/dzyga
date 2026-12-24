@@ -1,11 +1,11 @@
-# Тип переменной выводится сам, указывать его можно по желанию.
-name = "Дзиґа"
+# The type of a variable is inferred, you can write it if you want.
+name = "Dzyga"
 spins = 3
 speed : Float = 1.5
 
-puts "#{name}: #{spins} оборота, скорость #{speed}"
+puts "#{name}: #{spins} spins, speed #{speed}"
 
-# Значение менять можно, тип нельзя: spins = "три" не соберётся.
+# The value can be changed, the type cannot: spins = "three" will not compile.
 spins += 1
-puts "Теперь #{spins}"
-puts "Удвоили: #{spins * 2}"
+puts "Now #{spins}"
+puts "Doubled: #{spins * 2}"

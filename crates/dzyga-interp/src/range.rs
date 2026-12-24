@@ -1,4 +1,4 @@
-//! Диапазон целых чисел: `1..3`, `1...3`, `1..` без конца и `..3` без начала.
+//! A range of integers: `1..3`, `1...3`, `1..` without an end and `..3` without a start.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -7,12 +7,12 @@ use std::rc::Rc;
 use crate::ops::{Outcome, int_with_float};
 use crate::value::Value;
 
-/// Равны диапазоны с одинаковой записью, а не с одинаковыми числами.
+/// Ranges are equal when they are written the same way, not when they have the same numbers.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Range {
-    /// `None` у `..3`
+    /// `None` for `..3`
     pub start: Option<i64>,
-    /// `None` у `1..`
+    /// `None` for `1..`
     pub end: Option<i64>,
     /// `1...3`
     pub exclusive: bool,
@@ -27,11 +27,11 @@ impl fmt::Display for Range {
 }
 
 impl Range {
-    /// Границы уже проверил `Bound`.
+    /// `Bound` has already checked the bounds.
     pub fn value(start: Option<&Value>, end: Option<&Value>, exclusive: bool) -> Value {
         let int = |value: &Value| match value {
             Value::Int(n) => *n,
-            _ => unreachable!("граница всегда `Int`"),
+            _ => unreachable!("a bound is always `Int`"),
         };
         Value::Range(Rc::new(Self {
             start: start.map(int),
@@ -40,7 +40,7 @@ impl Range {
         }))
     }
 
-    /// Первое и последнее число, если считать с `start` до `end`. `None`, если чисел нет.
+    /// The first and the last number when counting from `start` to `end`. `None` if there are none.
     fn edges(&self, start: i64, end: i64) -> Option<(i64, i64)> {
         let last = if self.exclusive {
             end.checked_sub(1)?
@@ -50,36 +50,36 @@ impl Range {
         (start <= last).then_some((start, last))
     }
 
-    /// Начало. Диапазон без него сюда не попадает: обойти его нельзя.
+    /// The start. A range without one never gets here: it cannot be iterated.
     fn first(&self) -> i64 {
-        self.start.expect("обход начинают только с начала")
+        self.start.expect("iteration always begins from a start")
     }
 
-    /// Сколько раз выполнится обход. Столько, сколько не помещается в `Int`, пройти нельзя.
+    /// How many times the loop will run. A number that does not fit in `Int` cannot be reached.
     pub fn passes(&self) -> i64 {
         let count = self.end.map(|end| count(self.edges(self.first(), end)));
         count.map_or(i64::MAX, |count| i64::try_from(count).unwrap_or(i64::MAX))
     }
 
-    /// Число с этим номером в обходе. Без конца они могут кончиться.
+    /// The number at this position in the iteration. Without an end they can run out.
     pub fn item(&self, index: i64) -> Outcome {
         let item = self.first().checked_add(index).map(Value::Int);
-        item.ok_or_else(|| format!("переполнение `Int`: {} + 1", i64::MAX))
+        item.ok_or_else(|| format!("`Int` overflow: {} + 1", i64::MAX))
     }
 
-    /// Номера элементов, которые попадают в срез массива такого размера.
+    /// The numbers of the elements that get into a slice of an array of this size.
     pub fn slice(&self, size: usize) -> Result<std::ops::Range<usize>, String> {
         if let Some(advice) = self.positive_form() {
             return Err(format!(
-                "в срезе `{self}` отрицательная граница, а счёта с конца нет, размер массива \
-                 {size}. Пиши `{advice}`"
+                "slice `{self}` has a negative bound, but there is no counting from the end, \
+                 the array size is {size}. Write `{advice}`"
             ));
         }
         let first = self.start.unwrap_or(0);
         let start = usize::try_from(first).ok();
         let Some(start) = start.filter(|start| *start <= size) else {
             return Err(format!(
-                "срез `{self}` начинается за концом массива, размер массива {size}"
+                "slice `{self}` starts after the end of the array, the array size is {size}"
             ));
         };
         let edges = self.end.map(|end| self.edges(first, end));
@@ -90,11 +90,11 @@ impl Range {
                 usize::try_from(last).map_or(size, |last| last.saturating_add(1).min(size))
             }
         };
-        // Начало может стоять сразу за последним элементом, а конец дальше быть не может.
+        // The start can be right after the last element, but the end cannot be further.
         Ok(start..end.max(start))
     }
 
-    /// Как написать срез, если граница отрицательная.
+    /// How to write the slice if a bound is negative.
     fn positive_form(&self) -> Option<String> {
         let place = |bound: i64| match bound {
             0.. => bound.to_string(),
@@ -116,26 +116,26 @@ impl Range {
         }
     }
 
-    /// Метод без блока. Имя и число аргументов уже проверили.
+    /// A method without a block. The name and the number of arguments are already checked.
     pub fn method(&self, name: &str, args: &[Value]) -> Outcome {
         if let [wanted] = args {
             return self.include(wanted);
         }
         let Some(start) = self.start else {
-            return Err(format!("`{name}`: у диапазона `{self}` нет начала"));
+            return Err(format!("`{name}`: range `{self}` has no start"));
         };
         let Some(end) = self.end else {
-            return Err(format!("`{name}`: у диапазона `{self}` нет конца"));
+            return Err(format!("`{name}`: range `{self}` has no end"));
         };
         let edges = self.edges(start, end);
         let count = count(edges);
         let int = |value: i128| {
             let value = i64::try_from(value).map(Value::Int);
-            value.map_err(|_| format!("`{name}`: результат для `{self}` не помещается в `Int`"))
+            value.map_err(|_| format!("`{name}`: the result for `{self}` does not fit in `Int`"))
         };
         match name {
             "size" => int(count),
-            // Самое большое произведение здесь около 2^126.
+            // The biggest product here is about 2^126.
             "sum" => int(edges.map_or(0, |(first, last)| {
                 count * (i128::from(first) + i128::from(last)) / 2
             })),
@@ -144,30 +144,34 @@ impl Range {
                 let size = usize::try_from(count).ok();
                 let reserved = size.and_then(|size| items.try_reserve_exact(size).ok());
                 if reserved.is_none() {
-                    return Err(format!("`to_a`: на числа из `{self}` не хватает памяти"));
+                    return Err(format!(
+                        "`to_a`: not enough memory for the numbers of `{self}`"
+                    ));
                 }
                 if let Some((first, last)) = edges {
                     items.extend((first..=last).map(Value::Int));
                 }
                 Ok(Value::array(items))
             }
-            _ => unreachable!("имя есть в `methods`"),
+            _ => unreachable!("the name is in `methods`"),
         }
     }
 
-    /// Лежит ли число между границами.
+    /// Whether the number is between the bounds.
     pub fn include(&self, wanted: &Value) -> Outcome {
         let compare = |bound: i64| match wanted {
             Value::Int(n) => bound.cmp(n),
             Value::Float(n) => int_with_float(bound, *n),
-            _ => unreachable!("не число сюда не доходит"),
+            _ => unreachable!("only a number gets here"),
         };
         match wanted {
             Value::Int(_) | Value::Float(_) => {}
             Value::Nil => return Ok(Value::Bool(false)),
             _ => {
                 let ty = wanted.type_name();
-                return Err(format!("`include?`: в `Range` ищут число, а это `{ty}`"));
+                return Err(format!(
+                    "`include?` looks for a number in `Range`, found `{ty}`"
+                ));
             }
         }
         let after_start = self.start.is_none_or(|start| compare(start).is_le());

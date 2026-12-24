@@ -1,5 +1,5 @@
-//! Вычисление `hash`. Свой `hash` это код программы, поэтому сначала собираем всё, из чего
-//! получится число, а потом служебный вызов по одному вызывает свои.
+//! Computing `hash`. An own `hash` is program code, so first we collect everything that makes up
+//! the number, and then a service call calls the own ones one by one.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -10,25 +10,25 @@ use crate::run::{Called, Frame, Step};
 use crate::steps::Steps;
 use crate::value::{DEEP_STRUCTS, Lock, MAX_NESTING, Object, Value, check_nesting};
 
-/// То, что по порядку входит в `hash` значения.
+/// What goes into the `hash` of a value, in order.
 enum Part {
     Ready(u64),
-    /// Объект или структура, у которой надо вызвать свой `hash`.
+    /// An object or a struct whose own `hash` must be called.
     Own(Value),
 }
 
-/// Вызывает свои `hash` и собирает из них один.
+/// Calls the own `hash` methods and makes one out of them.
 pub struct Mixer {
     state: DefaultHasher,
     rest: std::vec::IntoIter<Part>,
-    /// Класс, `hash` которого сейчас выполняется.
+    /// The class whose `hash` is running now.
     waits: Option<ClassId>,
-    /// Это `hash` самого объекта: число, которое он вернул, и есть результат.
+    /// This is the `hash` of the object itself: the number it returned is the result.
     alone: bool,
 }
 
-/// `hash` значения, результат всегда `Int`. Ошибка, если ключом оно быть не может: её находим
-/// раньше, чем начинает работать код программы.
+/// The `hash` of a value, the result is always `Int`. An error if it cannot be a key: we find that
+/// out before program code starts running.
 pub fn hash(program: &Program, value: &Value) -> Result<Called, String> {
     let mut parts = Parts {
         program,
@@ -55,21 +55,21 @@ pub fn hash(program: &Program, value: &Value) -> Result<Called, String> {
     Ok(Called::Value(mixer.finish()))
 }
 
-/// Встроенный `hash` объекта, даже если у него есть свой.
+/// The built-in `hash` of an object, even if it has its own.
 pub fn plain(value: &Value) -> Value {
-    let object = value.object().expect("`super` бывает только у объекта");
+    let object = value.object().expect("only an object has `super`");
     let mut state = DefaultHasher::new();
     state.write_u64(address(object));
     number(&state)
 }
 
 impl Mixer {
-    /// `value` это результат прошлого вызова.
+    /// `value` is the result of the previous call.
     pub fn next(&mut self, program: &Program, value: &Value) -> Result<Step, String> {
         if let Some(class) = self.waits.take() {
             let Value::Int(own) = value else {
                 let (class, ty) = (program.classes[class].title(), value.type_name());
-                return Err(format!("`hash` {class} вернул `{ty}`, а нужен `Int`"));
+                return Err(format!("`hash` of {class} returned `{ty}`, expected `Int`"));
             };
             if self.alone {
                 return Ok(Step::Done(value.clone()));
@@ -82,7 +82,7 @@ impl Mixer {
                 Part::Own(object) => {
                     let class = object.as_object().class;
                     let method = program.classes[class].method("hash");
-                    let func = method.expect("свой `hash` здесь есть").func;
+                    let func = method.expect("there is an own `hash` here").func;
                     self.waits = Some(class);
                     let called = Frame::new(program, func, vec![object], 0);
                     return Ok(Step::Call(Box::new(called)));
@@ -101,7 +101,7 @@ fn number(state: &DefaultHasher) -> Value {
     Value::Int(state.finish().cast_signed())
 }
 
-/// Пока объект где-то лежит, его адрес не займут.
+/// While the object is stored somewhere, its address will not be taken.
 fn address(object: &Rc<Object>) -> u64 {
     Rc::as_ptr(object).addr() as u64
 }
@@ -112,28 +112,28 @@ struct Parts<'a> {
 }
 
 impl Parts<'_> {
-    /// У равных по `==` значений здесь должно получиться одно и то же. `depth` это сколько
-    /// кортежей, структур и вариантов уже вокруг.
+    /// Values that are equal by `==` must give the same result here. `depth` is how many
+    /// tuples, structs and variants are already around.
     fn add(&mut self, value: &Value, depth: usize) -> Result<(), String> {
         match value.inner() {
             Value::Nil => self.ready(0, ()),
             Value::Bool(value) => self.ready(1, value),
-            // `1 == 1.0`, поэтому считаем их одинаково.
+            // `1 == 1.0`, so we compute them the same way.
             Value::Int(value) => self.float(*value as f64),
             Value::Float(value) => self.float(*value),
             Value::Str(text) => self.ready(3, text),
             Value::Symbol(name) => self.ready(4, name),
             Value::Variant(variant) => {
-                // `Payment.pending == :pending`, поэтому вариант это его имя и данные.
+                // `Payment.pending == :pending`, so a variant is its name and data.
                 let about = &self.program.enums[variant.of].variants[variant.variant];
                 self.ready(4, &about.name);
                 if !variant.data.is_empty() {
-                    check_nesting(depth, "вариантов")?;
+                    check_nesting(depth, "variants")?;
                     self.all(&variant.data, depth)?;
                 }
             }
             Value::Tuple(tuple) => {
-                check_nesting(depth, "кортежей")?;
+                check_nesting(depth, "tuples")?;
                 self.ready(5, tuple.parts.len());
                 self.all(&tuple.parts, depth)?;
             }
@@ -157,7 +157,7 @@ impl Parts<'_> {
                 self.fields(object, depth)?;
             }
             Value::Error(error) => {
-                check_nesting(depth, "ошибок")?;
+                check_nesting(depth, "errors")?;
                 self.ready(7, error.object.class);
                 self.fields(&error.object, depth)?;
             }
@@ -165,10 +165,10 @@ impl Parts<'_> {
             Value::Array(_) | Value::Hash(_) | Value::Set(_) | Value::Lambda(_) => {
                 let ty = value.type_name();
                 return Err(format!(
-                    "у `{ty}` нет `hash`, ключом `Hash` и значением `Set` он быть не может"
+                    "`{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`"
                 ));
             }
-            Value::Place(_) | Value::Cell(_) => unreachable!("такое в значениях не лежит"),
+            Value::Place(_) | Value::Cell(_) => unreachable!("values never contain this"),
         }
         Ok(())
     }
@@ -186,7 +186,7 @@ impl Parts<'_> {
             .try_for_each(|value| self.add(value, depth + 1))
     }
 
-    /// `kind` это свой номер у каждого вида значений.
+    /// `kind` is a separate number for each kind of values.
     fn ready(&mut self, kind: u8, value: impl Hash) {
         let mut state = DefaultHasher::new();
         (kind, value).hash(&mut state);
@@ -194,7 +194,7 @@ impl Parts<'_> {
     }
 
     fn float(&mut self, value: f64) {
-        // `0.0 == -0.0`, а биты у них разные.
+        // `0.0 == -0.0`, but their bits are different.
         let value = if value == 0.0 { 0.0 } else { value };
         self.ready(2, value.to_bits());
     }

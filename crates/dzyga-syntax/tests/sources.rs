@@ -1,12 +1,12 @@
-//! Несколько файлов на одной линейке и файл, который начинается не с нуля.
+//! Several files on one ruler and a file that does not start at zero.
 
 use std::fs;
 use std::path::Path;
 
 use dzyga_syntax::{Error, Sources, Span, lex, lex_at, parse, parse_at};
 
-const FIRST: &str = "x = 1\nputs \"ёж\", x";
-const LAST: &str = "путь = 2\n";
+const FIRST: &str = "x = 1\nputs \"éé\", x";
+const LAST: &str = "τιμή = 2\n";
 
 fn three_files() -> Sources {
     let mut sources = Sources::one("a.dzg", FIRST);
@@ -22,7 +22,7 @@ fn place_knows_its_file() {
         let file = &sources.files()[file];
         assert_eq!(file.text, text);
         let (mut line, mut col) = (1, 1);
-        // И место сразу после последнего символа.
+        // And the place right after the last character.
         let ends = text.char_indices().map(|(at, c)| (at, Some(c)));
         for (at, c) in ends.chain([(text.len(), None)]) {
             let at = file.start + at;
@@ -49,7 +49,7 @@ fn text_of_a_place() {
     let start = sources.files()[2].start;
     let word = |start, end| sources.text(Span { start, end });
     assert_eq!(word(0, 1), "x");
-    assert_eq!(word(start, start + "путь".len()), "путь");
+    assert_eq!(word(start, start + "τιμή".len()), "τιμή");
     let end = start + LAST.len();
     assert_eq!(word(end, end), "");
 }
@@ -58,34 +58,34 @@ fn text_of_a_place() {
 fn errors_of_every_file() {
     let sources = three_files();
     let show = |start, end| {
-        let message = "текст".to_string();
+        let message = "text".to_string();
         let span = Span { start, end };
         Error { span, message }.render(&sources)
     };
     let end = FIRST.len();
     assert_eq!(
         show(end - 1, end),
-        "a.dzg:2:12: текст\nputs \"ёж\", x\n           ^"
+        "a.dzg:2:12: text\nputs \"éé\", x\n           ^"
     );
     assert_eq!(
         show(end, end),
-        "a.dzg:2:13: текст\nputs \"ёж\", x\n            ^"
+        "a.dzg:2:13: text\nputs \"éé\", x\n            ^"
     );
-    assert_eq!(show(end + 1, end + 1), "empty.dzg:1:1: текст\n\n^");
+    assert_eq!(show(end + 1, end + 1), "empty.dzg:1:1: text\n\n^");
     let start = end + 2;
     assert_eq!(
-        show(start, start + "путь".len()),
-        "lib/b.dzg:1:1: текст\nпуть = 2\n^^^^"
+        show(start, start + "τιμή".len()),
+        "lib/b.dzg:1:1: text\nτιμή = 2\n^^^^"
     );
     let end = start + LAST.len();
-    assert_eq!(show(end, end), "lib/b.dzg:2:1: текст\n\n^");
+    assert_eq!(show(end, end), "lib/b.dzg:2:1: text\n\n^");
 }
 
-// Начало файла
+// The start of the file
 
 const BASE: usize = 1000;
 
-/// Тот же `Debug`, но все места дальше на `BASE`: это числа после `start:` и `end:`.
+/// The same `Debug`, but all places are moved by `BASE`: the numbers after `start:` and `end:`.
 fn moved(debug: &str) -> String {
     let mut text = String::new();
     let mut rest = debug;
@@ -133,25 +133,25 @@ fn examples_from_another_start() {
     assert!(count > 15, "{count}");
 }
 
-/// В тексте этих ошибок есть код программы.
+/// The text of these errors contains code of the program.
 #[test]
 fn errors_from_another_start() {
     for (source, part) in [
-        ("путь = 1", "`путь`"),
+        ("τιμή = 1", "`τιμή`"),
         ("x = 12ab", "`12ab`"),
-        ("x = \"a", "не закрыта"),
-        ("x = \"#{1", "не закрыта"),
-        ("if x\n  1", "`end` для `if`"),
+        ("x = \"a", "is not closed"),
+        ("x = \"#{1", "is not closed"),
+        ("if x\n  1", "`end` for `if`"),
         ("x = 1 2", "`2`"),
         ("assert(1 == 1)", "`assert 1 == 1`"),
         ("case a\nin Payment.card(id) then 1\nend", "`:card(id)`"),
         ("case a\nin Payment.card", "`:card`"),
         ("case a\nin LIMIT then 1\nend", "n == LIMIT"),
-        ("f :card(5, \"ё\")", "`Payment.card(5, \"ё\")`"),
+        ("f :card(5, \"é\")", "`Payment.card(5, \"é\")`"),
         ("return 1, 2", "return (1, 2)"),
         ("a, b = 1, 2", "a, b = (1, 2)"),
         ("x = \"#{1 2}\"", "`2`"),
-        ("x = \"#{1 +}\"", "конец кода"),
+        ("x = \"#{1 +}\"", "end of code"),
     ] {
         let message = parse_at(source, BASE).unwrap_err()[0].message.clone();
         assert!(message.contains(part), "{source}: {message}");

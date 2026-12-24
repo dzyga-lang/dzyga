@@ -1,4 +1,4 @@
-//! Снимки временной папки до и после правки. Команда здесь не нужна.
+//! Snapshots of a temporary directory before and after an edit. The command is not needed here.
 
 use std::fs::File;
 use std::time::Duration;
@@ -6,10 +6,10 @@ use std::time::Duration;
 use super::*;
 use crate::project::tests::Folder;
 
-/// Проект, в котором запущен `main.dzg`.
+/// A project in which `main.dzg` is run.
 const PROJECT: &[&str] = &["Spinfile", "main.dzg", "lib/a.dzg", "lib/b.dzg"];
 
-/// Следит за этим файлом, остальные называет путём от папки.
+/// Watches this file, names the others by the path from the directory.
 fn watch(folder: &Folder, name: &str) -> Watched {
     Watched {
         path: folder.path(name),
@@ -18,7 +18,7 @@ fn watch(folder: &Folder, name: &str) -> Watched {
     }
 }
 
-/// Имена того, что изменила правка. Файл, который дали команде, называется `ДАЛИ`.
+/// Names of what the edit changed. The file given to the command is called `GIVEN`.
 fn names(folder: &Folder, watched: &mut Watched, edit: impl FnOnce()) -> Vec<String> {
     let old = watched.look();
     assert_eq!(watched.look(), old);
@@ -31,17 +31,11 @@ fn names(folder: &Folder, watched: &mut Watched, edit: impl FnOnce()) -> Vec<Str
     assert!(given.starts_with(&folder.0.display().to_string()));
     let names = watched.names(&changed).into_iter();
     names
-        .map(|name| {
-            if name == given {
-                "ДАЛИ".into()
-            } else {
-                name
-            }
-        })
+        .map(|name| if name == given { "GIVEN".into() } else { name })
         .collect()
 }
 
-/// То же, когда запущен `main.dzg`.
+/// The same when `main.dzg` is run.
 fn edit(folder: &Folder, edit: impl FnOnce()) -> Vec<String> {
     names(folder, &mut watch(folder, "main.dzg"), edit)
 }
@@ -65,17 +59,17 @@ fn saved_files() {
     let changed = edit(&folder, || write(&folder, "lib/a.dzg", "a = 1"));
     assert_eq!(changed, ["lib/a.dzg"]);
     let changed = edit(&folder, || write(&folder, "main.dzg", "puts 1"));
-    assert_eq!(changed, ["ДАЛИ"]);
-    let changed = edit(&folder, || write(&folder, "Spinfile", "# магазин"));
+    assert_eq!(changed, ["GIVEN"]);
+    let changed = edit(&folder, || write(&folder, "Spinfile", "# shop"));
     assert_eq!(changed, ["Spinfile"]);
-    // Текст прежний, время новое или старше прежнего.
+    // The text is the same, the time is newer or older than before.
     for time in [SystemTime::now() + hour, SystemTime::now() - hour] {
         let changed = edit(&folder, || set_time(&folder, "main.dzg", time));
-        assert_eq!(changed, ["ДАЛИ"]);
+        assert_eq!(changed, ["GIVEN"]);
     }
 }
 
-/// Номер файла есть только на Unix, а время и длина здесь одинаковые.
+/// Only Unix has a file number, and the time and length are the same here.
 #[cfg(unix)]
 #[test]
 fn another_file_with_the_same_time() {
@@ -86,7 +80,7 @@ fn another_file_with_the_same_time() {
         set_time(&folder, file, time);
     }
     let rename = || fs::rename(folder.path("main.dzg~"), folder.path("main.dzg")).unwrap();
-    assert_eq!(edit(&folder, rename), ["ДАЛИ"]);
+    assert_eq!(edit(&folder, rename), ["GIVEN"]);
 }
 
 #[test]
@@ -106,10 +100,10 @@ fn order_of_names() {
             write(&folder, name, "# 1");
         }
     });
-    assert_eq!(changed, ["Spinfile", "B.dzg", "ДАЛИ", "z.dzg"]);
+    assert_eq!(changed, ["Spinfile", "B.dzg", "GIVEN", "z.dzg"]);
 }
 
-/// Имена как в «Файл в сообщениях» из спеки `project`.
+/// Files are named as in messages, see the `project` spec.
 #[test]
 fn names_of_files() {
     let folder = Folder::new(&["shop/Spinfile", "shop/main.dzg", "shop/lib/a.dzg"]);
@@ -123,9 +117,9 @@ fn names_of_files() {
             write(&folder, name, "# 1");
         }
     };
-    let expected = ["../Spinfile", "a.dzg", "ДАЛИ"];
+    let expected = ["../Spinfile", "a.dzg", "GIVEN"];
     assert_eq!(names(&folder, &mut watched, edit), expected);
-    // Дали полным путём, и остальные полным.
+    // Given by a full path, so the others are full too.
     let mut watched = Watched::new(&folder.path("shop/main.dzg"));
     let edit = || write(&folder, "shop/lib/a.dzg", "# 23");
     let full = folder.path("shop/lib/a.dzg").display().to_string();
@@ -158,21 +152,21 @@ fn file_without_a_project() {
     let edit = || write(&folder, "b.dzg", "# 1");
     assert_eq!(names(&folder, &mut watched, edit), [""; 0]);
     let edit = || write(&folder, "a.dzg", "# 1");
-    assert_eq!(names(&folder, &mut watched, edit), ["ДАЛИ"]);
+    assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
 }
 
-/// Файлы вокруг входят и выходят из проекта, но называем только `Spinfile`.
+/// Files around enter and leave the project, but only `Spinfile` is named.
 #[test]
 fn spinfile_that_changes_the_root() {
     let folder = Folder::new(&["shop/bin/a.dzg", "shop/bin/b.dzg", "shop/c.dzg", "d.dzg"]);
     let mut watched = watch(&folder, "shop/bin/a.dzg");
     let spinfiles = ["Spinfile", "shop/Spinfile", "shop/bin/Spinfile"];
-    // Каждый следующий ближе к файлу.
+    // Each next one is nearer to the file.
     for name in spinfiles {
         let edit = || write(&folder, name, "");
         assert_eq!(names(&folder, &mut watched, edit), [name]);
     }
-    // Этот корень не меняет: ближе есть другой.
+    // This one does not change the root: there is another one nearer.
     let edit = || write(&folder, "shop/Spinfile", "# 1");
     assert_eq!(names(&folder, &mut watched, edit), [""; 0]);
     for name in spinfiles.into_iter().rev() {
@@ -186,13 +180,13 @@ fn removed_main_file() {
     let folder = Folder::new(PROJECT);
     let mut watched = watch(&folder, "main.dzg");
     let edit = || fs::remove_file(folder.path("main.dzg")).unwrap();
-    assert_eq!(names(&folder, &mut watched, edit), ["ДАЛИ"]);
+    assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
     assert_eq!(watched.look().given, Err(ErrorKind::NotFound));
-    // За остальными следим и без него.
+    // The others are watched without it too.
     let edit = || write(&folder, "lib/a.dzg", "# 1");
     assert_eq!(names(&folder, &mut watched, edit), ["lib/a.dzg"]);
     let edit = || write(&folder, "main.dzg", "");
-    assert_eq!(names(&folder, &mut watched, edit), ["ДАЛИ"]);
+    assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
 }
 
 #[test]
@@ -200,7 +194,7 @@ fn main_file_that_appears_later() {
     let folder = Folder::new(&["Spinfile", "lib/a.dzg"]);
     let mut watched = watch(&folder, "main.dzg");
     let edit = || write(&folder, "main.dzg", "");
-    assert_eq!(names(&folder, &mut watched, edit), ["ДАЛИ"]);
+    assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
 }
 
 #[test]
@@ -208,7 +202,7 @@ fn removed_project() {
     let folder = Folder::new(&["shop/Spinfile", "shop/main.dzg", "shop/lib/a.dzg"]);
     let mut watched = watch(&folder, "shop/main.dzg");
     let edit = || fs::remove_dir_all(folder.path("shop")).unwrap();
-    let expected = ["shop/Spinfile", "ДАЛИ"];
+    let expected = ["shop/Spinfile", "GIVEN"];
     assert_eq!(names(&folder, &mut watched, edit), expected);
 }
 
@@ -231,22 +225,22 @@ fn main_file_is_a_link() {
     link("shop/main.dzg");
     let mut watched = watch(&folder, "bin/run.dzg");
     let edit = || write(&folder, "shop/main.dzg", "# 1");
-    assert_eq!(names(&folder, &mut watched, edit), ["ДАЛИ"]);
+    assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
     let edit = || write(&folder, "shop/other.dzg", "# 1");
     assert_eq!(names(&folder, &mut watched, edit), ["shop/other.dzg"]);
-    // Другой файл того же проекта, потом другой проект.
+    // Another file of the same project, then another project.
     let edit = || link("shop/other.dzg");
-    assert_eq!(names(&folder, &mut watched, edit), ["ДАЛИ"]);
+    assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
     let edit = || link("tools/main.dzg");
-    assert_eq!(names(&folder, &mut watched, edit), ["ДАЛИ"]);
-    // Теперь следим за новым проектом, а за старым нет.
+    assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
+    // Now the new project is watched, and the old one is not.
     let edit = || write(&folder, "shop/main.dzg", "# 23");
     assert_eq!(names(&folder, &mut watched, edit), [""; 0]);
     let edit = || write(&folder, "tools/lib.dzg", "# 1");
     assert_eq!(names(&folder, &mut watched, edit), ["tools/lib.dzg"]);
-    // Ссылку удалили, а сам файл на месте.
+    // The link was deleted, but the file itself is in place.
     let edit = || fs::remove_file(folder.path("bin/run.dzg")).unwrap();
-    assert_eq!(names(&folder, &mut watched, edit), ["ДАЛИ"]);
+    assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
 }
 
 #[cfg(unix)]
@@ -257,7 +251,7 @@ fn broken_links() {
     assert_eq!(changed, ["lib/c.dzg"]);
     let changed = edit(&folder, || write(&folder, "lib/c.txt", ""));
     assert_eq!(changed, ["lib/c.dzg"]);
-    // По ссылке следим за самим файлом.
+    // Through the link the file itself is watched.
     let changed = edit(&folder, || write(&folder, "lib/c.txt", "# 1"));
     assert_eq!(changed, ["lib/c.dzg"]);
 }
@@ -272,22 +266,22 @@ fn access() {
         let mode = fs::Permissions::from_mode(mode);
         fs::set_permissions(folder.path(name), mode).unwrap();
     };
-    for (name, expected) in [("main.dzg", "ДАЛИ"), ("lib/a.dzg", "lib/a.dzg")] {
+    for (name, expected) in [("main.dzg", "GIVEN"), ("lib/a.dzg", "lib/a.dzg")] {
         assert_eq!(edit(&folder, || set(name, 0o000)), [expected]);
         assert_eq!(edit(&folder, || set(name, 0o644)), [expected]);
     }
     set("lib", 0o000);
     let is_closed = fs::read_dir(folder.path("lib")).is_err();
     let open = edit(&folder, || set("lib", 0o755));
-    // Для root закрытых папок нет.
+    // For root there are no closed directories.
     if is_closed {
         assert_eq!(open, ["lib", "lib/a.dzg", "lib/b.dzg"]);
     }
 }
 
-// Когда проверять
+// When to check
 
-/// Снимок проекта, где у каждого файла одна буква в имени, а число это его длина.
+/// Snapshot of a project where each file has a one-letter name, and the number is its length.
 fn snapshot(files: &[(&str, u64)]) -> Snapshot {
     let state = |size| {
         Ok(State {
@@ -308,7 +302,7 @@ fn snapshot(files: &[(&str, u64)]) -> Snapshot {
     }
 }
 
-/// Имена из ответа.
+/// Names from the answer.
 fn answer(changes: &mut Changes, files: &[(&str, u64)]) -> Option<Vec<String>> {
     let changed = changes.next(snapshot(files))?;
     assert!(!changed.given);
@@ -344,20 +338,21 @@ fn many_changes_give_one_answer() {
     assert_eq!(answer(&mut changes, &last), None);
 }
 
-/// Сценарий «Правка при запуске»: снимок брали до проверки, поэтому следующий от него отличается.
+/// Scenario about a change during the start: the snapshot was taken before the check, so the next
+/// one differs from it.
 #[test]
 fn change_after_the_answer_gives_a_new_one() {
     let mut changes = Changes::new(snapshot(&[("a", 1), ("b", 1)]));
     answer(&mut changes, &[("a", 2), ("b", 1)]);
     let first = answer(&mut changes, &[("a", 2), ("b", 1)]);
     assert_eq!(first, Some(vec!["a".into()]));
-    // Файл изменили, пока шла проверка. О прошлой правке уже не говорим.
+    // The file was changed during the check. The previous change is not mentioned any more.
     assert_eq!(answer(&mut changes, &[("a", 2), ("b", 2)]), None);
     let second = answer(&mut changes, &[("a", 2), ("b", 2)]);
     assert_eq!(second, Some(vec!["b".into()]));
 }
 
-/// Файл на миг изменился и вернулся: это тоже правка.
+/// The file changed for a moment and changed back: this is a change too.
 #[test]
 fn change_that_was_undone_is_a_change() {
     let mut changes = Changes::new(snapshot(&[("a", 1)]));
@@ -366,7 +361,8 @@ fn change_that_was_undone_is_a_change() {
     assert_eq!(answer(&mut changes, &[("a", 1)]), Some(vec!["a".into()]));
 }
 
-/// `git checkout` может на миг удалить `Spinfile`. Правку соседнего файла называем всё равно.
+/// `git checkout` may delete `Spinfile` for a moment. A change of a file next to it is named
+/// anyway.
 #[test]
 fn spinfile_disappears_for_a_moment() {
     let with_root = |size| snapshot(&[("Spinfile", 1), ("a", size)]);
@@ -381,9 +377,9 @@ fn spinfile_disappears_for_a_moment() {
     assert_eq!(changed.files, BTreeSet::from(expected));
 }
 
-/// Цена снимка: `cargo test --release -p dzyga cost_of_a_snapshot -- --ignored --nocapture`.
+/// Cost of a snapshot: `cargo test --release -p dzyga cost_of_a_snapshot -- --ignored --nocapture`.
 #[test]
-#[ignore = "замер, нужен release"]
+#[ignore = "a measurement, needs release"]
 fn cost_of_a_snapshot() {
     let files: Vec<String> = (0..2000)
         .map(|n| format!("lib/{}/{n}.dzg", n % 100))
@@ -401,6 +397,6 @@ fn cost_of_a_snapshot() {
         })
         .collect();
     times.sort();
-    println!("лучший {:?}, средний {:?}", times[0], times[25]);
+    println!("best {:?}, median {:?}", times[0], times[25]);
     assert!(times[25] < Duration::from_millis(20));
 }

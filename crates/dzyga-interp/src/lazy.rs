@@ -1,6 +1,6 @@
-//! Поля `lazy`. Чтение пустого поля ставит в стек вызов его выражения, а когда значение записано,
-//! выполняется ещё раз. Так же работают `let` в группе тестов и константы файлов проекта, которые
-//! не запускали.
+//! `lazy` fields. Reading an empty field pushes a call of its expression on the stack, and when the
+//! value is written, the read runs again. `let` in a group of tests and the constants of project
+//! files that were not run work the same way.
 
 use std::rc::Rc;
 
@@ -10,10 +10,10 @@ use dzyga_syntax::{Error, Sources, Span};
 use crate::run::Frame;
 use crate::value::{Object, Raised, Value};
 
-/// То, что считает вызов. Чтение, которому это понадобилось, потом повторится.
+/// What the call computes. The read that needed it will be repeated later.
 pub enum Pending {
     Field(Lazy),
-    /// Значение записывает сама функция константы.
+    /// The function of the constant writes the value itself.
     Constant(ConstId),
 }
 
@@ -25,21 +25,21 @@ impl Pending {
         }
     }
 
-    /// `panic` вместо ошибки, которая вышла из вызова: снаружи её уже не поймать.
+    /// A `panic` instead of the error that left the call: it can no longer be caught outside.
     pub fn escaped(&self, program: &Program, error: &Raised) -> Error {
         Error {
-            span: error.place.expect("место записал `raise`"),
+            span: error.place.expect("`raise` has recorded the place"),
             message: match self {
                 Self::Field(lazy) => lazy.escaped(program, error),
-                // Программа заканчивается так же, как с непойманной ошибкой.
+                // The program ends the same way as with an uncaught error.
                 Self::Constant(_) => error.title(program),
             },
         }
     }
 }
 
-/// Поле, которое сейчас считает вызов выражения. Уничтожили вместе с вызовом, а значения нет:
-/// поле снова пустое.
+/// The field that the call of the expression is computing now. If it was destroyed together with
+/// the call and there is no value, the field is empty again.
 pub struct Lazy {
     object: Rc<Object>,
     field: FieldId,
@@ -50,20 +50,20 @@ impl Lazy {
         self.object.set(self.field, value);
     }
 
-    /// Текст `panic` об ошибке, которая вышла из выражения.
+    /// The `panic` text about an error that left the expression.
     fn escaped(&self, program: &Program, error: &Raised) -> String {
         let class = &program.classes[self.object.class];
         if class.group {
             return format!(
-                "panic: из `let {}` вышла ошибка `{}`. `rescue` вокруг чтения её не ловит, поймай \
-                 её в самом выражении",
+                "panic: `let {}` raised error `{}`. `rescue` around the read does not catch it, \
+                 catch it in the expression itself",
                 class.fields[self.field].name,
                 error.title(program)
             );
         }
         format!(
-            "panic: из `lazy` поля `{}` {} вышла ошибка `{}`. Поймай её в самом выражении или \
-             сделай поле методом",
+            "panic: `lazy` field `{}` of {} raised error `{}`. Catch it in the expression itself \
+             or make the field a method",
             class.fields[self.field].name,
             class.title(),
             error.title(program)
@@ -77,7 +77,7 @@ impl Drop for Lazy {
     }
 }
 
-/// Поле без значения: вызов, который его посчитает, или текст `panic`.
+/// A field without a value: the call that will compute it, or a `panic` text.
 #[cold]
 pub fn start(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<Frame, String> {
     let class = &program.classes[object.class];
@@ -88,12 +88,13 @@ pub fn start(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<F
         let name = &class.fields[field].name;
         if class.group {
             return Err(format!(
-                "`let {name}` ещё считается, а его выражение снова читает `{name}`"
+                "`let {name}` is still being computed, but its expression reads `{name}` again"
             ));
         }
         let class = class.title();
         return Err(format!(
-            "поле `{name}` {class} ещё считается, а его выражение снова читает это же поле"
+            "field `{name}` of {class} is still being computed, but its expression reads the same \
+             field again"
         ));
     }
     let lazy = Lazy {
@@ -104,8 +105,8 @@ pub fn start(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<F
     Ok(Frame::new(program, func, args, 0).with_pending(Pending::Field(lazy)))
 }
 
-/// Константа без значения: вызов, который его посчитает, или текст `panic`. `span` это чтение,
-/// `computing` это константы, которые уже считаются, по порядку вызовов.
+/// A constant without a value: the call that will compute it, or a `panic` text. `span` is the
+/// read, `computing` is the constants that are already being computed, in the order of the calls.
 #[cold]
 pub fn start_constant(
     program: &Program,
@@ -117,13 +118,13 @@ pub fn start_constant(
     let constant = &program.constants[id];
     let name = &constant.name;
     let Some(func) = constant.func else {
-        let mut message = format!("константа `{name}` ещё не получила значение");
+        let mut message = format!("constant `{name}` has no value yet");
         if let Some(place) = constant.span {
             let file = sources.file(place.start);
             if file.start != sources.file(span.start).start {
                 let (line, _) = sources.line_col(place.start);
                 let file = &file.name;
-                message += &format!(": оно появится, когда выполнение дойдёт до {file}:{line}");
+                message += &format!(": it will get one when execution reaches {file}:{line}");
             }
         }
         return Err(message);
@@ -137,6 +138,6 @@ pub fn start_constant(
     let names = names.map(|id| format!("`{}`", program.constants[id].name));
     let names = names.collect::<Vec<_>>().join(" → ");
     Err(format!(
-        "значение константы `{name}` зависит от неё самой: {names}"
+        "the value of constant `{name}` depends on itself: {names}"
     ))
 }

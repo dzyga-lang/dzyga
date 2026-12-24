@@ -1,4 +1,4 @@
-//! Сценарии спеки `dbg`. Порядок с обычным выводом в одном файле проверяет `cli.rs`.
+//! Scenarios of the `dbg` spec. `cli.rs` checks the order with the ordinary output in one file.
 
 mod common;
 
@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use common::{check, launch_in};
 use dzyga_interp::Stop;
 
-/// Вывод программы, поток ошибок и почему она остановилась.
+/// The output of the program, the error stream and why it stopped.
 fn debug(source: &str) -> (String, String, Option<Stop>) {
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let stop = launch_in(source, &[], &mut io::empty(), &mut out, &mut errors);
@@ -15,7 +15,7 @@ fn debug(source: &str) -> (String, String, Option<Stop>) {
     (text(out), text(errors), stop)
 }
 
-/// Программа дошла до конца с этим выводом и этими записями `dbg`.
+/// The program reached the end with this output and these `dbg` records.
 #[track_caller]
 fn shows(source: &str, out: &str, errors: &str) {
     let (actual_out, actual_errors, stop) = debug(source);
@@ -23,7 +23,7 @@ fn shows(source: &str, out: &str, errors: &str) {
     assert_eq!((actual_out.as_str(), actual_errors.as_str()), (out, errors));
 }
 
-// «Что печатает `dbg`»
+// What `dbg` prints
 
 #[test]
 fn place_code_and_value() {
@@ -33,10 +33,10 @@ fn place_code_and_value() {
         "a.dzg:2:5: x * 2 = 10\n",
     );
     shows("x = 5\ndbg x + 1", "", "a.dzg:2:1: x + 1 = 6\n");
-    // Скобки вокруг части остаются, столбец считаем в символах.
+    // The parentheses around a part stay, the column is counted in characters.
     shows(
-        "x = 5\nputs \"ёж\", dbg((x + 1) * 2)",
-        "ёж\n12\n",
+        "x = 5\nputs \"éé\", dbg((x + 1) * 2)",
+        "éé\n12\n",
         "a.dzg:2:12: (x + 1) * 2 = 12\n",
     );
 }
@@ -61,21 +61,21 @@ fn objects() {
     shows(
         "class Counter
   def to_s : String
-    \"Клики: 5\"
+    \"Clicks: 5\"
   end
 end
 class User
   name : String
 end
 c = Counter.new
-user = User.new(name: \"Аня\")
+user = User.new(name: \"Anya\")
 dbg(c)
 dbg(user)
 dbg([c])",
         "",
-        "a.dzg:11:1: c = Клики: 5
-a.dzg:12:1: user = User(name: \"Аня\")
-a.dzg:13:1: [c] = [Клики: 5]\n",
+        "a.dzg:11:1: c = Clicks: 5
+a.dzg:12:1: user = User(name: \"Anya\")
+a.dzg:13:1: [c] = [Clicks: 5]\n",
     );
 }
 
@@ -91,15 +91,15 @@ fn only_the_first_line_of_code() {
             "a.dzg:2:5: items.map do |n| ... = [2, 4]\n",
         );
     }
-    // Само выражение на одной строке, хотя скобки на разных.
+    // The expression itself is on one line, although the parentheses are on different ones.
     shows("dbg(\n  1 + 1\n)", "", "a.dzg:1:1: 1 + 1 = 2\n");
 }
 
 #[test]
 fn inside_a_string() {
     shows(
-        "total = 5\nputs \"итого #{dbg(total)}\"",
-        "итого 5\n",
+        "total = 5\nputs \"total #{dbg(total)}\"",
+        "total 5\n",
         "a.dzg:2:15: total = 5\n",
     );
 }
@@ -113,14 +113,14 @@ fn argument_is_computed_once() {
     );
 }
 
-// «Куда печатает `dbg`»
+// Where `dbg` prints
 
-/// Перед каждой записью обычный вывод сброшен.
+/// The ordinary output is flushed before every record.
 #[test]
 fn output_goes_first() {
     use std::cell::RefCell;
 
-    /// Вывод, который доходит до места только после `flush`.
+    /// The output that reaches its place only after `flush`.
     struct Buffered<'a>(Vec<u8>, &'a RefCell<Vec<u8>>);
     impl Write for Buffered<'_> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -141,7 +141,7 @@ fn output_goes_first() {
     assert_eq!(both, "a\na.dzg:2:1: 1 = 1\nb\n");
 }
 
-/// Без потока ошибок программа работает как обычно.
+/// Without an error stream the program works as usual.
 #[test]
 fn closed_errors_change_nothing() {
     struct Closed;
@@ -160,7 +160,7 @@ fn closed_errors_change_nothing() {
     assert_eq!(out, b"2\n");
 }
 
-// «`dbg` возвращает значение»
+// `dbg` returns the value
 
 #[test]
 fn inside_an_expression() {
@@ -197,9 +197,9 @@ fn structure_is_a_copy() {
     let (_, errors, stop) = debug(&source);
     assert_eq!(errors, "a.dzg:5:1: p = Point(x: 1)\n");
     let Some(Stop::Panic(error)) = stop else {
-        panic!("копию менять нельзя: {stop:?}");
+        panic!("a copy cannot be changed: {stop:?}");
     };
-    assert!(error.message.contains("копи"), "{}", error.message);
+    assert!(error.message.contains("a copy"), "{}", error.message);
     shows(
         &format!("{point}q = dbg(p)\nq.x = 5\nputs p, q"),
         "Point(x: 1)\nPoint(x: 5)\n",
@@ -255,7 +255,7 @@ fn own_dbg_method() {
     );
 }
 
-// «Выход во время `dbg`»
+// Leaving during `dbg`
 
 #[test]
 fn nothing_after_a_failure() {
@@ -274,7 +274,7 @@ end\n";
         assert_eq!(errors, "", "{code}");
         assert!(stop.is_some(), "{code}");
     }
-    // Массив, который лежит сам в себе, как в `puts`.
+    // An array that contains itself, as in `puts`.
     let (_, errors, stop) = debug("a = [[1]]\na << a\ndbg(a)");
     assert_eq!(errors, "");
     assert!(matches!(stop, Some(Stop::Panic(_))), "{stop:?}");

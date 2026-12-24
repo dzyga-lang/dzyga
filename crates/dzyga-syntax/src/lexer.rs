@@ -1,21 +1,22 @@
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind};
 
-/// Сколько строк с `#{}` можно вложить друг в друга.
+/// How many strings with `#{}` can be nested in each other.
 const MAX_NESTING: usize = 64;
 
 pub struct Lexed {
     pub tokens: Vec<Token>,
     pub errors: Vec<Error>,
-    /// Все ошибки только о том, что кончился текст: не закрыта `"""` или вставка в ней.
+    /// All errors are only about the text having ended: a `"""` or an interpolation in it is not
+    /// closed.
     pub unfinished: bool,
 }
 
-/// Разбивает программу на токены. После ошибки идёт дальше, чтобы показать все сразу.
+/// Splits a program into tokens. Goes on after an error to show all of them at once.
 pub fn lex(source: &str) -> Lexed {
     lex_at(source, 0)
 }
 
-/// То же для файла, который начинается с `base`: оттуда считаем все места.
+/// The same for a file that starts at `base`: all places are counted from there.
 pub fn lex_at(source: &str, base: usize) -> Lexed {
     let mut lexer = Lexer {
         source,
@@ -33,31 +34,31 @@ pub fn lex_at(source: &str, base: usize) -> Lexed {
     }
 }
 
-/// Где заканчивается код, который сейчас читаем.
+/// Where the code that we are reading now ends.
 #[derive(Clone, Copy, PartialEq)]
 enum Until {
     Eof,
-    /// Закрывающая скобка `#{}`.
+    /// The closing bracket of `#{}`.
     Brace {
-        /// В строке с одной кавычкой вставка не переходит на новую строку.
+        /// In a string with single `"` quotes the interpolation does not go on to a new line.
         single_line: bool,
     },
 }
 
 struct Lexer<'a> {
     source: &'a str,
-    /// Начало файла среди остальных.
+    /// The start of the file among the others.
     base: usize,
-    /// Место в `source`.
+    /// The place in `source`.
     pos: usize,
     nesting: usize,
     errors: Vec<Error>,
-    /// Сколько из этих ошибок исправит продолжение текста.
+    /// How many of these errors more text would fix.
     ran_out: usize,
 }
 
 impl<'a> Lexer<'a> {
-    /// Второе значение: дошли ли до конца, заданного в `until`.
+    /// The second value: whether we reached the end given in `until`.
     fn tokens(&mut self, until: Until) -> (Vec<Token>, bool) {
         let mut tokens: Vec<Token> = Vec::new();
         let mut braces = 0;
@@ -92,7 +93,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Читает один токен. `None`: здесь ошибка, она уже записана.
+    /// Reads one token. `None`: there is an error here, it is already recorded.
     fn token(&mut self, c: char, prev: Option<&Token>) -> Option<TokenKind> {
         let newline = self.newline_len();
         if newline > 0 {
@@ -118,7 +119,10 @@ impl<'a> Lexer<'a> {
                 let start = self.pos;
                 self.eat_while(|c| c.is_alphanumeric() || c == '_');
                 let name = &self.source[start..self.pos];
-                self.error(start, format!("имена пишем латиницей, а здесь `{name}`"));
+                self.error(
+                    start,
+                    format!("names are written in Latin letters, found `{name}`"),
+                );
                 None
             }
             _ => self.op(),
@@ -127,7 +131,7 @@ impl<'a> Lexer<'a> {
 
     fn word(&mut self, prev: Option<&Token>) -> TokenKind {
         let name = self.name();
-        // После точки и после `def` любое слово это имя. Исключение: `def self.guest`.
+        // After a dot and after `def` any word is a name. The exception: `def self.guest`.
         let any_word_is_name = match prev.map(|t| &t.kind) {
             Some(TokenKind::Op(Op::Dot | Op::SafeDot)) => true,
             Some(TokenKind::Keyword(Keyword::Def)) => {
@@ -147,17 +151,17 @@ impl<'a> Lexer<'a> {
         TokenKind::Name(name.to_string())
     }
 
-    /// Имя вместе с `?` или `!` на конце.
+    /// A name together with `?` or `!` at the end.
     fn name(&mut self) -> &'a str {
         let start = self.pos;
         self.eat_while(is_name_char);
-        // У типов `?` это отдельный знак: `User?`.
+        // For types `?` is a separate sign: `User?`.
         if !self.source[start..].starts_with(|c: char| c.is_ascii_uppercase()) {
             let mut rest = self.rest().chars();
             match (rest.next(), rest.next()) {
-                // `x?.y` это безопасный вызов, `x??y` значение по умолчанию.
+                // `x?.y` is a safe call, `x??y` is a default value.
                 (Some('?'), Some('.' | '?')) => {}
-                // `a!=b` это сравнение.
+                // `a!=b` is a comparison.
                 (Some('!'), Some('=')) => {}
                 (Some('?' | '!'), _) => self.pos += 1,
                 _ => {}
@@ -167,7 +171,7 @@ impl<'a> Lexer<'a> {
         &source[start..self.pos]
     }
 
-    /// `:ok` это символ, а в `name: 1` и `a::b` двоеточие отдельно.
+    /// `:ok` is a symbol, but in `name: 1` and `a::b` the colon is separate.
     fn starts_symbol(&self, prev: Option<&Token>) -> bool {
         let glued_to_value = prev.is_some_and(|t| {
             t.span.end == self.base + self.pos
@@ -191,14 +195,14 @@ impl<'a> Lexer<'a> {
             }
         }
         self.eat_while(|c| c.is_ascii_digit() || c == '_');
-        // Дробное, только если после точки цифра: иначе это `1..5` или `1.minutes`.
+        // A float only if there is a digit after the dot: otherwise it is `1..5` or `1.minutes`.
         let mut rest = self.rest().chars();
         let mut float = rest.next() == Some('.') && rest.next().is_some_and(|c| c.is_ascii_digit());
         if float {
             self.bump();
             self.eat_while(|c| c.is_ascii_digit() || c == '_');
         }
-        // Степень: `1e5`, `1.5e-3`.
+        // The exponent: `1e5`, `1.5e-3`.
         if let Some(power) = self.rest().strip_prefix('e') {
             let digits = power.strip_prefix(['-', '+']).unwrap_or(power);
             if digits.starts_with(|c: char| c.is_ascii_digit()) {
@@ -214,9 +218,9 @@ impl<'a> Lexer<'a> {
             return None;
         }
         if float {
-            let value: f64 = digits.parse().expect("дробное число");
+            let value: f64 = digits.parse().expect("a float");
             if value.is_infinite() {
-                self.error(start, "слишком большое дробное число");
+                self.error(start, "the float is too big");
                 return None;
             }
             return Some(TokenKind::Float(value));
@@ -224,7 +228,7 @@ impl<'a> Lexer<'a> {
         self.int(start, &digits, 10)
     }
 
-    /// В Ruby `010` это 8, в других языках 10. Поэтому такой записи нет.
+    /// In Ruby `010` is 8, in other languages it is 10. So there is no such notation.
     fn extra_zero(&mut self, start: usize, digits: &str, float: bool) {
         let whole = digits.find(|c: char| !c.is_ascii_digit());
         let (whole, tail) = digits.split_at(whole.unwrap_or(digits.len()));
@@ -234,37 +238,37 @@ impl<'a> Lexer<'a> {
         };
         let octal = !float && short != "0" && short.bytes().all(|c| c < b'8');
         let advice = if octal {
-            format!(", восьмеричное число пиши `0o{short}`")
+            format!(" or, for an octal number, `0o{short}`")
         } else {
             String::new()
         };
         self.error(
             start,
-            format!("лишний ноль в начале числа, пиши `{short}{tail}`{advice}"),
+            format!("extra zero at the start of the number, write `{short}{tail}`{advice}"),
         );
     }
 
-    /// Число с `0x`, `0b` или `0o` в начале.
+    /// A number with `0x`, `0b` or `0o` at the start.
     fn prefixed(&mut self, prefix: &str, radix: u32) -> Option<TokenKind> {
         let start = self.pos;
         self.pos += prefix.len();
         let digits_start = self.pos;
         self.eat_while(|c| c.is_digit(radix) || c == '_');
         if self.pos == digits_start && !self.peek().is_some_and(char::is_alphanumeric) {
-            self.error(start, format!("после `{prefix}` нужны цифры"));
+            self.error(start, format!("digits are needed after `{prefix}`"));
             return None;
         }
         let text = self.number_text(start)?;
         self.int(start, &text[prefix.len()..].replace('_', ""), radix)
     }
 
-    /// Текст числа, если к нему ничего не прилипло и `_` стоят правильно.
+    /// The text of the number if nothing is stuck to it and every `_` is in the right place.
     fn number_text(&mut self, start: usize) -> Option<&'a str> {
         let source = self.source;
         if self.peek().is_some_and(char::is_alphanumeric) {
             self.eat_while(|c| c.is_alphanumeric() || c == '_');
             let text = &source[start..self.pos];
-            self.error(start, format!("не понимаю число `{text}`"));
+            self.error(start, format!("cannot read number `{text}`"));
             return None;
         }
         let text = &source[start..self.pos];
@@ -277,7 +281,7 @@ impl<'a> Lexer<'a> {
             let bad_start = !first && !part.starts_with(is_digit);
             let bad_end = parts.peek().is_some() && !part.ends_with(is_digit);
             if bad_start || bad_end {
-                self.error(start, "`_` в числе ставим только между цифрами");
+                self.error(start, "`_` in a number is only allowed between digits");
                 return None;
             }
             first = false;
@@ -289,7 +293,7 @@ impl<'a> Lexer<'a> {
         match u64::from_str_radix(digits, radix) {
             Ok(value) => Some(TokenKind::Int(value)),
             Err(_) => {
-                self.error(start, "слишком большое целое число");
+                self.error(start, "the integer is too big");
                 None
             }
         }
@@ -297,16 +301,18 @@ impl<'a> Lexer<'a> {
 
     fn op(&mut self) -> Option<TokenKind> {
         let start = self.pos;
-        // Таких операторов нет, но в других языках они есть. Иначе прочитали бы два знака.
+        // There are no such operators, but other languages have them. Otherwise we would read two
+        // signs.
         for (text, message) in [
-            ("||=", "оператора `||=` нет, пиши `??=`"),
-            ("**", "оператора `**` нет"),
-            ("&.", "оператора `&.` нет, пиши `?.`"),
+            ("||=", "there is no `||=` operator, write `??=`"),
+            ("**", "there is no `**` operator"),
+            ("&.", "there is no `&.` operator, write `?.`"),
             (
                 "=~",
-                "оператора `=~` нет. Биты меняет `~`, перед ним нужен пробел: `x = ~y`",
+                "there is no `=~` operator. `~` flips the bits, it needs a space before it: `x = \
+                 ~y`",
             ),
-            ("!~", "оператора `!~` нет"),
+            ("!~", "there is no `!~` operator"),
         ] {
             if self.rest().starts_with(text) {
                 self.pos += text.len();
@@ -320,11 +326,11 @@ impl<'a> Lexer<'a> {
         }
         let c = self.bump()?;
         let message = match c {
-            '\'' => "строки пишем в двойных кавычках".to_string(),
+            '\'' => "strings are written in double quotes".to_string(),
             c if c.is_control() || c.is_whitespace() => {
-                format!("лишний символ U+{:04X}", c as u32)
+                format!("extra character U+{:04X}", c as u32)
             }
-            c => format!("не понимаю символ `{c}`"),
+            c => format!("unexpected character `{c}`"),
         };
         self.error(start, message);
         None
@@ -353,7 +359,7 @@ impl<'a> Lexer<'a> {
                 self.ran_out += usize::from(triple);
                 self.errors.push(Error {
                     span: self.span(open, open + quote.len()),
-                    message: format!("строка не закрыта, нужна `{quote}`"),
+                    message: format!("the string is not closed, `{quote}` is needed"),
                 });
                 break;
             }
@@ -380,7 +386,7 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.pos += "#{".len();
         if self.nesting == MAX_NESTING {
-            self.error(start, "слишком много вложенных строк");
+            self.error(start, "too many nested strings");
             self.pos = self.source.len();
             return Vec::new();
         }
@@ -393,7 +399,7 @@ impl<'a> Lexer<'a> {
             self.ran_out += usize::from(!single_line);
             self.errors.push(Error {
                 span: self.span(start, start + "#{".len()),
-                message: "вставка не закрыта, нужна `}`".to_string(),
+                message: "the interpolation is not closed, `}` is needed".to_string(),
             });
         }
         tokens
@@ -403,7 +409,7 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.bump();
         if self.newline_len() > 0 {
-            self.error(start, "после `\\` нужен символ");
+            self.error(start, "a character is needed after `\\`");
             return;
         }
         match self.bump() {
@@ -412,14 +418,14 @@ impl<'a> Lexer<'a> {
             Some(c @ ('"' | '\\' | '#')) => text.push(c),
             Some(c) => self.error(
                 start,
-                format!("не знаю `\\{c}`, есть `\\n`, `\\t`, `\\\"`, `\\\\` и `\\#`"),
+                format!("unknown `\\{c}`, there are `\\n`, `\\t`, `\\\"`, `\\\\` and `\\#`"),
             ),
-            // Незакрытую строку заметит `string`.
+            // `string` will notice the unclosed string.
             None => {}
         }
     }
 
-    /// Читает отступ в начале строки внутри `"""` и запоминает, где он лежит.
+    /// Reads the indent at the start of a line inside `"""` and remembers where it is.
     fn indent(&mut self, part: usize, text: &mut String) -> Indent {
         let start = self.pos;
         self.eat_while(|c| c == ' ' || c == '\t');
@@ -453,7 +459,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Длина перевода строки в этом месте, 0 если его нет.
+    /// The length of the line break at this place, 0 if there is none.
     fn newline_len(&self) -> usize {
         match self.rest().as_bytes() {
             [b'\n', ..] => 1,
@@ -466,7 +472,7 @@ impl<'a> Lexer<'a> {
         self.span(start, self.pos)
     }
 
-    /// Место среди всех файлов по месту в `source`.
+    /// The place among all files from the place in `source`.
     fn span(&self, start: usize, end: usize) -> Span {
         Span {
             start: self.base + start,
@@ -482,20 +488,20 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// Отступ одной строки внутри `"""`.
+/// The indent of one line inside `"""`.
 struct Indent {
     part: usize,
     offset: usize,
     len: usize,
-    /// В строке только пробелы, или дальше сразу `"""`.
+    /// The line has only spaces, or `"""` comes right after.
     blank: bool,
 }
 
-/// Убирает отступ, общий для всех непустых строк.
+/// Removes the indent shared by all lines that are not empty.
 fn remove_indent(parts: &mut [StrPart], indents: &[Indent]) {
     let filled = indents.iter().filter(|i| !i.blank);
     let common = filled.map(|i| i.len).min().unwrap_or(0);
-    // С конца, чтобы не сбить места предыдущих отступов.
+    // From the end, so that the places of the earlier indents do not shift.
     for indent in indents.iter().rev() {
         if let StrPart::Text(text) = &mut parts[indent.part] {
             let len = if indent.blank { indent.len } else { common };

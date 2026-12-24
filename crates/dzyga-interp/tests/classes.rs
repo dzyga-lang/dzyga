@@ -22,23 +22,23 @@ fn counter(code: &str) -> String {
     format!("{COUNTER}{code}")
 }
 
-// Объявление класса
+// Declaring a class
 
 #[test]
 fn class_below() {
     check(
-        "puts User.new(name: \"Аня\").name\nclass User\n  name : String\nend",
-        "Аня\n",
+        "puts User.new(name: \"Anya\").name\nclass User\n  name : String\nend",
+        "Anya\n",
     );
 }
 
-// Создание объекта
+// Creating an object
 
 #[test]
 fn new_with_defaults() {
     check(
-        &counter("c = Counter.new(name: \"Клики\")\nputs c.name, c.count"),
-        "Клики\n0\n",
+        &counter("c = Counter.new(name: \"Clicks\")\nputs c.name, c.count"),
+        "Clicks\n0\n",
     );
     check("class Empty\nend\nputs Empty.new", "Empty()\n");
     check(
@@ -48,7 +48,7 @@ puts A.new(token: \"x\").show",
     );
 }
 
-// Порядок при создании
+// The order of creation
 
 #[test]
 fn own_array_in_each_object() {
@@ -89,7 +89,7 @@ A.new(c: show(\"c\"), a: show(\"a\"))",
     );
 }
 
-// Методы
+// Methods
 
 #[test]
 fn arguments_of_a_method() {
@@ -119,7 +119,7 @@ const LIST: &str = "class List
     for n in from..to
       try block.call(n)
     end
-    \"конец\"
+    \"end\"
   end
 end
 list = List.new(items: [5, 6])
@@ -140,7 +140,7 @@ fn break_in_a_block_of_a_method() {
         &format!("{LIST}x = list.each {{ |n| break 7 }}\nputs x"),
         "7\n",
     );
-    // Значения по умолчанию считаем до тела метода, блок при этом тот же.
+    // Default values are computed before the method body, and the block is the same.
     check(
         &format!("{LIST}x = list.walk {{ |n| break n if n == 3 }}\nputs x"),
         "3\n",
@@ -154,7 +154,7 @@ fn break_in_a_block_of_a_method() {
 end
 puts find, list.walk(4) {{ |n| puts n if n > 8 }}"
         ),
-        "9\n20\nконец\n",
+        "9\n20\nend\n",
     );
 }
 
@@ -163,7 +163,7 @@ fn method_named_like_a_builtin() {
     check(
         "class Door
   def exit : String
-    \"дверь\"
+    \"door\"
   end
   def go : String
     exit
@@ -180,7 +180,7 @@ fn method_named_like_a_builtin() {
 end
 door = Door.new
 puts door.exit, door.go, door.call(1), door.twice",
-        "дверь\nдверь\n2\n9\n",
+        "door\ndoor\n2\n9\n",
     );
 }
 
@@ -192,11 +192,11 @@ def answer : Int
   42
 end
 def title : String
-  \"файл\"
+  \"file\"
 end
 class A
   def title : String
-    \"класс\"
+    \"class\"
   end
   def show : Array(Int)
     [MAX, answer]
@@ -206,11 +206,11 @@ class A
   end
 end
 puts A.new.show, A.new.own, title",
-        "[5, 42]\nкласс\nфайл\n",
+        "[5, 42]\nclass\nfile\n",
     );
 }
 
-// Неверный вызов метода
+// A wrong method call
 
 #[test]
 fn wrong_call_of_a_method() {
@@ -230,34 +230,34 @@ end
 user = User.new
 ";
     let cases = [
-        ("user.run", "у `User` нет метода `run`"),
+        ("user.run", "`User` has no method `run`"),
         (
             "user.increment(step: 4)",
-            "у `increment` класса `User` нет параметра `step`",
+            "`increment` of class `User` has no parameter `step`",
         ),
         (
             "user.increment(1, by: 4)",
-            "в вызове `increment` класса `User` аргумент `by` уже есть",
+            "argument `by` is given twice in the call to `increment` of class `User`",
         ),
         (
             "user.increment(1, 2)",
-            "лишний аргумент: у `increment` класса `User` параметров 1, а передали 2",
+            "extra argument: `increment` of class `User` expects arguments: 1, got: 2",
         ),
         (
             "user.rename",
-            "в вызове `rename` класса `User` не хватает аргумента `name`",
+            "missing argument `name` in the call to `rename` of class `User`",
         ),
-        ("user.each", "методу `User.each` нужен блок"),
-        ("user.any", "методу `User.any` нужен блок"),
+        ("user.each", "method `User.each` needs a block"),
+        ("user.any", "method `User.any` needs a block"),
         (
             "user.increment { 1 }",
-            "метод `User.increment` блок не принимает",
+            "method `User.increment` does not take a block",
         ),
         (
             "user.each { |a, b| puts a }",
-            "у блока для `User.each` должен быть один параметр, а здесь 2",
+            "the block for `User.each` must have one parameter, got: 2",
         ),
-        ("user.to_s(1)", "у метода `to_s` нет аргументов"),
+        ("user.to_s(1)", "method `to_s` takes no arguments"),
     ];
     for (code, message) in cases {
         check_panic(&format!("{class}{code}"), code, message);
@@ -304,7 +304,7 @@ puts A.new.f",
     );
 }
 
-// private методы
+// private methods
 
 const SECRET: &str = "class User
   private def secret : Int
@@ -327,7 +327,8 @@ user = User.new
 fn private_methods() {
     check(&format!("{SECRET}puts user.both(User.new)"), "10\n");
     check(&format!("{SECRET}puts user.in_block(User.new)"), "25\n");
-    let message = "`secret` это `private` метод класса `User`, снаружи его вызвать нельзя";
+    let message =
+        "`secret` is a `private` method of class `User`, it cannot be called from outside";
     check_panic(&format!("{SECRET}user.secret"), "user.secret", message);
     check_panic(
         &format!(
@@ -339,7 +340,7 @@ Spy.new.look(user)"
     );
 }
 
-// Объект передаётся по ссылке
+// An object is passed by reference
 
 #[test]
 fn object_is_not_copied() {
@@ -357,21 +358,21 @@ a = A.new\nchange(a)\nputs a.x",
     );
 }
 
-// Объекты в константах
+// Objects in constants
 
 #[test]
 fn object_in_a_constant() {
     let user = "class User\n  name : String\nend\n";
-    let message = |name: &str| format!("в константу `{name}` нельзя положить объект класса `User`");
+    let message = |name: &str| format!("constant `{name}` cannot hold an object of class `User`");
     for (name, value) in [
-        ("ADMIN", "User.new(name: \"Аня\")"),
-        ("USERS", "[User.new(name: \"Аня\")]"),
-        ("DEEP", "[1, [User.new(name: \"Аня\")]]"),
+        ("ADMIN", "User.new(name: \"Anya\")"),
+        ("USERS", "[User.new(name: \"Anya\")]"),
+        ("DEEP", "[1, [User.new(name: \"Anya\")]]"),
     ] {
         let code = format!("{name} = {value}");
         check_panic(&format!("{user}{code}"), &code, &message(name));
     }
-    // Массив внутри себя проверку не вешает.
+    // An array inside itself does not hang the check.
     check("a = [1]\na << a\nA = a\nputs A.size", "2\n");
 }
 
@@ -405,7 +406,7 @@ user = User.new
         check_panic(
             &format!("{types}{code}"),
             &code,
-            "в константу `USERS` нельзя положить объект класса `User`",
+            "constant `USERS` cannot hold an object of class `User`",
         );
     }
 }
@@ -413,15 +414,15 @@ user = User.new
 #[test]
 fn collection_without_objects_in_a_constant() {
     check(
-        "AGES = {\"Аня\" => 30}\nputs AGES[\"Аня\"] ?? 0
+        "AGES = {\"Anya\" => 30}\nputs AGES[\"Anya\"] ?? 0
 IDS = Set[(1, \"a\"), (2, \"b\")]\nputs IDS",
         "30\nSet[(1, \"a\"), (2, \"b\")]\n",
     );
-    // `Hash` внутри себя проверку не вешает.
+    // `Hash` inside itself does not hang the check.
     check("a = {1 => 1}\na[2] = a\nA = a\nputs A.size", "2\n");
 }
 
-// Типы в сигнатуре метода
+// Types in a method signature
 
 const CALC: &str = "class Calc
   def half(x : Float) : Float
@@ -466,15 +467,15 @@ fn types_of_a_method() {
     check_panic(
         &format!("{CALC}calc.apply(->(a, b) {{ a }})"),
         "change.call(1)",
-        "у лямбды параметров 2, а передали аргументов 1",
+        "the lambda expects arguments: 2, got: 1",
     );
 }
 
-// Рекурсия
+// Recursion
 
 #[test]
 fn endless_recursion() {
-    let deep = "слишком глубокая рекурсия";
+    let deep = "recursion is too deep";
     let to_s = "class A\n  def to_s : String\n    \"#{self}\"\n  end\nend\n";
     check_panic(&format!("{to_s}puts A.new"), "\"#{self}\"", deep);
     check_panic(
@@ -512,17 +513,17 @@ for i in 1..100_000
   node = n
 end
 node = nil
-puts \"конец\"",
-        "конец\n",
+puts \"end\"",
+        "end\n",
     );
 }
 
-// Равенство
+// Equality
 
 #[test]
 fn equality_of_objects() {
     let user = "class User\n  name : String\nend\nclass Order\nend
-a = User.new(name: \"Аня\")\nb = User.new(name: \"Аня\")\nc = a\n";
+a = User.new(name: \"Anya\")\nb = User.new(name: \"Anya\")\nc = a\n";
     check(
         &format!("{user}puts(a == c, a == b, a != b, [a].include?(c), a == nil)"),
         "true\nfalse\ntrue\ntrue\nfalse\n",
@@ -530,11 +531,11 @@ a = User.new(name: \"Аня\")\nb = User.new(name: \"Аня\")\nc = a\n";
     check_panic(
         &format!("{user}a == Order.new"),
         "a == Order.new",
-        "`==` не подходит для `User` и `Order`",
+        "`==` does not work with `User` and `Order`",
     );
 }
 
-// Вывод объекта
+// Printing an object
 
 #[test]
 fn text_of_an_object() {
@@ -544,18 +545,18 @@ fn text_of_an_object() {
   age : Int?
   private token : String
   def name : String
-    \"геттер\"
+    \"getter\"
   end
 end
-puts User.new(name: \"Аня\", age: nil, token: \"x\")",
-        "User(name: \"Аня\", age: nil)\n",
+puts User.new(name: \"Anya\", age: nil, token: \"x\")",
+        "User(name: \"Anya\", age: nil)\n",
     );
     check(
         "class User\n  name : String\nend\nclass Order\n  owner : User\nend
-order = Order.new(owner: User.new(name: \"Аня\"))
+order = Order.new(owner: User.new(name: \"Anya\"))
 puts order, \"#{order}\", order.to_s, [order]",
-        &(("Order(owner: User(name: \"Аня\"))\n").repeat(3)
-            + "[Order(owner: User(name: \"Аня\"))]\n"),
+        &(("Order(owner: User(name: \"Anya\"))\n").repeat(3)
+            + "[Order(owner: User(name: \"Anya\"))]\n"),
     );
 }
 
@@ -569,23 +570,23 @@ const CLICKS: &str = "class Counter
     \"#{self}|#{to_s}|#{self.to_s}\"
   end
 end
-c = Counter.new(name: \"Клики\", count: 5)
+c = Counter.new(name: \"Clicks\", count: 5)
 ";
 
 #[test]
 fn own_to_s() {
     check(
         &format!("{CLICKS}puts c, \"#{{c}}\", c.to_s, [c], [c, 1, [c]]"),
-        "Клики: 5\nКлики: 5\nКлики: 5\n[Клики: 5]\n[Клики: 5, 1, [Клики: 5]]\n",
+        "Clicks: 5\nClicks: 5\nClicks: 5\n[Clicks: 5]\n[Clicks: 5, 1, [Clicks: 5]]\n",
     );
     check(
         &format!("{CLICKS}puts c.show"),
-        "Клики: 5|Клики: 5|Клики: 5\n",
+        "Clicks: 5|Clicks: 5|Clicks: 5\n",
     );
-    check_panic(&format!("{CLICKS}panic c"), "panic c", "Клики: 5");
+    check_panic(&format!("{CLICKS}panic c"), "panic c", "Clicks: 5");
     check(
         &format!("{CLICKS}class Box\n  item : Counter\nend\nputs Box.new(item: c)"),
-        "Box(item: Клики: 5)\n",
+        "Box(item: Clicks: 5)\n",
     );
 }
 
@@ -618,7 +619,7 @@ puts a.items.size",
 #[test]
 fn to_s_returns_not_a_string() {
     let class = "class A\n  def to_s : String\n    5\n  end\nend\n";
-    let message = "`to_s` класса `A` вернул `Int`, а нужен `String`";
+    let message = "`to_s` of class `A` returned `Int`, expected `String`";
     for code in ["puts A.new", "puts [A.new]", "A.new.to_s"] {
         check_panic(&format!("{class}{code}"), code, message);
     }
@@ -626,10 +627,10 @@ fn to_s_returns_not_a_string() {
 
 #[test]
 fn puts_prints_before_the_next_text() {
-    let source = "class A\n  def to_s : String\n    panic \"нет\"\n  end\nend\nputs 1, A.new";
+    let source = "class A\n  def to_s : String\n    panic \"no\"\n  end\nend\nputs 1, A.new";
     let (out, panic) = execute(source);
     assert_eq!(out, "1\n");
-    assert_eq!(panic, Some(("panic \"нет\"", "panic: нет".to_string())));
+    assert_eq!(panic, Some(("panic \"no\"", "panic: no".to_string())));
 }
 
 #[test]
@@ -645,8 +646,8 @@ a = User.new\nb = User.new\na.friend = b\nb.friend = a\n";
         "User(friend: [User(...)])\n",
     );
     check(
-        "class User\n  name : String\nend\na = User.new(name: \"Аня\")\nputs [a, a]",
-        "[User(name: \"Аня\"), User(name: \"Аня\")]\n",
+        "class User\n  name : String\nend\na = User.new(name: \"Anya\")\nputs [a, a]",
+        "[User(name: \"Anya\"), User(name: \"Anya\")]\n",
     );
 }
 
@@ -657,16 +658,16 @@ node = Node.new(prev: nil)\nfor _ in 1..1000\n  node = Node.new(prev: node)\nend
     check_panic(
         &format!("{chain}puts node"),
         "puts node",
-        "слишком глубокая вложенность объектов",
+        "objects nested too deep",
     );
 }
 
-// `private` отдельной строкой
+// `private` on a separate line
 
 #[test]
 fn private_line() {
     let user = "class User
-  name : String = \"Аня\"
+  name : String = \"Anya\"
   def show : String
     \"#{name} #{secret} #{token} #{count}\"
   end
@@ -681,12 +682,12 @@ user = User.new(token: \"x\")
 ";
     check(
         &format!("{user}puts user.show, user.name"),
-        "Аня 5 x 0\nАня\n",
+        "Anya 5 x 0\nAnya\n",
     );
     for (code, message) in [
-        ("user.secret", "`secret` это `private` метод"),
-        ("user.count", "`count` это `private` поле"),
-        ("user.token", "`token` это `private` поле"),
+        ("user.secret", "`secret` is a `private` method"),
+        ("user.count", "`count` is a `private` field"),
+        ("user.token", "`token` is a `private` field"),
     ] {
         let source = format!("{user}puts {code}");
         let (_, stop) = execute(&source);
@@ -712,7 +713,7 @@ p = Point.new(x: 2)
     let source = format!("{point}puts p.code");
     let (place, text) = execute(&source).1.unwrap();
     assert_eq!(place, "p.code");
-    assert!(text.contains("`code` это `private` поле"), "{text}");
+    assert!(text.contains("`code` is a `private` field"), "{text}");
 }
 
 #[test]

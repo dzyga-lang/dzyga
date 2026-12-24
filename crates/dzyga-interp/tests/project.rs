@@ -1,4 +1,5 @@
-//! Проект из нескольких файлов: общие имена и константы. Чтение файлов проверяют тесты команды.
+//! A project of several files: shared names and constants. Reading files is checked by the command
+//! tests.
 
 use std::io;
 
@@ -6,14 +7,14 @@ use dzyga_interp::{Env, Stop, run};
 use dzyga_ir::{Program, lower_files};
 use dzyga_syntax::{Error, Sources, check_together, parse_one};
 
-/// Имя файла и его текст, по порядку файлов.
+/// The name of a file and its text, in the order of the files.
 type Files<'a> = &'a [(&'a str, &'a str)];
 
-/// Файл и строка, код на этом месте и текст.
+/// The file and the line, the code at that place and the text.
 type Found = (String, String, String);
 
 fn compile(files: Files, main: &str) -> (Sources, Result<Program, Vec<Error>>) {
-    // `Spinfile` стоит раньше кода, как в настоящем проекте.
+    // `Spinfile` goes before the code, as in a real project.
     let mut sources = Sources::one("Spinfile", "dzyga \"0.1\"\n");
     for (name, text) in files {
         sources.add(*name, *text);
@@ -35,15 +36,15 @@ fn describe(sources: &Sources, error: &Error) -> Found {
     (format!("{name}:{line}"), code, error.message.clone())
 }
 
-/// Ошибки до запуска.
+/// Errors before the run.
 #[track_caller]
 fn errors(files: Files, main: &str) -> Vec<Found> {
     let (sources, program) = compile(files, main);
-    let errors = program.expect_err("ошибок нет");
+    let errors = program.expect_err("there are no errors");
     errors.iter().map(|e| describe(&sources, e)).collect()
 }
 
-/// Ошибка одна, и она одинаковая, какой бы файл ни запустили.
+/// There is one error, and it is the same whichever file is run.
 #[track_caller]
 fn check_error(files: Files, place: &str, code: &str, message: &str) {
     for (main, _) in files {
@@ -52,7 +53,7 @@ fn check_error(files: Files, place: &str, code: &str, message: &str) {
     }
 }
 
-/// Вывод и почему программа остановилась раньше конца.
+/// The output and why the program stopped before the end.
 fn launch(files: Files, main: &str) -> (String, Option<Found>) {
     let (sources, program) = compile(files, main);
     let program = program.unwrap_or_else(|e| panic!("{}", e[0].render(&sources)));
@@ -76,14 +77,14 @@ fn check(files: Files, expected: &str) {
     assert_eq!(launch(files, "main.dzg"), (expected.to_string(), None));
 }
 
-/// Программа ничего не вывела и остановилась.
+/// The program printed nothing and stopped.
 #[track_caller]
 fn check_stop(files: Files, place: &str, code: &str, message: &str) {
     let stop = (place.into(), code.into(), message.into());
     assert_eq!(launch(files, "main.dzg"), (String::new(), Some(stop)));
 }
 
-// «Имена видны во всех файлах»
+// Names are visible in all files
 
 #[test]
 fn parent_from_another_file() {
@@ -91,9 +92,9 @@ fn parent_from_another_file() {
         &[
             ("a.dzg", "class Admin < User\nend"),
             ("lib/user.dzg", "class User\n  name : String\nend"),
-            ("main.dzg", "puts Admin.new(name: \"Аня\").name"),
+            ("main.dzg", "puts Admin.new(name: \"Anya\").name"),
         ],
-        "Аня\n",
+        "Anya\n",
     );
 }
 
@@ -103,7 +104,7 @@ fn all_kinds_of_names() {
         &[
             (
                 "a.dzg",
-                "struct Point\n  x : Int\nend\nerror Lost\n  message : String = \"нет\"\nend",
+                "struct Point\n  x : Int\nend\nerror Lost\n  message : String = \"no\"\nend",
             ),
             (
                 "main.dzg",
@@ -115,7 +116,7 @@ fn all_kinds_of_names() {
                 "enum Color\n  red\nend\nMAX = 5\nmodule Shop\n  def twice(n : Int) : Int\n    n * 2\n  end\nend",
             ),
         ],
-        "5\n4\nred\nнет\n",
+        "5\n4\nred\nno\n",
     );
 }
 
@@ -124,9 +125,9 @@ fn calls_in_both_directions() {
     check(
         &[
             ("lib/text.dzg", "def line : String\n  \"<#{word}>\"\nend"),
-            ("main.dzg", "def word : String\n  \"да\"\nend\nputs line"),
+            ("main.dzg", "def word : String\n  \"yes\"\nend\nputs line"),
         ],
-        "<да>\n",
+        "<yes>\n",
     );
 }
 
@@ -136,7 +137,7 @@ fn variable_of_the_main_file_is_not_visible() {
         ("lib/text.dzg", "def f : Int\n  x\nend"),
         ("main.dzg", "x = 5\nputs f"),
     ];
-    let message = "`x` не знаю: нет ни переменной, ни функции с таким именем";
+    let message = "unknown name `x`: there is no variable or function called that";
     let expected = ("lib/text.dzg:2".into(), "x".into(), message.into());
     assert_eq!(errors(&files, "main.dzg"), [expected]);
 }
@@ -154,7 +155,7 @@ fn function_instead_of_a_closed_variable() {
     assert_eq!(found.len(), 1);
     assert_eq!((&*found[0].0, &*found[0].1), ("main.dzg:4", "v"));
     assert!(
-        found[0].2.starts_with("`v` создана внутри `if`"),
+        found[0].2.starts_with("`v` is created inside `if`"),
         "{found:?}"
     );
 }
@@ -167,12 +168,12 @@ fn closed_variable_and_a_part_of_the_module() {
     let v = "module Shop\n  def v : Int\n    7\n  end\nend";
     let main = ("main.dzg", "puts Shop.f");
     check(&[("a.dzg", GONE_IN_SHOP), ("b.dzg", v), main], "7\n");
-    // У внутреннего модуля видны и функции внешнего.
+    // An inner module sees the functions of the outer one too.
     let inner = GONE_IN_SHOP.replace("Shop", "Cart");
     let inner = format!("module Shop\n{inner}\nend");
     let main = ("main.dzg", "puts Shop::Cart.f");
     check(&[("a.dzg", &inner), ("b.dzg", v), main], "7\n");
-    // Функция другого модуля не подходит.
+    // A function of another module does not fit.
     let other = v.replace("Shop", "Other");
     let found = errors(&[("a.dzg", GONE_IN_SHOP), ("b.dzg", &other)], "b.dzg");
     assert_eq!((&*found[0].0, &*found[0].1), ("a.dzg:6", "v"));
@@ -190,7 +191,7 @@ fn closed_variable_and_a_parent_from_another_file() {
     assert_eq!((&*found[0].0, &*found[0].1), ("a.dzg:6", "v"));
 }
 
-/// Место первой ошибки у каждого файла.
+/// The place of the first error in each file.
 #[test]
 fn closed_variables_in_two_files() {
     let files = [
@@ -212,7 +213,7 @@ fn own_assert_raises_belongs_to_its_file() {
     check(&[("lib/a.dzg", own), ("main.dzg", main)], "1\n");
 }
 
-/// Со скобками вплотную это обычный вызов, в каком бы файле ни лежала функция.
+/// With parentheses right after the name it is an ordinary call, whichever file has the function.
 #[test]
 fn functions_named_like_words_of_tests() {
     for word in [
@@ -236,9 +237,9 @@ fn functions_named_like_words_of_tests() {
 
 #[test]
 fn assert_call_without_a_visible_function() {
-    let message = "`assert` пишем через пробел: `assert x`";
+    let message = "write `assert` with a space: `assert x`";
     let call = "x = 1\nassert(x)\nassert(x)";
-    // Функция в модуле и метод чужого класса отсюда не видны.
+    // A function in a module and a method of another class are not visible from here.
     let own = "module Checks\n  def assert(x : Int)\n  end\nend\n\
                class A\n  def assert(x : Int)\n  end\nend";
     let found = errors(&[("lib/a.dzg", own), ("main.dzg", call)], "main.dzg");
@@ -257,7 +258,7 @@ fn assert_call_of_a_module_and_a_parent() {
     check(&[("lib/a.dzg", own), ("main.dzg", calls)], "1\n2\n");
 }
 
-// «Ошибки в файлах проекта»
+// Errors in project files
 
 #[test]
 fn file_that_is_not_used_is_checked() {
@@ -270,7 +271,7 @@ fn file_that_is_not_used_is_checked() {
     assert_eq!((&*found[0].0, &*found[0].1), ("lib/draft.dzg:2", "helo"));
 }
 
-// «Повтор имени в разных файлах»
+// The same name in different files
 
 #[test]
 fn repeated_function() {
@@ -282,7 +283,7 @@ fn repeated_function() {
         ],
         "lib/b.dzg:1",
         "def hello\nend",
-        "функция `hello` уже есть. Другое объявление: lib/a.dzg:3",
+        "function `hello` already exists. Other declaration: lib/a.dzg:3",
     );
 }
 
@@ -295,57 +296,59 @@ fn different_declarations_with_one_name() {
             module,
             "b.dzg:1",
             "Shop",
-            "класс `Shop` уже есть. Другое объявление: a.dzg:1",
+            "class `Shop` already exists. Other declaration: a.dzg:1",
         ),
         (
             module,
             "class Shop\nend",
             "b.dzg:1",
             "Shop",
-            "модуль `Shop` уже есть. Другое объявление: a.dzg:1",
+            "module `Shop` already exists. Other declaration: a.dzg:1",
         ),
         (
             "struct Shop\n  x : Int\nend",
             "enum Shop\n  a\nend",
             "b.dzg:1",
             "Shop",
-            "структура `Shop` уже есть. Другое объявление: a.dzg:1",
+            "struct `Shop` already exists. Other declaration: a.dzg:1",
         ),
         (
             "enum Shop\n  a\nend",
             "enum Shop\n  b\nend",
             "b.dzg:1",
             "Shop",
-            "`enum` `Shop` уже есть. Другое объявление: a.dzg:1",
+            "`enum` `Shop` already exists. Other declaration: a.dzg:1",
         ),
         (
             "error Shop\nend",
             "\nerror Shop\nend",
             "b.dzg:2",
             "Shop",
-            "ошибка `Shop` уже есть. Другое объявление: a.dzg:1",
+            "error `Shop` already exists. Other declaration: a.dzg:1",
         ),
         (
             "\nA = 1",
             "A = 2",
             "b.dzg:1",
             "A = 2",
-            "константа `A` уже есть, менять её нельзя. Другое объявление: a.dzg:2",
+            "constant `A` already exists, it cannot be changed. Other declaration: a.dzg:2",
         ),
-        // Имя меняют у типа, в каком бы файле ни была константа.
+        // It is the type that gets another name, whichever file has the constant.
         (
             module,
             "\nShop = 1",
             "a.dzg:1",
             "Shop",
-            "`Shop` это уже константа, назови модуль иначе. Другое объявление: b.dzg:2",
+            "`Shop` is already a constant, choose another name for the module. \
+             Other declaration: b.dzg:2",
         ),
         (
             "Shop = 1",
             module,
             "b.dzg:1",
             "Shop",
-            "`Shop` это уже константа, назови модуль иначе. Другое объявление: a.dzg:1",
+            "`Shop` is already a constant, choose another name for the module. \
+             Other declaration: a.dzg:1",
         ),
     ] {
         check_error(&[("a.dzg", first), ("b.dzg", second)], place, code, message);
@@ -361,7 +364,7 @@ fn class_in_two_parts() {
         ],
         "lib/b.dzg:1",
         "Cart",
-        "класс `Cart` уже есть. Другое объявление: lib/a.dzg:1",
+        "class `Cart` already exists. Other declaration: lib/a.dzg:1",
     );
 }
 
@@ -371,11 +374,11 @@ fn repeat_in_one_file_does_not_name_it() {
         &[("a.dzg", "def f\nend\ndef f\nend"), ("b.dzg", "")],
         "a.dzg:3",
         "def f\nend",
-        "функция `f` уже есть",
+        "function `f` already exists",
     );
 }
 
-// «Модуль в нескольких файлах»
+// A module in several files
 
 #[test]
 fn module_in_parts() {
@@ -389,10 +392,10 @@ fn module_in_parts() {
                 "lib/prices.dzg",
                 "module Shop\n  def format(price : Int) : String\n    \"#{price} #{SIGN}\"\n  end\nend",
             ),
-            ("lib/sign.dzg", "module Shop\n  SIGN = \"грн\"\nend"),
+            ("lib/sign.dzg", "module Shop\n  SIGN = \"UAH\"\nend"),
             ("main.dzg", "puts Shop::Item.new(price: 5)"),
         ],
-        "5 грн\n",
+        "5 UAH\n",
     );
 }
 
@@ -412,9 +415,9 @@ fn nested_module_in_parts() {
 #[test]
 fn two_parts_in_one_file() {
     let (one, two) = ("module Shop\nend", "module Shop\nend\nmodule Shop\nend");
-    let message = "модуль `Shop` уже есть";
+    let message = "module `Shop` already exists";
     check_error(&[("a.dzg", two)], "a.dzg:3", "Shop", message);
-    let other = format!("{message}. Другое объявление: a.dzg:1");
+    let other = format!("{message}. Other declaration: a.dzg:1");
     check_error(&[("a.dzg", one), ("b.dzg", two)], "b.dzg:3", "Shop", &other);
     check_error(
         &[("a.dzg", two), ("b.dzg", one)],
@@ -431,23 +434,23 @@ fn repeat_in_a_module() {
         &[("a.dzg", part), ("b.dzg", part)],
         "b.dzg:2",
         "MAX = 5",
-        "константа `MAX` уже есть, менять её нельзя. Другое объявление: a.dzg:2",
+        "constant `MAX` already exists, it cannot be changed. Other declaration: a.dzg:2",
     );
     let part = "module Shop\n  def f\n  end\nend";
     check_error(
         &[("a.dzg", part), ("b.dzg", part)],
         "b.dzg:2",
         "def f\n  end",
-        "функция `f` уже есть. Другое объявление: a.dzg:2",
+        "function `f` already exists. Other declaration: a.dzg:2",
     );
 }
 
-// «Команды в остальных файлах»
+// Commands in the other files
 
 fn command(main: &str) -> String {
     format!(
-        "запущен `{main}`, а в остальных файлах проекта могут быть только объявления, константы \
-         и тесты. Перенеси эту команду в `{main}` или в функцию"
+        "the file being run is `{main}`, and the other project files can only have \
+         declarations, constants and tests. Move this command to `{main}` or to a function"
     )
 }
 
@@ -455,7 +458,7 @@ fn command(main: &str) -> String {
 fn command_in_another_file() {
     for text in [
         "def f\nend\nx = 5\nputs x",
-        // Значение константы не добавляет вторую ошибку.
+        // The value of a constant does not add a second error.
         "def f\nend\nx = 5\nMAX = x + 1",
     ] {
         let files = [("lib/text.dzg", text), ("main.dzg", "puts 1")];
@@ -477,7 +480,7 @@ fn command_in_the_file_that_is_not_started() {
 
 #[test]
 fn test_in_another_file() {
-    let test = "test \"a\" do\n  puts \"тест\"\nend\ndescribe \"b\" do\n  it \"c\" do\n  end\nend";
+    let test = "test \"a\" do\n  puts \"test\"\nend\ndescribe \"b\" do\n  it \"c\" do\n  end\nend";
     check(&[("lib/text.dzg", test), ("main.dzg", "puts 1")], "1\n");
     let typo = "test \"a\" do\n  putss 1\nend";
     let found = errors(
@@ -487,7 +490,7 @@ fn test_in_another_file() {
     assert_eq!(found[0].0, "lib/text.dzg:2");
 }
 
-// «Константы остальных файлов»
+// Constants of the other files
 
 #[test]
 fn order_of_files_does_not_matter() {
@@ -508,11 +511,11 @@ fn constant_is_computed_once_before_the_commands() {
             ("lib/a.dzg", "FIRST = LIMIT + LIMIT"),
             (
                 "lib/b.dzg",
-                "def load : Int\n  puts \"загрузка\"\n  3\nend\nLIMIT = load()",
+                "def load : Int\n  puts \"loading\"\n  3\nend\nLIMIT = load()",
             ),
-            ("main.dzg", "puts \"старт\"\nputs LIMIT + FIRST"),
+            ("main.dzg", "puts \"start\"\nputs LIMIT + FIRST"),
         ],
-        "загрузка\nстарт\n9\n",
+        "loading\nstart\n9\n",
     );
 }
 
@@ -526,11 +529,11 @@ fn constants_are_computed_in_file_order() {
             ("b.dzg", &b),
             (
                 "main.dzg",
-                "module M\n  X = say(\"x\")\nend\nputs \"старт\"",
+                "module M\n  X = say(\"x\")\nend\nputs \"start\"",
             ),
             ("z.dzg", "module M\n  Z = say(\"z\")\nend"),
         ],
-        "a\nb1\nb2\nb3\nz\nx\nстарт\n",
+        "a\nb1\nb2\nb3\nz\nx\nstart\n",
     );
 }
 
@@ -540,15 +543,15 @@ fn broken_constant_stops_the_program() {
         &[("lib/a.dzg", "A = 1 / 0"), ("main.dzg", "puts 1")],
         "lib/a.dzg:1",
         "1 / 0",
-        "panic: деление на ноль",
+        "panic: division by zero",
     );
 }
 
 #[test]
 fn error_from_a_constant_is_not_rescued() {
-    let load = "error NotFound\n  message : String = \"пусто\"\nend\n\
+    let load = "error NotFound\n  message : String = \"empty\"\nend\n\
                 def load : Int raises NotFound\n  raise NotFound\nend\nB = try load()";
-    let expected = ("lib/b.dzg:5", "raise NotFound", "NotFound: пусто");
+    let expected = ("lib/b.dzg:5", "raise NotFound", "NotFound: empty");
     for a in [
         "A = B rescue 1",
         "A = 1\ndef f : Int\n  B rescue 1\nend\nC = f()",
@@ -560,17 +563,17 @@ fn error_from_a_constant_is_not_rescued() {
         ];
         check_stop(&files, expected.0, expected.1, expected.2);
     }
-    // Свою ошибку значение ловит само.
+    // The value catches its own error itself.
     let own = load.replace("try load()", "load() rescue 4");
     check(&[("lib/b.dzg", &own), ("main.dzg", "puts B")], "4\n");
 }
 
 #[test]
 fn finally_around_a_broken_constant() {
-    let a = "def f : Int\n  begin\n    B\n  finally\n    puts \"конец\"\n  end\nend\nA = f()";
+    let a = "def f : Int\n  begin\n    B\n  finally\n    puts \"end\"\n  end\nend\nA = f()";
     let b = "error Bad\nend\ndef g : Int raises Bad\n  raise Bad\nend\nB = try g()";
     let (out, stop) = launch(&[("a.dzg", a), ("b.dzg", b), ("main.dzg", "")], "main.dzg");
-    assert_eq!(out, "конец\n");
+    assert_eq!(out, "end\n");
     assert_eq!(stop.unwrap().0, "b.dzg:4");
 }
 
@@ -607,7 +610,7 @@ fn object_in_a_constant_of_another_file() {
         ],
         "a.dzg:5",
         "ADMIN = User.new",
-        "panic: в константу `Shop::ADMIN` нельзя положить объект класса `User`",
+        "panic: constant `Shop::ADMIN` cannot hold an object of class `User`",
     );
 }
 
@@ -626,7 +629,7 @@ fn arguments_are_visible_in_other_files() {
     );
 }
 
-/// Каждая константа читает следующую, поэтому первая считается последней.
+/// Each constant reads the next one, so the first one is computed last.
 fn chain(count: usize) -> Vec<(String, String)> {
     let files = (0..count).map(|i| {
         let value = if i + 1 < count {
@@ -654,10 +657,10 @@ fn long_chain_of_constants() {
     assert_eq!(launch_chain(1000), ("1000\n".into(), None));
     let (out, stop) = launch_chain(12_000);
     assert_eq!(out, "");
-    assert_eq!(stop.unwrap().2, "panic: слишком глубокая рекурсия");
+    assert_eq!(stop.unwrap().2, "panic: recursion is too deep");
 }
 
-// «Константы запущенного файла»
+// Constants of the file being run
 
 #[test]
 fn constant_of_the_main_file_is_not_ready() {
@@ -666,8 +669,8 @@ fn constant_of_the_main_file_is_not_ready() {
         &[("lib/a.dzg", a), ("main.dzg", "puts 1\nMAX = 5")],
         "lib/a.dzg:4",
         "MAX",
-        "panic: константа `MAX` ещё не получила значение: оно появится, когда выполнение дойдёт \
-         до main.dzg:2",
+        "panic: constant `MAX` has no value yet: it will get one when execution reaches \
+         main.dzg:2",
     );
     let main = "module Shop\n  MAX = 5\nend";
     let files = [("lib/a.dzg", "LIMIT = Shop::MAX + 1"), ("main.dzg", main)];
@@ -681,7 +684,7 @@ fn text_in_one_file_does_not_name_it() {
         &[("lib/a.dzg", ""), ("main.dzg", "puts MAX\nMAX = 5")],
         "main.dzg:1",
         "MAX",
-        "panic: константа `MAX` ещё не получила значение",
+        "panic: constant `MAX` has no value yet",
     );
 }
 
@@ -694,7 +697,7 @@ fn constant_of_the_main_file_from_a_function() {
     check(&files, "5\n");
 }
 
-// «Круг в константах»
+// A circle in constants
 
 #[test]
 fn circle_of_two_files() {
@@ -706,7 +709,7 @@ fn circle_of_two_files() {
         ],
         "lib/b.dzg:1",
         "A",
-        "panic: значение константы `A` зависит от неё самой: `A` → `B` → `A`",
+        "panic: the value of constant `A` depends on itself: `A` → `B` → `A`",
     );
 }
 
@@ -720,7 +723,7 @@ fn circle_through_a_function() {
         ],
         "lib/b.dzg:2",
         "A",
-        "panic: значение константы `A` зависит от неё самой: `A` → `A`",
+        "panic: the value of constant `A` depends on itself: `A` → `A`",
     );
 }
 
@@ -730,11 +733,11 @@ fn constant_that_reads_itself() {
         &[("a.dzg", "A = A + 1"), ("main.dzg", "")],
         "a.dzg:1",
         "A",
-        "panic: значение константы `A` зависит от неё самой: `A` → `A`",
+        "panic: the value of constant `A` depends on itself: `A` → `A`",
     );
 }
 
-/// Константа, с которой начали, в круг не входит.
+/// The constant we started with is not in the circle.
 #[test]
 fn circle_through_a_module() {
     check_stop(
@@ -745,7 +748,8 @@ fn circle_through_a_module() {
         ],
         "b.dzg:2",
         "X",
-        "panic: значение константы `Shop::X` зависит от неё самой: `Shop::X` → `Shop::Y` → `Shop::X`",
+        "panic: the value of constant `Shop::X` depends on itself: \
+         `Shop::X` → `Shop::Y` → `Shop::X`",
     );
 }
 
@@ -761,13 +765,13 @@ fn files_refer_to_each_other_without_a_circle() {
     );
 }
 
-// Место ошибки в `assert_raises`
+// The place of an error in `assert_raises`
 
 #[test]
 fn assert_raises_names_the_other_file() {
     let a = "error A\nend\nerror B\nend\ndef f raises B\n  raise B\nend";
     let check = "assert_raises(A) { try f }";
     let (_, stop) = launch(&[("lib/a.dzg", a), ("main.dzg", check)], "main.dzg");
-    let expected = "assert_raises не прошёл\n  ждали:    A\n  получили: B\n  строка:   lib/a.dzg:6";
+    let expected = "assert_raises failed\n  expected: A\n  got:      B\n  line:     lib/a.dzg:6";
     assert_eq!(stop.unwrap().2, expected);
 }

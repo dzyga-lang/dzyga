@@ -1,4 +1,5 @@
-//! Процесс, который выполняет тесты. Файлы он не читает: их тексты и номера тестов даёт команда.
+//! The process that runs tests. It does not read files: the command gives it their texts and the
+//! numbers of tests.
 
 use std::cell::RefCell;
 use std::io::{self, StdoutLock, Write};
@@ -11,17 +12,17 @@ use super::lower_for;
 use super::messages::{self, Message};
 use crate::{Show, compile};
 
-/// Сколько строк одного теста показываем.
+/// How many lines of one test we show.
 const MAX_LINES: usize = 1000;
-/// И сколько байт: одна строка тоже бывает очень длинной.
+/// And how many bytes: a single line can be very long too.
 const MAX_SIZE: usize = 1024 * 1024;
 
-/// Выполняет тесты, пока команда их даёт. `Err`, если говорить больше не с кем.
+/// Runs tests while the command gives them. `Err` if there is nobody left to talk to.
 pub fn serve() -> Result<u8, ()> {
     let quiet = |_: io::Error| ();
     let project = messages::read_project(&mut io::stdin()).map_err(quiet)?;
 
-    // Ввод закрылся, значит, команды больше нет, и заканчиваем сразу: тест может быть вечным.
+    // The input closed, so the command is gone and we end at once: the test may be endless.
     let (send, numbers) = mpsc::channel();
     let watch = move || {
         while let Ok(number) = messages::read_number(&mut io::stdin()) {
@@ -33,7 +34,7 @@ pub fn serve() -> Result<u8, ()> {
     };
     thread::Builder::new().spawn(watch).map_err(quiet)?;
 
-    // Об ошибках и предупреждениях уже сказала команда.
+    // The command has already reported errors and warnings.
     let program = compile(&project, lower_for(&project), Show::Nothing)?;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;
@@ -58,17 +59,17 @@ pub fn serve() -> Result<u8, ()> {
 fn shorten(mut text: String) -> String {
     if text.len() > MAX_SIZE {
         text.truncate(text.floor_char_boundary(MAX_SIZE));
-        text.push_str("\n... дальше не показано");
+        text.push_str("\n... the rest is not shown");
     }
     text
 }
 
-/// То, что напечатал один тест. Каждую часть отдаём сразу: тест могут остановить.
+/// What one test printed. Each part is sent at once: the test may be stopped.
 struct Printed<'a, 'b> {
     to: &'a mut StdoutLock<'b>,
     lines: usize,
     size: usize,
-    /// Дальше ничего не отдаём.
+    /// Nothing more is sent.
     cut: bool,
 }
 
@@ -95,7 +96,7 @@ impl<'a, 'b> Printed<'a, 'b> {
             fits += line.len();
             self.lines += usize::from(line.ends_with(b"\n"));
         }
-        // От слишком длинной строки показываем начало, символ пополам не режем.
+        // Of a line that is too long we show the start and never cut a character in half.
         if self.cut && self.lines < MAX_LINES {
             fits = MAX_SIZE - self.size;
             while fits > 0 && bytes[fits] & 0xC0 == 0x80 {
@@ -113,7 +114,7 @@ impl<'a, 'b> Printed<'a, 'b> {
     }
 }
 
-/// `puts` и `dbg` пишут в одно место, поэтому их порядок сохраняется.
+/// `puts` and `dbg` write to the same place, so their order is kept.
 struct Shared<'a, 'b, 'c>(&'a RefCell<Printed<'b, 'c>>);
 
 impl Write for Shared<'_, '_, '_> {

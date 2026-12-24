@@ -10,7 +10,7 @@ def fizz(n : Int) : String
   end
 end
 
-# 1..5 включает 5, 1...5 не включает.
+# 1..5 includes 5, 1...5 does not.
 for n in 1..5
   puts fizz(n)
 end
@@ -22,8 +22,8 @@ while left > 1
   left -= 3
   steps += 1
 end
-puts "Шагов: #{steps}, осталось: #{left}"
+puts "Steps: #{steps}, left: #{left}"
 
-# if возвращает значение.
-size = if steps > 2 then "много" else "мало" end
+# if returns a value.
+size = if steps > 2 then "many" else "few" end
 puts size

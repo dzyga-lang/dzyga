@@ -1,67 +1,67 @@
-# nil бывает только в типах с ?: в String? лежит строка или nil.
+# nil is only possible in types with ?: String? holds a string or nil.
 class User
   name : String
   city : String? = nil
 end
 
 def find(id : Int) : User?
-  return User.new(name: "Аня", city: "Киев") if id == 1
-  return User.new(name: "Борис") if id == 2
+  return User.new(name: "Anya", city: "Kyiv") if id == 1
+  return User.new(name: "Boris") if id == 2
   nil
 end
 
-# ?. даёт nil, если слева nil. ?? подставляет значение вместо nil.
-puts find(1)?.city ?? "не указан"
-puts find(2)?.city ?? "не указан"
-puts find(3)?.city ?? "не указан"
+# ?. gives nil if there is nil on the left. ?? puts a value in place of nil.
+puts find(1)?.city ?? "not set"
+puts find(2)?.city ?? "not set"
+puts find(3)?.city ?? "not set"
 
-# Внутри if здесь уже User, а не User?.
+# Inside if this is already User, not User?.
 user = find(1)
 if user
   puts user.name
 
-  # Поле могут изменить после проверки, поэтому сначала кладём его в переменную.
+  # The field may be changed after the check, so first we put it into a variable.
   city = user.city
   if city
     puts city.size
   end
 end
 
-# У && результат всегда Bool.
+# The result of && is always Bool.
 puts user && user.city
 
-# После return здесь тоже User.
+# After return this is User too.
 def greet(user : User?) : String
-  return "Привет, гость!" if user == nil
-  "Привет, #{user.name}!"
+  return "Hello, guest!" if user == nil
+  "Hello, #{user.name}!"
 end
 
 puts greet(find(2))
 puts greet(find(3))
 
-# nil ловит ветка in nil.
+# nil is caught by the in nil branch.
 def describe(number : Int?) : String
-  in nil then "не число"
-  in 0   then "ноль"
-  in n   then "число #{n}"
+  in nil then "not a number"
+  in 0   then "zero"
+  in n   then "number #{n}"
 end
 
 puts describe("42".to_i)
 puts describe("0".to_i)
 puts describe("abc".to_i)
 
-# ??= записывает значение, если сейчас nil.
+# ??= writes the value if there is nil now.
 port : Int? = nil
 port ??= 8080
 port ??= 3000
 puts port
 
-# if без else при ложном условии возвращает nil.
+# if without else returns nil when the condition is false.
 spins = 3
-speed = if spins > 5 then "быстро" end
-puts speed ?? "медленно"
+speed = if spins > 5 then "fast" end
+puts speed ?? "slow"
 
-# У пустого массива first это nil. С ! вместо nil был бы panic.
+# first of an empty array is nil. With ! there would be a panic instead of nil.
 empty : Array(Int) = []
 puts empty.first ?? 0
 puts [3, 4].first!

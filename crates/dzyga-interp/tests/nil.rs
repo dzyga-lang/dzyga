@@ -1,4 +1,4 @@
-//! Спека `nil`: `?.`, `??` и `??=`. В комментариях имена сценариев.
+//! The `nil` spec: `?.`, `??` and `??=`. Comments give the names of the scenarios.
 
 mod common;
 
@@ -20,7 +20,7 @@ def nobody : User?
 end
 def find(id : Int) : User?
   puts \"find\"
-  return User.new(city: \"Киев\") if id == 1
+  return User.new(city: \"Kyiv\") if id == 1
   nil
 end
 ";
@@ -51,35 +51,35 @@ fn status(code: &str) -> String {
     format!("{STATUS}{code}")
 }
 
-// Безопасный вызов
+// Safe call
 
 #[test]
 fn safe_call() {
-    // Поле.
+    // A field.
     check(
-        &user("a = User.new(city: \"Киев\")\nb = nobody\nputs [a?.city, b?.city]"),
-        "[\"Киев\", nil]\n",
+        &user("a = User.new(city: \"Kyiv\")\nb = nobody\nputs [a?.city, b?.city]"),
+        "[\"Kyiv\", nil]\n",
     );
-    // Аргументы.
+    // Arguments.
     check(&user("x = nobody\nputs [x?.rename(load)]"), "[nil]\n");
     check(
         &user("x = User.new\nputs [x?.rename(load)]"),
         "load\n[\"x\"]\n",
     );
-    // Блок.
+    // A block.
     check(
         "items : Array(Int)? = nil\nputs [items?.map { |n| puts n * 2 }]\nitems = [1, 2]\nputs items?.map { |n| n * 2 }",
         "[nil]\n[2, 4]\n",
     );
-    // Слева вызов.
-    check(&user("puts find(1)?.city"), "find\nКиев\n");
+    // A call on the left.
+    check(&user("puts find(1)?.city"), "find\nKyiv\n");
     // `false`.
     check("x : Bool? = false\nputs [x?.to_s]", "[\"false\"]\n");
-    // Нет метода.
-    check_panic("x = 5\nx?.run", "x?.run", "у `Int` нет метода `run`");
+    // No method.
+    check_panic("x = 5\nx?.run", "x?.run", "`Int` has no method `run`");
 }
 
-// Лямбда.
+// A lambda.
 #[test]
 fn safe_call_of_a_lambda() {
     check(
@@ -91,14 +91,14 @@ puts [apply(->(x) { x / 2 }), apply(nil)]",
     );
 }
 
-// Метод меняет структуру.
+// A method changes a struct.
 #[test]
 fn safe_call_changes_a_struct_in_place() {
     check(
         &point("p : Point? = Point.new(x: 1)\np?.move(3)\nputs p"),
         "Point(x: 4, y: 0)\n",
     );
-    // Поле в середине цепочки и слева от `<<` тоже остаётся на месте.
+    // A field in the middle of a chain and on the left of `<<` also stays in place.
     check(
         &point(
             "class User
@@ -122,31 +122,31 @@ fn safe_call_of_self() {
     );
 }
 
-// Цепочка после `nil`
+// A chain after `nil`
 
 #[test]
 fn chain_after_nil() {
     let order = "class Order\n  items : Array(Int) = [7]\nend\n";
-    // Точка дальше.
+    // Another dot.
     check(&user("a = nobody\nputs [a?.b.c(load)]"), "[nil]\n");
-    // Индекс.
+    // An index.
     check(
         &format!(
             "{order}order : Order? = nil\nputs [order?.items[0]]\norder = Order.new\nputs order?.items[0]"
         ),
         "[nil]\n7\n",
     );
-    // `nil` в середине.
+    // `nil` in the middle.
     check_panic(
         &user("user = User.new\nuser?.city.size"),
         "user?.city.size",
-        "у `nil` нет метода `size`",
+        "`nil` has no method `size`",
     );
-    // Два `?.`.
+    // Two `?.`.
     check(&user("user = User.new\nputs [user?.city?.size]"), "[nil]\n");
-    // Скобки кончают цепочку.
-    check_panic("a = nil\n(a?.b).c", "(a?.b).c", "у `nil` нет метода `c`");
-    // Оператор кончает цепочку.
+    // Parentheses end the chain.
+    check_panic("a = nil\n(a?.b).c", "(a?.b).c", "`nil` has no method `c`");
+    // An operator ends the chain.
     let (_, panic) = execute("a = nil\na?.count + 1");
     let (place, message) = panic.unwrap();
     assert_eq!(place, "a?.count + 1");
@@ -154,7 +154,7 @@ fn chain_after_nil() {
         message.contains("`+`") && message.contains("nil"),
         "{message}"
     );
-    // Добавление в массив.
+    // Appending to an array.
     let (_, panic) = execute("a = nil\na?.items << 1");
     let (place, message) = panic.unwrap();
     assert_eq!(place, "a?.items << 1");
@@ -168,13 +168,13 @@ fn chain_after_nil() {
 fn chain_inside_an_argument_of_another_chain() {
     let source = |a: &str, b: &str| {
         user(&format!(
-            "a : User? = {a}\nb : User? = {b}\nputs [a?.rename(b?.city ?? \"нет\").size]\nputs [a?.rename(\"#{{b?.city}}!\").size]"
+            "a : User? = {a}\nb : User? = {b}\nputs [a?.rename(b?.city ?? \"no\").size]\nputs [a?.rename(\"#{{b?.city}}!\").size]"
         ))
     };
-    let someone = "User.new(city: \"Киев\")";
+    let someone = "User.new(city: \"Kyiv\")";
     check(&source(someone, someone), "[4]\n[5]\n");
-    // `nil` внутри кончает только внутреннюю цепочку.
-    check(&source(someone, "nil"), "[3]\n[1]\n");
+    // `nil` inside ends only the inner chain.
+    check(&source(someone, "nil"), "[2]\n[1]\n");
     check(&source("nil", someone), "[nil]\n[nil]\n");
 }
 
@@ -185,18 +185,18 @@ fn chain_inside_a_block_and_a_loop() {
             "for id in 1..2
   puts [find(id)?.city.size]
 end
-users : Array(User?) = [nil, User.new(city: \"Львов\")]
+users : Array(User?) = [nil, User.new(city: \"Lviv\")]
 puts users.map { |u| u?.city?.size }",
         ),
-        "find\n[4]\nfind\n[nil]\n[nil, 5]\n",
+        "find\n[4]\nfind\n[nil]\n[nil, 4]\n",
     );
 }
 
-// Значение вместо `nil`
+// A value instead of `nil`
 
 #[test]
 fn coalesce() {
-    // `nil` и значение.
+    // `nil` and a value.
     check(
         "items : Array(Int) = []\nputs items.first ?? 0, [3].first ?? 0",
         "0\n3\n",
@@ -204,22 +204,22 @@ fn coalesce() {
     // `false`.
     check("x : Bool? = false\nputs x ?? true", "false\n");
     check("x : String? = \"\"\nputs [x ?? \"a\"]", "[\"\"]\n");
-    // Правая часть не нужна.
-    check(&user("u = find(1) ?? load\nputs u.city"), "find\nКиев\n");
-    // Несколько подряд.
+    // The right side is not needed.
+    check(&user("u = find(1) ?? load\nputs u.city"), "find\nKyiv\n");
+    // Several in a row.
     check("a = nil\nb = nil\nputs a ?? b ?? 5", "5\n");
-    // После цепочки.
+    // After a chain.
     check(
-        &user("puts find(3)?.city ?? \"не указан\""),
-        "find\nне указан\n",
+        &user("puts find(3)?.city ?? \"not set\""),
+        "find\nnot set\n",
     );
-    // `panic` справа.
+    // `panic` on the right.
     check_panic(
-        "x = nil\nputs x ?? panic(\"пусто\")",
-        "panic(\"пусто\")",
-        "пусто",
+        "x = nil\nputs x ?? panic(\"empty\")",
+        "panic(\"empty\")",
+        "empty",
     );
-    // Структура.
+    // A struct.
     check(
         &point(
             "p : Point? = Point.new(x: 1)\nq = p ?? Point.new(x: 0, y: 0)\nq.x = 5\nputs p?.x, q.x",
@@ -249,31 +249,31 @@ puts a.n ?? 3";
     check(source, "1\n2\n3\n");
 }
 
-// Число и символ рядом с `??`
+// A number and a symbol next to `??`
 
 #[test]
 fn literals_near_coalesce() {
-    // Тип места.
+    // The type of the place.
     check("n = \"abc\".to_i\nx : Float = n ?? 2\nputs x", "2.0\n");
     check("x : Float = 5 ?? 2\nputs x", "5.0\n");
-    // Тип слева.
+    // The type on the left.
     check(
         &status(
             "price : Float? = nil\nstatus : Status? = nil\nputs price ?? 2\nputs [status ?? :ok]",
         ),
         "2.0\n[ok]\n",
     );
-    // Функция слева.
+    // A function on the left.
     check(
         "def rate(n : Int) : Float?\n  nil\nend\nputs (rate(1) ?? 3) / 2",
         "1.5\n",
     );
-    // Несколько подряд.
+    // Several in a row.
     check(
         "price : Float? = nil\nold : Float? = nil\nputs price ?? old ?? 2",
         "2.0\n",
     );
-    // После точки.
+    // After a dot.
     check(
         "class Car\n  speed : Float? = nil\nend\ncar = Car.new\nputs car.speed ?? 2",
         "2\n",
@@ -290,7 +290,7 @@ fn place_is_more_important_than_the_left_side() {
 
 #[test]
 fn literal_takes_the_type_of_the_left_side() {
-    // Параметр.
+    // A parameter.
     check(
         "def f(n : Float?) : String\n  \"#{n ?? 2}\"\nend\nputs f(nil)",
         "2.0\n",
@@ -328,23 +328,23 @@ puts Car.usual ?? 6, Car.own, Shop.rate ?? 7, rate ?? 8",
     );
 }
 
-// Запись вместо `nil`
+// Assignment instead of `nil`
 
 #[test]
 fn assign_to_a_variable() {
-    // Два раза.
+    // Twice.
     check(
         "port : Int? = nil\nport ??= 8080\nport ??= 3000\nputs port",
         "8080\n",
     );
-    // Правая часть не нужна.
+    // The right side is not needed.
     check(&user("port = 1\nport ??= load\nputs port"), "1\n");
     // `false`.
     check(
         "ready : Bool? = false\nready ??= true\nputs ready",
         "false\n",
     );
-    // Переменная снаружи блока и лямбды.
+    // A variable outside a block and a lambda.
     check(
         "found : Int? = nil\n[1].each { |n| found ??= 5 }\nputs found",
         "5\n",
@@ -355,14 +355,14 @@ fn assign_to_a_variable() {
     );
 }
 
-// Запомнить результат.
+// Remember the result.
 #[test]
 fn assign_remembers_the_result() {
     check(
         "class A
   cache : Int? = nil
   def count_all : Int
-    puts \"считаем\"
+    puts \"counting\"
     42
   end
   def total : Int
@@ -371,11 +371,11 @@ fn assign_remembers_the_result() {
 end
 a = A.new
 puts a.total, a.total",
-        "считаем\n42\n42\n",
+        "counting\n42\n42\n",
     );
 }
 
-// `??=` в конце функции (спека `execution`).
+// `??=` at the end of a function (the `execution` spec).
 #[test]
 fn assign_at_the_end_of_a_function() {
     let source = |old: &str| format!("def f : Int\n  x : Int? = {old}\n  x ??= 7\nend\nputs f");
@@ -400,9 +400,9 @@ puts a.x, f(nil).x",
     );
 }
 
-// `??=` у поля
+// `??=` on a field
 
-/// Геттер и сеттер `city` говорят, что их вызвали.
+/// The getter and the setter of `city` say that they were called.
 const TOWN: &str = "class User
   city : String? = nil
   def city : String?
@@ -422,33 +422,33 @@ end
 
 #[test]
 fn assign_to_a_field() {
-    // Геттер и сеттер.
+    // The getter and the setter.
     check(
-        &format!("{TOWN}u = User.new(city: nil)\nfind(u).city ??= \"Киев\"\nputs u.city"),
-        "set\nfind\nget\nset\nget\nКиев\n",
+        &format!("{TOWN}u = User.new(city: nil)\nfind(u).city ??= \"Kyiv\"\nputs u.city"),
+        "set\nfind\nget\nset\nget\nKyiv\n",
     );
-    // Уже есть значение.
+    // There is already a value.
     check(
-        &format!("{TOWN}u = User.new(city: \"Львов\")\nu.city ??= \"Киев\"\nputs u.city"),
-        "set\nget\nget\nЛьвов\n",
+        &format!("{TOWN}u = User.new(city: \"Lviv\")\nu.city ??= \"Kyiv\"\nputs u.city"),
+        "set\nget\nget\nLviv\n",
     );
-    // Закрытое поле.
+    // A closed field.
     check_panic(
-        &user("user = User.new\nuser.city ??= \"Киев\""),
+        &user("user = User.new\nuser.city ??= \"Kyiv\""),
         "user.city",
-        "поле `city` класса `User` снаружи менять нельзя: оно не `writable`",
+        "field `city` of class `User` cannot be changed from outside: it is not `writable`",
     );
-    // Закрытое поле со значением.
+    // A closed field with a value.
     check(
-        &user("user = User.new(city: \"Львов\")\nuser.city ??= load\nputs user.city"),
-        "Львов\n",
+        &user("user = User.new(city: \"Lviv\")\nuser.city ??= load\nputs user.city"),
+        "Lviv\n",
     );
-    // Через `self`.
+    // Through `self`.
     check(
         &user(
-            "class Admin < User\n  def fix\n    self.city ??= \"Киев\"\n    self.city ??= \"Львов\"\n  end\nend\na = Admin.new\na.fix\nputs a.city",
+            "class Admin < User\n  def fix\n    self.city ??= \"Kyiv\"\n    self.city ??= \"Lviv\"\n  end\nend\na = Admin.new\na.fix\nputs a.city",
         ),
-        "Киев\n",
+        "Kyiv\n",
     );
 }
 
@@ -473,7 +473,7 @@ puts b.fix, b.fix",
     );
 }
 
-// Значение `??=` у поля с сеттером (спека `fields`)
+// The value of `??=` on a field with a setter (the `fields` spec)
 
 #[test]
 fn value_of_assign_to_a_field_with_a_setter() {
@@ -493,13 +493,13 @@ user = User.new(email: {email})
 puts [f(user), user.email]"
         )
     };
-    // Записи не было. Первый `set` это `new`.
+    // There was no write. The first `set` is `new`.
     check(&source("\"a\"", "\"b\""), "set\n[\"a\", \"a\"]\n");
-    // Запись была.
+    // There was a write.
     check(&source("nil", "\" b \""), "set\nset\n[\" b \", \"b\"]\n");
 }
 
-// `??=` у элемента
+// `??=` on an element
 
 const GRID: &str = "class Grid
   cell : Int?
@@ -516,24 +516,24 @@ end
 
 #[test]
 fn assign_to_an_item() {
-    // Элемент `nil`.
+    // The element is `nil`.
     check(
         "items : Array(Int?) = [nil, 2]\nitems[0] ??= 5\nitems[1] ??= 7\nputs items",
         "[5, 2]\n",
     );
-    // Индекс один раз.
+    // The index is computed once.
     check(
         "def next_index : Int\n  puts \"index\"\n  0\nend\nitems : Array(Int?) = [nil]\nitems[next_index()] ??= 1\nputs items",
         "index\n[1]\n",
     );
-    // За концом.
+    // Past the end.
     let (_, panic) = execute("items = [1, 2]\nitems[2] ??= 1");
     let (place, message) = panic.unwrap();
     assert_eq!(place, "items[2]");
     let (_, read) = execute("items = [1, 2]\nitems[2]");
     assert_eq!(message, read.unwrap().1);
     assert_eq!(message.matches('2').count(), 2, "{message}");
-    // Свой `[]`.
+    // Own `[]`.
     check(
         &format!("{GRID}grid = Grid.new(cell: 3)\ngrid[0, 1] ??= 5"),
         "[]\n",
@@ -544,7 +544,7 @@ fn assign_to_an_item() {
     );
 }
 
-// `??=` без записи (спека `operators`).
+// `??=` without a write (the `operators` spec).
 #[test]
 fn value_of_assign_to_an_item() {
     check(
@@ -555,34 +555,34 @@ fn value_of_assign_to_an_item() {
     );
 }
 
-// Число и символ в `??=`
+// A number and a symbol in `??=`
 
 #[test]
 fn literals_in_assign() {
-    // Переменная.
+    // A variable.
     check(
         &status(
             "speed : Float? = nil\nstatus : Status? = nil\nspeed ??= 2\nstatus ??= :ok\nputs speed\nputs [status]",
         ),
         "2.0\n[ok]\n",
     );
-    // Через точку.
+    // Through a dot.
     let car = "class Car\n  writable speed : Float? = nil\n  def fix\n    speed ??= 6\n  end\n  def fix_self\n    self.speed ??= 7\n  end\nend\ncar = Car.new\n";
     check(&format!("{car}car.speed ??= 5\nputs car.speed"), "5.0\n");
     check(&format!("{car}car.fix\nputs car.speed"), "6.0\n");
     check(&format!("{car}car.fix_self\nputs car.speed"), "7.0\n");
-    // Элемент массива.
+    // An array element.
     check(
         "prices : Array(Float?) = [nil]\nprices[0] ??= 2\nputs prices",
         "[2]\n",
     );
-    // Опечатка через точку.
+    // A typo through a dot.
     check_panic(
         &status(
             "class Order\n  writable status : Status? = nil\nend\norder = Order.new\norder.status ??= :okk",
         ),
         "order.status",
-        "в `enum Status` нет варианта `okk`",
+        "`enum Status` has no variant `okk`",
     );
 }
 

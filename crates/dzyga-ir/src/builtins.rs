@@ -1,5 +1,5 @@
-//! Готовые функции с блоком. Они написаны на IR, а не на Rust: вызов блока не занимает
-//! стек Rust, и `break` с `return` снимают их так же, как функции из файла.
+//! Built-in functions with a block. They are written in IR, not in Rust: a block call does not take
+//! the Rust stack, and `break` and `return` unwind them just like functions from a file.
 
 use std::rc::Rc;
 
@@ -7,7 +7,7 @@ use dzyga_syntax::Span;
 
 use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Ty, Var, VarId, Written};
 
-/// По порядку номеров: `LOOP`, `EACH`, `MAP`, `SELECT`, `EACH_PAIR`.
+/// In the order of their numbers: `LOOP`, `EACH`, `MAP`, `SELECT`, `EACH_PAIR`.
 pub fn builtins() -> Vec<Function> {
     vec![loop_forever(), each(), map(), select(), each_pair()]
 }
@@ -57,7 +57,8 @@ fn select() -> Function {
     let walk = code.walk();
     let result = code.emit(START, InstrKind::Array(Vec::new()));
     let keep = code.block();
-    // Блок получает свою копию: в результат идёт сам элемент, что бы блок с ней ни сделал.
+    // The block gets its own copy: the element itself goes to the result, whatever the block did
+    // with the copy.
     let copy = code.emit(walk.pass, InstrKind::Copy(walk.item));
     let condition = code.call_block(walk.pass, vec![copy]);
     let choice = End::Branch {
@@ -73,10 +74,11 @@ fn select() -> Function {
     code.function
 }
 
-/// Выполнение начинается с этого блока.
+/// Execution starts from this block.
 const START: usize = 0;
 
-/// Обход коллекции из первого параметра. Концы блоков `pass` и `after` дописывает метод.
+/// Iteration over the collection from the first parameter. The method adds the ends of the `pass`
+/// and `after` blocks.
 struct Walk {
     array: VarId,
     index: VarId,
@@ -99,7 +101,7 @@ impl Code {
                 cells: 0,
                 params,
                 wanted_params: Vec::new(),
-                // У методов массива в блок идёт элемент, у `loop` ничего.
+                // Array methods pass an element to the block, `loop` passes nothing.
                 block_params: Some(params),
                 outer: None,
                 vars: Vec::new(),
@@ -117,7 +119,7 @@ impl Code {
         self.walk_as(None)
     }
 
-    /// `pair` есть у обхода `Hash`.
+    /// `pair` is set when iterating over a `Hash`.
     fn walk_as(&mut self, pair: Option<Rc<str>>) -> Walk {
         let array = 0;
         self.block();
@@ -160,7 +162,7 @@ impl Code {
         }
     }
 
-    /// Другая часть пары, на которой сейчас обход.
+    /// The other part of the pair the iteration is at now.
     fn item(&mut self, walk: &Walk, part: ItemPart) -> VarId {
         let (items, index) = (walk.array, walk.index);
         self.emit(walk.pass, InstrKind::Item { items, index, part })
@@ -182,7 +184,7 @@ impl Code {
     }
 
     fn block(&mut self) -> usize {
-        // Настоящий конец пишет `end`.
+        // `end` writes the real end.
         let end = End::Jump(0);
         let instrs = Vec::new();
         self.function.blocks.push(Block {
@@ -200,7 +202,7 @@ impl Code {
     }
 
     fn emit_to(&mut self, block: usize, target: VarId, kind: InstrKind) {
-        // Места в файле нет: о `panic` здесь сообщают на месте вызова.
+        // There is no place in the file: a `panic` here is reported at the place of the call.
         let span = Span { start: 0, end: 0 };
         let instr = Instr { target, kind, span };
         self.function.blocks[block].instrs.push(instr);

@@ -1,7 +1,7 @@
-name: Релиз
+name: Release
 
-# Тег v0.1.0 собирает архивы, выкладывает релиз и обновляет формулу Homebrew.
-# Запуск вручную только собирает архивы, наружу ничего не уходит.
+# The v0.1.0 tag builds the archives, publishes the release and updates the Homebrew formula.
+# A manual run only builds the archives, nothing is published.
 on:
   push:
     tags: ["v*"]
@@ -21,12 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
-      - name: Сверить тег с версией в Cargo.toml
+      - name: Check the tag against the version in Cargo.toml
         id: version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::тег $GITHUB_REF_NAME, а в Cargo.toml версия $version"
+            echo "::error::the tag is $GITHUB_REF_NAME, but the version in Cargo.toml is $version"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target ${{ matrix.target }}
       - run: cargo build --release --locked -p dzyga --target ${{ matrix.target }}
-      - name: Собрать архив
+      - name: Build the archive
         run: release/archive.sh ${{ needs.check.outputs.version }} ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
         with:
@@ -70,9 +70,9 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Собрать формулу
+      - name: Build the formula
         run: release/formula.sh "$VERSION" dist > dzyga.rb
-      - name: Выложить релиз
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Dzyga $VERSION" --generate-notes
@@ -81,7 +81,7 @@ jobs:
           repository: dzyga-lang/homebrew-tap
           ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
           path: tap
-      - name: Обновить формулу
+      - name: Update the formula
         run: |
           mkdir -p tap/Formula
           cp dzyga.rb tap/Formula/dzyga.rb
@@ -90,5 +90,5 @@ jobs:
           git diff --cached --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Обновить dzyga до $VERSION"
+          git commit -m "Update dzyga to $VERSION"
           git push

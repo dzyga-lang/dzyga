@@ -10,17 +10,17 @@ class Animal
   end
 end
 
-# new принимает поля родителя и свои.
+# new takes the fields of the parent and its own.
 class Dog < Animal
   tricks : Int = 0
 
   def voice : String
-    "гав"
+    "woof"
   end
 
-  # super вызывает метод родителя с теми же аргументами.
+  # super calls the parent method with the same arguments.
   def to_s : String
-    "#{super}, трюков: #{tricks}"
+    "#{super}, tricks: #{tricks}"
   end
 end
 
@@ -30,11 +30,11 @@ class Puppy < Dog
   end
 end
 
-# Наследника можно передать туда, где ждут родителя.
+# A subclass can be passed where the parent is expected.
 def introduce(animal : Animal)
   puts animal
 end
 
-introduce(Animal.new(name: "Улитка"))
-introduce(Dog.new(name: "Рекс", tricks: 3))
-introduce(Puppy.new(name: "Бим"))
+introduce(Animal.new(name: "Snail"))
+introduce(Dog.new(name: "Rex", tricks: 3))
+introduce(Puppy.new(name: "Bim"))

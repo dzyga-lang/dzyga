@@ -1,4 +1,4 @@
-//! Команда `dzyga console` со вводом из канала.
+//! The `dzyga console` command with input from a pipe.
 
 mod common;
 
@@ -19,12 +19,12 @@ fn start(folder: &Path, input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Консоль может закончиться, не дочитав ввод.
+    // The console may end without reading all the input.
     let _ = process.stdin.take().unwrap().write_all(input);
     process.wait_with_output().unwrap()
 }
 
-/// Вывод, поток ошибок и код выхода.
+/// Output, error stream and exit code.
 fn run_in(folder: &Path, input: &str) -> (String, String, i32) {
     let out = start(folder, input.as_bytes());
     (
@@ -34,12 +34,12 @@ fn run_in(folder: &Path, input: &str) -> (String, String, i32) {
     )
 }
 
-/// Консоль без проекта.
+/// The console without a project.
 fn run(input: &str) -> (String, String, i32) {
     run_in(Path::new(env!("CARGO_TARGET_TMPDIR")), input)
 }
 
-/// Ошибок нет, код 0.
+/// No errors, code 0.
 #[track_caller]
 fn check(input: &str, expected: &str) {
     let (out, errors, code) = run(input);
@@ -47,7 +47,7 @@ fn check(input: &str, expected: &str) {
     assert_eq!(code, 0);
 }
 
-/// Первые строки ошибок: место и текст.
+/// First lines of errors: the place and the text.
 fn first_lines(errors: &str) -> Vec<&str> {
     let lines = errors.lines();
     lines.filter(|line| line.starts_with("(console")).collect()
@@ -61,9 +61,9 @@ fn check_errors(input: &str, expected: &str, places: &[&str]) {
     assert_eq!(code, 0);
 }
 
-const UNKNOWN_Y: &str = "`y` не знаю: нет ни переменной, ни функции с таким именем";
+const UNKNOWN_Y: &str = "unknown name `y`: there is no variable or function called that";
 
-// Запуск
+// Start
 
 #[test]
 fn one_expression() {
@@ -75,7 +75,7 @@ fn one_expression() {
 #[test]
 fn empty_input() {
     check("", "");
-    check("\n\n# слово\n  \n", "");
+    check("\n\n# word\n  \n", "");
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn extra_argument() {
             .unwrap();
         let errors = String::from_utf8(out.stderr).unwrap();
         assert_eq!(out.status.code(), Some(2));
-        assert!(errors.contains(extra) && errors.contains("Использование"));
+        assert!(errors.contains(extra) && errors.contains("Usage"));
     }
 }
 
@@ -96,7 +96,7 @@ fn no_prompts_without_a_terminal() {
     check("x = 1\nx + 1\n", "=> 1\n=> 2\n");
 }
 
-// Незаконченный ввод
+// Unfinished input
 
 #[test]
 fn function_in_several_lines() {
@@ -104,8 +104,8 @@ fn function_in_several_lines() {
         "def twice(x : Int) : Int\n  x * 2\nend\ntwice(4)\n",
         "=> 8\n",
     );
-    // Пустая строка и комментарий внутри ввод не заканчивают.
-    check("def f : Int\n\n  # один\n  1\nend\nf\n", "=> 1\n");
+    // An empty line and a comment inside do not end the input.
+    check("def f : Int\n\n  # one\n  1\nend\nf\n", "=> 1\n");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn brackets_and_operators() {
         "=> [1]\n=> [1, 2]\n=> ..5\n",
     );
     check("[1, 2].\nsize\n", "=> 2\n");
-    check("\"\"\"\n  а\n\"\"\"\n", "=> \"а\\n\"\n");
+    check("\"\"\"\n  a\n\"\"\"\n", "=> \"a\\n\"\n");
 }
 
 #[test]
@@ -132,17 +132,13 @@ fn string_without_a_quote() {
     check_errors(
         "x = \"abc\n1\n",
         "=> 1\n",
-        &["(console 1):1:5: строка не закрыта, нужна `\"`"],
+        &["(console 1):1:5: the string is not closed, `\"` is needed"],
     );
 }
 
 #[test]
 fn input_ends_inside_a_function() {
-    check_errors(
-        "def f\n",
-        "",
-        &["(console 1):1:1: не хватает `end` для `def`"],
-    );
+    check_errors("def f\n", "", &["(console 1):1:1: missing `end` for `def`"]);
 }
 
 #[test]
@@ -151,18 +147,18 @@ fn line_not_in_utf8() {
     let out = start(folder, b"def f\n\xff\n1\n");
     assert_eq!(out.stdout, b"=> 1\n");
     let errors = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(errors, "dzyga: строка ввода не в UTF-8\n");
+    assert_eq!(errors, "dzyga: the input line is not UTF-8 text\n");
 }
 
-// Значения
+// Values
 
 #[test]
 fn shown_values() {
     check(
-        "\"а\"\nnil\n:ok\n[1, \"b\"]\nX = 5\n",
-        "=> \"а\"\n=> nil\n=> :ok\n=> [1, \"b\"]\n=> 5\n",
+        "\"a\"\nnil\n:ok\n[1, \"b\"]\nX = 5\n",
+        "=> \"a\"\n=> nil\n=> :ok\n=> [1, \"b\"]\n=> 5\n",
     );
-    check("puts \"привет\"\n", "привет\n=> nil\n");
+    check("puts \"hello\"\n", "hello\n=> nil\n");
     check("x = 0\nwhile x < 2\n  x += 1\nend\n", "=> 0\n=> nil\n");
     check("a, b = (1, 2)\nb\n", "=> (1, 2)\n=> 2\n");
 }
@@ -177,13 +173,13 @@ fn nothing_after_declarations() {
 #[test]
 fn own_text_breaks() {
     check_errors(
-        "class A\n  def to_s : String\n    panic \"нет\"\n  end\nend\na = A.new\n1\n",
+        "class A\n  def to_s : String\n    panic \"no\"\n  end\nend\na = A.new\n1\n",
         "=> 1\n",
-        &["(console 1):3:5: panic: нет"],
+        &["(console 1):3:5: panic: no"],
     );
 }
 
-// Переменные
+// Variables
 
 #[test]
 fn variables_between_inputs() {
@@ -212,7 +208,7 @@ fn function_does_not_see_variables() {
         "=> 1\n",
         &[
             &format!("(console 2):2:3: {UNKNOWN_Y}"),
-            "(console 3):1:6: `f` не знаю: нет ни переменной, ни функции с таким именем",
+            "(console 3):1:6: unknown name `f`: there is no variable or function called that",
         ],
     );
 }
@@ -223,13 +219,16 @@ fn unpacking_with_a_star() {
         "a, *rest = [1, 2]\nrest\nrest << 5\n[a, *rest]\n",
         "=> [1, 2]\n=> [2]\n=> [2, 5]\n=> [1, 2, 5]\n",
     );
-    // После `panic` прежние значения на месте, а новых переменных нет.
+    // After a `panic` the old values are in place, and there are no new variables.
     let (out, errors, _) = run("a = 1\nrest = [2]\na, b, *rest = [9]\n[a, rest]\nb\n");
     assert_eq!(out, "=> 1\n=> [2]\n=> [1, [2]]\n");
     let lines = first_lines(&errors);
     assert_eq!(lines.len(), 2, "{errors}");
-    assert!(lines[0].contains("нужно значений минимум 2"), "{errors}");
-    assert!(lines[1].contains("`b` не знаю"), "{errors}");
+    assert!(
+        lines[0].contains("needs at least this many values: 2"),
+        "{errors}"
+    );
+    assert!(lines[1].contains("unknown name `b`"), "{errors}");
 }
 
 #[test]
@@ -240,7 +239,7 @@ fn assignment_did_not_happen() {
     assert_eq!(lines.len(), 3);
     assert!(lines[0].contains("panic") && lines[1].contains("panic"));
     assert_eq!(lines[2], format!("(console 5):1:1: {UNKNOWN_Y}"));
-    // Лямбда из прерванного ввода оставляет свои переменные.
+    // A lambda from an interrupted input keeps its variables.
     check_errors(
         "xs = []\na = 1\nxs << ->() { a }\nb = 2\nxs << ->() { b }\nxs[1].call\n",
         "=> []\n=> 1\n=> [<lambda>]\n=> 2\n=> [<lambda>, <lambda>]\n=> 2\n",
@@ -248,19 +247,20 @@ fn assignment_did_not_happen() {
     );
 }
 
-// Объявления
+// Declarations
 
 #[test]
 fn class_from_another_input() {
     check(
-        "class User\n  name : String\nend\nUser.new(name: \"Аня\").name\n",
-        "=> \"Аня\"\n",
+        "class User\n  name : String\nend\nUser.new(name: \"Anya\").name\n",
+        "=> \"Anya\"\n",
     );
 }
 
 #[test]
 fn name_below_is_not_seen() {
-    let unknown = |name| format!("`{name}` не знаю: нет ни переменной, ни функции с таким именем");
+    let unknown =
+        |name| format!("unknown name `{name}`: there is no variable or function called that");
     check_errors(
         "def a : Int\n  b\nend\ndef b : Int\n  1\nend\na\n",
         "",
@@ -334,7 +334,7 @@ fn own_check_functions() {
     );
 }
 
-// Ошибки
+// Errors
 
 #[test]
 fn error_before_the_start() {
@@ -366,7 +366,7 @@ fn uncaught_error() {
 fn done_before_panic_stays() {
     let (out, _, _) = run("xs = [1]\nf = ->() do\n  xs << 2\n  panic \"a\"\nend\nf.call\nxs\n");
     assert_eq!(out, "=> [1]\n=> <lambda>\n=> [1, 2]\n");
-    // Обход прервался, массив снова можно менять.
+    // The iteration was interrupted, the array can be changed again.
     let (out, _, _) = run("xs = [1]\nxs.each { |x| panic \"a\" }\nxs << 2\n");
     assert_eq!(out, "=> [1]\n=> [1, 2]\n");
 }
@@ -378,18 +378,18 @@ fn constant_without_a_value() {
         "=> 1\n=> 1\n",
         &[
             "(console 1):1:5: panic: a",
-            "(console 2):1:1: panic: константа `X` ещё не получила значение",
+            "(console 2):1:1: panic: constant `X` has no value yet",
         ],
     );
 }
 
 #[test]
 fn finally_before_the_stop() {
-    let body = |last| format!("begin\n  {last}\nfinally\n  puts \"конец\"\nend\n1\n");
+    let body = |last| format!("begin\n  {last}\nfinally\n  puts \"end\"\nend\n1\n");
     let (out, _, code) = run(&body("panic \"a\""));
-    assert_eq!((out.as_str(), code), ("конец\n=> 1\n", 0));
+    assert_eq!((out.as_str(), code), ("end\n=> 1\n", 0));
     let (out, _, code) = run(&body("exit 4"));
-    assert_eq!((out.as_str(), code), ("конец\n", 4));
+    assert_eq!((out.as_str(), code), ("end\n", 4));
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn deep_recursion() {
     check_errors(
         "def f : Int\n  f\nend\nf\n1\n",
         "=> 1\n",
-        &["(console 1):2:3: panic: слишком глубокая рекурсия"],
+        &["(console 1):2:3: panic: recursion is too deep"],
     );
 }
 
@@ -406,12 +406,12 @@ fn warnings_are_shown() {
     let (out, errors, _) = run("x = 1\nfor x in 1..2\nend\nx\n");
     assert_eq!(out, "=> 1\n=> nil\n=> 1\n");
     assert!(
-        errors.starts_with("(console 2):1:1: предупреждение: `x` уже есть"),
+        errors.starts_with("(console 2):1:1: warning: `x` already exists"),
         "{errors}"
     );
 }
 
-// Конец
+// End
 
 #[test]
 fn exit_ends_the_console() {
@@ -430,8 +430,8 @@ fn closed_output() {
         .spawn()
         .unwrap();
     drop(process.stdout.take());
-    // Процессы соседних тестов сразу после запуска тоже держат этот вывод открытым,
-    // поэтому пишем, пока консоль не закончится.
+    // Processes of neighbouring tests also keep this output open right after they start,
+    // so we write until the console ends.
     let mut input = process.stdin.take().unwrap();
     let start = Instant::now();
     while input.write_all(b"1\n").is_ok() && start.elapsed() < LIMIT {
@@ -441,16 +441,16 @@ fn closed_output() {
     let out = process.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let errors = String::from_utf8(out.stderr).unwrap();
-    assert!(errors.starts_with("dzyga: не получилось записать вывод"));
+    assert!(errors.starts_with("dzyga: could not write the output"));
 }
 
 #[test]
 fn gets_reads_the_next_line() {
-    check("name = gets\nАня\nname\n", "=> \"Аня\"\n=> \"Аня\"\n");
+    check("name = gets\nAnya\nname\n", "=> \"Anya\"\n=> \"Anya\"\n");
     check("gets\n", "=> nil\n");
 }
 
-// Проект
+// Project
 
 #[test]
 fn names_of_the_project() {
@@ -465,16 +465,16 @@ fn names_of_the_project() {
             ),
             (
                 "main.dzg",
-                "puts \"старт\"\nx = 1\ntest \"a\" do\nend\n".as_bytes(),
+                "puts \"start\"\nx = 1\ntest \"a\" do\nend\n".as_bytes(),
             ),
         ],
     );
     let (out, errors, code) = run_in(&folder.join("lib"), "Shop.total\nx\n");
     assert_eq!((out.as_str(), code), ("=> 5\n", 0));
     assert_eq!(first_lines(&errors).len(), 1, "{errors}");
-    assert!(errors.starts_with("(console 2):1:1: `x` не знаю"));
+    assert!(errors.starts_with("(console 2):1:1: unknown name `x`"));
 
-    // Имя проекта можно объявить заново, а класс продолжить наследником.
+    // A project name can be declared again, and a class can be extended by a subclass.
     let input = "class B < A\n  def name : Int\n    2\n  end\nend\nB.new.hi\n\
                  module Shop\n  def total : Int\n    0\n  end\nend\nShop.total\n";
     let (out, errors, _) = run_in(&folder, input);
@@ -487,7 +487,7 @@ fn no_spinfile() {
     let (out, errors, _) = run_in(&folder, "f\n");
     assert_eq!(out, "");
     assert!(
-        errors.starts_with("(console 1):1:1: `f` не знаю"),
+        errors.starts_with("(console 1):1:1: unknown name `f`"),
         "{errors}"
     );
 }
@@ -521,7 +521,7 @@ fn broken_project() {
     }
 }
 
-/// Слова из Ruby дают подсказку сразу и не ждут `end`.
+/// Words from Ruby give a hint at once and do not wait for `end`.
 #[test]
 fn words_of_ruby() {
     let (out, errors, code) = run("unless true\nuntil x\ncase 5\nwhen 1\n1 + 1\nensure\n");

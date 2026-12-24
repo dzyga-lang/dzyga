@@ -1,43 +1,43 @@
-# Ожидаемая ошибка. message есть у каждой, по умолчанию это имя ошибки.
+# An expected error. Each one has a message, by default it is the name of the error.
 error NotFound
   id : Int
-  message : String = "нет пользователя #{id}"
+  message : String = "no user #{id}"
 end
 
 error Invalid
   field : String
 end
 
-# raises обязателен: по сигнатуре видно, что может пойти не так.
+# raises is required: the signature shows what can go wrong.
 def find(id : Int) : String raises NotFound
   raise NotFound.new(id: id) if id > 2
   "user#{id}"
 end
 
-# try: ошибку получит тот, кто вызвал title.
+# try: the error goes to whoever called title.
 def title(id : Int) : String raises NotFound
   name = try find(id)
-  "Имя: #{name}"
+  "Name: #{name}"
 end
 
 puts try title(1)
 
-# rescue в той же строке даёт значение вместо ошибки, try не нужен.
-# Пишем через переменную: puts title(5) rescue "гость" это (puts title(5)) rescue "гость".
-guest = title(5) rescue "гость"
+# rescue on the same line gives a value instead of the error, try is not needed.
+# We use a variable: puts title(5) rescue "guest" is (puts title(5)) rescue "guest".
+guest = title(5) rescue "guest"
 puts guest
 
 begin
   puts try title(7)
 rescue e : NotFound
-  puts "не нашли #{e.id}: #{e.message}"
+  puts "could not find #{e.id}: #{e.message}"
 end
 
-# begin возвращает значение. Если сама ошибка не нужна, имя не пишем.
+# begin returns a value. If the error itself is not needed, we leave out the name.
 found = begin
   try find(8)
 rescue NotFound
-  "никто"
+  "nobody"
 end
 puts found
 
@@ -47,47 +47,47 @@ def rename(id : Int, name : String) : String raises NotFound, Invalid
   "#{user} -> #{name}"
 end
 
-# rescue проверяются сверху вниз, finally выполняется всегда и последним.
+# rescue are checked from top to bottom, finally always runs and runs last.
 def report(id : Int, name : String)
   puts try rename(id, name)
 rescue NotFound
-  puts "нет такого"
+  puts "not found"
 rescue e : Error
-  puts "ошибка: #{e.message}"
+  puts "error: #{e.message}"
 finally
-  puts "готово"
+  puts "done"
 end
 
-report(1, "Аня")
-report(9, "Аня")
+report(1, "Anya")
+report(9, "Anya")
 report(1, "")
 
-# finally сработает и после return.
+# finally also runs after return.
 def visit(id : Int) : String raises NotFound
-  puts "открыли"
+  puts "opened"
   return try find(id)
 finally
-  puts "закрыли"
+  puts "closed"
 end
 
 puts try visit(2)
 
-# Ошибка в блоке: внутренний try прерывает блок, внешний map.
+# An error in a block: the inner try interrupts the block, the outer one interrupts map.
 begin
   puts try [1, 5].map { |id| try find(id) }
 rescue e : NotFound
   puts e.message
 end
 
-# Всё обработано в блоке, внешний try не нужен.
-puts [1, 5].map { |id| find(id) rescue "гость" }
+# Everything is handled in the block, the outer try is not needed.
+puts [1, 5].map { |id| find(id) rescue "guest" }
 
 users = [2, 6].map do |id|
   try find(id)
 rescue NotFound
-  "никто"
+  "nobody"
 end
 puts users
 
-# С ! ошибка стала бы panic, поэтому try не нужен.
+# With ! the error would become a panic, so try is not needed.
 puts find!(1)

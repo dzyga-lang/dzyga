@@ -1,4 +1,4 @@
-//! Команда `dzyga console`: читает код строками, выполняет и печатает ответ.
+//! The `dzyga console` command: reads code line by line, runs it and prints the answer.
 
 use std::io::{self, BufWriter, IsTerminal, Read, Write};
 
@@ -12,7 +12,7 @@ use crate::{as_warnings, wrong_output};
 #[cfg(test)]
 mod tests;
 
-/// Открывает консоль, даёт код выхода. О проблеме сообщает сам.
+/// Opens the console, returns the exit code. Reports a problem itself.
 pub fn console() -> Result<u8, ()> {
     let project = match project::current_root() {
         Some(root) => Project::read_all(&root)?,
@@ -33,7 +33,7 @@ pub fn console() -> Result<u8, ()> {
     )
 }
 
-/// То же, но читает и пишет туда, куда скажут.
+/// The same, but reads from and writes to where it is told.
 fn talk(
     project: Project,
     input: &mut dyn Read,
@@ -87,22 +87,22 @@ fn talk(
     console.talk()
 }
 
-/// Незаконченный ввод.
+/// Unfinished input.
 #[derive(Default)]
 struct Pending {
-    /// Строки, у каждой в конце перенос.
+    /// Lines, each ends with a line break.
     text: String,
-    /// Что показать, если продолжения не будет.
+    /// What to show if there is no continuation.
     errors: Vec<Error>,
 }
 
 struct Console<'a> {
-    /// Файлы проекта и вводы, которые уже выполнили или отклонили.
+    /// Files of the project and inputs that have already been run or refused.
     sources: Sources,
     trees: Vec<Tree>,
     ir: dzyga_ir::Console,
     session: Session,
-    /// Номер ввода, который сейчас читаем.
+    /// Number of the input that is being read now.
     number: usize,
     input: Input<'a>,
     is_terminal: bool,
@@ -116,21 +116,21 @@ impl Console<'_> {
         loop {
             let is_new = pending.text.is_empty();
             if self.is_terminal {
-                // Конец ввода здесь мог увидеть `gets`.
+                // `gets` could have seen the end of input here.
                 self.input.reopen();
                 let sign = if is_new { '>' } else { '*' };
                 let prompt = write!(self.out, "dzyga {}{sign} ", self.number);
                 prompt.map_err(wrong_output)?;
             }
-            // Сначала человек видит всё, что уже напечатано.
+            // First the person sees everything that is already printed.
             flush(self.out)?;
             let line = self.input.code().map_err(|reason| {
-                let _ = writeln!(self.errors, "dzyga: не получилось прочитать ввод: {reason}");
+                let _ = writeln!(self.errors, "dzyga: could not read the input: {reason}");
             })?;
             match line {
                 None => {
                     if self.is_terminal {
-                        // Курсор остался после приглашения.
+                        // The cursor is still after the prompt.
                         writeln!(self.out).map_err(wrong_output)?;
                     }
                     if is_new {
@@ -157,8 +157,8 @@ impl Console<'_> {
         }
     }
 
-    /// Разбирает прочитанное и выполняет, если оно закончено. `Some`, если консоль закончилась с
-    /// этим кодом.
+    /// Parses what has been read and runs it if it is finished. `Some` if the console ended with
+    /// this code.
     fn read(&mut self, pending: &mut Pending) -> Result<Option<u8>, ()> {
         let start = self.sources.next_start();
         let parsed = parse_part(&pending.text, start, &self.ir.vars());
@@ -175,7 +175,7 @@ impl Console<'_> {
             Ok(tree) => tree,
         };
         let text = std::mem::take(&mut pending.text);
-        // Пустые строки и комментарии.
+        // Empty lines and comments.
         if tree.body.is_empty() {
             return Ok(None);
         }
@@ -188,22 +188,22 @@ impl Console<'_> {
         self.run(text)
     }
 
-    /// Ввод с ошибкой до запуска.
+    /// An input with an error found before running.
     fn refuse(&mut self, text: String, errors: Vec<Error>) -> Result<(), ()> {
         self.name_input(text);
         self.show(errors)
     }
 
-    /// Даёт тексту ввода имя: теперь на него могут указывать ошибки.
+    /// Gives the text of the input a name: from now on errors can point at it.
     fn name_input(&mut self, text: String) {
         self.sources.add(format!("(console {})", self.number), text);
         self.number += 1;
     }
 
-    /// Выполняет ввод, его дерево последнее в `trees`.
+    /// Runs the input, its tree is the last one in `trees`.
     fn run(&mut self, text: String) -> Result<Option<u8>, ()> {
         self.name_input(text);
-        let tree = self.trees.last().expect("дерево только что добавили");
+        let tree = self.trees.last().expect("the tree has just been added");
         let Added { func, warnings } = self.ir.add(tree);
         self.show(as_warnings(warnings))?;
         let func = match func {
@@ -241,7 +241,7 @@ impl Console<'_> {
     }
 
     fn show(&mut self, errors: Vec<Error>) -> Result<(), ()> {
-        // Оба потока могут идти в одно место, порядок там как в программе.
+        // Both streams may go to the same place, the order there is as in the program.
         flush(self.out)?;
         show(self.errors, &self.sources, errors);
         Ok(())
@@ -254,7 +254,7 @@ fn flush(out: &mut dyn Write) -> Result<(), ()> {
 
 fn show(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {
     for error in errors {
-        // Без этой записи консоль работает так же.
+        // The console works the same without this write.
         let _ = writeln!(to, "{}", error.render(sources));
     }
 }

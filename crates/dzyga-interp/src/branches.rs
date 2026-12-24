@@ -1,4 +1,4 @@
-//! Проверки веток `in`. `nil` подходит только `in nil`, остальные ветки его пропускают.
+//! Checks of `in` branches. `nil` matches only `in nil`, the other branches skip it.
 
 use dzyga_ir::{BinaryOp, ClassId, Program};
 
@@ -7,7 +7,7 @@ use crate::ops::Outcome;
 use crate::run::Called;
 use crate::value::Value;
 
-/// Равно ли значение литералу по правилам `==`.
+/// Whether the value equals the literal by the rules of `==`.
 pub fn is_literal(program: &Program, value: &Value, literal: &Value) -> Outcome {
     let same = match (value, literal) {
         (Value::Nil, Value::Nil) => true,
@@ -17,7 +17,7 @@ pub fn is_literal(program: &Program, value: &Value, literal: &Value) -> Outcome 
         | (Value::Bool(_), Value::Bool(_)) => {
             return match equal(program, BinaryOp::Eq, value, literal)? {
                 Called::Value(same) => Ok(same),
-                Called::Frame(_) => unreachable!("свой `==` есть только у объекта"),
+                Called::Frame(_) => unreachable!("only an object has its own `==`"),
             };
         }
         _ => return Err(wrong_type(&format!("`{}`", literal.type_name()), value)),
@@ -25,18 +25,18 @@ pub fn is_literal(program: &Program, value: &Value, literal: &Value) -> Outcome 
     Ok(Value::Bool(same))
 }
 
-/// Подходит ли значение диапазону из ветки.
+/// Whether the value fits the range from the branch.
 pub fn in_range(value: &Value, range: &Value) -> Outcome {
     let Value::Range(range) = range else {
-        unreachable!("в ветке написан диапазон");
+        unreachable!("the branch has a range");
     };
     match value {
         Value::Nil | Value::Int(_) | Value::Float(_) => range.include(value),
-        _ => Err(wrong_type(&format!("число из `{range}`"), value)),
+        _ => Err(wrong_type(&format!("a number from `{range}`"), value)),
     }
 }
 
-/// `count` это сколько данных написано в ветке.
+/// `count` is how much data is written in the branch.
 pub fn is_variant(program: &Program, value: &Value, name: &str, count: usize) -> Outcome {
     Ok(Value::Bool(match value {
         Value::Nil => false,
@@ -46,11 +46,11 @@ pub fn is_variant(program: &Program, value: &Value, name: &str, count: usize) ->
         Value::Symbol(symbol) if **symbol != *name => false,
         Value::Symbol(_) if count > 0 => {
             return Err(format!(
-                "`:{name}` здесь обычный символ, данных у него нет, а в ветке их {count}"
+                "`:{name}` is a plain symbol here, it has no data, but the branch has data: {count}"
             ));
         }
         Value::Symbol(_) => true,
-        _ => return Err(wrong_type(&format!("вариант `:{name}`"), value)),
+        _ => return Err(wrong_type(&format!("variant `:{name}`"), value)),
     }))
 }
 
@@ -67,15 +67,15 @@ pub fn is_class(program: &Program, value: &Value, class: ClassId) -> Outcome {
 }
 
 fn wrong_type(need: &str, value: &Value) -> String {
-    format!("ветка `in` ждёт {need}, а здесь `{}`", value.type_name())
+    format!(
+        "the `in` branch expects {need}, found `{}`",
+        value.type_name()
+    )
 }
 
-/// Текст `panic`, когда ветки кончились. `def` это имя функции с ветками.
+/// The `panic` text when no branches are left. `def` is the name of the function with branches.
 pub fn no_branch(program: &Program, def: Option<&str>, values: &[Value]) -> String {
     let values: Vec<String> = values.iter().map(|value| value.shown(program)).collect();
     let owner = def.map_or("`case`".into(), |name| format!("`{name}`"));
-    format!(
-        "в {owner} ни одна ветка `in` не подошла: {}",
-        values.join(", ")
-    )
+    format!("no `in` branch matched in {owner}: {}", values.join(", "))
 }

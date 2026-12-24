@@ -1,6 +1,6 @@
 [package]
 name = "dzyga-interp"
-description = "Интерпретатор Dzyga"
+description = "Dzyga interpreter"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

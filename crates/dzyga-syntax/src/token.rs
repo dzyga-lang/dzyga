@@ -1,4 +1,4 @@
-/// Место в коде, в байтах. Файл и место в нём находит `Sources`.
+/// A place in the code, in bytes. `Sources` finds the file and the place in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub start: usize,
@@ -9,31 +9,31 @@ pub struct Span {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
-    /// Был ли пробел перед токеном. По нему парсер отличает `foo -1` от `foo - 1`
-    /// и `foo [1]` от `foo[1]`.
+    /// Whether there was a space before the token. The parser uses it to tell `foo -1` from
+    /// `foo - 1` and `foo [1]` from `foo[1]`.
     pub space_before: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TokenKind {
-    /// Имя с маленькой буквы: `count`, `blank?`, `create!`.
-    /// Слова, занятые только в своём месте (`actor`, `raises`), тоже приходят сюда.
+    /// A name that starts with a small letter: `count`, `blank?`, `create!`.
+    /// Words reserved only in their own place (`actor`, `raises`) also come here.
     Name(String),
-    /// Имя с большой буквы: `User`, `MAX_NAME`.
+    /// A name that starts with a capital letter: `User`, `MAX_NAME`.
     Const(String),
     Keyword(Keyword),
-    /// Поместится ли число в свой тип, проверяют позже.
+    /// Whether the number fits its type is checked later.
     Int(u64),
     Float(f64),
-    /// `:ok`, без двоеточия.
+    /// `:ok`, without the colon.
     Symbol(String),
-    /// Строка. `tag` это слово вплотную к кавычке: `sql"..."`.
+    /// A string. `tag` is the word right before the quote: `sql"..."`.
     Str {
         tag: Option<String>,
         parts: Vec<StrPart>,
     },
     Op(Op),
-    /// Комментарий вместе с `#`. Нужен для документации и форматтера.
+    /// A comment together with `#`. Needed for documentation and the formatter.
     Comment(String),
     Newline,
 }
@@ -41,7 +41,7 @@ pub enum TokenKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StrPart {
     Text(String),
-    /// Код из `#{}`.
+    /// Code from `#{}`.
     Code(Vec<Token>),
 }
 
@@ -62,7 +62,7 @@ macro_rules! spelled {
 }
 
 spelled! {
-    /// Слова, которые заняты всегда.
+    /// Words that are always reserved.
     Keyword {
         Def = "def",
         Class = "class",
@@ -100,7 +100,7 @@ spelled! {
 }
 
 spelled! {
-    /// Знаки. Длинные стоят раньше коротких: лексер берёт первый подходящий.
+    /// Signs. Long ones come before short ones: the lexer takes the first that fits.
     Op {
         CoalesceAssign = "??=",
         Compare = "<=>",

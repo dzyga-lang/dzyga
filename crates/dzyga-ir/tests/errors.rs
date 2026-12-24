@@ -1,12 +1,12 @@
-//! `error` и то, что в программах с ней видно до запуска.
+//! `error` and what is seen before the run in programs that have it.
 
 use dzyga_ir::lower;
 use dzyga_syntax::parse;
 
-/// Код, на который указывает каждая ошибка, его место и её текст.
+/// The code each error points to, its place and its text.
 fn errors(source: &str) -> Vec<(usize, &str, String)> {
     let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     errors
         .into_iter()
         .map(|e| (e.span.start, &source[e.span.start..e.span.end], e.message))
@@ -22,17 +22,17 @@ fn check_error(source: &str, place: &str, message: &str) {
 
 const NOT_FOUND: &str = "error NotFound\n  id : Int\nend\n";
 
-// Объявление
+// Declaration
 
 #[test]
 fn name_is_taken() {
     for (first, message) in [
-        ("error NotFound\nend\n", "ошибка `NotFound` уже есть"),
-        ("class NotFound\nend\n", "класс `NotFound` уже есть"),
-        ("module NotFound\nend\n", "модуль `NotFound` уже есть"),
+        ("error NotFound\nend\n", "error `NotFound` already exists"),
+        ("class NotFound\nend\n", "class `NotFound` already exists"),
+        ("module NotFound\nend\n", "module `NotFound` already exists"),
         (
             "NotFound = 5\n",
-            "`NotFound` это уже константа, назови ошибку иначе",
+            "`NotFound` is already a constant, choose another name for the error",
         ),
     ] {
         let source = format!("{first}error NotFound\nend");
@@ -46,7 +46,7 @@ fn name_of_a_builtin_type() {
     check_error(
         "error String\nend",
         "String",
-        "`String` это встроенный тип, назови ошибку иначе",
+        "`String` is a built-in type, choose another name for the error",
     );
 }
 
@@ -55,7 +55,7 @@ fn error_is_not_a_value() {
     check_error(
         &format!("{NOT_FOUND}x = NotFound"),
         "NotFound",
-        "`NotFound` это ошибка, а не значение. Новую создают так: `NotFound.new(...)`",
+        "`NotFound` is an error, not a value. Create a new one like this: `NotFound.new(...)`",
     );
 }
 
@@ -64,7 +64,7 @@ fn error_is_not_a_parent() {
     check_error(
         &format!("{NOT_FOUND}class A < NotFound\nend"),
         "NotFound",
-        "`NotFound` это ошибка, наследовать можно только класс",
+        "`NotFound` is an error, only a class can be inherited from",
     );
 }
 
@@ -73,14 +73,14 @@ fn error_is_not_a_parent() {
 #[test]
 fn error_type_is_taken() {
     for (kind, what) in [
-        ("class", "класс"),
-        ("struct", "структуру"),
-        ("enum", "`enum`"),
-        ("module", "модуль"),
-        ("error", "ошибку"),
+        ("class", "the class"),
+        ("struct", "the struct"),
+        ("enum", "the `enum`"),
+        ("module", "the module"),
+        ("error", "the error"),
     ] {
         let body = if kind == "enum" { "  ok\n" } else { "" };
-        let message = format!("`Error` это встроенный тип, назови {what} иначе");
+        let message = format!("`Error` is a built-in type, choose another name for {what}");
         let declared = format!("{kind} Error\n{body}end");
         check_error(&declared, "Error", &message);
         check_error(&format!("module Shop\n{declared}\nend"), "Error", &message);
@@ -89,20 +89,20 @@ fn error_type_is_taken() {
 
 #[test]
 fn error_constant_is_taken() {
-    let message = "`Error` это встроенный тип, назови константу иначе";
+    let message = "`Error` is a built-in type, choose another name for the constant";
     check_error("Error = 5", "Error", message);
     check_error("module Shop\n  Error = 5\nend", "Error", message);
 }
 
 #[test]
 fn error_type_has_no_values() {
-    let message = "`Error` это любая ошибка, создать её нельзя. Объяви свою, например \
-                   `error NotFound`, и создай `NotFound.new(...)`";
-    check_error("Error.new(message: \"нет\")", "Error", message);
+    let message = "`Error` is any error, it cannot be created. Declare your own, for example \
+                   `error NotFound`, and create `NotFound.new(...)`";
+    check_error("Error.new(message: \"no\")", "Error", message);
     check_error("x = Error", "Error", message);
 }
 
-// Создание
+// Creation
 
 #[test]
 fn wrong_new() {
@@ -110,17 +110,17 @@ fn wrong_new() {
         (
             "NotFound.new",
             "NotFound.new",
-            "в вызове `NotFound.new` не хватает поля `id`",
+            "missing field `id` in the call to `NotFound.new`",
         ),
         (
             "NotFound.new(idd: 1)",
             "1",
-            "у ошибки `NotFound` нет поля `idd`",
+            "error `NotFound` has no field `idd`",
         ),
         (
             "NotFound.new(1)",
             "1",
-            "в `NotFound.new` нужно имя поля: `имя: значение`",
+            "`NotFound.new` needs the name of a field: `name: value`",
         ),
     ] {
         check_error(&format!("{NOT_FOUND}{call}"), place, message);
@@ -128,7 +128,7 @@ fn wrong_new() {
     let twice = format!("{NOT_FOUND}NotFound.new(id: 1, id: 2)");
     assert_eq!(
         parse(&twice).unwrap_err()[0].message,
-        "аргумент `id` уже есть"
+        "argument `id` is given twice"
     );
 }
 
@@ -137,7 +137,7 @@ fn defaults_see_only_fields_above() {
     check_error(
         "error A\n  first : Int = second\n  second : Int = 1\nend",
         "second",
-        "у поля `second` здесь ещё нет значения: видны только поля, объявленные выше",
+        "field `second` has no value here yet: only fields declared above are visible",
     );
 }
 
@@ -148,13 +148,13 @@ fn message_without_default() {
     check_error(
         "error A\n  message : String\nend\nA.new",
         "A.new",
-        "в вызове `A.new` не хватает поля `message`",
+        "missing field `message` in the call to `A.new`",
     );
 }
 
 #[test]
 fn message_of_another_type() {
-    let message = "`message` это текст ошибки, напиши `message : String`";
+    let message = "`message` is the text of the error, write `message : String`";
     for (field, place) in [
         ("message : Int = 5", "Int"),
         ("message : String? = nil", "String?"),
@@ -164,11 +164,11 @@ fn message_of_another_type() {
     }
 }
 
-// То, чего ещё нет
+// What does not exist yet
 
 #[test]
 fn errors_in_patterns() {
-    let message = "пока не умею проверять ошибку в ветке `in`";
+    let message = "not supported yet: checking an error in an `in` branch";
     for (pattern, place) in [
         ("e : NotFound", "NotFound"),
         ("e : Error", "Error"),
@@ -180,37 +180,55 @@ fn errors_in_patterns() {
     }
 }
 
-// `raise` и `rescue`
+// `raise` and `rescue`
 
 #[test]
 fn raise_without_new() {
     check_error(
         &format!("{NOT_FOUND}raise NotFound"),
         "NotFound",
-        "у `NotFound` не у всех полей есть значения, пиши `raise NotFound.new(id: ...)`",
+        "not all fields of `NotFound` have values, write `raise NotFound.new(id: ...)`",
     );
-    // В `??` это уже не имя сразу после `raise`.
+    // In `??` it is no longer a name right after `raise`.
     check_error(
         &format!("{NOT_FOUND}x = nil\nraise x ?? NotFound"),
         "NotFound",
-        "`NotFound` это ошибка, а не значение. Новую создают так: `NotFound.new(...)`",
+        "`NotFound` is an error, not a value. Create a new one like this: `NotFound.new(...)`",
     );
 }
 
 #[test]
 fn wrong_type_in_rescue() {
     for (name, message) in [
-        ("NotFuond", "ошибки `NotFuond` нет"),
-        ("User", "`User` это класс, а здесь нужно имя ошибки"),
-        ("Point", "`Point` это структура, а здесь нужно имя ошибки"),
-        ("Status", "`Status` это `enum`, а здесь нужно имя ошибки"),
-        ("Shop", "`Shop` это модуль, а здесь нужно имя ошибки"),
-        ("LIMIT", "`LIMIT` это константа, а здесь нужно имя ошибки"),
+        ("NotFuond", "there is no error `NotFuond`"),
+        (
+            "User",
+            "`User` is a class, but a valid error name is needed here",
+        ),
+        (
+            "Point",
+            "`Point` is a struct, but a valid error name is needed here",
+        ),
+        (
+            "Status",
+            "`Status` is an `enum`, but a valid error name is needed here",
+        ),
+        (
+            "Shop",
+            "`Shop` is a module, but a valid error name is needed here",
+        ),
+        (
+            "LIMIT",
+            "`LIMIT` is a constant, but a valid error name is needed here",
+        ),
         (
             "String",
-            "`String` это встроенный тип, а здесь нужно имя ошибки",
+            "`String` is a built-in type, but a valid error name is needed here",
         ),
-        ("Shop::NotFound", "в модуле `Shop` нет имени `NotFound`"),
+        (
+            "Shop::NotFound",
+            "there is no name `NotFound` in module `Shop`",
+        ),
     ] {
         let source = format!(
             "class User\nend\nstruct Point\n  x : Int\nend\nenum Status\n  ok\nend\nmodule Shop\nend\n\
@@ -223,30 +241,37 @@ fn wrong_type_in_rescue() {
 #[test]
 fn raise_of_another_type() {
     for (name, what) in [
-        ("User", "класс"),
-        ("Point", "структура"),
-        ("Status", "`enum`"),
-        ("Shop", "модуль"),
-        ("Error", "любая ошибка, а не какая-то одна"),
-        ("String", "встроенный тип"),
+        ("User", "a class"),
+        ("Point", "a struct"),
+        ("Status", "an `enum`"),
+        ("Shop", "a module"),
+        ("Error", "any error, not a specific one"),
+        ("String", "a built-in type"),
     ] {
         let source = format!(
             "class User\nend\nstruct Point\n  x : Int\nend\nenum Status\n  ok\nend\nmodule Shop\nend\nraise {name}"
         );
         let message = format!(
-            "`{name}` это {what}, бросить можно только свою ошибку: объяви `error NotFound` и \
-             пиши `raise NotFound`"
+            "`{name}` is {what}, only your own error can be raised: declare `error NotFound` and \
+             write `raise NotFound`"
         );
         check_error(&source, name, &message);
     }
-    check_error("raise NotFuond", "NotFuond", "константы `NotFuond` нет");
+    check_error(
+        "raise NotFuond",
+        "NotFuond",
+        "there is no constant `NotFuond`",
+    );
 }
 
 #[test]
 fn wrong_second_type_in_rescue() {
     for (name, message) in [
-        ("Timeuot", "ошибки `Timeuot` нет"),
-        ("User", "`User` это класс, а здесь нужно имя ошибки"),
+        ("Timeuot", "there is no error `Timeuot`"),
+        (
+            "User",
+            "`User` is a class, but a valid error name is needed here",
+        ),
     ] {
         let source =
             format!("{NOT_FOUND}class User\nend\nbegin\n  1\nrescue NotFound, {name}\n  2\nend");
@@ -254,7 +279,7 @@ fn wrong_second_type_in_rescue() {
     }
 }
 
-/// Для внешнего `try` это такой же `raise`, как отдельной строкой.
+/// For an outer `try` it is the same `raise` as on a separate line.
 #[test]
 fn raise_after_coalesce_needs_an_outer_try() {
     let code = "def find(id : Int) : String?\n  nil\nend\nids = [1]\n";
@@ -262,13 +287,15 @@ fn raise_after_coalesce_needs_an_outer_try() {
     check_error(
         &format!("{NOT_FOUND}{code}{map}"),
         map,
-        "ошибка из блока прервёт и `map`, перед вызовом нужен `try`: `try ids.map`",
+        "an error from the block interrupts `map` too, `try` is needed before the call: `try \
+         ids.map`",
     );
     let ternary = "ids.map { |id| id > 1 ? \"\" : (nil ?? raise NotFound.new(id: id)) }";
     check_error(
         &format!("{NOT_FOUND}{code}{ternary}"),
         ternary,
-        "ошибка из блока прервёт и `map`, перед вызовом нужен `try`: `try ids.map`",
+        "an error from the block interrupts `map` too, `try` is needed before the call: `try \
+         ids.map`",
     );
     let source = format!("{NOT_FOUND}{code}try {map}");
     assert!(lower(&parse(&source).unwrap()).program.is_ok());
@@ -285,23 +312,24 @@ fn raise_after_logic_needs_an_outer_try() {
         check_error(
             &format!("{NOT_FOUND}ids = [1]\n{each}"),
             &each,
-            "ошибка из блока прервёт и `each`, перед вызовом нужен `try`: `try ids.each`",
+            "an error from the block interrupts `each` too, `try` is needed before the call: `try \
+             ids.each`",
         );
         let source = format!("{NOT_FOUND}ids = [1]\ntry {each}");
         assert!(lower(&parse(&source).unwrap()).program.is_ok());
     }
 }
 
-// Слова из Ruby
+// Words from Ruby
 
-/// Все ошибки стоят на этих местах, и в каждой есть совет.
+/// All errors are in these places, and each one has advice.
 #[track_caller]
 fn check_hints(source: &str, places: &[&str], advice: &str) {
     let errors = errors(source);
     let found: Vec<_> = errors.iter().map(|(_, place, _)| *place).collect();
     assert_eq!(found, places, "{source}");
     for (_, _, message) in &errors {
-        assert!(message.starts_with("слова `"), "{source}: {message}");
+        assert!(message.starts_with("there is no `"), "{source}: {message}");
         assert!(message.contains(advice), "{source}: {message}");
     }
 }
@@ -329,7 +357,7 @@ fn ruby_words() {
     check_hints("puts or", &["or"], "`||`");
 }
 
-/// Имя закрывает внешнюю переменную без предупреждения.
+/// The name hides an outer variable without a warning.
 #[test]
 fn name_in_rescue_does_not_warn() {
     let source = format!("{NOT_FOUND}e = 5\nbegin\n  1\nrescue e : NotFound\n  puts e.id\nend");
@@ -349,11 +377,11 @@ fn right_side_of_rescue_needs_its_own_try() {
     check_error(
         &f("1 rescue block.call(1)"),
         "block.call(1)",
-        "перед `block.call` нужен `try`: `try block.call(...)`",
+        "`try` is needed before `block.call`: `try block.call(...)`",
     );
 }
 
-/// Обычный ход не меняется: области видны только в списке и у блоков.
+/// The normal course does not change: regions are seen only in the list and on blocks.
 #[test]
 fn regions() {
     let source = format!(
@@ -431,7 +459,7 @@ b12 in r1:
   jump b10
 "#;
 
-/// Тело `finally` в IR одно, сколько бы из кода ни было выходов.
+/// The IR has one `finally` body, however many exits the code has.
 #[test]
 fn one_body_of_finally() {
     let source = "def f(n : Int) : Int
@@ -493,7 +521,7 @@ b12 in r0:
   jump b10
 "
     );
-    // Каждый уровень добавляет одинаковое число блоков, а не удваивает их.
+    // Each level adds the same number of blocks and does not double them.
     let blocks = |deep: usize| {
         let (open, close) = (
             "begin\n".repeat(deep),
@@ -506,9 +534,9 @@ b12 in r0:
     assert_eq!(blocks(40) - blocks(20), blocks(20) - blocks(0));
 }
 
-// Спека `blocks`: `try` перед вызовом с блоком
+// The `blocks` spec: `try` before a call with a block
 
-/// `code` в функции с блоком и массивом `ids`, рядом есть `find` и `Invalid`.
+/// `code` in a function with a block and the array `ids`, with `find` and `Invalid` nearby.
 fn with_find(code: &str) -> String {
     format!(
         "{NOT_FOUND}error Invalid
@@ -547,13 +575,16 @@ end"
 }
 
 fn outer_try(name: &str, written: &str) -> String {
-    format!("ошибка из блока прервёт и `{name}`, перед вызовом нужен `try`: `try {written}`")
+    format!(
+        "an error from the block interrupts `{name}` too, `try` is needed before the call: `try \
+         {written}`"
+    )
 }
 
 #[test]
 fn call_with_a_raising_block_needs_try() {
     for (code, call, name, written) in [
-        // Нет `try`.
+        // There is no `try`.
         (
             "ids.map { |id| try find(id) }",
             "ids.map { |id| try find(id) }",
@@ -566,14 +597,14 @@ fn call_with_a_raising_block_needs_try() {
             "map",
             "ids.map",
         ),
-        // `raise` в блоке.
+        // `raise` in a block.
         (
             "ids.each { |n| raise Invalid.new(field: \"n\") if n < 0 }",
             "ids.each { |n| raise Invalid.new(field: \"n\") if n < 0 }",
             "each",
             "ids.each",
         ),
-        // Блок в блоке.
+        // A block in a block.
         (
             "rows.each { |row| try row.each { |id| try find(id) } }",
             "rows.each { |row| try row.each { |id| try find(id) } }",
@@ -593,14 +624,14 @@ fn call_with_a_raising_block_needs_try() {
             "loop",
             "loop",
         ),
-        // Блок внутри блока.
+        // A block inside a block.
         (
             "ids.each { |n| try block.call(n) }",
             "ids.each { |n| try block.call(n) }",
             "each",
             "ids.each",
         ),
-        // Функция, модуль, `def self.` и `?.`.
+        // A function, a module, `def self.` and `?.`.
         (
             "each_id { |id| try find(id) }",
             "each_id { |id| try find(id) }",
@@ -625,14 +656,14 @@ fn call_with_a_raising_block_needs_try() {
             "map",
             "ids?.map",
         ),
-        // Аргумент вызова с `!` этот `!` не прикрывает.
+        // The `!` of a call does not cover its argument.
         (
             "find!(ids.map { |id| try find(id) }.size)",
             "ids.map { |id| try find(id) }",
             "map",
             "ids.map",
         ),
-        // `rescue` вокруг вызова `try` не заменяет.
+        // `rescue` around the call does not replace `try`.
         (
             "begin\n    ids.map { |id| try find(id) }\n  rescue Error\n  end",
             "ids.map { |id| try find(id) }",
@@ -642,11 +673,11 @@ fn call_with_a_raising_block_needs_try() {
     ] {
         check_error(&with_find(code), call, &outer_try(name, written));
     }
-    // Как написать сложное выражение перед точкой, не повторяем.
+    // We do not repeat how to write a complex expression before a dot.
     check_error(
         &with_find("[1, 5].map { |id| try find(id) }"),
         "[1, 5].map { |id| try find(id) }",
-        "ошибка из блока прервёт и `map`, перед вызовом нужен `try`",
+        "an error from the block interrupts `map` too, `try` is needed before the call",
     );
 }
 
@@ -677,7 +708,7 @@ fn call_of_an_own_method_or_super_needs_try() {
     }
 }
 
-// `try` в `rescue` блока.
+// `try` in `rescue` of a block.
 #[test]
 fn rescue_and_finally_of_a_block_are_not_caught() {
     for call in [
@@ -694,26 +725,26 @@ fn rescue_and_finally_of_a_block_are_not_caught() {
 #[test]
 fn outer_try_is_not_needed() {
     for code in [
-        // Есть `try`.
+        // There is a `try`.
         "puts try ids.map { |id| try find(id) }",
         "try ids.each do |id|\n    puts try find(id)\n  end",
         "x = 1 + (try ids.map { |id| try find(id) }.size)",
         "try rows.each { |row| try row.each { |id| try find(id) } }",
         "try loop do\n    try step()\n  end",
         "try ids.each { |n| try block.call(n) }",
-        // `rescue` после вызова.
+        // `rescue` after the call.
         "names = ids.map { |id| try find(id) } rescue []",
-        // Обработано в блоке.
-        "ids.map { |id| find(id) rescue \"гость\" }",
-        "ids.map { |id| (try find(id)) rescue \"гость\" }",
-        "ids.map do |id|\n    try find(id)\n  rescue NotFound\n    \"никто\"\n  end",
+        // Handled in the block.
+        "ids.map { |id| find(id) rescue \"guest\" }",
+        "ids.map { |id| (try find(id)) rescue \"guest\" }",
+        "ids.map do |id|\n    try find(id)\n  rescue NotFound\n    \"nobody\"\n  end",
         "ids.each do |id|\n    begin\n      try find(id)\n    rescue NotFound\n    end\n  end",
         "ids.each do |id|\n    begin\n      1\n    finally\n      try find(id)\n    end\n  rescue NotFound\n  end",
-        // Лямбда внутри блока.
+        // A lambda inside a block.
         "ids.each { |id| f = ->() { try find(id) } }",
-        // Вызов с `!`.
+        // A call with `!`.
         "each_id! { |id| try find(id) }",
-        // Лямбда.
+        // A lambda.
         "f = ->(id : Int) { try find(id) }\n  f.call(1)\n  ids.map(&f)",
         "ids.map(&->(id : Int) { try find(id) })",
         "ids.map(&block)",
@@ -724,13 +755,13 @@ fn outer_try_is_not_needed() {
     }
 }
 
-/// Когда блок не нужен вовсе, о `try` не говорим.
+/// When a block is not needed at all, `try` is not mentioned.
 #[test]
 fn block_that_is_not_accepted_does_not_need_try() {
     check_error(
         &with_find("find(1) { |id| try find(id) }"),
         "{ |id| try find(id) }",
-        "`find` блок не принимает",
+        "`find` does not take a block",
     );
 }
 
@@ -738,13 +769,14 @@ fn block_that_is_not_accepted_does_not_need_try() {
 
 #[test]
 fn wrong_assert_raises() {
-    let no_type = "после `assert_raises` нужно имя ошибки: `assert_raises(NotFound) { ... }`. \
-                   Для любой ошибки пиши `assert_raises(Error)`";
-    let no_block = "`assert_raises` нужен блок: `{ ... }` или `do ... end` после вызова";
-    let not_a_name = "в скобках `assert_raises` нужно имя ошибки: `assert_raises(NotFound)`";
-    let no_params = "у блока `assert_raises` нет параметров, ошибку он возвращает: \
-                     `e = assert_raises(...) { ... }`";
-    let no_value = "напиши здесь сам блок: `assert_raises(...) { ... }`";
+    let no_type = "`assert_raises` needs the name of an error: `assert_raises(NotFound) { ... }`. \
+                   For any error write `assert_raises(Error)`";
+    let no_block = "`assert_raises` needs a block: `{ ... }` or `do ... end` after the call";
+    let not_a_name =
+        "`assert_raises` needs the name of an error in parentheses: `assert_raises(NotFound)`";
+    let no_params = "the `assert_raises` block has no parameters, the error is returned: `e = \
+                     assert_raises(...) { ... }`";
+    let no_value = "write the block itself here: `assert_raises(...) { ... }`";
     for (call, place, message) in [
         ("assert_raises { 1 }", "assert_raises { 1 }", no_type),
         ("assert_raises() { 1 }", "assert_raises() { 1 }", no_type),
@@ -757,24 +789,24 @@ fn wrong_assert_raises() {
         (
             "assert_raises(User) { 1 }",
             "User",
-            "`User` это класс, а здесь нужно имя ошибки",
+            "`User` is a class, but a valid error name is needed here",
         ),
         (
             "assert_raises(String) { 1 }",
             "String",
-            "`String` это встроенный тип, а здесь нужно имя ошибки",
+            "`String` is a built-in type, but a valid error name is needed here",
         ),
         (
             "assert_raises(NotFuond) { 1 }",
             "NotFuond",
-            "ошибки `NotFuond` нет",
+            "there is no error `NotFuond`",
         ),
         (
             "assert_raises(NotFound.new(id: 8)) { 1 }",
             "NotFound.new(id: 8)",
             not_a_name,
         ),
-        ("assert_raises(\"текст\") { 1 }", "\"текст\"", not_a_name),
+        ("assert_raises(\"text\") { 1 }", "\"text\"", not_a_name),
         (
             "assert_raises(type: NotFound) { 1 }",
             "NotFound",
@@ -790,7 +822,8 @@ fn wrong_assert_raises() {
         (
             "assert_raises!(NotFound) { 1 }",
             "assert_raises!(NotFound) { 1 }",
-            "`!` после `assert_raises` ничего не меняет: тип там не `T?`. Пиши `assert_raises`",
+            "`!` after `assert_raises` changes nothing: the type there is not `T?`. Write \
+             `assert_raises`",
         ),
     ] {
         let source = format!("{NOT_FOUND}class User\nend\ncheck = ->() {{ 1 }}\n{call}");
@@ -814,7 +847,9 @@ fn variable_from_the_assert_raises_block() {
 #[test]
 fn leaving_the_assert_raises_block() {
     let message = |word: &str| {
-        format!("`{word}` в блоке `assert_raises` нельзя: он вышел бы раньше самой проверки")
+        format!(
+            "`{word}` is not allowed in an `assert_raises` block: it would leave before the check"
+        )
     };
     for (code, place) in [
         ("break", "break"),
@@ -833,9 +868,9 @@ fn leaving_the_assert_raises_block() {
         let source = format!("{NOT_FOUND}{around}\n  assert_raises(NotFound) {{ break }}\nend");
         check_error(&source, "break", &message("break"));
     }
-    // Вне функции о `return` говорим как обычно.
+    // Outside a function `return` is reported as usual.
     let source = format!("{NOT_FOUND}assert_raises(NotFound) {{ return }}");
-    check_error(&source, "return", "`return` вне функции и лямбды");
+    check_error(&source, "return", "`return` outside a function or a lambda");
 }
 
 #[test]
@@ -845,13 +880,13 @@ fn try_in_the_assert_raises_block() {
             "{NOT_FOUND}def f(&block : () -> nil)\n  {before}assert_raises(NotFound) \
              {{ block.call }}\nend"
         );
-        let message = "перед `block.call` нужен `try`: `try block.call(...)`";
+        let message = "`try` is needed before `block.call`: `try block.call(...)`";
         check_error(&source, "block.call", message);
     }
     let source = format!(
         "{NOT_FOUND}assert_raises(NotFound) {{ [1].each {{ |n| raise NotFound.new(id: n) }} }}"
     );
-    let message = "ошибка из блока прервёт и `each`, перед вызовом нужен `try`";
+    let message = "an error from the block interrupts `each` too, `try` is needed before the call";
     assert_eq!(errors(&source)[0].2.split(": ").next(), Some(message));
 }
 
@@ -861,5 +896,9 @@ fn own_assert_raises_anywhere() {
         "{NOT_FOUND}class A\n  def assert_raises : Int\n    5\n  end\nend\n\
          assert_raises(5)"
     );
-    check_error(&source, "assert_raises(5)", "функции `assert_raises` нет");
+    check_error(
+        &source,
+        "assert_raises(5)",
+        "there is no function `assert_raises`",
+    );
 }

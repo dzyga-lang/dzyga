@@ -1,5 +1,5 @@
-//! Таблица, на которой держатся `Hash` и `Set`. Помнит порядок добавления. Сама она ключи не
-//! сравнивает и `hash` не считает: это может быть код программы, его ведёт `keys`.
+//! The table behind `Hash` and `Set`. Remembers the order of adding. It does not compare keys
+//! and does not compute `hash` itself: that can be program code, `keys` drives it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::value::{Value, release};
 
-/// Что это за коллекция. У `Set` вместо значений всегда `nil`.
+/// What collection this is. `Set` always has `nil` instead of values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Hash,
@@ -27,38 +27,39 @@ impl Kind {
 pub struct Table {
     pub kind: Kind,
     data: RefCell<Data>,
-    /// Сколько раз коллекцию сейчас обходят. Пока не 0, размер менять нельзя.
+    /// How many times the collection is being iterated now. While it is not 0, the size cannot be
+    /// changed.
     walks: Cell<usize>,
-    /// Сколько раз в ней сейчас ищут ключ. Размер тоже менять нельзя.
+    /// How many key lookups are going on in it now. The size cannot be changed either.
     searches: Cell<usize>,
 }
 
-/// Номер записи, который не меняется, пока она есть.
+/// The number of an entry, it does not change while the entry exists.
 pub type EntryId = u64;
 
 #[derive(Debug)]
 struct Entry {
     id: EntryId,
-    /// Каким `hash` ключа был при записи.
+    /// What the `hash` of the key was when it was written.
     hash: i64,
     key: Value,
     value: Value,
-    /// Место следующей записи с тем же `hash`.
+    /// The place of the next entry with the same `hash`.
     next: Option<usize>,
 }
 
 #[derive(Debug, Default)]
 struct Data {
-    /// В порядке добавления. На месте удалённой записи остаётся `None`.
+    /// In the order of adding. A removed entry leaves `None` in its place.
     entries: Vec<Option<Entry>>,
-    /// Место первой записи с таким `hash`.
+    /// The place of the first entry with this `hash`.
     first: HashMap<i64, usize>,
     size: usize,
     next_id: EntryId,
-    /// До этого места записей нет. Поэтому удалять с начала можно без сжатия.
+    /// There are no entries before this place. So removing from the start needs no compaction.
     start: usize,
-    /// До этого места нет ключей, кроме `nil`. Двигаем и при чтении: `sample` вызывают, когда
-    /// таблицу уже кто-то читает, например в `h == h`.
+    /// There are no keys except `nil` before this place. It moves on reads too: `sample` is called
+    /// when somebody is already reading the table, for example in `h == h`.
     typed: Cell<usize>,
 }
 
@@ -67,11 +68,11 @@ impl Data {
         self.entries[self.start..].iter().flatten()
     }
 
-    /// Места записей с этим `hash` в порядке добавления.
+    /// The places of the entries with this `hash` in the order of adding.
     fn chain(&self, hash: i64) -> impl Iterator<Item = (usize, &Entry)> {
         let entry = |place: usize| {
             let entry = self.entries[place].as_ref();
-            (place, entry.expect("в цепочке только живые записи"))
+            (place, entry.expect("a chain has only live entries"))
         };
         let first = self.first.get(&hash).map(|place| entry(*place));
         std::iter::successors(first, move |(_, last)| last.next.map(entry))
@@ -79,15 +80,15 @@ impl Data {
 
     fn place(&self, hash: i64, id: EntryId) -> usize {
         let found = self.chain(hash).find(|(_, entry)| entry.id == id);
-        found.expect("запись с этим номером есть").0
+        found.expect("there is an entry with this number").0
     }
 
     fn at(&mut self, place: usize) -> &mut Entry {
         let entry = self.entries[place].as_mut();
-        entry.expect("на этом месте живая запись")
+        entry.expect("there is a live entry at this place")
     }
 
-    /// Ставит запись на этом месте в конец цепочки.
+    /// Puts the entry at this place at the end of the chain.
     fn link(&mut self, hash: i64, place: usize) {
         let last = self.chain(hash).last().map(|(place, _)| place);
         match last {
@@ -98,13 +99,13 @@ impl Data {
         }
     }
 
-    /// Убирает пустые места, порядок остаётся.
+    /// Removes empty places, the order stays.
     fn squeeze(&mut self) {
         let old = std::mem::take(&mut self.entries);
         self.first.clear();
         self.start = 0;
         self.typed.set(0);
-        // Последние места цепочек, чтобы не проходить их заново для каждой записи.
+        // The last places of the chains, so as not to walk them again for every entry.
         let mut ends: HashMap<i64, usize> = HashMap::with_capacity(self.size);
         self.entries.reserve(self.size);
         for mut entry in old.into_iter().flatten() {
@@ -142,18 +143,18 @@ impl Table {
         self.data.borrow().size
     }
 
-    /// Почему сейчас нельзя менять размер.
+    /// Why the size cannot be changed now.
     pub fn busy(&self) -> Option<&'static str> {
         if self.walks.get() > 0 {
-            Some("его сейчас обходят")
+            Some("it is being iterated")
         } else if self.searches.get() > 0 {
-            Some("в нём сейчас ищут ключ")
+            Some("a key is being looked up in it")
         } else {
             None
         }
     }
 
-    /// Вызывает `action` для ключа и значения каждой записи по порядку, пока нет ошибки.
+    /// Calls `action` for the key and value of each entry in order, until there is an error.
     pub fn each<E>(
         &self,
         mut action: impl FnMut(&Value, &Value) -> Result<(), E>,
@@ -163,7 +164,7 @@ impl Table {
             .try_for_each(|entry| action(&entry.key, &entry.value))
     }
 
-    /// Первый ключ, который не `nil`: с ним сверяют типы остальных.
+    /// The first key that is not `nil`: the types of the others are checked against it.
     pub fn sample(&self) -> Option<Value> {
         let data = self.data.borrow();
         let from = data.typed.get().max(data.start);
@@ -177,7 +178,7 @@ impl Table {
         Some(entry.key.clone())
     }
 
-    /// Ключи с этим `hash` в порядке добавления.
+    /// The keys with this `hash` in the order of adding.
     pub fn candidates(&self, hash: i64) -> Vec<(EntryId, Value)> {
         let data = self.data.borrow();
         let chain = data.chain(hash);
@@ -186,21 +187,21 @@ impl Table {
             .collect()
     }
 
-    /// Само значение, без копии структуры.
+    /// The value itself, without copying a struct.
     pub fn get(&self, hash: i64, id: EntryId) -> Value {
         let data = self.data.borrow();
         let entry = data.entries[data.place(hash, id)].as_ref();
-        entry.expect("место только что нашли").value.clone()
+        entry.expect("the place was just found").value.clone()
     }
 
-    /// Меняет значение и отдаёт старое.
+    /// Changes the value and gives back the old one.
     pub fn replace(&self, hash: i64, id: EntryId, value: Value) -> Value {
         let mut data = self.data.borrow_mut();
         let place = data.place(hash, id);
         std::mem::replace(&mut data.at(place).value, value)
     }
 
-    /// Добавляет ключ в конец. Что такого ещё нет, уже проверили.
+    /// Adds a key at the end. It is already checked that there is no such key yet.
     pub fn add(&self, hash: i64, key: Value, value: Value) {
         let mut data = self.data.borrow_mut();
         let (id, place) = (data.next_id, data.entries.len());
@@ -216,13 +217,15 @@ impl Table {
         data.size += 1;
     }
 
-    /// Убирает запись и отдаёт её ключ и значение.
+    /// Removes the entry and gives back its key and value.
     pub fn remove(&self, hash: i64, id: EntryId) -> (Value, Value) {
         let data = &mut *self.data.borrow_mut();
         let place = data.place(hash, id);
         let before = data.chain(hash).take_while(|(at, _)| *at != place).last();
         let before = before.map(|(at, _)| at);
-        let entry = data.entries[place].take().expect("место только что нашли");
+        let entry = data.entries[place]
+            .take()
+            .expect("the place was just found");
         match (before, entry.next) {
             (Some(before), next) => data.at(before).next = next,
             (None, Some(next)) => {
@@ -239,7 +242,7 @@ impl Table {
         while let Some(None) = data.entries.get(data.start) {
             data.start += 1;
         }
-        // Мест может стать меньше, чем было пустых в начале.
+        // There can be fewer places now than there were empty ones at the start.
         data.start = data.start.min(data.entries.len());
         data.typed.set(data.typed.get().min(data.entries.len()));
         if data.size * 2 < data.entries.len() {
@@ -248,11 +251,11 @@ impl Table {
         (entry.key, entry.value)
     }
 
-    /// Ключ и значение по номеру. Только во время обхода: он убирает пустые места.
+    /// The key and value by number. Only during iteration: it removes empty places.
     pub fn entry(&self, index: usize) -> (Value, Value) {
         let data = self.data.borrow();
         let entry = data.entries[data.start + index].as_ref();
-        let entry = entry.expect("во время обхода пустых мест нет");
+        let entry = entry.expect("there are no empty places during iteration");
         (entry.key.clone(), entry.value.clone())
     }
 
@@ -268,7 +271,7 @@ impl Table {
         self.walks.set(self.walks.get() - 1);
     }
 
-    /// Забирает всё, что здесь лежит, чтобы освободить это циклом.
+    /// Takes everything stored here to free it in a loop.
     pub fn take(&mut self) -> impl Iterator<Item = Value> {
         let entries = std::mem::take(&mut self.data.get_mut().entries);
         let entries = entries.into_iter().flatten();
@@ -282,7 +285,7 @@ impl Drop for Table {
     }
 }
 
-/// Поиск ключа. Заканчивается, когда это значение уничтожают.
+/// A key lookup. It ends when this value is dropped.
 pub struct Searching(Rc<Table>);
 
 impl Searching {
@@ -302,7 +305,7 @@ impl Drop for Searching {
 mod tests {
     use super::*;
 
-    /// `hash` у нескольких ключей один, чтобы были и цепочки.
+    /// Several keys share one `hash`, so that there are chains too.
     fn hash(key: i64) -> i64 {
         key % 7
     }
@@ -325,11 +328,11 @@ mod tests {
     fn number(value: &Value) -> i64 {
         match value {
             Value::Int(n) => *n,
-            _ => panic!("здесь только числа"),
+            _ => panic!("there are only numbers here"),
         }
     }
 
-    /// Проверяет порядок, поиск каждого ключа и чтение по номеру.
+    /// Checks the order, the lookup of every key and reading by number.
     #[track_caller]
     fn check(table: &Table, expected: &[i64]) {
         let mut keys = Vec::new();
@@ -380,7 +383,7 @@ mod tests {
         for key in (0..100).filter(|key| key % 9 != 0) {
             remove(&table, key);
         }
-        // Пустых мест не больше половины.
+        // Not more than half of the places are empty.
         assert!(table.data.borrow().entries.len() <= left.len() * 2);
         check(&table, &left);
         add(&table, 1);
@@ -396,7 +399,7 @@ mod tests {
         for key in [0, 1, 2, 9, 8] {
             remove(&table, key);
         }
-        // С начала и с конца удаляем без сжатия и без пустых мест внутри.
+        // Removing from the start and from the end needs no compaction and leaves no gaps inside.
         check_walk(&table, &[3, 4, 5, 6, 7]);
         for key in [3, 7, 5, 4, 6] {
             remove(&table, key);
@@ -447,9 +450,9 @@ mod tests {
         let table = Table::new(Kind::Set);
         assert_eq!(table.busy(), None);
         let search = Searching::new(&table);
-        assert_eq!(table.busy(), Some("в нём сейчас ищут ключ"));
+        assert_eq!(table.busy(), Some("a key is being looked up in it"));
         table.start_walk();
-        assert_eq!(table.busy(), Some("его сейчас обходят"));
+        assert_eq!(table.busy(), Some("it is being iterated"));
         table.end_walk();
         drop(search);
         assert_eq!(table.busy(), None);

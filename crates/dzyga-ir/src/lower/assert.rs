@@ -1,4 +1,4 @@
-//! `assert`: проверка и то, что она покажет, если не прошла.
+//! `assert`: the check and what it shows if it failed.
 
 use dzyga_syntax::Op;
 use dzyga_syntax::ast::{Expr, ExprKind};
@@ -7,7 +7,8 @@ use super::Builder;
 use crate::{BinaryOp, InstrKind};
 
 impl Builder<'_> {
-    /// `try` перед условием в место не входит, а `a && b` это две проверки подряд.
+    /// The place does not include a `try` before the condition, and `a && b` is two checks in a
+    /// row.
     pub fn assert(&mut self, condition: &Expr) {
         let span = condition.span;
         let (op, left, right) = match &condition.kind {
@@ -24,7 +25,7 @@ impl Builder<'_> {
                 return self.assert(right);
             }
             ExprKind::Binary { op, left, right } if comparison(*op).is_some() => {
-                (comparison(*op).expect("это сравнение"), left, right)
+                (comparison(*op).expect("it is a comparison"), left, right)
             }
             _ => {
                 let value = self.value(condition);
@@ -48,7 +49,7 @@ impl Builder<'_> {
     }
 }
 
-/// Сравнение, у которого показываем обе стороны.
+/// A comparison for which both sides are shown.
 fn comparison(op: Op) -> Option<BinaryOp> {
     Some(match op {
         Op::EqEq => BinaryOp::Eq,

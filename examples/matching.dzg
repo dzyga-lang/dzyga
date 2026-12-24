@@ -3,18 +3,18 @@ enum Status
   error
 end
 
-# Ветки проверяются сверху вниз. _ подходит всегда, имя забирает значение.
+# Branches are checked from top to bottom. _ always matches, a name takes the value.
 def report(status : Status, text : String)
-  in :ok, _          then puts "готово"
-  in :error, "сеть"  then puts "нет связи"
-  in :error, message then puts "ошибка: #{message}"
+  in :ok, _            then puts "done"
+  in :error, "network" then puts "no connection"
+  in :error, message   then puts "error: #{message}"
 end
 
 report(:ok, "")
-report(:error, "сеть")
-report(:error, "диск")
+report(:error, "network")
+report(:error, "disk")
 
-# Ветка возвращает своё последнее выражение.
+# A branch returns its last expression.
 def fib(n : Int) : Int
   in 0 then 0
   in 1 then 1
@@ -23,26 +23,26 @@ end
 
 puts fib(10)
 
-# После if идёт дополнительное условие. Длинную ветку пишем с новой строки.
+# After if comes an extra condition. A long branch goes on a new line.
 def size(n : Int) : String
-  in 0 then "пусто"
+  in 0 then "empty"
   in x if x < 10
     left = 10 - x
-    "мало, до десяти ещё #{left}"
-  in _ then "много"
+    "few, #{left} more to ten"
+  in _ then "many"
 end
 
 puts size(0)
 puts size(7)
 puts size(25)
 
-# case выбирает ветку внутри метода и тоже возвращает значение.
+# case picks a branch inside a method and also returns a value.
 def label(status : Status) : String
   text = case status
-    in :ok    then "зелёный"
-    in :error then "красный"
+    in :ok    then "green"
+    in :error then "red"
   end
-  "Цвет: #{text}"
+  "Color: #{text}"
 end
 
 puts label(:ok)

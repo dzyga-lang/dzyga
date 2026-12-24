@@ -1,50 +1,50 @@
-# Примеры
+# Examples
 
-Каждый пример это пара файлов: программа `имя.dzg` и её ожидаемый вывод `имя.out`. Если программа читает ввод, рядом лежит `имя.in`.
+Each example is a pair of files: the program `name.dzg` and its expected output `name.out`. If the program reads input, there is a `name.in` next to it.
 
-На примерах согласуем синтаксис, потом они становятся тестами для интерпретатора и компилятора.
+We agree on the syntax using the examples, then they become tests for the interpreter and the compiler.
 
-Пример из нескольких файлов это папка со `Spinfile`, сейчас такой один: `project`.
+An example with several files is a directory with a `Spinfile`, for now there is one: `project`.
 
-Уже запускаются `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `script` и `tests`, `cargo test` сверяет их вывод с `.out`:
+These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `script` and `tests`, `cargo test` compares their output with `.out`:
 
 ```bash
 cargo run -- run examples/hello.dzg
 ```
 
-`script` получает аргумент и ввод, а заканчивается с кодом 3:
+`script` gets an argument and input, and ends with exit code 3:
 
 ```bash
 cargo run -- run examples/script.dzg 100 < examples/script.in
 ```
 
-`tests` это пример с тестами, `.out` у него это отчёт `dzyga test`. Последний тест падает нарочно, чтобы было видно, что печатает команда, поэтому код выхода 1:
+`tests` is an example with tests, its `.out` is the `dzyga test` report. The last test fails on purpose to show what the command prints, so the exit code is 1:
 
 ```bash
 cargo run -- test examples/tests.dzg
 ```
 
-`project` это проект из нескольких файлов:
+`project` is a project with several files:
 
-| Файлы | Что в них |
+| Files | What is in them |
 |---|---|
-| `Spinfile` | отмечает корень проекта |
-| `main.dzg` | команды программы, её вывод в `main.out` |
-| `lib/` | функция, класс, структура и константы, модуль `Shop` разложен по трём файлам |
-| `tests/` | тесты, отчёт в `test.out` |
+| `Spinfile` | marks the project root |
+| `main.dzg` | the commands of the program, its output is in `main.out` |
+| `lib/` | a function, a class, a struct and constants, the `Shop` module is split into three files |
+| `tests/` | tests, the report is in `test.out` |
 
 ```bash
 cargo run -- run examples/project/main.dzg
 ```
 
-`dzyga test` без файла выполняет тесты всего проекта, её запускают из его папки:
+`dzyga test` without a file runs the tests of the whole project, it is started from the project directory:
 
 ```bash
 (cd examples/project && cargo run -- test)
 ```
 
-Остальным нужны следующие этапы:
+The others need the next stages:
 
-| Пример | Что в нём | Этап |
+| Example | What is in it | Stage |
 |---|---|---|
-| `decorators` | декораторы | 3 |
+| `decorators` | decorators | 3 |

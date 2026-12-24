@@ -2,19 +2,19 @@ mod common;
 
 use common::{check, check_panic};
 
-// Доступ снаружи
+// Access from outside
 
 const USER: &str = "class User
-  name : String = \"Аня\"
+  name : String = \"Anya\"
   writable theme : String = \"light\"
-  private token : String = \"секрет\"
+  private token : String = \"secret\"
   items : Array(Int) = []
   def same_token?(other : User) : Bool
     token == other.token
   end
   def copy(other : User)
     other.name = name
-    other.token = \"новый\"
+    other.token = \"new\"
   end
 end
 user = User.new
@@ -23,13 +23,13 @@ user = User.new
 #[test]
 fn fields_from_outside() {
     for (code, expected) in [
-        ("puts user.name", "Аня"),
+        ("puts user.name", "Anya"),
         ("user.theme = \"dark\"\nputs user.theme", "dark"),
         ("puts user.same_token?(User.new)", "true"),
         ("user.items << 1\nputs user.items", "[1]"),
         (
-            "other = User.new(name: \"Оля\")\nuser.copy(other)\nputs other.name, user.same_token?(other)",
-            "Аня\nfalse",
+            "other = User.new(name: \"Olya\")\nuser.copy(other)\nputs other.name, user.same_token?(other)",
+            "Anya\nfalse",
         ),
     ] {
         check(&format!("{USER}{code}"), &format!("{expected}\n"));
@@ -40,30 +40,30 @@ fn fields_from_outside() {
 fn closed_fields() {
     let cases = [
         (
-            "user.name = \"Оля\"",
+            "user.name = \"Olya\"",
             "user.name",
-            "поле `name` класса `User` снаружи менять нельзя: оно не `writable`",
+            "field `name` of class `User` cannot be changed from outside: it is not `writable`",
         ),
         (
             "puts user.token",
             "user.token",
-            "`token` это `private` поле класса `User`, снаружи оно не видно",
+            "`token` is a `private` field of class `User`, it is not visible from outside",
         ),
         (
             "user.token = \"x\"",
             "user.token",
-            "`token` это `private` поле класса `User`, снаружи оно не видно",
+            "`token` is a `private` field of class `User`, it is not visible from outside",
         ),
         (
             "user.age = 5",
             "user.age",
-            "у `User` нет поля или сеттера `age`",
+            "`User` has no field or setter `age`",
         ),
-        ("x = 1\nx.name = 2", "x.name", "у `Int` нет поля `name`"),
+        ("x = 1\nx.name = 2", "x.name", "`Int` has no field `name`"),
         (
             "user.name(\"x\")",
             "user.name(\"x\")",
-            "`name` это поле класса `User`, аргументов и блока у него нет",
+            "`name` is a field of class `User`, it takes no arguments and no block",
         ),
     ];
     for (code, place, message) in cases {
@@ -71,9 +71,9 @@ fn closed_fields() {
     }
 }
 
-// Имя поля в методе
+// The name of a field in a method
 
-/// Выполняет код в методе, потом выводит `count`.
+/// Runs the code in a method, then prints `count`.
 #[track_caller]
 fn check_count(body: &str, expected: &str) {
     let source = format!(
@@ -129,14 +129,14 @@ fn parameter_with_a_field_name() {
     self.name = name
   end
 end
-user = User.new(name: \"Аня\")
-user.rename(\"Оля\")
+user = User.new(name: \"Anya\")
+user.rename(\"Olya\")
 puts user.name",
-        "Оля\n",
+        "Olya\n",
     );
 }
 
-// Геттер
+// Getter
 
 #[test]
 fn getter_decides_who_can_read() {
@@ -149,11 +149,11 @@ puts User.new.token",
         "class User\n  name : String = \"x\"\n  private def name : String\n    \"y\"\n  end\nend
 puts User.new.name",
         "User.new.name",
-        "`name` это `private` метод класса `User`, снаружи его вызвать нельзя",
+        "`name` is a `private` method of class `User`, it cannot be called from outside",
     );
 }
 
-// Сеттер
+// Setter
 
 #[test]
 fn setters() {
@@ -183,13 +183,13 @@ user = User.new
     check_panic(
         &format!("{user}user.password = \"x\"\nputs user.password"),
         "user.password",
-        "`password` это `private` поле класса `User`, снаружи оно не видно",
+        "`password` is a `private` field of class `User`, it is not visible from outside",
     );
     check_panic(
         "class User\n  email : String = \"\"\n  private def email=(value : String)\n    email = value\n  end\nend
 User.new.email = \"a\"",
         "User.new.email",
-        "`email=` это `private` метод класса `User`, снаружи его вызвать нельзя",
+        "`email=` is a `private` method of class `User`, it cannot be called from outside",
     );
 }
 
@@ -220,11 +220,11 @@ fn compound_assignment_calls_everything_once() {
     let class = "class A
   count : Int = 0
   def count : Int
-    puts \"геттер\"
+    puts \"getter\"
     count
   end
   def count=(value : Int)
-    puts \"сеттер\"
+    puts \"setter\"
     count = value
   end
   def own
@@ -240,16 +240,16 @@ def find(a : A) : A
   puts \"find\"
   a
 end
-puts \"начало\"
+puts \"start\"
 find(a).count += 1
 a.own
 puts a.count"
         ),
-        "сеттер\nсеттер\nначало\nfind\nгеттер\nсеттер\nгеттер\nсеттер\nгеттер\n2\n",
+        "setter\nsetter\nstart\nfind\ngetter\nsetter\ngetter\nsetter\ngetter\n2\n",
     );
 }
 
-// Сеттер при создании
+// The setter during creation
 
 #[test]
 fn new_uses_setters() {
@@ -266,8 +266,8 @@ end
         )
     };
     check(
-        &format!("{}puts User.new(name: \"Аня\", email: \" a \")", class("")),
-        "User(name: \"Аня\", email: \"a\")\n",
+        &format!("{}puts User.new(name: \"Anya\", email: \" a \")", class("")),
+        "User(name: \"Anya\", email: \"a\")\n",
     );
     check(
         &format!("{}puts User.new", class(" = \" a \"")),
@@ -287,13 +287,13 @@ fn field_without_a_value_yet() {
     email = value
   end
 end
-User.new(email: \"a\", name: \"Аня\")"
+User.new(email: \"a\", name: \"Anya\")"
         )
     };
-    let message = "у поля `name` класса `User` ещё нет значения";
+    let message = "field `name` of class `User` has no value yet";
     check_panic(&class("puts name"), "name", message);
     check_panic(&class("puts self.name"), "self.name", message);
-    let email = "у поля `email` класса `User` ещё нет значения";
+    let email = "field `email` of class `User` has no value yet";
     check_panic(&class("puts self"), "puts self", email);
 }
 
@@ -302,11 +302,11 @@ fn setter_did_not_write_the_field() {
     check_panic(
         "class User\n  email : String\n  def email=(value : String)\n  end\nend\nUser.new(email: \"a\")",
         "User.new(email: \"a\")",
-        "после `User.new` у поля `email` нет значения: сеттер его не записал",
+        "field `email` has no value after `User.new`: the setter did not write it",
     );
 }
 
-// Написанный тип поля
+// The written type of a field
 
 #[test]
 fn float_fields() {

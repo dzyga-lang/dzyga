@@ -1,7 +1,7 @@
 def add(a : Int, b : Int) : Int { ($a + $b) }
-def greet(name : String, greeting : String = <"Привет">) { puts(<#{$greeting} ", " #{$name} "!">) }
+def greet(name : String, greeting : String = <"Hello">) { puts(<#{$greeting} ", " #{$name} "!">) }
 def factorial(n : Int) : Int { if ($n <= 1) { return 1 }; ($n * factorial(($n - 1))) }
 puts(add(2, 3))
-greet(<"Аня">)
-greet(<"Борис">, greeting: <"Здравствуй">)
+greet(<"Anya">)
+greet(<"Boris">, greeting: <"Welcome">)
 puts(factorial(10))

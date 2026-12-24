@@ -1,5 +1,5 @@
-//! `dbg(x)`: печатает `x` и возвращает его же. Место вокруг видит то, что стоит внутри `dbg`:
-//! с ним программа работает так же, как без него.
+//! `dbg(x)`: prints `x` and returns it. The place around sees what stands inside `dbg`: the program
+//! works with it the same way as without it.
 
 use std::rc::Rc;
 
@@ -10,7 +10,7 @@ use super::{Builder, Hint};
 use crate::{InstrKind, Literal, VarId, Written};
 
 impl Builder<'_> {
-    /// `x` из `dbg(x)`. `None`, если это другое выражение, неверный вызов или свой метод `dbg`.
+    /// `x` from `dbg(x)`. `None` if it is another expression, a wrong call or an own `dbg` method.
     pub fn inside_dbg<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let ExprKind::Call {
             receiver: None,
@@ -42,7 +42,7 @@ impl Builder<'_> {
         result
     }
 
-    /// Стоит ли в коде целое число или символ.
+    /// Whether an integer or a symbol stands in the code.
     pub fn literal(&self, expr: &Expr) -> Literal {
         if let Some(value) = self.inside_dbg(expr) {
             return self.literal(value);

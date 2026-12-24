@@ -1,22 +1,22 @@
-# Hash: ключ и значение. Тип выводится: Hash(String, Int).
-ages = {"Аня" => 30, "Борис" => 25}
+# Hash: a key and a value. The type is inferred: Hash(String, Int).
+ages = {"Anya" => 30, "Boris" => 25}
 
-# Нет ключа: получаем nil.
-puts ages["Аня"] ?? 0
-puts ages["Вера"] ?? 0
+# No such key: we get nil.
+puts ages["Anya"] ?? 0
+puts ages["Vera"] ?? 0
 
-# Порядок такой, в каком добавляли. Аня остаётся первой.
-ages["Вера"] = 41
-ages["Аня"] = 31
+# The order is the one in which they were added. Anya stays first.
+ages["Vera"] = 41
+ages["Anya"] = 31
 puts ages
 
 puts ages.size
-puts ages.key?("Борис")
-puts ages.delete("Борис") ?? 0
+puts ages.key?("Boris")
+puts ages.delete("Boris") ?? 0
 puts ages.keys
 puts ages.values
 
-# each передаёт блоку два аргумента: ключ и значение.
+# each passes two arguments to the block: the key and the value.
 ages.each { |name, age| puts "#{name}: #{age}" }
 
 total = 0
@@ -25,17 +25,17 @@ for _, age in ages
 end
 puts total
 
-# Пустому Hash нужен тип.
+# An empty Hash needs a type.
 counts : Hash(String, Int) = {}
-for word in ["да", "нет", "да"]
+for word in ["yes", "no", "yes"]
   counts[word] = (counts[word] ?? 0) + 1
 end
 puts counts
 
-# { сразу после puts открыла бы блок, поэтому скобки.
+# { right after puts would open a block, hence the parentheses.
 puts({"a" => 1})
 
-# Set хранит каждое значение один раз.
+# Set stores each value once.
 ids = Set[1, 2, 2]
 ids << 3
 ids << 1
@@ -49,23 +49,23 @@ seen : Set(Int) = Set[]
 puts seen
 puts seen.empty?
 
-# Кортеж: несколько значений вместе.
+# A tuple: several values together.
 def stats(items : Array(Int)) : (Int, Int)
   (items.size, items.sum)
 end
 
 puts stats([1, 2, 3])
 count, sum = stats([4, 5])
-puts "#{count} шт., сумма #{sum}"
+puts "#{count} items, sum #{sum}"
 
-# Скобки в | | разбирают кортеж: у блока здесь один аргумент.
-pairs = [("Аня", 30), ("Борис", 25)]
+# Parentheses in | | unpack a tuple: the block has one argument here.
+pairs = [("Anya", 30), ("Boris", 25)]
 pairs.each { |(name, age)| puts "#{name}: #{age}" }
 
 for (name, _) in pairs
   puts name
 end
 
-# Два аргумента, первый из них кортеж.
-points = {(0, 1) => "дом", (2, 3) => "школа"}
+# Two arguments, the first of them is a tuple.
+points = {(0, 1) => "house", (2, 3) => "school"}
 points.each { |(x, y), title| puts "#{title}: #{x}, #{y}" }

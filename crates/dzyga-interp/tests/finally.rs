@@ -1,14 +1,14 @@
-//! Сценарии спеки `finally`: когда он выполняется, в каком порядке и что будет, если из него
-//! выйти.
+//! Scenarios of the `finally` spec: when it runs, in what order, and what happens on leaving
+//! it.
 
 mod common;
 
 use common::{check, check_exit, check_panic, execute};
 
-/// Функции те же, что в `examples/errors.dzg`.
+/// The functions are the same as in `examples/errors.dzg`.
 const START: &str = "error NotFound
   id : Int
-  message : String = \"нет пользователя #{id}\"
+  message : String = \"no user #{id}\"
 end
 error Invalid
   field : String
@@ -25,17 +25,17 @@ end
 def report(id : Int, name : String)
   puts try rename(id, name)
 rescue NotFound
-  puts \"нет такого\"
+  puts \"not found\"
 rescue e : Error
-  puts \"ошибка: #{e.message}\"
+  puts \"error: #{e.message}\"
 finally
-  puts \"готово\"
+  puts \"done\"
 end
 def visit(id : Int) : String raises NotFound
-  puts \"открыли\"
+  puts \"opened\"
   return try find(id)
 finally
-  puts \"закрыли\"
+  puts \"closed\"
 end
 class Counter
   writable count : Int = 0
@@ -47,7 +47,7 @@ fn shows(code: &str, expected: &str) {
     check(&format!("{START}{code}"), expected);
 }
 
-/// Программа остановилась: вывод до этого, место и текст ошибки.
+/// The program stopped: the output before that, the place and the text of the error.
 #[track_caller]
 fn stops(code: &str, expected: &str, place: &str, text: &str) {
     let source = format!("{START}{code}");
@@ -56,17 +56,17 @@ fn stops(code: &str, expected: &str, place: &str, text: &str) {
     assert_eq!(stop, Some((place, text.to_string())), "{code}");
 }
 
-// Когда выполняется `finally`
+// When `finally` runs
 
 #[test]
 fn runs_without_an_error() {
-    shows("report(1, \"Аня\")", "user1 -> Аня\nготово\n");
+    shows("report(1, \"Anya\")", "user1 -> Anya\ndone\n");
 }
 
 #[test]
 fn runs_once_after_rescue() {
-    shows("report(9, \"Аня\")", "нет такого\nготово\n");
-    shows("report(1, \"\")", "ошибка: Invalid\nготово\n");
+    shows("report(9, \"Anya\")", "not found\ndone\n");
+    shows("report(1, \"\")", "error: Invalid\ndone\n");
 }
 
 #[test]
@@ -76,15 +76,15 @@ fn runs_before_the_outer_rescue() {
   begin
     raise Invalid.new(field: \"a\")
   rescue NotFound
-    puts \"не тот\"
+    puts \"wrong one\"
   finally
-    puts \"закрыли\"
+    puts \"closed\"
   end
-  puts \"дальше\"
+  puts \"next\"
 rescue Invalid
-  puts \"снаружи\"
+  puts \"outside\"
 end",
-        "закрыли\nснаружи\n",
+        "closed\noutside\n",
     );
 }
 
@@ -95,34 +95,34 @@ fn runs_after_an_error_from_rescue() {
   begin
     try find(7)
   rescue e : NotFound
-    puts \"ловим\"
+    puts \"catching\"
     raise e
   finally
-    puts \"закрыли\"
+    puts \"closed\"
   end
 rescue e : NotFound
   puts e.id
 end",
-        "ловим\nзакрыли\n7\n",
+        "catching\nclosed\n7\n",
     );
 }
 
 #[test]
 fn runs_after_return() {
-    shows("puts try visit(2)", "открыли\nзакрыли\nuser2\n");
+    shows("puts try visit(2)", "opened\nclosed\nuser2\n");
     shows(
-        "puts (visit(7) rescue \"никто\")",
-        "открыли\nзакрыли\nникто\n",
+        "puts (visit(7) rescue \"nobody\")",
+        "opened\nclosed\nnobody\n",
     );
-    // `return` из `rescue`.
+    // `return` from `rescue`.
     shows(
-        "def f : Int\n  try find(7)\n  1\nrescue Error\n  return 2\nfinally\n  puts \"закрыли\"\nend\nputs f",
-        "закрыли\n2\n",
+        "def f : Int\n  try find(7)\n  1\nrescue Error\n  return 2\nfinally\n  puts \"closed\"\nend\nputs f",
+        "closed\n2\n",
     );
-    // Функция без результата.
+    // A function without a result.
     shows(
-        "def f(n : Int)\n  return if n == 1\n  puts \"дальше\"\nfinally\n  puts \"закрыли\"\nend\nf(1)\nf(2)",
-        "закрыли\nдальше\nзакрыли\n",
+        "def f(n : Int)\n  return if n == 1\n  puts \"next\"\nfinally\n  puts \"closed\"\nend\nf(1)\nf(2)",
+        "closed\nnext\nclosed\n",
     );
 }
 
@@ -131,7 +131,7 @@ fn runs_after_break_and_next() {
     let body = "  begin
     next if n == 1
     break if n == 2
-    puts \"тело\"
+    puts \"body\"
   finally
     puts n
   end
@@ -139,12 +139,12 @@ fn runs_after_break_and_next() {
     shows(&format!("for n in 1..3\n{body}end"), "1\n2\n");
     shows(&format!("for n in [1, 2, 3]\n{body}end"), "1\n2\n");
     shows(
-        &format!("n = 0\nwhile n < 3\n  n += 1\n{body}end\nputs \"конец\""),
-        "1\n2\nконец\n",
+        &format!("n = 0\nwhile n < 3\n  n += 1\n{body}end\nputs \"end\""),
+        "1\n2\nend\n",
     );
 }
 
-/// Цикл целиком внутри `begin`: его `break` и `next` через `finally` не проходят.
+/// A loop that is entirely inside `begin`: its `break` and `next` do not go through `finally`.
 #[test]
 fn loop_inside_does_not_run_it() {
     shows(
@@ -153,11 +153,11 @@ fn loop_inside_does_not_run_it() {
     next if n == 1
     break if n == 2
   end
-  puts \"дальше\"
+  puts \"next\"
 finally
-  puts \"закрыли\"
+  puts \"closed\"
 end",
-        "дальше\nзакрыли\n",
+        "next\nclosed\n",
     );
 }
 
@@ -167,7 +167,7 @@ fn runs_after_next_in_a_block() {
         "items = [1, 2]
 items.each do |n|
   next if n == 1
-  puts \"дальше\"
+  puts \"next\"
 finally
   puts n
 end
@@ -178,15 +178,15 @@ finally
   9
 end
 puts items",
-        "1\nдальше\n2\n[5, 2]\n",
+        "1\nnext\n2\n[5, 2]\n",
     );
 }
 
 #[test]
 fn runs_after_return_in_a_lambda() {
     shows(
-        "f = ->() do\n  return 5\nfinally\n  puts \"закрыли\"\nend\nputs f.call",
-        "закрыли\n5\n",
+        "f = ->() do\n  return 5\nfinally\n  puts \"closed\"\nend\nputs f.call",
+        "closed\n5\n",
     );
 }
 
@@ -218,7 +218,7 @@ puts door + 3",
     );
 }
 
-// `finally` не меняет значение
+// `finally` does not change the value
 
 #[test]
 fn value_of_finally_is_not_used() {
@@ -238,7 +238,7 @@ fn value_is_ready_before_finally() {
         "def f : Int\n  x = 1\n  begin\n    return x\n  finally\n    x = 5\n  end\nend\nputs f",
         "1\n",
     );
-    // Переменную видит лямбда, поэтому она лежит в ячейке.
+    // A lambda sees the variable, so it is in a cell.
     shows(
         "def f : Int
   x = 1
@@ -293,12 +293,12 @@ puts count",
     );
 }
 
-// Выход через чужую функцию
+// Leaving through another function
 
 const CALLS_BLOCK: &str = "def f(&block : Int -> Int) : Int
   try block.call(1)
 finally
-  puts \"закрыли\"
+  puts \"closed\"
 end
 ";
 
@@ -306,7 +306,7 @@ end
 fn break_runs_finally_of_the_function() {
     shows(
         &format!("{CALLS_BLOCK}x = try f do |n|\n  break 7\nend\nputs x"),
-        "закрыли\n7\n",
+        "closed\n7\n",
     );
 }
 
@@ -319,9 +319,9 @@ fn return_runs_finally_of_every_call() {
     try f do |n|
       return 5
     finally
-      puts \"блок\"
+      puts \"block\"
     end
-    puts \"дальше\"
+    puts \"next\"
   finally
     puts \"g\"
   end
@@ -329,11 +329,11 @@ fn return_runs_finally_of_every_call() {
 end
 puts g"
         ),
-        "блок\nзакрыли\ng\n5\n",
+        "block\nclosed\ng\n5\n",
     );
 }
 
-// Порядок
+// Order
 
 #[test]
 fn inner_finally_is_first() {
@@ -364,7 +364,7 @@ begin\n  try a\nrescue e : NotFound\n  puts e.id\nend",
     );
 }
 
-// Выход из самого `finally`
+// Leaving `finally` itself
 
 #[test]
 fn return_replaces_an_error() {
@@ -380,7 +380,7 @@ fn return_replaces_return() {
         "def f : Int\n  return 1\nfinally\n  return 2\nend\nputs f",
         "2\n",
     );
-    // `return` из блока, который вызвали в `finally`.
+    // `return` from a block that was called in `finally`.
     shows(
         "def f : Int\n  return 1\nfinally\n  [3].each { |n| return n }\nend\nputs f",
         "3\n",
@@ -397,13 +397,13 @@ fn error_replaces_an_error() {
     raise Invalid.new(field: \"a\")
   end
 rescue NotFound
-  puts \"старая\"
+  puts \"old\"
 rescue e : Invalid
   puts e.field
 end",
         "a\n",
     );
-    // И прежний `return`.
+    // And the earlier `return`.
     shows(
         "def f : Int\n  return 1\nfinally\n  try find(7)\nend\nputs (f() rescue 5)",
         "5\n",
@@ -413,8 +413,8 @@ end",
 #[test]
 fn break_and_next_replace_an_error() {
     shows(
-        "while true\n  begin\n    try find(7)\n  finally\n    break\n  end\nend\nputs \"дальше\"",
-        "дальше\n",
+        "while true\n  begin\n    try find(7)\n  finally\n    break\n  end\nend\nputs \"next\"",
+        "next\n",
     );
     shows(
         "for n in 1..2
@@ -424,10 +424,10 @@ fn break_and_next_replace_an_error() {
     puts n
     next
   end
-  puts \"не здесь\"
+  puts \"not here\"
 end
-puts \"дальше\"",
-        "1\n2\nдальше\n",
+puts \"next\"",
+        "1\n2\nnext\n",
     );
     shows(
         "a = try [1, 2].map do |n|\n  try find(7)\nfinally\n  next n * 2\nend
@@ -438,7 +438,7 @@ puts b",
     );
 }
 
-/// `break` и `next` цикла, который целиком лежит в `finally`, ничего не заменяют.
+/// `break` and `next` of a loop that is entirely in `finally` replace nothing.
 #[test]
 fn loop_in_finally_replaces_nothing() {
     shows(
@@ -449,10 +449,10 @@ finally
     next if n == 1
     break if n == 2
   end
-  puts \"закрыли\"
+  puts \"closed\"
 end
 puts f",
-        "закрыли\n1\n",
+        "closed\n1\n",
     );
 }
 
@@ -468,19 +468,19 @@ begin
     begin
       close()
     rescue Invalid
-      puts \"закрыли\"
+      puts \"closed\"
     finally
-      puts \"совсем\"
+      puts \"really\"
     end
   end
 rescue e : NotFound
   puts e.id
 end",
-        "закрыли\nсовсем\n7\n",
+        "closed\nreally\n7\n",
     );
 }
 
-/// После выхода из внутреннего `finally` внешний помнит свой.
+/// After leaving the inner `finally`, the outer one remembers its own exit.
 #[test]
 fn finally_in_finally() {
     shows(
@@ -494,10 +494,10 @@ finally
       break
     end
   end
-  puts \"закрыли\"
+  puts \"closed\"
 end
 puts f",
-        "закрыли\n1\n",
+        "closed\n1\n",
     );
 }
 
@@ -510,14 +510,14 @@ fn panic_runs_every_finally() {
 begin
   f
 rescue Error
-  puts \"поймали\"
+  puts \"caught\"
 finally
-  puts \"снаружи\"
+  puts \"outside\"
 end
-puts \"дальше\"",
-        "f\nснаружи\n",
+puts \"next\"",
+        "f\noutside\n",
         "1 / 0",
-        "panic: деление на ноль",
+        "panic: division by zero",
     );
 }
 
@@ -526,36 +526,36 @@ fn panic_is_not_cancelled() {
     for exit in [
         "return 5",
         "raise Invalid.new(field: \"a\")",
-        "panic \"второй\"",
+        "panic \"second\"",
         "[1].each { |n| return n }",
         "x = [1][5]",
     ] {
         stops(
             &format!(
-                "def f : Int\n  panic \"первый\"\n  1\nfinally\n  puts \"f\"\n  {exit}\nend
-begin\n  puts f\nrescue Error\n  puts \"поймали\"\nfinally\n  puts \"снаружи\"\nend"
+                "def f : Int\n  panic \"first\"\n  1\nfinally\n  puts \"f\"\n  {exit}\nend
+begin\n  puts f\nrescue Error\n  puts \"caught\"\nfinally\n  puts \"outside\"\nend"
             ),
-            "f\nснаружи\n",
-            "panic \"первый\"",
-            "panic: первый",
+            "f\noutside\n",
+            "panic \"first\"",
+            "panic: first",
         );
     }
     for exit in ["break", "next"] {
         stops(
             &format!(
-                "for n in [1, 2]\n  begin\n    panic \"первый\"\n  finally\n    puts n\n    {exit}\n  end\nend\nputs 5"
+                "for n in [1, 2]\n  begin\n    panic \"first\"\n  finally\n    puts n\n    {exit}\n  end\nend\nputs 5"
             ),
             "1\n",
-            "panic \"первый\"",
-            "panic: первый",
+            "panic \"first\"",
+            "panic: first",
         );
         stops(
             &format!(
-                "[1, 2].each do |n|\n  panic \"первый\"\nfinally\n  puts n\n  {exit}\nend\nputs 5"
+                "[1, 2].each do |n|\n  panic \"first\"\nfinally\n  puts n\n  {exit}\nend\nputs 5"
             ),
             "1\n",
-            "panic \"первый\"",
-            "panic: первый",
+            "panic \"first\"",
+            "panic: first",
         );
     }
 }
@@ -567,20 +567,20 @@ fn panic_replaces_an_error() {
   begin
     try find(7)
   finally
-    panic \"стоп\"
+    panic \"τέλος\"
   end
 rescue Error
-  puts \"поймали\"
+  puts \"caught\"
 end",
         "",
-        "panic \"стоп\"",
-        "panic: стоп",
+        "panic \"τέλος\"",
+        "panic: τέλος",
     );
 }
 
 #[test]
 fn endless_recursion_runs_finally() {
-    // Столько вызовов поместилось, и `finally` выполнился в каждом.
+    // This many calls fit, and `finally` ran in each of them.
     stops(
         "counter = Counter.new
 def f(counter : Counter)
@@ -595,31 +595,31 @@ finally
 end",
         "10000\n",
         "f(counter)",
-        "panic: слишком глубокая рекурсия",
+        "panic: recursion is too deep",
     );
 }
 
-/// Остальное про `exit` в `exit.rs`.
+/// The rest about `exit` is in `exit.rs`.
 #[test]
 fn exit_runs_finally() {
     check_exit(
-        "begin\n  exit 3\nfinally\n  puts \"закрыли\"\nend\nputs \"дальше\"",
-        "закрыли\n",
+        "begin\n  exit 3\nfinally\n  puts \"closed\"\nend\nputs \"next\"",
+        "closed\n",
         3,
     );
 }
 
-// Непойманная ошибка
+// An uncaught error
 
 #[test]
 fn uncaught_error_runs_finally() {
     stops(
-        "begin\n  raise NotFound.new(id: 7)\nfinally\n  puts \"закрыли\"\nend\nputs \"дальше\"",
-        "закрыли\n",
+        "begin\n  raise NotFound.new(id: 7)\nfinally\n  puts \"closed\"\nend\nputs \"next\"",
+        "closed\n",
         "raise NotFound.new(id: 7)",
-        "NotFound: нет пользователя 7",
+        "NotFound: no user 7",
     );
-    // Пока `finally` не закончился, ошибка может смениться.
+    // Until `finally` has ended, the error can change.
     stops(
         "begin\n  try find(7)\nfinally\n  raise Invalid.new(field: \"a\")\nend",
         "",
@@ -628,7 +628,7 @@ fn uncaught_error_runs_finally() {
     );
 }
 
-// Код, который вызвал сам язык
+// Code called by the language itself
 
 #[test]
 fn runs_in_the_code_called_by_the_language() {
@@ -657,7 +657,7 @@ fn runs_in_the_code_called_by_the_language() {
 end
 keys = Set[Key.new(id: 1)]
 bad = Key.new(id: 7)
-puts \"начали\"
+puts \"started\"
 "
         )
     };
@@ -673,37 +673,37 @@ puts \"начали\"
     ] {
         shows(
             &format!(
-                "{}begin\n  {code}\n  puts \"дальше\"\nrescue NotFound\n  puts \"поймали\"\nfinally\n  puts \"конец\"\nend",
+                "{}begin\n  {code}\n  puts \"next\"\nrescue NotFound\n  puts \"caught\"\nfinally\n  puts \"end\"\nend",
                 class("try find(7)")
             ),
-            &format!("hash\nначали\n{shown}поймали\nконец\n"),
+            &format!("hash\nstarted\n{shown}caught\nend\n"),
         );
         stops(
             &format!(
-                "{}begin\n  {code}\nrescue Error\n  puts \"поймали\"\nfinally\n  puts \"конец\"\nend",
-                class("panic \"стоп\"")
+                "{}begin\n  {code}\nrescue Error\n  puts \"caught\"\nfinally\n  puts \"end\"\nend",
+                class("panic \"τέλος\"")
             ),
-            &format!("hash\nначали\n{shown}конец\n"),
-            "panic \"стоп\"",
-            "panic: стоп",
+            &format!("hash\nstarted\n{shown}end\n"),
+            "panic \"τέλος\"",
+            "panic: τέλος",
         );
     }
-    // Обычное значение тоже доходит.
+    // An ordinary value gets through too.
     shows(
         &format!(
             "{}puts Key.new(id: 2)\nputs keys.include?(Key.new(id: 1))",
             class("try find(7)")
         ),
-        "hash\nначали\nto_s\nkey\nhash\n==\ntrue\n",
+        "hash\nstarted\nto_s\nkey\nhash\n==\ntrue\n",
     );
 }
 
-// Коллекции
+// Collections
 
-/// В `finally` обходы, начатые в теле, уже закончены, а внешние ещё идут.
+/// In `finally` the iterations started in the body have ended, and the outer ones still go on.
 #[test]
 fn collections_are_free_after_the_exit() {
-    for exit in ["return", "try find(7)", "panic \"стоп\""] {
+    for exit in ["return", "try find(7)", "panic \"τέλος\""] {
         let source = format!(
             "{START}def f(items : Array(Int))
   begin
@@ -743,7 +743,7 @@ puts items"
             "[1, 2, 5]\n",
         );
     }
-    // Из `finally` ушли по-своему.
+    // `finally` was left in its own way.
     shows(
         "items = [1, 2]
 for a in items
@@ -761,7 +761,7 @@ puts items",
     );
 }
 
-/// Внешний обход ещё идёт, поэтому в `finally` коллекцию менять нельзя.
+/// The outer iteration still goes on, so the collection cannot be changed in `finally`.
 #[test]
 fn outer_walk_goes_on() {
     check_panic(
@@ -777,11 +777,11 @@ for a in items
   end
 end",
         "items << 5",
-        "`<<` меняет размер массива, а его сейчас обходят",
+        "`<<` changes the size of the array, but it is being iterated",
     );
 }
 
-// Глубина
+// Depth
 
 #[test]
 fn deep_recursion() {

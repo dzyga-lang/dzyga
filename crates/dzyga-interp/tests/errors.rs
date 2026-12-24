@@ -1,4 +1,4 @@
-//! `error` как значение: создание, `message`, вывод, сравнение и вложенность.
+//! `error` as a value: creating, `message`, printing, comparing and nesting.
 
 mod common;
 
@@ -6,7 +6,7 @@ use common::{check, check_panic, execute};
 
 const ERRORS: &str = "error NotFound
   id : Int
-  message : String = \"нет пользователя #{id}\"
+  message : String = \"no user #{id}\"
 end
 error Invalid
   field : String
@@ -38,7 +38,7 @@ fn panics(code: &str, place: &str, message: &str) {
     check_panic(&with_errors(code), place, message);
 }
 
-// Объявление
+// Declaration
 
 #[test]
 fn declared_below() {
@@ -60,16 +60,16 @@ fn declared_in_other_bodies() {
     );
 }
 
-// Создание и `message`
+// Creating and `message`
 
 #[test]
 fn messages() {
     shows("puts Timeout.new.message", "Timeout\n");
     shows("puts Invalid.new(field: \"name\").message", "Invalid\n");
-    shows("puts NotFound.new(id: 7).message", "нет пользователя 7\n");
+    shows("puts NotFound.new(id: 7).message", "no user 7\n");
     shows(
-        "puts Invalid.new(field: \"name\", message: \"имя пустое\").message",
-        "имя пустое\n",
+        "puts Invalid.new(field: \"name\", message: \"name is empty\").message",
+        "name is empty\n",
     );
     check(
         "module Http\n  error Timeout\n  end\nend\nputs Http::Timeout.new.message",
@@ -87,31 +87,31 @@ fn numbers_and_symbols_in_new() {
     );
 }
 
-// Менять нельзя
+// It cannot be changed
 
 #[test]
 fn fields_are_closed() {
     panics(
         "e = NotFound.new(id: 7)\ne.id = 8",
         "e.id",
-        "поле `id` ошибки `NotFound` менять нельзя: ошибки не меняются",
+        "field `id` of error `NotFound` cannot be changed: errors never change",
     );
     panics(
-        "e = NotFound.new(id: 7)\ne.message = \"нет\"",
+        "e = NotFound.new(id: 7)\ne.message = \"no\"",
         "e.message",
-        "поле `message` ошибки `NotFound` менять нельзя: ошибки не меняются",
+        "field `message` of error `NotFound` cannot be changed: errors never change",
     );
     panics(
         "e = NotFound.new(id: 7)\ne.code",
         "e.code",
-        "у `NotFound` нет метода `code`",
+        "`NotFound` has no method `code`",
     );
 }
 
 #[test]
 fn structs_inside_are_closed() {
-    let message =
-        "поле `x` структуры `Point` менять нельзя: она лежит в ошибке, а ошибки не меняются";
+    let message = "field `x` of struct `Point` cannot be changed: the struct is in an error, \
+                   and errors never change";
     let new = "e = Holder.new(item: Point.new(x: 1))\n";
     panics(&format!("{new}e.item.x = 5"), "e.item.x", message);
     panics(
@@ -134,23 +134,23 @@ fn structs_inside_are_closed() {
     );
 }
 
-/// Код значения по умолчанию видит ошибку, но поменять её тоже не может.
+/// The code of a default value sees the error, but cannot change it either.
 #[test]
 fn defaults_cannot_change_the_error() {
     let (_, panic) = execute(
         "error A\n  id : Int\n  message : String = \"#{[1].map { |n| id = n }}\"\nend\nputs A.new(id: 7)",
     );
-    let (_, message) = panic.expect("поле ошибки поменяли");
-    assert!(message.contains("ошибки не меняются"), "{message}");
+    let (_, message) = panic.expect("a field of an error was changed");
+    assert!(message.contains("errors never change"), "{message}");
 }
 
-// Значение
+// The value
 
 #[test]
 fn error_is_a_value() {
     shows(
-        "def check(id : Int) : NotFound?\n  NotFound.new(id: id)\nend\nputs check(7)?.id\nputs \"дальше\"",
-        "7\nдальше\n",
+        "def check(id : Int) : NotFound?\n  NotFound.new(id: id)\nend\nputs check(7)?.id\nputs \"next\"",
+        "7\nnext\n",
     );
     shows(
         "MISSING = NotFound.new(id: 0)\nputs MISSING.id\nlist = [MISSING]\nputs list[0].id",
@@ -169,14 +169,14 @@ fn object_inside_a_constant() {
     );
 }
 
-// Вывод
+// Printing
 
 #[test]
 fn text_is_the_message() {
     shows(
         "e = NotFound.new(id: 7)\nputs e\nputs \"#{e}\"\nputs e.to_s\nputs [e]\nputs({1 => e})\nputs((e, 1))",
-        "нет пользователя 7\nнет пользователя 7\nнет пользователя 7\n[нет пользователя 7]\n\
-         {1 => нет пользователя 7}\n(нет пользователя 7, 1)\n",
+        "no user 7\nno user 7\nno user 7\n[no user 7]\n\
+         {1 => no user 7}\n(no user 7, 1)\n",
     );
 }
 
@@ -185,11 +185,11 @@ fn name_and_fields() {
     panics(
         "case Invalid.new(field: \"name\")\nin nil then 1\nend",
         "case",
-        "в `case` ни одна ветка `in` не подошла: Invalid(field: \"name\", message: \"Invalid\")",
+        "no `in` branch matched in `case`: Invalid(field: \"name\", message: \"Invalid\")",
     );
 }
 
-// Сравнение
+// Comparing
 
 #[test]
 fn comparison() {
@@ -222,7 +222,7 @@ puts NotFound.new(id: 7).hash == NotFound.new(id: 7).hash",
     assert!(message.contains("Array"), "{message}");
 }
 
-// Ошибка внутри ошибки
+// An error inside an error
 
 #[test]
 fn cause() {
@@ -251,14 +251,14 @@ fn long_chain() {
 #[test]
 fn deep_chains() {
     let code = |last: &str| format!("{CHAIN}a = chain(100_000)\nb = chain(100_000)\n{last}");
-    let message = "слишком глубокая вложенность ошибок";
+    let message = "errors nested too deep";
     panics(&code("a == b"), "a == b", message);
     panics(&code("a.hash"), "a.hash", message);
-    // В тексте для `panic` вместо такой цепочки только имя.
+    // In the text for `panic` there is only the name instead of such a chain.
     panics(
         &code("case a\nin nil then 1\nend"),
         "case",
-        "в `case` ни одна ветка `in` не подошла: `Step`",
+        "no `in` branch matched in `case`: `Step`",
     );
     shows(&code("puts a"), "Step\n");
 }

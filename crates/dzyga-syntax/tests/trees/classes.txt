@@ -9,7 +9,7 @@ struct Point
   y : Int
   def +(other : Point) : Point { Point.new(x: (x + $other.x()), y: (y + $other.y())) }
 end
-clicks = Counter.new(name: <"Клики">)
+clicks = Counter.new(name: <"Clicks">)
 same = $clicks
 $same.increment()
 $same.increment(by: 4)

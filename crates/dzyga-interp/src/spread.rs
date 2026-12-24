@@ -1,27 +1,27 @@
-//! `*items` в вызове и в `[ ]` и разбор с `*`: `a, *rest = items`.
+//! `*items` in a call and in `[ ]`, and unpacking with `*`: `a, *rest = items`.
 
 use dzyga_ir::{Spread, VarId, Written};
 
 use crate::ops::Outcome;
 use crate::value::Value;
 
-/// Сколько аргументов может быть в вызове с `*`. Без предела `f(*(1..n))` с огромным `n` забрал
-/// бы всю память.
+/// How many arguments a call with `*` can have. Without a limit `f(*(1..n))` with a huge `n` would
+/// take all the memory.
 const MAX_ARGS: usize = 10_000_000;
 
-/// Новый массив из аргументов, которые даёт коллекция. Структуры в нём это копии.
+/// A new array of the arguments that the collection gives. Structs in it are copies.
 pub fn splat(value: &Value) -> Outcome {
     let size = size(value)?;
     check_size(size)?;
     collect(value, size)
 }
 
-/// То же для `*` в `[ ]`: предела для аргументов здесь нет.
+/// The same for `*` in `[ ]`: the limit for arguments does not apply here.
 pub fn elements(value: &Value) -> Outcome {
     collect(value, size(value)?)
 }
 
-/// Сколько элементов даст `*`. Ошибка, если разложить это значение нельзя.
+/// How many elements `*` will give. An error if this value cannot be spread.
 fn size(value: &Value) -> Result<usize, String> {
     Ok(match value.inner() {
         Value::Array(array) => array.items.borrow().len(),
@@ -29,24 +29,24 @@ fn size(value: &Value) -> Result<usize, String> {
         Value::Set(table) => table.size(),
         Value::Range(range) => {
             let missing = match (range.start, range.end) {
-                (None, _) => "начала",
-                (_, None) => "конца",
+                (None, _) => "start",
+                (_, None) => "end",
                 _ => return Ok(usize::try_from(range.passes()).unwrap_or(usize::MAX)),
             };
             return Err(format!(
-                "у диапазона `{range}` нет {missing}, разложить его через `*` нельзя"
+                "range `{range}` has no {missing}, it cannot be spread with `*`"
             ));
         }
         other => {
             let ty = other.type_name();
             return Err(format!(
-                "после `*` нужен массив, `Set`, диапазон или кортеж, а это `{ty}`"
+                "expected an array, `Set`, a range or a tuple after `*`, found `{ty}`"
             ));
         }
     })
 }
 
-/// `size` дала `size` для этого же значения.
+/// `size` gave `size` for this same value.
 fn collect(value: &Value, size: usize) -> Outcome {
     let mut items = reserved(size)?;
     match value.inner() {
@@ -61,7 +61,7 @@ fn collect(value: &Value, size: usize) -> Outcome {
                 items.push(range.item(index)?);
             }
         }
-        _ => unreachable!("размер есть только у коллекции"),
+        _ => unreachable!("only a collection has a size"),
     }
     Ok(Value::array(items))
 }
@@ -73,23 +73,24 @@ fn copy_all(from: &[Value], to: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Пустой список, в котором уже есть место на столько элементов.
+/// An empty list that already has room for this many elements.
 fn reserved(size: usize) -> Result<Vec<Value>, String> {
     let mut items = Vec::new();
     match items.try_reserve_exact(size) {
         Ok(()) => Ok(items),
         Err(_) => Err(format!(
-            "на массив не хватает памяти, элементов в нём {size}"
+            "not enough memory for an array, its size is {size}"
         )),
     }
 }
 
-/// Один массив из нескольких. Их создали только для этого, поэтому элементы забираем без копий.
+/// One array out of several. They were created only for this, so we take the elements without
+/// copying.
 pub fn join(vars: &[Value], arrays: &[VarId]) -> Outcome {
     let parts = || {
         arrays.iter().map(|id| match &vars[*id] {
             Value::Array(array) => &array.items,
-            _ => unreachable!("части массива с `*` это массивы"),
+            _ => unreachable!("the parts of an array with `*` are arrays"),
         })
     };
     let size = parts().map(|items| items.borrow().len()).sum();
@@ -100,27 +101,27 @@ pub fn join(vars: &[Value], arrays: &[VarId]) -> Outcome {
     Ok(Value::array(joined))
 }
 
-/// Подходит ли значение для разбора с `*`, где мест без `*` столько.
+/// Whether the value fits unpacking with `*` where this many places have no `*`.
 pub fn check_parts(value: &Value, count: usize) -> Outcome {
     let (what, given) = match value {
-        Value::Array(array) => ("массиве", array.items.borrow().len()),
-        Value::Tuple(tuple) => ("кортеже", tuple.parts.len()),
+        Value::Array(array) => ("array", array.items.borrow().len()),
+        Value::Tuple(tuple) => ("tuple", tuple.parts.len()),
         _ => {
             let ty = value.type_name();
             return Err(format!(
-                "с `*` слева от `=` разбирают массив или кортеж, а это `{ty}`"
+                "expected an array or a tuple to unpack with `*` on the left of `=`, found `{ty}`"
             ));
         }
     };
     if given < count {
         return Err(format!(
-            "слева от `=` нужно значений минимум {count}, а в {what} их {given}"
+            "the left side of `=` needs at least this many values: {count}, the {what} has: {given}"
         ));
     }
     Ok(Value::Nil)
 }
 
-/// Копия части. Что она есть, уже проверили `check_tuple` или `check_parts`.
+/// A copy of a part. `check_tuple` or `check_parts` has already checked that it exists.
 pub fn part(value: &Value, index: usize, from_end: bool) -> Outcome {
     with_parts(value, |parts| {
         let index = if from_end {
@@ -132,7 +133,7 @@ pub fn part(value: &Value, index: usize, from_end: bool) -> Outcome {
     })
 }
 
-/// Новый массив из всех частей, кроме `before` первых и `after` последних.
+/// A new array of all parts except the `before` first and the `after` last ones.
 pub fn rest(value: &Value, before: usize, after: usize) -> Outcome {
     with_parts(value, |parts| {
         let parts = &parts[before..parts.len() - after];
@@ -146,15 +147,16 @@ fn with_parts(value: &Value, read: impl FnOnce(&[Value]) -> Outcome) -> Outcome 
     match value {
         Value::Array(array) => read(&array.items.borrow()),
         Value::Tuple(tuple) => read(&tuple.parts),
-        _ => unreachable!("разбирают массив или кортеж, это уже проверили"),
+        _ => unreachable!("only an array or a tuple is unpacked, this is already checked"),
     }
 }
 
-/// Аргументы вызова, где вместо каждого `*items` стоят его элементы, и как они записаны.
+/// The arguments of a call where each `*items` is replaced with its elements, and how they are
+/// written.
 pub fn unfold(vars: &[Value], spread: &Spread) -> Result<(Vec<Value>, Written), String> {
     let items = |id: VarId| match &vars[id] {
         Value::Array(array) => array.items.borrow(),
-        _ => unreachable!("`Splat` всегда даёт массив"),
+        _ => unreachable!("`Splat` always gives an array"),
     };
     let splats = spread.splats.iter().map(|i| items(spread.args[*i]).len());
     let size = splats.sum::<usize>() + spread.args.len() - spread.splats.len();
@@ -180,6 +182,6 @@ fn check_size(size: usize) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "слишком много аргументов: {size}, а в вызове с `*` их не больше {MAX_ARGS}"
+        "too many arguments: {size}, a call with `*` can have at most {MAX_ARGS}"
     ))
 }

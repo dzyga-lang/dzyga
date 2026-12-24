@@ -1,4 +1,4 @@
-//! Перевод дерева в IR. Здесь же проверяем имена и аргументы.
+//! Lowering of the tree into IR. Names and arguments are checked here too.
 
 mod assert;
 mod assert_raises;
@@ -41,33 +41,33 @@ use unpack::{is_group, slot_text, slot_texts};
 const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop"];
 
 pub struct Lowered {
-    /// Программа или все найденные ошибки по порядку в файле.
+    /// The program or all errors found, in file order.
     pub program: Result<Program, Vec<Error>>,
-    /// Предупреждения запуску не мешают.
+    /// Warnings do not prevent the run.
     pub warnings: Vec<Error>,
 }
 
-/// Переводит дерево, которое дал `dzyga_syntax::parse`.
+/// Lowers the tree that `dzyga_syntax::parse` gave.
 pub fn lower(body: &[Expr]) -> Lowered {
     lower_as(&[body], Some(0), None, false)
 }
 
-/// Та же программа для запуска тестов: команды файла проверены, но выполняются из них только
-/// константы.
+/// The same program for running tests: commands of the file are checked, but only constants are
+/// executed.
 pub fn lower_tests(body: &[Expr]) -> Lowered {
     lower_as(&[body], Some(0), None, true)
 }
 
-/// Переводит все файлы проекта вместе. Выполняются команды только из `main`, это его номер в
-/// `trees`.
+/// Lowers all files of a project together. Only commands from `main` are executed, it is its number
+/// in `trees`.
 pub fn lower_files(trees: &[Tree], main: usize, sources: &Sources) -> Lowered {
     let main_name = &sources.file(trees[main].start).name;
     let project = Some((sources, Some(&**main_name)));
     lower_as(&bodies(trees), Some(main), project, false)
 }
 
-/// Переводит все файлы проекта для запуска тестов. Запущенного файла нет: команды проверены во
-/// всех, а константы каждого вычисляются как у остальных файлов.
+/// Lowers all files of a project for running tests. There is no file being run: commands are
+/// checked in all of them, and the constants of each are computed like those of the other files.
 pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
     lower_as(&bodies(trees), None, Some((sources, None)), true)
 }
@@ -76,7 +76,7 @@ fn bodies(trees: &[Tree]) -> Vec<&[Expr]> {
     trees.iter().map(|tree| &*tree.body).collect()
 }
 
-/// `project` это файлы проекта и имя запущенного, если он есть.
+/// `project` is the files of the project and the name of the one being run, if there is one.
 fn lower_as(
     files: &[&[Expr]],
     main: Option<usize>,
@@ -91,7 +91,7 @@ fn lower_as(
     }
 }
 
-/// То же, но имена программы остаются в `cx`.
+/// The same, but the names of the program stay in `cx`.
 fn lower_in(
     cx: &mut Context,
     files: &[&[Expr]],
@@ -113,12 +113,12 @@ fn lower_in(
         cx.name_other_places(sources);
     }
 
-    // Когда запущенного файла нет, команды всех файлов идут в главную функцию, но обходятся.
+    // When no file is being run, commands of all files go to the main function but are skipped.
     let skipped = if main.is_none() { files } else { &[] };
     let body = main.map_or(&[][..], |main| files[main]);
     let others = std::mem::take(&mut cx.other_constants);
     let mut main = Builder::new(cx, Place::File, Owner::FILE, Program::MAIN, body);
-    // Чтение константы без значения само вызывает её функцию.
+    // Reading a constant without a value calls its function by itself.
     for constant in others {
         let read = InstrKind::Const(constant.id);
         main.emit(InstrKind::Place(Box::new(read)), constant.span);
@@ -149,7 +149,7 @@ fn lower_in(
     })
 }
 
-/// Дописывает функции всего, что собрал `collect`, а за ними тела блоков.
+/// Adds the functions of everything `collect` gathered, and after them the block bodies.
 fn lower_items(
     cx: &mut Context,
     items: Vec<Item>,
@@ -162,10 +162,12 @@ fn lower_items(
                 let owner = Owner::scope(cx, scope);
                 lower_def(cx, def, owner, functions);
             }
-            // О неверном родителе уже сказали, а без него ошибкой стало бы каждое имя оттуда.
+            // The wrong parent has been reported, and without it every name from there would be an
+            // error.
             Item::Class(id, _) if cx.classes[id].broken => {}
             Item::Const(scope, ..) if cx.in_broken(scope) => {}
-            // О командах этого файла уже сказали, а их переменные могут быть и в значении.
+            // The commands of this file have been reported, and their variables may be in the value
+            // too.
             Item::Const(Scope::FILE, _, _, value) if cx.has_commands(value.span) => {}
             Item::Enum(..) => {}
             Item::Class(id, class) => lower_class(cx, id, class, functions),
@@ -197,36 +199,40 @@ fn lower_items(
             }
         }
     }
-    // Без ошибок номера, розданные заранее, совпадают с местом функций в списке.
+    // Without errors the numbers given out in advance match the places of functions in the list.
     debug_assert!(!cx.errors.is_empty() || functions.len() == cx.first_block);
     let blocks = std::mem::take(&mut cx.blocks);
-    functions.extend(blocks.into_iter().map(|b| b.expect("тело блока готово")));
+    functions.extend(
+        blocks
+            .into_iter()
+            .map(|b| b.expect("the block body is ready")),
+    );
 }
 
-/// То, из чего получаются функции IR.
+/// What IR functions are made from.
 enum Item<'a> {
-    /// Функция файла или модуля.
+    /// A function of a file or a module.
     Def(ScopeId, &'a Def),
     Class(ClassId, &'a Class),
-    /// Своих функций у `enum` нет.
+    /// An `enum` has no functions of its own.
     Enum(EnumId, &'a Enum),
-    /// Константа, у которой своя функция: из тела модуля или класса и любая из файла, который не
-    /// запускали. Её тип и значение.
+    /// A constant with its own function: from the body of a module or a class, and any one from a
+    /// file that was not run. Its type and value.
     Const(ScopeId, ConstId, Option<&'a Type>, &'a Expr),
-    /// `test` и место от этого слова до `end`.
+    /// `test` and the place from this word to `end`.
     Test(&'a Test, Span),
-    /// `describe` прямо в файле.
+    /// `describe` right in the file.
     Group(&'a Group),
 }
 
-/// Где написан код.
+/// Where the code is written.
 #[derive(Clone, Copy)]
 struct Owner {
-    /// Тело, с которого начинается поиск имён.
+    /// The body the name lookup starts from.
     scope: ScopeId,
-    /// Класс, в тексте которого написан код. У класса, вложенного в другой, это он сам.
+    /// The class in whose text the code is written. For a class nested in another it is itself.
     class: Option<ClassId>,
-    /// Есть ли объект: в `def self.` и значении константы его нет.
+    /// Whether there is an object: there is none in `def self.` and in a constant value.
     object: bool,
 }
 
@@ -237,7 +243,7 @@ impl Owner {
         object: false,
     };
 
-    /// Код без объекта прямо в этом теле.
+    /// Code without an object right in this body.
     fn scope(cx: &Context, scope: ScopeId) -> Self {
         Self {
             scope,
@@ -247,7 +253,7 @@ impl Owner {
     }
 }
 
-/// Если у кода есть объект, первый параметр функции это `self`.
+/// If the code has an object, the first parameter of the function is `self`.
 fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Function>) {
     let scope = &cx.scopes[owner.scope].name;
     let full_name = match owner.class {
@@ -284,7 +290,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     function.block_params = block_type.map(|ty| ty.params.len());
     functions.push(function);
 
-    // Значение по умолчанию это отдельная функция от предыдущих параметров.
+    // A default value is a separate function of the previous parameters.
     for (i, param) in params.iter().enumerate() {
         let Some(default) = &param.default else {
             continue;
@@ -300,83 +306,85 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     }
 }
 
-/// То, что известно обо всей программе.
+/// What is known about the whole program.
 #[derive(Default)]
 struct Context {
-    /// Тела с именами, первое это сам файл.
+    /// Bodies with names, the first one is the file itself.
     scopes: Vec<Rc<Scope>>,
     classes: Vec<Rc<ClassInfo>>,
     enums: Vec<Rc<EnumInfo>>,
     constants: Vec<Constant>,
-    /// Программу дописывает консоль: у любого класса потом может появиться наследник.
+    /// The console appends to the program: any class may get a subclass later.
     in_console: bool,
-    /// Где начинается текущий ввод консоли. Ноль, пока вводов не было.
+    /// Where the current console input starts. Zero until there were inputs.
     input: usize,
-    /// Тексты классов из прошлых вводов по номерам, без тел: с ними сверяют наследников.
+    /// Texts of classes from earlier inputs by number, without bodies: subclasses are checked
+    /// against them.
     old_classes: Vec<Rc<Class>>,
-    /// Начала файлов программы. Пусто, если он один.
+    /// Starts of the program files. Empty if there is only one.
     files: Vec<usize>,
-    /// Собираем ли имена из файла, который запустили.
+    /// Whether we are collecting names from the file being run.
     in_main: bool,
-    /// Константы остальных файлов в том порядке, в каком их вычисляют.
+    /// Constants of the other files in the order they are computed.
     other_constants: Vec<BodyConst>,
-    /// Номер ошибки о повторе имени и место, где это имя уже есть в другом файле.
+    /// The number of the error about a repeated name and the place in another file that already has
+    /// this name.
     other_places: Vec<(usize, Span)>,
-    /// Номера остальных файлов, в которых есть команды: это ошибка.
+    /// Numbers of the other files that have commands: this is an error.
     with_commands: HashSet<usize>,
-    /// Номера файлов со своей функцией или методом `assert_raises`.
+    /// Numbers of files with their own `assert_raises` function or method.
     own_checks: HashSet<usize>,
-    /// Константы из тел, которые ещё не отнесли к командам файла.
+    /// Constants from bodies that are not yet assigned to the commands of the file.
     body_constants: Vec<BodyConst>,
-    /// Где в файле начинается `module` или `class` и какие в нём константы.
+    /// Where a `module` or a `class` starts in the file and which constants it has.
     constants_at: HashMap<usize, Vec<BodyConst>>,
-    /// Где начинается константа файла, которую вычисляют для тестов проекта, и какие переменные
-    /// этого файла стоят выше неё.
+    /// Where a constant of the file starts that is computed for the project tests, and which
+    /// variables of this file stand above it.
     vars_around: HashMap<usize, Vec<String>>,
     errors: Vec<Error>,
     warnings: Vec<Error>,
-    /// Тела блоков языка и лямбд. `None`, пока тело ещё переводим.
+    /// Bodies of language blocks and lambdas. `None` while a body is still being lowered.
     blocks: Vec<Option<Function>>,
-    /// Номер первого из них: они идут после всех функций.
+    /// The number of the first of them: they go after all functions.
     first_block: FuncId,
 }
 
-/// Подсказки о типах здесь появляются, когда известны все имена, см. `fill_hints`.
+/// Type hints appear here when all names are known, see `fill_hints`.
 struct Signature {
     id: FuncId,
     params: Vec<ParamInfo>,
     result: Hint,
     bang: Bang,
-    /// Есть у функции с `&block`.
+    /// Set for a function with `&block`.
     block: Option<Option<Rc<FunctionType>>>,
 }
 
-/// Тип блока или лямбды: `Int -> Int`.
+/// The type of a block or a lambda: `Int -> Int`.
 struct FunctionType {
     params: Vec<Hint>,
     result: Hint,
-    /// Результат `nil`, что бы ни стояло в конце.
+    /// The result is `nil`, whatever stands at the end.
     nil: bool,
 }
 
-/// Что известно о значении из типа, написанного для этого места. `?` в типе не считаем.
+/// What is known about a value from the type written for this place. `?` in the type is ignored.
 #[derive(Clone, Default)]
 enum Hint {
-    /// Тип не написан или в нём нет ничего из того, что ниже.
+    /// The type is not written or has nothing of what is below.
     #[default]
     None,
-    /// Целое число из кода станет дробным.
+    /// An integer from the code becomes a float.
     Float,
-    /// Символ из кода станет вариантом.
+    /// A symbol from the code becomes a variant.
     Enum(EnumId),
     Lambda(Rc<FunctionType>),
-    /// Элемент.
+    /// The element.
     Array(Rc<Hint>),
-    /// Ключ и значение.
+    /// The key and the value.
     Hash(Rc<(Hint, Hint)>),
-    /// Значение.
+    /// The value.
     Set(Rc<Hint>),
-    /// Части по порядку.
+    /// The parts in order.
     Tuple(Rc<[Hint]>),
 }
 
@@ -413,7 +421,7 @@ impl Hint {
         Self::Tuple(parts.into())
     }
 
-    /// Подсказка для значений прямо в `[ ]`.
+    /// The hint for values right in `[ ]`.
     fn item(&self) -> Self {
         match self {
             Self::Array(item) => Self::clone(item),
@@ -421,7 +429,7 @@ impl Hint {
         }
     }
 
-    /// Подсказки для ключей и значений в `{ }`.
+    /// The hints for keys and values in `{ }`.
     fn entry(&self) -> (Self, Self) {
         match self {
             Self::Hash(entry) => (**entry).clone(),
@@ -429,7 +437,7 @@ impl Hint {
         }
     }
 
-    /// Подсказка для значений в `Set[ ]`.
+    /// The hint for values in `Set[ ]`.
     fn set_item(&self) -> Self {
         match self {
             Self::Set(item) => Self::clone(item),
@@ -437,7 +445,7 @@ impl Hint {
         }
     }
 
-    /// Подсказка для части кортежа с этим номером.
+    /// The hint for the part of a tuple with this number.
     fn part(&self, index: usize) -> Self {
         match self {
             Self::Tuple(parts) => parts.get(index).cloned().unwrap_or_default(),
@@ -459,7 +467,7 @@ impl Hint {
         }
     }
 
-    /// То, что нужно знать при запуске.
+    /// What must be known at run time.
     fn wanted(&self) -> Option<Wanted> {
         match self {
             Self::Float => Some(Wanted::Float),
@@ -473,12 +481,12 @@ struct ParamInfo {
     name: String,
     hint: Hint,
     default: Option<FuncId>,
-    /// `*parts`, тогда `hint` это о его элементе.
+    /// `*parts`, then `hint` is about its element.
     rest: bool,
 }
 
 impl Context {
-    /// Собирает функции, классы и константы: ими можно пользоваться и выше их описания.
+    /// Collects functions, classes and constants: they can be used above their description too.
     fn collect<'a>(&mut self, files: &[&'a [Expr]], main: Option<usize>) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
         self.constants.push(Constant {
@@ -501,7 +509,7 @@ impl Context {
         items
     }
 
-    /// Имена файла, который запустили: константы в нём вычисляют на их месте.
+    /// Names of the file being run: its constants are computed in their places.
     fn collect_main<'a>(
         &mut self,
         body: &'a [Expr],
@@ -516,14 +524,14 @@ impl Context {
         }
     }
 
-    /// Когда известны все имена. `next_id` это номер первого тела блока.
+    /// When all names are known. `next_id` is the number of the first block body.
     fn finish_collect(&mut self, items: &[Item], next_id: FuncId) {
         self.inherit(items);
         self.check_nested_structs(items);
         self.first_block = next_id;
     }
 
-    /// Ошибки по порядку в файле, если они есть. Предупреждения тоже ставит по порядку.
+    /// Errors in file order, if there are any. Puts warnings in order too.
     fn check(&mut self) -> Result<(), Vec<Error>> {
         self.warnings.sort_by_key(|warning| warning.span.start);
         if self.errors.is_empty() {
@@ -533,7 +541,7 @@ impl Context {
         Err(std::mem::take(&mut self.errors))
     }
 
-    /// Номер файла, в котором стоит это место.
+    /// The number of the file this place is in.
     fn file(&self, span: Span) -> usize {
         self.files.partition_point(|start| *start <= span.start)
     }
@@ -542,26 +550,26 @@ impl Context {
         self.file(a) == self.file(b)
     }
 
-    /// В файле, который не запускали, могут быть только объявления. Говорим о первой команде.
+    /// A file that is not being run can only have declarations. We report the first command.
     fn check_no_commands(&mut self, body: &[Expr], main: &str) {
         let Some(command) = body.iter().find(|expr| !is_declaration(expr)) else {
             return;
         };
         let message = format!(
-            "запущен `{main}`, а в остальных файлах проекта могут быть только объявления, \
-             константы и тесты. Перенеси эту команду в `{main}` или в функцию"
+            "the file being run is `{main}`, and the other project files can only have \
+             declarations, constants and tests. Move this command to `{main}` or to a function"
         );
         self.error(command.span, message);
         let file = self.file(command.span);
         self.with_commands.insert(file);
     }
 
-    /// Дописывает к ошибкам о повторе имени место в другом файле.
+    /// Appends the place in the other file to errors about a repeated name.
     fn name_other_places(&mut self, sources: &Sources) {
         for (error, other) in std::mem::take(&mut self.other_places) {
             let name = &sources.file(other.start).name;
             let (line, _) = sources.line_col(other.start);
-            let place = format!(". Другое объявление: {name}:{line}");
+            let place = format!(". Other declaration: {name}:{line}");
             self.errors[error].message += &place;
         }
     }
@@ -570,13 +578,13 @@ impl Context {
         self.with_commands.contains(&self.file(span))
     }
 
-    /// Прямо в теле класса с неверным родителем.
+    /// Right in the body of a class with a wrong parent.
     fn in_broken(&self, scope: ScopeId) -> bool {
         let class = self.scopes[scope].class;
         class.is_some_and(|id| self.classes[id].broken)
     }
 
-    /// Номера раздаём в том же порядке, в каком `lower_def` и `lower_class` добавляют функции.
+    /// Numbers are given out in the same order as `lower_def` and `lower_class` add functions.
     fn signature(&mut self, def: &Def, next_id: &mut FuncId) -> Signature {
         let mut take_id = || {
             *next_id += 1;
@@ -590,10 +598,10 @@ impl Context {
                 block = Some(None);
                 let is_function = |ty: &Type| matches!(ty.kind, TypeKind::Function { .. });
                 if let Some(ty) = param.ty.as_ref().filter(|ty| !is_function(ty)) {
-                    self.error(ty.span, "тип блока пишем как `Int -> Int`");
+                    self.error(ty.span, "write the block type like this: `Int -> Int`");
                 }
                 if let Some(default) = &param.default {
-                    let message = "у блока не бывает значения по умолчанию";
+                    let message = "a block cannot have a default value";
                     self.error(default.span, message);
                 }
                 continue;
@@ -619,19 +627,20 @@ impl Context {
         }
     }
 
-    /// Дополняет сигнатуры, поля и данные вариантов тем, что известно из типов. Делаем это
-    /// вторым обходом: `enum` может быть объявлен ниже.
+    /// Completes signatures, fields and variant data with what is known from the types. This is a
+    /// second pass: an `enum` may be declared below.
     fn fill_hints(&mut self, items: &[Item]) {
         let mut seen = HashSet::new();
         for item in items {
             match item {
                 Item::Def(scope, def) => {
-                    // О втором `def` с тем же именем уже сказали, сигнатура здесь от первого.
+                    // A second `def` with the same name has been reported, the signature here is
+                    // from the first.
                     if !seen.insert((*scope, def.name.as_str())) {
                         continue;
                     }
                     let functions = &mut self.scope_mut(*scope).functions;
-                    let mut signature = functions.remove(&def.name).expect("она уже собрана");
+                    let mut signature = functions.remove(&def.name).expect("already collected");
                     self.fill_signature(*scope, def, &mut signature);
                     let functions = &mut self.scope_mut(*scope).functions;
                     functions.insert(def.name.clone(), signature);
@@ -644,7 +653,7 @@ impl Context {
     }
 
     fn fill_signature(&self, scope: ScopeId, def: &Def, signature: &mut Rc<Signature>) {
-        let signature = Rc::get_mut(signature).expect("сигнатуры ещё никому не отдали");
+        let signature = Rc::get_mut(signature).expect("nobody has the signature yet");
         signature.result = self.hint(scope, def.result.as_ref());
         let mut params = signature.params.iter_mut();
         for param in &def.params {
@@ -656,7 +665,7 @@ impl Context {
         }
     }
 
-    // Что известно из типа. `scope` это тело, где тип написан.
+    // What is known from the type. `scope` is the body where the type is written.
 
     fn hint(&self, scope: ScopeId, ty: Option<&Type>) -> Hint {
         let Some(ty) = ty else {
@@ -702,7 +711,7 @@ impl Context {
         }))
     }
 
-    /// Имена, которым нужна ячейка: они встречаются в лямбдах внутри этого кода.
+    /// Names that need a cell: they occur in lambdas inside this code.
     fn for_cells(&self, body: &[Expr], class: Option<ClassId>) -> Rc<HashSet<String>> {
         let is_own = |name: &str| class.is_some_and(|id| self.classes[id].has(name));
         Rc::new(names_in_lambdas(body, &is_own).into_iter().collect())
@@ -714,11 +723,11 @@ impl Context {
     }
 
     fn unsupported(&mut self, span: Span, what: &str) {
-        self.error(span, format!("пока не умею {what}"));
+        self.error(span, format!("not supported yet: {what}"));
     }
 }
 
-/// Переменная программы, видимая в этом месте.
+/// A program variable visible in this place.
 struct Local {
     name: String,
     kind: LocalKind,
@@ -728,65 +737,65 @@ struct Local {
 enum LocalKind {
     Var {
         id: VarId,
-        /// Лежит ли в переменной ячейка со значением, а не само значение.
+        /// Whether the variable holds a cell with the value and not the value itself.
         cell: bool,
         hint: Hint,
     },
-    /// Параметр `&block`.
+    /// The `&block` parameter.
     Block {
         ty: Option<Rc<FunctionType>>,
-        /// Из лямбды блок виден, но трогать его нельзя: он может жить меньше.
+        /// A lambda sees the block but must not touch it: the block may live shorter.
         in_lambda: bool,
     },
 }
 
-/// Куда ведут `break` и `next`.
+/// Where `break` and `next` lead.
 struct Loop {
     after: BlockId,
     next: BlockId,
-    /// Это не цикл, а блок `assert_raises`: выйти из него раньше проверки нельзя.
+    /// It is not a loop but an `assert_raises` block: it must not be left before the check.
     asserts: bool,
 }
 
-/// Чей код собираем. Из него выходит `return`, в том числе из блоков языка.
+/// Whose code is being built. `return` leaves it, also from language blocks.
 #[derive(Clone)]
 enum Place<'a> {
     File,
     Test,
     Def(&'a Def),
-    /// Значение поля по умолчанию или константы из тела.
+    /// The value of a field default or of a constant from a body.
     Value,
-    /// Что известно о результате лямбды.
+    /// What is known about the result of the lambda.
     Lambda(Hint),
 }
 
-/// Собирает одну функцию и блоки языка внутри неё.
+/// Builds one function and the language blocks inside it.
 struct Builder<'a> {
     cx: &'a mut Context,
     place: Place<'a>,
-    /// Тело, с которого начинается поиск имён.
+    /// The body the name lookup starts from.
     scope: ScopeId,
-    /// Класс, в тексте которого написан код.
+    /// The class in whose text the code is written.
     class: Option<ClassId>,
-    /// Есть ли у кода объект. В `def self.` и значении константы есть класс, но не объект.
+    /// Whether the code has an object. `def self.` and a constant value have a class but no object.
     object: bool,
-    /// Функция или метод вокруг, в том числе вокруг лямбды.
+    /// The function or method around, also around a lambda.
     def: Option<&'a Def>,
-    /// Значение ли это параметра по умолчанию.
+    /// Whether it is the default value of a parameter.
     in_param: bool,
-    /// Есть в значении поля по умолчанию: его номер. Видны только поля выше.
+    /// Set in the default value of a field: its number. Only the fields above are visible.
     default_of: Option<FieldId>,
-    /// Новые переменные, значение которых сейчас вычисляем.
+    /// New variables whose value is being computed now.
     assigned: Vec<String>,
-    /// Переменные файла вокруг константы, которую вычисляем для тестов: значений у них нет.
+    /// Variables of the file around a constant computed for tests: they have no values.
     file_vars: Vec<String>,
-    /// То, что собираем сейчас: сама функция или тело блока языка.
+    /// What is being built now: the function itself or the body of a language block.
     f: Code,
-    /// Код, внутри которого написан `f`, снаружи внутрь. У лямбды начинается заново.
+    /// The code `f` is written in, from the outside in. Starts anew for a lambda.
     outer: Vec<Code>,
 }
 
-/// Блок IR, который ещё собираем.
+/// An IR block that is still being built.
 struct Draft {
     region: Option<RegionId>,
     instrs: Vec<Instr>,
@@ -803,36 +812,37 @@ impl Draft {
     }
 }
 
-/// Одна функция IR.
+/// One IR function.
 struct Code {
     id: FuncId,
     vars: Vec<Var>,
     blocks: Vec<Draft>,
     current: BlockId,
     regions: Vec<Region>,
-    /// Область, в которую попадают новые блоки.
+    /// The region new blocks get into.
     region: Option<RegionId>,
-    /// Сколько обходов коллекций открыто в этом месте.
+    /// How many collection iterations are open in this place.
     walks: usize,
     locals: Vec<Local>,
     loops: Vec<Loop>,
-    /// Цепочки с `?.` вокруг этого места, последняя самая близкая.
+    /// Chains with `?.` around this place, the last one is the closest.
     chains: Vec<Chain>,
-    /// Сколько тел `if`, `while` и `for` открыто.
+    /// How many bodies of `if`, `while` and `for` are open.
     nested: usize,
-    /// Сколько `try` стоит слева от этого места. `try` снаружи блока языка сюда не входит.
+    /// How many `try` stand to the left of this place. A `try` outside a language block does not
+    /// count.
     tries: usize,
-    /// Сколько `rescue` ловит ошибки в этом месте.
+    /// How many `rescue` catch errors in this place.
     rescues: usize,
-    /// Есть ли здесь `try` или `raise`, ошибку которого никто не ловит.
+    /// Whether there is a `try` or a `raise` here whose error nobody catches.
     raises: bool,
-    /// Последний блок языка внутри этого кода, если из него так выходит ошибка.
+    /// The last language block inside this code, if an error leaves it this way.
     raising_block: Option<Span>,
-    /// Что известно о результате блока языка.
+    /// What is known about the result of the language block.
     result: Hint,
-    /// Имена, которые встречаются в лямбдах. Переменным с такими именами нужна ячейка.
+    /// Names that occur in lambdas. Variables with these names need a cell.
     in_lambdas: Rc<HashSet<String>>,
-    /// Новые переменные ввода консоли: пустые ячейки для них уже есть.
+    /// New variables of a console input: empty cells for them already exist.
     given: HashMap<String, VarId>,
 }
 
@@ -860,7 +870,7 @@ impl Code {
         }
     }
 
-    /// Даёт имя ячейке, которая уже лежит в этой переменной.
+    /// Gives a name to the cell that already lies in this variable.
     fn see_cell(&mut self, name: &str, id: VarId, hint: Hint) {
         let name = name.to_string();
         let cell = true;
@@ -878,7 +888,7 @@ impl Code {
         let blocks = self.blocks.into_iter().map(|block| Block {
             region: block.region,
             instrs: block.instrs,
-            end: block.end.expect("у каждого блока есть переход"),
+            end: block.end.expect("each block has a jump"),
         });
         Function {
             name,
@@ -896,7 +906,7 @@ impl Code {
 }
 
 impl<'a> Builder<'a> {
-    /// `body` это код, который потом соберут.
+    /// `body` is the code that will be built later.
     fn new(cx: &'a mut Context, place: Place<'a>, owner: Owner, id: FuncId, body: &[Expr]) -> Self {
         let in_lambdas = cx.for_cells(body, owner.class);
         Self {
@@ -931,12 +941,12 @@ impl<'a> Builder<'a> {
         builder
     }
 
-    /// Что известно из типа, написанного в этом коде.
+    /// What is known from a type written in this code.
     fn hint(&self, ty: Option<&Type>) -> Hint {
         self.cx.hint(self.scope, ty)
     }
 
-    /// Параметры и что известно из их типов.
+    /// The parameters and what is known from their types.
     fn typed<'p>(&self, params: impl Iterator<Item = &'p Param>) -> Vec<(&'p str, Hint, Span)> {
         let params = params.map(|p| {
             let hint = self.hint(p.ty.as_ref());
@@ -950,14 +960,14 @@ impl<'a> Builder<'a> {
         self.f.finish(name, self.class, params, None)
     }
 
-    // Блоки и инструкции
+    // Blocks and instructions
 
     fn block(&mut self) -> BlockId {
         self.f.blocks.push(Draft::new(self.f.region));
         self.f.blocks.len() - 1
     }
 
-    /// Заканчивает текущий блок. После `return`, `break`, `next` и `raise` он уже закончен.
+    /// Ends the current block. After `return`, `break`, `next` and `raise` it is already ended.
     fn end(&mut self, end: End) {
         self.f.blocks[self.f.current].end.get_or_insert(end);
     }
@@ -978,7 +988,7 @@ impl<'a> Builder<'a> {
         target
     }
 
-    /// Код после `return`, `break`, `next` и `raise` проверяем, но в IR он не попадает.
+    /// Code after `return`, `break`, `next` and `raise` is checked but does not get into the IR.
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
         let block = &mut self.f.blocks[self.f.current];
         if block.end.is_none() {
@@ -986,9 +996,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    // Переменные
+    // Variables
 
-    /// Новая переменная с этим значением.
+    /// A new variable with this value.
     fn declare(&mut self, name: &str, hint: Hint, value: InstrKind, span: Span) {
         if self.f.nested == 0
             && let Some(cell) = self.f.given.remove(name)
@@ -1016,10 +1026,11 @@ impl<'a> Builder<'a> {
         id
     }
 
-    /// Параметры: их значения уже лежат в первых переменных, ячейки создаём на том же месте.
+    /// Parameters: their values already lie in the first variables, cells are created in the same
+    /// place.
     fn params<'p>(&mut self, params: impl Iterator<Item = (&'p str, Hint, Span)>) {
         let mut cells = Vec::new();
-        // `super` без скобок в лямбде берёт все параметры метода, даже `_`.
+        // `super` without parentheses in a lambda takes all parameters of the method, even `_`.
         let of_method = matches!(self.place, Place::Def(_)) && self.outer.is_empty();
         let for_super = of_method && self.f.in_lambdas.contains(SUPER);
         for (name, hint, span) in params {
@@ -1034,7 +1045,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Переменная и сколько блоков языка до неё: 0, если она в этой же функции IR.
+    /// The variable and how many language blocks away it is: 0 if it is in this same IR function.
     fn local(&mut self, name: &str) -> Option<(usize, &mut LocalKind)> {
         let codes = std::iter::once(&mut self.f).chain(self.outer.iter_mut().rev());
         codes.enumerate().find_map(|(level, code)| {
@@ -1044,7 +1055,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Инструкция, которая читает переменную.
+    /// The instruction that reads the variable.
     fn read(&mut self, level: usize, var: VarId, cell: bool, span: Span) -> InstrKind {
         if cell {
             InstrKind::Load(self.cell(level, var, span))
@@ -1055,7 +1066,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Переменная этой функции IR, где лежит сама ячейка.
+    /// The variable of this IR function that holds the cell itself.
     fn cell(&mut self, level: usize, var: VarId, span: Span) -> VarId {
         if level == 0 {
             var
@@ -1075,9 +1086,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    // Команды
+    // Commands
 
-    /// Команда, значение которой не нужно.
+    /// A command whose value is not needed.
     fn statement(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::If {
@@ -1107,7 +1118,7 @@ impl<'a> Builder<'a> {
                 self.unpack(slots, value, expr.span);
             }
             ExprKind::Return(value) => self.return_value(value.as_deref(), expr.span),
-            // Без цикла вокруг они относятся к блоку языка, остальное не пропускает парсер.
+            // Without a loop around they belong to a language block, the parser rejects the rest.
             ExprKind::Break(value) => {
                 if self.f.loops.last().is_some_and(|around| around.asserts) {
                     self.no_leaving_check("break", expr.span);
@@ -1122,7 +1133,7 @@ impl<'a> Builder<'a> {
                 self.end(end);
             }
             ExprKind::Next(value) => {
-                // У `next` цикла значения не бывает, а здесь оно ни на что не влияет.
+                // `next` of a loop never has a value, and here it does not affect anything.
                 if let (Some(_), Some(value)) = (self.f.loops.last(), value) {
                     self.value(value);
                 }
@@ -1138,7 +1149,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Raise(value) => self.raise(value, expr.span),
             ExprKind::Begin(begin) => self.begin(begin, None, &Hint::default(), expr.span),
-            // Функции, типы и тесты уже собраны, на их месте вычисляем только константы.
+            // Functions, types and tests are already collected, only constants are computed here.
             ExprKind::Def(_) | ExprKind::Enum(_) | ExprKind::Test(_) | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
@@ -1167,12 +1178,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Команда файла, когда запускают тесты: константы вычисляем, остальное обходим.
+    /// A command of a file when tests are run: constants are computed, the rest is skipped.
     fn only_constant(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Class(_) | ExprKind::Module(_) => self.statement(expr),
             ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Const(_)) => {
-                // Команды с переменными не выполнятся, поэтому в значении их не видно.
+                // Commands with variables will not run, so the value does not see them.
                 let locals = std::mem::take(&mut self.f.locals);
                 self.file_vars = locals.iter().map(|local| local.name.clone()).collect();
                 self.statement(expr);
@@ -1191,8 +1202,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Файл проекта, когда запускают тесты: команды проверяем и обходим. Константы здесь не
-    /// вычисляем, у каждой своя функция.
+    /// A project file when tests are run: commands are checked and skipped. Constants are not
+    /// computed here, each has its own function.
     fn skipped_file(&mut self, body: &[Expr]) {
         self.f.in_lambdas = self.cx.for_cells(body, None);
         for statement in body {
@@ -1208,11 +1219,11 @@ impl<'a> Builder<'a> {
                 _ => self.only_constant(statement),
             }
         }
-        // Переменные одного файла в другом не видны.
+        // Variables of one file are not visible in another.
         self.f.locals.clear();
     }
 
-    /// Значение, а если его не написали, то `nil`.
+    /// The value, or `nil` if it is not written.
     fn optional(&mut self, value: Option<&Expr>, hint: &Hint, span: Span) -> VarId {
         match value {
             Some(value) => self.value_as(value, hint),
@@ -1220,7 +1231,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Тело конструкции. Переменные, созданные внутри, снаружи не видны.
+    /// The body of a construct. Variables created inside are not visible outside.
     fn scoped<T>(&mut self, code: impl FnOnce(&mut Self) -> T) -> T {
         let visible = self.f.locals.len();
         self.f.nested += 1;
@@ -1238,7 +1249,7 @@ impl<'a> Builder<'a> {
         });
     }
 
-    /// Команды и значение последней из них.
+    /// Commands and the value of the last of them.
     fn tail(&mut self, body: &[Expr], hint: &Hint, end: Span) -> VarId {
         let Some((last, before)) = body.split_last() else {
             return self.emit(InstrKind::Nil, end);
@@ -1249,7 +1260,7 @@ impl<'a> Builder<'a> {
         self.value_as(last, hint)
     }
 
-    /// `result` это переменная для значения `if`, если оно нужно.
+    /// `result` is the variable for the value of `if`, if it is needed.
     fn if_else(
         &mut self,
         branches: &[(Expr, Body)],
@@ -1320,12 +1331,12 @@ impl<'a> Builder<'a> {
     }
 
     fn for_loop(&mut self, slots: &[Slot], items: &Expr, body: &Body, span: Span) {
-        self.check_slots(slots, "переменную");
-        // Два места бывают только у `Hash`. Он ли справа, видно при запуске.
+        self.check_slots(slots, "the variable");
+        // Only a `Hash` has two places. Whether it is on the right is seen at run time.
         let pair = (slots.len() > 1).then(|| slot_texts(slots));
-        // Для коллекции `first` это номер элемента, а `last` размер.
+        // For a collection `first` is the number of an element and `last` is the size.
         let (array, first, last, exclusive) = match &items.kind {
-            // Диапазон без начала остановит `Walk`.
+            // `Walk` will stop a range without a start.
             ExprKind::Range {
                 start: Some(start),
                 end,
@@ -1334,7 +1345,8 @@ impl<'a> Builder<'a> {
                 let first = self.bound(start);
                 let last = end.as_ref().map(|end| self.bound(end));
                 if pair.is_some() {
-                    let reason = "диапазон даёт по одному числу, второе имя в `for` лишнее";
+                    let reason =
+                        "a range gives one number at a time, the second name in `for` is extra";
                     let reason = self.emit(InstrKind::Str(reason.into()), items.span);
                     self.emit(InstrKind::Panic(reason), items.span);
                 }
@@ -1361,12 +1373,13 @@ impl<'a> Builder<'a> {
             self.cx.warnings.push(Error {
                 span: header,
                 message: format!(
-                    "`{name}` уже есть, в цикле это другая переменная, снаружи `{name}` не изменится"
+                    "`{name}` already exists, in the loop it is another variable, `{name}` outside \
+                     will not change"
                 ),
             });
         }
 
-        // Счётчик отдельно от переменной цикла: её в теле можно менять.
+        // The counter is separate from the loop variable: that one can be changed in the body.
         let counter = self.emit(InstrKind::Move(first), items.span);
         let check = self.block();
         let pass = self.block();
@@ -1412,7 +1425,7 @@ impl<'a> Builder<'a> {
                     );
                 }
                 slots => {
-                    // Обе части читаем до того, как начнём разбирать кортежи.
+                    // Both parts are read before we start unpacking tuples.
                     let parts = [ItemPart::Key, ItemPart::Value].into_iter();
                     let parts = parts.zip(slots);
                     let parts: Vec<_> = parts
@@ -1430,7 +1443,7 @@ impl<'a> Builder<'a> {
 
         self.f.current = step;
         if let (Some(last), false) = (last, exclusive) {
-            // Конец может быть самым большим `Int`, поэтому сначала сравниваем.
+            // The end may be the largest `Int`, so we compare first.
             let done = self.emit(InstrKind::binary(BinaryOp::Eq, counter, last), items.span);
             let more = self.block();
             self.branch(done, after, more);
@@ -1454,19 +1467,23 @@ impl<'a> Builder<'a> {
 
     fn return_value(&mut self, value: Option<&Expr>, span: Span) {
         let (hint, problem) = match &self.place {
-            Place::File | Place::Value => (Hint::default(), Some("`return` вне функции и лямбды")),
+            Place::File | Place::Value => (
+                Hint::default(),
+                Some("`return` outside a function or a lambda"),
+            ),
             Place::Test => {
-                let message = "`return` в тесте писать нельзя, это не функция";
+                let message = "`return` is not allowed in a test, it is not a function";
                 (Hint::default(), Some(message))
             }
             Place::Lambda(hint) => (hint.clone(), None),
             Place::Def(def) => {
                 let problem = match (&def.result, value) {
                     (None, Some(_)) => Some(
-                        "`return` со значением, а тип результата не написан: `def имя(...) : Тип`",
+                        "`return` with a value, but the result type is not written: \
+                         `def name(...) : Type`",
                     ),
                     (Some(_), None) => {
-                        Some("у функции есть тип результата, напиши значение: `return значение`")
+                        Some("the function has a result type, write the value: `return value`")
                     }
                     _ => None,
                 };
@@ -1487,7 +1504,7 @@ impl<'a> Builder<'a> {
         self.end(end);
     }
 
-    /// Результат лежит и в самом месте, поэтому как значение его берут через копию.
+    /// The result also lies in the place itself, so as a value it is taken through a copy.
     fn assign(
         &mut self,
         target: &Expr,
@@ -1504,15 +1521,15 @@ impl<'a> Builder<'a> {
                 let in_file = matches!(self.place, Place::File);
                 if !in_file || self.f.nested > 0 || !self.outer.is_empty() {
                     let message = if matches!(self.place, Place::Test) {
-                        "константу создаём прямо в файле, а не в тесте"
+                        "a constant is created right in the file, not in a test"
                     } else {
-                        "константу создаём прямо в файле, а не внутри `def`, `if`, цикла, блока \
-                         или лямбды"
+                        "a constant is created right in the file, not inside a `def`, an `if`, a \
+                         loop, a block or a lambda"
                     };
                     self.cx.error(target.span, message);
                     return value;
                 }
-                // Если имя занял класс, об этом уже сказали.
+                // If a class took the name, that has already been reported.
                 let Some(Named::Const(id)) = self.cx.scopes[Scope::FILE].own(name) else {
                     return value;
                 };
@@ -1527,7 +1544,7 @@ impl<'a> Builder<'a> {
                 name,
                 ..
             } => return self.assign_name(object, name, target.span, op, value, span),
-            _ => unreachable!("другое слева не пропускает парсер"),
+            _ => unreachable!("the parser rejects anything else on the left"),
         };
         if let Some(problem) = self.assign_without_object(target, name) {
             self.cx.error(target.span, problem);
@@ -1539,22 +1556,23 @@ impl<'a> Builder<'a> {
                     return self.assign_field(&field, target.span, op, value, span);
                 }
                 (ExprKind::Name(_), Some(_)) if ty.is_some() => {
-                    self.check_name(name, target.span, "переменную");
+                    self.check_name(name, target.span, "the variable");
                 }
                 (ExprKind::Name(_), Some(parent)) => {
                     let parent = self.cx.classes[parent].title();
                     let message = format!(
-                        "`{name}` это поле {parent}, в наследнике его пишут через `self.{name}`"
+                        "`{name}` is a field of {parent}, in a subclass write it as `self.{name}`"
                     );
                     self.cx.error(target.span, message);
                     if op != Op::Assign {
                         return self.value(value);
                     }
                 }
-                // Поле своего класса здесь уже не пропустил парсер.
+                // The parser has already rejected a field of the same class here.
                 (_, Some(_)) if self.is_param(name) => {
                     let message = format!(
-                        "`{name}` здесь параметр, менять его нельзя. Поле пиши через `self.{name}`"
+                        "`{name}` is a parameter here, it cannot be changed. Write the field as \
+                         `self.{name}`"
                     );
                     self.cx.error(target.span, message);
                     return self.value(value);
@@ -1573,7 +1591,7 @@ impl<'a> Builder<'a> {
                     Some((level, *id, *cell, hint.clone()))
                 }
                 Some((_, LocalKind::Block { .. })) => {
-                    let message = format!("блок `{name}` заменить нельзя");
+                    let message = format!("block `{name}` cannot be replaced");
                     self.cx.error(target.span, message);
                     return self.value(value);
                 }
@@ -1583,7 +1601,7 @@ impl<'a> Builder<'a> {
         };
         if op == Op::Assign {
             let Some((level, var, cell, hint)) = known else {
-                // Новое имя видно только после присваивания.
+                // The new name is visible only after the assignment.
                 let hint = written;
                 self.assigned.push(name.clone());
                 let value = self.value_as(value, &hint);
@@ -1598,7 +1616,7 @@ impl<'a> Builder<'a> {
 
         let Some((level, var, cell, hint)) = known else {
             let message = self.file_var(name).unwrap_or_else(|| {
-                format!("переменной `{name}` ещё нет, сначала напиши `{name} = ...`")
+                format!("there is no variable `{name}` yet, first write `{name} = ...`")
             });
             self.cx.error(target.span, message);
             return self.value(value);
@@ -1622,7 +1640,8 @@ impl<'a> Builder<'a> {
         params.into_iter().any(|param| param.name == name)
     }
 
-    /// `items[i] = x`, `items[i] += x` и `items[i] ??= x`: массив и индекс вычисляем один раз.
+    /// `items[i] = x`, `items[i] += x` and `items[i] ??= x`: the array and the index are computed
+    /// once.
     fn assign_index(
         &mut self,
         array: &Expr,
@@ -1668,13 +1687,14 @@ impl<'a> Builder<'a> {
         write(self, new, Literal::Other)
     }
 
-    /// Новое значение для `+=` и других составных присваиваний.
+    /// The new value for `+=` and other compound assignments.
     fn combine(&mut self, op: Op, left: VarId, value: &Expr, span: Span) -> VarId {
         let literal = self.literal(value);
         let right = self.value(value);
         let op = compound(op);
         let left = if op == BinaryOp::Push {
-            // Свой `<<` меняет структуру. Прочитанную копию можно: результат запишем обратно.
+            // An own `<<` changes the struct. A copy that was read is fine: the result is written
+            // back.
             let copy = InstrKind::Copy(left);
             self.emit(InstrKind::Place(Box::new(copy)), span)
         } else {
@@ -1689,14 +1709,14 @@ impl<'a> Builder<'a> {
         self.emit(binary, span)
     }
 
-    // Выражения
+    // Expressions
 
     fn value(&mut self, expr: &Expr) -> VarId {
         self.value_as(expr, &Hint::default())
     }
 
-    /// Значение для места, тип которого написан: там целое число из кода станет дробным,
-    /// символ вариантом `enum`, а у лямбды проверим число параметров.
+    /// The value for a place with a written type: there an integer from the code becomes a float, a
+    /// symbol becomes an `enum` variant, and for a lambda the number of parameters is checked.
     fn value_as(&mut self, expr: &Expr, hint: &Hint) -> VarId {
         let span = expr.span;
         let kind = match &expr.kind {
@@ -1709,7 +1729,8 @@ impl<'a> Builder<'a> {
                 None => InstrKind::Symbol(name.as_str().into()),
             },
             ExprKind::Str(pieces) => self.string(pieces, span),
-            // Копия нужна, чтобы присваивание дальше в той же строке не изменило значение.
+            // The copy is needed so that an assignment later in the same line does not change the
+            // value.
             ExprKind::Local(name) => match self.local(name) {
                 Some((level, LocalKind::Var { id, cell, .. })) => {
                     let (id, cell) = (*id, *cell);
@@ -1717,8 +1738,8 @@ impl<'a> Builder<'a> {
                 }
                 Some((_, LocalKind::Block { .. })) => {
                     let message = format!(
-                        "блок нельзя сохранить, его можно только вызвать, `try {name}.call(...)`, \
-                         или передать дальше, `&{name}`"
+                        "a block cannot be saved, it can only be called, `try {name}.call(...)`, \
+                         or passed on, `&{name}`"
                     );
                     self.cx.error(span, message);
                     InstrKind::Nil
@@ -1730,7 +1751,7 @@ impl<'a> Builder<'a> {
             ExprKind::Unary { op, value } => match (op, &value.kind) {
                 (Op::Minus, ExprKind::Int(value)) => self.int(*value, true, hint, span),
                 (Op::Minus, ExprKind::Float(value)) => InstrKind::Float(-value),
-                // `-dbg(2)` то же, что `-2`.
+                // `-dbg(2)` is the same as `-2`.
                 (Op::Minus, _) if self.literal(expr) == Literal::Int => {
                     InstrKind::Unary(UnaryOp::Neg, self.value_as(value, hint))
                 }
@@ -1854,15 +1875,16 @@ impl<'a> Builder<'a> {
         self.emit(kind, span)
     }
 
-    /// Что значит `Shop` или `Shop::Item`. `None`, если такого нет или это другое выражение.
+    /// What `Shop` or `Shop::Item` means. `None` if there is no such name or it is another
+    /// expression.
     fn named(&self, expr: &Expr) -> Option<Named> {
         self.cx.find_path(self.scope, &path_names(expr)?).ok()
     }
 
-    /// Значение константы, а для класса, модуля и неизвестного имени ошибка.
+    /// The value of a constant, and for a class, a module or an unknown name an error.
     fn constant(&mut self, expr: &Expr) -> InstrKind {
         let Some(path) = path_names(expr) else {
-            let message = "перед `::` может быть только имя модуля или класса";
+            let message = "only the name of a module or a class can stand before `::`";
             self.cx.error(expr.span, message);
             return InstrKind::Nil;
         };
@@ -1872,7 +1894,9 @@ impl<'a> Builder<'a> {
             Ok(Named::Enum(id)) => self.cx.enums[id].not_a_value(),
             Ok(Named::Module(scope)) => {
                 let name = &self.cx.scopes[scope].name;
-                format!("`{name}` это модуль, а не значение. Функцию вызывают так: `{name}.имя`")
+                format!(
+                    "`{name}` is a module, not a value. Call a function like this: `{name}.name`"
+                )
             }
             Err(Missing::Error(message)) => message,
             Err(Missing::Told | Missing::Parent(_)) => return InstrKind::Nil,
@@ -1889,8 +1913,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// То, что стоит перед точкой, `[ ]` или `<<`. Структуру здесь не копируем: её могут
-    /// менять прямо на месте. Результат вызова и других выражений это уже копия.
+    /// What stands before a dot, `[ ]` or `<<`. A struct is not copied here: it may be changed
+    /// right in place. The result of a call and of other expressions is already a copy.
     fn place(&mut self, expr: &Expr) -> VarId {
         let span = expr.span;
         let read = match &expr.kind {
@@ -1928,7 +1952,7 @@ impl<'a> Builder<'a> {
                 return self.emit(member, span);
             }
             ExprKind::Chain(inner) => return self.chain(inner, Self::place, span),
-            // `try` ничего не меняет, поэтому структура остаётся на месте.
+            // `try` changes nothing, so the struct stays in place.
             ExprKind::Try(value) => {
                 self.may_raise();
                 return self.tried(|b| b.place(value));
@@ -1938,9 +1962,9 @@ impl<'a> Builder<'a> {
         self.emit(InstrKind::Place(Box::new(read)), span)
     }
 
-    /// Может ли `receiver.name` быть полем. Остальное проверяет обычный вызов.
+    /// Whether `receiver.name` may be a field. The rest is checked by a normal call.
     fn may_be_field(&self, receiver: &Expr, name: &str) -> bool {
-        // Результат `position!` это копия, как у вызова.
+        // The result of `position!` is a copy, as with a call.
         if split_bang(name).1 {
             return false;
         }
@@ -1966,7 +1990,7 @@ impl<'a> Builder<'a> {
     fn int(&mut self, value: u64, negative: bool, hint: &Hint, span: Span) -> InstrKind {
         let wide = i128::from(value);
         let Ok(value) = i64::try_from(if negative { -wide } else { wide }) else {
-            self.cx.error(span, "число не помещается в `Int`");
+            self.cx.error(span, "the number does not fit in `Int`");
             return InstrKind::Nil;
         };
         if matches!(hint, Hint::Float) {
@@ -1987,7 +2011,7 @@ impl<'a> Builder<'a> {
             StrPiece::Value(value) => self.value(value),
         });
         let mut parts: Vec<VarId> = parts.collect();
-        // В текст переводим, когда вычислены все вставки.
+        // Converted to text when all the inserted values are computed.
         for (part, piece) in parts.iter_mut().zip(pieces) {
             if matches!(piece, StrPiece::Value(_)) {
                 *part = self.emit(InstrKind::Text(*part), span);
@@ -2040,7 +2064,7 @@ impl<'a> Builder<'a> {
         self.emit(binary, span)
     }
 
-    /// `&&` и `||`: правую часть вычисляем, только если она нужна.
+    /// `&&` and `||`: the right part is computed only if it is needed.
     fn logic(&mut self, op: Op, left: &Expr, right: &Expr, span: Span) -> VarId {
         let result = self.var(None);
         let left_value = self.value(left);
@@ -2064,9 +2088,9 @@ impl<'a> Builder<'a> {
         result
     }
 
-    // Вызовы
+    // Calls
 
-    /// Любой вызов: функции, метода, лямбды, блока или `super`.
+    /// Any call: of a function, a method, a lambda, a block or `super`.
     fn any_call(&mut self, expr: &Expr) -> VarId {
         let span = expr.span;
         let value = match &expr.kind {
@@ -2087,7 +2111,7 @@ impl<'a> Builder<'a> {
                 args,
                 block,
             } => self.dot_call(receiver, *safe, name, args, block.as_ref(), span),
-            _ => unreachable!("здесь только вызовы"),
+            _ => unreachable!("only calls get here"),
         };
         self.check_outer_try(expr);
         value
@@ -2146,7 +2170,8 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Имя без скобок, которое не переменная: поле, метод или функция без аргументов или опечатка.
+    /// A name without parentheses that is not a variable: a field, a method or a function without
+    /// arguments, or a typo.
     fn bare_name(&mut self, written: &str, span: Span) -> VarId {
         let (name, bang) = split_bang(written);
         if bang && let Some(message) = self.bang_after_name(name) {
@@ -2171,25 +2196,25 @@ impl<'a> Builder<'a> {
         self.emit(kind, span)
     }
 
-    /// Ошибка о переменной файла в значении константы, когда запускают тесты.
+    /// The error about a file variable in the value of a constant when tests are run.
     fn file_var(&self, name: &str) -> Option<String> {
         self.file_vars.iter().any(|var| var == name).then(|| {
             let constant = name.to_uppercase();
             let place = if self.cx.in_console {
-                "консоли"
+                "the console"
             } else {
                 "`dzyga test`"
             };
             format!(
-                "`{name}` это переменная, а в {place} команды файла не выполняются. \
-                 Сделай её тоже константой: `{constant} = ...`"
+                "`{name}` is a variable, but commands of the file do not run in {place}. \
+                 Make it a constant too: `{constant} = ...`"
             )
         })
     }
 
     fn unknown_name(&mut self, name: &str, span: Span) -> InstrKind {
         let message = if self.assigned.iter().any(|new| new == name) {
-            format!("переменной `{name}` ещё нет, она появится после этого присваивания")
+            format!("there is no variable `{name}` yet, it will appear after this assignment")
         } else if let Some(message) = self.file_var(name) {
             message
         } else if let Some(message) = self.hidden(name) {
@@ -2197,7 +2222,7 @@ impl<'a> Builder<'a> {
         } else if let Some(hint) = ruby_hint(name) {
             hint
         } else {
-            format!("`{name}` не знаю: нет ни переменной, ни функции с таким именем")
+            format!("unknown name `{name}`: there is no variable or function called that")
         };
         self.cx.error(span, message);
         InstrKind::Nil
@@ -2206,7 +2231,7 @@ impl<'a> Builder<'a> {
     fn call(&mut self, written: &str, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
         let (name, bang) = split_bang(written);
         if written == "super!" {
-            let message = "у `super` не бывает `!`, пиши `super ?? panic(\"...\")`";
+            let message = "`super` cannot have `!`, write `super ?? panic(\"...\")`";
             self.cx.error(span, message);
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
@@ -2241,13 +2266,13 @@ impl<'a> Builder<'a> {
         if BUILTINS.contains(&name) {
             for arg in args {
                 if let Some(label) = &arg.name {
-                    let message = format!("у `{name}` нет параметра `{}`", label.name);
+                    let message = format!("`{name}` has no parameter `{}`", label.name);
                     self.cx.error(arg.value.span, message);
                 }
             }
         } else if self.own_field(name).is_some() {
             let message = if self.in_group() {
-                format!("`{name}` это `let`, аргументов и блока у него нет")
+                format!("`{name}` is a `let`, it takes no arguments and no block")
             } else {
                 no_field_args(name)
             };
@@ -2255,7 +2280,8 @@ impl<'a> Builder<'a> {
         } else if let Some(message) = self.hidden(name) {
             self.cx.error(span, message);
         } else {
-            let message = ruby_hint(name).unwrap_or_else(|| format!("функции `{name}` нет"));
+            let message =
+                ruby_hint(name).unwrap_or_else(|| format!("there is no function `{name}`"));
             self.cx.error(span, message);
         }
         if name == "loop" {
@@ -2273,14 +2299,14 @@ impl<'a> Builder<'a> {
         }
         if name == "panic" {
             let [value] = values[..] else {
-                let message = "у `panic` должен быть один аргумент: `panic \"текст\"`";
+                let message = "`panic` must have one argument: `panic \"text\"`";
                 self.cx.error(span, message);
                 return self.emit(InstrKind::Nil, span);
             };
             let text = self.emit(InstrKind::Text(value), span);
             return self.emit(InstrKind::Panic(text), span);
         }
-        // О другой ошибке в вызове уже сказали.
+        // Another error in the call has already been reported.
         let told = block.is_some() || args.iter().any(|arg| arg.name.is_some());
         let told = told || bang && name != "gets";
         if name == "exit" {
@@ -2288,15 +2314,15 @@ impl<'a> Builder<'a> {
         }
         if name == "gets" {
             for arg in args.iter().filter(|arg| arg.name.is_none()) {
-                self.cx.error(arg.value.span, "у `gets` нет аргументов");
+                self.cx.error(arg.value.span, "`gets` takes no arguments");
             }
             let line = self.emit(InstrKind::Gets, span);
             return self.banged(written, Bang::Optional, line, span);
         }
-        // Правильный вызов `dbg` уже забрал `value_as`.
+        // A correct `dbg` call has already been taken by `value_as`.
         if name == "dbg" {
             if !told {
-                let message = "у `dbg` должен быть один обычный аргумент: `dbg(x)`";
+                let message = "`dbg` must have one ordinary argument: `dbg(x)`";
                 self.cx.error(span, message);
             }
             return self.emit(InstrKind::Nil, span);
@@ -2313,7 +2339,7 @@ impl<'a> Builder<'a> {
         self.puts(*last, span)
     }
 
-    /// `exit` и `exit код`. `told` значит, что о другой ошибке в вызове уже сказали.
+    /// `exit` and `exit code`. `told` means that another error in the call has been reported.
     fn exit(&mut self, values: &[VarId], args: &[Arg], told: bool, span: Span) -> VarId {
         let code = match values {
             _ if args.iter().any(Arg::is_splat) => {
@@ -2324,7 +2350,7 @@ impl<'a> Builder<'a> {
             [code] => *code,
             _ => {
                 if !told {
-                    let message = "у `exit` один аргумент, это код выхода: `exit 1`";
+                    let message = "`exit` takes one argument, the exit code: `exit 1`";
                     self.cx.error(span, message);
                 }
                 return self.emit(InstrKind::Nil, span);
@@ -2339,26 +2365,28 @@ impl<'a> Builder<'a> {
     }
 
     fn loop_forever(&mut self, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
-        // Об именованном аргументе уже сказали.
+        // A named argument has already been reported.
         if let Some(arg) = args.iter().find(|arg| arg.name.is_none()) {
-            self.cx.error(arg.value.span, "у `loop` нет аргументов");
+            self.cx.error(arg.value.span, "`loop` takes no arguments");
         }
         match block {
             None => self.needs_block("loop", span),
             Some(BlockArg::Code(block)) if !block.params.is_empty() => {
-                self.cx.error(block.span, "у блока `loop` нет параметров");
+                self.cx
+                    .error(block.span, "the `loop` block has no parameters");
             }
             Some(BlockArg::Method(method)) => {
                 let MethodName { name, span } = &**method;
-                let message =
-                    format!("у блока `loop` нет параметров, `&:{name}` вызвать не у чего");
+                let message = format!(
+                    "the `loop` block has no parameters, there is nothing to call `&:{name}` on"
+                );
                 self.cx.error(*span, message);
             }
             Some(_) => {}
         }
         let source = block.and_then(|block| self.block_arg("loop", block, Some(0), None));
         if let (Some(block), Some(BlockSource::Value { .. })) = (block, &source) {
-            let message = "лямбда не может остановить `loop`, напиши блок: `loop { ... }`";
+            let message = "a lambda cannot stop `loop`, write a block: `loop { ... }`";
             self.cx.error(block.span(), message);
         }
         let call = InstrKind::Call {
@@ -2370,18 +2398,18 @@ impl<'a> Builder<'a> {
     }
 
     fn needs_block(&mut self, name: &str, span: Span) {
-        let message = format!("`{name}` нужен блок: `{{ ... }}` или `do ... end` после вызова");
+        let message = format!("`{name}` needs a block: `{{ ... }}` or `do ... end` after the call");
         self.cx.error(span, message);
     }
 
     fn no_block(&mut self, name: &str, block: &BlockArg) {
-        let message = format!("`{name}` блок не принимает");
+        let message = format!("`{name}` does not take a block");
         self.cx.error(block.span(), message);
-        // Вызова с этим блоком всё равно не будет.
+        // There will be no call with this block anyway.
         self.f.raising_block = None;
     }
 
-    /// `x.call(...)`, где `x` это блок, переменная с типом лямбды или любое другое значение.
+    /// `x.call(...)` where `x` is a block, a variable with a lambda type or any other value.
     fn call_value(&mut self, call: &CallValue, block: Option<&BlockArg>, span: Span) -> VarId {
         let CallValue {
             receiver,
@@ -2398,14 +2426,17 @@ impl<'a> Builder<'a> {
                     let (ty, in_lambda) = (ty.clone(), *in_lambda);
                     if in_lambda {
                         let message = format!(
-                            "`{name}.call` внутри лямбды нельзя: она может жить дольше блока"
+                            "`{name}.call` is not allowed inside a lambda: the lambda may outlive \
+                             the block"
                         );
                         self.cx.error(span, message);
                         return self.emit(InstrKind::Nil, span);
                     }
                     if safe || bang {
                         let message = if safe {
-                            format!("блок есть всегда, пиши через точку: `{name}.call(...)`")
+                            format!(
+                                "a block always exists, write it with a dot: `{name}.call(...)`"
+                            )
                         } else {
                             Bang::after_call(&format!("{name}.call(...)"))
                         };
@@ -2432,7 +2463,7 @@ impl<'a> Builder<'a> {
         }
         let receiver = self.before_dot(receiver, safe);
         let args_ready = match &ty {
-            Some(ty) => self.typed_args(&format!("лямбды `{owner}`"), owner, Some(ty), args, span),
+            Some(ty) => self.typed_args(&format!("lambda `{owner}`"), owner, Some(ty), args, span),
             None => args.iter().map(|arg| self.value(&arg.value)).collect(),
         };
         let block = self.method_block("call", block);
@@ -2446,7 +2477,8 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Аргументы `call`, когда о блоке или лямбде известен тип. Без типа проверяем только имена.
+    /// Arguments of `call` when the type of the block or lambda is known. Without a type only the
+    /// names are checked.
     fn typed_args(
         &mut self,
         what: &str,
@@ -2463,7 +2495,7 @@ impl<'a> Builder<'a> {
         let mut values = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             if arg.name.is_some() {
-                let message = format!("у `{name}.call` нет именованных аргументов");
+                let message = format!("`{name}.call` has no named arguments");
                 self.cx.error(arg.value.span, message);
             }
             let hint = ty.and_then(|ty| ty.params.get(i));
@@ -2473,13 +2505,13 @@ impl<'a> Builder<'a> {
             && ty.params.len() != args.len()
         {
             let (need, given) = (ty.params.len(), args.len());
-            let message = format!("у {what} параметров {need}, а аргументов здесь {given}");
+            let message = format!("{what} expects arguments: {need}, got: {given}");
             self.cx.error(span, message);
         }
         values
     }
 
-    /// Вызов блока или лямбды. Если в типе результат `nil`, другого не будет.
+    /// A call of a block or a lambda. If the result in the type is `nil`, there will be no other.
     fn emit_call(&mut self, call: InstrKind, ty: Option<&FunctionType>, span: Span) -> VarId {
         let result = self.emit(call, span);
         if ty.is_some_and(|ty| ty.nil) {
@@ -2499,10 +2531,10 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         if self.f.tries == 0 {
-            let message = format!("перед `{name}.call` нужен `try`: `try {name}.call(...)`");
+            let message = format!("`try` is needed before `{name}.call`: `try {name}.call(...)`");
             self.cx.error(span, message);
         }
-        let what = format!("блока `{name}`");
+        let what = format!("block `{name}`");
         let values = self.typed_args(&what, name, ty.as_deref(), args, span);
         if let Some(block) = block {
             self.method_block("call", Some(block));
@@ -2520,13 +2552,13 @@ impl<'a> Builder<'a> {
         self.emit_call(call, ty.as_deref(), span)
     }
 
-    /// Блок для метода: сколько у него должно быть параметров, видно только при запуске.
+    /// A block for a method: how many parameters it must have is seen only at run time.
     fn method_block(&mut self, name: &str, block: Option<&BlockArg>) -> Option<BlockSource> {
         self.block_arg(name, block?, None, None)
     }
 
-    /// Блок после вызова `name` или значение после `&`. `None`, если передать его нельзя.
-    /// `need` это сколько параметров нужно, если это известно. По нему проверяем `&block`.
+    /// The block after the call to `name` or the value after `&`. `None` if it cannot be passed.
+    /// `need` is how many parameters are needed, if that is known. `&block` is checked by it.
     fn block_arg(
         &mut self,
         name: &str,
@@ -2549,8 +2581,9 @@ impl<'a> Builder<'a> {
         if let ExprKind::Local(own) = &value.kind {
             match self.local(own) {
                 Some((_, LocalKind::Block { in_lambda, .. })) if *in_lambda => {
-                    let message =
-                        format!("`&{own}` внутри лямбды нельзя: она может жить дольше блока");
+                    let message = format!(
+                        "`&{own}` is not allowed inside a lambda: the lambda may outlive the block"
+                    );
                     self.cx.error(span, message);
                     return None;
                 }
@@ -2561,8 +2594,8 @@ impl<'a> Builder<'a> {
                         && need != given
                     {
                         let message = format!(
-                            "у блока `{own}` параметров {given}, а у блока для `{name}` \
-                             должно быть {need}"
+                            "block `{own}` has parameters: {given}, but the block for `{name}` \
+                             must have: {need}"
                         );
                         self.cx.error(span, message);
                     }
@@ -2580,7 +2613,7 @@ impl<'a> Builder<'a> {
             discard = field.hint.lambda().is_some_and(|ty| ty.nil);
         }
         let value = if let ExprKind::Lambda(lambda) = &value.kind {
-            // Число параметров проверяет `passed_block`, здесь нужен только результат.
+            // `passed_block` checks the number of parameters, only the result is needed here.
             let ty = result.map(|result| FunctionType {
                 params: Vec::new(),
                 result: result.clone(),
@@ -2594,26 +2627,26 @@ impl<'a> Builder<'a> {
         Some(BlockSource::Value { value, discard })
     }
 
-    /// Лямбда написана там, где её тип известен: число параметров должно совпасть.
+    /// A lambda written where its type is known: the number of parameters must match.
     fn check_lambda_params(&mut self, lambda: &Lambda, ty: &FunctionType, span: Span) {
         let (need, given) = (ty.params.len(), lambda.params.len());
         if need != given {
             let message = format!(
-                "по типу у лямбды должно быть параметров {need}, а здесь {given}. \
-                 Ненужный параметр пиши как `_`"
+                "by its type the lambda must have parameters: {need}, got: {given}. \
+                 Write an unneeded parameter as `_`"
             );
             self.cx.error(span, message);
         }
     }
 
-    /// Лямбда это отдельная функция IR. То, что она видит снаружи, лежит в ячейках.
+    /// A lambda is a separate IR function. What it sees outside lies in cells.
     fn lambda(&mut self, lambda: &Lambda, ty: Option<&FunctionType>, span: Span) -> InstrKind {
         let index = self.cx.blocks.len();
         self.cx.blocks.push(None);
         let in_lambdas = self.cx.for_cells(&lambda.body, self.class);
         let mut code = Code::new(self.cx.first_block + index, in_lambdas);
 
-        // Ячейки берём здесь, внутри лямбды они станут первыми переменными.
+        // The cells are taken here, inside the lambda they become the first variables.
         let mut cells = Vec::new();
         let own = self.class.map(|id| self.cx.classes[id].clone());
         let is_own = |name: &str| own.as_ref().is_some_and(|class| class.has(name));
@@ -2629,7 +2662,7 @@ impl<'a> Builder<'a> {
             let kind = match kind {
                 LocalKind::Var { id, hint, .. } => {
                     let (id, hint) = (*id, hint.clone());
-                    // Лямбда живёт дольше метода, а структура может исчезнуть или измениться.
+                    // A lambda outlives the method, and the struct may disappear or change.
                     cells.push(if name == SELF && self.in_struct() {
                         let object = self.object(span);
                         let copy = self.emit(InstrKind::Snapshot(object), span);
@@ -2662,7 +2695,7 @@ impl<'a> Builder<'a> {
         let params = &lambda.params;
         for param in params {
             let (start, end) = (param.span.start, param.span.start + param.name.len());
-            self.check_name(&param.name, Span { start, end }, "параметр лямбды");
+            self.check_name(&param.name, Span { start, end }, "the lambda parameter");
         }
         let typed = self.typed(params.iter());
         let wanted = typed.iter().enumerate();
@@ -2688,8 +2721,8 @@ impl<'a> Builder<'a> {
         InstrKind::Lambda { func, cells }
     }
 
-    /// `&:name` это блок `{ |x| x.name }`. Параметр называется `&:name`: такой переменной в
-    /// программе быть не может.
+    /// `&:name` is the block `{ |x| x.name }`. The parameter is called `&:name`: a program cannot
+    /// have such a variable.
     fn method_name(&mut self, method: &MethodName, result: Hint) -> FuncId {
         let MethodName { name, span } = method;
         let span = *span;
@@ -2716,9 +2749,9 @@ impl<'a> Builder<'a> {
         self.code_block(&block, result)
     }
 
-    /// Тело блока языка это отдельная функция IR.
+    /// The body of a language block is a separate IR function.
     fn code_block(&mut self, block: &CodeBlock, result: Hint) -> FuncId {
-        // Место занимаем сразу: внутри могут быть другие блоки.
+        // The place is taken at once: there may be other blocks inside.
         let index = self.cx.blocks.len();
         self.cx.blocks.push(None);
         let names = self.f.in_lambdas.clone();
@@ -2726,8 +2759,9 @@ impl<'a> Builder<'a> {
         code.result = result.clone();
         self.outer.push(std::mem::replace(&mut self.f, code));
 
-        self.check_slots(&block.params, "параметр блока");
-        // У группы параметр скрытый: он называется, как она написана, таких имён не бывает.
+        self.check_slots(&block.params, "the block parameter");
+        // The parameter of a group is hidden: it is called as the group is written, there are no
+        // such names.
         let names: Vec<String> = block.params.iter().map(slot_text).collect();
         let params = names.iter().map(String::as_str);
         self.params(params.map(|name| (name, Hint::default(), block.span)));
@@ -2739,7 +2773,10 @@ impl<'a> Builder<'a> {
         let value = self.tail(&block.body, &result, block.span);
         self.end(End::Return(value));
 
-        let outer = self.outer.pop().expect("блок написан внутри функции");
+        let outer = self
+            .outer
+            .pop()
+            .expect("a block is written inside a function");
         let code = std::mem::replace(&mut self.f, outer);
         let id = code.id;
         self.f.raising_block = code.raises.then_some(block.span);
@@ -2765,14 +2802,14 @@ impl<'a> Builder<'a> {
             let value = self.call_function(&full_name, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);
         }
-        let message = format!("в модуле `{}` нет функции `{name}`", module.name);
+        let message = format!("module `{}` has no function `{name}`", module.name);
         self.cx.error(span, message);
         self.check_rest(name, args, block);
         self.emit(InstrKind::Nil, span)
     }
 
-    /// `object` есть у метода: это его `self`. `written` это имя для ошибок, как в вызове
-    /// вместе с `!`.
+    /// A method has `object`: it is its `self`. `written` is the name for errors, as in the call,
+    /// together with `!`.
     fn call_function(
         &mut self,
         written: &str,
@@ -2810,10 +2847,10 @@ impl<'a> Builder<'a> {
                         args: ready.clone(),
                         block: None,
                     };
-                    // Это уже сам вызов: в `find!` такого аргумента не видно.
+                    // This is already the call itself: inside `find!` such an argument is not seen.
                     self.guarded(bang, |b| b.emit(call, span))
                 }
-                // Об этом уже сказали.
+                // This has already been reported.
                 (None, None) => self.emit(InstrKind::Nil, span),
             };
             ready.push(value);
@@ -2826,8 +2863,9 @@ impl<'a> Builder<'a> {
         self.guarded(bang, |b| b.emit(call, span))
     }
 
-    /// Проверяет аргументы и раздаёт их по параметрам. После `*items` место обычного аргумента
-    /// неизвестно, поэтому `params` здесь заполнены не все, а остальное проверит сам вызов.
+    /// Checks the arguments and matches them to parameters. After `*items` the place of an ordinary
+    /// argument is unknown, so not all `params` are filled here, and the call itself checks the
+    /// rest.
     fn arguments(&mut self, name: &str, signature: &Signature, args: &[Arg], span: Span) -> Given {
         let params = &signature.params;
         let rest = params.iter().position(|param| param.rest);
@@ -2856,7 +2894,7 @@ impl<'a> Builder<'a> {
                     .unwrap_or(params.len()),
             };
             let to_rest = rest == Some(index);
-            // Сколько бы ни было элементов в `*items`, левее этого места аргумент не окажется.
+            // However many elements `*items` has, the argument will not land left of this place.
             let known = !after_splat || arg.name.is_some() || to_rest;
             let hint = params.get(index).filter(|_| known);
             let hint = hint.map(|param| param.hint.clone());
@@ -2872,20 +2910,23 @@ impl<'a> Builder<'a> {
                     place = label.span();
                     rest_by_name(&label.name)
                 }
-                // Обычный аргумент занимает хотя бы этот параметр, с `*items` или без.
+                // An ordinary argument takes at least this parameter, with `*items` or without.
                 (Some(slot @ None), _) => {
                     *slot = Some(value);
                     continue;
                 }
-                (Some(_), _) => format!("аргумент `{}` уже есть", params[index].name),
+                (Some(_), _) => format!("argument `{}` is given twice", params[index].name),
                 (None, Some(label)) => {
                     if spread {
                         place = label.span();
                     }
-                    format!("у `{name}` нет параметра `{}`", label.name)
+                    format!("`{name}` has no parameter `{}`", label.name)
                 }
                 (None, None) => {
-                    format!("лишний аргумент: у `{name}` параметров {}", params.len())
+                    format!(
+                        "extra argument: `{name}` expects arguments: {}",
+                        params.len()
+                    )
                 }
             };
             self.cx.error(place, problem);
@@ -2893,7 +2934,7 @@ impl<'a> Builder<'a> {
 
         for (i, (param, value)) in params.iter().zip(&given.params).enumerate() {
             let named = rest.is_some_and(|rest| i > rest);
-            // Остальные может заполнить `*items`.
+            // `*items` may fill the others.
             let checked = named || !spread;
             if checked && !param.rest && value.is_none() && param.default.is_none() {
                 let message = missing_argument(&format!("`{name}`"), &param.name, named);
@@ -2922,8 +2963,8 @@ impl<'a> Builder<'a> {
         {
             let (need, given) = (ty.params.len(), block.params.len());
             let message = format!(
-                "у блока для `{name}` должно быть параметров {need}, а здесь {given}. \
-                 Ненужный параметр пиши как `_`"
+                "the block for `{name}` must have parameters: {need}, got: {given}. \
+                 Write an unneeded parameter as `_`"
             );
             self.cx.error(block.span, message);
         }
@@ -2932,12 +2973,12 @@ impl<'a> Builder<'a> {
         {
             let need = ty.params.len();
             let message = format!(
-                "у блока для `{name}` должно быть параметров {need}, а у `&:{}` он один",
+                "the block for `{name}` must have parameters: {need}, but `&:{}` has only one",
                 method.name
             );
             self.cx.error(method.span, message);
         }
-        // Лямбду из переменной проверим при запуске, а эта написана прямо здесь.
+        // A lambda from a variable is checked at run time, but this one is written right here.
         if let (Some(ty), BlockArg::Value { value, .. }) = (ty, block)
             && let ExprKind::Lambda(lambda) = &value.kind
         {
@@ -2952,13 +2993,13 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// Аргументы вызова.
+/// Arguments of a call.
 struct Given {
-    /// По порядку параметров, у `*parts` здесь всегда пусто.
+    /// In the order of parameters, `*parts` is always empty here.
     params: Vec<Option<VarId>>,
-    /// Элементы `*parts`.
+    /// Elements of `*parts`.
     rest: Vec<VarId>,
-    /// Все, как написаны в вызове.
+    /// All of them, as written in the call.
     written: Vec<VarId>,
 }
 
@@ -2972,18 +3013,18 @@ struct CallValue<'a> {
     args: &'a [Arg],
 }
 
-/// Под этими именами параметры метода видит `super` без скобок. Настоящее имя может занять
-/// переменная `for`, а `_` бывает несколько раз.
+/// `super` without parentheses sees the parameters of a method under these names. The real name may
+/// be taken by a `for` variable, and `_` may repeat.
 fn super_params(def: &Def) -> Vec<String> {
     let names = def.params.iter().enumerate();
     names.map(|(i, _)| format!("{SUPER}.{i}")).collect()
 }
 
 fn no_field_args(name: &str) -> String {
-    format!("`{name}` это поле, аргументов и блока у него нет")
+    format!("`{name}` is a field, it takes no arguments and no block")
 }
 
-/// Как место написано в коде. Сложные части не повторяем.
+/// How the place is written in the code. Complex parts are not repeated.
 fn path(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Local(name) | ExprKind::Name(name) | ExprKind::Const(name) => name.clone(),
@@ -3005,7 +3046,7 @@ fn path(expr: &Expr) -> String {
     }
 }
 
-/// Операция из `+=` и других составных присваиваний.
+/// The operation from `+=` and other compound assignments.
 fn compound(op: Op) -> BinaryOp {
     match op {
         Op::PlusAssign => BinaryOp::Add,
@@ -3018,11 +3059,11 @@ fn compound(op: Op) -> BinaryOp {
         Op::CaretAssign => BinaryOp::BitXor,
         Op::ShlAssign => BinaryOp::Push,
         Op::ShrAssign => BinaryOp::Shr,
-        _ => unreachable!("других присваиваний нет"),
+        _ => unreachable!("there are no other assignments"),
     }
 }
 
-/// Что сделает `!` у значения с таким типом.
+/// What `!` will do with a value of this type.
 fn bang(ty: Option<&Type>) -> Bang {
     match ty.map(|ty| &ty.kind) {
         Some(TypeKind::Optional(_)) => Bang::Optional,
@@ -3030,7 +3071,7 @@ fn bang(ty: Option<&Type>) -> Bang {
     }
 }
 
-/// Объявление это или команда. Константа тоже объявление.
+/// Whether it is a declaration or a command. A constant is a declaration too.
 fn is_declaration(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Def(_)
@@ -3044,7 +3085,7 @@ fn is_declaration(expr: &Expr) -> bool {
     }
 }
 
-/// Место последней команды.
+/// The place of the last command.
 fn end_of(body: &[Expr]) -> Span {
     body.last()
         .map_or(Span { start: 0, end: 0 }, |last| last.span)

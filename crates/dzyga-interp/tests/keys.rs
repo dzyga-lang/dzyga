@@ -1,4 +1,4 @@
-//! Правила ключей: одни и те же у `Hash` и `Set`.
+//! The rules of keys: the same for `Hash` and `Set`.
 
 mod common;
 
@@ -16,10 +16,10 @@ const PAYMENT: &str = "enum Payment
 end
 ";
 
-/// Свой `==` и `hash` по `id` и `city`.
+/// Own `==` and `hash` by `id` and `city`.
 const USER: &str = "class User
   writable id : Int
-  city : String = \"Киев\"
+  city : String = \"Kyiv\"
   def ==(other : User) : Bool
     id == other.id && city == other.city
   end
@@ -33,10 +33,10 @@ c = User.new(id: 2)
 ";
 
 fn not_a_key(ty: &str) -> String {
-    format!("у `{ty}` нет `hash`, ключом `Hash` и значением `Set` он быть не может")
+    format!("`{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`")
 }
 
-// Что может быть ключом
+// What can be a key
 
 #[test]
 fn different_keys() {
@@ -66,7 +66,7 @@ fn array_as_a_key() {
         ("ages.key?([1])", "ages.key?([1])"),
         ("ages.delete([1])", "ages.delete([1])"),
         ("Set[1] << [1]", "Set[1] << [1]"),
-        // Пустая коллекция тоже не принимает.
+        // An empty collection does not accept it either.
         ("puts({}[[1]])", "{}[[1]]"),
     ] {
         check_panic(&format!("{ages}{code}"), place, &not_a_key("Array"));
@@ -79,7 +79,7 @@ fn other_types_as_a_key() {
     for (code, ty) in [
         ("Set[{}]", "Hash"),
         ("Set[Set[1]]", "Set"),
-        ("Set[double]", "лямбда"),
+        ("Set[double]", "lambda"),
         ("{(1, Set[1]) => 1}", "Set"),
     ] {
         check_panic(&format!("{double}x = {code}"), code, &not_a_key(ty));
@@ -102,7 +102,7 @@ fn array_in_an_object() {
 puts Set[user].include?(user)",
         "true\n",
     );
-    // У структуры со своим `hash` тоже можно.
+    // A struct with its own `hash` works too.
     check(
         "struct Card
   id : Int
@@ -125,11 +125,11 @@ fn hash_of_a_collection() {
     check_panic(
         "puts 5.hash!",
         "5.hash!",
-        "`!` после `hash` ничего не меняет: тип там не `T?`. Пиши `hash`",
+        "`!` after `hash` changes nothing: the type there is not `T?`. Write `hash`",
     );
 }
 
-// Какие ключи одинаковые
+// Which keys are the same
 
 #[test]
 fn int_and_float() {
@@ -143,15 +143,16 @@ puts Set[9007199254740993, 9007199254740992].size",
 #[test]
 fn equal_structs() {
     check(
-        &format!("{POINT}puts({{Point.new(x: 1, y: 2) => \"дом\"}}[Point.new(x: 1, y: 2)])"),
-        "дом\n",
+        &format!("{POINT}puts({{Point.new(x: 1, y: 2) => \"house\"}}[Point.new(x: 1, y: 2)])"),
+        "house\n",
     );
 }
 
 #[test]
 fn objects_without_own_equality() {
     check(
-        "class User\n  name : String\nend\na = User.new(name: \"Аня\")\nb = User.new(name: \"Аня\")
+        "class User\n  name : String\nend\na = User.new(name: \"Anya\")
+b = User.new(name: \"Anya\")
 puts Set[a].include?(a), Set[a].include?(b), Set[a, b, a].size",
         "true\nfalse\n2\n",
     );
@@ -170,19 +171,19 @@ puts Set[:pending].include?(Payment.pending)"
     );
 }
 
-// Ключ другого типа
+// A key of another type
 
 #[test]
 fn search_with_another_type() {
-    let message = "ключ не подходит: в `Hash` лежит `String`, а здесь `Int`";
+    let message = "the key does not fit: `Hash` has `String`, found `Int`";
     for code in ["ages[5]", "ages.key?(5)", "ages.delete(5)"] {
         check_panic(
-            &format!("ages = {{\"Аня\" => 30}}\nputs {code}"),
+            &format!("ages = {{\"Anya\" => 30}}\nputs {code}"),
             code,
             message,
         );
     }
-    check_panic("ages = {\"Аня\" => 30}\nages[5] = 1", "ages[5]", message);
+    check_panic("ages = {\"Anya\" => 30}\nages[5] = 1", "ages[5]", message);
 }
 
 #[test]
@@ -190,30 +191,30 @@ fn creation_with_another_type() {
     check_panic(
         "x = Set[1, \"a\"]",
         "Set[1, \"a\"]",
-        "ключ не подходит: в `Set` лежит `Int`, а здесь `String`",
+        "the key does not fit: `Set` has `Int`, found `String`",
     );
     check_panic(
         "x = {\"a\" => 1, 2 => 3}",
         "{\"a\" => 1, 2 => 3}",
-        "ключ не подходит: в `Hash` лежит `String`, а здесь `Int`",
+        "the key does not fit: `Hash` has `String`, found `Int`",
     );
-    // Первый ключ это `nil`, поэтому сверяем со вторым.
+    // The first key is `nil`, so we compare with the second one.
     check_panic(
         "s = Set[nil, 1]\ns << \"a\"",
         "s << \"a\"",
-        "ключ не подходит: в `Set` лежит `Int`, а здесь `String`",
+        "the key does not fit: `Set` has `Int`, found `String`",
     );
     check_panic(
         &format!("{PAYMENT}x = Set[Payment.pending, :other]"),
         "Set[Payment.pending, :other]",
-        "в `enum Payment` нет варианта `other`",
+        "`enum Payment` has no variant `other`",
     );
 }
 
 #[test]
 fn nil_among_keys() {
     check(
-        "puts Set[\"a\", nil].include?(nil)\nages = {\"Аня\" => 30}\nputs ages[nil] == nil
+        "puts Set[\"a\", nil].include?(nil)\nages = {\"Anya\" => 30}\nputs ages[nil] == nil
 s = Set[nil, 1]\ns.delete(1)\ns << \"a\"\nputs s",
         "true\ntrue\nSet[nil, \"a\"]\n",
     );
@@ -221,21 +222,21 @@ s = Set[nil, 1]\ns.delete(1)\ns << \"a\"\nputs s",
 
 #[test]
 fn tuple_of_another_type() {
-    let points = "points = {(0, 1) => \"дом\"}\n";
+    let points = "points = {(0, 1) => \"house\"}\n";
     check_panic(
         &format!("{points}puts points[(\"a\", 1)]"),
         "points[(\"a\", 1)]",
-        "ключ не подходит: в `Hash` в части кортежа лежит `Int`, а здесь `String`",
+        "the key does not fit: `Hash` has `Int` in a tuple part, found `String`",
     );
     check_panic(
         &format!("{points}puts points[(0, 1, 2)]"),
         "points[(0, 1, 2)]",
-        "ключ не подходит: в `Hash` кортежи, в которых частей 2, а здесь 3",
+        "the key does not fit: tuples in `Hash` have parts: 2, this one has: 3",
     );
     check_panic(
         &format!("{points}puts points[5]"),
         "points[5]",
-        "ключ не подходит: в `Hash` лежит `кортеж`, а здесь `Int`",
+        "the key does not fit: `Hash` has `tuple`, found `Int`",
     );
     check(&format!("{points}puts points[(nil, 1)] == nil"), "true\n");
 }
@@ -249,7 +250,7 @@ h = {\"a\" => 1}\nh.delete(\"a\")\nh[5] = 1\nputs h",
     );
 }
 
-// Свои `hash` и `==`
+// Own `hash` and `==`
 
 #[test]
 fn own_hash_by_several_fields() {
@@ -286,7 +287,7 @@ fn own_hash_is_not_int() {
     check_panic(
         "class A\n  def hash : Int\n    \"a\"\n  end\nend\nx = Set[A.new]",
         "Set[A.new]",
-        "`hash` класса `A` вернул `String`, а нужен `Int`",
+        "`hash` of class `A` returned `String`, expected `Int`",
     );
 }
 
@@ -353,7 +354,7 @@ dog = Dog.new\nputs Set[dog].include?(dog)",
 
 #[test]
 fn incomparable_keys_with_the_same_hash_are_different() {
-    // `nil` в первом ключе пропускает другой тип, а `hash` у обоих 1.
+    // `nil` in the first key lets another type through, and `hash` of both is 1.
     check(
         "class A
   def ==(other : A) : Bool
@@ -376,13 +377,13 @@ puts Set[(nil, 1), (A.new, 1), (B.new, 1), (A.new, 1)].size",
     );
 }
 
-// Ключ изменили после записи
+// A key was changed after the write
 
 #[test]
 fn changed_struct() {
     check(
-        &format!("{POINT}p = Point.new(x: 1, y: 2)\nh = {{p => \"дом\"}}\np.x = 9\nputs h"),
-        "{Point(x: 1, y: 2) => \"дом\"}\n",
+        &format!("{POINT}p = Point.new(x: 1, y: 2)\nh = {{p => \"house\"}}\np.x = 9\nputs h"),
+        "{Point(x: 1, y: 2) => \"house\"}\n",
     );
 }
 
@@ -405,13 +406,13 @@ fn changed_object() {
             "{USER}h = {{a => 1}}\na.id = 2\nputs h.size, h.keys.size, h.key?(a)
 for user, _ in h\n  puts user.id\nend\nputs h"
         ),
-        "1\n1\nfalse\n2\n{User(id: 2, city: \"Киев\") => 1}\n",
+        "1\n1\nfalse\n2\n{User(id: 2, city: \"Kyiv\") => 1}\n",
     );
 }
 
-// Код программы во время поиска
+// Code of the program during a lookup
 
-/// Объект, у которого `==` или `hash` выполняет ещё и `code`. Таблица лежит в `box.h`.
+/// An object whose `==` or `hash` also runs `code`. The table is in `box.h`.
 fn busy(equal: &str, hash: &str) -> String {
     format!(
         "class Box
@@ -437,19 +438,19 @@ box.h = {{one => 1}}
     )
 }
 
-const FIND: &str = "а в нём сейчас ищут ключ";
+const FIND: &str = "but a key is being looked up in it";
 
 #[test]
 fn removal_during_a_search() {
     let equal = "if id != 9\n      box.h.delete(Key.new(id: 9, box: box))\n    end";
     let source = busy(equal, "");
-    // Ключа 9 нет, размер не меняется, всё работает.
+    // There is no key 9, the size does not change, everything works.
     check(&format!("{source}puts box.h.key?(one)"), "true\n");
     let equal = "return id == other.id if id == 1\n    box.h.delete(Key.new(id: 1, box: box))";
     check_panic(
         &format!("{}puts box.h.key?(two)", busy(equal, "")),
         "box.h.delete(Key.new(id: 1, box: box))",
-        &format!("`delete` меняет размер `Hash`, {FIND}"),
+        &format!("`delete` changes the size of `Hash`, {FIND}"),
     );
 }
 
@@ -459,13 +460,13 @@ fn new_key_during_a_search() {
     check_panic(
         &format!("{}puts box.h.key?(two)", busy(equal, "")),
         "box.h[Key.new(id: 3, box: box)]",
-        &format!("новый ключ меняет размер `Hash`, {FIND}"),
+        &format!("a new key changes the size of `Hash`, {FIND}"),
     );
     let hash = "if id == 2\n      box.h[Key.new(id: 3, box: box)] = 1\n    end";
     check_panic(
         &format!("{}puts box.h.key?(two)", busy("", hash)),
         "box.h[Key.new(id: 3, box: box)]",
-        &format!("новый ключ меняет размер `Hash`, {FIND}"),
+        &format!("a new key changes the size of `Hash`, {FIND}"),
     );
 }
 
@@ -485,7 +486,7 @@ fn reading_and_replacing_during_a_search() {
 
 #[test]
 fn walk_during_a_search_moves_entries() {
-    // Обход внутри `==` сжимает таблицу, найденная запись при этом меняет место.
+    // The iteration inside `==` compacts the table, and the found entry moves.
     let equal = "box.h.each { |_, _| break }";
     let source = busy(equal, "");
     check(
@@ -502,11 +503,11 @@ box.h[Key.new(id: 8, box: box)] = 80\nputs box.h.values"
 
 #[test]
 fn panic_in_own_code() {
-    let source = busy("panic \"стоп\"", "");
+    let source = busy("panic \"stop\"", "");
     check_panic(
         &format!("{source}puts box.h[two]"),
-        "panic \"стоп\"",
-        "стоп",
+        "panic \"stop\"",
+        "stop",
     );
 }
 
@@ -514,7 +515,7 @@ fn panic_in_own_code() {
 fn recursion_in_own_hash() {
     let source = "class A\n  def hash : Int\n    Set[self].size\n  end\nend\nx = Set[A.new]";
     let (_, panic) = execute(source);
-    let message = "panic: слишком глубокая рекурсия".to_string();
+    let message = "panic: recursion is too deep".to_string();
     assert_eq!(panic, Some(("Set[self]", message)));
 }
 
@@ -525,7 +526,7 @@ fn own_equality_does_not_return_bool() {
     check_panic(
         source,
         "Set[A.new, A.new]",
-        "`==` класса `A` вернул `Int`, а нужен `Bool`",
+        "`==` of class `A` returned `Int`, expected `Bool`",
     );
 }
 
@@ -533,14 +534,11 @@ fn own_equality_does_not_return_bool() {
 fn range_as_a_key() {
     check("puts Set[1..3, 1..3, 1...3].size", "2\n");
     check("puts (1..3).hash == (1..3).hash", "true\n");
-    check(
-        "puts({1..3 => \"мало\", (4..) => \"много\"}[4..])",
-        "много\n",
-    );
+    check("puts({1..3 => \"few\", (4..) => \"many\"}[4..])", "many\n");
     check("puts Set[(1..3, 1)].include?((1..3, 1))", "true\n");
     check_panic(
         "Set[1..3].include?(2)",
         "Set[1..3].include?(2)",
-        "ключ не подходит: в `Set` лежит `Range`, а здесь `Int`",
+        "the key does not fit: `Set` has `Range`, found `Int`",
     );
 }

@@ -1,16 +1,17 @@
-//! Ввод программы: строки для `gets` и для консоли.
+//! The input of the program: lines for `gets` and for the console.
 
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 
 use crate::ops::Outcome;
 use crate::value::Value;
 
-const NOT_TEXT: &str = "строка ввода не в UTF-8";
+const NOT_TEXT: &str = "the input line is not UTF-8 text";
 
-/// Ввод, который читают строками.
+/// Input that is read line by line.
 pub struct Input<'a> {
     from: BufReader<&'a mut dyn Read>,
-    /// Ввод закончился. Терминал после этого может дать ещё строки, но `gets` их не читает.
+    /// The input has ended. A terminal can give more lines after that, but `gets` does not read
+    /// them.
     ended: bool,
 }
 
@@ -22,22 +23,21 @@ impl<'a> Input<'a> {
         }
     }
 
-    /// Читать дальше, даже если ввод закончился: Ctrl+D в терминале заканчивает только одно
-    /// чтение.
+    /// Keep reading even if the input has ended: Ctrl+D in a terminal ends only one
+    /// read.
     pub fn reopen(&mut self) {
         self.ended = false;
     }
 
-    /// Может ли следующий `gets` ждать: целой строки ещё нет.
+    /// Whether the next `gets` may wait: there is no whole line yet.
     pub fn may_wait(&self) -> bool {
         !self.ended && !self.from.buffer().contains(&b'\n')
     }
 
-    /// Следующая строка без переноса в конце или `nil`. Ошибка это текст для `panic`.
+    /// The next line without the line break at the end, or `nil`. The error is a text for `panic`.
     pub fn line(&mut self) -> Outcome {
         let line = self.bytes();
-        let line =
-            line.map_err(|error| format!("не получилось прочитать ввод: {}", reason(&error)))?;
+        let line = line.map_err(|error| format!("could not read the input: {}", reason(&error)))?;
         let Some(line) = line else {
             return Ok(Value::Nil);
         };
@@ -47,14 +47,14 @@ impl<'a> Input<'a> {
         }
     }
 
-    /// Следующая строка кода для консоли. `None`, если ввод закончился. Второй `Err` это строка,
-    /// которую прочитать получилось, а понять нет.
+    /// The next line of code for the console. `None` if the input has ended. The second `Err` is a
+    /// line that was read but could not be understood.
     pub fn code(&mut self) -> Result<Option<Result<String, &'static str>>, String> {
         let line = self.bytes().map_err(|error| reason(&error))?;
         Ok(line.map(|line| String::from_utf8(line).map_err(|_| NOT_TEXT)))
     }
 
-    /// Следующая строка без переноса в конце.
+    /// The next line without the line break at the end.
     fn bytes(&mut self) -> io::Result<Option<Vec<u8>>> {
         if self.ended {
             return Ok(None);
@@ -75,7 +75,7 @@ impl<'a> Input<'a> {
 
 fn reason(error: &io::Error) -> String {
     match error.kind() {
-        ErrorKind::IsADirectory => "это папка".into(),
+        ErrorKind::IsADirectory => "it is a directory".into(),
         _ => error.to_string(),
     }
 }

@@ -1,23 +1,24 @@
-//! Какие имена встречаются внутри лямбд. Узнаём заранее: переменной с таким именем
-//! нужна ячейка с самого начала.
+//! Which names occur inside lambdas. We find out in advance: a variable with such a name needs a
+//! cell from the very start.
 
 use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Slot, StrPiece};
 
 use crate::lower::split_bang;
 
-/// Под этим именем `self` лежит среди переменных метода.
+/// `self` lies among the variables of a method under this name.
 pub const SELF: &str = "self";
-/// Вместо этого имени лямбда берёт все параметры метода: `super` без скобок передаёт их
-/// родителю.
+/// Instead of this name a lambda takes all parameters of the method: `super` without parentheses
+/// passes them to the parent.
 pub const SUPER: &str = "super";
 
-/// Имена внутри лямбд, написанных в этом коде. Лишнее имя не мешает: у переменной просто
-/// будет ячейка. `is_own` говорит, поле это или метод своего класса: такому имени нужен `self`.
+/// Names inside the lambdas written in this code. An extra name does no harm: the variable will
+/// just have a cell. `is_own` says whether it is a field or a method of the same class: such a name
+/// needs `self`.
 pub fn names_in_lambdas(body: &[Expr], is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
     collect(body, false, is_own)
 }
 
-/// Имена во всём коде, вместе с блоками и лямбдами в нём.
+/// Names in the whole code, together with the blocks and lambdas in it.
 pub fn names(body: &[Expr], is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
     collect(body, true, is_own)
 }
@@ -35,7 +36,7 @@ fn collect(body: &[Expr], in_lambda: bool, is_own: &dyn Fn(&str) -> bool) -> Vec
 struct Names<'a> {
     is_own: &'a dyn Fn(&str) -> bool,
     in_lambda: bool,
-    /// Без повторов, по порядку в файле.
+    /// Without repeats, in file order.
     names: Vec<String>,
 }
 
@@ -47,7 +48,7 @@ impl Names<'_> {
     }
 
     fn own(&mut self, written: &str) {
-        // `city!` читает то же поле, а `x!` после переменной это ошибка, и ей нужна сама `x`.
+        // `city!` reads the same field, but `x!` after a variable is an error and needs `x` itself.
         let (name, bang) = split_bang(written);
         if bang {
             self.add(name);
@@ -95,7 +96,7 @@ impl Names<'_> {
             | ExprKind::Symbol(_)
             | ExprKind::Const(_)
             | ExprKind::Path { .. }
-            // Функция внешних переменных не видит.
+            // A function does not see outer variables.
             | ExprKind::Def(_)
             | ExprKind::Class(_)
             | ExprKind::Enum(_)
@@ -183,7 +184,7 @@ impl Names<'_> {
                     self.body(body);
                 }
             }
-            // Параметры, которые сверяют ветки `def`, искать не надо: они в самой функции.
+            // No need to look for the parameters `def` branches check: they are in the function.
             ExprKind::Case { value, branches } => {
                 if let Some(value) = value {
                     self.expr(value);
@@ -204,7 +205,7 @@ impl Names<'_> {
                 self.expr(value);
             }
             ExprKind::For { slots, items, body } => {
-                // Имя нужно и здесь: по нему лямбда предупредит, что снаружи такое уже есть.
+                // The name is needed here too: by it a lambda warns that it already exists outside.
                 self.slots(slots);
                 self.expr(items);
                 self.body(body);

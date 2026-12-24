@@ -1,5 +1,5 @@
 module Shop
-  CURRENCY = <"грн">
+  CURRENCY = <"UAH">
   def format(price : Int) : String { <#{$price} " " #{CURRENCY}> }
   class Item
     name : String
@@ -10,5 +10,5 @@ module Shop
 end
 puts(Shop::CURRENCY)
 puts(Shop.format(50))
-puts(Shop::Item.new(name: <"Чай">, price: 120))
-puts(Shop::Item.free(<"Пакет">))
+puts(Shop::Item.new(name: <"Tea">, price: 120))
+puts(Shop::Item.free(<"Bag">))

@@ -3,58 +3,58 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 pub use dzyga_syntax::ast::ClassKind;
 
-/// Номер переменной внутри функции.
+/// Number of a variable inside a function.
 pub type VarId = usize;
-/// Номер блока внутри функции.
+/// Number of a block inside a function.
 pub type BlockId = usize;
 pub type FuncId = usize;
 pub type ConstId = usize;
 pub type ClassId = usize;
 pub type EnumId = usize;
-/// Номер области внутри функции.
+/// Number of a region inside a function.
 pub type RegionId = usize;
-/// Номер поля в объекте.
+/// Number of a field in an object.
 pub type FieldId = usize;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
-    /// Сначала команды самого файла, потом готовые `loop`, `each`, `map`,
-    /// `select` и `each` у `Hash`.
-    /// Дальше функции и методы из файла, тела блоков языка и лямбды.
+    /// First the commands of the file itself, then the built-in `loop`, `each`, `map`, `select` and
+    /// `each` of `Hash`. Then functions and methods from the file, bodies of language blocks and
+    /// lambdas.
     pub functions: Vec<Function>,
     pub classes: Vec<Class>,
     pub enums: Vec<Enum>,
-    /// Первая это `ARGS`, её значение есть ещё до первой команды.
+    /// The first one is `ARGS`, it has a value even before the first command.
     pub constants: Vec<Constant>,
-    /// По порядку в файле. Обычный запуск их не выполняет.
+    /// In file order. A normal run does not execute them.
     pub tests: Vec<Test>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Constant {
-    /// Полное имя: `Shop::MAX`.
+    /// Full name: `Shop::MAX`.
     pub name: String,
-    /// Всё присваивание. У `ARGS` его нет.
+    /// The whole assignment. `ARGS` has none.
     pub span: Option<Span>,
-    /// Есть у константы из файла, который не запускали: функция, которая даёт ей значение.
-    /// Её вызывает первое чтение.
+    /// Set for a constant from a file that was not run: the function that gives it a value.
+    /// The first read calls it.
     pub func: Option<FuncId>,
 }
 
-/// Один тест: что и в каком порядке для него выполнить.
+/// One test: what to run for it and in what order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Test {
-    /// Группы вокруг, снаружи внутрь. Первым параметром все части теста получают один объект
-    /// последней из них. Без групп параметров у них нет.
+    /// The groups around it, from the outside in. All parts of the test get the same object of the
+    /// last group as the first parameter. Without groups they have no parameters.
     pub groups: Vec<ClassId>,
     pub name: String,
-    /// От слова `test` или `it` до `end`.
+    /// From the word `test` or `it` to `end`.
     pub span: Span,
     pub name_span: Span,
-    /// `before` в том порядке, в каком их выполняют.
+    /// The `before` parts in the order they run.
     pub before: Vec<FuncId>,
     pub func: FuncId,
-    /// `after` в том порядке, в каком их выполняют.
+    /// The `after` parts in the order they run.
     pub after: Vec<FuncId>,
 }
 
@@ -66,54 +66,55 @@ impl Program {
     pub const EACH: FuncId = 2;
     pub const MAP: FuncId = 3;
     pub const SELECT: FuncId = 4;
-    /// `each` у `Hash`: в блок идут ключ и значение.
+    /// `each` of `Hash`: the block gets a key and a value.
     pub const EACH_PAIR: FuncId = 5;
-    /// С этого номера идёт код из файла.
+    /// Code from the file starts from this number.
     pub const FIRST_OWN: FuncId = 6;
 
-    /// Названия групп вокруг теста и его самого через пробел.
+    /// Names of the groups around the test and of the test itself, separated by spaces.
     pub fn full_name(&self, test: &Test) -> String {
         let groups = test.groups.iter().map(|id| &*self.classes[*id].name);
         let names: Vec<&str> = groups.chain([test.name.as_str()]).collect();
         names.join(" ")
     }
 
-    /// Сам ли это класс `ancestor` или его наследник.
+    /// Whether this is the class `ancestor` itself or its subclass.
     pub fn inherits(&self, class: ClassId, ancestor: ClassId) -> bool {
         self.line(class).any(|id| id == ancestor)
     }
 
-    /// Есть ли у классов общий предок. Сам класс здесь тоже предок.
+    /// Whether the classes have a common ancestor. The class itself counts as an ancestor here.
     pub fn related(&self, a: ClassId, b: ClassId) -> bool {
         self.line(a).last() == self.line(b).last()
     }
 
-    /// Класс, его родитель, родитель родителя и так далее.
+    /// The class, its parent, the parent of its parent and so on.
     fn line(&self, class: ClassId) -> impl Iterator<Item = ClassId> {
         std::iter::successors(Some(class), |id| self.classes[*id].parent)
     }
 
-    /// Готовая функция: её инструкции не указывают на место в файле.
+    /// A built-in function: its instructions do not point to a place in the file.
     pub fn is_builtin(func: FuncId) -> bool {
         (Self::LOOP..Self::FIRST_OWN).contains(&func)
     }
 }
 
-/// Описание класса, структуры или `error`. По нему при запуске ищем имена после точки.
+/// Description of a class, a struct or an `error`. At run time names after a dot are looked up in
+/// it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
-    /// Скрытый класс группы тестов: имя это её название, а поля это `let`.
+    /// The hidden class of a test group: its name is the group name, its fields are the `let`s.
     pub group: bool,
-    /// Полное имя: `Shop::Item`.
+    /// Full name: `Shop::Item`.
     pub name: Rc<str>,
     pub parent: Option<ClassId>,
-    /// В этом порядке значения лежат в объекте. Сначала поля родителя с теми же номерами.
+    /// Values lie in the object in this order. Parent fields go first with the same numbers.
     pub fields: Vec<Field>,
-    /// Вместе с методами родителя, которые класс не переопределил. Вместе с геттерами и сеттерами, у сеттера имя с `=` на конце. У оператора это сам
-    /// оператор.
+    /// Together with the parent methods the class did not override. Together with getters and
+    /// setters, the name of a setter ends with `=`. For an operator it is the operator itself.
     pub methods: Vec<Method>,
-    /// `def self.`: их вызывают напрямую, здесь они только для подсказки в `panic`.
+    /// `def self.`: they are called directly, here they are only for the hint in `panic`.
     pub class_methods: Vec<ClassMethod>,
 }
 
@@ -122,7 +123,7 @@ impl Class {
         self.kind == ClassKind::Struct
     }
 
-    /// Для текста `panic`, в родительном падеже: класса `User`.
+    /// For the text of `panic`: class `User`.
     pub fn title(&self) -> String {
         title(self.kind, &self.name)
     }
@@ -143,16 +144,16 @@ impl Class {
 
 pub(crate) fn title(kind: ClassKind, name: &str) -> String {
     match kind {
-        ClassKind::Class => format!("класса `{name}`"),
-        ClassKind::Struct => format!("структуры `{name}`"),
-        ClassKind::Error => format!("ошибки `{name}`"),
+        ClassKind::Class => format!("class `{name}`"),
+        ClassKind::Struct => format!("struct `{name}`"),
+        ClassKind::Error => format!("error `{name}`"),
     }
 }
 
-/// Описание `enum`.
+/// Description of an `enum`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Enum {
-    /// Полное имя: `Shop::Status`.
+    /// Full name: `Shop::Status`.
     pub name: Rc<str>,
     pub variants: Vec<Variant>,
 }
@@ -160,18 +161,18 @@ pub struct Enum {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Variant {
     pub name: Rc<str>,
-    /// Имена данных по порядку.
+    /// Names of the data in order.
     pub data: Vec<Rc<str>>,
 }
 
-/// Ошибка здесь это текст и для ошибки до запуска, и для `panic`.
+/// The error here is the text both for an error before the run and for `panic`.
 impl Enum {
     pub fn variant(&self, name: &str) -> Result<usize, String> {
         let found = self.variants.iter().position(|v| &*v.name == name);
-        found.ok_or_else(|| format!("в `enum {}` нет варианта `{name}`", self.name))
+        found.ok_or_else(|| format!("`enum {}` has no variant `{name}`", self.name))
     }
 
-    /// Вариант без данных, который записан символом.
+    /// A variant without data, written as a symbol.
     pub fn by_symbol(&self, name: &str) -> Result<usize, String> {
         let id = self.variant(name)?;
         if self.variants[id].data.is_empty() {
@@ -179,11 +180,11 @@ impl Enum {
         }
         let path = &self.name;
         Err(format!(
-            "у варианта `{name}` есть данные, пиши `{path}.{name}(...)`"
+            "variant `{name}` has data, write `{path}.{name}(...)`"
         ))
     }
 
-    /// Вариант, с которым сравнивают символ через `==`.
+    /// The variant a symbol is compared with through `==`.
     pub fn compared(&self, name: &str) -> Result<usize, String> {
         let id = self.variant(name)?;
         if self.variants[id].data.is_empty() {
@@ -191,12 +192,12 @@ impl Enum {
         }
         let pattern = self.pattern(id);
         Err(format!(
-            "у варианта `{name}` есть данные, с символом его не сравнить. \
-             Проверь его веткой `in {pattern}`"
+            "variant `{name}` has data, it cannot be compared with a symbol. \
+             Check it with the branch `in {pattern}`"
         ))
     }
 
-    /// Вариант из ветки `in`, где для данных написано `count` образцов.
+    /// The variant from an `in` branch where `count` patterns are written for the data.
     pub fn matched(&self, name: &str, count: usize) -> Result<usize, String> {
         let id = self.variant(name)?;
         let need = self.variants[id].data.len();
@@ -205,11 +206,11 @@ impl Enum {
         }
         let pattern = self.pattern(id);
         Err(format!(
-            "у варианта `{name}` данных {need}, а в ветке их {count}, пиши `{pattern}`"
+            "variant `{name}` has data: {need}, but the branch has: {count}, write `{pattern}`"
         ))
     }
 
-    /// Ветка, которая подходит этому варианту с любыми данными: `:paid(_)`.
+    /// A branch that matches this variant with any data: `:paid(_)`.
     fn pattern(&self, id: usize) -> String {
         let variant = &self.variants[id];
         let data = vec!["_"; variant.data.len()].join(", ");
@@ -221,48 +222,50 @@ impl Enum {
     }
 }
 
-/// Тип места, для которого в нём важно, что написано в коде: `2` или `:ok`.
+/// The type of a place where it matters what is written in the code: `2` or `:ok`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wanted {
     Float,
     Enum(EnumId),
 }
 
-/// Что может сделать `!` после имени функции, метода или поля.
+/// What `!` can do after the name of a function, a method or a field.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Bang {
-    /// Тип записан как `T?`: вместо `nil` будет `panic`.
+    /// The type is written as `T?`: there will be a `panic` instead of `nil`.
     Optional,
-    /// У функции или у этого же метода предка есть `raises`: вместо ошибки будет `panic`.
+    /// The function, or the same method of an ancestor, has `raises`: there will be a `panic`
+    /// instead of an error.
     Raises {
-        /// Результат записан как `T?`: вместо `nil` тоже.
+        /// The result is written as `T?`: instead of `nil` too.
         optional: bool,
     },
-    /// Ничего.
+    /// Nothing.
     #[default]
     Useless,
 }
 
-/// Ошибка здесь это текст и для ошибки до запуска, и для `panic`.
+/// The error here is the text both for an error before the run and for `panic`.
 impl Bang {
-    /// Можно ли написать `name!`.
+    /// Whether `name!` can be written.
     pub fn check(self, name: &str) -> Result<(), String> {
         match self {
             Self::Optional | Self::Raises { .. } => Ok(()),
             Self::Useless => Err(format!(
-                "`!` после `{name}` ничего не меняет: тип там не `T?`. Пиши `{name}`"
+                "`!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`"
             )),
         }
     }
 
-    /// Вернёт ли вызов с `!` свой `nil` как есть.
+    /// Whether a call with `!` returns its `nil` as is.
     pub fn keeps_nil(self) -> bool {
         self == Self::Raises { optional: false }
     }
 
-    /// Ошибка о `!` у вызова лямбды или блока. `call` это вызов, как он написан, без `!`.
+    /// The error about `!` on a call of a lambda or a block. `call` is the call as written, without
+    /// `!`.
     pub fn after_call(call: &str) -> String {
-        format!("у `call` не бывает `!`, пиши `{call} ?? panic(\"...\")`")
+        format!("`call` cannot have `!`, write `{call} ?? panic(\"...\")`")
     }
 }
 
@@ -270,27 +273,28 @@ impl Bang {
 pub struct Field {
     pub name: Rc<str>,
     pub access: Access,
-    /// Класс, где поле объявлено. У повторённого поля это родитель.
+    /// The class where the field is declared. For a repeated field it is the parent.
     pub owner: ClassId,
-    /// Есть, если написан тип `Float` или `enum`.
+    /// Set if the written type is `Float` or an `enum`.
     pub wanted: Option<Wanted>,
     pub bang: Bang,
-    /// Функция с выражением `lazy`, её параметр это `self`. У наследника может быть своя.
+    /// The function with the `lazy` expression, its parameter is `self`. A subclass may have its
+    /// own.
     pub lazy: Option<FuncId>,
 }
 
 impl Field {
-    /// Почему поле нельзя менять снаружи.
+    /// Why the field cannot be changed from outside.
     pub fn closed(&self) -> &'static str {
         if self.lazy.is_some() {
             "`lazy`"
         } else {
-            "не `writable`"
+            "not `writable`"
         }
     }
 }
 
-/// Что можно делать с полем вне текста класса.
+/// What can be done with a field outside the text of the class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Read,
@@ -302,12 +306,12 @@ pub enum Access {
 pub struct Method {
     pub name: Rc<str>,
     pub private: bool,
-    /// Класс, где метод с этим именем объявлен впервые.
+    /// The class where a method with this name is first declared.
     pub owner: ClassId,
-    /// Первый параметр этой функции `self`, в `params` его нет.
+    /// The first parameter of this function is `self`, it is not in `params`.
     pub func: FuncId,
     pub params: Vec<MethodParam>,
-    /// Нужен ли методу блок.
+    /// Whether the method needs a block.
     pub block: bool,
     pub bang: Bang,
 }
@@ -316,93 +320,94 @@ pub struct Method {
 pub struct ClassMethod {
     pub name: Rc<str>,
     pub private: bool,
-    /// Класс, где метод с этим именем объявлен впервые.
+    /// The class where a method with this name is first declared.
     pub owner: ClassId,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MethodParam {
     pub name: Rc<str>,
-    /// Есть, если написан тип `Float` или `enum`.
+    /// Set if the written type is `Float` or an `enum`.
     pub wanted: Option<Wanted>,
-    /// Функция значения по умолчанию от `self` и предыдущих параметров.
+    /// The function of the default value, it takes `self` and the previous parameters.
     pub default: Option<FuncId>,
-    /// `*parts`: массив из остальных аргументов, `wanted` это о его элементе. Параметры после
-    /// него передают только по имени.
+    /// `*parts`: an array of the remaining arguments, `wanted` is about its element. Parameters
+    /// after it are passed only by name.
     pub rest: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
-    /// Класс, в тексте которого написан этот код.
+    /// The class in whose text this code is written.
     pub class: Option<ClassId>,
-    /// Есть у лямбды: сколько первых переменных это ячейки того, что она видит снаружи.
+    /// Set for a lambda: how many of the first variables are cells of what it sees outside.
     pub cells: usize,
-    /// Сколько следующих переменных это параметры.
+    /// How many of the next variables are parameters.
     pub params: usize,
-    /// Номера параметров лямбды, у которых написан `Float` или `enum`.
+    /// Numbers of the lambda parameters that have `Float` or an `enum` written.
     pub wanted_params: Vec<(usize, Wanted)>,
-    /// Сколько параметров должно быть у блока, который передают сюда. `None`, если блока нет
-    /// или его тип не написан.
+    /// How many parameters the block passed here must have. `None` if there is no block or its type
+    /// is not written.
     pub block_params: Option<usize>,
-    /// Есть у тела блока языка: функция, в тексте которой он написан.
+    /// Set for the body of a language block: the function in whose text it is written.
     pub outer: Option<FuncId>,
     pub vars: Vec<Var>,
-    /// Части кода, выход из которых перехватывают. Внешняя всегда раньше внутренней.
+    /// Parts of the code whose exits are caught. An outer one always goes before an inner one.
     pub regions: Vec<Region>,
-    /// Выполнение начинается с первого блока.
+    /// Execution starts from the first block.
     pub blocks: Vec<Block>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Var {
-    /// Есть у переменных из программы, у промежуточных значений нет.
+    /// Variables from the program have it, intermediate values do not.
     pub name: Option<String>,
     pub ty: Ty,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ty {
-    /// Тип известен только при запуске.
+    /// The type is known only at run time.
     Dynamic,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
-    /// Самая внутренняя область, в которой лежит блок.
+    /// The innermost region the block lies in.
     pub region: Option<RegionId>,
     pub instrs: Vec<Instr>,
     pub end: End,
 }
 
-/// Часть кода, выход из которой перехватывают. На обычный ход программы она ничего не
-/// добавляет: в неё смотрим, только когда вызов вернул ошибку или его прерывают.
+/// A part of the code whose exits are caught. It adds nothing to the normal course of the program:
+/// it is looked at only when a call returned an error or is being interrupted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
-    /// Область вокруг. Код самого перехвата лежит уже в ней.
+    /// The region around. The code of the catching part itself already lies in it.
     pub outer: Option<RegionId>,
     pub kind: RegionKind,
-    /// Сколько обходов этого вызова начали до области. Остальные при переходе заканчиваем.
+    /// How many iterations of this call were started before the region. The rest are ended on the
+    /// jump.
     pub walks: usize,
 }
 
-/// Что область перехватывает и в какой блок после этого перейти.
+/// What the region catches and which block to go to after that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionKind {
-    /// Только ошибку, и кладёт её в эту переменную.
+    /// Only an error, and puts it into this variable.
     Rescue { error: VarId, handler: BlockId },
-    /// Код, после которого выполняется `finally`: любой выход. Он ждёт, пока закончится тело.
+    /// The code after which `finally` runs: any exit. The exit waits until the body ends.
     Finally { body: BlockId },
-    /// Само тело `finally`. Ничего не перехватывает, но выход отсюда заменяет тот, который ждёт.
-    /// `panic` заменить нельзя, он идёт дальше сам, а `exit` заменяет только `panic` или другой
-    /// `exit`.
+    /// The `finally` body itself. It catches nothing, but an exit from here replaces the one that
+    /// waits. A `panic` cannot be replaced, it goes on by itself, and `exit` replaces only a
+    /// `panic` or another `exit`.
     FinallyBody,
-    /// Сам вызов `find!`, без его аргументов: ошибка из него становится `panic`.
+    /// The `find!` call itself, without its arguments: an error from it becomes a `panic`.
     Bang,
 }
 
-/// Чем кончается блок.
+/// How a block ends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
     Jump(BlockId),
@@ -412,74 +417,75 @@ pub enum End {
         no: BlockId,
     },
     Return(VarId),
-    /// Переход, который выходит из кода с `finally` или из самого `finally`.
+    /// A jump that leaves code with `finally` or the `finally` itself.
     JumpOut(BlockId),
-    /// То же для `return`.
+    /// The same for `return`.
     ReturnOut(VarId),
-    /// Конец тела `finally`: продолжает выход, который ждал.
+    /// The end of a `finally` body: continues the exit that was waiting.
     Resume,
-    /// `break` в блоке языка: прерывает вызов, которому передан блок, и даёт его результат.
+    /// `break` in a language block: interrupts the call the block is passed to and gives its
+    /// result.
     Break(VarId),
-    /// `return` в блоке языка: завершает функцию, в тексте которой он написан.
+    /// `return` in a language block: ends the function in whose text it is written.
     ReturnOuter(VarId),
-    /// Бросает готовую ошибку. Её получает область вокруг, а если её нет, вызвавшая функция.
+    /// Raises a ready error. The region around gets it, or the calling function if there is none.
     Raise(VarId),
 }
 
-/// Переменная функции, внутри которой написан блок языка.
+/// A variable of the function a language block is written in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OuterVar {
-    /// Сколько блоков языка между этим кодом и переменной, не меньше 1.
+    /// How many language blocks are between this code and the variable, at least 1.
     pub level: usize,
     pub var: VarId,
 }
 
-/// Что взять из `Hash` при обходе. У массива и `Set` это всегда `Key`.
+/// What to take from a `Hash` when iterating. For an array and a `Set` it is always `Key`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemPart {
     Key,
     Value,
 }
 
-/// Что передают в вызов как блок.
+/// What is passed to a call as a block.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BlockSource {
-    /// Тело блока языка, написанного после вызова.
+    /// The body of a language block written after the call.
     Code(FuncId),
-    /// `&f`. Лямбда ли это, видно только при запуске.
+    /// `&f`. Whether it is a lambda is seen only at run time.
     Value {
         value: VarId,
-        /// Результат лямбды заменяем на `nil`: так написано в типе переменной.
+        /// The result of the lambda is replaced with `nil`: the type of the variable says so.
         discard: bool,
     },
-    /// `&block`: блок, переданный функции на `level` блоков языка выше.
+    /// `&block`: the block passed to the function that is `level` language blocks above.
     Own { level: usize, discard: bool },
 }
 
-/// Что стоит в коде на месте значения.
+/// What stands in the code in place of a value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Literal {
-    /// Целое число.
+    /// An integer.
     Int,
-    /// Символ.
+    /// A symbol.
     Symbol,
     #[default]
     Other,
 }
 
-/// Как записаны аргументы. Какой метод или какую лямбду вызываем, видно только при запуске.
+/// How the arguments are written. Which method or lambda is called is seen only at run time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Written {
-    /// Номера аргументов, где в коде стоит целое число.
+    /// Numbers of the arguments where the code has an integer.
     pub ints: Vec<usize>,
-    /// Номера аргументов, где в коде стоит символ.
+    /// Numbers of the arguments where the code has a symbol.
     pub symbols: Vec<usize>,
-    /// Имена именованных аргументов по порядку. Они идут после обычных.
+    /// Names of the named arguments in order. They go after the ordinary ones.
     pub labels: Vec<Rc<str>>,
 }
 
 impl Written {
-    /// Добавляет аргумент с этим номером.
+    /// Adds an argument with this number.
     pub fn add(&mut self, arg: usize, literal: Literal) {
         match literal {
             Literal::Int => self.ints.push(arg),
@@ -501,7 +507,7 @@ impl Written {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instr {
-    /// Куда записать результат.
+    /// Where to write the result.
     pub target: VarId,
     pub kind: InstrKind,
     pub span: Span,
@@ -515,105 +521,105 @@ pub enum InstrKind {
     Float(f64),
     Symbol(Rc<str>),
     Str(Rc<str>),
-    /// Значение переменной. Структуру копирует, как и остальные чтения: `Outer`, `Load`,
-    /// `Const`, `Field`, `Index` и `Method`, если это чтение поля.
+    /// The value of a variable. Copies a struct, like the other reads do: `Outer`, `Load`, `Const`,
+    /// `Field`, `Index` and `Method`, if it reads a field.
     Copy(VarId),
-    /// Кладёт в переменную готовое значение. Оно больше никому не нужно, поэтому без копии.
+    /// Puts a ready value into a variable. Nobody else needs it, so there is no copy.
     Move(VarId),
     Outer(OuterVar),
-    /// То же чтение, но без копии: дальше будет точка, `[ ]` или `<<`. Структура остаётся
-    /// там, где лежит, и вместе с ней помним, можно ли её менять.
+    /// The same read but without a copy: a dot, `[ ]` or `<<` follows. The struct stays where it
+    /// lies, and along with it we remember whether it can be changed.
     Place(Box<InstrKind>),
-    /// `x.name` без аргументов, тоже без копии. Если это не поле, то обычный вызов.
+    /// `x.name` without arguments, also without a copy. If it is not a field, a normal call.
     Member {
         object: VarId,
         name: Rc<str>,
-        /// Как `x.name` написано в коде, для текста `panic`.
+        /// How `x.name` is written in the code, for the text of `panic`.
         path: Rc<str>,
     },
-    /// Копия `self` структуры для лямбды. Менять её нельзя.
+    /// A copy of `self` of a struct for a lambda. It cannot be changed.
     Snapshot(VarId),
-    /// Меняет внешнюю переменную, результат это её новое значение.
+    /// Changes an outer variable, the result is its new value.
     SetOuter(OuterVar, VarId),
-    /// Новая ячейка в куче с этим значением. Её видят и функция, и лямбды.
+    /// A new cell in the heap with this value. Both the function and the lambdas see it.
     NewCell(VarId),
-    /// Значение из ячейки.
+    /// The value from a cell.
     Load(VarId),
-    /// Меняет значение в ячейке, результат это новое значение.
+    /// Changes the value in a cell, the result is the new value.
     Store {
         cell: VarId,
         value: VarId,
     },
-    /// Создаёт лямбду с этими ячейками.
+    /// Creates a lambda with these cells.
     Lambda {
         func: FuncId,
         cells: Vec<VarId>,
     },
     Const(ConstId),
-    /// Записывает константу, результат это её значение.
+    /// Writes a constant, the result is its value.
     SetConst(ConstId, VarId),
     Unary(UnaryOp, VarId),
     Binary {
         op: BinaryOp,
         left: VarId,
         right: VarId,
-        /// Что в коде стоит справа.
+        /// What stands on the right in the code.
         literal: Literal,
     },
-    /// Переводит значение в строку, как для вывода.
+    /// Converts a value to a string, as for output.
     Text(VarId),
-    /// Переводит значение в строку, как внутри массива.
+    /// Converts a value to a string, as inside an array.
     Shown(VarId),
-    /// Обычный вид объекта: его свой `to_s` не вызываем.
+    /// The default look of an object: its own `to_s` is not called.
     Plain(VarId),
-    /// `x.hash` у объекта: свой, а если его нет, то встроенный.
+    /// `x.hash` of an object: its own, or the built-in one if there is none.
     Hash(VarId),
-    /// Встроенный `hash` объекта: свой не вызываем.
+    /// The built-in `hash` of an object: its own is not called.
     PlainHash(VarId),
-    /// Тот же ли это объект.
+    /// Whether it is the same object.
     Same(VarId, VarId),
-    /// Склеивает готовые строки.
+    /// Joins ready strings.
     Concat(Vec<VarId>),
-    /// Граница диапазона: то же значение, если это `Int`.
+    /// A range bound: the same value if it is an `Int`.
     Bound(VarId),
-    /// Диапазон с этими границами, их уже проверил `Bound`.
+    /// A range with these bounds, `Bound` has already checked them.
     Range {
-        /// `None` у `..5`
+        /// `None` in `..5`
         start: Option<VarId>,
-        /// `None` у `1..`
+        /// `None` in `1..`
         end: Option<VarId>,
         exclusive: bool,
     },
     Array(Vec<VarId>),
-    /// Новый `Hash` из этих ключей и значений.
+    /// A new `Hash` of these keys and values.
     NewHash(Vec<(VarId, VarId)>),
     NewSet(Vec<VarId>),
-    /// Новый массив из элементов этих массивов. Они больше никому не нужны и остаются пустыми.
+    /// A new array of the elements of these arrays. Nobody else needs them, they are left empty.
     Join(Vec<VarId>),
-    /// Новый `Set` из элементов этого массива.
+    /// A new `Set` of the elements of this array.
     SetFrom(VarId),
     Tuple(Vec<VarId>),
-    /// Останавливает программу, если это не кортеж из `count` частей. Результат никому не нужен.
+    /// Stops the program if this is not a tuple of `count` parts. Nobody needs the result.
     CheckTuple {
         value: VarId,
         count: usize,
-        /// Есть у `a, b = ...`: места, как они написаны. Для массива `panic` покажет `a, b, *_`.
+        /// Set for `a, b = ...`: the places as written. For an array `panic` will show `a, b, *_`.
         places: Option<Rc<str>>,
     },
-    /// То же для разбора с `*`: это массив или кортеж, и частей не меньше `count`.
+    /// The same for unpacking with `*`: it is an array or a tuple with at least `count` parts.
     CheckParts {
         value: VarId,
         count: usize,
     },
-    /// Копия части кортежа или массива с этим номером. Что она есть, уже проверил `CheckTuple`
-    /// или `CheckParts`.
+    /// A copy of the part of a tuple or an array with this number. `CheckTuple` or `CheckParts` has
+    /// already checked that it exists.
     Part {
         value: VarId,
         index: usize,
-        /// Считаем с конца, у последней части номер 0.
+        /// Count from the end, the last part has number 0.
         from_end: bool,
     },
-    /// Новый массив из копий частей, кроме `before` первых и `after` последних.
+    /// A new array of copies of the parts, except the `before` first and the `after` last ones.
     Rest {
         value: VarId,
         before: usize,
@@ -624,173 +630,176 @@ pub enum InstrKind {
         args: Vec<VarId>,
         written: Written,
     },
-    /// Заменяет элемент или вызывает свой `[]=`. Результат никому не нужен.
+    /// Replaces an element or calls the object's own `[]=`. Nobody needs the result.
     SetIndex {
         target: VarId,
-        /// Индексы, последним новое значение.
+        /// The indexes, the new value is the last.
         args: Vec<VarId>,
         written: Written,
     },
-    /// Начинает обход массива, `Hash`, `Set` или диапазона, результат это его размер. До конца обхода размер не меняется.
+    /// Starts iterating over an array, a `Hash`, a `Set` or a range, the result is its size. The
+    /// size does not change until the iteration ends.
     Walk {
         items: VarId,
-        /// Есть, если в `for` два места: как они написаны, для текста `panic`.
+        /// Set if `for` has two places: as they are written, for the text of `panic`.
         pair: Option<Rc<str>>,
     },
-    /// Копия элемента с этим номером. Обход уже начали, номер меньше размера.
+    /// A copy of the element with this number. The iteration has started, the number is less than
+    /// the size.
     Item {
         items: VarId,
         index: VarId,
         part: ItemPart,
     },
-    /// Заканчивает последний обход, начатый в этом вызове функции.
+    /// Ends the last iteration started in this function call.
     EndWalk,
     Call {
         func: FuncId,
         args: Vec<VarId>,
         block: Option<BlockSource>,
     },
-    /// Вызывает блок, переданный функции на `level` блоков языка выше.
+    /// Calls the block passed to the function that is `level` language blocks above.
     CallBlock {
         level: usize,
         args: Vec<VarId>,
-        /// Имён здесь нет: у `block.call` это ошибка до запуска.
+        /// There are no names here: with `block.call` that is an error before the run.
         written: Written,
     },
-    /// Новый массив из элементов того, что стоит после `*` в вызове. Структуры в нём это копии.
-    /// Элементов не больше, чем бывает аргументов.
+    /// A new array of the elements of what stands after `*` in a call. Structs in it are copies.
+    /// There are no more elements than a call can have arguments.
     Splat(VarId),
-    /// То же для `*` в `[ ]` и `Set[ ]`, без предела.
+    /// The same for `*` in `[ ]` and `Set[ ]`, without the limit.
     Elements(VarId),
-    /// Вызов, где есть `*items`: сколько в нём аргументов, видно только при запуске.
+    /// A call with `*items`: how many arguments it has is seen only at run time.
     Spread(Box<Spread>),
-    /// Останавливает программу, если это структура: её `with` не бывает с `*`. Результат никому
-    /// не нужен.
+    /// Stops the program if this is a struct: its `with` cannot have `*`. Nobody needs the result.
     CheckWith(VarId),
-    /// Вариант `enum` с этими данными.
+    /// An `enum` variant with this data.
     Variant {
         of: EnumId,
-        /// Номер варианта.
+        /// Number of the variant.
         variant: usize,
         data: Vec<VarId>,
     },
-    // Проверки веток `in`. Результат `Bool`, значение чужого типа даёт `panic`.
-    /// Равно ли значение литералу из ветки.
+    // Checks of `in` branches. The result is a `Bool`, a value of another type gives a `panic`.
+    /// Whether the value is equal to the literal from the branch.
     IsLiteral {
         value: VarId,
         literal: VarId,
     },
-    /// Лежит ли число в диапазоне из ветки, как у `include?`.
+    /// Whether the number lies in the range from the branch, like `include?`.
     InRange {
         value: VarId,
         range: VarId,
     },
-    /// Тот ли это вариант или символ. `count` это сколько данных у него в ветке.
+    /// Whether it is this variant or symbol. `count` is how much data it has in the branch.
     IsVariant {
         value: VarId,
         name: Rc<str>,
         count: usize,
     },
-    /// Структура ли это `class`, а если это класс, то его ли объект или объект наследника.
+    /// Whether it is a struct `class`, or, if that is a class, an object of it or of a subclass.
     IsClass {
         value: VarId,
         class: ClassId,
     },
-    /// Та ли это ошибка. В `value` всегда ошибка: её поймал `rescue`.
+    /// Whether it is this error. `value` is always an error: `rescue` caught it.
     IsError {
         value: VarId,
         class: ClassId,
     },
-    /// Данные варианта с этим номером. Какой это вариант, уже проверили.
+    /// The variant data with this number. Which variant it is has already been checked.
     Data {
         value: VarId,
         index: usize,
     },
-    /// Ни одна ветка не подошла этим значениям: останавливает программу.
+    /// No branch matched these values: stops the program.
     NoBranch {
-        /// Функция, в которой стоят ветки. Нет у `case`.
+        /// The function the branches are in. `case` has none.
         def: Option<Rc<str>>,
         values: Vec<VarId>,
     },
-    /// Новый объект, у полей ещё нет значений.
+    /// A new object, its fields have no values yet.
     New(ClassId),
-    /// Проверяет, что у всех полей нового объекта есть значения. Результат это он сам.
+    /// Checks that all fields of a new object have values. The result is the object itself.
     Ready(VarId),
-    /// Само поле объекта этого класса, мимо геттера.
+    /// The field itself of an object of this class, bypassing the getter.
     Field {
         object: VarId,
         class: ClassId,
         field: FieldId,
     },
-    /// Поле родителя по голому имени в наследнике, без копии: дальше будет точка, `[ ]` или
-    /// `<<`. Геттер не вызывает, но если у поля есть сеттер, структуру в нём менять нельзя.
+    /// A parent field by its bare name in a subclass, without a copy: a dot, `[ ]` or `<<` follows.
+    /// Does not call the getter, but if the field has a setter, a struct in it cannot be changed.
     ParentPlace {
         object: VarId,
         class: ClassId,
         field: FieldId,
     },
-    /// Меняет само поле, мимо сеттера. Результат это новое значение.
+    /// Changes the field itself, bypassing the setter. The result is the new value.
     SetField {
         object: VarId,
         class: ClassId,
         field: FieldId,
         value: VarId,
     },
-    /// `x.name = value`: сеттер или поле ищем при запуске.
+    /// `x.name = value`: the setter or the field is looked up at run time.
     SetName {
         object: VarId,
         name: Rc<str>,
         value: VarId,
-        /// Что в коде стоит справа.
+        /// What stands on the right in the code.
         literal: Literal,
     },
-    /// То же значение, а если это `nil`, то `panic`.
+    /// The same value, or a `panic` if it is `nil`.
     NotNil {
         value: VarId,
-        /// Имя вызова вместе с `!`, для текста `panic`.
+        /// The name of the call together with `!`, for the text of `panic`.
         name: Rc<str>,
-        /// Есть, если метод выбирают при запуске: объект, у которого его вызвали. Можно ли
-        /// вернуть `nil`, тоже видно только там.
+        /// Set if the method is chosen at run time: the object it was called on. Whether `nil` may
+        /// be returned is also seen only there.
         receiver: Option<VarId>,
     },
-    /// Печатает готовую строку. Без неё печатает пустую.
+    /// Prints a ready string. Without it prints an empty one.
     Puts(Option<VarId>),
-    /// Ошибка для `raise`: запоминает его место, если её ещё не бросали. Другое значение
-    /// останавливает программу.
+    /// The error for `raise`: remembers its place if it has not been raised yet. Another value
+    /// stops the program.
     Raised(VarId),
-    /// Останавливает программу, если `value` это `false` или `nil`. Место инструкции это
-    /// условие. Результат `nil`.
+    /// Stops the program if `value` is `false` or `nil`. The place of the instruction is the
+    /// condition. The result is `nil`.
     Assert {
         value: VarId,
-        /// Есть, если условие это сравнение: обе его стороны, чтобы их показать.
+        /// Set if the condition is a comparison: both its sides, to show them.
         compared: Option<(BinaryOp, VarId, VarId)>,
     },
-    /// Останавливает программу: блок `assert_raises` не бросил того, что ждали. Место инструкции
-    /// это весь вызов.
+    /// Stops the program: the `assert_raises` block did not raise what was expected. The place of
+    /// the instruction is the whole call.
     NoError {
-        /// Имена типов через запятую.
+        /// Type names separated by commas.
         expected: Rc<str>,
-        /// Ошибка, которую он бросил вместо этого.
+        /// The error it raised instead.
         raised: Option<VarId>,
     },
-    /// Останавливает программу с этой готовой строкой.
+    /// Stops the program with this ready string.
     Panic(VarId),
-    /// Завершает программу с этим кодом. Если это не `Int`, то `panic`.
+    /// Ends the program with this code. If it is not an `Int`, a `panic`.
     Exit(VarId),
-    /// Запись `dbg`: место инструкции, код из `expr` и готовая строка `text`.
+    /// The `dbg` output: the place of the instruction, the code from `expr` and the ready string
+    /// `text`.
     Dbg {
-        /// Выражение внутри `dbg`.
+        /// The expression inside `dbg`.
         expr: Span,
         text: VarId,
     },
-    /// Следующая строка ввода или `nil`.
+    /// The next line of input or `nil`.
     Gets,
-    /// Метод ищем при запуске, по типу значения. Чтение поля через точку тоже здесь.
+    /// The method is looked up at run time by the type of the value. Reading a field through a dot
+    /// is here too.
     Method {
         receiver: VarId,
-        /// Без `!`.
+        /// Without `!`.
         name: Rc<str>,
-        /// Стоит ли после имени `!`: до вызова проверяем, что он там что-то меняет.
+        /// Whether `!` follows the name: before the call we check that it changes something there.
         bang: bool,
         args: Vec<VarId>,
         written: Written,
@@ -798,43 +807,43 @@ pub enum InstrKind {
     },
 }
 
-/// Вызов с `*items`. За `Box`, чтобы остальные инструкции не стали больше.
+/// A call with `*items`. Behind a `Box` so that the other instructions do not get larger.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spread {
     pub call: SpreadCall,
     pub args: Vec<VarId>,
-    /// Номера аргументов с `*` по порядку. В этих переменных лежит то, что дал `Splat`.
+    /// Numbers of the arguments with `*` in order. These variables hold what `Splat` gave.
     pub splats: Vec<usize>,
-    /// Номера здесь тоже до раскладывания.
+    /// The numbers here are also those before the unpacking.
     pub written: Written,
     pub block: Option<BlockSource>,
 }
 
-/// Что вызвать с готовыми аргументами.
+/// What to call with the ready arguments.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpreadCall {
     Function {
         func: FuncId,
-        /// Для текста `panic`.
+        /// For the text of `panic`.
         name: Rc<str>,
-        /// Есть у метода: его `self`.
+        /// A method has it: its `self`.
         object: Option<VarId>,
         params: Vec<MethodParam>,
     },
-    /// То же, что `InstrKind::Method`.
+    /// The same as `InstrKind::Method`.
     Method {
         receiver: VarId,
         name: Rc<str>,
         bang: bool,
     },
-    /// Блок, переданный функции на `level` блоков языка выше.
+    /// The block passed to the function that is `level` language blocks above.
     Block { level: usize },
-    /// Ничего: результат это массив из самих аргументов.
+    /// Nothing: the result is an array of the arguments themselves.
     Array,
 }
 
 impl InstrKind {
-    /// Операция над готовыми значениями.
+    /// An operation on ready values.
     pub fn binary(op: BinaryOp, left: VarId, right: VarId) -> Self {
         Self::Binary {
             op,
@@ -851,7 +860,7 @@ pub enum UnaryOp {
     Not,
     /// `~`
     BitNot,
-    /// Перевод в `Bool` по правилам условия.
+    /// Conversion to `Bool` by the rules of a condition.
     Truth,
 }
 
@@ -873,7 +882,7 @@ pub enum BinaryOp {
     GreaterEq,
     /// `<=>`
     Compare,
-    /// `<<`: добавить элемент, а у `Int` сдвиг.
+    /// `<<`: add an element, and for `Int` a shift.
     Push,
     /// `>>`
     Shr,
@@ -883,7 +892,7 @@ pub enum BinaryOp {
 }
 
 impl BinaryOp {
-    /// Как операция пишется в программе.
+    /// How the operation is written in a program.
     pub fn text(self) -> &'static str {
         match self {
             Self::Add => "+",
@@ -910,18 +919,20 @@ impl BinaryOp {
     }
 }
 
-/// Ошибка до запуска и текст для `panic`. `title` это чей вызов, `named` говорит, что параметр
-/// стоит после `*parts`.
+/// An error before the run and the text for `panic`. `title` is whose call it is, `named` says that
+/// the parameter stands after `*parts`.
 pub fn missing_argument(title: &str, param: &str, named: bool) -> String {
     let advice = if named {
-        format!(". Его передают по имени: `{param}: ...`")
+        format!(". Pass it by name: `{param}: ...`")
     } else {
         String::new()
     };
-    format!("в вызове {title} не хватает аргумента `{param}`{advice}")
+    format!("missing argument `{param}` in the call to {title}{advice}")
 }
 
-/// То же, когда `*parts` передали как `parts: ...`.
+/// The same when `*parts` was passed as `parts: ...`.
 pub fn rest_by_name(param: &str) -> String {
-    format!("`*{param}` по имени не передать, пиши сами значения или массив со звёздочкой: `*list`")
+    format!(
+        "`*{param}` cannot be passed by name, write the values or an array with a star: `*list`"
+    )
 }

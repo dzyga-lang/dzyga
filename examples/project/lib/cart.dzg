@@ -1,5 +1,5 @@
 module Shop
-  # STEP лежит в prices.dzg, порядок файлов не важен.
+  # STEP is in prices.dzg, the order of files does not matter.
   FREE_FROM = STEP * 4
 
   class Cart
@@ -14,7 +14,7 @@ module Shop
     end
 
     def to_s : String
-      "Товаров: #{items.size}, итого #{format(total)}"
+      "Items: #{items.size}, total #{format(total)}"
     end
   end
 end

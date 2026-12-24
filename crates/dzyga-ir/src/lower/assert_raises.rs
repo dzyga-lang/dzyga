@@ -1,4 +1,5 @@
-//! `assert_raises(NotFound) { ... }`: блок переводим на месте, как тело `begin` с `rescue`.
+//! `assert_raises(NotFound) { ... }`: the block is lowered in place, like a `begin` body with
+//! `rescue`.
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Body, TypePath};
@@ -11,7 +12,7 @@ use crate::{Bang, End, InstrKind, VarId};
 const NAME: &str = "assert_raises";
 
 impl Context {
-    /// Запоминает файл, где есть своя функция или метод `assert_raises`.
+    /// Remembers a file that has its own `assert_raises` function or method.
     pub fn note_own_check(&mut self, name: &str, span: Span) {
         if name == NAME {
             let file = self.file(span);
@@ -25,13 +26,14 @@ impl Context {
 }
 
 impl Builder<'_> {
-    /// Проверка ли это: своя функция или метод с таким именем оставляет его обычным во всём файле.
-    /// `span` это место в этом файле.
+    /// Whether this is the check: an own function or method with this name leaves the name ordinary
+    /// in the whole file.
+    /// `span` is a place in this file.
     pub fn is_assert_raises(&self, name: &str, span: Span) -> bool {
         name == NAME && self.own_field(name).is_none() && !self.cx.has_own_check(span)
     }
 
-    /// Результат это пойманная ошибка.
+    /// The result is the caught error.
     pub fn assert_raises(
         &mut self,
         bang: bool,
@@ -43,8 +45,8 @@ impl Builder<'_> {
             self.cx.error(span, message);
         }
         if args.is_empty() {
-            let message = "после `assert_raises` нужно имя ошибки: `assert_raises(NotFound) \
-                           { ... }`. Для любой ошибки пиши `assert_raises(Error)`";
+            let message = "`assert_raises` needs the name of an error: `assert_raises(NotFound) \
+                           { ... }`. For any error write `assert_raises(Error)`";
             self.cx.error(span, message);
         }
         let caught = args.iter().filter_map(|arg| self.expected_error(arg));
@@ -52,21 +54,21 @@ impl Builder<'_> {
         let body = match block {
             Some(BlockArg::Code(block)) => {
                 if !block.params.is_empty() {
-                    let message = "у блока `assert_raises` нет параметров, ошибку он возвращает: \
-                                   `e = assert_raises(...) { ... }`";
+                    let message = "the `assert_raises` block has no parameters, the error is \
+                                   returned: `e = assert_raises(...) { ... }`";
                     self.cx.error(block.span, message);
-                    // Без параметров ошибкой стало бы каждое их имя.
+                    // Without the parameters each use of their names would be an error.
                     return self.emit(InstrKind::Nil, span);
                 }
                 &block.body
             }
             Some(other) => {
-                let message = "напиши здесь сам блок: `assert_raises(...) { ... }`";
+                let message = "write the block itself here: `assert_raises(...) { ... }`";
                 self.cx.error(other.span(), message);
                 return self.emit(InstrKind::Nil, span);
             }
             None => {
-                // О том, как писать, уже сказали.
+                // How to write it has already been said.
                 if !args.is_empty() {
                     self.needs_block(NAME, span);
                 }
@@ -92,7 +94,7 @@ impl Builder<'_> {
         let nothing = self.block();
         let other = self.block();
         let error = self.rescued(nothing, |b| {
-            // `try` перед самой проверкой к коду в блоке не относится.
+            // A `try` before the check itself does not apply to the code in the block.
             let tries = std::mem::take(&mut b.f.tries);
             b.f.loops.push(Loop {
                 after: nothing,
@@ -115,12 +117,13 @@ impl Builder<'_> {
         result
     }
 
-    /// Тип в скобках. О неверном говорит сам.
+    /// The type in the parentheses. Reports a wrong one itself.
     fn expected_error(&mut self, arg: &Arg) -> Option<Caught> {
         let value = &arg.value;
         let names = path_names(value).filter(|_| arg.name.is_none());
         let Some(names) = names else {
-            let message = "в скобках `assert_raises` нужно имя ошибки: `assert_raises(NotFound)`";
+            let message = "`assert_raises` needs the name of an error in parentheses: \
+                           `assert_raises(NotFound)`";
             self.cx.error(value.span, message);
             return None;
         };
@@ -129,15 +132,17 @@ impl Builder<'_> {
         self.caught(&TypePath { path, span })
     }
 
-    /// Выйдет ли `return` отсюда из блока `assert_raises`. У лямбды циклы и блоки свои.
+    /// Whether a `return` from here leaves the `assert_raises` block. A lambda has its own loops
+    /// and blocks.
     pub fn leaves_check(&self) -> bool {
         let mut codes = std::iter::once(&self.f).chain(&self.outer);
         codes.any(|code| code.loops.iter().any(|around| around.asserts))
     }
 
     pub fn no_leaving_check(&mut self, word: &str, span: Span) {
-        let message =
-            format!("`{word}` в блоке `assert_raises` нельзя: он вышел бы раньше самой проверки");
+        let message = format!(
+            "`{word}` is not allowed in an `assert_raises` block: it would leave before the check"
+        );
         self.cx.error(span, message);
     }
 }

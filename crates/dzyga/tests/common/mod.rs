@@ -1,4 +1,4 @@
-//! Общее для тестов команды. Каждый файл тестов берёт отсюда только часть.
+//! Shared by the tests of the command. Each test file takes only a part of this.
 #![allow(dead_code)]
 
 use std::fs;
@@ -12,10 +12,10 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
 
-/// Столько ждём программу, прежде чем решить, что она зависла.
+/// How long we wait for a program before deciding that it hangs.
 pub const LIMIT: Duration = Duration::from_secs(30);
 
-/// Останавливает программу, даже если тест упал.
+/// Stops the program even if the test failed.
 pub struct Running(pub Child);
 
 impl Drop for Running {
@@ -25,7 +25,7 @@ impl Drop for Running {
     }
 }
 
-/// Пустая папка `имя` с этими файлами.
+/// An empty directory `name` with these files.
 pub fn save_project(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&folder);
@@ -37,7 +37,7 @@ pub fn save_project(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
     folder
 }
 
-/// Номера всех процессов и их родителей, кроме уже закончившихся.
+/// Numbers of all processes and of their parents, except those that have already ended.
 #[cfg(unix)]
 pub fn processes() -> Vec<(u32, u32)> {
     let out = Command::new("ps")
@@ -72,7 +72,7 @@ pub fn kill(signal: &str, id: u32) {
     assert!(status.unwrap().success());
 }
 
-/// Из этих процессов не осталось ни одного. Если остались, останавливает их сам.
+/// None of these processes is left. If some are, stops them itself.
 #[cfg(unix)]
 #[track_caller]
 pub fn check_gone(ids: &[u32]) {
@@ -85,7 +85,7 @@ pub fn check_gone(ids: &[u32]) {
         if start.elapsed() > LIMIT {
             let left = left();
             left.iter().for_each(|id| kill("KILL", *id));
-            panic!("остались процессы {left:?}");
+            panic!("processes are left: {left:?}");
         }
         thread::sleep(Duration::from_millis(10));
     }

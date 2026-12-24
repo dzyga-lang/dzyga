@@ -1,4 +1,4 @@
-//! Команда `dzyga test`: раздаёт тесты процессам и печатает отчёт.
+//! The `dzyga test` command: gives tests to processes and prints the report.
 
 mod messages;
 pub mod process;
@@ -23,26 +23,26 @@ use crate::{Show, compile, wrong_output};
 use messages::Message;
 use report::Report;
 
-/// Скрытая команда: процесс, который выполняет тесты.
+/// Hidden command: the process that runs tests.
 pub const PROCESS: &str = "__test";
 
-/// Сколько секунд есть у теста вместе с `before` и `after`.
+/// How many seconds a test has together with `before` and `after`.
 const SECONDS: u64 = 10;
-/// Как часто процесс, который ждёт тест, смотрит, не пора ли остановиться.
+/// How often the process waiting for a test checks whether it is time to stop.
 const LOOK: Duration = Duration::from_millis(100);
 
-/// Чем закончился тест.
+/// How the test ended.
 #[derive(Default)]
 struct Outcome {
     output: Vec<u8>,
-    /// Напечатано больше, чем показываем.
+    /// More was printed than we show.
     cut: bool,
-    /// Поломки уже готовым текстом. Пусто, если тест прошёл.
+    /// Failures as ready text. Empty if the test passed.
     failures: Vec<String>,
 }
 
 impl Outcome {
-    /// `true`, если тест закончился.
+    /// `true` if the test has ended.
     fn add(&mut self, message: Message) -> bool {
         match message {
             Message::Output(bytes) => self.output.extend(bytes),
@@ -55,7 +55,7 @@ impl Outcome {
     }
 }
 
-/// В проекте запущенного файла нет, а файл сам по себе вычисляет константы по порядку строк.
+/// A project has no main file here, and a file on its own computes constants in line order.
 fn lower_for(project: &Project) -> impl Fn(&[Tree]) -> Lowered {
     |trees| {
         if project.is_real() {
@@ -66,19 +66,19 @@ fn lower_for(project: &Project) -> impl Fn(&[Tree]) -> Lowered {
     }
 }
 
-/// Проверяет файл вместе с его проектом, выполняет тесты этого файла и даёт код выхода. О
-/// проблеме сообщает сам.
+/// Checks the file together with its project, runs the tests of this file and returns the exit
+/// code. Reports a problem itself.
 pub fn test(path: &Path) -> Result<u8, ()> {
     let (project, main) = Project::read(path)?;
     run_tests(&project, Some(main))
 }
 
-/// То же для тестов всего проекта с этим корнем.
+/// The same for the tests of the whole project with this root.
 pub fn test_all(root: &Path) -> Result<u8, ()> {
     run_tests(&Project::read_all(root)?, None)
 }
 
-/// `only` это номер файла, если нужны тесты только из него.
+/// `only` is the number of the file if only its tests are needed.
 fn run_tests(project: &Project, only: Option<usize>) -> Result<u8, ()> {
     let program = compile(project, lower_for(project), Show::All)?;
     let only = only.map(|file| project.code()[file].start);
@@ -89,7 +89,7 @@ fn run_tests(project: &Project, only: Option<usize>) -> Result<u8, ()> {
     let tests: Vec<usize> = (0..program.tests.len()).filter(is_chosen).collect();
     let mut out = BufWriter::new(io::stdout().lock());
     if tests.is_empty() {
-        let printed = writeln!(out, "Тестов нет").and_then(|()| out.flush());
+        let printed = writeln!(out, "No tests").and_then(|()| out.flush());
         return printed.map(|()| 0).map_err(wrong_output);
     }
 
@@ -110,21 +110,21 @@ fn run_tests(project: &Project, only: Option<usize>) -> Result<u8, ()> {
             let (run, done) = (&run, send.clone());
             let started = thread::Builder::new().spawn_scoped(scope, move || run.work(&done));
             if let Err(error) = started {
-                // Тот, кто читает, ещё здесь.
+                // The reader is still here.
                 let _ = send.send((0, Err(error)));
             }
         }
         drop(send);
         let report = Report::new(&program, &project.sources, only.is_none());
         let result = print(report, &tests, &outcomes, &mut out);
-        // Процессы, которые ещё работают, больше не нужны.
+        // Processes that are still running are no longer needed.
         run.stopped.store(true, Ordering::Relaxed);
         result
     })
 }
 
-/// Печатает тесты по порядку: каждый ждёт все, что выше. `tests` это их номера в программе, ответы
-/// приходят с местом в этом списке.
+/// Prints tests in order: each one waits for all above it. `tests` are their numbers in the
+/// program, answers come with a place in this list.
 fn print(
     mut report: Report,
     tests: &[usize],
@@ -134,9 +134,9 @@ fn print(
     let mut ready = BTreeMap::new();
     let mut next = 0;
     while next < tests.len() {
-        let (place, outcome) = outcomes.recv().expect("на каждый тест есть ответ");
+        let (place, outcome) = outcomes.recv().expect("every test has an answer");
         let outcome = outcome.map_err(|error| {
-            eprintln!("dzyga: не получилось запустить процесс с тестами: {error}");
+            eprintln!("dzyga: could not start the test process: {error}");
         })?;
         ready.insert(place, outcome);
         while let Some(outcome) = ready.remove(&next) {
@@ -151,22 +151,22 @@ fn print(
     Ok(u8::from(report.has_failed()))
 }
 
-/// Один прогон: общее для потоков, у каждого из которых свой процесс.
+/// One run: shared by the threads, each of which has its own process.
 struct Run<'a> {
     project: &'a Project,
-    /// Номера тестов, которые нужно выполнить, и места их названий.
+    /// Numbers of the tests to run and the spans of their names.
     tests: Vec<(usize, Span)>,
-    /// Место в `tests`, которое возьмёт следующий свободный процесс.
+    /// The place in `tests` that the next free process will take.
     next: AtomicUsize,
-    /// Отчёт больше никому не нужен.
+    /// Nobody needs the report any more.
     stopped: AtomicBool,
-    /// Процессы запускаем по одному. Иначе один мог бы унаследовать ввод другого, и тот не
-    /// узнал бы, что команды больше нет.
+    /// Processes are started one at a time. Otherwise one could inherit the input of another, and
+    /// that one would not know that the command is gone.
     starting: Mutex<()>,
 }
 
 impl Run<'_> {
-    /// Берёт тесты по одному, пока они есть.
+    /// Takes tests one by one while there are any.
     fn work(&self, done: &mpsc::Sender<(usize, io::Result<Outcome>)>) {
         let mut process = None;
         loop {
@@ -184,8 +184,8 @@ impl Run<'_> {
         }
     }
 
-    /// Выполняет тест в процессе, а если его нет, запускает новый. `name` это место названия.
-    /// `None`, если команда заканчивается раньше.
+    /// Runs the test in the process, or starts a new one if there is none. `name` is the span of
+    /// the test name. `None` if the command ends earlier.
     fn outcome(
         &self,
         process: &mut Option<Process>,
@@ -194,13 +194,13 @@ impl Run<'_> {
     ) -> io::Result<Option<Outcome>> {
         if process.is_none() {
             let started = process.insert(self.start()?);
-            // Время теста не включает запуск процесса. Если он не запустился до конца, об этом
-            // скажет и следующее ожидание.
+            // Starting the process does not count as test time. If it did not start fully, the
+            // next wait will tell that too.
             if let Wait::Stopped = started.wait(&self.stopped, None) {
                 return Ok(None);
             }
         }
-        let running = process.as_mut().expect("он уже есть");
+        let running = process.as_mut().expect("it is already there");
         running.give(test);
         let end = Instant::now() + Duration::from_secs(SECONDS);
         let mut outcome = Outcome::default();
@@ -212,12 +212,12 @@ impl Run<'_> {
                     }
                 }
                 Wait::Stopped => return Ok(None),
-                Wait::Late => break format!("тест не закончился за {SECONDS} секунд"),
-                Wait::Gone => break "процесс с тестом остановился".to_string(),
+                Wait::Late => break format!("test did not finish in {SECONDS} seconds"),
+                Wait::Gone => break "the test process stopped".to_string(),
             }
         };
-        // То, что процесс успел сказать, ещё может быть в пути.
-        for message in process.take().expect("он только что был").stop() {
+        // What the process managed to say may still be on its way.
+        for message in process.take().expect("it was just there").stop() {
             outcome.add(message);
         }
         let error = Error {
@@ -238,13 +238,13 @@ impl Run<'_> {
                 .stdout(Stdio::piped())
                 .spawn()?
         };
-        // С этого места процесс остановится, даже если дальше что-то не получится.
+        // From here on the process will be stopped even if something fails later.
         let mut process = Process {
             child,
             input: None,
             messages: mpsc::channel().1,
         };
-        let mut output = process.child.stdout.take().expect("вывод забираем сами");
+        let mut output = process.child.stdout.take().expect("the output is piped");
         let (send, messages) = mpsc::channel();
         thread::Builder::new().spawn(move || {
             while let Ok(message) = Message::read(&mut output) {
@@ -254,36 +254,39 @@ impl Run<'_> {
             }
         })?;
         process.messages = messages;
-        let mut input = process.child.stdin.take().expect("ввод даём сами");
-        // Если процесса уже нет, об этом скажет его вывод.
+        let mut input = process.child.stdin.take().expect("the input is piped");
+        // If the process is already gone, its output will tell that.
         let _ = messages::write_project(&mut input, self.project);
         process.input = Some(input);
         Ok(process)
     }
 }
 
-/// Процесс, который выполняет тесты. Вместе с этим значением он останавливается.
+/// The process that runs tests. It stops together with this value.
 struct Process {
     child: Child,
-    /// Пока ввод открыт, процесс знает, что команда ещё есть.
+    /// While the input is open, the process knows that the command is still there.
     input: Option<ChildStdin>,
     messages: Receiver<Message>,
 }
 
 enum Wait {
     Message(Message),
-    /// Время вышло.
+    /// Time is up.
     Late,
-    /// Процесс закончился сам.
+    /// The process ended by itself.
     Gone,
-    /// Пора заканчивать всю команду.
+    /// Time to end the whole command.
     Stopped,
 }
 
 impl Process {
     fn give(&mut self, test: usize) {
-        let input = self.input.as_mut().expect("ввод открыт до конца");
-        // Если процесса уже нет, об этом скажет его вывод.
+        let input = self
+            .input
+            .as_mut()
+            .expect("the input is open until the end");
+        // If the process is already gone, its output will tell that.
         let _ = messages::write_number(input, test);
     }
 
@@ -304,14 +307,14 @@ impl Process {
         }
     }
 
-    /// Останавливает процесс и отдаёт всё, что он успел сказать.
+    /// Stops the process and returns everything it managed to say.
     fn stop(mut self) -> Vec<Message> {
         self.kill();
         self.messages.iter().collect()
     }
 
     fn kill(&mut self) {
-        // Он мог закончиться и сам.
+        // It could have ended by itself.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

@@ -1,15 +1,16 @@
-//! Текстовый вид IR для тестов и отладки.
-//! `x.0` это переменная из программы, `%1` промежуточное значение.
-//! `self.0.@count` это само поле, `self.0.count()` может оказаться геттером.
-//! `place x.0` читает структуру без копии, `place x.0.name` тоже.
-//! `super.1` это второй параметр метода, который лямбда взяла для `super` без скобок.
-//! `r0 = rescue %3 to b2` это область: блоки `b1 in r0` лежат в ней, ошибка из них попадает в
-//! `%3` и в `b2`. `walks 1` это сколько обходов начали до неё.
-//! `r0 = finally to b2` перехватывает любой выход, само тело `finally` лежит в `r1 = finally body`.
-//! `r0 = bang` это вызов с `!`: ошибка из него становится `panic`.
-//! `jump out b3` и `return out %4` это выходы через `finally`, `resume` его конец.
-//! `call f(a.0, *%2)` это вызов с `*items`, по параметрам его аргументы раздают при запуске.
-//! `^1 x.0` это переменная на один блок языка выше. Готовые функции вроде `each` не показываем.
+//! Text form of the IR for tests and debugging.
+//! `x.0` is a variable from the program, `%1` is an intermediate value.
+//! `self.0.@count` is the field itself, `self.0.count()` may turn out to be a getter.
+//! `place x.0` reads a struct without a copy, so does `place x.0.name`.
+//! `super.1` is the second parameter of a method, taken by a lambda for `super` without
+//! parentheses.
+//! `r0 = rescue %3 to b2` is a region: the blocks `b1 in r0` lie in it, an error from them goes to
+//! `%3` and to `b2`. `walks 1` is how many iterations were started before it.
+//! `r0 = finally to b2` catches any exit, the `finally` body itself lies in `r1 = finally body`.
+//! `r0 = bang` is a call with `!`: an error from it becomes a `panic`.
+//! `jump out b3` and `return out %4` are exits through `finally`, `resume` is its end.
+//! `call f(a.0, *%2)` is a call with `*items`, its arguments are matched to parameters at run time.
+//! `^1 x.0` is a variable one language block above. Built-in functions like `each` are not shown.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -71,7 +72,7 @@ impl Program {
                 kind => kind,
             };
             match kind {
-                InstrKind::Place(_) => unreachable!("внутри `Place` обычное чтение"),
+                InstrKind::Place(_) => unreachable!("inside `Place` there is an ordinary read"),
                 InstrKind::Member { object, name, .. } => {
                     write!(f, "place {}.{name}", var(object))
                 }
@@ -175,7 +176,7 @@ impl Program {
                     args,
                     written,
                 } => {
-                    let (value, args) = args.split_last().expect("значение есть всегда");
+                    let (value, args) = args.split_last().expect("there is always a value");
                     let args = list(function, args);
                     let written = note(written);
                     write!(f, "{}[{args}] = {}{written}", var(target), var(value))
@@ -320,7 +321,9 @@ impl Program {
     fn outer_var(&self, function: &Function, outer: OuterVar) -> String {
         let mut owner = function;
         for _ in 0..outer.level {
-            let id = owner.outer.expect("над блоком языка есть функция");
+            let id = owner
+                .outer
+                .expect("there is a function above a language block");
             owner = &self.functions[id];
         }
         format!("^{} {}", outer.level, var(owner, outer.var))
@@ -376,7 +379,7 @@ fn literal_note(literal: Literal) -> &'static str {
     }
 }
 
-/// Какие аргументы записаны целым числом или символом и какие у них имена.
+/// Which arguments are written as an integer or a symbol and what names they have.
 fn note(written: &Written) -> String {
     let mut text = String::new();
     if !written.ints.is_empty() {

@@ -1,4 +1,4 @@
-//! Сценарии спеки `execution`. Ошибки до запуска проверяют тесты `dzyga-ir`.
+//! Scenarios of the `execution` spec. The tests of `dzyga-ir` check errors before the start.
 
 mod common;
 use common::{check, check_panic, execute};
@@ -58,31 +58,31 @@ fn constant_read_before_assignment() {
     check_panic(
         "def max : Int\n  MAX\nend\nputs max\nMAX = 5",
         "MAX",
-        "константа `MAX` ещё не получила значение",
+        "constant `MAX` has no value yet",
     );
 }
 
 #[test]
 fn call_before_definition() {
-    check("greet\ndef greet\n  puts \"Привет\"\nend", "Привет\n");
+    check("greet\ndef greet\n  puts \"Hello\"\nend", "Hello\n");
 }
 
 #[test]
 fn arguments_by_name_and_default() {
-    let greet = "def greet(name : String, greeting : String = \"Привет\")\n  \
+    let greet = "def greet(name : String, greeting : String = \"Hello\")\n  \
                  puts \"#{greeting}, #{name}!\"\nend\n";
-    let calls = "greet(\"Аня\")\ngreet(\"Борис\", greeting: \"Здравствуй\")\n\
-                 greet(greeting: \"Эй\", name: \"Вера\")";
+    let calls = "greet(\"Anya\")\ngreet(\"Boris\", greeting: \"Welcome\")\n\
+                 greet(greeting: \"Hey\", name: \"Vera\")";
     check(
         &format!("{greet}{calls}"),
-        "Привет, Аня!\nЗдравствуй, Борис!\nЭй, Вера!\n",
+        "Hello, Anya!\nWelcome, Boris!\nHey, Vera!\n",
     );
 }
 
 #[test]
 fn default_value_sees_previous_parameters_and_runs_every_time() {
     let source = "def next_id(from : Int) : Int
-  puts \"считаем\"
+  puts \"counting\"
   from + 1
 end
 def f(a : Int, b : Int = next_id(a), c : Int = a + b) : Int
@@ -91,7 +91,7 @@ end
 puts f(1)
 puts f(10)
 puts f(1, 1)";
-    check(source, "считаем\n3\nсчитаем\n21\n2\n");
+    check(source, "counting\n3\ncounting\n21\n2\n");
 }
 
 #[test]
@@ -111,12 +111,12 @@ fn function_result() {
 fn early_return() {
     let source = "def f(n : Int) : Int
   return 1 if n <= 1
-  puts \"дальше\"
+  puts \"next\"
   2
 end
 puts f(1)
 puts f(2)";
-    check(source, "1\nдальше\n2\n");
+    check(source, "1\nnext\n2\n");
 }
 
 #[test]
@@ -135,11 +135,8 @@ puts f";
 
 #[test]
 fn condition_with_value_or_nil() {
-    check("n = \"42\".to_i\nputs \"да\" if n", "да\n");
-    check(
-        "n = \"abc\".to_i\nputs \"да\" if n\nputs \"конец\"",
-        "конец\n",
-    );
+    check("n = \"42\".to_i\nputs \"yes\" if n", "yes\n");
+    check("n = \"abc\".to_i\nputs \"yes\" if n\nputs \"end\"", "end\n");
 }
 
 #[test]
@@ -163,8 +160,8 @@ fn logic_returns_bool() {
 #[test]
 fn value_of_if() {
     check(
-        "size = if 3 > 2 then \"много\" else \"мало\" end\nputs size",
-        "много\n",
+        "size = if 3 > 2 then \"many\" else \"few\" end\nputs size",
+        "many\n",
     );
     check(
         "size = if 1 > 2\n  1\nelsif 2 > 1\n  puts \"b\"\n  2\nend\nputs size",
@@ -204,8 +201,8 @@ fn for_over_a_range() {
     check("for n in 1...3\n  puts n\nend", "1\n2\n");
     check("for n in 5..1\n  puts n\nend\nputs 0", "0\n");
     check(
-        "for n in 1..\n  break if n == 5\nend\nputs \"дальше\"",
-        "дальше\n",
+        "for n in 1..\n  break if n == 5\nend\nputs \"next\"",
+        "next\n",
     );
 }
 
@@ -240,14 +237,14 @@ fn range_bound_of_wrong_type() {
     check_panic(
         "for n in 1..2.5\nend",
         "2.5",
-        "граница диапазона это `Float`, а нужен `Int`",
+        "the bound of a range is `Float`, expected `Int`",
     );
 }
 
 #[test]
 fn endless_recursion() {
     let source = "def f : Int\n  1 + f\nend\nputs f";
-    check_panic(source, "f", "слишком глубокая рекурсия");
+    check_panic(source, "f", "recursion is too deep");
 }
 
 #[test]
@@ -266,11 +263,11 @@ fn output_before_panic_is_kept() {
 
 #[test]
 fn program_stops_itself() {
-    let source = "n = -1\nputs \"a\"\npanic \"плохое число #{n}\" if n < 0\nputs \"b\"";
+    let source = "n = -1\nputs \"a\"\npanic \"bad number #{n}\" if n < 0\nputs \"b\"";
     let (out, panic) = execute(source);
     assert_eq!(out, "a\n");
-    let message = "panic: плохое число -1".to_string();
-    assert_eq!(panic, Some(("panic \"плохое число #{n}\"", message)));
+    let message = "panic: bad number -1".to_string();
+    assert_eq!(panic, Some(("panic \"bad number #{n}\"", message)));
 }
 
 #[test]
@@ -286,7 +283,7 @@ end";
     check(source, "1\n2\n");
 }
 
-// `for` по диапазону из выражения
+// `for` over a range from an expression
 
 #[test]
 fn for_over_a_range_from_an_expression() {
@@ -299,8 +296,8 @@ fn for_over_a_range_from_an_expression() {
     check("for n in (if true then 1..2 end)\n  puts n\nend", "1\n2\n");
     check(&format!("r = 5..1\n{pass}puts 0"), "0\n");
     check(
-        "r = 1..\nfor n in r\n  break if n == 5\nend\nputs \"дальше\"",
-        "дальше\n",
+        "r = 1..\nfor n in r\n  break if n == 5\nend\nputs \"next\"",
+        "next\n",
     );
     check(
         "r = 9223372036854775806..9223372036854775807\nfor n in r\n  puts n\nend",
@@ -310,25 +307,25 @@ fn for_over_a_range_from_an_expression() {
 
 #[test]
 fn two_names_for_a_range() {
-    let message = "диапазон даёт по одному числу, второе имя в `for` лишнее";
+    let message = "a range gives one number at a time, the second name in `for` is extra";
     check_panic("r = 1..3\nfor a, b in r\nend", "r", message);
     check_panic("for a, b in 1..3\nend", "1..3", message);
 }
 
-// Значение `?:`
+// The value of `?:`
 
 #[test]
 fn ternary() {
     check(
         "n = 5
-puts n > 3 ? \"больше\" : \"меньше\"
-puts n < 3 ? \"мало\" : n < 10 ? \"средне\" : \"много\"
+puts n > 3 ? \"more\" : \"less\"
+puts n < 3 ? \"few\" : n < 10 ? \"some\" : \"many\"
 puts nil ? 1 : 2, 0 ? 1 : 2
-puts \"[#{n > 3 ? \"да\" : \"нет\"}]\"
-n == 5 ? puts(\"пять\") : puts(\"нет\")
+puts \"[#{n > 3 ? \"yes\" : \"no\"}]\"
+n == 5 ? puts(\"five\") : puts(\"no\")
 add = ->(a : Int) { n > a ? n : a }
 puts add.call(7), add.call(1)",
-        "больше\nсредне\n2\n1\n[да]\nпять\n7\n5\n",
+        "more\nsome\n2\n1\n[yes]\nfive\n7\n5\n",
     );
 }
 
@@ -379,7 +376,7 @@ puts p.x, q.x, r.x",
     );
 }
 
-/// `private` поле видно в `?:`, а переменные блок захватывает и оттуда.
+/// A `private` field is visible in `?:`, and a block captures variables from there too.
 #[test]
 fn ternary_in_a_class() {
     check(
@@ -400,7 +397,7 @@ puts Limits.new.all",
     );
 }
 
-// «Имена встроенных функций»: метод и переменная
+// Names of built-in functions: a method and a variable
 
 #[test]
 fn builtin_names_for_a_method_and_a_variable() {
@@ -432,7 +429,7 @@ puts Door.go",
     );
 }
 
-/// Свои имена важнее подсказок для слов из Ruby.
+/// The program's own names are more important than the hints for words from Ruby.
 #[test]
 fn own_names_like_words_of_ruby() {
     check(

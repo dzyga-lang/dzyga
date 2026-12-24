@@ -1,23 +1,23 @@
 info: 0
 info: 2
-- старт
-- порт 80
+- start
+- port 80
 warn: 3
-* один
-* два
-* три
-два
-три
+* one
+* two
+* three
+two
+three
 5
-Аня
-два
-три
-["пусто", "мало", "много", "без счёта", "без счёта", "ошибка"]
-Аня
-попробуй позже
-попробуй позже
-ошибка: Invalid
-Аня: 100, есть деньги
-Аня
-больше
-средне
+Anya
+two
+three
+["empty", "few", "many", "countless", "countless", "error"]
+Anya
+try later
+try later
+error: Invalid
+Anya: 100, has money
+Anya
+more
+some

@@ -1,12 +1,12 @@
-//! Ошибки в структурах и операторах, которые видны до запуска.
+//! Errors in structs and operators that are seen before the run.
 
 use dzyga_ir::lower;
 use dzyga_syntax::{Sources, parse};
 
-/// Код, на который указывает каждая ошибка, его место и её текст.
+/// The code each error points to, its place and its text.
 fn errors(source: &str) -> Vec<(usize, &str, String)> {
     let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     errors
         .into_iter()
         .map(|e| (e.span.start, &source[e.span.start..e.span.end], e.message))
@@ -29,7 +29,7 @@ fn check_ok(source: &str) {
 
 const POINT: &str = "struct Point\n  x : Int\n  y : Int = 2\nend\n";
 
-// Объявление структуры
+// Declaration of a struct
 
 #[test]
 fn wrong_new() {
@@ -37,17 +37,17 @@ fn wrong_new() {
         (
             "Point.new(y: 2)",
             "Point.new(y: 2)",
-            "в вызове `Point.new` не хватает поля `x`",
+            "missing field `x` in the call to `Point.new`",
         ),
         (
             "Point.new(x: 1, z: 2)",
             "2",
-            "у структуры `Point` нет поля `z`",
+            "struct `Point` has no field `z`",
         ),
         (
             "Point.zero",
             "Point.zero",
-            "у структуры `Point` нет метода `zero`",
+            "struct `Point` has no method `zero`",
         ),
     ];
     for (code, place, message) in cases {
@@ -60,15 +60,15 @@ fn taken_names() {
     for (source, message) in [
         (
             "class Point\nend\nstruct Point\nend",
-            "класс `Point` уже есть",
+            "class `Point` already exists",
         ),
         (
             "struct Point\nend\nstruct Point\nend",
-            "структура `Point` уже есть",
+            "struct `Point` already exists",
         ),
         (
             "struct Point\nend\nclass Point\nend",
-            "структура `Point` уже есть",
+            "struct `Point` already exists",
         ),
     ] {
         let second = source.rfind("Point").unwrap();
@@ -77,17 +77,17 @@ fn taken_names() {
     check_error(
         "struct Array\nend",
         "Array",
-        "`Array` это встроенный тип, назови структуру иначе",
+        "`Array` is a built-in type, choose another name for the struct",
     );
     check_error(
         "Point = 5\nstruct Point\nend",
         "Point",
-        "`Point` это уже константа, назови структуру иначе",
+        "`Point` is already a constant, choose another name for the struct",
     );
     check_error(
         "struct Point\n  def new\n  end\nend",
         "def new\n  end",
-        "`new` у структуры уже есть, он создаётся сам",
+        "a struct already has `new`, it is created automatically",
     );
 }
 
@@ -96,17 +96,17 @@ fn struct_is_not_a_value() {
     check_error(
         &format!("{POINT}x = Point"),
         "Point",
-        "`Point` это структура, а не значение. Новую создают так: `Point.new(...)`",
+        "`Point` is a struct, not a value. Create a new one like this: `Point.new(...)`",
     );
 }
 
-// Поля
+// Fields
 
 #[test]
 fn writable_is_not_needed() {
-    let message = "`writable` в `struct` не нужен: поле и так можно менять";
+    let message = "`writable` is not needed in a `struct`: the field can be changed anyway";
     check_error("struct A\n  writable x : Int\nend", "writable", message);
-    // О сеттере второй раз не говорим.
+    // The setter is not reported a second time.
     check_error(
         "struct A\n  writable x : Int\n  def x=(v : Int)\n  end\nend",
         "writable",
@@ -116,21 +116,21 @@ fn writable_is_not_needed() {
 
 #[test]
 fn field_of_a_constant() {
-    let message = "константу `ORIGIN` менять нельзя, её поля тоже";
+    let message = "constant `ORIGIN` cannot be changed, neither can its fields";
     for code in ["ORIGIN.x = 5", "ORIGIN.x += 5"] {
         let source = format!("{POINT}ORIGIN = Point.new(x: 0)\n{code}");
         check_error(&source, "ORIGIN.x", message);
     }
 }
 
-// `self` в лямбде
+// `self` in a lambda
 
 #[test]
 fn write_to_a_field_in_a_lambda() {
     let source = |body: &str| {
         format!("struct A\n  x : Int = 0\n  def f\n    g = ->() {{ {body} }}\n  end\nend")
     };
-    let message = "поле `x` в лямбде менять нельзя: лямбда видит копию структуры";
+    let message = "field `x` cannot be changed in a lambda: the lambda sees a copy of the struct";
     for (body, place) in [
         ("x += 1", "x"),
         ("x = 1", "x"),
@@ -150,13 +150,17 @@ fn write_to_a_field_in_a_lambda() {
 fn wrong_with_of_self() {
     let source = |call: &str| format!("struct A\n  x : Int = 0\n  def f\n    {call}\n  end\nend");
     let cases = [
-        ("self.with(z: 5)", "5", "у структуры `A` нет поля `z`"),
+        ("self.with(z: 5)", "5", "struct `A` has no field `z`"),
         (
             "self.with(5)",
             "5",
-            "в `with` нужно имя поля: `имя: значение`",
+            "`with` needs the name of a field: `name: value`",
         ),
-        ("self.with(x: 5) { 1 }", "{ 1 }", "`with` блок не принимает"),
+        (
+            "self.with(x: 5) { 1 }",
+            "{ 1 }",
+            "`with` does not take a block",
+        ),
     ];
     for (call, place, message) in cases {
         check_error(&source(call), place, message);
@@ -164,7 +168,7 @@ fn wrong_with_of_self() {
     check_ok(&source("self.with(x: 5)"));
     check_ok(&source("self.with"));
     let twice = parse(&source("self.with(x: 5, x: 6)")).unwrap_err();
-    assert!(twice[0].message.contains("`x` уже есть"));
+    assert!(twice[0].message.contains("`x` is given twice"));
 }
 
 #[test]
@@ -172,22 +176,20 @@ fn own_with() {
     check_error(
         "struct A\n  def with : Int\n    1\n  end\nend",
         "def with : Int\n    1\n  end",
-        "`with` у структуры уже есть, он создаётся сам",
+        "a struct already has `with`, it is created automatically",
     );
     check_error(
         "struct A\n  with : Int\nend",
         "with : Int",
-        "`with` у структуры уже есть, назови поле иначе",
+        "a struct already has `with`, choose another name for the field",
     );
     check_ok("class A\n  def with : Int\n    1\n  end\nend");
 }
 
-// Структура внутри самой себя
+// A struct inside itself
 
 fn nested(name: &str) -> String {
-    format!(
-        "структура `{name}` получается внутри самой себя. Сделай её `class` или положи в массив"
-    )
+    format!("struct `{name}` ends up inside itself. Make it a `class` or put it into an array")
 }
 
 #[test]
@@ -199,7 +201,7 @@ fn struct_inside_itself() {
         "A",
         &nested("A"),
     );
-    // Структура снаружи круга ни при чём.
+    // A struct outside the circle has nothing to do with it.
     check_error(
         "struct Out\n  a : A\nend\nstruct A\n  a : A\nend",
         "A",
@@ -224,81 +226,81 @@ fn long_chain_of_structs() {
     check_ok(&source);
 }
 
-// Операторы
+// Operators
 
 #[test]
 fn operator_twice() {
     let def = "def +(other : A) : A\n    self\n  end";
     let source = format!("struct A\n  {def}\n  {def}\nend");
     let second = source.rfind("def").unwrap();
-    let message = "оператор `+` уже есть".to_string();
+    let message = "operator `+` already exists".to_string();
     assert_eq!(errors(&source), [(second, def, message)]);
 }
 
 #[test]
 fn wrong_operators() {
-    let one = "у оператора `+` должен быть один параметр: `def +(other : Тип)`";
+    let one = "operator `+` must have one parameter: `def +(other : Type)`";
     let cases = [
         (
             "def - : A\n    self\n  end",
             None,
-            "у оператора `-` должен быть один параметр: `def -(other : Тип)`",
+            "operator `-` must have one parameter: `def -(other : Type)`",
         ),
         ("def +(a : A, b : A) : A\n    self\n  end", None, one),
         (
             "def [] : Int\n    1\n  end",
             None,
-            "у `[]` нужен хотя бы один параметр",
+            "`[]` needs at least one parameter",
         ),
         (
             "def []=(value : Int)\n  end",
             None,
-            "у `[]=` не меньше двух параметров: индекс и новое значение",
+            "`[]=` needs at least two parameters: an index and the new value",
         ),
         (
             "def +(a : A = 1) : A\n    self\n  end",
             Some("1"),
-            "у параметра оператора не бывает значения по умолчанию",
+            "an operator parameter cannot have a default value",
         ),
         (
             "def +(&block) : A\n    self\n  end",
             Some("&block"),
-            "у оператора не бывает блока",
+            "an operator cannot have a block",
         ),
         (
             "def ==(other : A)\n  end",
             None,
-            "у `==` нужен тип результата, напиши `: Bool`",
+            "`==` needs a result type, write `: Bool`",
         ),
         (
             "def ==(other : A) : Int\n    1\n  end",
             Some("Int"),
-            "`==` возвращает `Bool`, напиши `: Bool`",
+            "`==` returns `Bool`, write `: Bool`",
         ),
         (
             "def <=>(other : A)\n  end",
             None,
-            "у `<=>` нужен тип результата, напиши `: Int`",
+            "`<=>` needs a result type, write `: Int`",
         ),
         (
             "def <=>(other : A) : Bool\n    true\n  end",
             Some("Bool"),
-            "`<=>` возвращает `Int`, напиши `: Int`",
+            "`<=>` returns `Int`, write `: Int`",
         ),
         (
             "def +(other : A)\n  end",
             None,
-            "у `+` нужен тип результата: `def +(...) : Тип`",
+            "`+` needs a result type: `def +(...) : Type`",
         ),
         (
             "def [](i : Int)\n  end",
             None,
-            "у `[]` нужен тип результата: `def [](...) : Тип`",
+            "`[]` needs a result type: `def [](...) : Type`",
         ),
         (
             "def []=(i : Int, value : Int) : Int\n    1\n  end",
             Some("Int"),
-            "у `[]=` нет типа результата",
+            "`[]=` has no result type",
         ),
     ];
     for (def, place, message) in cases {
@@ -310,7 +312,7 @@ fn wrong_operators() {
     check_error(
         "struct A\n  private def +(other : A) : A\n    self\n  end\nend",
         "def +(other : A) : A\n    self\n  end",
-        "оператор `+` не может быть `private`",
+        "operator `+` cannot be `private`",
     );
     check_ok("struct A\n  def <<(n : Int)\n  end\n  def []=(i : Int, value : Int)\n  end\nend");
 }

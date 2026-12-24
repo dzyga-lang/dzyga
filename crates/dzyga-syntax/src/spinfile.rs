@@ -1,12 +1,12 @@
 use crate::{Error, Op, Span, StrPart, Token, TokenKind, lex};
 
-/// Версия языка, которую понимает команда.
+/// The language version that the command understands.
 const VERSION: &str = "0.1";
-/// Команды `Spinfile`, которые появятся позже.
+/// `Spinfile` commands that will appear later.
 const LATER: &[&str] = &["spin", "environments", "config"];
 
-/// Проверяет текст `Spinfile`. Он стоит первым среди файлов, поэтому места считаем с нуля.
-/// Если ошибок нет в тексте, но есть в командах, вернёт только первую.
+/// Checks the text of `Spinfile`. It is the first of the files, so places are counted from zero.
+/// If the text has no errors but the commands do, returns only the first one.
 pub fn parse_spinfile(source: &str) -> Result<(), Vec<Error>> {
     let mut lexed = lex(source);
     if !lexed.errors.is_empty() {
@@ -24,25 +24,29 @@ pub fn parse_spinfile(source: &str) -> Result<(), Vec<Error>> {
     Ok(())
 }
 
-/// Проверяет одну команду. Верной может быть только версия языка.
+/// Checks one command. Only the language version can be correct.
 fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
-    let (word, args) = line.split_first().expect("пустые строки пропустили");
+    let (word, args) = line.split_first().expect("empty lines are skipped");
     let name = match &word.kind {
         TokenKind::Name(name) => name.as_str(),
         _ => "",
     };
     if LATER.contains(&name) {
-        return fail(word.span, format!("пока не умею `{name}`"));
+        return fail(word.span, format!("not supported yet: `{name}`"));
     }
     if name != "dzyga" {
-        let message = format!("в `Spinfile` может быть только версия языка: `dzyga \"{VERSION}\"`");
+        let message =
+            format!("`Spinfile` can only have the language version: `dzyga \"{VERSION}\"`");
         return fail(whole(line), message);
     }
     if has_version {
-        return fail(whole(line), "версия языка в `Spinfile` уже есть");
+        return fail(
+            whole(line),
+            "the language version in `Spinfile` already exists",
+        );
     }
 
-    let wrong = format!("версию языка пишем так: `dzyga \"{VERSION}\"`");
+    let wrong = format!("write the language version like this: `dzyga \"{VERSION}\"`");
     let Some((version, rest)) = args.split_first() else {
         return fail(word.span, wrong);
     };
@@ -51,26 +55,28 @@ fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     };
     match rest {
         [] => {}
-        // Показываем на лишнее значение, а не на запятую перед ним.
+        // Point at the extra value, not at the comma before it.
         [comma, more @ ..] if comma.kind == TokenKind::Op(Op::Comma) && !more.is_empty() => {
             return fail(whole(more), wrong);
         }
         _ => return fail(whole(rest), wrong),
     }
     if !is_version(&text) {
-        let message = format!("версия языка это два числа через точку: `dzyga \"{VERSION}\"`");
+        let message =
+            format!("the language version is two numbers with a dot: `dzyga \"{VERSION}\"`");
         return fail(version.span, message);
     }
     if text != VERSION {
         let message = format!(
-            "проект написан на Dzyga {text}, а эта команда понимает только {VERSION}: `dzyga \"{VERSION}\"`"
+            "the project is written in Dzyga {text}, but this command only understands {VERSION}: \
+             `dzyga \"{VERSION}\"`"
         );
         return fail(version.span, message);
     }
     Ok(())
 }
 
-/// Текст строки без вставок. `None`, если это что-то другое.
+/// The text of a string without interpolation. `None` if it is something else.
 fn plain_text(token: &Token) -> Option<String> {
     let TokenKind::Str { tag: None, parts } = &token.kind else {
         return None;
@@ -88,7 +94,7 @@ fn is_version(text: &str) -> bool {
         .is_some_and(|(major, minor)| is_number(major) && is_number(minor))
 }
 
-/// От первого токена до последнего.
+/// From the first token to the last.
 fn whole(tokens: &[Token]) -> Span {
     Span {
         start: tokens[0].span.start,

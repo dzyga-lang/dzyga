@@ -1,4 +1,5 @@
-//! Программа из файла, который стоит на линейке не первым: все места сдвинуты на 1000.
+//! A program from a file that is not the first on the line of sources: all places are shifted by
+//! 1000.
 
 use std::io;
 
@@ -9,14 +10,14 @@ use dzyga_syntax::{Sources, parse_at};
 const BASE: usize = 1000;
 
 fn moved(source: &str) -> Sources {
-    // Чужой текст сразу заметен, а кириллица не даёт резать его где попало.
-    let mut sources = Sources::one("other.dzg", format!("{}#", "ё".repeat(BASE / 2 - 1)));
+    // Text of another file is noticed at once, and two-byte letters do not let it be cut anywhere.
+    let mut sources = Sources::one("other.dzg", format!("{}#", "é".repeat(BASE / 2 - 1)));
     sources.add("a.dzg", source);
     assert_eq!(sources.files()[1].start, BASE);
     sources
 }
 
-/// Запись `dbg` и то, что покажет команда, когда программа остановится.
+/// The `dbg` output and what the command shows when the program stops.
 fn launch(source: &str) -> (String, String) {
     let sources = moved(source);
     let tree = parse_at(source, BASE).unwrap();
@@ -53,7 +54,7 @@ fn dbg_from_another_start() {
 fn assert_from_another_start() {
     check_stop(
         "x = 5\nassert x == 6",
-        "a.dzg:2:8: assert не прошёл\n  слева:  5\n  справа: 6\nassert x == 6\n       ^^^^^^",
+        "a.dzg:2:8: assert failed\n  left:  5\n  right: 6\nassert x == 6\n       ^^^^^^",
     );
 }
 
@@ -61,7 +62,7 @@ fn assert_from_another_start() {
 fn assert_raises_from_another_start() {
     check_stop(
         "error A\nend\nerror B\nend\nassert_raises(A) {\n  raise B\n}",
-        "a.dzg:5:1: assert_raises не прошёл\n  ждали:    A\n  получили: B\n  строка:   6\n\
+        "a.dzg:5:1: assert_raises failed\n  expected: A\n  got:      B\n  line:     6\n\
          assert_raises(A) {\n^^^^^^^^^^^^^^^^^^",
     );
 }
@@ -70,11 +71,11 @@ fn assert_raises_from_another_start() {
 fn stops_from_another_start() {
     check_stop(
         "def f(x : Int) : Int\n  1 / x\nend\nputs f(0)",
-        "a.dzg:2:3: panic: деление на ноль\n  1 / x\n  ^^^^^",
+        "a.dzg:2:3: panic: division by zero\n  1 / x\n  ^^^^^",
     );
     check_stop(
-        "error Lost\n  message : String = \"нет\"\nend\ndef f raises Lost\n  raise Lost\nend\ntry f",
-        "a.dzg:5:3: Lost: нет\n  raise Lost\n  ^^^^^^^^^^",
+        "error Lost\n  message : String = \"no\"\nend\ndef f raises Lost\n  raise Lost\nend\ntry f",
+        "a.dzg:5:3: Lost: no\n  raise Lost\n  ^^^^^^^^^^",
     );
 }
 
@@ -108,7 +109,6 @@ fn test_from_another_start() {
     };
     run_test(&program, 0, env).unwrap();
     assert_eq!(String::from_utf8(errors).unwrap(), "a.dzg:2:3: 1 + 1 = 2\n");
-    let expected =
-        "a.dzg:3:10: assert не прошёл\n  получилось: false\n  assert false\n         ^^^^^";
+    let expected = "a.dzg:3:10: assert failed\n  got: false\n  assert false\n         ^^^^^";
     assert_eq!(failures, [expected]);
 }

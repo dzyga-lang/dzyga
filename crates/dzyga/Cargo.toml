@@ -1,6 +1,6 @@
 [package]
 name = "dzyga"
-description = "Команда dzyga: запуск и сборка программ на языке Dzyga"
+description = "The dzyga command: runs and builds programs in the Dzyga language"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

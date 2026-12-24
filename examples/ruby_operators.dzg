@@ -1,31 +1,31 @@
-# *rest забирает в массив всё, чему не хватило имён. Стоять может в любом месте.
+# *rest takes everything that has no name into an array. It can stand anywhere.
 first, *rest = [1, 2, 3]
 puts first, rest
 
 *init, last = [1, 2, 3]
 puts init, last
 
-head, *_, tail = ("а", "б", "в", "г")
+head, *_, tail = ("a", "b", "c", "d")
 puts "#{head} #{tail}"
 
-# *items в [ ] и Set[ ] раскладывает коллекцию.
+# *items in [ ] and Set[ ] spreads a collection.
 puts [0, *rest, *8..9]
 puts Set[*rest, 2, 5]
 
-# У диапазона может не быть начала.
+# A range may have no start.
 items = [5, 2, 8, 1]
 puts items[..1], items[...1]
 puts (..5).include?(-100)
 
 def state(t : Int) : String
-  in ..0   then "лёд"
-  in 1..99 then "вода"
-  in 100.. then "пар"
+  in ..0   then "ice"
+  in 1..99 then "water"
+  in 100.. then "steam"
 end
 
 puts [-5, 0, 20, 100].map { |t| state(t) }
 
-# Битовые операторы работают с Int.
+# Bitwise operators work with Int.
 READ = 0b001
 WRITE = 0b010
 EXEC = 0b100
@@ -45,14 +45,14 @@ puts code
 error Invalid
 end
 
-# raise можно писать после ||, && и в ? :.
+# raise can be written after ||, && and in ? :.
 def check(age : Int) : String raises Invalid
   age > 0 || raise Invalid
-  age < 150 ? "возраст #{age}" : raise Invalid
+  age < 150 ? "age #{age}" : raise Invalid
 end
 
 [30, -1, 200].each do |age|
   puts try check(age)
 rescue Invalid
-  puts "неверный возраст #{age}"
+  puts "wrong age #{age}"
 end

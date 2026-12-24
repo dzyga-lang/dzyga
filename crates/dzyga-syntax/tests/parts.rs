@@ -1,4 +1,4 @@
-//! Разбор текста, который вводят по частям.
+//! Parsing text that is entered in parts.
 
 use std::fs;
 use std::path::Path;
@@ -13,7 +13,7 @@ fn parse(source: &str) -> Result<Tree, Broken> {
 #[track_caller]
 fn check_unfinished(source: &str) {
     match parse(source) {
-        Ok(_) => panic!("разобралось: {source:?}"),
+        Ok(_) => panic!("parsed: {source:?}"),
         Err(broken) => assert!(broken.unfinished, "{source:?}: {:?}", broken.errors),
     }
 }
@@ -21,7 +21,7 @@ fn check_unfinished(source: &str) {
 #[track_caller]
 fn check_wrong(source: &str) {
     match parse(source) {
-        Ok(_) => panic!("разобралось: {source:?}"),
+        Ok(_) => panic!("parsed: {source:?}"),
         Err(broken) => assert!(!broken.unfinished, "{source:?}: {:?}", broken.errors),
     }
 }
@@ -142,7 +142,7 @@ fn wrong_code_is_not_unfinished() {
         "def f\n  unless 1\n",
         "case 5\nwhen 1\n",
         "case 5\nin 0 then 1\nwhen 1\n",
-        // `raise` без значения это ошибка сразу, как и после `??`.
+        // `raise` without a value is an error at once, as after `??`.
         "ok ?? raise\n",
         "ok || raise\n",
         "ok ? 1 : raise\n",
@@ -171,21 +171,21 @@ fn known_variables() {
     assert!(!is_local(&one("x\n", &[])));
 
     let ExprKind::Call { block, .. } = one("[1].map { |n| x }\n", &["x"]).kind else {
-        panic!("это вызов");
+        panic!("it is a call");
     };
     let Some(BlockArg::Code(block)) = block else {
-        panic!("у него есть блок");
+        panic!("it has a block");
     };
     assert!(is_local(&block.body[0]));
 
     let ExprKind::Lambda(lambda) = one("->() { x }\n", &["x"]).kind else {
-        panic!("это лямбда");
+        panic!("it is a lambda");
     };
     assert!(is_local(&lambda.body[0]));
 
-    // Функция внешних переменных не видит.
+    // A function does not see outer variables.
     let ExprKind::Def(def) = one("def f\n  x\nend\n", &["x"]).kind else {
-        panic!("это функция");
+        panic!("it is a function");
     };
     assert!(!is_local(&def.body[0]));
 }

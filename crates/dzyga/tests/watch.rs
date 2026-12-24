@@ -1,5 +1,5 @@
-//! `dzyga run --watch`. Тесты ждут строк в выводе, а не времени, и следующую правку делают только
-//! после строки от прошлой.
+//! `dzyga run --watch`. The tests wait for lines in the output, not for time, and make the next
+//! change only after a line from the previous one.
 
 mod common;
 
@@ -13,12 +13,12 @@ use std::time::{Duration, SystemTime};
 
 use common::*;
 
-const DONE: &str = "dzyga: код выхода 0, жду правок. Остановить: Ctrl+C";
-const BROKEN: &str = "dzyga: ошибка, жду правок. Остановить: Ctrl+C";
-const OLD_WORKS: &str = "dzyga: ошибка, работает старая версия";
-const HELLO: &str = "def hello : String\n  \"привет\"\nend";
+const DONE: &str = "dzyga: exit code 0, waiting for changes. Stop: Ctrl+C";
+const BROKEN: &str = "dzyga: error, waiting for changes. Stop: Ctrl+C";
+const OLD_WORKS: &str = "dzyga: error, the old version is still running";
+const HELLO: &str = "def hello : String\n  \"hello\"\nend";
 
-/// Строки одного потока. Читает их другой поток: чтение могло бы не закончиться.
+/// Lines of one stream. Another thread reads them: the reading might never end.
 struct Lines(Receiver<String>);
 
 impl Lines {
@@ -34,17 +34,17 @@ impl Lines {
         Self(lines)
     }
 
-    /// `None`, если поток закончился.
+    /// `None` if the stream has ended.
     #[track_caller]
     fn next(&self) -> Option<String> {
         match self.0.recv_timeout(LIMIT) {
             Ok(line) => Some(line),
             Err(RecvTimeoutError::Disconnected) => None,
-            Err(RecvTimeoutError::Timeout) => panic!("строки нет слишком долго"),
+            Err(RecvTimeoutError::Timeout) => panic!("no line for too long"),
         }
     }
 
-    /// Следующие строки именно такие.
+    /// The next lines are exactly these.
     #[track_caller]
     fn expect(&self, lines: &[&str]) {
         for line in lines {
@@ -52,7 +52,7 @@ impl Lines {
         }
     }
 
-    /// Строки до этой, её самой в ответе нет.
+    /// The lines before this one, the line itself is not in the answer.
     #[track_caller]
     fn until(&self, last: &str) -> Vec<String> {
         let mut lines = Vec::new();
@@ -60,7 +60,7 @@ impl Lines {
             match self.next() {
                 Some(line) if line == last => return lines,
                 Some(line) => lines.push(line),
-                None => panic!("нет строки {last:?}, а были {lines:#?}"),
+                None => panic!("no line {last:?}, got {lines:#?}"),
             }
         }
     }
@@ -80,13 +80,13 @@ fn command(folder: &Path, args: &[&str]) -> Command {
         .current_dir(folder)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // Своя группа, чтобы остановить всех сразу.
+    // A group of its own, to stop everyone at once.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command
 }
 
-/// Команда, которая работает. Вместе с этим значением останавливаются и она, и программа.
+/// A running command. Both the command and the program stop together with this value.
 struct Watch {
     folder: PathBuf,
     input: Option<ChildStdin>,
@@ -96,7 +96,7 @@ struct Watch {
 }
 
 impl Watch {
-    /// Запускает `dzyga run --watch` в новой папке с этими файлами.
+    /// Starts `dzyga run --watch` in a new directory with these files.
     fn start(name: &str, files: &[(&str, &str)], args: &[&str]) -> Self {
         Self::start_in(save_files(name, files), args, Stdio::piped())
     }
@@ -112,21 +112,21 @@ impl Watch {
         }
     }
 
-    /// Программа из одного файла `a.dzg`, проекта нет.
+    /// A program from a single file `a.dzg`, there is no project.
     fn one(name: &str, text: &str) -> Self {
         Self::start(name, &[("a.dzg", text)], &["a.dzg"])
     }
 
-    /// Сохраняет файл в одно мгновение: иначе на занятой машине команда успела бы увидеть его
-    /// пустым.
+    /// Saves the file in an instant: otherwise on a busy machine the command could see it
+    /// empty.
     fn save(&self, name: &str, text: &str) {
-        // Не `.dzg`, поэтому за ним команда не следит.
-        let new = self.folder.join("новый текст");
+        // Not `.dzg`, so the command does not watch it.
+        let new = self.folder.join("new text");
         fs::write(&new, text).unwrap();
         fs::rename(new, self.folder.join(name)).unwrap();
     }
 
-    /// Новое время при том же тексте. Каждый раз другое.
+    /// A new time with the same text. Different every time.
     fn touch(&self, name: &str) {
         let file = File::options().write(true).open(self.folder.join(name));
         let file = file.unwrap();
@@ -135,7 +135,7 @@ impl Watch {
         file.set_modified(time).unwrap();
     }
 
-    /// Папка `lib` с этими файлами появляется в одно мгновение.
+    /// The `lib` directory with these files appears in an instant.
     fn add_lib(&self, files: &[&str]) {
         let new = self.folder.join(".new");
         fs::create_dir(&new).unwrap();
@@ -149,20 +149,20 @@ impl Watch {
         fs::remove_file(self.folder.join(name)).unwrap();
     }
 
-    /// Правка этих файлов запустила программу, и та дошла до конца.
+    /// A change of these files started the program, and it reached the end.
     #[track_caller]
     fn expect_run(&self, names: &str, out: &str) {
         self.errors.expect(&[&changed(names), DONE]);
         self.out.expect(&[out]);
     }
 
-    /// Процесс с программой.
+    /// The process with the program.
     #[cfg(unix)]
     #[track_caller]
     fn program(&self) -> u32 {
         match children(self.command.0.id())[..] {
             [id] => id,
-            ref ids => panic!("нужен один процесс, а их {}", ids.len()),
+            ref ids => panic!("expected one process, got {}", ids.len()),
         }
     }
 
@@ -173,10 +173,10 @@ impl Watch {
         let _ = self.command.0.wait();
     }
 
-    /// Останавливает команду. Лишних строк в обоих потоках нет.
+    /// Stops the command. There are no extra lines in either stream.
     #[track_caller]
     fn end(mut self) {
-        // Сама она не закончилась.
+        // It has not ended by itself.
         assert_eq!(self.command.0.try_wait().unwrap(), None);
         self.stop();
         assert_eq!(self.out.next(), None);
@@ -186,14 +186,14 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        // После `end` процесса уже нет, а его номер мог достаться другому.
+        // After `end` the process is gone, and its number could have gone to another one.
         if let Ok(None) = self.command.0.try_wait() {
             self.stop();
         }
     }
 }
 
-/// Сигнал команде и программе сразу. Их могло уже и не быть.
+/// A signal to the command and the program at once. They may already be gone.
 #[cfg(unix)]
 fn kill_group(signal: &str, command: u32) {
     let (signal, group) = (format!("-{signal}"), format!("-{command}"));
@@ -201,10 +201,10 @@ fn kill_group(signal: &str, command: u32) {
 }
 
 fn changed(names: &str) -> String {
-    format!("dzyga: правки в {names}, запускаю заново")
+    format!("dzyga: changed {names}, restarting")
 }
 
-// «Запуск с `--watch`»
+// Running with `--watch`
 
 #[test]
 fn change() {
@@ -237,7 +237,7 @@ fn option_twice() {
     watch.end();
 }
 
-// «Сообщения команды»
+// Messages of the command
 
 #[test]
 fn all_messages() {
@@ -249,7 +249,7 @@ fn all_messages() {
     watch.end();
 }
 
-// «Вывод сразу» и «Перезапуск»
+// Output at once and restart
 
 #[test]
 fn output_is_seen_at_once() {
@@ -260,7 +260,7 @@ fn output_is_seen_at_once() {
 
 #[test]
 fn endless_loop() {
-    let text = "begin\n  puts \"a\"\n  loop { }\nfinally\n  puts \"закрыли\"\nend";
+    let text = "begin\n  puts \"a\"\n  loop { }\nfinally\n  puts \"closed\"\nend";
     let watch = Watch::one("endless_loop", text);
     watch.out.expect(&["a"]);
     watch.save("a.dzg", "puts \"b\"");
@@ -286,7 +286,7 @@ fn old_process_is_gone_before_the_new_one() {
     for n in ["1", "2", "3"] {
         watch.save("a.dzg", &format!("puts {n}\nloop {{ }}"));
         watch.out.expect(&[n]);
-        // Уже закончившихся здесь нет, даже если их ещё помнит система.
+        // Those that have already ended are not here, even if the system still remembers them.
         assert!(!processes().iter().any(|(id, _)| *id == old));
         let new = watch.program();
         assert_ne!(new, old);
@@ -296,30 +296,30 @@ fn old_process_is_gone_before_the_new_one() {
     watch.end();
 }
 
-/// Всё, что программа вывела, остаётся.
+/// Everything the program printed is kept.
 #[test]
 fn long_output_is_kept() {
-    let text = "for n in 1..20_000\n  puts n\nend\nputs \"всё\"\nloop { }";
+    let text = "for n in 1..20_000\n  puts n\nend\nputs \"all\"\nloop { }";
     let watch = Watch::one("long_output", text);
-    assert_eq!(watch.out.until("всё").len(), 20_000);
+    assert_eq!(watch.out.until("all").len(), 20_000);
     watch.save("a.dzg", "puts \"b\"");
     watch.expect_run("a.dzg", "b");
     watch.end();
 }
 
-// «Ошибка в правке» и «Сообщение об ожидании»
+// An error in a change and the message about waiting
 
 #[test]
 fn error_while_the_program_works() {
-    let text = "puts \"Имя?\"\nputs \"старая: #{gets}\"";
+    let text = "puts \"Name?\"\nputs \"old: #{gets}\"";
     let mut watch = Watch::one("error_while_works", text);
-    watch.out.expect(&["Имя?"]);
-    watch.save("a.dzg", "puts \"новая\"\nputs nmae");
+    watch.out.expect(&["Name?"]);
+    watch.save("a.dzg", "puts \"new\"\nputs nmae");
     let error = watch.errors.until(OLD_WORKS);
     assert!(error[0].starts_with("a.dzg:2:6: "), "{error:?}");
     let input = watch.input.as_mut().unwrap();
-    input.write_all("Аня\n".as_bytes()).unwrap();
-    watch.out.expect(&["старая: Аня"]);
+    input.write_all("Anya\n".as_bytes()).unwrap();
+    watch.out.expect(&["old: Anya"]);
     watch.errors.expect(&[DONE]);
     watch.end();
 }
@@ -342,7 +342,7 @@ fn error_after_the_program_ended() {
     watch.save("a.dzg", "puts nmae");
     let error = watch.errors.until(BROKEN);
     assert!(error[0].starts_with("a.dzg:1:6: "), "{error:?}");
-    // Вернули прежний текст: это тоже правка.
+    // The old text is back: this is a change too.
     watch.save("a.dzg", "puts \"a\"");
     watch.expect_run("a.dzg", "a");
     watch.end();
@@ -370,7 +370,7 @@ fn removed_file_comes_back() {
     watch.remove("a.dzg");
     let error = watch.errors.until(BROKEN);
     assert_eq!(error.len(), 1);
-    assert!(error[0].ends_with("`a.dzg`: такого файла нет"), "{error:?}");
+    assert!(error[0].ends_with("`a.dzg`: no such file"), "{error:?}");
     watch.save("a.dzg", "puts \"b\"");
     watch.expect_run("a.dzg", "b");
     watch.end();
@@ -382,13 +382,13 @@ fn warning_is_printed_once() {
     let watch = Watch::one("warning", text);
     let count = |lines: &[String]| {
         let lines = lines.iter();
-        lines.filter(|line| line.contains("предупреждение")).count()
+        lines.filter(|line| line.contains("warning")).count()
     };
     assert_eq!(count(&watch.errors.until(DONE)), 1);
     watch.touch("a.dzg");
     watch.errors.expect(&[&changed("a.dzg")]);
     assert_eq!(count(&watch.errors.until(DONE)), 1);
-    // Вместе с ошибкой видно и предупреждения новой версии.
+    // Warnings of the new version are shown together with the error.
     watch.save("a.dzg", &format!("{text}\nputs nmae"));
     let lines = watch.errors.until(BROKEN);
     assert_eq!(count(&lines), 1, "{lines:#?}");
@@ -397,7 +397,7 @@ fn warning_is_printed_once() {
     watch.end();
 }
 
-/// Файл закрыли, пока программа работает, а потом открыли.
+/// The file was closed while the program was running and then opened.
 #[cfg(unix)]
 #[test]
 fn file_without_access() {
@@ -410,24 +410,24 @@ fn file_without_access() {
         fs::set_permissions(watch.folder.join("a.dzg"), mode).unwrap();
     };
     set(0o000);
-    // Для root закрытых файлов нет.
+    // For root there are no closed files.
     if fs::read(watch.folder.join("a.dzg")).is_ok() {
         return;
     }
     let error = watch.errors.until(OLD_WORKS);
-    assert!(error[0].ends_with("`a.dzg`: нет доступа"), "{error:?}");
+    assert!(error[0].ends_with("`a.dzg`: access denied"), "{error:?}");
     set(0o644);
     watch.errors.expect(&[&changed("a.dzg")]);
     watch.out.expect(&["a"]);
     watch.end();
 }
 
-// «Программа закончилась»
+// The program has ended
 
 #[test]
 fn exit_code() {
     let watch = Watch::one("exit_code", "exit 3");
-    let code = "dzyga: код выхода 3, жду правок. Остановить: Ctrl+C";
+    let code = "dzyga: exit code 3, waiting for changes. Stop: Ctrl+C";
     watch.errors.expect(&[code]);
     watch.save("a.dzg", "puts \"b\"");
     watch.expect_run("a.dzg", "b");
@@ -437,9 +437,9 @@ fn exit_code() {
 #[test]
 fn panic_in_the_program() {
     let watch = Watch::one("panic", "puts 1 / 0");
-    let code = "dzyga: код выхода 1, жду правок. Остановить: Ctrl+C";
+    let code = "dzyga: exit code 1, waiting for changes. Stop: Ctrl+C";
     let error = watch.errors.until(code);
-    assert_eq!(error[0], "a.dzg:1:6: panic: деление на ноль");
+    assert_eq!(error[0], "a.dzg:1:6: panic: division by zero");
     watch.save("a.dzg", "puts 10 / 2");
     watch.expect_run("a.dzg", "5");
     watch.end();
@@ -451,19 +451,19 @@ fn killed_program() {
     let watch = Watch::one("killed", "puts \"a\"\nloop { }");
     watch.out.expect(&["a"]);
     kill("KILL", watch.program());
-    let stopped = "dzyga: программу остановили, жду правок. Остановить: Ctrl+C";
+    let stopped = "dzyga: program was stopped, waiting for changes. Stop: Ctrl+C";
     watch.errors.expect(&[stopped]);
     watch.save("a.dzg", "puts \"b\"");
     watch.expect_run("a.dzg", "b");
     watch.end();
 }
 
-// «Ввод при перезапуске»
+// Input after a restart
 
 #[test]
 fn input_from_a_file() {
     let files = [("a.dzg", "puts gets"), ("in.txt", "0\n1\n2\n")];
-    // Во второй раз две первые буквы прочитали ещё до команды.
+    // The second time the first two characters were read before the command.
     for (name, read, expected) in [("input_file", 0, "0"), ("input_rest", 2, "1")] {
         let folder = save_files(name, &files);
         let mut input = File::open(folder.join("in.txt")).unwrap();
@@ -479,7 +479,7 @@ fn input_from_a_file() {
     }
 }
 
-/// Остановленная программа тоже успела что-то прочитать.
+/// A stopped program has managed to read something too.
 #[test]
 fn input_from_a_file_after_a_stop() {
     let files = [("a.dzg", "puts gets\nloop { }"), ("in.txt", "1\n2\n")];
@@ -508,26 +508,26 @@ fn input_from_a_pipe() {
     watch.end();
 }
 
-// «Конец команды»
+// End of the command
 
-/// Каким сигналом закончилась команда. Если не закончилась, тест падает.
+/// The signal that ended the command. If it has not ended, the test fails.
 #[cfg(unix)]
 #[track_caller]
 fn signal(watch: &mut Watch) -> Option<i32> {
-    // Вывод закрывается вместе с командой и программой.
+    // The output closes together with the command and the program.
     while watch.out.next().is_some() {}
     let status = watch.command.0.wait().unwrap();
     std::os::unix::process::ExitStatusExt::signal(&status)
 }
 
-/// Ctrl+C в терминале это `INT` всей группе.
+/// Ctrl+C in a terminal is `INT` to the whole group.
 #[cfg(unix)]
 #[test]
 fn ctrl_c() {
     for (name, text) in [
         (
             "ctrl_c_loop",
-            "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"закрыли\"\nend",
+            "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"closed\"\nend",
         ),
         ("ctrl_c_gets", "puts \"a\"\ngets"),
     ] {
@@ -535,7 +535,7 @@ fn ctrl_c() {
         watch.out.expect(&["a"]);
         let program = watch.program();
         kill_group("INT", watch.command.0.id());
-        // Кроме `a`, программа ничего не вывела.
+        // The program printed nothing except `a`.
         assert_eq!(watch.out.next(), None);
         assert_eq!(signal(&mut watch), Some(2));
         check_gone(&[program]);
@@ -552,11 +552,12 @@ fn ctrl_c_while_waiting() {
     assert_eq!(watch.errors.next(), None);
 }
 
-/// Остановили только команду: вечная программа без неё не остаётся, `finally` не выполняет.
+/// Only the command was stopped: an endless program does not stay without it and does not run
+/// `finally`.
 #[cfg(unix)]
 #[test]
 fn program_ends_with_the_command() {
-    let text = "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"закрыли\"\nend";
+    let text = "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"closed\"\nend";
     for (name, number) in [("KILL", 9), ("INT", 2), ("TERM", 15)] {
         let mut watch = Watch::one(&format!("ends_{name}"), text);
         watch.out.expect(&["a"]);
@@ -568,7 +569,7 @@ fn program_ends_with_the_command() {
     }
 }
 
-/// Поток ошибок закрыт. Команда заканчивается, когда ей есть что сказать.
+/// The error stream is closed. The command ends when it has something to say.
 #[test]
 fn closed_errors() {
     for (name, text) in [
@@ -581,25 +582,26 @@ fn closed_errors() {
         drop(child.0.stderr.take());
         let out = Lines::new(child.0.stdout.take().unwrap());
         out.expect(&["a"]);
-        // Первая программа уже закончилась, вторую надо останавливать.
+        // The first program has already ended, the second one has to be stopped.
         if text.contains("loop") {
-            let new = folder.join("новый текст");
+            let new = folder.join("new text");
             fs::write(&new, "puts nmae").unwrap();
             fs::rename(new, folder.join("a.dzg")).unwrap();
         }
-        // Вывод закрыт, значит, программы тоже нет.
+        // The output is closed, so the program is gone too.
         assert_eq!(out.next(), None);
         assert_eq!(child.0.wait().unwrap().code(), Some(1));
     }
 }
 
-// «Файл, за которым не следить»
+// A file that cannot be watched
 
-/// Команда сразу закончилась с кодом 1, а в потоке ошибок одна строка: имя и причина.
+/// The command ended at once with code 1, and the error stream has one line: the name and the
+/// reason.
 #[track_caller]
 fn check_refused(folder: &Path, file: &str, reason: &str) {
     let mut watch = Watch::start_in(folder.to_path_buf(), &[file], Stdio::piped());
-    let line = format!("dzyga: не получилось прочитать `{file}`: {reason}");
+    let line = format!("dzyga: could not read `{file}`: {reason}");
     watch.errors.expect(&[&line]);
     assert_eq!(watch.errors.next(), None);
     assert_eq!(watch.out.next(), None);
@@ -609,8 +611,8 @@ fn check_refused(folder: &Path, file: &str, reason: &str) {
 #[test]
 fn missing_file_and_folder() {
     let folder = save_files("missing", &[("lib/a.dzg", "")]);
-    check_refused(&folder, "missing.dzg", "такого файла нет");
-    check_refused(&folder, "lib", "это папка");
+    check_refused(&folder, "missing.dzg", "no such file");
+    check_refused(&folder, "lib", "it is a directory");
 }
 
 #[cfg(unix)]
@@ -621,14 +623,14 @@ fn file_without_access_at_the_start() {
     let folder = save_files("closed_at_the_start", &[("a.dzg", "puts 1")]);
     let path = folder.join("a.dzg");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    // Для root закрытых файлов нет.
+    // For root there are no closed files.
     if fs::read(&path).is_err() {
-        check_refused(&folder, "a.dzg", "нет доступа");
+        check_refused(&folder, "a.dzg", "access denied");
     }
 }
 
 #[cfg(unix)]
-const NOT_A_FILE: &str = "это не обычный файл, за ним не проследить";
+const NOT_A_FILE: &str = "it is not a regular file, it cannot be watched";
 
 #[cfg(unix)]
 fn make_pipe(path: &Path) {
@@ -643,16 +645,16 @@ fn pipe_instead_of_a_file() {
     make_pipe(&folder.join("a.dzg"));
     check_refused(&folder, "a.dzg", NOT_A_FILE);
     check_refused(&folder, "/dev/stdin", NOT_A_FILE);
-    // Ввод из обычного файла второй раз был бы пустым.
+    // Input from a regular file would be empty the second time.
     let input = File::open(folder.join("b.dzg")).unwrap();
     let mut watch = Watch::start_in(folder, &["/dev/stdin"], input.into());
-    let line = format!("dzyga: не получилось прочитать `/dev/stdin`: {NOT_A_FILE}");
+    let line = format!("dzyga: could not read `/dev/stdin`: {NOT_A_FILE}");
     watch.errors.expect(&[&line]);
     assert_eq!(watch.out.next(), None);
     assert_eq!(watch.command.0.wait().unwrap().code(), Some(1));
 }
 
-/// Файл заменили каналом во время работы: команда его не читает и ждёт дальше.
+/// The file was replaced by a pipe during the run: the command does not read it and keeps waiting.
 #[cfg(unix)]
 #[test]
 fn file_becomes_a_pipe() {
@@ -662,14 +664,14 @@ fn file_becomes_a_pipe() {
     make_pipe(&pipe);
     fs::rename(pipe, watch.folder.join("a.dzg")).unwrap();
     let error = watch.errors.until(OLD_WORKS);
-    let line = format!("dzyga: не получилось прочитать `a.dzg`: {NOT_A_FILE}");
+    let line = format!("dzyga: could not read `a.dzg`: {NOT_A_FILE}");
     assert_eq!(error, [line]);
     watch.save("a.dzg", "puts \"b\"");
     watch.expect_run("a.dzg", "b");
     watch.end();
 }
 
-// «За чем следим»
+// What is watched
 
 #[test]
 fn another_file_of_the_project() {
@@ -679,10 +681,10 @@ fn another_file_of_the_project() {
         ("lib/text.dzg", HELLO),
     ];
     let watch = Watch::start("another_file", &files, &["main.dzg"]);
-    watch.out.expect(&["привет"]);
+    watch.out.expect(&["hello"]);
     watch.errors.expect(&[DONE]);
-    watch.save("lib/text.dzg", &HELLO.replace("привет", "пока"));
-    watch.expect_run("lib/text.dzg", "пока");
+    watch.save("lib/text.dzg", &HELLO.replace("\"hello\"", "\"bye\""));
+    watch.expect_run("lib/text.dzg", "bye");
     watch.end();
 }
 
@@ -700,7 +702,7 @@ fn saved_with_a_rename() {
     watch.end();
 }
 
-/// Проект из одного `main.dzg`, который выводит `a` и уже закончился.
+/// A project with a single `main.dzg` that prints `a` and has already ended.
 fn start_project(name: &str) -> Watch {
     let files = [
         ("Spinfile", ""),
@@ -729,7 +731,7 @@ fn new_and_removed_file() {
 #[test]
 fn comment_in_spinfile() {
     let watch = start_project("comment_in_spinfile");
-    watch.save("Spinfile", "# магазин");
+    watch.save("Spinfile", "# shop");
     watch.expect_run("Spinfile", "a");
     watch.end();
 }
@@ -739,13 +741,16 @@ fn spinfile_appears() {
     let files = [("a.dzg", "puts hello"), ("b.dzg", HELLO)];
     let watch = Watch::start("spinfile_appears", &files, &["a.dzg"]);
     let error = watch.errors.until(BROKEN);
-    assert!(error[0].starts_with("a.dzg:1:6: `hello`"), "{error:?}");
+    assert!(
+        error[0].starts_with("a.dzg:1:6: unknown name `hello`"),
+        "{error:?}"
+    );
     watch.save("Spinfile", "");
-    watch.expect_run("Spinfile", "привет");
+    watch.expect_run("Spinfile", "hello");
     watch.end();
 }
 
-/// Если бы первая правка что-то запустила, были бы лишние строка или имя.
+/// If the first change had started something, there would be an extra line or name.
 #[test]
 fn file_without_a_project() {
     let files = [("a.dzg", "puts 1"), ("b.dzg", "")];
@@ -769,7 +774,7 @@ fn files_that_are_left_out() {
     watch.end();
 }
 
-// «Несколько правок подряд» и «Сообщение о правках»
+// Several changes in a row and the message about changes
 
 #[test]
 fn two_files() {
@@ -783,6 +788,6 @@ fn two_files() {
 fn many_files() {
     let watch = start_project("many_files");
     watch.add_lib(&["a.dzg", "b.dzg", "c.dzg", "d.dzg", "e.dzg"]);
-    watch.expect_run("lib/a.dzg, lib/b.dzg, lib/c.dzg и ещё 2", "a");
+    watch.expect_run("lib/a.dzg, lib/b.dzg, lib/c.dzg and 2 more", "a");
     watch.end();
 }

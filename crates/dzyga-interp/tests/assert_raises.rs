@@ -2,12 +2,12 @@ mod common;
 
 use common::{check, check_exit, check_panic, execute};
 
-/// `find(8)` бросает `NotFound`, `load` бросает `Timeout`, остальные `find` дают строку.
+/// `find(8)` raises `NotFound`, `load` raises `Timeout`, other `find` calls give a string.
 const ERRORS: &str = "error NotFound
   id : Int = 0
 end
 error Timeout
-  message : String = \"нет связи\"
+  message : String = \"no connection\"
 end
 def find(id : Int) : String raises NotFound
   raise NotFound.new(id: id) if id > 7
@@ -23,10 +23,10 @@ fn check_with_errors(source: &str, expected: &str) {
     check(&format!("{ERRORS}{source}"), expected);
 }
 
-/// Проверка не прошла: место, строки после заголовка и вывод программы.
+/// The check failed: the place, the lines after the title and the output of the program.
 #[track_caller]
 fn check_failed(source: &str, place: &str, lines: &[&str], expected: &str) {
-    let mut message = "assert_raises не прошёл".to_string();
+    let mut message = "assert_raises failed".to_string();
     for line in lines {
         message += &format!("\n  {line}");
     }
@@ -35,9 +35,9 @@ fn check_failed(source: &str, place: &str, lines: &[&str], expected: &str) {
     assert_eq!(execute(&source), (expected.to_string(), failed), "{source}");
 }
 
-const NOTHING: [&str; 2] = ["ждали:    NotFound", "получили: ошибки не было"];
+const NOTHING: [&str; 2] = ["expected: NotFound", "got:      no error"];
 
-// Что проверяет
+// What it checks
 
 #[test]
 fn gives_the_error() {
@@ -45,10 +45,7 @@ fn gives_the_error() {
         "e = assert_raises(NotFound) { try find(8) }\nputs e.id\nputs e.message",
         "8\nNotFound\n",
     );
-    check_with_errors(
-        "assert_raises(NotFound) { find(8) }\nputs \"конец\"",
-        "конец\n",
-    );
+    check_with_errors("assert_raises(NotFound) { find(8) }\nputs \"end\"", "end\n");
     check_with_errors(
         "def f : Int\n  assert_raises(NotFound) { try find(9) }.id\nend\nputs f",
         "9\n",
@@ -58,9 +55,9 @@ fn gives_the_error() {
 #[test]
 fn rest_of_the_block_is_skipped() {
     check_with_errors(
-        "assert_raises(NotFound) do\n  puts \"начало\"\n  try find(8)\n  puts \"дальше\"\nend\n\
-         puts \"конец\"",
-        "начало\nконец\n",
+        "assert_raises(NotFound) do\n  puts \"start\"\n  try find(8)\n  puts \"next\"\nend\n\
+         puts \"end\"",
+        "start\nend\n",
     );
 }
 
@@ -68,7 +65,7 @@ fn rest_of_the_block_is_skipped() {
 fn several_types() {
     for types in ["NotFound, Timeout", "Timeout, NotFound", "NotFound, Error"] {
         let source = format!("puts assert_raises({types}) {{ try load }}.message");
-        check_with_errors(&source, "нет связи\n");
+        check_with_errors(&source, "no connection\n");
     }
 }
 
@@ -92,9 +89,9 @@ fn error_from_a_module() {
         &format!("{shop}assert_raises(Shop::NotFound) {{ try find(8) }}"),
         "assert_raises(Shop::NotFound) { try find(8) }",
         &[
-            "ждали:    Shop::NotFound",
-            "получили: NotFound",
-            "строка:   8",
+            "expected: Shop::NotFound",
+            "got:      NotFound",
+            "line:     8",
         ],
         "",
     );
@@ -121,7 +118,7 @@ fn through_functions_and_blocks() {
     );
 }
 
-// Блок
+// The block
 
 #[test]
 fn block_changes_outer_variables() {
@@ -129,7 +126,7 @@ fn block_changes_outer_variables() {
         "count = 0\nassert_raises(NotFound) do\n  count += 1\n  find(8)\nend\nputs count",
         "1\n",
     );
-    // Переменная в ячейке: её видит лямбда.
+    // A variable in a cell: a lambda sees it.
     check_with_errors(
         "count = 0\nshow = ->() { count }\n[8, 9].each do |id|\n  \
          assert_raises(NotFound) { count += id\n find(id) }\nend\nputs show.call",
@@ -148,23 +145,23 @@ fn without_parentheses() {
 #[test]
 fn finally_in_the_block() {
     check_with_errors(
-        "assert_raises(NotFound) do\n  begin\n    find(8)\n  finally\n    puts \"закрыли\"\n  \
-         end\nend\nputs \"конец\"",
-        "закрыли\nконец\n",
+        "assert_raises(NotFound) do\n  begin\n    find(8)\n  finally\n    puts \"closed\"\n  \
+         end\nend\nputs \"end\"",
+        "closed\nend\n",
     );
     check_with_errors(
-        "assert_raises(NotFound) do\n  find(8)\nfinally\n  puts \"закрыли\"\nend\nputs \"конец\"",
-        "закрыли\nконец\n",
+        "assert_raises(NotFound) do\n  find(8)\nfinally\n  puts \"closed\"\nend\nputs \"end\"",
+        "closed\nend\n",
     );
 }
 
 #[test]
 fn error_rescued_in_the_block() {
-    let call = "assert_raises(NotFound) do\n  find(8)\nrescue NotFound\n  puts \"поймали\"\nend";
-    check_failed(call, call, &NOTHING, "поймали\n");
+    let call = "assert_raises(NotFound) do\n  find(8)\nrescue NotFound\n  puts \"caught\"\nend";
+    check_failed(call, call, &NOTHING, "caught\n");
 }
 
-// Не прошла
+// Failed
 
 #[test]
 fn nothing_was_raised() {
@@ -181,9 +178,9 @@ fn another_error() {
         &format!("error Shop\nend\n{call}"),
         call,
         &[
-            "ждали:    NotFound, Shop",
-            "получили: Timeout: нет связи",
-            "строка:   12",
+            "expected: NotFound, Shop",
+            "got:      Timeout: no connection",
+            "line:     12",
         ],
         "",
     );
@@ -194,19 +191,19 @@ fn rescue_does_not_catch_it() {
     let call = "assert_raises(NotFound) { try load }";
     check_failed(
         &format!(
-            "begin\n  {call}\nrescue Error\n  puts \"поймали\"\nfinally\n  puts \"закрыли\"\nend"
+            "begin\n  {call}\nrescue Error\n  puts \"caught\"\nfinally\n  puts \"closed\"\nend"
         ),
         call,
         &[
-            "ждали:    NotFound",
-            "получили: Timeout: нет связи",
-            "строка:   12",
+            "expected: NotFound",
+            "got:      Timeout: no connection",
+            "line:     12",
         ],
-        "закрыли\n",
+        "closed\n",
     );
     let call = "assert_raises(NotFound) { 1 }";
     check_failed(&format!("x = ({call} rescue 5)"), call, &NOTHING, "");
-    // Внешняя проверка внутреннюю тоже не ловит.
+    // The outer check does not catch the inner one either.
     check_failed(
         &format!("assert_raises(Error) {{ {call} }}"),
         call,
@@ -224,12 +221,12 @@ fn nested_checks() {
     );
 }
 
-// Поломка внутри
+// A failure inside
 
 #[test]
 fn panic_goes_through() {
     let source = "assert_raises(Error) { 1 / 0 }";
-    check_panic(source, "1 / 0", "деление на ноль");
+    check_panic(source, "1 / 0", "division by zero");
 }
 
 #[test]
@@ -240,11 +237,11 @@ fn exit_goes_through() {
 #[test]
 fn assert_goes_through() {
     let (out, failed) = execute("assert_raises(Error) { assert 1 == 2 }");
-    let message = "assert не прошёл\n  слева:  1\n  справа: 2".to_string();
+    let message = "assert failed\n  left:  1\n  right: 2".to_string();
     assert_eq!((out.as_str(), failed), ("", Some(("1 == 2", message))));
 }
 
-// Выход из блока
+// Leaving the block
 
 #[test]
 fn next_ends_the_block() {
@@ -254,7 +251,7 @@ fn next_ends_the_block() {
         );
         check_failed(&call, &call, &NOTHING, "1\n");
     }
-    // Значение после `next` вычисляется внутри проверки.
+    // The value after `next` is computed inside the check.
     check_with_errors(
         "assert_raises(NotFound) do\n  next try find(8)\nend\nputs 1",
         "1\n",
@@ -293,7 +290,7 @@ fn block_call_in_the_check() {
     );
 }
 
-// Имя
+// The name
 
 #[test]
 fn own_function() {

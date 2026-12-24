@@ -1,11 +1,11 @@
-# Типы аргументов и результата обязательны.
-# Результат функции это её последнее выражение.
+# Types of arguments and of the result are required.
+# The result of a function is its last expression.
 def add(a : Int, b : Int) : Int
   a + b
 end
 
-# Функция ничего не возвращает: тип результата не пишем.
-def greet(name : String, greeting : String = "Привет")
+# The function returns nothing: we leave out the result type.
+def greet(name : String, greeting : String = "Hello")
   puts "#{greeting}, #{name}!"
 end
 
@@ -15,6 +15,6 @@ def factorial(n : Int) : Int
 end
 
 puts add(2, 3)
-greet("Аня")
-greet("Борис", greeting: "Здравствуй")
+greet("Anya")
+greet("Boris", greeting: "Welcome")
 puts factorial(10)

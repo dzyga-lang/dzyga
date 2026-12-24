@@ -7,7 +7,7 @@ const STATS: &str = "def stats(items : Array(Int)) : (Int, Int)
 end
 ";
 
-const PAIRS: &str = "pairs = [(\"Аня\", 30), (\"Борис\", 25)]\n";
+const PAIRS: &str = "pairs = [(\"Anya\", 30), (\"Boris\", 25)]\n";
 
 const POINT: &str = "struct Point
   x : Int
@@ -15,9 +15,9 @@ const POINT: &str = "struct Point
 end
 ";
 
-const DEEP: &str = "слишком глубокая вложенность кортежей";
+const DEEP: &str = "tuples nested too deep";
 
-// Создание, вывод, сравнение
+// Creation, output, comparison
 
 #[test]
 fn result_of_a_function() {
@@ -53,8 +53,8 @@ fn output() {
 #[test]
 fn own_to_s_inside() {
     check(
-        "class A\n  def to_s : String\n    \"свой\"\n  end\nend\nputs((A.new, 1))",
-        "(свой, 1)\n",
+        "class A\n  def to_s : String\n    \"own\"\n  end\nend\nputs((A.new, 1))",
+        "(own, 1)\n",
     );
 }
 
@@ -72,12 +72,12 @@ fn equality_of_other_types() {
     check_panic(
         "(1, 2) == (1, 2, 3)",
         "(1, 2) == (1, 2, 3)",
-        "`==` не подходит: слева кортеж, в котором частей 2, а справа 3",
+        "`==` does not work: the tuple on the left has parts: 2, on the right: 3",
     );
     check_panic(
         "(1, 2) == 5",
         "(1, 2) == 5",
-        "`==` не подходит для `кортеж` и `Int`",
+        "`==` does not work with `tuple` and `Int`",
     );
 }
 
@@ -107,11 +107,11 @@ fn no_order() {
     check_panic(
         "(1, 2) < (1, 3)",
         "(1, 2) < (1, 3)",
-        "`<` не подходит для `кортеж` и `кортеж`",
+        "`<` does not work with `tuple` and `tuple`",
     );
 }
 
-// Разбор в присваивании
+// Unpacking in an assignment
 
 #[test]
 fn new_variables() {
@@ -155,15 +155,15 @@ fn swap() {
 #[test]
 fn right_side_is_computed_once() {
     check(
-        "def make : (Int, (Int, Int))\n  puts \"раз\"\n  (1, (2, 3))\nend
+        "def make : (Int, (Int, Int))\n  puts \"once\"\n  (1, (2, 3))\nend
 a, (b, c) = make\nputs a + b + c",
-        "раз\n6\n",
+        "once\n6\n",
     );
 }
 
 #[test]
 fn variable_captured_by_a_lambda() {
-    // Старая переменная и новая: лямбда видит новое значение обеих.
+    // An old variable and a new one: the lambda sees the new values of both.
     check(
         "a = 0
 show_a = ->() { puts a }
@@ -206,13 +206,13 @@ fn number_and_symbol_by_the_written_type() {
     );
 }
 
-// Разбор в параметрах блока
+// Unpacking in block parameters
 
 #[test]
 fn block_with_groups() {
     check(
         &format!("{PAIRS}pairs.each {{ |(name, age)| puts \"#{{name}}: #{{age}}\" }}"),
-        "Аня: 30\nБорис: 25\n",
+        "Anya: 30\nBoris: 25\n",
     );
     check("[((1, 2), 3)].each { |((a, b), _)| puts a + b }", "3\n");
     check(
@@ -237,15 +237,15 @@ fn group_captured_by_a_lambda() {
 
 #[test]
 fn block_without_parentheses() {
-    let each = "у блока для `each` должен быть один параметр, а здесь 2";
+    let each = "the block for `each` must have one parameter, got: 2";
     for (code, hint) in [
         (
-            "[(\"Аня\", 30)].each { |name, age| puts name }",
-            ". Кортеж разбирают в скобках: `|(name, age)|`",
+            "[(\"Anya\", 30)].each { |name, age| puts name }",
+            ". Unpack a tuple in parentheses: `|(name, age)|`",
         ),
         (
             "[((1, 2), 3)].each { |(a, _), c| puts a }",
-            ". Кортеж разбирают в скобках: `|((a, _), c)|`",
+            ". Unpack a tuple in parentheses: `|((a, _), c)|`",
         ),
         ("[5].each { |a, b| puts a }", ""),
         ("[(1, 2, 3)].each { |a, b| puts a }", ""),
@@ -255,18 +255,18 @@ fn block_without_parentheses() {
     check_panic(
         "def f(&block)\n  try block.call((1, 2))\nend\nf { |a, b| puts a }",
         "block.call((1, 2))",
-        "у блока параметров 2, а передали аргументов 1. \
-         Кортеж разбирают в скобках: `|(a, b)|`",
+        "the block expects arguments: 2, got: 1. \
+         Unpack a tuple in parentheses: `|(a, b)|`",
     );
 }
 
-// Разбор в `for`
+// Unpacking in `for`
 
 #[test]
 fn for_with_groups() {
     check(
         &format!("{PAIRS}for (name, _) in pairs\n  puts name\nend"),
-        "Аня\nБорис\n",
+        "Anya\nBoris\n",
     );
     check(
         "for ((a, b), c) in [((1, 2), 3)]\n  puts a + b + c\nend",
@@ -277,8 +277,8 @@ fn for_with_groups() {
 #[test]
 fn for_keeps_the_taken_name() {
     check(
-        &format!("{PAIRS}name = \"Глеб\"\nfor (name, _) in pairs\nend\nputs name"),
-        "Глеб\n",
+        &format!("{PAIRS}name = \"Gleb\"\nfor (name, _) in pairs\nend\nputs name"),
+        "Gleb\n",
     );
 }
 
@@ -287,17 +287,17 @@ fn for_with_two_names() {
     check_panic(
         &format!("{PAIRS}for name, age in pairs\n  puts name\nend"),
         "pairs",
-        "массив даёт по одному элементу, кортеж разбирают в скобках: `for (name, age) in`",
+        "an array gives one element at a time, unpack a tuple in parentheses: `for (name, age) in`",
     );
     check_panic(
         "for (a, _), b in [1]\nend",
         "[1]",
-        "массив даёт по одному элементу, кортеж разбирают в скобках: `for ((a, _), b) in`",
+        "an array gives one element at a time, unpack a tuple in parentheses: `for ((a, _), b) in`",
     );
     check_panic(
         "for a, b in 1..3\n  puts a\nend",
         "1..3",
-        "диапазон даёт по одному числу, второе имя в `for` лишнее",
+        "a range gives one number at a time, the second name in `for` is extra",
     );
 }
 
@@ -307,41 +307,40 @@ fn for_over_a_tuple() {
         check_panic(
             &format!("for {slots} in (1, 2)\nend"),
             "(1, 2)",
-            "`for` обходит диапазон, массив, `Hash` или `Set`, а это `кортеж`",
+            "`for` iterates over a range, an array, `Hash` or `Set`, found `tuple`",
         );
     }
 }
 
-// Нечего разобрать и чего у кортежа нет
+// Nothing to unpack and what a tuple does not have
 
 #[test]
 fn nothing_to_unpack() {
-    let need = |count, given| format!("нужен кортеж, в котором частей {count}, а {given}");
+    let need = |count, given| format!("expected a tuple with parts: {count}, {given}");
     for (code, place, message) in [
-        (
-            "a, b = (1, 2, 3)",
-            "a, b = (1, 2, 3)",
-            need(2, "здесь их 3"),
-        ),
-        (
-            "a, b, c = (1, 2)",
-            "a, b, c = (1, 2)",
-            need(3, "здесь их 2"),
-        ),
+        ("a, b = (1, 2, 3)", "a, b = (1, 2, 3)", need(2, "got: 3")),
+        ("a, b, c = (1, 2)", "a, b, c = (1, 2)", need(3, "got: 2")),
         (
             "a, b = [1, 2]",
             "a, b = [1, 2]",
-            need(2, "это `Array`. Массив разбирают с `*`: `a, b, *_ = ...`"),
+            need(
+                2,
+                "found `Array`. Unpack an array with `*`: `a, b, *_ = ...`",
+            ),
         ),
-        ("a, (b, c) = (1, [2, 3])", "(b, c)", need(2, "это `Array`")),
-        ("a, b = nil", "a, b = nil", need(2, "это `nil`")),
+        (
+            "a, (b, c) = (1, [2, 3])",
+            "(b, c)",
+            need(2, "found `Array`"),
+        ),
+        ("a, b = nil", "a, b = nil", need(2, "found `nil`")),
         (
             "[5].each { |(a, b)| puts a }",
             "(a, b)",
-            need(2, "это `Int`"),
+            need(2, "found `Int`"),
         ),
-        ("for (a, b) in [5]\nend", "(a, b)", need(2, "это `Int`")),
-        ("a, (b, c) = (1, 2)", "(b, c)", need(2, "это `Int`")),
+        ("for (a, b) in [5]\nend", "(a, b)", need(2, "found `Int`")),
+        ("a, (b, c) = (1, 2)", "(b, c)", need(2, "found `Int`")),
     ] {
         check_panic(code, place, &message);
     }
@@ -349,12 +348,12 @@ fn nothing_to_unpack() {
 
 #[test]
 fn no_index_and_no_methods() {
-    let hint = ", части кортежа достают так: `a, b = t`";
+    let hint = ", get the parts of a tuple like this: `a, b = t`";
     for (code, message) in [
-        ("t[0]", "`[]` не подходит для `кортеж`"),
-        ("t[0] = 5", "`[]` не подходит для `кортеж`"),
-        ("t.size", "у `кортеж` нет метода `size`"),
-        ("t.each { |n| puts n }", "у `кортеж` нет метода `each`"),
+        ("t[0]", "`[]` does not work with `tuple`"),
+        ("t[0] = 5", "`[]` does not work with `tuple`"),
+        ("t.size", "`tuple` has no method `size`"),
+        ("t.each { |n| puts n }", "`tuple` has no method `each`"),
     ] {
         let source = format!("t = (1, 2)\n{code}");
         let (_, text) = execute(&source).1.unwrap();
@@ -362,7 +361,7 @@ fn no_index_and_no_methods() {
     }
 }
 
-// Структуры
+// Structs
 
 #[test]
 fn struct_is_copied() {
@@ -403,7 +402,7 @@ fn object_does_not_get_into_a_constant() {
     check_panic(
         &format!("{user}USERS = (1, (User.new, 1))"),
         "USERS = (1, (User.new, 1))",
-        "в константу `USERS` нельзя положить объект класса `User`",
+        "constant `USERS` cannot hold an object of class `User`",
     );
     check(
         "PAIR = (1, [2])\na, _ = PAIR\nputs a, PAIR",
@@ -411,23 +410,23 @@ fn object_does_not_get_into_a_constant() {
     );
 }
 
-// Глубокая вложенность
+// Deep nesting
 
-/// Кортеж, в котором вложено столько уровней.
+/// A tuple with this many levels nested in it.
 fn chain(levels: usize) -> String {
     format!("t = (0, 1)\ni = 0\nwhile i < {levels}\n  t = (t, 1)\n  i += 1\nend\n")
 }
 
 #[test]
 fn long_chain_is_released() {
-    check(&format!("{}puts \"готово\"", chain(1_000_000)), "готово\n");
+    check(&format!("{}puts \"done\"", chain(1_000_000)), "done\n");
 }
 
 #[test]
 fn long_chain_in_a_lambda_is_released() {
     check(
-        &format!("{}f = ->() {{ t }}\nputs \"готово\"", chain(1_000_000)),
-        "готово\n",
+        &format!("{}f = ->() {{ t }}\nputs \"done\"", chain(1_000_000)),
+        "done\n",
     );
 }
 
@@ -441,18 +440,15 @@ fn deep_tuple() {
 #[test]
 fn long_chain_of_structs_in_tuples() {
     let source = "struct Box\n  value : Int\nend\nb = Box.new(value: 0)\ni = 0
-while i < 1_000_000\n  b = Box.new(value: (b, 1))\n  i += 1\nend\nputs \"готово\"\n";
+while i < 1_000_000\n  b = Box.new(value: (b, 1))\n  i += 1\nend\nputs \"done\"\n";
     let source = format!("{source}puts b");
     let (out, panic) = execute(&source);
     let (_, message) = panic.unwrap();
-    assert_eq!(out, "готово\n");
-    assert!(
-        message.contains("слишком глубокая вложенность"),
-        "{message}"
-    );
+    assert_eq!(out, "done\n");
+    assert!(message.contains("nested too deep"), "{message}");
 }
 
-// Разбор с `*`
+// Unpacking with `*`
 
 #[test]
 fn rest_of_an_array() {
@@ -463,7 +459,7 @@ fn rest_of_an_array() {
         ("*a, b, c = [1, 2, 3, 4]\nputs [a, b, c]", "[[1, 2], 3, 4]"),
         ("a, *_, c = [1, 2, 3, 4]\nputs [a, c]", "[1, 4]"),
         ("a, *b = [1]\nputs [a, b]", "[1, []]"),
-        ("a, *b = (1, \"б\", 3)\nputs [a, b]", "[1, [\"б\", 3]]"),
+        ("a, *b = (1, \"b\", 3)\nputs [a, b]", "[1, [\"b\", 3]]"),
         ("a, b, *c = (1, 2)\nputs [a, b, c]", "[1, 2, []]"),
         ("(a, b), *c = [(1, 2), 3]\nputs [a, b, c]", "[1, 2, [3]]"),
         ("*c, (a, b) = [3, (1, 2)]\nputs [a, b, c]", "[1, 2, [3]]"),
@@ -514,7 +510,7 @@ change = ->(v) { *rest, last = [v, v, 0] }
 puts change.call(5), show.call, rest",
         "[20]\n[20]\n[5, 5, 0]\n[5, 5]\n[5, 5]\n",
     );
-    // Новую переменную лямбда тоже захватывает.
+    // The lambda captures a new variable too.
     check(
         "a, *rest = [1, 2]\nshow = ->() { rest }\na, *rest = [3, 4]\nputs show.call",
         "[4]\n",
@@ -527,7 +523,7 @@ fn rest_and_the_written_type() {
         "a : Float = 0\nc : Float = 0\na, *b, c = (1, 2, 3)\nputs [a, b, c]",
         "[1.0, [2], 3.0]\n",
     );
-    // Элементы массива не приводим, как и у `f(*items)`.
+    // Array elements are not converted, the same as in `f(*items)`.
     check(
         "rest : Array(Float) = []\na, *rest = [1, 2]\nputs rest",
         "[2]\n",
@@ -537,22 +533,20 @@ fn rest_and_the_written_type() {
 #[test]
 fn nothing_for_the_rest() {
     let few = |need, what, given| {
-        format!("слева от `=` нужно значений минимум {need}, а в {what} их {given}")
+        format!(
+            "the left side of `=` needs at least this many values: {need}, the {what} has: {given}"
+        )
     };
     check_panic(
         "a, b, *rest = [1]",
         "a, b, *rest = [1]",
-        &few(2, "массиве", 1),
+        &few(2, "array", 1),
     );
-    check_panic(
-        "a, *rest = [*[]]",
-        "a, *rest = [*[]]",
-        &few(1, "массиве", 0),
-    );
+    check_panic("a, *rest = [*[]]", "a, *rest = [*[]]", &few(1, "array", 0));
     check_panic(
         "a, *m, b, c = (1, 2)",
         "a, *m, b, c = (1, 2)",
-        &few(3, "кортеже", 2),
+        &few(3, "tuple", 2),
     );
     for (value, name) in [
         ("nil", "nil"),
@@ -562,7 +556,9 @@ fn nothing_for_the_rest() {
         ("{1 => 2}", "Hash"),
     ] {
         let code = format!("a, *rest = {value}");
-        let message = format!("с `*` слева от `=` разбирают массив или кортеж, а это `{name}`");
+        let message = format!(
+            "expected an array or a tuple to unpack with `*` on the left of `=`, found `{name}`"
+        );
         check_panic(&code, &code, &message);
     }
 }

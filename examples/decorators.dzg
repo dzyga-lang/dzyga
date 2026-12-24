@@ -1,8 +1,8 @@
 error NoConnection
-  message : String = "нет связи"
+  message : String = "no connection"
 end
 
-# Декоратор оборачивает метод, call это вызов исходного метода.
+# A decorator wraps a method, call is the call of the original method.
 decorator logged
   around do |call|
     puts "-> #{call.name}"
@@ -12,7 +12,7 @@ decorator logged
   end
 end
 
-# return возвращает результат всего метода.
+# return returns the result of the whole method.
 decorator retry(times : Int)
   around do |call|
     attempt = 1
@@ -21,7 +21,7 @@ decorator retry(times : Int)
         return try call.run
       rescue e : Error
         raise e if attempt >= times
-        puts "попытка #{attempt}: #{e.message}"
+        puts "attempt #{attempt}: #{e.message}"
         attempt += 1
       end
     end
@@ -31,7 +31,7 @@ end
 class Station
   failures : Int
 
-  # Порядок снизу вверх: retry внутри, logged снаружи.
+  # The order is from bottom to top: retry is inside, logged is outside.
   @logged
   @retry(times: 3)
   def temperature(city : String) : Int raises NoConnection
@@ -45,10 +45,10 @@ end
 
 def report(failures : Int)
   station = Station.new(failures: failures)
-  puts try station.temperature("Киев")
+  puts try station.temperature("Kyiv")
 rescue e : NoConnection
-  puts "не вышло: #{e.message}"
+  puts "failed: #{e.message}"
 end
 
-report(2)    # третья попытка удалась
-report(5)    # все три попытки неудачные
+report(2)    # the third attempt succeeded
+report(5)    # all three attempts failed

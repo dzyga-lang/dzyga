@@ -1,4 +1,4 @@
-//! Наследование: поля и методы родителя, переопределение, `super`.
+//! Inheritance: fields and methods of the parent, overriding, `super`.
 
 mod common;
 
@@ -16,25 +16,25 @@ const PETS: &str = "class Animal
 end
 ";
 
-/// `Dog < Animal` с этим телом и код после него.
+/// `Dog < Animal` with this body and the code after it.
 #[track_caller]
 fn dog(body: &str, code: &str, expected: &str) {
     let source = format!("{PETS}class Dog < Animal\n{body}\nend\n{code}");
     check(&source, expected);
 }
 
-/// Классы `A` и `B < A` с этими телами и код после них.
+/// Classes `A` and `B < A` with these bodies and the code after them.
 fn pair(a: &str, b: &str, code: &str) -> String {
     format!("class A\n{a}\nend\nclass B < A\n{b}\nend\n{code}")
 }
 
-// Родитель класса
+// The parent of a class
 
 #[test]
 fn parent_below() {
     check(
-        "class Dog < Animal\nend\nclass Animal\n  name : String\nend\nputs Dog.new(name: \"Рекс\").name",
-        "Рекс\n",
+        "class Dog < Animal\nend\nclass Animal\n  name : String\nend\nputs Dog.new(name: \"Rex\").name",
+        "Rex\n",
     );
 }
 
@@ -53,15 +53,15 @@ fn long_chain_of_classes() {
     );
 }
 
-// Создание наследника
+// Creating a subclass
 
 #[test]
 fn new_takes_fields_of_the_parent() {
     let classes =
         "class Dog < Animal\n  tricks : Int = 0\nend\nclass Animal\n  name : String\nend\n";
     check(
-        &format!("{classes}puts Dog.new(tricks: 3, name: \"Рекс\")"),
-        "Dog(name: \"Рекс\", tricks: 3)\n",
+        &format!("{classes}puts Dog.new(tricks: 3, name: \"Rex\")"),
+        "Dog(name: \"Rex\", tricks: 3)\n",
     );
     check(
         &pair("  private token : String", "", "puts B.new(token: \"x\")"),
@@ -81,7 +81,7 @@ fn default_uses_a_field_of_the_parent() {
     );
 }
 
-// Поле родителя с другим значением
+// A field of the parent with another value
 
 #[test]
 fn repeated_field() {
@@ -93,12 +93,12 @@ fn repeated_field() {
     check(
         &pair(
             "  name : String",
-            "  name : String = \"Рекс\"",
+            "  name : String = \"Rex\"",
             "puts B.new.name",
         ),
-        "Рекс\n",
+        "Rex\n",
     );
-    // Код родителя видит то же поле.
+    // The code of the parent sees the same field.
     check(
         &pair(
             "  legs : Int = 4\n  def show : Int\n    legs\n  end",
@@ -109,14 +109,14 @@ fn repeated_field() {
     );
 }
 
-// Поля родителя в наследнике
+// Fields of the parent in a subclass
 
 #[test]
 fn fields_of_the_parent() {
     dog(
-        "  def show : String\n    \"пёс #{name}\"\n  end",
-        "puts Dog.new(name: \"Рекс\").show",
-        "пёс Рекс\n",
+        "  def show : String\n    \"dog #{name}\"\n  end",
+        "puts Dog.new(name: \"Rex\").show",
+        "dog Rex\n",
     );
     dog(
         "  def f\n    self.legs = 5\n    self.legs += 1\n  end
@@ -126,7 +126,7 @@ fn fields_of_the_parent() {
     );
 }
 
-/// `A` с полем-структурой `p` и методами `a`, у `B` метод `f` выполняет `body`.
+/// `A` with a struct field `p` and the methods `a`, in `B` the method `f` runs `body`.
 fn with_point(a: &str, body: &str, code: &str) -> String {
     let a = format!("  p : Point = Point.new\n{a}");
     let b = format!("  def f\n    {body}\n  end");
@@ -143,7 +143,7 @@ fn write_into_a_struct_of_the_parent() {
     check(&with_point("", "self.p.x = 5", code), "5\n");
     check(&with_point("", "p.move", code), "1\n");
     check(&with_point("", "[7].each { |n| p.x = n }", code), "7\n");
-    // Геттер голое имя не вызывает.
+    // A bare name does not call the getter.
     let getter = "  def p : Point\n    Point.new(x: 9)\n  end";
     check(
         &with_point(getter, "p.x = 5\n    puts p.x", "B.new.f"),
@@ -153,8 +153,8 @@ fn write_into_a_struct_of_the_parent() {
 
 #[test]
 fn write_into_a_struct_with_a_setter() {
-    let message = "поле `x` структуры `Point` менять нельзя: у `self.p` свой сеттер, \
-                   пиши `self.p = self.p.with(x: ...)`";
+    let message = "field `x` of struct `Point` cannot be changed: `self.p` has its own setter, \
+                   write `self.p = self.p.with(x: ...)`";
     let setter = "  def p=(value : Point)\n    super(value)\n  end";
     let own = "  def p=(value : Point)\n    p = value\n  end";
     let heir = format!("class C < B\n{setter}\nend\nC.new.f");
@@ -165,11 +165,11 @@ fn write_into_a_struct_with_a_setter() {
         let in_b = with_point("", &format!("{body}\n  end\n{setter}\n  def g"), "B.new.f");
         check_panic(&in_b, place, message);
     }
-    // Читать и вызывать методы без записи можно.
+    // Reading and calling methods that do not write is allowed.
     check(&with_point(own, "puts p.x", "B.new.f"), "0\n");
 }
 
-// `private` и наследник
+// `private` and a subclass
 
 #[test]
 fn private_in_the_code_of_the_parent() {
@@ -200,7 +200,7 @@ admin = Admin.new(token: \"x\")
     check_panic(
         &format!("{user}admin.secret"),
         "admin.secret",
-        "`secret` это `private` метод класса `User`, снаружи его вызвать нельзя",
+        "`secret` is a `private` method of class `User`, it cannot be called from outside",
     );
 }
 
@@ -216,12 +216,12 @@ fn private_of_another_object_in_an_heir() {
     check_panic(
         &source("puts other.token"),
         "other.token",
-        "`token` это `private` поле класса `A`, снаружи оно не видно",
+        "`token` is a `private` field of class `A`, it is not visible from outside",
     );
     check_panic(
         &source("other.secret"),
         "other.secret",
-        "`secret` это `private` метод класса `A`, снаружи его вызвать нельзя",
+        "`secret` is a `private` method of class `A`, it cannot be called from outside",
     );
 }
 
@@ -237,17 +237,17 @@ fn own_variable_with_a_private_name() {
     );
 }
 
-// Доступ снаружи
+// Access from outside
 
 #[test]
 fn write_to_another_object() {
     check(
         &pair(
-            "  name : String = \"Аня\"",
-            "  def f(other : A)\n    other.name = \"Оля\"\n  end",
+            "  name : String = \"Anya\"",
+            "  def f(other : A)\n    other.name = \"Olya\"\n  end",
             "a = A.new\nB.new.f(a)\nputs a.name",
         ),
-        "Оля\n",
+        "Olya\n",
     );
     check_panic(
         &pair(
@@ -256,7 +256,7 @@ fn write_to_another_object() {
             "A.new.f(B.new)",
         ),
         "other.level",
-        "поле `level` класса `B` снаружи менять нельзя: оно не `writable`",
+        "field `level` of class `B` cannot be changed from outside: it is not `writable`",
     );
 }
 
@@ -275,12 +275,12 @@ fn write_into_a_struct_of_another_object() {
     check_panic(
         &format!("{point}{}", pair(write, field, "A.new.f(B.new)")),
         "other.p.x",
-        "поле `x` структуры `Point` менять нельзя: она лежит в поле `p` класса `B`, \
-         а оно не `writable`",
+        "field `x` of struct `Point` cannot be changed: the struct is in field `p` of class `B`, \
+         and the field is not `writable`",
     );
 }
 
-// Методы родителя
+// Methods of the parent
 
 #[test]
 fn method_of_the_parent() {
@@ -294,9 +294,9 @@ fn overridden_method_from_the_code_of_the_parent() {
             "  name : String\n  def voice : String\n    \"...\"\n  end
   def to_s : String\n    \"#{{name}}: #{{{call}}}\"\n  end"
         );
-        let b = "  def voice : String\n    \"гав\"\n  end";
-        let code = "puts B.new(name: \"Рекс\"), A.new(name: \"Рекс\")";
-        check(&pair(&a, b, code), "Рекс: гав\nРекс: ...\n");
+        let b = "  def voice : String\n    \"woof\"\n  end";
+        let code = "puts B.new(name: \"Rex\"), A.new(name: \"Rex\")";
+        check(&pair(&a, b, code), "Rex: woof\nRex: ...\n");
     }
 }
 
@@ -306,10 +306,10 @@ fn overridden_method_from_a_block_and_a_lambda() {
         &pair(
             "  def voice : String\n    \"...\"\n  end
   def f\n    [1].each { |_| puts voice }\n    g = ->() { voice }\n    puts g.call\n  end",
-            "  def voice : String\n    \"гав\"\n  end",
+            "  def voice : String\n    \"woof\"\n  end",
             "B.new.f",
         ),
-        "гав\nгав\n",
+        "woof\nwoof\n",
     );
 }
 
@@ -331,11 +331,11 @@ fn overridden_method_with_a_block_and_labels() {
 fn getter_from_the_code_of_the_parent() {
     check(
         &pair(
-            "  name : String = \"а\"\n  def f\n    puts self.name, name, self.name.strip\n  end",
-            "  def name : String\n    \" геттер\"\n  end",
+            "  name : String = \"a\"\n  def f\n    puts self.name, name, self.name.strip\n  end",
+            "  def name : String\n    \" getter\"\n  end",
             "B.new.f\nA.new.f",
         ),
-        " геттер\nа\nгеттер\nа\nа\nа\n",
+        " getter\na\ngetter\na\na\na\n",
     );
 }
 
@@ -368,14 +368,14 @@ fn default_of_the_chosen_method() {
 fn function_of_the_file_from_the_parent() {
     check(
         &format!(
-            "def title : String\n  \"функция\"\nend\n{}",
+            "def title : String\n  \"function\"\nend\n{}",
             pair(
                 "  def f : String\n    title\n  end",
-                "  def title : String\n    \"метод\"\n  end\n  def g : String\n    title\n  end",
+                "  def title : String\n    \"method\"\n  end\n  def g : String\n    title\n  end",
                 "puts B.new.f, B.new.g",
             )
         ),
-        "функция\nметод\n",
+        "function\nmethod\n",
     );
 }
 
@@ -383,14 +383,14 @@ fn function_of_the_file_from_the_parent() {
 fn method_of_the_parent_and_a_function() {
     check(
         &format!(
-            "def title : String\n  \"функция\"\nend\n{}",
+            "def title : String\n  \"function\"\nend\n{}",
             pair(
-                "  def title : String\n    \"метод\"\n  end",
+                "  def title : String\n    \"method\"\n  end",
                 "  def f : String\n    title\n  end",
                 "puts B.new.f",
             )
         ),
-        "метод\n",
+        "method\n",
     );
 }
 
@@ -426,7 +426,7 @@ fn type_of_a_parameter_of_an_overridden_method() {
     );
 }
 
-// Геттер и сеттер к полю родителя
+// A getter and a setter for a field of the parent
 
 #[test]
 fn setter_to_a_field_of_the_parent() {
@@ -434,10 +434,10 @@ fn setter_to_a_field_of_the_parent() {
         &pair(
             "  writable name : String",
             "  def name=(value : String)\n    super(value.strip)\n  end",
-            "b = B.new(name: \" Аня \")\nputs \"[#{b.name}]\"\nb.name = \" Оля \"
+            "b = B.new(name: \" Anya \")\nputs \"[#{b.name}]\"\nb.name = \" Olya \"
 puts \"[#{b.name}]\"",
         ),
-        "[Аня]\n[Оля]\n",
+        "[Anya]\n[Olya]\n",
     );
 }
 
@@ -445,23 +445,24 @@ puts \"[#{b.name}]\"",
 fn getter_to_a_field_of_the_parent() {
     check(
         &pair(
-            "  name : String = \"Аня\"",
+            "  name : String = \"Anya\"",
             "  def name : String\n    \"[#{super}]\"\n  end",
             "puts B.new.name, A.new.name",
         ),
-        "[Аня]\nАня\n",
+        "[Anya]\nAnya\n",
     );
 }
 
 #[test]
 fn setter_opens_a_field() {
     let source = pair(
-        "  name : String = \"Аня\"",
+        "  name : String = \"Anya\"",
         "  def name=(value : String)\n    super\n  end",
-        "b = B.new\nb.name = \"Оля\"\nputs b.name\na = A.new\na.name = \"Оля\"",
+        "b = B.new\nb.name = \"Olya\"\nputs b.name\na = A.new\na.name = \"Olya\"",
     );
-    let message = "panic: поле `name` класса `A` снаружи менять нельзя: оно не `writable`";
-    let expected = ("Оля\n".to_string(), Some(("a.name", message.to_string())));
+    let message =
+        "panic: field `name` of class `A` cannot be changed from outside: it is not `writable`";
+    let expected = ("Olya\n".to_string(), Some(("a.name", message.to_string())));
     assert_eq!(execute(&source), expected);
 }
 
@@ -474,24 +475,24 @@ fn public_getter_and_setter_of_a_private_field() {
   def show : String\n    self.name\n  end",
             "  def name : String\n    \"[#{super}]\"\n  end
   def name=(value : String)\n    super(\"#{value}!\")\n  end",
-            "b = B.new(name: \" Аня \")\nputs b.name, b.show\nb.name = \"Оля\"\nputs b.name",
+            "b = B.new(name: \" Anya \")\nputs b.name, b.show\nb.name = \"Olya\"\nputs b.name",
         ),
-        "[Аня !]\n[Аня !]\n[Оля!]\n",
+        "[Anya !]\n[Anya !]\n[Olya!]\n",
     );
 }
 
-// `super` без аргументов
+// `super` without arguments
 
 #[test]
 fn super_passes_the_same_arguments() {
     let feed = "  def feed(food : String, times : Int) : String";
     let a = format!("{feed}\n    \"#{{food}} x#{{times}}\"\n  end");
-    let b = format!("{feed}\n    \"гав, #{{super}}\"\n  end");
-    let code = "puts B.new.feed(\"кость\", 2)";
-    check(&pair(&a, &b, code), "гав, кость x2\n");
+    let b = format!("{feed}\n    \"woof, #{{super}}\"\n  end");
+    let code = "puts B.new.feed(\"bone\", 2)";
+    check(&pair(&a, &b, code), "woof, bone x2\n");
     let b = format!("{feed}\n    times = times * 2\n    super\n  end");
-    let code = "puts B.new.feed(\"кость\", times: 2)";
-    check(&pair(&a, &b, code), "кость x4\n");
+    let code = "puts B.new.feed(\"bone\", times: 2)";
+    check(&pair(&a, &b, code), "bone x4\n");
 }
 
 #[test]
@@ -551,15 +552,15 @@ fn two_supers() {
     let voice = "  def voice : String";
     check(
         &pair(
-            &format!("{voice}\n    \"гав\"\n  end"),
+            &format!("{voice}\n    \"woof\"\n  end"),
             &format!("{voice}\n    \"#{{super}}-#{{super}}\"\n  end"),
             "puts B.new.voice",
         ),
-        "гав-гав\n",
+        "woof-woof\n",
     );
 }
 
-/// `super` из `B` у объекта `C` вызывает `A`, а не снова `B`.
+/// `super` from `B` on an object of `C` calls `A`, not `B` again.
 #[test]
 fn super_does_not_depend_on_the_object() {
     let voice = |code: &str| format!("  def voice : String\n    {code}\n  end");
@@ -572,7 +573,7 @@ fn super_does_not_depend_on_the_object() {
     check(&source, "cba\n");
 }
 
-// `super` с аргументами
+// `super` with arguments
 
 #[test]
 fn super_with_other_arguments() {
@@ -581,9 +582,9 @@ fn super_with_other_arguments() {
         &pair(
             &format!("{rename}\n    puts \"[#{{name}}]\"\n  end"),
             &format!("{rename}\n    super(name.strip)\n    super name\n  end"),
-            "B.new.rename(\" Аня \")",
+            "B.new.rename(\" Anya \")",
         ),
-        "[Аня]\n[ Аня ]\n",
+        "[Anya]\n[ Anya ]\n",
     );
 }
 
@@ -620,7 +621,7 @@ fn super_with_its_own_block() {
     );
 }
 
-// Где можно писать `super`
+// Where `super` can be written
 
 #[test]
 fn super_in_a_block() {
@@ -642,7 +643,7 @@ fn super_in_a_lambda() {
         let b = format!("{later}\n    ->() {{ {call}.call }}\n  end");
         check(&pair(&a, &b, "puts B.new.later(5).call"), "5\n");
     }
-    // Лямбда видит новое значение параметра, `super` в ней тоже.
+    // The lambda sees the new value of the parameter, and `super` in it does too.
     let b = format!("{later}\n    f = ->() {{ super.call }}\n    n = 7\n    f\n  end");
     check(&pair(&a, &b, "puts B.new.later(5).call"), "7\n");
 }
@@ -653,13 +654,13 @@ fn super_in_an_operator() {
         &pair(
             "  tricks : Array(String) = []\n  def <<(trick : String)\n    tricks << trick\n  end",
             "  def <<(trick : String)\n    super(trick.strip)\n  end",
-            "b = B.new\nb << \" сидеть \"\nputs b.tricks",
+            "b = B.new\nb << \" sit \"\nputs b.tricks",
         ),
-        "[\"сидеть\"]\n",
+        "[\"sit\"]\n",
     );
 }
 
-// `super`, когда у родителя нет своего метода
+// `super` when the parent has no method of its own
 
 #[test]
 fn super_in_to_s() {
@@ -667,10 +668,10 @@ fn super_in_to_s() {
         &pair(
             "  name : String\n  private token : Int = 1",
             "  tricks : Int = 0\n  friend : B? = nil\n  def to_s : String\n    \"<#{super}>\"\n  end",
-            "b = B.new(name: \"Рекс\")\nputs b, B.new(name: \"Бим\", friend: b)",
+            "b = B.new(name: \"Rex\")\nputs b, B.new(name: \"Bim\", friend: b)",
         ),
-        "<B(name: \"Рекс\", tricks: 0, friend: nil)>
-<B(name: \"Бим\", tricks: 0, friend: <B(name: \"Рекс\", tricks: 0, friend: nil)>)>\n",
+        "<B(name: \"Rex\", tricks: 0, friend: nil)>
+<B(name: \"Bim\", tricks: 0, friend: <B(name: \"Rex\", tricks: 0, friend: nil)>)>\n",
     );
 }
 
@@ -680,8 +681,8 @@ fn super_in_equality() {
         &pair(
             "  name : String",
             "  def ==(other : B) : Bool\n    super || name == other.name\n  end\n  def hash : Int\n    name.hash\n  end",
-            "b = B.new(name: \"Рекс\")\nputs b == b, b == B.new(name: \"Бим\")
-puts b == B.new(name: \"Рекс\")",
+            "b = B.new(name: \"Rex\")\nputs b == b, b == B.new(name: \"Bim\")
+puts b == B.new(name: \"Rex\")",
         ),
         "true\nfalse\ntrue\n",
     );
@@ -695,10 +696,10 @@ fn super_calls_itself_forever() {
         "B.new.f",
     );
     let (_, message) = execute(&source).1.unwrap();
-    assert_eq!(message, "panic: слишком глубокая рекурсия");
+    assert_eq!(message, "panic: recursion is too deep");
 }
 
-// Сравнение
+// Comparing
 
 const FAMILY: &str = "class Animal
   id : Int = 1
@@ -725,11 +726,11 @@ fn objects_with_a_common_ancestor() {
     check_panic(
         &format!("{FAMILY}class Order\nend\ndog == Order.new"),
         "dog == Order.new",
-        "`==` не подходит для `Dog` и `Order`",
+        "`==` does not work with `Dog` and `Order`",
     );
 }
 
-/// `FAMILY`, где у `Animal` и `Dog` есть ещё эти методы.
+/// `FAMILY` where `Animal` and `Dog` also have these methods.
 fn family(animal: &str, dog: &str) -> String {
     let source = FAMILY.replace("  id : Int = 1\n", &format!("  id : Int = 1\n{animal}"));
     source.replace(

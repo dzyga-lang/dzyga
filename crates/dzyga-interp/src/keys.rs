@@ -1,5 +1,5 @@
-//! Поиск ключа в `Hash` и `Set` и всё, что делают с найденным. Свои `hash` и `==` ключа это
-//! код программы, поэтому их по одному вызывает служебный вызов.
+//! Looking up a key in `Hash` and `Set` and everything done with what was found. The key's own
+//! `hash` and `==` are program code, so a service call calls them one by one.
 
 use std::rc::Rc;
 
@@ -12,18 +12,19 @@ use crate::steps::Steps;
 use crate::table::{EntryId, Kind, Searching, Table};
 use crate::value::{Lock, Value};
 
-/// Что сделать, когда ключ нашли или его нет.
+/// What to do when the key is found or is not there.
 pub enum Action {
-    /// `ages[key]`. Дальше нужно место или копия, как у любого чтения.
+    /// `ages[key]`. Then a place or a copy is needed, as for any read.
     Get {
         place: bool,
         lock: Option<Lock>,
     },
-    /// `key?` и `include?`
+    /// `key?` and `include?`
     Has,
-    /// Кортеж из одного значения, а если ключа нет, `nil`. Так для `==` видно, есть ли ключ.
+    /// A tuple of one value, or `nil` if there is no key. This way `==` sees whether the key is
+    /// there.
     Find,
-    /// Пишет эти пары, начиная с последней, и возвращает `result`.
+    /// Writes these pairs starting from the last one and returns `result`.
     Put {
         value: Value,
         rest: Vec<(Value, Value)>,
@@ -37,27 +38,27 @@ pub struct Keys {
     key: Value,
     action: Action,
     state: State,
-    /// Есть, пока ключ ищут.
+    /// Present while the key is being looked up.
     searching: Option<Searching>,
-    /// Вызов, до которого дошли раньше, чем понадобился этот служебный.
+    /// The call that was reached before this service call was needed.
     first: Option<Box<Frame>>,
 }
 
 enum State {
     Start,
-    /// Ждём `hash` ключа.
+    /// Waiting for the `hash` of the key.
     Hash,
-    /// Сравниваем с ключами, у которых тот же `hash`.
+    /// Comparing with the keys that have the same `hash`.
     Among {
         hash: i64,
-        /// В обратном порядке.
+        /// In reverse order.
         rest: Vec<(EntryId, Value)>,
-        /// Запись, с ключом которой сейчас сравниваем.
+        /// The entry whose key is being compared now.
         waits: Option<EntryId>,
     },
 }
 
-/// Делает `action` с этим ключом. Если своих `hash` и `==` нет, то сразу.
+/// Does `action` with this key. Right away if there are no own `hash` and `==`.
 pub fn start(
     program: &Program,
     table: &Rc<Table>,
@@ -78,12 +79,12 @@ pub fn start(
             keys.first = Some(frame);
             Called::Frame(Box::new(Frame::steps(Steps::Keys(keys))))
         }
-        Step::Last(_) | Step::Fail(_) => unreachable!("поиск вместо себя никого не вызывает"),
+        Step::Last(_) | Step::Fail(_) => unreachable!("a lookup calls nobody instead of itself"),
     })
 }
 
-/// Значение при этом ключе, если для поиска не нужен код программы. Снаружи `None`, если нужен,
-/// внутри `None`, если ключа нет.
+/// The value under this key if the lookup needs no program code. The outer `None` if it does,
+/// the inner `None` if there is no key.
 pub fn find_now(
     program: &Program,
     table: &Table,
@@ -102,7 +103,7 @@ pub fn find_now(
     Ok(Some(None))
 }
 
-/// Новая коллекция из этих пар. У `Set` вместо значений `nil`.
+/// A new collection of these pairs. `Set` has `nil` instead of values.
 pub fn build(
     program: &Program,
     kind: Kind,
@@ -123,7 +124,7 @@ pub fn build(
     start(program, &table, key, action)
 }
 
-/// Метод, которому нужен ключ. `None`, если у коллекции такого нет.
+/// A method that needs a key. `None` if the collection has no such method.
 pub fn method(kind: Kind, name: &str) -> Option<Action> {
     match (kind, name) {
         (Kind::Hash, "key?") | (Kind::Set, "include?") => Some(Action::Has),
@@ -133,7 +134,7 @@ pub fn method(kind: Kind, name: &str) -> Option<Action> {
 }
 
 impl Keys {
-    /// `result` это результат прошлого вызова.
+    /// `result` is the result of the previous call.
     pub fn next(&mut self, program: &Program, mut result: Value) -> Result<Step, String> {
         if let Some(first) = self.first.take() {
             return Ok(Step::Call(first));
@@ -152,7 +153,7 @@ impl Keys {
                 }
                 State::Hash => {
                     let Value::Int(hash) = result else {
-                        unreachable!("`hash` всегда `Int`: это проверено");
+                        unreachable!("`hash` is always `Int`: this is checked");
                     };
                     let mut rest = self.table.candidates(hash);
                     rest.reverse();
@@ -183,7 +184,7 @@ impl Keys {
         }
     }
 
-    /// `None`, если дальше надо искать следующий ключ.
+    /// `None` if the next key must be looked up.
     fn finish(&mut self, hash: i64, found: Option<EntryId>) -> Result<Option<Value>, String> {
         let table = &self.table;
         let value = match &mut self.action {
@@ -200,11 +201,11 @@ impl Keys {
             } => {
                 let value = std::mem::replace(next, Value::Nil);
                 if let Some(id) = found {
-                    // Старое значение освобождаем, когда таблица уже свободна.
+                    // Drop the old value when the table is already free.
                     drop(table.replace(hash, id, value));
                 } else {
                     let what = match table.kind {
-                        Kind::Hash => "новый ключ",
+                        Kind::Hash => "a new key",
                         Kind::Set => "`<<`",
                     };
                     check_size(table, what)?;
@@ -235,18 +236,19 @@ impl Keys {
     }
 }
 
-/// Можно ли сейчас менять размер. `what` это что его меняет.
+/// Whether the size can be changed now. `what` is what changes it.
 fn check_size(table: &Table, what: &str) -> Result<(), String> {
     match table.busy() {
         None => Ok(()),
         Some(reason) => {
             let kind = table.kind.name();
-            Err(format!("{what} меняет размер `{kind}`, а {reason}"))
+            Err(format!("{what} changes the size of `{kind}`, but {reason}"))
         }
     }
 }
 
-/// Можно ли сравнить ключ с теми, что уже есть. Сверяем с первым, который не `nil`.
+/// Whether the key can be compared with those already there. We check against the first one that
+/// is not `nil`.
 pub fn check_type(program: &Program, table: &Table, key: &Value) -> Result<(), String> {
     match table.sample() {
         Some(sample) => same_type(program, table.kind, &sample, key, false),
@@ -254,7 +256,7 @@ pub fn check_type(program: &Program, table: &Table, key: &Value) -> Result<(), S
     }
 }
 
-/// `inside` это часть ли это кортежа.
+/// `inside` is whether this is a part of a tuple.
 fn same_type(
     program: &Program,
     kind: Kind,
@@ -277,14 +279,14 @@ fn same_type(
         }
         (Value::Object(a), Value::Object(b)) => program.related(a.class, b.class),
         (Value::Struct(a), Value::Struct(b)) => a.class == b.class,
-        // Общий тип у разных ошибок `Error`.
+        // Different errors have the common type `Error`.
         (Value::Error(_), Value::Error(_)) => true,
         (Value::Tuple(a), Value::Tuple(b)) => {
             let (a, b) = (&a.parts, &b.parts);
             if a.len() != b.len() {
                 let (kind, a, b) = (kind.name(), a.len(), b.len());
                 return Err(format!(
-                    "ключ не подходит: в `{kind}` кортежи, в которых частей {a}, а здесь {b}"
+                    "the key does not fit: tuples in `{kind}` have parts: {a}, this one has: {b}"
                 ));
             }
             for (a, b) in a.iter().zip(b) {
@@ -298,12 +300,8 @@ fn same_type(
         return Ok(());
     }
     let (kind, sample, key) = (kind.name(), sample.type_name(), key.type_name());
-    let place = if inside {
-        " в части кортежа"
-    } else {
-        ""
-    };
+    let place = if inside { " in a tuple part" } else { "" };
     Err(format!(
-        "ключ не подходит: в `{kind}`{place} лежит `{sample}`, а здесь `{key}`"
+        "the key does not fit: `{kind}` has `{sample}`{place}, found `{key}`"
     ))
 }

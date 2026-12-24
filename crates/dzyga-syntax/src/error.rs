@@ -7,14 +7,14 @@ pub struct Error {
 }
 
 impl Error {
-    /// Сообщение для человека: место, строка из файла и отметка под ошибкой.
+    /// The message for a person: the place, the line from the file and a mark under the error.
     pub fn render(&self, sources: &Sources) -> String {
         let file = sources.file(self.span.start);
         let (line, col) = sources.line_col(self.span.start);
         let text = file.text.lines().nth(line - 1).unwrap_or("");
         let left = text.chars().count().saturating_sub(col - 1).max(1);
         let width = sources.text(self.span).chars().count();
-        // Табуляцию повторяем, чтобы отметка не съехала.
+        // Repeat tabs so that the mark does not shift.
         let pad: String = text
             .chars()
             .take(col - 1)

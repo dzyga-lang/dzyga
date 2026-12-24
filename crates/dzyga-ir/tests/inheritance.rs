@@ -1,12 +1,12 @@
-//! Ошибки в наследовании, которые видны до запуска, и IR вызовов.
+//! Errors in inheritance that are seen before the run, and the IR of calls.
 
 use dzyga_ir::lower;
 use dzyga_syntax::{Sources, parse};
 
-/// Код, на который указывает каждая ошибка, и её текст.
+/// The code each error points to, and its text.
 fn errors(source: &str) -> Vec<(&str, String)> {
     let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     errors
         .into_iter()
         .map(|e| (&source[e.span.start..e.span.end], e.message))
@@ -25,7 +25,7 @@ fn check_ok(source: &str) {
     }
 }
 
-/// Класс `Dog` с этим кодом и его предки.
+/// The class `Dog` with this code and its ancestors.
 fn dog(code: &str) -> String {
     format!(
         "class Animal
@@ -52,13 +52,13 @@ end"
     )
 }
 
-// Родитель класса
+// Parent of a class
 
 #[test]
 fn unknown_parent() {
-    let message = "класса `Animl` нет";
+    let message = "there is no class `Animl`";
     check_error("class Dog < Animl\nend", "Animl", message);
-    // Имена из неизвестного родителя и поля в `new` новых ошибок не дают.
+    // Names from an unknown parent and fields in `new` give no new errors.
     let source = "class Dog < Animl
   def f : String
     voice
@@ -77,7 +77,7 @@ puts Dog.new(name: \"x\"), Puppy.new(age: 1)";
 
 #[test]
 fn circle_of_parents() {
-    let message = "класс `A` наследует сам себя";
+    let message = "class `A` inherits from itself";
     check_error("class A < A\nend", "A", message);
     let source = "class A < B\nend\nclass B < A\nend\nclass C < B\n  def f\n    x\n  end\nend";
     check_error(source, "A", message);
@@ -95,16 +95,16 @@ fn parent_is_not_a_class() {
     check_error(
         "struct Point\nend\nclass Pixel < Point\nend",
         "Point",
-        "`Point` это структура, наследовать можно только класс",
+        "`Point` is a struct, only a class can be inherited from",
     );
     check_error(
         "class Name < String\nend",
         "String",
-        "`String` это встроенный тип, наследовать можно только класс",
+        "`String` is a built-in type, only a class can be inherited from",
     );
 }
 
-// Создание наследника
+// Creating a subclass
 
 #[test]
 fn wrong_new() {
@@ -119,22 +119,23 @@ end
     check_error(
         &format!("{classes}Admin.new(level: 3)"),
         "Admin.new(level: 3)",
-        "в вызове `Admin.new` не хватает поля `name`",
+        "missing field `name` in the call to `Admin.new`",
     );
     check_error(
         &format!("{classes}Admin.new(name: \"a\", token: \"x\")"),
         "\"x\"",
-        "поле `token` это `private` со значением по умолчанию, в `Admin.new` его не передают",
+        "field `token` is `private` with a default value, it is not passed to `Admin.new`",
     );
 }
 
-// Поле родителя с другим значением
+// A parent field with another value
 
 #[test]
 fn wrong_repeated_field() {
     let shape = |ty: &str| {
         format!(
-            "поле `{}` уже есть у класса `Animal`, тип и пометка должны быть как там: `{ty}`",
+            "class `Animal` already has field `{}`, the type and the modifier must be the same: \
+             `{ty}`",
             ty.trim_start_matches("writable ")
                 .split(' ')
                 .next()
@@ -159,8 +160,8 @@ fn wrong_repeated_field() {
     check_error(
         &dog("legs : Int"),
         "legs : Int",
-        "поле `legs` уже есть у класса `Animal`. Повторяют его, только чтобы дать другое \
-         значение: `legs : Int = ...`",
+        "class `Animal` already has field `legs`. Repeat it only to give another value: `legs : \
+         Int = ...`",
     );
 }
 
@@ -169,39 +170,41 @@ fn own_field_in_a_repeated_one() {
     check_error(
         &dog("wings : Int = 2\n  legs : Int = wings"),
         "wings",
-        "у поля `wings` здесь ещё нет значения: поле родителя `legs` получает его раньше",
+        "field `wings` has no value here yet: parent field `legs` gets its value earlier",
     );
     check_ok(&dog("wings : Int = legs * 2 + age"));
 }
 
-// Имена, занятые родителем
+// Names taken by the parent
 
 #[test]
 fn private_names_are_taken() {
-    let method = "`secret` это `private` метод класса `Animal`, назови метод иначе";
+    let method =
+        "`secret` is a `private` method of class `Animal`, choose another name for the method";
     let def = "def secret : Int\n    2\n  end";
     check_error(&dog(def), def, method);
     check_error(
         &dog("secret : Int = 1"),
         "secret : Int = 1",
-        "`secret` это `private` метод класса `Animal`, назови поле иначе",
+        "`secret` is a `private` method of class `Animal`, choose another name for the field",
     );
 
     check_error(
         &dog("token : String = \"\""),
         "token : String = \"\"",
-        "`token` это `private` поле класса `Animal`, назови поле иначе",
+        "`token` is a `private` field of class `Animal`, choose another name for the field",
     );
     for def in [
         "def token : String\n    \"\"\n  end",
         "def token=(value : String)\n  end",
     ] {
-        let message = "`token` это `private` поле класса `Animal`, назови метод иначе";
+        let message =
+            "`token` is a `private` field of class `Animal`, choose another name for the method";
         check_error(&dog(def), def, message);
     }
 }
 
-/// Открыт только геттер, поэтому сеттер и поле с этим именем писать нельзя.
+/// Only the getter is public, so a setter and a field with this name are not allowed.
 #[test]
 fn public_getter_of_a_private_field() {
     let source = |code: &str| {
@@ -222,13 +225,13 @@ end"
     check_error(
         &source(&format!("private {getter}")),
         getter,
-        "`name` это открытый метод класса `A`, `private` здесь лишний",
+        "`name` is a public method of class `A`, `private` is extra here",
     );
     let setter = "def name=(value : String)\n  end";
-    let message = "`name` это `private` поле класса `A`, назови метод иначе";
+    let message = "`name` is a `private` field of class `A`, choose another name for the method";
     check_error(&source(setter), setter, message);
     let field = "name : String = \"\"";
-    let message = "`name` это `private` поле класса `A`, назови поле иначе";
+    let message = "`name` is a `private` field of class `A`, choose another name for the field";
     check_error(&source(field), field, message);
 }
 
@@ -249,17 +252,17 @@ end"
         )
     };
     let def = "def open=(value : Int)\n  end";
-    let message = "`open=` это `private` метод класса `A`, назови метод иначе";
+    let message = "`open=` is a `private` method of class `A`, choose another name for the method";
     check_error(&source(def), def, message);
-    // Геттер к открытому полю и повтор поля от сеттера не зависят.
+    // A getter for a public field and a repeated field do not depend on the setter.
     check_ok(&source("def open : Int\n    1\n  end"));
     check_ok(&source("open : Int = 1"));
-    let message = "`alone=` это `private` метод класса `A`, назови поле иначе";
+    let message = "`alone=` is a `private` method of class `A`, choose another name for the field";
     check_error(&source("alone : Int = 1"), "alone : Int = 1", message);
     check_error(
         &source("def f\n    self.open = 5\n  end"),
         "self.open",
-        "`open=` это `private` метод класса `A`, наследнику он не виден",
+        "`open=` is a `private` method of class `A`, it is not visible to a subclass",
     );
 }
 
@@ -268,7 +271,7 @@ fn field_with_the_name_of_a_method() {
     check_error(
         &dog("voice : String = \"\""),
         "voice : String = \"\"",
-        "`voice` это метод класса `Animal`, назови поле иначе",
+        "`voice` is a method of class `Animal`, choose another name for the field",
     );
 }
 
@@ -276,13 +279,14 @@ fn field_with_the_name_of_a_method() {
 fn name_of_a_far_ancestor() {
     let def = "def secret : Int\n    2\n  end";
     let source = format!("{}\nclass Puppy < Dog\n  {def}\nend", dog(""));
-    let message = "`secret` это `private` метод класса `Animal`, назови метод иначе";
+    let message =
+        "`secret` is a `private` method of class `Animal`, choose another name for the method";
     check_error(&source, def, message);
 }
 
-// Поля родителя в наследнике
+// Parent fields in a subclass
 
-/// Тело метода `f` у `Puppy`, наследника `Dog` с полем `tricks`.
+/// The body of the method `f` of `Puppy`, a subclass of `Dog` with the field `tricks`.
 fn puppy(body: &str) -> String {
     format!(
         "{}\nclass Puppy < Dog\n  def f(items : Array(Int))\n    {body}\n  end\nend",
@@ -292,7 +296,7 @@ fn puppy(body: &str) -> String {
 
 #[test]
 fn write_to_a_field_of_the_parent() {
-    let message = "`tricks` это поле класса `Dog`, в наследнике его пишут через `self.tricks`";
+    let message = "`tricks` is a field of class `Dog`, in a subclass write it as `self.tricks`";
     for body in [
         "tricks = 5",
         "tricks += 1",
@@ -308,34 +312,36 @@ fn write_to_a_field_of_the_parent() {
 #[test]
 fn name_of_a_field_of_the_parent_is_taken() {
     for (body, what) in [
-        ("tricks : Int = 0", "переменную"),
+        ("tricks : Int = 0", "the variable"),
         (
             "for tricks in 1..3\n      tricks = 5\n    end",
-            "переменную",
+            "the variable",
         ),
-        ("items.each { |tricks| puts tricks }", "параметр блока"),
-        ("f = ->(tricks : Int) { tricks }", "параметр лямбды"),
+        ("items.each { |tricks| puts tricks }", "the block parameter"),
+        ("f = ->(tricks : Int) { tricks }", "the lambda parameter"),
     ] {
-        let message = format!("`tricks` это поле класса `Dog`, назови {what} иначе");
+        let message = format!("`tricks` is a field of class `Dog`, choose another name for {what}");
         check_error(&puppy(body), "tricks", &message);
     }
 }
 
 #[test]
 fn write_to_a_parameter() {
-    let message = "`tricks` здесь параметр, менять его нельзя. Поле пиши через `self.tricks`";
+    let message =
+        "`tricks` is a parameter here, it cannot be changed. Write the field as `self.tricks`";
     for body in ["tricks = 5", "tricks += 5", "->() { tricks = 5 }"] {
         let source = puppy(body).replace("items : Array(Int)", "tricks : Int");
         check_error(&source, "tricks", message);
     }
 }
 
-// `private` и наследник
+// `private` and a subclass
 
 #[test]
 fn private_names_in_an_heir() {
-    let field = "`token` это `private` поле класса `Animal`, наследнику оно не видно";
-    let method = "`secret` это `private` метод класса `Animal`, наследнику он не виден";
+    let field = "`token` is a `private` field of class `Animal`, it is not visible to a subclass";
+    let method =
+        "`secret` is a `private` method of class `Animal`, it is not visible to a subclass";
     for (body, place, message) in [
         ("puts token", "token", field),
         ("puts self.token", "self.token", field),
@@ -349,7 +355,7 @@ fn private_names_in_an_heir() {
         check_error(&puppy(body), place, message);
     }
     check_ok(&puppy("token = 5\n    puts token"));
-    // Функция файла с таким именем видна как обычно.
+    // A file function with this name is visible as usual.
     check_ok(&format!(
         "def secret : Int\n  5\nend\n{}",
         puppy("puts secret")
@@ -358,18 +364,18 @@ fn private_names_in_an_heir() {
 
 #[test]
 fn wrong_call_of_a_method_of_the_parent() {
-    let message = "в вызове `feed` не хватает аргумента `food`";
+    let message = "missing argument `food` in the call to `feed`";
     for call in ["feed()", "self.feed()"] {
         check_error(&puppy(call), call, message);
     }
 }
 
-// Сигнатура переопределённого метода
+// Signature of an overridden method
 
 #[test]
 fn wrong_parameters() {
-    let message = "параметры `feed` должны быть как у класса `Animal`: \
-                   `def feed(food : String, times : Int = ...) : Int`";
+    let message = "parameters of `feed` must be the same as in class `Animal`: `def feed(food : \
+                   String, times : Int = ...) : Int`";
     for params in [
         "food : String",
         "meal : String, times : Int = 1",
@@ -390,28 +396,30 @@ fn override_without_a_block() {
     check_error(
         &dog("def each\n  end"),
         "def each\n  end",
-        "параметры `each` должны быть как у класса `Animal`: `def each(&block : Int -> nil)`",
+        "parameters of `each` must be the same as in class `Animal`: `def each(&block : Int -> \
+         nil)`",
     );
     check_ok(&dog("def each(&block:Int->nil)\n  end"));
 }
 
 #[test]
 fn wrong_types() {
-    let feed = "как у класса `Animal`: `def feed(food : String, times : Int = ...) : Int`";
+    let feed = "the same as in class `Animal`: `def feed(food : String, times : Int = ...) : Int`";
     check_error(
         &dog("def feed(food : Symbol, times : Int = 1) : Int\n    1\n  end"),
         "Symbol",
-        &format!("тип параметра `food` должен быть {feed}"),
+        &format!("the type of parameter `food` must be {feed}"),
     );
     check_error(
         &dog("def feed(food, times : Int = 1) : Int\n    1\n  end"),
         "food",
-        &format!("тип параметра `food` должен быть {feed}"),
+        &format!("the type of parameter `food` must be {feed}"),
     );
     check_error(
         &dog("def each(&block : Int -> Int)\n  end"),
         "Int -> Int",
-        "тип параметра `block` должен быть как у класса `Animal`: `def each(&block : Int -> nil)`",
+        "the type of parameter `block` must be the same as in class `Animal`: `def each(&block : \
+         Int -> nil)`",
     );
 }
 
@@ -422,7 +430,8 @@ fn wrong_result() {
             "class Animal\n  def copy : Animal\n    self\n  end\nend\nclass Dog < Animal\n  {def}\nend"
         )
     };
-    let message = "тип результата `copy` должен быть как у класса `Animal`: `def copy : Animal`";
+    let message =
+        "the result type of `copy` must be the same as in class `Animal`: `def copy : Animal`";
     check_error(&source("def copy : Dog\n    self\n  end"), "Dog", message);
     check_error(&source("def copy\n  end"), "def copy\n  end", message);
 }
@@ -432,7 +441,7 @@ fn types_in_a_message() {
     let ty = "(Int, String), g : (Array(Int) -> nil)?, h : () -> Int) : ((Int, Int) -> Bool)";
     let source =
         format!("class A\n  def f(a : {ty}\n    1\n  end\nend\nclass B < A\n  def f\n  end\nend");
-    let message = format!("параметры `f` должны быть как у класса `A`: `def f(a : {ty}`");
+    let message = format!("parameters of `f` must be the same as in class `A`: `def f(a : {ty}`");
     check_error(&source, "def f\n  end", &message);
 }
 
@@ -456,7 +465,8 @@ class Dog < Animal
   end
 end",
         "Dog",
-        "тип параметра `other` должен быть как у класса `Animal`: `def ==(other : Animal) : Bool`",
+        "the type of parameter `other` must be the same as in class `Animal`: `def ==(other : \
+         Animal) : Bool`",
     );
 }
 
@@ -466,27 +476,27 @@ fn public_method_cannot_become_private() {
     check_error(
         &dog(&format!("private {def}")),
         def,
-        "`voice` это открытый метод класса `Animal`, `private` здесь лишний",
+        "`voice` is a public method of class `Animal`, `private` is extra here",
     );
 }
 
-/// О неверном `to_s` и операторе говорим один раз, без сверки с родителем.
+/// A wrong `to_s` or operator is reported once, without a check against the parent.
 #[test]
 fn one_error_for_one_method() {
     check_error(
         "class A\n  def to_s : String\n    \"\"\n  end\nend\nclass B < A\n  def to_s\n  end\nend",
         "def to_s\n  end",
-        "у `to_s` нужен тип результата: `def to_s : String`",
+        "`to_s` needs a result type: `def to_s : String`",
     );
     let source = dog("def voice : String\n    \"\"\n  end\n  def voice : Int\n    1\n  end");
     check_error(
         &source,
         "def voice : Int\n    1\n  end",
-        "метод `voice` уже есть",
+        "method `voice` already exists",
     );
 }
 
-// Геттер и сеттер к полю родителя
+// Getter and setter for a parent field
 
 #[test]
 fn wrong_getters_and_setters() {
@@ -494,30 +504,30 @@ fn wrong_getters_and_setters() {
     check_error(
         &dog(&format!("private {getter}")),
         getter,
-        "`name` это открытое поле класса `Animal`, его геттер не может быть `private`",
+        "`name` is a public field of class `Animal`, its getter cannot be `private`",
     );
     let setter = "def age=(value : Int)\n  end";
     check_error(
         &dog(&format!("private {setter}")),
         setter,
-        "`age` это открытое поле класса `Animal`, его сеттер не может быть `private`",
+        "`age` is a public field of class `Animal`, its setter cannot be `private`",
     );
     let setter = "def name=(value : String)\n  end";
     check_error(
         &dog(&format!("private {setter}")),
         setter,
-        "`name` это открытое поле класса `Animal`, его сеттер не может быть `private`",
+        "`name` is a public field of class `Animal`, its setter cannot be `private`",
     );
     let getter = "def name(x : Int) : String\n    \"\"\n  end";
     check_error(
         &dog(getter),
         getter,
-        "`name` это поле, у его геттера нет параметров",
+        "`name` is a field, its getter has no parameters",
     );
     check_error(
         &dog("def name=(name : String)\n  end"),
         "name : String",
-        "`name` это само поле, назови параметр сеттера иначе",
+        "`name` is the field itself, choose another name for the setter parameter",
     );
 }
 
@@ -527,7 +537,7 @@ fn private_setter_instead_of_a_public_one() {
     check_error(
         &format!("class A\n  x : Int = 0\n  {def}\nend\nclass B < A\n  private {def}\nend"),
         def,
-        "`x=` это открытый метод класса `A`, `private` здесь лишний",
+        "`x=` is a public method of class `A`, `private` is extra here",
     );
 }
 
@@ -559,24 +569,24 @@ end"
     check_error(
         &rename("super()"),
         "super()",
-        "в вызове `rename` не хватает аргумента `name`",
+        "missing argument `name` in the call to `rename`",
     );
     check_error(
         &rename("super(name, 2)"),
         "2",
-        "лишний аргумент: у `rename` параметров 1",
+        "extra argument: `rename` expects arguments: 1",
     );
     check_error(
         &dog("def each(&block : Int -> nil)\n    super()\n  end"),
         "super()",
-        "`each` нужен блок: `{ ... }` или `do ... end` после вызова",
+        "`each` needs a block: `{ ... }` or `do ... end` after the call",
     );
 }
 
 #[test]
 fn block_of_the_method_in_a_lambda() {
-    let message = "`super` без скобок передаёт родителю блок метода, а в лямбду его передать \
-                   нельзя: она может жить дольше блока";
+    let message = "`super` without parentheses passes the method's block to the parent, but it \
+                   cannot be passed into a lambda: the lambda may outlive the block";
     for body in ["->() { super }", "->() { [1].each { |_| super } }"] {
         let def = format!("def each(&block : Int -> nil)\n    {body}\n  end");
         check_error(&dog(&def), "super", message);
@@ -585,14 +595,14 @@ fn block_of_the_method_in_a_lambda() {
 
 #[test]
 fn super_outside_of_a_method() {
-    let outside = "`super` бывает только в методах класса";
+    let outside = "`super` is only allowed in methods of a class";
     check_error("super", "super", outside);
     check_error("def f(x : Int)\n  super(x)\nend", "super(x)", outside);
     check_error("def f(x : Int)\n  ->() { super }\nend", "super", outside);
-    let field = "`super` в значении поля писать нельзя";
+    let field = "`super` is not allowed in the value of a field";
     check_error(&dog("a : Int = super"), "super", field);
     check_error(&dog("a : () -> Int = ->() { super }"), "super", field);
-    let param = "`super` в значении параметра по умолчанию писать нельзя";
+    let param = "`super` is not allowed in the default value of a parameter";
     for value in ["super", "->() { super }"] {
         let def = format!("def g(b : Int, a : Int = {value})\n  end");
         check_error(&dog(&def), "super", param);
@@ -605,12 +615,12 @@ fn super_without_a_parent() {
     check_error(
         &format!("class A\n  {def}\nend"),
         "super",
-        "у класса `A` нет родителя, `super` вызвать нечего",
+        "class `A` has no parent, there is nothing for `super` to call",
     );
     check_error(
         &format!("struct A\n  {def}\nend"),
         "super",
-        "у структуры `A` нет родителя, `super` вызвать нечего",
+        "struct `A` has no parent, there is nothing for `super` to call",
     );
 }
 
@@ -619,7 +629,7 @@ fn super_without_a_method() {
     check_error(
         &dog("def run\n    super\n  end"),
         "super",
-        "у класса `Animal` и его предков нет метода `run`",
+        "class `Animal` and its ancestors have no method `run`",
     );
 }
 
@@ -628,14 +638,14 @@ fn wrong_arguments_of_the_usual_method() {
     check_error(
         &dog("def to_s : String\n    super(1)\n  end"),
         "super(1)",
-        "у `to_s` нет аргументов и блока",
+        "`to_s` takes no arguments and no block",
     );
     check_error(
         &dog("def name : String\n    super() { 1 }\n  end"),
         "super() { 1 }",
-        "у `name` нет аргументов и блока",
+        "`name` takes no arguments and no block",
     );
-    let one = |name: &str| format!("у `{name}` один аргумент: `super(value)`");
+    let one = |name: &str| format!("`{name}` takes one argument: `super(value)`");
     for call in ["super()", "super(1, 2)", "super(x: 1)"] {
         let def = format!("def age=(value : Int)\n    {call}\n  end");
         check_error(&dog(&def), call, &one("age="));
@@ -686,9 +696,9 @@ end";
     let function = |name: &str| {
         let mut functions = ir.split("\n\n");
         let found = functions.find(|f| f.starts_with(&format!("fn {name}(")));
-        found.unwrap_or_else(|| panic!("нет {name}\n{ir}")).trim()
+        found.unwrap_or_else(|| panic!("no {name}\n{ir}")).trim()
     };
-    // Вызов `plain`, чтение и запись `x` остаются прямыми: у `B` их нет.
+    // The call of `plain` and the read and write of `x` stay direct: `B` does not have them.
     let expected = "
 fn A.f(self.0)
 b0:

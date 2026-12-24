@@ -1,2 +1,2 @@
-# Здесь корень проекта: файлы .dzg рядом и во вложенных папках видят друг друга.
+# This is the project root: .dzg files here and in nested directories see each other.
 dzyga "0.1"

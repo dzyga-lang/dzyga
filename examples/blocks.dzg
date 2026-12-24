@@ -1,4 +1,4 @@
-# Тип массива выводится: Array(Int).
+# The array type is inferred: Array(Int).
 numbers = [5, 2, 8, 1]
 
 puts numbers.map { |n| n * 10 }.sum
@@ -8,8 +8,8 @@ numbers.sort.each do |n|
   puts n
 end
 
-# Своя функция с блоком. Int -> Int это тип блока.
-# try нужен всегда: блок может бросить ошибку.
+# A function of our own with a block. Int -> Int is the type of the block.
+# try is always needed: the block may raise an error.
 def repeat(times : Int, start : Int, &block : Int -> Int) : Int
   value = start
   for _ in 1..times
@@ -20,7 +20,7 @@ end
 
 puts repeat(3, 1) { |x| x * 2 }
 
-# Блок видит переменные снаружи и может их менять.
+# A block sees the variables outside and can change them.
 total = 0
 numbers.each { |n| total += n }
 puts total

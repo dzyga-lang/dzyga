@@ -1,12 +1,12 @@
-ages = hash{<"Аня"> => 30, <"Борис"> => 25}
-puts(($ages[<"Аня">] ?? 0))
-puts(($ages[<"Вера">] ?? 0))
-$ages[<"Вера">] = 41
-$ages[<"Аня">] = 31
+ages = hash{<"Anya"> => 30, <"Boris"> => 25}
+puts(($ages[<"Anya">] ?? 0))
+puts(($ages[<"Vera">] ?? 0))
+$ages[<"Vera">] = 41
+$ages[<"Anya">] = 31
 puts($ages)
 puts($ages.size())
-puts($ages.key?(<"Борис">))
-puts(($ages.delete(<"Борис">) ?? 0))
+puts($ages.key?(<"Boris">))
+puts(($ages.delete(<"Boris">) ?? 0))
 puts($ages.keys())
 puts($ages.values())
 $ages.each() {|name, age| puts(<#{$name} ": " #{$age}>) }
@@ -14,7 +14,7 @@ total = 0
 for _, age in $ages { $total += $age }
 puts($total)
 counts : Hash(String, Int) = hash{}
-for word in [<"да">, <"нет">, <"да">] { $counts[$word] = (($counts[$word] ?? 0) + 1) }
+for word in [<"yes">, <"no">, <"yes">] { $counts[$word] = (($counts[$word] ?? 0) + 1) }
 puts($counts)
 puts(hash{<"a"> => 1})
 ids = set[1, 2, 2]
@@ -31,9 +31,9 @@ puts($seen.empty?())
 def stats(items : Array(Int)) : tuple(Int, Int) { tuple($items.size(), $items.sum()) }
 puts(stats([1, 2, 3]))
 unpack count, sum = stats([4, 5])
-puts(<#{$count} " шт., сумма " #{$sum}>)
-pairs = [tuple(<"Аня">, 30), tuple(<"Борис">, 25)]
+puts(<#{$count} " items, sum " #{$sum}>)
+pairs = [tuple(<"Anya">, 30), tuple(<"Boris">, 25)]
 $pairs.each() {|(name, age)| puts(<#{$name} ": " #{$age}>) }
 for (name, _) in $pairs { puts($name) }
-points = hash{tuple(0, 1) => <"дом">, tuple(2, 3) => <"школа">}
+points = hash{tuple(0, 1) => <"house">, tuple(2, 3) => <"school">}
 $points.each() {|(x, y), title| puts(<#{$title} ": " #{$x} ", " #{$y}>) }

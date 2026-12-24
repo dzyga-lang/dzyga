@@ -1,4 +1,5 @@
-//! Имена в телах файла, модулей, классов и структур: кто что объявил и где искать имя.
+//! Names in the bodies of a file, modules, classes and structs: who declared what and where to look
+//! a name up.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -13,33 +14,33 @@ use crate::{ClassId, ConstId, Constant, EnumId, FuncId, Program};
 
 pub type ScopeId = usize;
 
-/// Константа с таким именем путала бы: `Set[0]` создаёт `Set`, `Range` это тип, а `Error` любая
-/// ошибка.
+/// A constant with such a name would confuse: `Set[0]` creates a `Set`, `Range` is a type, and
+/// `Error` is any error.
 const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set", "Range", "Error"];
 
-/// Константа с аргументами программы.
+/// The constant with the program arguments.
 pub const ARGS: &str = "ARGS";
 
-/// Тело с именами: файл, модуль, класс, структура или `error`.
+/// A body with names: a file, a module, a class, a struct or an `error`.
 #[derive(Clone)]
 pub struct Scope {
-    /// Тело вокруг, у файла его нет.
+    /// The body around, a file has none.
     pub outer: Option<ScopeId>,
-    /// Есть у тела класса, структуры и `error`.
+    /// Set for the body of a class, a struct and an `error`.
     pub class: Option<ClassId>,
-    /// Полное имя: `Shop::Item`. У файла пустое.
+    /// Full name: `Shop::Item`. Empty for a file.
     pub name: Rc<str>,
-    /// Функции файла или модуля. `def self.` лежат в описании класса.
+    /// Functions of a file or a module. `def self.` lie in the class description.
     pub functions: HashMap<String, Rc<Signature>>,
-    /// Где они объявлены.
+    /// Where they are declared.
     function_places: HashMap<String, Span>,
-    /// Есть у модуля: имена всех его частей. В одном файле часть только одна.
+    /// Set for a module: the names of all its parts. One file has only one part.
     parts: Vec<Span>,
-    /// Имена с большой буквы и места, где они объявлены.
+    /// Capitalized names and the places where they are declared.
     names: HashMap<String, (Named, Span)>,
 }
 
-/// Что стоит за именем с большой буквы.
+/// What stands behind a capitalized name.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Named {
     Const(ConstId),
@@ -48,21 +49,21 @@ pub enum Named {
     Module(ScopeId),
 }
 
-/// Почему имя не нашлось.
+/// Why a name was not found.
 pub enum Missing {
     Error(String),
-    /// Об ошибке уже сказали: у класса неверный родитель.
+    /// The error has already been reported: the class has a wrong parent.
     Told,
-    /// Сначала нужно найти родителя этого класса.
+    /// First the parent of this class must be found.
     Parent(ClassId),
 }
 
-/// Константа из тела модуля или класса: её значение это отдельная функция.
+/// A constant from the body of a module or a class: its value is a separate function.
 #[derive(Clone, Copy)]
 pub struct BodyConst {
     pub id: ConstId,
     pub func: FuncId,
-    /// Всё присваивание.
+    /// The whole assignment.
     pub span: Span,
 }
 
@@ -81,7 +82,7 @@ impl Scope {
         }
     }
 
-    /// Полное имя того, что объявлено в этом теле.
+    /// The full name of what is declared in this body.
     fn full_name(&self, name: &str) -> String {
         if self.name.is_empty() {
             name.to_string()
@@ -97,18 +98,19 @@ impl Scope {
 
 impl Context {
     pub fn scope_mut(&mut self, scope: ScopeId) -> &mut Scope {
-        // Копия нужна, только если это тело есть и в состоянии консоли до этого ввода.
+        // A copy is needed only if the console state before this input has this body too.
         Rc::make_mut(&mut self.scopes[scope])
     }
 
-    /// Объявлено ли это до текущего ввода консоли: такое имя можно объявить заново.
+    /// Whether it was declared before the current console input: such a name can be declared again.
     fn is_old(&self, span: Span) -> bool {
         span.start < self.input
     }
 
-    // Объявление
+    // Declaration
 
-    /// Собирает всё из этого тела и тел внутри него. Номера функций раздаёт в порядке `items`.
+    /// Collects everything from this body and the bodies inside it. Function numbers are given out
+    /// in the order of `items`.
     pub fn collect_body<'a>(
         &mut self,
         scope: ScopeId,
@@ -123,14 +125,16 @@ impl Context {
                     self.note_own_check(&def.name, statement.span);
                     let signature = self.signature(def, next_id);
                     if scope == Scope::FILE && BUILTINS.contains(&def.name.as_str()) {
-                        let message =
-                            format!("`{}` это встроенная функция, назови свою иначе", def.name);
+                        let message = format!(
+                            "`{}` is a built-in function, choose another name for yours",
+                            def.name
+                        );
                         self.error(statement.span, message);
                     }
                     let known = self.scopes[scope].function_places.get(&def.name);
                     let known = known.copied().filter(|known| !self.is_old(*known));
                     if let Some(known) = known {
-                        let message = format!("функция `{}` уже есть", def.name);
+                        let message = format!("function `{}` already exists", def.name);
                         self.repeated(statement.span, message, known);
                     } else {
                         let scope = self.scope_mut(scope);
@@ -153,20 +157,21 @@ impl Context {
                         continue;
                     };
                     if TAKEN_CONSTANTS.contains(&name.as_str()) {
-                        let message =
-                            format!("`{name}` это встроенный тип, назови константу иначе");
+                        let message = format!(
+                            "`{name}` is a built-in type, choose another name for the constant"
+                        );
                         self.error(target.span, message);
                     }
-                    self.check_args(name, target.span, "константу");
+                    self.check_args(name, target.span, "the constant");
                     let id = self.constants.len();
                     self.constants.push(Constant {
                         name: self.scopes[scope].full_name(name),
                         span: Some(statement.span),
-                        // В запущенном файле значение появляется, когда выполнение дошло до места.
+                        // In the file being run the value appears when the run gets to the place.
                         func: (!self.in_main).then_some(*next_id),
                     });
                     self.declare(scope, name, Named::Const(id), statement.span);
-                    // Константу запущенного файла вычисляют прямо на её месте.
+                    // A constant of the file being run is computed right in its place.
                     if scope != Scope::FILE || !self.in_main {
                         items.push(Item::Const(scope, id, ty.as_ref(), value));
                         self.body_constants.push(BodyConst {
@@ -213,7 +218,7 @@ impl Context {
     }
 
     fn collect_enum<'a>(&mut self, scope: ScopeId, declared: &'a Enum, items: &mut Vec<Item<'a>>) {
-        self.check_type_name(&declared.name, declared.name_span, "`enum`");
+        self.check_type_name(&declared.name, declared.name_span, "the `enum`");
         let id = self.enums.len();
         let name = self.scopes[scope].full_name(&declared.name);
         self.enums
@@ -222,14 +227,14 @@ impl Context {
         self.declare(scope, &declared.name, Named::Enum(id), declared.name_span);
     }
 
-    /// Модуль с тем же именем из другого файла это тот же модуль.
+    /// A module with the same name from another file is the same module.
     fn collect_module(&mut self, outer: ScopeId, module: &Module) -> ScopeId {
-        self.check_type_name(&module.name, module.name_span, "модуль");
+        self.check_type_name(&module.name, module.name_span, "the module");
         if let Some(Named::Module(known)) = self.scopes[outer].own(&module.name) {
             let mut parts = self.scopes[known].parts.iter();
             if !parts.any(|part| self.same_file(*part, module.name_span)) {
                 self.scope_mut(known).parts.push(module.name_span);
-                // В этом вводе имя уже занято, хотя модуль и прежний.
+                // In this input the name is already taken, although the module is the old one.
                 if self.input > 0 {
                     let place = (Named::Module(known), module.name_span);
                     let names = &mut self.scope_mut(outer).names;
@@ -249,21 +254,22 @@ impl Context {
 
     fn check_type_name(&mut self, name: &str, span: Span, what: &str) {
         if BUILTIN_TYPES.contains(&name) {
-            let message = format!("`{name}` это встроенный тип, назови {what} иначе");
+            let message = format!("`{name}` is a built-in type, choose another name for {what}");
             self.error(span, message);
         }
         self.check_args(name, span, what);
     }
 
-    /// Имя `ARGS` занято в любом теле.
+    /// The name `ARGS` is taken in any body.
     fn check_args(&mut self, name: &str, span: Span, what: &str) {
         if name == ARGS {
-            let message = format!("`ARGS` это аргументы программы, назови {what} иначе");
+            let message =
+                format!("`ARGS` is the program arguments, choose another name for {what}");
             self.error(span, message);
         }
     }
 
-    /// Первое объявление имени остаётся, о втором говорим ошибкой.
+    /// The first declaration of a name stays, the second one is reported as an error.
     fn declare(&mut self, scope: ScopeId, name: &str, new: Named, span: Span) {
         let known = self.scopes[scope].names.get(name).copied();
         let Some((known, known_span)) = known.filter(|(_, span)| !self.is_old(*span)) else {
@@ -271,31 +277,32 @@ impl Context {
             names.insert(name.to_string(), (new, span));
             return;
         };
-        let constant = |what| format!("`{name}` это уже константа, назови {what} иначе");
+        let constant =
+            |what| format!("`{name}` is already a constant, choose another name for {what}");
         let (at, message) = match (known, new) {
             (Named::Const(_), Named::Const(_)) => {
-                let message = format!("константа `{name}` уже есть, менять её нельзя");
+                let message = format!("constant `{name}` already exists, it cannot be changed");
                 (span, message)
             }
-            // Имя меняют у типа, даже если константа ниже.
+            // It is the type that gets another name, even if the constant is below.
             (_, Named::Const(_)) => (known_span, constant(self.accusative(known))),
             (Named::Const(_), _) => (span, constant(self.accusative(new))),
             (Named::Class(id), _) => {
                 let what = match self.classes[id].kind {
-                    ClassKind::Class => "класс",
-                    ClassKind::Struct => "структура",
-                    ClassKind::Error => "ошибка",
+                    ClassKind::Class => "class",
+                    ClassKind::Struct => "struct",
+                    ClassKind::Error => "error",
                 };
-                (span, format!("{what} `{name}` уже есть"))
+                (span, format!("{what} `{name}` already exists"))
             }
-            (Named::Enum(_), _) => (span, format!("`enum` `{name}` уже есть")),
-            (Named::Module(_), _) => (span, format!("модуль `{name}` уже есть")),
+            (Named::Enum(_), _) => (span, format!("`enum` `{name}` already exists")),
+            (Named::Module(_), _) => (span, format!("module `{name}` already exists")),
         };
         let other = if at == span { known_span } else { span };
         self.repeated(at, message, other);
     }
 
-    /// Ошибка о повторе имени. Если другое объявление в другом файле, называет и его.
+    /// The error about a repeated name. If the other declaration is in another file, names it too.
     fn repeated(&mut self, span: Span, message: String, other: Span) {
         if !self.same_file(span, other) {
             self.other_places.push((self.errors.len(), other));
@@ -303,19 +310,19 @@ impl Context {
         self.error(span, message);
     }
 
-    /// Для совета: назови класс иначе.
+    /// For the advice: choose another name for the class.
     fn accusative(&self, named: Named) -> &'static str {
         match named {
-            Named::Const(_) => "константу",
+            Named::Const(_) => "the constant",
             Named::Class(id) => accusative(self.classes[id].kind),
-            Named::Enum(_) => "`enum`",
-            Named::Module(_) => "модуль",
+            Named::Enum(_) => "the `enum`",
+            Named::Module(_) => "the module",
         }
     }
 
-    // Поиск
+    // Lookup
 
-    /// Имя в этом теле и телах вокруг. Предков у классов не смотрит.
+    /// A name in this body and the bodies around. Does not look at class ancestors.
     fn find_around(&self, scope: Option<ScopeId>, name: &str) -> Option<Named> {
         let next = |scope: &ScopeId| self.scopes[*scope].outer;
         let mut around = std::iter::successors(scope, next);
@@ -323,8 +330,8 @@ impl Context {
         found.or_else(|| (name == ARGS).then_some(Named::Const(Program::ARGS)))
     }
 
-    /// Имя по правилам кода, написанного прямо в этом теле: само тело, предки его класса,
-    /// тела вокруг.
+    /// A name by the rules of code written right in this body: the body itself, the ancestors of
+    /// its class, the bodies around.
     pub fn find(&self, scope: ScopeId, name: &str) -> Option<Named> {
         let inside = match self.scopes[scope].class {
             Some(class) => self.find_in_class(class, name, &|id| Ok(self.classes[id].parent)),
@@ -334,7 +341,7 @@ impl Context {
         inside.or_else(|| self.find_around(self.scopes[scope].outer, name))
     }
 
-    /// Имя из тела класса или его предков.
+    /// A name from the body of a class or its ancestors.
     fn find_in_class(
         &self,
         class: ClassId,
@@ -342,7 +349,7 @@ impl Context {
         parent: &dyn Fn(ClassId) -> Result<Option<ClassId>, Missing>,
     ) -> Result<Option<Named>, Missing> {
         let mut next = Some(class);
-        // Классы могут наследовать друг друга по кругу, об этом скажет `inherit`.
+        // Classes may inherit each other in a circle, `inherit` will report that.
         for _ in 0..self.classes.len() {
             let Some(id) = next else {
                 return Ok(None);
@@ -361,7 +368,7 @@ impl Context {
         Ok(None)
     }
 
-    /// Остальные имена пути: каждое только внутри предыдущего.
+    /// The other names of a path: each one only inside the previous one.
     fn follow(
         &self,
         first: Named,
@@ -373,58 +380,61 @@ impl Context {
             let (next, what) = match found {
                 Named::Const(id) => {
                     let name = &self.constants[id].name;
-                    let message = format!("`{name}` это константа, `::` после неё не бывает");
+                    let message = format!("`{name}` is a constant, it cannot have `::` after it");
                     return Err(Missing::Error(message));
                 }
                 Named::Enum(id) => {
                     let name = &self.enums[id].about.name;
-                    let message = format!("`{name}` это `enum`, `::` после него не бывает");
+                    let message = format!("`{name}` is an `enum`, it cannot have `::` after it");
                     return Err(Missing::Error(message));
                 }
                 Named::Class(id) => {
                     let next = self.find_in_class(id, name, parent)?;
                     let what = match self.classes[id].kind {
-                        ClassKind::Class => "классе",
-                        ClassKind::Struct => "структуре",
-                        ClassKind::Error => "ошибке",
+                        ClassKind::Class => "class",
+                        ClassKind::Struct => "struct",
+                        ClassKind::Error => "error",
                     };
                     (next, format!("{what} `{}`", self.classes[id].name))
                 }
                 Named::Module(scope) => {
                     let scope = &self.scopes[scope];
-                    (scope.own(name), format!("модуле `{}`", scope.name))
+                    (scope.own(name), format!("module `{}`", scope.name))
                 }
             };
-            let missing = || Missing::Error(format!("в {what} нет имени `{name}`"));
+            let missing = || Missing::Error(format!("there is no name `{name}` in {what}"));
             found = next.ok_or_else(missing)?;
         }
         Ok(found)
     }
 
-    /// Путь из кода, написанного в этом теле.
+    /// A path from code written in this body.
     pub fn find_path(&self, scope: ScopeId, path: &[&str]) -> Result<Named, Missing> {
-        let (first, rest) = path.split_first().expect("в пути есть хотя бы одно имя");
+        let (first, rest) = path.split_first().expect("a path has at least one name");
         let Some(found) = self.find(scope, first) else {
             return Err(Missing::Error(if rest.is_empty() && *first == "Hash" {
-                "`Hash` это встроенный тип, создают его так: `{\"a\" => 1}`, пустой `{}`".into()
+                "`Hash` is a built-in type, create it like this: `{\"a\" => 1}`, an empty one: `{}`"
+                    .into()
             } else if rest.is_empty() && *first == "Set" {
-                "`Set` это встроенный тип, создают его так: `Set[1, 2]`, пустой `Set[]`".into()
+                "`Set` is a built-in type, create it like this: `Set[1, 2]`, an empty one: `Set[]`"
+                    .into()
             } else if rest.is_empty() && *first == "Range" {
-                "`Range` это встроенный тип, создают его так: `1..3`, без конца `1..`".into()
+                "`Range` is a built-in type, create it like this: `1..3`, without an end: `1..`"
+                    .into()
             } else if rest.is_empty() && *first == "Error" {
-                "`Error` это любая ошибка, создать её нельзя. Объяви свою, например \
-                 `error NotFound`, и создай `NotFound.new(...)`"
+                "`Error` is any error, it cannot be created. Declare your own, for example \
+                 `error NotFound`, and create `NotFound.new(...)`"
                     .into()
             } else if rest.is_empty() {
-                format!("константы `{first}` нет")
+                format!("there is no constant `{first}`")
             } else {
-                format!("ни модуля, ни класса `{first}` нет")
+                format!("there is no module or class `{first}`")
             }));
         };
         self.follow(found, rest, &|id| Ok(self.classes[id].parent))
     }
 
-    /// Класс, структура, `error` или `enum`, который называет тип.
+    /// The class, struct, `error` or `enum` that the type names.
     pub fn find_type(&self, scope: ScopeId, path: &[String]) -> Option<Named> {
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
         match self.find_path(scope, &path) {
@@ -433,7 +443,7 @@ impl Context {
         }
     }
 
-    /// Родитель, написанный у класса. Ищем вокруг класса, а не в нём самом.
+    /// The parent written for a class. Looked up around the class, not in the class itself.
     pub fn find_parent(
         &self,
         class: ClassId,
@@ -445,32 +455,32 @@ impl Context {
         let first = path[0];
         if BUILTIN_TYPES.contains(&first) {
             return error(format!(
-                "`{first}` это встроенный тип, наследовать можно только класс"
+                "`{first}` is a built-in type, only a class can be inherited from"
             ));
         }
         let outer = self.scopes[self.classes[class].scope].outer;
         let Some(found) = self.find_around(outer, first) else {
             return error(if path.len() == 1 {
-                format!("класса `{first}` нет")
+                format!("there is no class `{first}`")
             } else {
-                format!("ни модуля, ни класса `{first}` нет")
+                format!("there is no module or class `{first}`")
             });
         };
         let what = match self.follow(found, &path[1..], parent)? {
             Named::Class(id) if self.classes[id].kind == ClassKind::Class => return Ok(id),
-            Named::Class(id) if self.classes[id].kind == ClassKind::Error => "ошибка",
-            Named::Class(_) => "структура",
-            Named::Enum(_) => "`enum`",
-            Named::Module(_) => "модуль",
-            Named::Const(_) => "константа",
+            Named::Class(id) if self.classes[id].kind == ClassKind::Error => "an error",
+            Named::Class(_) => "a struct",
+            Named::Enum(_) => "an `enum`",
+            Named::Module(_) => "a module",
+            Named::Const(_) => "a constant",
         };
         let name = path.join("::");
         error(format!(
-            "`{name}` это {what}, наследовать можно только класс"
+            "`{name}` is {what}, only a class can be inherited from"
         ))
     }
 
-    /// Функция по голому имени: в модулях вокруг, потом в файле.
+    /// A function by its bare name: in the modules around, then in the file.
     pub fn function(&self, scope: ScopeId, name: &str) -> Option<Rc<Signature>> {
         let next = |scope: &ScopeId| self.scopes[*scope].outer;
         let mut around = std::iter::successors(Some(scope), next);
@@ -480,13 +490,13 @@ impl Context {
 
 fn accusative(kind: ClassKind) -> &'static str {
     match kind {
-        ClassKind::Class => "класс",
-        ClassKind::Struct => "структуру",
-        ClassKind::Error => "ошибку",
+        ClassKind::Class => "the class",
+        ClassKind::Struct => "the struct",
+        ClassKind::Error => "the error",
     }
 }
 
-/// `Shop` и `Shop::Item`: имена по порядку. `None`, если это другое выражение.
+/// `Shop` and `Shop::Item`: the names in order. `None` if it is another expression.
 pub fn path_names(expr: &Expr) -> Option<Vec<&str>> {
     let mut names = Vec::new();
     let mut next = expr;

@@ -1,4 +1,5 @@
-//! Сценарии спеки `input`: `ARGS` и `gets`. Командную строку и сбои ввода проверяет `cli.rs`.
+//! Scenarios of the `input` spec: `ARGS` and `gets`. The command line and input failures are
+//! checked by `cli.rs`.
 
 mod common;
 
@@ -19,7 +20,7 @@ fn with_input(source: &str, input: &str, expected: &str) {
     assert_eq!(result, (expected.to_string(), None));
 }
 
-// «Аргументы в `ARGS`»
+// Arguments in `ARGS`
 
 #[test]
 fn arguments() {
@@ -39,7 +40,7 @@ fn missing_argument() {
     check_panic(
         "puts ARGS[0]",
         "ARGS[0]",
-        "элемента с индексом 0 нет, размер массива 0",
+        "there is no element with index 0, the array size is 0",
     );
 }
 
@@ -70,7 +71,7 @@ puts count, Shop.count, Shop::LAST, User.count, User.new.count, User.new.last",
     );
 }
 
-/// Правила те же, что у любой константы с массивом.
+/// The rules are the same as for any constant with an array.
 #[test]
 fn contents_are_an_ordinary_array() {
     with_args(
@@ -91,26 +92,28 @@ fn contents_are_an_ordinary_array() {
 fn exit_without_an_argument() {
     let source = "name = ARGS.first ?? exit(2)\nputs name";
     check_exit(source, "", 2);
-    with_args(source, &["Аня"], "Аня\n");
+    with_args(source, &["Anya"], "Anya\n");
+    with_args(source, &["τέλος"], "τέλος\n");
 }
 
-// «Чтение строки» и «Конец ввода»
+// Reading a line and the end of input
 
 #[test]
 fn lines() {
     with_input(
         "for _ in 1..4\n  puts [gets]\nend",
-        "Аня\n\n  42 \r\nконец",
-        "[\"Аня\"]\n[\"\"]\n[\"  42 \"]\n[\"конец\"]\n",
+        "Anya\n\n  42 \r\nend",
+        "[\"Anya\"]\n[\"\"]\n[\"  42 \"]\n[\"end\"]\n",
     );
 }
 
-/// Перенос это только `\n` и `\r\n`.
+/// Only `\n` and `\r\n` end a line.
 #[test]
 fn only_the_line_break_is_removed() {
     with_input("puts [gets()]", "a\r\r\n", "[\"a\r\"]\n");
     with_input("puts [gets]", "a\r", "[\"a\r\"]\n");
     with_input("puts [gets, gets]", "\r\n", "[\"\", nil]\n");
+    with_input("puts [gets, gets]", "éé\nτέλος", "[\"éé\", \"τέλος\"]\n");
 }
 
 #[test]
@@ -121,8 +124,8 @@ fn number_from_the_input() {
 
 #[test]
 fn arguments_are_not_files() {
-    let result = execute_with("puts gets", &["data.txt"], "Аня".as_bytes());
-    assert_eq!(result, ("Аня\n".to_string(), None));
+    let result = execute_with("puts gets", &["data.txt"], "Anya".as_bytes());
+    assert_eq!(result, ("Anya\n".to_string(), None));
 }
 
 #[test]
@@ -148,9 +151,9 @@ puts count",
 #[test]
 fn with_a_bang() {
     let source = "puts gets!\nputs gets!";
-    let (out, panic) = execute_with(source, &[], "Аня\n".as_bytes());
-    assert_eq!(out, "Аня\n");
-    let message = "panic: `gets!` вместо значения получил `nil`";
+    let (out, panic) = execute_with(source, &[], "Anya\n".as_bytes());
+    assert_eq!(out, "Anya\n");
+    let message = "panic: `gets!` got `nil` instead of a value";
     assert_eq!(panic, Some(("gets!", message.into())));
 }
 
@@ -171,7 +174,7 @@ puts ask, f.call, a.line, a.line, [1].map { |n| gets }",
     );
 }
 
-/// Терминал после конца ввода может дать ещё строки, а `gets` остаётся на `nil`.
+/// A terminal can give more lines after the end of input, but `gets` stays at `nil`.
 #[test]
 fn end_of_input_is_final() {
     struct Terminal(Vec<&'static [u8]>);
@@ -198,13 +201,13 @@ fn end_of_input_is_final() {
     }
 }
 
-// «Ввод не прочитать»
+// The input cannot be read
 
 #[test]
 fn not_utf8() {
     let (out, panic) = execute_with("puts gets\nx = gets", &[], b"a\nb\xFF\nc\n");
     assert_eq!(out, "a\n");
-    let message = "panic: строка ввода не в UTF-8";
+    let message = "panic: the input line is not UTF-8 text";
     assert_eq!(panic, Some(("gets", message.into())));
 }
 
@@ -213,24 +216,24 @@ fn failed_read() {
     struct Broken;
     impl io::Read for Broken {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::other("провод оборван"))
+            Err(io::Error::other("the wire is cut"))
         }
     }
     let mut out = Vec::new();
     let stop = launch_in("puts 1\ngets", &[], &mut Broken, &mut out, &mut io::sink());
     let Some(Stop::Panic(error)) = stop else {
-        panic!("сбой ввода это `panic`");
+        panic!("a failure of input is a `panic`");
     };
     assert_eq!(
         error.message,
-        "panic: не получилось прочитать ввод: провод оборван"
+        "panic: could not read the input: the wire is cut"
     );
     assert_eq!(out, b"1\n");
 }
 
-// «Вывод перед чтением»
+// Output before reading
 
-/// Считает, сколько раз вывод сбросили.
+/// Counts how many times the output was flushed.
 #[derive(Default)]
 struct Flushes(usize);
 
@@ -244,7 +247,7 @@ impl Write for Flushes {
     }
 }
 
-/// Сбрасываем, только когда программа может ждать, а не на каждой строке.
+/// We flush only when the program may wait, not on every line.
 #[test]
 fn ready_input_does_not_flush_every_line() {
     let input = "123\n".repeat(1000);
@@ -258,7 +261,7 @@ fn ready_input_does_not_flush_every_line() {
         &mut io::sink(),
     );
     assert!(stop.is_none(), "{stop:?}");
-    // До первого чтения, перед концом ввода и в самом конце.
+    // Before the first read, before the end of input and at the very end.
     assert_eq!(out.0, 3);
 }
 
@@ -276,7 +279,7 @@ fn no_flush_without_gets() {
     assert_eq!(out.0, 1);
 }
 
-/// Вопрос не дошёл, значит, и ответа ждать нечего.
+/// The question did not get through, so there is no answer to wait for.
 #[test]
 fn closed_output_before_reading() {
     struct Closed;

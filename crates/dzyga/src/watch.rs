@@ -1,5 +1,5 @@
-//! Команда `dzyga run --watch`: следит за файлами и после правки запускает программу заново.
-//! Сама программа работает в другом процессе, иначе вечный цикл не остановить.
+//! The `dzyga run --watch` command: watches the files and runs the program again after a change.
+//! The program itself runs in another process, otherwise an endless loop could not be stopped.
 
 mod snapshot;
 
@@ -15,22 +15,21 @@ use crate::project::check_can_reread;
 use crate::{Show, prepare, run_to};
 use snapshot::{Changes, Snapshot, Watched};
 
-/// Скрытая команда: процесс, который выполняет программу. Дальше идут номер процесса самой
-/// `dzyga run --watch`, файл и аргументы.
+/// Hidden command: the process that runs the program. It is followed by the process number of
+/// `dzyga run --watch` itself, the file and the arguments.
 pub const PROCESS: &str = "__run";
 
-/// Столько файлы не должны меняться, чтобы начать проверку.
+/// Files must stay unchanged this long before the check starts.
 const PAUSE: Duration = Duration::from_millis(100);
 
-const WAITING: &str = "жду правок. Остановить: Ctrl+C";
+const WAITING: &str = "waiting for changes. Stop: Ctrl+C";
 
-/// Следит за файлом и его проектом, пока команду не остановят. `Err`, если за файлом не
-/// проследить или говорить больше некому.
+/// Watches the file and its project until the command is stopped. `Err` if the file cannot be
+/// watched or there is nobody left to talk to.
 pub fn watch(path: &Path, args: Vec<String>) -> Result<u8, ()> {
-    // Это почти всегда опечатка в имени, ждать нечего.
+    // This is almost always a typo in the name, there is nothing to wait for.
     check_can_reread(path)?;
-    let dzyga = env::current_exe()
-        .map_err(|error| eprintln!("dzyga: не получилось начать работу: {error}"))?;
+    let dzyga = env::current_exe().map_err(|error| eprintln!("dzyga: could not start: {error}"))?;
     let mut runner = Runner {
         dzyga,
         path,
@@ -39,7 +38,7 @@ pub fn watch(path: &Path, args: Vec<String>) -> Result<u8, ()> {
         program: None,
     };
     let mut watched = Watched::new(path);
-    // Снимок всегда раньше проверки: правку, сделанную во время неё, покажет следующий.
+    // A snapshot always comes before the check: the next one will show a change made during it.
     let (first, mut pause) = look(&mut watched);
     let mut changes = Changes::new(first);
     runner.update(None)?;
@@ -54,47 +53,47 @@ pub fn watch(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     }
 }
 
-/// Снимок и пауза до следующего.
+/// A snapshot and the pause before the next one.
 fn look(watched: &mut Watched) -> (Snapshot, Duration) {
     let start = Instant::now();
     let snapshot = watched.look();
     (snapshot, pause_after(start.elapsed()))
 }
 
-/// Большой проект смотрим реже, чтобы не занимать процессор.
+/// A big project is looked at less often to keep the processor free.
 fn pause_after(look: Duration) -> Duration {
     PAUSE.max(look * 10)
 }
 
-/// Сообщение команды. `Err`, если его некуда писать.
+/// A message of the command. `Err` if there is nowhere to write it.
 fn say(text: &str) -> Result<(), ()> {
-    // Одной записью: рядом может писать программа.
+    // In a single write: the program may be writing next to us.
     let line = format!("dzyga: {text}\n");
     io::stderr().write_all(line.as_bytes()).map_err(|_| ())
 }
 
 fn changed_text(names: &[String]) -> String {
     let shown = names.len().min(3);
-    let mut text = format!("правки в {}", names[..shown].join(", "));
+    let mut text = format!("changed {}", names[..shown].join(", "));
     if names.len() > shown {
-        text += &format!(" и ещё {}", names.len() - shown);
+        text += &format!(" and {} more", names.len() - shown);
     }
-    text + ", запускаю заново"
+    text + ", restarting"
 }
 
-/// Запускает и останавливает программу.
+/// Starts and stops the program.
 struct Runner<'a> {
     dzyga: PathBuf,
     path: &'a Path,
     args: Vec<String>,
-    /// `None`, если ввод это терминал или канал.
+    /// `None` if the input is a terminal or a pipe.
     input: Option<InputFile>,
-    /// Программа, если она ещё работает.
+    /// The program if it is still running.
     program: Option<Running>,
 }
 
 impl Runner<'_> {
-    /// Если программа закончилась, говорит об этом.
+    /// If the program has ended, says so.
     fn look(&mut self) -> Result<(), ()> {
         let Some(program) = &mut self.program else {
             return Ok(());
@@ -102,31 +101,31 @@ impl Runner<'_> {
         let reason = match program.0.try_wait() {
             Ok(None) => return Ok(()),
             Ok(Some(status)) => match status.code() {
-                Some(code) => format!("код выхода {code}"),
-                None => "программу остановили".to_string(),
+                Some(code) => format!("exit code {code}"),
+                None => "program was stopped".to_string(),
             },
-            Err(error) => format!("не получилось узнать, работает ли программа: {error}"),
+            Err(error) => format!("could not find out if the program is running: {error}"),
         };
         self.program = None;
         say(&format!("{reason}, {WAITING}"))
     }
 
-    /// Проверяет новую версию и, если она в порядке, запускает её вместо старой. `names` это
-    /// изменённые файлы, при первом запуске их нет.
+    /// Checks the new version and, if it is fine, starts it instead of the old one. `names` are
+    /// the changed files, there are none on the first start.
     fn update(&mut self, names: Option<&[String]>) -> Result<(), ()> {
-        // О предупреждениях скажет сама программа.
+        // The program itself will report warnings.
         let is_good = check_can_reread(self.path)
             .and_then(|()| prepare(self.path, Show::IfBroken))
             .is_ok();
-        // Пока проверяли, старая могла закончиться.
+        // The old one could have ended during the check.
         self.look()?;
         if !is_good {
             return match self.program {
-                Some(_) => say("ошибка, работает старая версия"),
-                None => say(&format!("ошибка, {WAITING}")),
+                Some(_) => say("error, the old version is still running"),
+                None => say(&format!("error, {WAITING}")),
             };
         }
-        // Новая начинается, когда старой уже нет.
+        // The new one starts when the old one is already gone.
         self.program = None;
         if let Some(names) = names {
             say(&changed_text(names))?;
@@ -142,16 +141,14 @@ impl Runner<'_> {
             .spawn();
         match started {
             Ok(child) => self.program = Some(Running(child)),
-            Err(error) => say(&format!(
-                "не получилось запустить программу: {error}, {WAITING}"
-            ))?,
+            Err(error) => say(&format!("could not start the program: {error}, {WAITING}"))?,
         }
         Ok(())
     }
 }
 
-/// Файл, который дали команде как ввод. Место в нём общее с программой: она получает тот же
-/// открытый файл.
+/// The file given to the command as input. The position in it is shared with the program: it gets
+/// the same open file.
 struct InputFile {
     file: File,
     start: u64,
@@ -171,36 +168,36 @@ impl InputFile {
         Some(Self { file, start })
     }
 
-    /// Возвращает на место, с которого читал первый запуск.
+    /// Goes back to the position from which the first run was reading.
     fn rewind(&mut self) {
-        // У обычного файла это получается всегда.
+        // This always works for a regular file.
         let _ = self.file.seek(SeekFrom::Start(self.start));
     }
 }
 
-/// Процесс с программой. Вместе с этим значением он останавливается.
+/// The process with the program. It stops together with this value.
 struct Running(Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // Он мог закончиться и сам.
+        // It could have ended by itself.
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
 
-/// Выполняет программу для команды, у процесса которой этот номер.
+/// Runs the program for the command whose process has this number.
 pub fn process(command: u32, path: &Path, args: Vec<String>) -> Result<u8, ()> {
-    end_with(command).map_err(|error| eprintln!("dzyga: не получилось начать работу: {error}"))?;
-    // Этот вывод отдаёт каждую строку сразу: программу могут остановить.
+    end_with(command).map_err(|error| eprintln!("dzyga: could not start: {error}"))?;
+    // This output passes on every line at once: the program may be stopped.
     run_to(&mut io::stdout().lock(), path, args)
 }
 
-/// Заканчивает этот процесс, когда команды больше нет: программа может быть вечной.
+/// Ends this process when the command is gone: the program may be endless.
 #[cfg(unix)]
 fn end_with(command: u32) -> io::Result<()> {
     let watch = move || {
-        // Процесс без родителя система отдаёт другому.
+        // The system gives a process without a parent to another one.
         while std::os::unix::process::parent_id() == command {
             thread::sleep(PAUSE);
         }
@@ -209,7 +206,7 @@ fn end_with(command: u32) -> io::Result<()> {
     thread::Builder::new().spawn(watch).map(|_| ())
 }
 
-/// Номера родителя в std для Windows нет.
+/// The std library has no parent number for Windows.
 #[cfg(not(unix))]
 fn end_with(_command: u32) -> io::Result<()> {
     Ok(())
@@ -222,18 +219,18 @@ mod tests {
     #[test]
     fn text_about_changes() {
         for (names, expected) in [
-            (&["a.dzg"][..], "правки в a.dzg, запускаю заново"),
+            (&["a.dzg"][..], "changed a.dzg, restarting"),
             (
                 &["Spinfile", "lib/a.dzg", "../b.dzg"],
-                "правки в Spinfile, lib/a.dzg, ../b.dzg, запускаю заново",
+                "changed Spinfile, lib/a.dzg, ../b.dzg, restarting",
             ),
             (
                 &["a", "b", "c", "d"],
-                "правки в a, b, c и ещё 1, запускаю заново",
+                "changed a, b, c and 1 more, restarting",
             ),
             (
                 &["a", "b", "c", "d", "e"],
-                "правки в a, b, c и ещё 2, запускаю заново",
+                "changed a, b, c and 2 more, restarting",
             ),
         ] {
             let names: Vec<String> = names.iter().map(ToString::to_string).collect();

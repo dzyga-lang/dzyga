@@ -1,4 +1,4 @@
-//! Операции и методы простых значений. Ошибка это текст для `panic`.
+//! Operations and methods of simple values. An error is a text for `panic`.
 
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -11,8 +11,8 @@ use crate::value::{Array, Value, Variant, Walk};
 
 pub type Outcome = Result<Value, String>;
 
-/// Совет, когда у кортежа берут часть.
-const UNPACK: &str = ", части кортежа достают так: `a, b = t`";
+/// The advice for taking a part of a tuple.
+const UNPACK: &str = ", get the parts of a tuple like this: `a, b = t`";
 
 pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
     match (op, value) {
@@ -21,16 +21,16 @@ pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
         (UnaryOp::Neg, Value::Int(n)) => n
             .checked_neg()
             .map(Value::Int)
-            .ok_or_else(|| format!("переполнение `Int`: -({n})")),
+            .ok_or_else(|| format!("`Int` overflow: -({n})")),
         (UnaryOp::Neg, Value::Float(n)) => Ok(Value::Float(-n)),
         (UnaryOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
-        (UnaryOp::BitNot, Value::Bool(_)) => Err("`~` не подходит для `Bool`, пиши `!`".into()),
-        (UnaryOp::BitNot, _) => Err(format!("`~` не подходит для `{}`", value.type_name())),
-        (UnaryOp::Neg, _) => Err(format!("`-` не подходит для `{}`", value.type_name())),
+        (UnaryOp::BitNot, Value::Bool(_)) => Err("`~` does not work with `Bool`, write `!`".into()),
+        (UnaryOp::BitNot, _) => Err(format!("`~` does not work with `{}`", value.type_name())),
+        (UnaryOp::Neg, _) => Err(format!("`-` does not work with `{}`", value.type_name())),
     }
 }
 
-/// Без своих операторов. `==` и `!=` здесь нет, они в `equal`.
+/// Without own operators. `==` and `!=` are not here, they are in `equal`.
 pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
     let left = left.inner();
     match (left, right) {
@@ -40,18 +40,18 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
         (Value::Float(a), Value::Int(b)) => floats(op, *a, *b as f64, left, right),
         (Value::Float(a), Value::Float(b)) => floats(op, *a, *b, left, right),
         (Value::Str(_), Value::Str(_)) if op == BinaryOp::Add => {
-            Err("`+` не складывает `String` и `String`, пиши `\"#{a}#{b}\"`".into())
+            Err("`+` does not join `String` and `String`, write `\"#{a}#{b}\"`".into())
         }
-        // Порядок байтов UTF-8 совпадает с порядком кодов символов.
+        // The order of UTF-8 bytes is the same as the order of character codes.
         (Value::Str(a), Value::Str(b)) if is_order(op) => {
             Ok(Value::Bool(compare(op, Some(a.cmp(b)))))
         }
         (Value::Str(a), Value::Str(b)) if op == BinaryOp::Compare => Ok(sign(a.cmp(b))),
         (Value::Bool(_), Value::Bool(_)) => {
             let advice = match op {
-                BinaryOp::BitAnd => ", пиши `&&`",
-                BinaryOp::BitOr => ", пиши `||`",
-                BinaryOp::BitXor => ", пиши `!=`",
+                BinaryOp::BitAnd => ", write `&&`",
+                BinaryOp::BitOr => ", write `||`",
+                BinaryOp::BitXor => ", write `!=`",
                 _ => "",
             };
             Err(mismatch(op, left, right) + advice)
@@ -67,12 +67,12 @@ pub fn is_order(op: BinaryOp) -> bool {
 
 pub fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
     let (left, right) = (left.type_name(), right.type_name());
-    format!("`{}` не подходит для `{left}` и `{right}`", op.text())
+    format!("`{}` does not work with `{left}` and `{right}`", op.text())
 }
 
 fn push(array: &Rc<Array>, right: &Value) -> Outcome {
     if array.is_walked() {
-        return Err("`<<` меняет размер массива, а его сейчас обходят".into());
+        return Err("`<<` changes the size of the array, but it is being iterated".into());
     }
     array.items.borrow_mut().push(right.clone());
     Ok(Value::Array(array.clone()))
@@ -83,16 +83,16 @@ fn is_bits(op: BinaryOp) -> bool {
     matches!(op, BitAnd | BitOr | BitXor | Push | Shr)
 }
 
-/// `a << n` и `a >> n`.
+/// `a << n` and `a >> n`.
 fn shift(op: BinaryOp, a: i64, n: i64) -> Outcome {
     let text = op.text();
     let Ok(places) = u64::try_from(n) else {
-        return Err(format!("сдвиг `{text}` на отрицательное число {n}"));
+        return Err(format!("shift `{text}` by a negative number {n}"));
     };
     let last = i64::BITS - 1;
     let places = u32::try_from(places).unwrap_or(u32::MAX);
     if op == BinaryOp::Shr {
-        // Дальше остаётся только знак.
+        // Beyond that only the sign is left.
         return Ok(Value::Int(a >> places.min(last)));
     }
     let moved = a << places.min(last);
@@ -101,14 +101,14 @@ fn shift(op: BinaryOp, a: i64, n: i64) -> Outcome {
         return Ok(Value::Int(moved));
     }
     Err(format!(
-        "переполнение `Int`: {a} << {n}. Лишние биты отбрасывает `*%`: `a *% (1 << n)`"
+        "`Int` overflow: {a} << {n}. `*%` drops the extra bits: `a *% (1 << n)`"
     ))
 }
 
 fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
     let zero = b == 0 && matches!(op, BinaryOp::Div | BinaryOp::Rem);
     if zero {
-        return Err("деление на ноль".into());
+        return Err("division by zero".into());
     }
     let result = match op {
         BinaryOp::Add => a.checked_add(b),
@@ -130,12 +130,12 @@ fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
     };
     result
         .map(Value::Int)
-        .ok_or_else(|| format!("переполнение `Int`: {a} {} {b}", op.text()))
+        .ok_or_else(|| format!("`Int` overflow: {a} {} {b}", op.text()))
 }
 
-/// Остаток со знаком делителя.
+/// The remainder with the sign of the divisor.
 fn floor_rem(a: i64, b: i64) -> i64 {
-    // `wrapping`: самое маленькое число и -1.
+    // `wrapping`: the smallest number and -1.
     let rem = a.wrapping_rem(b);
     if rem != 0 && (rem < 0) != (b < 0) {
         rem + b
@@ -149,7 +149,7 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
         return Err(mismatch(op, left, right));
     }
     if b == 0.0 && matches!(op, BinaryOp::Div | BinaryOp::Rem) {
-        return Err("деление на ноль".into());
+        return Err("division by zero".into());
     }
     let result = match op {
         BinaryOp::Add => a + b,
@@ -168,7 +168,7 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
             return Err(mismatch(op, left, right));
         }
         BinaryOp::Compare => {
-            // `NaN` в программе не получить.
+            // A program cannot get `NaN`.
             return Ok(sign(a.partial_cmp(&b).unwrap_or(Ordering::Equal)));
         }
         _ => return Ok(Value::Bool(compare(op, a.partial_cmp(&b)))),
@@ -176,23 +176,23 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
     if result.is_finite() {
         Ok(Value::Float(result))
     } else {
-        Err(format!("переполнение `Float`: {a:?} {} {b:?}", op.text()))
+        Err(format!("`Float` overflow: {a:?} {} {b:?}", op.text()))
     }
 }
 
-/// Результат `<=>`.
+/// The result of `<=>`.
 fn sign(order: Ordering) -> Value {
     Value::Int(order as i64)
 }
 
-/// `None` бывает только у `NaN`, а его в программе не получить.
+/// Only `NaN` gives `None`, and a program cannot get it.
 pub fn compare(op: BinaryOp, order: Option<Ordering>) -> bool {
     order.is_some_and(|order| match op {
         BinaryOp::Less => order.is_lt(),
         BinaryOp::LessEq => order.is_le(),
         BinaryOp::Greater => order.is_gt(),
         BinaryOp::GreaterEq => order.is_ge(),
-        _ => unreachable!("это не сравнение"),
+        _ => unreachable!("this is not a comparison"),
     })
 }
 
@@ -201,12 +201,12 @@ pub fn bound(value: &Value) -> Outcome {
         Value::Int(_) => Ok(value.clone()),
         _ => {
             let ty = value.type_name();
-            Err(format!("граница диапазона это `{ty}`, а нужен `Int`"))
+            Err(format!("the bound of a range is `{ty}`, expected `Int`"))
         }
     }
 }
 
-/// Имена встроенных методов без блока. `to_s` здесь нет: у объекта он может быть свой.
+/// The names of built-in methods without a block. `to_s` is not here: an object can have its own.
 pub fn methods(receiver: &Value) -> &'static [&'static str] {
     match receiver {
         Value::Int(_) => &["to_f", "abs"],
@@ -229,16 +229,16 @@ pub fn methods(receiver: &Value) -> &'static [&'static str] {
     }
 }
 
-/// Вызывает один из `methods`.
+/// Calls one of `methods`.
 pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
     if !methods(receiver).contains(&name) {
         let ty = receiver.type_name();
         let hint = match receiver {
-            Value::Variant(_) => ", данные варианта достают веткой `in`",
+            Value::Variant(_) => ", get the data of a variant with an `in` branch",
             Value::Tuple(_) => UNPACK,
             _ => "",
         };
-        return Err(format!("у `{ty}` нет метода `{name}`{hint}"));
+        return Err(format!("`{ty}` has no method `{name}`{hint}"));
     }
     if let Value::Array(array) = receiver {
         return array_method(array, name, args);
@@ -255,7 +255,7 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         (Value::Int(n), "abs") => n
             .checked_abs()
             .map(Value::Int)
-            .ok_or_else(|| format!("переполнение `Int`: ({n}).abs"))?,
+            .ok_or_else(|| format!("`Int` overflow: ({n}).abs"))?,
         (Value::Float(n), "abs") => Value::Float(n.abs()),
         (Value::Float(n), "to_i") => to_int(n.trunc(), *n, name)?,
         (Value::Float(n), "floor") => to_int(n.floor(), *n, name)?,
@@ -267,16 +267,16 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         }
         (Value::Str(text), "downcase") => Value::Str(text.to_lowercase().into()),
         (Value::Str(text), "size") => size(text.chars().count()),
-        _ => unreachable!("имя есть в `methods`"),
+        _ => unreachable!("the name is in `methods`"),
     };
     if args.is_empty() {
         Ok(result)
     } else {
-        Err(format!("у метода `{name}` нет аргументов"))
+        Err(format!("method `{name}` takes no arguments"))
     }
 }
 
-/// Методы `Hash` и `Set` без блока. Имя уже проверили.
+/// The methods of `Hash` and `Set` without a block. The name is already checked.
 fn table_method(table: &Table, name: &str, args: &[Value]) -> Outcome {
     let has_key = matches!(name, "key?" | "include?" | "delete");
     check_args(name, args, usize::from(has_key))?;
@@ -291,7 +291,7 @@ fn table_method(table: &Table, name: &str, args: &[Value]) -> Outcome {
             })?;
             Ok(Value::array(items))
         }
-        _ => unreachable!("методы с ключом выполняет `keys`"),
+        _ => unreachable!("methods with a key are run by `keys`"),
     }
 }
 
@@ -300,14 +300,14 @@ fn check_args(name: &str, args: &[Value], needed: usize) -> Result<(), String> {
         return Ok(());
     }
     let count = if needed == 0 {
-        "нет аргументов"
+        "takes no arguments"
     } else {
-        "должен быть один аргумент"
+        "takes one argument"
     };
-    Err(format!("у метода `{name}` {count}"))
+    Err(format!("method `{name}` {count}"))
 }
 
-/// Методы массива без блока. Имя уже проверили.
+/// The methods of an array without a block. The name is already checked.
 fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
     check_args(name, args, usize::from(name == "include?"))?;
     let edge = |item: Option<&Value>| item.map_or(Ok(Value::Nil), Value::copy);
@@ -317,7 +317,7 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
         "empty?" => Ok(Value::Bool(items.is_empty())),
         "first" => edge(items.first()),
         "last" => edge(items.last()),
-        "include?" => unreachable!("`include?` выполняет `equal`"),
+        "include?" => unreachable!("`include?` is run by `equal`"),
         "sum" => items.iter().try_fold(Value::Int(0), |sum, item| {
             binary(BinaryOp::Add, &sum, item).map_err(|reason| format!("`sum`: {reason}"))
         }),
@@ -331,11 +331,11 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
 }
 
 pub fn size(count: usize) -> Value {
-    Value::Int(i64::try_from(count).expect("столько элементов не поместится в память"))
+    Value::Int(i64::try_from(count).expect("memory cannot hold that many elements"))
 }
 
 fn sorted(items: &[Value]) -> Result<Vec<Value>, String> {
-    // Проверяем заранее: сортировка Rust может упасть, если порядок непоследовательный.
+    // We check in advance: sorting in Rust can crash if the order is inconsistent.
     if let Some((first, rest)) = items.split_first() {
         for item in rest {
             binary(BinaryOp::Less, first, item)?;
@@ -349,7 +349,7 @@ fn sorted(items: &[Value]) -> Result<Vec<Value>, String> {
     Ok(items)
 }
 
-/// Порядок чисел или строк для сортировки.
+/// The order of numbers or strings for sorting.
 fn order(left: &Value, right: &Value) -> Ordering {
     match (left, right) {
         (Value::Int(a), Value::Int(b)) => a.cmp(b),
@@ -357,24 +357,24 @@ fn order(left: &Value, right: &Value) -> Ordering {
         (Value::Int(a), Value::Float(b)) => int_with_float(*a, *b),
         (Value::Float(a), Value::Int(b)) => int_with_float(*b, *a).reverse(),
         (Value::Str(a), Value::Str(b)) => a.cmp(b),
-        _ => unreachable!("остальное `sorted` не пропускает"),
+        _ => unreachable!("`sorted` does not let anything else through"),
     }
 }
 
-/// Большие `Int` в `Float` теряют точность, и два разных числа могут быть равны одному
-/// `Float`. Поэтому равные сравниваем ещё раз, уже точно.
+/// Big `Int` values lose precision in `Float`, and two different numbers can be equal to the same
+/// `Float`. So we compare equal ones once more, now exactly.
 pub fn int_with_float(a: i64, b: f64) -> Ordering {
     let rough = (a as f64).partial_cmp(&b).unwrap_or(Ordering::Equal);
     rough.then_with(|| i128::from(a).cmp(&(b as i128)))
 }
 
-/// Начинает обход через `for`. `pair` это два места, если их написали без скобок.
+/// Starts iterating with `for`. `pair` is two places if they are written without parentheses.
 pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
     if let Value::Range(range) = value
         && range.start.is_none()
     {
         return Err(format!(
-            "у диапазона `{range}` нет начала, обойти его нельзя"
+            "range `{range}` has no start, it cannot be iterated"
         ));
     }
     match (value, pair) {
@@ -382,35 +382,36 @@ pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
         (Value::Set(table), None) | (Value::Hash(table), Some(_)) => Ok(Walk::table(table)),
         (Value::Range(range), None) => Ok(Walk::Range(range.clone())),
         (Value::Range(_), Some(_)) => {
-            Err("диапазон даёт по одному числу, второе имя в `for` лишнее".into())
+            Err("a range gives one number at a time, the second name in `for` is extra".into())
         }
         (Value::Hash(_), None) => {
-            Err("`Hash` даёт сразу ключ и значение, пиши `for key, value in`".into())
+            Err("`Hash` gives a key and a value together, write `for key, value in`".into())
         }
         (Value::Set(_), Some(pair)) => Err(format!(
-            "`Set` даёт по одному значению, кортеж разбирают в скобках: `for ({pair}) in`"
+            "`Set` gives one value at a time, unpack a tuple in parentheses: `for ({pair}) in`"
         )),
         (Value::Array(_), Some(pair)) => Err(format!(
-            "массив даёт по одному элементу, кортеж разбирают в скобках: `for ({pair}) in`"
+            "an array gives one element at a time, unpack a tuple in parentheses: \
+             `for ({pair}) in`"
         )),
         _ => {
             let ty = value.type_name();
             Err(format!(
-                "`for` обходит диапазон, массив, `Hash` или `Set`, а это `{ty}`"
+                "`for` iterates over a range, an array, `Hash` or `Set`, found `{ty}`"
             ))
         }
     }
 }
 
-/// Элемент или часть пары с этим номером в обходе, без копии структуры.
+/// The element or the part of a pair with this number in the iteration, without copying a struct.
 pub fn item(items: &Value, index: &Value, part: ItemPart) -> Outcome {
     let Value::Int(index) = index else {
-        unreachable!("номер в обходе всегда `Int`");
+        unreachable!("the number in the iteration is always `Int`");
     };
     if let Value::Range(range) = items {
         return range.item(*index);
     }
-    let index = usize::try_from(*index).expect("номер в обходе не меньше нуля");
+    let index = usize::try_from(*index).expect("the number in the iteration is not negative");
     Ok(match items {
         Value::Array(array) => array.items.borrow()[index].clone(),
         Value::Hash(table) | Value::Set(table) => {
@@ -420,26 +421,26 @@ pub fn item(items: &Value, index: &Value, part: ItemPart) -> Outcome {
                 ItemPart::Value => value,
             }
         }
-        _ => unreachable!("обход уже начали"),
+        _ => unreachable!("the iteration has already started"),
     })
 }
 
-/// Ключ из `[ ]` у `Hash`.
+/// The key from `[ ]` of `Hash`.
 pub fn only_key(args: Vec<Value>) -> Outcome {
     let given = args.len();
     match <[Value; 1]>::try_from(args) {
         Ok([key]) => Ok(key),
-        Err(_) => Err(format!("у `Hash` в `[]` один ключ, а здесь {given}")),
+        Err(_) => Err(format!("`Hash` takes one key in `[]`, got: {given}")),
     }
 }
 
-/// Сам элемент, без копии структуры.
+/// The element itself, without copying a struct.
 pub fn index(target: &Value, args: &[Value]) -> Outcome {
     let (array, position) = element(target, args)?;
     Ok(array.items.borrow()[position].clone())
 }
 
-/// Новый массив из элементов, номера которых попали в диапазон.
+/// A new array of the elements whose numbers are in the range.
 pub fn slice(array: &Array, part: &Range) -> Outcome {
     let items = array.items.borrow();
     let items = items[part.slice(items.len())?].iter().map(Value::copy);
@@ -448,31 +449,31 @@ pub fn slice(array: &Array, part: &Range) -> Outcome {
 
 pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), String> {
     let (array, position) = element(target, args)?;
-    // Старое значение освобождаем, когда массив уже свободен.
+    // Drop the old value when the array is already free.
     let old = std::mem::replace(&mut array.items.borrow_mut()[position], value.clone());
     drop(old);
     Ok(())
 }
 
-/// Кортеж ли это из `count` частей. `places` это то, что написано слева от `=`.
+/// Whether this is a tuple of `count` parts. `places` is what is written to the left of `=`.
 pub fn check_tuple(value: &Value, count: usize, places: Option<&str>) -> Outcome {
     let problem = match value {
         Value::Tuple(tuple) if tuple.parts.len() == count => return Ok(Value::Nil),
-        Value::Tuple(tuple) => format!("здесь их {}", tuple.parts.len()),
-        _ => format!("это `{}`", value.type_name()),
+        Value::Tuple(tuple) => format!("got: {}", tuple.parts.len()),
+        _ => format!("found `{}`", value.type_name()),
     };
     let advice = match (value, places) {
         (Value::Array(_), Some(places)) => {
-            format!(". Массив разбирают с `*`: `{places}, *_ = ...`")
+            format!(". Unpack an array with `*`: `{places}, *_ = ...`")
         }
         _ => String::new(),
     };
     Err(format!(
-        "нужен кортеж, в котором частей {count}, а {problem}{advice}"
+        "expected a tuple with parts: {count}, {problem}{advice}"
     ))
 }
 
-/// Массив и номер элемента, который в нём точно есть.
+/// The array and the number of an element that it certainly has.
 fn element<'a>(target: &'a Value, args: &[Value]) -> Result<(&'a Array, usize), String> {
     let Value::Array(array) = target.inner() else {
         let ty = target.type_name();
@@ -480,27 +481,27 @@ fn element<'a>(target: &'a Value, args: &[Value]) -> Result<(&'a Array, usize), 
             Value::Tuple(_) => UNPACK,
             _ => "",
         };
-        return Err(format!("`[]` не подходит для `{ty}`{hint}"));
+        return Err(format!("`[]` does not work with `{ty}`{hint}"));
     };
     let [index] = args else {
         let given = args.len();
-        return Err(format!("у массива один индекс, а здесь {given}"));
+        return Err(format!("an array takes one index, got: {given}"));
     };
     let Value::Int(index) = index else {
         let ty = index.type_name();
-        return Err(format!("индекс массива это `{ty}`, а нужен `Int`"));
+        return Err(format!("the array index is `{ty}`, expected `Int`"));
     };
     let size = array.items.borrow().len();
     match usize::try_from(*index) {
         Ok(position) if position < size => Ok((array, position)),
         _ => Err(format!(
-            "элемента с индексом {index} нет, размер массива {size}"
+            "there is no element with index {index}, the array size is {size}"
         )),
     }
 }
 
-/// Значение для места, у которого написан тип `Float` или `enum`: целое число из кода
-/// становится дробным, а символ вариантом. `literal` это что стоит в коде.
+/// The value for a place with the written type `Float` or `enum`: an integer from the code
+/// becomes a float, and a symbol becomes a variant. `literal` is what is written in the code.
 pub fn typed(program: &Program, wanted: Option<Wanted>, value: Value, literal: Literal) -> Outcome {
     match (wanted, literal, &value) {
         (Some(Wanted::Float), Literal::Int, _) => Ok(exact_float(&value)),
@@ -512,7 +513,7 @@ pub fn typed(program: &Program, wanted: Option<Wanted>, value: Value, literal: L
     }
 }
 
-/// Если точно не перевести, остаётся целым.
+/// If it cannot be converted exactly, it stays an integer.
 fn exact_float(value: &Value) -> Value {
     match value {
         Value::Int(n) if (*n as f64) as i128 == i128::from(*n) => Value::Float(*n as f64),
@@ -521,21 +522,21 @@ fn exact_float(value: &Value) -> Value {
 }
 
 fn to_int(whole: f64, source: f64, name: &str) -> Outcome {
-    // Предел 2^63, он в `Float` точный, а сам в `Int` уже не помещается.
+    // The limit 2^63 is exact in `Float`, but does not fit in `Int` itself.
     let limit = -(i64::MIN as f64);
     if whole >= -limit && whole < limit {
         Ok(Value::Int(whole as i64))
     } else {
-        Err(format!("`{name}`: {source:?} не помещается в `Int`"))
+        Err(format!("`{name}`: {source:?} does not fit in `Int`"))
     }
 }
 
-/// Только цифры, перед ними может быть знак.
+/// Only digits, there can be a sign before them.
 fn parse_int(text: &str) -> Option<i64> {
     text.parse().ok()
 }
 
-/// Число записано как в программе: `42`, `1.5`, `1e5`. Перед ним может быть знак.
+/// The number is written as in a program: `42`, `1.5`, `1e5`. There can be a sign before it.
 fn parse_float(text: &str) -> Option<f64> {
     let number = text.strip_prefix(['+', '-']).unwrap_or(text);
     let (number, power) = match number.split_once(['e', 'E']) {

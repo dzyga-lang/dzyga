@@ -36,16 +36,16 @@ fn panics(code: &str, place: &str, message: &str) {
     check_panic(&format!("{POINT}{code}"), place, message);
 }
 
-/// `panic` о записи в поле `x` точки.
+/// A `panic` about writing to the field `x` of a point.
 #[track_caller]
 fn locked(code: &str, place: &str, reason: &str) {
-    let message = format!("поле `x` структуры `Point` менять нельзя: {reason}");
+    let message = format!("field `x` of struct `Point` cannot be changed: {reason}");
     panics(code, place, &message);
 }
 
-const COPY: &str = "это копия, изменение пропадёт";
+const COPY: &str = "it is a copy, the change would be lost";
 
-// Объявление структуры
+// Declaring a struct
 
 #[test]
 fn new_and_a_method() {
@@ -87,7 +87,7 @@ puts tag.name, tag, [tag], tag.to_s",
     );
 }
 
-// Поля структуры снаружи
+// Struct fields from outside
 
 #[test]
 fn write_from_outside() {
@@ -96,12 +96,12 @@ fn write_from_outside() {
 
 #[test]
 fn private_field() {
-    let message = "`code` это `private` поле структуры `Point`, снаружи оно не видно";
+    let message = "`code` is a `private` field of struct `Point`, it is not visible from outside";
     panics("p.code = 1", "p.code", message);
     panics("puts p.code", "p.code", message);
 }
 
-// Структура копируется
+// A struct is copied
 
 #[test]
 fn assignment_copies() {
@@ -109,7 +109,7 @@ fn assignment_copies() {
         "start = p\nmoved = start\nmoved.x = 10\nputs start.x, moved.x",
         "1\n10\n",
     );
-    // Присваивание в конце `if`, блока и функции тоже значение.
+    // An assignment at the end of an `if`, a block and a function is a value too.
     check_point(
         "b = nil\na = if true then b = Point.new(x: 1) end\na.x = 5\nputs a.x, b.x",
         "5\n1\n",
@@ -231,7 +231,7 @@ puts both",
     );
 }
 
-// Структура в массиве
+// A struct in an array
 
 #[test]
 fn elements() {
@@ -272,18 +272,18 @@ puts same[0].x\nsame[0].x = 7\nputs items[0].x",
 #[test]
 fn compound_assignment_counts_the_index_once() {
     check_point(
-        "def next_index : Int\n  puts \"индекс\"\n  0\nend
+        "def next_index : Int\n  puts \"index\"\n  0\nend
 items = [p]\nitems[next_index()].x += 1\nputs items[0].x",
-        "индекс\n2\n",
+        "index\n2\n",
     );
 }
 
-// Метод меняет структуру на месте
+// A method changes the struct in place
 
 #[test]
 fn method_changes_a_variable() {
     check_point("start = p\np.move(3)\nputs p.x, start.x", "4\n1\n");
-    // Переменная в ячейке и переменная снаружи блока.
+    // A variable in a cell and a variable outside the block.
     check_point(
         "f = ->() { p.move(3) }\nf.call\n[1].each { |n| p.move(n) }\nputs p.x",
         "5\n",
@@ -312,11 +312,11 @@ puts s.total"
         )
     };
     check(&source(""), "6\n");
-    // Из-за лямбды `self` лежит в ячейке.
+    // Because of the lambda `self` is in a cell.
     check(&source("f = ->() { total }"), "6\n");
 }
 
-// Менять негде
+// There is nothing to change
 
 #[test]
 fn result_of_a_call() {
@@ -327,12 +327,12 @@ fn result_of_a_call() {
     locked("p.with(y: 1).x = 5", "p.with(y: 1).x", COPY);
     locked("(if true then p end).x = 5", "(if true then p end).x", COPY);
     check_point("puts make().x\nputs make().sum", "1\n3\n");
-    // Структура внутри копии тоже копия.
+    // A struct inside a copy is a copy too.
     check_panic(
         "struct A\n  x : Int = 0\nend\nstruct B\n  a : A = A.new\nend
 def make : B\n  B.new\nend\nmake().a.x = 5",
         "make().a.x",
-        &format!("поле `x` структуры `A` менять нельзя: {COPY}"),
+        &format!("field `x` of struct `A` cannot be changed: {COPY}"),
     );
 }
 
@@ -351,11 +351,11 @@ puts c.count
 c.add.add";
     let (out, panic) = execute(source);
     assert_eq!(out, "1\n");
-    let message = format!("panic: поле `count` структуры `Counter` менять нельзя: {COPY}");
+    let message = format!("panic: field `count` of struct `Counter` cannot be changed: {COPY}");
     assert_eq!(panic, Some(("count += 1", message)));
 }
 
-// self в лямбде
+// self in a lambda
 
 #[test]
 fn lambda_sees_a_copy() {
@@ -386,7 +386,7 @@ p = A.new(x: 1)
         &format!("{source}f = p.get\ng = p.me\np.x = 5\nputs f.call, g.call"),
         "1\nA(x: 1)\n",
     );
-    let message = "поле `x` структуры `A` менять нельзя: лямбда видит копию структуры";
+    let message = "field `x` of struct `A` cannot be changed: the lambda sees a copy of the struct";
     check_panic(&format!("{source}p.later.call"), "x += dx", message);
     check_panic(&format!("{source}p.deep.call"), "x += dx", message);
 }
@@ -446,23 +446,26 @@ fn wrong_with() {
     let cases = [
         (
             "p.with(code: 1)",
-            "`code` это `private` поле структуры `Point`, снаружи оно не видно",
+            "`code` is a `private` field of struct `Point`, it is not visible from outside",
         ),
-        ("p.with(z: 5)", "у структуры `Point` нет поля `z`"),
-        ("p.with(5)", "в `with` нужно имя поля: `имя: значение`"),
-        ("p.with(x: 5) { 1 }", "метод `with` блок не принимает"),
+        ("p.with(z: 5)", "struct `Point` has no field `z`"),
+        (
+            "p.with(5)",
+            "`with` needs the name of a field: `name: value`",
+        ),
+        ("p.with(x: 5) { 1 }", "method `with` does not take a block"),
     ];
     for (code, message) in cases {
         panics(code, code, message);
     }
     check_panic(
-        "class User\n  name : String = \"\"\nend\nuser = User.new\nuser.with(name: \"Оля\")",
-        "user.with(name: \"Оля\")",
-        "у `User` нет метода `with`",
+        "class User\n  name : String = \"\"\nend\nuser = User.new\nuser.with(name: \"Olya\")",
+        "user.with(name: \"Olya\")",
+        "`User` has no method `with`",
     );
 }
 
-// Сравнение по полям
+// Comparison by fields
 
 #[test]
 fn equality() {
@@ -475,16 +478,16 @@ puts a == p, a == c, a != c, [a].include?(p), [c].include?(p), a == nil, nil == 
     panics(
         "struct Size\nend\np == Size.new",
         "p == Size.new",
-        "`==` не подходит для `Point` и `Size`",
+        "`==` does not work with `Point` and `Size`",
     );
-    // Мимо геттера.
+    // Bypassing the getter.
     check(
         "struct A\n  x : Int\n  def x : Int\n    0\n  end\nend\nputs A.new(x: 1) == A.new(x: 2)",
         "false\n",
     );
 }
 
-// Структура в константе
+// A struct in a constant
 
 #[test]
 fn struct_in_a_constant() {
@@ -499,21 +502,21 @@ fn struct_in_a_constant() {
         ("POINTS[0].move(3)", "x += dx", "POINTS"),
         ("DEEP[0][0].x = 5", "DEEP[0][0].x", "DEEP"),
     ] {
-        let reason = format!("она лежит в константе `{name}`");
+        let reason = format!("the struct is in constant `{name}`");
         locked(&format!("{constants}{code}"), place, &reason);
     }
     check_panic(
         "struct A\n  x : Int = 0\nend\nstruct B\n  a : A = A.new\n  all : Array(A) = [A.new]\nend
 B1 = B.new\nB1.all[0].x = 5",
         "B1.all[0].x",
-        "поле `x` структуры `A` менять нельзя: она лежит в константе `B1`",
+        "field `x` of struct `A` cannot be changed: the struct is in constant `B1`",
     );
 }
 
 #[test]
 fn object_in_a_struct_in_a_constant() {
     let card = "class User\nend\nstruct Card\n  owner : User\nend\nstruct Box\n  cards : Array(Card)\nend\n";
-    let message = "в константу `CARD` нельзя положить объект класса `User`";
+    let message = "constant `CARD` cannot hold an object of class `User`";
     for code in [
         "CARD = Card.new(owner: User.new)",
         "CARD = Box.new(cards: [Card.new(owner: User.new)])",
@@ -522,7 +525,7 @@ fn object_in_a_struct_in_a_constant() {
     }
 }
 
-// Структура в поле класса
+// A struct in a field of a class
 
 #[test]
 fn struct_in_a_field() {
@@ -543,7 +546,8 @@ fn struct_in_a_field() {
 
 #[test]
 fn struct_in_a_closed_field() {
-    let closed = "она лежит в поле `position` класса `User`, а оно не `writable`";
+    let closed =
+        "the struct is in field `position` of class `User`, and the field is not `writable`";
     locked(
         &format!("{USER}user.position.x = 5"),
         "user.position.x",
@@ -555,7 +559,7 @@ fn struct_in_a_closed_field() {
 #[test]
 fn struct_in_a_field_with_a_setter() {
     let reason =
-        |path: &str| format!("у `{path}` свой сеттер, пиши `{path} = {path}.with(x: ...)`");
+        |path: &str| format!("`{path}` has its own setter, write `{path} = {path}.with(x: ...)`");
     locked(
         &format!("{USER}user.tuned.x = 5"),
         "user.tuned.x",
@@ -566,7 +570,7 @@ fn struct_in_a_field_with_a_setter() {
         "self.tuned.x",
         &reason("self.tuned"),
     );
-    // Геттер возвращает копию.
+    // The getter returns a copy.
     locked(
         "class A\n  writable at : Point\n  def at : Point\n    at\n  end\nend
 a = A.new(at: p)\na.at.x = 5",
@@ -575,18 +579,18 @@ a = A.new(at: p)\na.at.x = 5",
     );
 }
 
-// Вложенность
+// Nesting
 
 #[test]
 fn too_deep_structs() {
-    let deep = "слишком глубокая вложенность структур";
+    let deep = "structs nested too deep";
     let class = "struct Box\n  value : Int\nend\nb = 1\n";
     check_panic(
         &format!("{class}for _ in 1..1_000_000\n  b = Box.new(value: b)\nend"),
         "b",
         deep,
     );
-    // Без копий можно собрать и глубже: освобождение не роняет процесс.
+    // Without copies it can be built even deeper: freeing it does not crash the process.
     let build = "def build(n : Int) : Int
   return 1 if n == 0
   Box.new(value: build(n - 1))
@@ -622,7 +626,7 @@ for _ in 1..200_000
   node = Node.new(link: Link.new(node: node))
 end
 node = nil
-puts \"конец\"",
-        "конец\n",
+puts \"end\"",
+        "end\n",
     );
 }

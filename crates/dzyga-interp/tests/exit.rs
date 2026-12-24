@@ -1,4 +1,4 @@
-//! Сценарии спеки `exit`. Коды, которые видит система, проверяет `cli.rs`.
+//! Scenarios of the `exit` spec. `cli.rs` checks the codes that the system sees.
 
 mod common;
 
@@ -21,7 +21,7 @@ fn exits(code: &str, expected: &str, status: u8) {
     check_exit(&format!("{START}{code}"), expected, status);
 }
 
-/// `panic` сильнее `exit`: вывод, место и текст.
+/// `panic` is stronger than `exit`: the output, the place and the text.
 #[track_caller]
 fn panics(code: &str, expected: &str, place: &str, text: &str) {
     let source = format!("{START}{code}");
@@ -29,7 +29,7 @@ fn panics(code: &str, expected: &str, place: &str, text: &str) {
     assert_eq!(execute(&source), (expected.to_string(), panic));
 }
 
-// «Завершение программы» и «Код выхода»
+// Ending the program and the exit code
 
 #[test]
 fn stops_the_program() {
@@ -41,14 +41,14 @@ fn stops_the_program() {
 
 #[test]
 fn with_a_condition() {
-    check("bad = 0\nexit 1 if bad > 0\nputs \"дальше\"", "дальше\n");
-    check_exit("bad = 1\nexit 1 if bad > 0\nputs \"дальше\"", "", 1);
+    check("bad = 0\nexit 1 if bad > 0\nputs \"next\"", "next\n");
+    check_exit("bad = 1\nexit 1 if bad > 0\nputs \"next\"", "", 1);
 }
 
 #[test]
 fn inside_an_expression() {
     check_exit("name = nil ?? exit(2)\nputs name", "", 2);
-    check("name = \"Аня\" ?? exit(2)\nputs name", "Аня\n");
+    check("name = \"Anya\" ?? exit(2)\nputs name", "Anya\n");
     check_exit("puts true && exit(2)", "", 2);
     check_exit("puts 1, exit(2)", "", 2);
     check_exit("x = true ? exit(2) : 1", "", 2);
@@ -79,12 +79,12 @@ fn code_is_a_number() {
         check_panic(
             &format!("exit {code}"),
             &format!("exit {code}"),
-            &format!("код в `exit` это `Int`, а здесь `{ty}`"),
+            &format!("expected `Int` as the code in `exit`, found `{ty}`"),
         );
     }
 }
 
-// «`exit` выполняет `finally`»
+// `exit` runs `finally`
 
 #[test]
 fn runs_finally_and_skips_rescue() {
@@ -92,23 +92,23 @@ fn runs_finally_and_skips_rescue() {
         "def f
   exit 3
 rescue Error
-  puts \"поймали внутри\"
+  puts \"caught inside\"
 finally
-  puts \"внутри\"
+  puts \"inside\"
 end
 begin
   f
-  puts \"дальше\"
+  puts \"next\"
 rescue Error
-  puts \"поймали\"
+  puts \"caught\"
 finally
-  puts \"снаружи\"
+  puts \"outside\"
 end
-puts \"конец\"",
-        "внутри\nснаружи\n",
+puts \"end\"",
+        "inside\noutside\n",
         3,
     );
-    exits("exit(3) rescue puts(\"поймали\")", "", 3);
+    exits("exit(3) rescue puts(\"caught\")", "", 3);
 }
 
 #[test]
@@ -119,13 +119,13 @@ fn call_with_a_bang() {
 end\n";
     exits(&format!("{find}puts stop!(1)"), "", 3);
     exits(
-        &format!("{find}begin\n  stop!(1)\nfinally\n  puts \"конец\"\nend"),
-        "конец\n",
+        &format!("{find}begin\n  stop!(1)\nfinally\n  puts \"end\"\nend"),
+        "end\n",
         3,
     );
 }
 
-/// Обходы прерванного кода заканчиваются до `finally`.
+/// The iterations of the interrupted code end before `finally`.
 #[test]
 fn collections_are_free_in_finally() {
     exits(
@@ -141,7 +141,7 @@ end",
     );
 }
 
-// «Откуда можно выйти»
+// Where the program can exit from
 
 #[test]
 fn from_a_block() {
@@ -160,22 +160,22 @@ fn from_a_block_of_another_function_and_a_lambda() {
         "def with(&block : () -> nil)
   try block.call
 finally
-  puts \"закрыли\"
+  puts \"closed\"
 end
 with { exit 3 }
-puts \"дальше\"",
-        "закрыли\n",
+puts \"next\"",
+        "closed\n",
         3,
     );
     exits(
         "def with(f : () -> nil)
   f.call
 finally
-  puts \"закрыли\"
+  puts \"closed\"
 end
 with(->() { exit 3 })
-puts \"дальше\"",
-        "закрыли\n",
+puts \"next\"",
+        "closed\n",
         3,
     );
 }
@@ -225,8 +225,8 @@ fn from_methods() {
         ("a.stop", "", 8),
         ("User.stop", "", 9),
     ] {
-        let source = format!("{USER}begin\n  {code}\nfinally\n  puts \"конец\"\nend");
-        exits(&source, &format!("{expected}конец\n"), status);
+        let source = format!("{USER}begin\n  {code}\nfinally\n  puts \"end\"\nend");
+        exits(&source, &format!("{expected}end\n"), status);
     }
 }
 
@@ -234,7 +234,7 @@ fn from_methods() {
 fn from_getters_setters_and_new() {
     let user = "class User
   age : Int
-  name : String = \"Аня\"
+  name : String = \"Anya\"
   def age=(value : Int)
     exit 3 if value < 0
     age = value
@@ -274,7 +274,7 @@ fn from_lazy() {
     );
 }
 
-/// Прерванное вычисление не запоминается: `finally` считает поле заново.
+/// An interrupted computation is not remembered: `finally` computes the field again.
 #[test]
 fn lazy_stays_empty() {
     exits(
@@ -300,7 +300,7 @@ end",
     );
 }
 
-// Кто побеждает, когда выходят из `finally`: строка `exit` из таблицы в `design.md`
+// Who wins when leaving `finally`: the `exit` row of the table in `design.md`
 
 #[test]
 fn return_and_raise_do_not_cancel_exit() {
@@ -322,13 +322,13 @@ end
 begin
   puts f
 rescue Error
-  puts \"поймали\"
+  puts \"caught\"
 finally
-  puts \"снаружи\"
+  puts \"outside\"
 end
-puts \"дальше\""
+puts \"next\""
             ),
-            "f\nснаружи\n",
+            "f\noutside\n",
             3,
         );
     }
@@ -362,7 +362,7 @@ puts 5"
     );
 }
 
-/// Переходы внутри самого `finally` и пойманная там ошибка `exit` не трогают.
+/// Jumps inside `finally` itself and an error caught there do not affect `exit`.
 #[test]
 fn finally_may_do_anything_inside() {
     exits(
@@ -374,9 +374,9 @@ finally
     puts n
     break
   end
-  try find(7) rescue puts(\"поймали\")
+  try find(7) rescue puts(\"caught\")
 end",
-        "2\nпоймали\n",
+        "2\ncaught\n",
         3,
     );
 }
@@ -391,20 +391,20 @@ fn panic_replaces_exit() {
     1 / 0
   end
 rescue Error
-  puts \"поймали\"
+  puts \"caught\"
 finally
-  puts \"снаружи\"
+  puts \"outside\"
 end",
-        "снаружи\n",
+        "outside\n",
         "1 / 0",
-        "деление на ноль",
+        "division by zero",
     );
 }
 
 #[test]
 fn second_exit_replaces_the_first() {
     exits("begin\n  exit 1\nfinally\n  exit 2\nend", "", 2);
-    // Замена идёт дальше как обычный `exit`.
+    // The replacement goes on as an ordinary `exit`.
     exits(
         "def f
   begin
@@ -423,7 +423,7 @@ puts 5",
     );
 }
 
-// Столбец `exit` из той же таблицы
+// The `exit` column of the same table
 
 #[test]
 fn exit_replaces_a_result() {
@@ -454,11 +454,11 @@ fn exit_replaces_an_error() {
     exit 4
   end
 rescue Error
-  puts \"поймали\"
+  puts \"caught\"
 finally
-  puts \"снаружи\"
+  puts \"outside\"
 end",
-        "снаружи\n",
+        "outside\n",
         4,
     );
 }
@@ -473,24 +473,24 @@ fn exit_does_not_cancel_panic() {
     exit 0
   end
 finally
-  puts \"снаружи\"
+  puts \"outside\"
 end",
-        "снаружи\n",
+        "outside\n",
         "1 / 0",
-        "деление на ноль",
+        "division by zero",
     );
 }
 
 #[test]
 fn from_rescue() {
     exits(
-        "begin\n  try find(7)\nrescue e : NotFound\n  exit e.id\nfinally\n  puts \"конец\"\nend",
-        "конец\n",
+        "begin\n  try find(7)\nrescue e : NotFound\n  exit e.id\nfinally\n  puts \"end\"\nend",
+        "end\n",
         7,
     );
 }
 
-/// Вывод, который не удалось дописать, важнее кода: `exit 0` его не скрывает.
+/// Output that could not be written is more important than the code: `exit 0` does not hide it.
 #[test]
 fn lost_output_is_not_a_success() {
     struct Full;
@@ -499,7 +499,7 @@ fn lost_output_is_not_a_success() {
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            Err(std::io::Error::other("диск заполнен"))
+            Err(std::io::Error::other("disk is full"))
         }
     }
     let (input, errors) = (&mut std::io::empty(), &mut std::io::sink());

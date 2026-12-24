@@ -1,12 +1,12 @@
-//! Ошибки в классах, которые видны до запуска.
+//! Errors in classes that are seen before the run.
 
 use dzyga_ir::lower;
 use dzyga_syntax::{Sources, parse};
 
-/// Код, на который указывает каждая ошибка, его место и её текст.
+/// The code each error points to, its place and its text.
 fn errors(source: &str) -> Vec<(usize, &str, String)> {
     let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     errors
         .into_iter()
         .map(|e| (e.span.start, &source[e.span.start..e.span.end], e.message))
@@ -27,7 +27,7 @@ fn check_ok(source: &str) {
     }
 }
 
-/// Метод `f` в классе с полями `name`, `items` и `on_change`.
+/// The method `f` in a class with the fields `name`, `items` and `on_change`.
 fn method(body: &str) -> String {
     format!(
         "class User
@@ -44,25 +44,25 @@ end"
     )
 }
 
-// Объявление класса
+// Declaration of a class
 
 #[test]
 fn class_name_twice() {
     let source = "class User\nend\nclass User\nend";
     let second = source.rfind("User").unwrap();
-    let message = "класс `User` уже есть".to_string();
+    let message = "class `User` already exists".to_string();
     assert_eq!(errors(source), [(second, "User", message)]);
 }
 
 #[test]
 fn class_name_is_taken() {
-    let message = "`User` это уже константа, назови класс иначе";
+    let message = "`User` is already a constant, choose another name for the class";
     check_error("User = 5\nclass User\nend", "User", message);
     check_error("class User\nend\nUser = 5", "User", message);
     check_error(
         "class String\nend",
         "String",
-        "`String` это встроенный тип, назови класс иначе",
+        "`String` is a built-in type, choose another name for the class",
     );
 }
 
@@ -72,12 +72,12 @@ fn class_is_not_a_value() {
         check_error(
             &format!("class User\nend\n{code}"),
             "User",
-            "`User` это класс, а не значение. Объект создают так: `User.new(...)`",
+            "`User` is a class, not a value. Create an object like this: `User.new(...)`",
         );
     }
 }
 
-// Создание объекта
+// Creating an object
 
 #[test]
 fn wrong_new() {
@@ -91,27 +91,27 @@ end
         (
             "User.new(token: \"x\")",
             "User.new(token: \"x\")",
-            "в вызове `User.new` не хватает поля `name`",
+            "missing field `name` in the call to `User.new`",
         ),
         (
-            "User.new(token: \"x\", nmae: \"Аня\")",
-            "\"Аня\"",
-            "у класса `User` нет поля `nmae`",
+            "User.new(token: \"x\", nmae: \"Anya\")",
+            "\"Anya\"",
+            "class `User` has no field `nmae`",
         ),
         (
             "User.new(name: \"a\", token: \"x\", password: \"y\")",
             "\"y\"",
-            "поле `password` это `private` со значением по умолчанию, в `User.new` его не передают",
+            "field `password` is `private` with a default value, it is not passed to `User.new`",
         ),
         (
             "User.new(name: \"a\", token: \"x\") { 1 }",
             "{ 1 }",
-            "`User.new` блок не принимает",
+            "`User.new` does not take a block",
         ),
         (
             "User.create",
             "User.create",
-            "у класса `User` нет метода `create`",
+            "class `User` has no method `create`",
         ),
     ];
     for (code, place, message) in cases {
@@ -120,23 +120,23 @@ end
     check_ok(&format!("{class}User.new(name: \"a\", token: \"x\")"));
 
     check_error(
-        "class User\n  name : String\nend\nUser.new(\"Аня\")",
-        "\"Аня\"",
-        "в `User.new` нужно имя поля: `имя: значение`",
+        "class User\n  name : String\nend\nUser.new(\"Anya\")",
+        "\"Anya\"",
+        "`User.new` needs the name of a field: `name: value`",
     );
     let twice = "class A\n  x : Int\nend\nA.new(x: 1, x: 2)";
     assert!(
         parse(twice).unwrap_err()[0]
             .message
-            .contains("`x` уже есть")
+            .contains("`x` is given twice")
     );
 }
 
-// Порядок при создании
+// Order of creation
 
 #[test]
 fn default_sees_only_fields_above() {
-    let below = "у поля `width` здесь ещё нет значения: видны только поля, объявленные выше";
+    let below = "field `width` has no value here yet: only fields declared above are visible";
     check_error(
         "class Box\n  height : Int = width * 2\n  width : Int\nend",
         "width",
@@ -146,35 +146,39 @@ fn default_sees_only_fields_above() {
     check_error(
         "class A\n  name : String\n  label : String = self.name\nend",
         "self",
-        "в значении поля `self` нет: объект ещё не готов",
+        "there is no `self` in the value of a field: the object is not ready yet",
     );
     check_error(
         "class A\n  x : Int = size\n  def size : Int\n    1\n  end\nend",
         "size",
-        "метод `size` в значении поля вызвать нельзя: объект ещё не готов",
+        "method `size` cannot be called in the value of a field: the object is not ready yet",
     );
     check_error(
         "class A\n  f : () -> Int = ->() { x }\n  x : Int = 0\nend",
         "x",
-        "у поля `x` здесь ещё нет значения: видны только поля, объявленные выше",
+        "field `x` has no value here yet: only fields declared above are visible",
     );
     check_error(
         "y = 1\nclass A\n  x : Int = y\nend",
         "y",
-        "`y` не знаю: нет ни переменной, ни функции с таким именем",
+        "unknown name `y`: there is no variable or function called that",
     );
 }
 
-// Методы
+// Methods
 
 #[test]
 fn method_names() {
     let twice = "class A\n  def rename\n  end\n  def rename\n    1\n  end\nend";
-    check_error(twice, "def rename\n    1\n  end", "метод `rename` уже есть");
+    check_error(
+        twice,
+        "def rename\n    1\n  end",
+        "method `rename` already exists",
+    );
     check_error(
         "class A\n  def new\n  end\nend",
         "def new\n  end",
-        "`new` у класса уже есть, он создаётся сам",
+        "a class already has `new`, it is created automatically",
     );
 }
 
@@ -183,13 +187,13 @@ fn method_does_not_see_file_variables() {
     check_error(
         "x = 1\nclass A\n  def f\n    x\n  end\nend",
         "x",
-        "`x` не знаю: нет ни переменной, ни функции с таким именем",
+        "unknown name `x`: there is no variable or function called that",
     );
 }
 
 #[test]
 fn wrong_call_inside_the_class() {
-    let missing = "в вызове `rename` не хватает аргумента `name`";
+    let missing = "missing argument `name` in the call to `rename`";
     check_error(&method("rename()"), "rename()", missing);
     check_error(&method("rename"), "rename", missing);
     check_error(&method("self.rename()"), "self.rename()", missing);
@@ -197,42 +201,42 @@ fn wrong_call_inside_the_class() {
         (
             "self.rename(\"a\", \"b\")",
             "\"b\"",
-            "лишний аргумент: у `rename` параметров 1",
+            "extra argument: `rename` expects arguments: 1",
         ),
         (
             "self.rename(nmae: \"a\", name: \"b\")",
             "\"a\"",
-            "у `rename` нет параметра `nmae`",
+            "`rename` has no parameter `nmae`",
         ),
         (
             "self.rename(\"a\") { 1 }",
             "{ 1 }",
-            "`rename` блок не принимает",
+            "`rename` does not take a block",
         ),
         (
             "self.f",
             "self.f",
-            "`f` нужен блок: `{ ... }` или `do ... end` после вызова",
+            "`f` needs a block: `{ ... }` or `do ... end` after the call",
         ),
         (
             "self.run",
             "self.run",
-            "у класса `User` нет поля или метода `run`",
+            "class `User` has no field or method `run`",
         ),
         (
             "self.age = 5",
             "self.age",
-            "у класса `User` нет поля или сеттера `age`",
+            "class `User` has no field or setter `age`",
         ),
         (
             "self.name(\"x\")",
             "self.name(\"x\")",
-            "`name` это поле, аргументов и блока у него нет",
+            "`name` is a field, it takes no arguments and no block",
         ),
         (
             "name(\"x\")",
             "name(\"x\")",
-            "`name` это поле, аргументов и блока у него нет",
+            "`name` is a field, it takes no arguments and no block",
         ),
     ];
     for (body, place, message) in cases {
@@ -244,38 +248,38 @@ fn wrong_call_inside_the_class() {
 
 #[test]
 fn self_outside_a_class() {
-    let message = "`self` бывает только в методах класса";
+    let message = "`self` is only allowed in methods of a class";
     check_error("puts self", "self", message);
     check_error("self.x", "self", message);
     check_error("self.x = 1", "self", message);
     check_error("def f\n  self\nend", "self", message);
 }
 
-// Имя должно существовать
+// A name must exist
 
 #[test]
 fn typo_in_a_method() {
     check_error(
         &method("puts nmae"),
         "nmae",
-        "`nmae` не знаю: нет ни переменной, ни функции с таким именем",
+        "unknown name `nmae`: there is no variable or function called that",
     );
 }
 
-// Геттер и сеттер
+// Getter and setter
 
 #[test]
 fn getter_has_no_parameters() {
     check_error(
         "class A\n  name : String\n  def name(x : Int) : String\n    \"\"\n  end\nend",
         "def name(x : Int) : String\n    \"\"\n  end",
-        "`name` это поле, у его геттера нет параметров",
+        "`name` is a field, its getter has no parameters",
     );
 }
 
 #[test]
 fn wrong_setters() {
-    let one = "у сеттера должен быть один параметр: `def email=(value : Тип)`";
+    let one = "a setter must have one parameter: `def email=(value : Type)`";
     let cases = [
         ("def email=(a : String, b : String)\n  end", None, one),
         ("def email=\n  end", None, one),
@@ -283,24 +287,24 @@ fn wrong_setters() {
         (
             "def email=(email : String)\n  end",
             Some("email : String"),
-            "`email` это само поле, назови параметр сеттера иначе",
+            "`email` is the field itself, choose another name for the setter parameter",
         ),
         (
             "def email=(value : String = \"\")\n  end",
             Some("\"\""),
-            "у параметра сеттера не бывает значения по умолчанию",
+            "a setter parameter cannot have a default value",
         ),
         (
             "def email=(value : String) : Int\n    1\n  end",
             Some("Int"),
-            "у сеттера нет типа результата",
+            "a setter has no result type",
         ),
     ];
     for (def, place, message) in cases {
         let source = format!("class A\n  email : String\n  {def}\nend");
         check_error(&source, place.unwrap_or(def), message);
     }
-    // Поля с таким именем может не быть.
+    // There may be no field with this name.
     check_ok("class A\n  def email=(value : String)\n  end\nend");
 }
 
@@ -314,22 +318,22 @@ fn writable_with_a_setter() {
     check_error(
         &class(""),
         "writable",
-        "у поля `email` есть открытый сеттер, поэтому `writable` здесь не нужен",
+        "field `email` has a public setter, so `writable` is not needed here",
     );
     check_ok(&class("private "));
 }
 
-// Лямбда и блок в поле
+// Lambda and block in a field
 
 #[test]
 fn field_with_a_lambda_type() {
     check_error(
         &method("on_change.call(1, 2)"),
         "on_change.call(1, 2)",
-        "у лямбды `on_change` параметров 1, а аргументов здесь 2",
+        "lambda `on_change` expects arguments: 1, got: 2",
     );
-    let message = "по типу у лямбды должно быть параметров 1, а здесь 0. \
-                   Ненужный параметр пиши как `_`";
+    let message = "by its type the lambda must have parameters: 1, got: 0. Write an unneeded \
+                   parameter as `_`";
     for body in ["on_change = ->() { 1 }", "self.on_change = ->() { 1 }"] {
         check_error(&method(body), "->() { 1 }", message);
     }
@@ -337,8 +341,8 @@ fn field_with_a_lambda_type() {
 
 #[test]
 fn block_in_a_field() {
-    let message = "блок нельзя сохранить, его можно только вызвать, `try block.call(...)`, \
-                   или передать дальше, `&block`";
+    let message = "a block cannot be saved, it can only be called, `try block.call(...)`, or \
+                   passed on, `&block`";
     check_error(&method("self.on_change = block"), "block", message);
     check_error(&method("on_change = block"), "block", message);
 }
@@ -351,17 +355,17 @@ fn wrong_to_s() {
         (
             "def to_s\n  end",
             None,
-            "у `to_s` нужен тип результата: `def to_s : String`",
+            "`to_s` needs a result type: `def to_s : String`",
         ),
         (
             "def to_s : Int\n    1\n  end",
             Some("Int"),
-            "`to_s` возвращает строку, напиши `: String`",
+            "`to_s` returns a string, write `: String`",
         ),
         (
             "def to_s(x : Int) : String\n    \"\"\n  end",
             None,
-            "у `to_s` нет параметров",
+            "`to_s` has no parameters",
         ),
     ];
     for (def, place, message) in cases {
@@ -371,7 +375,7 @@ fn wrong_to_s() {
     check_error(
         "class A\n  private def to_s : String\n    \"\"\n  end\nend",
         "def to_s : String\n    \"\"\n  end",
-        "`to_s` нужен для вывода, он не может быть `private`",
+        "`to_s` is needed for output, it cannot be `private`",
     );
 }
 
@@ -439,9 +443,9 @@ b0:
     assert_eq!(ir.trim(), expected.trim(), "\n{ir}");
 }
 
-// `private` отдельной строкой
+// `private` on a separate line
 
-/// Код и текст каждого предупреждения.
+/// The code and the text of each warning.
 fn warnings(source: &str) -> Vec<(&str, String)> {
     let lowered = lower(&parse(source).unwrap());
     assert!(lowered.program.is_ok(), "{source}");
@@ -456,9 +460,9 @@ fn open_class_method_below_a_private_line() {
     let guest = "def self.guest : Int\n    1\n  end";
     let source =
         format!("class User\n  def self.a\n  end\n  private\n  {guest}\nend\nputs User.guest");
-    let message = "`private` отдельной строкой не закрывает `def self.guest`, он открыт. Чтобы \
-                   закрыть, пиши `private def self.guest`, чтобы оставить открытым, перенеси его \
-                   выше `private`";
+    let message = "a separate `private` line does not make `def self.guest` private. To make it \
+                   private, write `private def self.guest`, to keep it public, move it above \
+                   `private`";
     assert_eq!(warnings(&source), [(guest, message.to_string())]);
 }
 
@@ -478,8 +482,8 @@ end
     check_error(
         &format!("{class}User.create"),
         "User.create",
-        "`create` это `private` метод класса `User`, вызвать его можно только из текста \
-         этого класса",
+        "`create` is a `private` method of class `User`, it can be called only from the text of \
+         this class",
     );
 }
 
@@ -489,7 +493,7 @@ fn private_line_and_an_heir() {
         "class User\n  private\n  def secret : Int\n    1\n  end\nend
 class Admin < User\n  def f : Int\n    secret\n  end\nend",
         "secret",
-        "`secret` это `private` метод класса `User`, наследнику он не виден",
+        "`secret` is a `private` method of class `User`, it is not visible to a subclass",
     );
     let def = "def name : Int\n    2\n  end";
     check_error(
@@ -497,7 +501,7 @@ class Admin < User\n  def f : Int\n    secret\n  end\nend",
             "class A\n  def name : Int\n    1\n  end\nend\nclass B < A\n  private\n  {def}\nend"
         ),
         def,
-        "`name` это открытый метод класса `A`, `private` здесь лишний",
+        "`name` is a public method of class `A`, `private` is extra here",
     );
 }
 
@@ -506,11 +510,11 @@ fn methods_that_are_never_private_below_a_private_line() {
     for (def, message) in [
         (
             "def to_s : String\n    \"\"\n  end",
-            "`to_s` нужен для вывода, он не может быть `private`",
+            "`to_s` is needed for output, it cannot be `private`",
         ),
         (
             "def +(other : Money) : Money\n    self\n  end",
-            "оператор `+` не может быть `private`",
+            "operator `+` cannot be `private`",
         ),
     ] {
         check_error(

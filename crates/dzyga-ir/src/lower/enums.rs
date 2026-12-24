@@ -1,4 +1,4 @@
-//! `enum`: описание и создание варианта.
+//! `enum`: its description and creating a variant.
 
 use std::rc::Rc;
 
@@ -9,15 +9,15 @@ use super::{Builder, Context, Hint, ParamInfo, ScopeId, Signature, split_bang};
 use crate::{Bang, EnumId, InstrKind, VarId, Variant};
 
 pub struct EnumInfo {
-    /// Тело, где он объявлен.
+    /// The body it is declared in.
     scope: ScopeId,
     pub about: crate::Enum,
-    /// Данные каждого варианта как параметры функции. Номер функции здесь ничего не значит.
+    /// The data of each variant as function parameters. The function number means nothing here.
     pub data: Vec<Signature>,
 }
 
 impl EnumInfo {
-    /// `name` это полное имя.
+    /// `name` is the full name.
     pub fn new(declared: &Enum, name: String, scope: ScopeId) -> Self {
         let variants = declared.variants.iter().map(|variant| Variant {
             name: variant.name.as_str().into(),
@@ -52,10 +52,10 @@ impl EnumInfo {
         }
     }
 
-    /// Ошибка, когда имя `enum` написано как значение.
+    /// The error when the name of an `enum` is written as a value.
     pub fn not_a_value(&self) -> String {
         let (name, first) = (&self.about.name, &self.about.variants[0].name);
-        format!("`{name}` это `enum`, а не значение. Вариант пишут так: `{name}.{first}`")
+        format!("`{name}` is an `enum`, not a value. Write a variant like this: `{name}.{first}`")
     }
 }
 
@@ -69,7 +69,7 @@ impl Context {
                 data.map(|data| self.hint(scope, Some(&data.ty))).collect()
             })
             .collect();
-        let info = Rc::get_mut(&mut self.enums[id]).expect("описание ещё никому не отдали");
+        let info = Rc::get_mut(&mut self.enums[id]).expect("nobody has the description yet");
         for (signature, hints) in info.data.iter_mut().zip(hints) {
             for (param, hint) in signature.params.iter_mut().zip(hints) {
                 param.hint = hint;
@@ -79,7 +79,7 @@ impl Context {
 }
 
 impl Builder<'_> {
-    /// `Payment.pending` и `Payment.paid(100)`
+    /// `Payment.pending` and `Payment.paid(100)`
     pub fn variant_call(
         &mut self,
         id: EnumId,
@@ -103,13 +103,13 @@ impl Builder<'_> {
                     self.method_block(name, Some(block));
                     self.no_block(&full_name, block);
                 }
-                // О том, чего не хватает, уже сказали.
+                // What is missing has already been reported.
                 let data = values.params.into_iter().flatten().collect();
                 let of = id;
                 let value = self.emit(InstrKind::Variant { of, variant, data }, span);
                 return self.banged(written, Bang::Useless, value, span);
             }
-            Ok(_) => format!("у варианта `{name}` нет данных, пиши `{full_name}`"),
+            Ok(_) => format!("variant `{name}` has no data, write `{full_name}`"),
             Err(problem) => problem,
         };
         self.cx.error(span, problem);
@@ -117,7 +117,7 @@ impl Builder<'_> {
         self.emit(InstrKind::Nil, span)
     }
 
-    /// `:pending` там, где ждут этот `enum`.
+    /// `:pending` where this `enum` is expected.
     pub fn symbol_variant(&mut self, of: EnumId, name: &str, span: Span) -> InstrKind {
         match self.cx.enums[of].about.by_symbol(name) {
             Ok(variant) => InstrKind::Variant {

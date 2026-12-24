@@ -1,7 +1,7 @@
-# Это тот же модуль, что в cart.dzg и item.dzg.
+# This is the same module as in cart.dzg and item.dzg.
 module Shop
   STEP = 100
-  CURRENCY = "грн"
+  CURRENCY = "UAH"
 
   def format(price : Int) : String
     "#{price} #{CURRENCY}"

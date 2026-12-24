@@ -1,5 +1,5 @@
-//! Промежуточный код Dzyga: функции из блоков с переходами.
-//! Его выполняет интерпретатор, потом он же пойдёт в LLVM.
+//! Intermediate code of Dzyga: functions made of blocks with jumps.
+//! The interpreter runs it, and later the same code will go to LLVM.
 
 mod builtins;
 mod ir;

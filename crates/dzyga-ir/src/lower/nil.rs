@@ -1,4 +1,4 @@
-//! Работа с `nil`: цепочки с `?.`, `??`, `??=` и вызовы с `!`.
+//! Working with `nil`: chains with `?.`, `??`, `??=` and calls with `!`.
 
 use dzyga_syntax::ast::{Expr, ExprKind};
 use dzyga_syntax::{Op, Span};
@@ -9,13 +9,13 @@ use super::{Builder, Hint, LocalKind};
 use crate::names::SELF;
 use crate::{Bang, BlockId, End, InstrKind, RegionKind, VarId};
 
-/// Цепочка с `?.`, которую сейчас переводим.
+/// The chain with `?.` that is being lowered now.
 pub struct Chain {
     result: VarId,
     after: BlockId,
 }
 
-/// Имя без `!` на конце и был ли он.
+/// The name without `!` at the end and whether it was there.
 pub fn split_bang(written: &str) -> (&str, bool) {
     match written.strip_suffix('!') {
         Some(name) => (name, true),
@@ -26,7 +26,7 @@ pub fn split_bang(written: &str) -> (&str, bool) {
 impl Builder<'_> {
     // `?.`
 
-    /// Вся цепочка. `read` переводит то, что внутри: как значение или как место.
+    /// The whole chain. `read` lowers what is inside: as a value or as a place.
     pub fn chain(
         &mut self,
         inner: &Expr,
@@ -44,15 +44,16 @@ impl Builder<'_> {
         result
     }
 
-    /// Объект перед точкой. Если это `?.`, а объект `nil`, остаток цепочки пропускаем.
+    /// The object before a dot. If it is `?.` and the object is `nil`, the rest of the chain is
+    /// skipped.
     pub fn before_dot(&mut self, receiver: &Expr, safe: bool) -> VarId {
         let object = self.place(receiver);
-        // Объект в методе есть всегда.
+        // There is always an object in a method.
         if !safe || matches!(receiver.kind, ExprKind::SelfRef) {
             return object;
         }
         let chain = self.f.chains.last();
-        let chain = chain.expect("вокруг `?.` всегда есть цепочка");
+        let chain = chain.expect("there is always a chain around `?.`");
         let (result, after) = (chain.result, chain.after);
         self.emit_to(result, InstrKind::Nil, receiver.span);
         let is_nil = self.is_nil(object, receiver.span);
@@ -62,16 +63,16 @@ impl Builder<'_> {
         object
     }
 
-    /// Ошибка, если перед `?.` стоит имя типа или модуля.
+    /// An error if the name of a type or a module stands before `?.`.
     pub fn safe_after_type(&mut self, receiver: &Expr, name: &str, span: Span) -> bool {
         let (what, owner) = match self.named(receiver) {
-            Some(Named::Class(id)) => ("тип", self.cx.classes[id].name.clone()),
-            Some(Named::Enum(id)) => ("тип", self.cx.enums[id].about.name.clone()),
-            Some(Named::Module(id)) => ("модуль", self.cx.scopes[id].name.clone()),
+            Some(Named::Class(id)) => ("a type", self.cx.classes[id].name.clone()),
+            Some(Named::Enum(id)) => ("a type", self.cx.enums[id].about.name.clone()),
+            Some(Named::Module(id)) => ("a module", self.cx.scopes[id].name.clone()),
             Some(Named::Const(_)) | None => return false,
         };
         let message = format!(
-            "`{owner}` это {what}, `nil` там не бывает. Пиши через точку: `{owner}.{name}`"
+            "`{owner}` is {what}, it cannot be `nil`. Write it with a dot: `{owner}.{name}`"
         );
         self.cx.error(span, message);
         true
@@ -82,9 +83,9 @@ impl Builder<'_> {
         self.emit(InstrKind::IsLiteral { value, literal }, span)
     }
 
-    // `??` и `??=`
+    // `??` and `??=`
 
-    /// `old`, а если это `nil`, то значение, которое даёт `other`.
+    /// `old`, or the value `other` gives if it is `nil`.
     pub fn or_else(
         &mut self,
         old: VarId,
@@ -105,7 +106,8 @@ impl Builder<'_> {
         result
     }
 
-    /// `left ?? right`. Тип правой части берём у места, а если он там не написан, то слева.
+    /// `left ?? right`. The type of the right part comes from the place, or from the left if the
+    /// place has no written type.
     pub fn coalesce(&mut self, left: &Expr, right: &Expr, hint: &Hint) -> VarId {
         let old = self.value_as(left, hint);
         let hint = if hint.is_empty() {
@@ -116,8 +118,8 @@ impl Builder<'_> {
         self.or_else(old, left.span, |b| b.value_as(right, &hint))
     }
 
-    /// Что известно о типе значения слева от `??`: он написан у переменной, параметра, своего
-    /// поля или у результата функции.
+    /// What is known about the type of the value to the left of `??`: it is written for a variable,
+    /// a parameter, an own field or the result of a function.
     fn left_hint(&mut self, left: &Expr) -> Hint {
         if let Some(left) = self.inside_dbg(left) {
             return self.left_hint(left);
@@ -154,7 +156,7 @@ impl Builder<'_> {
                 left,
                 ..
             } => return self.left_hint(left),
-            // `self?.speed` то же, что `self.speed`.
+            // `self?.speed` is the same as `self.speed`.
             ExprKind::Chain(inner) | ExprKind::Try(inner) => return self.left_hint(inner),
             ExprKind::Rescue { value, .. } => return self.left_hint(value),
             _ => None,
@@ -162,7 +164,7 @@ impl Builder<'_> {
         found.unwrap_or_default()
     }
 
-    /// Результат метода или функции, которую вызывают по этому имени.
+    /// The result of the method or function called by this name.
     fn called_hint(&self, name: &str) -> Option<Hint> {
         if let Some(method) = self.own_method(name) {
             return Some(method.result.clone());
@@ -179,8 +181,8 @@ impl Builder<'_> {
 
     // `!`
 
-    /// Результат вызова `written`. Если имя кончается на `!`, вместо `nil` будет `panic`, а
-    /// `!`, который ничего не меняет, это ошибка.
+    /// The result of the call `written`. If the name ends with `!`, there will be a `panic` instead
+    /// of `nil`, and a `!` that changes nothing is an error.
     pub fn banged(&mut self, written: &str, bang: Bang, value: VarId, span: Span) -> VarId {
         let (name, true) = split_bang(written) else {
             return value;
@@ -195,8 +197,8 @@ impl Builder<'_> {
         }
     }
 
-    /// То же значение, а если это `nil`, то `panic` с именем `written`. `receiver` это объект,
-    /// если метод выбирают при запуске.
+    /// The same value, or a `panic` with the name `written` if it is `nil`. `receiver` is the
+    /// object if the method is chosen at run time.
     pub fn not_nil(
         &mut self,
         written: &str,
@@ -212,7 +214,8 @@ impl Builder<'_> {
         self.emit(check, span)
     }
 
-    /// Код самого вызова, без аргументов. Если это вызов с `!`, ошибка из него станет `panic`.
+    /// The code of the call itself, without its arguments. If the call has `!`, an error from it
+    /// becomes a `panic`.
     pub fn guarded<T>(&mut self, bang: bool, code: impl FnOnce(&mut Self) -> T) -> T {
         if !bang {
             return code(self);
@@ -230,13 +233,13 @@ impl Builder<'_> {
         result
     }
 
-    /// Ошибка, если `name!` стоит после того, что не вызывают.
+    /// The error if `name!` stands after something that is not called.
     pub fn bang_after_name(&mut self, name: &str) -> Option<String> {
         if name == SELF {
             return Some(
                 Bang::Useless
                     .check(name)
-                    .expect_err("`self` не бывает `nil`"),
+                    .expect_err("`self` is never `nil`"),
             );
         }
         let value = match self.local(name)?.1 {
@@ -244,7 +247,7 @@ impl Builder<'_> {
             LocalKind::Block { .. } => format!("{name}.call(...)"),
         };
         Some(format!(
-            "`!` бывает только у вызова, пиши `{value} ?? panic(\"...\")`"
+            "`!` is only allowed in a call, write `{value} ?? panic(\"...\")`"
         ))
     }
 }

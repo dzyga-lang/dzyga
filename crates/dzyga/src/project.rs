@@ -1,4 +1,4 @@
-//! Файл, который дали команде, и проект, в котором он лежит.
+//! The file given to the command and the project it belongs to.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -11,33 +11,33 @@ use dzyga_syntax::{Error, SourceFile, Sources, Tree, check_together, parse_one, 
 #[cfg(test)]
 pub mod tests;
 
-/// Файл в корне проекта.
+/// The file in the project root.
 pub const SPINFILE: &str = "Spinfile";
 
-/// Тексты, с которыми работает команда.
+/// The texts the command works with.
 pub struct Project {
-    /// `Spinfile`, если он есть, стоит первым, дальше файлы с кодом по порядку.
+    /// `Spinfile`, if there is one, comes first, then the code files in order.
     pub sources: Sources,
-    /// Номер первого файла с кодом. Ноль, если проекта нет: `Spinfile` стоит раньше кода.
+    /// Number of the first code file. Zero if there is no project: `Spinfile` comes before code.
     pub code: usize,
 }
 
-/// Файл, который дали команде. Его уже прочитали.
+/// The file given to the command. It has already been read.
 struct Given<'a> {
-    /// Имя, как его написали.
+    /// The name as it was written.
     name: String,
-    /// Настоящий путь.
+    /// The real path.
     real: &'a Path,
     text: String,
 }
 
 impl Project {
-    /// Читает файл и весь его проект. Второе это номер файла среди файлов с кодом. О проблеме
-    /// сообщает сам.
+    /// Reads the file and its whole project. The second value is the number of the file among the
+    /// code files. Reports a problem itself.
     pub fn read(path: &Path) -> Result<(Self, usize), ()> {
         let name = path.display().to_string();
         let text = read_text(path, &name)?;
-        // У канала вроде `/dev/stdin` настоящего пути может и не быть, проекта у него тоже нет.
+        // A pipe like `/dev/stdin` may have no real path, and then it has no project either.
         let real = fs::canonicalize(path).ok();
         if let Some(real) = &real
             && let Some(root) = real.parent().and_then(find_root)
@@ -50,8 +50,8 @@ impl Project {
         Ok((Self { sources, code: 0 }, 0))
     }
 
-    /// Читает весь проект с этим корнем. Файлы называет путём от текущей папки. О проблеме
-    /// сообщает сам.
+    /// Reads the whole project with this root. Files are named by the path from the current
+    /// directory. Reports a problem itself.
     pub fn read_all(root: &Path) -> Result<Self, ()> {
         let current = fs::canonicalize(".").ok();
         let (project, _) = Self::read_files(root, current.as_deref(), None)?;
@@ -74,7 +74,7 @@ impl Project {
         let code = sources.files().len();
         let mut main = 0;
         for path in &files {
-            // Второй раз не читаем: файл могли изменить.
+            // Not read a second time: the file could have been changed.
             if let Some(given) = given.take_if(|given| given.real == path) {
                 main = sources.files().len() - code;
                 sources.add(given.name, given.text);
@@ -92,17 +92,17 @@ impl Project {
         Ok((Self { sources, code }, main))
     }
 
-    /// Файлы с кодом по порядку.
+    /// Code files in order.
     pub fn code(&self) -> &[SourceFile] {
         &self.sources.files()[self.code..]
     }
 
-    /// Лежит ли программа в проекте, пусть и из одного файла.
+    /// Whether the program is in a project, even if the project has only one file.
     pub fn is_real(&self) -> bool {
         self.code > 0
     }
 
-    /// Разбирает все файлы с кодом. Ошибки показывает из всех сразу.
+    /// Parses all code files. Shows errors from all of them at once.
     pub fn parse(&self) -> Result<Vec<Tree>, Vec<Error>> {
         let mut trees = Vec::new();
         let mut errors = Vec::new();
@@ -147,22 +147,22 @@ fn read_text(path: &Path, name: &str) -> Result<String, ()> {
     fs::read_to_string(path).map_err(|error| cannot_read(name, &error))
 }
 
-/// Можно ли читать файл снова и снова. Сам его не читает: чтение канала могло бы не закончиться.
-/// О проблеме сообщает сам.
+/// Whether the file can be read again and again. Does not read it: reading a pipe might never end.
+/// Reports a problem itself.
 pub fn check_can_reread(path: &Path) -> Result<(), ()> {
     let check = || {
         let data = fs::metadata(path)?;
         if data.is_dir() {
             return Err(ErrorKind::IsADirectory.into());
         }
-        // Файл, который дали как ввод, с виду обычный, но второй раз он уже пустой.
+        // A file given as input looks like a regular one, but the second time it is already empty.
         let real = fs::canonicalize(path).unwrap_or_default();
         let is_input = [path, &real]
             .iter()
             .any(|path| path.starts_with("/dev/stdin") || path.starts_with("/dev/fd"));
         if !data.is_file() || is_input {
             return Err(io::Error::other(
-                "это не обычный файл, за ним не проследить",
+                "it is not a regular file, it cannot be watched",
             ));
         }
         fs::File::open(path).map(|_| ())
@@ -172,16 +172,16 @@ pub fn check_can_reread(path: &Path) -> Result<(), ()> {
 
 fn cannot_read(name: &str, error: &io::Error) {
     let reason = match error.kind() {
-        ErrorKind::NotFound => "такого файла нет".to_string(),
-        ErrorKind::PermissionDenied => "нет доступа".to_string(),
-        ErrorKind::IsADirectory => "это папка".to_string(),
-        ErrorKind::InvalidData => "это не текст в UTF-8".to_string(),
+        ErrorKind::NotFound => "no such file".to_string(),
+        ErrorKind::PermissionDenied => "access denied".to_string(),
+        ErrorKind::IsADirectory => "it is a directory".to_string(),
+        ErrorKind::InvalidData => "it is not UTF-8 text".to_string(),
         _ => error.to_string(),
     };
-    eprintln!("dzyga: не получилось прочитать `{name}`: {reason}");
+    eprintln!("dzyga: could not read `{name}`: {reason}");
 }
 
-/// Папка, от которой называем файлы проекта. `None`, если файл дали полным путём.
+/// The directory from which project files are named. `None` if the file was given by a full path.
 pub fn current_folder(given: &Path) -> Option<PathBuf> {
     if given.is_absolute() {
         return None;
@@ -189,24 +189,24 @@ pub fn current_folder(given: &Path) -> Option<PathBuf> {
     fs::canonicalize(".").ok()
 }
 
-/// Корень проекта, в котором находится текущая папка.
+/// Root of the project that contains the current directory.
 pub fn current_root() -> Option<PathBuf> {
     find_root(&fs::canonicalize(".").ok()?)
 }
 
-/// Ближайшая папка со `Spinfile`: эта или выше. Путь к папке должен быть настоящим.
+/// The nearest directory with a `Spinfile`: this one or above. The path to it must be real.
 pub fn find_root(folder: &Path) -> Option<PathBuf> {
     let mut folders = folder.ancestors();
     folders.find(|folder| is_root(folder)).map(PathBuf::from)
 }
 
-/// Папка с именем `Spinfile` не считается, как и папка `Gemfile` в Bundler.
+/// A directory named `Spinfile` does not count, just like a `Gemfile` directory in Bundler.
 fn is_root(folder: &Path) -> bool {
     folder.join(SPINFILE).is_file()
 }
 
-/// Файлы проекта по порядку и то, что прочитать не получилось. Корень и `main` это настоящие
-/// пути. `main` входит всегда.
+/// Project files in order and what could not be read. The root and `main` are real paths. `main`
+/// is always included.
 pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathBuf, io::Error)>) {
     let mut found = Found::default();
     let mut folders = vec![root.to_path_buf()];
@@ -222,20 +222,20 @@ pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathB
     {
         files.push(main.to_path_buf());
     }
-    // Один файл берём один раз: под своим именем, а если его здесь нет, то по первой ссылке.
-    // Без ссылок не сравниваем: `--watch` обходит проект несколько раз в секунду.
+    // Each file is taken once: under its own name, or by the first link if that name is not here.
+    // Without links nothing is compared: `--watch` walks the project several times a second.
     if !found.links.is_empty() {
         let mut known: HashSet<PathBuf> = files.iter().cloned().collect();
         found.links.sort();
         for link in found.links {
-            // О ссылке в никуда скажет чтение файла.
+            // Reading the file will report a link to nowhere.
             let real = fs::canonicalize(&link).unwrap_or_else(|_| link.clone());
             if known.insert(real) {
                 files.push(link);
             }
         }
     }
-    // Пути сравниваются по частям, а части по байтам.
+    // Paths are compared part by part, and parts byte by byte.
     files.sort();
     found.problems.sort_by(|(a, _), (b, _)| a.cmp(b));
     (files, found.problems)
@@ -244,13 +244,13 @@ pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathB
 #[derive(Default)]
 struct Found {
     files: Vec<PathBuf>,
-    /// Ссылки на файлы.
+    /// Links to files.
     links: Vec<PathBuf>,
     problems: Vec<(PathBuf, io::Error)>,
 }
 
 impl Found {
-    /// Разбирает одну папку. Вложенные, которые тоже входят в проект, добавляет в `folders`.
+    /// Looks through one directory. Nested ones that are also in the project go to `folders`.
     fn look(&mut self, folder: &Path, folders: &mut Vec<PathBuf>) -> io::Result<()> {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -267,7 +267,7 @@ impl Found {
             } else if kind.is_file() && is_code {
                 self.files.push(path);
             } else if kind.is_symlink() && is_code {
-                // Каналы и прочее, что не файл, не читаем: чтение могло бы не закончиться.
+                // Pipes and other things that are not files are not read: that might never end.
                 if fs::metadata(&path).is_ok_and(|target| !target.is_file()) {
                     continue;
                 }
@@ -278,14 +278,15 @@ impl Found {
     }
 }
 
-/// Как назвать файл проекта: путём от текущей папки, а без неё полным. Оба пути настоящие.
+/// What to call a project file: the path from the current directory, or the full path without
+/// one. Both paths are real.
 pub fn shown_path(path: &Path, current: Option<&Path>) -> String {
     let Some(current) = current else {
         return path.display().to_string();
     };
     let same = path.components().zip(current.components());
     let same = same.take_while(|(a, b)| a == b).count();
-    // На Windows файл может быть на другом диске.
+    // On Windows the file may be on another disk.
     if same == 0 {
         return path.display().to_string();
     }

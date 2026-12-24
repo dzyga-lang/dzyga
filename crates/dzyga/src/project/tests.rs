@@ -1,15 +1,15 @@
-//! Сценарии «Корень проекта», «Файлы проекта» и «Файл в сообщениях» из спеки `project`.
+//! Scenarios of the `project` spec: the project root, project files and the file in messages.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, process};
 
 use super::*;
 
-/// Временная папка. Вместе с этим значением она исчезает.
+/// A temporary directory. It disappears together with this value.
 pub struct Folder(pub PathBuf);
 
 impl Folder {
-    /// Папка с этими файлами. Тексты им не нужны: здесь смотрим только на имена.
+    /// A directory with these files. They need no text: only the names matter here.
     pub fn new(files: &[&str]) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -33,7 +33,7 @@ impl Folder {
         std::os::unix::fs::symlink(to, self.path(name)).unwrap();
     }
 
-    /// Файлы проекта из этой папки, пути от неё.
+    /// Project files from this directory, paths are relative to it.
     #[track_caller]
     fn files(&self, main: Option<&str>) -> Vec<String> {
         let main = main.map(|main| self.path(main));
@@ -50,7 +50,7 @@ impl Drop for Folder {
     }
 }
 
-// «Корень проекта»
+// Project root
 
 #[test]
 fn root_is_above_the_file() {
@@ -93,12 +93,12 @@ fn root_of_a_link_is_near_the_real_file() {
     let files = project.sources.files().iter();
     let names: Vec<_> = files.map(|file| Path::new(&file.name)).collect();
     let spinfile = folder.path("shop/Spinfile");
-    // Файл называем так, как его написали.
+    // The file is named the way it was written.
     assert_eq!(names, [&*spinfile, &*folder.path("bin/shop.dzg")]);
     assert_eq!((project.code, main), (1, 0));
 }
 
-// «Файлы проекта»
+// Project files
 
 #[test]
 fn files_of_all_folders() {
@@ -128,7 +128,8 @@ fn files_that_are_left_out() {
 
 #[test]
 fn order_is_by_parts_of_the_path() {
-    // Папка `a` раньше `a.dzg`, хотя `.` меньше, чем `/`: сравниваем имена, а не строки.
+    // Directory `a` comes before `a.dzg` although `.` is less than `/`: names are compared, not
+    // strings.
     let folder = Folder::new(&[
         "Spinfile",
         "a.dzg",
@@ -136,12 +137,12 @@ fn order_is_by_parts_of_the_path() {
         "a-b/c.dzg",
         "B.dzg",
         "a/b/c.dzg",
-        "папка/ёж.dzg",
-        "папка/аист.dzg",
-        "яма.dzg",
+        "φάκελος/ωδή.dzg",
+        "φάκελος/αετός.dzg",
+        "ψωμί.dzg",
         "a10.dzg",
         "a9.dzg",
-        "папка.dzg/внутри.dzg",
+        "φάκελος.dzg/μέσα.dzg",
     ]);
     let expected = [
         "B.dzg",
@@ -151,10 +152,10 @@ fn order_is_by_parts_of_the_path() {
         "a.dzg",
         "a10.dzg",
         "a9.dzg",
-        "папка/аист.dzg",
-        "папка/ёж.dzg",
-        "папка.dzg/внутри.dzg",
-        "яма.dzg",
+        "φάκελος/αετός.dzg",
+        "φάκελος/ωδή.dzg",
+        "φάκελος.dzg/μέσα.dzg",
+        "ψωμί.dzg",
     ];
     assert_eq!(folder.files(None), expected);
 }
@@ -178,14 +179,14 @@ fn links() {
         "out/c.dzg",
     ]);
     let shop = Folder(folder.path("shop"));
-    // На корень, на папку снаружи и друг на друга.
+    // To the root, to a directory outside and to each other.
     shop.link(&shop.0, "again");
     shop.link(&shop.0, "lib/up");
     shop.link(&folder.path("out"), "out");
     shop.link(&folder.path("out"), "folder.dzg");
-    // `copy.dzg` раньше по порядку, но файл уже есть под своим именем.
+    // `copy.dzg` comes earlier in order, but the file is already there under its own name.
     shop.link(&shop.path("lib/cart.dzg"), "copy.dzg");
-    // На один файл снаружи две ссылки.
+    // Two links to one file outside.
     shop.link(&folder.path("out/b.dzg"), "two.dzg");
     shop.link(&folder.path("out/b.dzg"), "one.dzg");
     assert_eq!(shop.files(None), ["lib/cart.dzg", "one.dzg"]);
@@ -200,7 +201,7 @@ fn link_to_the_hidden_main_file() {
     assert_eq!(folder.files(Some(".try.dzg")), [".try.dzg"]);
 }
 
-/// Молча пропустить их нельзя: пропали бы имена. Скажет о них чтение.
+/// They must not be skipped silently: names would be lost. Reading will report them.
 #[cfg(unix)]
 #[test]
 fn broken_links_are_in() {
@@ -211,7 +212,7 @@ fn broken_links_are_in() {
     assert_eq!(folder.files(None), ["a.dzg", "loop.dzg"]);
 }
 
-/// Чтение канала не закончилось бы.
+/// Reading a pipe would never end.
 #[cfg(unix)]
 #[test]
 fn pipes_are_left_out() {
@@ -239,7 +240,7 @@ fn closed_folders_are_named() {
     let is_closed = fs::read_dir(folder.path("a")).is_err();
     let (files, problems) = find_files(&folder.0, None);
     set(0o755);
-    // Для root закрытых папок нет.
+    // For root there are no closed directories.
     if !is_closed {
         return;
     }
@@ -252,7 +253,7 @@ fn closed_folders_are_named() {
     assert_eq!(problems, [denied("a"), denied("b")]);
 }
 
-/// На macOS такое имя создать нельзя.
+/// macOS does not allow such a name.
 #[cfg(target_os = "linux")]
 #[test]
 fn name_that_is_not_utf8() {
@@ -266,7 +267,7 @@ fn name_that_is_not_utf8() {
     assert_eq!(shown_path(&files[0], Some(&folder.0)), "a\u{FFFD}.dzg");
 }
 
-// «Файл в сообщениях»
+// File in messages
 
 #[cfg(unix)]
 #[test]
@@ -276,7 +277,7 @@ fn path_from_the_current_folder() {
         ("/home/shop/lib", "math.dzg"),
         ("/home", "shop/lib/math.dzg"),
         ("/home/shop/bin/x", "../../lib/math.dzg"),
-        // Начало имени то же, а папка другая.
+        // The name starts the same, but it is another directory.
         ("/home/shop/li", "../lib/math.dzg"),
         ("/tmp", "../home/shop/lib/math.dzg"),
         ("/", "home/shop/lib/math.dzg"),

@@ -1,6 +1,6 @@
-//! Группы тестов. Группа это скрытый класс: `let` в нём поле `lazy`, `before`, `after` и `it`
-//! функции с объектом, а вложенная группа его наследник. Имени у класса нет, поэтому в текстах
-//! ошибок о нём не говорим.
+//! Test groups. A group is a hidden class: `let` in it is a `lazy` field, `before`, `after` and
+//! `it` are functions with an object, and a nested group is its subclass. The class has no name, so
+//! the texts of errors do not mention it.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -16,15 +16,15 @@ use crate::lower::{Builder, Context, Hint, Owner, Place, bang, end_of};
 use crate::names::SELF;
 use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind};
 
-/// Что вложенная группа получает от групп вокруг.
+/// What a nested group gets from the groups around.
 #[derive(Clone, Default)]
 pub struct Around<'a> {
-    /// Группы снаружи внутрь.
+    /// The groups from the outside in.
     groups: Vec<ClassId>,
-    /// В том порядке, в каком их выполняют.
+    /// In the order they run.
     before: Vec<FuncId>,
     after: Vec<FuncId>,
-    /// `let` с написанным типом.
+    /// `let` with a written type.
     types: Vec<(&'a str, &'a Type)>,
 }
 
@@ -35,7 +35,7 @@ impl<'a> Around<'a> {
     }
 }
 
-/// Сколько функций даст группа. Номера им раздают заранее.
+/// How many functions the group gives. Their numbers are given out in advance.
 pub fn count_functions(group: &Group) -> usize {
     group.items.iter().map(count).sum()
 }
@@ -50,7 +50,7 @@ fn count(item: &GroupItem) -> usize {
     }
 }
 
-/// Добавляет функции группы по порядку в файле и её тесты.
+/// Adds the functions of the group in file order and its tests.
 pub fn lower_group<'a>(
     cx: &mut Context,
     group: &'a Group,
@@ -120,7 +120,7 @@ pub fn lower_group<'a>(
     }
 }
 
-/// `test` или `it`. `span` это место от этого слова до `end`.
+/// `test` or `it`. `span` is the place from this word to `end`.
 pub fn lower_test(
     cx: &mut Context,
     test: &Test,
@@ -143,7 +143,7 @@ pub fn lower_test(
     lower_body(cx, &test.body, owner, name, functions);
 }
 
-/// Команды теста, `before` или `after`.
+/// Commands of a test, `before` or `after`.
 fn lower_body(
     cx: &mut Context,
     body: &Body,
@@ -163,7 +163,7 @@ fn lower_body(
 }
 
 impl Context {
-    /// Название группы. Имя из программы должно в ней быть.
+    /// The name of the group. A name from the program must exist in it.
     fn group_name(&mut self, group: &Group) -> Rc<str> {
         let path = match &group.name {
             GroupName::Text(name) => return name.as_str().into(),
@@ -174,10 +174,11 @@ impl Context {
         let problem = match self.find_path(Scope::FILE, &names) {
             Ok(_) | Err(Missing::Told | Missing::Parent(_)) => None,
             Err(_) if BUILTIN_TYPES.contains(&names[0]) => Some(format!(
-                "`{name}` это не имя из программы, напиши название в кавычках: `\"{name}\"`"
+                "`{name}` is not a name from the program, write the group name in quotes: \
+                 `\"{name}\"`"
             )),
             Err(Missing::Error(_)) if names.len() == 1 => {
-                Some(format!("имени `{name}` в программе нет"))
+                Some(format!("there is no name `{name}` in the program"))
             }
             Err(Missing::Error(message)) => Some(message),
         };
@@ -187,7 +188,8 @@ impl Context {
         name.into()
     }
 
-    /// Добавляет `let` к полям группы `class` или заменяет внешний. `func` считает его значение.
+    /// Adds `let` to the fields of the group `class` or replaces the outer one. `func` computes its
+    /// value.
     fn add_let<'a>(
         &mut self,
         class: ClassId,
@@ -201,7 +203,8 @@ impl Context {
             (Some(ty), Some(known)) if !self.same_type(Scope::FILE, ty, known) => {
                 let known = super::inherit::show_type(known);
                 let message = format!(
-                    "у внешнего `let {name}` другой тип, напиши такой же: `let {name} : {known}`"
+                    "the outer `let {name}` has another type, write the same one: \
+                     `let {name} : {known}`"
                 );
                 self.error(value.name_span, message);
             }
@@ -213,7 +216,7 @@ impl Context {
             name: name.into(),
             access: Access::Read,
             hint: self.hint(Scope::FILE, ty),
-            // Без типа неизвестно, бывает ли там `nil`, поэтому `!` разрешаем.
+            // Without a type it is unknown whether it can be `nil`, so `!` is allowed.
             bang: ty.map_or(Bang::Optional, |ty| bang(Some(ty))),
             default: Some(func),
             lazy: true,
@@ -228,7 +231,8 @@ impl Context {
 }
 
 impl Builder<'_> {
-    /// Код теста, `let`, `before` или `after` в группе. Объект там скрытый: `self` не бывает.
+    /// The code of a test, `let`, `before` or `after` in a group. The object there is hidden:
+    /// `self` is not allowed.
     pub fn in_group(&self) -> bool {
         self.class.is_some_and(|id| self.cx.classes[id].group)
     }

@@ -1,4 +1,4 @@
-//! Отчёт `dzyga test`.
+//! The `dzyga test` report.
 
 use std::io::{self, Write};
 
@@ -10,13 +10,13 @@ use super::Outcome;
 pub struct Report<'a> {
     program: &'a Program,
     sources: &'a Sources,
-    /// Печатать ли путь файла перед его тестами.
+    /// Whether to print the path of a file before its tests.
     with_files: bool,
-    /// Начало файла, путь которого напечатан последним.
+    /// Start of the file whose path was printed last.
     file: Option<usize>,
-    /// Группы, названия которых уже напечатаны, снаружи внутрь.
+    /// Groups whose names are already printed, from the outside in.
     open: Vec<ClassId>,
-    /// Номера упавших тестов и их поломки.
+    /// Numbers of failed tests and their failures.
     failed: Vec<(usize, Vec<String>)>,
 }
 
@@ -36,7 +36,7 @@ impl<'a> Report<'a> {
         !self.failed.is_empty()
     }
 
-    /// Строка теста, над ней новый файл и новые группы, под ней его вывод.
+    /// The line of a test, above it a new file and new groups, below it its output.
     pub fn test(&mut self, id: usize, outcome: Outcome, out: &mut dyn Write) -> io::Result<()> {
         let test = &self.program.tests[id];
         let file = self.sources.file(test.span.start);
@@ -44,7 +44,7 @@ impl<'a> Report<'a> {
             writeln!(out, "{}", file.name)?;
         }
         let outside = usize::from(self.with_files);
-        // Группы из разных файлов это разные классы, даже с одним названием.
+        // Groups from different files are different classes, even with the same name.
         let same = self.open.iter().zip(&test.groups);
         let same = same.take_while(|(open, group)| open == group).count();
         for (depth, group) in test.groups.iter().enumerate().skip(same) {
@@ -65,7 +65,7 @@ impl<'a> Report<'a> {
             }
         }
         if outcome.cut {
-            writeln!(out, "{indent}  | ... дальше не показано")?;
+            writeln!(out, "{indent}  | ... the rest is not shown")?;
         }
         if !passed {
             self.failed.push((id, outcome.failures));
@@ -73,10 +73,10 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
-    /// Раздел об упавших и число тестов, `count` это сколько их было.
+    /// The section about failed tests and the number of tests, `count` is how many there were.
     pub fn end(&self, count: usize, out: &mut dyn Write) -> io::Result<()> {
         if self.has_failed() {
-            writeln!(out, "\nУпали:")?;
+            writeln!(out, "\nFailed:")?;
         }
         for (i, (id, failures)) in self.failed.iter().enumerate() {
             let test = &self.program.tests[*id];
@@ -89,9 +89,9 @@ impl<'a> Report<'a> {
             }
         }
         if self.has_failed() {
-            writeln!(out, "\nТестов: {count}, упало: {}", self.failed.len())?;
+            writeln!(out, "\nTests: {count}, failed: {}", self.failed.len())?;
         } else {
-            writeln!(out, "\nТестов: {count}, все прошли")?;
+            writeln!(out, "\nTests: {count}, all passed")?;
         }
         out.flush()
     }

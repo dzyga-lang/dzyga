@@ -1,4 +1,4 @@
-//! Вывод программы и записи `dbg`.
+//! The output of the program and the `dbg` records.
 
 use std::io::{self, Write};
 
@@ -7,14 +7,14 @@ use dzyga_syntax::{Sources, Span};
 pub struct Output<'a> {
     pub out: &'a mut dyn Write,
     pub errors: &'a mut dyn Write,
-    /// Файлы программы: по ним `dbg` называет место и выражение.
+    /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
 }
 
 impl Output<'_> {
-    /// Печатает запись `dbg`, который стоит на месте `span`. `expr` это выражение внутри него.
+    /// Prints the record of the `dbg` at `span`. `expr` is the expression inside it.
     pub fn dbg(&mut self, span: Span, expr: Span, value: &str) -> io::Result<()> {
-        // Оба потока могут идти в одно место, порядок там как в программе.
+        // Both streams can go to the same place, the order there is the same as in the program.
         self.out.flush()?;
         let (file, code) = (&self.sources.file(span.start).name, self.sources.text(expr));
         let (line, col) = self.sources.line_col(span.start);
@@ -23,7 +23,7 @@ impl Output<'_> {
             None => (code, ""),
         };
         let text = format!("{file}:{line}:{col}: {code}{more} = {value}\n");
-        // Без этой записи программа работает так же.
+        // Without this record the program works the same way.
         let _ = self.errors.write_all(text.as_bytes());
         let _ = self.errors.flush();
         Ok(())

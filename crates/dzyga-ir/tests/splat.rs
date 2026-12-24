@@ -1,4 +1,4 @@
-//! `*parts` и `*items`: то, что видно до запуска.
+//! `*parts` and `*items`: what is seen before the run.
 
 use dzyga_ir::lower;
 use dzyga_syntax::parse;
@@ -6,7 +6,7 @@ use dzyga_syntax::parse;
 #[track_caller]
 fn check_errors(source: &str, expected: &[(&str, &str)]) {
     let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
+    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     let found: Vec<_> = errors
         .iter()
         .map(|e| (&source[e.span.start..e.span.end], e.message.as_str()))
@@ -47,16 +47,16 @@ fn wrong(code: &str, place: &str, message: &str) {
 
 #[test]
 fn required_after_rest() {
-    let message = "в вызове `f` не хватает аргумента `b`. Его передают по имени: `b: ...`";
+    let message = "missing argument `b` in the call to `f`. Pass it by name: `b: ...`";
     wrong("f(1, 2)", "f(1, 2)", message);
-    // `*items` параметр после `*a` тоже не заполнит.
+    // `*items` does not fill the parameter after `*a` either.
     wrong("f(*items)", "f(*items)", message);
 }
 
 #[test]
 fn rest_by_name() {
     let message =
-        "`*parts` по имени не передать, пиши сами значения или массив со звёздочкой: `*list`";
+        "`*parts` cannot be passed by name, write the values or an array with a star: `*list`";
     wrong("join(parts: [\"a\"])", "parts", message);
 }
 
@@ -71,7 +71,7 @@ fn rest_in_special_methods() {
         ("def hash(*a : Int) : Int", "hash", "*a : Int"),
     ] {
         let source = format!("class Money\n  {def}\n  end\nend");
-        let message = format!("у `{name}` не бывает параметра с `*`");
+        let message = format!("`{name}` cannot have a parameter with `*`");
         check_errors(&source, &[(param, &message)]);
     }
 }
@@ -87,8 +87,9 @@ fn other_signature_of_a_child() {
         let source = format!(
             "class Animal\n  def feed({parent})\n  end\nend\nclass Dog < Animal\n  {method}\nend"
         );
-        let message =
-            format!("параметры `feed` должны быть как у класса `Animal`: `def feed({parent})`");
+        let message = format!(
+            "parameters of `feed` must be the same as in class `Animal`: `def feed({parent})`"
+        );
         check_errors(&source, &[(&method, &message)]);
     }
 }
@@ -97,11 +98,11 @@ fn other_signature_of_a_child() {
 
 #[test]
 fn extra_argument_near_a_splat() {
-    let extra = "лишний аргумент: у `add` параметров 2";
+    let extra = "extra argument: `add` expects arguments: 2";
     wrong("add(1, 2, 3, *items)", "3", extra);
     wrong("add(1, *items, 2, 3)", "3", extra);
-    wrong("add(*items, c: 1)", "c", "у `add` нет параметра `c`");
-    wrong("add(5, *items, a: 1)", "1", "аргумент `a` уже есть");
+    wrong("add(*items, c: 1)", "c", "`add` has no parameter `c`");
+    wrong("add(5, *items, a: 1)", "1", "argument `a` is given twice");
 }
 
 #[test]
@@ -109,25 +110,25 @@ fn extra_argument_of_a_lambda_near_a_splat() {
     wrong(
         "g : (Int -> Int) = ->(n) { n }\ng.call(1, 2, *items)",
         "2",
-        "лишний аргумент: у лямбды `g` параметров 1",
+        "extra argument: lambda `g` expects arguments: 1",
     );
 }
 
 #[test]
 fn no_splat_in_new() {
     for name in ["User", "NotFound", "Point"] {
-        let message = format!("в `{name}.new` нужно имя поля: `имя: значение`");
+        let message = format!("`{name}.new` needs the name of a field: `name: value`");
         wrong(&format!("{name}.new(*items)"), "*items", &message);
     }
     wrong(
         "Payment.paid(*items)",
         "*items",
-        "в вызове `Payment.paid` не бывает `*`, пиши аргументы по одному",
+        "a call to `Payment.paid` cannot have `*`, write arguments one by one",
     );
     wrong(
         "Payment.pending(*items)",
         "*items",
-        "в вызове `Payment.pending` не бывает `*`, пиши аргументы по одному",
+        "a call to `Payment.pending` cannot have `*`, write arguments one by one",
     );
 }
 
@@ -136,21 +137,21 @@ fn no_splat_in_builtin_functions() {
     wrong(
         "panic(*items)",
         "*items",
-        "в вызове `panic` не бывает `*`, пиши аргументы по одному",
+        "a call to `panic` cannot have `*`, write arguments one by one",
     );
     wrong(
         "loop(*items) { break }",
         "*items",
-        "у `loop` нет аргументов",
+        "`loop` takes no arguments",
     );
-    wrong("puts(*items, to: 1)", "1", "у `puts` нет параметра `to`");
+    wrong("puts(*items, to: 1)", "1", "`puts` has no parameter `to`");
 }
 
 #[test]
 fn no_splat_in_own_with() {
     check_errors(
         "struct P\n  x : Int\n  def f(*a : Int) : P\n    self.with(*a)\n  end\nend",
-        &[("*a", "в `with` нужно имя поля: `имя: значение`")],
+        &[("*a", "`with` needs the name of a field: `name: value`")],
     );
 }
 
@@ -158,11 +159,11 @@ fn no_splat_in_own_with() {
 fn no_splat_in_super_of_a_setter() {
     check_errors(
         "class A\n  name : String = \"\"\nend\nclass B < A\n  def name=(v : String)\n    super(*[v])\n  end\nend",
-        &[("super(*[v])", "у `name=` один аргумент: `super(v)`")],
+        &[("super(*[v])", "`name=` takes one argument: `super(v)`")],
     );
 }
 
-/// Вызов без `*` остаётся обычным: массив собирают до него.
+/// A call without `*` stays ordinary: the array is built before it.
 #[test]
 fn call_without_a_splat_is_ordinary() {
     let source = "def f(a : Int, *n : Float)\nend\nf(1, 2)\nf(1, *[2])";

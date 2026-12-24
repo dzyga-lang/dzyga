@@ -1,4 +1,4 @@
-//! Выполняет IR.
+//! Runs the IR.
 
 mod assert;
 mod branches;

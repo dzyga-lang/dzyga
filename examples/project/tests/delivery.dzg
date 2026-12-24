@@ -1,4 +1,4 @@
-test "дорогой заказ везём бесплатно" do
-  assert delivery(399) == "100 грн"
-  assert delivery(400) == "бесплатно"
+test "an expensive order ships free" do
+  assert delivery(399) == "100 UAH"
+  assert delivery(400) == "free"
 end

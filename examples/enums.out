@@ -1,15 +1,15 @@
-ждём оплату
-не хватает 30
-отправляем
-отказ: карта
+waiting for payment
+30 short
+shipping
+declined: card
 pending
 paid(sum: 100)
-failed(reason: "карта")
+failed(reason: "card")
 true
 true
 false
-центр
-на оси, y = 5
-в стороне
-Рекс, трюков: 3
-Улитка
+center
+on the axis, y = 5
+off the axes
+Rex, tricks: 3
+Snail
