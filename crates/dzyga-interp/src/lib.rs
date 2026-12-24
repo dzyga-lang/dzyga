@@ -2,6 +2,7 @@
 
 mod assert;
 mod branches;
+mod console;
 mod equal;
 mod hash;
 mod input;
@@ -17,5 +18,7 @@ mod table;
 mod test;
 mod value;
 
+pub use console::{Session, Streams};
+pub use input::Input;
 pub use run::{Env, Stop, run};
 pub use test::{TestEnv, run_test};

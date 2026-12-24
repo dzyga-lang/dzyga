@@ -4,6 +4,7 @@ mod assert;
 mod assert_raises;
 mod branches;
 mod classes;
+mod console;
 mod dbg;
 mod enums;
 mod nil;
@@ -29,6 +30,7 @@ use crate::{
     SpreadCall, Ty, UnaryOp, Var, VarId, Wanted, missing_argument, rest_by_name,
 };
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
+pub use console::{Added, Console, Opened};
 use enums::EnumInfo;
 use nil::Chain;
 pub use nil::split_bang;
@@ -81,6 +83,21 @@ fn lower_as(
     only_constants: bool,
 ) -> Lowered {
     let mut cx = Context::default();
+    let program = lower_in(&mut cx, files, main, project, only_constants);
+    Lowered {
+        program,
+        warnings: cx.warnings,
+    }
+}
+
+/// То же, но имена программы остаются в `cx`.
+fn lower_in(
+    cx: &mut Context,
+    files: &[&[Expr]],
+    main: Option<usize>,
+    project: Option<(&Sources, Option<&str>)>,
+    only_constants: bool,
+) -> Result<Program, Vec<Error>> {
     if let Some((sources, main_name)) = project {
         cx.files = sources.files().iter().map(|file| file.start).collect();
         if let Some(main_name) = main_name {
@@ -99,7 +116,7 @@ fn lower_as(
     let skipped = if main.is_none() { files } else { &[] };
     let body = main.map_or(&[][..], |main| files[main]);
     let others = std::mem::take(&mut cx.other_constants);
-    let mut main = Builder::new(&mut cx, Place::File, Owner::FILE, Program::MAIN, body);
+    let mut main = Builder::new(cx, Place::File, Owner::FILE, Program::MAIN, body);
     // Чтение константы без значения само вызывает её функцию.
     for constant in others {
         let read = InstrKind::Const(constant.id);
@@ -120,11 +137,29 @@ fn lower_as(
     let mut functions = vec![main.finish("<main>".into(), 0)];
     functions.extend(builtins());
     let mut tests = Vec::new();
+    lower_items(cx, items, &mut functions, &mut tests);
+    cx.check()?;
+    Ok(Program {
+        functions,
+        classes: cx.classes.iter().map(|class| class.describe()).collect(),
+        enums: cx.enums.iter().map(|info| info.about.clone()).collect(),
+        constants: cx.constants.clone(),
+        tests,
+    })
+}
+
+/// Дописывает функции всего, что собрал `collect`, а за ними тела блоков.
+fn lower_items(
+    cx: &mut Context,
+    items: Vec<Item>,
+    functions: &mut Vec<Function>,
+    tests: &mut Vec<crate::Test>,
+) {
     for item in items {
         match item {
             Item::Def(scope, def) => {
-                let owner = Owner::scope(&cx, scope);
-                lower_def(&mut cx, def, owner, &mut functions);
+                let owner = Owner::scope(cx, scope);
+                lower_def(cx, def, owner, functions);
             }
             // О неверном родителе уже сказали, а без него ошибкой стало бы каждое имя оттуда.
             Item::Class(id, _) if cx.classes[id].broken => {}
@@ -132,12 +167,11 @@ fn lower_as(
             // О командах этого файла уже сказали, а их переменные могут быть и в значении.
             Item::Const(Scope::FILE, _, _, value) if cx.has_commands(value.span) => {}
             Item::Enum(..) => {}
-            Item::Class(id, class) => lower_class(&mut cx, id, class, &mut functions),
+            Item::Class(id, class) => lower_class(cx, id, class, functions),
             Item::Const(scope, id, ty, value) => {
-                let owner = Owner::scope(&cx, scope);
+                let owner = Owner::scope(cx, scope);
                 let code = std::slice::from_ref(value);
-                let mut function =
-                    Builder::new(&mut cx, Place::Value, owner, functions.len(), code);
+                let mut function = Builder::new(cx, Place::Value, owner, functions.len(), code);
                 if let Some(span) = function.cx.constants[id].span {
                     let vars = function.cx.vars_around.remove(&span.start);
                     function.file_vars = vars.unwrap_or_default();
@@ -154,20 +188,11 @@ fn lower_as(
             }
             Item::Test(test, span) => {
                 let around = Around::default();
-                let functions = &mut functions;
-                lower_test(
-                    &mut cx,
-                    test,
-                    span,
-                    &around,
-                    Owner::FILE,
-                    functions,
-                    &mut tests,
-                );
+                lower_test(cx, test, span, &around, Owner::FILE, functions, tests);
             }
             Item::Group(group) => {
                 let around = Around::default();
-                lower_group(&mut cx, group, &around, &mut functions, &mut tests);
+                lower_group(cx, group, &around, functions, tests);
             }
         }
     }
@@ -175,24 +200,6 @@ fn lower_as(
     debug_assert!(!cx.errors.is_empty() || functions.len() == cx.first_block);
     let blocks = std::mem::take(&mut cx.blocks);
     functions.extend(blocks.into_iter().map(|b| b.expect("тело блока готово")));
-
-    cx.errors.sort_by_key(|error| error.span.start);
-    cx.warnings.sort_by_key(|warning| warning.span.start);
-    let program = if cx.errors.is_empty() {
-        Ok(Program {
-            functions,
-            classes: cx.classes.iter().map(|class| class.describe()).collect(),
-            enums: cx.enums.iter().map(|info| info.about.clone()).collect(),
-            constants: cx.constants,
-            tests,
-        })
-    } else {
-        Err(cx.errors)
-    };
-    Lowered {
-        program,
-        warnings: cx.warnings,
-    }
 }
 
 /// То, из чего получаются функции IR.
@@ -296,10 +303,16 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
 #[derive(Default)]
 struct Context {
     /// Тела с именами, первое это сам файл.
-    scopes: Vec<Scope>,
+    scopes: Vec<Rc<Scope>>,
     classes: Vec<Rc<ClassInfo>>,
     enums: Vec<Rc<EnumInfo>>,
     constants: Vec<Constant>,
+    /// Программу дописывает консоль: у любого класса потом может появиться наследник.
+    in_console: bool,
+    /// Где начинается текущий ввод консоли. Ноль, пока вводов не было.
+    input: usize,
+    /// Тексты классов из прошлых вводов по номерам, без тел: с ними сверяют наследников.
+    old_classes: Vec<Rc<Class>>,
     /// Начала файлов программы. Пусто, если он один.
     files: Vec<usize>,
     /// Собираем ли имена из файла, который запустили.
@@ -466,7 +479,7 @@ struct ParamInfo {
 impl Context {
     /// Собирает функции, классы и константы: ими можно пользоваться и выше их описания.
     fn collect<'a>(&mut self, files: &[&'a [Expr]], main: Option<usize>) -> Vec<Item<'a>> {
-        self.scopes.push(Scope::new(None, None, "".into()));
+        self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
         self.constants.push(Constant {
             name: ARGS.into(),
             span: None,
@@ -481,17 +494,42 @@ impl Context {
                 self.other_constants.append(&mut self.body_constants);
                 continue;
             }
-            for statement in *body {
-                let one = std::slice::from_ref(statement);
-                self.collect_body(Scope::FILE, one, &mut items, &mut next_id);
-                let constants = std::mem::take(&mut self.body_constants);
-                self.constants_at.insert(statement.span.start, constants);
-            }
+            self.collect_main(body, &mut items, &mut next_id);
         }
-        self.inherit(&items);
-        self.check_nested_structs(&items);
-        self.first_block = next_id;
+        self.finish_collect(&items, next_id);
         items
+    }
+
+    /// Имена файла, который запустили: константы в нём вычисляют на их месте.
+    fn collect_main<'a>(
+        &mut self,
+        body: &'a [Expr],
+        items: &mut Vec<Item<'a>>,
+        next_id: &mut FuncId,
+    ) {
+        for statement in body {
+            let one = std::slice::from_ref(statement);
+            self.collect_body(Scope::FILE, one, items, next_id);
+            let constants = std::mem::take(&mut self.body_constants);
+            self.constants_at.insert(statement.span.start, constants);
+        }
+    }
+
+    /// Когда известны все имена. `next_id` это номер первого тела блока.
+    fn finish_collect(&mut self, items: &[Item], next_id: FuncId) {
+        self.inherit(items);
+        self.check_nested_structs(items);
+        self.first_block = next_id;
+    }
+
+    /// Ошибки по порядку в файле, если они есть. Предупреждения тоже ставит по порядку.
+    fn check(&mut self) -> Result<(), Vec<Error>> {
+        self.warnings.sort_by_key(|warning| warning.span.start);
+        if self.errors.is_empty() {
+            return Ok(());
+        }
+        self.errors.sort_by_key(|error| error.span.start);
+        Err(std::mem::take(&mut self.errors))
     }
 
     /// Номер файла, в котором стоит это место.
@@ -591,10 +629,10 @@ impl Context {
                     if !seen.insert((*scope, def.name.as_str())) {
                         continue;
                     }
-                    let functions = &mut self.scopes[*scope].functions;
+                    let functions = &mut self.scope_mut(*scope).functions;
                     let mut signature = functions.remove(&def.name).expect("она уже собрана");
                     self.fill_signature(*scope, def, &mut signature);
-                    let functions = &mut self.scopes[*scope].functions;
+                    let functions = &mut self.scope_mut(*scope).functions;
                     functions.insert(def.name.clone(), signature);
                 }
                 Item::Class(id, class) => self.fill_class(*id, class),
@@ -793,6 +831,8 @@ struct Code {
     result: Hint,
     /// Имена, которые встречаются в лямбдах. Переменным с такими именами нужна ячейка.
     in_lambdas: Rc<HashSet<String>>,
+    /// Новые переменные ввода консоли: пустые ячейки для них уже есть.
+    given: HashMap<String, VarId>,
 }
 
 impl Code {
@@ -815,7 +855,16 @@ impl Code {
             raising_block: None,
             result: Hint::default(),
             in_lambdas,
+            given: HashMap::new(),
         }
+    }
+
+    /// Даёт имя ячейке, которая уже лежит в этой переменной.
+    fn see_cell(&mut self, name: &str, id: VarId, hint: Hint) {
+        let name = name.to_string();
+        let cell = true;
+        let kind = LocalKind::Var { id, cell, hint };
+        self.locals.push(Local { name, kind });
     }
 
     fn finish(
@@ -940,6 +989,14 @@ impl<'a> Builder<'a> {
 
     /// Новая переменная с этим значением.
     fn declare(&mut self, name: &str, hint: Hint, value: InstrKind, span: Span) {
+        if self.f.nested == 0
+            && let Some(cell) = self.f.given.remove(name)
+        {
+            let value = self.emit(value, span);
+            self.emit(InstrKind::Store { cell, value }, span);
+            self.f.see_cell(name, cell, hint);
+            return;
+        }
         if self.f.in_lambdas.contains(name) {
             let value = self.emit(value, span);
             let id = self.local_var(name, true, hint);
@@ -2097,8 +2154,13 @@ impl<'a> Builder<'a> {
     fn file_var(&self, name: &str) -> Option<String> {
         self.file_vars.iter().any(|var| var == name).then(|| {
             let constant = name.to_uppercase();
+            let place = if self.cx.in_console {
+                "консоли"
+            } else {
+                "`dzyga test`"
+            };
             format!(
-                "`{name}` это переменная, а в `dzyga test` команды файла не выполняются. \
+                "`{name}` это переменная, а в {place} команды файла не выполняются. \
                  Сделай её тоже константой: `{constant} = ...`"
             )
         })

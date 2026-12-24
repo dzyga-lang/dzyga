@@ -142,6 +142,16 @@ impl Value {
         Self::Cell(Rc::new(Cell(RefCell::new(value))))
     }
 
+    /// Ячейка переменной консоли, которой ещё ничего не присвоили. Внутри лежит то, чего
+    /// в обычной ячейке не бывает: другая ячейка.
+    pub fn empty_cell() -> Self {
+        Self::cell(Self::cell(Self::Nil))
+    }
+
+    pub fn is_empty_cell(&self) -> bool {
+        matches!(&*self.as_cell().0.borrow(), Self::Cell(_))
+    }
+
     /// Ячейка из переменной IR, где лежит именно она.
     pub fn as_cell(&self) -> &Cell {
         match self {

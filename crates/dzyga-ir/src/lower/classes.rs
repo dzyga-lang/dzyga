@@ -22,6 +22,7 @@ use crate::{
     InstrKind, Literal, VarId, Written,
 };
 pub use groups::{Around, count_functions, lower_group, lower_test};
+pub use inherit::no_text;
 
 /// Типы, которые есть в языке сами.
 pub const BUILTIN_TYPES: &[&str] = &[
@@ -118,6 +119,16 @@ impl ClassInfo {
 
     fn sees_method(&self, method: &MethodInfo) -> bool {
         !method.private || method.owner == self.id
+    }
+
+    /// Может ли наследник переопределить это имя: метод, геттер или сеттер.
+    fn is_open(&self, name: &str) -> bool {
+        if let Some(method) = self.method(name) {
+            return !method.private;
+        }
+        let field = name.strip_suffix('=').unwrap_or(name);
+        let field = self.field(field);
+        field.is_some_and(|field| self.fields[field].access != Access::Private)
     }
 
     /// `def self.` этого класса или предка, даже если он `private` у предка.
@@ -824,10 +835,16 @@ impl Builder<'_> {
         })
     }
 
-    /// Есть ли у наследников свой метод с этим именем.
+    /// Есть ли у наследников свой метод с этим именем. В консоли наследник может появиться и
+    /// потом, поэтому там это любое имя, которое он мог бы переопределить.
     fn is_overridden(&self, name: &str) -> bool {
-        let class = self.class.map(|id| &self.cx.classes[id]);
-        class.is_some_and(|class| class.overridden.contains(name))
+        let Some(class) = self.class.map(|id| &self.cx.classes[id]) else {
+            return false;
+        };
+        if !self.cx.in_console {
+            return class.overridden.contains(name);
+        }
+        class.kind == ClassKind::Class && !class.group && class.is_open(name)
     }
 
     /// Ошибка о `private` методе предка.

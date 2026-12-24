@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
@@ -66,16 +67,34 @@ pub struct Tree {
     /// Начало файла среди остальных.
     pub start: usize,
     pub body: Body,
+    /// Переменные, которые видны после последней строки, вместе с известными заранее.
+    pub locals: Vec<String>,
     /// Чтения закрытых переменных и вызовы `assert(...)`, для которых в самом файле нет функции или
     /// метода.
     gone_reads: Vec<GoneRead>,
 }
 
+/// Почему текст не разобрали.
+#[derive(Debug)]
+pub struct Broken {
+    pub errors: Vec<Error>,
+    /// Не хватило текста: с продолжением он может стать верным.
+    pub unfinished: bool,
+}
+
 /// Разбирает один файл проекта, который начинается с `base`.
 pub fn parse_one(source: &str, base: usize) -> Result<Tree, Vec<Error>> {
+    parse_part(source, base, &[]).map_err(|broken| broken.errors)
+}
+
+/// Разбирает часть программы, которую вводят по частям. `locals` это переменные из прошлых частей.
+pub fn parse_part(source: &str, base: usize, locals: &[String]) -> Result<Tree, Broken> {
     let lexed = lex_at(source, base);
     if !lexed.errors.is_empty() {
-        return Err(lexed.errors);
+        return Err(Broken {
+            errors: lexed.errors,
+            unfinished: lexed.unfinished,
+        });
     }
     let tokens = without_comments(&lexed.tokens);
     let mut parser = Parser {
@@ -85,7 +104,8 @@ pub fn parse_one(source: &str, base: usize) -> Result<Tree, Vec<Error>> {
         tokens,
         pos: 0,
         end: base + source.len(),
-        locals: Vec::new(),
+        ran_out: Cell::new(false),
+        locals: locals.to_vec(),
         gone: Vec::new(),
         gone_reads: Vec::new(),
         in_def: false,
@@ -104,19 +124,33 @@ pub fn parse_one(source: &str, base: usize) -> Result<Tree, Vec<Error>> {
         lets: Vec::new(),
         tests: HashSet::new(),
     };
-    parser.program().map_err(|error| vec![*error])
+    parser.program().map_err(|error| Broken {
+        // Ошибка в самом конце кода значит, что дальше ждали что-то ещё.
+        unfinished: parser.ran_out.get() || error.span.start == base + source.len(),
+        errors: vec![*error],
+    })
 }
 
 /// Проверяет чтения закрытых переменных и `assert(...)`: такое имя может быть функцией или методом
 /// из любого файла. От каждого файла не больше одной ошибки.
 pub fn check_together(trees: &[Tree]) -> Result<(), Vec<Error>> {
-    if trees.iter().all(|tree| tree.gone_reads.is_empty()) {
+    check_from(trees, 0)
+}
+
+/// То же, когда к проверенным деревьям добавили последнее.
+pub fn check_last(trees: &[Tree]) -> Result<(), Vec<Error>> {
+    check_from(trees, trees.len() - 1)
+}
+
+/// `first` это номер первого дерева, которое ещё не проверяли.
+fn check_from(trees: &[Tree], first: usize) -> Result<(), Vec<Error>> {
+    if trees[first..].iter().all(|tree| tree.gone_reads.is_empty()) {
         return Ok(());
     }
     let functions = functions_by_name(trees);
     let classes = classes_by_name(trees);
     let mut errors = Vec::new();
-    for (file, tree) in trees.iter().enumerate() {
+    for (file, tree) in trees.iter().enumerate().skip(first) {
         let is_known = |read: &&GoneRead| {
             let mut found = functions.get(&*read.name).into_iter().flatten();
             // Функции модулей из своего файла уже проверил парсер. Вторая часть модуля в том же
@@ -170,6 +204,8 @@ struct Parser<'a> {
     pos: usize,
     /// Где кончается код, который сейчас читаем: конец файла или `#{}`.
     end: usize,
+    /// Ошибка разбора в том, что кончился текст, хотя её место раньше.
+    ran_out: Cell<bool>,
     /// Переменные и параметры, видимые в этом месте.
     locals: Vec<String>,
     /// Переменные из уже закрытых тел и чем было это тело: `if` в кавычках или `блока`.
@@ -263,6 +299,7 @@ impl Parser<'_> {
         Ok(Tree {
             start: self.base,
             body,
+            locals: std::mem::take(&mut self.locals),
             gone_reads: std::mem::take(&mut self.gone_reads),
         })
     }
@@ -343,6 +380,7 @@ impl Parser<'_> {
             return Ok(());
         }
         if self.peek().is_none() {
+            self.note_end();
             let name = self.text(word);
             return fail(word, format!("не хватает `end` для `{name}`"));
         }
@@ -3251,7 +3289,10 @@ impl Parser<'_> {
                     _ => fail(question, NO_SECOND),
                 }
             }
-            _ => fail(question, NO_SECOND),
+            _ => {
+                self.note_end();
+                fail(question, NO_SECOND)
+            }
         }
     }
 
@@ -3696,6 +3737,7 @@ impl Parser<'_> {
         if !braces && !self.at_closing_bracket() {
             self.close(open)?;
         } else if !(braces && self.eat_op(Op::RBrace)) {
+            self.note_end();
             let (end, start) = if braces { ("}", "{") } else { ("end", "do") };
             return fail(open, format!("не хватает `{end}` для `{start}`"));
         }
@@ -4246,6 +4288,9 @@ impl Parser<'_> {
             _ => self.at_newline() && !self.is_closed(open),
         };
         if lost {
+            if next.is_none() {
+                self.note_code_end();
+            }
             return fail(self.tokens[open].span, "не хватает `}` для `{`");
         }
         Ok(())
@@ -4324,6 +4369,18 @@ impl Parser<'_> {
             pieces.push(StrPiece::Value(value));
         }
         Ok(pieces)
+    }
+
+    /// Запоминает для ошибки, что текст кончился, если это так.
+    fn note_end(&self) {
+        if self.peek().is_none() {
+            self.note_code_end();
+        }
+    }
+
+    /// То же, когда кода дальше точно нет. Конец `#{}` это не конец текста.
+    fn note_code_end(&self) {
+        self.ran_out.set(self.end == self.base + self.source.len());
     }
 
     // Токены

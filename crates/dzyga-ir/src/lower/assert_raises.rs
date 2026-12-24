@@ -19,7 +19,7 @@ impl Context {
         }
     }
 
-    fn has_own_check(&self, span: Span) -> bool {
+    pub fn has_own_check(&self, span: Span) -> bool {
         self.own_checks.contains(&self.file(span))
     }
 }

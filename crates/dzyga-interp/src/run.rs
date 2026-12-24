@@ -278,7 +278,8 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
         &mut constants,
         &mut input,
         &mut output,
-    );
+    )
+    .map(|_| ());
     let flushed = output.out.flush();
     // О `panic` и ошибке сказать важнее, а `exit 0` не должен скрыть, что вывод пропал.
     if matches!(result, Ok(()) | Err(Stop::Exit { .. })) {
@@ -295,7 +296,7 @@ pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> 
     constants
 }
 
-/// Выполняет функцию с этими аргументами и всё, что она вызовет.
+/// Выполняет функцию с этими аргументами и всё, что она вызовет. Даёт её результат.
 pub fn execute(
     program: &Program,
     func: FuncId,
@@ -303,7 +304,7 @@ pub fn execute(
     constants: &mut [Option<Value>],
     input: &mut Input,
     output: &mut Output,
-) -> Result<(), Stop> {
+) -> Result<Value, Stop> {
     // Свой стек вместо стека Rust: глубокая рекурсия не роняет процесс.
     let mut frames = vec![Frame::new(program, func, args, 0)];
     loop {
@@ -348,7 +349,7 @@ pub fn execute(
                     let pending = frame.pending.take();
                     frames.pop();
                     let Some(caller) = frames.last_mut() else {
-                        return Ok(());
+                        return Ok(value);
                     };
                     if let Some(pending) = pending {
                         pending.store(value);

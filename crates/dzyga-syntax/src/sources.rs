@@ -26,14 +26,19 @@ impl Sources {
 
     /// Ставит файл после остальных.
     pub fn add(&mut self, name: impl Into<String>, text: impl Into<String>) {
-        // Лишний байт отделяет конец одного файла от начала следующего.
-        let start = self.files.last();
-        let start = start.map_or(0, |last| last.start + last.text.len() + 1);
+        let start = self.next_start();
         self.files.push(SourceFile {
             name: name.into(),
             text: text.into(),
             start,
         });
+    }
+
+    /// Где начнётся следующий файл.
+    pub fn next_start(&self) -> usize {
+        // Лишний байт отделяет конец одного файла от начала следующего.
+        let last = self.files.last();
+        last.map_or(0, |last| last.start + last.text.len() + 1)
     }
 
     pub fn files(&self) -> &[SourceFile] {

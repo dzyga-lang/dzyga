@@ -10,7 +10,9 @@ mod token;
 
 pub use error::Error;
 pub use lexer::{Lexed, lex, lex_at};
-pub use parser::{Tree, check_together, parse, parse_at, parse_one};
+pub use parser::{
+    Broken, Tree, check_last, check_together, parse, parse_at, parse_one, parse_part,
+};
 pub use sources::{SourceFile, Sources};
 pub use spinfile::parse_spinfile;
 pub use token::{Keyword, Op, Span, StrPart, Token, TokenKind};

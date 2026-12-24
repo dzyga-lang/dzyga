@@ -43,7 +43,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         let args = args.to_vec();
         let result = execute(program, func, args, &mut constants, &mut input, &mut output);
         match result {
-            Ok(()) => Ok(true),
+            Ok(_) => Ok(true),
             Err(stop) => {
                 (env.failed)(failure(stop)?)?;
                 Ok(false)

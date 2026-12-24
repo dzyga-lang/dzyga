@@ -6,6 +6,8 @@ const MAX_NESTING: usize = 64;
 pub struct Lexed {
     pub tokens: Vec<Token>,
     pub errors: Vec<Error>,
+    /// Все ошибки только о том, что кончился текст: не закрыта `"""` или вставка в ней.
+    pub unfinished: bool,
 }
 
 /// Разбивает программу на токены. После ошибки идёт дальше, чтобы показать все сразу.
@@ -21,10 +23,12 @@ pub fn lex_at(source: &str, base: usize) -> Lexed {
         pos: 0,
         nesting: 0,
         errors: Vec::new(),
+        ran_out: 0,
     };
     let (tokens, _) = lexer.tokens(Until::Eof);
     Lexed {
         tokens,
+        unfinished: lexer.ran_out > 0 && lexer.ran_out == lexer.errors.len(),
         errors: lexer.errors,
     }
 }
@@ -48,6 +52,8 @@ struct Lexer<'a> {
     pos: usize,
     nesting: usize,
     errors: Vec<Error>,
+    /// Сколько из этих ошибок исправит продолжение текста.
+    ran_out: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -316,6 +322,7 @@ impl<'a> Lexer<'a> {
             }
             let newline = self.newline_len();
             if self.peek().is_none() || (newline > 0 && !triple) {
+                self.ran_out += usize::from(triple);
                 self.errors.push(Error {
                     span: self.span(open, open + quote.len()),
                     message: format!("строка не закрыта, нужна `{quote}`"),
@@ -355,6 +362,7 @@ impl<'a> Lexer<'a> {
         if closed {
             self.pos += "}".len();
         } else {
+            self.ran_out += usize::from(!single_line);
             self.errors.push(Error {
                 span: self.span(start, start + "#{".len()),
                 message: "вставка не закрыта, нужна `}`".to_string(),

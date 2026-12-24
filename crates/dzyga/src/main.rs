@@ -1,3 +1,4 @@
+mod console;
 mod project;
 mod test;
 mod watch;
@@ -10,7 +11,7 @@ use std::thread;
 
 use dzyga_interp::{Env, Stop};
 use dzyga_ir::{Lowered, Program, lower_files};
-use dzyga_syntax::Tree;
+use dzyga_syntax::{Error, Tree};
 use project::Project;
 
 const HELP: &str = "\
@@ -18,11 +19,14 @@ Dzyga, язык программирования
 
 Использование: dzyga run [--watch] ФАЙЛ.dzg [АРГУМЕНТЫ]
                dzyga test [ФАЙЛ.dzg]
+               dzyga console
                dzyga [ОПЦИЯ]
 
   run ФАЙЛ.dzg     запустить программу, аргументы после файла она получит в ARGS
       --watch      запускать программу заново после каждой правки, пишется до имени файла
   test [ФАЙЛ.dzg]  выполнить тесты из файла, а без него тесты всего проекта
+  console          вводить код по строкам и сразу видеть ответ. Имена проекта видны, выйти:
+                   exit, Ctrl+D или Ctrl+C
 
   -V, --version    показать версию
   -h, --help       показать эту справку
@@ -73,6 +77,15 @@ fn main() -> ExitCode {
             let problem = match option {
                 Some(option) => format!("не понимаю `{option}`"),
                 None => format!("`dzyga test` берёт один файл, а `{}` лишний", rest[1]),
+            };
+            return wrong_usage(&problem);
+        }
+        ["console"] => return in_thread(console::console),
+        ["console", extra, ..] => {
+            let problem = if extra.starts_with('-') {
+                format!("не понимаю `{extra}`")
+            } else {
+                format!("`dzyga console` запускают без аргументов, а `{extra}` лишний")
             };
             return wrong_usage(&problem);
         }
@@ -154,13 +167,18 @@ fn compile(
     let trees = project.parse().map_err(print)?;
     let lowered = lower(&trees);
     if show != Show::IfBroken || lowered.program.is_err() {
-        let warnings = lowered.warnings.into_iter().map(|mut warning| {
-            warning.message = format!("предупреждение: {}", warning.message);
-            warning
-        });
-        print(warnings.collect());
+        print(as_warnings(lowered.warnings));
     }
     lowered.program.map_err(print)
+}
+
+/// Предупреждения в том виде, в каком их показывают.
+fn as_warnings(warnings: Vec<Error>) -> Vec<Error> {
+    let warnings = warnings.into_iter().map(|mut warning| {
+        warning.message = format!("предупреждение: {}", warning.message);
+        warning
+    });
+    warnings.collect()
 }
 
 /// Читает и проверяет программу. О проблеме сообщает сам.

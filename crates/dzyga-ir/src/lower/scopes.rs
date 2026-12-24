@@ -21,6 +21,7 @@ const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set", "Range", "Error"];
 pub const ARGS: &str = "ARGS";
 
 /// Тело с именами: файл, модуль, класс, структура или `error`.
+#[derive(Clone)]
 pub struct Scope {
     /// Тело вокруг, у файла его нет.
     pub outer: Option<ScopeId>,
@@ -95,6 +96,16 @@ impl Scope {
 }
 
 impl Context {
+    pub fn scope_mut(&mut self, scope: ScopeId) -> &mut Scope {
+        // Копия нужна, только если это тело есть и в состоянии консоли до этого ввода.
+        Rc::make_mut(&mut self.scopes[scope])
+    }
+
+    /// Объявлено ли это до текущего ввода консоли: такое имя можно объявить заново.
+    fn is_old(&self, span: Span) -> bool {
+        span.start < self.input
+    }
+
     // Объявление
 
     /// Собирает всё из этого тела и тел внутри него. Номера функций раздаёт в порядке `items`.
@@ -117,14 +128,16 @@ impl Context {
                         self.error(statement.span, message);
                     }
                     let known = self.scopes[scope].function_places.get(&def.name);
-                    if let Some(known) = known.copied() {
+                    let known = known.copied().filter(|known| !self.is_old(*known));
+                    if let Some(known) = known {
                         let message = format!("функция `{}` уже есть", def.name);
                         self.repeated(statement.span, message, known);
                     } else {
-                        let places = &mut self.scopes[scope].function_places;
-                        places.insert(def.name.clone(), statement.span);
-                        let functions = &mut self.scopes[scope].functions;
-                        functions.insert(def.name.clone(), Rc::new(signature));
+                        let scope = self.scope_mut(scope);
+                        let place = statement.span;
+                        scope.function_places.insert(def.name.clone(), place);
+                        let signature = Rc::new(signature);
+                        scope.functions.insert(def.name.clone(), signature);
                     }
                 }
                 ExprKind::Class(class) => self.collect_nested(scope, class, items, next_id),
@@ -192,8 +205,8 @@ impl Context {
         for method in &class.methods {
             self.note_own_check(&method.def.name, class.name_span);
         }
-        self.scopes
-            .push(Scope::new(Some(outer), Some(id), name.clone()));
+        let inner = Scope::new(Some(outer), Some(id), name.clone());
+        self.scopes.push(Rc::new(inner));
         self.collect_class(class, name, scope, next_id);
         self.declare(outer, &class.name, Named::Class(id), class.name_span);
         self.collect_body(scope, &class.items, items, next_id);
@@ -215,14 +228,21 @@ impl Context {
         if let Some(Named::Module(known)) = self.scopes[outer].own(&module.name) {
             let mut parts = self.scopes[known].parts.iter();
             if !parts.any(|part| self.same_file(*part, module.name_span)) {
-                self.scopes[known].parts.push(module.name_span);
+                self.scope_mut(known).parts.push(module.name_span);
+                // В этом вводе имя уже занято, хотя модуль и прежний.
+                if self.input > 0 {
+                    let place = (Named::Module(known), module.name_span);
+                    let names = &mut self.scope_mut(outer).names;
+                    names.insert(module.name.clone(), place);
+                }
                 return known;
             }
         }
         let scope = self.scopes.len();
         let name = self.scopes[outer].full_name(&module.name).into();
-        self.scopes.push(Scope::new(Some(outer), None, name));
-        self.scopes[scope].parts.push(module.name_span);
+        let mut inner = Scope::new(Some(outer), None, name);
+        inner.parts.push(module.name_span);
+        self.scopes.push(Rc::new(inner));
         self.declare(outer, &module.name, Named::Module(scope), module.name_span);
         scope
     }
@@ -245,8 +265,9 @@ impl Context {
 
     /// Первое объявление имени остаётся, о втором говорим ошибкой.
     fn declare(&mut self, scope: ScopeId, name: &str, new: Named, span: Span) {
-        let Some((known, known_span)) = self.scopes[scope].names.get(name).copied() else {
-            let names = &mut self.scopes[scope].names;
+        let known = self.scopes[scope].names.get(name).copied();
+        let Some((known, known_span)) = known.filter(|(_, span)| !self.is_old(*span)) else {
+            let names = &mut self.scope_mut(scope).names;
             names.insert(name.to_string(), (new, span));
             return;
         };

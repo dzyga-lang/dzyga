@@ -4,7 +4,9 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Class, Def, Field, Method, Param, Type, TypeKind};
+use dzyga_syntax::ast::{
+    Arg, BlockArg, Class, ClassKind, Def, Field, Method, Param, Type, TypeKind,
+};
 
 use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
 use crate::lower::scopes::{Missing, ScopeId};
@@ -21,8 +23,10 @@ impl Context {
                 None
             }
         });
-        let classes: Vec<&Class> = classes.collect();
-        let found = self.find_parents(&classes);
+        let old = self.old_classes.clone();
+        let first_new = old.len();
+        let classes: Vec<&Class> = old.iter().map(Rc::as_ref).chain(classes).collect();
+        let found = self.find_parents(&classes, first_new);
         let mut broken: Vec<bool> = found.iter().map(Result::is_err).collect();
         let mut parents: Vec<Option<ClassId>> =
             found.into_iter().map(|p| p.unwrap_or_default()).collect();
@@ -30,6 +34,7 @@ impl Context {
         // Классы в таком порядке, что родитель раньше наследника.
         let mut order = Vec::new();
         let mut ready = vec![false; classes.len()];
+        ready[..first_new].fill(true);
         let mut around = vec![false; classes.len()];
         for first in 0..classes.len() {
             // От наследника к предкам, пока не дойдём до готового.
@@ -54,7 +59,7 @@ impl Context {
             }
         }
         // Типы в сигнатурах ищем и у предков других классов, поэтому сначала родители у всех.
-        for id in 0..classes.len() {
+        for id in first_new..classes.len() {
             let class = self.class_mut(id);
             class.broken = broken[id];
             class.parent = parents[id].filter(|_| !broken[id]);
@@ -62,6 +67,11 @@ impl Context {
         self.fill_hints(items);
         for id in order.into_iter().filter(|id| !broken[*id]) {
             self.add_inherited(id, parents[id], &classes);
+        }
+        if self.in_console {
+            let new = classes[first_new..].iter();
+            self.old_classes
+                .extend(new.map(|class| Rc::new(without_bodies(class))));
         }
     }
 
@@ -73,15 +83,23 @@ impl Context {
     }
 
     /// Находит родителя каждого класса. `Err`, если родитель неверный: ошибка уже записана.
-    /// Для `Admin::Item` сначала может понадобиться родитель `Admin`.
-    fn find_parents(&mut self, classes: &[&Class]) -> Vec<Result<Option<ClassId>, ()>> {
+    /// Для `Admin::Item` сначала может понадобиться родитель `Admin`. У классов до `first_new`
+    /// он уже известен.
+    fn find_parents(
+        &mut self,
+        classes: &[&Class],
+        first_new: usize,
+    ) -> Vec<Result<Option<ClassId>, ()>> {
         #[derive(Clone, Copy)]
         enum State {
             New,
             Searching,
             Done(Result<Option<ClassId>, ()>),
         }
-        let mut states = vec![State::New; classes.len()];
+        let old = self.classes[..first_new].iter();
+        let old = old.map(|class| State::Done(Ok(class.parent)));
+        let mut states: Vec<State> = old.collect();
+        states.resize(classes.len(), State::New);
         for first in 0..classes.len() {
             if !matches!(states[first], State::New) {
                 continue;
@@ -211,6 +229,10 @@ impl Context {
         }
         *self.class_mut(id) = info;
         drop(parent);
+        // В консоли каждый такой вызов и так выбирают при запуске, см. `is_overridden`.
+        if self.in_console {
+            return;
+        }
         for name in names {
             self.mark_overridden(parent_id, &name);
         }
@@ -790,5 +812,39 @@ impl Builder<'_> {
         }
         let discard = ty.is_some_and(|ty| ty.nil);
         Some(BlockSource::Own { level, discard })
+    }
+}
+
+/// Поля и сигнатуры методов: больше о классе из прошлого ввода знать не нужно.
+fn without_bodies(class: &Class) -> Class {
+    let methods = class.methods.iter().map(|method| Method {
+        def: Def {
+            name: method.def.name.clone(),
+            params: method.def.params.clone(),
+            result: method.def.result.clone(),
+            raises: method.def.raises.clone(),
+            forall: method.def.forall.clone(),
+            body: Vec::new(),
+        },
+        ..*method
+    });
+    Class {
+        methods: methods.collect(),
+        fields: class.fields.clone(),
+        ..no_text(class.kind)
+    }
+}
+
+/// Класс без текста: у группы тестов наследников не бывает.
+pub fn no_text(kind: ClassKind) -> Class {
+    Class {
+        kind,
+        name: String::new(),
+        name_span: Span { start: 0, end: 0 },
+        parent: None,
+        fields: Vec::new(),
+        methods: Vec::new(),
+        items: Vec::new(),
+        privates: Vec::new(),
     }
 }
