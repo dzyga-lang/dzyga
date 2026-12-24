@@ -1,6 +1,7 @@
 name: Релиз
 
-# Тег v0.1.0 собирает архивы, выкладывает релиз и обновляет формулу Homebrew.
+# Тег v0.1.0 собирает архивы и выкладывает релиз.
+# Формулу Homebrew по нему обновляет dzyga-lang/homebrew-tap.
 # Запуск вручную только собирает архивы, наружу ничего не уходит.
 on:
   push:
@@ -70,25 +71,9 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Собрать формулу
-        run: release/formula.sh "$VERSION" dist > dzyga.rb
+      - name: Проверить, что формула соберётся
+        run: release/formula.sh "$VERSION" dist
       - name: Выложить релиз
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Dzyga $VERSION" --generate-notes
-      - uses: actions/checkout@v7
-        with:
-          repository: dzyga-lang/homebrew-tap
-          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
-          path: tap
-      - name: Обновить формулу
-        run: |
-          mkdir -p tap/Formula
-          cp dzyga.rb tap/Formula/dzyga.rb
-          cd tap
-          git add Formula/dzyga.rb
-          git diff --cached --quiet && exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Обновить dzyga до $VERSION"
-          git push

@@ -88,7 +88,13 @@ dzyga 2> twice(4)
 
 ## Новая версия
 
-Поднять `version` в `Cargo.toml`, выполнить `cargo check`, чтобы обновился `Cargo.lock`, и отправить тег `v` с тем же номером. Остальное делает `.github/workflows/release.yml`.
+Поднять `version` в `Cargo.toml`, выполнить `cargo check`, чтобы обновился `Cargo.lock`, и отправить тег `v` с тем же номером. Архивы и релиз сделает `.github/workflows/release.yml`.
+
+Формулу Homebrew раз в день обновляет [homebrew-tap](https://github.com/dzyga-lang/homebrew-tap). Обновить сразу после релиза:
+
+```bash
+gh workflow run update.yml -R dzyga-lang/homebrew-tap
+```
 
 ## Лицензия
 
