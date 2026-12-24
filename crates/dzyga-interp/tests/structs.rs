@@ -630,3 +630,116 @@ puts \"end\"",
         "end\n",
     );
 }
+
+// A field is replaced while the value for it is being computed
+
+const LINE: &str = "struct Point
+  x : Int
+  def move(dx : Int)
+    x += dx
+  end
+end
+struct Line
+  from : Point
+  to : Point = Point.new(x: 1)
+  def reset : Int
+    from = Point.new(x: 0)
+    7
+  end
+  def push : Int
+    from.move(reset)
+    from.x
+  end
+end
+struct Shape
+  line : Line
+  def reset : Int
+    line = Line.new(from: Point.new(x: 0))
+    7
+  end
+end
+class Box
+  writable line : Line
+  def reset : Int
+    line = Line.new(from: Point.new(x: 0))
+    7
+  end
+end
+line = Line.new(from: Point.new(x: 1))
+";
+
+#[track_caller]
+fn check_line(code: &str, expected: &str) {
+    check(&format!("{LINE}{code}"), expected);
+}
+
+#[test]
+fn write_goes_to_the_new_struct() {
+    check_line("line.from.x = line.reset\nputs line.from.x", "7\n");
+    check_line("line.from.x += line.reset\nputs line.from.x", "8\n");
+    let shape = "shape = Shape.new(line: line)\nshape.line.from.x = shape.reset\n";
+    check_line(
+        &format!("{shape}puts shape.line.from.x, line.from.x"),
+        "7\n1\n",
+    );
+    let object = "box = Box.new(line: line)\nbox.line.from.x = box.reset\n";
+    check_line(
+        &format!("{object}puts box.line.from.x, line.from.x"),
+        "7\n1\n",
+    );
+    let array = "lines = [line, line]\nlines[0].from.x = lines[0].reset\n";
+    check_line(
+        &format!("{array}puts lines[0].from.x, lines[1].from.x, line.from.x"),
+        "7\n1\n1\n",
+    );
+    let hash = "lines = {1 => line}\nlines[1].from.x = lines[1].reset\n";
+    check_line(
+        &format!("{hash}puts lines[1].from.x, line.from.x"),
+        "7\n1\n",
+    );
+    let lambda = "reset = ->() { line.reset }\nline.from.x = reset.call\nputs line.from.x";
+    check_line(lambda, "7\n");
+}
+
+#[test]
+fn method_changes_the_new_struct() {
+    check_line("line.from.move(line.reset)\nputs line.from.x", "7\n");
+    check_line("puts line.push, line.from.x", "7\n7\n");
+}
+
+#[test]
+fn copies_do_not_change_when_the_field_is_replaced() {
+    check_line(
+        "old = line.from\nline.reset\nline.from.x = 5\nputs old.x, line.from.x",
+        "1\n5\n",
+    );
+    // The new value is a copy too.
+    check_line(
+        "new = Point.new(x: 3)\nline.from = new\nline.from.x = 5\nputs new.x, line.from.x",
+        "3\n5\n",
+    );
+    check_line(
+        "line.to = line.from\nline.from.x = 5\nputs line.to.x, line.from.x",
+        "1\n5\n",
+    );
+    check_line("line.from = line.from\nputs line.from.x", "1\n");
+    check_line(
+        "saved = [line.from, line.from]\nline.reset\nputs saved[0].x, saved[1].x",
+        "1\n1\n",
+    );
+    check_line(
+        "old = line.from\nread = ->() { old.x }\nline.from.x = line.reset\nputs read.call",
+        "1\n",
+    );
+    check_line("puts \"#{line.from.x} #{line.reset}\"", "1 7\n");
+    check_line(
+        "def show(a : Point, n : Int, b : Point)\n  puts a.x, n, b.x\nend\n\
+         show(line.from, line.reset, line.from)",
+        "1\n7\n0\n",
+    );
+    check_line(
+        "points = []\nfor n in 1..3\n  line.from = Point.new(x: n)\n  points << line.from\nend\n\
+         points.each { |p| puts p.x }",
+        "1\n2\n3\n",
+    );
+}

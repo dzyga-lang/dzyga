@@ -4,7 +4,7 @@
 use dzyga_syntax::Error;
 use dzyga_syntax::ast::{Type, TypeKind};
 
-use crate::{BinaryOp, FuncId, InstrKind, Ty, UnaryOp, Var, VarId};
+use crate::{BinaryOp, ConstId, FuncId, InstrKind, Ty, UnaryOp, Var, VarId};
 
 /// A type error, or a type that the program needs and the compiler does not know yet. `run` does
 /// not show them: until types are checked everywhere, only compiled programs need them.
@@ -83,7 +83,12 @@ pub fn advice(want: Ty, got: Ty) -> &'static str {
 }
 
 /// The type of the result. `Err` is the text of a type error.
-pub fn result(kind: &InstrKind, vars: &[Var], call: impl Fn(FuncId) -> Ty) -> Result<Ty, String> {
+pub fn result(
+    kind: &InstrKind,
+    vars: &[Var],
+    call: impl Fn(FuncId) -> Ty,
+    constant: impl Fn(ConstId) -> Ty,
+) -> Result<Ty, String> {
     let ty = |id: &VarId| vars[*id].ty;
     Ok(match kind {
         InstrKind::Nil | InstrKind::Puts(_) => Ty::Nil,
@@ -92,8 +97,9 @@ pub fn result(kind: &InstrKind, vars: &[Var], call: impl Fn(FuncId) -> Ty) -> Re
         InstrKind::Float(_) => Ty::Float,
         InstrKind::Str(_) | InstrKind::Text(_) | InstrKind::Concat(_) => Ty::Text,
         InstrKind::Panic(_) => Ty::Never,
-        InstrKind::Copy(from) | InstrKind::Move(from) => ty(from),
-        InstrKind::Place(read) => result(read, vars, call)?,
+        InstrKind::Copy(from) | InstrKind::Move(from) | InstrKind::SetConst(_, from) => ty(from),
+        InstrKind::Const(id) => constant(*id),
+        InstrKind::Place(read) => result(read, vars, call, constant)?,
         InstrKind::Unary(op, value) => unary(*op, ty(value))?,
         InstrKind::Binary {
             op, left, right, ..

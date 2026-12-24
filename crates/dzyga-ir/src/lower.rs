@@ -180,22 +180,12 @@ fn lower_items(
             Item::Enum(..) => {}
             Item::Class(id, class) => lower_class(cx, id, class, functions),
             Item::Const(scope, id, ty, value) => {
-                let owner = Owner::scope(cx, scope);
-                let code = std::slice::from_ref(value);
-                let mut function = Builder::new(cx, Place::Value, owner, functions.len(), code);
-                if let Some(span) = function.cx.constants[id].span {
-                    let vars = function.cx.vars_around.remove(&span.start);
-                    function.file_vars = vars.unwrap_or_default();
-                }
-                let hint = function.hint(ty);
-                let value = function.value_as(value, &hint);
-                let constant = &function.cx.constants[id];
-                let name = constant.name.clone();
-                if let (Some(_), Some(span)) = (constant.func, constant.span) {
-                    function.emit(InstrKind::SetConst(id, value), span);
-                }
-                function.end(End::Return(value));
-                functions.push(function.finish(name, 0));
+                let ready = cx.ready_constants.remove(&id);
+                let func = functions.len();
+                functions.push(ready.unwrap_or_else(|| {
+                    let owner = Owner::scope(cx, scope);
+                    lower_constant(cx, owner, func, id, ty, value)
+                }));
             }
             Item::Test(test, span) => {
                 let around = Around::default();
@@ -215,6 +205,49 @@ fn lower_items(
             .into_iter()
             .map(|b| b.expect("the block body is ready")),
     );
+}
+
+/// The function that computes a constant.
+fn lower_constant(
+    cx: &mut Context,
+    owner: Owner,
+    func: FuncId,
+    id: ConstId,
+    ty: Option<&Type>,
+    value: &Expr,
+) -> Function {
+    let code = std::slice::from_ref(value);
+    let mut function = Builder::new(cx, Place::Value, owner, func, code);
+    if let Some(span) = function.cx.constants[id].span {
+        let vars = function.cx.vars_around.remove(&span.start);
+        function.file_vars = vars.unwrap_or_default();
+    }
+    let hint = function.hint(ty);
+    let place = value.span;
+    let value = function.value_as(value, &hint);
+    let constant = &function.cx.constants[id];
+    let name = constant.name.clone();
+    if let (Some(_), Some(span)) = (constant.func, constant.span) {
+        function.emit(InstrKind::SetConst(id, value), span);
+    } else {
+        function.constant_type(id, ty, value, place);
+    }
+    let ty = function.cx.constants[id].ty;
+    function.end(End::Return(value));
+    let mut function = function.finish(name, 0);
+    function.result = ty;
+    cx.results.insert(func, ty);
+    function
+}
+
+/// The written type and the value of the constant whose assignment stands in this place.
+fn assignment(body: &[Expr], place: Span) -> Option<(Option<&Type>, &Expr)> {
+    body.iter().find_map(|expr| match &expr.kind {
+        ExprKind::Assign { ty, value, .. } if expr.span == place => Some((ty.as_ref(), &**value)),
+        ExprKind::Module(module) => assignment(&module.body, place),
+        ExprKind::Class(class) => assignment(&class.items, place),
+        _ => None,
+    })
 }
 
 /// What IR functions are made from.
@@ -361,6 +394,8 @@ struct Context {
     body_constants: Vec<BodyConst>,
     /// Where a `module` or a `class` starts in the file and which constants it has.
     constants_at: HashMap<usize, Vec<BodyConst>>,
+    /// Functions of these constants: the commands below need their types.
+    ready_constants: HashMap<ConstId, Function>,
     /// Where a constant of the file starts that is computed for the project tests, and which
     /// variables of this file stand above it.
     vars_around: HashMap<usize, Vec<String>>,
@@ -517,6 +552,7 @@ impl Context {
             name: ARGS.into(),
             span: None,
             func: None,
+            ty: Ty::Dynamic,
         });
         let mut items = Vec::new();
         let mut next_id = Program::FIRST_OWN;
@@ -1188,6 +1224,7 @@ impl<'a> Builder<'a> {
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
                 for constant in constants.unwrap_or_default() {
+                    self.prepare_constant(&constant, expr);
                     let call = InstrKind::Call {
                         func: constant.func,
                         args: Vec::new(),
@@ -1210,6 +1247,19 @@ impl<'a> Builder<'a> {
                 self.value(expr);
             }
         }
+    }
+
+    /// Lowers the value of a constant from the body of this module or class.
+    fn prepare_constant(&mut self, constant: &BodyConst, around: &Expr) {
+        // The wrong parent has been reported.
+        if self.cx.in_broken(constant.scope) {
+            return;
+        }
+        let (ty, value) = assignment(std::slice::from_ref(around), constant.span)
+            .expect("the constant was collected from this body");
+        let owner = Owner::scope(self.cx, constant.scope);
+        let function = lower_constant(self.cx, owner, constant.func, constant.id, ty, value);
+        self.cx.ready_constants.insert(constant.id, function);
     }
 
     /// A command of a file when tests are run: constants are computed, the rest is skipped.
@@ -1554,6 +1604,7 @@ impl<'a> Builder<'a> {
             ExprKind::Local(name) | ExprKind::Name(name) => name,
             ExprKind::Const(name) => {
                 let hint = self.hint(ty);
+                let place = value.span;
                 let value = self.value_as(value, &hint);
                 let in_file = matches!(self.place, Place::File);
                 if !in_file || self.f.nested > 0 || !self.outer.is_empty() {
@@ -1570,6 +1621,7 @@ impl<'a> Builder<'a> {
                 let Some(Named::Const(id)) = self.cx.scopes[Scope::FILE].own(name) else {
                     return value;
                 };
+                self.constant_type(id, ty, value, place);
                 return self.emit(InstrKind::SetConst(id, value), span);
             }
             ExprKind::Index {

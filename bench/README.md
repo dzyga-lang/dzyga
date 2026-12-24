@@ -18,8 +18,8 @@ The script checks answers, runs the programs in turn 12 times and takes the smal
 
 | Program | Dzyga, s | Rust, s | Rust with checks, s | To Rust | To Rust with checks |
 |---|---|---|---|---|---|
-| `fib` | 0.152 | 0.121 | 0.152 | 1.25 | 1.00 |
-| `collatz` | 0.187 | 0.133 | 0.183 | 1.40 | 1.02 |
-| `mandelbrot` | 0.293 | 0.262 | 0.258 | 1.12 | 1.14 |
+| `fib` | 0.152 | 0.119 | 0.151 | 1.27 | 1.01 |
+| `collatz` | 0.186 | 0.134 | 0.183 | 1.39 | 1.02 |
+| `mandelbrot` | 0.284 | 0.261 | 0.259 | 1.09 | 1.10 |
 
-"Rust with checks" is `-C overflow-checks=on`: like Dzyga, it stops when an `Int` overflows, and plain `rustc -O` does not. That check is almost the whole difference in `fib` and `collatz`. In `mandelbrot` it is the check that a `Float` did not become infinite.
+"Rust with checks" is `-C overflow-checks=on`: like Dzyga, it stops when an `Int` overflows, and plain `rustc -O` does not. That check is almost the whole difference in `fib` and `collatz`. In `mandelbrot` it is the check that a `Float` did not become infinite: one for several operations in a row.

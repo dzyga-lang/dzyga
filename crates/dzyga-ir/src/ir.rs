@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use dzyga_syntax::Span;
 pub use dzyga_syntax::ast::ClassKind;
+use dzyga_syntax::{Sources, Span};
 
 /// Number of a variable inside a function.
 pub type VarId = usize;
@@ -39,6 +39,18 @@ pub struct Constant {
     /// Set for a constant from a file that was not run: the function that gives it a value.
     /// The first read calls it.
     pub func: Option<FuncId>,
+    /// The written type or the type of the value. `Never` if the commands never give it a value.
+    pub ty: Ty,
+}
+
+impl Constant {
+    /// The file and the line where it gets a value, if `read` is in another file.
+    pub fn other_place<'a>(&self, sources: &'a Sources, read: Span) -> Option<(&'a str, usize)> {
+        let start = self.span?.start;
+        let file = sources.file(start);
+        let (line, _) = sources.line_col(start);
+        (file.start != sources.file(read.start).start).then_some((&file.name, line))
+    }
 }
 
 /// One test: what to run for it and in what order.

@@ -1,6 +1,6 @@
 //! Finds functions the program can reach and everything in them that we cannot compile yet.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use dzyga_ir::{
     ConstId, End, FuncId, Function, InstrKind, Program, SpreadCall, Ty, TypeError, VarId,
@@ -39,6 +39,47 @@ pub fn check(program: &Program, type_errors: &[TypeError]) -> Result<Vec<FuncId>
     errors.sort_by_key(|error| (error.span.start, error.span.end));
     errors.dedup();
     Err(errors)
+}
+
+/// Reads that can happen before the constant gets a value: which function reads which constant.
+/// Commands go from top to bottom, and constants are not created in loops, so it is enough to know
+/// the first command that leads to the function.
+pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
+    let calls = |id: FuncId| {
+        let blocks = program.functions[id].blocks.iter();
+        let instrs = blocks.flat_map(|block| &block.instrs);
+        instrs.filter_map(|instr| match instr.kind {
+            InstrKind::Call { func, .. } => Some((instr.span.start, func)),
+            _ => None,
+        })
+    };
+    let mut commands: Vec<_> = calls(Program::MAIN).collect();
+    commands.sort_unstable();
+    let mut seen = HashSet::new();
+    let mut found = HashSet::new();
+    for (start, func) in commands {
+        let mut queue = vec![func];
+        while let Some(id) = queue.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            queue.extend(calls(id).map(|(_, func)| func));
+            let instrs = program.functions[id].blocks.iter();
+            for instr in instrs.flat_map(|block| &block.instrs) {
+                let kind = match &instr.kind {
+                    InstrKind::Place(read) => read,
+                    kind => kind,
+                };
+                if let InstrKind::Const(read) = kind
+                    && let Some(place) = program.constants[*read].span
+                    && start < place.end
+                {
+                    found.insert((id, *read));
+                }
+            }
+        }
+    }
+    found
 }
 
 fn unsupported(span: Span, what: &str) -> Error {
@@ -142,7 +183,16 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             }
             _ => None,
         },
-        InstrKind::Const(id) | InstrKind::SetConst(id, _) => Some(constant(id)),
+        // The file being run gives values to its own constants, and `SetConst` is checked there.
+        InstrKind::Const(id) => match program.constants[*id] {
+            ref read if *id != Program::ARGS && read.func.is_none() => None,
+            _ => Some(constant(id)),
+        },
+        InstrKind::SetConst(id, _) => match program.constants[*id].ty {
+            Ty::Text => Some(constant(id)),
+            Ty::Nil => Some("`nil`".into()),
+            _ => None,
+        },
         InstrKind::Symbol(name) => Some(format!("symbol `:{name}`")),
         InstrKind::Range { .. } => Some("a range outside `for`".into()),
         InstrKind::Array(_) | InstrKind::Join(_) => Some("an array".into()),

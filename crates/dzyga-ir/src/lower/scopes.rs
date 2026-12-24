@@ -10,7 +10,7 @@ use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 use super::classes::{BUILTIN_TYPES, count_functions};
 use super::enums::EnumInfo;
 use super::{BUILTINS, Context, Item, Signature};
-use crate::{ClassId, ConstId, Constant, EnumId, FuncId, Program};
+use crate::{ClassId, ConstId, Constant, EnumId, FuncId, Program, Ty};
 
 pub type ScopeId = usize;
 
@@ -62,6 +62,7 @@ pub enum Missing {
 #[derive(Clone, Copy)]
 pub struct BodyConst {
     pub id: ConstId,
+    pub scope: ScopeId,
     pub func: FuncId,
     /// The whole assignment.
     pub span: Span,
@@ -169,6 +170,8 @@ impl Context {
                         span: Some(statement.span),
                         // In the file being run the value appears when the run gets to the place.
                         func: (!self.in_main).then_some(*next_id),
+                        // The commands will tell. The other files are not compiled yet.
+                        ty: if self.in_main { Ty::Never } else { Ty::Dynamic },
                     });
                     self.declare(scope, name, Named::Const(id), statement.span);
                     // A constant of the file being run is computed right in its place.
@@ -176,6 +179,7 @@ impl Context {
                         items.push(Item::Const(scope, id, ty.as_ref(), value));
                         self.body_constants.push(BodyConst {
                             id,
+                            scope,
                             func: *next_id,
                             span: statement.span,
                         });

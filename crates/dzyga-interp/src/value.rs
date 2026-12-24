@@ -700,10 +700,48 @@ impl Object {
         })
     }
 
+    /// Writes the field. A struct is written into the one that is already there: a method or an
+    /// assignment that started earlier may still be working with that place.
     pub fn set(&self, field: FieldId, value: Value) {
+        if let Value::Struct(new) = &value {
+            let old = match &self.fields.borrow()[field] {
+                Slot::Ready(Value::Struct(old)) if old.class == new.class && old.is_shared() => {
+                    Some(old.clone())
+                }
+                _ => None,
+            };
+            if let Some(old) = old {
+                if !Rc::ptr_eq(&old, new) {
+                    old.refill(new);
+                }
+                return;
+            }
+        }
         // Drop the old value when the fields are already free.
         let old = std::mem::replace(&mut self.fields.borrow_mut()[field], Slot::Ready(value));
         drop(old);
+    }
+
+    /// Whether something else looks at this struct or at a struct inside it.
+    fn is_shared(self: &Rc<Self>) -> bool {
+        Rc::strong_count(self) > 1
+            || self.fields.borrow().iter().any(|field| match field {
+                Slot::Ready(Value::Struct(inner)) => inner.is_shared(),
+                _ => false,
+            })
+    }
+
+    /// Takes all the fields of another struct of the same class.
+    fn refill(&self, new: &Self) {
+        for (id, field) in new.fields.borrow().iter().enumerate() {
+            match field {
+                Slot::Ready(value) => self.set(id, value.clone()),
+                Slot::Empty | Slot::Computing => {
+                    let old = std::mem::replace(&mut self.fields.borrow_mut()[id], Slot::Empty);
+                    drop(old);
+                }
+            }
+        }
     }
 
     /// The first field without a value, except `lazy`.

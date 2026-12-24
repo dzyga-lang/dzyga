@@ -6,7 +6,7 @@ use dzyga_syntax::{Error, Span};
 
 use super::{Builder, LocalKind};
 use crate::types::{self, TypeError};
-use crate::{InstrKind, Ty, VarId};
+use crate::{ConstId, InstrKind, Ty, VarId};
 
 /// `Dynamic` if the type is missing or not known yet, `check_signature` tells about it.
 pub fn param_type(param: &Param) -> Ty {
@@ -99,6 +99,19 @@ impl Builder<'_> {
         }
     }
 
+    /// The constant gets this value.
+    pub fn constant_type(&mut self, id: ConstId, ty: Option<&Type>, value: VarId, span: Span) {
+        let ty = match ty {
+            Some(ty) => {
+                let ty = self.local_type(ty);
+                self.expect(ty, value, span);
+                ty
+            }
+            None => self.f.vars[value].ty,
+        };
+        self.cx.constants[id].ty = ty;
+    }
+
     pub fn expect_result(&mut self, def: &Def, value: VarId, span: Span) {
         if def.result.is_some() {
             self.expect(result_type(def), value, span);
@@ -125,7 +138,13 @@ impl Builder<'_> {
     pub fn set_type(&mut self, target: VarId, kind: &InstrKind, span: Span) {
         let results = &self.cx.results;
         let call = |func| results.get(&func).copied().unwrap_or(Ty::Dynamic);
-        let new = match types::result(kind, &self.f.vars, call) {
+        let constants = &self.cx.constants;
+        // A command cannot read a constant that is given a value below: it panics. A lambda can.
+        let constant = |id: ConstId| match constants[id].ty {
+            Ty::Never if !self.outer.is_empty() => Ty::Dynamic,
+            ty => ty,
+        };
+        let new = match types::result(kind, &self.f.vars, call, constant) {
             Ok(new) => new,
             Err(message) => {
                 self.type_error(span, message);

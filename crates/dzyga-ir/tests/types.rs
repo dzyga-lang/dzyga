@@ -216,3 +216,35 @@ fn examples_become_ir() {
     }
     assert!(count > 15, "{count}");
 }
+
+#[test]
+fn type_of_a_constant() {
+    let source = "MAX = 5\nmodule Shop\n  RATE : Float = 2\n  ON = MAX > 3\nend\n\
+                  a = MAX\nb = Shop::RATE\nc = Shop::ON\nd = MAX * Shop::RATE";
+    assert_eq!(
+        variables(source),
+        ["a: Int", "b: Float", "c: Bool", "d: Float"]
+    );
+    check_ok(source);
+    let message = "expected `Float`, but this is `Int`, write `.to_f`";
+    check_error("MAX = 5\nx : Float = MAX", "MAX", message);
+    check_error(
+        "module A\n  MAX = 5\nend\nx : Float = A::MAX",
+        "A::MAX",
+        message,
+    );
+    // The function can stand above the constant.
+    let source = "def f : Float\n  MAX\nend\nMAX = 5";
+    check_error(source, "MAX", message);
+}
+
+#[test]
+fn written_type_of_a_constant() {
+    let message = "expected `Float`, but this is `Int`, write `.to_f`";
+    check_error("n = 1\nRATE : Float = n", "n", message);
+    check_error("N = 1\nmodule A\n  RATE : Float = N\nend", "N", message);
+    check_error("ON : Bool = 1", "1", "expected `Bool`, but this is `Int`");
+    check_ok("RATE : Float = 2\nx : Float = RATE");
+    // The written type is used even when the value is wrong.
+    check_error("n = 1\nRATE : Float = n\nx : Float = RATE", "n", message);
+}

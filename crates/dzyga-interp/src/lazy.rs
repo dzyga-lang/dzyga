@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use dzyga_ir::{ConstId, FieldId, Program};
+use dzyga_runtime::no_constant;
 use dzyga_syntax::{Error, Sources, Span};
 
 use crate::run::Frame;
@@ -118,16 +119,7 @@ pub fn start_constant(
     let constant = &program.constants[id];
     let name = &constant.name;
     let Some(func) = constant.func else {
-        let mut message = format!("constant `{name}` has no value yet");
-        if let Some(place) = constant.span {
-            let file = sources.file(place.start);
-            if file.start != sources.file(span.start).start {
-                let (line, _) = sources.line_col(place.start);
-                let file = &file.name;
-                message += &format!(": it will get one when execution reaches {file}:{line}");
-            }
-        }
-        return Err(message);
+        return Err(no_constant(name, constant.other_place(sources, span)));
     };
     let circle: Vec<ConstId> = computing.skip_while(|known| *known != id).collect();
     if circle.is_empty() {

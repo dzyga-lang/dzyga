@@ -161,6 +161,17 @@ pub unsafe extern "C" fn dzyga_panic_float(
     panic(site, &float_overflow(a, op, b));
 }
 
+/// The whole reason is known when the program is built.
+///
+/// # Safety
+/// See `dzyga_panic_int`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_panic_ready(site: &Site, reason: *const u8, len: usize) -> ! {
+    // SAFETY: the caller promises this.
+    let reason = unsafe { Text { start: reason, len }.get() };
+    panic(site, reason);
+}
+
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_panic_neg(site: &Site, value: i64) -> ! {
     panic(site, &neg_overflow(value));

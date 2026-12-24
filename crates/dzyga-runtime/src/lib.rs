@@ -49,6 +49,15 @@ pub fn int_out_of_range(name: &str, value: f64) -> String {
     format!("`{name}`: {} does not fit in `Int`", float_text(value))
 }
 
+/// `place` is the file and the line that give the value, if this is another file.
+pub fn no_constant(name: &str, place: Option<(&str, usize)>) -> String {
+    let mut reason = format!("constant `{name}` has no value yet");
+    if let Some((file, line)) = place {
+        reason += &format!(": it will get one when execution reaches {file}:{line}");
+    }
+    reason
+}
+
 pub fn wrong_output(error: &std::io::Error) -> String {
     format!("dzyga: could not write the output: {error}")
 }

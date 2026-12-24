@@ -3,13 +3,17 @@
 //! Functions are called by number: names in Dzyga can have `?` and any letters. The last
 //! parameter of every function is how many calls are around it, see `MAX_CALLS`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
-use dzyga_ir::{BinaryOp, End, FuncId, Function, Instr, InstrKind, Program, Ty, UnaryOp, VarId};
-use dzyga_runtime::MAX_CALLS;
+use dzyga_ir::{
+    BinaryOp, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, UnaryOp, VarId,
+};
+use dzyga_runtime::{MAX_CALLS, no_constant};
 use dzyga_syntax::{Error, Sources, Span};
+
+use crate::check::early_reads;
 
 /// Functions of `dzyga-runtime/src/native.rs` and LLVM.
 const DECLARED: &str = "\
@@ -23,6 +27,7 @@ declare void @dzyga_panic_zero(ptr) #0
 declare void @dzyga_panic_deep(ptr) #0
 declare void @dzyga_panic_int(ptr, ptr, i64, i64, i64) #0
 declare void @dzyga_panic_float(ptr, ptr, i64, double, double) #0
+declare void @dzyga_panic_ready(ptr, ptr, i64) #0
 declare void @dzyga_panic_neg(ptr, i64) #0
 declare void @dzyga_panic_abs(ptr, i64) #0
 declare void @dzyga_panic_shift(ptr, i64, i64) #0
@@ -38,6 +43,10 @@ declare double @llvm.round.f64(double)
 attributes #0 = { cold noreturn nounwind }
 ";
 
+/// How many operations with `Float` share one check at most. The operands of all of them stay alive
+/// until the check.
+const MAX_GROUP: usize = 64;
+
 const INFINITY: &str = "0x7FF0000000000000";
 /// 2^63 and -2^63: they are exact in `Float`.
 const INT_LIMIT: &str = "0x43E0000000000000";
@@ -51,16 +60,21 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Stri
         constants: String::new(),
         texts: HashMap::new(),
         sites: HashMap::new(),
+        slow: String::new(),
+        slow_count: 0,
+        early: early_reads(program),
     };
+    module.globals();
     let bodies: Vec<String> = functions
         .iter()
         .map(|id| Code::new(&mut module, *id).write())
         .collect();
     let main = Program::MAIN;
     format!(
-        "{DECLARED}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n",
+        "{DECLARED}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n",
         module.constants,
-        bodies.join("\n")
+        bodies.join("\n"),
+        module.slow
     )
 }
 
@@ -71,9 +85,32 @@ struct Module<'a> {
     /// Texts that are already in `constants`.
     texts: HashMap<Rc<str>, usize>,
     sites: HashMap<(usize, usize), usize>,
+    /// Functions that repeat a group of `Float` operations with a check after each one.
+    slow: String,
+    slow_count: usize,
+    /// Reads of constants that need a check, see `early_reads`.
+    early: HashSet<(FuncId, ConstId)>,
 }
 
 impl Module<'_> {
+    /// Places for constants of the program, and for some of them a mark that the value is there.
+    fn globals(&mut self) {
+        for (id, constant) in self.program.constants.iter().enumerate() {
+            if is_stored(constant.ty) {
+                let ty = llvm(constant.ty);
+                let global = "internal global";
+                writeln!(self.constants, "@c{id} = {global} {ty} zeroinitializer").unwrap();
+                if self.is_marked(id) {
+                    writeln!(self.constants, "@ready{id} = {global} i1 false").unwrap();
+                }
+            }
+        }
+    }
+
+    fn is_marked(&self, constant: ConstId) -> bool {
+        self.early.iter().any(|(_, read)| *read == constant)
+    }
+
     /// Two arguments of a call: where the text starts and how long it is.
     fn text(&mut self, text: &str) -> String {
         let next = self.texts.len();
@@ -127,6 +164,26 @@ enum Piece {
     Value(VarId, Ty),
 }
 
+/// An operation with `Float` that is computed but not checked yet.
+struct FloatOp {
+    kind: FloatKind,
+    result: String,
+    /// Infinity or `NaN` here also spoils a later result of the group, so checking that one is
+    /// enough.
+    carried: bool,
+}
+
+enum FloatKind {
+    Neg(String),
+    Abs(String),
+    Binary {
+        op: BinaryOp,
+        a: String,
+        b: String,
+        span: Span,
+    },
+}
+
 /// The body of one function.
 struct Code<'a, 'm> {
     module: &'a mut Module<'m>,
@@ -139,6 +196,10 @@ struct Code<'a, 'm> {
     names: usize,
     /// What every text consists of.
     pieces: HashMap<VarId, Vec<Piece>>,
+    /// Values that this block has already put into variables.
+    known: HashMap<VarId, String>,
+    /// Operations with `Float` since the last check, see `flush`.
+    group: Vec<FloatOp>,
 }
 
 fn llvm(ty: Ty) -> &'static str {
@@ -170,6 +231,8 @@ impl<'a, 'm> Code<'a, 'm> {
             panics: String::new(),
             names: 0,
             pieces: HashMap::new(),
+            known: HashMap::new(),
+            group: Vec::new(),
         }
     }
 
@@ -177,8 +240,10 @@ impl<'a, 'm> Code<'a, 'm> {
         self.find_pieces();
         for (id, block) in self.function.blocks.iter().enumerate() {
             writeln!(self.text, "b{id}:").unwrap();
+            self.known.clear();
             let leaves = block.instrs.iter().any(|instr| self.instr(instr));
             if leaves {
+                self.flush();
                 self.line("unreachable");
             } else {
                 self.end(&block.end);
@@ -267,8 +332,13 @@ impl<'a, 'm> Code<'a, 'm> {
     }
 
     fn load(&mut self, id: VarId) -> String {
+        if let Some(value) = self.known.get(&id) {
+            return value.clone();
+        }
         let ty = llvm(self.ty(id));
-        self.value(&format!("load {ty}, ptr %v{id}"))
+        let value = self.value(&format!("load {ty}, ptr %v{id}"));
+        self.known.insert(id, value.clone());
+        value
     }
 
     fn load_float(&mut self, id: VarId) -> String {
@@ -281,10 +351,13 @@ impl<'a, 'm> Code<'a, 'm> {
 
     fn store(&mut self, id: VarId, ty: Ty, value: &str) {
         self.line(&format!("store {} {value}, ptr %v{id}", llvm(ty)));
+        self.known.insert(id, value.into());
     }
 
     /// If `condition` is true, calls this function of the runtime, which ends the program.
+    /// Operations above it can panic too, and they come first.
     fn panic_if(&mut self, condition: &str, function: &str, args: &str, span: Span) {
+        self.flush();
         let site = self.module.site(span);
         let (bad, good) = (self.name(), self.name());
         self.line(&format!("br i1 {condition}, label %l{bad}, label %l{good}"));
@@ -320,6 +393,34 @@ impl<'a, 'm> Code<'a, 'm> {
             InstrKind::Method { receiver, .. } if never(receiver) => return true,
             InstrKind::Member { object, .. } if never(object) => return true,
 
+            InstrKind::SetConst(_, value) if never(value) => return true,
+            // The value appears below, so there is nothing to read.
+            InstrKind::Const(id) if never(&target) => {
+                self.flush();
+                let site = self.module.site(span);
+                let reason = self.no_constant(*id, span);
+                self.line(&format!("call void @dzyga_panic_ready({site}, {reason})"));
+                return true;
+            }
+            InstrKind::Const(id) => {
+                if self.module.early.contains(&(self.id, *id)) {
+                    let ready = self.value(&format!("load i1, ptr @ready{id}"));
+                    let empty = self.value(&format!("xor i1 {ready}, true"));
+                    let reason = self.no_constant(*id, span);
+                    self.panic_if(&empty, "dzyga_panic_ready", &reason, span);
+                }
+                self.value(&format!("load {}, ptr @c{id}", llvm(self.ty(target))))
+            }
+            InstrKind::SetConst(id, from) => {
+                let ty = self.module.program.constants[*id].ty;
+                let value = self.load(*from);
+                self.line(&format!("store {} {value}, ptr @c{id}", llvm(ty)));
+                if self.module.is_marked(*id) {
+                    self.line(&format!("store i1 true, ptr @ready{id}"));
+                }
+                value
+            }
+
             InstrKind::Nil | InstrKind::Str(_) | InstrKind::Concat(_) => return false,
             InstrKind::Bool(value) => value.to_string(),
             InstrKind::Int(value) => value.to_string(),
@@ -339,6 +440,7 @@ impl<'a, 'm> Code<'a, 'm> {
                 return false;
             }
             InstrKind::Puts(text) => {
+                self.flush();
                 if let Some(text) = text {
                     self.add_text(*text);
                 }
@@ -346,6 +448,7 @@ impl<'a, 'm> Code<'a, 'm> {
                 return false;
             }
             InstrKind::Panic(text) => {
+                self.flush();
                 self.add_text(*text);
                 let site = self.module.site(span);
                 self.line(&format!("call void @dzyga_panic({site})"));
@@ -376,6 +479,7 @@ impl<'a, 'm> Code<'a, 'm> {
     }
 
     fn end(&mut self, end: &End) {
+        self.flush();
         match end {
             End::Jump(to) => self.line(&format!("br label %b{to}")),
             End::Branch { condition, yes, no } => {
@@ -417,6 +521,14 @@ impl<'a, 'm> Code<'a, 'm> {
         }
     }
 
+    /// Why reading this constant panics: two arguments of a call.
+    fn no_constant(&mut self, id: ConstId, read: Span) -> String {
+        let constant = &self.module.program.constants[id];
+        let place = constant.other_place(self.module.sources, read);
+        let reason = no_constant(&constant.name, place);
+        self.module.text(&reason)
+    }
+
     /// `None` if the function gives nothing.
     fn call(&mut self, func: FuncId, args: &[VarId], span: Span) -> Option<String> {
         let mut values = Vec::new();
@@ -446,7 +558,11 @@ impl<'a, 'm> Code<'a, 'm> {
             UnaryOp::Truth => value,
             UnaryOp::Not => self.value(&format!("xor i1 {value}, true")),
             UnaryOp::BitNot => self.value(&format!("xor i64 {value}, -1")),
-            UnaryOp::Neg if self.ty(id) == Ty::Float => self.value(&format!("fneg double {value}")),
+            UnaryOp::Neg if self.ty(id) == Ty::Float => {
+                let result = self.value(&format!("fneg double {value}"));
+                self.pass_on(&value, FloatKind::Neg(value.clone()), &result);
+                result
+            }
             UnaryOp::Neg => {
                 let smallest = self.is_smallest(&value);
                 let args = format!("i64 {value}");
@@ -595,10 +711,26 @@ impl<'a, 'm> Code<'a, 'm> {
         if let Some(compare) = compare {
             return self.value(&format!("fcmp {compare} double {a}, {b}"));
         }
-        if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
-            let zero = self.value(&format!("fcmp oeq double {b}, 0.0"));
-            self.panic_if(&zero, "dzyga_panic_zero", "", span);
+        let result = self.float_result(op, a, b);
+        // Infinity and `NaN` go through everything except the divisor: `1 / inf` is 0.
+        self.carry(a);
+        if !matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            self.carry(b);
         }
+        let (a, b) = (a.to_string(), b.to_string());
+        self.group.push(FloatOp {
+            kind: FloatKind::Binary { op, a, b, span },
+            result: result.clone(),
+            carried: false,
+        });
+        if self.group.len() == MAX_GROUP {
+            self.flush();
+        }
+        result
+    }
+
+    /// The result without checks: division by zero gives infinity or `NaN`.
+    fn float_result(&mut self, op: BinaryOp, a: &str, b: &str) -> String {
         let name = match op {
             BinaryOp::Add => "fadd",
             BinaryOp::Sub => "fsub",
@@ -607,19 +739,140 @@ impl<'a, 'm> Code<'a, 'm> {
             BinaryOp::Rem => "frem",
             _ => unreachable!("types do not let it through"),
         };
-        let mut result = self.value(&format!("{name} double {a}, {b}"));
-        if op == BinaryOp::Rem {
-            let some = self.value(&format!("fcmp one double {result}, 0.0"));
-            let below = self.value(&format!("fcmp olt double {result}, 0.0"));
-            let divisor = self.value(&format!("fcmp olt double {b}, 0.0"));
-            let differ = self.value(&format!("xor i1 {below}, {divisor}"));
-            let fix = self.value(&format!("and i1 {some}, {differ}"));
-            let fixed = self.value(&format!("fadd double {result}, {b}"));
-            result = self.value(&format!("select i1 {fix}, double {fixed}, double {result}"));
+        let result = self.value(&format!("{name} double {a}, {b}"));
+        if op != BinaryOp::Rem {
+            return result;
         }
-        // Operands are always finite, so the result is infinite only after an overflow.
-        let size = self.value(&format!("call double @llvm.fabs.f64(double {result})"));
-        let overflow = self.value(&format!("fcmp ueq double {size}, {INFINITY}"));
+        let some = self.value(&format!("fcmp one double {result}, 0.0"));
+        let below = self.value(&format!("fcmp olt double {result}, 0.0"));
+        let divisor = self.value(&format!("fcmp olt double {b}, 0.0"));
+        let differ = self.value(&format!("xor i1 {below}, {divisor}"));
+        let fix = self.value(&format!("and i1 {some}, {differ}"));
+        let fixed = self.value(&format!("fadd double {result}, {b}"));
+        self.value(&format!("select i1 {fix}, double {fixed}, double {result}"))
+    }
+
+    fn float_abs(&mut self, value: &str) -> String {
+        self.value(&format!("call double @llvm.fabs.f64(double {value})"))
+    }
+
+    /// Whether this is infinity or `NaN`.
+    fn not_finite(&mut self, value: &str) -> String {
+        let size = self.float_abs(value);
+        self.value(&format!("fcmp ueq double {size}, {INFINITY}"))
+    }
+
+    /// If this is a result from the group, the operation being added spoils its own result too.
+    /// `true` if it is from the group.
+    fn carry(&mut self, value: &str) -> bool {
+        let from = self.group.iter_mut().find(|known| known.result == value);
+        from.map(|known| known.carried = true).is_some()
+    }
+
+    /// An operation that cannot panic itself. The group needs it only between other operations.
+    fn pass_on(&mut self, value: &str, kind: FloatKind, result: &str) {
+        if self.carry(value) {
+            self.group.push(FloatOp {
+                kind,
+                result: result.into(),
+                carried: false,
+            });
+        }
+    }
+
+    /// Checks all operations of the group at once. This must happen before anything that can be
+    /// seen from outside: output, a call, a jump or another check.
+    ///
+    /// Results that nothing else carries are added together. If the sum is infinity or `NaN`, a
+    /// separate function repeats the operations one by one and panics at the right one. When only
+    /// the sum itself does not fit, that function finds nothing and the program goes on.
+    fn flush(&mut self) {
+        let group = std::mem::take(&mut self.group);
+        let mut results = group.iter().filter(|op| !op.carried).map(|op| &op.result);
+        let Some(first) = results.next() else {
+            return;
+        };
+        let mut sum = first.clone();
+        let mut returns = false;
+        for result in results {
+            sum = self.value(&format!("fadd double {sum}, {result}"));
+            returns = true;
+        }
+        let bad = self.not_finite(&sum);
+        let call = self.slow(&group, returns);
+        let (slow, good) = (self.name(), self.name());
+        self.line(&format!("br i1 {bad}, label %l{slow}, label %l{good}"));
+        writeln!(self.text, "l{good}:").unwrap();
+        let next = if returns {
+            format!("br label %l{good}")
+        } else {
+            "unreachable".into()
+        };
+        write!(self.panics, "l{slow}:\n  {call}\n  {next}\n").unwrap();
+    }
+
+    /// Writes the function that repeats the group and gives its call.
+    fn slow(&mut self, group: &[FloatOp], returns: bool) -> String {
+        let text = std::mem::take(&mut self.text);
+        let panics = std::mem::take(&mut self.panics);
+        // Values from outside the group become parameters.
+        let mut own: HashMap<&str, String> = HashMap::new();
+        let (mut params, mut args) = (Vec::new(), Vec::new());
+        for FloatOp { kind, result, .. } in group {
+            let mut operand = |value| {
+                let name = own.entry(value).or_insert_with(|| {
+                    // A number from the code.
+                    if !value.starts_with('%') {
+                        return value.to_string();
+                    }
+                    let name = format!("%x{}", params.len());
+                    params.push(format!("double {name}"));
+                    args.push(format!("double {value}"));
+                    name
+                });
+                name.clone()
+            };
+            let again = match kind {
+                FloatKind::Neg(value) => {
+                    let value = operand(value);
+                    self.value(&format!("fneg double {value}"))
+                }
+                FloatKind::Abs(value) => {
+                    let value = operand(value);
+                    self.float_abs(&value)
+                }
+                FloatKind::Binary { op, a, b, span } => {
+                    let (a, b) = (operand(a), operand(b));
+                    self.checked_float(*op, &a, &b, *span)
+                }
+            };
+            own.insert(result, again);
+        }
+        self.line(if returns { "ret void" } else { "unreachable" });
+        let text = std::mem::replace(&mut self.text, text);
+        let panics = std::mem::replace(&mut self.panics, panics);
+
+        let id = self.module.slow_count;
+        self.module.slow_count += 1;
+        let noreturn = if returns { "" } else { " noreturn" };
+        writeln!(
+            self.module.slow,
+            "define internal void @slow{id}({}) cold noinline nounwind{noreturn} {{\n{text}{panics}}}",
+            params.join(", ")
+        )
+        .unwrap();
+        format!("call void @slow{id}({})", args.join(", "))
+    }
+
+    /// The operation with its own checks.
+    fn checked_float(&mut self, op: BinaryOp, a: &str, b: &str, span: Span) -> String {
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            let zero = self.value(&format!("fcmp oeq double {b}, 0.0"));
+            self.panic_if(&zero, "dzyga_panic_zero", "", span);
+        }
+        let result = self.float_result(op, a, b);
+        // Operands are always finite here, so the result is infinite only after an overflow.
+        let overflow = self.not_finite(&result);
         let args = format!("{}, double {a}, double {b}", self.module.text(op.text()));
         self.panic_if(&overflow, "dzyga_panic_float", &args, span);
         result
@@ -630,7 +883,9 @@ impl<'a, 'm> Code<'a, 'm> {
         let round = match (self.ty(id), name) {
             (Ty::Int, "to_f") => return self.value(&format!("sitofp i64 {value} to double")),
             (Ty::Float, "abs") => {
-                return self.value(&format!("call double @llvm.fabs.f64(double {value})"));
+                let result = self.float_abs(&value);
+                self.pass_on(&value, FloatKind::Abs(value.clone()), &result);
+                return result;
             }
             (Ty::Int, "abs") => {
                 let smallest = self.is_smallest(&value);
