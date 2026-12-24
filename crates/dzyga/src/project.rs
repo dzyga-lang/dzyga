@@ -9,10 +9,10 @@ use std::path::{Component, Path, PathBuf};
 use dzyga_syntax::{Error, SourceFile, Sources, Tree, check_together, parse_one, parse_spinfile};
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 /// Файл в корне проекта.
-const SPINFILE: &str = "Spinfile";
+pub const SPINFILE: &str = "Spinfile";
 
 /// Тексты, с которыми работает команда.
 pub struct Project {
@@ -42,11 +42,7 @@ impl Project {
         if let Some(real) = &real
             && let Some(root) = real.parent().and_then(find_root)
         {
-            let current = if path.is_absolute() {
-                None
-            } else {
-                fs::canonicalize(".").ok()
-            };
+            let current = current_folder(path);
             let given = Given { name, real, text };
             return Self::read_files(&root, current.as_deref(), Some(given));
         }
@@ -160,6 +156,14 @@ fn cannot_read(name: &str, error: &io::Error) {
         _ => error.to_string(),
     };
     eprintln!("dzyga: не получилось прочитать `{name}`: {reason}");
+}
+
+/// Папка, от которой называем файлы проекта. `None`, если файл дали полным путём.
+pub fn current_folder(given: &Path) -> Option<PathBuf> {
+    if given.is_absolute() {
+        return None;
+    }
+    fs::canonicalize(".").ok()
 }
 
 /// Корень проекта, в котором находится текущая папка.

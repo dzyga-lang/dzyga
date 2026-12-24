@@ -19,7 +19,7 @@ use dzyga_ir::{Lowered, lower_project_tests, lower_tests};
 use dzyga_syntax::{Error, Span, Tree};
 
 use crate::project::Project;
-use crate::{compile, wrong_output};
+use crate::{Show, compile, wrong_output};
 use messages::Message;
 use report::Report;
 
@@ -80,7 +80,7 @@ pub fn test_all(root: &Path) -> Result<u8, ()> {
 
 /// `only` это номер файла, если нужны тесты только из него.
 fn run_tests(project: &Project, only: Option<usize>) -> Result<u8, ()> {
-    let program = compile(project, lower_for(project), true)?;
+    let program = compile(project, lower_for(project), Show::All)?;
     let only = only.map(|file| project.code()[file].start);
     let is_chosen = |test: &usize| {
         let file = project.sources.file(program.tests[*test].span.start);

@@ -1,8 +1,9 @@
 mod project;
 mod test;
+mod watch;
 
 use std::ffi::OsString;
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
@@ -38,8 +39,23 @@ fn main() -> ExitCode {
     match words[..] {
         ["-V" | "--version"] => println!("dzyga {}", env!("CARGO_PKG_VERSION")),
         [] | ["-h" | "--help"] => println!("{HELP}"),
-        ["run"] => return wrong_usage("не указан файл"),
-        ["run", ..] => return run_with_args(Path::new(&args[1]), &args[2..]),
+        ["run", ref rest @ ..] => {
+            // Опции только до имени файла.
+            let count = rest.iter().take_while(|word| word.starts_with('-')).count();
+            let options = &rest[..count];
+            if let Some(option) = options.iter().find(|option| **option != "--watch") {
+                return wrong_usage(&format!("не понимаю `{option}`"));
+            }
+            let Some((file, args)) = args[1 + count..].split_first() else {
+                return wrong_usage("не указан файл");
+            };
+            let command = if options.is_empty() {
+                run
+            } else {
+                watch::watch
+            };
+            return with_args(command, Path::new(file), args);
+        }
         ["test"] => {
             return match project::current_root() {
                 Some(root) => in_thread(|| test::test_all(&root)),
@@ -59,6 +75,13 @@ fn main() -> ExitCode {
             };
             return wrong_usage(&problem);
         }
+        [watch::PROCESS, command, _, ..] => {
+            let Ok(command) = command.parse() else {
+                return wrong_usage(&format!("не понимаю `{command}`"));
+            };
+            let run = |path: &Path, args| watch::process(command, path, args);
+            return with_args(run, Path::new(&args[2]), &args[3..]);
+        }
         [test::PROCESS] => return in_thread(test::process::serve),
         _ => return wrong_usage(&format!("не понимаю `{}`", words.join(" "))),
     }
@@ -71,7 +94,11 @@ fn wrong_usage(problem: &str) -> ExitCode {
 }
 
 /// Всё после имени файла получает программа, даже `--help` и `--`.
-fn run_with_args(path: &Path, args: &[OsString]) -> ExitCode {
+fn with_args(
+    command: impl FnOnce(&Path, Vec<String>) -> Result<u8, ()> + Send,
+    path: &Path,
+    args: &[OsString],
+) -> ExitCode {
     let mut texts = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         let Some(text) = arg.to_str() else {
@@ -81,7 +108,7 @@ fn run_with_args(path: &Path, args: &[OsString]) -> ExitCode {
         };
         texts.push(text.to_string());
     }
-    in_thread(|| run(path, texts))
+    in_thread(|| command(path, texts))
 }
 
 /// Выполняет команду с большим стеком. `Err`, если о проблеме уже сказали.
@@ -102,25 +129,45 @@ fn in_thread(command: impl FnOnce() -> Result<u8, ()> + Send) -> ExitCode {
     }
 }
 
-/// Разбирает и проверяет все файлы. Ошибки и предупреждения печатает, если `loud`.
+/// Что печатать при проверке.
+#[derive(Clone, Copy, PartialEq)]
+enum Show {
+    /// Ошибки и предупреждения.
+    All,
+    /// То же, но если ошибок нет, то ничего.
+    IfBroken,
+    Nothing,
+}
+
+/// Разбирает и проверяет все файлы.
 fn compile(
     project: &Project,
     lower: impl Fn(&[Tree]) -> Lowered,
-    loud: bool,
+    show: Show,
 ) -> Result<Program, ()> {
-    let show = |errors| {
-        if loud {
+    let print = |errors| {
+        if show != Show::Nothing {
             project.show(errors);
         }
     };
-    let trees = project.parse().map_err(show)?;
+    let trees = project.parse().map_err(print)?;
     let lowered = lower(&trees);
-    let warnings = lowered.warnings.into_iter().map(|mut warning| {
-        warning.message = format!("предупреждение: {}", warning.message);
-        warning
-    });
-    show(warnings.collect());
-    lowered.program.map_err(show)
+    if show != Show::IfBroken || lowered.program.is_err() {
+        let warnings = lowered.warnings.into_iter().map(|mut warning| {
+            warning.message = format!("предупреждение: {}", warning.message);
+            warning
+        });
+        print(warnings.collect());
+    }
+    lowered.program.map_err(print)
+}
+
+/// Читает и проверяет программу. О проблеме сообщает сам.
+fn prepare(path: &Path, show: Show) -> Result<(Project, Program), ()> {
+    let (project, main) = Project::read(path)?;
+    let lower = |trees: &[Tree]| lower_files(trees, main, &project.sources);
+    let program = compile(&project, lower, show)?;
+    Ok((project, program))
 }
 
 fn wrong_output(error: io::Error) {
@@ -129,15 +176,17 @@ fn wrong_output(error: io::Error) {
 
 /// Запускает программу и даёт её код выхода. О проблеме сообщает сам.
 fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
-    let (project, main) = Project::read(path)?;
-    let lower = |trees: &[Tree]| lower_files(trees, main, &project.sources);
-    let program = compile(&project, lower, true)?;
-    let mut out = BufWriter::new(io::stdout().lock());
+    run_to(&mut BufWriter::new(io::stdout().lock()), path, args)
+}
+
+/// То же, но вывод программы идёт в `out`.
+fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>) -> Result<u8, ()> {
+    let (project, program) = prepare(path, Show::All)?;
     let env = Env {
         sources: &project.sources,
         args,
         input: &mut io::stdin().lock(),
-        out: &mut out,
+        out,
         errors: &mut io::stderr(),
     };
     match dzyga_interp::run(&program, env) {

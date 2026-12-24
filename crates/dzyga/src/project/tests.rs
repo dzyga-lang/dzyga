@@ -6,11 +6,11 @@ use std::{env, process};
 use super::*;
 
 /// Временная папка. Вместе с этим значением она исчезает.
-struct Folder(PathBuf);
+pub struct Folder(pub PathBuf);
 
 impl Folder {
     /// Папка с этими файлами. Тексты им не нужны: здесь смотрим только на имена.
-    fn new(files: &[&str]) -> Self {
+    pub fn new(files: &[&str]) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!("dzyga-project-{}-{number}", process::id()));
@@ -24,12 +24,12 @@ impl Folder {
         folder
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 
     #[cfg(unix)]
-    fn link(&self, to: &Path, name: &str) {
+    pub fn link(&self, to: &Path, name: &str) {
         std::os::unix::fs::symlink(to, self.path(name)).unwrap();
     }
 

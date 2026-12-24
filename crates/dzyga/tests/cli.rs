@@ -1,10 +1,14 @@
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+use common::*;
 
 fn dzyga(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dzyga"))
@@ -37,6 +41,44 @@ fn rejects_unknown_arguments() {
 }
 
 // dzyga run
+
+/// Опции стоят до имени файла.
+#[test]
+fn wrong_options_of_run() {
+    for (args, problem) in [
+        (&["run"][..], "не указан файл"),
+        (&["run", "--watch"], "не указан файл"),
+        (&["run", "--wach", "a.dzg"], "не понимаю `--wach`"),
+        (
+            &["run", "--watch", "--fast", "a.dzg"],
+            "не понимаю `--fast`",
+        ),
+    ] {
+        let out = dzyga(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with(&format!("dzyga: {problem}\n")),
+            "{stderr}"
+        );
+        assert!(stderr.contains("Использование: dzyga run"), "{stderr}");
+    }
+}
+
+#[test]
+fn watch_after_the_file_is_an_argument() {
+    let result = run_with_args("args_watch", "puts ARGS", &["--watch"]);
+    let expected = (Some(0), "[\"--watch\"]\n".to_string(), String::new());
+    assert_eq!(result, expected);
+}
+
+#[test]
+fn file_that_starts_with_a_dash() {
+    let folder = save_project("file_with_a_dash", &[("-a.dzg", b"puts 1")]);
+    let done = (Some(0), "1\n".to_string(), String::new());
+    assert_eq!(dzyga_in(&folder, &["run", "./-a.dzg"]), done);
+}
 
 /// Временный файл `имя.dzg` с этой программой.
 fn save(name: &str, source: &str) -> PathBuf {
@@ -168,19 +210,6 @@ fn argument_that_is_not_utf8() {
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("номер 2 не в UTF-8"), "{stderr}");
-}
-
-/// Столько ждём программу, прежде чем решить, что она зависла.
-const LIMIT: Duration = Duration::from_secs(30);
-
-/// Останавливает программу, даже если тест упал.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 #[test]
@@ -716,18 +745,6 @@ fn run_skips_the_tests_of_the_example() {
 }
 
 // Проект
-
-/// Пустая папка `имя` с этими файлами.
-fn save_project(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_dir_all(&folder);
-    for (file, text) in files {
-        let path = folder.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-    folder
-}
 
 /// Запускает команду из этой папки.
 fn dzyga_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
@@ -1719,33 +1736,6 @@ fn start_tests(path: &Path) -> Running {
     Running(child)
 }
 
-/// Номера всех процессов и их родителей, кроме уже закончившихся.
-#[cfg(unix)]
-fn processes() -> Vec<(u32, u32)> {
-    let out = Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,stat="])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let lines = text.lines().filter_map(|line| {
-        let mut parts = line.split_whitespace();
-        let ids = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-        parts
-            .next()
-            .is_some_and(|state| !state.starts_with('Z'))
-            .then_some(ids)
-    });
-    lines.collect()
-}
-
-#[cfg(unix)]
-fn children(parent: u32) -> Vec<u32> {
-    let all = processes().into_iter();
-    all.filter(|(_, of)| *of == parent)
-        .map(|(id, _)| id)
-        .collect()
-}
-
 /// Смотрит снова и снова, пока не получится ответ.
 #[cfg(unix)]
 #[track_caller]
@@ -1756,33 +1746,6 @@ fn wait_for<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
             return found;
         }
         assert!(start.elapsed() < LIMIT, "не дождались: {what}");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[cfg(unix)]
-fn kill(signal: &str, id: u32) {
-    let status = Command::new("kill")
-        .args([format!("-{signal}"), id.to_string()])
-        .status();
-    assert!(status.unwrap().success());
-}
-
-/// Из этих процессов не осталось ни одного. Если остались, останавливает их сам.
-#[cfg(unix)]
-#[track_caller]
-fn check_gone(ids: &[u32]) {
-    let left = || -> Vec<u32> {
-        let all = processes().into_iter().map(|(id, _)| id);
-        all.filter(|id| ids.contains(id)).collect()
-    };
-    let start = Instant::now();
-    while !left().is_empty() {
-        if start.elapsed() > LIMIT {
-            let left = left();
-            left.iter().for_each(|id| kill("KILL", *id));
-            panic!("остались процессы {left:?}");
-        }
         thread::sleep(Duration::from_millis(10));
     }
 }
