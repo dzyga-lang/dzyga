@@ -1,0 +1,220 @@
+# Tic-tac-toe. The computer looks through all the moves and never loses.
+# Run: dzyga run programs/tictactoe.dzg < programs/tictactoe.in
+
+enum Mark
+  empty
+  cross
+  nought
+end
+
+enum Outcome
+  going_on
+  won(by : Mark)
+  draw
+end
+
+error WrongMove
+  message : String
+end
+
+LINES = [
+  (0, 1, 2), (3, 4, 5), (6, 7, 8),
+  (0, 3, 6), (1, 4, 7), (2, 5, 8),
+  (0, 4, 8), (2, 4, 6),
+]
+
+def other(mark : Mark) : Mark
+  in :cross  then :nought
+  in :nought then :cross
+  in :empty  then panic("an empty cell has no opponent")
+end
+
+def show(mark : Mark) : String
+  in :empty  then "."
+  in :cross  then "X"
+  in :nought then "O"
+end
+
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# A struct is copied, but an array inside it is not. So the cells are copied by hand.
+struct Board
+  private cells : Array(Mark) = (1..9).map { |_| Mark.empty }
+
+  def [](place : Int) : Mark
+    cells[place]
+  end
+
+  def put(place : Int, mark : Mark)
+    copy = [*cells]
+    copy[place] = mark
+    cells = copy
+  end
+
+  def free : Array(Int)
+    (0..8).select { |place| cells[place] == :empty }
+  end
+
+  def outcome : Outcome
+    for (a, b, c) in LINES
+      mark = cells[a]
+      return Outcome.won(mark) if mark != :empty && mark == cells[b] && mark == cells[c]
+    end
+    free.empty? ? :draw : :going_on
+  end
+
+  # The same number for the same position.
+  def code : Int
+    result = 0
+    for cell in cells
+      digit = case cell
+        in :empty  then 0
+        in :cross  then 1
+        in :nought then 2
+      end
+      result = result * 3 + digit
+    end
+    result
+  end
+
+  def to_s : String
+    rows = [0..2, 3..5, 6..8].map do |range|
+      join(cells[range].map { |mark| show(mark) }, " ")
+    end
+    join(rows, "\n")
+  end
+end
+
+class Player
+  mark : Mark
+
+  def name : String
+    "Player"
+  end
+
+  def choose(board : Board) : Int raises WrongMove
+    panic "a player must know how to choose"
+  end
+end
+
+class Human < Player
+  def name : String
+    "You"
+  end
+
+  def choose(board : Board) : Int raises WrongMove
+    line = gets
+    raise WrongMove.new(message: "the input has ended") if line == nil
+    number = line.strip.to_i
+    raise WrongMove.new(message: "`#{line}` is not a number") if number == nil
+    raise WrongMove.new(message: "#{number} is not from 1 to 9") if !(1..9).include?(number)
+    raise WrongMove.new(message: "#{number} is taken") if board[number - 1] != :empty
+    number - 1
+  end
+end
+
+class First < Player
+  def name : String
+    "Simple"
+  end
+
+  def choose(board : Board) : Int
+    board.free[0]
+  end
+end
+
+class Computer < Player
+  private scores : Hash((Int, Mark), Int) = {}
+  looked : Int = 0
+
+  def name : String
+    "Computer"
+  end
+
+  def choose(board : Board) : Int
+    best = board.free[0]
+    best_score = -100
+    for place in board.free
+      next_board = board
+      next_board.put(place, mark)
+      score = -score(next_board, other(mark))
+      if score > best_score
+        best = place
+        best_score = score
+      end
+    end
+    best
+  end
+
+  # How good the position is for the one who moves now. A quick victory is better.
+  private def score(board : Board, turn : Mark) : Int
+    key = (board.code, turn)
+    known = scores[key]
+    return known if known
+    looked += 1
+    result = case board.outcome
+      in :won(_) then -(board.free.size + 1)
+      in :draw   then 0
+      in :going_on
+        best = -100
+        for place in board.free
+          next_board = board
+          next_board.put(place, turn)
+          score = -score(next_board, other(turn))
+          best = score if score > best
+        end
+        best
+    end
+    scores[key] = result
+    result
+  end
+end
+
+class Game
+  crosses : Player
+  noughts : Player
+  board : Board = Board.new
+
+  def play(quiet : Bool = false) : Outcome
+    turn = crosses
+    while board.outcome == :going_on
+      begin
+        place = try turn.choose(board)
+        board.put(place, turn.mark)
+        puts "#{turn.name}: #{place + 1}", board if !quiet
+        turn = turn == crosses ? noughts : crosses
+      rescue e : WrongMove
+        puts "Try again: #{e.message}"
+      end
+    end
+    board.outcome
+  end
+end
+
+def announce(outcome : Outcome) : String
+  in :won(mark) then "#{show(mark)} wins"
+  in :draw      then "a draw"
+  in :going_on  then "not finished"
+end
+
+computer = Computer.new(mark: :nought)
+human = Human.new(mark: :cross)
+puts "Result: #{announce(Game.new(crosses: human, noughts: computer).play)}"
+
+first = Computer.new(mark: :cross)
+puts "Computer against itself: #{announce(Game.new(crosses: first, noughts: computer).play(quiet: true))}"
+simple = First.new(mark: :nought)
+puts "Computer against a simple one:"
+puts announce(Game.new(crosses: first, noughts: simple).play)
+puts "Positions: #{first.looked}"
+
+# A board is a value: changing a copy does not touch the original.
+board = Board.new
+copy = board
+copy.put(4, :cross)
+puts board.free.size, copy.free.size, board == Board.new

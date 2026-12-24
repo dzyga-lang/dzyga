@@ -1,0 +1,350 @@
+# A text game. Commands come from the input, one on each line.
+# Run: dzyga run programs/adventure.dzg < programs/adventure.in
+
+enum Direction
+  north
+  south
+  east
+  west
+end
+
+enum Command
+  go(direction : Direction)
+  look
+  take(item : String)
+  drop(item : String)
+  use(item : String)
+  talk
+  inventory
+  quit
+  unknown(text : String)
+end
+
+enum Outcome
+  going_on
+  won(moves : Int)
+  lost(reason : String)
+  left
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no String#split
+def split(text : String, separator : String) : Array(String)
+  parts : Array(String) = []
+  part = ""
+  for char in chars(text)
+    if char == separator
+      parts << part
+      part = ""
+    else
+      part = "#{part}#{char}"
+    end
+  end
+  parts << part
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+class Item
+  name : String
+  description : String
+  weight : Int = 1
+
+  # What happens when the player uses it. false: nothing.
+  def use(game : Game) : Bool
+    false
+  end
+end
+
+class Key < Item
+  opens : String
+
+  def use(game : Game) : Bool
+    room = game.room
+    return false if room.locked == nil || room.name != opens
+    puts "The #{name} turns with a click."
+    room.unlock
+    true
+  end
+end
+
+class Lamp < Item
+  oil : Int
+  lit : Bool = false
+
+  def use(game : Game) : Bool
+    if oil == 0
+      puts "The lamp is empty."
+    else
+      lit = !lit
+      puts lit ? "The lamp is burning." : "The lamp is out."
+    end
+    true
+  end
+
+  # Called after every move.
+  def burn
+    return if !lit
+    oil -= 1
+    if oil == 0
+      lit = false
+      puts "The lamp goes out."
+    end
+  end
+end
+
+class Room
+  name : String
+  description : String
+  dark : Bool = false
+  exits : Hash(Direction, Room) = {}
+  # The direction that needs a key.
+  locked : Direction? = nil
+  items : Hash(String, Item) = {}
+  person : Person? = nil
+
+  def connect(direction : Direction, other : Room)
+    exits[direction] = other
+    other.exits[opposite(direction)] = self
+  end
+
+  def lock(direction : Direction)
+    locked = direction
+  end
+
+  def unlock
+    locked = nil
+  end
+
+  def put(item : Item)
+    items[item.name] = item
+  end
+
+  def invite(person : Person)
+    self.person = person
+  end
+end
+
+class Person
+  name : String
+  private phrases : Array(String)
+  private next_phrase : Int = 0
+
+  # The last phrase is repeated.
+  def talk : String
+    phrase = phrases[next_phrase]
+    next_phrase += 1 if next_phrase < phrases.size - 1
+    "#{name}: #{phrase}"
+  end
+end
+
+def opposite(direction : Direction) : Direction
+  in :north then :south
+  in :south then :north
+  in :east  then :west
+  in :west  then :east
+end
+
+def parse(line : String) : Command
+  words = split(line.strip.downcase, " ").select { |word| word != "" && word != "the" }
+  verb = words.first ?? ""
+  # words[1..] of an empty array is a panic
+  rest = words.empty? ? "" : join(words[1..], " ")
+  case verb
+    in "go" | "walk" then direction(rest)
+    in "n" | "north" then Command.go(:north)
+    in "s" | "south" then Command.go(:south)
+    in "e" | "east"  then Command.go(:east)
+    in "w" | "west"  then Command.go(:west)
+    in "look" | "l"  then :look
+    in "take"        then Command.take(rest)
+    in "drop"        then Command.drop(rest)
+    in "use"         then Command.use(rest)
+    in "talk"        then :talk
+    in "inventory" | "i" then :inventory
+    in "quit"        then :quit
+    in _             then Command.unknown(line)
+  end
+end
+
+def direction(word : String) : Command
+  case word
+    in "north" then Command.go(:north)
+    in "south" then Command.go(:south)
+    in "east"  then Command.go(:east)
+    in "west"  then Command.go(:west)
+    in _       then Command.unknown("go #{word}")
+  end
+end
+
+class Game
+  room : Room
+  private items : Hash(String, Item) = {}
+  private moves : Int = 0
+  outcome : Outcome = :going_on
+
+  LIMIT = 5
+
+  def run
+    look
+    while outcome == :going_on
+      line = gets
+      if line == nil
+        outcome = :left
+        break
+      end
+      puts "> #{line}"
+      execute(parse(line))
+    end
+    puts case outcome
+      in :won(count)     then "You are free! Moves: #{count}."
+      in :lost(reason)   then "The end: #{reason}."
+      in :left           then "Come back soon."
+      in :going_on       then panic("the game must be over")
+    end
+  end
+
+  private
+
+  def execute(command : Command)
+    in :go(direction) then go(direction)
+    in :look          then look
+    in :take(name)    then take(name)
+    in :drop(name)
+      item = items.delete(name)
+      if item
+        room.put(item)
+        puts "You put down the #{name}."
+      else
+        puts "You do not have the #{name}."
+      end
+    in :use(name)
+      item = items[name]
+      if item == nil
+        puts "You do not have the #{name}."
+      elsif !item.use(self)
+        puts "Nothing happens."
+      end
+    in :talk          then puts room.person?.talk ?? "There is nobody here."
+    in :inventory
+      puts items.empty? ? "Your pockets are empty." : "You have: #{join(items.keys, ", ")}."
+    in :quit          then outcome = :left
+    in :unknown("")   then puts "Say something."
+    in :unknown(text) then puts "I do not understand \"#{text}\"."
+  end
+
+  def go(direction : Direction)
+    next_room = room.exits[direction]
+    if next_room == nil
+      puts "There is no way #{direction}."
+    elsif room.locked == direction
+      puts "The door is locked."
+    else
+      moves += 1
+      room = next_room
+      items.values.each { |item| burn(item) }
+      if room.name == "Garden"
+        outcome = Outcome.won(moves)
+      elsif too_dark? && direction == :south
+        outcome = Outcome.lost("you fell in the dark")
+      else
+        look
+      end
+    end
+  end
+
+  def burn(item : Item)
+    in lamp : Lamp then lamp.burn
+    in _           then nil
+  end
+
+  def take(name : String)
+    item = room.items[name]
+    if item == nil || too_dark?
+      puts "There is no #{name} here."
+    elsif items.values.map(&:weight).sum + item.weight > LIMIT
+      puts "The #{name} is too heavy."
+    else
+      room.items.delete(name)
+      items[name] = item
+      puts "You take the #{name}: #{item.description}."
+    end
+  end
+
+  def light? : Bool
+    lamps = items.values.select do |item|
+      case item
+        in lamp : Lamp then lamp.lit
+        in _           then false
+      end
+    end
+    !lamps.empty?
+  end
+
+  def too_dark? : Bool
+    room.dark && !light?
+  end
+
+  def look
+    puts "== #{room.name} =="
+    if too_dark?
+      puts "It is too dark to see anything."
+      return
+    end
+    puts room.description
+    room.items.values.each { |item| puts "There is a #{item.name} here." }
+    person = room.person
+    puts "#{person.name} looks at you." if person
+    puts "Exits: #{join(room.exits.keys.map(&:to_s), ", ")}."
+  end
+end
+
+hall = Room.new(name: "Hall", description: "Dust and old portraits.")
+kitchen = Room.new(name: "Kitchen", description: "Something is boiling.")
+cellar = Room.new(name: "Cellar", description: "Barrels along the walls.", dark: true)
+garden = Room.new(name: "Garden", description: "Apple trees.")
+
+hall.connect(:east, kitchen)
+kitchen.connect(:south, cellar)
+hall.connect(:north, garden)
+hall.lock(:north)
+
+kitchen.put(Lamp.new(name: "lamp", description: "a little oil inside", oil: 3))
+hall.put(Item.new(name: "statue", description: "made of stone", weight: 9))
+cellar.put(Key.new(name: "key", description: "it is rusty", opens: "Hall"))
+kitchen.invite(Person.new(name: "Cook", phrases: [
+  "Do not go down without a light.",
+  "The key? It is in the cellar.",
+  "I am busy.",
+]))
+
+Game.new(room: hall).run

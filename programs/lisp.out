@@ -1,0 +1,18 @@
+3628800
+610
+(1 4 9 16)
+15
+(6 24 120)
+(11 12 101 13)
+6
+same text
+(1 (two three) #t)
+<builtin car>
+<lambda (n)>
+error: car of an empty list
+error: not a number: a
+error: unknown name foo
+error: not a function: 1
+error: expected arguments: 1, got 0
+error: a ) is missing
+error: extra )

@@ -1,0 +1,32 @@
+module Library
+  error UnknownBook
+    code : String
+    message : String = "there is no book #{code}"
+  end
+
+  error NoCopies
+    book : Book
+    back_on : Int
+    message : String = "all copies of #{book} are taken, the first one is back on day #{back_on}"
+  end
+
+  error Refused
+    reader : Reader
+    reason : Reason
+    message : String = "#{reader.name} is refused: #{explain(reason)}"
+  end
+
+  enum Reason
+    limit(books : Int)
+    fine(sum : Int)
+    age
+    already_taken
+  end
+
+  def explain(reason : Reason) : String
+    in :limit(books)   then "already #{books} books"
+    in :fine(sum)      then "a fine of #{sum}"
+    in :age            then "too young for this book"
+    in :already_taken  then "the same book is taken"
+  end
+end

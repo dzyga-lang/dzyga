@@ -1,0 +1,290 @@
+# Sudoku: finds the only possible digits first, then tries the rest.
+
+error BadPuzzle
+  reason : String
+  message : String = "bad puzzle: #{reason}"
+end
+
+error Contradiction
+  cell : Int
+end
+
+struct Step
+  cell : Int
+  digit : Int
+  # How it was found.
+  way : Symbol
+
+  def to_s : String
+    "row #{cell / 9 + 1}, column #{cell % 9 + 1}: #{digit} (#{way})"
+  end
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# Candidates of a cell are bits: bit 0 is digit 1.
+ALL = (1 << 9) - 1
+
+def bits(mask : Int) : Int
+  count = 0
+  while mask > 0
+    mask &= mask - 1
+    count += 1
+  end
+  count
+end
+
+def digits(mask : Int) : Array(Int)
+  (1..9).select { |digit| mask & 1 << digit - 1 != 0 }
+end
+
+def row(cell : Int) : Int
+  cell / 9
+end
+
+def column(cell : Int) : Int
+  cell % 9
+end
+
+def square(cell : Int) : Int
+  cell / 27 * 3 + cell % 9 / 3
+end
+
+CELLS = (0..80).to_a
+
+# Rows, columns and squares: every one must have all the digits.
+UNITS = [
+  *(0..8).map { |n| CELLS.select { |cell| row(cell) == n } },
+  *(0..8).map { |n| CELLS.select { |cell| column(cell) == n } },
+  *(0..8).map { |n| CELLS.select { |cell| square(cell) == n } },
+]
+
+# For every cell the other cells of its row, column and square.
+PEERS = CELLS.map do |cell|
+  CELLS.select do |other|
+    same = row(other) == row(cell) || column(other) == column(cell) || square(other) == square(cell)
+    same && other != cell
+  end
+end
+
+class Grid
+  private candidates : Array(Int) = CELLS.map { |_| ALL }
+  private known : Set(Int) = Set[]
+  steps : Array(Step) = []
+
+  def self.parse(text : String) : Grid raises BadPuzzle, Contradiction
+    symbols = chars(text).select { |char| char != " " && char != "\n" }
+    raise BadPuzzle.new(reason: "#{symbols.size} cells, 81 are needed") if symbols.size != 81
+    grid = Grid.new
+    for cell in CELLS
+      next if symbols[cell] == "."
+      digit = symbols[cell].to_i
+      if digit == nil || digit == 0
+        raise BadPuzzle.new(reason: "unknown symbol `#{symbols[cell]}`")
+      end
+      try grid.put(cell, digit, :given)
+    end
+    grid
+  end
+
+  def copy : Grid
+    result = Grid.new
+    result.restore([*candidates], Set[*known], [*steps])
+    result
+  end
+
+  def restore(candidates : Array(Int), known : Set(Int), steps : Array(Step))
+    self.candidates = candidates
+    self.known = known
+    self.steps = steps
+  end
+
+  def solved? : Bool
+    known.size == 81
+  end
+
+  def put(cell : Int, digit : Int, way : Symbol) raises Contradiction
+    mask = 1 << digit - 1
+    raise Contradiction.new(cell:) if candidates[cell] & mask == 0
+    candidates[cell] = mask
+    known << cell
+    steps << Step.new(cell:, digit:, way:) if way != :given
+    for peer in PEERS[cell]
+      raise Contradiction.new(cell: peer) if candidates[peer] == mask
+      candidates[peer] &= ~mask
+    end
+  end
+
+  # Puts everything that does not need guessing.
+  def deduce raises Contradiction
+    changed = true
+    while changed
+      changed = false
+      for cell in CELLS
+        next if known.include?(cell) || bits(candidates[cell]) != 1
+        try put(cell, digits(candidates[cell])[0], :single)
+        changed = true
+      end
+      changed = (try hidden) || changed
+    end
+  end
+
+  # The cell with the fewest candidates.
+  def hardest : Int
+    best = -1
+    for cell in CELLS
+      next if known.include?(cell)
+      best = cell if best == -1 || bits(candidates[cell]) < bits(candidates[best])
+    end
+    best
+  end
+
+  def options(cell : Int) : Array(Int)
+    digits(candidates[cell])
+  end
+
+  def valid? : Bool
+    UNITS.select { |unit| Set[*unit.map { |cell| candidates[cell] }].size != 9 }.empty?
+  end
+
+  def to_s : String
+    rows = (0..8).map do |n|
+      line = CELLS[n * 9..n * 9 + 8].map do |cell|
+        known.include?(cell) ? "#{digits(candidates[cell])[0]}" : "."
+      end
+      parts = [line[0..2], line[3..5], line[6..8]].map { |part| join(part, " ") }
+      join(parts, " | ")
+    end
+    border = "------+-------+------"
+    join([*rows[0..2], border, *rows[3..5], border, *rows[6..8]], "\n")
+  end
+
+  # A digit that has only one place in a row, a column or a square.
+  private def hidden : Bool raises Contradiction
+    found = false
+    for unit in UNITS
+      for digit in 1..9
+        places = unit.select { |cell| candidates[cell] & 1 << digit - 1 != 0 }
+        raise Contradiction.new(cell: unit[0]) if places.empty?
+        next if places.size > 1 || known.include?(places[0])
+        try put(places[0], digit, :hidden)
+        found = true
+      end
+    end
+    found
+  end
+end
+
+class Solver
+  limit : Int = 2
+  guesses : Int = 0
+  solutions : Array(Grid) = []
+
+  # Looks for up to `limit` solutions: a good puzzle has exactly one.
+  def solve(grid : Grid)
+    return if solutions.size >= limit
+    try grid.deduce
+    if grid.solved?
+      solutions << grid
+      return
+    end
+    cell = grid.hardest
+    for digit in grid.options(cell)
+      guesses += 1
+      guess(grid.copy, cell, digit)
+    end
+  rescue Contradiction
+    nil
+  end
+
+  # A separate method: a wrong digit must not stop the loop over the other digits.
+  private def guess(grid : Grid, cell : Int, digit : Int)
+    try grid.put(cell, digit, :guess)
+    solve(grid)
+  rescue Contradiction
+    nil
+  end
+end
+
+def report(title : String, text : String)
+  puts "== #{title} =="
+  grid = try Grid.parse(text)
+  puts grid
+  solver = Solver.new
+  solver.solve(grid)
+  case solver.solutions.size
+    in 0 then puts "There is no solution."
+    in 1
+      answer = solver.solutions[0]
+      puts "Guesses: #{solver.guesses}, the first steps:"
+      answer.steps[..2].each { |step| puts "  #{step}" }
+      puts answer
+      puts answer.valid? ? "Everything is correct." : "MISTAKE"
+    in _ then puts "There is more than one solution."
+  end
+rescue e : BadPuzzle
+  puts e.message
+rescue e : Contradiction
+  puts "The puzzle breaks the rules at row #{row(e.cell) + 1}, column #{column(e.cell) + 1}."
+end
+
+report("Easy", """
+  53. .7. ...
+  6.. 195 ...
+  .98 ... .6.
+  8.. .6. ..3
+  4.. 8.3 ..1
+  7.. .2. ..6
+  .6. ... 28.
+  ... 419 ..5
+  ... .8. .79
+  """)
+
+report("Hard", """
+  4.. ... 8.5
+  .3. ... ...
+  ... 7.. ...
+  .2. ... .6.
+  ... .8. 4..
+  ... .1. ...
+  ... 6.3 .7.
+  5.. 2.. ...
+  1.4 ... ...
+  """)
+
+empty = join(CELLS.map { |_| "." }, "")
+report("Empty", empty)
+report("Short", "123")
+report("Letters", join(["x", *CELLS[1..].map { |_| "." }], ""))
+report("Repeated", join(["5", "5", *CELLS[2..].map { |_| "." }], ""))

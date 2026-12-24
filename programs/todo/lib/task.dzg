@@ -1,0 +1,65 @@
+enum Repeat
+  never
+  daily
+  weekly
+  every(days : Int)
+end
+
+enum Priority
+  low
+  normal
+  high
+end
+
+class Task
+  id : Int
+  title : String
+  priority : Priority = :normal
+  due : Date? = nil
+  repeat : Repeat = :never
+  tags : Set(String) = Set[]
+  done : Bool = false
+
+  def finish
+    done = true
+  end
+
+  # The same task for the next time.
+  def next_time(id : Int) : Task?
+    date = due
+    return nil if date == nil
+    step = case repeat
+      in :never       then return nil
+      in :daily       then 1
+      in :weekly      then 7
+      in :every(days) then days
+    end
+    Task.new(id:, title:, priority:, due: date + step, repeat:, tags:)
+  end
+
+  def late?(today : Date) : Bool
+    date = due
+    !done && date != nil && date < today
+  end
+
+  # What is more important goes first: late, then by priority, then by date.
+  def weight(today : Date) : Int
+    urgency = case priority
+      in :high   then 0
+      in :normal then 100_000
+      in :low    then 200_000
+    end
+    days = due == nil ? 99_999 : (due?.number ?? 0) - today.number
+    late?(today) ? days - 1_000_000 : urgency + days
+  end
+
+  def line(today : Date) : String
+    mark = done ? "x" : late?(today) ? "!" : " "
+    parts = ["[#{mark}] #{id}. #{title}"]
+    date = due
+    parts << "#{date.weekday} #{date}" if date
+    parts << "high" if priority == :high
+    tags.each { |tag| parts << "\##{tag}" }
+    join(parts, ", ")
+  end
+end

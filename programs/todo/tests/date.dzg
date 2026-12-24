@@ -1,0 +1,38 @@
+describe Date do
+  let day = Date.new(year: 2026, month: 12, day: 24)
+
+  it "reads and prints" do
+    assert try Date.parse("2026-12-24") == day
+    assert (try Date.parse("2026-01-05")).to_s == "2026-01-05"
+  end
+
+  it "does not accept what does not exist" do
+    for text in ["2026-02-30", "2026-13-01", "2026-1", "a-b-c", "", "2026-00-10", "1900-02-29"]
+      e = assert_raises(BadDate) { try Date.parse(text) }
+      assert e.text == text
+    end
+  end
+
+  it "knows leap years" do
+    assert Date.leap?(2000)
+    assert Date.leap?(2024)
+    assert !Date.leap?(1900)
+    assert !Date.leap?(2026)
+  end
+
+  it "adds days" do
+    assert day + 8 == Date.new(year: 2027, month: 1, day: 1)
+    assert day + 365 == Date.new(year: 2027, month: 12, day: 24)
+  end
+
+  it "counts days and compares" do
+    assert (day + 100).number - day.number == 100
+    assert day < day + 1
+    assert day > Date.new(year: 2025, month: 12, day: 31)
+  end
+
+  it "knows days of the week" do
+    assert day.weekday == "Thu"
+    assert (try Date.parse("2000-01-01")).weekday == "Sat"
+  end
+end

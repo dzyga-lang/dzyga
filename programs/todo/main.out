@@ -1,0 +1,76 @@
+> add buy milk @today #home
+added 1
+> add write a report @2026-12-28 !high #work
+added 2
+> add water the flowers @tomorrow *3 #home
+added 3
+> add read a book !low
+added 4
+> add call mum @+3 *weekly #home #family
+added 5
+> add
+error: a task needs a title
+> add party @2027-02-29
+error: `2027-02-29` is not a date like 2026-12-24
+> add party !urgent
+error: unknown priority urgent
+> add gym *daily
+error: a task that repeats needs a date
+> list
+[ ] 2. write a report, Mon 2026-12-28, high, #work
+[ ] 1. buy milk, Thu 2026-12-24, #home
+[ ] 3. water the flowers, Fri 2026-12-25, #home
+[ ] 5. call mum, Sun 2026-12-27, #home, #family
+[ ] 4. read a book
+> list #home
+[ ] 1. buy milk, Thu 2026-12-24, #home
+[ ] 3. water the flowers, Fri 2026-12-25, #home
+[ ] 5. call mum, Sun 2026-12-27, #home, #family
+> tags
+work    1
+home    3
+family  1
+> done 3
+done, next time is 2026-12-28
+> done 3
+error: task 3 is already done
+> done 77
+error: there is no task 77
+> done one
+error: there is no task one
+> delete 4
+deleted "read a book"
+> today 2026-12-28
+today is Mon 2026-12-28, late: 2
+> list
+[!] 1. buy milk, Thu 2026-12-24, #home
+[!] 5. call mum, Sun 2026-12-27, #home, #family
+[ ] 2. write a report, Mon 2026-12-28, high, #work
+[ ] 6. water the flowers, Mon 2026-12-28, #home
+> done 6
+done, next time is 2026-12-31
+> done 5
+done, next time is 2027-01-03
+> history
+[x] 3. water the flowers, Fri 2026-12-25, #home
+[x] 5. call mum, Sun 2026-12-27, #home, #family
+[x] 6. water the flowers, Mon 2026-12-28, #home
+> today 2028-02-28
+today is Mon 2028-02-28, late: 4
+> add leap day @tomorrow
+added 9
+> add next month @+2
+added 10
+> list
+[!] 1. buy milk, Thu 2026-12-24, #home
+[!] 2. write a report, Mon 2026-12-28, high, #work
+[!] 7. water the flowers, Thu 2026-12-31, #home
+[!] 8. call mum, Sun 2027-01-03, #home, #family
+[ ] 9. leap day, Tue 2028-02-29
+[ ] 10. next month, Wed 2028-03-01
+> today yesterday
+error: `yesterday` is not a date like 2026-12-24
+> dance
+error: unknown command dance
+> list #sport
+nothing here

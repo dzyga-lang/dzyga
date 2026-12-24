@@ -1,0 +1,274 @@
+# A bank: accounts of different kinds, transfers, limits, history and errors.
+# Money is kept in cents.
+
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+# workaround: no String#rjust
+def rjust(text : String, width : Int) : String
+  "#{repeat(" ", width - text.size)}#{text}"
+end
+# workaround: no String#ljust
+def ljust(text : String, width : Int) : String
+  "#{text}#{repeat(" ", width - text.size)}"
+end
+module Bank
+  error UnknownAccount
+    number : String
+    message : String = "there is no account #{number}"
+  end
+
+  error NotEnough
+    needed : Int
+    available : Int
+    message : String = "needed #{Bank.money(needed)}, available #{Bank.money(available)}"
+  end
+
+  error Frozen
+    owner : String
+    message : String = "the account of #{owner} is frozen"
+  end
+
+  error WrongSum
+    sum : Int
+    message : String = "wrong sum #{Bank.money(sum)}"
+  end
+
+  enum Operation
+    deposit(sum : Int)
+    withdrawal(sum : Int)
+    incoming(sum : Int, from : String)
+    outgoing(sum : Int, to : String)
+    fee(sum : Int, reason : String)
+    interest(sum : Int)
+  end
+
+  # 123456 -> "1234.56"
+  def money(cents : Int) : String
+    sign = cents < 0 ? "-" : ""
+    rest = cents.abs % 100
+    "#{sign}#{cents.abs / 100}.#{rest < 10 ? "0" : ""}#{rest}"
+  end
+
+  # What the operation does to the balance.
+  # workaround: `:deposit(sum) | :interest(sum)` cannot take out the data
+  def change(operation : Operation) : Int
+    in :deposit(sum)     then sum
+    in :interest(sum)    then sum
+    in :incoming(sum, _) then sum
+    in :withdrawal(sum)  then -sum
+    in :outgoing(sum, _) then -sum
+    in :fee(sum, _)      then -sum
+  end
+
+  def describe(operation : Operation) : String
+    in :deposit(_)         then "deposit"
+    in :withdrawal(_)      then "withdrawal"
+    in :incoming(_, from)  then "from #{from}"
+    in :outgoing(_, to)    then "to #{to}"
+    in :fee(_, reason)     then "fee: #{reason}"
+    in :interest(_)        then "interest"
+  end
+
+  class Account
+    number : String
+    owner : String
+    frozen : Bool = false
+    history : Array(Operation) = []
+
+    def balance : Int
+      history.map { |operation| Bank.change(operation) }.sum
+    end
+
+    # How much can be taken now.
+    def available : Int
+      balance
+    end
+
+    def kind : String
+      "account"
+    end
+
+    def freeze
+      frozen = true
+    end
+
+    def record(operation : Operation)
+      history << operation
+    end
+
+    def deposit(sum : Int) raises WrongSum, Frozen
+      try check(sum)
+      record(Operation.deposit(sum))
+    end
+
+    def withdraw(sum : Int) raises WrongSum, Frozen, NotEnough
+      try check(sum)
+      try reserve(sum)
+      record(Operation.withdrawal(sum))
+    end
+
+    def check(sum : Int) raises WrongSum, Frozen
+      raise WrongSum.new(sum:) if sum <= 0
+      raise Frozen.new(owner:) if frozen
+    end
+
+    def reserve(sum : Int) raises NotEnough
+      raise NotEnough.new(needed: sum, available:) if sum > available
+    end
+
+    def end_of_month
+    end
+
+    def to_s : String
+      "#{number} #{owner}, #{kind}: #{Bank.money(balance)}"
+    end
+  end
+
+  class Savings < Account
+    # In hundredths of a percent.
+    rate : Int
+
+    def kind : String
+      "savings #{rate / 100}%"
+    end
+
+    def end_of_month
+      sum = balance * rate / 10_000 / 12
+      record(Operation.interest(sum)) if sum > 0
+    end
+  end
+
+  class Credit < Account
+    limit : Int
+    FEE = 500
+
+    def kind : String
+      "credit up to #{Bank.money(limit)}"
+    end
+
+    def available : Int
+      super + limit
+    end
+
+    def end_of_month
+      record(Operation.fee(FEE, "credit")) if balance < 0
+    end
+  end
+
+  class Office
+    private accounts : Hash(String, Account) = {}
+    private opened : Int = 0
+
+    def open(owner : String, sum : Int = 0) : Account raises WrongSum
+      try add(Account.new(number: next_number, owner:), sum)
+    end
+
+    def open_savings(owner : String, rate : Int, sum : Int = 0) : Account raises WrongSum
+      try add(Savings.new(number: next_number, owner:, rate:), sum)
+    end
+
+    def open_credit(owner : String, limit : Int) : Account raises WrongSum
+      try add(Credit.new(number: next_number, owner:, limit:), 0)
+    end
+
+    def find(number : String) : Account raises UnknownAccount
+      accounts[number] ?? raise UnknownAccount.new(number:)
+    end
+
+    # Either both accounts change or none of them.
+    def transfer(from : String, to : String, sum : Int) raises Error
+      source = try find(from)
+      target = try find(to)
+      try source.check(sum)
+      try target.check(sum)
+      try source.reserve(sum)
+      source.record(Operation.outgoing(sum, target.owner))
+      target.record(Operation.incoming(sum, source.owner))
+    end
+
+    def end_of_month
+      accounts.each { |_, account| account.end_of_month }
+    end
+
+    def total : Int
+      accounts.values.map(&:balance).sum
+    end
+
+    def report
+      accounts.values.each { |account| puts account }
+      puts "Total: #{Bank.money(total)}"
+    end
+
+    private
+
+    def next_number : String
+      opened += 1
+      "UA#{1000 + opened}"
+    end
+
+    def add(account : Account, sum : Int) : Account raises WrongSum
+      try account.deposit(sum) if sum != 0
+      accounts[account.number] = account
+      account
+    end
+  end
+end
+
+def statement(account : Bank::Account)
+  puts account
+  balance = 0
+  for operation in account.history
+    change = Bank.change(operation)
+    balance += change
+    row = [ljust(Bank.describe(operation), 14), rjust(Bank.money(change), 10)]
+    puts "  #{row[0]}#{row[1]}#{rjust(Bank.money(balance), 10)}"
+  end
+end
+
+# Runs the operation and says how it ended.
+# workaround: every call needs `try` because of the block, though no error ever leaves this function
+def attempt(title : String, &operation : () -> nil)
+  try operation.call
+  puts "#{title}: ok"
+rescue e : Bank::NotEnough
+  puts "#{title}: #{Bank.money(e.needed - e.available)} short (#{e.message})"
+rescue e : Bank::Frozen, Bank::UnknownAccount
+  puts "#{title}: refused, #{e.message}"
+rescue e : Error
+  puts "#{title}: #{e.message}"
+end
+
+office = Bank::Office.new
+anya = try office.open("Anya", 100_000)
+boris = try office.open_credit("Boris", 50_000)
+vera = try office.open_savings("Vera", rate: 1200, sum: 1_000_000)
+office.report
+
+try attempt("Anya to Boris") { try office.transfer(anya.number, boris.number, 25_050) }
+try attempt("Anya to Boris again") { try office.transfer(anya.number, boris.number, 80_000) }
+try attempt("Boris takes 700") { try boris.withdraw(70_000) }
+try attempt("Boris takes 10") { try boris.withdraw(1_000) }
+try attempt("Boris takes 100") { try boris.withdraw(10_000) }
+try attempt("Nobody") { try office.transfer("UA1", boris.number, 1) }
+try attempt("Zero") { try anya.deposit(0) }
+try attempt("Minus") { try office.transfer(anya.number, vera.number, -5) }
+
+anya.freeze
+try attempt("Vera to Anya") { try office.transfer(vera.number, anya.number, 100) }
+puts "Vera still has #{Bank.money(vera.balance)}"
+
+office.end_of_month
+office.report
+for account in [anya, boris, vera]
+  statement(account)
+end
+
+office.open("Zoya", -1) rescue puts("a new account cannot start with a debt")
+puts Bank.money(-5)
+puts Bank.money(boris.balance)

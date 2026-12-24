@@ -1,0 +1,23 @@
+Shortest: steps 9, cost 17, visited 25
+S*******
+.#9####*
+..9....F
+.#####..
+........
+Dijkstra: steps 13, cost 13, visited 25
+S.9.....
+*#9####.
+*.9....F
+*#####.*
+********
+A*: steps 13, cost 13, visited 18
+S.9.....
+*#9####.
+*.9....F
+*#####**
+*******.
+Way: (0, 0) -> (1, 0) -> (2, 0) -> (3, 0) ...
+no path from (0, 0) to (3, 2)
+no way at all
+bad map, row 1: expected 3 cells, found 4
+bad map, row 1: unknown cell `x`

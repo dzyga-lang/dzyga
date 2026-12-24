@@ -1,0 +1,19 @@
+Ah Kh Qh Jh Th > 9s 9h 9d 9c Ks: a royal flush against four 9s
+Ts Js Qs Ks 9s < Ah Kh Qh Jh Th: a straight flush up to king against a royal flush
+5h 5c 5d 2s 2h > 4h 4c 4d As Ah: a full house, 5s over 2s against a full house, 4s over aces
+2h 4h 9h Jh Kh > 5h 6c 7d 8s 9h: a flush of hearts against a straight up to 9
+Ah 2c 3d 4s 5h < 2h 3c 4d 5s 6h: a straight up to 5 against a straight up to 6
+7h 7c 7d Ks 2h > Ah Ac Kd Ks Qh: three 7s against two pairs, aces and kings
+Ah Ac Kd Ks Qh > As Ad Kh Kc Jh: two pairs, aces and kings against two pairs, aces and kings
+6h 6c Ad 9s 3h = 6s 6d Ac 9h 3d: a pair of sixes against a pair of sixes
+Ah Qc 9d 7s 3h > Kh Qd Jc 9s 8h: high card, ace against high card, king
+Ah Qc 9d 7s 3h ? Kh Qd Jc 9s 1h: `1h` is not a card
+Ah Qc 9d 7s ? 10h Qd Jc 9s 8h: `10h` is not a card
+Anya: a royal flush (As Ks Qs Js Ts)
+Boris: a full house, queens over 4s (Qd Qh Qs 4d 4c)
+Vera: four 4s (4h 4s Qs 4d 4c)
+Gleb: a straight up to queen (9d 8d Qs Js Ts)
+Dina: a pair of 4s (Qs Js 4d 4c Ts)
+The winner is Anya
+Deals: 15504
+[0, 7680, 4320, 1920, 1020, 0, 480, 80, 4]

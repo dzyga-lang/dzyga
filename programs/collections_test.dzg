@@ -1,0 +1,256 @@
+# Collections that the language does not have yet, with tests.
+# Run: dzyga test programs/collections_test.dzg
+
+error EmptyCollection
+  name : String
+  message : String = "#{name} is empty"
+end
+
+error Full
+  limit : Int
+  message : String = "no more than #{limit}"
+end
+
+# A stack on linked nodes: nothing is copied, unlike with an array.
+class Link
+  value : Int
+  below : Link? = nil
+end
+
+class Stack
+  private top : Link? = nil
+  size : Int = 0
+
+  def push(value : Int) : Stack
+    top = Link.new(value:, below: top)
+    size += 1
+    self
+  end
+
+  def pop : Int raises EmptyCollection
+    link = top ?? raise EmptyCollection.new(name: "the stack")
+    top = link.below
+    size -= 1
+    link.value
+  end
+
+  def peek : Int?
+    top?.value
+  end
+
+  def each(&visit : Int -> nil)
+    link = top
+    while link
+      try visit.call(link.value)
+      link = link.below
+    end
+  end
+
+  def to_a : Array(Int)
+    result : Array(Int) = []
+    each { |value| result << value }
+    result
+  end
+end
+
+# A queue of a limited size in a circle.
+class Ring
+  limit : Int
+  private items : Array(Int?) = (1..limit).map { |_| nil }
+  private start : Int = 0
+  size : Int = 0
+
+  def push(value : Int) raises Full
+    raise Full.new(limit:) if size == limit
+    items[(start + size) % limit] = value
+    size += 1
+  end
+
+  def shift : Int raises EmptyCollection
+    raise EmptyCollection.new(name: "the queue") if size == 0
+    # workaround: no `items[start]!`
+    value = items[start] ?? panic("an empty place in the queue")
+    items[start] = nil
+    start = (start + 1) % limit
+    size -= 1
+    value
+  end
+
+  def to_a : Array(Int?)
+    (0...size).map { |i| items[(start + i) % limit] }
+  end
+end
+
+# Remembers the last used values.
+class Cache
+  limit : Int
+  private values : Hash(String, Int) = {}
+  hits : Int = 0
+  misses : Int = 0
+
+  # Calls the block only if there is no value yet.
+  def fetch(key : String, &count : String -> Int) : Int
+    known = values.delete(key)
+    if known == nil
+      misses += 1
+      known = try count.call(key)
+    else
+      hits += 1
+    end
+    # The key goes to the end: the first one is always the oldest.
+    values[key] = known
+    values.delete(values.keys[0]) if values.size > limit
+    known
+  end
+
+  def keys : Array(String)
+    values.keys
+  end
+end
+
+# Which items are connected with each other.
+class Groups
+  private parents : Hash(String, String) = {}
+
+  def root(item : String) : String
+    parent = parents[item] ?? item
+    return item if parent == item
+    found = root(parent)
+    parents[item] = found
+    found
+  end
+
+  def join(a : String, b : String) : Bool
+    first, second = (root(a), root(b))
+    return false if first == second
+    parents[first] = second
+    true
+  end
+
+  def together?(a : String, b : String) : Bool
+    root(a) == root(b)
+  end
+end
+
+struct Range2
+  from : Int
+  to : Int
+
+  def overlaps?(other : Range2) : Bool
+    from <= other.to && other.from <= to
+  end
+
+  def merge(other : Range2) : Range2
+    self.with(from: from < other.from ? from : other.from, to: to > other.to ? to : other.to)
+  end
+end
+
+def merge_all(ranges : Array(Range2)) : Array(Range2)
+  result : Array(Range2) = []
+  for range in ranges
+    current = range
+    apart = result.select do |other|
+      current = current.merge(other) if current.overlaps?(other)
+      !current.overlaps?(other)
+    end
+    result = [*apart, current]
+  end
+  result
+end
+
+describe Stack do
+  let stack = Stack.new
+
+  it "is empty at first" do
+    assert stack.size == 0
+    assert stack.peek == nil
+  end
+
+  it "does not give what it does not have" do
+    e = assert_raises(EmptyCollection) { try stack.pop }
+    assert e.message == "the stack is empty"
+  end
+
+  context "with three values" do
+    before do
+      stack.push(1).push(2).push(3)
+    end
+
+    it "gives the last one first" do
+      assert try stack.pop == 3
+      assert try stack.pop == 2
+      assert stack.size == 1
+    end
+
+    it "is not changed by looking" do
+      assert stack.peek == 3
+      assert stack.to_a == [3, 2, 1]
+      assert stack.size == 3
+    end
+
+    it "can be left in the middle" do
+      seen = 0
+      stack.each do |value|
+        break if value == 2
+        seen += 1
+      end
+      assert seen == 1
+    end
+  end
+end
+
+describe Ring do
+  let ring = Ring.new(limit: 3)
+
+  it "keeps the order in a circle" do
+    for n in 1..10
+      try ring.push(n)
+      try ring.push(-n)
+      assert try ring.shift == n
+      assert try ring.shift == -n
+    end
+    assert ring.to_a == []
+  end
+
+  it "does not take too much" do
+    (1..3).each { |n| ring.push!(n) }
+    e = assert_raises(Full, EmptyCollection) { try ring.push(4) }
+    assert e.limit == 3
+    assert ring.to_a == [1, 2, 3]
+  end
+end
+
+describe Cache do
+  let cache = Cache.new(limit: 2)
+  let size = ->(key : String) { key.size }
+
+  it "counts once" do
+    assert cache.fetch("one", &size) == 3
+    assert cache.fetch("one", &size) == 3
+    assert cache.misses == 1
+    assert cache.hits == 1
+  end
+
+  it "forgets the oldest" do
+    for key in ["a", "b", "a", "c"]
+      cache.fetch(key, &size)
+    end
+    assert cache.keys == ["a", "c"]
+  end
+end
+
+test "groups" do
+  groups = Groups.new
+  assert groups.join("a", "b")
+  assert groups.join("c", "d")
+  assert !groups.together?("a", "d")
+  assert groups.join("b", "c")
+  assert groups.together?("a", "d")
+  assert !groups.join("a", "d")
+end
+
+test "ranges" do
+  parts = [Range2.new(from: 1, to: 3), Range2.new(from: 8, to: 9), Range2.new(from: 2, to: 5)]
+  assert merge_all(parts) == [Range2.new(from: 8, to: 9), Range2.new(from: 1, to: 5)]
+  assert merge_all([*parts, Range2.new(from: 4, to: 8)]) == [Range2.new(from: 1, to: 9)]
+end

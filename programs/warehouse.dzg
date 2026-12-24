@@ -1,0 +1,305 @@
+# A warehouse: places, goods with an expiry day, orders, reservations and a report.
+
+enum Unit
+  piece
+  gram
+  litre
+end
+
+enum Movement
+  arrived(count : Int)
+  shipped(count : Int, order : Int)
+  written_off(count : Int, reason : String)
+end
+
+error OutOfStock
+  product : String
+  needed : Int
+  left : Int
+  message : String = "#{product}: needed #{needed}, left #{left}"
+end
+
+error UnknownProduct
+  code : String
+  message : String = "unknown product #{code}"
+end
+
+struct Place
+  rack : Int
+  shelf : Int
+
+  def to_s : String
+    "#{rack}-#{shelf}"
+  end
+
+  def <=>(other : Place) : Int
+    rack == other.rack ? shelf <=> other.shelf : rack <=> other.rack
+  end
+end
+
+# Goods of one delivery. A struct: changing a copy does not change the shelf.
+struct Batch
+  count : Int
+  best_before : Int
+  price : Int
+
+  def cost : Int
+    count * price
+  end
+end
+
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+# workaround: no String#ljust
+def ljust(text : String, width : Int) : String
+  "#{text}#{repeat(" ", width - text.size)}"
+end
+# workaround: no String#rjust
+def rjust(text : String, width : Int) : String
+  "#{repeat(" ", width - text.size)}#{text}"
+end
+class Product
+  code : String
+  title : String
+  unit : Unit = :piece
+  place : Place
+  minimum : Int = 0
+  batches : Array(Batch) = []
+  history : Array((Int, Movement)) = []
+
+  def left : Int
+    batches.map(&:count).sum
+  end
+
+  def cost : Int
+    batches.map(&:cost).sum
+  end
+
+  def low? : Bool
+    left < minimum
+  end
+
+  def arrive(day : Int, batch : Batch)
+    batches << batch
+    # The oldest goods go first. Array#sort does not know how to sort batches.
+    batches = sort_by(batches, &:best_before)
+    history << (day, Movement.arrived(batch.count))
+  end
+
+  # Takes from the oldest batches and returns the cost of what was taken.
+  def ship(day : Int, count : Int, order : Int) : Int raises OutOfStock
+    raise OutOfStock.new(product: title, needed: count, left:) if count > left
+    rest = count
+    cost = 0
+    for i in 0...batches.size
+      taken = batches[i].count < rest ? batches[i].count : rest
+      batches[i].count -= taken
+      cost += taken * batches[i].price
+      rest -= taken
+    end
+    batches = batches.select { |batch| batch.count > 0 }
+    history << (day, Movement.shipped(count, order))
+    cost
+  end
+
+  def write_off(day : Int)
+    old = batches.select { |batch| batch.best_before < day }
+    return if old.empty?
+    batches = batches.select { |batch| batch.best_before >= day }
+    history << (day, Movement.written_off(old.map(&:count).sum, "expired"))
+  end
+
+  def amount(count : Int) : String
+    case unit
+      in :piece then "#{count} pcs"
+      in :gram  then count >= 1000 && count % 1000 == 0 ? "#{count / 1000} kg" : "#{count} g"
+      in :litre then "#{count} l"
+    end
+  end
+end
+
+# workaround: no Array#sort_by, and Array#sort does not use <=> of the elements
+def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
+  sorted : Array(T) = [*items]
+  for i in 1...sorted.size
+    item = sorted[i]
+    place = i
+    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+      sorted[place] = sorted[place - 1]
+      place -= 1
+    end
+    sorted[place] = item
+  end
+  sorted
+end
+struct Line
+  code : String
+  count : Int
+end
+
+struct Order
+  number : Int
+  client : String
+  lines : Array(Line)
+end
+
+enum Result
+  shipped(cost : Int)
+  rejected(problems : Array(String))
+end
+
+class Warehouse
+  private products : Hash(String, Product) = {}
+  day : Int = 1
+
+  def register(product : Product)
+    products[product.code] = product
+  end
+
+  def find(code : String) : Product raises UnknownProduct
+    products[code] ?? raise UnknownProduct.new(code:)
+  end
+
+  def arrive(code : String, count : Int, price : Int, keeps : Int = 1000) raises UnknownProduct
+    batch = Batch.new(count:, best_before: day + keeps, price:)
+    (try find(code)).arrive(day, batch)
+  end
+
+  def wait(days : Int)
+    day += days
+    products.each { |_, product| product.write_off(day) }
+  end
+
+  # Ships the whole order or nothing.
+  def process(order : Order) : Result
+    problems : Array(String) = []
+    # The same product can be in several lines.
+    needed : Hash(String, Int) = {}
+    for line in order.lines
+      needed[line.code] = (needed[line.code] ?? 0) + line.count
+    end
+    needed.each do |code, count|
+      try check(code, count)
+    rescue e : OutOfStock, UnknownProduct
+      problems << e.message
+    end
+    return Result.rejected(problems) if !problems.empty?
+
+    cost = 0
+    for code, count in needed
+      cost += find!(code).ship!(day, count, order.number)
+    end
+    Result.shipped(cost)
+  end
+
+  # What to take and where to go, by the numbers of racks.
+  def picking_list(order : Order) : Array(String)
+    lines = order.lines.select { |line| products.key?(line.code) }
+    sorted = sort_by(lines) { |line| place(line).rack * 100 + place(line).shelf }
+    sorted.map { |line| "#{place(line)} #{find!(line.code).title} x#{line.count}" }
+  end
+
+  def low : Array(Product)
+    products.values.select(&:low?)
+  end
+
+  def report
+    puts "Day #{day}"
+    for product in sort_by(products.values, &:cost)
+      mark = product.low? ? "  low" : ""
+      amount = rjust(product.amount(product.left), 8)
+      puts "  #{ljust(product.title, 8)}#{amount}#{rjust("#{product.cost}", 7)}#{mark}"
+    end
+    puts "  #{ljust("Total", 16)}#{rjust("#{products.values.map(&:cost).sum}", 7)}"
+  end
+
+  private
+
+  def check(code : String, count : Int) raises OutOfStock, UnknownProduct
+    product = try find(code)
+    if product.left < count
+      raise OutOfStock.new(product: product.title, needed: count, left: product.left)
+    end
+  end
+
+  def place(line : Line) : Place
+    find!(line.code).place
+  end
+end
+
+def show(order : Order, result : Result)
+  text = case result
+    in :shipped(cost)      then "shipped, cost #{cost}"
+    in :rejected(problems) then "rejected: #{join(problems, "; ")}"
+  end
+  puts "Order #{order.number} for #{order.client} #{text}"
+end
+
+def at(rack : Int, shelf : Int) : Place
+  Place.new(rack:, shelf:)
+end
+
+warehouse = Warehouse.new
+warehouse.register(Product.new(code: "T", title: "Tea", place: at(2, 1), minimum: 5))
+warehouse.register(Product.new(code: "H", title: "Honey", place: at(1, 3), unit: :gram))
+warehouse.register(Product.new(code: "M", title: "Milk", place: at(1, 1), unit: :litre, minimum: 10))
+
+try warehouse.arrive("T", count: 10, price: 100)
+try warehouse.arrive("H", count: 3000, price: 1)
+try warehouse.arrive("M", count: 12, price: 30, keeps: 5)
+warehouse.wait(3)
+try warehouse.arrive("M", count: 20, price: 40, keeps: 7)
+try warehouse.arrive("T", count: 5, price: 80, keeps: 90)
+warehouse.report
+
+lines = [Line.new(code: "T", count: 6), Line.new(code: "M", count: 15), Line.new(code: "H", count: 500)]
+first = Order.new(number: 1, client: "Cafe", lines:)
+puts warehouse.picking_list(first)
+show(first, warehouse.process(first))
+warehouse.report
+
+greedy = Order.new(number: 2, client: "Hotel", lines: [
+  Line.new(code: "T", count: 5),
+  Line.new(code: "T", count: 5),
+  Line.new(code: "X", count: 1),
+  Line.new(code: "H", count: 10),
+])
+show(greedy, warehouse.process(greedy))
+puts "Honey is still #{find_left(warehouse, "H")}"
+
+warehouse.wait(8)
+warehouse.report
+puts "To buy: #{join(warehouse.low.map(&:title), ", ")}"
+
+def find_left(warehouse : Warehouse, code : String) : Int
+  warehouse.find!(code).left
+end
+
+for (day, movement) in (try warehouse.find("M")).history
+  text = case movement
+    in :arrived(count)             then "+#{count}"
+    in :shipped(count, order)      then "-#{count}, order #{order}"
+    in :written_off(count, reason) then "-#{count}, #{reason}"
+  end
+  puts "day #{day}: #{text}"
+end
+
+begin
+  try warehouse.arrive("Z", count: 1, price: 1)
+rescue e : UnknownProduct
+  puts e
+end
+puts at(1, 3) < at(2, 1), at(2, 2) > at(2, 1)

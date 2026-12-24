@@ -1,0 +1,67 @@
+error BadDate
+  text : String
+  message : String = "`#{text}` is not a date like 2026-12-24"
+end
+
+struct Date
+  year : Int
+  month : Int
+  day : Int
+
+  MONTHS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+  def self.parse(text : String) : Date raises BadDate
+    numbers = try split(text, "-").map { |part| part.to_i ?? raise BadDate.new(text:) }
+    raise BadDate.new(text:) if numbers.size != 3
+    date = new(year: numbers[0], month: numbers[1], day: numbers[2])
+    date.valid? ? date : raise BadDate.new(text:)
+  end
+
+  def self.leap?(year : Int) : Bool
+    year % 4 == 0 && year % 100 != 0 || year % 400 == 0
+  end
+
+  def self.days_in(year : Int, month : Int) : Int
+    month == 2 && leap?(year) ? 29 : MONTHS[month - 1]
+  end
+
+  def valid? : Bool
+    (1..12).include?(month) && day >= 1 && day <= Date.days_in(year, month)
+  end
+
+  # Days since 0000-03-01: the leap day is the last one of such a year.
+  def number : Int
+    shift = month < 3 ? 1 : 0
+    y = year - shift
+    m = month + shift * 12 - 3
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1
+  end
+
+  def +(days : Int) : Date
+    date = self
+    for _ in 1..days
+      date = date.next
+    end
+    date
+  end
+
+  def next : Date
+    return self.with(day: day + 1) if day < Date.days_in(year, month)
+    return self.with(month: month + 1, day: 1) if month < 12
+    Date.new(year: year + 1, month: 1, day: 1)
+  end
+
+  def <=>(other : Date) : Int
+    number <=> other.number
+  end
+
+  def weekday : String
+    # 0000-03-01 was a Wednesday.
+    WEEK[(number + 2) % 7]
+  end
+
+  def to_s : String
+    "#{year}-#{month < 10 ? "0" : ""}#{month}-#{day < 10 ? "0" : ""}#{day}"
+  end
+end

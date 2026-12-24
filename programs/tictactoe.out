@@ -1,0 +1,56 @@
+You: 5
+. . .
+. X .
+. . .
+Computer: 1
+O . .
+. X .
+. . .
+Try again: 5 is taken
+Try again: `ten` is not a number
+Try again: 12 is not from 1 to 9
+You: 9
+O . .
+. X .
+. . X
+Computer: 3
+O . O
+. X .
+. . X
+Try again: 3 is taken
+You: 4
+O . O
+X X .
+. . X
+Computer: 2
+O O O
+X X .
+. . X
+Result: O wins
+Computer against itself: a draw
+Computer against a simple one:
+Computer: 1
+X . .
+. . .
+. . .
+Simple: 2
+X O .
+. . .
+. . .
+Computer: 4
+X O .
+X . .
+. . .
+Simple: 3
+X O O
+X . .
+. . .
+Computer: 7
+X O O
+X . .
+X . .
+X wins
+Positions: 5477
+9
+8
+true

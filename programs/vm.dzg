@@ -1,0 +1,352 @@
+# A stack machine with an assembler: text -> instructions -> execution.
+
+enum Op
+  push(value : Int)
+  pop
+  dup
+  swap
+  add
+  sub
+  mul
+  div
+  less
+  equal
+  load(slot : Int)
+  store(slot : Int)
+  jump(to : Int)
+  jump_if(to : Int)
+  call(to : Int)
+  ret
+  print
+  halt
+end
+
+error AssemblerError
+  line : Int
+  problem : String
+  message : String = "line #{line}: #{problem}"
+end
+
+error VmError
+  position : Int
+  op : Op
+  problem : String
+  message : String = "#{problem} at #{position} (#{op})"
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no String#split
+def split(text : String, separator : String) : Array(String)
+  parts : Array(String) = []
+  part = ""
+  for char in chars(text)
+    if char == separator
+      parts << part
+      part = ""
+    else
+      part = "#{part}#{char}"
+    end
+  end
+  parts << part
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+struct Word
+  line : Int
+  parts : Array(String)
+end
+
+class Assembler
+  private labels : Hash(String, Int) = {}
+  private slots : Hash(String, Int) = {}
+
+  # Labels are collected first: a jump can go forward.
+  def assemble(source : String) : Array(Op) raises AssemblerError
+    words : Array(Word) = []
+    number = 0
+    for text in split(source, "\n")
+      number += 1
+      code, *_ = split(text, ";")
+      parts = split(code.strip, " ").select { |part| part != "" }
+      next if parts.empty?
+      name = label(parts[0])
+      if name
+        try fail(number, "the label #{name} is repeated") if labels.key?(name)
+        labels[name] = words.size
+      else
+        words << Word.new(line: number, parts:)
+      end
+    end
+    try words.map { |word| try instruction(word) }
+  end
+
+  private
+
+  # "loop:" -> "loop"
+  def label(text : String) : String?
+    name, *rest = split(text, ":")
+    rest.empty? ? nil : name
+  end
+
+  def instruction(word : Word) : Op raises AssemblerError
+    argument = word.parts.size > 1 ? word.parts[1] : nil
+    simple = {
+      "pop" => Op.pop, "dup" => Op.dup, "swap" => Op.swap, "add" => Op.add, "sub" => Op.sub,
+      "mul" => Op.mul, "div" => Op.div, "less" => Op.less, "equal" => Op.equal, "ret" => Op.ret,
+      "print" => Op.print, "halt" => Op.halt,
+    }
+    found = simple[word.parts[0]]
+    if found
+      try fail(word.line, "#{word.parts[0]} takes no argument") if argument
+      return found
+    end
+    try fail(word.line, "#{word.parts[0]} needs an argument") if argument == nil
+    case word.parts[0]
+      in "push"
+        value = argument.to_i ?? (try fail(word.line, "wrong number #{argument}"))
+        Op.push(value)
+      in "load"    then Op.load(slot(argument))
+      in "store"   then Op.store(slot(argument))
+      in "jump"    then Op.jump(try target(word.line, argument))
+      in "jump_if" then Op.jump_if(try target(word.line, argument))
+      in "call"    then Op.call(try target(word.line, argument))
+      in name      then try fail(word.line, "unknown instruction #{name}")
+    end
+  end
+
+  def slot(name : String) : Int
+    slots[name] ??= slots.size
+  end
+
+  def target(line : Int, name : String) : Int raises AssemblerError
+    labels[name] ?? (try fail(line, "unknown label #{name}"))
+  end
+
+  def fail(line : Int, problem : String) raises AssemblerError
+    raise AssemblerError.new(line:, problem:)
+  end
+end
+
+# workaround: no Array#pop, so the stack remembers how many places are taken
+class Stack
+  private items : Array(Int) = []
+  size : Int = 0
+
+  def push(value : Int)
+    if size < items.size
+      items[size] = value
+    else
+      items << value
+    end
+    size += 1
+  end
+
+  def pop : Int?
+    return nil if size == 0
+    size -= 1
+    items[size]
+  end
+end
+
+class Machine
+  code : Array(Op)
+  limit : Int = 100_000
+  output : Array(Int) = []
+  steps : Int = 0
+  private stack : Stack = Stack.new
+  private calls : Stack = Stack.new
+  private memory : Hash(Int, Int) = {}
+  private position : Int = 0
+
+  def run raises VmError
+    while position < code.size
+      op = code[position]
+      return if op == :halt
+      steps += 1
+      try fail("too many steps") if steps > limit
+      position += 1
+      try execute(op)
+    end
+  end
+
+  private
+
+  def execute(op : Op) raises VmError
+    in :push(value) then stack.push(value)
+    in :pop         then try pop
+    in :dup
+      value = try pop
+      stack.push(value)
+      stack.push(value)
+    in :swap
+      top = try pop
+      below = try pop
+      stack.push(top)
+      stack.push(below)
+    in :add   then try binary { |a, b| a + b }
+    in :sub   then try binary { |a, b| a - b }
+    in :mul   then try binary { |a, b| a * b }
+    in :less  then try binary { |a, b| a < b ? 1 : 0 }
+    in :equal then try binary { |a, b| a == b ? 1 : 0 }
+    in :div
+      try binary do |a, b|
+        try fail("division by zero") if b == 0
+        a / b
+      end
+    in :load(slot)  then stack.push(memory[slot] ?? (try fail("an empty variable")))
+    in :store(slot) then memory[slot] = try pop
+    in :jump(to)    then position = to
+    in :jump_if(to) then position = to if (try pop) != 0
+    in :call(to)
+      calls.push(position)
+      position = to
+    in :ret   then position = calls.pop ?? (try fail("nowhere to return"))
+    in :print then output << (try pop)
+    in :halt  then nil
+  end
+
+  def binary(&count : (Int, Int) -> Int) raises VmError
+    right = try pop
+    left = try pop
+    stack.push(try count.call(left, right))
+  end
+
+  def pop : Int raises VmError
+    stack.pop ?? (try fail("the stack is empty"))
+  end
+
+  def fail(problem : String) raises VmError
+    place = position > 0 ? position - 1 : 0
+    raise VmError.new(position: place, op: code[place], problem:)
+  end
+end
+
+def run(title : String, source : String)
+  machine = Machine.new(code: try Assembler.new.assemble(source))
+  try machine.run
+  puts "#{title}: #{join(machine.output.map(&:to_s), " ")}, steps #{machine.steps}"
+rescue e : AssemblerError
+  puts "#{title}: not assembled, #{e.message}"
+rescue e : VmError
+  puts "#{title}: stopped, #{e.message}"
+end
+
+run("Countdown", """
+    push 3
+    store n
+  loop:
+    load n
+    print
+    load n
+    push 1
+    sub
+    dup
+    store n
+    jump_if loop
+  """)
+
+run("Factorial", """
+    push 10
+    call fact
+    print
+    halt
+  fact:            ; n -> n!, uses only the stack
+    dup
+    push 2
+    less
+    jump_if one
+    dup
+    push 1
+    sub
+    call fact
+    mul
+    ret
+  one:
+    pop
+    push 1
+    ret
+  """)
+
+run("Primes", """
+    push 2
+    store n
+  next:
+    load n
+    push 30
+    less
+    jump_if check
+    halt
+  check:
+    push 2
+    store d
+  try_divisor:
+    load n
+    load d
+    dup
+    mul
+    less            ; n < d * d: no divisors
+    jump_if prime
+    load n
+    load n
+    load d
+    div
+    load d
+    mul
+    equal
+    jump_if skip
+    load d
+    push 1
+    add
+    store d
+    jump try_divisor
+  prime:
+    load n
+    print
+  skip:
+    load n
+    push 1
+    add
+    store n
+    jump next
+  """)
+
+run("Zero", "push 1\npush 0\ndiv")
+run("Empty", "add")
+run("Nothing", "load x")
+run("Return", "ret")
+run("Forever", "again:\njump again")
+run("Label", "jump nowhere")
+run("Typo", "push 1\npritn 2")
+run("Number", "push one")
+run("Extra", "\n\nadd 5")
+run("Twice", "a:\na:")

@@ -1,0 +1,30 @@
+add buy milk @today #home
+add write a report @2026-12-28 !high #work
+add water the flowers @tomorrow *3 #home
+add read a book !low
+add call mum @+3 *weekly #home #family
+add
+add party @2027-02-29
+add party !urgent
+add gym *daily
+list
+
+list #home
+tags
+done 3
+done 3
+done 77
+done one
+delete 4
+today 2026-12-28
+list
+done 6
+done 5
+history
+today 2028-02-28
+add leap day @tomorrow
+add next month @+2
+list
+today yesterday
+dance
+list #sport

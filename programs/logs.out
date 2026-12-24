@@ -1,0 +1,26 @@
+Requests: 9, bad lines: 5
+  line 9: wrong time `9h`
+  line 10: unknown method `PATCH`
+  line 11: wrong status `two`
+  line 12: wrong duration `10s`
+  line 13: not enough fields
+Routes
+  route                  count  average  slowest
+  delete /users/:id          1       80       80
+  get /users                 2      170      300
+  get /users/:id             3       35       65
+  get /users/:id/orders      2      601      900
+  post /users                1      120      120
+Slower than 300 ms
+  09:02:00 /users/5/orders 900
+  09:02:30 /users/5/orders 301
+Hours
+  hour  count  failed
+  08        1       0
+  09        5       1
+  10        3       1
+Users: 3
+  anya: 3
+  boris: 1
+  vera: 3
+Failed: 22%

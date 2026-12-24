@@ -1,0 +1,23 @@
+day 1: Anya takes "Dune", Herbert until day 15
+day 1: sorry, all copies of "Dune", Herbert are taken, the first one is back on day 15
+day 1: Petro is refused: too young for this book
+day 1: Petro takes "Moomins", Jansson until day 15
+day 1: Petro is refused: the same book is taken
+day 1: Anya takes "Cosmos", Sagan until day 15
+day 1: Anya is refused: already 2 books
+day 1: sorry, there is no book X1
+Petro has: Moomins
+Late: Anya D1, Petro M1, Anya C1
+day 19: Anya returns D1, late, the fine is 20
+day 19: Anya returns C1, late, the fine is 20
+Anya (owes 40)
+day 19: Anya is refused: a fine of 40
+Change: 10
+day 19: Anya takes "Emma", Austen until day 33
+day 19: Olga takes "Dune", Herbert until day 75
+day 79: Olga returns D1, late, the fine is 20
+Olga, School 5
+Petro, School 5
+The most popular: "Dune", Herbert
+For Petro: ["D1", "M1", "E1"]
+Free copies of Cosmos: 2

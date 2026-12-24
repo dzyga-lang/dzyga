@@ -1,0 +1,20 @@
+/abc/ "xxabcxx" yes, "ab" no
+/^a.c$/ "abc" yes, "abcd" no, "a
+c" no
+/^ab*c+$/ "ac" yes, "abbbcc" yes, "ab" no
+/^colou?r$/ "color" yes, "colour" yes, "colouur" no
+/^(cat|dog|)s?$/ "cats" yes, "dog" yes, "s" yes, "bird" no
+/^[a-c_][^0-9]*$/ "b-x" yes, "_1" no, "d" no
+/^(ab|a)(bc|c)$/ "abc" yes, "abbc" yes, "ac" yes, "ab" no
+/^(a*)*b$/ "aaaaaaaaaaaa" no, "aab" yes
+/\d+\.\d/ "v 12.5" yes, "12-5" no
+/(a/ error: a ) is missing at 2
+/a)/ error: extra ) at 1
+/*a/ error: nothing to repeat at 1
+/[z-a]/ error: the range z-a is upside down at 4
+/[ab/ error: unexpected end at 3
+"2026-12-24" at 5: 2026, 12, 24
+"2027-01" at 19: 2027, 01, no day
+from 12/2026 to 01/2027, not 5-
+["Hello", "big", "world_1"]
+["\"\" at 0", "\"xx\" at 1", "\"\" at 3", "\"\" at 4"]

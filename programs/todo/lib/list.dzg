@@ -1,0 +1,138 @@
+error NoTask
+  id : String
+  message : String = "there is no task #{id}"
+end
+
+error BadCommand
+  message : String
+end
+
+# workaround: no Array#sort_by, and Array#sort does not use <=> of the elements
+def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
+  sorted : Array(T) = [*items]
+  for i in 1...sorted.size
+    item = sorted[i]
+    place = i
+    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+      sorted[place] = sorted[place - 1]
+      place -= 1
+    end
+    sorted[place] = item
+  end
+  sorted
+end
+class TodoList
+  today : Date
+  private tasks : Hash(Int, Task) = {}
+  private last_id : Int = 0
+
+  # buy milk @2026-12-25 !high #home *weekly
+  def add(text : String) : Task raises BadDate, BadCommand
+    title : Array(String) = []
+    tags : Set(String) = Set[]
+    due : Date? = nil
+    priority : Priority = :normal
+    repeat : Repeat = :never
+    for word in words(text)
+      tag, date, mark, step = (after(word, "\#"), after(word, "@"), after(word, "!"), after(word, "*"))
+      if tag
+        tags << tag
+      elsif date
+        due = try day(date)
+      elsif mark
+        priority = try priority_of(mark)
+      elsif step
+        repeat = try repeat_of(step)
+      else
+        title << word
+      end
+    end
+    raise BadCommand.new(message: "a task needs a title") if title.empty?
+    raise BadCommand.new(message: "a task that repeats needs a date") if repeat != :never && due == nil
+    save(Task.new(id: next_id, title: join(title, " "), priority:, due:, repeat:, tags:))
+  end
+
+  def find(id : String) : Task raises NoTask
+    number = id.to_i ?? raise NoTask.new(id:)
+    tasks[number] ?? raise NoTask.new(id:)
+  end
+
+  # Returns the next task if this one repeats.
+  def finish(id : String) : Task? raises NoTask, BadCommand
+    task = try find(id)
+    raise BadCommand.new(message: "task #{id} is already done") if task.done
+    task.finish
+    copy = task.next_time(next_id)
+    if copy == nil then last_id -= 1 else save(copy) end
+    copy
+  end
+
+  def delete(id : String) : Task raises NoTask
+    task = try find(id)
+    tasks.delete(task.id)
+    task
+  end
+
+  def move_to(date : String) raises BadDate
+    today = try day(date)
+  end
+
+  # The most important first.
+  def open(tag : String? = nil) : Array(Task)
+    found = tasks.values.select { |task| !task.done && (tag == nil || task.tags.include?(tag)) }
+    sort_by(found) { |task| task.weight(today) }
+  end
+
+  def done : Array(Task)
+    tasks.values.select(&:done)
+  end
+
+  def tags : Hash(String, Int)
+    counts : Hash(String, Int) = {}
+    for task in open
+      task.tags.each { |tag| counts[tag] = (counts[tag] ?? 0) + 1 }
+    end
+    counts
+  end
+
+  private
+
+  def next_id : Int
+    last_id += 1
+  end
+
+  def save(task : Task) : Task
+    tasks[task.id] = task
+    task
+  end
+
+  # today, tomorrow, +5 or a date
+  def day(text : String) : Date raises BadDate
+    case text
+      in "today"    then today
+      in "tomorrow" then today + 1
+      in _
+        days = after(text, "+")?.to_i
+        days == nil ? (try Date.parse(text)) : today + days
+    end
+  end
+
+  def priority_of(text : String) : Priority raises BadCommand
+    case text
+      in "low"  then :low
+      in "high" then :high
+      in _      then raise BadCommand.new(message: "unknown priority #{text}")
+    end
+  end
+
+  def repeat_of(text : String) : Repeat raises BadCommand
+    case text
+      in "daily"  then :daily
+      in "weekly" then :weekly
+      in _
+        days = text.to_i
+        raise BadCommand.new(message: "unknown repeat #{text}") if days == nil || days < 1
+        Repeat.every(days)
+    end
+  end
+end

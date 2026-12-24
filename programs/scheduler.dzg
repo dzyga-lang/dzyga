@@ -1,0 +1,256 @@
+# A build scheduler: tasks depend on each other and run on several workers.
+
+error Cycle
+  path : Array(String)
+  message : String = "tasks wait for each other: #{join(path, " -> ")}"
+end
+
+error UnknownTask
+  name : String
+  wanted_by : String
+  message : String = "#{wanted_by} needs an unknown task #{name}"
+end
+
+enum State
+  waiting
+  running(worker : Int, until_time : Int)
+  finished(at : Int)
+  failed(reason : String)
+  skipped(because_of : String)
+end
+
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+class Task
+  name : String
+  duration : Int
+  needs : Array(String) = []
+  priority : Int = 0
+  # Returns the reason if the task has failed.
+  action : (() -> String?) = ->() { nil }
+  writable state : State = :waiting
+
+  def done? : Bool
+    case state
+      in :finished(_) then true
+      in _            then false
+    end
+  end
+end
+
+struct Event
+  time : Int
+  text : String
+
+  def to_s : String
+    "#{time < 10 ? " " : ""}#{time}  #{text}"
+  end
+end
+
+class Plan
+  private tasks : Hash(String, Task) = {}
+
+  def task(name : String, duration : Int, *needs : String, priority : Int = 0)
+    tasks[name] = Task.new(name:, duration:, needs:, priority:)
+  end
+
+  def failing(name : String, duration : Int, reason : String, *needs : String)
+    tasks[name] = Task.new(name:, duration:, needs:, action: ->() { reason })
+  end
+
+  def all : Array(Task)
+    tasks.values
+  end
+
+  def find(name : String) : Task
+    tasks[name] ?? panic("no task #{name}")
+  end
+
+  # Tasks in such an order that everything a task needs is before it.
+  def order : Array(String) raises Cycle, UnknownTask
+    result : Array(String) = []
+    colors : Hash(String, Symbol) = {}
+    for name in tasks.keys
+      try visit(name, [], colors, result)
+    end
+    result
+  end
+
+  private def visit(
+    name : String,
+    path : Array(String),
+    colors : Hash(String, Symbol),
+    result : Array(String),
+  ) raises Cycle, UnknownTask
+    return if colors[name] == :black
+    raise Cycle.new(path: [*path, name]) if colors[name] == :grey
+    colors[name] = :grey
+    for need in find(name).needs
+      raise UnknownTask.new(name: need, wanted_by: name) if !tasks.key?(need)
+      try visit(need, [*path, name], colors, result)
+    end
+    colors[name] = :black
+    result << name
+  end
+end
+
+class Scheduler
+  plan : Plan
+  workers : Int
+  private time : Int = 0
+  private free : Array(Bool) = (1..workers).map { |_| true }
+  events : Array(Event) = []
+
+  def run : Int raises Cycle, UnknownTask
+    try plan.order
+    loop do
+      skip_hopeless
+      start_ready
+      break if plan.all.select { |task| running?(task) }.empty?
+      time = next_moment
+      finish_due
+    end
+    time
+  end
+
+  private
+
+  def log(text : String)
+    events << Event.new(time:, text:)
+  end
+
+  def running?(task : Task) : Bool
+    case task.state
+      in :running(_, _) then true
+      in _              then false
+    end
+  end
+
+  def ready : Array(Task)
+    plan.all.select do |task|
+      task.state == :waiting && task.needs.select { |name| !plan.find(name).done? }.empty?
+    end
+  end
+
+  # The task that others wait for the longest goes first.
+  def weight(task : Task) : Int
+    followers = plan.all.select { |other| other.needs.include?(task.name) }
+    longest = 0
+    for follower in followers
+      weight = weight(follower)
+      longest = weight if weight > longest
+    end
+    task.duration + longest + task.priority * 1000
+  end
+
+  def start_ready
+    for worker in 0...workers
+      next if !free[worker]
+      best : Task? = nil
+      for task in ready
+        best = task if best == nil || weight(task) > weight(best)
+      end
+      break if best == nil
+      best.state = State.running(worker, time + best.duration)
+      free[worker] = false
+      log("worker #{worker + 1} starts #{best.name}")
+    end
+  end
+
+  def next_moment : Int
+    nearest : Int? = nil
+    for task in plan.all
+      case task.state
+        in :running(_, moment) if nearest == nil || moment < nearest then nearest = moment
+        in _ then nil
+      end
+    end
+    nearest ?? time
+  end
+
+  def finish_due
+    for task in plan.all
+      case task.state
+        in :running(worker, moment) if moment == time
+          free[worker] = true
+          reason = task.action.call
+          if reason == nil
+            task.state = State.finished(time)
+            log("#{task.name} is ready")
+          else
+            task.state = State.failed(reason)
+            log("#{task.name} failed: #{reason}")
+          end
+        in _ then nil
+      end
+    end
+  end
+
+  # A task will never start if something it needs has failed.
+  def skip_hopeless
+    changed = true
+    while changed
+      changed = false
+      for task in plan.all
+        next if task.state != :waiting
+        for name in task.needs
+          case plan.find(name).state
+            in :failed(_) | :skipped(_)
+              task.state = State.skipped(name)
+              log("#{task.name} is skipped because of #{name}")
+              changed = true
+              break
+            in _ then nil
+          end
+        end
+      end
+    end
+  end
+end
+
+def build : Plan
+  plan = Plan.new
+  plan.task("app", 4, "lexer", "parser", "runtime")
+  plan.task("parser", 5, "lexer", "ast")
+  plan.task("lexer", 3)
+  plan.task("ast", 2)
+  plan.task("runtime", 6)
+  plan.task("docs", 1, priority: 1)
+  plan.task("tests", 7, "app")
+  plan.task("package", 1, "tests", "docs")
+  plan
+end
+
+def run(title : String, plan : Plan, workers : Int)
+  scheduler = Scheduler.new(plan:, workers:)
+  time = try scheduler.run
+  puts "#{title}, workers: #{workers}"
+  scheduler.events.each { |event| puts event }
+  done = plan.all.select(&:done?).size
+  puts "  time #{time}, done #{done} of #{plan.all.size}"
+rescue e : Cycle, UnknownTask
+  puts "#{title}: #{e.message}"
+end
+
+puts join(try build.order, ", ")
+run("Alone", build, 1)
+run("Together", build, 2)
+
+broken = build
+broken.failing("ast", 2, "no memory")
+run("Broken", broken, 3)
+puts broken.find("app").state
+puts broken.find("runtime").state
+
+cycle = build
+cycle.task("lexer", 3, "package")
+run("Cycle", cycle, 2)
+
+unknown = build
+unknown.task("site", 3, "docs", "design")
+run("Unknown", unknown, 2)

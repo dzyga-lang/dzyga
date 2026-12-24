@@ -1,0 +1,312 @@
+# A calculator: every line of the input is an expression, an assignment or a command.
+# Run: dzyga run programs/calculator.dzg < programs/calculator.in
+
+enum Token
+  number(value : Float)
+  name(text : String)
+  operator(text : String)
+  open
+  close
+  comma
+end
+
+enum Expr
+  number(value : Float)
+  variable(name : String)
+  negative(inside : Expr)
+  binary(operator : String, left : Expr, right : Expr)
+  call(name : String, args : Array(Expr))
+end
+
+error SyntaxError
+  column : Int
+  problem : String
+  message : String = "column #{column}: #{problem}"
+end
+
+error MathError
+  message : String
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+struct Located
+  token : Token
+  column : Int
+end
+
+class Lexer
+  private source : Array(String)
+  private position : Int = 0
+
+  def tokens : Array(Located) raises SyntaxError
+    result : Array(Located) = []
+    while position < source.size
+      char = source[position]
+      column = position + 1
+      if char == " "
+        position += 1
+        next
+      end
+      token = if digit?(char)
+        try number
+      elsif letter?(char)
+        Token.name(take { |c| letter?(c) || digit?(c) })
+      else
+        position += 1
+        case char
+          in "("                               then Token.open
+          in ")"                               then Token.close
+          in ","                               then Token.comma
+          in "+" | "-" | "*" | "/" | "^" | "=" then Token.operator(char)
+          in _ then raise SyntaxError.new(column:, problem: "unknown character `#{char}`")
+        end
+      end
+      result << Located.new(token:, column:)
+    end
+    result
+  end
+
+  private
+
+  def number : Token raises SyntaxError
+    column = position + 1
+    text = take { |c| digit?(c) || c == "." }
+    value = text.to_f ?? raise SyntaxError.new(column:, problem: "wrong number `#{text}`")
+    Token.number(value)
+  end
+
+  def take(&fits : String -> Bool) : String
+    text = ""
+    while position < source.size && (try fits.call(source[position]))
+      text = "#{text}#{source[position]}"
+      position += 1
+    end
+    text
+  end
+
+  def digit?(char : String) : Bool
+    char >= "0" && char <= "9"
+  end
+
+  def letter?(char : String) : Bool
+    char >= "a" && char <= "z" || char >= "A" && char <= "Z" || char == "_"
+  end
+end
+
+# How strongly the operator binds. ^ is right associative.
+PRIORITY = {"+" => 1, "-" => 1, "*" => 2, "/" => 2, "^" => 4}
+UNARY = 3
+
+class Parser
+  private tokens : Array(Located)
+  private position : Int = 0
+
+  def parse : Expr raises SyntaxError
+    result = try expression(0)
+    try fail("an operator is expected") if position < tokens.size
+    result
+  end
+
+  private
+
+  def expression(minimum : Int) : Expr raises SyntaxError
+    left = try prefix
+    while true
+      operator = next_operator
+      return left if operator == nil
+      priority = PRIORITY[operator] ?? 0
+      return left if priority <= minimum
+      position += 1
+      right = try expression(operator == "^" ? priority - 1 : priority)
+      left = Expr.binary(operator, left, right)
+    end
+  end
+
+  def prefix : Expr raises SyntaxError
+    try fail("an expression is expected") if position == tokens.size
+    token = tokens[position].token
+    position += 1
+    case token
+      in :number(value)  then Expr.number(value)
+      in :operator("-")  then Expr.negative(try expression(UNARY))
+      in :name(name) if accept(:open) then Expr.call(name, try arguments)
+      in :name(name)     then Expr.variable(name)
+      in :open
+        inside = try expression(0)
+        try fail("`)` is expected") if !accept(:close)
+        inside
+      in _
+        position -= 1
+        try fail("an expression is expected")
+    end
+  end
+
+  def arguments : Array(Expr) raises SyntaxError
+    args : Array(Expr) = []
+    return args if accept(:close)
+    args << (try expression(0))
+    while accept(:comma)
+      args << (try expression(0))
+    end
+    try fail("`)` is expected") if !accept(:close)
+    args
+  end
+
+  def next_operator : String?
+    return nil if position == tokens.size
+    case tokens[position].token
+      in :operator(text) then text
+      in _               then nil
+    end
+  end
+
+  def accept(token : Token) : Bool
+    return false if position == tokens.size || tokens[position].token != token
+    position += 1
+    true
+  end
+
+  def fail(problem : String) raises SyntaxError
+    column = position < tokens.size ? tokens[position].column : (tokens.last?.column ?? 0) + 1
+    raise SyntaxError.new(column:, problem:)
+  end
+end
+
+class Calculator
+  private variables : Hash(String, Float) = {"pi" => 3.141592653589793}
+  private functions : Hash(String, Array(Float) -> Float) = {
+    "abs" => ->(args) { args[0].abs },
+    "max" => ->(args) { args[0] > args[1] ? args[0] : args[1] },
+    "sqrt" => ->(args) { try square_root(args[0]) },
+    # workaround: Array(Float)#sum of an empty array is an Int
+    "sum" => ->(args) { 0.0 + args.sum },
+  }
+
+  def run(line : String) : Float raises SyntaxError, MathError
+    tokens = try Lexer.new(source: chars(line)).tokens
+    name = assigned_name(tokens)
+    tokens = tokens[2..] if name != nil
+    value = try evaluate(try Parser.new(tokens:).parse)
+    variables[name] = value if name != nil
+    value
+  end
+
+  def show_variables : String
+    lines = variables.keys.sort.map { |name| "#{name} = #{show(variables[name] ?? 0.0)}" }
+    join(lines, ", ")
+  end
+
+  # x = 1 + 2
+  private def assigned_name(tokens : Array(Located)) : String?
+    return nil if tokens.size < 2 || tokens[1].token != Token.operator("=")
+    case tokens[0].token
+      in :name(name) then name
+      in _           then nil
+    end
+  end
+
+  private def evaluate(expr : Expr) : Float raises MathError
+    in :number(value) then value
+    in :variable(name)
+      variables[name] ?? raise MathError.new(message: "unknown variable `#{name}`")
+    in :negative(inside) then -(try evaluate(inside))
+    in :binary(operator, left, right)
+      try binary(operator, try evaluate(left), try evaluate(right))
+    in :call(name, args)
+      function = functions[name] ?? raise MathError.new(message: "unknown function `#{name}`")
+      try function.call(try args.map { |arg| try evaluate(arg) })
+  end
+
+  private def binary(operator : String, a : Float, b : Float) : Float raises MathError
+    case operator
+      in "+" then a + b
+      in "-" then a - b
+      in "*" then a * b
+      in "/" then b == 0 ? raise MathError.new(message: "division by zero") : a / b
+      in "^" then try power(a, b)
+    end
+  end
+end
+
+def power(base : Float, exponent : Float) : Float raises MathError
+  times = exponent.to_i
+  raise MathError.new(message: "the exponent must be a whole number") if times != exponent
+  result = 1.0
+  for _ in 1..times.abs
+    result *= base
+  end
+  times < 0 ? 1 / result : result
+end
+
+# workaround: no Float#sqrt
+def square_root(value : Float) : Float raises MathError
+  raise MathError.new(message: "the root of a negative number") if value < 0
+  guess = value > 1 ? value : 1.0
+  for _ in 1..60
+    guess = (guess + value / guess) / 2
+  end
+  guess
+end
+
+# workaround: no way to format a Float. At most 4 digits after the point.
+def show(value : Float) : String
+  rounded = (value * 10_000).round / 10_000.0
+  rounded == rounded.to_i ? "#{rounded.to_i}" : "#{rounded}"
+end
+
+calculator = Calculator.new
+number = 0
+while true
+  # workaround: no `while line = gets`
+  line = gets
+  break if line == nil
+  number += 1
+  line = line.strip
+  next if line == ""
+  break if line == "exit"
+  if line == "vars"
+    puts calculator.show_variables
+    next
+  end
+  begin
+    puts "#{line} => #{show(try calculator.run(line))}"
+  rescue e : SyntaxError
+    puts line
+    puts "#{join((1...e.column).map { |_| " " }, "")}^ #{e.problem}"
+  rescue e : MathError
+    puts "#{line} => error: #{e.message}"
+  end
+end
+puts "Lines: #{number}"
