@@ -58,7 +58,7 @@ impl Program {
     }
 }
 
-/// Описание класса или структуры. По нему при запуске ищем имена после точки.
+/// Описание класса, структуры или `error`. По нему при запуске ищем имена после точки.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
@@ -102,6 +102,7 @@ pub(crate) fn title(kind: ClassKind, name: &str) -> String {
     match kind {
         ClassKind::Class => format!("класса `{name}`"),
         ClassKind::Struct => format!("структуры `{name}`"),
+        ClassKind::Error => format!("ошибки `{name}`"),
     }
 }
 

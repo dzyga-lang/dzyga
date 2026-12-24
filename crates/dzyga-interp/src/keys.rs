@@ -276,6 +276,8 @@ fn same_type(
         }
         (Value::Object(a), Value::Object(b)) => program.related(a.class, b.class),
         (Value::Struct(a), Value::Struct(b)) => a.class == b.class,
+        // Общий тип у разных ошибок `Error`.
+        (Value::Error(_), Value::Error(_)) => true,
         (Value::Tuple(a), Value::Tuple(b)) => {
             let (a, b) = (&a.parts, &b.parts);
             if a.len() != b.len() {

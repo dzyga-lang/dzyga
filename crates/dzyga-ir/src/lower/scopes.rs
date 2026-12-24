@@ -13,14 +13,15 @@ use crate::{ClassId, ConstId, EnumId, FuncId};
 
 pub type ScopeId = usize;
 
-/// Константу с таким именем было бы не прочитать: `Set[0]` создаёт `Set`.
-const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set"];
+/// Константу с таким именем было бы не прочитать: `Set[0]` создаёт `Set`, а `Error` это любая
+/// ошибка.
+const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set", "Error"];
 
-/// Тело с именами: файл, модуль, класс или структура.
+/// Тело с именами: файл, модуль, класс, структура или `error`.
 pub struct Scope {
     /// Тело вокруг, у файла его нет.
     pub outer: Option<ScopeId>,
-    /// Есть у тела класса и структуры.
+    /// Есть у тела класса, структуры и `error`.
     pub class: Option<ClassId>,
     /// Полное имя: `Shop::Item`. У файла пустое.
     pub name: Rc<str>,
@@ -214,6 +215,7 @@ impl Context {
                 let what = match self.classes[id].kind {
                     ClassKind::Class => "класс",
                     ClassKind::Struct => "структура",
+                    ClassKind::Error => "ошибка",
                 };
                 (span, format!("{what} `{name}` уже есть"))
             }
@@ -305,6 +307,7 @@ impl Context {
                     let what = match self.classes[id].kind {
                         ClassKind::Class => "классе",
                         ClassKind::Struct => "структуре",
+                        ClassKind::Error => "ошибке",
                     };
                     (next, format!("{what} `{}`", self.classes[id].name))
                 }
@@ -327,6 +330,10 @@ impl Context {
                 "`Hash` это встроенный тип, создают его так: `{\"a\" => 1}`, пустой `{}`".into()
             } else if rest.is_empty() && *first == "Set" {
                 "`Set` это встроенный тип, создают его так: `Set[1, 2]`, пустой `Set[]`".into()
+            } else if rest.is_empty() && *first == "Error" {
+                "`Error` это любая ошибка, создать её нельзя. Объяви свою, например \
+                 `error NotFound`, и создай `NotFound.new(...)`"
+                    .into()
             } else if rest.is_empty() {
                 format!("константы `{first}` нет")
             } else {
@@ -336,7 +343,7 @@ impl Context {
         self.follow(found, rest, &|id| Ok(self.classes[id].parent))
     }
 
-    /// Класс, структура или `enum`, который называет тип.
+    /// Класс, структура, `error` или `enum`, который называет тип.
     pub fn find_type(&self, scope: ScopeId, path: &[String]) -> Option<Named> {
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
         match self.find_path(scope, &path) {
@@ -370,6 +377,7 @@ impl Context {
         };
         let what = match self.follow(found, &path[1..], parent)? {
             Named::Class(id) if self.classes[id].kind == ClassKind::Class => return Ok(id),
+            Named::Class(id) if self.classes[id].kind == ClassKind::Error => "ошибка",
             Named::Class(_) => "структура",
             Named::Enum(_) => "`enum`",
             Named::Module(_) => "модуль",
@@ -393,6 +401,7 @@ fn accusative(kind: ClassKind) -> &'static str {
     match kind {
         ClassKind::Class => "класс",
         ClassKind::Struct => "структуру",
+        ClassKind::Error => "ошибку",
     }
 }
 

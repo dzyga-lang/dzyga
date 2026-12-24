@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, Param, Slot,
+    Arg, Begin, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, Param, Slot,
     StrPiece, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Span};
@@ -861,6 +861,11 @@ impl<'a> Builder<'a> {
                 };
                 self.end(end);
             }
+            ExprKind::Raise(value) => {
+                self.value(value);
+                self.unsupported(expr.span, "`raise`");
+            }
+            ExprKind::Begin(begin) => self.begin(begin, expr.span),
             // Функции и типы уже собраны, на их месте вычисляем только константы.
             ExprKind::Def(_) | ExprKind::Enum(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
@@ -924,6 +929,29 @@ impl<'a> Builder<'a> {
             self.statement(statement);
         }
         self.value_as(last, hint)
+    }
+
+    /// Пока только ищет ошибки во всех частях: выполнять `begin` ещё не умеем.
+    fn begin(&mut self, begin: &Begin, span: Span) {
+        self.body(&begin.body);
+        for part in &begin.rescues {
+            self.scoped(|b| {
+                if let Some((name, span)) = &part.name {
+                    b.declare(name, Hint::default(), InstrKind::Nil, *span);
+                }
+                b.body(&part.body);
+            });
+        }
+        if let Some(body) = &begin.finally {
+            self.body(body);
+        }
+        if let Some(part) = begin.rescues.first() {
+            self.unsupported(part.span, "`rescue`");
+        } else if begin.finally.is_some() {
+            self.unsupported(span, "`finally`");
+        } else {
+            self.unsupported(span, "`begin`");
+        }
     }
 
     /// `result` это переменная для значения `if`, если оно нужно.
@@ -1453,6 +1481,8 @@ impl<'a> Builder<'a> {
             | ExprKind::Return(_)
             | ExprKind::Break(_)
             | ExprKind::Next(_)
+            | ExprKind::Raise(_)
+            | ExprKind::Begin(_)
             | ExprKind::Def(_)
             | ExprKind::Class(_)
             | ExprKind::Enum(_)

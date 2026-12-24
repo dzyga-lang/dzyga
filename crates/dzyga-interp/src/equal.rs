@@ -289,6 +289,14 @@ impl Pairs<'_> {
                 }
                 self.fields(a, b, depth)
             }
+            (Value::Error(a), Value::Error(b)) => {
+                let (a, b) = (&a.object, &b.object);
+                if a.class != b.class {
+                    return Ok(false);
+                }
+                check_nesting(depth, "ошибок")?;
+                self.fields(a, b, depth)
+            }
             (Value::Variant(a), Value::Variant(b)) if a.of == b.of => {
                 if a.variant != b.variant {
                     return Ok(false);

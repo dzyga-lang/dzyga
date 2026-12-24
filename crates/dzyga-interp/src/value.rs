@@ -4,11 +4,12 @@ use std::convert::Infallible;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use dzyga_ir::{Access, ClassId, ConstId, EnumId, FieldId, FuncId, Program};
+use dzyga_ir::{Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Program};
+use dzyga_syntax::Span;
 
 use crate::table::Table;
 
-/// Сколько коллекций, объектов, структур, вариантов и кортежей можно вложить друг в друга при
+/// Сколько коллекций, объектов, структур, ошибок, вариантов и кортежей можно вложить друг в друга при
 /// выводе, сравнении, копировании и вычислении `hash`.
 /// Предел нужен и для массива, который лежит сам в себе.
 pub const MAX_NESTING: usize = 500;
@@ -33,6 +34,8 @@ pub enum Value {
     /// У каждой переменной, поля и элемента массива свой `Rc`, общим он бывает только у места
     /// и `Place`. Клон значения структуру не копирует, для этого есть `copy`.
     Struct(Rc<Object>),
+    /// Менять её нельзя, а структуры из неё достают копией, поэтому она бывает общей.
+    Error(Rc<Raised>),
     /// Вариант `enum`. Менять его нельзя, поэтому он бывает общим.
     Variant(Rc<Variant>),
     /// Менять его нельзя, а структуры из него достают копией, поэтому он тоже бывает общим.
@@ -57,6 +60,7 @@ impl Value {
             Self::Hash(table) | Self::Set(table) => table.kind.name(),
             Self::Lambda(_) => "лямбда",
             Self::Object(object) | Self::Struct(object) => &object.class_name,
+            Self::Error(error) => &error.object.class_name,
             Self::Variant(variant) => &variant.enum_name,
             Self::Tuple(_) => "кортеж",
             Self::Place(place) => place.value.type_name(),
@@ -89,8 +93,11 @@ impl Value {
     pub fn at(self, lock: Option<Lock>) -> Self {
         let keep = match &self {
             Self::Struct(_) => true,
-            // Коллекция общая, менять структуры в ней нельзя, только если она в константе.
-            Self::Array(_) | Self::Hash(_) => matches!(lock, Some(Lock::Constant(_))),
+            // Коллекция общая, менять структуры в ней нельзя, только если она в константе или
+            // в ошибке.
+            Self::Array(_) | Self::Hash(_) => {
+                matches!(lock, Some(Lock::Constant(_) | Lock::Error))
+            }
             _ => false,
         };
         if keep {
@@ -105,6 +112,7 @@ impl Value {
         match self {
             Self::Place(place) => place.lock.clone(),
             Self::Struct(_) => Some(Lock::Copy),
+            Self::Error(_) => Some(Lock::Error),
             _ => None,
         }
     }
@@ -145,15 +153,16 @@ impl Value {
         }
     }
 
-    /// Объект или структура из переменной IR, где лежит именно она.
+    /// Объект, структура или ошибка из переменной IR, где лежит именно она.
     pub fn as_object(&self) -> &Object {
         self.object()
-            .expect("в этой переменной всегда объект или структура")
+            .expect("в этой переменной всегда объект, структура или ошибка")
     }
 
     pub fn object(&self) -> Option<&Rc<Object>> {
         match self.inner() {
             Self::Object(object) | Self::Struct(object) => Some(object),
+            Self::Error(error) => Some(&error.object),
             _ => None,
         }
     }
@@ -187,10 +196,11 @@ impl Value {
         }
     }
 
-    /// Имя класса объекта, если это объект или он есть внутри коллекции, структуры, варианта или кортежа.
+    /// Имя класса объекта, если это объект или он есть внутри коллекции, структуры, ошибки,
+    /// варианта или кортежа.
     pub fn object_inside(&self) -> Option<Rc<str>> {
         let mut values = vec![self.clone()];
-        // Массив может лежать сам в себе, а вариант и кортеж сразу в нескольких местах,
+        // Массив может лежать сам в себе, а вариант, кортеж и ошибка сразу в нескольких местах,
         // поэтому каждый смотрим один раз.
         let mut seen: HashSet<*const ()> = HashSet::new();
         while let Some(value) = values.pop() {
@@ -210,6 +220,9 @@ impl Value {
                 }
                 Self::Tuple(tuple) if seen.insert(Rc::as_ptr(&tuple).cast()) => {
                     values.extend(tuple.parts.iter().cloned());
+                }
+                Self::Error(error) if seen.insert(Rc::as_ptr(&error.object).cast()) => {
+                    values.extend(error.object.fields.borrow().iter().flatten().cloned());
                 }
                 Self::Struct(object) => {
                     values.extend(object.fields.borrow().iter().flatten().cloned());
@@ -290,6 +303,7 @@ impl<'a> Writer<'a> {
             }
             Value::Lambda(_) => out.push_str("<lambda>"),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
+            Value::Error(error) => self.error(value, &error.object, depth)?,
             Value::Variant(variant) => self.variant(variant, depth)?,
             Value::Place(place) => self.code(&place.value, depth)?,
             Value::Cell(_) => unreachable!("{NOT_A_VALUE}"),
@@ -371,6 +385,26 @@ impl<'a> Writer<'a> {
         self.fields(value, object, depth)
     }
 
+    /// Текст из `message`, без кавычек даже внутри массива. Без `to_s` это имя и поля.
+    fn error(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
+        if !self.own_to_s {
+            return self.fields(value, object, depth);
+        }
+        let message = self.program.classes[object.class].field("message");
+        let message = message.expect("`message` есть у каждой ошибки");
+        match object.get(message, self.program)? {
+            Value::Str(text) | Value::Symbol(text) => {
+                self.text.push_str(&text);
+                Ok(())
+            }
+            // До проверки типов там может лежать что угодно.
+            other => {
+                check_nesting(depth, "ошибок")?;
+                self.code(&other, depth + 1)
+            }
+        }
+    }
+
     /// `User(name: "Аня")`
     fn fields(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
         let class = &self.program.classes[object.class];
@@ -382,6 +416,7 @@ impl<'a> Writer<'a> {
         if depth >= MAX_NESTING {
             return Err(match value {
                 Value::Struct(_) => DEEP_STRUCTS.into(),
+                Value::Error(_) => "слишком глубокая вложенность ошибок".into(),
                 _ => "слишком глубокая вложенность объектов".into(),
             });
         }
@@ -499,7 +534,28 @@ impl Drop for Tuple {
     }
 }
 
-/// Объект класса или структура.
+/// Ошибка программы, созданная через `new`.
+#[derive(Debug)]
+pub struct Raised {
+    pub object: Rc<Object>,
+    /// Где её бросили. `None`, пока не бросали.
+    #[expect(dead_code, reason = "место появится вместе с `raise`")]
+    pub place: Option<Span>,
+}
+
+impl Raised {
+    pub fn value(object: Rc<Object>, place: Option<Span>) -> Value {
+        Value::Error(Rc::new(Self { object, place }))
+    }
+
+    /// Ошибка внутри `new`: место без `lock`, поэтому её поля ещё можно записать.
+    pub fn draft(object: Rc<Object>) -> Value {
+        let value = Self::value(object, None);
+        Value::Place(Rc::new(Place { value, lock: None }))
+    }
+}
+
+/// Поля объекта класса, структуры или ошибки.
 #[derive(Debug)]
 pub struct Object {
     pub class: ClassId,
@@ -586,12 +642,15 @@ pub enum Lock {
     Lambda,
     /// `self` в операторе или `to_s`.
     Operator(Rc<str>),
+    /// Сама ошибка или то, что в ней лежит.
+    Error,
 }
 
 impl Lock {
     /// Текст `panic` о записи в это поле.
     pub fn message(&self, program: &Program, class: ClassId, field: FieldId) -> String {
         let class = &program.classes[class];
+        let of_error = class.kind == ClassKind::Error;
         let (name, class) = (&class.fields[field].name, class.title());
         let reason = match self {
             Self::Copy => "это копия, изменение пропадёт".into(),
@@ -609,6 +668,8 @@ impl Lock {
             }
             Self::Lambda => "лямбда видит копию структуры".into(),
             Self::Operator(name) => format!("`{name}` работает с копией"),
+            Self::Error if of_error => "ошибки не меняются".into(),
+            Self::Error => "она лежит в ошибке, а ошибки не меняются".into(),
         };
         format!("поле `{name}` {class} менять нельзя: {reason}")
     }
@@ -641,6 +702,7 @@ impl Drop for Cell {
                 | Value::Lambda(_)
                 | Value::Object(_)
                 | Value::Struct(_)
+                | Value::Error(_)
                 | Value::Variant(_)
                 | Value::Tuple(_)
                 | Value::Place(_)
@@ -651,7 +713,7 @@ impl Drop for Cell {
 }
 
 /// Вложенные значения освобождаем циклом: рекурсия на миллионе уровней уронит процесс.
-/// Коллекции, лямбды, объекты, структуры, варианты и кортежи могут лежать друг в друге, поэтому
+/// Коллекции, лямбды, объекты, структуры, ошибки, варианты и кортежи могут лежать друг в друге, поэтому
 /// цикл один на всех.
 pub fn release(mut values: Vec<Value>) {
     while let Some(value) = values.pop() {
@@ -674,6 +736,11 @@ pub fn release(mut values: Vec<Value>) {
             Value::Object(object) | Value::Struct(object) => {
                 if let Some(mut object) = Rc::into_inner(object) {
                     values.extend(object.fields.get_mut().drain(..).flatten());
+                }
+            }
+            Value::Error(error) => {
+                if let Some(error) = Rc::into_inner(error) {
+                    values.push(Value::Object(error.object));
                 }
             }
             Value::Variant(variant) => {

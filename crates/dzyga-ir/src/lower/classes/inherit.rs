@@ -154,8 +154,10 @@ impl Context {
             info.class_methods = parent.class_methods.clone();
         }
 
-        for (field, written) in own_fields.into_iter().zip(&class.fields) {
-            if let Some(parent) = &parent {
+        // У `message`, которого нет в тексте `error`, пары не будет.
+        let mut written = class.fields.iter();
+        for field in own_fields {
+            if let (Some(parent), Some(written)) = (&parent, written.next()) {
                 self.check_field_name(parent, info.scope, written, classes);
             }
             match info.field(&field.name) {

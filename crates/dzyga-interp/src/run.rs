@@ -2,7 +2,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Bang, BlockId, BlockSource, ClassId, End, FuncId, InstrKind, Program, VarId, Written,
+    Bang, BlockId, BlockSource, ClassId, ClassKind, End, FuncId, InstrKind, Program, VarId, Written,
 };
 use dzyga_syntax::Error;
 
@@ -13,7 +13,7 @@ use crate::keys;
 use crate::ops;
 use crate::steps::{Steps, binary, call_method, index, member, plain, set_index, set_name, text};
 use crate::table::Kind;
-use crate::value::{Lambda, Lock, Object, Value, Variant, Walk};
+use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
 
 /// Сколько вызовов может быть друг в друге.
 const MAX_CALLS: usize = 10_000;
@@ -333,11 +333,11 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             )),
             InstrKind::New(class) => {
                 let object = Rc::new(Object::new(program, *class));
-                Ok(if program.classes[*class].is_struct() {
+                Ok(match program.classes[*class].kind {
                     // Пока `new` не закончился, структуру меняют на месте, в том числе сеттеры.
-                    Value::Struct(object).at(None)
-                } else {
-                    Value::Object(object)
+                    ClassKind::Struct => Value::Struct(object).at(None),
+                    ClassKind::Error => Raised::draft(object),
+                    ClassKind::Class => Value::Object(object),
                 })
             }
             InstrKind::Ready(object) => {

@@ -531,6 +531,9 @@ pub fn set_name(
         let class = &class.name;
         return Err(format!("у `{class}` нет поля или сеттера `{name}`"));
     };
+    if let Value::Error(_) = target.inner() {
+        return Err(Lock::Error.message(program, object.class, id));
+    }
     let field = &class.fields[id];
     check_read(program, field, from)?;
     if field.access == Access::Read && !in_family(program, field, from) {

@@ -182,6 +182,14 @@ impl Builder<'_> {
     fn branch_type(&mut self, path: &TypePath, what: &str) -> Option<Named> {
         let name = path.path.join("::");
         let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
+        let is_error = match self.cx.find_path(self.scope, &names) {
+            Ok(Named::Class(id)) => self.cx.classes[id].kind == ClassKind::Error,
+            _ => names == ["Error"],
+        };
+        if is_error {
+            self.unsupported(path.span, "проверять ошибку в ветке `in`");
+            return None;
+        }
         let message = if BUILTIN_TYPES.contains(&name.as_str()) {
             format!("`{name}` это встроенный тип, а здесь нужно имя {what}")
         } else {

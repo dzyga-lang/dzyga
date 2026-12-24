@@ -126,6 +126,20 @@ fn expr(e: &Expr) -> String {
         ExprKind::Break(Some(value)) => format!("break {}", expr(value)),
         ExprKind::Next(None) => "next".into(),
         ExprKind::Next(Some(value)) => format!("next {}", expr(value)),
+        ExprKind::Raise(value) => format!("raise {}", expr(value)),
+        ExprKind::Begin(begin) => {
+            let mut text = format!("begin {{ {} }}", show(&begin.body));
+            for part in &begin.rescues {
+                let name = part.name.as_ref();
+                let name = name.map_or(String::new(), |(name, _)| format!("${name} : "));
+                let (path, body) = (part.path.path.join("::"), show(&part.body));
+                text += &format!(" rescue {name}{path} {{ {body} }}");
+            }
+            if let Some(body) = &begin.finally {
+                text += &format!(" finally {{ {} }}", show(body));
+            }
+            text
+        }
         ExprKind::Def(def) => show_def(def),
         ExprKind::Class(class) => show_class(class),
         ExprKind::Enum(declared) => show_enum(declared),
@@ -228,6 +242,7 @@ fn show_class(class: &Class) -> String {
     let word = match class.kind {
         ClassKind::Class => "class",
         ClassKind::Struct => "struct",
+        ClassKind::Error => "error",
     };
     let parent = class.parent.as_ref();
     let parent = parent.map_or(String::new(), |parent| {
@@ -1074,7 +1089,6 @@ fn names_what_it_cannot_do_yet() {
             "разбирать кортежи в параметрах `def` и лямбды",
         ),
         ("sql\"x\"", "макрос `sql\"...\"`"),
-        ("def f\n  1\nrescue A\nend", "`rescue`"),
         ("def f(n : Int)\n  requires n > 0\nend", "`requires`"),
         ("def f(a : borrow Int)\nend", "`borrow`"),
         ("f(move a)", "`move`"),
@@ -1112,6 +1126,11 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "->() { ".repeat(deep),
         "case a\nin _\n".repeat(deep),
         "case ".repeat(deep),
+        "begin\n".repeat(deep),
+        "puts begin\n".repeat(deep),
+        "begin\nrescue A\n".repeat(deep),
+        "begin\nfinally\n".repeat(deep),
+        "a do\nrescue A\n".repeat(deep),
         "{".repeat(deep),
         "{1 => ".repeat(deep),
         "Set[".repeat(deep),
@@ -1785,8 +1804,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only =
-        "прямо в модуле могут быть только `def`, константы, классы, структуры, `enum` и модули";
+    let only = "прямо в модуле могут быть только `def`, константы, классы, структуры, `enum`, `error` и модули";
     let cases = [
         ("module shop\nend", "1:8 имя модуля пишем с большой буквы"),
         ("module\nend", "1:7 нужно: имя модуля"),
@@ -2367,7 +2385,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 14] = [
+const EXAMPLES: [&str; 15] = [
     "hello",
     "variables",
     "functions",
@@ -2382,6 +2400,7 @@ const EXAMPLES: [&str; 14] = [
     "enums",
     "nil",
     "collections",
+    "errors",
 ];
 
 fn example(name: &str) -> String {
@@ -2423,4 +2442,183 @@ fn cut_examples_do_not_crash() {
             }
         }
     }
+}
+
+#[test]
+fn error_declarations() {
+    check("error Timeout\nend", "error Timeout\nend");
+    check(
+        "module Shop\n  error Timeout\n  end\nend\nclass A\n  error Timeout\n    id : Int\n  end\nend\nstruct B\n  error Timeout\n  end\nend",
+        "module Shop\n  error Timeout\n  end\nend; class A\n  error Timeout\n    id : Int\n  end\nend; struct B\n  error Timeout\n  end\nend",
+    );
+    check_errors(&[
+        ("error A\n  private code : Int\nend", "2:3 у полей `error`"),
+        ("error A\n  writable code : Int\nend", "2:3 у полей `error`"),
+        (
+            "error A\n  def text : String\n  end\nend",
+            "2:3 в `error` бывают только поля",
+        ),
+        (
+            "error A\n  LIMIT = 5\nend",
+            "2:3 в `error` бывают только поля",
+        ),
+        ("error A\n  puts 1\nend", "2:3 в `error` бывают только поля"),
+        (
+            "error A\n  error B\n  end\nend",
+            "2:3 в `error` бывают только поля",
+        ),
+        ("error Timeout < Failed\nend", "1:15 "),
+        ("error Failed(T)\nend", "1:13 "),
+        ("error Shop::Failed\nend", "1:11 "),
+        ("def f\n  error Timeout\n  end\nend", "2:3 `error` внутри"),
+        ("if a\n  error Timeout\n  end\nend", "2:3 `error` внутри"),
+        ("while a\n  error Timeout\n  end\nend", "2:3 `error` внутри"),
+        ("a do\n  error Timeout\n  end\nend", "2:3 `error` внутри"),
+        ("puts 1\nerror A\n  id : Int\n", "2:1 не хватает `end`"),
+    ]);
+}
+
+#[test]
+fn error_is_an_ordinary_name() {
+    for source in [
+        "error = 5",
+        "error(1)",
+        ":error",
+        "log.error \"нет\"",
+        "error NotFound.new",
+        "error X, 1",
+        "def error(text : String)\nend\nerror \"нет\"",
+        "class A\n  error : String\nend",
+    ] {
+        parse(source).unwrap_or_else(|e| panic!("{source}: {}", e[0].message));
+    }
+}
+
+#[test]
+fn raise_is_a_command() {
+    check(
+        "id = 1\nraise NotFound.new(id: id) if id > 2",
+        "id = 1; if ($id > 2) { raise NotFound.new(id: $id) }",
+    );
+    parse("case 0\nin 0 then raise Invalid.new(field: \"n\")\nin _ then 1\nend").unwrap();
+    check_errors(&[
+        ("begin\n  f()\nrescue e : Error\n  raise\nend", "4:3 "),
+        ("e = 1\nx = raise e", "2:5 `raise` это отдельная команда"),
+        (
+            "e = 1\nuser = nil\nuser ?? raise e",
+            "3:9 `raise` это отдельная команда",
+        ),
+        ("e = 1\nf(raise e)", "2:3 `raise` это отдельная команда"),
+        ("raise NotFound, \"нет\"", "1:15 "),
+        ("e = 1\nraise e rescue 5", "2:9 "),
+    ]);
+    assert!(error("begin\n  f()\nrescue e : Error\n  raise\nend").contains("`raise e`"));
+    assert!(error("raise NotFound, \"нет\"").contains("NotFound.new(message: ...)"));
+}
+
+#[test]
+fn raise_of_a_string() {
+    let text = error("raise \"нет связи\"");
+    assert!(text.contains("1:7"), "{text}");
+    assert!(text.contains("panic") && text.contains("`error`"), "{text}");
+}
+
+#[test]
+fn begin_with_all_parts() {
+    check(
+        "x = begin\n  f()\nrescue NotFound\n  1\nrescue e : Http::Timeout\n  e\nfinally\n  g()\nend",
+        "x = begin { f() } rescue NotFound { 1 } rescue $e : Http::Timeout { $e } finally { g() }",
+    );
+    check("x = begin f() end", "x = begin { f() }");
+    check("puts begin\n  5\nend", "puts(begin { 5 })");
+}
+
+#[test]
+fn errors_in_begin() {
+    let begin = |rest: &str| format!("begin\n  f()\n{rest}\nend");
+    for (rest, place, part) in [
+        ("finally\n  1\nrescue NotFound", "5:1", "`rescue`"),
+        ("finally\n  1\nfinally\n  2", "5:1", "`finally`"),
+        ("rescue\n  1", "3:", "`rescue Error`"),
+        ("rescue e\n  1", "3:", "`rescue e : Error`"),
+        ("rescue NotFound => e\n  1", "3:", "`rescue e : NotFound`"),
+        ("rescue NotFound, Timeout\n  1", "3:", "`rescue`"),
+        ("rescue _ : NotFound\n  1", "3:", "`rescue NotFound`"),
+        ("rescue NotFound\n  1\nelse\n  2", "5:1", "`else`"),
+    ] {
+        let text = error(&begin(rest));
+        assert!(text.starts_with(place), "{rest}\n{text}");
+        assert!(text.contains(part), "{rest}\n{text}");
+    }
+    check_errors(&[
+        ("x = begin\n  f()\n", "1:5 не хватает `end`"),
+        ("x = begin\n  f()\nrescue A\n  1\n", "1:5 не хватает `end`"),
+    ]);
+    let deep = "begin\n".repeat(100_000);
+    assert!(parse(&deep).is_err());
+}
+
+#[test]
+fn handlers_without_begin() {
+    let whole = |source: &str| {
+        let body = parse(source).unwrap_or_else(|e| panic!("{source}: {}", e[0].message));
+        body.iter().map(expr).collect::<Vec<_>>().join("; ")
+    };
+    assert_eq!(
+        whole("users.map do |id|\n  find(id)\nrescue NotFound\n  1\nend"),
+        "users.map() {|id| begin { find($id) } rescue NotFound { 1 } }",
+    );
+    let lambda = whole("f = ->(id : Int) do\n  find(id)\nrescue NotFound\n  1\nend");
+    assert!(
+        lambda.contains("begin { find($id) } rescue NotFound { 1 }"),
+        "{lambda}"
+    );
+    let branches = whole("def f(n : Int)\nin 0 then 1\nin m then m\nrescue NotFound\n  2\nend");
+    assert!(
+        branches.contains("begin {") && branches.contains("} rescue NotFound { 2 }"),
+        "{branches}"
+    );
+    let braces = error("f { |id|\n  g(id)\nrescue NotFound\n  1\n}");
+    assert!(braces.starts_with("3:1 "), "{braces}");
+    assert!(
+        braces.contains("do ... end") && braces.contains("`begin`"),
+        "{braces}"
+    );
+    for word in ["rescue NotFound", "finally"] {
+        for (start, end) in [
+            ("if a", "end"),
+            ("while a", "end"),
+            ("for x in a", "end"),
+            ("x = 1", ""),
+            ("case 1\nin 1", "end"),
+        ] {
+            let line = start.lines().count() + 2;
+            let text = error(&format!("{start}\n  g()\n{word}\n  1\n{end}"));
+            assert!(text.starts_with(&format!("{line}:1 ")), "{start}\n{text}");
+            assert!(text.contains("`begin`"), "{start}\n{text}");
+        }
+    }
+}
+
+/// Переменные видны только в своей части.
+#[test]
+fn variables_of_begin_parts() {
+    check(
+        "e = 0\nbegin\n  1\nrescue e : A\n  e\nend\ne",
+        "e = 0; begin { 1 } rescue $e : A { $e }; $e",
+    );
+    check_errors(&[
+        ("begin\n  name = 1\nrescue A\n  name\nend", "4:3 `name` "),
+        ("begin\n  name = 1\nfinally\n  name\nend", "4:3 `name` "),
+        ("begin\n  name = 1\nend\nname", "4:1 `name` "),
+        (
+            "begin\n  1\nrescue e : A\n  e\nfinally\n  e\nend",
+            "6:3 `e` ",
+        ),
+        ("begin\n  1\nrescue e : A\n  e\nend\ne", "6:1 `e` "),
+        (
+            "def load(id : Int)\n  name = id\nrescue A\n  id\nfinally\n  puts id\n  puts name\nend",
+            "7:8 `name` ",
+        ),
+    ]);
 }

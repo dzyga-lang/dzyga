@@ -117,11 +117,34 @@ pub enum ExprKind {
     /// Значение бывает только у блока, в цикле его нет.
     Break(Option<Box<Expr>>),
     Next(Option<Box<Expr>>),
+    Raise(Box<Expr>),
+    /// `begin ... end`. У `def`, блока и лямбды с `rescue` или `finally` в конце всё тело это
+    /// одна такая команда.
+    Begin(Box<Begin>),
     Def(Box<Def>),
     Class(Box<Class>),
     Enum(Box<Enum>),
     Module(Box<Module>),
     Lambda(Box<Lambda>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Begin {
+    pub body: Body,
+    /// По порядку в коде.
+    pub rescues: Vec<RescuePart>,
+    pub finally: Option<Body>,
+}
+
+/// `rescue e : NotFound` с новой строки и команды после него.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RescuePart {
+    /// Новая переменная, видна только в `body`.
+    pub name: Option<(String, Span)>,
+    pub path: TypePath,
+    pub body: Body,
+    /// От `rescue` до конца типа.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -273,22 +296,23 @@ pub struct VariantData {
 pub struct Module {
     pub name: String,
     pub name_span: Span,
-    /// Только функции, константы, классы, структуры, `enum` и модули.
+    /// Только функции, константы, классы, структуры, `enum`, `error` и модули.
     pub body: Body,
 }
 
-/// Класс или структура.
+/// Класс, структура или `error`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
     pub name: String,
     pub name_span: Span,
-    /// `Animal` в `class Dog < Animal`. У структуры его не бывает.
+    /// `Animal` в `class Dog < Animal`. У структуры и `error` его не бывает.
     pub parent: Option<TypePath>,
     /// По порядку в файле, имена не повторяются.
     pub fields: Vec<Field>,
+    /// У `error` пусто, как и `items`.
     pub methods: Vec<Method>,
-    /// Константы, классы, структуры и `enum` прямо в теле, по порядку в файле.
+    /// Константы, классы, структуры, `enum` и `error` прямо в теле, по порядку в файле.
     pub items: Body,
 }
 
@@ -305,6 +329,7 @@ pub struct TypePath {
 pub enum ClassKind {
     Class,
     Struct,
+    Error,
 }
 
 /// `private name : String = ""`

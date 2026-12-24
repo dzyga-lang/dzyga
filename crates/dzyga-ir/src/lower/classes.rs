@@ -1,4 +1,4 @@
-//! Классы и структуры: описание, проверки имён, создание объекта и свои поля и методы внутри класса.
+//! Классы, структуры и `error`: описание, проверки имён, создание объекта и свои поля и методы внутри класса.
 
 mod inherit;
 
@@ -23,8 +23,11 @@ use crate::{
 
 /// Типы, которые есть в языке сами.
 pub const BUILTIN_TYPES: &[&str] = &[
-    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set",
+    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Error",
 ];
+
+/// Поле, которое есть у каждой ошибки.
+const MESSAGE: &str = "message";
 
 fn is_operator(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
@@ -132,6 +135,7 @@ impl ClassInfo {
         let (what, create) = match self.kind {
             ClassKind::Struct => ("структура", "Новую"),
             ClassKind::Class => ("класс", "Объект"),
+            ClassKind::Error => ("ошибка", "Новую"),
         };
         let name = &self.name;
         format!("`{name}` это {what}, а не значение. {create} создают так: `{name}.new(...)`")
@@ -249,9 +253,22 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         let name = format!("{}.@{}", function.cx.classes[id].name, field.name);
         functions.push(function.finish(name, 1));
     }
+    if class.kind == ClassKind::Error && !has_message(class) {
+        let span = class.name_span;
+        let mut function = Builder::new(cx, Place::Value, owner(true), functions.len(), &[]);
+        function.params(std::iter::once((SELF, Hint::default(), span)));
+        let name = function.cx.classes[id].name.clone();
+        let value = function.emit(InstrKind::Str(name.clone()), span);
+        function.end(End::Return(value));
+        functions.push(function.finish(format!("{name}.@{MESSAGE}"), 1));
+    }
     for method in &class.methods {
         lower_def(cx, &method.def, owner(!method.on_class), functions);
     }
+}
+
+fn has_message(class: &Class) -> bool {
+    class.fields.iter().any(|field| field.name == MESSAGE)
 }
 
 // Объявление
@@ -267,6 +284,13 @@ impl Context {
     ) {
         if class.kind == ClassKind::Struct {
             self.check_struct_fields(class);
+        }
+        for field in &class.fields {
+            let is_message = class.kind == ClassKind::Error && field.name == MESSAGE;
+            if is_message && !is_named(&field.ty, "String") {
+                let message = "`message` это текст ошибки, напиши `message : String`";
+                self.error(field.ty.span, message);
+            }
         }
         let id = self.classes.len();
         let mut take_id = || {
@@ -287,6 +311,18 @@ impl Context {
             owner: id,
             own: true,
         });
+        let mut fields: Vec<FieldInfo> = fields.collect();
+        if class.kind == ClassKind::Error && !has_message(class) {
+            fields.push(FieldInfo {
+                name: MESSAGE.into(),
+                access: Access::Read,
+                hint: Hint::default(),
+                bang: Bang::Useless,
+                default: Some(take_id()),
+                owner: id,
+                own: true,
+            });
+        }
         let mut info = ClassInfo {
             id,
             kind: class.kind,
@@ -294,7 +330,7 @@ impl Context {
             scope,
             parent: None,
             broken: false,
-            fields: fields.collect(),
+            fields,
             methods: Vec::new(),
             class_methods: Vec::new(),
             overridden: HashSet::new(),
@@ -449,8 +485,8 @@ impl Context {
             self.check_operator(method);
         } else if def.name == "new" {
             let message = match class.kind {
-                ClassKind::Class => "`new` у класса уже есть, он создаётся сам",
                 ClassKind::Struct => "`new` у структуры уже есть, он создаётся сам",
+                ClassKind::Class | ClassKind::Error => "`new` у класса уже есть, он создаётся сам",
             };
             self.error(method.span, message);
         } else if method.on_class {
@@ -1303,6 +1339,12 @@ impl Builder<'_> {
             let value = match (value, info.default) {
                 (Some(value), _) => value,
                 (None, Some(default)) => {
+                    // Место, а не сама ошибка, есть только у `new`: код значения её не поменяет.
+                    let object = if class.kind == ClassKind::Error {
+                        self.emit(InstrKind::Copy(object), span)
+                    } else {
+                        object
+                    };
                     let call = InstrKind::Call {
                         func: default,
                         args: vec![object],

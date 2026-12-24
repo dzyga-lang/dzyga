@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Arg, BlockArg, Body, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr, ExprKind, Field,
-    FieldPattern, Lambda, Mark, Method, Module, Param, Pattern, PatternKind, Slot, SlotKind,
-    StrPiece, Type, TypeKind, TypePath, Variant, VariantData,
+    Arg, Begin, BlockArg, Body, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr, ExprKind,
+    Field, FieldPattern, Lambda, Mark, Method, Module, Param, Pattern, PatternKind, RescuePart,
+    Slot, SlotKind, StrPiece, Type, TypeKind, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
 
@@ -17,7 +17,6 @@ const DECLARATIONS: &[&str] = &[
     "actor",
     "single",
     "main",
-    "error",
     "config",
     "supervisor",
     "decorator",
@@ -34,6 +33,10 @@ const TEST_WORDS: &[&str] = &["test", "assert", "stub"];
 
 const ONLY_LOCALS: &str = "когда слева от `=` несколько имён, это могут быть только переменные, `_` и такие же группы в скобках";
 const SHORT_TUPLE: &str = "в кортеже минимум два значения";
+/// Чем была для `gone` часть кода, у которой свои `rescue` или `finally`, но нет `begin`.
+const GUARDED: &str = "тела с `rescue` или `finally`";
+/// Имя из `rescue e : NotFound`.
+const RESCUED: &str = "`rescue`";
 
 /// Разбирает файл. Если ошибок нет в тексте, но есть в разборе, вернёт только первую.
 pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
@@ -151,6 +154,9 @@ impl Parser<'_> {
         if self.at_keyword(Keyword::In) {
             return self.lost_branch();
         }
+        if self.at_handler() {
+            return self.lost_handler();
+        }
         if self.peek().is_some() {
             return self.unexpected();
         }
@@ -242,9 +248,8 @@ impl Parser<'_> {
             let name = self.text(word);
             return fail(word, format!("не хватает `end` для `{name}`"));
         }
-        if self.at_keyword(Keyword::Rescue) || self.at_keyword(Keyword::Finally) {
-            let word = self.text(self.span());
-            return self.unsupported(&format!("`{word}`"));
+        if self.at_handler() {
+            return self.lost_handler();
         }
         if self.at_keyword(Keyword::In) {
             return self.lost_branch();
@@ -264,15 +269,12 @@ impl Parser<'_> {
                 let kind = ExprKind::Def(Box::new(def));
                 Expr { kind, span }
             }
-            Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class)?,
-            Some(TokenKind::Keyword(Keyword::Struct)) => self.class(ClassKind::Struct)?,
-            Some(TokenKind::Keyword(Keyword::Enum)) => self.enumeration()?,
-            Some(TokenKind::Keyword(Keyword::Module)) => self.module()?,
             Some(TokenKind::Keyword(Keyword::While)) => self.while_loop()?,
             Some(TokenKind::Keyword(Keyword::For)) => self.for_loop()?,
-            Some(TokenKind::Keyword(Keyword::Return)) => self.return_value()?,
-            Some(TokenKind::Keyword(Keyword::Break)) => self.leave(ExprKind::Break)?,
-            Some(TokenKind::Keyword(Keyword::Next)) => self.leave(ExprKind::Next)?,
+            Some(TokenKind::Keyword(
+                Keyword::Return | Keyword::Break | Keyword::Next | Keyword::Raise,
+            )) => self.exit()?,
+            _ if self.at_type_declaration() => self.type_declaration()?,
             _ => self.assignment()?,
         };
         let declaration = matches!(
@@ -314,6 +316,262 @@ impl Parser<'_> {
         }
         self.depth -= 1;
         Ok(statement)
+    }
+
+    // Отдельно от `statement`, чтобы вложенные команды занимали меньше стека.
+    /// `return`, `break`, `next` или `raise`.
+    fn exit(&mut self) -> Parsed<Expr> {
+        match self.peek() {
+            Some(TokenKind::Keyword(Keyword::Break)) => self.leave(ExprKind::Break),
+            Some(TokenKind::Keyword(Keyword::Next)) => self.leave(ExprKind::Next),
+            Some(TokenKind::Keyword(Keyword::Raise)) => self.raise(),
+            _ => self.return_value(),
+        }
+    }
+
+    fn at_type_declaration(&self) -> bool {
+        matches!(
+            self.peek(),
+            Some(TokenKind::Keyword(
+                Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module
+            ))
+        ) || self.is_error(self.pos)
+    }
+
+    /// `class`, `struct`, `enum`, `module` или `error`.
+    fn type_declaration(&mut self) -> Parsed<Expr> {
+        match self.peek() {
+            Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
+            Some(TokenKind::Keyword(Keyword::Struct)) => self.class(ClassKind::Struct),
+            Some(TokenKind::Keyword(Keyword::Enum)) => self.enumeration(),
+            Some(TokenKind::Keyword(Keyword::Module)) => self.module(),
+            _ => self.class(ClassKind::Error),
+        }
+    }
+
+    /// Начинается ли с этого токена `error NotFound`. В остальных местах `error` это обычное
+    /// имя, в том числе в `error NotFound.new` и `error LIMIT, 5`.
+    fn is_error(&self, at: usize) -> bool {
+        let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
+        matches!(kind(at), Some(TokenKind::Name(word)) if word == "error")
+            && matches!(kind(at + 1), Some(TokenKind::Const(_)))
+            && self.tokens[at + 1].space_before
+            && !matches!(
+                kind(at + 2),
+                Some(TokenKind::Op(
+                    Op::Dot | Op::SafeDot | Op::Comma | Op::LBracket
+                ))
+            )
+    }
+
+    /// `error timeout`, а дальше только поля и `end`: так объявляют, а не вызывают.
+    fn is_error_in_lowercase(&self) -> bool {
+        let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
+        let newline = Some(&TokenKind::Newline);
+        if self.in_def
+            || self.depth > self.level
+            || !matches!(kind(self.pos), Some(TokenKind::Name(word)) if word == "error")
+            || !matches!(kind(self.pos + 1), Some(TokenKind::Name(_)))
+            || kind(self.pos + 2) != newline
+        {
+            return false;
+        }
+        let mut at = self.pos + 2;
+        loop {
+            while kind(at) == newline {
+                at += 1;
+            }
+            let field = matches!(kind(at), Some(TokenKind::Name(_)))
+                && kind(at + 1) == Some(&TokenKind::Op(Op::Colon));
+            if !field {
+                return kind(at) == Some(&TokenKind::Keyword(Keyword::End));
+            }
+            while kind(at).is_some_and(|kind| *kind != TokenKind::Newline) {
+                at += 1;
+            }
+        }
+    }
+
+    // Ошибки
+
+    fn raise(&mut self) -> Parsed<Expr> {
+        let word = self.bump_span();
+        if !self.starts_operand() {
+            let message = "после `raise` нужна ошибка: `raise NotFound.new(...)`. Пойманную в \
+                           `rescue e : Error` бросают дальше так: `raise e`";
+            return fail(word, message);
+        }
+        let outer = self.command_at.replace(self.pos);
+        let value = Box::new(self.try_value()?);
+        self.command_at = outer;
+        if let ExprKind::Str(_) = value.kind {
+            let message = "бросают только ошибку, а не строку. Для ошибки в коде есть \
+                           `panic \"...\"`, для ожидаемой объяви свою `error`";
+            return fail(value.span, message);
+        }
+        if self.at_op(Op::Comma) {
+            let name = match value.kind {
+                ExprKind::Const(_) | ExprKind::Path { .. } => self.text(value.span),
+                _ => "NotFound",
+            };
+            let message = format!("текст передают в `new`: `raise {name}.new(message: ...)`");
+            return fail(self.span(), message);
+        }
+        if self.at_keyword(Keyword::Rescue) {
+            let message = "ловить в той же строке то, что сам бросил, нельзя";
+            return fail(self.span(), message);
+        }
+        Ok(self.expr(word.start, ExprKind::Raise(value)))
+    }
+
+    fn at_handler(&self) -> bool {
+        self.at_keyword(Keyword::Rescue) || self.at_keyword(Keyword::Finally)
+    }
+
+    /// `rescue` или `finally` там, где их не бывает.
+    fn lost_handler<T>(&self) -> Parsed<T> {
+        let word = self.text(self.span());
+        let message = format!(
+            "`{word}` бывает в `begin` и в конце тела `def` и `do ... end`, здесь напиши `begin`"
+        );
+        fail(self.span(), message)
+    }
+
+    // Отдельно от `primary`, чтобы вложенные скобки занимали меньше стека.
+    fn begin(&mut self) -> Parsed<Expr> {
+        let word = self.bump_span();
+        let visible = self.locals.len();
+        let body = self.statements()?;
+        let begin = self.handlers(body, visible, "`begin`")?;
+        self.close(word)?;
+        Ok(self.expr(word.start, ExprKind::Begin(begin)))
+    }
+
+    /// Тело `def`, блока или лямбды вместе с `rescue` и `finally` после него, если они есть.
+    /// `visible` это сколько переменных было до тела, `word` чем оно станет для кода снаружи.
+    fn guarded(&mut self, body: Body, visible: usize, word: &'static str) -> Parsed<Body> {
+        if !self.at_handler() {
+            return Ok(body);
+        }
+        let start = body.first().map_or(self.start(), |first| first.span.start);
+        let gone = self.gone.len();
+        let begin = self.handlers(body, visible, GUARDED)?;
+        for (_, inside) in &mut self.gone[gone..] {
+            if *inside == GUARDED {
+                *inside = word;
+            }
+        }
+        let mut read = self.tokens[..self.pos].iter().rev();
+        let last = read.find(|t| t.kind != TokenKind::Newline);
+        let end = last.expect("`rescue` или `finally` уже прочитали").span.end;
+        let kind = ExprKind::Begin(begin);
+        let span = Span { start, end };
+        Ok(vec![Expr { kind, span }])
+    }
+
+    /// `rescue` и `finally` после тела. Переменные из одной части в других не видны.
+    fn handlers(&mut self, body: Body, visible: usize, word: &'static str) -> Parsed<Box<Begin>> {
+        self.forget_locals(visible, word);
+        let mut begin = Box::new(Begin {
+            body,
+            rescues: Vec::new(),
+            finally: None,
+        });
+        while self.at_handler() {
+            let name = self.text(self.span());
+            if self.tokens[self.pos - 1].kind != TokenKind::Newline {
+                return fail(self.span(), format!("`{name}` пишем с новой строки"));
+            }
+            if begin.finally.is_some() {
+                let message = if name == "finally" {
+                    "`finally` здесь уже есть"
+                } else {
+                    "`finally` идёт последним, `rescue` пишем до него"
+                };
+                return fail(self.span(), message);
+            }
+            if self.eat_keyword(Keyword::Finally) {
+                begin.finally = Some(self.body(word)?);
+            } else {
+                begin.rescues.push(self.rescue(word)?);
+            }
+        }
+        if self.at_keyword(Keyword::Else) {
+            let message = "`else` здесь нет, допиши эти строки в конец тела, до `rescue`";
+            return fail(self.span(), message);
+        }
+        Ok(begin)
+    }
+
+    /// `rescue e : NotFound` и команды после него.
+    fn rescue(&mut self, word: &'static str) -> Parsed<RescuePart> {
+        let rescue = self.bump_span();
+        let name = self.rescue_name(rescue)?;
+        let path = self.type_path("имя ошибки")?;
+        let span = self.span_from(rescue.start);
+        let ty = self.text(path.span);
+        match self.peek() {
+            None | Some(TokenKind::Newline) => {}
+            Some(TokenKind::Op(Op::FatArrow)) => {
+                let name = match self.tokens.get(self.pos + 1).map(|t| &t.kind) {
+                    Some(TokenKind::Name(name)) => name,
+                    _ => "e",
+                };
+                let message = format!("имя пишем перед типом: `rescue {name} : {ty}`");
+                return fail(self.span(), message);
+            }
+            Some(TokenKind::Op(Op::Comma)) => {
+                let message = "в `rescue` один тип, для нескольких пиши `rescue` подряд, \
+                               каждый с новой строки";
+                return fail(self.span(), message);
+            }
+            _ => return self.expected("новая строка"),
+        }
+        let visible = self.locals.len();
+        self.locals
+            .extend(name.iter().map(|(name, _)| name.clone()));
+        let body = self.body(word)?;
+        self.forget_locals(visible, RESCUED);
+        Ok(RescuePart {
+            name,
+            path,
+            body,
+            span,
+        })
+    }
+
+    /// Имя и `:` после `rescue`, если они есть.
+    fn rescue_name(&mut self, rescue: Span) -> Parsed<Option<(String, Span)>> {
+        let span = self.span();
+        let name = match self.peek() {
+            None | Some(TokenKind::Newline | TokenKind::Op(Op::FatArrow)) => {
+                let message = "после `rescue` нужен тип: `rescue Error` ловит любую ошибку, \
+                               `rescue e : Error` ещё и даёт ей имя";
+                return fail(rescue, message);
+            }
+            Some(TokenKind::Name(name)) => name.clone(),
+            _ => return Ok(None),
+        };
+        self.pos += 1;
+        if !self.at_op(Op::Colon) {
+            let message = format!("после имени нужен тип: `rescue {name} : Error`");
+            return fail(span, message);
+        }
+        if !self.space_before() {
+            let message = format!("перед типом нужен пробел: `rescue {name} : Error`");
+            return fail(self.span(), message);
+        }
+        self.pos += 1;
+        if name == "_" {
+            let ty = self.type_path("имя ошибки")?;
+            let ty = self.text(ty.span);
+            return fail(span, format!("если имя не нужно, пиши `rescue {ty}`"));
+        }
+        if name.ends_with(['?', '!']) {
+            return fail(span, "у переменной в имени не бывает `?` и `!`");
+        }
+        self.not_a_field(&name, span, "переменную")?;
+        Ok(Some((name, span)))
     }
 
     fn while_loop(&mut self) -> Parsed<Expr> {
@@ -740,6 +998,10 @@ impl Parser<'_> {
         };
         let word = word.as_str();
         let next = self.tokens.get(self.pos + 1);
+        if self.is_error_in_lowercase() {
+            let span = next.map_or(self.span(), |t| t.span);
+            return fail(span, "имя ошибки пишем с большой буквы: `error NotFound`");
+        }
         let name_follows = next.is_some_and(|t| {
             t.space_before
                 && matches!(
@@ -841,11 +1103,13 @@ impl Parser<'_> {
         {
             return self.unsupported(&format!("`{word}`"));
         }
+        let visible = self.locals.len();
         let body = if self.at_keyword(Keyword::In) {
             vec![self.def_branches(word, &params)?]
         } else {
             self.statements()?
         };
+        let body = self.guarded(body, visible, "функции")?;
         self.close(word)?;
         self.locals = outer;
         self.gone = outer_gone;
@@ -1001,17 +1265,14 @@ impl Parser<'_> {
                 let kind = ExprKind::Def(Box::new(def));
                 Ok(Expr { kind, span })
             }
-            Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
-            Some(TokenKind::Keyword(Keyword::Struct)) => self.class(ClassKind::Struct),
-            Some(TokenKind::Keyword(Keyword::Enum)) => self.enumeration(),
-            Some(TokenKind::Keyword(Keyword::Module)) => self.module(),
+            _ if self.at_type_declaration() => self.type_declaration(),
             Some(TokenKind::Keyword(
                 word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
             )) => self.unsupported(&format!("`{}` внутри модуля", word.text())),
             _ if self.at_constant() => self.assignment(),
             _ => fail(
                 self.span(),
-                "прямо в модуле могут быть только `def`, константы, классы, структуры, `enum` и модули",
+                "прямо в модуле могут быть только `def`, константы, классы, структуры, `enum`, `error` и модули",
             ),
         }
     }
@@ -1038,7 +1299,7 @@ impl Parser<'_> {
         )
     }
 
-    // Классы и структуры
+    // Классы, структуры и `error`
 
     fn class(&mut self, kind: ClassKind) -> Parsed<Expr> {
         let word = self.span();
@@ -1053,6 +1314,7 @@ impl Parser<'_> {
                 let message = match kind {
                     ClassKind::Class => "имя класса пишем с большой буквы: `class User`",
                     ClassKind::Struct => "имя структуры пишем с большой буквы: `struct Point`",
+                    ClassKind::Error => "имя ошибки пишем с большой буквы: `error NotFound`",
                 };
                 return fail(name_span, message);
             }
@@ -1060,6 +1322,7 @@ impl Parser<'_> {
                 return self.expected(match kind {
                     ClassKind::Class => "имя класса",
                     ClassKind::Struct => "имя структуры",
+                    ClassKind::Error => "имя ошибки",
                 });
             }
         };
@@ -1068,10 +1331,20 @@ impl Parser<'_> {
         if kind == ClassKind::Struct && self.at_op(Op::Less) {
             return fail(self.span(), "у `struct` нет наследования");
         }
+        if kind == ClassKind::Error {
+            if self.at_op(Op::Less) {
+                return fail(self.span(), "у `error` не бывает родителя");
+            }
+            if self.at_op(Op::LParen) {
+                let message = "у `error` не бывает параметров, поля пишем внутри с новой строки";
+                return fail(self.span(), message);
+            }
+        }
         if self.at_op(Op::LParen) {
-            return self.unsupported(match kind {
-                ClassKind::Class => "классы с параметрами",
-                ClassKind::Struct => "структуры с параметрами",
+            return self.unsupported(if kind == ClassKind::Class {
+                "классы с параметрами"
+            } else {
+                "структуры с параметрами"
             });
         }
         let parent = if self.eat_op(Op::Less) {
@@ -1609,6 +1882,8 @@ impl Parser<'_> {
                 TokenKind::Name(name) if line_start && open == 0 => {
                     if colon {
                         names.push(name.clone());
+                    } else if self.is_error(i) {
+                        open += 1;
                     } else if mark(name).is_some() {
                         continue;
                     }
@@ -1672,6 +1947,9 @@ impl Parser<'_> {
 
     /// Поле или метод вместе с пометкой, константа или тип.
     fn member(&mut self, class: &mut Class) -> Parsed<()> {
+        if class.kind == ClassKind::Error {
+            return self.error_member(class);
+        }
         let mark = self.mark();
         if let Some((_, first)) = mark {
             if self.mark().is_some() {
@@ -1692,9 +1970,10 @@ impl Parser<'_> {
         }
         self.reject_declaration()?;
         // Чем названо место, если конструкции в нём пока нет.
-        let inside = match class.kind {
-            ClassKind::Class => "внутри класса",
-            ClassKind::Struct => "внутри структуры",
+        let inside = if class.kind == ClassKind::Class {
+            "внутри класса"
+        } else {
+            "внутри структуры"
         };
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
@@ -1710,26 +1989,14 @@ impl Parser<'_> {
                 });
                 Ok(())
             }
-            Some(TokenKind::Keyword(Keyword::Class | Keyword::Struct)) => {
-                self.unmarked(mark)?;
-                let kind = if self.at_keyword(Keyword::Class) {
-                    ClassKind::Class
-                } else {
-                    ClassKind::Struct
-                };
-                self.enter()?;
-                class.items.push(self.class(kind)?);
-                self.depth -= 1;
-                Ok(())
-            }
             Some(TokenKind::Keyword(Keyword::Module)) => fail(
                 self.span(),
                 "модуль бывает только прямо в файле и в другом модуле",
             ),
-            Some(TokenKind::Keyword(Keyword::Enum)) => {
+            _ if self.at_type_declaration() => {
                 self.unmarked(mark)?;
                 self.enter()?;
-                class.items.push(self.enumeration()?);
+                class.items.push(self.type_declaration()?);
                 self.depth -= 1;
                 Ok(())
             }
@@ -1741,6 +2008,23 @@ impl Parser<'_> {
                 class.items.push(self.assignment()?);
                 Ok(())
             }
+            _ => self.field_member(mark, class),
+        }
+    }
+
+    /// В `error` бывают только поля без пометок.
+    fn error_member(&mut self, class: &mut Class) -> Parsed<()> {
+        if let Some((_, span)) = self.mark() {
+            let word = self.text(span);
+            let message =
+                format!("у полей `error` не бывает `{word}`: их видно всем и менять нельзя");
+            return fail(span, message);
+        }
+        self.field_member(None, class)
+    }
+
+    fn field_member(&mut self, mark: Option<(Mark, Span)>, class: &mut Class) -> Parsed<()> {
+        match self.peek() {
             Some(TokenKind::Name(_)) => {
                 let field = self.field(mark, class.kind)?;
                 if class.fields.iter().any(|known| known.name == field.name) {
@@ -1772,11 +2056,12 @@ impl Parser<'_> {
     fn not_a_member<T>(&self, kind: ClassKind) -> Parsed<T> {
         let message = match kind {
             ClassKind::Class => {
-                "прямо в классе могут быть только поля, `def`, константы, классы, структуры и `enum`"
+                "прямо в классе могут быть только поля, `def`, константы, классы, структуры, `enum` и `error`"
             }
             ClassKind::Struct => {
-                "прямо в структуре могут быть только поля, `def`, константы, классы, структуры и `enum`"
+                "прямо в структуре могут быть только поля, `def`, константы, классы, структуры, `enum` и `error`"
             }
+            ClassKind::Error => "в `error` бывают только поля, например `id : Int`",
         };
         fail(self.span(), message)
     }
@@ -2433,14 +2718,28 @@ impl Parser<'_> {
 
     /// Команды и `}` или `end` после них. `open` это `{` или `do`, его уже прочитали.
     fn closed_body(&mut self, open: Span, braces: bool, around: Around) -> Parsed<Body> {
+        let visible = self.locals.len();
         self.around.push(around);
-        let body = self.statements()?;
+        let mut body = self.statements()?;
+        if !braces {
+            let word = if around == Around::Lambda {
+                "лямбды"
+            } else {
+                "блока"
+            };
+            body = self.guarded(body, visible, word)?;
+        }
         self.around.pop();
         if self.at_keyword(Keyword::In) {
             return self.lost_branch();
         }
-        let handler = self.at_keyword(Keyword::Rescue) || self.at_keyword(Keyword::Finally);
-        if handler || !braces && !self.at_closing_bracket() {
+        if self.at_handler() {
+            let word = self.text(self.span());
+            let message =
+                format!("`{word}` в `{{ }}` не бывает, напиши `do ... end` или внутри `begin`");
+            return fail(self.span(), message);
+        }
+        if !braces && !self.at_closing_bracket() {
             self.close(open)?;
         } else if !(braces && self.eat_op(Op::RBrace)) {
             let (end, start) = if braces { ("}", "{") } else { ("end", "do") };
@@ -2683,6 +2982,7 @@ impl Parser<'_> {
             TokenKind::Keyword(Keyword::SelfKw) => ExprKind::SelfRef,
             TokenKind::Keyword(Keyword::If) => return self.if_value(),
             TokenKind::Keyword(Keyword::Case) => return self.case(),
+            TokenKind::Keyword(Keyword::Begin) => return self.begin(),
             TokenKind::Str { tag: None, parts } => ExprKind::Str(self.string(&parts)?),
             TokenKind::Str { tag: Some(tag), .. } => {
                 return self.unsupported(&format!("макрос `{tag}\"...\"`"));
@@ -2712,13 +3012,14 @@ impl Parser<'_> {
                 return self.nested_declaration();
             }
             TokenKind::Keyword(
-                word @ (Keyword::Mixin
-                | Keyword::Macro
-                | Keyword::Quote
-                | Keyword::Include
-                | Keyword::Begin
-                | Keyword::Raise),
+                word @ (Keyword::Mixin | Keyword::Macro | Keyword::Quote | Keyword::Include),
             ) => return self.unsupported(&format!("`{}`", word.text())),
+            TokenKind::Keyword(Keyword::Raise) => {
+                return fail(
+                    self.span(),
+                    "`raise` это отдельная команда, внутри выражения её не пишут",
+                );
+            }
             _ => return self.unexpected(),
         };
         self.pos += 1;
@@ -2775,10 +3076,11 @@ impl Parser<'_> {
         let Some((_, word)) = self.gone.iter().rev().find(|(gone, _)| gone == name) else {
             return;
         };
-        let hint = if *word == "`if`" {
-            format!("Напиши `{name} = if ...` или создай её до `if`")
-        } else {
-            format!("Создай её до {word}")
+        let hint = match *word {
+            "`if`" => format!("Напиши `{name} = if ...` или создай её до `if`"),
+            GUARDED => "Возьми код в `begin` и создай её до него".to_string(),
+            RESCUED => "Ошибку видно только в этом `rescue`".to_string(),
+            word => format!("Создай её до {word}"),
         };
         let error = Error {
             span: self.span_from(start),
@@ -3296,6 +3598,7 @@ fn starts_expression(kind: &TokenKind) -> bool {
                 | Keyword::If
                 | Keyword::Case
                 | Keyword::Begin
+                | Keyword::Raise
                 | Keyword::Try
                 | Keyword::Quote
         ),

@@ -154,9 +154,12 @@ impl Parts<'_> {
                     return Err(DEEP_STRUCTS.into());
                 }
                 self.ready(6, object.class);
-                for field in 0..self.program.classes[object.class].fields.len() {
-                    self.add(&object.get(field, self.program)?, depth + 1)?;
-                }
+                self.fields(object, depth)?;
+            }
+            Value::Error(error) => {
+                check_nesting(depth, "ошибок")?;
+                self.ready(7, error.object.class);
+                self.fields(&error.object, depth)?;
             }
             Value::Array(_) | Value::Hash(_) | Value::Set(_) | Value::Lambda(_) => {
                 let ty = value.type_name();
@@ -165,6 +168,13 @@ impl Parts<'_> {
                 ));
             }
             Value::Place(_) | Value::Cell(_) => unreachable!("такое в значениях не лежит"),
+        }
+        Ok(())
+    }
+
+    fn fields(&mut self, object: &Object, depth: usize) -> Result<(), String> {
+        for field in 0..self.program.classes[object.class].fields.len() {
+            self.add(&object.get(field, self.program)?, depth + 1)?;
         }
         Ok(())
     }

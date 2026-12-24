@@ -204,6 +204,16 @@ impl Names<'_> {
                     self.expr(value);
                 }
             }
+            ExprKind::Raise(value) => self.expr(value),
+            ExprKind::Begin(begin) => {
+                self.body(&begin.body);
+                for part in &begin.rescues {
+                    self.body(&part.body);
+                }
+                if let Some(body) = &begin.finally {
+                    self.body(body);
+                }
+            }
             ExprKind::Lambda(lambda) => {
                 let outer = std::mem::replace(&mut self.in_lambda, true);
                 self.body(&lambda.body);
