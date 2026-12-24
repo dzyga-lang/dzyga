@@ -3,10 +3,6 @@
 
 /// Two parts of `Problem::signature`. For a panic of Rust it is the file and the text.
 const KNOWN: &[(&str, &str)] = &[
-    // `broken_interpolation_in_a_block`
-    ("parser.rs", "range start index N out of range for slice"),
-    // `interpolation_in_a_part_of_a_condition`
-    ("parser.rs", "slice index starts at N but ends at N"),
     // `variable_that_gets_a_value_after_a_panic`
     ("clang", "void type only allowed for function results"),
 ];
