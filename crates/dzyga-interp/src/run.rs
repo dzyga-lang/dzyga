@@ -1073,6 +1073,9 @@ impl MethodCall<'_> {
             let called = Frame::lambda(program, lambda, self.args, self.written, 0)?;
             return Ok(Called::Frame(Box::new(called)));
         }
+        if !self.written.labels.is_empty() && is_builtin(receiver, name) {
+            return Err(format!("`{name}` cannot have named arguments"));
+        }
         if let Some(func) = block_function(receiver, name) {
             if !self.args.is_empty() {
                 return Err(no_args(name));
@@ -1159,10 +1162,18 @@ fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
         | (Value::Hash(_), "delete") => Bang::Optional,
         _ => Bang::Useless,
     };
-    let known = matches!(name, "to_s" | "hash")
+    if is_builtin(receiver, name) {
+        bang.check(name)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the value has a built-in method with this name.
+fn is_builtin(receiver: &Value, name: &str) -> bool {
+    matches!(name, "to_s" | "hash")
         || block_function(receiver, name).is_some()
-        || ops::methods(receiver).contains(&name);
-    if known { bang.check(name) } else { Ok(()) }
+        || ops::methods(receiver).contains(&name)
 }
 
 /// Whether a method of an object, called as `written`, can return `nil` even with `!`.

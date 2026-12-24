@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::rc::Rc;
 
-use crate::ops::{Outcome, int_with_float};
+use crate::ops::{self, Outcome, int_with_float};
 use crate::value::Value;
 
 /// Ranges are equal when they are written the same way, not when they have the same numbers.
@@ -166,14 +166,12 @@ impl Range {
                 count * (i128::from(first) + i128::from(last)) / 2
             })),
             "to_a" => {
-                let mut items = Vec::new();
                 let size = usize::try_from(count).ok();
-                let reserved = size.and_then(|size| items.try_reserve_exact(size).ok());
-                if reserved.is_none() {
+                let Some(mut items) = size.and_then(ops::list) else {
                     return Err(format!(
                         "`to_a`: not enough memory for the numbers of `{self}`"
                     ));
-                }
+                };
                 if let Some((first, last)) = edges {
                     items.extend((first..=last).map(Value::Int));
                 }

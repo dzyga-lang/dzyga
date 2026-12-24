@@ -262,3 +262,21 @@ fn wrong_calls() {
     let message = panic.unwrap().1;
     assert!(message.contains("changes nothing"), "{message}");
 }
+
+#[test]
+fn named_arguments_of_built_in_methods() {
+    for (code, name) in [
+        ("\"a-b\".gsub(to: \"+\", from: \"-\")", "gsub"),
+        ("\"a-b\".sub(\"-\", to: \"+\")", "sub"),
+        ("[1].include?(x: 1)", "include?"),
+        ("[1].join(by: \",\")", "join"),
+        ("[1].each(x: 1) { |a| a }", "each"),
+        ("(1..3).include?(x: 1)", "include?"),
+        ("Set[1].include?(x: 1)", "include?"),
+        ("{1 => 2}.key?(x: 1)", "key?"),
+        ("5.to_s(x: 1)", "to_s"),
+    ] {
+        let message = format!("`{name}` cannot have named arguments");
+        check_panic(&format!("x = {code}"), code, &message);
+    }
+}

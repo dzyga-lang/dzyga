@@ -77,7 +77,7 @@ impl Builder<'_> {
     }
 
     /// What is known about the type of the value: it is written for a variable, a parameter or an
-    /// own field.
+    /// own field, also after `self.`.
     pub fn known(&mut self, value: &Expr) -> Hint {
         if let Some(value) = self.inside_dbg(value) {
             return self.known(value);
@@ -90,6 +90,11 @@ impl Builder<'_> {
             ExprKind::Name(name) => self
                 .own_field(name)
                 .map_or_else(Hint::default, |field| field.hint),
+            ExprKind::Call {
+                receiver: Some(receiver),
+                name,
+                ..
+            } if receiver.kind == ExprKind::SelfRef => self.self_hint(name).unwrap_or_default(),
             _ => Hint::default(),
         }
     }

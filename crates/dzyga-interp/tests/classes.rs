@@ -651,6 +651,68 @@ a = User.new\nb = User.new\na.friend = b\nb.friend = a\n";
     );
 }
 
+const PAIR: &str = "class A
+  name : String = \"a\"
+  writable b : B? = nil
+  writable all : Array(B) = []
+end
+class B
+  writable a : A? = nil
+  def to_s : String
+    \"B<#{a}>\"
+  end
+end
+a = A.new
+b = B.new
+a.b = b
+b.a = a
+";
+
+#[test]
+fn circle_through_own_to_s() {
+    let inner = "B<A(...)>";
+    let shown = format!("A(name: \"a\", b: {inner}, all: [])");
+    check(&format!("{PAIR}puts a"), &format!("{shown}\n"));
+    // The marks are gone after the first time.
+    check(
+        &format!("{PAIR}puts a\nputs [a]\nputs \"#{{a}}\""),
+        &format!("{shown}\n[{shown}]\n{shown}\n"),
+    );
+    check(
+        &format!("{PAIR}puts b"),
+        &format!("B<{}>\n", shown.replace(inner, "B<A(...)>")),
+    );
+    // One object in several places.
+    check(
+        &format!("{PAIR}a.all = [b, b]\nputs a"),
+        &format!("A(name: \"a\", b: {inner}, all: [{inner}, {inner}])\n"),
+    );
+}
+
+#[test]
+fn circle_through_super_to_s() {
+    check(
+        "class P\n  writable b : B? = nil\nend\nclass A < P\n  def to_s : String\n    \"<#{super}>\"\n  end\nend
+class B\n  writable a : A? = nil\n  def to_s : String\n    \"B#{a}\"\n  end\nend
+a = A.new\nb = B.new\na.b = b\nb.a = a\nputs a",
+        "<A(b: B<A(...)>)>\n",
+    );
+}
+
+#[test]
+fn error_in_to_s_inside_a_circle() {
+    // The object is shown in full again after the error.
+    check(
+        "error Bad\nend
+class A\n  writable b : B? = nil\nend
+class B\n  writable ok : Bool = false\n  def to_s : String\n    raise Bad.new if !ok\n    \"B\"\n  end\nend
+a = A.new\nb = B.new\na.b = b
+begin\n  puts a\nrescue Bad\n  puts \"failed\"\nend
+b.ok = true\nputs a",
+        "failed\nA(b: B)\n",
+    );
+}
+
 #[test]
 fn too_long_chain_is_not_printed() {
     let chain = "class Node\n  prev : Node?\nend

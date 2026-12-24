@@ -2,7 +2,7 @@
 
 use dzyga_ir::{Spread, VarId, Written};
 
-use crate::ops::Outcome;
+use crate::ops::{self, Outcome};
 use crate::value::Value;
 
 /// How many arguments a call with `*` can have. Without a limit `f(*(1..n))` with a huge `n` would
@@ -75,13 +75,7 @@ fn copy_all(from: &[Value], to: &mut Vec<Value>) -> Result<(), String> {
 
 /// An empty list that already has room for this many elements.
 fn reserved(size: usize) -> Result<Vec<Value>, String> {
-    let mut items = Vec::new();
-    match items.try_reserve_exact(size) {
-        Ok(()) => Ok(items),
-        Err(_) => Err(format!(
-            "not enough memory for an array, its size is {size}"
-        )),
-    }
+    ops::list(size).ok_or_else(|| format!("not enough memory for an array, its size is {size}"))
 }
 
 /// One array out of several. They were created only for this, so we take the elements without

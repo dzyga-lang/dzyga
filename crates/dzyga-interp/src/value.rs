@@ -276,8 +276,30 @@ impl Value {
 #[derive(Debug)]
 pub enum Piece {
     Text(String),
-    /// An object or a struct whose own `to_s` must be called.
-    Object(Value),
+    /// An object or a struct whose own `to_s` must be called, and the objects it is inside of.
+    Object(Value, Vec<Rc<Object>>),
+}
+
+/// The objects whose fields are being printed while an own `to_s` runs. When the program prints
+/// them again from there, they look like `User(...)`.
+pub struct Printing(Vec<Rc<Object>>);
+
+impl Printing {
+    pub fn new(objects: Vec<Rc<Object>>) -> Self {
+        for object in &objects {
+            object.printing.set(object.printing.get() + 1);
+        }
+        Self(objects)
+    }
+}
+
+/// An error can leave `to_s` early, so the marks are removed here.
+impl Drop for Printing {
+    fn drop(&mut self) {
+        for object in &self.0 {
+            object.printing.set(object.printing.get() - 1);
+        }
+    }
 }
 
 /// Builds the text of a value. An own `to_s` is not called from here: it can change what
@@ -289,6 +311,8 @@ struct Writer<'a> {
     text: String,
     /// The objects we are inside of now.
     around: Vec<*const Object>,
+    /// Those of them that are objects of classes. A struct cannot get into itself.
+    objects: Vec<Rc<Object>>,
     /// Whether to call an own `to_s`.
     own_to_s: bool,
 }
@@ -300,6 +324,7 @@ impl<'a> Writer<'a> {
             pieces: Vec::new(),
             text: String::new(),
             around: Vec::new(),
+            objects: Vec::new(),
             own_to_s: true,
         }
     }
@@ -417,7 +442,9 @@ impl<'a> Writer<'a> {
             let text = std::mem::take(&mut self.text);
             self.pieces.push(Piece::Text(text));
             let lock = Some(Lock::Operator("to_s".into()));
-            self.pieces.push(Piece::Object(value.copy()?.at(lock)));
+            let object = value.copy()?.at(lock);
+            self.pieces
+                .push(Piece::Object(object, self.objects.clone()));
             return Ok(());
         }
         self.fields(value, object, depth)
@@ -448,7 +475,8 @@ impl<'a> Writer<'a> {
     fn fields(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
         let class = &self.program.classes[object.class];
         self.text.push_str(&class.name);
-        if self.around.contains(&Rc::as_ptr(object)) {
+        let printing = self.own_to_s && object.printing.get() > 0;
+        if printing || self.around.contains(&Rc::as_ptr(object)) {
             self.text.push_str("(...)");
             return Ok(());
         }
@@ -460,6 +488,10 @@ impl<'a> Writer<'a> {
             });
         }
         self.around.push(Rc::as_ptr(object));
+        let of_class = matches!(value.inner(), Value::Object(_));
+        if of_class {
+            self.objects.push(object.clone());
+        }
         self.text.push('(');
         let mut first = true;
         for (id, field) in class.fields.iter().enumerate() {
@@ -475,6 +507,9 @@ impl<'a> Writer<'a> {
         }
         self.text.push(')');
         self.around.pop();
+        if of_class {
+            self.objects.pop();
+        }
         Ok(())
     }
 }
@@ -619,6 +654,8 @@ pub struct Object {
     /// The name of the class, to name it in `panic` without the program.
     class_name: Rc<str>,
     fields: RefCell<Vec<Slot>>,
+    /// How many running `to_s` calls this object is waiting for, see `Printing`.
+    printing: std::cell::Cell<u32>,
 }
 
 /// The place of a field in an object.
@@ -654,6 +691,7 @@ impl Object {
             class,
             class_name: info.name.clone(),
             fields: RefCell::new(vec![Slot::Empty; info.fields.len()]),
+            printing: std::cell::Cell::new(0),
         }
     }
 
@@ -712,6 +750,7 @@ impl Object {
             class: self.class,
             class_name: self.class_name.clone(),
             fields: RefCell::new(copies.collect::<Result<_, String>>()?),
+            printing: std::cell::Cell::new(0),
         })
     }
 

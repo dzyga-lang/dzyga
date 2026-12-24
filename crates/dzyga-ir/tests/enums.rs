@@ -252,6 +252,16 @@ fn wrong_variants_in_branches() {
             missing,
         ),
         (
+            "class A\n  s : Status\n  def f\n    case self.s\n      in :okk then 1\n    end\n  end\nend",
+            ":okk",
+            missing,
+        ),
+        (
+            "class A\n  def s : Status\n    :ok\n  end\n  def f\n    case self.s\n      in :okk then 1\n    end\n  end\nend",
+            ":okk",
+            missing,
+        ),
+        (
             "def f(p : Payment)\n  case p\n    in :paid then 1\n  end\nend",
             ":paid",
             need,

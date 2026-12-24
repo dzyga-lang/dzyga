@@ -140,10 +140,7 @@ impl Builder<'_> {
                 name,
                 ..
             } => match (&receiver.kind, self.named(receiver)) {
-                (ExprKind::SelfRef, _) => match self.own_method(name) {
-                    Some(getter) => Some(getter.result.clone()),
-                    None => self.own_field(name).map(|field| field.hint),
-                },
+                (ExprKind::SelfRef, _) => self.self_hint(name),
                 (_, Some(Named::Class(id))) => self.cx.classes[id].class_result(name),
                 (_, Some(Named::Module(scope))) => {
                     let function = self.cx.scopes[scope].functions.get(name);
@@ -162,6 +159,14 @@ impl Builder<'_> {
             _ => None,
         };
         found.unwrap_or_default()
+    }
+
+    /// What is known about `self.name`: the result of the method or getter, or the field.
+    pub fn self_hint(&self, name: &str) -> Option<Hint> {
+        match self.own_method(name) {
+            Some(getter) => Some(getter.result.clone()),
+            None => self.own_field(name).map(|field| field.hint),
+        }
     }
 
     /// The result of the method or function called by this name.

@@ -16,7 +16,7 @@ use crate::lazy;
 use crate::ops;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
 use crate::strings;
-use crate::value::{Array, Lock, Object, Piece, Value};
+use crate::value::{Array, Lock, Object, Piece, Printing, Value};
 
 /// A service call: what is ready and what is left.
 pub enum Steps {
@@ -35,8 +35,8 @@ pub enum Steps {
     Text {
         text: String,
         rest: std::vec::IntoIter<Piece>,
-        /// The class whose `to_s` is running now.
-        waits: Option<ClassId>,
+        /// The class whose `to_s` is running now, and the objects around it.
+        waits: Option<(ClassId, Printing)>,
     },
     /// Calls the own `==` methods.
     Equal(Search),
@@ -96,7 +96,7 @@ impl Steps {
                 Ok(Step::Last(Box::new(called.with_block(passed.take()))))
             }
             Self::Text { text, rest, waits } => {
-                if let Some(class) = waits.take() {
+                if let Some((class, _)) = waits.take() {
                     let Value::Str(part) = result else {
                         let (class, ty) = (program.classes[class].title(), result.type_name());
                         return Err(format!(
@@ -108,11 +108,11 @@ impl Steps {
                 for piece in rest.by_ref() {
                     match piece {
                         Piece::Text(part) => text.push_str(&part),
-                        Piece::Object(object) => {
+                        Piece::Object(object, around) => {
                             let class = object.as_object().class;
                             let to_s = program.classes[class].method("to_s");
                             let to_s = to_s.expect("there is an own `to_s` here");
-                            *waits = Some(class);
+                            *waits = Some((class, Printing::new(around)));
                             let args = vec![object];
                             let called = Frame::new(program, to_s.func, args, 0);
                             return Ok(Step::Call(Box::new(called)));
@@ -195,7 +195,7 @@ pub fn join(program: &Program, array: &Array, args: &[Value]) -> Result<Called, 
         for piece in item.text(program)? {
             match piece {
                 Piece::Text(part) => text.push_str(&part),
-                Piece::Object(_) => {
+                Piece::Object(..) => {
                     pieces.push(Piece::Text(std::mem::take(&mut text)));
                     pieces.push(piece);
                 }

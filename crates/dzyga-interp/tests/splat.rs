@@ -546,4 +546,9 @@ fn wrong_splat_in_an_array() {
         "*(1..9223372036854775807)",
         "not enough memory for an array, its size is 9223372036854775807",
     );
+    check_panic(
+        "x = [*(1..3000000000)]",
+        "*(1..3000000000)",
+        "not enough memory for an array, its size is 3000000000",
+    );
 }

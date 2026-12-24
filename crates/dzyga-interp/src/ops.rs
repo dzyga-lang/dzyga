@@ -326,6 +326,17 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
     }
 }
 
+/// The longest array that is created at once. The system can agree to give more memory than it
+/// has, so we do not wait for its refusal.
+const MAX_ITEMS: usize = 500_000_000;
+
+/// An empty list that already has room for this many elements. `None` if there is no memory.
+pub fn list(size: usize) -> Option<Vec<Value>> {
+    let mut items = Vec::new();
+    let enough = size <= MAX_ITEMS && items.try_reserve_exact(size).is_ok();
+    enough.then_some(items)
+}
+
 pub fn size(count: usize) -> Value {
     Value::Int(i64::try_from(count).expect("memory cannot hold that many elements"))
 }
