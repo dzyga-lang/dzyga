@@ -48,15 +48,15 @@ module Library
       loan
     end
 
-    # Returns the fine for this book, nil if the reader does not have it.
+    # Returns what the reader has to pay for this book, nil if the reader does not have it.
     def give_back(code : String, reader : Reader) : Int? raises UnknownBook
       book = try find(code)
       loan = loans.select { |l| l.book == book && l.reader == reader }.first
       return nil if loan == nil
       loans = loans.select { |l| l.book != book || l.reader != reader }
-      sum = loan.late(today) * FINE_PER_DAY
-      reader.owe(sum)
-      sum
+      before = reader.fine
+      reader.owe(loan.late(today) * FINE_PER_DAY)
+      reader.fine - before
     end
 
     def taken_by(reader : Reader) : Array(Book)

@@ -130,6 +130,7 @@ class Document
   # Everything inside is one step for undo. An error takes all of it back.
   def together(&work : () -> nil)
     changes : Array(Change) = []
+    before = undone
     group = changes
     finished = false
     begin
@@ -141,6 +142,7 @@ class Document
         remember(changes) if !changes.empty?
       else
         reverse(changes).each { |change| run(inverse(change)) }
+        undone = before
       end
     end
   end

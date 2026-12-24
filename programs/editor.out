@@ -32,11 +32,10 @@ play nothing: no macro nothing
 1| The bigcat sat on the mat.
 2| A cat is not a dog.
 3| The dog looked at the cat.
-redo: nothing to redo
+  * undone: 2
   * undone: 1
   * undone: 1
   * undone: 1
   * undone: 1
-undo: nothing to undo
 undo: nothing to undo
 Changes: 6, lines: 0, cursor: 1:8

@@ -11,7 +11,7 @@ end
 
 def give_back(catalog : Library::Catalog, code : String, reader : Library::Reader)
   text = case catalog.give_back!(code, reader)
-    in 0   then "on time"
+    in 0   then "nothing to pay"
     in sum then "late, the fine is #{sum}"
   end
   puts "day #{catalog.today}: #{reader.name} returns #{code}, #{text}"
