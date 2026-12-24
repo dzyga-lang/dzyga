@@ -678,10 +678,7 @@ fn circle_through_own_to_s() {
         &format!("{PAIR}puts a\nputs [a]\nputs \"#{{a}}\""),
         &format!("{shown}\n[{shown}]\n{shown}\n"),
     );
-    check(
-        &format!("{PAIR}puts b"),
-        &format!("B<{}>\n", shown.replace(inner, "B<A(...)>")),
-    );
+    check(&format!("{PAIR}puts b"), &format!("B<{}>\n", shown));
     // One object in several places.
     check(
         &format!("{PAIR}a.all = [b, b]\nputs a"),

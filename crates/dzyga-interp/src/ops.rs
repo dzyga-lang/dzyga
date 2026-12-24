@@ -327,8 +327,8 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
 }
 
 /// The longest array that is created at once. The system can agree to give more memory than it
-/// has, so we do not wait for its refusal.
-const MAX_ITEMS: usize = 500_000_000;
+/// has, so we do not wait for its refusal. One element takes 24 bytes, so this is 2.4 GB.
+const MAX_ITEMS: usize = 100_000_000;
 
 /// An empty list that already has room for this many elements. `None` if there is no memory.
 pub fn list(size: usize) -> Option<Vec<Value>> {

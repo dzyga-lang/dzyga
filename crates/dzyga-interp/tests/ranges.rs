@@ -229,9 +229,9 @@ fn too_many_numbers() {
         ),
         // The system would agree to give this much.
         (
-            "1..3000000000".into(),
+            "1..100000001".into(),
             "to_a",
-            "not enough memory for the numbers of `1..3000000000`",
+            "not enough memory for the numbers of `1..100000001`",
         ),
         (
             format!("{MIN}..{MAX}"),
