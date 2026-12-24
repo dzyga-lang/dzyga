@@ -64,6 +64,7 @@ fn runs_examples() {
         "collections",
         "errors",
         "short_forms",
+        "ruby_syntax",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

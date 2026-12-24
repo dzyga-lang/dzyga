@@ -74,6 +74,8 @@ pub enum ExprKind {
         exclusive: bool,
     },
     Try(Box<Expr>),
+    /// `*items` в вызове. Стоит только прямо в `Arg.value`, имени у такого аргумента нет.
+    Splat(Box<Expr>),
     /// `condition ? yes : no`
     Ternary {
         condition: Box<Expr>,
@@ -164,8 +166,33 @@ pub enum StrPiece {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arg {
     /// Есть у именованного: `greeting: "Привет"`
-    pub name: Option<String>,
+    pub name: Option<Label>,
     pub value: Expr,
+}
+
+impl Arg {
+    /// Записан ли аргумент как `*items`.
+    pub fn is_splat(&self) -> bool {
+        matches!(self.value.kind, ExprKind::Splat(_))
+    }
+}
+
+/// Имя аргумента в вызове.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    /// `Box<str>`, чтобы вместе с местом имя занимало столько же, сколько `String`.
+    pub name: Box<str>,
+    /// Где имя начинается.
+    pub start: usize,
+}
+
+impl Label {
+    pub fn span(&self) -> Span {
+        Span {
+            start: self.start,
+            end: self.start + self.name.len(),
+        }
+    }
 }
 
 /// Что передают в вызов как блок.
@@ -434,6 +461,9 @@ pub struct Param {
     pub name: String,
     /// `&block`
     pub block: bool,
+    /// `*parts`: массив из остальных аргументов, `ty` это тип одного элемента. Такой параметр
+    /// один.
+    pub rest: bool,
     /// Обязателен в `strict`, это проверяют вместе с типами.
     pub ty: Option<Type>,
     pub default: Option<Expr>,

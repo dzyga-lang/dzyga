@@ -273,6 +273,9 @@ pub struct MethodParam {
     pub wanted: Option<Wanted>,
     /// Функция значения по умолчанию от `self` и предыдущих параметров.
     pub default: Option<FuncId>,
+    /// `*parts`: массив из остальных аргументов, `wanted` это о его элементе. Параметры после
+    /// него передают только по имени.
+    pub rest: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -576,6 +579,13 @@ pub enum InstrKind {
         /// Имён здесь нет: у `block.call` это ошибка до запуска.
         written: Written,
     },
+    /// Новый массив из элементов того, что стоит после `*`. Структуры в нём это копии.
+    Splat(VarId),
+    /// Вызов, где есть `*items`: сколько в нём аргументов, видно только при запуске.
+    Spread(Box<Spread>),
+    /// Останавливает программу, если это структура: её `with` не бывает с `*`. Результат никому
+    /// не нужен.
+    CheckWith(VarId),
     /// Вариант `enum` с этими данными.
     Variant {
         of: EnumId,
@@ -682,6 +692,41 @@ pub enum InstrKind {
     },
 }
 
+/// Вызов с `*items`. За `Box`, чтобы остальные инструкции не стали больше.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spread {
+    pub call: SpreadCall,
+    pub args: Vec<VarId>,
+    /// Номера аргументов с `*` по порядку. В этих переменных лежит то, что дал `Splat`.
+    pub splats: Vec<usize>,
+    /// Номера здесь тоже до раскладывания.
+    pub written: Written,
+    pub block: Option<BlockSource>,
+}
+
+/// Что вызвать с готовыми аргументами.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpreadCall {
+    Function {
+        func: FuncId,
+        /// Для текста `panic`.
+        name: Rc<str>,
+        /// Есть у метода: его `self`.
+        object: Option<VarId>,
+        params: Vec<MethodParam>,
+    },
+    /// То же, что `InstrKind::Method`.
+    Method {
+        receiver: VarId,
+        name: Rc<str>,
+        bang: bool,
+    },
+    /// Блок, переданный функции на `level` блоков языка выше.
+    Block { level: usize },
+    /// Ничего: результат это массив из самих аргументов.
+    Array,
+}
+
 impl InstrKind {
     /// Операция над готовыми значениями.
     pub fn binary(op: BinaryOp, left: VarId, right: VarId) -> Self {
@@ -746,4 +791,20 @@ impl BinaryOp {
             Self::Push => "<<",
         }
     }
+}
+
+/// Ошибка до запуска и текст для `panic`. `title` это чей вызов, `named` говорит, что параметр
+/// стоит после `*parts`.
+pub fn missing_argument(title: &str, param: &str, named: bool) -> String {
+    let advice = if named {
+        format!(". Его передают по имени: `{param}: ...`")
+    } else {
+        String::new()
+    };
+    format!("в вызове {title} не хватает аргумента `{param}`{advice}")
+}
+
+/// То же, когда `*parts` передали как `parts: ...`.
+pub fn rest_by_name(param: &str) -> String {
+    format!("`*{param}` по имени не передать, пиши сами значения или массив со звёздочкой: `*list`")
 }

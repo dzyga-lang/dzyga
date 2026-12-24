@@ -30,6 +30,7 @@ impl EnumInfo {
         let data = declared.variants.iter().map(|variant| {
             let params = variant.data.iter().map(|data| ParamInfo {
                 name: data.name.clone(),
+                rest: false,
                 hint: Hint::default(),
                 default: None,
             });
@@ -90,15 +91,20 @@ impl Builder<'_> {
         let (name, _) = split_bang(written);
         let info = self.cx.enums[id].clone();
         let full_name = format!("{}.{name}", info.about.name);
+        if info.about.variant(name).is_ok() && args.iter().any(Arg::is_splat) {
+            self.no_splats(&full_name, args);
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
         let problem = match info.about.variant(name) {
             Ok(variant) if args.is_empty() || !info.data[variant].params.is_empty() => {
-                let (values, _) = self.arguments(&full_name, &info.data[variant], args, span);
+                let values = self.arguments(&full_name, &info.data[variant], args, span);
                 if let Some(block) = block {
                     self.method_block(name, Some(block));
                     self.no_block(&full_name, block);
                 }
                 // О том, чего не хватает, уже сказали.
-                let data = values.into_iter().flatten().collect();
+                let data = values.params.into_iter().flatten().collect();
                 let of = id;
                 let value = self.emit(InstrKind::Variant { of, variant, data }, span);
                 return self.banged(written, Bang::Useless, value, span);

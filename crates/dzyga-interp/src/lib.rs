@@ -7,6 +7,7 @@ mod keys;
 mod ops;
 mod range;
 mod run;
+mod spread;
 mod steps;
 mod table;
 mod value;

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     Bang, BlockId, BlockSource, ClassId, ClassKind, End, FuncId, InstrKind, Program, RegionKind,
-    VarId, Written,
+    Spread, SpreadCall, VarId, Written,
 };
 use dzyga_syntax::Error;
 
@@ -13,7 +13,10 @@ use crate::hash;
 use crate::keys;
 use crate::ops;
 use crate::range::Range;
-use crate::steps::{Steps, binary, call_method, index, member, plain, set_index, set_name, text};
+use crate::spread;
+use crate::steps::{
+    Steps, arrange, binary, call_method, index, member, plain, set_index, set_name, text,
+};
 use crate::table::Kind;
 use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
 
@@ -376,6 +379,13 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             }
             InstrKind::Array(items) => Ok(Value::array(frame.all(items))),
             InstrKind::Tuple(parts) => Ok(Value::tuple(frame.all(parts))),
+            InstrKind::Splat(value) => spread::splat(&vars[*value]),
+            InstrKind::CheckWith(value) => match vars[*value].inner() {
+                Value::Struct(_) => {
+                    Err("в `with` не бывает `*`, пиши поля: `имя: значение`".into())
+                }
+                _ => Ok(Value::Nil),
+            },
             InstrKind::CheckTuple { value, count } => ops::check_tuple(&vars[*value], *count),
             InstrKind::Part { value, index } => match &vars[*value] {
                 Value::Tuple(tuple) => tuple.parts[*index].copy(),
@@ -516,6 +526,7 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             | InstrKind::SetIndex { .. }
             | InstrKind::SetName { .. }
             | InstrKind::Member { .. }
+            | InstrKind::Spread(_)
             | InstrKind::Method { .. } => match call(program, &frames, kind, place) {
                 Ok(Called::Value(value)) => Ok(value),
                 Ok(Called::Frame(mut called)) => {
@@ -541,35 +552,14 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 level,
                 args,
                 written,
-            } => {
-                let owner = home(&frames, top, *level);
-                let passed = frames[owner].passed.as_ref();
-                let passed = passed.expect("блок передали: это проверено");
-                match check_count(program, passed.func(), passed.what(), args.len()) {
-                    Ok(()) => {
-                        let args = frame.all(args);
-                        let called = match &passed.code {
-                            PassedCode::Block { func, home } => {
-                                let mut called = Frame::new(program, *func, args, instr.target);
-                                called.home = Some(*home);
-                                Ok(called)
-                            }
-                            PassedCode::Lambda(lambda) => {
-                                Frame::lambda(program, lambda, args, written, instr.target)
-                            }
-                        };
-                        match called {
-                            Ok(mut called) => {
-                                called.discard = passed.discard;
-                                push(program, &mut frames, called)?;
-                                continue;
-                            }
-                            Err(reason) => Err(reason),
-                        }
-                    }
-                    Err(reason) => Err(reason + &unpack_hint(program, passed, &frame.all(args))),
+            } => match call_block(program, &frames, *level, frame.all(args), written) {
+                Ok(mut called) => {
+                    called.target = instr.target;
+                    push(program, &mut frames, called)?;
+                    continue;
                 }
-            }
+                Err(reason) => Err(reason),
+            },
         };
         match value {
             Ok(value) => frames[top].vars[instr.target] = value,
@@ -727,7 +717,82 @@ fn call(
             };
             method.call(program)
         }
+        InstrKind::Spread(spread) => spread_call(program, frames, spread),
         _ => unreachable!("остальные инструкции выполняет `execute`"),
+    }
+}
+
+/// `block.call(...)`: блок, переданный функции на `level` блоков языка выше.
+fn call_block(
+    program: &Program,
+    frames: &[Frame],
+    level: usize,
+    args: Vec<Value>,
+    written: &Written,
+) -> Result<Frame, String> {
+    let owner = home(frames, frames.len() - 1, level);
+    let passed = frames[owner].passed.as_ref();
+    let passed = passed.expect("блок передали: это проверено");
+    if let Err(reason) = check_count(program, passed.func(), passed.what(), args.len()) {
+        return Err(reason + &unpack_hint(program, passed, &args));
+    }
+    let mut called = match &passed.code {
+        PassedCode::Block { func, home } => {
+            let mut called = Frame::new(program, *func, args, 0);
+            called.home = Some(*home);
+            called
+        }
+        PassedCode::Lambda(lambda) => Frame::lambda(program, lambda, args, written, 0)?,
+    };
+    called.discard = passed.discard;
+    Ok(called)
+}
+
+/// Вызов, где есть `*items`.
+fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<Called, String> {
+    let top = frames.len() - 1;
+    let frame = &frames[top];
+    let (args, written) = spread::unfold(&frame.vars, spread)?;
+    let block = spread.block.as_ref();
+    let block = block.map(|block| passed(frames, top, block)).transpose()?;
+    match &spread.call {
+        SpreadCall::Function {
+            func,
+            name,
+            object,
+            params,
+        } => {
+            let rest = arrange(program, params, &format!("`{name}`"), args, &written)?;
+            let steps = Steps::Method {
+                func: *func,
+                ready: object.iter().map(|id| frame.vars[*id].clone()).collect(),
+                rest,
+                passed: accept(program, *func, block)?,
+                waits: false,
+            };
+            Ok(Called::Frame(Box::new(Frame::steps(steps))))
+        }
+        SpreadCall::Method {
+            receiver,
+            name,
+            bang,
+        } => {
+            let method = MethodCall {
+                receiver: &frame.vars[*receiver],
+                name,
+                bang: *bang,
+                args,
+                written: &written,
+                block,
+                class: program.functions[frame.func].class,
+            };
+            method.call(program)
+        }
+        SpreadCall::Block { level } => {
+            let called = call_block(program, frames, *level, args, &written)?;
+            Ok(Called::Frame(Box::new(called)))
+        }
+        SpreadCall::Array => Ok(Called::Value(Value::array(args))),
     }
 }
 

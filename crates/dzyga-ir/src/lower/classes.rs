@@ -15,10 +15,11 @@ use super::{
     literal, lower_def, no_field_args, path, split_bang, written,
 };
 use crate::ir::title;
+use crate::lower::spread::method_call;
 use crate::names::SELF;
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
-    InstrKind, Literal, MethodParam, VarId, Written,
+    InstrKind, Literal, VarId, Written,
 };
 
 /// Типы, которые есть в языке сами.
@@ -182,21 +183,14 @@ impl ClassInfo {
             wanted: field.hint.wanted(),
             bang: field.bang,
         });
-        let methods = self.methods.iter().map(|method| {
-            let params = method.signature.params.iter().map(|param| MethodParam {
-                name: param.name.as_str().into(),
-                wanted: param.hint.wanted(),
-                default: param.default,
-            });
-            crate::Method {
-                name: method.name.clone(),
-                private: method.private,
-                owner: method.owner,
-                func: method.signature.id,
-                params: params.collect(),
-                block: method.signature.block.is_some(),
-                bang: method.signature.bang,
-            }
+        let methods = self.methods.iter().map(|method| crate::Method {
+            name: method.name.clone(),
+            private: method.private,
+            owner: method.owner,
+            func: method.signature.id,
+            params: method.signature.describe_params(),
+            block: method.signature.block.is_some(),
+            bang: method.signature.bang,
         });
         let class_methods = self.class_methods.iter().map(|method| ClassMethod {
             name: method.name.clone(),
@@ -502,6 +496,15 @@ impl Context {
     /// `info` это описание класса вместе с полями родителя.
     fn check_method(&mut self, class: &Class, info: &ClassInfo, method: &Method) {
         let def = &method.def;
+        let rest = def.params.iter().find(|param| param.rest);
+        let fixed = is_operator(&def.name)
+            || def.name.ends_with('=')
+            || ["to_s", "hash"].contains(&def.name.as_str());
+        if let Some(rest) = rest.filter(|_| fixed && !method.on_class) {
+            let message = format!("у `{}` не бывает параметра с `*`", def.name);
+            self.error(rest.span, message);
+            return;
+        }
         if method.on_class && is_operator(&def.name) {
             let message = "оператор бывает только у объекта, `self.` перед ним не пишут";
             self.error(method.span, message);
@@ -1146,8 +1149,7 @@ impl Builder<'_> {
         let field = self.own_field(name);
         if let (Some(field), true) = (&field, plain) {
             let value = if self.is_overridden(name) {
-                let written = Written::default();
-                self.call_later(name, bang, Vec::new(), written, None, span)
+                self.call_later(name, bang, Vec::new(), &[], None, span)
             } else {
                 self.read_field(field, span)
             };
@@ -1189,10 +1191,11 @@ impl Builder<'_> {
         let receiver = self.object(span);
         let mut values = Vec::new();
         for arg in args {
-            let field = arg.name.as_ref().and_then(|name| class.field(name));
+            let label = arg.name.as_ref().map(|label| &*label.name);
+            let field = label.and_then(|name| class.field(name));
             let hint = field.map(|id| class.fields[id].hint.clone());
             values.push(self.value_as(&arg.value, &hint.unwrap_or_default()));
-            let problem = match (&arg.name, field) {
+            let problem = match (label, field) {
                 (None, _) => "в `with` нужно имя поля: `имя: значение`".into(),
                 (Some(name), None) => format!("у {} нет поля `{name}`", class.title()),
                 (Some(_), Some(_)) => continue,
@@ -1248,41 +1251,38 @@ impl Builder<'_> {
             let value = self.guarded(bang, |b| b.emit(kind, span));
             return self.banged(written_name, signature.bang, value, span);
         }
-        if !self.is_overridden(name) {
+        // То же проверит и `Method`, если аргументы есть только на вид: `self.to_s(*[])`.
+        let is_common = common(name, object).is_some() && args.iter().any(Arg::is_splat);
+        if !self.is_overridden(name) && !is_common {
             let value =
                 self.call_function(written_name, signature, Some(object), args, block, span);
             return self.banged(written_name, signature.bang, value, span);
         }
-        let (_, values) = self.arguments(name, signature, args, span);
-        // Числа для `Float` уже стали дробными, а символы вариантами: типы у наследника
-        // такие же.
-        let written = Written {
-            labels: written(args).labels,
-            ..Written::default()
-        };
+        let values = self.arguments(name, signature, args, span).written;
         let block = self.passed_block(name, signature, block, span);
-        let value = self.call_later(name, bang, values, written, block, span);
+        let value = self.call_later(name, bang, values, args, block, span);
         self.banged(written_name, signature.bang, value, span)
     }
 
-    /// Вызов у `self`, для которого метод или геттер выбирают при запуске.
+    /// Вызов у `self`, для которого метод или геттер выбирают при запуске. `values` это значения
+    /// `args`.
     fn call_later(
         &mut self,
         name: &str,
         bang: bool,
-        args: Vec<VarId>,
-        written: Written,
+        values: Vec<VarId>,
+        args: &[Arg],
         block: Option<BlockSource>,
         span: Span,
     ) -> VarId {
-        let call = InstrKind::Method {
-            receiver: self.object(span),
-            name: name.into(),
-            bang,
-            args,
-            written,
-            block,
-        };
+        let receiver = self.object(span);
+        let mut call = method_call(receiver, name, bang, values, args, block);
+        // Без `*` числа для `Float` уже стали дробными, а символы вариантами: типы у наследника
+        // такие же.
+        if let InstrKind::Method { written, .. } = &mut call {
+            written.ints.clear();
+            written.symbols.clear();
+        }
         self.guarded(bang, |b| b.emit(call, span))
     }
 
@@ -1335,10 +1335,11 @@ impl Builder<'_> {
         let mut values: Vec<Option<VarId>> = vec![None; class.fields.len()];
         let mut wrong_args = false;
         for arg in args {
-            let field = arg.name.as_ref().and_then(|name| class.field(name));
+            let label = arg.name.as_ref().map(|label| &*label.name);
+            let field = label.and_then(|name| class.field(name));
             let hint = field.map(|id| class.fields[id].hint.clone());
             let value = self.value_as(&arg.value, &hint.unwrap_or_default());
-            let problem = match (&arg.name, field) {
+            let problem = match (label, field) {
                 (None, _) => format!("в `{new}` нужно имя поля: `имя: значение`"),
                 (Some(name), None) => format!("у {} нет поля `{name}`", class.title()),
                 (Some(name), Some(id)) => {

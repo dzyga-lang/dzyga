@@ -6,6 +6,7 @@ mod enums;
 mod nil;
 mod rescue;
 mod scopes;
+mod spread;
 mod unpack;
 
 use std::collections::{HashMap, HashSet};
@@ -21,14 +22,15 @@ use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::{
     Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, EnumId, FieldId, FuncId,
-    Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId, Ty,
-    UnaryOp, Var, VarId, Wanted, Written,
+    Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId, SpreadCall,
+    Ty, UnaryOp, Var, VarId, Wanted, Written, missing_argument, rest_by_name,
 };
 use classes::{ClassInfo, ClassRule, lower_class};
 use enums::EnumInfo;
 use nil::Chain;
 pub use nil::split_bang;
 use scopes::{BodyConst, Missing, Named, Scope, ScopeId, path_names};
+use spread::method_call;
 use unpack::{is_group, slot_text, slot_texts};
 
 const BUILTINS: &[&str] = &["puts", "panic", "loop"];
@@ -351,6 +353,8 @@ struct ParamInfo {
     name: String,
     hint: Hint,
     default: Option<FuncId>,
+    /// `*parts`, тогда `hint` это о его элементе.
+    rest: bool,
 }
 
 impl Context {
@@ -403,6 +407,7 @@ impl Context {
                 name: param.name.clone(),
                 hint: Hint::default(),
                 default: param.default.as_ref().map(|_| take_id()),
+                rest: param.rest,
             });
         }
         Signature {
@@ -720,7 +725,11 @@ impl<'a> Builder<'a> {
 
     /// Параметры и что известно из их типов.
     fn typed<'p>(&self, params: impl Iterator<Item = &'p Param>) -> Vec<(&'p str, Hint, Span)> {
-        let params = params.map(|p| (&*p.name, self.hint(p.ty.as_ref()), p.span));
+        let params = params.map(|p| {
+            let hint = self.hint(p.ty.as_ref());
+            let hint = if p.rest { Hint::array(hint) } else { hint };
+            (&*p.name, hint, p.span)
+        });
         params.collect()
     }
 
@@ -1508,6 +1517,7 @@ impl<'a> Builder<'a> {
                 self.may_raise();
                 return self.tried(|b| b.value_as(value, hint));
             }
+            ExprKind::Splat(value) => InstrKind::Splat(self.value(value)),
             ExprKind::Lambda(lambda) => {
                 if let Some(ty) = hint.lambda() {
                     self.check_lambda_params(lambda, ty, span);
@@ -1792,14 +1802,14 @@ impl<'a> Builder<'a> {
             return self.call_value(&call, block, span);
         }
         let receiver = self.before_dot(receiver, safe);
-        let call = InstrKind::Method {
-            receiver,
-            args: args.iter().map(|arg| self.value(&arg.value)).collect(),
-            name: name.into(),
-            bang,
-            written: written(args),
-            block: self.method_block(name, block),
-        };
+        if name == "with"
+            && let Some(splat) = args.iter().find(|arg| arg.is_splat())
+        {
+            self.emit(InstrKind::CheckWith(receiver), splat.value.span);
+        }
+        let values = args.iter().map(|arg| self.value(&arg.value)).collect();
+        let block = self.method_block(name, block);
+        let call = method_call(receiver, name, bang, values, args, block);
         self.guarded(bang, |b| {
             let value = b.emit(call, span);
             if bang {
@@ -1879,7 +1889,7 @@ impl<'a> Builder<'a> {
         if BUILTINS.contains(&name) {
             for arg in args {
                 if let Some(label) = &arg.name {
-                    let message = format!("у `{name}` нет параметра `{label}`");
+                    let message = format!("у `{name}` нет параметра `{}`", label.name);
                     self.cx.error(arg.value.span, message);
                 }
             }
@@ -1901,6 +1911,10 @@ impl<'a> Builder<'a> {
         {
             self.no_block(name, block);
         }
+        if name == "panic" && args.iter().any(Arg::is_splat) {
+            self.no_splats(name, args);
+            return self.emit(InstrKind::Nil, span);
+        }
         if name == "panic" {
             let [value] = values[..] else {
                 let message = "у `panic` должен быть один аргумент: `panic \"текст\"`";
@@ -1909,6 +1923,9 @@ impl<'a> Builder<'a> {
             };
             let text = self.emit(InstrKind::Text(value), span);
             return self.emit(InstrKind::Panic(text), span);
+        }
+        if args.iter().any(Arg::is_splat) {
+            return self.puts_spread(values, args, span);
         }
         let Some((last, before)) = values.split_last() else {
             return self.emit(InstrKind::Puts(None), span);
@@ -2021,14 +2038,8 @@ impl<'a> Builder<'a> {
             Some(ty) => self.typed_args(&format!("лямбды `{owner}`"), owner, Some(ty), args, span),
             None => args.iter().map(|arg| self.value(&arg.value)).collect(),
         };
-        let call = InstrKind::Method {
-            receiver,
-            name: "call".into(),
-            bang,
-            args: args_ready,
-            written: written(args),
-            block: self.method_block("call", block),
-        };
+        let block = self.method_block("call", block);
+        let call = method_call(receiver, "call", bang, args_ready, args, block);
         self.guarded(bang, |b| {
             let value = b.emit_call(call, ty.as_deref(), span);
             if bang {
@@ -2047,6 +2058,11 @@ impl<'a> Builder<'a> {
         args: &[Arg],
         span: Span,
     ) -> Vec<VarId> {
+        if let Some(ty) = ty
+            && args.iter().any(Arg::is_splat)
+        {
+            return self.typed_spread(what, name, ty, args);
+        }
         let mut values = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             if arg.name.is_some() {
@@ -2095,10 +2111,14 @@ impl<'a> Builder<'a> {
             self.method_block("call", Some(block));
             self.no_block(&format!("{name}.call"), block);
         }
-        let call = InstrKind::CallBlock {
-            level,
-            args: values,
-            written: written(args),
+        let call = if args.iter().any(Arg::is_splat) {
+            spread::call(SpreadCall::Block { level }, values, args, None)
+        } else {
+            InstrKind::CallBlock {
+                level,
+                args: values,
+                written: written(args),
+            }
         };
         self.emit_call(call, ty.as_deref(), span)
     }
@@ -2366,10 +2386,26 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let (name, bang) = split_bang(written);
-        let (values, _) = self.arguments(name, signature, args, span);
+        let given = self.arguments(name, signature, args, span);
+        if args.iter().any(Arg::is_splat) {
+            let call = SpreadCall::Function {
+                func: signature.id,
+                name: name.into(),
+                object,
+                params: signature.describe_params(),
+            };
+            let block = self.passed_block(name, signature, block, span);
+            let call = spread::call(call, given.written, args, block);
+            return self.guarded(bang, |b| b.emit(call, span));
+        }
+        let mut rest = Some(given.rest);
         let mut ready: Vec<VarId> = object.into_iter().collect();
-        for (param, value) in signature.params.iter().zip(values) {
+        for (param, value) in signature.params.iter().zip(given.params) {
             let value = match (value, param.default) {
+                _ if param.rest => {
+                    let items = rest.take().unwrap_or_default();
+                    self.emit(InstrKind::Array(items), span)
+                }
                 (Some(value), _) => value,
                 (None, Some(default)) => {
                     let call = InstrKind::Call {
@@ -2393,49 +2429,81 @@ impl<'a> Builder<'a> {
         self.guarded(bang, |b| b.emit(call, span))
     }
 
-    /// Аргументы по порядку параметров и они же, как написаны в вызове.
-    fn arguments(
-        &mut self,
-        name: &str,
-        signature: &Signature,
-        args: &[Arg],
-        span: Span,
-    ) -> (Vec<Option<VarId>>, Vec<VarId>) {
+    /// Проверяет аргументы и раздаёт их по параметрам. После `*items` место обычного аргумента
+    /// неизвестно, поэтому `params` здесь заполнены не все, а остальное проверит сам вызов.
+    fn arguments(&mut self, name: &str, signature: &Signature, args: &[Arg], span: Span) -> Given {
         let params = &signature.params;
-        let mut values: Vec<Option<VarId>> = vec![None; params.len()];
-        let mut written = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
+        let rest = params.iter().position(|param| param.rest);
+        let spread = args.iter().any(Arg::is_splat);
+        let mut given = Given {
+            params: vec![None; params.len()],
+            rest: Vec::new(),
+            written: Vec::new(),
+        };
+        let mut plain = 0;
+        let mut after_splat = false;
+        for arg in args {
+            if arg.is_splat() {
+                after_splat = true;
+                given.written.push(self.value(&arg.value));
+                continue;
+            }
             let index = match &arg.name {
-                None => i,
+                None => {
+                    plain += 1;
+                    rest.map_or(plain - 1, |rest| rest.min(plain - 1))
+                }
                 Some(label) => params
                     .iter()
-                    .position(|param| param.name == *label)
+                    .position(|param| *param.name == *label.name)
                     .unwrap_or(params.len()),
             };
-            let hint = params.get(index).map(|param| param.hint.clone());
+            let to_rest = rest == Some(index);
+            // Сколько бы ни было элементов в `*items`, левее этого места аргумент не окажется.
+            let known = !after_splat || arg.name.is_some() || to_rest;
+            let hint = params.get(index).filter(|_| known);
+            let hint = hint.map(|param| param.hint.clone());
             let value = self.value_as(&arg.value, &hint.unwrap_or_default());
-            written.push(value);
-            let problem = match (values.get_mut(index), &arg.name) {
+            given.written.push(value);
+            if to_rest && arg.name.is_none() {
+                given.rest.push(value);
+                continue;
+            }
+            let mut place = arg.value.span;
+            let problem = match (given.params.get_mut(index), &arg.name) {
+                (Some(_), Some(label)) if to_rest => {
+                    place = label.span();
+                    rest_by_name(&label.name)
+                }
+                // Обычный аргумент занимает хотя бы этот параметр, с `*items` или без.
                 (Some(slot @ None), _) => {
                     *slot = Some(value);
                     continue;
                 }
                 (Some(_), _) => format!("аргумент `{}` уже есть", params[index].name),
-                (None, Some(label)) => format!("у `{name}` нет параметра `{label}`"),
+                (None, Some(label)) => {
+                    if spread {
+                        place = label.span();
+                    }
+                    format!("у `{name}` нет параметра `{}`", label.name)
+                }
                 (None, None) => {
                     format!("лишний аргумент: у `{name}` параметров {}", params.len())
                 }
             };
-            self.cx.error(arg.value.span, problem);
+            self.cx.error(place, problem);
         }
 
-        for (param, value) in params.iter().zip(&values) {
-            if value.is_none() && param.default.is_none() {
-                let message = format!("в вызове `{name}` не хватает аргумента `{}`", param.name);
+        for (i, (param, value)) in params.iter().zip(&given.params).enumerate() {
+            let named = rest.is_some_and(|rest| i > rest);
+            // Остальные может заполнить `*items`.
+            let checked = named || !spread;
+            if checked && !param.rest && value.is_none() && param.default.is_none() {
+                let message = missing_argument(&format!("`{name}`"), &param.name, named);
                 self.cx.error(span, message);
             }
         }
-        (values, written)
+        given
     }
 
     fn passed_block(
@@ -2485,6 +2553,16 @@ impl<'a> Builder<'a> {
         }
         source
     }
+}
+
+/// Аргументы вызова.
+struct Given {
+    /// По порядку параметров, у `*parts` здесь всегда пусто.
+    params: Vec<Option<VarId>>,
+    /// Элементы `*parts`.
+    rest: Vec<VarId>,
+    /// Все, как написаны в вызове.
+    written: Vec<VarId>,
 }
 
 /// `receiver.call(args)`
@@ -2553,9 +2631,9 @@ fn indexes(args: &[Expr]) -> Written {
 }
 
 fn written(args: &[Arg]) -> Written {
-    let labels = args.iter().filter_map(|arg| arg.name.as_deref());
+    let labels = args.iter().filter_map(|arg| arg.name.as_ref());
     let mut written = Written {
-        labels: labels.map(Rc::from).collect(),
+        labels: labels.map(|label| Rc::from(&*label.name)).collect(),
         ..Written::default()
     };
     for (i, arg) in args.iter().enumerate() {

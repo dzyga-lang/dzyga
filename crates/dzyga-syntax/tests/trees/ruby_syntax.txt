@@ -1,0 +1,40 @@
+def log(level : Symbol, *parts : String, mark : String = <"-">) { puts(<#{$level} ": " #{$parts.size()}>); $parts.each() {|part| puts(<#{$mark} " " #{$part}>) } }
+log(:info)
+log(:info, <"старт">, <"порт 80">)
+items = [<"два">, <"три">]
+log(:warn, <"один">, *$items, mark: <"*">)
+puts(*$items)
+def add(a : Int, b : Int) : Int { ($a + $b) }
+pair = tuple(2, 3)
+puts(add(*$pair))
+def each_name(*names : String, &block : fn(String) -> [nil]) { (try $names.each() {|name| (try $block.call($name)) }) }
+each_name(<"Аня">, *$items) {|name| puts($name) }
+def size(n : Int) : String { case params in 0 { <"пусто"> } in (1 | 2) { <"мало"> } in (3..9) { <"много"> } in ((-1) | (10..)) { <"без счёта"> } in _ { <"ошибка"> } }
+puts([0, 2, 9, 10, (-1), (-5)].map() {|n| size($n) })
+error NotFound
+  id : Int = 0
+end
+error Timeout
+end
+error Invalid
+  field : String
+end
+def load(id : Int) : String raises NotFound, Timeout, Invalid { if ($id == 0) { raise Timeout }; if ($id < 0) { raise Invalid.new(field: <"id">) }; names = hash{1 => <"Аня">}; ($names[$id] ?? raise NotFound.new(id: $id)) }
+def report(id : Int) { begin { puts((try load($id))) } rescue NotFound, Timeout { puts(<"попробуй позже">) } rescue $e : Error { puts(<"ошибка: " #{$e.message()}>) } }
+report(1)
+report(5)
+report(0)
+report((-1))
+class Account
+  owner : String
+  def show(full : Bool) : String { ($full ? <#{owner} ": " #{balance} ", " #{state}> : owner) }
+  private
+  balance : Int = 100
+  def state() : String { ((balance > 0) ? <"есть деньги"> : <"пусто">) }
+end
+account = Account.new(owner: <"Аня">)
+puts($account.show(true))
+puts($account.show(false))
+n = 5
+puts((($n > 3) ? <"больше"> : <"меньше">))
+puts((($n < 3) ? <"мало"> : (($n < 10) ? <"средне"> : <"много">)))

@@ -8,13 +8,14 @@
 //! `r0 = finally to b2` перехватывает любой выход, само тело `finally` лежит в `r1 = finally body`.
 //! `r0 = bang` это вызов с `!`: ошибка из него становится `panic`.
 //! `jump out b3` и `return out %4` это выходы через `finally`, `resume` его конец.
+//! `call f(a.0, *%2)` это вызов с `*items`, по параметрам его аргументы раздают при запуске.
 //! `^1 x.0` это переменная на один блок языка выше. Готовые функции вроде `each` не показываем.
 
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
     Block, BlockSource, End, Function, InstrKind, ItemPart, Literal, OuterVar, Program, RegionId,
-    RegionKind, UnaryOp, VarId, Written,
+    RegionKind, Spread, SpreadCall, UnaryOp, VarId, Written,
 };
 
 impl Display for Program {
@@ -183,6 +184,9 @@ impl Program {
                     let args = list(function, args);
                     write!(f, "call ^{level} block({args}){}", note(written))
                 }
+                InstrKind::Splat(value) => write!(f, "splat {}", var(value)),
+                InstrKind::Spread(spread) => write!(f, "{}", self.spread(function, spread)),
+                InstrKind::CheckWith(value) => write!(f, "check with {}", var(value)),
                 InstrKind::Variant { of, variant, data } => {
                     let of = &self.enums[*of];
                     let name = &of.variants[*variant].name;
@@ -288,6 +292,32 @@ impl Program {
             owner = &self.functions[id];
         }
         format!("^{} {}", outer.level, var(owner, outer.var))
+    }
+
+    /// `call f(a, *%3) int 0`
+    fn spread(&self, function: &Function, spread: &Spread) -> String {
+        let args = spread.args.iter().enumerate().map(|(i, id)| {
+            let star = if spread.splats.contains(&i) { "*" } else { "" };
+            format!("{star}{}", var(function, *id))
+        });
+        let args = args.collect::<Vec<_>>().join(", ");
+        let rest = note(&spread.written) + &self.passed(function, spread.block.as_ref());
+        match &spread.call {
+            SpreadCall::Function { func, object, .. } => {
+                let object = object.map_or(String::new(), |id| var(function, id) + "; ");
+                format!("call {}({object}{args}){rest}", self.functions[*func].name)
+            }
+            SpreadCall::Method {
+                receiver,
+                name,
+                bang,
+            } => {
+                let bang = if *bang { "!" } else { "" };
+                format!("{}.{name}{bang}({args}){rest}", var(function, *receiver))
+            }
+            SpreadCall::Block { level } => format!("call ^{level} block({args}){rest}"),
+            SpreadCall::Array => format!("[{args}]"),
+        }
     }
 
     fn passed(&self, function: &Function, block: Option<&BlockSource>) -> String {

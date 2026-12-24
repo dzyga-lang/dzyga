@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method, MethodParam,
-    Program, Written,
+    Program, Written, missing_argument, rest_by_name,
 };
 
 use crate::equal::{Search, equal};
@@ -191,7 +191,7 @@ pub fn call_method(
             return call.into_hash(program);
         }
         let title = format!("`{name}` {}", class.title());
-        let rest = arrange(program, method, &title, call.args, call.written)?;
+        let rest = arrange(program, &method.params, &title, call.args, call.written)?;
         if method.block && call.block.is_none() {
             return Err(needs_block(&format!("{}.{name}", class.name)));
         }
@@ -452,20 +452,28 @@ fn call_index(
     Ok(Called::Frame(Box::new(called)))
 }
 
-/// Раскладывает аргументы по параметрам метода, результат в обратном порядке.
-fn arrange(
+/// Раскладывает аргументы по параметрам функции или метода, результат в обратном порядке.
+pub fn arrange(
     program: &Program,
-    method: &Method,
+    params: &[MethodParam],
     title: &str,
     args: Vec<Value>,
     written: &Written,
 ) -> Result<Vec<Param>, String> {
-    let params = &method.params;
+    let rest = params.iter().position(|param| param.rest);
+    // Столько параметров заполняют по порядку, остальные аргументы достаются `*parts`.
+    let places = rest.unwrap_or(params.len());
+    let mut items = Vec::new();
     let mut values: Vec<Option<Value>> = vec![None; params.len()];
     let unnamed = args.len() - written.labels.len();
     for (i, value) in args.into_iter().enumerate() {
         let index = if i < unnamed {
-            if i >= params.len() {
+            if let Some(rest) = rest.filter(|_| i >= places) {
+                let literal = written.literal(i);
+                items.push(for_param(program, &params[rest], value, literal)?);
+                continue;
+            }
+            if i >= places {
                 let (need, given) = (params.len(), unnamed);
                 return Err(format!(
                     "лишний аргумент: у {title} параметров {need}, а передали {given}"
@@ -477,6 +485,10 @@ fn arrange(
             let found = params.iter().position(|param| param.name == *label);
             found.ok_or_else(|| format!("у {title} нет параметра `{label}`"))?
         };
+        if params[index].rest {
+            let reason = rest_by_name(&params[index].name);
+            return Err(format!("в вызове {title} {reason}"));
+        }
         if values[index].is_some() {
             let name = &params[index].name;
             return Err(format!("в вызове {title} аргумент `{name}` уже есть"));
@@ -484,12 +496,14 @@ fn arrange(
         let literal = written.literal(i);
         values[index] = Some(for_param(program, &params[index], value, literal)?);
     }
-    let ready = params.iter().zip(values).map(|(param, value)| {
+    if let Some(rest) = rest {
+        values[rest] = Some(Value::array(items));
+    }
+    let ready = params.iter().zip(values).enumerate();
+    let ready = ready.map(|(i, (param, value))| {
         let default = param.default.map(Param::Default);
-        value.map(Param::Given).or(default).ok_or_else(|| {
-            let name = &param.name;
-            format!("в вызове {title} не хватает аргумента `{name}`")
-        })
+        let ready = value.map(Param::Given).or(default);
+        ready.ok_or_else(|| missing_argument(title, &param.name, i > places))
     });
     let mut ready = ready.collect::<Result<Vec<Param>, String>>()?;
     ready.reverse();

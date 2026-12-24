@@ -1,0 +1,96 @@
+# *parts собирает остальные аргументы в массив. Параметр после него передаём по имени.
+def log(level : Symbol, *parts : String, mark : String = "-")
+  puts "#{level}: #{parts.size}"
+  parts.each { |part| puts "#{mark} #{part}" }
+end
+
+log(:info)
+log(:info, "старт", "порт 80")
+
+# *items в вызове раскладывает коллекцию по аргументам.
+items = ["два", "три"]
+log(:warn, "один", *items, mark: "*")
+puts(*items)
+
+def add(a : Int, b : Int) : Int
+  a + b
+end
+
+pair = (2, 3)
+puts add(*pair)
+
+def each_name(*names : String, &block : String -> nil)
+  try names.each { |name| try block.call(name) }
+end
+
+each_name("Аня", *items) { |name| puts name }
+
+# В ветке несколько образцов через | и диапазон.
+def size(n : Int) : String
+  in 0         then "пусто"
+  in 1 | 2     then "мало"
+  in 3..9      then "много"
+  in -1 | 10.. then "без счёта"
+  in _         then "ошибка"
+end
+
+puts [0, 2, 9, 10, -1, -5].map { |n| size(n) }
+
+error NotFound
+  id : Int = 0
+end
+
+error Timeout
+end
+
+error Invalid
+  field : String
+end
+
+# new можно не писать, если у всех полей есть значения.
+def load(id : Int) : String raises NotFound, Timeout, Invalid
+  raise Timeout if id == 0
+  raise Invalid.new(field: "id") if id < 0
+  names = {1 => "Аня"}
+  names[id] ?? raise NotFound.new(id: id)
+end
+
+# Один rescue ловит несколько ошибок.
+def report(id : Int)
+  puts try load(id)
+rescue NotFound, Timeout
+  puts "попробуй позже"
+rescue e : Error
+  puts "ошибка: #{e.message}"
+end
+
+report(1)
+report(5)
+report(0)
+report(-1)
+
+# Всё, что ниже private, видно только внутри класса.
+class Account
+  owner : String
+
+  def show(full : Bool) : String
+    full ? "#{owner}: #{balance}, #{state}" : owner
+  end
+
+  private
+
+  balance : Int = 100
+
+  def state : String
+    balance > 0 ? "есть деньги" : "пусто"
+  end
+end
+
+account = Account.new(owner: "Аня")
+puts account.show(true)
+puts account.show(false)
+
+# Короткий if. Вокруг ? и : нужны пробелы.
+n = 5
+puts n > 3 ? "больше" : "меньше"
+puts n < 3 ? "мало" : n < 10 ? "средне" : "много"

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Class, Def, Field, Method, Type, TypeKind};
+use dzyga_syntax::ast::{Arg, BlockArg, Class, Def, Field, Method, Param, Type, TypeKind};
 
 use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
 use crate::lower::scopes::{Missing, ScopeId};
@@ -396,9 +396,9 @@ impl Context {
     ) {
         let def = &method.def;
         let name = &def.name;
-        let shape = |def: &Def| -> Vec<(String, bool, bool)> {
+        let shape = |def: &Def| -> Vec<(String, bool, bool, bool)> {
             let params = def.params.iter();
-            let params = params.map(|p| (p.name.clone(), p.block, p.default.is_some()));
+            let params = params.map(|p| (p.name.clone(), p.block, p.rest, p.default.is_some()));
             params.collect()
         };
         let need = format!("как у {owner}: `{}`", show_signature(known));
@@ -548,7 +548,11 @@ fn show_type(ty: &Type) -> String {
 fn show_signature(method: &Method) -> String {
     let def = &method.def;
     let params = def.params.iter().map(|param| {
-        let block = if param.block { "&" } else { "" };
+        let mark = match param {
+            Param { block: true, .. } => "&",
+            Param { rest: true, .. } => "*",
+            _ => "",
+        };
         let ty = param.ty.as_ref();
         let ty = ty.map_or(String::new(), |ty| format!(" : {}", show_type(ty)));
         let default = if param.default.is_some() {
@@ -556,7 +560,7 @@ fn show_signature(method: &Method) -> String {
         } else {
             ""
         };
-        format!("{block}{}{ty}{default}", param.name)
+        format!("{mark}{}{ty}{default}", param.name)
     });
     let params = params.collect::<Vec<_>>().join(", ");
     let params = if params.is_empty() {
@@ -665,7 +669,13 @@ impl Builder<'_> {
                 if param.block {
                     block = self.super_block(&local, span);
                 } else {
-                    values.push(self.super_param(&local, span));
+                    let value = self.super_param(&local, span);
+                    // Родитель получает элементы, а не сам массив, поэтому у него он свой.
+                    values.push(if param.rest {
+                        self.emit(InstrKind::Splat(value), span)
+                    } else {
+                        value
+                    });
                 }
             }
             let call = InstrKind::Call {
@@ -705,7 +715,9 @@ impl Builder<'_> {
             (Some([]), None) if block.is_none() => None,
             (None, Some(_)) => Some(self.super_param(&super_params(def)[0], span)),
             (Some([arg]), Some(param))
-                if block.is_none() && arg.name.as_ref().is_none_or(|n| *n == param.name) =>
+                if block.is_none()
+                    && !arg.is_splat()
+                    && arg.name.as_ref().is_none_or(|n| *n.name == param.name) =>
             {
                 Some(self.value_as(&arg.value, &hint))
             }

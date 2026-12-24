@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr, ExprKind,
-    Field, FieldPattern, Lambda, Mark, Method, MethodName, Module, Param, Pattern, PatternKind,
-    RescuePart, Slot, SlotKind, StrPiece, Type, TypeKind, TypePath, Variant, VariantData,
+    Field, FieldPattern, Label, Lambda, Mark, Method, MethodName, Module, Param, Pattern,
+    PatternKind, RescuePart, Slot, SlotKind, StrPiece, Type, TypeKind, TypePath, Variant,
+    VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
 
@@ -1583,6 +1584,7 @@ impl Parser<'_> {
             if self.at_op(Op::Amp) {
                 return fail(span, "в варианте нельзя хранить блок");
             }
+            self.no_rest_mark("варианта")?;
             let field = self.name("нужно имя данных")?;
             if data.iter().any(|known| known.name == field) {
                 return fail(span, format!("`{field}` в этом варианте уже есть"));
@@ -2345,6 +2347,7 @@ impl Parser<'_> {
                 return fail(self.span(), "параметр с `&` должен быть последним");
             }
             let block = self.eat_op(Op::Amp);
+            let rest = !block && self.rest_mark(&params)?;
             self.no_group_param()?;
             let name_span = self.span();
             let name = self.name("нужно имя параметра")?;
@@ -2358,6 +2361,12 @@ impl Parser<'_> {
             } else {
                 None
             };
+            if rest && self.at_op(Op::Assign) {
+                let message = format!(
+                    "у `*{name}` не бывает значения по умолчанию: без аргументов это пустой массив"
+                );
+                return fail(self.span(), message);
+            }
             let default = if self.eat_op(Op::Assign) {
                 self.skip_newlines();
                 Some(self.arg_value()?)
@@ -2368,6 +2377,7 @@ impl Parser<'_> {
             params.push(Param {
                 name,
                 block,
+                rest,
                 ty,
                 default,
                 span: self.span_from(start),
@@ -2375,6 +2385,28 @@ impl Parser<'_> {
             self.comma_or(Op::RParen)?;
         }
         Ok(params)
+    }
+
+    /// Читает `*` перед именем параметра, если он там есть.
+    fn rest_mark(&mut self, params: &[Param]) -> Parsed<bool> {
+        if !self.at_op(Op::Star) {
+            return Ok(false);
+        }
+        if let Some(known) = params.iter().find(|param| param.rest) {
+            let message = format!("параметр с `*` уже есть: `*{}`", known.name);
+            return fail(self.span(), message);
+        }
+        self.pos += 1;
+        Ok(true)
+    }
+
+    /// `*` перед именем там, где он ничего не значит. `owner` это чей это параметр.
+    fn no_rest_mark(&self, owner: &str) -> Parsed<()> {
+        if self.at_op(Op::Star) {
+            let message = format!("`*` бывает только у параметра `def`, у {owner} его нет");
+            return fail(self.span(), message);
+        }
+        Ok(())
     }
 
     fn raises(&mut self) -> Parsed<Vec<Type>> {
@@ -2833,12 +2865,7 @@ impl Parser<'_> {
                 }
                 Some(TokenKind::Op(Op::ColonColon)) => expr = self.path(start, expr)?,
                 Some(TokenKind::Op(Op::LBracket)) if !(bare && spaced) => {
-                    let args = self.list(Op::RBracket)?;
-                    if args.is_empty() {
-                        return fail(self.span_from(start), "в `[]` нужен индекс");
-                    }
-                    let target = Box::new(expr);
-                    expr = self.expr(start, ExprKind::Index { target, args });
+                    expr = self.index(start, expr)?;
                 }
                 Some(TokenKind::Op(Op::LParen))
                     if !spaced
@@ -2871,6 +2898,16 @@ impl Parser<'_> {
             }
         }
         fail(self.span(), "слишком длинное выражение")
+    }
+
+    /// `target[...]`, отдельно от `postfix` тоже ради стека.
+    fn index(&mut self, start: usize, target: Expr) -> Parsed<Expr> {
+        let args = self.list(Op::RBracket)?;
+        if args.is_empty() {
+            return fail(self.span_from(start), "в `[]` нужен индекс");
+        }
+        let target = Box::new(target);
+        Ok(self.expr(start, ExprKind::Index { target, args }))
     }
 
     /// Вызов без скобок там, где он не разрешён. Стоим на первом аргументе.
@@ -3118,6 +3155,7 @@ impl Parser<'_> {
         while !self.eat_op(Op::RParen) {
             let start = self.start();
             self.no_group_param()?;
+            self.no_rest_mark("лямбды")?;
             let name = self.new_param("лямбды")?;
             let ty = if self.eat_op(Op::Colon) {
                 Some(self.ty()?)
@@ -3131,6 +3169,7 @@ impl Parser<'_> {
             params.push(Param {
                 name,
                 block: false,
+                rest: false,
                 ty,
                 default: None,
                 span: self.span_from(start),
@@ -3175,6 +3214,7 @@ impl Parser<'_> {
             return Ok(params);
         }
         loop {
+            self.no_rest_mark("блока")?;
             params.push(self.slot(Owner::Block, &mut Vec::new())?);
             if self.eat_op(Op::Pipe) {
                 return Ok(params);
@@ -3210,56 +3250,99 @@ impl Parser<'_> {
             args.block = Some(self.block_value()?);
             return Ok(());
         }
-        let args = &mut args.list;
+        if let Some(name) = self.label()? {
+            return self.named_arg(name, &mut args.list);
+        }
+        let star = self.star()?;
+        let value = self.arg_value()?;
+        self.plain_arg(star, value, &mut args.list)
+    }
+
+    // Эти функции отдельно от `arg`, чтобы вложенные вызовы занимали меньше стека.
+
+    /// Имя аргумента, если дальше стоит `имя:`. Само имя ещё не прочитано.
+    fn label(&self) -> Parsed<Option<String>> {
         let next = self.tokens.get(self.pos + 1);
         if self.peek() == Some(&TokenKind::Name("move".to_string()))
             && next.is_some_and(|t| t.space_before && matches!(t.kind, TokenKind::Name(_)))
         {
             return self.unsupported("`move`");
         }
-        let labeled = self
-            .tokens
-            .get(self.pos + 1)
-            .is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before);
-        let label = match self.peek() {
-            Some(TokenKind::Name(name)) if labeled => Some(name.clone()),
-            Some(TokenKind::Keyword(word)) if labeled => Some(word.text().to_string()),
-            _ => None,
-        };
-        let Some(name) = label else {
-            let value = self.arg_value()?;
-            if args.last().is_some_and(|a| a.name.is_some()) {
-                return fail(value.span, "обычный аргумент после именованного нельзя");
-            }
-            args.push(Arg { name: None, value });
-            return Ok(());
-        };
-        let span = self.span();
-        if args.iter().any(|a| a.name.as_ref() == Some(&name)) {
-            return fail(span, format!("аргумент `{name}` уже есть"));
+        if !next.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before) {
+            return Ok(None);
         }
-        // `name:` без значения то же, что `name: name`.
-        let short = matches!(
+        Ok(match self.peek() {
+            Some(TokenKind::Name(name)) => Some(name.clone()),
+            Some(TokenKind::Keyword(word)) => Some(word.text().to_string()),
+            _ => None,
+        })
+    }
+
+    /// Читает `*` перед аргументом, если он там есть, и отдаёт его место.
+    fn star(&mut self) -> Parsed<Option<usize>> {
+        if !self.at_op(Op::Star) {
+            return Ok(None);
+        }
+        let star = self.bump_span();
+        if !self.peek().is_some_and(starts_expression) {
+            return fail(star, "после `*` нужна коллекция: `*items`");
+        }
+        Ok(Some(star.start))
+    }
+
+    /// Обычный аргумент, который уже прочитали. `star` это место `*` перед ним.
+    fn plain_arg(&self, star: Option<usize>, value: Expr, args: &mut Vec<Arg>) -> Parsed<()> {
+        let value = match star {
+            Some(start) => self.expr(start, ExprKind::Splat(Box::new(value))),
+            None => value,
+        };
+        if args.last().is_some_and(|a| a.name.is_some()) {
+            return fail(value.span, "обычный аргумент после именованного нельзя");
+        }
+        args.push(Arg { name: None, value });
+        Ok(())
+    }
+
+    /// `name: value`, стоим на имени.
+    fn named_arg(&mut self, name: String, args: &mut Vec<Arg>) -> Parsed<()> {
+        self.new_label(&name, args)?;
+        let start = self.start();
+        let value = if self.at_short_arg() {
+            self.short_arg()?
+        } else {
+            self.pos += 2;
+            self.arg_value()?
+        };
+        let name = name.into();
+        let name = Some(Label { name, start });
+        args.push(Arg { name, value });
+        Ok(())
+    }
+
+    fn new_label(&self, name: &str, args: &[Arg]) -> Parsed<()> {
+        let known = |a: &Arg| a.name.as_ref().is_some_and(|known| *known.name == *name);
+        if args.iter().any(known) {
+            return fail(self.span(), format!("аргумент `{name}` уже есть"));
+        }
+        Ok(())
+    }
+
+    /// `name:` без значения то же, что `name: name`.
+    fn at_short_arg(&self) -> bool {
+        matches!(
             self.tokens.get(self.pos + 2).map(|t| &t.kind),
             None | Some(
                 TokenKind::Newline
                     | TokenKind::Op(Op::Comma | Op::RParen | Op::RBrace)
                     | TokenKind::Keyword(Keyword::End)
             )
-        );
-        let value = if short {
-            let value = self.primary()?;
-            self.pos += 1;
-            value
-        } else {
-            self.pos += 2;
-            self.arg_value()?
-        };
-        args.push(Arg {
-            name: Some(name),
-            value,
-        });
-        Ok(())
+        )
+    }
+
+    fn short_arg(&mut self) -> Parsed<Expr> {
+        let value = self.primary()?;
+        self.pos += 1;
+        Ok(value)
     }
 
     /// `&double` или `&:name`

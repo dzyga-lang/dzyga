@@ -78,6 +78,7 @@ fn expr(e: &Expr) -> String {
             format!("({}{dots}{end})", expr(start))
         }
         ExprKind::Try(value) => format!("(try {})", expr(value)),
+        ExprKind::Splat(value) => format!("*{}", expr(value)),
         ExprKind::Ternary { condition, yes, no } => {
             format!("({} ? {} : {})", expr(condition), expr(yes), expr(no))
         }
@@ -229,7 +230,12 @@ fn slot(s: &Slot) -> String {
 }
 
 fn param(p: &Param) -> String {
-    let mut text = if p.block { "&" } else { "" }.to_string() + &p.name;
+    let mark = match p {
+        Param { block: true, .. } => "&",
+        Param { rest: true, .. } => "*",
+        _ => "",
+    };
+    let mut text = mark.to_string() + &p.name;
     if let Some(t) = &p.ty {
         text += &format!(" : {}", ty(t));
     }
@@ -317,7 +323,7 @@ fn arg(arg: &Arg) -> String {
     let name = arg
         .name
         .as_ref()
-        .map_or(String::new(), |n| format!("{n}: "));
+        .map_or(String::new(), |n| format!("{}: ", n.name));
     name + &expr(&arg.value)
 }
 
@@ -1155,6 +1161,10 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "a ?? raise ".repeat(deep),
         "a ? ".repeat(deep),
         "a ? b : ".repeat(deep),
+        "f(*".repeat(deep),
+        "f(".repeat(deep),
+        "a.b(*".repeat(deep),
+        "super(*".repeat(deep),
         "begin\nrescue A\n".repeat(deep),
         "begin\nfinally\n".repeat(deep),
         "a do\nrescue A\n".repeat(deep),
@@ -2775,7 +2785,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 16] = [
+const EXAMPLES: [&str; 17] = [
     "hello",
     "variables",
     "functions",
@@ -2792,6 +2802,7 @@ const EXAMPLES: [&str; 16] = [
     "collections",
     "errors",
     "short_forms",
+    "ruby_syntax",
 ];
 
 fn example(name: &str) -> String {
@@ -2898,6 +2909,10 @@ fn raise_is_a_command() {
         ("e = 1\nf(raise e)", "2:3 `raise` это отдельная команда"),
         ("e = 1\na || raise e", "2:6 `raise` это отдельная команда"),
         ("e = 1\nx ??= raise e", "2:7 `raise` это отдельная команда"),
+        (
+            "e = 1\ne ? 1 : raise e",
+            "2:9 `raise` это отдельная команда",
+        ),
         ("e = 1\nx = a ?? raise e rescue 5", "2:18 ловить в той же"),
         ("x = a ?? raise", "1:10 после `raise` нужна ошибка"),
         ("x = a ?? raise \"нет\"", "1:16 бросают только ошибку"),
@@ -3049,4 +3064,121 @@ fn variables_of_begin_parts() {
             "7:8 `name` ",
         ),
     ]);
+}
+
+// `*`
+
+#[test]
+fn rest_parameter() {
+    check(
+        "def log(level : Symbol, *parts : String, mark : String = \"-\", &block : String -> nil)\nend",
+        "def log(level : Symbol, *parts : String, mark : String = <\"-\">, &block : fn(String) -> [nil]) {  }",
+    );
+    check("def f(*a)\nend", "def f(*a) {  }");
+    check(
+        "class A\n  def self.f(*_ : Int)\n  end\nend",
+        "class A\n  def self.f(*_ : Int) {  }\nend",
+    );
+    // Внутри это обычная переменная.
+    check(
+        "def f(*a : Int)\n  a - 1\nend",
+        "def f(*a : Int) { ($a - 1) }",
+    );
+}
+
+#[test]
+fn wrong_rest_parameter() {
+    let only_def = "`*` бывает только у параметра `def`, у";
+    for (source, expected) in [
+        (
+            "def f(*a : Int, *b : Int)\nend",
+            "1:17 параметр с `*` уже есть: `*a`".to_string(),
+        ),
+        (
+            "def f(*a : Int = 1)\nend",
+            "1:16 у `*a` не бывает значения по умолчанию: без аргументов это пустой массив".into(),
+        ),
+        ("def f(*)\nend", "1:8 нужно имя параметра".into()),
+        (
+            "def f(a : Int, *, b : Int)\nend",
+            "1:17 нужно имя параметра".into(),
+        ),
+        ("def f(**a)\nend", "1:7 оператора `**` нет".into()),
+        (
+            "def f(*a : Int, a : Int)\nend",
+            "1:17 параметр `a` уже есть".into(),
+        ),
+        (
+            "def f(&b : nil -> nil, *a : Int)\nend",
+            "1:24 параметр с `&` должен быть последним".into(),
+        ),
+        ("->(*a) { a }", format!("1:4 {only_def} лямбды его нет")),
+        (
+            "items.each { |*a| puts a }",
+            format!("1:15 {only_def} блока его нет"),
+        ),
+        (
+            "enum P\n  paid(*sums : Int)\nend",
+            format!("2:8 {only_def} варианта его нет"),
+        ),
+    ] {
+        assert_eq!(error(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn splat_in_a_call() {
+    for (source, expected) in [
+        (
+            "log(:info, *a, \"и\", *b, mark: \"*\", &show)",
+            "log(:info, *a, <\"и\">, *b, mark: <\"*\">) &show",
+        ),
+        ("x = 1\nfoo *x", "x = 1; (foo * $x)"),
+        ("x = 1\nfoo * x", "x = 1; (foo * $x)"),
+        ("x = 1\nfoo 1, *x", "x = 1; foo(1, *$x)"),
+        (
+            "f(*items.map { |n| n + 1 })",
+            "f(*items.map() {|n| ($n + 1) })",
+        ),
+        ("f(*(1..3))", "f(*(1..3))"),
+        ("f(*a ? b : c)", "f(*(a ? b : c))"),
+        ("f(*try load)", "f(*(try load))"),
+        ("f(\n  *a,\n  *b\n)", "f(*a, *b)"),
+        ("a.f(*b)", "a.f(*b)"),
+        ("a?.f(*b)", "{a?.f(*b)}"),
+        ("f(2 *x)", "f((2 * x))"),
+    ] {
+        check(source, expected);
+    }
+}
+
+#[test]
+fn wrong_splat() {
+    for (source, expected) in [
+        (
+            "log(mark: \"*\", *items)",
+            "1:16 обычный аргумент после именованного нельзя",
+        ),
+        ("f(*)", "1:3 после `*` нужна коллекция: `*items`"),
+        ("f(**a)", "1:3 оператора `**` нет"),
+        ("f(&b, *a)", "1:3 аргумент с `&` должен быть последним"),
+        ("[*a, 1]", "1:2 не ждали здесь: `*`"),
+        ("Set[*a]", "1:5 не ждали здесь: `*`"),
+        ("items[*a]", "1:7 не ждали здесь: `*`"),
+    ] {
+        assert_eq!(error(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn place_of_a_splat_and_a_label() {
+    let source = "f(1, *items.map(g), size: 2)";
+    let body = parse(source).unwrap();
+    let ExprKind::Call { args, .. } = &body[0].kind else {
+        panic!("это вызов");
+    };
+    let span = args[1].value.span;
+    assert_eq!(&source[span.start..span.end], "*items.map(g)");
+    let span = args[2].name.as_ref().unwrap().span();
+    assert_eq!(&source[span.start..span.end], "size");
 }

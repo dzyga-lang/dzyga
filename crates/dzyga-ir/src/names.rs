@@ -142,7 +142,10 @@ impl Names<'_> {
                 self.expr(target);
                 self.body(args);
             }
-            ExprKind::Unary { value, .. } | ExprKind::Try(value) | ExprKind::Chain(value) => self.expr(value),
+            ExprKind::Unary { value, .. }
+            | ExprKind::Try(value)
+            | ExprKind::Splat(value)
+            | ExprKind::Chain(value) => self.expr(value),
             ExprKind::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);
