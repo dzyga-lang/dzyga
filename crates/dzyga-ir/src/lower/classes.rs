@@ -1,5 +1,6 @@
 //! Классы, структуры и `error`: описание, проверки имён, создание объекта и свои поля и методы внутри класса.
 
+mod groups;
 mod inherit;
 
 use std::collections::{HashMap, HashSet};
@@ -20,6 +21,7 @@ use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
     InstrKind, Literal, VarId, Written,
 };
+pub use groups::{Around, count_functions, lower_group, lower_test};
 
 /// Типы, которые есть в языке сами.
 pub const BUILTIN_TYPES: &[&str] = &[
@@ -37,6 +39,8 @@ fn is_operator(name: &str) -> bool {
 pub struct ClassInfo {
     id: ClassId,
     pub kind: ClassKind,
+    /// Скрытый класс группы тестов, имя это её название.
+    group: bool,
     /// Полное имя: `Shop::Item`.
     pub name: Rc<str>,
     /// Тело этого класса.
@@ -201,6 +205,7 @@ impl ClassInfo {
         });
         crate::Class {
             kind: self.kind,
+            group: self.group,
             name: self.name.clone(),
             parent: self.parent,
             fields: fields.collect(),
@@ -354,6 +359,7 @@ impl Context {
         let mut info = ClassInfo {
             id,
             kind: class.kind,
+            group: false,
             name,
             scope,
             parent: None,
@@ -873,7 +879,7 @@ impl Builder<'_> {
 
     /// Можно ли здесь писать `self`.
     pub fn has_self(&self) -> bool {
-        self.object && self.default_of.is_none()
+        self.object && self.default_of.is_none() && !self.in_group()
     }
 
     pub fn self_value(&mut self, span: Span) -> VarId {
@@ -886,7 +892,7 @@ impl Builder<'_> {
         }
         let message = if self.default_of.is_some() {
             "в значении поля `self` нет: объект ещё не готов".to_string()
-        } else if self.class.is_some() {
+        } else if self.class.is_some() && !self.in_group() {
             format!("`self` здесь писать нельзя: {}", self.no_object())
         } else {
             "`self` бывает только в методах класса".to_string()

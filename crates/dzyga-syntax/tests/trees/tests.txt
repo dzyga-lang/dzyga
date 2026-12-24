@@ -1,0 +1,13 @@
+error NotEnoughMoney
+  need : Int
+end
+class Account
+  balance : Int = 0
+  def deposit(sum : Int) { balance += $sum }
+  def withdraw(sum : Int) : Int raises NotEnoughMoney { if ($sum > balance) { raise NotEnoughMoney.new(need: ($sum - balance)) }; balance -= $sum }
+end
+FEE = 2
+def with_fee(sum : Int) : Int { ($sum + FEE) }
+puts(<"комиссия " #{FEE}>)
+test "добавляет комиссию" { assert (with_fee(10) == 12) }
+group Account { let balance = 100; let acc = Account.new(balance: balance); it "снимает деньги" { assert (try (acc.withdraw(80) == 20)); assert (acc.balance() == 20) }; it "начинает заново в каждом тесте" { assert (acc.balance() == 100) }; group "счёт пустой" { let balance = 0; before { puts(<"баланс " #{acc.balance()}>) }; it "не снимает" { left = ((try acc.withdraw(10)) rescue (-1)); assert (($left == (-1)) && (acc.balance() == 0)) }; it "пополняется" { acc.deposit(50); assert (acc.balance() == 40) } } }

@@ -1,0 +1,64 @@
+# Запуск: dzyga test examples/tests.dzg
+# Последний тест падает нарочно: видно, что печатает команда.
+
+error NotEnoughMoney
+  need : Int
+end
+
+class Account
+  balance : Int = 0
+
+  def deposit(sum : Int)
+    balance += sum
+  end
+
+  def withdraw(sum : Int) : Int raises NotEnoughMoney
+    raise NotEnoughMoney.new(need: sum - balance) if sum > balance
+    balance -= sum
+  end
+end
+
+FEE = 2
+
+def with_fee(sum : Int) : Int
+  sum + FEE
+end
+
+# В тестах эта команда не выполняется.
+puts "комиссия #{FEE}"
+
+test "добавляет комиссию" do
+  assert with_fee(10) == 12
+end
+
+describe Account do
+  let balance = 100
+  let acc = Account.new(balance: balance)
+
+  it "снимает деньги" do
+    assert try acc.withdraw(80) == 20
+    assert acc.balance == 20
+  end
+
+  it "начинает заново в каждом тесте" do
+    assert acc.balance == 100
+  end
+
+  context "счёт пустой" do
+    let balance = 0
+
+    before do
+      puts "баланс #{acc.balance}"
+    end
+
+    it "не снимает" do
+      left = try acc.withdraw(10) rescue -1
+      assert left == -1 && acc.balance == 0
+    end
+
+    it "пополняется" do
+      acc.deposit(50)
+      assert acc.balance == 40
+    end
+  end
+end

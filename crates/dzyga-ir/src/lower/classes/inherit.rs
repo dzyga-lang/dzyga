@@ -17,7 +17,9 @@ impl Context {
     pub fn inherit(&mut self, items: &[Item]) {
         let classes = items.iter().filter_map(|item| match item {
             Item::Class(_, class) => Some(*class),
-            Item::Def(..) | Item::Enum(..) | Item::Const(..) | Item::Test(..) => None,
+            Item::Def(..) | Item::Enum(..) | Item::Const(..) | Item::Test(..) | Item::Group(_) => {
+                None
+            }
         });
         let classes: Vec<&Class> = classes.collect();
         let found = self.find_parents(&classes);
@@ -138,6 +140,7 @@ impl Context {
         let mut info = ClassInfo {
             id,
             kind: own.kind,
+            group: false,
             name: own.name.clone(),
             scope: own.scope,
             parent: parent_id,
@@ -387,6 +390,11 @@ impl Context {
         }
     }
 
+    /// Один ли это тип, если оба написаны в этом теле.
+    pub fn same_type(&self, scope: ScopeId, a: &Type, b: &Type) -> bool {
+        self.types(scope, scope).same(a, b)
+    }
+
     /// Сверяет метод с методом родителя. `raises` и сами значения по умолчанию не смотрим.
     fn check_signature(
         &mut self,
@@ -518,7 +526,7 @@ fn show_types(types: &[Type]) -> String {
     types.join(", ")
 }
 
-fn show_type(ty: &Type) -> String {
+pub fn show_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Nil => "nil".into(),
         TypeKind::Named { path, args } if args.is_empty() => path.join("::"),
@@ -615,6 +623,7 @@ impl Builder<'_> {
         span: Span,
     ) -> VarId {
         let problem = match (self.class, self.def) {
+            _ if self.in_group() => "`super` бывает только в методах класса".into(),
             _ if self.default_of.is_some() => "`super` в значении поля писать нельзя".into(),
             (Some(_), Some(_)) if self.in_param => {
                 "`super` в значении параметра по умолчанию писать нельзя".into()

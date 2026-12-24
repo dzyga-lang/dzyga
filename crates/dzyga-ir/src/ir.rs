@@ -33,11 +33,13 @@ pub struct Program {
 /// Один тест: что и в каком порядке для него выполнить.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Test {
-    /// Названия групп вокруг, снаружи внутрь.
-    pub groups: Vec<String>,
+    /// Группы вокруг, снаружи внутрь. Первым параметром все части теста получают один объект
+    /// последней из них. Без групп параметров у них нет.
+    pub groups: Vec<ClassId>,
     pub name: String,
     /// От слова `test` или `it` до `end`.
     pub span: Span,
+    pub name_span: Span,
     /// `before` в том порядке, в каком их выполняют.
     pub before: Vec<FuncId>,
     pub func: FuncId,
@@ -57,6 +59,13 @@ impl Program {
     pub const EACH_PAIR: FuncId = 5;
     /// С этого номера идёт код из файла.
     pub const FIRST_OWN: FuncId = 6;
+
+    /// Названия групп вокруг теста и его самого через пробел.
+    pub fn full_name(&self, test: &Test) -> String {
+        let groups = test.groups.iter().map(|id| &*self.classes[*id].name);
+        let names: Vec<&str> = groups.chain([test.name.as_str()]).collect();
+        names.join(" ")
+    }
 
     /// Сам ли это класс `ancestor` или его наследник.
     pub fn inherits(&self, class: ClassId, ancestor: ClassId) -> bool {
@@ -83,6 +92,8 @@ impl Program {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
+    /// Скрытый класс группы тестов: имя это её название, а поля это `let`.
+    pub group: bool,
     /// Полное имя: `Shop::Item`.
     pub name: Rc<str>,
     pub parent: Option<ClassId>,

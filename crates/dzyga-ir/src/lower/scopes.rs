@@ -6,7 +6,7 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
-use super::classes::BUILTIN_TYPES;
+use super::classes::{BUILTIN_TYPES, count_functions};
 use super::enums::EnumInfo;
 use super::{BUILTINS, Context, Item, Signature};
 use crate::{ClassId, ConstId, EnumId, FuncId, Program};
@@ -152,6 +152,10 @@ impl Context {
                 ExprKind::Test(test) => {
                     items.push(Item::Test(test, statement.span));
                     *next_id += 1;
+                }
+                ExprKind::Group(group) => {
+                    items.push(Item::Group(group));
+                    *next_id += count_functions(group);
                 }
                 _ => {}
             }

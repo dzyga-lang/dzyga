@@ -15,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, MethodName, Param,
-    Slot, SlotKind, StrPiece, Test, Type, TypeKind,
+    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Group, Lambda, MethodName,
+    Param, Slot, SlotKind, StrPiece, Test, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Span};
 
@@ -27,7 +27,7 @@ use crate::{
     Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId, SpreadCall,
     Ty, UnaryOp, Var, VarId, Wanted, missing_argument, rest_by_name,
 };
-use classes::{ClassInfo, ClassRule, lower_class};
+use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
 use enums::EnumInfo;
 use nil::Chain;
 pub use nil::split_bang;
@@ -94,23 +94,21 @@ fn lower_as(body: &[Expr], only_constants: bool) -> Lowered {
                 functions.push(function.finish(name, 0));
             }
             Item::Test(test, span) => {
-                let func = functions.len();
-                let body = &test.body;
-                let mut function = Builder::new(&mut cx, Place::Test, Owner::FILE, func, body);
-                for statement in body {
-                    function.statement(statement);
-                }
-                let nil = function.emit(InstrKind::Nil, end_of(body));
-                function.end(End::Return(nil));
-                tests.push(crate::Test {
-                    groups: Vec::new(),
-                    name: test.name.clone(),
+                let around = Around::default();
+                let functions = &mut functions;
+                lower_test(
+                    &mut cx,
+                    test,
                     span,
-                    before: Vec::new(),
-                    func,
-                    after: Vec::new(),
-                });
-                functions.push(function.finish(format!("<test{}>", tests.len()), 0));
+                    &around,
+                    Owner::FILE,
+                    functions,
+                    &mut tests,
+                );
+            }
+            Item::Group(group) => {
+                let around = Around::default();
+                lower_group(&mut cx, group, &around, &mut functions, &mut tests);
             }
         }
     }
@@ -149,6 +147,8 @@ enum Item<'a> {
     Const(ScopeId, ConstId, Option<&'a Type>, &'a Expr),
     /// `test` и место от этого слова до `end`.
     Test(&'a Test, Span),
+    /// `describe` прямо в файле.
+    Group(&'a Group),
 }
 
 /// Где написан код.
@@ -476,7 +476,7 @@ impl Context {
                 }
                 Item::Class(id, class) => self.fill_class(*id, class),
                 Item::Enum(id, declared) => self.fill_enum(*id, declared),
-                Item::Const(..) | Item::Test(..) => {}
+                Item::Const(..) | Item::Test(..) | Item::Group(_) => {}
             }
         }
     }
@@ -948,7 +948,7 @@ impl<'a> Builder<'a> {
             ExprKind::Raise(value) => self.raise(value, expr.span),
             ExprKind::Begin(begin) => self.begin(begin, None, &Hint::default(), expr.span),
             // Функции, типы и тесты уже собраны, на их месте вычисляем только константы.
-            ExprKind::Def(_) | ExprKind::Enum(_) | ExprKind::Test(_) => {}
+            ExprKind::Def(_) | ExprKind::Enum(_) | ExprKind::Test(_) | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
                 for constant in constants.unwrap_or_default() {
@@ -968,11 +968,6 @@ impl<'a> Builder<'a> {
                 value,
             } => {
                 self.assign(target, ty.as_ref(), *op, value, expr.span);
-            }
-            ExprKind::Group(_) => {
-                let start = expr.span.start;
-                let end = start + "describe".len();
-                self.cx.unsupported(Span { start, end }, "`describe`");
             }
             ExprKind::Assert(condition) => self.assert(condition),
             _ => {
@@ -1998,7 +1993,12 @@ impl<'a> Builder<'a> {
                 }
             }
         } else if self.own_field(name).is_some() {
-            self.cx.error(span, no_field_args(name));
+            let message = if self.in_group() {
+                format!("`{name}` это `let`, аргументов и блока у него нет")
+            } else {
+                no_field_args(name)
+            };
+            self.cx.error(span, message);
         } else if let Some(message) = self.hidden(name) {
             self.cx.error(span, message);
         } else {

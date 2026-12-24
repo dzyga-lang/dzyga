@@ -273,7 +273,14 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
     };
     let mut constants = no_constants(program, env.args);
     let main = Program::MAIN;
-    let result = execute(program, main, &mut constants, &mut input, &mut output);
+    let result = execute(
+        program,
+        main,
+        Vec::new(),
+        &mut constants,
+        &mut input,
+        &mut output,
+    );
     let flushed = output.out.flush();
     // О `panic` и ошибке сказать важнее, а `exit 0` не должен скрыть, что вывод пропал.
     if matches!(result, Ok(()) | Err(Stop::Exit { .. })) {
@@ -290,16 +297,17 @@ pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> 
     constants
 }
 
-/// Выполняет функцию без параметров и всё, что она вызовет.
+/// Выполняет функцию с этими аргументами и всё, что она вызовет.
 pub fn execute(
     program: &Program,
     func: FuncId,
+    args: Vec<Value>,
     constants: &mut [Option<Value>],
     input: &mut Input,
     output: &mut Output,
 ) -> Result<(), Stop> {
     // Свой стек вместо стека Rust: глубокая рекурсия не роняет процесс.
-    let mut frames = vec![Frame::new(program, func, Vec::new(), 0)];
+    let mut frames = vec![Frame::new(program, func, args, 0)];
     loop {
         let top = frames.len() - 1;
         let frame = &mut frames[top];

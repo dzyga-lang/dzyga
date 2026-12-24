@@ -4,7 +4,7 @@
 
 На примерах согласуем синтаксис, потом они становятся тестами для интерпретатора и компилятора.
 
-Уже запускаются `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax` и `script`, `cargo test` сверяет их вывод с `.out`:
+Уже запускаются `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `script` и `tests`, `cargo test` сверяет их вывод с `.out`:
 
 ```bash
 cargo run -- run examples/hello.dzg
@@ -14,6 +14,12 @@ cargo run -- run examples/hello.dzg
 
 ```bash
 cargo run -- run examples/script.dzg 100 < examples/script.in
+```
+
+`tests` это пример с тестами, `.out` у него это отчёт `dzyga test`. Последний тест падает нарочно, чтобы было видно, что печатает команда, поэтому код выхода 1:
+
+```bash
+cargo run -- test examples/tests.dzg
 ```
 
 Остальным нужны следующие этапы:

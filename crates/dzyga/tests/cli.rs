@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn dzyga(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dzyga"))
@@ -689,4 +689,532 @@ fn run_checks_tests() {
     let (code, stdout, stderr) = run_source("typo_in_a_test", source);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(stderr.contains(":3:10: функции `addd` нет"), "{stderr}");
+}
+
+#[test]
+fn run_skips_the_tests_of_the_example() {
+    let out = dzyga_in_repo(&["run", "examples/tests.dzg"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "комиссия 2\n");
+    assert!(out.stderr.is_empty());
+}
+
+// dzyga test
+
+fn dzyga_in_repo(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .args(args)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .unwrap()
+}
+
+/// Запускает тесты из временного файла `имя.dzg`. Вместо пути к нему в выводе `ФАЙЛ`.
+fn test_source(name: &str, source: &str) -> (Option<i32>, String, String) {
+    let path = save(name, source);
+    let path = path.to_str().unwrap();
+    let out = dzyga(&["test", path]);
+    let text = |bytes| String::from_utf8(bytes).unwrap().replace(path, "ФАЙЛ");
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+/// Все тесты прошли, вывод и поток ошибок такие.
+#[track_caller]
+fn check_report(name: &str, source: &str, code: i32, expected: &str) {
+    let result = test_source(name, source);
+    assert_eq!(result, (Some(code), expected.into(), String::new()));
+}
+
+#[test]
+fn tests_of_the_example() {
+    let out = dzyga_in_repo(&["test", "examples/tests.dzg"]);
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let expected = fs::read(examples.join("tests.out")).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout == expected, "вывод не совпал с .out");
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
+fn all_tests_passed() {
+    check_report(
+        "test_passed",
+        "puts \"старт\"\nexit 3\nLIMIT = 5\ntest \"a\" do\n  assert LIMIT == 5\nend\n\
+         test \"b\" do\nend",
+        0,
+        "✓ a\n✓ b\n\nТестов: 2, все прошли\n",
+    );
+}
+
+#[test]
+fn no_tests() {
+    for (name, source) in [
+        ("test_nothing", ""),
+        ("test_no_tests", "puts 1"),
+        ("test_empty_group", "describe \"a\" do\n  let b = 1\nend"),
+    ] {
+        check_report(name, source, 0, "Тестов нет\n");
+    }
+}
+
+#[test]
+fn wrong_call_of_test() {
+    let path = save("test_wrong_call", "test \"a\" do\n  puts 1\nend");
+    let path = path.to_str().unwrap();
+    for (args, problem) in [
+        (&["test"][..], "не указан файл"),
+        (&["test", path, "b.dzg"], "`b.dzg` лишний"),
+        (&["test", "--native", path], "не понимаю `--native`"),
+        (&["test", path, "--native"], "не понимаю `--native`"),
+        (&["test", "--native"], "не понимаю `--native`"),
+    ] {
+        let out = dzyga(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(problem), "{stderr}");
+        assert!(stderr.contains("dzyga test ФАЙЛ.dzg"), "{stderr}");
+    }
+}
+
+#[test]
+fn help_names_test_but_not_the_hidden_command() {
+    let help = String::from_utf8(dzyga(&["--help"]).stdout).unwrap();
+    assert!(help.contains("dzyga test ФАЙЛ.dzg"), "{help}");
+    assert!(!help.contains("__"), "{help}");
+}
+
+#[test]
+fn file_with_tests_that_cannot_be_read() {
+    for (file, problem) in [
+        ("missing.dzg", "`missing.dzg`: такого файла нет"),
+        (env!("CARGO_TARGET_TMPDIR"), "это папка"),
+    ] {
+        let out = dzyga(&["test", file]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(problem), "{stderr}");
+    }
+}
+
+#[test]
+fn errors_before_the_tests() {
+    // Ошибка в тексте, в разборе и в именах.
+    for (name, code, place) in [
+        ("test_text_error", "x = 'a'", ":5:7: "),
+        ("test_parse_error", "puts 1 +", ":6:1: "),
+        (
+            "test_name_error",
+            "assert addd(2, 3) == 5",
+            ":5:10: функции `addd` нет",
+        ),
+    ] {
+        let source = format!("test \"a\" do\n  puts 1\nend\ntest \"b\" do\n  {code}\nend");
+        let (status, stdout, stderr) = test_source(name, &source);
+        assert_eq!((status, stdout.as_str()), (Some(1), ""), "{name}");
+        assert_eq!(stderr.matches(place).count(), 1, "{stderr}");
+    }
+}
+
+#[test]
+fn constant_from_a_variable_of_the_file() {
+    let source = "base = 5\nLIMIT = base + 1\ntest \"a\" do\n  puts 1\nend";
+    let (code, stdout, stderr) = test_source("test_base", source);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.contains(":2:9: `base` это переменная"), "{stderr}");
+    let result = run_source("run_base", source);
+    assert_eq!(result, (Some(0), String::new(), String::new()));
+}
+
+#[test]
+fn warning_is_printed_once() {
+    let source = "n = 10\nfor n in 1..2\nend\ntest \"a\" do\nend\ntest \"b\" do\nend";
+    let (code, stdout, stderr) = test_source("test_warning", source);
+    assert_eq!(code, Some(0));
+    assert_eq!(stdout, "✓ a\n✓ b\n\nТестов: 2, все прошли\n");
+    assert_eq!(stderr.matches("предупреждение").count(), 1, "{stderr}");
+}
+
+/// Первый тест заканчивается последним, но в отчёте он первый. Отчёт каждый раз один и тот же.
+#[test]
+fn report_is_in_file_order() {
+    let source = "def slow\n  i = 0\n  while i < 300_000\n    i += 1\n  end\nend\n\
+                  test \"долгий\" do\n  slow\n  puts \"готово\"\nend\n\
+                  describe \"пустая\" do\n  context \"тоже\" do\n  end\nend\n\
+                  describe \"a\" do\n  it \"1\" do\n  end\n  context \"b\" do\n    it \"2\" do\n    \
+                  end\n  end\n  it \"3\" do\n  end\nend\n\
+                  describe \"a\" do\n  context \"c\" do\n    it \"4\" do\n    end\n  end\nend\n\
+                  test \"последний\" do\nend";
+    let expected = "✓ долгий\n  | готово\na\n  ✓ 1\n  b\n    ✓ 2\n  ✓ 3\na\n  c\n    ✓ 4\n\
+                    ✓ последний\n\nТестов: 6, все прошли\n";
+    for _ in 0..3 {
+        check_report("test_order", source, 0, expected);
+    }
+}
+
+#[test]
+fn failed_tests_are_explained_at_the_end() {
+    let source = "def positive(n : Int)\n  puts \"проверка\"\n  assert n > 0\nend\n\
+                  describe \"счёт\" do\n  after do\n    panic \"стоп\"\n  end\n\n  \
+                  it \"снимает\" do\n    positive(-1)\n  end\nend\n\
+                  test \"верный\" do\nend\ntest \"выход\" do\n  exit 0\nend";
+    check_report(
+        "test_failed",
+        source,
+        1,
+        "счёт\n  ✗ снимает\n    | проверка\n✓ верный\n✗ выход\n\nУпали:\n\n\
+         1. счёт снимает (ФАЙЛ:10)\n\
+         ФАЙЛ:3:10: assert не прошёл\n  слева:  -1\n  справа: 0\n  assert n > 0\n         ^^^^^\n\
+         ФАЙЛ:7:5: panic: стоп\n    panic \"стоп\"\n    ^^^^^^^^^^^^\n\n\
+         2. выход (ФАЙЛ:16)\n\
+         ФАЙЛ:17:3: тест вызвал exit 0\n  exit 0\n  ^^^^^^\n\n\
+         Тестов: 3, упало: 2\n",
+    );
+}
+
+#[test]
+fn output_of_tests_is_not_mixed() {
+    let test = |name: &str| {
+        let code = format!("puts \"{name}1\"\n  puts \"{name}2\"\n  puts \"{name}3\"");
+        format!("test \"{name}\" do\n  {code}\nend\n")
+    };
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let source: String = names.iter().map(|name| test(name)).collect();
+    let expected = names.map(|name| format!("✓ {name}\n  | {name}1\n  | {name}2\n  | {name}3\n"));
+    let expected = format!("{}\nТестов: 6, все прошли\n", expected.concat());
+    check_report("test_output", &source, 0, &expected);
+}
+
+#[test]
+fn puts_and_dbg_keep_the_order() {
+    let source = "describe \"a\" do\n  it \"b\" do\n    puts \"a\"\n    dbg(1)\n    \
+                  puts \"b\\n\", \"\"\n  end\nend";
+    check_report(
+        "test_dbg",
+        source,
+        0,
+        "a\n  ✓ b\n    | a\n    | ФАЙЛ:4:5: 1 = 1\n    | b\n    | \n    | \n\n\
+         Тестов: 1, все прошли\n",
+    );
+}
+
+#[test]
+fn long_output_is_cut() {
+    let test = |name: &str, code: &str| format!("test \"{name}\" do\n  {code}\nend\n");
+    let source = [
+        test("много", "for n in 1..5000\n    puts n\n  end"),
+        test("ровно", "for n in 1..1000\n    puts n\n  end"),
+        // Одна строка в 3 мегабайта.
+        test(
+            "длинная",
+            "text = \"яя\"\n  for _ in 1..20\n    text = \"#{text}#{text}\"\n  end\n  \
+             puts \"a#{text}\"\n  puts 2",
+        ),
+    ];
+    let (code, stdout, stderr) = test_source("test_long", &source.concat());
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let numbers: String = (1..=1000).map(|n| format!("  | {n}\n")).collect();
+    let cut = "  | ... дальше не показано\n";
+    let start = format!("✓ много\n{numbers}{cut}✓ ровно\n{numbers}✓ длинная\n  | aяя");
+    assert!(stdout.starts_with(&start));
+    assert!(stdout.ends_with(&format!("я\n{cut}\nТестов: 3, все прошли\n")));
+    assert!(stdout.len() < 1_200_000, "{}", stdout.len());
+}
+
+#[test]
+fn tests_do_not_read_the_input() {
+    let path = save(
+        "test_input",
+        "test \"a\" do\n  assert gets == nil && ARGS.empty?\nend",
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("test")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = Running(child);
+    let mut stdin = child.0.stdin.take().unwrap();
+    // Команда может закончиться раньше.
+    let _ = stdin.write_all("Аня\n".as_bytes());
+    let mut stdout = String::new();
+    let mut from = child.0.stdout.take().unwrap();
+    from.read_to_string(&mut stdout).unwrap();
+    assert_eq!(stdout, "✓ a\n\nТестов: 1, все прошли\n");
+}
+
+#[test]
+fn recursion_in_a_test() {
+    let source = "def deep : Int\n  deep + 1\nend\ntest \"a\" do\n  puts deep\nend\n\
+                  test \"b\" do\nend";
+    let (code, stdout, stderr) = test_source("test_recursion", source);
+    assert_eq!((code, stderr.as_str()), (Some(1), ""));
+    assert!(stdout.starts_with("✗ a\n✓ b\n"), "{stdout}");
+    assert!(
+        stdout.contains(":2:3: panic: слишком глубокая рекурсия"),
+        "{stdout}"
+    );
+}
+
+/// Все сценарии про 10 секунд сразу, чтобы ждать один раз.
+#[test]
+fn endless_tests_are_stopped() {
+    let source = "describe \"вечный\" do\n  after do\n    puts \"убрали\"\n  end\n  \
+                  it \"первый\" do\n    puts \"a\"\n    loop { }\n  finally\n    puts \"конец\"\n  \
+                  end\nend\n\
+                  describe \"второй\" do\n  after do\n    loop { puts 1 }\n  end\n  \
+                  it \"печатает\" do\n    assert false\n  end\nend\n\
+                  test \"верный\" do\nend";
+    let start = Instant::now();
+    let (code, stdout, stderr) = test_source("test_endless", source);
+    let time = start.elapsed();
+    assert_eq!((code, stderr.as_str()), (Some(1), ""));
+    let ones = "    | 1\n".repeat(1000);
+    let expected = format!(
+        "вечный\n  ✗ первый\n    | a\nвторой\n  ✗ печатает\n{ones}    \
+         | ... дальше не показано\n✓ верный\n\nУпали:\n\n\
+         1. вечный первый (ФАЙЛ:5)\n\
+         ФАЙЛ:5:6: тест не закончился за 10 секунд\n  it \"первый\" do\n     ^^^^^^^^\n\n\
+         2. второй печатает (ФАЙЛ:16)\n\
+         ФАЙЛ:17:12: assert не прошёл\n  получилось: false\n    assert false\n           ^^^^^\n\
+         ФАЙЛ:16:6: тест не закончился за 10 секунд\n  it \"печатает\" do\n     ^^^^^^^^^^\n\n\
+         Тестов: 3, упало: 2\n"
+    );
+    assert_eq!(stdout, expected);
+    assert!(time >= Duration::from_secs(10), "{time:?}");
+    if cores() > 1 {
+        assert!(time < Duration::from_secs(19), "{time:?}");
+    }
+}
+
+fn cores() -> usize {
+    thread::available_parallelism().map_or(1, usize::from)
+}
+
+// Процессы с тестами
+
+/// `dzyga test`, которую тест останавливает сам.
+#[cfg(unix)]
+fn start_tests(path: &Path) -> Running {
+    let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("test")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    Running(child)
+}
+
+/// Номера всех процессов и их родителей, кроме уже закончившихся.
+#[cfg(unix)]
+fn processes() -> Vec<(u32, u32)> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,stat="])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines = text.lines().filter_map(|line| {
+        let mut parts = line.split_whitespace();
+        let ids = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        parts
+            .next()
+            .is_some_and(|state| !state.starts_with('Z'))
+            .then_some(ids)
+    });
+    lines.collect()
+}
+
+#[cfg(unix)]
+fn children(parent: u32) -> Vec<u32> {
+    let all = processes().into_iter();
+    all.filter(|(_, of)| *of == parent)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Смотрит снова и снова, пока не получится ответ.
+#[cfg(unix)]
+#[track_caller]
+fn wait_for<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(start.elapsed() < LIMIT, "не дождались: {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn kill(signal: &str, id: u32) {
+    let status = Command::new("kill")
+        .args([format!("-{signal}"), id.to_string()])
+        .status();
+    assert!(status.unwrap().success());
+}
+
+/// Из этих процессов не осталось ни одного. Если остались, останавливает их сам.
+#[cfg(unix)]
+#[track_caller]
+fn check_gone(ids: &[u32]) {
+    let left = || -> Vec<u32> {
+        let all = processes().into_iter().map(|(id, _)| id);
+        all.filter(|id| ids.contains(id)).collect()
+    };
+    let start = Instant::now();
+    while !left().is_empty() {
+        if start.elapsed() > LIMIT {
+            let left = left();
+            left.iter().for_each(|id| kill("KILL", *id));
+            panic!("остались процессы {left:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+const SLOW: &str = "def slow\n  i = 0\n  while i < 500_000\n    i += 1\n  end\nend\n";
+
+#[cfg(unix)]
+#[test]
+fn killed_process_fails_only_its_test() {
+    let source = format!(
+        "{SLOW}test \"первый\" do\n  puts \"a\"\n  loop {{ }}\nend\ntest \"второй\" do\n  for _ in 1..4\n    slow\n  end\nend"
+    );
+    let path = save("test_killed", &source);
+    let mut command = start_tests(&path);
+    let id = command.0.id();
+    // Второй процесс заканчивается сам, остаётся тот, что выполняет первый тест.
+    if cores() > 1 {
+        wait_for("двух процессов", || {
+            (children(id).len() == 2).then_some(())
+        });
+    }
+    let process = wait_for("одного процесса", || match children(id)[..] {
+        [process] => Some(process),
+        _ => None,
+    });
+    // Пусть успеет напечатать.
+    thread::sleep(Duration::from_millis(1000));
+    kill("KILL", process);
+    let mut stdout = String::new();
+    let mut from = command.0.stdout.take().unwrap();
+    from.read_to_string(&mut stdout).unwrap();
+    assert_eq!(command.0.wait().unwrap().code(), Some(1));
+    let expected = "✗ первый\n  | a\n✓ второй\n\nУпали:\n\n1. первый (ФАЙЛ:7)\n\
+                    ФАЙЛ:7:6: процесс с тестом остановился\ntest \"первый\" do\n     ^^^^^^^^\n\n\
+                    Тестов: 2, упало: 1\n";
+    assert_eq!(stdout.replace(path.to_str().unwrap(), "ФАЙЛ"), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn processes_end_with_the_command() {
+    let path = save(
+        "test_stopped",
+        "test \"a\" do\n  loop { }\nend\ntest \"b\" do\n  loop { puts 1 }\nend",
+    );
+    // По одной: тесты живут 10 секунд, и последняя команда могла бы закончиться сама.
+    for signal in ["KILL", "INT", "TERM"] {
+        let mut command = start_tests(&path);
+        let id = command.0.id();
+        let need = cores().min(2);
+        let ids = wait_for("процессов", || {
+            let ids = children(id);
+            (ids.len() == need).then_some(ids)
+        });
+        kill(signal, id);
+        command.0.wait().unwrap();
+        check_gone(&ids);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_output_stops_the_tests() {
+    let source = format!(
+        "{SLOW}test \"a\" do\nend\ntest \"b\" do\n  slow\nend\ntest \"c\" do\n  loop {{ }}\nend"
+    );
+    let mut command = start_tests(&save("test_closed", &source));
+    let mut stdout = BufReader::new(command.0.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "✓ a\n");
+    drop(stdout);
+    let ids = children(command.0.id());
+    let mut stderr = String::new();
+    let mut from = command.0.stderr.take().unwrap();
+    from.read_to_string(&mut stderr).unwrap();
+    assert!(stderr.contains("не получилось записать вывод"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(command.0.wait().unwrap().code(), Some(1));
+    check_gone(&ids);
+}
+
+/// Все процессы работают с текстом, который команда прочитала в начале.
+#[test]
+fn file_changes_during_the_tests() {
+    let tests: String = (0..40)
+        .map(|n| format!("test \"{n}\" do\n  slow\n  puts {n}\nend\n"))
+        .collect();
+    let source = format!("{SLOW}test \"начало\" do\nend\n{tests}");
+    let path = save("test_changed", &source.replace("500_000", "50_000"));
+    let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("test")
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = Running(child);
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut text = String::new();
+    stdout.read_line(&mut text).unwrap();
+    fs::write(&path, "test \"другой\" do\n  assert false\nend").unwrap();
+    stdout.read_to_string(&mut text).unwrap();
+    let expected: String = (0..40).map(|n| format!("✓ {n}\n  | {n}\n")).collect();
+    let expected = format!("✓ начало\n{expected}\nТестов: 41, все прошли\n");
+    assert_eq!(text, expected);
+}
+
+/// Команда уже работает, а её файла больше нет. Файл с тестами это канал: пока в нём пусто,
+/// команда ждёт.
+#[cfg(unix)]
+#[test]
+fn process_that_cannot_be_started() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let program = folder.join("dzyga_removed");
+    let file = folder.join("test_pipe.dzg");
+    let _ = fs::remove_file(&file);
+    fs::copy(env!("CARGO_BIN_EXE_dzyga"), &program).unwrap();
+    let made = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(made.success());
+    let child = Command::new(&program)
+        .arg("test")
+        .arg(&file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = Running(child);
+    // Откроется, когда команда начнёт читать.
+    let (send, opened) = mpsc::channel();
+    let pipe = file.clone();
+    thread::spawn(move || send.send(fs::OpenOptions::new().write(true).open(pipe)));
+    let mut pipe = opened.recv_timeout(LIMIT).expect("файл не читают").unwrap();
+    fs::remove_file(&program).unwrap();
+    pipe.write_all(b"test \"a\" do\nend").unwrap();
+    drop(pipe);
+    let mut stderr = String::new();
+    let mut from = child.0.stderr.take().unwrap();
+    from.read_to_string(&mut stderr).unwrap();
+    assert!(
+        stderr.contains("не получилось запустить процесс с тестами"),
+        "{stderr}"
+    );
+    assert_eq!(child.0.wait().unwrap().code(), Some(1));
+    fs::remove_file(file).unwrap();
 }

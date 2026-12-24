@@ -13,13 +13,18 @@ fn program(source: &str) -> Program {
 
 fn launch<'a>(program: &Program, test: usize, source: &'a str) -> Outcome<'a> {
     let mut out = Vec::new();
+    let mut failures = Vec::new();
     let env = TestEnv {
         file: "a.dzg",
         source,
         out: &mut out,
         errors: &mut io::sink(),
+        failed: &mut |error| {
+            failures.push(error);
+            Ok(())
+        },
     };
-    let failures = run_test(program, test, env).unwrap();
+    run_test(program, test, env).unwrap();
     let failures = failures.into_iter();
     let failures = failures.map(|e| (&source[e.span.start..e.span.end], e.message));
     (String::from_utf8(out).unwrap(), failures.collect())
@@ -376,7 +381,7 @@ fn input_and_arguments_are_empty() {
     assert_eq!(failures[0].0, "gets!");
 }
 
-// `before` и `after`: пока их не записать, поэтому берём функции других тестов.
+// Части теста по отдельности: `before` и `after` это функции других тестов.
 
 /// Первый тест, у которого `before` и `after` это тесты с такими номерами.
 fn launch_around<'a>(source: &'a str, before: &[usize], after: &[usize]) -> Outcome<'a> {
@@ -411,6 +416,372 @@ fn parts_of_a_test() {
     let (out, failures) = launch_around(source, &[2, 1], &[1]);
     assert_eq!(out.lines().last(), Some("[0, 2]"));
     assert_eq!(failures, [stop]);
+}
+
+// Группы
+
+/// Код внутри `describe "группа" do`.
+fn group(code: &str) -> String {
+    format!("describe \"группа\" do\n{code}\nend")
+}
+
+const ACCOUNT: &str = "class Account\n  balance : Int = 0\n  def deposit(sum : Int)\n    \
+                       balance += sum\n  end\nend\n";
+
+fn full_names(source: &str) -> Vec<String> {
+    let program = program(source);
+    let tests = program.tests.iter();
+    tests.map(|test| program.full_name(test)).collect()
+}
+
+#[test]
+fn full_name_has_all_groups() {
+    let source = format!(
+        "{ACCOUNT}module Shop\n  class Cart\n  end\nend\nLIMIT = 1\n\
+         describe Account do\n  it \"первый\" do\n  end\n  context \"счёт пустой\" do\n    \
+         it \"не снимает\" do\n    end\n  end\n  it \"последний\" do\n  end\nend\n\
+         describe Shop::Cart do\n  describe LIMIT do\n    it \"a\" do\n    end\n  end\nend\n\
+         test \"b\" do\nend"
+    );
+    assert_eq!(
+        full_names(&source),
+        [
+            "Account первый",
+            "Account счёт пустой не снимает",
+            "Account последний",
+            "Shop::Cart LIMIT a",
+            "b"
+        ]
+    );
+}
+
+#[test]
+fn group_is_named_after_something_in_the_program() {
+    let module = "module Shop\nend\nenum Size\n  big\nend\nstruct Point\n  x : Int\nend\n\
+                  error Late\nend\n";
+    for name in ["Shop", "Size", "Point", "Late"] {
+        let source = format!("{module}describe {name} do\n  it \"a\" do\n  end\nend");
+        assert_eq!(full_names(&source), [format!("{name} a")]);
+    }
+    for (name, message) in [
+        ("Acount", "имени `Acount` в программе нет"),
+        ("Shop::Cart", "в модуле `Shop` нет имени `Cart`"),
+        ("Shp::Cart", "ни модуля, ни класса `Shp` нет"),
+        (
+            "Hash",
+            "`Hash` это не имя из программы, напиши название в кавычках: `\"Hash\"`",
+        ),
+    ] {
+        let source = format!("{module}describe {name} do\nend");
+        check_error(&source, name, message);
+        let source = format!("{module}{}", group(&format!("context {name} do\nend")));
+        check_error(&source, name, message);
+    }
+}
+
+#[test]
+fn file_is_visible_in_a_group() {
+    let source = format!(
+        "LIMIT = 5\ndef twice(n : Int) : Int\n  n * 2\nend\n{}",
+        group(
+            "let n = twice(LIMIT)\nbefore do\n  assert LIMIT == 5\nend\n\
+             it \"a\" do\n  assert twice(n) == LIMIT * 4\nend"
+        )
+    );
+    check_passed(&source, &[""]);
+    let message = "`x` не знаю: нет ни переменной, ни функции с таким именем";
+    for code in [
+        "it \"a\" do\n  puts x\nend",
+        "let a = x",
+        "before do\n  puts x\nend",
+        "after do\n  puts x\nend",
+    ] {
+        check_error(&format!("x = 5\n{}", group(code)), "x", message);
+    }
+}
+
+/// Объект группы скрытый: в текстах о нём ни слова.
+#[test]
+fn what_a_group_cannot_do() {
+    let place = |code: &str| {
+        [
+            group(&format!("it \"a\" do\n  {code}\nend\nlet balance = 1")),
+            group(&format!("before do\n  {code}\nend\nlet balance = 1")),
+            group(&format!("after do\n  {code}\nend\nlet balance = 1")),
+        ]
+    };
+    for source in place("return") {
+        let message = "`return` в тесте писать нельзя, это не функция";
+        check_error(&source, "return", message);
+    }
+    for source in place("LIMIT = 5") {
+        let message = "константу создаём прямо в файле, а не в тесте";
+        check_error(&source, "LIMIT", message);
+    }
+    let message = "`self` бывает только в методах класса";
+    let in_let = |code: &str| group(&format!("let balance = 1\nlet a = {code}"));
+    for code in ["puts self", "puts self.balance", "self.balance = 5"] {
+        for source in place(code) {
+            check_error(&source, "self", message);
+        }
+    }
+    for code in ["self", "->() { self }", "self.balance", "[self]"] {
+        check_error(&in_let(code), "self", message);
+    }
+    let message = "`super` бывает только в методах класса";
+    for source in place("super()").into_iter().chain([in_let("super()")]) {
+        check_error(&source, "super()", message);
+    }
+    for source in place("puts super") {
+        check_error(&source, "super", message);
+    }
+    let message = "`balance` это `let`, аргументов и блока у него нет";
+    for source in place("balance(5)") {
+        check_error(&source, "balance(5)", message);
+    }
+    let message = "`!` после `n` ничего не меняет: тип там не `T?`. Пиши `n`";
+    let source = group("let n : Int = 1\nit \"a\" do\n  puts n!\nend");
+    check_error(&source, "n!", message);
+}
+
+// `let`
+
+const LOAD: &str = "def load : Int\n  puts \"загрузка\"\n  5\nend\n";
+
+#[test]
+fn let_is_computed_once_and_only_when_read() {
+    let code = "let user = load()\nit \"a\" do\n  puts \"тест\"\n  assert user == user\nend\n\
+                it \"b\" do\nend";
+    let source = format!("{LOAD}{}", group(code));
+    check_passed(&source, &["тест\nзагрузка\n", ""]);
+}
+
+#[test]
+fn let_reads_another_let() {
+    let source = format!(
+        "{ACCOUNT}describe Account do\n  let acc = Account.new(balance: balance)\n  \
+         let balance = 100\n  it \"a\" do\n    assert acc.balance == 100\n  end\nend"
+    );
+    check_passed(&source, &[""]);
+}
+
+#[test]
+fn let_with_a_type() {
+    let code = "let speed : Float = 2\nlet status : Status = :late\nlet none : Int? = nil\n\
+                it \"a\" do\n  puts speed, status == :late, none ?? 7\nend";
+    let source = format!("enum Status\n  late\nend\n{}", group(code));
+    check_passed(&source, &["2.0\ntrue\n7\n"]);
+}
+
+#[test]
+fn let_in_blocks_lambdas_and_strings() {
+    let code = "let list = [1]\nlet n = 2\nlet add = ->(x : Int) { x + n }\n\
+                it \"a\" do\n  list << n\n  list[0] = 5\n  [1].each { |x| list << x + n }\n  \
+                f = ->() { list.size + n }\n  puts \"#{list} #{f.call} #{add.call(1)}\"\n  \
+                puts n - 1, list[0]\nend";
+    check_passed(&group(code), &["[5, 2, 3] 5 3\n1\n5\n"]);
+    // Структура меняется на месте, как переменная.
+    let code = "let point = Point.new(x: 1)\nit \"a\" do\n  point.x += 1\n  puts point.x\nend";
+    let source = format!("struct Point\n  x : Int\nend\n{}", group(code));
+    check_passed(&source, &["2\n"]);
+}
+
+#[test]
+fn let_with_a_bang() {
+    let code = "let a : Int? = nil\nlet b = \"x\".to_i\nit \"a\" do\n  puts a!\nend\n\
+                it \"b\" do\n  puts b!\nend";
+    let source = group(code);
+    let outcomes = launch_all(&source);
+    for (name, (_, failures)) in ["a", "b"].into_iter().zip(outcomes) {
+        let message = format!("panic: `{name}!` вместо значения получил `nil`");
+        assert_eq!(failures, [(&*format!("{name}!"), message)]);
+    }
+}
+
+#[test]
+fn let_that_reads_itself() {
+    let source = group("let a = b\nlet b = a\nit \"a\" do\n  puts a\nend");
+    let message = "panic: `let a` ещё считается, а его выражение снова читает `a`";
+    check_failed(&source, "", "a", message);
+}
+
+#[test]
+fn error_from_let_is_a_panic() {
+    let code = "let user = try find(9)\nit \"a\" do\n  puts user rescue nil\nend";
+    let source = format!("{FIND}{}", group(code));
+    check_failed(
+        &source,
+        "",
+        "raise NotFound.new(id: id)",
+        "panic: из `let user` вышла ошибка `NotFound: нет пользователя 9`. `rescue` вокруг \
+         чтения её не ловит, поймай её в самом выражении",
+    );
+    // `panic` и `exit` проходят как есть, а своё `rescue` работает.
+    let code = "let a = 1 / 0\nlet b = exit 3\nlet c = try find(9) rescue 7\n\
+                it \"a\" do\n  puts a\nend\nit \"b\" do\n  puts b\nend\nit \"c\" do\n  puts c\nend";
+    let source = format!("{FIND}{}", group(code));
+    let failed = |place, message: &str| (String::new(), vec![(place, message.to_string())]);
+    assert_eq!(
+        launch_all(&source),
+        [
+            failed("1 / 0", "panic: деление на ноль"),
+            failed("exit 3", "тест вызвал exit 3"),
+            ("7\n".into(), Vec::new()),
+        ]
+    );
+}
+
+#[test]
+fn changed_object_is_new_in_the_next_test() {
+    let source = format!(
+        "{ACCOUNT}describe Account do\n  let acc = Account.new(balance: 100)\n  \
+         it \"a\" do\n    acc.deposit(-80)\n    assert acc.balance == 20\n  end\n  \
+         it \"b\" do\n    assert acc.balance == 100\n  end\nend"
+    );
+    check_passed(&source, &["", ""]);
+}
+
+#[test]
+fn inner_let_replaces_the_outer_one() {
+    let source = format!(
+        "{ACCOUNT}describe Account do\n  let balance = 100\n  \
+         let acc = Account.new(balance: balance)\n  before do\n    puts \"до #{{balance}}\"\n  \
+         end\n  after do\n    puts \"после #{{balance}}\"\n  end\n  \
+         it \"a\" do\n    puts acc.balance\n  end\n  \
+         context \"b\" do\n    let balance = 0\n    it \"b\" do\n      puts acc.balance\n    end\n    \
+         context \"c\" do\n      let balance = 7\n      it \"c\" do\n        puts acc.balance\n      \
+         end\n    end\n  end\n  it \"d\" do\n    puts acc.balance\n  end\nend"
+    );
+    check_passed(
+        &source,
+        &[
+            "до 100\n100\nпосле 100\n",
+            "до 0\n0\nпосле 0\n",
+            "до 7\n7\nпосле 7\n",
+            "до 100\n100\nпосле 100\n",
+        ],
+    );
+}
+
+#[test]
+fn type_of_the_outer_let() {
+    let nested = |outer: &str, inner: &str| {
+        let test = "it \"a\" do\n  puts speed\nend";
+        group(&format!(
+            "let {outer}\ncontext \"b\" do\n  let {inner}\n  {test}\n  \
+             context \"c\" do\n    let speed = 3\n    {test}\n  end\nend"
+        ))
+    };
+    check_passed(
+        &nested("speed : Float = 1", "speed = 2"),
+        &["2.0\n", "3.0\n"],
+    );
+    let same = nested("speed : Float = 1", "speed : Float = 2");
+    check_passed(&same, &["2.0\n", "3.0\n"]);
+    check_passed(
+        &nested("speed = 1", "speed : Float = 2"),
+        &["2.0\n", "3.0\n"],
+    );
+
+    let source = nested("speed : Float = 1", "speed : Int = 2");
+    let errors = lower_tests(&parse(&source).unwrap()).program.unwrap_err();
+    let [error] = &errors[..] else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(error.span.start, source.find("speed : Int").unwrap());
+    assert_eq!(
+        error.message,
+        "у внешнего `let speed` другой тип, напиши такой же: `let speed : Float`"
+    );
+}
+
+// `before` и `after`
+
+#[test]
+fn order_of_before_and_after() {
+    let print = |word: &str, text: &str| format!("{word} do\n  puts \"{text}\"\nend\n");
+    let inner = [
+        print("before", "b3"),
+        print("after", "a3"),
+        "it \"a\" do\n  puts \"тест\"\nend".into(),
+    ];
+    let outer = [
+        print("before", "b1"),
+        print("after", "a1"),
+        format!("context \"b\" do\n{}\nend\n", inner.concat()),
+        // Действуют и те, что ниже теста.
+        print("before", "b2"),
+        print("after", "a2"),
+    ];
+    let source = group(&outer.concat());
+    check_passed(&source, &["b1\nb2\nb3\nтест\na3\na2\na1\n"]);
+}
+
+#[test]
+fn before_shares_let_with_the_test() {
+    let source = format!(
+        "{ACCOUNT}describe Account do\n  let acc = Account.new(balance: 100)\n  before do\n    \
+         sum = 50\n    acc.deposit(sum)\n  end\n  it \"a\" do\n    assert acc.balance == 150\n    \
+         acc.deposit(1)\n  end\n  after do\n    puts acc.balance\n  end\nend"
+    );
+    check_passed(&source, &["151\n"]);
+    let source = group("before do\n  sum = 50\nend\nit \"a\" do\n  puts sum\nend");
+    let message = "`sum` не знаю: нет ни переменной, ни функции с таким именем";
+    check_error(&source, "sum", message);
+}
+
+#[test]
+fn failure_in_before() {
+    let code = "before do\n  1 / 0\nend\nbefore do\n  puts \"второй\"\nend\n\
+                after do\n  puts \"убрали\"\nend\nit \"a\" do\n  puts \"тест\"\nend";
+    let message = "panic: деление на ноль";
+    check_failed(&group(code), "убрали\n", "1 / 0", message);
+}
+
+#[test]
+fn failures_in_the_test_and_after() {
+    let code = "after do\n  panic \"последний\"\nend\nafter do\n  puts \"цел\"\nend\n\
+                after do\n  panic \"стоп\"\nend\nit \"a\" do\n  assert false\nend";
+    let source = group(code);
+    let (out, failures) = launch_all(&source).swap_remove(0);
+    assert_eq!(out, "цел\n");
+    assert_eq!(
+        failures,
+        [
+            ("false", "assert не прошёл\n  получилось: false".to_string()),
+            ("panic \"стоп\"", "panic: стоп".to_string()),
+            ("panic \"последний\"", "panic: последний".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn broken_constant_skips_before_and_after() {
+    let code = "before do\n  puts 1\nend\nafter do\n  puts 2\nend\nit \"a\" do\n  puts 3\nend";
+    let source = format!("LIMIT = 1 / 0\n{}", group(code));
+    check_failed(&source, "", "1 / 0", "panic: деление на ноль");
+}
+
+/// Функции групп стоят вперемешку с остальными, и номера у всех верные.
+#[test]
+fn groups_between_other_code() {
+    let source = format!(
+        "{}\ndef one(n : Int = 1) : Int\n  n\nend\n{ACCOUNT}{}\nputs [1].map {{ |n| n + one }}\n\
+         test \"c\" do\n  puts one\nend",
+        group("let a = [one].map { |n| n + 1 }\nit \"a\" do\n  puts a\nend"),
+        group("it \"b\" do\n  puts Account.new.balance\nend"),
+    );
+    check_passed(&source, &["[2]\n", "0\n", "1\n"]);
+    assert_eq!(run_file(&source), "[2]\n");
+}
+
+/// Самая глубокая вложенность, которую пропускает парсер.
+#[test]
+fn deep_groups() {
+    let depth = 100;
+    let open = "describe \"a\" do\nlet n = 1\nbefore do\n  puts n\nend\n".repeat(depth);
+    let source = format!("{open}it \"b\" do\nend\n{}", "end\n".repeat(depth));
+    check_passed(&source, &[&*"1\n".repeat(depth)]);
 }
 
 // Готовые примеры

@@ -1,5 +1,5 @@
 //! Поля `lazy`. Чтение пустого поля ставит в стек вызов его выражения, а когда значение записано,
-//! выполняется ещё раз.
+//! выполняется ещё раз. Так же работает `let` в группе тестов.
 
 use std::rc::Rc;
 
@@ -23,6 +23,14 @@ impl Lazy {
     /// Текст `panic` об ошибке, которая вышла из выражения.
     pub fn escaped(&self, program: &Program, error: &Raised) -> String {
         let class = &program.classes[self.object.class];
+        if class.group {
+            return format!(
+                "panic: из `let {}` вышла ошибка `{}`. `rescue` вокруг чтения её не ловит, поймай \
+                 её в самом выражении",
+                class.fields[self.field].name,
+                error.title(program)
+            );
+        }
         format!(
             "panic: из `lazy` поля `{}` {} вышла ошибка `{}`. Поймай её в самом выражении или \
              сделай поле методом",
@@ -47,7 +55,13 @@ pub fn start(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<F
         return Err(object.no_value(field, program));
     };
     if !object.start(field) {
-        let (name, class) = (&class.fields[field].name, class.title());
+        let name = &class.fields[field].name;
+        if class.group {
+            return Err(format!(
+                "`let {name}` ещё считается, а его выражение снова читает `{name}`"
+            ));
+        }
+        let class = class.title();
         return Err(format!(
             "поле `{name}` {class} ещё считается, а его выражение снова читает это же поле"
         ));

@@ -1,6 +1,7 @@
 //! Запуск одного теста.
 
 use std::io::{self, Write};
+use std::rc::Rc;
 
 use dzyga_ir::{FuncId, Program};
 use dzyga_syntax::Error;
@@ -8,6 +9,7 @@ use dzyga_syntax::Error;
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
+use crate::value::{Object, Value};
 
 /// Куда пишет тест. Ввод и `ARGS` у него всегда пустые.
 pub struct TestEnv<'a> {
@@ -17,11 +19,13 @@ pub struct TestEnv<'a> {
     pub out: &'a mut dyn Write,
     /// Поток ошибок для `dbg`.
     pub errors: &'a mut dyn Write,
+    /// Получает каждую поломку сразу: после неё `after` может и не закончиться.
+    pub failed: &'a mut dyn FnMut(Error) -> io::Result<()>,
 }
 
-/// Выполняет тест с этим номером из программы, которую дал `lower_tests`. Отдаёт всё, что
-/// сломалось, по порядку: пусто, если тест прошёл. Каждый вызов начинает с нуля.
-pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<Vec<Error>> {
+/// Выполняет тест с этим номером из программы, которую дал `lower_tests`. Он прошёл, если
+/// поломок не было. Каждый вызов начинает с нуля. `Err`, если не получилось записать вывод.
+pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> {
     let test = &program.tests[test];
     let nothing = &mut io::empty();
     let mut input = Input::new(nothing);
@@ -32,30 +36,36 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<Vec<
         source: env.source,
     };
     let mut constants = no_constants(program, Vec::new());
-    let mut failures = Vec::new();
+    // Объект группы: значения `let` у всех частей теста общие.
+    let object = test.groups.last();
+    let object = object.map(|group| Value::Object(Rc::new(Object::new(program, *group))));
+    let around = Vec::from_iter(object);
     // Поломка заканчивает только свою часть теста. Константы у всех частей одни.
-    let mut passes = |func: FuncId| -> io::Result<bool> {
-        let result = execute(program, func, &mut constants, &mut input, &mut output);
-        let failure = result.err().map(failure).transpose()?;
-        let passed = failure.is_none();
-        failures.extend(failure);
-        Ok(passed)
+    let mut passes = |func: FuncId, args: &[Value]| -> io::Result<bool> {
+        let args = args.to_vec();
+        let result = execute(program, func, args, &mut constants, &mut input, &mut output);
+        match result {
+            Ok(()) => Ok(true),
+            Err(stop) => {
+                (env.failed)(failure(stop)?)?;
+                Ok(false)
+            }
+        }
     };
 
-    if passes(Program::MAIN)? {
+    if passes(Program::MAIN, &[])? {
         let mut ready = true;
         for before in &test.before {
-            ready = ready && passes(*before)?;
+            ready = ready && passes(*before, &around)?;
         }
         if ready {
-            passes(test.func)?;
+            passes(test.func, &around)?;
         }
         for after in &test.after {
-            passes(*after)?;
+            passes(*after, &around)?;
         }
     }
-    output.out.flush()?;
-    Ok(failures)
+    output.out.flush()
 }
 
 /// Что показать о тесте, который остановился раньше конца.
