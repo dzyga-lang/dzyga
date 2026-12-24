@@ -666,6 +666,22 @@ fn failed_assert_stops_the_program() {
 }
 
 #[test]
+fn failed_assert_raises_stops_the_program() {
+    let source = "error A\nend\nputs \"a\"\nassert_raises(A) do\n  1\nend\nputs \"b\"";
+    let (code, stdout, stderr) = run_source("failed_assert_raises", source);
+    assert_eq!((code, stdout.as_str()), (Some(1), "a\n"));
+    assert!(
+        stderr
+            .contains(":4:1: assert_raises не прошёл\n  ждали:    A\n  получили: ошибки не было\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with("\nassert_raises(A) do\n^^^^^^^^^^^^^^^^^^^\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn exit_in_to_s_does_not_hide_a_failed_assert() {
     let source = "class A\n  def to_s : String\n    exit 0\n  end\nend\nassert A.new == A.new";
     let (code, _, stderr) = run_source("assert_and_exit", source);

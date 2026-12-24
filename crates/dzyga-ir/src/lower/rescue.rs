@@ -10,7 +10,7 @@ use super::{Builder, Hint, path, split_bang};
 use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, VarId};
 
 /// Что ловит `rescue`.
-enum Caught {
+pub enum Caught {
     Any,
     Only(ClassId),
 }
@@ -54,7 +54,7 @@ impl Builder<'_> {
     }
 
     /// Идём дальше, если ошибка подходит хотя бы одному типу, иначе к следующему `rescue`.
-    fn check_error(&mut self, value: VarId, caught: &[Caught], span: Span, next: BlockId) {
+    pub fn check_error(&mut self, value: VarId, caught: &[Caught], span: Span, next: BlockId) {
         let classes = caught.iter().map(|caught| match caught {
             Caught::Any => None,
             Caught::Only(class) => Some(*class),
@@ -225,7 +225,7 @@ impl Builder<'_> {
 
     /// Код, ошибки которого ловим. Без ошибки он переходит в `after`. Дальше собираем
     /// обработчик, результат это переменная с пойманной ошибкой.
-    fn rescued(&mut self, after: BlockId, code: impl FnOnce(&mut Self)) -> VarId {
+    pub fn rescued(&mut self, after: BlockId, code: impl FnOnce(&mut Self)) -> VarId {
         let error = self.var(None);
         let handler = self.block();
         let outer = self.f.region;
@@ -292,7 +292,7 @@ impl Builder<'_> {
     }
 
     /// Имя после `rescue`. О неверном говорит сам.
-    fn caught(&mut self, path: &TypePath) -> Option<Caught> {
+    pub fn caught(&mut self, path: &TypePath) -> Option<Caught> {
         if path.path == ["Error"] {
             return Some(Caught::Any);
         }

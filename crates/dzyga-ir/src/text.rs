@@ -258,6 +258,10 @@ impl Program {
                     compared: Some((_, left, right)),
                 } => write!(f, "assert {}: {}, {}", var(value), var(left), var(right)),
                 InstrKind::Assert { value, .. } => write!(f, "assert {}", var(value)),
+                InstrKind::NoError { expected, raised } => {
+                    let raised = raised.as_ref().map_or("nothing".into(), var);
+                    write!(f, "no error {expected}: {raised}")
+                }
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
                 InstrKind::Dbg { text, .. } => write!(f, "dbg({})", var(text)),

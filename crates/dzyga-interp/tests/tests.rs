@@ -812,3 +812,27 @@ fn examples_in_test_mode() {
     }
     assert!(checked > 15, "{checked}");
 }
+
+// `assert_raises`
+
+#[test]
+fn assert_raises_in_tests() {
+    let source = "error A\nend\ntest \"нет\" do\n  assert_raises(A) { 1 }\n  puts 1\nend\n\
+                  test \"есть\" do\n  e = assert_raises(A) { raise A }\n  puts e.message\nend";
+    let message = "assert_raises не прошёл\n  ждали:    A\n  получили: ошибки не было";
+    let failed = vec![("assert_raises(A) { 1 }", message.to_string())];
+    let expected = [(String::new(), failed), ("A\n".to_string(), Vec::new())];
+    assert_eq!(launch_all(source), expected);
+}
+
+#[test]
+fn assert_raises_in_a_group() {
+    let source = "error Empty\nend\nclass Account\n  balance : Int\n  \
+                  def withdraw(sum : Int) : Int raises Empty\n    \
+                  raise Empty if sum > balance\n    balance -= sum\n    balance\n  end\nend\n\
+                  describe Account do\n  let balance = 0\n  \
+                  let acc = Account.new(balance: balance)\n  \
+                  it \"не снимает\" do\n    assert_raises(Empty) { try acc.withdraw(10) }\n    \
+                  assert acc.balance == 0\n  end\nend";
+    check_passed(source, &[""]);
+}

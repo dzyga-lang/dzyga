@@ -678,3 +678,133 @@ fn block_that_is_not_accepted_does_not_need_try() {
         "`find` блок не принимает",
     );
 }
+
+// `assert_raises`
+
+#[test]
+fn wrong_assert_raises() {
+    let no_type = "после `assert_raises` нужно имя ошибки: `assert_raises(NotFound) { ... }`. \
+                   Для любой ошибки пиши `assert_raises(Error)`";
+    let no_block = "`assert_raises` нужен блок: `{ ... }` или `do ... end` после вызова";
+    let not_a_name = "в скобках `assert_raises` нужно имя ошибки: `assert_raises(NotFound)`";
+    let no_params = "у блока `assert_raises` нет параметров, ошибку он возвращает: \
+                     `e = assert_raises(...) { ... }`";
+    let no_value = "напиши здесь сам блок: `assert_raises(...) { ... }`";
+    for (call, place, message) in [
+        ("assert_raises { 1 }", "assert_raises { 1 }", no_type),
+        ("assert_raises() { 1 }", "assert_raises() { 1 }", no_type),
+        ("assert_raises", "assert_raises", no_type),
+        (
+            "assert_raises(NotFound)",
+            "assert_raises(NotFound)",
+            no_block,
+        ),
+        (
+            "assert_raises(User) { 1 }",
+            "User",
+            "`User` это класс, а здесь нужно имя ошибки",
+        ),
+        (
+            "assert_raises(String) { 1 }",
+            "String",
+            "`String` это встроенный тип, а здесь нужно имя ошибки",
+        ),
+        (
+            "assert_raises(NotFuond) { 1 }",
+            "NotFuond",
+            "ошибки `NotFuond` нет",
+        ),
+        (
+            "assert_raises(NotFound.new(id: 8)) { 1 }",
+            "NotFound.new(id: 8)",
+            not_a_name,
+        ),
+        ("assert_raises(\"текст\") { 1 }", "\"текст\"", not_a_name),
+        (
+            "assert_raises(type: NotFound) { 1 }",
+            "NotFound",
+            not_a_name,
+        ),
+        (
+            "assert_raises(NotFound) { |e| e.id }",
+            "{ |e| e.id }",
+            no_params,
+        ),
+        ("assert_raises(NotFound, &check)", "&check", no_value),
+        ("assert_raises(NotFound, &:id)", "&:id", no_value),
+        (
+            "assert_raises!(NotFound) { 1 }",
+            "assert_raises!(NotFound) { 1 }",
+            "`!` после `assert_raises` ничего не меняет: тип там не `T?`. Пиши `assert_raises`",
+        ),
+    ] {
+        let source = format!("{NOT_FOUND}class User\nend\ncheck = ->() {{ 1 }}\n{call}");
+        check_error(&source, place, message);
+    }
+    let source = format!("{NOT_FOUND}types = [1]\nassert_raises(*types) {{ 1 }}");
+    let errors = errors(&source);
+    assert_eq!((errors.len(), errors[0].2.as_str()), (1, not_a_name));
+}
+
+#[test]
+fn variable_from_the_assert_raises_block() {
+    let source = format!("{NOT_FOUND}assert_raises(NotFound) {{ left = 1 }}\nputs left");
+    let error = match parse(&source) {
+        Err(errors) => errors[0].clone(),
+        Ok(tree) => lower(&tree).program.unwrap_err()[0].clone(),
+    };
+    assert_eq!(error.span.start, source.len() - "left".len());
+}
+
+#[test]
+fn leaving_the_assert_raises_block() {
+    let message = |word: &str| {
+        format!("`{word}` в блоке `assert_raises` нельзя: он вышел бы раньше самой проверки")
+    };
+    for (code, place) in [
+        ("break", "break"),
+        ("break 5", "break 5"),
+        ("return", "return"),
+        ("[1].each { |n| return }", "return"),
+        ("while true\n    return\n  end", "return"),
+        ("begin\n    1\n  finally\n    return\n  end", "return"),
+    ] {
+        let word = place.split(' ').next().unwrap();
+        let source =
+            format!("{NOT_FOUND}def f\n  assert_raises(NotFound) do\n  {code}\n  end\nend");
+        check_error(&source, place, &message(word));
+    }
+    for around in ["while true", "for n in [1]", "[1].each do |n|", "loop do"] {
+        let source = format!("{NOT_FOUND}{around}\n  assert_raises(NotFound) {{ break }}\nend");
+        check_error(&source, "break", &message("break"));
+    }
+    // Вне функции о `return` говорим как обычно.
+    let source = format!("{NOT_FOUND}assert_raises(NotFound) {{ return }}");
+    check_error(&source, "return", "`return` вне функции и лямбды");
+}
+
+#[test]
+fn try_in_the_assert_raises_block() {
+    for before in ["", "try "] {
+        let source = format!(
+            "{NOT_FOUND}def f(&block : () -> nil)\n  {before}assert_raises(NotFound) \
+             {{ block.call }}\nend"
+        );
+        let message = "перед `block.call` нужен `try`: `try block.call(...)`";
+        check_error(&source, "block.call", message);
+    }
+    let source = format!(
+        "{NOT_FOUND}assert_raises(NotFound) {{ [1].each {{ |n| raise NotFound.new(id: n) }} }}"
+    );
+    let message = "ошибка из блока прервёт и `each`, перед вызовом нужен `try`";
+    assert_eq!(errors(&source)[0].2.split(": ").next(), Some(message));
+}
+
+#[test]
+fn own_assert_raises_anywhere() {
+    let source = format!(
+        "{NOT_FOUND}class A\n  def assert_raises : Int\n    5\n  end\nend\n\
+         assert_raises(5)"
+    );
+    check_error(&source, "assert_raises(5)", "функции `assert_raises` нет");
+}

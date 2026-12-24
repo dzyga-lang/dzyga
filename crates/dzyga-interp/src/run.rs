@@ -7,7 +7,7 @@ use dzyga_ir::{
 };
 use dzyga_syntax::{Error, Span};
 
-use crate::assert::Failed;
+use crate::assert::{Failed, no_error};
 use crate::branches;
 use crate::equal;
 use crate::hash;
@@ -629,6 +629,13 @@ pub fn execute(
                 let failed = Failed::new(instr.span, op, frame.all(&values));
                 // Место для него есть всегда: иначе вместо `assert` сказали бы о рекурсии.
                 frames.push(Frame::steps(Steps::Assert(failed)));
+                continue;
+            }
+            InstrKind::NoError { expected, raised } => {
+                let raised = raised.map(|error| &vars[error]);
+                let message = no_error(program, output.source, expected, raised);
+                let span = instr.span;
+                leave(program, &mut frames, Exit::Panic(Error { span, message }))?;
                 continue;
             }
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),

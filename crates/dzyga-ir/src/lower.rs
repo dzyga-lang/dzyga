@@ -1,6 +1,7 @@
 //! Перевод дерева в IR. Здесь же проверяем имена и аргументы.
 
 mod assert;
+mod assert_raises;
 mod branches;
 mod classes;
 mod dbg;
@@ -578,9 +579,12 @@ enum LocalKind {
     },
 }
 
+/// Куда ведут `break` и `next`.
 struct Loop {
     after: BlockId,
     next: BlockId,
+    /// Это не цикл, а блок `assert_raises`: выйти из него раньше проверки нельзя.
+    asserts: bool,
 }
 
 /// Чей код собираем. Из него выходит `return`, в том числе из блоков языка.
@@ -925,6 +929,9 @@ impl<'a> Builder<'a> {
             ExprKind::Return(value) => self.return_value(value.as_deref(), expr.span),
             // Без цикла вокруг они относятся к блоку языка, остальное не пропускает парсер.
             ExprKind::Break(value) => {
+                if self.f.loops.last().is_some_and(|around| around.asserts) {
+                    self.no_leaving_check("break", expr.span);
+                }
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.after),
                     None => {
@@ -935,6 +942,10 @@ impl<'a> Builder<'a> {
                 self.end(end);
             }
             ExprKind::Next(value) => {
+                // У `next` цикла значения не бывает, а здесь оно ни на что не влияет.
+                if let (Some(_), Some(value)) = (self.f.loops.last(), value) {
+                    self.value(value);
+                }
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.next),
                     None => {
@@ -1096,7 +1107,11 @@ impl<'a> Builder<'a> {
         let condition = self.value(condition);
         self.branch(condition, pass, after);
         self.f.current = pass;
-        self.f.loops.push(Loop { after, next: check });
+        self.f.loops.push(Loop {
+            after,
+            next: check,
+            asserts: false,
+        });
         self.body(body);
         self.f.loops.pop();
         self.end(End::Jump(check));
@@ -1171,7 +1186,11 @@ impl<'a> Builder<'a> {
         }
 
         self.f.current = pass;
-        self.f.loops.push(Loop { after, next: step });
+        self.f.loops.push(Loop {
+            after,
+            next: step,
+            asserts: false,
+        });
         self.scoped(|b| {
             let item = |part| match array {
                 Some(items) => InstrKind::Item {
@@ -1254,6 +1273,8 @@ impl<'a> Builder<'a> {
         };
         if let Some(message) = problem {
             self.cx.error(span, message);
+        } else if self.leaves_check() {
+            self.no_leaving_check("return", span);
         }
         let result = self.optional(value, &hint, span);
         let end = if self.outer.is_empty() {
@@ -1920,7 +1941,8 @@ impl<'a> Builder<'a> {
         }
         let known = self.class_rule(name).is_some()
             || self.cx.function(self.scope, name).is_some()
-            || BUILTINS.contains(&name);
+            || BUILTINS.contains(&name)
+            || self.is_assert_raises(name);
         if known {
             return self.call(written, &[], None, span);
         }
@@ -1976,6 +1998,9 @@ impl<'a> Builder<'a> {
         if let Some(signature) = self.cx.function(self.scope, name) {
             let value = self.call_function(written, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);
+        }
+        if self.is_assert_raises(name) {
+            return self.assert_raises(bang, args, block, span);
         }
         if bang
             && BUILTINS.contains(&name)
