@@ -1883,6 +1883,7 @@ impl Parser<'_> {
             self.pos += 1;
             name.push('=');
         }
+        let name_span = self.span_from(name_span.start);
         let outer = std::mem::take(&mut self.locals);
         let outer_gone = std::mem::take(&mut self.gone);
         self.in_def = true;
@@ -1935,6 +1936,7 @@ impl Parser<'_> {
         let on_class = std::mem::take(&mut self.on_class);
         let def = Def {
             name,
+            name_span,
             params,
             result,
             raises,

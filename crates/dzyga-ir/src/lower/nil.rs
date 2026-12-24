@@ -221,12 +221,12 @@ impl Builder<'_> {
 
     /// The code of the call itself, without its arguments. If the call has `!`, an error from it
     /// becomes a `panic`.
-    pub fn guarded<T>(&mut self, bang: bool, code: impl FnOnce(&mut Self) -> T) -> T {
+    pub fn guarded<T>(&mut self, bang: bool, span: Span, code: impl FnOnce(&mut Self) -> T) -> T {
         if !bang {
             return code(self);
         }
         let outer = self.f.region;
-        self.f.region = Some(self.region(RegionKind::Bang));
+        self.f.region = Some(self.region(RegionKind::Bang, span));
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;

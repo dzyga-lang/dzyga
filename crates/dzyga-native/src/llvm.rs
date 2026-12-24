@@ -7,13 +7,13 @@ mod arrays;
 mod structs;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
 use dzyga_ir::{
-    BinaryOp, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, UnaryOp,
-    VarId, Written,
+    BinaryOp, BlockId, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty,
+    UnaryOp, VarId, Written,
 };
 use dzyga_runtime::no_constant;
 use dzyga_syntax::{Error, Sources, Span};
@@ -333,7 +333,12 @@ impl<'a, 'm> Code<'a, 'm> {
         let params = self.params();
         self.array_rooms();
         let start = std::mem::take(&mut self.text);
-        for (id, block) in self.function.blocks.iter().enumerate() {
+        // Only the blocks the program can get to. In the others a variable can be read before it
+        // gets a value, so its copies have no type: `x = panic("a")`, `x = ready ? x : 5`.
+        let mut queue = BTreeSet::from([0]);
+        let mut seen = queue.clone();
+        while let Some(id) = queue.pop_first() {
+            let block = &self.function.blocks[id];
             writeln!(self.text, "b{id}:").unwrap();
             self.known.clear();
             let leaves = block.instrs.iter().any(|instr| self.instr(instr));
@@ -342,6 +347,8 @@ impl<'a, 'm> Code<'a, 'm> {
                 self.line("unreachable");
             } else {
                 self.end(&block.end);
+                let next = self.next(&block.end).into_iter();
+                queue.extend(next.filter(|id| seen.insert(*id)));
             }
         }
         self.array_end();
@@ -751,6 +758,17 @@ impl<'a, 'm> Code<'a, 'm> {
         } else if is_stored(ty) {
             let value = self.load(from);
             self.store(target, self.ty(target), &value);
+        }
+    }
+
+    /// Where the program can go from here.
+    fn next(&self, end: &End) -> Vec<BlockId> {
+        match end {
+            End::Jump(to) => vec![*to],
+            End::Branch { condition, yes, no } if self.ty(*condition) != Ty::Never => {
+                vec![*yes, *no]
+            }
+            _ => Vec::new(),
         }
     }
 

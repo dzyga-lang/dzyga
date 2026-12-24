@@ -37,7 +37,6 @@ fn compiled_programs_with_changes_do_the_same() {
 
 /// Found by the long run: `dzyga-fuzz tweak --seed 1000081 --count 1`.
 #[test]
-#[ignore = "`clang` does not take our code: a copy of `x` stays without a type"]
 fn variable_that_gets_a_value_after_a_panic() {
     let checker = Checker {
         dzyga: env!("CARGO_BIN_EXE_dzyga").into(),

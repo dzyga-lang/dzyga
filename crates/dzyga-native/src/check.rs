@@ -94,6 +94,9 @@ pub fn unsupported(span: Span, what: &str) -> Error {
 }
 
 fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error>) {
+    let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let new = instrs.filter(|instr| matches!(instr.kind, InstrKind::New(_)));
+    let new: HashSet<VarId> = new.map(|instr| instr.target).collect();
     for block in &function.blocks {
         for instr in &block.instrs {
             let target = &function.vars[instr.target];
@@ -103,23 +106,16 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
                 {
                     Some("`nil`".to_string())
                 }
+                // `new` gives the fields their values, and `New` has already told about it.
+                InstrKind::SetField { object, .. } if new.contains(object) => None,
                 kind => problem(program, function, kind),
             };
             errors.extend(what.map(|what| unsupported(instr.span, &what)));
         }
     }
-    if function.regions.is_empty() {
-        return;
-    }
-    // A region can be empty: `begin` without code. Every function has at least one instruction.
-    let inside = function
-        .blocks
-        .iter()
-        .filter(|block| block.region.is_some());
-    let instr = inside
-        .chain(&function.blocks)
-        .find_map(|block| block.instrs.first());
-    errors.extend(instr.map(|instr| unsupported(instr.span, "handling errors here")));
+    // One error for a function is enough.
+    let region = function.regions.first();
+    errors.extend(region.map(|region| unsupported(region.span, "handling errors here")));
 }
 
 /// Structs of this function: types of their fields and their size.

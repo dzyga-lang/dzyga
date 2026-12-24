@@ -520,6 +520,7 @@ pub struct Method {
 pub struct Def {
     /// For a setter together with `=`: `email=`. For an operator it is the operator: `+`, `[]=`.
     pub name: String,
+    pub name_span: Span,
     pub params: Vec<Param>,
     pub result: Option<Type>,
     pub raises: Vec<Type>,

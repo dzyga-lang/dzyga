@@ -456,6 +456,8 @@ pub struct Region {
     /// The region around. The code of the catching part itself already lies in it.
     pub outer: Option<RegionId>,
     pub kind: RegionKind,
+    /// The whole `begin`, `value rescue fallback` or call with `!`. The region can have no code.
+    pub span: Span,
     /// How many iterations of this call were started before the region. The rest are ended on the
     /// jump.
     pub walks: usize,
