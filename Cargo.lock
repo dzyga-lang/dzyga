@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "dzyga"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "dzyga-interp",
  "dzyga-ir",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "dzyga-interp"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "dzyga-ir",
  "dzyga-syntax",
@@ -21,11 +21,11 @@ dependencies = [
 
 [[package]]
 name = "dzyga-ir"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "dzyga-syntax",
 ]
 
 [[package]]
 name = "dzyga-syntax"
-version = "0.0.1"
+version = "0.1.0"

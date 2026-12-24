@@ -4,6 +4,20 @@
 
 Компилятор написан на Rust. Проект в самом начале: команда `dzyga` запускает через интерпретатор программы и проекты с классами, модулями, коллекциями, ошибками и тестами. Проверки типов до запуска, пакетов, акторов и машинного кода ещё нет.
 
+## Установка
+
+```bash
+brew install dzyga-lang/tap/dzyga
+```
+
+или через [mise](https://mise.jdx.dev):
+
+```bash
+mise use -g github:dzyga-lang/dzyga
+```
+
+Готовые сборки есть для macOS и Linux, на ARM и x86-64.
+
 ## Сборка
 
 Нужен Rust 1.96 или новее.
@@ -70,3 +84,12 @@ dzyga 2> twice(4)
 - `crates/dzyga-ir`: промежуточный код (IR), проверка имён и аргументов
 - `crates/dzyga-interp`: интерпретатор, выполняет IR
 - `examples`: программы на Dzyga с ожидаемым выводом
+- `release`: упаковка архивов и формула Homebrew
+
+## Новая версия
+
+Поднять `version` в `Cargo.toml`, выполнить `cargo check`, чтобы обновился `Cargo.lock`, и отправить тег `v` с тем же номером. Остальное делает `.github/workflows/release.yml`.
+
+## Лицензия
+
+[MIT](LICENSE-MIT) или [Apache 2.0](LICENSE-APACHE) на выбор.
