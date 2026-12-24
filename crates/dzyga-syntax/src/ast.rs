@@ -68,13 +68,15 @@ pub enum ExprKind {
         right: Box<Expr>,
     },
     Range {
-        start: Box<Expr>,
+        /// `None` у `..5`. Хотя бы одна граница есть всегда.
+        start: Option<Box<Expr>>,
         /// `None` у открытого диапазона: `1..`
         end: Option<Box<Expr>>,
         exclusive: bool,
     },
     Try(Box<Expr>),
-    /// `*items` в вызове. Стоит только прямо в `Arg.value`, имени у такого аргумента нет.
+    /// `*items` в вызове, `[ ]` и `Set[ ]`. Стоит только прямо в `Arg.value`, где у аргумента нет
+    /// имени, и прямо в элементе.
     Splat(Box<Expr>),
     /// `condition ? yes : no`
     Ternary {
@@ -96,7 +98,7 @@ pub enum ExprKind {
         op: Op,
         value: Box<Expr>,
     },
-    /// `a, (b, _) = value`. Мест два или больше, имена не повторяются.
+    /// `a, (b, _) = value`. Мест два или больше, имена не повторяются, `Rest` не больше одного.
     Unpack {
         slots: Vec<Slot>,
         value: Box<Expr>,
@@ -314,14 +316,20 @@ pub enum SlotKind {
     Name(String),
     /// `(a, b)` разбирает кортеж. Мест внутри два или больше.
     Group(Vec<Slot>),
+    /// `*rest` или `*_` слева от `=`: всё, что не забрали другие места. У `*_` имени нет.
+    Rest(Option<String>),
 }
 
 impl Slot {
     /// Все имена слева направо, вместе с теми, что в скобках. `_` сюда не входит.
     pub fn names(&self) -> Vec<(&str, Span)> {
         match &self.kind {
-            SlotKind::Skip => Vec::new(),
+            SlotKind::Skip | SlotKind::Rest(None) => Vec::new(),
             SlotKind::Name(name) => vec![(name, self.span)],
+            SlotKind::Rest(Some(name)) => {
+                let start = self.span.end - name.len();
+                vec![(name, Span { start, ..self.span })]
+            }
             SlotKind::Group(slots) => slots.iter().flat_map(Self::names).collect(),
         }
     }
@@ -368,7 +376,8 @@ pub enum PatternKind {
     Either(Vec<Pattern>),
     /// `3..9`. Границы это целые числа, в том числе с минусом.
     Range {
-        start: Box<Expr>,
+        /// `None` у `..5`. Хотя бы одна граница есть всегда.
+        start: Option<Box<Expr>>,
         /// `None` у `10..`
         end: Option<Box<Expr>>,
         exclusive: bool,

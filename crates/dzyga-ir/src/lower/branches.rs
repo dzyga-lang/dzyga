@@ -119,7 +119,7 @@ impl Builder<'_> {
                 exclusive,
             } => {
                 let range = InstrKind::Range {
-                    start: self.value(start),
+                    start: start.as_ref().map(|start| self.value(start)),
                     end: end.as_ref().map(|end| self.value(end)),
                     exclusive: *exclusive,
                 };

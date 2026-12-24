@@ -130,8 +130,8 @@ impl Program {
                     exclusive,
                 } => {
                     let dots = if *exclusive { "..." } else { ".." };
-                    let end = end.as_ref().map_or(String::new(), var);
-                    write!(f, "range {}{dots}{end}", var(start))
+                    let bound = |id: &Option<_>| id.as_ref().map_or(String::new(), var);
+                    write!(f, "range {}{dots}{}", bound(start), bound(end))
                 }
                 InstrKind::Array(items) => write!(f, "[{}]", list(function, items)),
                 InstrKind::NewHash(pairs) => {
@@ -140,11 +140,28 @@ impl Program {
                     write!(f, "{{{}}}", pairs.join(", "))
                 }
                 InstrKind::NewSet(items) => write!(f, "Set[{}]", list(function, items)),
+                InstrKind::Join(arrays) => write!(f, "join {}", list(function, arrays)),
+                InstrKind::SetFrom(array) => write!(f, "set from {}", var(array)),
                 InstrKind::Tuple(parts) => write!(f, "({})", list(function, parts)),
-                InstrKind::CheckTuple { value, count } => {
+                InstrKind::CheckTuple { value, count, .. } => {
                     write!(f, "check tuple {} {count}", var(value))
                 }
-                InstrKind::Part { value, index } => write!(f, "part {} {index}", var(value)),
+                InstrKind::CheckParts { value, count } => {
+                    write!(f, "check parts {} {count}", var(value))
+                }
+                InstrKind::Part {
+                    value,
+                    index,
+                    from_end,
+                } => {
+                    let end = if *from_end { " from end" } else { "" };
+                    write!(f, "part {} {index}{end}", var(value))
+                }
+                InstrKind::Rest {
+                    value,
+                    before,
+                    after,
+                } => write!(f, "rest {} {before} {after}", var(value)),
                 InstrKind::Index {
                     target,
                     args,
@@ -187,6 +204,7 @@ impl Program {
                     write!(f, "call ^{level} block({args}){}", note(written))
                 }
                 InstrKind::Splat(value) => write!(f, "splat {}", var(value)),
+                InstrKind::Elements(value) => write!(f, "elements {}", var(value)),
                 InstrKind::Spread(spread) => write!(f, "{}", self.spread(function, spread)),
                 InstrKind::CheckWith(value) => write!(f, "check with {}", var(value)),
                 InstrKind::Variant { of, variant, data } => {

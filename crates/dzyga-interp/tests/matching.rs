@@ -470,3 +470,32 @@ fn range_and_another_type() {
         );
     }
 }
+
+#[test]
+fn range_without_a_start_in_a_branch() {
+    shows(
+        "def water(t : Int) : String\n  in ..0 then \"лёд\"\n  in _ then \"вода\"\nend
+puts water(-7), water(0), water(1)",
+        "лёд\nлёд\nвода\n",
+    );
+    shows(
+        "def far(n : Int) : Bool\n  in ..-10 | 10.. then true\n  in _ then false\nend
+puts far(-20), far(5), far(20)",
+        "true\nfalse\ntrue\n",
+    );
+    shows(
+        "case Payment.paid(0)\n  in :paid(..0) then puts \"да\"\nend",
+        "да\n",
+    );
+    let small = |value: &str, range: &str| {
+        format!("case {value}\n  in {range} then puts 1\n  in _ then puts 2\nend")
+    };
+    shows(&small("0", "...0"), "2\n");
+    shows(&small("-0.5", "...0"), "1\n");
+    shows(&small("nil", "..5"), "2\n");
+    panics(
+        &small("\"a\"", "..5"),
+        "..5",
+        "ветка `in` ждёт число из `..5`, а здесь `String`",
+    );
+}

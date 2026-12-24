@@ -154,9 +154,8 @@ impl Names<'_> {
                 self.expr(right);
             }
             ExprKind::Range { start, end, .. } => {
-                self.expr(start);
-                if let Some(end) = end {
-                    self.expr(end);
+                for bound in [start, end].into_iter().flatten() {
+                    self.expr(bound);
                 }
             }
             ExprKind::Ternary { condition, yes, no } => {

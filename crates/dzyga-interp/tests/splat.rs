@@ -456,3 +456,90 @@ fn deep_recursion_is_a_panic() {
         assert_eq!(message, "panic: слишком глубокая рекурсия", "{code}");
     }
 }
+
+// `*items` в `[ ]` и `Set[ ]`
+
+#[test]
+fn splat_in_an_array() {
+    let start = "a = [1, 2]\nb = [3]\nnone : Array(Int) = []\n";
+    for (code, expected) in [
+        ("[*a, *b]", "[1, 2, 3]"),
+        ("[0, *a, 9]", "[0, 1, 2, 9]"),
+        ("[*b, *b]", "[3, 3]"),
+        ("[*1..3]", "[1, 2, 3]"),
+        ("[*Set[5, 6]]", "[5, 6]"),
+        ("[*(1, \"a\")]", "[1, \"a\"]"),
+        ("[*none]", "[]"),
+        ("[1, *none]", "[1]"),
+        ("[*none, *none]", "[]"),
+        ("Set[*[1, 2, 2], 3]", "Set[1, 2, 3]"),
+        ("Set[*none]", "Set[]"),
+        ("[*[*a, 5], [*b]]", "[1, 2, 5, [3]]"),
+    ] {
+        check(&format!("{start}puts({code})"), &format!("{expected}\n"));
+    }
+    // Предел в десять миллионов есть только у аргументов вызова.
+    check("items = [*1..10_000_001]\nputs [*items].size", "10000001\n");
+}
+
+#[test]
+fn splat_in_an_array_copies() {
+    check("a = [1]\nb = [*a]\nb << 2\nputs a, b", "[1]\n[1, 2]\n");
+    check(
+        "struct Point
+  x : Int
+  y : Int
+end
+points = [Point.new(x: 1, y: 2)]
+copy = [*points]
+more = [*points, *copy]
+copy[0].x = 9
+puts points[0].x, copy[0].x, more.map { |p| p.x }",
+        "1\n9\n[1, 1]\n",
+    );
+    check("x : Array(Float) = [1, *[2]]\nputs x", "[1.0, 2]\n");
+}
+
+#[test]
+fn collection_changes_while_the_array_is_built() {
+    check(
+        "a = [1]
+grow = ->() {
+  a << 2
+  7
+}
+puts [*a, grow.call, *a]",
+        "[1, 7, 1, 2]\n",
+    );
+    check(
+        "items = [1]\nputs [*items, items << 1]\nputs [items << 5, *items]",
+        "[1, [1, 1]]\n[[1, 1, 5], 1, 1, 5]\n",
+    );
+    check(
+        "items = [1]\nfor n in items\n  items = [*items, n + 1]\nend\nputs items",
+        "[1, 2]\n",
+    );
+}
+
+#[test]
+fn wrong_splat_in_an_array() {
+    let need = |name| format!("после `*` нужен массив, `Set`, диапазон или кортеж, а это `{name}`");
+    check_panic("x = [*5]", "*5", &need("Int"));
+    check_panic("x = [1, *nil]", "*nil", &need("nil"));
+    check_panic("x = Set[*{\"a\" => 1}]", "*{\"a\" => 1}", &need("Hash"));
+    check_panic(
+        "x = [*(1..)]",
+        "*(1..)",
+        "у диапазона `1..` нет конца, разложить его через `*` нельзя",
+    );
+    check_panic(
+        "x = [*(..5)]",
+        "*(..5)",
+        "у диапазона `..5` нет начала, разложить его через `*` нельзя",
+    );
+    check_panic(
+        "x = [*(1..9223372036854775807)]",
+        "*(1..9223372036854775807)",
+        "на массив не хватает памяти, элементов в нём 9223372036854775807",
+    );
+}

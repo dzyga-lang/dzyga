@@ -74,8 +74,8 @@ fn expr(e: &Expr) -> String {
             exclusive,
         } => {
             let dots = if *exclusive { "..." } else { ".." };
-            let end = end.as_ref().map_or(String::new(), |e| expr(e));
-            format!("({}{dots}{end})", expr(start))
+            let bound = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| expr(e));
+            format!("({}{dots}{})", bound(start), bound(end))
         }
         ExprKind::Try(value) => format!("(try {})", expr(value)),
         ExprKind::Splat(value) => format!("*{}", expr(value)),
@@ -217,8 +217,8 @@ fn pattern(p: &Pattern) -> String {
             exclusive,
         } => {
             let dots = if *exclusive { "..." } else { ".." };
-            let end = end.as_ref().map_or(String::new(), |e| expr(e));
-            format!("({}{dots}{end})", expr(start))
+            let bound = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| expr(e));
+            format!("({}{dots}{})", bound(start), bound(end))
         }
     }
 }
@@ -253,6 +253,7 @@ fn slot(s: &Slot) -> String {
         SlotKind::Skip => "_".into(),
         SlotKind::Name(name) => name.clone(),
         SlotKind::Group(slots) => format!("({})", list(slots, slot)),
+        SlotKind::Rest(name) => format!("*{}", name.as_deref().unwrap_or("_")),
     }
 }
 
@@ -1247,6 +1248,9 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "-".repeat(deep),
         "~".repeat(deep),
         "[".repeat(deep),
+        "[*".repeat(deep),
+        "Set[*".repeat(deep),
+        format!("x = {}", "(..".repeat(deep)),
         "try ".repeat(deep),
         "if a\n".repeat(deep),
         "a { ".repeat(deep),
@@ -1558,6 +1562,93 @@ fn several_variables() {
         "if c\n  a = 1\nend\na, b = t\na",
         "if c { a = 1 }; unpack a, b = t; $a",
     );
+}
+
+#[test]
+fn star_among_several_variables() {
+    for (source, expected) in [
+        (
+            "a, *rest = items\n[a, rest]",
+            "unpack a, *rest = items; [$a, $rest]",
+        ),
+        (
+            "*init, last = items\n[init, last]",
+            "unpack *init, last = items; [$init, $last]",
+        ),
+        (
+            "a, *_, b = items\n[a, b]",
+            "unpack a, *_, b = items; [$a, $b]",
+        ),
+        ("(a, b), *rest = t", "unpack (a, b), *rest = t"),
+        ("a,\n*rest =\n  t", "unpack a, *rest = t"),
+        ("x.each { a, *b = t }", "x.each() {|| unpack a, *b = t }"),
+        ("x.each { *a, b = t }", "x.each() {|| unpack *a, b = t }"),
+    ] {
+        check(source, expected);
+    }
+    for (source, place, part) in [
+        ("*a, *b = items", "1:5", "только одно место с `*`"),
+        ("*a = items", "1:1", "`a = [*items]`"),
+        ("*_ = items", "1:1", "ещё одно место"),
+        ("a, * = items", "1:4", "`*_`"),
+        ("*, a = items", "1:1", "`*_`"),
+        ("a, *user.names = items", "1:4", "только переменные"),
+        ("a, *MAX = items", "1:4", "только переменная"),
+        ("a, *items[0] = items", "1:4", "только переменные"),
+        ("a, *(b, c) = items", "1:4", "только переменная"),
+        ("(a, *b), c = t", "1:5", "`*` в скобках"),
+        ("pairs.each { |(a, *b)| puts a }", "1:19", "`*` в скобках"),
+        ("pairs.each { |*b| puts b }", "1:15", "`*`"),
+        ("for (a, *b) in pairs\nend", "1:9", "`*` в скобках"),
+        ("for *a in pairs\nend", "1:5", "имя переменной"),
+        ("a, *a = items", "1:5", "`a` здесь уже есть"),
+        ("*a, a = items", "1:5", "`a` здесь уже есть"),
+        ("a, *b += items", "1:7", "`+=`"),
+        ("a, *b = 1, 2, 3", "1:9", "`a, *b = (1, 2, 3)`"),
+        ("a, *b = *items", "1:9", "`[*items]`"),
+        ("a = 1\na, *b = t if a", "2:5", "`b`"),
+    ] {
+        check_error(source, place, &[part]);
+    }
+}
+
+#[test]
+fn range_without_a_start() {
+    for (source, expected) in [
+        ("x = ..5", "x = (..5)"),
+        ("items[..2]", "items[(..2)]"),
+        ("n = 1\nf(1, ...n)", "n = 1; f(1, (...$n))"),
+        ("{..3 => \"a\"}", "hash{(..3) => <\"a\">}"),
+        ("f(a: ..5)", "f(a: (..5))"),
+        ("f 1, ..5", "f(1, (..5))"),
+        ("n = 1\nx = ..n + 1", "n = 1; x = (..($n + 1))"),
+        ("(..5).size", "(..5).size()"),
+        ("puts ..5", "(puts..5)"),
+        ("def f\n  return ..5\nend", "def f() { return (..5) }"),
+        ("a ? ..1 : ..2", "(a ? (..1) : (..2))"),
+        ("if a then ..1 end", "if a { (..1) }"),
+        ("\"#{..5}\"", "<#{(..5)}>"),
+        ("x = [\n  ..1,\n  ..2\n]", "x = [(..1), (..2)]"),
+        // Без начала `..` не бывает целым диапазоном, поэтому ждём конец на новой строке.
+        ("x = ..\n  5", "x = (..5)"),
+        ("x = 1..\n5", "x = (1..); 5"),
+    ] {
+        check(source, expected);
+    }
+    for (source, place, part) in [
+        ("..5", "1:1", "`(..5)`"),
+        ("x = 1\n  ..5", "2:3", "прошлую строку"),
+        ("x == ..5", "1:6", "`(..5)`"),
+        ("1 + ..5", "1:5", "`(..5)`"),
+        ("a ?? ..5", "1:6", "`(..5)`"),
+        ("!..5", "1:2", "`(..5)`"),
+        ("x = ..", "1:5", "нужен конец"),
+        ("items[..]", "1:7", "нужен конец"),
+        ("x = (...)", "1:6", "нужен конец"),
+        ("x = ..5..6", "1:8", "два диапазона подряд"),
+    ] {
+        check_error(source, place, &[part]);
+    }
 }
 
 #[test]
@@ -2870,6 +2961,14 @@ fn names_next_to_a_pipe() {
 }
 
 #[test]
+fn branch_without_a_start() {
+    check(
+        "case v\n  in ..5 then 1\n  in ...0 | 10.. then 2\n  in :paid(..-1) then 3\nend",
+        "case v in (..5) { 1 } in ((...0) | (10..)) { 2 } in :paid((..(-1))) { 3 }",
+    );
+}
+
+#[test]
 fn wrong_bounds_in_a_branch() {
     pattern_errors(&[
         ("1.5..3", "2:6 границы диапазона в ветке это целые числа"),
@@ -2879,7 +2978,11 @@ fn wrong_bounds_in_a_branch() {
         ("0..MAX", "2:9 границы диапазона"),
         ("1..n", "2:9 границы диапазона"),
         ("n..1", "2:6 границы диапазона"),
-        ("..5", "2:6 у диапазона в ветке нужно начало"),
+        ("..MAX", "2:8 границы диапазона"),
+        ("..2.5", "2:8 границы диапазона"),
+        ("..", "2:6 после `..` нужен конец"),
+        ("...", "2:6 после `..` нужен конец"),
+        ("..5..6", "2:9 нужно: `then` или новая строка"),
         ("1..2..3", "2:10 нужно: `then` или новая строка"),
     ]);
 }
@@ -3416,12 +3519,25 @@ fn wrong_splat() {
         ("f(*)", "1:3 после `*` нужна коллекция: `*items`"),
         ("f(**a)", "1:3 оператора `**` нет"),
         ("f(&b, *a)", "1:3 аргумент с `&` должен быть последним"),
-        ("[*a, 1]", "1:2 не ждали здесь: `*`"),
-        ("Set[*a]", "1:5 не ждали здесь: `*`"),
+        ("[*]", "1:2 после `*` нужна коллекция: `*items`"),
+        ("(*a, 1)", "1:2 не ждали здесь: `*`"),
+        ("{*a => 1}", "1:2 не ждали здесь: `*`"),
+        ("1 + *a", "1:5 не ждали здесь: `*`"),
+        ("x = *a", "1:5 новый массив пишем в скобках: `[*a]`"),
+        ("x = *a, *b", "1:5 новый массив пишем в скобках: `[*a, *b]`"),
         ("items[*a]", "1:7 не ждали здесь: `*`"),
     ] {
         assert_eq!(error(source), expected, "{source}");
     }
+}
+
+#[test]
+fn splat_in_a_list() {
+    check("[*a, 1]", "[*a, 1]");
+    check("[0, *a.b, *[1]]", "[0, *a.b(), *[1]]");
+    check("Set[*a, 1]", "set[*a, 1]");
+    check("[*1..3]", "[*(1..3)]");
+    check("[\n  *a,\n  *b,\n]", "[*a, *b]");
 }
 
 #[test]

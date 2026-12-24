@@ -1,8 +1,8 @@
 //! Вызовы с `*items`. Сколько в них аргументов, видно только при запуске, поэтому раздаёт их
-//! инструкция `Spread`. Вызов без `*` сюда не попадает.
+//! инструкция `Spread`. Вызов без `*` сюда не попадает. Здесь же `*items` в `[ ]` и `Set[ ]`.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::Arg;
+use dzyga_syntax::ast::{Arg, Expr, ExprKind};
 
 use super::{Builder, FunctionType, Hint, Signature};
 use crate::{
@@ -23,6 +23,31 @@ impl Signature {
 }
 
 impl Builder<'_> {
+    /// Массив для `[a, *b, c]`. Значения считаем слева направо, а `*b` сразу копируем: дальше
+    /// `b` может измениться.
+    pub fn joined(&mut self, items: &[Expr], hint: &Hint, span: Span) -> VarId {
+        let mut arrays = Vec::new();
+        let mut plain = Vec::new();
+        for item in items {
+            let ExprKind::Splat(value) = &item.kind else {
+                plain.push(self.value_as(item, hint));
+                continue;
+            };
+            if !plain.is_empty() {
+                arrays.push(self.emit(InstrKind::Array(std::mem::take(&mut plain)), span));
+            }
+            let value = self.value(value);
+            arrays.push(self.emit(InstrKind::Elements(value), item.span));
+        }
+        if !plain.is_empty() {
+            arrays.push(self.emit(InstrKind::Array(plain), span));
+        }
+        match arrays[..] {
+            [only] => only,
+            _ => self.emit(InstrKind::Join(arrays), span),
+        }
+    }
+
     /// `values` это значения `args`, у `*items` уже разложенные в массив.
     pub fn spread(
         &self,
@@ -146,4 +171,9 @@ impl Builder<'_> {
         self.emit(InstrKind::EndWalk, span);
         self.emit(InstrKind::Nil, span)
     }
+}
+
+pub fn has_splat(items: &[Expr]) -> bool {
+    let is_splat = |item: &Expr| matches!(item.kind, ExprKind::Splat(_));
+    items.iter().any(is_splat)
 }

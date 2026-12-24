@@ -502,3 +502,35 @@ fn wrong_slices() {
     let message = "panic: индекс массива это `Range`, а нужен `Int`";
     assert_eq!(panic.unwrap().1, message);
 }
+
+#[test]
+fn slice_without_a_start() {
+    check_slices(
+        ITEMS,
+        &[
+            ("items[..1]", "[5, 2]"),
+            ("items[...1]", "[5]"),
+            ("items[...0]", "[]"),
+            ("items[..10]", "[5, 2, 8, 1]"),
+            ("items[..9223372036854775807]", "[5, 2, 8, 1]"),
+        ],
+    );
+    check_slices("items : Array(Int) = []\n", &[("items[..3]", "[]")]);
+    check(
+        "class Book\n  def [](part : Range) : Range\n    part\n  end\nend\nputs Book.new[..2]",
+        "..2\n",
+    );
+    check("puts({..3 => \"мало\"}[..3])", "мало\n");
+    for (part, advice) in [
+        ("..-1", "0.."),
+        ("..-2", "..items.size - 2"),
+        ("...-1", "...items.size - 1"),
+    ] {
+        let code = format!("[1, 2, 3][{part}]");
+        let message = format!(
+            "в срезе `{part}` отрицательная граница, а счёта с конца нет, размер массива 3. \
+             Пиши `items[{advice}]`"
+        );
+        check_panic(&format!("x = {code}"), &code, &message);
+    }
+}

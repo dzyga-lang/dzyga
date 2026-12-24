@@ -370,6 +370,13 @@ pub fn int_with_float(a: i64, b: f64) -> Ordering {
 
 /// Начинает обход через `for`. `pair` это два места, если их написали без скобок.
 pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
+    if let Value::Range(range) = value
+        && range.start.is_none()
+    {
+        return Err(format!(
+            "у диапазона `{range}` нет начала, обойти его нельзя"
+        ));
+    }
     match (value, pair) {
         (Value::Array(array), None) => Ok(Walk::array(array)),
         (Value::Set(table), None) | (Value::Hash(table), Some(_)) => Ok(Walk::table(table)),
@@ -447,15 +454,21 @@ pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), St
     Ok(())
 }
 
-/// Кортеж ли это из `count` частей.
-pub fn check_tuple(value: &Value, count: usize) -> Outcome {
+/// Кортеж ли это из `count` частей. `places` это то, что написано слева от `=`.
+pub fn check_tuple(value: &Value, count: usize, places: Option<&str>) -> Outcome {
     let problem = match value {
         Value::Tuple(tuple) if tuple.parts.len() == count => return Ok(Value::Nil),
         Value::Tuple(tuple) => format!("здесь их {}", tuple.parts.len()),
         _ => format!("это `{}`", value.type_name()),
     };
+    let advice = match (value, places) {
+        (Value::Array(_), Some(places)) => {
+            format!(". Массив разбирают с `*`: `{places}, *_ = ...`")
+        }
+        _ => String::new(),
+    };
     Err(format!(
-        "нужен кортеж, в котором частей {count}, а {problem}"
+        "нужен кортеж, в котором частей {count}, а {problem}{advice}"
     ))
 }
 

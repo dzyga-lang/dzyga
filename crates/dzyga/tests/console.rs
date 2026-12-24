@@ -110,6 +110,10 @@ fn function_in_several_lines() {
 fn brackets_and_operators() {
     check("[1,\n2]\n1 +\n2\n", "=> [1, 2]\n=> 3\n");
     check("4 |\n3\n40 >>\n2\n~\n5\n", "=> 7\n=> 10\n=> -6\n");
+    check(
+        "a = [1]\n[*a,\n2]\nx = ..\n5\n",
+        "=> [1]\n=> [1, 2]\n=> ..5\n",
+    );
     check("[1, 2].\nsize\n", "=> 2\n");
     check("\"\"\"\n  а\n\"\"\"\n", "=> \"а\\n\"\n");
 }
@@ -209,6 +213,21 @@ fn function_does_not_see_variables() {
             "(console 3):1:6: `f` не знаю: нет ни переменной, ни функции с таким именем",
         ],
     );
+}
+
+#[test]
+fn unpacking_with_a_star() {
+    check(
+        "a, *rest = [1, 2]\nrest\nrest << 5\n[a, *rest]\n",
+        "=> [1, 2]\n=> [2]\n=> [2, 5]\n=> [1, 2, 5]\n",
+    );
+    // После `panic` прежние значения на месте, а новых переменных нет.
+    let (out, errors, _) = run("a = 1\nrest = [2]\na, b, *rest = [9]\n[a, rest]\nb\n");
+    assert_eq!(out, "=> 1\n=> [2]\n=> [1, [2]]\n");
+    let lines = first_lines(&errors);
+    assert_eq!(lines.len(), 2, "{errors}");
+    assert!(lines[0].contains("нужно значений минимум 2"), "{errors}");
+    assert!(lines[1].contains("`b` не знаю"), "{errors}");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Диапазон целых чисел: `1..3`, `1...3` и `1..` без конца.
+//! Диапазон целых чисел: `1..3`, `1...3`, `1..` без конца и `..3` без начала.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -10,7 +10,8 @@ use crate::value::Value;
 /// Равны диапазоны с одинаковой записью, а не с одинаковыми числами.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Range {
-    pub start: i64,
+    /// `None` у `..3`
+    pub start: Option<i64>,
     /// `None` у `1..`
     pub end: Option<i64>,
     /// `1...3`
@@ -20,44 +21,49 @@ pub struct Range {
 impl fmt::Display for Range {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let dots = if self.exclusive { "..." } else { ".." };
-        write!(f, "{}{dots}", self.start)?;
-        self.end.map_or(Ok(()), |end| write!(f, "{end}"))
+        let bound = |bound: Option<i64>| bound.map_or(String::new(), |bound| bound.to_string());
+        write!(f, "{}{dots}{}", bound(self.start), bound(self.end))
     }
 }
 
 impl Range {
     /// Границы уже проверил `Bound`.
-    pub fn value(start: &Value, end: Option<&Value>, exclusive: bool) -> Value {
+    pub fn value(start: Option<&Value>, end: Option<&Value>, exclusive: bool) -> Value {
         let int = |value: &Value| match value {
             Value::Int(n) => *n,
             _ => unreachable!("граница всегда `Int`"),
         };
         Value::Range(Rc::new(Self {
-            start: int(start),
+            start: start.map(int),
             end: end.map(int),
             exclusive,
         }))
     }
 
-    /// Первое и последнее число. `None`, если чисел нет.
-    fn edges(&self, end: i64) -> Option<(i64, i64)> {
+    /// Первое и последнее число, если считать с `start` до `end`. `None`, если чисел нет.
+    fn edges(&self, start: i64, end: i64) -> Option<(i64, i64)> {
         let last = if self.exclusive {
             end.checked_sub(1)?
         } else {
             end
         };
-        (self.start <= last).then_some((self.start, last))
+        (start <= last).then_some((start, last))
+    }
+
+    /// Начало. Диапазон без него сюда не попадает: обойти его нельзя.
+    fn first(&self) -> i64 {
+        self.start.expect("обход начинают только с начала")
     }
 
     /// Сколько раз выполнится обход. Столько, сколько не помещается в `Int`, пройти нельзя.
     pub fn passes(&self) -> i64 {
-        let count = self.end.map(|end| count(self.edges(end)));
+        let count = self.end.map(|end| count(self.edges(self.first(), end)));
         count.map_or(i64::MAX, |count| i64::try_from(count).unwrap_or(i64::MAX))
     }
 
     /// Число с этим номером в обходе. Без конца они могут кончиться.
     pub fn item(&self, index: i64) -> Outcome {
-        let item = self.start.checked_add(index).map(Value::Int);
+        let item = self.first().checked_add(index).map(Value::Int);
         item.ok_or_else(|| format!("переполнение `Int`: {} + 1", i64::MAX))
     }
 
@@ -69,13 +75,14 @@ impl Range {
                  {size}. Пиши `{advice}`"
             ));
         }
-        let start = usize::try_from(self.start).ok();
+        let first = self.start.unwrap_or(0);
+        let start = usize::try_from(first).ok();
         let Some(start) = start.filter(|start| *start <= size) else {
             return Err(format!(
                 "срез `{self}` начинается за концом массива, размер массива {size}"
             ));
         };
-        let edges = self.end.map(|end| self.edges(end));
+        let edges = self.end.map(|end| self.edges(first, end));
         let end = match edges {
             None => size,
             Some(None) => start,
@@ -93,14 +100,18 @@ impl Range {
             0.. => bound.to_string(),
             _ => format!("items.size - {}", bound.unsigned_abs()),
         };
-        let start = place(self.start);
+        let negative = self.start.is_some_and(|start| start < 0);
+        let start = self.start.map_or(String::new(), place);
         match self.end {
-            Some(-1) if !self.exclusive => Some(format!("items[{start}..]")),
-            Some(end) if end < 0 || self.start < 0 => {
+            Some(-1) if !self.exclusive => {
+                let start = if start.is_empty() { "0" } else { &start };
+                Some(format!("items[{start}..]"))
+            }
+            Some(end) if end < 0 || negative => {
                 let dots = if self.exclusive { "..." } else { ".." };
                 Some(format!("items[{start}{dots}{}]", place(end)))
             }
-            None if self.start < 0 => Some(format!("items[{start}..]")),
+            None if negative => Some(format!("items[{start}..]")),
             _ => None,
         }
     }
@@ -110,10 +121,13 @@ impl Range {
         if let [wanted] = args {
             return self.include(wanted);
         }
+        let Some(start) = self.start else {
+            return Err(format!("`{name}`: у диапазона `{self}` нет начала"));
+        };
         let Some(end) = self.end else {
             return Err(format!("`{name}`: у диапазона `{self}` нет конца"));
         };
-        let edges = self.edges(end);
+        let edges = self.edges(start, end);
         let count = count(edges);
         let int = |value: i128| {
             let value = i64::try_from(value).map(Value::Int);
@@ -144,23 +158,25 @@ impl Range {
     /// Лежит ли число между границами.
     pub fn include(&self, wanted: &Value) -> Outcome {
         let compare = |bound: i64| match wanted {
-            Value::Int(n) => Some(bound.cmp(n)),
-            Value::Float(n) => Some(int_with_float(bound, *n)),
-            _ => None,
+            Value::Int(n) => bound.cmp(n),
+            Value::Float(n) => int_with_float(bound, *n),
+            _ => unreachable!("не число сюда не доходит"),
         };
-        let Some(start) = compare(self.start) else {
-            if matches!(wanted, Value::Nil) {
-                return Ok(Value::Bool(false));
+        match wanted {
+            Value::Int(_) | Value::Float(_) => {}
+            Value::Nil => return Ok(Value::Bool(false)),
+            _ => {
+                let ty = wanted.type_name();
+                return Err(format!("`include?`: в `Range` ищут число, а это `{ty}`"));
             }
-            let ty = wanted.type_name();
-            return Err(format!("`include?`: в `Range` ищут число, а это `{ty}`"));
-        };
-        let before_end = match self.end.and_then(compare) {
+        }
+        let after_start = self.start.is_none_or(|start| compare(start).is_le());
+        let before_end = match self.end.map(compare) {
             None | Some(Ordering::Greater) => true,
             Some(Ordering::Equal) => !self.exclusive,
             Some(Ordering::Less) => false,
         };
-        Ok(Value::Bool(start.is_le() && before_end))
+        Ok(Value::Bool(after_start && before_end))
     }
 }
 

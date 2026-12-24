@@ -35,6 +35,7 @@ use enums::EnumInfo;
 use nil::Chain;
 pub use nil::split_bang;
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
+use spread::has_splat;
 use unpack::{is_group, slot_text, slot_texts};
 
 const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop"];
@@ -1324,8 +1325,9 @@ impl<'a> Builder<'a> {
         let pair = (slots.len() > 1).then(|| slot_texts(slots));
         // Для коллекции `first` это номер элемента, а `last` размер.
         let (array, first, last, exclusive) = match &items.kind {
+            // Диапазон без начала остановит `Walk`.
             ExprKind::Range {
-                start,
+                start: Some(start),
                 end,
                 exclusive,
             } => {
@@ -1796,6 +1798,9 @@ impl<'a> Builder<'a> {
             ExprKind::SelfRef => return self.self_value(span),
             ExprKind::Array(items) => {
                 let hint = hint.item();
+                if has_splat(items) {
+                    return self.joined(items, &hint, span);
+                }
                 let items = items.iter().map(|item| self.value_as(item, &hint));
                 InstrKind::Array(items.collect())
             }
@@ -1809,6 +1814,10 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Set(items) => {
                 let hint = hint.set_item();
+                if has_splat(items) {
+                    let array = self.joined(items, &hint, span);
+                    return self.emit(InstrKind::SetFrom(array), span);
+                }
                 let items = items.iter().map(|item| self.value_as(item, &hint));
                 InstrKind::NewSet(items.collect())
             }
@@ -1823,7 +1832,7 @@ impl<'a> Builder<'a> {
                 end,
                 exclusive,
             } => InstrKind::Range {
-                start: self.bound(start),
+                start: start.as_ref().map(|start| self.bound(start)),
                 end: end.as_ref().map(|end| self.bound(end)),
                 exclusive: *exclusive,
             },

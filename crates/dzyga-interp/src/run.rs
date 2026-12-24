@@ -458,23 +458,36 @@ pub fn execute(
                 end,
                 exclusive,
             } => {
-                let end = end.map(|end| &vars[end]);
-                Ok(Range::value(&vars[*start], end, *exclusive))
+                let bound = |id: &Option<VarId>| id.map(|id| &vars[id]);
+                Ok(Range::value(bound(start), bound(end), *exclusive))
             }
             InstrKind::Array(items) => Ok(Value::array(frame.all(items))),
             InstrKind::Tuple(parts) => Ok(Value::tuple(frame.all(parts))),
             InstrKind::Splat(value) => spread::splat(&vars[*value]),
+            InstrKind::Elements(value) => spread::elements(&vars[*value]),
+            InstrKind::Join(arrays) => spread::join(vars, arrays),
             InstrKind::CheckWith(value) => match vars[*value].inner() {
                 Value::Struct(_) => {
                     Err("в `with` не бывает `*`, пиши поля: `имя: значение`".into())
                 }
                 _ => Ok(Value::Nil),
             },
-            InstrKind::CheckTuple { value, count } => ops::check_tuple(&vars[*value], *count),
-            InstrKind::Part { value, index } => match &vars[*value] {
-                Value::Tuple(tuple) => tuple.parts[*index].copy(),
-                _ => unreachable!("это кортеж: `CheckTuple` уже проверил"),
-            },
+            InstrKind::CheckTuple {
+                value,
+                count,
+                places,
+            } => ops::check_tuple(&vars[*value], *count, places.as_deref()),
+            InstrKind::CheckParts { value, count } => spread::check_parts(&vars[*value], *count),
+            InstrKind::Part {
+                value,
+                index,
+                from_end,
+            } => spread::part(&vars[*value], *index, *from_end),
+            InstrKind::Rest {
+                value,
+                before,
+                after,
+            } => spread::rest(&vars[*value], *before, *after),
             InstrKind::Walk { items, pair } => match ops::walk(&vars[*items], pair.as_deref()) {
                 Ok(walk) => {
                     let size = walk.size();
@@ -668,6 +681,7 @@ pub fn execute(
             | InstrKind::Hash(_)
             | InstrKind::NewHash(_)
             | InstrKind::NewSet(_)
+            | InstrKind::SetFrom(_)
             | InstrKind::Binary { .. }
             | InstrKind::Index { .. }
             | InstrKind::SetIndex { .. }
@@ -849,11 +863,11 @@ fn call(
             });
             keys::build(program, Kind::Hash, pairs.collect())
         }
-        InstrKind::NewSet(items) => {
-            let items = frame.all(items).into_iter();
-            let pairs = items.map(|item| (item, Value::Nil));
-            keys::build(program, Kind::Set, pairs.collect())
-        }
+        InstrKind::NewSet(items) => new_set(program, frame.all(items)),
+        InstrKind::SetFrom(array) => match &frame.vars[*array] {
+            Value::Array(array) => new_set(program, array.items.take()),
+            _ => unreachable!("элементы для `Set` уже собраны в массив"),
+        },
         InstrKind::Binary {
             op,
             left,
@@ -1241,6 +1255,11 @@ fn items_hint(program: &Program, passed: &Passed, items: &Value) -> String {
     first.map_or(String::new(), |first| {
         unpack_hint(program, passed, &[first])
     })
+}
+
+fn new_set(program: &Program, items: Vec<Value>) -> Result<Called, String> {
+    let pairs = items.into_iter().map(|item| (item, Value::Nil));
+    keys::build(program, Kind::Set, pairs.collect())
 }
 
 /// Готовая функция для метода коллекции с блоком.

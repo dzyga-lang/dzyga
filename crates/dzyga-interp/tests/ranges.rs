@@ -311,3 +311,72 @@ fn index_of_a_range() {
 fn method_after_a_range_without_brackets() {
     check_panic("1..3.size", "3.size", "у `Int` нет метода `size`");
 }
+
+// Без начала
+
+#[test]
+fn range_without_a_start() {
+    check_values(&[
+        ("(..5).include?(5)", "true"),
+        ("(...5).include?(5)", "false"),
+        ("(..5).include?(6)", "false"),
+        ("(..5).include?(-100)", "true"),
+        ("(..5).include?(2.5)", "true"),
+        ("(..5).include?(nil)", "false"),
+        ("..5", "..5"),
+        ("...-1", "...-1"),
+        ("(..5) == (..5)", "true"),
+        ("(..5) == (...5)", "false"),
+        ("(..5) == (0..5)", "false"),
+        ("(..5) == (5..)", "false"),
+        ("Set[..5, ..5, 5.., ...5].size", "3"),
+    ]);
+    check("puts (..5), (...-1), [..5]", "..5\n...-1\n[..5]\n");
+    check(
+        "COLD = ..0\ndef has(r : Range, n : Int) : Bool\n  r.include?(n)\nend\nputs has(COLD, -5)",
+        "true\n",
+    );
+    check_panic(
+        "x = (..5).include?(\"a\")",
+        "(..5).include?(\"a\")",
+        "`include?`: в `Range` ищут число, а это `String`",
+    );
+}
+
+#[test]
+fn nothing_to_start_from() {
+    let walk = "у диапазона `..5` нет начала, обойти его нельзя";
+    for method in ["each", "map", "select"] {
+        let code = format!("(..5).{method} {{ |n| puts n }}");
+        assert_eq!(
+            execute(&code),
+            (
+                String::new(),
+                Some((code.as_str(), format!("panic: {walk}")))
+            )
+        );
+    }
+    for name in ["size", "sum", "to_a"] {
+        let code = format!("(..5).{name}");
+        let message = format!("`{name}`: у диапазона `..5` нет начала");
+        check_panic(&format!("x = {code}"), &code, &message);
+    }
+    for (source, place) in [
+        ("for n in ..5\n  puts n\nend", "..5"),
+        ("r = ..5\nfor n in r\n  puts n\nend", "r"),
+        ("for a, b in ..5\n  puts a\nend", "..5"),
+    ] {
+        let expected = (String::new(), Some((place, format!("panic: {walk}"))));
+        assert_eq!(execute(source), expected);
+    }
+    check_panic(
+        "puts(*(..5))",
+        "*(..5)",
+        "у диапазона `..5` нет начала, разложить его через `*` нельзя",
+    );
+    for (bound, name) in [("2.5", "Float"), ("nil", "nil")] {
+        let message = format!("граница диапазона это `{name}`, а нужен `Int`");
+        check_panic(&format!("x = ..{bound}"), bound, &message);
+        check_panic(&format!("for n in ..{bound}\nend"), bound, &message);
+    }
+}

@@ -328,7 +328,12 @@ fn nothing_to_unpack() {
             "a, b, c = (1, 2)",
             need(3, "здесь их 2"),
         ),
-        ("a, b = [1, 2]", "a, b = [1, 2]", need(2, "это `Array`")),
+        (
+            "a, b = [1, 2]",
+            "a, b = [1, 2]",
+            need(2, "это `Array`. Массив разбирают с `*`: `a, b, *_ = ...`"),
+        ),
+        ("a, (b, c) = (1, [2, 3])", "(b, c)", need(2, "это `Array`")),
         ("a, b = nil", "a, b = nil", need(2, "это `nil`")),
         (
             "[5].each { |(a, b)| puts a }",
@@ -445,4 +450,119 @@ while i < 1_000_000\n  b = Box.new(value: (b, 1))\n  i += 1\nend\nputs \"гот�
         message.contains("слишком глубокая вложенность"),
         "{message}"
     );
+}
+
+// Разбор с `*`
+
+#[test]
+fn rest_of_an_array() {
+    for (code, expected) in [
+        ("a, *b = [1, 2, 3]\nputs [a, b]", "[1, [2, 3]]"),
+        ("*a, b = [1, 2, 3]\nputs [a, b]", "[[1, 2], 3]"),
+        ("a, *b, c = [1, 2, 3, 4]\nputs [a, b, c]", "[1, [2, 3], 4]"),
+        ("*a, b, c = [1, 2, 3, 4]\nputs [a, b, c]", "[[1, 2], 3, 4]"),
+        ("a, *_, c = [1, 2, 3, 4]\nputs [a, c]", "[1, 4]"),
+        ("a, *b = [1]\nputs [a, b]", "[1, []]"),
+        ("a, *b = (1, \"б\", 3)\nputs [a, b]", "[1, [\"б\", 3]]"),
+        ("a, b, *c = (1, 2)\nputs [a, b, c]", "[1, 2, []]"),
+        ("(a, b), *c = [(1, 2), 3]\nputs [a, b, c]", "[1, 2, [3]]"),
+        ("*c, (a, b) = [3, (1, 2)]\nputs [a, b, c]", "[1, 2, [3]]"),
+        (
+            "items = [1, 2]\nitems, *b = items\nputs [items, b]",
+            "[1, [2]]",
+        ),
+    ] {
+        check(code, &format!("{expected}\n"));
+    }
+    check(
+        "def f : Array(Int)\n  a, *b = [1, 2]\nend\nputs f",
+        "[1, 2]\n",
+    );
+}
+
+#[test]
+fn rest_is_a_new_array() {
+    check(
+        "items = [1, 2]\na, *rest = items\nrest << 9\nputs items",
+        "[1, 2]\n",
+    );
+    check(
+        "rest = [7]\nold = rest\na, *rest = [1, 2]\nputs rest, old",
+        "[2]\n[7]\n",
+    );
+    check(
+        &format!(
+            "{POINT}
+items = [Point.new(x: 1, y: 1), Point.new(x: 2, y: 2)]
+a, *rest = items
+a.x = 7
+rest[0].x = 8
+puts items.map {{ |p| p.x }}"
+        ),
+        "[1, 2]\n",
+    );
+}
+
+#[test]
+fn rest_outside_a_block_and_a_lambda() {
+    check(
+        "rest = [7]
+show = ->() { rest }
+[1, 2].each { |n| a, *rest = [n, n * 10] }
+puts show.call, rest
+change = ->(v) { *rest, last = [v, v, 0] }
+puts change.call(5), show.call, rest",
+        "[20]\n[20]\n[5, 5, 0]\n[5, 5]\n[5, 5]\n",
+    );
+    // Новую переменную лямбда тоже захватывает.
+    check(
+        "a, *rest = [1, 2]\nshow = ->() { rest }\na, *rest = [3, 4]\nputs show.call",
+        "[4]\n",
+    );
+}
+
+#[test]
+fn rest_and_the_written_type() {
+    check(
+        "a : Float = 0\nc : Float = 0\na, *b, c = (1, 2, 3)\nputs [a, b, c]",
+        "[1.0, [2], 3.0]\n",
+    );
+    // Элементы массива не приводим, как и у `f(*items)`.
+    check(
+        "rest : Array(Float) = []\na, *rest = [1, 2]\nputs rest",
+        "[2]\n",
+    );
+}
+
+#[test]
+fn nothing_for_the_rest() {
+    let few = |need, what, given| {
+        format!("слева от `=` нужно значений минимум {need}, а в {what} их {given}")
+    };
+    check_panic(
+        "a, b, *rest = [1]",
+        "a, b, *rest = [1]",
+        &few(2, "массиве", 1),
+    );
+    check_panic(
+        "a, *rest = [*[]]",
+        "a, *rest = [*[]]",
+        &few(1, "массиве", 0),
+    );
+    check_panic(
+        "a, *m, b, c = (1, 2)",
+        "a, *m, b, c = (1, 2)",
+        &few(3, "кортеже", 2),
+    );
+    for (value, name) in [
+        ("nil", "nil"),
+        ("5", "Int"),
+        ("Set[1]", "Set"),
+        ("1..3", "Range"),
+        ("{1 => 2}", "Hash"),
+    ] {
+        let code = format!("a, *rest = {value}");
+        let message = format!("с `*` слева от `=` разбирают массив или кортеж, а это `{name}`");
+        check_panic(&code, &code, &message);
+    }
 }

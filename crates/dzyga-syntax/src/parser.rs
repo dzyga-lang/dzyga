@@ -39,6 +39,7 @@ const TEST_WORDS: &[&str] = &[
 const ONLY_LOCALS: &str = "когда слева от `=` несколько имён, это могут быть только переменные, `_` и такие же группы в скобках";
 const INT_BOUND: &str = "границы диапазона в ветке это целые числа, остальное сравни в условии: \
                          `in n if n <= ...`";
+const NO_END: &str = "после `..` нужен конец диапазона: `..5`";
 const SPACES: &str = "вокруг `?` и `:` нужны пробелы: `a ? b : c`";
 const NO_SECOND: &str = "после `?` нужны `:` и второе значение: `a ? b : c`";
 const SHORT_TUPLE: &str = "в кортеже минимум два значения";
@@ -399,6 +400,7 @@ impl Parser<'_> {
         self.enter()?;
         let start = self.start();
         let visible = self.locals.len();
+        self.no_dots_first()?;
         let mut statement = match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 let (def, span) = self.def()?;
@@ -462,6 +464,17 @@ impl Parser<'_> {
 
     // Отдельно от `statement`, чтобы вложенные команды занимали меньше стека.
     /// `return`, `break`, `next` или `raise`.
+    /// Ошибка, если строка начинается с `..`: так пишут продолжение прошлой строки.
+    fn no_dots_first(&self) -> Parsed<()> {
+        let first = self.pos == 0 || self.tokens[self.pos - 1].kind == TokenKind::Newline;
+        if !(first && self.at_range()) {
+            return Ok(());
+        }
+        let message = "строка не может начинаться с `..`: возьми диапазон в скобки, `(..5)`, \
+                       или перенеси `..` на прошлую строку";
+        fail(self.span(), message)
+    }
+
     fn exit(&mut self) -> Parsed<Expr> {
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Break)) => self.leave(ExprKind::Break),
@@ -840,7 +853,7 @@ impl Parser<'_> {
 
     /// Значение после `return`, `break` или `next`, если оно есть.
     fn optional_value(&mut self) -> Parsed<Option<Box<Expr>>> {
-        if !self.starts_operand() {
+        if !self.starts_operand() && !self.at_range() {
             return Ok(None);
         }
         Ok(Some(Box::new(self.value()?)))
@@ -967,7 +980,7 @@ impl Parser<'_> {
         after.any(|t| matches!(t.kind, TokenKind::Op(op) if is_assign(op)))
     }
 
-    /// Начинается ли здесь `a, b = t` или `(a, b), c = t`.
+    /// Начинается ли здесь `a, b = t`, `(a, b), c = t` или `*a, b = t`.
     fn at_unpack(&self) -> bool {
         match self.peek() {
             Some(TokenKind::Name(_)) => self.next_is(Op::Comma) && self.assigns_after_comma(),
@@ -976,18 +989,32 @@ impl Parser<'_> {
                 let after = self.rest_of_command().get(2).map(|t| &t.kind);
                 after == Some(&TokenKind::Op(Op::Comma)) && self.assigns_after_comma()
             }
+            Some(TokenKind::Op(Op::Star)) => {
+                let rest = self.rest_of_command();
+                rest.iter()
+                    .any(|t| matches!(t.kind, TokenKind::Op(op) if is_assign(op)))
+            }
             _ => false,
         }
     }
 
-    /// `a, (b, _) = t`
+    /// `a, (b, _), *rest = t`
     fn unpack(&mut self) -> Parsed<Expr> {
         let start = self.start();
         let mut names = Vec::new();
-        let mut slots = vec![self.slot(Owner::Assign, &mut names)?];
-        while self.eat_op(Op::Comma) {
+        let mut slots: Vec<Slot> = Vec::new();
+        loop {
+            if !self.at_op(Op::Star) {
+                slots.push(self.slot(Owner::Assign, &mut names)?);
+            } else if slots.iter().any(|s| matches!(s.kind, SlotKind::Rest(_))) {
+                return fail(self.span(), "слева от `=` бывает только одно место с `*`");
+            } else {
+                slots.push(self.rest_slot(&mut names)?);
+            }
+            if !self.eat_op(Op::Comma) {
+                break;
+            }
             self.skip_newlines();
-            slots.push(self.slot(Owner::Assign, &mut names)?);
         }
         match self.peek() {
             Some(TokenKind::Op(Op::Assign)) => self.pos += 1,
@@ -1001,16 +1028,77 @@ impl Parser<'_> {
             _ => return self.expected("`,` или `=`"),
         }
         self.skip_newlines();
+        self.no_star_value()?;
         let value = Box::new(self.value()?);
         let lead = self.text(Span {
             start,
             end: value.span.start,
         });
         self.no_loose_tuple(lead, value.span.start)?;
+        if let [only] = &slots[..] {
+            return self.only_rest(only, value.span);
+        }
         // Как в `x = x`: справа новых переменных ещё нет.
         names.retain(|name| !self.locals.contains(name));
         self.locals.extend(names);
         Ok(self.expr(start, ExprKind::Unpack { slots, value }))
+    }
+
+    /// `*rest` или `*_`, стоим на `*`.
+    fn rest_slot(&mut self, names: &mut Vec<String>) -> Parsed<Slot> {
+        let start = self.bump_span().start;
+        let span = self.span();
+        match self.peek() {
+            Some(TokenKind::Name(_)) => {}
+            Some(TokenKind::Op(op)) if *op == Op::Comma || is_assign(*op) => {
+                let message = "после `*` нужно имя, а ненужное пропускает `*_`";
+                return fail(self.span_from(start), message);
+            }
+            _ => {
+                let message = "после `*` слева от `=` бывает только переменная или `_`";
+                return fail(Span { start, ..span }, message);
+            }
+        }
+        let name = self.assigned_name().map_err(|mut error| {
+            error.span.start = start;
+            error
+        })?;
+        if names.contains(&name) {
+            return fail(span, format!("`{name}` здесь уже есть"));
+        }
+        let name = (name != "_").then_some(name);
+        names.extend(name.clone());
+        Ok(Slot {
+            kind: SlotKind::Rest(name),
+            span: self.span_from(start),
+        })
+    }
+
+    /// `*a = items`: разбирать нечего.
+    fn only_rest(&self, slot: &Slot, value: Span) -> Parsed<Expr> {
+        let mut message = "вместе с `*` слева от `=` нужно ещё одно место".to_string();
+        if let Some((name, _)) = slot.names().first() {
+            let value = self.text(value);
+            let value = if value.contains('\n') { "items" } else { value };
+            message += &format!(", а копию коллекции даёт `{name} = [*{value}]`");
+        }
+        fail(slot.span, message)
+    }
+
+    /// `x = *items`: в Ruby это массив.
+    fn no_star_value(&self) -> Parsed<()> {
+        let next = self.tokens.get(self.pos + 1);
+        if !self.at_op(Op::Star) || !next.is_some_and(|t| starts_expression(&t.kind)) {
+            return Ok(());
+        }
+        let start = self.start();
+        let end = self.rest_of_command().last().map_or(start, |t| t.span.end);
+        let mut items = self.text(Span { start, end });
+        if items.contains('\n') {
+            items = "*items";
+        }
+        let message = format!("новый массив пишем в скобках: `[{items}]`");
+        fail(self.span(), message)
     }
 
     /// Имя, `_` или группа в скобках. `names` это имена, которые уже заняты рядом.
@@ -1050,6 +1138,11 @@ impl Parser<'_> {
         self.skip_newlines();
         let mut slots = Vec::new();
         while !self.eat_op(Op::RParen) {
+            if self.at_op(Op::Star) {
+                let message = "`*` в скобках не бывает: они разбирают кортеж, и частей в нём \
+                               столько, сколько имён";
+                return fail(self.span(), message);
+            }
             slots.push(self.slot(owner, names)?);
             if slots.len() == 1 && self.at_op(Op::Comma) && self.next_is(Op::RParen) {
                 self.pos += 1;
@@ -1171,6 +1264,9 @@ impl Parser<'_> {
         }
         self.pos += 1;
         self.skip_newlines();
+        if op == Op::Assign {
+            self.no_star_value()?;
+        }
         let value = Box::new(self.value()?);
         let lead = self.text(Span {
             start,
@@ -2327,13 +2423,11 @@ impl Parser<'_> {
             Some(TokenKind::Op(Op::LParen)) => {
                 return self.unsupported("разбирать кортежи в ветке `in`");
             }
-            Some(TokenKind::Op(Op::Range | Op::RangeExclusive)) => {
-                return fail(self.span(), "у диапазона в ветке нужно начало: `0..5`");
-            }
+            Some(TokenKind::Op(Op::Range | Op::RangeExclusive)) => self.range_pattern(None)?,
             _ => return self.expected("образец: значение, имя или `_`"),
         };
-        if self.at_op(Op::Range) || self.at_op(Op::RangeExclusive) {
-            kind = self.range_pattern(kind, self.span_from(start))?;
+        if self.at_range() && !matches!(kind, PatternKind::Range { .. }) {
+            kind = self.range_pattern(Some((kind, self.span_from(start))))?;
         }
         self.depth -= 1;
         Ok(Pattern {
@@ -2342,15 +2436,19 @@ impl Parser<'_> {
         })
     }
 
-    /// `3..9`, стоим на `..`. `first` это то, что перед ним, `place` его место.
-    fn range_pattern(&mut self, first: PatternKind, place: Span) -> Parsed<PatternKind> {
+    /// `3..9`, стоим на `..`. `first` это то, что перед ним, и его место.
+    fn range_pattern(&mut self, first: Option<(PatternKind, Span)>) -> Parsed<PatternKind> {
         let start = match first {
-            PatternKind::Literal(value) if is_int(&value) => Box::new(value),
-            _ => return fail(place, INT_BOUND),
+            None => None,
+            Some((PatternKind::Literal(value), _)) if is_int(&value) => Some(Box::new(value)),
+            Some((_, place)) => return fail(place, INT_BOUND),
         };
         let exclusive = self.at_op(Op::RangeExclusive);
-        self.pos += 1;
+        let dots = self.bump_span();
         let end = if !self.starts_operand() {
+            if start.is_none() {
+                return fail(dots, NO_END);
+            }
             None
         } else if matches!(self.peek(), Some(TokenKind::Int(_))) || self.at_negative_number() {
             let end = self.primary()?;
@@ -3188,6 +3286,9 @@ impl Parser<'_> {
     }
 
     fn try_value(&mut self) -> Parsed<Expr> {
+        if self.at_range() {
+            return self.range_to();
+        }
         if !self.at_keyword(Keyword::Try) {
             return self.range();
         }
@@ -3217,6 +3318,10 @@ impl Parser<'_> {
 
     // Эти функции отдельно от `range`, чтобы вложенные выражения занимали меньше стека.
 
+    fn at_range(&self) -> bool {
+        self.at_op(Op::Range) || self.at_op(Op::RangeExclusive)
+    }
+
     /// `start..end`, начало уже прочитали.
     fn range_from(&mut self, start: Expr) -> Parsed<Expr> {
         let exclusive = self.at_op(Op::RangeExclusive);
@@ -3226,11 +3331,33 @@ impl Parser<'_> {
         } else {
             None
         };
-        if self.at_op(Op::Range) || self.at_op(Op::RangeExclusive) {
+        self.range_end(start.span.start, Some(Box::new(start)), end, exclusive)
+    }
+
+    /// `..end`. Минует `range`, иначе вложенным скобкам не хватает стека.
+    fn range_to(&mut self) -> Parsed<Expr> {
+        let exclusive = self.at_op(Op::RangeExclusive);
+        let dots = self.bump_span();
+        // `1..` в конце строки это весь диапазон, а `..` без конца не бывает.
+        self.skip_newlines();
+        if !self.starts_operand() {
+            self.note_end();
+            return fail(dots, NO_END);
+        }
+        let end = Box::new(self.binary(0)?);
+        self.range_end(dots.start, None, Some(end), exclusive)
+    }
+
+    fn range_end(
+        &mut self,
+        first: usize,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        exclusive: bool,
+    ) -> Parsed<Expr> {
+        if self.at_range() {
             return fail(self.span(), "два диапазона подряд писать нельзя");
         }
-        let first = start.span.start;
-        let start = Box::new(start);
         let kind = ExprKind::Range {
             start,
             end,
@@ -3267,7 +3394,12 @@ impl Parser<'_> {
         }
         let command = self.command_at.take();
         let outer = self.part_at.replace(self.pos);
-        let value = Box::new(self.range()?);
+        let value = if self.at_range() {
+            self.range_to()?
+        } else {
+            self.range()?
+        };
+        let value = Box::new(value);
         self.part_at = outer;
         self.command_at = command;
         Ok(value)
@@ -3915,12 +4047,17 @@ impl Parser<'_> {
         Ok(Some(star.start))
     }
 
-    /// Обычный аргумент, который уже прочитали. `star` это место `*` перед ним.
-    fn plain_arg(&self, star: Option<usize>, value: Expr, args: &mut Vec<Arg>) -> Parsed<()> {
-        let value = match star {
+    /// Значение, перед которым была `*`, если `star` есть.
+    fn starred(&self, star: Option<usize>, value: Expr) -> Expr {
+        match star {
             Some(start) => self.expr(start, ExprKind::Splat(Box::new(value))),
             None => value,
-        };
+        }
+    }
+
+    /// Обычный аргумент, который уже прочитали. `star` это место `*` перед ним.
+    fn plain_arg(&self, star: Option<usize>, value: Expr, args: &mut Vec<Arg>) -> Parsed<()> {
+        let value = self.starred(star, value);
         if args.last().is_some_and(|a| a.name.is_some()) {
             return fail(value.span, "обычный аргумент после именованного нельзя");
         }
@@ -4013,6 +4150,22 @@ impl Parser<'_> {
         })
     }
 
+    /// То же для `[ ]` и `Set[ ]`: перед элементом может быть `*`.
+    fn items(&mut self) -> Parsed<Vec<Expr>> {
+        self.pos += 1;
+        self.with_do(true, |p| {
+            let mut items = Vec::new();
+            p.skip_newlines();
+            while !p.eat_op(Op::RBracket) {
+                let star = p.star()?;
+                let value = p.arg_value()?;
+                items.push(p.starred(star, value));
+                p.comma_or(Op::RBracket)?;
+            }
+            Ok(items)
+        })
+    }
+
     /// После элемента списка идёт запятая и следующий элемент или закрывающая скобка.
     /// Если скобка на новой строке, запятая перед ней разрешена.
     fn comma_or(&mut self, close: Op) -> Parsed<()> {
@@ -4066,8 +4219,12 @@ impl Parser<'_> {
             }
             TokenKind::Op(Op::LParen) => return self.parens(),
             TokenKind::Op(Op::LBracket) => {
-                let items = self.list(Op::RBracket)?;
+                let items = self.items()?;
                 return Ok(self.expr(start, ExprKind::Array(items)));
+            }
+            TokenKind::Op(Op::Range | Op::RangeExclusive) => {
+                let message = "диапазон без начала здесь берём в скобки: `(..5)`";
+                return fail(self.span(), message);
             }
             TokenKind::Op(Op::LBrace) => return self.hash(),
             TokenKind::Op(Op::Arrow) => return self.lambda(),
@@ -4224,7 +4381,7 @@ impl Parser<'_> {
         if self.space_before() {
             return fail(self.span(), "между `Set` и `[` пробел не нужен: `Set[...]`");
         }
-        let items = self.list(Op::RBracket)?;
+        let items = self.items()?;
         Ok(self.expr(start, ExprKind::Set(items)))
     }
 
