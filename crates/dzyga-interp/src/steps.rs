@@ -15,7 +15,8 @@ use crate::keys::{self, Action, Keys};
 use crate::lazy;
 use crate::ops;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
-use crate::value::{Lock, Object, Piece, Value};
+use crate::strings;
+use crate::value::{Array, Lock, Object, Piece, Value};
 
 /// A service call: what is ready and what is left.
 pub enum Steps {
@@ -171,6 +172,38 @@ pub fn shown(program: &Program, value: &Value) -> Result<Called, String> {
 /// The usual look of an object, even if it has its own `to_s`.
 pub fn plain(program: &Program, value: &Value) -> Result<Called, String> {
     into_text(value.plain_text(program)?)
+}
+
+/// `items.join(separator)`. The elements look as in `#{}`. All the pieces are ready before the
+/// first own `to_s` runs, so it can change the array.
+pub fn join(program: &Program, array: &Array, args: &[Value]) -> Result<Called, String> {
+    strings::check_count("join", args.len(), 0, 1)?;
+    let separator = match args {
+        [separator] => strings::string("join", separator)?,
+        _ => "",
+    };
+    let items = array.items.borrow();
+    if items.iter().any(|item| matches!(item, Value::Array(_))) {
+        return Err("`join`: there is an `Array` inside the array, join it first".into());
+    }
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            text.push_str(separator);
+        }
+        for piece in item.text(program)? {
+            match piece {
+                Piece::Text(part) => text.push_str(&part),
+                Piece::Object(_) => {
+                    pieces.push(Piece::Text(std::mem::take(&mut text)));
+                    pieces.push(piece);
+                }
+            }
+        }
+    }
+    pieces.push(Piece::Text(text));
+    into_text(pieces)
 }
 
 fn into_text(mut pieces: Vec<Piece>) -> Result<Called, String> {

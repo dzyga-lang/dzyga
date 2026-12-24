@@ -472,3 +472,10 @@ puts total.sum, old.sum, list[0].sum",
         "5\n0\n6\n",
     );
 }
+
+#[test]
+fn assignment_by_index_without_its_operator() {
+    let source = "class A\n  def [](k : Int) : Int\n    k\n  end\nend\na = A.new\na[0] = 1";
+    let message = execute(source).1.unwrap().1;
+    assert_eq!(message, "panic: `[]=` does not work with `A`");
+}

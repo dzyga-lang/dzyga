@@ -477,13 +477,10 @@ fn slice_outside_of_an_array() {
 
 #[test]
 fn range_as_an_index_of_other_types() {
-    for (code, ty) in [
-        ("\"abc\"[0..1]", "String"),
-        ("Set[1][0..1]", "Set"),
-        ("(1..3)[0..1]", "Range"),
-    ] {
+    for (code, ty) in [("Set[1][0..1]", "Set"), ("(1..3)[0..1]", "Range")] {
         check_panic(code, code, &format!("`[]` does not work with `{ty}`"));
     }
+    check("puts \"abc\"[0..1]", "ab\n");
     let (_, panic) = execute("t = (1, 2)\nt[0..1]");
     let message = panic.unwrap().1;
     assert!(
@@ -546,4 +543,91 @@ fn slice_without_a_start() {
         );
         check_panic(&format!("x = {code}"), &code, &message);
     }
+}
+
+#[test]
+fn join() {
+    for (code, expected) in [
+        (r#"["a", "b"].join(", ")"#, "a, b"),
+        (r#"["a", "b"].join"#, "ab"),
+        (r#"["a"].join(", ")"#, "a"),
+        (r#"items.join(", ")"#, ""),
+        (r#"[1, 2.5, nil, :ok, true].join("-")"#, "1-2.5--ok-true"),
+        (r#""a,b,c".split(",").join(",")"#, "a,b,c"),
+    ] {
+        check(
+            &format!("items : Array(String) = []\nputs \"[#{{{code}}}]\""),
+            &format!("[{expected}]\n"),
+        );
+    }
+}
+
+#[test]
+fn join_calls_own_to_s() {
+    check(
+        "class User
+  name : String
+  def to_s : String
+    name
+  end
+end
+puts [User.new(name: \"Anya\"), User.new(name: \"Boris\")].join(\", \")
+puts [1, User.new(name: \"Anya\"), 2].join(\"-\")",
+        "Anya, Boris\n1-Anya-2\n",
+    );
+}
+
+#[test]
+fn wrong_join() {
+    for (code, message) in [
+        (
+            "[1, [2, 3]].join(\", \")",
+            "`join`: there is an `Array` inside the array, join it first",
+        ),
+        (
+            "[1, 2].join(5)",
+            "method `join` expected `String`, got `Int`",
+        ),
+        (
+            "[1, 2].join(\",\", \" \")",
+            "method `join` takes at most one argument",
+        ),
+        ("[1].join { |n| n }", "method `join` does not take a block"),
+    ] {
+        check_panic(code, code, message);
+    }
+    let message = execute("[1].join!").1.unwrap().1;
+    assert!(
+        message.contains("join") && message.contains("changes nothing"),
+        "{message}"
+    );
+}
+
+/// An own `to_s` that prints and adds an element to the array where the object is.
+const NOISY: &str = "class Noisy
+  items : Array(Dynamic)
+  def to_s : String
+    puts \"to_s\"
+    items << 1
+    \"x\"
+  end
+end
+items : Array(Dynamic) = []
+items << Noisy.new(items: items)
+";
+
+#[test]
+fn join_checks_before_the_first_to_s() {
+    let source = format!("{NOISY}items << [1]\nputs items.join");
+    let (out, panic) = execute(&source);
+    assert_eq!(out, "");
+    assert!(panic.unwrap().1.contains("`join`"));
+}
+
+#[test]
+fn array_changes_during_join() {
+    check(
+        &format!("{NOISY}puts items.join(\",\")\nputs items.size"),
+        "to_s\nx\n2\n",
+    );
 }

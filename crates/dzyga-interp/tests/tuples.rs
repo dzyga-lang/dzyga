@@ -351,7 +351,7 @@ fn no_index_and_no_methods() {
     let hint = ", get the parts of a tuple like this: `a, b = t`";
     for (code, message) in [
         ("t[0]", "`[]` does not work with `tuple`"),
-        ("t[0] = 5", "`[]` does not work with `tuple`"),
+        ("t[0] = 5", "`[]=` does not work with `tuple`"),
         ("t.size", "`tuple` has no method `size`"),
         ("t.each { |n| puts n }", "`tuple` has no method `each`"),
     ] {

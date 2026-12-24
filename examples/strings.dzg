@@ -1,0 +1,41 @@
+# Reading, searching, replacing and joining strings.
+
+text = "héllo"
+
+# One character is a string too.
+puts text[1]
+puts text[1..3]
+puts text[..1]
+puts text.chars
+
+# A string becomes an array and back.
+words = "  one two   three ".split
+puts words
+puts words.join(", ")
+puts "a,,b,".split(",")
+puts [1, nil, :ok].join("-")
+
+# Searching.
+file = "report.csv"
+puts file.start_with?("report")
+puts file.end_with?(".txt")
+puts file.include?(".")
+
+def value(line : String) : String
+  at = line.index("=") ?? panic("no value in #{line}")
+  line[(at + 1)..].strip
+end
+
+puts value("name = Anya")
+puts "abc".index("x") == nil
+
+# The string itself does not change.
+puts "a-b-c".sub("-", "+")
+puts "a-b-c".gsub("-", "+")
+puts "Anya".upcase
+
+# A table.
+prices = {"tea" => 5, "coffee" => 120}
+prices.each do |name, price|
+  puts "#{name.ljust(8, ".")}#{price.to_s.rjust(4)}"
+end

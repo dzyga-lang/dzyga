@@ -82,9 +82,9 @@ fn unknown_method() {
 
 #[test]
 fn index() {
-    let message = "`[]` does not work with `Set`";
-    check_ids_panic("puts ids[0]", "ids[0]", message);
-    check_ids_panic("ids[0] = 5", "ids[0]", message);
+    let place = "ids[0]";
+    check_ids_panic("puts ids[0]", place, "`[]` does not work with `Set`");
+    check_ids_panic("ids[0] = 5", place, "`[]=` does not work with `Set`");
 }
 
 #[test]

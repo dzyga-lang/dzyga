@@ -9,7 +9,8 @@ use dzyga_runtime::{
     negative_shift, shift_overflow,
 };
 
-use crate::range::Range;
+use crate::range::{Owner, Range};
+use crate::strings;
 use crate::table::Table;
 use crate::value::{Array, Value, Variant, Walk};
 
@@ -208,7 +209,7 @@ pub fn methods(receiver: &Value) -> &'static [&'static str] {
     match receiver {
         Value::Int(_) => &["to_f", "abs"],
         Value::Float(_) => &["to_i", "abs", "floor", "round"],
-        Value::Str(_) => &["to_i", "to_f", "strip", "downcase", "size"],
+        Value::Str(_) => strings::METHODS,
         Value::Array(_) => &[
             "size",
             "empty?",
@@ -218,6 +219,7 @@ pub fn methods(receiver: &Value) -> &'static [&'static str] {
             "sum",
             "sort",
             "sort_in_place",
+            "join",
         ],
         Value::Hash(_) => &["size", "empty?", "key?", "keys", "values", "delete"],
         Value::Set(_) => &["size", "empty?", "include?", "delete"],
@@ -236,6 +238,9 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
             _ => "",
         };
         return Err(format!("`{ty}` has no method `{name}`{hint}"));
+    }
+    if let Value::Str(text) = receiver {
+        return strings::method(text, name, args);
     }
     if let Value::Array(array) = receiver {
         return array_method(array, name, args);
@@ -257,13 +262,6 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         (Value::Float(n), "to_i") => to_int(n.trunc(), *n, name)?,
         (Value::Float(n), "floor") => to_int(n.floor(), *n, name)?,
         (Value::Float(n), "round") => to_int(n.round(), *n, name)?,
-        (Value::Str(text), "to_i") => parse_int(text).map_or(Value::Nil, Value::Int),
-        (Value::Str(text), "to_f") => parse_float(text).map_or(Value::Nil, Value::Float),
-        (Value::Str(text), "strip") => {
-            Value::Str(text.trim_matches([' ', '\t', '\n', '\r']).into())
-        }
-        (Value::Str(text), "downcase") => Value::Str(text.to_lowercase().into()),
-        (Value::Str(text), "size") => size(text.chars().count()),
         _ => unreachable!("the name is in `methods`"),
     };
     if args.is_empty() {
@@ -315,6 +313,7 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
         "first" => edge(items.first()),
         "last" => edge(items.last()),
         "include?" => unreachable!("`include?` is run by `equal`"),
+        "join" => unreachable!("`join` is run by `steps`"),
         "sum" => items.iter().try_fold(Value::Int(0), |sum, item| {
             binary(BinaryOp::Add, &sum, item).map_err(|reason| format!("`sum`: {reason}"))
         }),
@@ -433,19 +432,24 @@ pub fn only_key(args: Vec<Value>) -> Outcome {
 
 /// The element itself, without copying a struct.
 pub fn index(target: &Value, args: &[Value]) -> Outcome {
-    let (array, position) = element(target, args)?;
+    if let Value::Str(text) = target.inner() {
+        return strings::index(text, args);
+    }
+    let (array, position) = element(target, args, "[]")?;
     Ok(array.items.borrow()[position].clone())
 }
 
 /// A new array of the elements whose numbers are in the range.
 pub fn slice(array: &Array, part: &Range) -> Outcome {
     let items = array.items.borrow();
-    let items = items[part.slice(items.len())?].iter().map(Value::copy);
+    let items = items[part.slice(items.len(), Owner::Array)?]
+        .iter()
+        .map(Value::copy);
     items.collect::<Result<_, _>>().map(Value::array)
 }
 
 pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), String> {
-    let (array, position) = element(target, args)?;
+    let (array, position) = element(target, args, "[]=")?;
     let value = array.items.borrow()[position].replaced(value.clone());
     // Drop the old value when the array is already free.
     let old = std::mem::replace(&mut array.items.borrow_mut()[position], value);
@@ -471,15 +475,15 @@ pub fn check_tuple(value: &Value, count: usize, places: Option<&str>) -> Outcome
     ))
 }
 
-/// The array and the number of an element that it certainly has.
-fn element<'a>(target: &'a Value, args: &[Value]) -> Result<(&'a Array, usize), String> {
+/// The array and the number of an element that it certainly has. `op` is `[]` or `[]=`.
+fn element<'a>(target: &'a Value, args: &[Value], op: &str) -> Result<(&'a Array, usize), String> {
     let Value::Array(array) = target.inner() else {
         let ty = target.type_name();
         let hint = match target.inner() {
             Value::Tuple(_) => UNPACK,
             _ => "",
         };
-        return Err(format!("`[]` does not work with `{ty}`{hint}"));
+        return Err(format!("`{op}` does not work with `{ty}`{hint}"));
     };
     let [index] = args else {
         let given = args.len();
@@ -530,12 +534,12 @@ fn to_int(whole: f64, source: f64, name: &str) -> Outcome {
 }
 
 /// Only digits, there can be a sign before them.
-fn parse_int(text: &str) -> Option<i64> {
+pub fn parse_int(text: &str) -> Option<i64> {
     text.parse().ok()
 }
 
 /// The number is written as in a program: `42`, `1.5`, `1e5`. There can be a sign before it.
-fn parse_float(text: &str) -> Option<f64> {
+pub fn parse_float(text: &str) -> Option<f64> {
     let number = text.strip_prefix(['+', '-']).unwrap_or(text);
     let (number, power) = match number.split_once(['e', 'E']) {
         Some((number, power)) => (number, power.strip_prefix(['+', '-']).unwrap_or(power)),

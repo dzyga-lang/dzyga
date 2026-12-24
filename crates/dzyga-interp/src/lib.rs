@@ -14,6 +14,7 @@ mod range;
 mod run;
 mod spread;
 mod steps;
+mod strings;
 mod table;
 mod test;
 mod value;

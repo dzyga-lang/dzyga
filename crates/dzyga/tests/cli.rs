@@ -184,6 +184,7 @@ fn runs_examples() {
         "short_forms",
         "ruby_syntax",
         "ruby_operators",
+        "strings",
         "numbers",
         "structs",
     ] {

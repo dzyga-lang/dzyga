@@ -301,6 +301,12 @@ fn not_supported_yet() {
         ("loop do\n  break\nend", "1:1", "a call with a block"),
         ("f = ->(x) { 1 }", "1:5", "a lambda"),
         ("puts \"a\".size", "1:6", "method `size` of a string"),
+        ("puts \"abc\"[0]", "1:6", "`[ ]` here"),
+        (
+            "puts \"a,b\".split(\",\")",
+            "1:6",
+            "method `split` of a string",
+        ),
         ("puts 5.to_s", "1:6", "method `to_s`"),
         ("puts (1, 2)", "1:6", "a tuple"),
         ("puts gets()", "1:6", "`gets`"),

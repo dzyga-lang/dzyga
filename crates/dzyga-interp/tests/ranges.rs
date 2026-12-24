@@ -315,7 +315,7 @@ fn index_of_a_range() {
         check_panic(&format!("r = 1..3\n{code}"), code, message);
     }
     let (_, panic) = execute("r = 1..3\nr[0] = 5");
-    assert_eq!(panic.unwrap().1, "panic: `[]` does not work with `Range`");
+    assert_eq!(panic.unwrap().1, "panic: `[]=` does not work with `Range`");
 }
 
 #[test]

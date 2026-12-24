@@ -20,7 +20,8 @@ use crate::output::Output;
 use crate::range::Range;
 use crate::spread;
 use crate::steps::{
-    Steps, arrange, binary, call_method, index, member, plain, set_index, set_name, shown, text,
+    Steps, arrange, binary, call_method, index, join, member, plain, set_index, set_name, shown,
+    text,
 };
 use crate::table::Kind;
 use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
@@ -1096,6 +1097,12 @@ impl MethodCall<'_> {
             }
             return equal::include(program, array, wanted);
         }
+        if let (Value::Array(array), "join") = (receiver, name) {
+            if self.block.is_some() {
+                return Err(no_block(name));
+            }
+            return join(program, array, &self.args);
+        }
         if let (Value::Hash(table) | Value::Set(table), [key]) = (receiver, &self.args[..])
             && let Some(action) = keys::method(table.kind, name)
         {
@@ -1148,7 +1155,7 @@ fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
     }
     let bang = match (receiver, name) {
         (Value::Array(_), "first" | "last")
-        | (Value::Str(_), "to_i" | "to_f")
+        | (Value::Str(_), "to_i" | "to_f" | "index")
         | (Value::Hash(_), "delete") => Bang::Optional,
         _ => Bang::Useless,
     };
