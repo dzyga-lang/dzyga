@@ -6,6 +6,18 @@ version = 4
 name = "dzyga"
 version = "0.1.0"
 dependencies = [
+ "dzyga-fuzz",
+ "dzyga-interp",
+ "dzyga-ir",
+ "dzyga-native",
+ "dzyga-runtime",
+ "dzyga-syntax",
+]
+
+[[package]]
+name = "dzyga-fuzz"
+version = "0.1.0"
+dependencies = [
  "dzyga-interp",
  "dzyga-ir",
  "dzyga-native",

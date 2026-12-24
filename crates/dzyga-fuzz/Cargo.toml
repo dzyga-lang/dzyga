@@ -1,0 +1,16 @@
+[package]
+name = "dzyga-fuzz"
+description = "Looks for crashes of the compiler with random programs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dzyga-interp = { path = "../dzyga-interp" }
+dzyga-ir = { path = "../dzyga-ir" }
+dzyga-native = { path = "../dzyga-native" }
+dzyga-runtime = { path = "../dzyga-runtime" }
+dzyga-syntax = { path = "../dzyga-syntax" }
