@@ -18,6 +18,7 @@ impl Signature {
             wanted: param.hint.wanted(),
             ty: param.ty,
             default: param.default,
+            borrow: param.borrow,
             rest: param.rest,
         });
         params.collect()

@@ -3,6 +3,7 @@
 //! Functions are called by number: names in Dzyga can have `?` and any letters. The last
 //! parameter of every function is how many calls are around it, see `MAX_CALLS`.
 
+mod arrays;
 mod structs;
 
 use std::borrow::Cow;
@@ -17,10 +18,11 @@ use dzyga_ir::{
 use dzyga_runtime::no_constant;
 use dzyga_syntax::{Error, Sources, Span};
 
+use self::arrays::Layout;
 use self::structs::{Passing, add_value};
 use crate::check::early_reads;
 use crate::frames::{Body, plan};
-use crate::structs::{Origins, Size, changing};
+use crate::structs::{Size, changing};
 
 /// Functions of `dzyga-runtime/src/native.rs` and LLVM.
 const DECLARED: &str = "\
@@ -28,7 +30,12 @@ declare void @dzyga_text(ptr, i64)
 declare void @dzyga_text_int(i64)
 declare void @dzyga_text_float(double)
 declare void @dzyga_text_bool(i1 zeroext)
+declare ptr @dzyga_text_save()
+declare void @dzyga_text_saved(ptr)
+declare void @dzyga_text_drop(ptr)
 declare void @dzyga_puts()
+declare ptr @dzyga_grow(ptr, ptr, i64, i64) #1
+declare void @free(ptr)
 declare void @dzyga_panic(ptr) #0
 declare void @dzyga_panic_zero(ptr) #0
 declare void @dzyga_panic_deep(ptr) #0
@@ -40,15 +47,19 @@ declare void @dzyga_panic_abs(ptr, i64) #0
 declare void @dzyga_panic_shift(ptr, i64, i64) #0
 declare void @dzyga_panic_places(ptr, ptr, i64, i64) #0
 declare void @dzyga_panic_to_int(ptr, ptr, i64, double) #0
+declare void @dzyga_panic_index(ptr, i64, i64) #0
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+declare i64 @llvm.umax.i64(i64, i64)
 declare double @llvm.fabs.f64(double)
 declare double @llvm.trunc.f64(double)
 declare double @llvm.floor.f64(double)
 declare double @llvm.round.f64(double)
 attributes #0 = { cold noreturn nounwind }
+attributes #1 = { cold nounwind }
+%array = type { ptr, i64, i64, i64 }
 ";
 
 /// How many operations with `Float` share one check at most. The operands of all of them stay alive
@@ -78,6 +89,7 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         changing: changing(program),
         sizes: HashMap::new(),
         shown: HashSet::new(),
+        shown_arrays: HashSet::new(),
         compared: HashSet::new(),
         helpers: String::new(),
     };
@@ -97,7 +109,7 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
     }
     let main = Program::MAIN;
     Ok(format!(
-        "{DECLARED}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n",
+        "{DECLARED}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
         module.layouts(),
         module.constants,
         module.helpers,
@@ -123,6 +135,8 @@ struct Module<'a> {
     sizes: HashMap<ClassId, Size>,
     /// Structs that already have a function for printing and for comparing in `helpers`.
     shown: HashSet<ClassId>,
+    /// The same for arrays, here are the names of the functions.
+    shown_arrays: HashSet<String>,
     compared: HashSet<ClassId>,
     helpers: String,
 }
@@ -235,6 +249,7 @@ struct Code<'a, 'm> {
     known: HashMap<VarId, String>,
     /// Operations with `Float` since the last check, see `flush`.
     group: Vec<FloatOp>,
+    arrays: Layout,
     /// Variables that hold a pointer to a struct and not a value.
     places: HashSet<VarId>,
     /// Parameters that are pointers to a struct of the caller.
@@ -254,7 +269,10 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         Ty::Float => "double",
         Ty::Bool => "i1",
         Ty::Never | Ty::Nil => "void",
-        Ty::Dynamic | Ty::Text => unreachable!("`check` does not let it through"),
+        Ty::Array(_) => "ptr",
+        Ty::Dynamic | Ty::Text => {
+            unreachable!("`check` does not let it through")
+        }
     };
     name.into()
 }
@@ -287,9 +305,8 @@ fn float(value: f64) -> String {
 impl<'a, 'm> Code<'a, 'm> {
     fn new(module: &'a mut Module<'m>, id: FuncId) -> Self {
         let function = &module.program.functions[id];
-        let origins = Origins::new(module.program, function);
-        let places = (0..function.vars.len()).filter(|id| origins.is_place(*id));
-        let places = places.collect();
+        let arrays = Layout::new(module, function);
+        let places = arrays::places(module, function, &arrays);
         Self {
             module,
             function,
@@ -300,6 +317,7 @@ impl<'a, 'm> Code<'a, 'm> {
             pieces: HashMap::new(),
             known: HashMap::new(),
             group: Vec::new(),
+            arrays,
             places,
             borrowed: HashSet::new(),
             rooms: String::new(),
@@ -313,6 +331,7 @@ impl<'a, 'm> Code<'a, 'm> {
     fn write(mut self) -> (String, String, Body) {
         self.find_pieces();
         let params = self.params();
+        self.array_rooms();
         let start = std::mem::take(&mut self.text);
         for (id, block) in self.function.blocks.iter().enumerate() {
             writeln!(self.text, "b{id}:").unwrap();
@@ -325,6 +344,7 @@ impl<'a, 'm> Code<'a, 'm> {
                 self.end(&block.end);
             }
         }
+        self.array_end();
 
         let vars = self.function.vars.iter().enumerate();
         let mut rooms = std::mem::take(&mut self.rooms);
@@ -390,6 +410,7 @@ impl<'a, 'm> Code<'a, 'm> {
                     self.borrowed.insert(id);
                     "ptr noalias".into()
                 }
+                (Ty::Array(_), _) => self.borrowed_array(id).into(),
                 _ => {
                     self.line(&format!("store {} {from}, ptr {to}", llvm(ty)));
                     llvm(ty)
@@ -594,6 +615,38 @@ impl<'a, 'm> Code<'a, 'm> {
             }
             InstrKind::Index {
                 target: x, args, ..
+            } if matches!(self.ty(*x), Ty::Array(_)) => {
+                self.array_index(target, *x, args[0], span);
+                return false;
+            }
+            InstrKind::SetIndex {
+                target: x, args, ..
+            } if matches!(self.ty(*x), Ty::Array(_)) => {
+                self.set_array_index(*x, args[0], args[1], span);
+                return false;
+            }
+            InstrKind::Array(items) => {
+                self.new_array(target, items, span);
+                return false;
+            }
+            InstrKind::Walk { items, .. } => {
+                self.walk(target, *items);
+                return false;
+            }
+            InstrKind::Item { items, index, .. } => {
+                self.walk_item(target, *items, *index);
+                return false;
+            }
+            InstrKind::EndWalk => {
+                self.end_walk(span);
+                return false;
+            }
+            InstrKind::Binary { left, right, .. } if matches!(self.ty(*left), Ty::Array(_)) => {
+                self.push(target, *left, *right, span);
+                return false;
+            }
+            InstrKind::Index {
+                target: x, args, ..
             } => {
                 self.struct_index(target, "[]", *x, args, span);
                 return false;
@@ -621,6 +674,8 @@ impl<'a, 'm> Code<'a, 'm> {
                 if let Ty::Struct(id) = ty {
                     let from = self.pointer(*value);
                     self.copy_struct(id, &from, &format!("%v{target}"));
+                } else if let Ty::Array(_) = ty {
+                    self.array_text(target, *value);
                 } else if is_stored(ty) {
                     let value = self.load(*value);
                     self.store(target, ty, &value);
@@ -691,6 +746,8 @@ impl<'a, 'm> Code<'a, 'm> {
         if let Ty::Struct(_) = ty {
             let from = self.pointer(from);
             self.read(target, &from);
+        } else if let Ty::Array(_) = ty {
+            self.move_array(from, target);
         } else if is_stored(ty) {
             let value = self.load(from);
             self.store(target, self.ty(target), &value);
@@ -708,10 +765,17 @@ impl<'a, 'm> Code<'a, 'm> {
                 let condition = self.load(*condition);
                 self.line(&format!("br i1 {condition}, label %b{yes}, label %b{no}"));
             }
-            End::Return(_) if self.function.result == Ty::Nil => self.line("ret void"),
+            End::Return(value) if self.function.result == Ty::Nil => {
+                if !self.return_through_end(*value) {
+                    self.line("ret void");
+                }
+            }
             End::Return(value) => {
                 if self.ty(*value) == Ty::Never {
                     return self.line("unreachable");
+                }
+                if self.return_through_end(*value) {
+                    return;
                 }
                 let value = match self.function.result {
                     Ty::Struct(id) => {
@@ -743,6 +807,7 @@ impl<'a, 'm> Code<'a, 'm> {
                 Piece::Value(id, Ty::Struct(class)) => {
                     self.show_struct(class, &format!("%v{id}"));
                 }
+                Piece::Value(id, Ty::Array(_)) => self.add_array_text(id),
                 Piece::Value(id, ty) => {
                     let value = self.value(&format!("load {}, ptr %v{id}", llvm(ty)));
                     self.line(&add_value(ty, &value));
@@ -1088,6 +1153,9 @@ impl<'a, 'm> Code<'a, 'm> {
     }
 
     fn method(&mut self, id: VarId, name: &str, span: Span) -> String {
+        if let Ty::Array(_) = self.ty(id) {
+            return self.array_method(id, name);
+        }
         let value = self.load(id);
         let round = match (self.ty(id), name) {
             (Ty::Int, "to_f") => return self.value(&format!("sitofp i64 {value} to double")),

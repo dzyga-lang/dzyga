@@ -1,13 +1,15 @@
 //! Types of values. For now they are known only for numbers, `Bool` and text, the rest is
 //! `Dynamic`. The interpreter does not look at them.
 
+use std::cell::RefCell;
+
 use dzyga_syntax::Error;
 use dzyga_syntax::ast::{Type, TypeKind};
 
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
-    BinaryOp, Class, ClassId, ConstId, FieldId, FuncId, InstrKind, Literal, Method, MethodParam,
-    Ty, UnaryOp, Var, VarId, Written,
+    ArrayId, Arrays, BinaryOp, Class, ClassId, ConstId, FieldId, FuncId, InstrKind, Literal,
+    Method, MethodParam, Ty, UnaryOp, Var, VarId, Written,
 };
 
 /// A type error, or a type that the program needs and the compiler does not know yet. `run` does
@@ -19,8 +21,25 @@ pub struct TypeError {
     pub error: Error,
 }
 
+/// Methods of an array that `run` knows and a compiled program does not.
+const ARRAY_METHODS: &[&str] = &[
+    "first",
+    "last",
+    "include?",
+    "sum",
+    "sort",
+    "sort_in_place",
+    "each",
+    "map",
+    "select",
+];
+
 impl Ty {
-    /// As it is written in a program. The name of a struct is only in the program: `type_name`.
+    /// `[]` until we know what lies in it.
+    pub const EMPTY: Self = Self::Array(0);
+
+    /// As it is written in a program. Names of structs and types of elements are only in the
+    /// program: `type_name`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Never => "no value",
@@ -31,6 +50,7 @@ impl Ty {
             Self::Nil => "nil",
             Self::Text => "String",
             Self::Struct(_) => "struct",
+            Self::Array(_) => "Array",
         }
     }
 
@@ -45,13 +65,20 @@ impl Ty {
 
     /// Whether a value of type `got` can be where `self` is written.
     pub fn accepts(self, got: Self) -> bool {
-        self == got || !self.is_known() || !got.is_known()
+        let arrays = matches!((self, got), (Self::Array(_), Self::Array(_)));
+        self == got
+            || !self.is_known()
+            || !got.is_known()
+            || arrays && (self == Self::EMPTY || got == Self::EMPTY)
     }
 }
 
 /// The name for an error message, for a struct the full one: `Shop::Size`.
-pub fn type_name(classes: &[Class], ty: Ty) -> String {
+pub fn type_name(classes: &[Class], arrays: &Arrays, ty: Ty) -> String {
     match ty {
+        Ty::Array(id) if ty != Ty::EMPTY => {
+            format!("Array({})", type_name(classes, arrays, arrays.item(id)))
+        }
         Ty::Struct(id) => classes[id].name.to_string(),
         ty => ty.name().into(),
     }
@@ -113,7 +140,10 @@ impl From<String> for Problem {
 /// What the type of a result depends on.
 pub struct Known<'a> {
     pub classes: &'a [Class],
+    pub arrays: &'a RefCell<Arrays>,
     pub vars: &'a [Var],
+    /// Filled here: `[]` that went to a place with this type.
+    pub empty: &'a RefCell<Vec<(VarId, Ty)>>,
     /// The class in whose text the code is written.
     pub from: Option<ClassId>,
     pub call: &'a dyn Fn(FuncId) -> Ty,
@@ -130,7 +160,7 @@ impl Known<'_> {
     }
 
     fn name(&self, ty: Ty) -> String {
-        type_name(self.classes, ty)
+        type_name(self.classes, &self.arrays.borrow(), ty)
     }
 
     /// The struct with its number.
@@ -169,6 +199,7 @@ impl Known<'_> {
                 right,
                 literal,
             } => match self.class(ty(left)) {
+                _ if matches!(ty(left), Ty::Array(_)) => self.array_operator(*op, *left, *right)?,
                 Some((_, class)) if self.is_ready(*right) => {
                     self.operator(class, *op, *left, *right, *literal)?
                 }
@@ -236,7 +267,10 @@ impl Known<'_> {
                 written,
             } => match self.class(ty(target)) {
                 Some((_, class)) => self.index(class, "[]", args, written)?,
-                None => Ty::Dynamic,
+                None => match ty(target) {
+                    Ty::Array(id) => self.element(id, args)?,
+                    _ => Ty::Dynamic,
+                },
             },
             InstrKind::SetIndex {
                 target,
@@ -247,8 +281,32 @@ impl Known<'_> {
                     self.index(class, "[]=", args, written)?;
                     Ty::Nil
                 }
-                None => Ty::Dynamic,
+                None => match (ty(target), args.split_last()) {
+                    (Ty::Array(id), Some((value, args))) => {
+                        self.element(id, args)?;
+                        self.put(id, *value)?;
+                        Ty::Nil
+                    }
+                    _ => Ty::Dynamic,
+                },
             },
+            InstrKind::Array(items) => self.array(items)?,
+            InstrKind::Walk { items, .. } => match ty(items) {
+                Ty::Array(_) => Ty::Int,
+                Ty::Int | Ty::Float | Ty::Bool => {
+                    let got = self.name(ty(items));
+                    return Err(Problem {
+                        place: Some(*items),
+                        message: format!("`for` cannot go over `{got}`"),
+                    });
+                }
+                _ => Ty::Dynamic,
+            },
+            InstrKind::Item { items, .. } => match ty(items) {
+                Ty::Array(id) => self.arrays.borrow().item(id),
+                _ => Ty::Dynamic,
+            },
+            InstrKind::EndWalk => Ty::Nil,
             _ => Ty::Dynamic,
         })
     }
@@ -270,6 +328,9 @@ impl Known<'_> {
     fn fits(&self, want: Ty, value: VarId, literal: Literal) -> Result<(), Problem> {
         let got = self.ty(value);
         if want.accepts(got) {
+            if got == Ty::EMPTY {
+                self.empty.borrow_mut().push((value, want));
+            }
             return Ok(());
         }
         let is_float = want == Ty::Float && got == Ty::Int && literal.is_int();
@@ -282,6 +343,96 @@ impl Known<'_> {
             place: Some(value),
             message: format!("expected `{want}`, but this is `{got}`{advice}"),
         })
+    }
+
+    // Arrays
+
+    /// `[a, b]`: all elements have the same type.
+    fn array(&self, items: &[VarId]) -> Outcome {
+        let Some(first) = items.first() else {
+            return Ok(Ty::EMPTY);
+        };
+        let types = || items.iter().map(|item| self.ty(*item));
+        if types().any(|ty| !ty.is_known()) {
+            let types: Vec<Ty> = types().collect();
+            return Ok(unknown(&types));
+        }
+        let want = self.ty(*first);
+        for item in items {
+            let got = self.ty(*item);
+            if got == Ty::EMPTY {
+                // The array around cannot be compiled yet, that error is enough.
+                self.empty.borrow_mut().push((*item, Ty::Dynamic));
+            }
+            if !want.accepts(got) {
+                let (want, got) = (self.name(want), self.name(got));
+                return Err(Problem {
+                    place: Some(*item),
+                    message: format!(
+                        "elements of an array must have the same type, but here are `{want}` and \
+                         `{got}`"
+                    ),
+                });
+            }
+        }
+        Ok(self.arrays.borrow_mut().of(want))
+    }
+
+    /// `items[args]`
+    fn element(&self, array: ArrayId, args: &[VarId]) -> Outcome {
+        let [index] = args else {
+            let count = args.len();
+            return Err(format!("an array takes one index, got: {count}").into());
+        };
+        match self.ty(*index) {
+            Ty::Int => Ok(self.arrays.borrow().item(array)),
+            got if got.is_known() => Err(Problem {
+                place: Some(*index),
+                message: format!(
+                    "an index of an array must be `Int`, but this is `{}`",
+                    self.name(got)
+                ),
+            }),
+            got => Ok(got),
+        }
+    }
+
+    /// A new element. An integer in the code is already a float if `Array(Float)` is written, and
+    /// otherwise `run` puts an integer.
+    fn put(&self, array: ArrayId, value: VarId) -> Result<(), Problem> {
+        let want = self.arrays.borrow().item(array);
+        if (want, self.ty(value)) == (Ty::Float, Ty::Int)
+            && let Some(number) = (self.int)(value)
+        {
+            return Err(Problem {
+                place: Some(value),
+                message: format!("expected `Float`, but this is `Int`, write `{number}.0`"),
+            });
+        }
+        self.fits(want, value, Literal::Other)
+    }
+
+    /// `items op value`
+    fn array_operator(&self, op: BinaryOp, left: VarId, right: VarId) -> Outcome {
+        let (left_ty, right_ty) = (self.ty(left), self.ty(right));
+        let Ty::Array(id) = left_ty else {
+            return Ok(Ty::Dynamic);
+        };
+        if right_ty == Ty::Never {
+            return Ok(Ty::Never);
+        }
+        if op == BinaryOp::Push {
+            self.put(id, right)?;
+            return Ok(left_ty);
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && left_ty.accepts(right_ty) {
+            // `run` can do it, `check` will say that we cannot yet.
+            self.empty
+                .borrow_mut()
+                .extend([(left, right_ty), (right, left_ty)]);
+            return Ok(Ty::Dynamic);
+        }
+        self.binary(op, left_ty, right_ty)
     }
 
     // Structs
@@ -480,6 +631,9 @@ impl Known<'_> {
             (Ty::Int, "to_f") => Ty::Float,
             (Ty::Int | Ty::Float, "abs") => receiver,
             (Ty::Float, "to_i" | "floor" | "round") => Ty::Int,
+            (Ty::Array(_), "size") => Ty::Int,
+            (Ty::Array(_), "empty?") => Ty::Bool,
+            (Ty::Array(_), name) if ARRAY_METHODS.contains(&name) => return Ok(Ty::Dynamic),
             _ => {
                 let receiver = self.name(receiver);
                 return Err(format!("`{receiver}` has no method `{name}`").into());

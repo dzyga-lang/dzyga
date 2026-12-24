@@ -2,7 +2,7 @@
 
 A programming language with the elegance of Ruby, the speed of Rust in hot code and actors like in Erlang.
 
-The compiler is written in Rust. The project is at the very beginning: the `dzyga` command uses an interpreter to run programs and projects with classes, modules, collections, errors and tests. There are no type checks before running, packages or actors yet. Programs with numbers and structs already compile into machine code.
+The compiler is written in Rust. The project is at the very beginning: the `dzyga` command uses an interpreter to run programs and projects with classes, modules, collections, errors and tests. There are no type checks before running, packages or actors yet. Programs with numbers, structs and arrays already compile into machine code.
 
 ## Installation
 
@@ -56,6 +56,21 @@ For now it compiles:
 - `puts` and `panic`, strings only right inside them
 - `struct` with fields of these types and of other such structs: `new`, default values, methods, `def self.`, `with`, operators, `==` and printing. It has no own `to_s`, `hash` or setters yet
 - constants with numbers, `Bool` and structs, only in the file you run
+- arrays of numbers, `Bool` and such structs: `[1, 2]`, `[]`, reading and writing by index, `<<`, `size`, `empty?`, `for` and printing. Parameters with an array need `borrow` or `borrow mut`
+
+`borrow Array(Int)` lets a function read an array of the caller, `borrow mut Array(Int)` lets it change the array too:
+
+```ruby
+def fill(items : borrow mut Array(Int), count : Int)
+  for n in 1..count
+    items << n * n
+  end
+end
+```
+
+`dzyga build` checks that a function does not change an array it only reads, does not keep it, and does not get the same array twice if it changes it. `dzyga run` does not check this yet.
+
+An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. So a second name (`b = a`), an array as a result of a function, in a field, in a constant or in another array is not supported yet. Neither are the other methods (`map`, `sum`, `first`), `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
 
 Structs lie on the stack. A function that calls itself can have 48 KB of variables, all the others 16 MB together, for more there is an error before the build.
 

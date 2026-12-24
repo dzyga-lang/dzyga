@@ -446,8 +446,9 @@ impl Context {
             known.hint = self.hint(scope, Some(&field.ty));
             if class.kind == ClassKind::Struct {
                 known.ty = match self.written(scope, &field.ty) {
-                    // It takes no place, and there is nothing to read from it.
-                    Ty::Nil => Ty::Dynamic,
+                    // `nil` takes no place, and there is nothing to read from it. An array in a
+                    // struct needs an owner, we cannot do it yet.
+                    Ty::Nil | Ty::Array(_) => Ty::Dynamic,
                     ty => ty,
                 };
                 if let Some(default) = known.default {

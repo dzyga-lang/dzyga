@@ -87,7 +87,7 @@ impl Module<'_> {
     }
 
     /// The function that adds this struct to the line being printed.
-    fn show(&mut self, id: ClassId) -> String {
+    pub fn show(&mut self, id: ClassId) -> String {
         let name = format!("@show{id}");
         if !self.shown.insert(id) {
             return name;
@@ -272,8 +272,10 @@ pub fn add_value(ty: Ty, value: &str) -> String {
 
 impl Code<'_, '_> {
     /// Where the struct of this variable lies.
-    pub fn pointer(&self, id: VarId) -> String {
-        if self.places.contains(&id) {
+    pub fn pointer(&mut self, id: VarId) -> String {
+        if self.arrays.is_step(id) {
+            self.step(id)
+        } else if self.places.contains(&id) {
             format!("%q{id}")
         } else if self.borrowed.contains(&id) {
             format!("%p{id}")
@@ -294,7 +296,7 @@ impl Code<'_, '_> {
         self.field_of(class, &object, field)
     }
 
-    fn field_of(&mut self, class: ClassId, object: &str, field: FieldId) -> String {
+    pub fn field_of(&mut self, class: ClassId, object: &str, field: FieldId) -> String {
         self.value(&format!(
             "getelementptr inbounds %s{class}, ptr {object}, i32 0, i32 {field}"
         ))
@@ -329,6 +331,8 @@ impl Code<'_, '_> {
     /// variable is a place.
     pub fn read(&mut self, target: VarId, pointer: &str) {
         match self.ty(target) {
+            // `step` finds it when somebody needs it.
+            Ty::Struct(_) if self.arrays.is_step(target) => {}
             Ty::Struct(id) if self.places.contains(&target) => {
                 self.line(&format!(
                     "%q{target} = getelementptr %s{id}, ptr {pointer}, i32 0"
@@ -349,6 +353,7 @@ impl Code<'_, '_> {
     fn given(&mut self, id: VarId, want: Ty) -> Given {
         let code = match (self.ty(id), want) {
             (Ty::Struct(_), _) => self.pointer(id),
+            (Ty::Array(_), _) => self.header(id),
             // An integer from the code.
             (Ty::Int, Ty::Float) => self.load_float(id),
             _ => self.load(id),

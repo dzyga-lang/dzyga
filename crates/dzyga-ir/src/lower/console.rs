@@ -151,6 +151,7 @@ impl Context {
             classes: self.classes.clone(),
             enums: self.enums.clone(),
             constants: self.constants.clone(),
+            arrays: self.arrays.clone(),
             in_console: true,
             in_main: true,
             input: start,

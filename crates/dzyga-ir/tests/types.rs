@@ -1,6 +1,6 @@
 //! Types of values and type errors. Only compiled programs need them for now.
 
-use dzyga_ir::{Program, lower};
+use dzyga_ir::{Program, lower, type_name};
 use dzyga_syntax::parse;
 
 /// Type errors: the code each one points at and its text.
@@ -30,7 +30,8 @@ fn variables(source: &str) -> Vec<String> {
     let vars = &program.functions[Program::MAIN].vars;
     let vars = vars.iter().filter_map(|var| {
         let name = var.name.as_ref()?;
-        Some(format!("{name}: {}", var.ty.name()))
+        let ty = type_name(&program.classes, &program.arrays, var.ty);
+        Some(format!("{name}: {ty}"))
     });
     vars.collect()
 }
@@ -50,7 +51,7 @@ fn types_of_operations() {
         "h: Bool",
         "i: Int",
         "j: Float",
-        "k: Dynamic",
+        "k: Array(Int)",
     ];
     assert_eq!(variables(source), expected);
     check_ok(source);
@@ -391,4 +392,209 @@ fn types_of_own_operators() {
     let sum = "struct Pair\n  a : Int\n  def +(other : Pair) : Size\n    Size.new(x: 1)\n  end\n\
                end\nr = Pair.new(a: 1)\n";
     check_struct(&format!("{sum}r += r"), "r += r", &["`Pair`", "`Size`"]);
+}
+
+// Arrays
+
+const ARRAYS: &str = "\
+def total(items : borrow Array(Int)) : Int
+  items.size
+end
+def show(items : borrow Array(Float))
+  puts items
+end
+";
+
+/// One type error in this code after `ARRAYS`: its place and words from the text.
+#[track_caller]
+fn check_array(code: &str, place: &str, words: &[&str]) {
+    let source = format!("{ARRAYS}{code}");
+    let found = errors(&source);
+    let [(found_place, message)] = &found[..] else {
+        panic!("{code}: {found:?}");
+    };
+    assert_eq!(*found_place, place, "{code}: {message}");
+    for word in words {
+        assert!(message.contains(word), "{code}: {message}");
+    }
+}
+
+#[track_caller]
+fn check_array_ok(code: &str) {
+    check_ok(&format!("{ARRAYS}{code}"));
+}
+
+#[test]
+fn type_of_an_array_by_its_elements() {
+    check_array(
+        "items = [1, 2]\nx : Float = items[0]",
+        "items[0]",
+        &["`.to_f`"],
+    );
+    let source = "struct Point\n  x : Int = 0\nend\na = [1]\nb = [1.5, 2.5]\nc = [a[0] == 1]\n\
+                  d = [Point.new]\ne : Array(Float) = []\nf = d[0]\ng = a.size\nh = a.empty?\n\
+                  i = [\"a\"]\nj = [[1]]";
+    let expected = [
+        "a: Array(Int)",
+        "b: Array(Float)",
+        "c: Array(Bool)",
+        "d: Array(Point)",
+        "e: Array(Float)",
+        "f: Point",
+        "g: Int",
+        "h: Bool",
+        "i: Dynamic",
+        "j: Dynamic",
+    ];
+    assert_eq!(variables(source), expected);
+    check_ok(source);
+}
+
+#[test]
+fn empty_array() {
+    let advice = "`items : Array(Int) = []`";
+    check_array("items = []", "[]", &[advice]);
+    // Later uses give no more errors and do not guess the type.
+    check_array(
+        "items = []\nitems << 1\nitems = [1]\nputs items[0]",
+        "[]",
+        &[advice],
+    );
+    check_array("puts []", "[]", &[advice]);
+    check_array("for n in []\n  puts n\nend", "[]", &[advice]);
+    let both = format!("{ARRAYS}items = true ? [] : []");
+    assert_eq!(errors(&both).len(), 2);
+}
+
+#[test]
+fn empty_array_in_a_place_with_a_type() {
+    for code in [
+        "total([])",
+        "total(items: [])",
+        "items = [1]\nitems = []",
+        "items : Array(Int) = []",
+        "items = true ? [] : [1]\ntotal(items)",
+        "items = true ? [1] : []\ntotal(items)",
+        "items = if true then [] else [1] end\ntotal(items)",
+        "total(true ? [] : [])",
+        "total([] << 1)",
+        "struct A\n  def f(items : borrow Array(Int))\n  end\nend\nA.new.f([])",
+    ] {
+        check_array_ok(code);
+    }
+}
+
+#[test]
+fn elements_of_different_types() {
+    check_array("items = [1, 2.5]", "2.5", &["`Int`", "`Float`"]);
+    check_array("items = [1, true]", "true", &["`Int`", "`Bool`"]);
+    check_array(
+        "items : Array(Int) = [1, true]",
+        "true",
+        &["`Int`", "`Bool`"],
+    );
+}
+
+#[test]
+fn array_of_another_type() {
+    let both = &["`Array(Float)`", "`Array(Int)`"];
+    check_array("items = [1]\nshow(items)", "items", both);
+    check_array("items = [1]\nitems = [1.5]", "items = [1.5]", both);
+    check_array("items = true ? [1] : [1.5]", "[1.5]", both);
+}
+
+#[test]
+fn integers_in_an_array_of_floats() {
+    let prices = "prices : Array(Float) = [1, 2.5]\n";
+    check_array_ok(&format!("{prices}prices << 3\nprices[0] = 4"));
+    let ready = "ready = true\nprices << -3\nprices << (ready ? 3 : 4)";
+    check_array_ok(&format!("{prices}{ready}"));
+    check_array_ok("show([1, 2])");
+    // The type is not written: `run` puts an integer there.
+    check_array("p = [1.5]\np << 3", "3", &["`Float`", "`Int`", "`3.0`"]);
+    check_array("p = [1.5]\np[0] = 3", "3", &["`Float`", "`Int`", "`3.0`"]);
+    for code in [
+        "prices << n",
+        "prices[0] = n",
+        "prices = [n]",
+        "prices = [1.5, n]",
+        "prices : Array(Float) = [n]",
+    ] {
+        check_array(&format!("{prices}n = 3\n{code}"), "n", &["`.to_f`"]);
+    }
+    check_array(&format!("{prices}prices << 1 + 2"), "1 + 2", &["`.to_f`"]);
+}
+
+#[test]
+fn types_of_array_operations() {
+    let items = |code: &str| format!("items = [1, 2]\n{code}");
+    check_array_ok(&items(
+        "items[0] += 1\nitems << 3 << 4\nitems[0] = items[1]\nputs items.size + items[0]\n\
+         puts items.empty? || items[0] == 1\nfor n in items\n  puts n + 1\nend\nputs items",
+    ));
+    for (code, place, words) in [
+        ("items[1.5]", "1.5", &["`Int`", "`Float`"][..]),
+        ("items[true]", "true", &["`Int`", "`Bool`"]),
+        ("items[0, 1]", "items[0, 1]", &["one index", "2"]),
+        ("items[1.5] = 1", "1.5", &["`Int`", "`Float`"]),
+        ("items << true", "true", &["`Int`", "`Bool`"]),
+        ("items[0] = 1.5", "1.5", &["`Int`", "`Float`"]),
+        ("items[0] += 0.5", "items[0]", &["`Int`", "`Float`"]),
+        (
+            "items.sort_all",
+            "items.sort_all",
+            &["`sort_all`", "`Array(Int)`"],
+        ),
+        ("items.size(1)", "items.size(1)", &["`size`"]),
+        ("items + items", "items + items", &["`Array(Int)`"]),
+        ("items < items", "items < items", &["`Array(Int)`"]),
+        ("items == 1", "items == 1", &["`Array(Int)`", "`Int`"]),
+        ("puts 1 if items", "items", &["`Array(Int)`"]),
+        (
+            "x = items[0] + 1.5 > 1 ? items : 1",
+            "1",
+            &["`Array(Int)`", "`Int`"],
+        ),
+        ("for n in 5\n  puts n\nend", "5", &["`Int`"]),
+        (
+            "for n in items\n  puts n + true\nend",
+            "n + true",
+            &["`Int`", "`Bool`"],
+        ),
+    ] {
+        check_array(&items(code), place, words);
+    }
+    // `run` can do it, the build tells about it in its own way.
+    for code in [
+        "items[1..]",
+        "items.sum",
+        "items == items",
+        "items.map { |n| n }",
+    ] {
+        check_array_ok(&items(code));
+    }
+}
+
+#[test]
+fn arrays_in_a_signature() {
+    let source = "def f(items : Array(Int)) : Array(Float)\n  [1]\nend\nf([1])";
+    let expected = [
+        (
+            "Array(Int)",
+            "not supported yet: parameter of type `Array(Int)` without `borrow`, write `borrow \
+             Array(Int)`"
+                .to_string(),
+        ),
+        (
+            "Array(Float)",
+            "not supported yet: type `Array(Float)`".to_string(),
+        ),
+    ];
+    assert_eq!(errors(source), expected);
+    let source = "def f(items : borrow Array(String))\nend\nf([])";
+    check_error(
+        source,
+        "Array(String)",
+        "not supported yet: type `Array(String)`",
+    );
 }

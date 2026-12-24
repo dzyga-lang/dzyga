@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use dzyga_ir::{BinaryOp, ItemPart, Literal, Program, UnaryOp, Wanted};
 use dzyga_runtime::{
-    ZERO_DIVISION, abs_overflow, float_overflow, int_out_of_range, int_overflow, neg_overflow,
-    negative_shift, shift_overflow,
+    PUSH_IN_WALK, ZERO_DIVISION, abs_overflow, float_overflow, int_out_of_range, int_overflow,
+    neg_overflow, negative_shift, no_element, shift_overflow,
 };
 
 use crate::range::{Owner, Range};
@@ -72,7 +72,7 @@ pub fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
 
 fn push(array: &Rc<Array>, right: &Value) -> Outcome {
     if array.is_walked() {
-        return Err("`<<` changes the size of the array, but it is being iterated".into());
+        return Err(PUSH_IN_WALK.into());
     }
     array.items.borrow_mut().push(right.clone());
     Ok(Value::Array(array.clone()))
@@ -507,9 +507,7 @@ fn element<'a>(target: &'a Value, args: &[Value], op: &str) -> Result<(&'a Array
     let size = array.items.borrow().len();
     match usize::try_from(*index) {
         Ok(position) if position < size => Ok((array, position)),
-        _ => Err(format!(
-            "there is no element with index {index}, the array size is {size}"
-        )),
+        _ => Err(no_element(*index, i64::try_from(size).unwrap_or(i64::MAX))),
     }
 }
 

@@ -1,5 +1,6 @@
 //! Compiles the IR: finds what the program uses, writes LLVM IR as text and gives it to `clang`.
 
+mod arrays;
 mod check;
 mod frames;
 mod link;

@@ -1,12 +1,14 @@
 //! Types while the tree becomes IR. A variable cannot be read above its first value, so one pass
 //! from top to bottom is enough, even with loops.
 
+use std::cell::RefCell;
+
 use dzyga_syntax::ast::{ClassKind, Def, Expr, Param, Type, TypeKind};
 use dzyga_syntax::{Error, Span};
 
-use super::{Builder, Context, LocalKind, Named, ScopeId};
+use super::{Builder, Context, Hint, LocalKind, Named, ScopeId};
 use crate::types::{self, Known, TypeError};
-use crate::{ConstId, InstrKind, Ty, VarId};
+use crate::{BinaryOp, ConstId, Instr, InstrKind, Ty, VarId};
 
 impl Context {
     /// The written type, `Dynamic` if we do not know it yet. `scope` is the body it is written in.
@@ -15,6 +17,12 @@ impl Context {
         let TypeKind::Named { path, args } = &ty.kind else {
             return known;
         };
+        if let ([name], [item]) = (path.as_slice(), args.as_slice())
+            && name == "Array"
+        {
+            let item = self.written(scope, item);
+            return self.arrays.borrow_mut().of(item);
+        }
         if known != Ty::Dynamic || !args.is_empty() {
             return known;
         }
@@ -39,7 +47,7 @@ impl Context {
     }
 
     fn type_name(&self, ty: Ty) -> String {
-        types::type_name(&self.described, ty)
+        types::type_name(&self.described, &self.arrays.borrow(), ty)
     }
 }
 
@@ -77,13 +85,34 @@ impl Builder<'_> {
                     self.type_error(param.span, message);
                 }
                 Some(ty) if matches!(known, Ty::Dynamic | Ty::Nil) => self.unknown_type(ty),
-                Some(_) => self.set_declared(&param.name, known),
+                Some(ty) => {
+                    self.set_declared(&param.name, known);
+                    if let Ty::Array(_) = known {
+                        self.check_array_param(param, ty);
+                    }
+                }
             }
         }
         if let Some(ty) = &def.result
-            && self.cx.written(self.scope, ty) == Ty::Dynamic
+            && matches!(self.cx.written(self.scope, ty), Ty::Dynamic | Ty::Array(_))
         {
             self.unknown_type(ty);
+        }
+    }
+
+    /// An array belongs to one function, so for now it can only be borrowed.
+    fn check_array_param(&mut self, param: &Param, ty: &Type) {
+        if param.borrow.is_none() {
+            let ty_text = types::text(ty);
+            let message = format!(
+                "not supported yet: parameter of type `{ty_text}` without `borrow`, write \
+                 `borrow {ty_text}`"
+            );
+            self.type_error(ty.span, message);
+        }
+        if let Some(default) = &param.default {
+            let message = "not supported yet: an array as a default value".into();
+            self.type_error(default.span, message);
         }
     }
 
@@ -113,6 +142,9 @@ impl Builder<'_> {
     /// Checks a value for a place where the type is written.
     pub fn expect(&mut self, want: Ty, value: VarId, span: Span) {
         let got = self.f.vars[value].ty;
+        if got == Ty::EMPTY && matches!(want, Ty::Array(_) | Ty::Dynamic) {
+            self.f.vars[value].ty = want;
+        }
         if self.is_reachable() && !want.accepts(got) {
             let advice = types::advice(want, got);
             let (want, got) = (self.cx.type_name(want), self.cx.type_name(got));
@@ -160,12 +192,15 @@ impl Builder<'_> {
 
     /// Finds the type of a new value and compares it with what is already in the variable.
     pub fn set_type(&mut self, target: VarId, kind: &InstrKind, span: Span) {
+        let empty = RefCell::default();
         let results = &self.cx.results;
         let constants = &self.cx.constants;
         // A command cannot read a constant that is given a value below: it panics. A lambda can.
         let in_lambda = !self.outer.is_empty();
         let known = Known {
             classes: &self.cx.described,
+            arrays: &self.cx.arrays,
+            empty: &empty,
             vars: &self.f.vars,
             from: self.class,
             call: &|func| results.get(&func).copied().unwrap_or(Ty::Dynamic),
@@ -184,9 +219,22 @@ impl Builder<'_> {
                 Ty::Dynamic
             }
         };
+        for (id, ty) in empty.into_inner() {
+            let var = &mut self.f.vars[id];
+            if var.ty == Ty::EMPTY && var.name.is_none() {
+                var.ty = ty;
+            }
+        }
         let var = &self.f.vars[target];
         let old = var.ty;
         if new == Ty::Never || old == new {
+            return;
+        }
+        if old == Ty::EMPTY && matches!(new, Ty::Array(_) | Ty::Dynamic) {
+            // `ready ? [] : [1]`. For a variable `[]` is already an error, see `settle_empty`.
+            if var.name.is_none() {
+                self.f.vars[target].ty = new;
+            }
             return;
         }
         if old == Ty::Never {
@@ -217,6 +265,77 @@ impl Builder<'_> {
         self.type_error(span, message);
         if self.f.vars[target].name.is_none() {
             self.f.vars[target].ty = Ty::Dynamic;
+        }
+    }
+
+    /// The instruction for `[a, b]`. `hint` is about the elements.
+    pub fn array(&mut self, items: &[Expr], values: Vec<VarId>, hint: &Hint, span: Span) -> VarId {
+        let mut told = false;
+        if matches!(hint, Hint::Float) {
+            for (item, value) in items.iter().zip(&values) {
+                if self.f.vars[*value].ty == Ty::Int {
+                    self.expect(Ty::Float, *value, item.span);
+                    told = true;
+                }
+            }
+        }
+        let kind = InstrKind::Array(values);
+        if !told {
+            return self.emit(kind, span);
+        }
+        let target = self.var(None);
+        self.f.vars[target].ty = self.cx.arrays.borrow_mut().of(Ty::Float);
+        if self.is_reachable() {
+            let block = &mut self.f.blocks[self.f.current];
+            block.instrs.push(Instr { target, kind, span });
+        }
+        target
+    }
+
+    /// Gives a type to every `[]` whose value went to a place with a type, and tells about the
+    /// others. Called when all the code is ready.
+    pub fn settle_empty(&mut self) {
+        let is_empty = |ty: Ty| ty == Ty::EMPTY;
+        if !self.f.vars.iter().any(|var| is_empty(var.ty)) {
+            return;
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let instrs = self
+                .f
+                .blocks
+                .iter()
+                .rev()
+                .flat_map(|b| b.instrs.iter().rev());
+            for instr in instrs {
+                let from = match instr.kind {
+                    InstrKind::Copy(from) | InstrKind::Move(from) => from,
+                    InstrKind::Binary {
+                        op: BinaryOp::Push,
+                        left,
+                        ..
+                    } => left,
+                    _ => continue,
+                };
+                let ty = self.f.vars[instr.target].ty;
+                let from = &mut self.f.vars[from];
+                if !is_empty(ty) && is_empty(from.ty) && from.name.is_none() {
+                    from.ty = ty;
+                    changed = true;
+                }
+            }
+        }
+        let instrs = self.f.blocks.iter().flat_map(|block| &block.instrs);
+        let unknown = instrs.filter(|instr| {
+            matches!(&instr.kind, InstrKind::Array(items) if items.is_empty())
+                && is_empty(self.f.vars[instr.target].ty)
+        });
+        let unknown: Vec<Span> = unknown.map(|instr| instr.span).collect();
+        for span in unknown {
+            let message =
+                "the type of `[]` is not known here, write it: `items : Array(Int) = []`".into();
+            self.type_error(span, message);
         }
     }
 

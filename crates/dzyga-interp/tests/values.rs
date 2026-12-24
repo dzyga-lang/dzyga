@@ -334,7 +334,47 @@ fn integer_in_array_where_float_is_written() {
     );
     check(
         "prices : Array(Float) = []\nprices << 3\nputs prices",
-        "[3]\n",
+        "[3.0]\n",
+    );
+}
+
+#[test]
+fn integer_put_into_an_array() {
+    const PRICES: &str = "prices : Array(Float) = []\n";
+    let run = |code: &str, output: &str| check(&format!("{PRICES}{code}"), output);
+    run(
+        "prices << -3\nprices << (true ? 3 : 4)\nputs prices",
+        "[-3.0, 3.0]\n",
+    );
+    run(
+        "prices << 3 << 4\nprices[0] = 5\nputs prices",
+        "[5.0, 4.0]\n",
+    );
+    // A computed value stays as it is until types are checked in `run`.
+    run("prices << 1 + 2\nputs prices", "[3]\n");
+    run("n = 3\nprices << n\nputs prices", "[3]\n");
+    run("f = ->() { prices << 3 }\nf.call()\nputs prices", "[3.0]\n");
+    check(
+        "def add(prices : Array(Float))\n  prices << 3\n  prices[0] = 4\nend\n\
+         prices = [1.5]\nadd(prices)\nputs prices",
+        "[4.0, 3.0]\n",
+    );
+    check(
+        "prices : Array(Float) = [1.5]\nprices <<= 3\nputs prices",
+        "[1.5, 3]\n",
+    );
+    // Through a dot and an index the type is not looked at yet.
+    let car = "class Car\n  prices : Array(Float) = []\nend\ncar = Car.new\n";
+    check(&format!("{car}car.prices << 3\nputs car.prices"), "[3]\n");
+    check(
+        "rows : Array(Array(Float)) = [[]]\nrows[0] << 3\nputs rows",
+        "[[3]]\n",
+    );
+    // Without the type and with another type nothing changes.
+    check("items = [1.5]\nitems << 3\nputs items", "[1.5, 3]\n");
+    check(
+        "items : Array(Int) = [1]\nitems << 3\nputs items",
+        "[1, 3]\n",
     );
 }
 

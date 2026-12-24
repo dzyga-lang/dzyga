@@ -34,6 +34,7 @@ impl EnumInfo {
                 rest: false,
                 hint: Hint::default(),
                 default: None,
+                borrow: None,
             });
             Signature {
                 id: 0,

@@ -2,10 +2,10 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Arg, Begin, BlockArg, Body, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr, ExprKind,
-    Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Label, Lambda, Let, Mark,
-    Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind, StrPiece,
-    Test, Type, TypeKind, TypePath, Variant, VariantData,
+    Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr,
+    ExprKind, Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Label, Lambda, Let,
+    Mark, Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind,
+    StrPiece, Test, Type, TypeKind, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
 
@@ -43,6 +43,9 @@ const INT_BOUND: &str = "range bounds in a branch are integers, compare the rest
 const NO_END: &str = "the end of the range is needed after `..`: `..5`";
 const SPACES: &str = "spaces are needed around `?` and `:`: `a ? b : c`";
 const NO_SECOND: &str = "`:` and a second value are needed after `?`: `a ? b : c`";
+/// The translation to IR says the same about `Hash.new` and `Hash["a", 1]`.
+const NEW_HASH: &str = "`Hash` is a built-in type, create it like this: `{\"a\" => 1}`, an empty \
+                        one: `{}`";
 const SHORT_TUPLE: &str = "a tuple has at least two values";
 /// What a part of the code with its own `rescue` or `finally` but no `begin` was for `gone`.
 const GUARDED: &str = "the body with `rescue` or `finally`";
@@ -960,6 +963,9 @@ impl Parser<'_> {
             && colon.kind == TokenKind::Op(Op::Colon)
         {
             if !colon.space_before {
+                if self.is_question_name(self.pos) && self.is_tight_value(self.pos + 1) {
+                    return self.name_with_question(self.pos);
+                }
                 let name = self.text(self.span());
                 return fail(
                     colon.span,
@@ -2082,6 +2088,7 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(
                 word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
             )) => self.unsupported(&format!("`{}` inside a module", word.text())),
+            Some(TokenKind::Op(Op::At)) => self.unsupported("`@`"),
             _ if self.at_constant() => self.assignment(),
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
@@ -2934,6 +2941,12 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(
                 word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
             )) => self.unsupported(&format!("`{}` {inside}", word.text())),
+            Some(TokenKind::Op(Op::At)) => self.unsupported("`@`"),
+            Some(TokenKind::Name(word))
+                if word == "invariant" && self.value_follows(self.pos + 1) =>
+            {
+                self.unsupported("`invariant`")
+            }
             _ if self.at_constant() => {
                 self.unmarked(mark)?;
                 class.items.push(self.assignment()?);
@@ -3134,7 +3147,13 @@ impl Parser<'_> {
         }
         let default = if self.eat_op(Op::Assign) {
             self.skip_newlines();
-            Some(self.value()?)
+            let value = self.value()?;
+            let lead = self.text(Span {
+                start: name_span.start,
+                end: value.span.start,
+            });
+            self.no_loose_tuple(lead, value.span.start)?;
+            Some(value)
         } else if lazy {
             let ty = self.text(self.span_from(ty_start));
             let message = format!("a `lazy` field needs a value: `lazy {name} : {ty} = ...`");
@@ -3207,10 +3226,13 @@ impl Parser<'_> {
                 let span = self.span_from(start);
                 return fail(span, format!("parameter `{name}` already exists"));
             }
-            let ty = if self.eat_op(Op::Colon) {
-                Some(self.ty()?)
+            let (borrow, ty) = if !self.eat_op(Op::Colon) {
+                (None, None)
+            } else if block || rest || !self.at_name("borrow") {
+                (None, Some(self.ty()?))
             } else {
-                None
+                let (borrow, ty) = self.borrowed_type()?;
+                (Some(borrow), Some(ty))
             };
             if rest && self.at_op(Op::Assign) {
                 let message = format!(
@@ -3229,6 +3251,7 @@ impl Parser<'_> {
                 name,
                 block,
                 rest,
+                borrow,
                 ty,
                 default,
                 span: self.span_from(start),
@@ -3330,6 +3353,29 @@ impl Parser<'_> {
         Ok(ty)
     }
 
+    /// `borrow Array(T)` and `borrow mut Array(T)` of a parameter.
+    fn borrowed_type(&mut self) -> Parsed<(Borrow, Type)> {
+        self.pos += 1;
+        let borrow = if self.eat_word("mut") {
+            Borrow::Mut
+        } else {
+            Borrow::Read
+        };
+        let ty = self.ty()?;
+        let is_array = matches!(
+            &ty.kind,
+            TypeKind::Named { path, args } if *path == ["Array"] && args.len() == 1
+        );
+        if !is_array {
+            let message = format!(
+                "not supported yet: `borrow` with type `{}`, for now only with `Array(T)`",
+                self.text(ty.span)
+            );
+            return fail(ty.span, message);
+        }
+        Ok((borrow, ty))
+    }
+
     fn function_type(&mut self, start: usize, params: Vec<Type>) -> Parsed<Type> {
         self.pos += 1;
         self.skip_newlines();
@@ -3368,7 +3414,18 @@ impl Parser<'_> {
         if let Some(TokenKind::Name(word)) = self.peek()
             && ["borrow", "mut", "move"].contains(&word.as_str())
         {
-            return self.unsupported(&format!("`{word}`"));
+            return match word.as_str() {
+                "move" => self.unsupported("`move`"),
+                "mut" => fail(
+                    self.span(),
+                    "`mut` is only allowed after `borrow`: `borrow mut`",
+                ),
+                _ => fail(
+                    self.span(),
+                    "`borrow` is only allowed on an ordinary parameter of `def`: \
+                     `def sum(items : borrow Array(Int))`",
+                ),
+            };
         }
         let mut path = Vec::new();
         loop {
@@ -3607,7 +3664,7 @@ impl Parser<'_> {
                     if open == 0
                         && self.is_question_name(at)
                         && (next.space_before && starts_argument(&next.kind)
-                            || next.kind == TokenKind::Op(Op::LParen)) =>
+                            || self.is_tight_value(at + 1)) =>
                 {
                     return self.name_with_question(at);
                 }
@@ -3615,6 +3672,25 @@ impl Parser<'_> {
             }
         }
         Ok(value)
+    }
+
+    /// What can stand right after `x?` and still be read as its continuation: `x?(1)`, `x?[1]`,
+    /// `x?-1` or `:` in `x?:a : :b`.
+    fn is_tight_value(&self, at: usize) -> bool {
+        let next = self.tokens.get(at + 1);
+        let tight = next.is_some_and(|t| !t.space_before && t.kind != TokenKind::Newline);
+        match self.tokens[at].kind {
+            TokenKind::Op(Op::LParen) => true,
+            TokenKind::Op(Op::LBracket) => !self.tokens[at].space_before,
+            TokenKind::Op(Op::Minus) => !self.tokens[at].space_before && tight,
+            TokenKind::Op(Op::Colon) => {
+                let second = self.tokens.get(at + 2);
+                !self.tokens[at].space_before
+                    && tight
+                    && second.is_some_and(|t| t.space_before && t.kind == TokenKind::Op(Op::Colon))
+            }
+            _ => false,
+        }
     }
 
     fn is_question_name(&self, at: usize) -> bool {
@@ -3807,7 +3883,15 @@ impl Parser<'_> {
 
     /// `target[...]`, separate from `postfix` also because of the stack.
     fn index(&mut self, start: usize, target: Expr) -> Parsed<Expr> {
-        let args = self.list(Op::RBracket)?;
+        // The translation to IR deals with `Hash["a", 1]`.
+        let hash = matches!(&target.kind, ExprKind::Const(name) if name == "Hash");
+        let args = match self.list(Op::RBracket) {
+            Err(_) if hash && self.at_op(Op::FatArrow) => return fail(target.span, NEW_HASH),
+            args => args?,
+        };
+        if hash && args.is_empty() {
+            return fail(target.span, NEW_HASH);
+        }
         if args.is_empty() {
             return fail(self.span_from(start), "`[]` needs an index");
         }
@@ -3817,6 +3901,14 @@ impl Parser<'_> {
 
     /// A call without parentheses where it is not allowed. We are at the first argument.
     fn no_parens(&self, callee: Span) -> Parsed<Expr> {
+        // `puts x.abs unless x > 3`
+        if let Some(TokenKind::Name(name)) = self.peek()
+            && matches!(name.as_str(), "unless" | "until")
+            && !self.locals.contains(name)
+            && self.value_follows(self.pos + 1)
+        {
+            return self.ruby_word(self.span());
+        }
         let name = self.text(callee);
         let in_part = self.in_part();
         if in_part && matches!(self.peek(), Some(TokenKind::Symbol(_))) && !self.next_is(Op::Colon)
@@ -3828,6 +3920,11 @@ impl Parser<'_> {
         }
         if ruby_hint(name).is_some() {
             return self.ruby_call(callee);
+        }
+        if name == "borrow" && matches!(self.peek(), Some(TokenKind::Name(_))) {
+            let message = "`borrow` is not written in a call, only in the type of a parameter. \
+                           Pass the array itself";
+            return fail(callee, message);
         }
         fail(
             callee,
@@ -3967,6 +4064,9 @@ impl Parser<'_> {
 
     fn unclear_minus(&self, callee: Span) -> Parsed<Expr> {
         let name = self.text(callee);
+        if name.ends_with('?') && !self.in_part() && self.colon_ahead() {
+            return self.name_with_question(self.pos - 1);
+        }
         let right = self
             .tokens
             .get(self.pos + 1)
@@ -4174,6 +4274,7 @@ impl Parser<'_> {
                 name,
                 block: false,
                 rest: false,
+                borrow: None,
                 ty,
                 default: None,
                 span: self.span_from(start),
@@ -4267,20 +4368,38 @@ impl Parser<'_> {
 
     /// The name of an argument if `name:` comes next. The name itself is not read yet.
     fn label(&self) -> Parsed<Option<String>> {
+        self.no_passing_word()?;
         let next = self.tokens.get(self.pos + 1);
-        if self.peek() == Some(&TokenKind::Name("move".to_string()))
-            && next.is_some_and(|t| t.space_before && matches!(t.kind, TokenKind::Name(_)))
-        {
-            return self.unsupported("`move`");
-        }
         if !next.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before) {
             return Ok(None);
+        }
+        if self.is_question_name(self.pos) && self.is_tight_value(self.pos + 1) {
+            return self.name_with_question(self.pos);
         }
         Ok(match self.peek() {
             Some(TokenKind::Name(name)) => Some(name.clone()),
             Some(TokenKind::Keyword(word)) => Some(word.text().to_string()),
             _ => None,
         })
+    }
+
+    /// `f(move a)`: one of these words between the start of an argument and a value.
+    fn no_passing_word(&self) -> Parsed<()> {
+        let Some(TokenKind::Name(word)) = self.peek() else {
+            return Ok(());
+        };
+        let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
+        // `f(move and x)` is about `and`.
+        let ruby = matches!(next, Some(TokenKind::Name(name))
+            if matches!(name.as_str(), "and" | "or" | "unless" | "until"));
+        if ["borrow", "mut", "move"].contains(&word.as_str())
+            && !self.locals.contains(word)
+            && !ruby
+            && self.value_follows(self.pos + 1)
+        {
+            return self.unsupported(&format!("`{word}`"));
+        }
+        Ok(())
     }
 
     /// Reads `*` before an argument, if it is there, and returns its place.
@@ -4324,6 +4443,7 @@ impl Parser<'_> {
             self.short_arg()?
         } else {
             self.pos += 2;
+            self.no_passing_word()?;
             self.arg_value()?
         };
         let name = name.into();
@@ -4780,20 +4900,33 @@ impl Parser<'_> {
             let Some(last) = code.last() else {
                 return fail(string, "`#{}` needs an expression");
             };
-            // The interpolation is read with the same parser: its variables are the same.
-            let end = std::mem::replace(&mut self.end, last.span.end);
-            let tokens = std::mem::replace(&mut self.tokens, code);
-            let pos = std::mem::take(&mut self.pos);
-            let value = self.with_do(true, Self::value)?;
-            if self.peek().is_some() {
-                return self.unexpected();
-            }
-            self.end = end;
-            self.tokens = tokens;
-            self.pos = pos;
-            pieces.push(StrPiece::Value(value));
+            let end = last.span.end;
+            pieces.push(StrPiece::Value(self.interpolation(code, end)?));
         }
         Ok(pieces)
+    }
+
+    /// The value in `#{}`. It is read with the same parser: its variables are the same. The tokens
+    /// are others, so everything that counts them is put back, after an error too: `with_block`
+    /// looks at the tokens after it.
+    fn interpolation(&mut self, code: Vec<Token>, end: usize) -> Parsed<Expr> {
+        let end = std::mem::replace(&mut self.end, end);
+        let tokens = std::mem::replace(&mut self.tokens, code);
+        let pos = std::mem::take(&mut self.pos);
+        let command_at = self.command_at.take();
+        let part_at = self.part_at.take();
+        let case_body = self.case_body.take();
+        let mut value = self.with_do(true, Self::value);
+        if value.is_ok() && self.peek().is_some() {
+            value = self.unexpected();
+        }
+        self.end = end;
+        self.tokens = tokens;
+        self.pos = pos;
+        self.command_at = command_at;
+        self.part_at = part_at;
+        self.case_body = case_body;
+        value
     }
 
     /// Remembers for the error that the text ended, if it did.

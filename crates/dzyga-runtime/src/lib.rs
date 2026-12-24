@@ -13,6 +13,7 @@ pub const STACK_SIZE: usize = 512 * 1024 * 1024;
 
 pub const ZERO_DIVISION: &str = "division by zero";
 pub const TOO_DEEP: &str = "recursion is too deep";
+pub const PUSH_IN_WALK: &str = "`<<` changes the size of the array, but it is being iterated";
 
 /// The shortest text that gives the same number, always with `.0` or an exponent.
 pub fn float_text(value: f64) -> String {
@@ -42,6 +43,15 @@ pub fn abs_overflow(value: i64) -> String {
 pub fn float_overflow(a: f64, op: &str, b: f64) -> String {
     let (a, b) = (float_text(a), float_text(b));
     format!("`Float` overflow: {a} {op} {b}")
+}
+
+pub fn no_element(index: i64, size: i64) -> String {
+    format!("there is no element with index {index}, the array size is {size}")
+}
+
+/// `room` is how many elements the array wanted to have a place for.
+pub fn no_memory(room: i64) -> String {
+    format!("not enough memory for an array: it needs a place for {room} elements")
 }
 
 /// `name` is the method that turns a `Float` into an `Int`.

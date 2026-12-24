@@ -102,6 +102,7 @@ impl Code {
                 params,
                 is_default: false,
                 wanted_params: Vec::new(),
+                borrows: Vec::new(),
                 // Array methods pass an element to the block, `loop` passes nothing.
                 block_params: Some(params),
                 outer: None,
