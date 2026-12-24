@@ -652,3 +652,41 @@ puts \"конец\"";
     let (code, stdout, _) = run_source("variant_chain", source);
     assert_eq!((code, stdout.as_str()), (Some(0), "конец\n"));
 }
+
+#[test]
+fn failed_assert_stops_the_program() {
+    let source = "puts \"a\"\nassert 1 == 2\nputs \"b\"";
+    let (code, stdout, stderr) = run_source("failed_assert", source);
+    assert_eq!((code, stdout.as_str()), (Some(1), "a\n"));
+    assert!(stderr.contains(":2:8: assert не прошёл\n"), "{stderr}");
+    assert!(
+        stderr.ends_with("\nassert 1 == 2\n       ^^^^^^\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn exit_in_to_s_does_not_hide_a_failed_assert() {
+    let source = "class A\n  def to_s : String\n    exit 0\n  end\nend\nassert A.new == A.new";
+    let (code, _, stderr) = run_source("assert_and_exit", source);
+    assert_eq!(code, Some(1));
+    for part in ["assert не прошёл", "значения показать не получилось"]
+    {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+}
+
+#[test]
+fn run_does_not_run_tests() {
+    let source = "puts \"a\"\ntest \"b\" do\n  puts \"b\"\n  assert false\nend";
+    let result = run_source("skips_tests", source);
+    assert_eq!(result, (Some(0), "a\n".into(), String::new()));
+}
+
+#[test]
+fn run_checks_tests() {
+    let source = "puts \"a\"\ntest \"b\" do\n  assert addd(2, 3) == 5\nend";
+    let (code, stdout, stderr) = run_source("typo_in_a_test", source);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.contains(":3:10: функции `addd` нет"), "{stderr}");
+}

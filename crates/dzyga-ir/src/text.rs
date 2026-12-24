@@ -253,6 +253,11 @@ impl Program {
                     write!(f, "puts({})", text.as_ref().map_or(String::new(), var))
                 }
                 InstrKind::Raised(value) => write!(f, "raised {}", var(value)),
+                InstrKind::Assert {
+                    value,
+                    compared: Some((_, left, right)),
+                } => write!(f, "assert {}: {}, {}", var(value), var(left), var(right)),
+                InstrKind::Assert { value, .. } => write!(f, "assert {}", var(value)),
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
                 InstrKind::Dbg { text, .. } => write!(f, "dbg({})", var(text)),

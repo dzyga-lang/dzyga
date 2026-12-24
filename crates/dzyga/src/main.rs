@@ -109,7 +109,7 @@ fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     };
     match dzyga_interp::run(&program, env) {
         Ok(()) => return Ok(0),
-        Err(Stop::Exit(code)) => return Ok(code),
+        Err(Stop::Exit { code, .. }) => return Ok(code),
         Err(Stop::Panic(error) | Stop::Raised(error)) => show(vec![error]),
         Err(Stop::Output(error)) => eprintln!("dzyga: не получилось записать вывод: {error}"),
     }

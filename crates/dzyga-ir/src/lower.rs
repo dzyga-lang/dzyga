@@ -1,5 +1,6 @@
 //! Перевод дерева в IR. Здесь же проверяем имена и аргументы.
 
+mod assert;
 mod branches;
 mod classes;
 mod dbg;
@@ -15,7 +16,7 @@ use std::rc::Rc;
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, MethodName, Param,
-    Slot, SlotKind, StrPiece, Type, TypeKind,
+    Slot, SlotKind, StrPiece, Test, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Span};
 
@@ -44,17 +45,32 @@ pub struct Lowered {
 
 /// Переводит дерево, которое дал `dzyga_syntax::parse`.
 pub fn lower(body: &[Expr]) -> Lowered {
+    lower_as(body, false)
+}
+
+/// Та же программа для запуска тестов: команды файла проверены, но выполняются из них только
+/// константы.
+pub fn lower_tests(body: &[Expr]) -> Lowered {
+    lower_as(body, true)
+}
+
+fn lower_as(body: &[Expr], only_constants: bool) -> Lowered {
     let mut cx = Context::default();
     let items = cx.collect(body);
 
     let mut main = Builder::new(&mut cx, Place::File, Owner::FILE, Program::MAIN, body);
     for statement in body {
-        main.statement(statement);
+        if only_constants {
+            main.only_constant(statement);
+        } else {
+            main.statement(statement);
+        }
     }
     let nil = main.emit(InstrKind::Nil, end_of(body));
     main.end(End::Return(nil));
     let mut functions = vec![main.finish("<main>".into(), 0)];
     functions.extend(builtins());
+    let mut tests = Vec::new();
     for item in items {
         match item {
             Item::Def(scope, def) => {
@@ -77,6 +93,25 @@ pub fn lower(body: &[Expr]) -> Lowered {
                 let name = function.cx.constants[id].clone();
                 functions.push(function.finish(name, 0));
             }
+            Item::Test(test, span) => {
+                let func = functions.len();
+                let body = &test.body;
+                let mut function = Builder::new(&mut cx, Place::Test, Owner::FILE, func, body);
+                for statement in body {
+                    function.statement(statement);
+                }
+                let nil = function.emit(InstrKind::Nil, end_of(body));
+                function.end(End::Return(nil));
+                tests.push(crate::Test {
+                    groups: Vec::new(),
+                    name: test.name.clone(),
+                    span,
+                    before: Vec::new(),
+                    func,
+                    after: Vec::new(),
+                });
+                functions.push(function.finish(format!("<test{}>", tests.len()), 0));
+            }
         }
     }
     // Без ошибок номера, розданные заранее, совпадают с местом функций в списке.
@@ -92,6 +127,7 @@ pub fn lower(body: &[Expr]) -> Lowered {
             classes: cx.classes.iter().map(|class| class.describe()).collect(),
             enums: cx.enums.iter().map(|info| info.about.clone()).collect(),
             constants: cx.constants,
+            tests,
         })
     } else {
         Err(cx.errors)
@@ -111,6 +147,8 @@ enum Item<'a> {
     Enum(EnumId, &'a Enum),
     /// Константа из тела модуля или класса: её тип и значение.
     Const(ScopeId, ConstId, Option<&'a Type>, &'a Expr),
+    /// `test` и место от этого слова до `end`.
+    Test(&'a Test, Span),
 }
 
 /// Где написан код.
@@ -438,7 +476,7 @@ impl Context {
                 }
                 Item::Class(id, class) => self.fill_class(*id, class),
                 Item::Enum(id, declared) => self.fill_enum(*id, declared),
-                Item::Const(..) => {}
+                Item::Const(..) | Item::Test(..) => {}
             }
         }
     }
@@ -549,6 +587,7 @@ struct Loop {
 #[derive(Clone)]
 enum Place<'a> {
     File,
+    Test,
     Def(&'a Def),
     /// Значение поля по умолчанию или константы из тела.
     Value,
@@ -574,6 +613,8 @@ struct Builder<'a> {
     default_of: Option<FieldId>,
     /// Новые переменные, значение которых сейчас вычисляем.
     assigned: Vec<String>,
+    /// Переменные файла вокруг константы, которую вычисляем для тестов: значений у них нет.
+    file_vars: Vec<String>,
     /// То, что собираем сейчас: сама функция или тело блока языка.
     f: Code,
     /// Код, внутри которого написан `f`, снаружи внутрь. У лямбды начинается заново.
@@ -692,6 +733,7 @@ impl<'a> Builder<'a> {
             in_param: false,
             default_of: None,
             assigned: Vec::new(),
+            file_vars: Vec::new(),
             f: Code::new(id, in_lambdas),
             outer: Vec::new(),
         }
@@ -905,8 +947,8 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Raise(value) => self.raise(value, expr.span),
             ExprKind::Begin(begin) => self.begin(begin, None, &Hint::default(), expr.span),
-            // Функции и типы уже собраны, на их месте вычисляем только константы.
-            ExprKind::Def(_) | ExprKind::Enum(_) => {}
+            // Функции, типы и тесты уже собраны, на их месте вычисляем только константы.
+            ExprKind::Def(_) | ExprKind::Enum(_) | ExprKind::Test(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
                 for constant in constants.unwrap_or_default() {
@@ -927,8 +969,38 @@ impl<'a> Builder<'a> {
             } => {
                 self.assign(target, ty.as_ref(), *op, value, expr.span);
             }
+            ExprKind::Group(_) => {
+                let start = expr.span.start;
+                let end = start + "describe".len();
+                self.cx.unsupported(Span { start, end }, "`describe`");
+            }
+            ExprKind::Assert(condition) => self.assert(condition),
             _ => {
                 self.value(expr);
+            }
+        }
+    }
+
+    /// Команда файла, когда запускают тесты: константы вычисляем, остальное обходим.
+    fn only_constant(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Class(_) | ExprKind::Module(_) => self.statement(expr),
+            ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Const(_)) => {
+                // Команды с переменными не выполнятся, поэтому в значении их не видно.
+                let locals = std::mem::take(&mut self.f.locals);
+                self.file_vars = locals.iter().map(|local| local.name.clone()).collect();
+                self.statement(expr);
+                self.file_vars.clear();
+                self.f.locals = locals;
+            }
+            _ => {
+                let code = self.block();
+                let after = self.block();
+                self.end(End::Jump(after));
+                self.f.current = code;
+                self.statement(expr);
+                self.end(End::Jump(after));
+                self.f.current = after;
             }
         }
     }
@@ -1167,6 +1239,10 @@ impl<'a> Builder<'a> {
     fn return_value(&mut self, value: Option<&Expr>, span: Span) {
         let (hint, problem) = match &self.place {
             Place::File | Place::Value => (Hint::default(), Some("`return` вне функции и лямбды")),
+            Place::Test => {
+                let message = "`return` в тесте писать нельзя, это не функция";
+                (Hint::default(), Some(message))
+            }
             Place::Lambda(hint) => (hint.clone(), None),
             Place::Def(def) => {
                 let problem = match (&def.result, value) {
@@ -1209,8 +1285,12 @@ impl<'a> Builder<'a> {
                 let value = self.value_as(value, &hint);
                 let in_file = matches!(self.place, Place::File);
                 if !in_file || self.f.nested > 0 || !self.outer.is_empty() {
-                    let message = "константу создаём прямо в файле, а не внутри `def`, `if`, цикла, \
-                                   блока или лямбды";
+                    let message = if matches!(self.place, Place::Test) {
+                        "константу создаём прямо в файле, а не в тесте"
+                    } else {
+                        "константу создаём прямо в файле, а не внутри `def`, `if`, цикла, блока \
+                         или лямбды"
+                    };
                     self.cx.error(target.span, message);
                     return value;
                 }
@@ -1299,7 +1379,9 @@ impl<'a> Builder<'a> {
         }
 
         let Some((level, var, cell, hint)) = known else {
-            let message = format!("переменной `{name}` ещё нет, сначала напиши `{name} = ...`");
+            let message = self.file_var(name).unwrap_or_else(|| {
+                format!("переменной `{name}` ещё нет, сначала напиши `{name} = ...`")
+            });
             self.cx.error(target.span, message);
             return self.value(value);
         };
@@ -1480,7 +1562,10 @@ impl<'a> Builder<'a> {
             | ExprKind::Def(_)
             | ExprKind::Class(_)
             | ExprKind::Enum(_)
-            | ExprKind::Module(_) => {
+            | ExprKind::Module(_)
+            | ExprKind::Assert(_)
+            | ExprKind::Test(_)
+            | ExprKind::Group(_) => {
                 self.statement(expr);
                 InstrKind::Nil
             }
@@ -1848,9 +1933,22 @@ impl<'a> Builder<'a> {
         self.emit(kind, span)
     }
 
+    /// Ошибка о переменной файла в значении константы, когда запускают тесты.
+    fn file_var(&self, name: &str) -> Option<String> {
+        self.file_vars.iter().any(|var| var == name).then(|| {
+            let constant = name.to_uppercase();
+            format!(
+                "`{name}` это переменная, а в `dzyga test` команды файла не выполняются. \
+                 Сделай её тоже константой: `{constant} = ...`"
+            )
+        })
+    }
+
     fn unknown_name(&mut self, name: &str, span: Span) -> InstrKind {
         let message = if self.assigned.iter().any(|new| new == name) {
             format!("переменной `{name}` ещё нет, она появится после этого присваивания")
+        } else if let Some(message) = self.file_var(name) {
+            message
         } else if let Some(message) = self.hidden(name) {
             message
         } else {

@@ -78,7 +78,7 @@ pub fn start(
             keys.first = Some(frame);
             Called::Frame(Box::new(Frame::steps(Steps::Keys(keys))))
         }
-        Step::Last(_) => unreachable!("поиск вместо себя никого не вызывает"),
+        Step::Last(_) | Step::Fail(_) => unreachable!("поиск вместо себя никого не вызывает"),
     })
 }
 

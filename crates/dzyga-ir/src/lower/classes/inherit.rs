@@ -17,7 +17,7 @@ impl Context {
     pub fn inherit(&mut self, items: &[Item]) {
         let classes = items.iter().filter_map(|item| match item {
             Item::Class(_, class) => Some(*class),
-            Item::Def(..) | Item::Enum(..) | Item::Const(..) => None,
+            Item::Def(..) | Item::Enum(..) | Item::Const(..) | Item::Test(..) => None,
         });
         let classes: Vec<&Class> = classes.collect();
         let found = self.find_parents(&classes);

@@ -53,7 +53,7 @@ pub fn execute_with<'a>(
     let (out, stop) = launch_with(source, args, input);
     let panic = stop.map(|stop| match stop {
         Stop::Panic(e) | Stop::Raised(e) => (&source[e.span.start..e.span.end], e.message),
-        Stop::Exit(code) => panic!("программа вызвала `exit {code}`, а вывела {out:?}"),
+        Stop::Exit { code, .. } => panic!("программа вызвала `exit {code}`, а вывела {out:?}"),
         Stop::Output(error) => unreachable!("{error}"),
     });
     (out, panic)
@@ -75,7 +75,7 @@ pub fn check_panic(source: &str, place: &str, message: &str) {
 #[track_caller]
 pub fn check_exit(source: &str, expected: &str, code: u8) {
     match launch(source) {
-        (out, Some(Stop::Exit(actual))) => {
+        (out, Some(Stop::Exit { code: actual, .. })) => {
             assert_eq!((out.as_str(), actual), (expected, code), "{source}");
         }
         (out, stop) => panic!("`exit` не сработал: {out:?}, {stop:?}\n{source}"),

@@ -8,6 +8,7 @@ use dzyga_ir::{
     Program, Written, missing_argument, rest_by_name,
 };
 
+use crate::assert::Failed;
 use crate::equal::{Search, equal};
 use crate::hash::Mixer;
 use crate::keys::{self, Action, Keys};
@@ -55,6 +56,8 @@ pub enum Steps {
         /// В обратном порядке.
         rest: Vec<(FieldId, Value)>,
     },
+    /// Собирает текст непройденного `assert`.
+    Assert(Failed),
 }
 
 /// Откуда взять значение параметра.
@@ -145,6 +148,7 @@ impl Steps {
                 }
                 Ok(Step::Done(Value::Struct(copy.clone())))
             }
+            Self::Assert(failed) => failed.next(program, result),
         }
     }
 }

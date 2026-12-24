@@ -26,6 +26,23 @@ pub struct Program {
     pub enums: Vec<Enum>,
     /// Имена констант. Первая это `ARGS`, её значение есть ещё до первой команды.
     pub constants: Vec<String>,
+    /// По порядку в файле. Обычный запуск их не выполняет.
+    pub tests: Vec<Test>,
+}
+
+/// Один тест: что и в каком порядке для него выполнить.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Test {
+    /// Названия групп вокруг, снаружи внутрь.
+    pub groups: Vec<String>,
+    pub name: String,
+    /// От слова `test` или `it` до `end`.
+    pub span: Span,
+    /// `before` в том порядке, в каком их выполняют.
+    pub before: Vec<FuncId>,
+    pub func: FuncId,
+    /// `after` в том порядке, в каком их выполняют.
+    pub after: Vec<FuncId>,
 }
 
 impl Program {
@@ -695,6 +712,13 @@ pub enum InstrKind {
     /// Ошибка для `raise`: запоминает его место, если её ещё не бросали. Другое значение
     /// останавливает программу.
     Raised(VarId),
+    /// Останавливает программу, если `value` это `false` или `nil`. Место инструкции это
+    /// условие. Результат `nil`.
+    Assert {
+        value: VarId,
+        /// Есть, если условие это сравнение: обе его стороны, чтобы их показать.
+        compared: Option<(BinaryOp, VarId, VarId)>,
+    },
     /// Останавливает программу с этой готовой строкой.
     Panic(VarId),
     /// Завершает программу с этим кодом. Если это не `Int`, то `panic`.

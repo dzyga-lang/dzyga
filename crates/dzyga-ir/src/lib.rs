@@ -8,4 +8,4 @@ mod names;
 mod text;
 
 pub use ir::*;
-pub use lower::{Lowered, lower};
+pub use lower::{Lowered, lower, lower_tests};

@@ -5,8 +5,9 @@ use dzyga_ir::{
     Bang, BlockId, BlockSource, ClassId, ClassKind, End, FuncId, InstrKind, Program, RegionKind,
     Spread, SpreadCall, VarId, Written,
 };
-use dzyga_syntax::Error;
+use dzyga_syntax::{Error, Span};
 
+use crate::assert::Failed;
 use crate::branches;
 use crate::equal;
 use crate::hash;
@@ -46,8 +47,11 @@ pub enum Stop {
     Panic(Error),
     /// Ошибка программы, которую никто не поймал. Место это её первый `raise`.
     Raised(Error),
-    /// `exit` с этим кодом.
-    Exit(u8),
+    /// `exit` с этим кодом. Место это сам вызов `exit`.
+    Exit {
+        code: u8,
+        span: Span,
+    },
     /// Не получилось записать вывод.
     Output(io::Error),
 }
@@ -194,8 +198,11 @@ impl Frame {
     /// Если такой нет, отдаёт выход для вызова ниже: из `finally` он мог смениться.
     fn catch(&mut self, program: &Program, mut exit: Exit) -> Option<Exit> {
         // У служебного вызова своего кода нет, а значит, и областей.
-        if self.steps.is_some() {
-            return Some(exit);
+        if let Some(steps) = &self.steps {
+            return Some(match &**steps {
+                Steps::Assert(failed) => broken_assert(program, failed, &exit),
+                _ => exit,
+            });
         }
         let function = &program.functions[self.func];
         let mut next = function.blocks[self.block].region;
@@ -235,8 +242,8 @@ impl Frame {
                     let old = old.expect("в `finally` входят только с выходом");
                     exit = match (&old, &new) {
                         (Exit::Panic(_), _) | (_, Exit::Resume) => old,
-                        (Exit::Quit(_), Exit::Panic(_) | Exit::Quit(_)) => new,
-                        (Exit::Quit(_), _) => old,
+                        (Exit::Quit { .. }, Exit::Panic(_) | Exit::Quit { .. }) => new,
+                        (Exit::Quit { .. }, _) => old,
                         _ => new,
                     };
                 }
@@ -264,26 +271,35 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
         file: env.file,
         source: env.source,
     };
-    let result = execute(program, env.args, &mut input, &mut output);
+    let mut constants = no_constants(program, env.args);
+    let main = Program::MAIN;
+    let result = execute(program, main, &mut constants, &mut input, &mut output);
     let flushed = output.out.flush();
     // О `panic` и ошибке сказать важнее, а `exit 0` не должен скрыть, что вывод пропал.
-    if matches!(result, Ok(()) | Err(Stop::Exit(_))) {
+    if matches!(result, Ok(()) | Err(Stop::Exit { .. })) {
         flushed?;
     }
     result
 }
 
-fn execute(
+/// Значения констант до запуска: есть только `ARGS`.
+pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> {
+    let mut constants = vec![None; program.constants.len()];
+    let args = args.into_iter().map(|arg| Value::Str(arg.into()));
+    constants[Program::ARGS] = Some(Value::array(args.collect()));
+    constants
+}
+
+/// Выполняет функцию без параметров и всё, что она вызовет.
+pub fn execute(
     program: &Program,
-    args: Vec<String>,
+    func: FuncId,
+    constants: &mut [Option<Value>],
     input: &mut Input,
     output: &mut Output,
 ) -> Result<(), Stop> {
-    let mut constants: Vec<Option<Value>> = vec![None; program.constants.len()];
-    let args = args.into_iter().map(|arg| Value::Str(arg.into()));
-    constants[Program::ARGS] = Some(Value::array(args.collect()));
     // Свой стек вместо стека Rust: глубокая рекурсия не роняет процесс.
-    let mut frames = vec![Frame::new(program, Program::MAIN, Vec::new(), 0)];
+    let mut frames = vec![Frame::new(program, func, Vec::new(), 0)];
     loop {
         let top = frames.len() - 1;
         let frame = &mut frames[top];
@@ -301,6 +317,10 @@ fn execute(
                     frames.pop();
                     let caller = frames.last_mut().expect("служебный вызов не первый");
                     caller.vars[target] = value;
+                }
+                Ok(Step::Fail(error)) => {
+                    frames.pop();
+                    leave(program, &mut frames, Exit::Panic(error))?;
                 }
                 Err(reason) => {
                     let exit = panic(program, &frames, reason);
@@ -592,11 +612,25 @@ fn execute(
                     Err(format!("после `raise` нужна ошибка, а это `{ty}`"))
                 }
             },
+            InstrKind::Assert { value, .. } if vars[*value].truth() => Ok(Value::Nil),
+            InstrKind::Assert { value, compared } => {
+                let (op, values) = match *compared {
+                    Some((op, left, right)) => (Some(op), vec![left, right]),
+                    None => (None, vec![*value]),
+                };
+                let failed = Failed::new(instr.span, op, frame.all(&values));
+                // Место для него есть всегда: иначе вместо `assert` сказали бы о рекурсии.
+                frames.push(Frame::steps(Steps::Assert(failed)));
+                continue;
+            }
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
             InstrKind::Exit(code) => match vars[*code].inner() {
                 Value::Int(code) => {
                     // Система хранит только младшие 8 бит.
-                    let exit = Exit::Quit(*code as u8);
+                    let exit = Exit::Quit {
+                        code: *code as u8,
+                        span: instr.span,
+                    };
                     leave(program, &mut frames, exit)?;
                     continue;
                 }
@@ -683,7 +717,23 @@ enum Exit {
     Raise(Value),
     Panic(Error),
     /// `exit` с этим кодом.
-    Quit(u8),
+    Quit {
+        code: u8,
+        span: Span,
+    },
+}
+
+/// Код программы прервал показ значений: проверка всё равно не прошла.
+fn broken_assert(program: &Program, failed: &Failed, exit: &Exit) -> Exit {
+    let reason = match exit {
+        Exit::Panic(error) => error.message.clone(),
+        Exit::Quit { code, .. } => format!("сработал `exit {code}`"),
+        Exit::Raise(Value::Error(error)) => error.title(program),
+        Exit::Raise(_) | Exit::Result { .. } | Exit::Jump(_) | Exit::Resume => {
+            unreachable!("из своего вызова выходят только `panic`, `exit` и ошибка")
+        }
+    };
+    Exit::Panic(failed.broken(&reason))
 }
 
 /// Снимает вызовы по одному, пока выход не дойдёт до места или его не перехватит область.
@@ -715,7 +765,7 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
     }
     Err(match exit {
         Exit::Panic(error) => Stop::Panic(error),
-        Exit::Quit(code) => Stop::Exit(code),
+        Exit::Quit { code, span } => Stop::Exit { code, span },
         Exit::Raise(Value::Error(error)) => Stop::Raised(Error {
             span: error.place.expect("место записал `raise`"),
             message: error.title(program),
@@ -931,6 +981,8 @@ pub enum Step {
     /// Выполнить этот вызов вместо себя.
     Last(Box<Frame>),
     Done(Value),
+    /// Остановить программу: это бывает только у `assert`.
+    Fail(Error),
 }
 
 impl MethodCall<'_> {
@@ -1191,7 +1243,7 @@ fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
     let mut frames = frames.iter().rev();
     let frame = frames
         .find(|frame| frame.steps.is_none() && !Program::is_builtin(frame.func))
-        .expect("первый вызов это команды файла");
+        .expect("первый вызов это код из файла");
     let block = &program.functions[frame.func].blocks[frame.block];
     let span = block.instrs[frame.next - 1].span;
     let message = format!("panic: {reason}");

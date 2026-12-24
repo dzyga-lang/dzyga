@@ -1,0 +1,62 @@
+//! `assert`: проверка и то, что она покажет, если не прошла.
+
+use dzyga_syntax::Op;
+use dzyga_syntax::ast::{Expr, ExprKind};
+
+use super::Builder;
+use crate::{BinaryOp, InstrKind};
+
+impl Builder<'_> {
+    /// `try` перед условием в место не входит, а `a && b` это две проверки подряд.
+    pub fn assert(&mut self, condition: &Expr) {
+        let span = condition.span;
+        let (op, left, right) = match &condition.kind {
+            ExprKind::Try(value) => {
+                self.may_raise();
+                return self.tried(|b| b.assert(value));
+            }
+            ExprKind::Binary {
+                op: Op::AndAnd,
+                left,
+                right,
+            } => {
+                self.assert(left);
+                return self.assert(right);
+            }
+            ExprKind::Binary { op, left, right } if comparison(*op).is_some() => {
+                (comparison(*op).expect("это сравнение"), left, right)
+            }
+            _ => {
+                let value = self.value(condition);
+                let compared = None;
+                self.emit(InstrKind::Assert { value, compared }, span);
+                return;
+            }
+        };
+        let literal = self.literal(right);
+        let left = self.value(left);
+        let right = self.value(right);
+        let binary = InstrKind::Binary {
+            op,
+            left,
+            right,
+            literal,
+        };
+        let value = self.emit(binary, span);
+        let compared = Some((op, left, right));
+        self.emit(InstrKind::Assert { value, compared }, span);
+    }
+}
+
+/// Сравнение, у которого показываем обе стороны.
+fn comparison(op: Op) -> Option<BinaryOp> {
+    Some(match op {
+        Op::EqEq => BinaryOp::Eq,
+        Op::NotEq => BinaryOp::NotEq,
+        Op::Less => BinaryOp::Less,
+        Op::LessEq => BinaryOp::LessEq,
+        Op::Greater => BinaryOp::Greater,
+        Op::GreaterEq => BinaryOp::GreaterEq,
+        _ => return None,
+    })
+}

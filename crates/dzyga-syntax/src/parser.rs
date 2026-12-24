@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr, ExprKind,
-    Field, FieldPattern, Label, Lambda, Mark, Method, MethodName, Module, Param, Pattern,
-    PatternKind, RescuePart, Slot, SlotKind, StrPiece, Type, TypeKind, TypePath, Variant,
-    VariantData,
+    Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Label, Lambda, Let, Mark,
+    Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind, StrPiece,
+    Test, Type, TypeKind, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
 
@@ -30,7 +30,10 @@ const DECLARATIONS: &[&str] = &[
 const MODIFIERS: &[&str] = &[
     "private", "internal", "writable", "lazy", "abstract", "secret", "key",
 ];
-const TEST_WORDS: &[&str] = &["test", "assert", "stub"];
+/// Слова тестов. Своя функция с таким именем остаётся функцией, если это не само место слова.
+const TEST_WORDS: &[&str] = &[
+    "assert", "describe", "context", "it", "let", "before", "after",
+];
 
 const ONLY_LOCALS: &str = "когда слева от `=` несколько имён, это могут быть только переменные, `_` и такие же группы в скобках";
 const INT_BOUND: &str = "границы диапазона в ветке это целые числа, остальное сравни в условии: \
@@ -40,6 +43,8 @@ const NO_SECOND: &str = "после `?` нужны `:` и второе знач�
 const SHORT_TUPLE: &str = "в кортеже минимум два значения";
 /// Чем была для `gone` часть кода, у которой свои `rescue` или `finally`, но нет `begin`.
 const GUARDED: &str = "тела с `rescue` или `finally`";
+const IN_GROUP: &str = "прямо в `describe` и `context` могут быть только `it`, `let`, `before`, \
+                        `after`, `describe` и `context`";
 /// Имя из `rescue e : NotFound`.
 const RESCUED: &str = "`rescue`";
 
@@ -49,9 +54,11 @@ pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
     if !lexed.errors.is_empty() {
         return Err(lexed.errors);
     }
+    let tokens = without_comments(&lexed.tokens);
     let mut parser = Parser {
         source,
-        tokens: without_comments(&lexed.tokens),
+        own_words: own_words(&tokens),
+        tokens,
         pos: 0,
         end: source.len(),
         locals: Vec::new(),
@@ -69,6 +76,8 @@ pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
         command_at: None,
         part_at: None,
         lambda_raises: true,
+        lets: Vec::new(),
+        tests: HashSet::new(),
     };
     parser.program().map_err(|error| vec![*error])
 }
@@ -78,6 +87,23 @@ fn without_comments(tokens: &[Token]) -> Vec<Token> {
         .iter()
         .filter(|t| !matches!(t.kind, TokenKind::Comment(_)));
     code.cloned().collect()
+}
+
+/// Слова тестов, которые файл объявляет сам.
+fn own_words(tokens: &[Token]) -> Vec<&'static str> {
+    let mut own = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        if token.kind != TokenKind::Keyword(Keyword::Def) {
+            continue;
+        }
+        // После `def self.` имя стоит на два токена дальше.
+        let dot = tokens.get(at + 2).map(|t| &t.kind) == Some(&TokenKind::Op(Op::Dot));
+        let name = tokens.get(if dot { at + 3 } else { at + 1 });
+        if let Some(TokenKind::Name(name)) = name.map(|t| &t.kind) {
+            own.extend(TEST_WORDS.iter().filter(|word| *word == name));
+        }
+    }
+    own
 }
 
 type Parsed<T> = Result<T, Box<Error>>;
@@ -116,6 +142,12 @@ struct Parser<'a> {
     part_at: Option<usize>,
     /// Относится ли `raises` к типу лямбды. В результате `def` без скобок это ошибки `def`.
     lambda_raises: bool,
+    /// Какие слова из `TEST_WORDS` в файле объявлены через `def`.
+    own_words: Vec<&'static str>,
+    /// Имена `let` из групп вокруг, и тех, что ниже.
+    lets: Vec<String>,
+    /// Названия тестов, которые уже встретились в этой группе или прямо в файле.
+    tests: HashSet<String>,
 }
 
 /// Чтение переменной, которой здесь уже нет.
@@ -282,12 +314,18 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(
                 Keyword::Return | Keyword::Break | Keyword::Next | Keyword::Raise,
             )) => self.exit()?,
+            Some(TokenKind::Name(word)) if self.at_test_word(word) => self.test_word()?,
             _ if self.at_type_declaration() => self.type_declaration()?,
             _ => self.assignment()?,
         };
         let declaration = matches!(
             statement.kind,
-            ExprKind::Def(_) | ExprKind::Class(_) | ExprKind::Enum(_) | ExprKind::Module(_)
+            ExprKind::Def(_)
+                | ExprKind::Class(_)
+                | ExprKind::Enum(_)
+                | ExprKind::Module(_)
+                | ExprKind::Test(_)
+                | ExprKind::Group(_)
         );
         if !declaration && self.eat_keyword(Keyword::If) {
             if let ExprKind::Assign {
@@ -952,6 +990,7 @@ impl Parser<'_> {
         if !ends {
             return fail(span, ONLY_LOCALS);
         }
+        self.not_a_let_target(&name, span)?;
         if self.locals.contains(&name) {
             self.not_a_field_param(&name, span)?;
         }
@@ -1001,6 +1040,7 @@ impl Parser<'_> {
         }
         let mut new_local = None;
         if let ExprKind::Local(name) | ExprKind::Name(name) = &target.kind {
+            self.not_a_let_target(name, target.span)?;
             if ty.is_some() {
                 self.not_a_field(name, target.span, "переменную")?;
             }
@@ -1089,16 +1129,427 @@ impl Parser<'_> {
                 )
         });
         let declares = name_follows && (DECLARATIONS.contains(&word) || MODIFIERS.contains(&word));
-        let tests = TEST_WORDS.contains(&word)
+        let taken = ["test", "stub"].contains(&word)
             && !self.locals.iter().any(|name| name == word)
             && next.is_some_and(|t| t.space_before && starts_expression(&t.kind));
         if declares && word == "lazy" {
             return fail(self.span(), "`lazy` бывает только у поля класса");
         }
-        if declares || tests {
+        if taken && word == "test" {
+            return fail(self.span(), "`test` бывает только прямо в файле");
+        }
+        if declares || taken {
             return self.unsupported(&format!("`{word}`"));
         }
         Ok(())
+    }
+
+    // Тесты
+
+    /// Начинается ли здесь тест, группа или `assert`. `word` это имя, на котором стоим.
+    fn at_test_word(&self, word: &str) -> bool {
+        let Some(next) = self.tokens.get(self.pos + 1).filter(|t| t.space_before) else {
+            return false;
+        };
+        let titled = matches!(next.kind, TokenKind::Str { .. } | TokenKind::Const(_));
+        let is_local = || self.locals.iter().any(|name| name == word);
+        let is_free = || !is_local() && !self.own_words.contains(&word);
+        match word {
+            "test" => starts_expression(&next.kind) && !is_local(),
+            "assert" => {
+                let condition = next.kind != TokenKind::Keyword(Keyword::If);
+                condition && starts_expression(&next.kind) && !is_local()
+            }
+            "describe" => titled && (self.depth == 1 && self.at_group() || is_free()),
+            "it" | "context" => titled && is_free(),
+            "before" | "after" => {
+                let opens = [TokenKind::Keyword(Keyword::Do), TokenKind::Op(Op::LBrace)];
+                opens.contains(&next.kind) && is_free()
+            }
+            "let" => {
+                let after = self.tokens.get(self.pos + 2).map(|t| &t.kind);
+                let value = matches!(
+                    after,
+                    None | Some(TokenKind::Newline | TokenKind::Op(Op::Assign | Op::Colon))
+                );
+                matches!(next.kind, TokenKind::Name(_)) && value && is_free()
+            }
+            _ => false,
+        }
+    }
+
+    /// Стоит ли после `describe` имя или строка, а сразу за ними `do`.
+    fn at_group(&self) -> bool {
+        let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
+        let mut at = self.pos + 1;
+        match kind(at) {
+            Some(TokenKind::Str { tag: None, .. }) => {}
+            Some(TokenKind::Const(_)) => {
+                while kind(at + 1) == Some(&TokenKind::Op(Op::ColonColon))
+                    && matches!(kind(at + 2), Some(TokenKind::Const(_)))
+                {
+                    at += 2;
+                }
+            }
+            _ => return false,
+        }
+        kind(at + 1) == Some(&TokenKind::Keyword(Keyword::Do))
+    }
+
+    /// Команда, которая начинается со слова из `at_test_word`.
+    fn test_word(&mut self) -> Parsed<Expr> {
+        let start = self.start();
+        let word = self.text(self.span());
+        let kind = match word {
+            "assert" => return self.assert(),
+            "test" | "describe" if self.depth > 1 => {
+                return fail(self.span(), format!("`{word}` бывает только прямо в файле"));
+            }
+            "test" => ExprKind::Test(Box::new(self.test()?)),
+            "describe" => {
+                let outer = std::mem::take(&mut self.locals);
+                let outer_gone = std::mem::take(&mut self.gone);
+                let group = self.group()?;
+                self.locals = outer;
+                self.gone = outer_gone;
+                ExprKind::Group(Box::new(group))
+            }
+            _ => {
+                let message = format!("`{word}` бывает только внутри `describe`, прямо в группе");
+                return fail(self.span(), message);
+            }
+        };
+        Ok(self.expr(start, kind))
+    }
+
+    /// `assert` и условие.
+    fn assert(&mut self) -> Parsed<Expr> {
+        let start = self.bump_span().start;
+        let outer = self.command_at.replace(self.pos);
+        let condition = Box::new(self.try_value()?);
+        self.command_at = outer;
+        match self.peek() {
+            Some(TokenKind::Op(Op::Comma)) => {
+                let message = "у `assert` только условие, своего текста у него нет";
+                return fail(self.span(), message);
+            }
+            Some(TokenKind::Op(op)) if is_assign(*op) => {
+                let message = "`assert` проверяет условие, сравнивают через `==`";
+                return fail(self.span(), message);
+            }
+            Some(TokenKind::Keyword(Keyword::Rescue)) => {
+                let rescue = self.bump_span();
+                self.arg_value()?;
+                let mut value = self.text(self.span_from(condition.span.start));
+                if value.contains('\n') {
+                    value = "try load(5) rescue false";
+                }
+                let message = format!("условие с `rescue` берём в скобки: `assert ({value})`");
+                return fail(rescue, message);
+            }
+            _ => {}
+        }
+        Ok(self.expr(start, ExprKind::Assert(condition)))
+    }
+
+    /// `assert` и `stub` внутри выражения. Имя `name` уже прочитали.
+    fn inside_expression(&self, name: &str) -> Parsed<()> {
+        if !matches!(name, "assert" | "stub")
+            || !self.space_before()
+            || !self.peek().is_some_and(starts_argument)
+        {
+            return Ok(());
+        }
+        let span = self.tokens[self.pos - 1].span;
+        if name == "stub" {
+            return fail(span, "пока не умею `stub`");
+        }
+        let message = "`assert` это отдельная команда, внутри выражения её не пишут";
+        fail(span, message)
+    }
+
+    /// `assert(1 == 1)`, когда своей функции нет. Вызов уже прочитали.
+    fn no_assert_call(&self, name: &str, start: usize) -> Parsed<()> {
+        if name != "assert" || self.own_words.contains(&name) {
+            return Ok(());
+        }
+        let span = self.span_from(start);
+        let text = self.text(span);
+        let condition = text["assert(".len()..text.len() - 1].trim();
+        let example = if condition.is_empty() || condition.contains('\n') {
+            "a == b"
+        } else {
+            condition
+        };
+        let message = format!("`assert` пишем через пробел: `assert {example}`");
+        fail(span, message)
+    }
+
+    /// `test "название" do ... end`, стоим на первом слове.
+    fn test(&mut self) -> Parsed<Test> {
+        let word = self.bump_span();
+        let (name, name_span) = self.title(word)?;
+        if !self.tests.insert(name.clone()) {
+            return fail(name_span, format!("тест `{name}` здесь уже есть"));
+        }
+        self.open_body()?;
+        let body = self.test_body(word)?;
+        Ok(Test {
+            name,
+            name_span,
+            body,
+        })
+    }
+
+    /// Название в кавычках после слова `word`.
+    fn title(&mut self, word: Span) -> Parsed<(String, Span)> {
+        let span = self.span();
+        let word = self.text(word);
+        let Some(TokenKind::Str { tag: None, parts }) = self.peek() else {
+            let message = format!("после `{word}` нужно название в кавычках: `{word} \"...\" do`");
+            return fail(span, message);
+        };
+        let mut name = String::new();
+        for part in parts {
+            match part {
+                StrPart::Text(text) => name.push_str(text),
+                StrPart::Code(_) => return fail(span, "в названии не бывает `#{}`"),
+            }
+        }
+        if name.is_empty() {
+            return fail(span, "название не может быть пустым");
+        }
+        self.pos += 1;
+        Ok((name, span))
+    }
+
+    /// `do` после названия.
+    fn open_body(&mut self) -> Parsed<()> {
+        if self.eat_op(Op::Comma) {
+            self.skip_newlines();
+            if self.at_label() {
+                let name = self.text(self.span());
+                return self.unsupported(&format!("`{name}:` после названия"));
+            }
+            return self.unsupported("аргументы после названия");
+        }
+        if !self.eat_keyword(Keyword::Do) {
+            return self.expected("`do`");
+        }
+        if self.at_op(Op::Pipe) {
+            return fail(self.span(), "параметров у этого `do` не бывает");
+        }
+        Ok(())
+    }
+
+    /// Команды теста, `before` или `after` и `end`. Переменных снаружи в нём не видно.
+    fn test_body(&mut self, word: Span) -> Parsed<Body> {
+        let outer = std::mem::take(&mut self.locals);
+        let outer_gone = std::mem::take(&mut self.gone);
+        let body = self.statements()?;
+        let body = self.guarded(body, 0, "теста")?;
+        self.close(word)?;
+        self.locals = outer;
+        self.gone = outer_gone;
+        Ok(body)
+    }
+
+    /// `describe Account do ... end`, стоим на первом слове.
+    fn group(&mut self) -> Parsed<Group> {
+        self.enter()?;
+        let word = self.bump_span();
+        let (name, name_span) = if let Some(TokenKind::Const(_)) = self.peek() {
+            let path = self.type_path("имя с большой буквы")?;
+            (GroupName::Path(path.path), path.span)
+        } else {
+            let (name, span) = self.title(word)?;
+            (GroupName::Text(name), span)
+        };
+        self.open_body()?;
+        let visible = self.lets.len();
+        self.lets.extend(self.find_lets());
+        let outer_tests = std::mem::take(&mut self.tests);
+        let mut lets = HashSet::new();
+        let mut items = Vec::new();
+        self.skip_newlines();
+        while self.peek().is_some() && !self.at_keyword(Keyword::End) {
+            let start = self.start();
+            let kind = self.group_item(&mut lets)?;
+            // Переменные из значения `let` дальше не видны.
+            self.locals.clear();
+            self.gone.clear();
+            let span = self.span_from(start);
+            items.push(GroupItem { kind, span });
+            if self.at_keyword(Keyword::End) {
+                break;
+            }
+            self.end_of_line()?;
+            self.skip_newlines();
+        }
+        self.close(word)?;
+        self.lets.truncate(visible);
+        self.tests = outer_tests;
+        self.depth -= 1;
+        Ok(Group {
+            name,
+            name_span,
+            items,
+        })
+    }
+
+    /// Одна часть группы. `lets` это имена `let`, которые в ней уже встретились.
+    fn group_item(&mut self, lets: &mut HashSet<String>) -> Parsed<GroupItemKind> {
+        let span = self.span();
+        let word = match self.peek() {
+            Some(TokenKind::Name(word)) => word.as_str(),
+            _ => return fail(span, IN_GROUP),
+        };
+        // `it = 5`, `before.call` и `let(5)` это обычный код.
+        let next = self.tokens.get(self.pos + 1);
+        let ordinary = next.is_some_and(|t| {
+            matches!(t.kind, TokenKind::Op(op) if op != Op::LBrace && (op != Op::LParen || !t.space_before))
+        });
+        match word {
+            "test" if !ordinary => {
+                let message = format!("{IN_GROUP}. Тест здесь пишут через `it`");
+                fail(span, message)
+            }
+            "it" if !ordinary => Ok(GroupItemKind::Test(self.test()?)),
+            "let" if !ordinary => Ok(GroupItemKind::Let(self.let_value(lets)?)),
+            "before" if !ordinary => Ok(GroupItemKind::Before(self.hook()?)),
+            "after" if !ordinary => Ok(GroupItemKind::After(self.hook()?)),
+            "describe" | "context" if !ordinary => Ok(GroupItemKind::Group(self.group()?)),
+            _ => fail(span, IN_GROUP),
+        }
+    }
+
+    /// `before do ... end` или `after do ... end`, стоим на первом слове.
+    fn hook(&mut self) -> Parsed<Body> {
+        let word = self.bump_span();
+        if self.at_keyword(Keyword::Do)
+            || self.at_op(Op::LBrace)
+            || self.at_newline()
+            || self.peek().is_none()
+        {
+            self.open_body()?;
+            return self.test_body(word);
+        }
+        if self.at_label() {
+            let name = self.text(self.span());
+            return self.unsupported(&format!("`{name}:` у `{}`", self.text(word)));
+        }
+        self.unsupported(&format!("аргументы у `{}`", self.text(word)))
+    }
+
+    /// `let balance : Int = 100`, стоим на `let`.
+    fn let_value(&mut self, known: &mut HashSet<String>) -> Parsed<Let> {
+        let word = self.bump_span();
+        let name_span = self.span();
+        let name = match self.peek() {
+            Some(TokenKind::Name(name)) if name != "_" => name.clone(),
+            Some(TokenKind::Const(_)) => {
+                let message = "имя `let` пишем с маленькой буквы: `let balance = 100`";
+                return fail(name_span, message);
+            }
+            _ => {
+                return fail(
+                    word,
+                    "после `let` нужны имя и значение: `let balance = 100`",
+                );
+            }
+        };
+        if name.ends_with(['?', '!']) {
+            return fail(name_span, "у `let` в имени не бывает `?` и `!`");
+        }
+        if !known.insert(name.clone()) {
+            let message = format!("`let {name}` в этой группе уже есть");
+            return fail(name_span, message);
+        }
+        self.pos += 1;
+        let mut ty = None;
+        if self.at_op(Op::Colon) {
+            if !self.space_before() {
+                let message = format!("перед типом нужен пробел: `let {name} : Int = 0`");
+                return fail(self.span(), message);
+            }
+            self.pos += 1;
+            ty = Some(self.ty()?);
+        }
+        if self.peek().is_none() || self.at_newline() || self.at_keyword(Keyword::End) {
+            let span = self.span_from(word.start);
+            let text = self.text(span);
+            return fail(span, format!("у `let` нужно значение: `{text} = ...`"));
+        }
+        if !self.eat_op(Op::Assign) {
+            return self.expected("`=` и значение");
+        }
+        self.skip_newlines();
+        let value = self.with_do(true, Self::value)?;
+        let lead = self.text(Span {
+            start: word.start,
+            end: value.span.start,
+        });
+        self.no_loose_tuple(lead, value.span.start)?;
+        Ok(Let {
+            name,
+            name_span,
+            ty,
+            value,
+        })
+    }
+
+    /// Имена всех `let` прямо в группе, тело которой начинается здесь. Они нужны заранее:
+    /// тест может стоять выше.
+    fn find_lets(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        // Сколько скобок и тел с `end` открыто.
+        let mut open = 0_usize;
+        let mut line_start = true;
+        for (i, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            let next = self.tokens.get(i + 1);
+            let label = next.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before);
+            match &token.kind {
+                TokenKind::Newline => {
+                    line_start = true;
+                    continue;
+                }
+                TokenKind::Name(word) if line_start && open == 0 && word == "let" => {
+                    if let Some(TokenKind::Name(name)) = next.map(|t| &t.kind) {
+                        names.push(name.clone());
+                    }
+                }
+                TokenKind::Op(Op::LParen | Op::LBracket | Op::LBrace) => open += 1,
+                TokenKind::Keyword(word) if !label && self.opens_body(i, *word) => open += 1,
+                TokenKind::Op(Op::RParen | Op::RBracket | Op::RBrace)
+                | TokenKind::Keyword(Keyword::End)
+                    if !label =>
+                {
+                    if open == 0 {
+                        break;
+                    }
+                    open -= 1;
+                }
+                _ => {}
+            }
+            line_start = false;
+        }
+        names
+    }
+
+    fn is_let(&self, name: &str) -> bool {
+        self.lets.iter().any(|known| known == name)
+    }
+
+    /// В `let` записать нельзя.
+    fn not_a_let_target(&self, name: &str, span: Span) -> Parsed<()> {
+        if !self.is_let(name) {
+            return Ok(());
+        }
+        let message = format!(
+            "`{name}` это `let`, менять его нельзя. Другое значение дают в `context`: \
+             `let {name} = ...`"
+        );
+        fail(span, message)
     }
 
     // Функции
@@ -2379,6 +2830,9 @@ impl Parser<'_> {
         if name != "_" && self.is_field(name) {
             return fail(span, format!("`{name}` это поле, назови {what} иначе"));
         }
+        if self.is_let(name) {
+            return fail(span, format!("`{name}` это `let`, назови {what} иначе"));
+        }
         Ok(())
     }
 
@@ -3543,6 +3997,7 @@ impl Parser<'_> {
     fn name_or_call(&mut self, start: usize, name: String) -> Parsed<Expr> {
         self.pos += 1;
         let kind = if let Some(args) = self.call_args()? {
+            self.no_assert_call(&name, start)?;
             ExprKind::Call {
                 receiver: None,
                 safe: false,
@@ -3553,6 +4008,7 @@ impl Parser<'_> {
         } else if self.locals.contains(&name) {
             ExprKind::Local(name)
         } else {
+            self.inside_expression(&name)?;
             self.note_gone(&name, start);
             ExprKind::Name(name)
         };

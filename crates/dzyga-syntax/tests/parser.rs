@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Mark, Param, Pattern,
-    PatternKind, Slot, SlotKind, StrPiece, Type, TypeKind,
+    Arg, BlockArg, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
+    GroupName, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Type, TypeKind,
 };
 use dzyga_syntax::{lex, parse};
 
@@ -154,7 +154,34 @@ fn expr(e: &Expr) -> String {
             let params = list(&lambda.params, param);
             format!("->({params}) {{ {} }}", show(&lambda.body))
         }
+        ExprKind::Assert(condition) => format!("assert {}", expr(condition)),
+        ExprKind::Test(test) => format!("test {:?} {{ {} }}", test.name, show(&test.body)),
+        ExprKind::Group(group) => show_group(group),
     }
+}
+
+fn show_group(group: &Group) -> String {
+    let name = match &group.name {
+        GroupName::Text(name) => format!("{name:?}"),
+        GroupName::Path(path) => path.join("::"),
+    };
+    let items = group.items.iter().map(|item| match &item.kind {
+        GroupItemKind::Let(value) => show_let(value),
+        GroupItemKind::Before(body) => format!("before {{ {} }}", show(body)),
+        GroupItemKind::After(body) => format!("after {{ {} }}", show(body)),
+        GroupItemKind::Test(test) => format!("it {:?} {{ {} }}", test.name, show(&test.body)),
+        GroupItemKind::Group(group) => show_group(group),
+    });
+    let items: Vec<String> = items.collect();
+    format!("group {name} {{ {} }}", items.join("; "))
+}
+
+fn show_let(value: &Let) -> String {
+    let written = value
+        .ty
+        .as_ref()
+        .map_or(String::new(), |t| format!(" : {}", ty(t)));
+    format!("let {}{written} = {}", value.name, expr(&value.value))
 }
 
 /// `in образцы if условие { тело }`
@@ -1109,7 +1136,7 @@ fn names_what_it_cannot_do_yet() {
         ),
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
-        ("test \"x\" do\nend", "`test`"),
+        ("stub Http.get(url : String) : String", "`stub`"),
         (
             "->((a, b)) { a }",
             "разбирать кортежи в параметрах `def` и лямбды",
@@ -3329,4 +3356,361 @@ fn place_of_a_splat_and_a_label() {
     assert_eq!(&source[span.start..span.end], "*items.map(g)");
     let span = args[2].name.as_ref().unwrap().span();
     assert_eq!(&source[span.start..span.end], "size");
+}
+
+// Тесты
+
+#[test]
+fn test_next_to_code() {
+    check(
+        "def add(a : Int, b : Int) : Int\n  a + b\nend\n\ntest \"складывает\" do\n  \
+         assert add(2, 3) == 5\nend",
+        "def add(a : Int, b : Int) : Int { ($a + $b) }; \
+         test \"складывает\" { assert (add(2, 3) == 5) }",
+    );
+    check("test \"a\" do\nend", "test \"a\" {  }");
+    check("test \"a\" do 1 end", "test \"a\" { 1 }");
+    // Переменные файла и теста не смешиваются.
+    check(
+        "x = 1\ntest \"a\" do\n  x\n  y = 2\nend\nx\ny",
+        "x = 1; test \"a\" { x; y = 2 }; $x; y",
+    );
+    check(
+        "test \"a\" do\n  try f\nrescue NotFound\n  1\nfinally\n  2\nend",
+        "test \"a\" { begin { (try f) } rescue NotFound { 1 } finally { 2 } }",
+    );
+}
+
+#[test]
+fn place_of_a_test() {
+    let source = "puts 1\ntest \"сумма\" do\n  assert true\nend\nputs 2";
+    let body = parse(source).unwrap();
+    let ExprKind::Test(test) = &body[1].kind else {
+        panic!("нужен тест");
+    };
+    let text = |span: dzyga_syntax::Span| &source[span.start..span.end];
+    assert_eq!(text(test.name_span), "\"сумма\"");
+    assert_eq!(text(body[1].span), "test \"сумма\" do\n  assert true\nend");
+    assert_eq!(text(test.body[0].span), "assert true");
+}
+
+#[test]
+fn test_only_in_the_file() {
+    let message = "`test` бывает только прямо в файле";
+    for (source, place) in [
+        ("if a\n  test \"a\" do\n  end\nend", "2:3"),
+        ("def f\n  test \"a\" do\n  end\nend", "2:3"),
+        ("class A\n  test \"a\" do\n  end\nend", "2:3"),
+        ("module A\n  test \"a\" do\n  end\nend", "2:3"),
+        ("items.each do |n|\n  test \"a\" do\n  end\nend", "2:3"),
+        ("test \"b\" do\n  test \"a\" do\n  end\nend", "2:3"),
+    ] {
+        assert_eq!(error(source), format!("{place} {message}"), "{source}");
+    }
+}
+
+#[test]
+fn wrong_test_name() {
+    check_error("n = 1\ntest \"итог #{n}\" do\nend", "2:6", &["`#{}`"]);
+    check_error("test \"\" do\nend", "1:6", &["пуст"]);
+    check_error("test Account do\nend", "1:6", &["название в кавычках"]);
+}
+
+#[test]
+fn test_without_do_or_end() {
+    check_error("test \"a\"", "1:9", &["`do`"]);
+    check_error("test \"a\"\nputs 1", "1:9", &["`do`"]);
+    check_error("test \"a\" { assert true }", "1:10", &["`do`"]);
+    let lost = "не хватает `end` для `test`";
+    check_error("puts 1\ntest \"a\" do\n  assert true\n", "2:1", &[lost]);
+    check_error("test \"a\" do |n|\nend", "1:13", &["параметров"]);
+}
+
+#[test]
+fn nested_groups() {
+    check(
+        "describe Account do\n  context \"счёт пустой\" do\n    it \"не снимает\" do\n    \
+         end\n  end\nend",
+        "group Account { group \"счёт пустой\" { it \"не снимает\" {  } } }",
+    );
+    check(
+        "describe \"вход\" do\n  let a : Int = 1\n  let b = load 5\n  before do\n    c = a\n  \
+         end\n  after do\n    c\n  end\n  it \"x\" do\n    b\n  end\n  \
+         describe Shop::Cart do\n  end\nend",
+        "group \"вход\" { let a : Int = 1; let b = load(5); before { c = a }; after { c }; \
+         it \"x\" { b }; group Shop::Cart {  } }",
+    );
+    check("describe A do end", "group A {  }");
+}
+
+#[test]
+fn other_code_in_a_group() {
+    let list = [
+        "`it`",
+        "`let`",
+        "`before`",
+        "`after`",
+        "`describe`",
+        "`context`",
+    ];
+    for code in [
+        "x = 5",
+        "puts 1",
+        "def helper\nend",
+        "test \"a\" do\nend",
+        "5",
+        "it = 1",
+    ] {
+        let source = format!("describe Account do\n  {code}\nend");
+        check_error(&source, "2:3", &list);
+    }
+    let source = "describe Account do\n  test \"a\" do\n  end\nend";
+    check_error(source, "2:3", &["через `it`"]);
+}
+
+#[test]
+fn group_words_outside_a_group() {
+    let inside = "бывает только внутри `describe`";
+    for (source, word) in [
+        ("it \"a\" do\nend", "`it`"),
+        ("context \"a\" do\nend", "`context`"),
+        ("before do\nend", "`before`"),
+        ("after do\nend", "`after`"),
+        ("let a = 1", "`let`"),
+        ("let a : Int = 1", "`let`"),
+    ] {
+        check_error(source, "1:1", &[word, inside]);
+    }
+    check_error("test \"b\" do\n  it \"a\" do\n  end\nend", "2:3", &[inside]);
+    let only = "`describe` бывает только прямо в файле";
+    check_error("if a\n  describe A do\n  end\nend", "2:3", &[only]);
+    check_error("describe \"a\"", "1:13", &["`do`"]);
+    check_error(
+        "describe A do\n  it \"a\" do\n  end\n",
+        "1:1",
+        &["не хватает `end`"],
+    );
+}
+
+#[test]
+fn group_words_as_ordinary_names() {
+    check(
+        "def describe(n : Int) : String\n  n.to_s\nend\nputs describe(5)\ndescribe 5",
+        "def describe(n : Int) : String { $n.to_s() }; puts(describe(5)); describe(5)",
+    );
+    check(
+        "it = 1\nlet = 2\nbefore = 3\nafter = 4\ncontext = 5\nit + let\nbefore [0]",
+        "it = 1; let = 2; before = 3; after = 4; context = 5; ($it + $let); $before[0]",
+    );
+    let own = "def it(s : String, &block)\nend\ndef before(&block)\nend\n";
+    let body = parse(&format!("{own}it \"a\" do\nend\nbefore do\nend")).unwrap();
+    for (call, called) in body[2..].iter().zip(["it", "before"]) {
+        let block = |b: &Option<BlockArg>| matches!(b, Some(BlockArg::Code(_)));
+        assert!(
+            matches!(&call.kind, ExprKind::Call { name, block: b, .. } if name == called && block(b))
+        );
+    }
+    // Группа важнее своей функции, строка без `do` остаётся вызовом.
+    check(
+        "def describe(s)\nend\ndescribe \"a\" do\nend\ndescribe \"a\"",
+        "def describe(s) {  }; group \"a\" {  }; describe(<\"a\">)",
+    );
+    check("a.describe \"x\"\nb.let", "a.describe(<\"x\">); b.let()");
+}
+
+#[test]
+fn write_to_a_let() {
+    for code in [
+        "balance = 5",
+        "balance += 1",
+        "balance ??= 1",
+        "balance : Int = 5",
+        "balance, other = 1, 2",
+        "balance = 5 if true",
+    ] {
+        let source =
+            format!("describe A do\n  it \"a\" do\n    {code}\n  end\n  let balance = 100\nend");
+        check_error(&source, "3:5", &["`balance`", "в `context`", "let balance"]);
+    }
+    // Имя внешней группы занято и во вложенной, а после группы свободно.
+    check_error(
+        "describe A do\n  let n = 1\n  context \"b\" do\n    it \"a\" do\n      n = 2\n    \
+         end\n  end\nend",
+        "5:7",
+        &["`n`"],
+    );
+    check(
+        "describe A do\n  let n = 1\nend\nn = 2\ntest \"a\" do\n  n = 3\nend",
+        "group A { let n = 1 }; n = 2; test \"a\" { n = 3 }",
+    );
+}
+
+#[test]
+fn wrong_let() {
+    let twice = "describe A do\n  let balance = 100\n  let balance = 100\nend";
+    check_error(twice, "3:7", &["`let balance`", "уже есть"]);
+    check(
+        "describe A do\n  let n = 1\n  context \"b\" do\n    let n = 2\n  end\nend",
+        "group A { let n = 1; group \"b\" { let n = 2 } }",
+    );
+    let empty = "describe A do\n  let balance\nend";
+    check_error(empty, "2:3", &["нужно значение", "let balance = ..."]);
+    let typed = "describe A do\n  let balance : Int\nend";
+    check_error(typed, "2:3", &["let balance : Int = ..."]);
+    for name in ["empty?", "save!"] {
+        let source = format!("describe A do\n  let {name} = 1\nend");
+        check_error(&source, "2:7", &["`?` и `!`"]);
+    }
+    check_error("describe A do\n  let N = 1\nend", "2:7", &["маленькой"]);
+    check_error("describe A do\n  let a: Int = 1\nend", "2:8", &["пробел"]);
+}
+
+#[test]
+fn name_of_a_let_is_taken() {
+    for (code, place) in [
+        ("items.each { |n| puts n }", "4:19"),
+        ("items.each { |(a, n)| puts n }", "4:23"),
+        ("f = ->(n) { n }", "4:12"),
+        ("for n in items\nend", "4:9"),
+        ("begin\nrescue n : Error\nend", "5:8"),
+        ("case 5\nin n then 1\nend", "5:4"),
+    ] {
+        let source = format!("describe A do\n  let n = 1\n  it \"a\" do\n    {code}\n  end\nend");
+        check_error(&source, place, &["`n` это `let`", "иначе"]);
+    }
+}
+
+#[test]
+fn repeated_test_name() {
+    let source = "test \"складывает\" do\nend\ntest \"складывает\" do\nend";
+    check_error(source, "3:6", &["`складывает`", "уже есть"]);
+    let source = "describe A do\n  it \"a\" do\n  end\n  it \"a\" do\n  end\nend";
+    check_error(source, "4:6", &["`a`", "уже есть"]);
+}
+
+#[test]
+fn same_test_name_in_different_groups() {
+    check(
+        "describe Cart do\n  it \"пустой\" do\n  end\n  context \"b\" do\n    \
+         it \"пустой\" do\n    end\n  end\nend\ndescribe Order do\n  it \"пустой\" do\n  \
+         end\nend\ntest \"пустой\" do\nend",
+        "group Cart { it \"пустой\" {  }; group \"b\" { it \"пустой\" {  } } }; \
+         group Order { it \"пустой\" {  } }; test \"пустой\" {  }",
+    );
+}
+
+#[test]
+fn what_tests_cannot_do_yet() {
+    let stub = "пока не умею `stub`";
+    let source = "test \"a\" do\n  sent = stub Http.get(url : String) : String\nend";
+    check_error(source, "2:10", &[stub]);
+    check_error("stub Http.get(url : String) : String", "1:1", &[stub]);
+    check_error(
+        "test \"a\", tags: [:slow] do\nend",
+        "1:11",
+        &["пока не умею `tags:`"],
+    );
+    check_error(
+        "describe A do\n  before tag: :db do\n  end\nend",
+        "2:10",
+        &["пока не умею `tag:`"],
+    );
+    check_error(
+        "describe A do\n  it \"a\", timeout: 5 do\n  end\nend",
+        "2:11",
+        &["пока не умею `timeout:`"],
+    );
+    check_error(
+        "describe A do\n  after 5 do\n  end\nend",
+        "2:9",
+        &["пока не умею"],
+    );
+    check(
+        "stub = 1\nstub + 1\nstub(1)",
+        "stub = 1; ($stub + 1); stub(1)",
+    );
+}
+
+#[test]
+fn deep_groups() {
+    let source = "describe \"a\" do\n".repeat(1000);
+    assert!(error(&source).contains("слишком глубокая вложенность"));
+}
+
+/// Тесты, оборванные в любом месте, дают дерево или ошибку, но не падение.
+#[test]
+fn cut_tests_do_not_crash() {
+    let source = "test \"a\" do\n  assert (1 == 1) && try f\nrescue A\n  assert(2)\nend\n\
+                  describe A::B do\n  let a : Int = 1\n  before do\n    assert x rescue 1\n  \
+                  end\n  context \"b\" do\n    it \"c\" do\n      a = stub 1\n    end\n  \
+                  end\nend\n";
+    for token in lex(source).tokens {
+        for cut in [&source[..token.span.start], &source[token.span.start..]] {
+            if let Err(errors) = parse(cut) {
+                errors[0].render("test", cut);
+            }
+        }
+    }
+}
+
+// `assert`
+
+#[test]
+fn assert_takes_the_whole_condition() {
+    check("assert (a || b) && c", "assert ((a || b) && c)");
+    check(
+        "assert try acc.withdraw(80) == 20",
+        "assert (try (acc.withdraw(80) == 20))",
+    );
+    check("assert 1 == 2 if ready", "if ready { assert (1 == 2) }");
+    check("assert find 5", "assert find(5)");
+    check("assert -1 < 0", "assert ((-1) < 0)");
+    check("assert !a", "assert (!a)");
+    check("assert a ? b : c", "assert (a ? b : c)");
+    check(
+        "assert (try load(5) rescue false)",
+        "assert ((try load(5)) rescue false)",
+    );
+    check(
+        "begin\n  assert try f\nrescue A\n  1\nend",
+        "begin { assert (try f) } rescue A { 1 }",
+    );
+    check("if a then assert b end", "if a { assert b }");
+}
+
+#[test]
+fn assert_as_an_ordinary_name() {
+    check(
+        "assert = 1\nputs assert + 1\nassert [0]",
+        "assert = 1; puts(($assert + 1)); $assert[0]",
+    );
+    check(
+        "def assert(a)\nend\nassert(1 == 1)\nassert (1 == 1)",
+        "def assert(a) {  }; assert((1 == 1)); assert (1 == 1)",
+    );
+    check("a.assert(1)\nb.assert 1", "a.assert(1); b.assert(1)");
+}
+
+#[test]
+fn assert_with_a_tight_paren() {
+    check_error("assert(1 == 1)", "1:1", &["`assert 1 == 1`"]);
+    check_error("x = 1\nassert(\n  x\n)", "2:1", &["`assert x`"]);
+    check_error("assert()", "1:1", &["`assert a == b`"]);
+}
+
+#[test]
+fn wrong_assert() {
+    let apart = "`assert` это отдельная команда";
+    check_error("x = assert 1 == 1", "1:5", &[apart]);
+    check_error("puts(assert 1 == 1)", "1:6", &[apart]);
+    check_error("puts assert 1", "1:6", &[apart]);
+    check_error("puts \"#{assert 1}\"", "1:9", &[apart]);
+    let text = "assert a == b, \"не равны\"";
+    check_error(text, "1:14", &["у `assert` только условие"]);
+    check_error(
+        "assert try load(5) rescue false",
+        "1:20",
+        &["`assert (try load(5) rescue false)`"],
+    );
+    check_error("assert a = 5", "1:10", &["`==`"]);
 }

@@ -99,7 +99,9 @@ impl Names<'_> {
             | ExprKind::Def(_)
             | ExprKind::Class(_)
             | ExprKind::Enum(_)
-            | ExprKind::Module(_) => {}
+            | ExprKind::Module(_)
+            | ExprKind::Test(_)
+            | ExprKind::Group(_) => {}
             ExprKind::Str(pieces) => {
                 for piece in pieces {
                     if let StrPiece::Value(value) = piece {
@@ -144,6 +146,7 @@ impl Names<'_> {
             }
             ExprKind::Unary { value, .. }
             | ExprKind::Try(value)
+            | ExprKind::Assert(value)
             | ExprKind::Splat(value)
             | ExprKind::Chain(value) => self.expr(value),
             ExprKind::Binary { left, right, .. } => {

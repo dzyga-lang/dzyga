@@ -303,5 +303,5 @@ fn exit_between_lines() {
     let source = "puts gets\nexit 3\nputs gets";
     let (out, stop) = launch_with(source, &[], b"a\nb\n");
     assert_eq!(out, "a\n");
-    assert!(matches!(stop, Some(Stop::Exit(3))), "{stop:?}");
+    assert!(matches!(stop, Some(Stop::Exit { code: 3, .. })), "{stop:?}");
 }

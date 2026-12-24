@@ -149,6 +149,10 @@ impl Context {
                         *next_id += 1;
                     }
                 }
+                ExprKind::Test(test) => {
+                    items.push(Item::Test(test, statement.span));
+                    *next_id += 1;
+                }
                 _ => {}
             }
         }

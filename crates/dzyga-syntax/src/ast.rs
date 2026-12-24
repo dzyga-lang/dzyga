@@ -135,6 +135,64 @@ pub enum ExprKind {
     Enum(Box<Enum>),
     Module(Box<Module>),
     Lambda(Box<Lambda>),
+    /// `assert a == b`, внутри условие. Всегда отдельная команда.
+    Assert(Box<Expr>),
+    /// `test "название" do ... end`, бывает только прямо в файле.
+    Test(Box<Test>),
+    /// `describe Account do ... end`, бывает только прямо в файле.
+    Group(Box<Group>),
+}
+
+/// `test` или `it`. Своё место есть у всего теста: от слова до `end`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Test {
+    /// Не пустое. В одной группе и прямо в файле не повторяется.
+    pub name: String,
+    pub name_span: Span,
+    pub body: Body,
+}
+
+/// `describe` или `context`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub name: GroupName,
+    pub name_span: Span,
+    /// По порядку в файле.
+    pub items: Vec<GroupItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupName {
+    /// `describe "вход"`
+    Text(String),
+    /// `describe Shop::Cart`
+    Path(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupItem {
+    pub kind: GroupItemKind,
+    /// От первого слова до конца.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupItemKind {
+    Let(Let),
+    Before(Body),
+    After(Body),
+    Test(Test),
+    Group(Group),
+}
+
+/// `let balance : Int = 100`. Чтение такого имени в дереве это `Name`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Let {
+    /// В одной группе не повторяется.
+    pub name: String,
+    pub name_span: Span,
+    pub ty: Option<Type>,
+    pub value: Expr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
