@@ -522,7 +522,7 @@ fn rest_outside_a_block_and_a_lambda() {
 show = ->() { rest }
 [1, 2].each { |n| a, *rest = [n, n * 10] }
 puts show.call, rest
-change = ->(v) { *rest, last = [v, v, 0] }
+change = ->(v : Int) { *rest, last = [v, v, 0] }
 puts change.call(5), show.call, rest",
         "[20]\n[20]\n[5, 5, 0]\n[5, 5]\n[5, 5]\n",
     );

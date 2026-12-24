@@ -11,14 +11,15 @@ use dzyga_syntax::ast::{ClassKind, Type, TypeKind};
 use dzyga_syntax::{Error, Span};
 
 pub use self::collections::{
-    Parts, builtin_methods, changes_literals, common, compared_place, has_empty, is_complete, join,
-    key_problem, parts_after_star,
+    Parts, block_methods, block_of, builtin_methods, changes_literals, common, compared_place,
+    has_empty, is_complete, join, key_problem, parts_after_star,
 };
 use crate::ir::{inherits, related};
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
-    Bang, BinaryOp, Class, ClassId, ConstId, Enum, EnumId, FieldId, FuncId, InstrKind, Literal,
-    Method, MethodParam, OuterVar, Spread, Ty, TypeId, Types, UnaryOp, Var, VarId, Written,
+    Bang, BinaryOp, Class, ClassId, ConstId, Enum, EnumId, FieldId, FuncId, FunctionType,
+    InstrKind, Literal, Method, MethodParam, OuterVar, Spread, Ty, TypeId, Types, UnaryOp, Var,
+    VarId, Written,
 };
 
 /// Something in a signature or in a body that `dzyga build` cannot do yet. It does not get in the
@@ -117,6 +118,41 @@ fn no_block(name: &str) -> String {
     format!("method `{name}` does not take a block")
 }
 
+/// What the value of a block or a lambda must be.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Wants {
+    /// We do not know it.
+    #[default]
+    Unknown,
+    /// Nobody needs the value.
+    Nothing,
+    /// `Bool` or `T?`, as in `if`.
+    Condition,
+    /// Anything: the type of the call depends on it. Inside is the type the place of the call
+    /// suggests.
+    Any(Ty),
+    Type(Ty),
+}
+
+impl Wants {
+    /// By the result in the type of the block.
+    pub fn of(result: Ty) -> Self {
+        match result {
+            Ty::Nil => Self::Nothing,
+            Ty::Dynamic => Self::Unknown,
+            ty => Self::Type(ty),
+        }
+    }
+
+    /// The type of the place for the value.
+    pub fn place(self) -> Ty {
+        match self {
+            Self::Type(ty) | Self::Any(ty) => ty,
+            _ => Ty::Dynamic,
+        }
+    }
+}
+
 /// `x.name(...)`
 struct Dotted<'a> {
     name: &'a str,
@@ -174,9 +210,9 @@ impl Ty {
         matches!(self, Self::Int | Self::Float)
     }
 
-    /// Whether we know enough to talk about an error. Lambdas are not checked yet.
+    /// Whether we know enough to talk about an error.
     pub fn is_known(self) -> bool {
-        !matches!(self, Self::Never | Self::Dynamic | Self::Function(_))
+        !matches!(self, Self::Never | Self::Dynamic)
     }
 
     /// The type of objects of this class, of this struct or of this `error`.
@@ -234,13 +270,23 @@ pub fn accepts(classes: &[Class], types: &Types, want: Ty, got: Ty) -> bool {
             let mut parts = want.iter().zip(&*got);
             want.len() == got.len() && parts.all(|(a, b)| accepts(classes, types, *a, *b))
         }
+        // Nobody sees the result where `nil` is written, so any lambda with these parameters fits.
+        (Ty::Function(want), Ty::Function(got)) => {
+            let (want, got) = (types.function_type(want), types.function_type(got));
+            same_types(types, &want.params, &got.params)
+                && (want.result == Ty::Nil || same(types, want.result, got.result))
+        }
         _ => same(types, want, got),
     }
 }
 
+fn same_types(types: &Types, a: &[Ty], b: &[Ty]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(types, *a, *b))
+}
+
 /// Whether it is the same type. What we do not know, for example the elements of `[]`, is not a
 /// difference.
-fn same(types: &Types, a: Ty, b: Ty) -> bool {
+pub fn same(types: &Types, a: Ty, b: Ty) -> bool {
     if a.accepts(b) {
         return true;
     }
@@ -252,9 +298,10 @@ fn same(types: &Types, a: Ty, b: Ty) -> bool {
             let ((a, x), (b, y)) = (types.pair(a), types.pair(b));
             same(types, a, b) && same(types, x, y)
         }
-        (Ty::Tuple(a), Ty::Tuple(b)) => {
-            let (a, b) = (types.parts(a), types.parts(b));
-            a.len() == b.len() && a.iter().zip(&*b).all(|(a, b)| same(types, *a, *b))
+        (Ty::Tuple(a), Ty::Tuple(b)) => same_types(types, &types.parts(a), &types.parts(b)),
+        (Ty::Function(a), Ty::Function(b)) => {
+            let (a, b) = (types.function_type(a), types.function_type(b));
+            same_types(types, &a.params, &b.params) && same(types, a.result, b.result)
         }
         _ => false,
     }
@@ -283,9 +330,16 @@ pub fn type_name(classes: &[Class], enums: &[Enum], types: &Types, ty: Ty) -> St
         Ty::Tuple(id) => format!("({})", list(&types.parts(id))),
         Ty::Function(id) => {
             let ty = types.function_type(id);
-            format!("({}) -> {}", list(&ty.params), name(ty.result))
+            let params = match ty.params[..] {
+                [one] if !matches!(one, Ty::Function(_) | Ty::Tuple(_)) => name(one),
+                _ => format!("({})", list(&ty.params)),
+            };
+            format!("{params} -> {}", name(ty.result))
         }
-        Ty::Optional(id) => format!("{}?", name(types.item(id))),
+        Ty::Optional(id) => match types.item(id) {
+            ty @ Ty::Function(_) => format!("({})?", name(ty)),
+            ty => format!("{}?", name(ty)),
+        },
         Ty::Struct(id) | Ty::Class(id) | Ty::Error(Some(id)) => classes[id].name.to_string(),
         Ty::Enum(id) => enums[id].name.to_string(),
         ty => ty.name().into(),
@@ -320,10 +374,19 @@ pub fn text(ty: &Type) -> String {
         TypeKind::Nil => "nil".into(),
         TypeKind::Named { path, args } if args.is_empty() => path.join("::"),
         TypeKind::Named { path, args } => format!("{}({})", path.join("::"), list(args)),
-        TypeKind::Optional(ty) => format!("{}?", text(ty)),
+        TypeKind::Optional(ty) => match ty.kind {
+            TypeKind::Function { .. } => format!("({})?", text(ty)),
+            _ => format!("{}?", text(ty)),
+        },
         TypeKind::Tuple(parts) => format!("({})", list(parts)),
         TypeKind::Function { params, result, .. } => {
-            format!("({}) -> {}", list(params), text(result))
+            let params = match params.as_slice() {
+                [one] if !matches!(one.kind, TypeKind::Function { .. } | TypeKind::Tuple(_)) => {
+                    text(one)
+                }
+                _ => format!("({})", list(params)),
+            };
+            format!("{params} -> {}", text(result))
         }
     }
 }
@@ -425,6 +488,8 @@ pub struct Known<'a> {
     pub outer: &'a dyn Fn(OuterVar) -> Ty,
     pub call: &'a dyn Fn(FuncId) -> Ty,
     pub constant: &'a dyn Fn(ConstId) -> Ty,
+    /// `let` of a test group.
+    pub let_type: &'a dyn Fn(ClassId, FieldId) -> Ty,
     /// The integer written in the code whose value lies in the variable.
     pub int: &'a dyn Fn(VarId) -> Option<i64>,
     /// The same for a symbol.
@@ -435,6 +500,10 @@ pub struct Known<'a> {
     pub source: &'a dyn Fn(VarId) -> Option<Source>,
     /// Whether it is inside a chain with `?.`.
     pub in_chain: bool,
+    /// What the block of the call gives.
+    pub block: Ty,
+    /// The type of `&block` this many language blocks above.
+    pub own_block: &'a dyn Fn(usize) -> Option<Rc<FunctionType>>,
 }
 
 /// How a value that can be `nil` is written in the code.
@@ -511,12 +580,20 @@ impl Known<'_> {
 
     /// `x.name` where `x` can be `nil`.
     fn dot_after_nil(&self, value: VarId, call: &Dotted) -> Problem {
-        let message = format!(
-            "{}. Write `?.{}` or {}",
-            self.can_be_nil(value),
-            call.name,
-            self.check_first(value)
-        );
+        let source = (self.source)(value).filter(|source| source.text.starts_with("&:"));
+        let message = match source {
+            Some(Source { text, .. }) => format!(
+                "`{text}` gets `{}`, it can be `nil`. Write a block: `{{ |x| x?.{} }}`",
+                self.name(self.ty(value)),
+                call.name
+            ),
+            None => format!(
+                "{}. Write `?.{}` or {}",
+                self.can_be_nil(value),
+                call.name,
+                self.check_first(value)
+            ),
+        };
         if self.in_chain {
             // The object is the result of the chain so far, the mistake is this dot.
             return message.into();
@@ -533,9 +610,12 @@ impl Known<'_> {
     }
 
     /// The hidden classes of test groups are created later, they are not in the list.
-    fn field(&self, class: ClassId, field: FieldId) -> Ty {
-        let class = self.classes.get(class);
-        class.map_or_else(|| later(self.span), |class| class.fields[field].ty)
+    fn field(&self, id: ClassId, field: FieldId) -> Ty {
+        let class = self.classes.get(id);
+        class.map_or_else(
+            || (self.let_type)(id, field),
+            |class| class.fields[field].ty,
+        )
     }
 
     fn wrong_place(&self, place: VarId, message: String) -> Problem {
@@ -637,6 +717,11 @@ impl Known<'_> {
                 }
             },
             InstrKind::Call { func, .. } => (self.call)(*func),
+            InstrKind::CallBlock {
+                level,
+                args,
+                written,
+            } => self.call_block(*level, args, written, None)?,
             InstrKind::New(id) => match self.classes.get(*id) {
                 Some(class) => Ty::of_class(class.kind, *id),
                 None => later(self.span),
@@ -796,12 +881,23 @@ impl Known<'_> {
             (Some(id), _) => self.method(id, call),
             (None, Ty::Optional(_)) => Err(self.dot_after_nil(object, call)),
             (None, Ty::Enum(_) | Ty::Error(_)) => self.special(receiver, call),
+            (None, Ty::Function(id)) if call.name == "call" => {
+                if call.bang {
+                    let text = (self.source)(object).map_or("f".into(), |source| source.text);
+                    return Err(Bang::after_call(&format!("{text}.call(...)")).into());
+                }
+                if call.block {
+                    return Err(no_block("call").into());
+                }
+                let ty = self.types.borrow().function_type(id);
+                self.call_lambda(&ty, call.args, call.written, call.spread)
+            }
             (None, _) => {
                 if call.bang {
                     self.check_bang(receiver, call.name)?;
                 }
                 if call.block {
-                    self.with_block(receiver, call.name)
+                    self.with_block(receiver, call)
                 } else if call.spread.is_some() {
                     self.spread_builtin(receiver, call.name)
                 } else {
@@ -809,6 +905,55 @@ impl Known<'_> {
                 }
             }
         }
+    }
+
+    pub fn call_block(
+        &self,
+        level: usize,
+        args: &[VarId],
+        written: &Written,
+        spread: Option<&Spread>,
+    ) -> Outcome {
+        match (self.own_block)(level) {
+            Some(ty) => self.call_lambda(&ty, args, written, spread),
+            None => Ok(told()),
+        }
+    }
+
+    /// A call of a lambda or a block of this type.
+    fn call_lambda(
+        &self,
+        ty: &FunctionType,
+        args: &[VarId],
+        written: &Written,
+        spread: Option<&Spread>,
+    ) -> Outcome {
+        if !written.labels.is_empty() {
+            return Err("`call` has no named arguments".to_string().into());
+        }
+        if let Some(spread) = spread {
+            let params = ty.params.iter().enumerate();
+            let params = params.map(|(i, ty)| MethodParam {
+                name: (i + 1).to_string().into(),
+                wanted: None,
+                ty: *ty,
+                default: None,
+                borrow: None,
+                rest: false,
+            });
+            let params: Vec<MethodParam> = params.collect();
+            self.spread_fits(&params, "`call`", spread, "")?;
+            return Ok(ty.result);
+        }
+        let (need, given) = (ty.params.len(), args.len());
+        if need != given {
+            let message = format!("`call` expects arguments: {need}, got: {given}");
+            return Err(message.into());
+        }
+        for (i, (want, arg)) in ty.params.iter().zip(args).enumerate() {
+            self.fits(*want, *arg, written.literal(i), "")?;
+        }
+        Ok(ty.result)
     }
 
     /// The type of an instruction whose result nobody needs.
@@ -1049,6 +1194,9 @@ impl Known<'_> {
             (Ty::Enum(a), Ty::Enum(b)) if a == b => {}
             (Ty::Enum(id), Ty::Symbol) => self.compared_symbol(op, id, right)?,
             (Ty::Symbol, Ty::Enum(id)) => self.compared_symbol(op, id, left)?,
+            // It is the same lambda or not.
+            (Ty::Function(_), Ty::Function(_)) if self.accepts(left_ty, right_ty) => {}
+            (Ty::Function(_), Ty::Function(_)) if self.accepts(right_ty, left_ty) => {}
             // Different errors are just not equal.
             (Ty::Error(_), Ty::Error(_)) => {}
             _ => return self.binary(op, left_ty, right_ty),

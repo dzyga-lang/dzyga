@@ -350,9 +350,14 @@ fn each_with_key_and_value() {
 #[test]
 fn result_of_each() {
     check(
-        &format!("{TWO}puts ages.each {{ |_, _| nil }}\nputs ages.each {{ |_, _| break 5 }}"),
-        "{\"Anya\" => 31, \"Vera\" => 41}\n5\n",
+        &format!("{TWO}puts ages.each {{ |_, _| nil }}"),
+        "{\"Anya\" => 31, \"Vera\" => 41}\n",
     );
+    check(
+        &format!("{TWO}puts(ages.each {{ |_, _| break ages if ages.size > 1 }})"),
+        "{\"Anya\" => 31, \"Vera\" => 41}\n",
+    );
+    check_dynamic(&format!("{TWO}puts ages.each {{ |_, _| break 5 }}"), "5\n");
 }
 
 #[test]
@@ -389,7 +394,10 @@ walk(ages) {{ |name, age| puts \"#{{age}} #{{name}}\" }}"
 
 #[test]
 fn each_of_an_empty_hash() {
-    check("puts({}.each { |k, v| puts k })", "{}\n");
+    check(
+        "ages : Hash(String, Int) = {}\nputs(ages.each { |k, v| puts k })",
+        "{}\n",
+    );
 }
 
 #[test]

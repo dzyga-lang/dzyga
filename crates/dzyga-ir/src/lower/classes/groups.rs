@@ -12,10 +12,10 @@ use dzyga_syntax::ast::{
 
 use super::{BUILTIN_TYPES, ClassInfo, FieldInfo};
 use crate::lower::scopes::{Missing, Scope};
+use crate::lower::typing::{ConstCode, Late, LetCode};
 use crate::lower::{Builder, Context, Owner, Place, Ty, bang, end_of};
 use crate::names::SELF;
-use crate::types::later;
-use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind};
+use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind, VarId};
 
 /// What a nested group gets from the groups around.
 #[derive(Clone, Default)]
@@ -70,7 +70,9 @@ pub fn lower_group<'a>(
     let mut next = functions.len();
     for item in &group.items {
         match &item.kind {
-            GroupItemKind::Let(value) => cx.add_let(id, value, next, &mut inner, &mut fields),
+            GroupItemKind::Let(value) => {
+                cx.add_let(id, value, next, &mut inner, &mut fields);
+            }
             GroupItemKind::Before(_) => inner.before.push(next),
             GroupItemKind::After(_) => after.push(next),
             GroupItemKind::Test(_) | GroupItemKind::Group(_) => {}
@@ -93,23 +95,17 @@ pub fn lower_group<'a>(
     }));
     inner.groups.push(id);
 
-    let owner = Owner {
-        class: Some(id),
-        object: true,
-        ..Owner::FILE
-    };
+    let owner = Owner::group(id);
     for item in &group.items {
         match &item.kind {
             GroupItemKind::Let(value) => {
                 let code = std::slice::from_ref(&value.value);
                 let mut function = Builder::new(cx, Place::Value, owner, functions.len(), code);
-                function.params(std::iter::once((SELF, Ty::Dynamic, item.span)));
+                function.group_object(item.span);
                 if let Some(ty) = &value.ty {
                     function.cx.check_type(Scope::FILE, ty);
                 }
-                let hint = function.hint(inner.ty(&value.name));
-                let result = function.value_as(&value.value, hint);
-                function.give_away(result, item.span);
+                let result = function.let_value(id, value, inner.ty(&value.name));
                 function.end(End::Return(result));
                 functions.push(function.finish(format!("<let {}>", value.name), 1));
             }
@@ -220,7 +216,7 @@ impl Context {
         let field = FieldInfo {
             name: name.into(),
             access: Access::Read,
-            ty: later(value.name_span),
+            ty: Ty::Dynamic,
             written: ("".into(), value.name_span),
             // Without a type it is unknown whether it can be `nil`, so `!` is allowed.
             bang: ty.map_or(Bang::Optional, |ty| bang(Some(ty))),
@@ -229,14 +225,73 @@ impl Context {
             owner: class,
             own: true,
         };
-        match fields.iter_mut().find(|known| *known.name == *name) {
-            Some(known) => *known = field,
-            None => fields.push(field),
+        if let Some(known) = fields.iter_mut().find(|known| *known.name == *name) {
+            *known = field;
+            return;
+        }
+        let code = ConstCode {
+            scope: Scope::FILE,
+            ty: value.ty.clone(),
+            value: value.value.clone(),
+        };
+        let code = LetCode {
+            name: name.into(),
+            span: value.name_span,
+            ty: Ty::Never,
+            code: Rc::new(code),
+        };
+        self.lets.insert((class, fields.len()), code);
+        fields.push(field);
+    }
+}
+
+impl Owner {
+    /// The code of a test group.
+    pub fn group(class: ClassId) -> Self {
+        Self {
+            class: Some(class),
+            object: true,
+            ..Self::FILE
         }
     }
 }
 
 impl Builder<'_> {
+    /// The hidden object of the group with its `let`.
+    pub fn group_object(&mut self, span: Span) {
+        self.params(std::iter::once((SELF, Ty::Dynamic, span)));
+    }
+
+    /// The value of `let` in this group. `written` is its type if this group or a group around has
+    /// written it.
+    fn let_value(&mut self, group: ClassId, value: &Let, written: Option<&Type>) -> VarId {
+        let place = value.value.span;
+        let field = self.cx.classes[group].field(&value.name);
+        let first = field.map(|field| (self.cx.first_let(group, field), field));
+        let mut want = self.hint(written);
+        if let Some((first, field)) = first
+            && first != group
+            && !self.cx.is_dynamic(place)
+        {
+            self.cx.find_late_type(Late::Let(first, field));
+            let known = self.cx.let_type(first, field);
+            if value.ty.is_some() && !self.cx.same(known, want) {
+                let (known, want) = (self.cx.type_name(known), self.cx.type_name(want));
+                let name = &value.name;
+                let message =
+                    format!("the outer `let {name}` is `{known}`, but this one is `{want}`");
+                self.type_error(value.name_span, message);
+            } else if written.is_none() {
+                want = known;
+            }
+        }
+        let result = self.value_as(&value.value, want);
+        if want.is_known() {
+            self.expect(want, result, place);
+        }
+        result
+    }
+
     /// The code of a test, `let`, `before` or `after` in a group. The object there is hidden:
     /// `self` is not allowed.
     pub fn in_group(&self) -> bool {

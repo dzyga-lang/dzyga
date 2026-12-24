@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use super::{
-    Dotted, Known, Outcome, Problem, accepts, no_block, same, told, type_name, unknown, wrong_count,
+    Dotted, Known, Outcome, Problem, Wants, accepts, no_block, same, told, type_name, unknown,
+    wrong_count,
 };
 use crate::ir::related;
 use crate::names::similar;
@@ -23,6 +24,8 @@ enum Takes {
     MaybeText,
     /// What can be compared with an element or with a key.
     Item,
+    /// A block. Its parameter is an element, and for `Hash` there are two: a key and a value.
+    Block(Wants),
 }
 
 #[derive(Clone, Copy)]
@@ -37,9 +40,14 @@ enum Gives {
     Keys,
     Values,
     Ints,
+    /// What the block gives.
+    Mapped,
 }
 
 type Row = (&'static str, Takes, Gives);
+
+const EACH: Row = ("each", Takes::Block(Wants::Nothing), Gives::Same);
+const MAP: Row = ("map", Takes::Block(Wants::Any(Ty::Dynamic)), Gives::Mapped);
 
 const INT: &[Row] = &[
     ("to_f", Takes::Nothing, Gives::Type(Ty::Float)),
@@ -58,6 +66,9 @@ const RANGE: &[Row] = &[
     ("sum", Takes::Nothing, Gives::Type(Ty::Int)),
     ("include?", Takes::Item, Gives::Type(Ty::Bool)),
     ("to_a", Takes::Nothing, Gives::Ints),
+    EACH,
+    MAP,
+    ("select", Takes::Block(Wants::Condition), Gives::Ints),
 ];
 
 const ARRAY: &[Row] = &[
@@ -70,6 +81,9 @@ const ARRAY: &[Row] = &[
     ("sort", Takes::Nothing, Gives::Same),
     ("sort_in_place", Takes::Nothing, Gives::Same),
     ("join", Takes::MaybeText, Gives::Type(Ty::Text)),
+    EACH,
+    MAP,
+    ("select", Takes::Block(Wants::Condition), Gives::Same),
 ];
 
 const HASH: &[Row] = &[
@@ -79,6 +93,7 @@ const HASH: &[Row] = &[
     ("keys", Takes::Nothing, Gives::Keys),
     ("values", Takes::Nothing, Gives::Values),
     ("delete", Takes::Item, Gives::MaybeValue),
+    EACH,
 ];
 
 const SET: &[Row] = &[
@@ -86,16 +101,8 @@ const SET: &[Row] = &[
     ("empty?", Takes::Nothing, Gives::Type(Ty::Bool)),
     ("include?", Takes::Item, Gives::Type(Ty::Bool)),
     ("delete", Takes::Item, Gives::Type(Ty::Bool)),
+    EACH,
 ];
-
-/// Methods that need a block.
-fn block_methods(receiver: Ty) -> &'static [&'static str] {
-    match receiver {
-        Ty::Array(_) | Ty::Range => &["each", "map", "select"],
-        Ty::Hash(_) | Ty::Set(_) => &["each"],
-        _ => &[],
-    }
-}
 
 fn rows(receiver: Ty) -> &'static [Row] {
     match receiver {
@@ -113,8 +120,37 @@ fn rows(receiver: Ty) -> &'static [Row] {
 pub fn builtin_methods(receiver: Ty) -> Vec<&'static str> {
     match receiver {
         Ty::Text => super::TEXT_METHODS.to_vec(),
-        _ => rows(receiver).iter().map(|(name, ..)| *name).collect(),
+        _ => names(receiver, |takes| !matches!(takes, Takes::Block(_))),
     }
+}
+
+/// The names of built-in methods that need a block.
+pub fn block_methods(receiver: Ty) -> Vec<&'static str> {
+    names(receiver, |takes| matches!(takes, Takes::Block(_)))
+}
+
+fn names(receiver: Ty, wanted: fn(&Takes) -> bool) -> Vec<&'static str> {
+    let rows = rows(receiver).iter();
+    let rows = rows.filter(|(_, takes, _)| wanted(takes));
+    rows.map(|(name, ..)| *name).collect()
+}
+
+/// Types of the parameters of the block for this built-in method and what it must give.
+pub fn block_of(types: &Types, receiver: Ty, name: &str) -> Option<(Vec<Ty>, Wants)> {
+    let mut rows = rows(receiver).iter();
+    let (_, takes, _) = rows.find(|(known, ..)| *known == name)?;
+    let Takes::Block(wants) = takes else {
+        return None;
+    };
+    let params = match receiver {
+        Ty::Array(id) | Ty::Set(id) => vec![types.item(id)],
+        Ty::Hash(id) => {
+            let (key, value) = types.pair(id);
+            vec![key, value]
+        }
+        _ => vec![Ty::Int],
+    };
+    Some((params, *wants))
 }
 
 impl Ty {
@@ -147,6 +183,11 @@ fn any_inside(types: &Types, ty: Ty, wanted: &dyn Fn(Ty) -> bool) -> bool {
                 let parts = types.parts(id);
                 parts.iter().any(|part| any_inside(types, *part, wanted))
             }
+            Ty::Function(id) => {
+                let ty = types.function_type(id);
+                let mut inside = ty.params.iter().chain([&ty.result]);
+                inside.any(|ty| any_inside(types, *ty, wanted))
+            }
             _ => false,
         }
 }
@@ -177,7 +218,18 @@ fn unify(types: &mut Types, a: Ty, b: Ty) -> Option<Ty> {
     }
     Some(match (a, b) {
         (Ty::Never, ty) | (ty, Ty::Never) => ty,
-        (Ty::Dynamic, _) | (_, Ty::Dynamic) | (Ty::Function(_), Ty::Function(_)) => Ty::Dynamic,
+        (Ty::Dynamic, _) | (_, Ty::Dynamic) => Ty::Dynamic,
+        (Ty::Function(a), Ty::Function(b)) => {
+            let (a, b) = (types.function_type(a), types.function_type(b));
+            if a.params.len() != b.params.len() {
+                return None;
+            }
+            let params = a.params.iter().zip(&b.params);
+            let params = params.map(|(a, b)| unify(types, *a, *b));
+            let params = params.collect::<Option<Vec<_>>>()?;
+            let result = unify(types, a.result, b.result)?;
+            types.function(params, result)
+        }
         (Ty::Array(a), Ty::Array(b)) => {
             let item = unify(types, types.item(a), types.item(b))?;
             types.array(item)
@@ -400,7 +452,7 @@ pub fn parts_after_star(types: &Types, ty: Ty) -> Option<Parts> {
         Ty::Array(id) | Ty::Set(id) => Parts::Many(types.item(id)),
         Ty::Range => Parts::Many(Ty::Int),
         Ty::Tuple(id) => Parts::Tuple(types.parts(id).to_vec()),
-        Ty::Never | Ty::Dynamic | Ty::Function(_) => Parts::Many(Ty::Dynamic),
+        Ty::Never | Ty::Dynamic => Parts::Many(Ty::Dynamic),
         _ => return None,
     })
 }
@@ -556,7 +608,7 @@ impl Known<'_> {
         self.not_nil(items, "`for`")?;
         let message = match (self.ty(items), pair) {
             (Ty::Never, _) => return Ok(Ty::Never),
-            (Ty::Dynamic | Ty::Function(_), _)
+            (Ty::Dynamic, _)
             | (Ty::Array(_) | Ty::Set(_) | Ty::Range, None)
             | (Ty::Hash(_), Some(_)) => return Ok(Ty::Int),
             (Ty::Range, Some(_)) => {
@@ -704,7 +756,9 @@ impl Known<'_> {
                 };
                 self.dotted(*receiver, &call)
             }
-            SpreadCall::Block { .. } => Ok(super::later(self.span)),
+            SpreadCall::Block { level } => {
+                self.call_block(*level, &spread.args, &spread.written, Some(spread))
+            }
             // For `puts`, and it takes anything.
             SpreadCall::Array => Ok(self.array_of(Ty::Dynamic)),
         }
@@ -837,7 +891,7 @@ impl Known<'_> {
             return UNPACK.into();
         }
         let known = builtin_methods(receiver).into_iter();
-        let known = known.chain(block_methods(receiver).iter().copied());
+        let known = known.chain(block_methods(receiver));
         match similar(name, known) {
             Some(name) => format!(", maybe you meant `{name}`"),
             None => String::new(),
@@ -871,7 +925,7 @@ impl Known<'_> {
             _ => (Ty::Int, Ty::Never),
         };
         match (takes, args) {
-            (Takes::Nothing | Takes::MaybeText, []) => {}
+            (Takes::Nothing | Takes::MaybeText | Takes::Block(_), []) => {}
             (Takes::MaybeText, [text]) => {
                 self.not_nil(*text, &format!("`{name}`"))?;
                 let got = self.ty(*text);
@@ -894,7 +948,7 @@ impl Known<'_> {
             (Takes::Item, [wanted]) => {
                 self.looks_for(item, *wanted, &format!("`{name}`"), receiver)?;
             }
-            (Takes::Nothing, _) => return Err(wrong_count(name, 0, 0).into()),
+            (Takes::Nothing | Takes::Block(_), _) => return Err(wrong_count(name, 0, 0).into()),
             (Takes::MaybeText, _) => return Err(wrong_count(name, 0, 1).into()),
             (Takes::Item, _) => return Err(wrong_count(name, 1, 1).into()),
         }
@@ -910,6 +964,7 @@ impl Known<'_> {
             Gives::Keys => self.array_of(item),
             Gives::Values => self.array_of(value),
             Gives::Ints => self.array_of(Ty::Int),
+            Gives::Mapped => self.array_of(self.block),
         })
     }
 
@@ -930,14 +985,20 @@ impl Known<'_> {
         Err(format!("`{name}` {what}, but the elements here are `{item}`").into())
     }
 
-    /// A call with a block. Blocks themselves are not checked yet.
-    pub fn with_block(&self, receiver: Ty, name: &str) -> Outcome {
+    /// A call with a block.
+    pub(super) fn with_block(&self, receiver: Ty, call: &Dotted) -> Outcome {
+        let name = call.name;
         if !receiver.is_known() {
             return Ok(unknown(&[receiver]));
         }
         match self.builtin_names(receiver, name) {
             None => self.unknown_name(receiver, name),
-            Some(true) => Ok(super::later(self.span)),
+            Some(true) if !call.written.labels.is_empty() => {
+                Err(format!("`{name}` cannot have named arguments").into())
+            }
+            // How many arguments there will be is seen only when the program runs.
+            Some(true) if call.spread.is_some() => self.row_method(receiver, name, &[]),
+            Some(true) => self.row_method(receiver, name, call.args),
             Some(false) => Err(no_block(name).into()),
         }
     }

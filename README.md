@@ -95,7 +95,29 @@ puts ages["Anya"] + 1    # error
      ^^^^^^^^^^^^
 ```
 
-Blocks and the lists of errors in `raises` are not checked yet: a mistake there is still a `panic` while the program runs.
+A block takes the types of its parameters from the function or the method it is given to, and its last line must fit the result. The type of a lambda is written the same way, `Int -> Int`. Its parameters need types only where nothing else says them:
+
+```ruby
+def repeat(times : Int, start : Int, &block : Int -> Int) : Int
+  x = start
+  for _ in 1..times
+    x = try block.call(x)
+  end
+  x
+end
+half = ->(x : Float) { x / 2 }
+puts repeat(3, 1) { |x| x * 2 }
+puts half.call(3)
+repeat(3, 1) { |x| "#{x}" }    # error
+```
+
+```
+a.dzg:11:20: expected `Int`, but this is `String`
+repeat(3, 1) { |x| "#{x}" }    # error
+                   ^^^^^^
+```
+
+The lists of errors in `raises` are not checked yet: a mistake there is still a `panic` while the program runs.
 
 A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types:
 

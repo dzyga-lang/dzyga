@@ -165,7 +165,7 @@ fn keys() {
         (
             "double : Int -> Int = ->(n) { n }\nx = Set[double]",
             "Set[double]",
-            "`(Int) -> Int`",
+            "`Int -> Int`",
             "lambda",
         ),
         (

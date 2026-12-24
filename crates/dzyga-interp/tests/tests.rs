@@ -675,6 +675,8 @@ fn type_of_the_outer_let() {
     );
     let same = nested("speed : Float = 1", "speed : Float = 2");
     check_passed(&same, &["2.0\n", "3.0\n"]);
+    check_passed(&nested("speed = 1.5", "speed = 2"), &["2.0\n", "3.0\n"]);
+    // Only a dynamic file can do this.
     check_passed(
         &nested("speed = 1", "speed : Float = 2"),
         &["2.0\n", "3.0\n"],

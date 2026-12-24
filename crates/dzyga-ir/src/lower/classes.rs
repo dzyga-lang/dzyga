@@ -98,6 +98,15 @@ impl ClassInfo {
         self.visible_field(name).is_some() || self.visible_method(name).is_some()
     }
 
+    /// Whether it is the hidden class of a test group.
+    pub fn is_group(&self) -> bool {
+        self.group
+    }
+
+    pub fn has_field(&self, field: FieldId) -> bool {
+        field < self.fields.len()
+    }
+
     /// A field of the object, even if it is `private` in an ancestor.
     fn field(&self, name: &str) -> Option<FieldId> {
         self.fields.iter().position(|field| &*field.name == name)
@@ -1063,7 +1072,7 @@ impl Builder<'_> {
 
     /// In a lambda `self` of a struct is a copy: a write to its field would be lost.
     fn check_snapshot(&mut self, field: &OwnField, span: Span) {
-        if self.in_struct() && matches!(self.place, Place::Lambda(_)) {
+        if self.in_struct() && matches!(self.place, Place::Lambda) {
             let message = format!(
                 "field `{}` cannot be changed in a lambda: the lambda sees a copy of the struct",
                 field.name

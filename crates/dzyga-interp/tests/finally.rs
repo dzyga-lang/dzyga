@@ -260,7 +260,7 @@ puts f",
     );
     shows(
         "x = 1
-y = [1].each do |n|
+y = (1..).each do |n|
   break x
 finally
   x = 5
@@ -430,9 +430,9 @@ puts \"next\"",
         "1\n2\nnext\n",
     );
     shows(
-        "a = try [1, 2].map do |n|\n  try find(7)\nfinally\n  next n * 2\nend
+        "a = try [1, 2].map do |n|\n  (try find(7)).size\nfinally\n  next n * 2\nend
 puts a
-b = try [1, 2].each do |n|\n  try find(7)\nfinally\n  break 9\nend
+b = try (1..).each do |n|\n  try find(7)\nfinally\n  break 9\nend
 puts b",
         "[2, 4]\n9\n",
     );

@@ -1314,7 +1314,7 @@ fn new_set(program: &Program, items: Vec<Value>) -> Result<Called, String> {
 }
 
 /// The built-in function for a collection method with a block.
-fn block_function(receiver: &Value, name: &str) -> Option<FuncId> {
+pub fn block_function(receiver: &Value, name: &str) -> Option<FuncId> {
     match (receiver, name) {
         (Value::Array(_) | Value::Set(_) | Value::Range(_), "each") => Some(Program::EACH),
         (Value::Hash(_), "each") => Some(Program::EACH_PAIR),

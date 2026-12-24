@@ -449,7 +449,7 @@ pub enum Ty {
     Hash(TypeId),
     Set(TypeId),
     Tuple(TypeId),
-    /// A lambda. Lambdas themselves are not checked yet, this is only a written type.
+    /// A lambda or a block.
     Function(TypeId),
     /// `T?`, a value of this type or `nil`.
     Optional(TypeId),
@@ -545,11 +545,11 @@ impl Types {
         Some(self.list.len() - 1)
     }
 
-    /// `ty?`. There is no `T??`, and `nil?` is just `nil`. Lambdas are not checked yet.
+    /// `ty?`. There is no `T??`, and `nil?` is just `nil`.
     pub fn optional(&mut self, ty: Ty) -> Ty {
         match ty {
             Ty::Never | Ty::Nil => Ty::Nil,
-            Ty::Dynamic | Ty::Optional(_) | Ty::Function(_) => ty,
+            Ty::Dynamic | Ty::Optional(_) => ty,
             ty => self.make(Inner::One(ty), Ty::Optional),
         }
     }
@@ -1088,6 +1088,15 @@ pub enum SpreadCall {
 }
 
 impl InstrKind {
+    /// What is passed to the call as a block.
+    pub fn block(&self) -> Option<&BlockSource> {
+        match self {
+            Self::Call { block, .. } | Self::Method { block, .. } => block.as_ref(),
+            Self::Spread(spread) => spread.block.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The variables this instruction reads, in no particular order.
     pub fn uses(&self) -> Vec<VarId> {
         let block = |block: &Option<BlockSource>| match block {

@@ -634,7 +634,7 @@ fn walks_end_with_the_error() {
         "for n in items\n    try find(7)\n  end",
         "try items.each { |n| try find(7) }",
         "try items.map { |n| try find(7) }",
-        "try items.select { |n| try find(7) }",
+        "try items.select { |n| (try find(7)) == \"a\" }",
         "for n in items\n    for m in items\n      try find(7)\n    end\n  end",
     ] {
         shows(
@@ -659,7 +659,7 @@ fn walks_end_with_the_error() {
         }
     }
     shows(
-        "items = [1]\nx = items.map { |n| try find(7) } rescue 0\nitems << 5\nputs items",
+        "items = [1]\nx = items.map { |n| try find(7) } rescue [\"no\"]\nitems << 5\nputs items",
         "[1, 5]\n",
     );
 }

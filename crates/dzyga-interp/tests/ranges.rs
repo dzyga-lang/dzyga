@@ -1,7 +1,7 @@
 //! Scenarios of the `ranges` spec. Errors before the run are checked by the `dzyga-ir` tests.
 
 mod common;
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const MAX: &str = "9223372036854775807";
 const MIN: &str = "-9223372036854775808";
@@ -116,7 +116,7 @@ fn map_and_select_over_a_range() {
         ("(1..7).select { |n| n % 3 == 0 }", "[3, 6]"),
         ("(5..1).map { |n| puts n }", "[]"),
         ("(1...1).map { |n| puts n }", "[]"),
-        ("(5..1).select { |n| puts n }", "[]"),
+        ("(5..1).select { |n| n > 0 }", "[]"),
         ("(1..3).map(&:to_s)", "[\"1\", \"2\", \"3\"]"),
         ("(1..3).map { |n| next 0 if n == 2\n n }", "[1, 0, 3]"),
     ]);
@@ -134,7 +134,7 @@ fn map_and_select_over_a_range() {
 fn biggest_ranges_start_at_once() {
     let whole = format!("({MIN}..{MAX})");
     check(
-        &format!("puts {whole}.each {{ |n| break n }}"),
+        &format!("{whole}.each do |n|\n  puts n\n  break\nend"),
         &format!("{MIN}\n"),
     );
     check(&format!("{whole}.select {{ |n| break }}\nputs 1"), "1\n");
@@ -255,7 +255,8 @@ fn too_many_numbers() {
 #[test]
 fn endless_range() {
     check("puts (1..).each { |n| break n if n * n > 50 }", "8\n");
-    check("puts (1...).map { |n| break n if n > 3 }", "4\n");
+    check("puts (1...).each { |n| break n if n > 3 }", "4\n");
+    check_dynamic("puts (1...).map { |n| break n if n > 3 }", "4\n");
     for name in ["size", "sum", "to_a"] {
         let code = format!("(1..).{name}");
         let message = format!("`{name}`: range `1..` has no end");

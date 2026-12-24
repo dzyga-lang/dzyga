@@ -583,7 +583,7 @@ pub fn parse_float(text: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use dzyga_ir::{Ty, Types, builtin_methods};
+    use dzyga_ir::{Ty, Types, block_methods, builtin_methods};
 
     use super::*;
     use crate::table::Kind;
@@ -616,6 +616,9 @@ mod tests {
             known.sort_unstable();
             real.sort_unstable();
             assert_eq!(known, real, "{value:?}");
+            let has = |name: &&str| crate::run::block_function(&value, name).is_some();
+            let real = ["each", "map", "select"].into_iter().filter(has);
+            assert_eq!(block_methods(ty), real.collect::<Vec<_>>(), "{value:?}");
         }
     }
 }

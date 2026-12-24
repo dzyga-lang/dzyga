@@ -60,7 +60,7 @@ end
 module Shop
   MAX = 3
 end
-g = ->(n) { n + f }
+g = ->(n : Int) { n + f }
 ";
 
 #[test]

@@ -192,7 +192,7 @@ fn variables_between_inputs() {
         "=> 1\n=> <lambda>\n=> 5\n=> 5\n",
     );
     check(
-        "n = 1\nf = ->(v) { n += v }\nf.call(2)\nn\n",
+        "n = 1\nf = ->(v : Int) { n += v }\nf.call(2)\nn\n",
         "=> 1\n=> <lambda>\n=> 3\n=> 3\n",
     );
     check(

@@ -1,7 +1,7 @@
 //! Lambdas: the call, variables from outside, passing instead of a block.
 
 mod common;
-use common::{check, check_panic};
+use common::{check, check_dynamic, check_panic};
 
 /// `double` and `adder` from `examples/lambdas.dzg`, `repeat` from `examples/blocks.dzg`.
 const COMMON: &str = "double = ->(x : Int) { x * 2 }
@@ -33,7 +33,7 @@ fn check_common_panic(source: &str, place: &str, message: &str) {
 fn calling_a_lambda() {
     check_common("puts double.call(5)", "10\n");
     check("five = ->() { 5 }\nputs five.call", "5\n");
-    check("puts [->() { }.call]", "[nil]\n");
+    check("puts ->() { }.call == nil", "true\n");
     check("puts ->(x : Int) { x + 1 }.call(2)", "3\n");
 }
 
@@ -110,7 +110,7 @@ fn written_type() {
 #[test]
 fn written_type_with_nil() {
     check(
-        "def f(change : (Float -> Float)?) : Float\n  change.call(3)\nend\nputs f(->(x) { x / 2 })",
+        "def f(change : (Float -> Float)?) : Float?\n  change?.call(3)\nend\nputs f(->(x) { x / 2 })",
         "1.5\n",
     );
     let f = "def f(change : (Int -> Int)?) : Int\n";
@@ -134,7 +134,7 @@ fn float_parameter() {
         &format!("{half}puts half.call(3), half.call(-3)"),
         "1.5\n-1.5\n",
     );
-    check(
+    check_dynamic(
         &format!("{half}n = 3\nputs half.call(n), half.call(1 + 2)"),
         "1\n1\n",
     );
@@ -142,21 +142,25 @@ fn float_parameter() {
         "handlers = [->(x : Float) { x / 2 }]\nputs handlers[0].call(3)",
         "1.5\n",
     );
-    check(
+    check_dynamic(
         "same = ->(x : Float?) { x }\nputs same.call(9007199254740993), same.call(3), \
          same.call(9223372036854775807)",
         "9007199254740993\n3.0\n9223372036854775807\n",
     );
-    check(
+    check_dynamic(
         "same = ->(x : Array(Float)) { x }\nputs same.call([1])",
         "[1]\n",
+    );
+    check(
+        "same = ->(x : Array(Float)) { x }\nputs same.call([1])",
+        "[1.0]\n",
     );
     check(
         "def f(&block : Int -> Float) : Float\n  try block.call(0)\nend\nputs f(&->(x) { 1 })",
         "1.0\n",
     );
     // A lambda is also called through `block.call`.
-    check(
+    check_dynamic(
         "def f(&block) : Float\n  try block.call(3)\nend\nputs f(&->(x : Float) { x / 2 })",
         "1.5\n",
     );
@@ -337,7 +341,7 @@ puts limit.call(500)",
         "def f : Int\n  g = ->() { return 1 }\n  g.call + 1\nend\nputs f",
         "2\n",
     );
-    check("f = ->() {\n  return\n  5\n}\nputs [f.call]", "[nil]\n");
+    check("f = ->() {\n  return\n  5\n}\nputs f.call == nil", "true\n");
     check("f = ->(x : Int) { return x }\nputs f.call(5)", "5\n");
     check(
         "f = ->() {
@@ -365,7 +369,7 @@ puts big.call([5, 200, 300])",
     );
     check(
         "def f : Int
-  g = ->() { [1].each { |n| return 5 } }
+  g = ->() { [1].each { |n| return 5 }.size }
   puts g.call
   6
 end
@@ -488,7 +492,7 @@ puts f { |n| 5 }, f(&->(n) { 5 })",
         "[nil, nil]\n[nil, nil]\n",
     );
     // `nil` from the type also works through a function where the type is not written.
-    check(
+    check_dynamic(
         "def inner(&block) : Array(nil)\n  [1].map(&block)\nend
 def f(&block : Int -> nil) : Array(nil)\n  inner(&block)\nend
 puts f { |n| 5 }",

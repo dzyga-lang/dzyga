@@ -1,7 +1,7 @@
 //! Scenarios of the `blocks` spec. The tests of `dzyga-ir` check errors before the start.
 
 mod common;
-use common::{check, check_panic};
+use common::{check, check_dynamic, check_panic};
 
 const REPEAT: &str = "def repeat(times : Int, start : Int, &block : Int -> Int) : Int
   value = start
@@ -28,7 +28,7 @@ fn block_without_result() {
         "def f(&block : Int -> nil)\n  puts (try block.call(1)) == nil\nend\nf { |n| 5 }",
         "true\n",
     );
-    check(
+    check_dynamic(
         "def f(&block)\n  puts [try block.call(1)]\nend\nf { |_| }",
         "[nil]\n",
     );
@@ -37,7 +37,7 @@ fn block_without_result() {
 #[test]
 fn block_without_type() {
     let f = "def f(&block)\n  try block.call(1)\nend\n";
-    check(&format!("{f}f {{ |a| puts a }}"), "1\n");
+    check_dynamic(&format!("{f}f {{ |a| puts a }}"), "1\n");
     check_panic(
         &format!("{f}f {{ |a, b| a }}"),
         "block.call(1)",
@@ -218,7 +218,7 @@ fn loops() {
         "3\n",
     );
     check("found = loop do\n  break 7\nend\nputs found", "7\n");
-    check("found = loop { break }\nputs [found]", "[nil]\n");
+    check("found = loop { break }\nputs found == nil", "true\n");
     check(
         "n = 0\nloop do\n  n += 1\n  next if n < 3\n  puts n\n  break\nend",
         "3\n",

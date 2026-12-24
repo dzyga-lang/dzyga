@@ -12,7 +12,7 @@ use super::scopes::Missing;
 use super::{Builder, Context, LocalKind, Named, Owner, Place, ScopeId, path};
 use crate::names::similar;
 use crate::types::{self, Known, Source, Unsupported, later, told};
-use crate::{ClassId, ConstId, Instr, InstrKind, OuterVar, Program, Ty, VarId};
+use crate::{ClassId, ConstId, FieldId, Instr, InstrKind, OuterVar, Program, Ty, VarId};
 use std::rc::Rc;
 
 /// Numbers with a size. They are in the plans, `run` does not have them yet.
@@ -28,6 +28,23 @@ pub struct ConstCode {
     pub scope: ScopeId,
     pub ty: Option<Type>,
     pub value: Expr,
+}
+
+/// `let` of a test group. Groups inside can have their own value for it, but not another type.
+pub struct LetCode {
+    pub name: String,
+    pub span: Span,
+    /// `Never` until it is found.
+    pub ty: Ty,
+    pub code: Rc<ConstCode>,
+}
+
+/// Something whose type is found when it is read for the first time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Late {
+    Const(ConstId),
+    /// The group where it first appears and its number there.
+    Let(ClassId, FieldId),
 }
 
 impl Context {
@@ -212,18 +229,65 @@ impl Context {
     /// Finds the type of the constant if nobody has needed it before. Its value may stand below or
     /// in another file, so it is lowered here once more, only for the type.
     pub fn find_constant_type(&mut self, id: ConstId) {
+        self.find_late_type(Late::Const(id));
+    }
+
+    /// The type of `let` number `field` in this group.
+    pub fn let_type(&self, class: ClassId, field: FieldId) -> Ty {
+        self.lets
+            .get(&(class, field))
+            .map_or_else(told, |one| one.ty)
+    }
+
+    /// The group around this one, or this one itself, where this `let` first appears.
+    pub fn first_let(&self, class: ClassId, field: FieldId) -> ClassId {
+        let mut first = class;
+        while let Some(outer) = self.classes[first].parent
+            && self.classes[outer].has_field(field)
+        {
+            first = outer;
+        }
+        first
+    }
+
+    fn late_type(&self, id: Late) -> Ty {
+        match id {
+            Late::Const(id) => self.constants[id].ty,
+            Late::Let(class, field) => self.let_type(class, field),
+        }
+    }
+
+    fn set_late_type(&mut self, id: Late, ty: Ty) {
+        match id {
+            Late::Const(id) => self.constants[id].ty = ty,
+            Late::Let(class, field) => {
+                if let Some(one) = self.lets.get_mut(&(class, field)) {
+                    one.ty = ty;
+                }
+            }
+        }
+    }
+
+    fn late_code(&self, id: Late) -> Option<Rc<ConstCode>> {
+        match id {
+            Late::Const(id) => self.constant_code.get(&id).cloned(),
+            Late::Let(class, field) => Some(self.lets.get(&(class, field))?.code.clone()),
+        }
+    }
+
+    pub fn find_late_type(&mut self, id: Late) {
         if !self.finding.is_empty() {
-            self.try_constant_type(id);
+            self.try_late_type(id);
             return;
         }
-        if self.constants[id].ty != Ty::Never {
+        if self.late_type(id) != Ty::Never {
             return;
         }
         // Constants can read each other in a very long chain, the stack is not enough for it. So
         // after a few steps we stop, find the type of the constant we stopped at, and try again.
         self.waiting.push(id);
         while let Some(last) = self.waiting.last() {
-            self.try_constant_type(*last);
+            self.try_late_type(*last);
             match self.deeper.take() {
                 Some(next) => self.waiting.push(next),
                 None => {
@@ -233,28 +297,38 @@ impl Context {
         }
     }
 
-    fn try_constant_type(&mut self, id: ConstId) {
-        if self.constants[id].ty != Ty::Never || self.deeper.is_some() {
+    fn try_late_type(&mut self, id: Late) {
+        if self.late_type(id) != Ty::Never || self.deeper.is_some() {
             return;
         }
-        let Some(code) = self.constant_code.get(&id).cloned() else {
+        let Some(code) = self.late_code(id) else {
             return;
         };
         if let Some(ty) = &code.ty {
-            self.constants[id].ty = self.written(code.scope, ty);
+            let ty = self.written(code.scope, ty);
+            self.set_late_type(id, ty);
             return;
         }
         // The last one is the first in `finding`.
         let waiting = self.waiting.split_last().map_or(&[][..], |(_, rest)| rest);
         if self.finding.contains(&id) || waiting.contains(&id) {
-            let name = &self.constants[id].name;
-            let span = self.constants[id].span.unwrap_or(code.value.span);
-            let short = name.rsplit("::").next().unwrap_or(name);
+            let (name, short, span) = match id {
+                Late::Const(id) => {
+                    let constant = &self.constants[id];
+                    let name = constant.name.to_string();
+                    let short = name.rsplit("::").next().unwrap_or(&name).to_string();
+                    (name, short, constant.span.unwrap_or(code.value.span))
+                }
+                Late::Let(class, field) => {
+                    let one = &self.lets[&(class, field)];
+                    (one.name.clone(), format!("let {}", one.name), one.span)
+                }
+            };
             let message = format!(
                 "the type of `{name}` depends on `{name}` itself, write it: `{short} : Int = ...`"
             );
             self.circles.push(Error { span, message });
-            self.constants[id].ty = told();
+            self.set_late_type(id, told());
             return;
         }
         if self.finding.len() >= MAX_FINDING {
@@ -267,9 +341,15 @@ impl Context {
         let (type_errors, unsupported) = (self.type_errors.len(), self.unsupported.len());
         let (blocks, places) = (self.blocks.len(), self.other_places.len());
 
-        let owner = Owner::scope(self, code.scope);
+        let owner = match id {
+            Late::Const(_) => Owner::scope(self, code.scope),
+            Late::Let(class, _) => Owner::group(class),
+        };
         let body = std::slice::from_ref(&code.value);
         let mut value = Builder::new(self, Place::Value, owner, Program::MAIN, body);
+        if let Late::Let(..) = id {
+            value.group_object(code.value.span);
+        }
         let result = value.value(&code.value);
         let mut ty = value.f.vars[result].ty;
 
@@ -286,8 +366,8 @@ impl Context {
         self.other_places.truncate(places);
         self.finding.pop();
         self.forall = forall;
-        if self.constants[id].ty == Ty::Never && self.deeper.is_none() {
-            self.constants[id].ty = ty;
+        if self.late_type(id) == Ty::Never && self.deeper.is_none() {
+            self.set_late_type(id, ty);
         }
     }
 
@@ -304,6 +384,11 @@ impl Context {
 
     pub fn accepts(&self, want: Ty, got: Ty) -> bool {
         types::accepts(&self.described, &self.types.borrow(), want, got)
+    }
+
+    /// Whether it is the same type, as far as we know.
+    pub fn same(&self, a: Ty, b: Ty) -> bool {
+        types::same(&self.types.borrow(), a, b)
     }
 
     pub fn optional(&self, ty: Ty) -> Ty {
@@ -377,6 +462,13 @@ impl Builder<'_> {
         for param in &def.params {
             if param.block {
                 self.cannot_build(param.span, &format!("block parameter `&{}`", param.name));
+                if param.ty.is_none() {
+                    let name = &param.name;
+                    let message = format!(
+                        "block parameter `{name}` has no type, write it: `&{name} : Int -> nil`"
+                    );
+                    self.type_error(param.span, message);
+                }
                 continue;
             }
             if param.rest {
@@ -410,7 +502,7 @@ impl Builder<'_> {
         }
     }
 
-    fn no_param_type(&mut self, param: &Param) {
+    pub fn no_param_type(&mut self, param: &Param) {
         let name = &param.name;
         let message = format!("parameter `{name}` has no type, write it: `{name} : Int`");
         self.type_error(param.span, message);
@@ -503,7 +595,7 @@ impl Builder<'_> {
 
     /// Remembers how a value that can be `nil` is written.
     pub fn note_source(&mut self, expr: &Expr, value: VarId) {
-        if !matches!(self.f.vars[value].ty, Ty::Optional(_)) {
+        if !matches!(self.f.vars[value].ty, Ty::Optional(_) | Ty::Function(_)) {
             return;
         }
         let text = path(expr);
@@ -664,7 +756,7 @@ impl Builder<'_> {
         self.f.blocks[self.f.current].end.is_none()
     }
 
-    /// A value for a place whose type is not checked yet: a block or a lambda.
+    /// A value for a place whose type is not known or where any type is allowed.
     pub fn give_away(&mut self, value: VarId, span: Span) {
         // Maybe nobody needs the value: `each { |n| if n > 0 then n else "no" end }`.
         if self.f.mixed.remove(&value).is_some() {
@@ -697,6 +789,12 @@ impl Builder<'_> {
         if let InstrKind::Const(id) = inner {
             self.cx.find_constant_type(*id);
         }
+        if let InstrKind::Field { class, field, .. } = inner
+            && self.cx.classes[*class].is_group()
+        {
+            let first = self.cx.first_let(*class, *field);
+            self.cx.find_late_type(Late::Let(first, *field));
+        }
         let (empty, settled) = (RefCell::default(), RefCell::default());
         // An object for the next dot of the chain comes from the chain itself.
         let chained = match inner {
@@ -727,11 +825,14 @@ impl Builder<'_> {
                     constants[id].ty
                 }
             },
+            let_type: &|class, field| self.cx.let_type(self.cx.first_let(class, field), field),
             int: &|var| self.int_from_code(var),
             symbol: &|var| self.symbol_from_code(var),
             star: &|var| self.f.stars.get(&var).copied().unwrap_or_else(told),
             source: &|var| self.f.sources.get(&var).cloned(),
             in_chain: chained.is_some(),
+            block: self.block_gives(kind),
+            own_block: &|level| self.own_block(level),
         };
         let new = match known.result(kind) {
             Ok(new) => new,
@@ -764,7 +865,7 @@ impl Builder<'_> {
             }
         }
         if !new.is_known() && new != Ty::Never {
-            // Who takes `[]` here is not checked yet.
+            // The type of the place that takes `[]` here is not known.
             for id in kind.uses() {
                 self.empty_goes_away(id, span);
             }
@@ -852,6 +953,19 @@ impl Builder<'_> {
             && self.f.chains.last().is_some_and(super::Chain::is_open)
     }
 
+    /// The type of `&block` of the code that is `level` language blocks away.
+    fn own_block(&self, level: usize) -> Option<Rc<crate::FunctionType>> {
+        let code = match level {
+            0 => &self.f,
+            level => &self.outer[self.outer.len() - level],
+        };
+        let mut locals = code.locals.iter().rev();
+        locals.find_map(|local| match &local.kind {
+            LocalKind::Block { ty, .. } => ty.clone(),
+            LocalKind::Var { .. } => None,
+        })
+    }
+
     pub fn code(&mut self, level: usize) -> &mut super::Code {
         let around = self.outer.len() - level.min(self.outer.len());
         if level == 0 {
@@ -927,7 +1041,7 @@ impl Builder<'_> {
 
     /// A value of type `new` gets into the variable that is `level` language blocks away.
     /// `place` is where the value itself is.
-    fn put_type(&mut self, level: usize, id: VarId, new: Ty, span: Span, place: Span) {
+    pub fn put_type(&mut self, level: usize, id: VarId, new: Ty, span: Span, place: Span) {
         if level == 0 && self.f.mixed.contains_key(&id) && new.is_known() {
             self.mix(id, Ty::Never, new, place);
             return;

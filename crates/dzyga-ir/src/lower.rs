@@ -2,6 +2,7 @@
 
 mod assert;
 mod assert_raises;
+mod blocks;
 mod branches;
 mod classes;
 mod collections;
@@ -21,20 +22,21 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Borrow, Class, CodeBlock, Def, Enum, Expr, ExprKind, Group, Lambda,
-    MethodName, Param, Slot, SlotKind, StrPiece, Test, Type, TypeKind,
+    Arg, BlockArg, Body, Borrow, Class, Def, Enum, Expr, ExprKind, Group, Param, Slot, StrPiece,
+    Test, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
 use crate::builtins::builtins;
 use crate::changes;
-use crate::names::{SELF, SUPER, names, names_in_lambdas};
-use crate::types::{Mixed, Source, Unsupported, later};
+use crate::names::{SELF, SUPER, names_in_lambdas};
+use crate::types::{Mixed, Source, Unsupported, Wants, later};
 use crate::{
-    Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId, FieldId,
-    FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
+    Bang, BinaryOp, Block, BlockId, ClassId, ConstId, Constant, End, EnumId, FieldId, FuncId,
+    Function, FunctionType, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
     RegionId, SpreadCall, Ty, Types, UnaryOp, Var, VarId, missing_argument, rest_by_name,
 };
+use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
 pub use console::{Added, Console, Opened};
 use enums::EnumInfo;
@@ -42,7 +44,7 @@ use flow::{Changes, Flow, place_of};
 use nil::Chain;
 pub use nil::split_bang;
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
-use typing::ConstCode;
+use typing::{ConstCode, Late, LetCode};
 use unpack::{is_group, slot_text, slot_texts};
 
 const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop"];
@@ -414,10 +416,12 @@ struct Context {
     /// What constants without a known type are made from.
     constant_code: HashMap<ConstId, Rc<ConstCode>>,
     /// Constants whose types are being found now.
-    finding: Vec<ConstId>,
+    finding: Vec<Late>,
     /// The same when there are too many of them for the stack, see `find_constant_type`.
-    waiting: Vec<ConstId>,
-    deeper: Option<ConstId>,
+    waiting: Vec<Late>,
+    deeper: Option<Late>,
+    /// `let` of test groups, each one where it first appears.
+    lets: HashMap<(ClassId, FieldId), LetCode>,
     /// `T` in `forall T` of the function being lowered.
     forall: Vec<String>,
     /// Types of results of functions with a written signature.
@@ -780,8 +784,7 @@ enum Place<'a> {
     Def(&'a Def),
     /// The value of a field default or of a constant from a body.
     Value,
-    /// What is known about the result of the lambda.
-    Lambda(Ty),
+    Lambda,
 }
 
 /// Builds one function and the language blocks inside it.
@@ -862,8 +865,14 @@ struct Code {
     raises: bool,
     /// The last language block inside this code, if an error leaves it this way.
     raising_block: Option<Span>,
-    /// What is known about the result of the language block.
-    result: Ty,
+    /// What the value of this language block or lambda must be.
+    wants: Wants,
+    /// The values it gives, if their type is not known in advance.
+    values: Vec<GivenValue>,
+    /// Values of `break` in this language block.
+    breaks: Mixed,
+    /// The block of the call that is being built.
+    ready: Option<Ready>,
     /// Values without a name that are `nil` in some branches: the place and the error for a type
     /// without `?`.
     maybe_nil: HashMap<VarId, (Span, String)>,
@@ -899,7 +908,10 @@ impl Code {
             rescues: 0,
             raises: false,
             raising_block: None,
-            result: Ty::Dynamic,
+            wants: Wants::Unknown,
+            values: Vec::new(),
+            breaks: Vec::new(),
+            ready: None,
             maybe_nil: HashMap::new(),
             mixed: HashMap::new(),
             in_lambdas,
@@ -1036,6 +1048,7 @@ impl<'a> Builder<'a> {
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
         if self.f.blocks[self.f.current].end.is_none() {
             self.set_type(target, &kind, span);
+            self.add_breaks(target, &kind);
             let block = &mut self.f.blocks[self.f.current];
             let stops = matches!(
                 kind,
@@ -1093,7 +1106,8 @@ impl<'a> Builder<'a> {
             let id = self.local_var(name, cell, hint);
             self.f.vars[id].ty = match self.class {
                 Some(class) if name == SELF => self.self_type(class, span),
-                _ => later(span),
+                _ if hint == Ty::Dynamic || self.cx.is_dynamic(span) => later(span),
+                _ => hint,
             };
             if cell {
                 cells.push((id, span));
@@ -1179,7 +1193,7 @@ impl<'a> Builder<'a> {
                     Some(around) => self.jump(around.after),
                     None => {
                         let value = self.optional(value.as_deref(), Ty::Dynamic, expr.span);
-                        self.give_away(value, expr.span);
+                        self.note_break_value(value, expr.span);
                         End::Break(value)
                     }
                 };
@@ -1193,9 +1207,10 @@ impl<'a> Builder<'a> {
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.next),
                     None => {
-                        let hint = self.f.result;
-                        let value = self.optional(value.as_deref(), hint, expr.span);
-                        self.give_away(value, expr.span);
+                        let hint = self.f.wants.place();
+                        let next = value.as_deref();
+                        let value = self.optional(next, hint, expr.span);
+                        self.gives(0, value, next, expr.span);
                         self.leave(value)
                     }
                 };
@@ -1228,7 +1243,11 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Assert(condition) => self.assert(condition),
             _ => {
-                self.value(expr);
+                let value = self.value(expr);
+                if is_call(expr) {
+                    // Nobody needs the value: `items.each { |n| break n if n > 5 }`.
+                    self.f.mixed.remove(&value);
+                }
             }
         }
     }
@@ -1579,7 +1598,7 @@ impl<'a> Builder<'a> {
                 let message = "`return` is not allowed in a test, it is not a function";
                 (Ty::Dynamic, Some(message))
             }
-            Place::Lambda(hint) => (*hint, None),
+            Place::Lambda => (self.code(self.outer.len()).wants.place(), None),
             Place::Def(def) => {
                 let problem = match (&def.result, value) {
                     (None, Some(_)) => Some(
@@ -1603,7 +1622,11 @@ impl<'a> Builder<'a> {
         if let (Place::Def(def), Some(value)) = (&self.place, value) {
             self.expect_result(def, result, value.span);
         }
-        self.give_away(result, span);
+        if let Place::Lambda = self.place {
+            self.gives(self.outer.len(), result, value, span);
+        } else {
+            self.give_away(result, span);
+        }
         let end = if self.outer.is_empty() {
             self.leave(result)
         } else {
@@ -1915,7 +1938,7 @@ impl<'a> Builder<'a> {
             ExprKind::Call { .. } | ExprKind::Super { .. } => {
                 return match self.inside_dbg(expr) {
                     Some(value) => self.dbg(value, hint, span),
-                    None => self.any_call(expr),
+                    None => self.any_call(expr, hint),
                 };
             }
             ExprKind::Chain(inner) => return self.chain(inner, Self::value, span),
@@ -1993,7 +2016,8 @@ impl<'a> Builder<'a> {
                 if let Some(ty) = &ty {
                     self.check_lambda_params(lambda, ty, span);
                 }
-                self.lambda(lambda, ty.as_deref(), span)
+                let place = ty.map(|ty| BlockPlace::of(&ty)).unwrap_or_default();
+                return self.lambda(lambda, &place, span);
             }
             ExprKind::Rescue { value, fallback } => {
                 return self.rescue_in_line(value, fallback, hint, span);
@@ -2240,7 +2264,7 @@ impl<'a> Builder<'a> {
     // Calls
 
     /// Any call: of a function, a method, a lambda, a block or `super`.
-    fn any_call(&mut self, expr: &Expr) -> VarId {
+    fn any_call(&mut self, expr: &Expr, hint: Ty) -> VarId {
         let span = expr.span;
         let value = match &expr.kind {
             ExprKind::Super { args, block } => {
@@ -2259,21 +2283,23 @@ impl<'a> Builder<'a> {
                 name,
                 args,
                 block,
-            } => self.dot_call(receiver, *safe, name, args, block.as_ref(), span),
+            } => {
+                let call = (name.as_str(), &args[..], block.as_ref());
+                self.dot_call(receiver, *safe, call, hint, span)
+            }
             _ => unreachable!("only calls get here"),
         };
         self.check_outer_try(expr);
         value
     }
 
-    /// `receiver.name(...)`
+    /// `receiver.name(...)`. `hint` is what is known about the place of its value.
     fn dot_call(
         &mut self,
         receiver: &Expr,
         safe: bool,
-        written_name: &str,
-        args: &[Arg],
-        block: Option<&BlockArg>,
+        (written_name, args, block): (&str, &[Arg], Option<&BlockArg>),
+        hint: Ty,
         span: Span,
     ) -> VarId {
         let (name, bang) = split_bang(written_name);
@@ -2332,9 +2358,17 @@ impl<'a> Builder<'a> {
         let block = match (block_type, block) {
             (Some(ty), Some(block)) => {
                 self.check_block_params(name, ty.params.len(), block);
-                self.block_arg(name, block, None, Some(ty.result))
+                let place = BlockPlace {
+                    written: false,
+                    ..BlockPlace::of(&ty)
+                };
+                self.block_arg(name, block, &place)
             }
-            (_, block) => self.method_block(name, block),
+            (_, Some(block)) => {
+                let place = self.builtin_place(receiver, name, block, hint, span);
+                self.block_arg(name, block, &place)
+            }
+            (_, None) => None,
         };
         let is_sum = name == "sum" && !bang && args.is_empty() && block.is_none();
         let call = if is_sum && self.has_floats(receiver, span) {
@@ -2558,457 +2592,6 @@ impl<'a> Builder<'a> {
         self.emit(InstrKind::Puts(Some(text)), span)
     }
 
-    fn loop_forever(&mut self, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
-        // A named argument has already been reported.
-        if let Some(arg) = args.iter().find(|arg| arg.name.is_none()) {
-            self.cx.error(arg.value.span, "`loop` takes no arguments");
-        }
-        match block {
-            None => self.needs_block("loop", span),
-            Some(BlockArg::Code(block)) if !block.params.is_empty() => {
-                self.cx
-                    .error(block.span, "the `loop` block has no parameters");
-            }
-            Some(BlockArg::Method(method)) => {
-                let MethodName { name, span } = &**method;
-                let message = format!(
-                    "the `loop` block has no parameters, there is nothing to call `&:{name}` on"
-                );
-                self.cx.error(*span, message);
-            }
-            Some(_) => {}
-        }
-        let source = block.and_then(|block| self.block_arg("loop", block, Some(0), None));
-        if let (Some(block), Some(BlockSource::Value { .. })) = (block, &source) {
-            let message = "a lambda cannot stop `loop`, write a block: `loop { ... }`";
-            self.cx.error(block.span(), message);
-        }
-        let call = InstrKind::Call {
-            func: Program::LOOP,
-            args: Vec::new(),
-            block: source,
-        };
-        self.emit(call, span)
-    }
-
-    fn needs_block(&mut self, name: &str, span: Span) {
-        let message = format!("`{name}` needs a block: `{{ ... }}` or `do ... end` after the call");
-        self.cx.error(span, message);
-    }
-
-    fn no_block(&mut self, name: &str, block: &BlockArg) {
-        let message = format!("`{name}` does not take a block");
-        self.cx.error(block.span(), message);
-        // There will be no call with this block anyway.
-        self.f.raising_block = None;
-    }
-
-    /// `x.call(...)` where `x` is a block, a variable with a lambda type or any other value.
-    fn call_value(&mut self, call: &CallValue, block: Option<&BlockArg>, span: Span) -> VarId {
-        let CallValue {
-            receiver,
-            safe,
-            bang,
-            args,
-        } = *call;
-        let mut ty = None;
-        let mut owner = "";
-        if let ExprKind::Local(name) = &receiver.kind {
-            owner = name;
-            match self.local(name) {
-                Some((level, LocalKind::Block { ty, in_lambda })) => {
-                    let (ty, in_lambda) = (ty.clone(), *in_lambda);
-                    if in_lambda {
-                        let message = format!(
-                            "`{name}.call` is not allowed inside a lambda: the lambda may outlive \
-                             the block"
-                        );
-                        self.cx.error(span, message);
-                        return self.emit(InstrKind::Nil, span);
-                    }
-                    if safe || bang {
-                        let message = if safe {
-                            format!(
-                                "a block always exists, write it with a dot: `{name}.call(...)`"
-                            )
-                        } else {
-                            Bang::after_call(&format!("{name}.call(...)"))
-                        };
-                        self.cx.error(span, message);
-                        self.check_rest("call", args, block);
-                        return self.emit(InstrKind::Nil, span);
-                    }
-                    return self.call_block(name, level, ty, args, block, span);
-                }
-                Some((_, LocalKind::Var { hint, .. })) => {
-                    let hint = *hint;
-                    ty = self.cx.types.borrow().lambda(hint);
-                }
-                None => {}
-            }
-        }
-        if let ExprKind::Name(name) = &receiver.kind
-            && let Some(field) = self.own_field(name)
-        {
-            owner = name;
-            ty = self.cx.types.borrow().lambda(field.hint);
-        }
-        if bang && ty.is_some() {
-            let dot = if safe { "?." } else { "." };
-            let message = Bang::after_call(&format!("{owner}{dot}call(...)"));
-            self.cx.error(span, message);
-        }
-        let receiver = self.before_dot(receiver, safe);
-        let args_ready = match &ty {
-            Some(ty) => self.typed_args(&format!("lambda `{owner}`"), owner, Some(ty), args, span),
-            None => args.iter().map(|arg| self.value(&arg.value)).collect(),
-        };
-        let block = self.method_block("call", block);
-        let call = self.method_call(receiver, "call", bang, args_ready, args, block);
-        self.guarded(bang, span, |b| {
-            let value = b.emit_call(call, ty.as_deref(), span);
-            if bang {
-                return b.not_nil("call!", value, Some(receiver), span);
-            }
-            value
-        })
-    }
-
-    /// Arguments of `call` when the type of the block or lambda is known. Without a type only the
-    /// names are checked.
-    fn typed_args(
-        &mut self,
-        what: &str,
-        name: &str,
-        ty: Option<&FunctionType>,
-        args: &[Arg],
-        span: Span,
-    ) -> Vec<VarId> {
-        if let Some(ty) = ty
-            && args.iter().any(Arg::is_splat)
-        {
-            return self.typed_spread(what, name, ty, args);
-        }
-        let mut values = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
-            if arg.name.is_some() {
-                let message = format!("`{name}.call` has no named arguments");
-                self.cx.error(arg.value.span, message);
-            }
-            let hint = ty.and_then(|ty| ty.params.get(i));
-            values.push(self.value_as(&arg.value, hint.copied().unwrap_or_default()));
-        }
-        if let Some(ty) = ty
-            && ty.params.len() != args.len()
-        {
-            let (need, given) = (ty.params.len(), args.len());
-            let message = format!("{what} expects arguments: {need}, got: {given}");
-            self.cx.error(span, message);
-        }
-        values
-    }
-
-    /// A call of a block or a lambda. If the result in the type is `nil`, there will be no other.
-    fn emit_call(&mut self, call: InstrKind, ty: Option<&FunctionType>, span: Span) -> VarId {
-        let result = self.emit(call, span);
-        if ty.is_some_and(|ty| ty.result == Ty::Nil) {
-            return self.emit(InstrKind::Nil, span);
-        }
-        result
-    }
-
-    /// `block.call(...)`
-    fn call_block(
-        &mut self,
-        name: &str,
-        level: usize,
-        ty: Option<Rc<FunctionType>>,
-        args: &[Arg],
-        block: Option<&BlockArg>,
-        span: Span,
-    ) -> VarId {
-        if self.f.tries == 0 {
-            let message = format!("`try` is needed before `{name}.call`: `try {name}.call(...)`");
-            self.cx.error(span, message);
-        }
-        let what = format!("block `{name}`");
-        let values = self.typed_args(&what, name, ty.as_deref(), args, span);
-        if let Some(block) = block {
-            self.method_block("call", Some(block));
-            self.no_block(&format!("{name}.call"), block);
-        }
-        let call = if args.iter().any(Arg::is_splat) {
-            self.spread(SpreadCall::Block { level }, values, args, None)
-        } else {
-            InstrKind::CallBlock {
-                level,
-                args: values,
-                written: self.written(args),
-            }
-        };
-        self.emit_call(call, ty.as_deref(), span)
-    }
-
-    /// A block for a method: how many parameters it must have is seen only at run time.
-    fn method_block(&mut self, name: &str, block: Option<&BlockArg>) -> Option<BlockSource> {
-        self.block_arg(name, block?, None, None)
-    }
-
-    /// The block after the call to `name` or the value after `&`. `None` if it cannot be passed.
-    /// `need` is how many parameters are needed, if that is known. `&block` is checked by it.
-    fn block_arg(
-        &mut self,
-        name: &str,
-        block: &BlockArg,
-        need: Option<usize>,
-        result: Option<Ty>,
-    ) -> Option<BlockSource> {
-        let (value, span) = match block {
-            BlockArg::Code(block) => {
-                let result = result.unwrap_or_default();
-                return Some(BlockSource::Code(self.code_block(block, result)));
-            }
-            BlockArg::Method(method) => {
-                let result = result.unwrap_or_default();
-                return Some(BlockSource::Code(self.method_name(method, result)));
-            }
-            BlockArg::Value { value, span } => (value, *span),
-        };
-        let mut discard = false;
-        if let ExprKind::Local(own) = &value.kind {
-            match self.local(own) {
-                Some((_, LocalKind::Block { in_lambda, .. })) if *in_lambda => {
-                    let message = format!(
-                        "`&{own}` is not allowed inside a lambda: the lambda may outlive the block"
-                    );
-                    self.cx.error(span, message);
-                    return None;
-                }
-                Some((level, LocalKind::Block { ty, .. })) => {
-                    let discard = ty.as_ref().is_some_and(|ty| ty.result == Ty::Nil);
-                    let given = ty.as_ref().map(|ty| ty.params.len());
-                    if let (Some(need), Some(given)) = (need, given)
-                        && need != given
-                    {
-                        let message = format!(
-                            "block `{own}` has parameters: {given}, but the block for `{name}` \
-                             must have: {need}"
-                        );
-                        self.cx.error(span, message);
-                    }
-                    return Some(BlockSource::Own { level, discard });
-                }
-                Some((_, LocalKind::Var { hint, .. })) => {
-                    let hint = *hint;
-                    discard = self.gives_nothing(hint);
-                }
-                None => {}
-            }
-        }
-        if let ExprKind::Name(name) = &value.kind
-            && let Some(field) = self.own_field(name)
-        {
-            discard = self.gives_nothing(field.hint);
-        }
-        let value = if let ExprKind::Lambda(lambda) = &value.kind {
-            // `passed_block` checks the number of parameters, only the result is needed here.
-            let ty = result.map(|result| FunctionType {
-                params: Vec::new(),
-                result,
-            });
-            let lambda = self.lambda(lambda, ty.as_ref(), value.span);
-            self.emit(lambda, value.span)
-        } else {
-            self.value(value)
-        };
-        Some(BlockSource::Value { value, discard })
-    }
-
-    /// Whether a call of the lambda with this type always gives `nil`.
-    fn gives_nothing(&self, ty: Ty) -> bool {
-        let ty = self.cx.types.borrow().lambda(ty);
-        ty.is_some_and(|ty| ty.result == Ty::Nil)
-    }
-
-    /// A lambda written where its type is known: the number of parameters must match.
-    fn check_lambda_params(&mut self, lambda: &Lambda, ty: &FunctionType, span: Span) {
-        let (need, given) = (ty.params.len(), lambda.params.len());
-        if need != given {
-            let message = format!(
-                "by its type the lambda must have parameters: {need}, got: {given}. \
-                 Write an unneeded parameter as `_`"
-            );
-            self.cx.error(span, message);
-        }
-    }
-
-    /// A lambda is a separate IR function. What it sees outside lies in cells.
-    fn lambda(&mut self, lambda: &Lambda, ty: Option<&FunctionType>, span: Span) -> InstrKind {
-        let index = self.cx.blocks.len();
-        self.cx.blocks.push(None);
-        let in_lambdas = self.cx.for_cells(&lambda.body, self.class);
-        let mut code = Code::new(self.cx.first_block + index, in_lambdas);
-
-        // The cells are taken here, inside the lambda they become the first variables.
-        let mut cells = Vec::new();
-        let own = self.class.map(|id| self.cx.classes[id].clone());
-        let is_own = |name: &str| own.as_ref().is_some_and(|class| class.has(name));
-        let names = names(&lambda.body, &is_own);
-        let names = names.into_iter().flat_map(|name| match self.def {
-            Some(def) if name == SUPER => super_params(def),
-            _ => vec![name],
-        });
-        let names: Vec<String> = names.collect();
-        let outside = self.enter_lambda(span, &names);
-        for name in names {
-            let Some((level, kind)) = self.local(&name) else {
-                continue;
-            };
-            let kind = match kind {
-                LocalKind::Var { id, hint, .. } => {
-                    let (id, hint) = (*id, *hint);
-                    // A lambda outlives the method, and the struct may disappear or change.
-                    cells.push(if name == SELF && self.in_struct() {
-                        let object = self.object(span);
-                        let copy = self.emit(InstrKind::Snapshot(object), span);
-                        self.emit(InstrKind::NewCell(copy), span)
-                    } else {
-                        self.cell(level, id, span)
-                    });
-                    let cell = *cells.last().expect("the cell has just been added");
-                    code.vars.push(Var {
-                        name: Some(name.clone()),
-                        ty: self.f.vars[cell].ty,
-                    });
-                    LocalKind::Var {
-                        id: code.vars.len() - 1,
-                        cell: true,
-                        hint,
-                    }
-                }
-                LocalKind::Block { ty, .. } => LocalKind::Block {
-                    ty: ty.clone(),
-                    in_lambda: true,
-                },
-            };
-            code.locals.push(Local { name, kind });
-        }
-
-        let result = ty.map(|ty| ty.result).unwrap_or_default();
-        let place = std::mem::replace(&mut self.place, Place::Lambda(result));
-        let outer = std::mem::take(&mut self.outer);
-        let around = std::mem::replace(&mut self.f, code);
-        self.see_outside(&outside);
-        let params = &lambda.params;
-        for param in params {
-            let (start, end) = (param.span.start, param.span.start + param.name.len());
-            self.check_name(&param.name, Span { start, end }, "the lambda parameter");
-        }
-        let typed = self.typed(params.iter());
-        let wanted = typed.iter().enumerate();
-        let types = self.cx.types.borrow();
-        let wanted = wanted.filter_map(|(i, (_, hint, _))| Some((i, types.wanted(*hint)?)));
-        let wanted = wanted.collect();
-        drop(types);
-        self.params(typed.into_iter());
-        for ty in params.iter().filter_map(|param| param.ty.as_ref()) {
-            self.cx.check_type(self.scope, ty);
-        }
-        let value = self.tail(&lambda.body, result, span);
-        self.give_away(value, span);
-        self.end(End::Return(value));
-        self.settle_empty();
-        self.settle_mixed();
-        let code = std::mem::replace(&mut self.f, around);
-        self.outer = outer;
-        self.place = place;
-        self.leave_lambda(span, outside);
-
-        let func = code.id;
-        let mut function = code.finish(
-            format!("<lambda{}>", index + 1),
-            self.class,
-            params.len(),
-            None,
-        );
-        function.cells = cells.len();
-        function.wanted_params = wanted;
-        self.cx.blocks[index] = Some(function);
-        InstrKind::Lambda { func, cells }
-    }
-
-    /// `&:name` is the block `{ |x| x.name }`. The parameter is called `&:name`: a program cannot
-    /// have such a variable.
-    fn method_name(&mut self, method: &MethodName, result: Ty) -> FuncId {
-        let MethodName { name, span } = method;
-        let span = *span;
-        let param = format!("&:{name}");
-        let receiver = Expr {
-            kind: ExprKind::Local(param.clone()),
-            span,
-        };
-        let call = ExprKind::Call {
-            receiver: Some(Box::new(receiver)),
-            safe: false,
-            name: name.clone(),
-            args: Vec::new(),
-            block: None,
-        };
-        let block = CodeBlock {
-            params: vec![Slot {
-                kind: SlotKind::Name(param),
-                span,
-            }],
-            body: vec![Expr { kind: call, span }],
-            span,
-        };
-        self.code_block(&block, result)
-    }
-
-    /// The body of a language block is a separate IR function.
-    fn code_block(&mut self, block: &CodeBlock, result: Ty) -> FuncId {
-        // The place is taken at once: there may be other blocks inside.
-        let index = self.cx.blocks.len();
-        self.cx.blocks.push(None);
-        let names = self.f.in_lambdas.clone();
-        let mut code = Code::new(self.cx.first_block + index, names);
-        code.result = result;
-        let around = self.enter_repeated(place_of(&block.body));
-        let known = self.flow_now();
-        self.outer.push(std::mem::replace(&mut self.f, code));
-
-        self.check_slots(&block.params, "the block parameter");
-        // The parameter of a group is hidden: it is called as the group is written, there are no
-        // such names.
-        let names: Vec<String> = block.params.iter().map(slot_text).collect();
-        let params = names.iter().map(String::as_str);
-        self.params(params.map(|name| (name, Ty::Dynamic, block.span)));
-        for (param, slot) in block.params.iter().enumerate() {
-            if is_group(slot) {
-                self.declare_parts(slot, param);
-            }
-        }
-        let value = self.tail(&block.body, result, block.span);
-        self.give_away(value, block.span);
-        self.end(End::Return(value));
-        self.settle_empty();
-        self.settle_mixed();
-
-        let outer = self
-            .outer
-            .pop()
-            .expect("a block is written inside a function");
-        let code = std::mem::replace(&mut self.f, outer);
-        self.flow = known;
-        self.leave_repeated(around);
-        let id = code.id;
-        self.f.raising_block = code.raises.then_some(block.span);
-        let name = format!("<block{}>", index + 1);
-        let function = code.finish(name, self.class, block.params.len(), Some(self.f.id));
-        self.cx.blocks[index] = Some(function);
-        id
-    }
-
     /// `Shop.format(50)`
     fn module_call(
         &mut self,
@@ -3156,54 +2739,6 @@ impl<'a> Builder<'a> {
         }
         given
     }
-
-    fn passed_block(
-        &mut self,
-        name: &str,
-        signature: &Signature,
-        block: Option<&BlockArg>,
-        span: Span,
-    ) -> Option<BlockSource> {
-        let ty = signature.block.as_ref().and_then(|ty| ty.as_deref());
-        let Some(block) = block else {
-            if signature.block.is_some() {
-                self.needs_block(name, span);
-            }
-            return None;
-        };
-        if let (Some(ty), BlockArg::Code(block)) = (ty, block)
-            && ty.params.len() != block.params.len()
-        {
-            let (need, given) = (ty.params.len(), block.params.len());
-            let message = format!(
-                "the block for `{name}` must have parameters: {need}, got: {given}. \
-                 Write an unneeded parameter as `_`"
-            );
-            self.cx.error(block.span, message);
-        }
-        if let (Some(ty), BlockArg::Method(method)) = (ty, block)
-            && ty.params.len() != 1
-        {
-            let need = ty.params.len();
-            let message = format!(
-                "the block for `{name}` must have parameters: {need}, but `&:{}` has only one",
-                method.name
-            );
-            self.cx.error(method.span, message);
-        }
-        // A lambda from a variable is checked at run time, but this one is written right here.
-        if let (Some(ty), BlockArg::Value { value, .. }) = (ty, block)
-            && let ExprKind::Lambda(lambda) = &value.kind
-        {
-            self.check_lambda_params(lambda, ty, value.span);
-        }
-        let need = ty.map(|ty| ty.params.len());
-        let source = self.block_arg(name, block, need, ty.map(|ty| ty.result));
-        if signature.block.is_none() {
-            self.no_block(name, block);
-        }
-        source
-    }
 }
 
 /// Matches arguments to parameters one by one.
@@ -3261,14 +2796,13 @@ struct Given {
     written: Vec<VarId>,
 }
 
-/// `receiver.call(args)`
-struct CallValue<'a> {
-    receiver: &'a Expr,
-    /// `?.`
-    safe: bool,
-    /// `call!`
-    bang: bool,
-    args: &'a [Arg],
+/// Whether it is a call, maybe with `try` or in a chain with `?.`.
+fn is_call(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { .. } | ExprKind::Super { .. } | ExprKind::Chain(_) => true,
+        ExprKind::Try(value) => is_call(value),
+        _ => false,
+    }
 }
 
 /// `super` without parentheses sees the parameters of a method under these names. The real name may

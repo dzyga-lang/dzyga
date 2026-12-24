@@ -170,7 +170,7 @@ fn blocks_and_lambdas_in_the_value() {
   prices : Array(Int) = [1, 2, 3]
   lazy big : Int = prices.select { |n| n >= limit }.map { |n| n * limit }.sum
   lazy limit : Int = 2
-  lazy first : Int? = prices.each { |n| break n if n > 1 }
+  lazy first : Int? = (1..).each { |n| break n if n > 1 }
   lazy later : () -> Int = ->() { big }
 end
 a = A.new

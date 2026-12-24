@@ -292,7 +292,7 @@ impl Builder<'_> {
     pub fn condition(&mut self, expr: &Expr) -> Tested {
         let tested = self.tested(expr);
         self.f.places.insert(tested.value, expr.span);
-        self.check_condition(expr, tested.value);
+        self.check_condition(Some(expr), tested.value, expr.span);
         tested
     }
 
@@ -386,7 +386,8 @@ impl Builder<'_> {
         matches!(self.code(level).vars[id].ty, Ty::Optional(_))
     }
 
-    fn check_condition(&mut self, expr: &Expr, value: VarId) {
+    /// `expr` is the condition itself. The body of a block for `select` can be empty.
+    pub fn check_condition(&mut self, expr: Option<&Expr>, value: VarId, span: Span) {
         let got = self.f.vars[value].ty;
         let inner = self.cx.without_nil(got);
         if !self.is_reachable() || got == Ty::Bool || !inner.is_known() && got != Ty::Nil {
@@ -395,17 +396,18 @@ impl Builder<'_> {
         let name = self.cx.type_name(got);
         let message = match got {
             Ty::Optional(_) if inner == Ty::Bool => {
-                let text = super::path(expr);
-                let text = if text.contains("...") { "x" } else { &text };
+                let text = expr.map_or(String::new(), super::path);
+                let is_long = text.is_empty() || text.contains("...") || text.contains("&:");
+                let text = if is_long { "x" } else { &text };
                 format!(
                     "a condition must be `Bool`, but this is `{name}`: it is not clear what to do \
                      with `false`. Write `{text} == true` or `{text} != nil`"
                 )
             }
             Ty::Optional(_) => return,
-            _ if self.is_checked_again(expr) => return,
+            _ if expr.is_some_and(|expr| self.is_checked_again(expr)) => return,
             _ => format!("a condition must be `Bool`, but this is `{name}`"),
         };
-        self.type_error(expr.span, message);
+        self.type_error(span, message);
     }
 }

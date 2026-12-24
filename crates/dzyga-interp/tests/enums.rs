@@ -87,7 +87,7 @@ class A\n  s : Status = :ok\nend\nputs [same(:ok), bad, A.new.s]",
             "[ok]\n[error]\n",
         ),
         (
-            "f = ->(s : Status) { puts [s] }\n[f].first.call(:ok)",
+            "f = ->(s : Status) { puts [s] }\n[f].first?.call(:ok)",
             "[ok]\n",
         ),
         (
@@ -150,7 +150,7 @@ fn symbols_through_a_dot() {
         "order.mark(:okk)",
         "order.status = :okk",
         "order + :okk",
-        "[->(s : Status) { s }].first.call(:okk)",
+        "[->(s : Status) { s }][0].call(:okk)",
     ] {
         let place = code.split(" = ").next().unwrap();
         panics(&format!("{ORDER}{code}"), place, missing);
