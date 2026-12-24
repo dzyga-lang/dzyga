@@ -81,13 +81,18 @@ impl Watched {
         }
         let real = self.real.clone();
         let root = real.as_deref().and_then(Path::parent).and_then(find_root);
-        let mut files = BTreeMap::new();
+        let mut files: BTreeMap<PathBuf, Mark> = BTreeMap::new();
         if let Some(root) = &root {
             let (code, problems) = find_files(root, real.as_deref());
-            for path in code.into_iter().chain([root.join(SPINFILE)]) {
+            // Пути уже по порядку: собрать сразу быстрее, чем вставлять по одному.
+            let marks = code.into_iter().map(|path| {
                 let mark = mark(&path);
-                files.insert(path, mark);
-            }
+                (path, mark)
+            });
+            files = marks.collect();
+            let spinfile = root.join(SPINFILE);
+            let spinfile_mark = mark(&spinfile);
+            files.insert(spinfile, spinfile_mark);
             for (path, error) in problems {
                 files.insert(path, Err(error.kind()));
             }

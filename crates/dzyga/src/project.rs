@@ -147,6 +147,29 @@ fn read_text(path: &Path, name: &str) -> Result<String, ()> {
     fs::read_to_string(path).map_err(|error| cannot_read(name, &error))
 }
 
+/// Можно ли читать файл снова и снова. Сам его не читает: чтение канала могло бы не закончиться.
+/// О проблеме сообщает сам.
+pub fn check_can_reread(path: &Path) -> Result<(), ()> {
+    let check = || {
+        let data = fs::metadata(path)?;
+        if data.is_dir() {
+            return Err(ErrorKind::IsADirectory.into());
+        }
+        // Файл, который дали как ввод, с виду обычный, но второй раз он уже пустой.
+        let real = fs::canonicalize(path).unwrap_or_default();
+        let is_input = [path, &real]
+            .iter()
+            .any(|path| path.starts_with("/dev/stdin") || path.starts_with("/dev/fd"));
+        if !data.is_file() || is_input {
+            return Err(io::Error::other(
+                "это не обычный файл, за ним не проследить",
+            ));
+        }
+        fs::File::open(path).map(|_| ())
+    };
+    check().map_err(|error| cannot_read(&path.display().to_string(), &error))
+}
+
 fn cannot_read(name: &str, error: &io::Error) {
     let reason = match error.kind() {
         ErrorKind::NotFound => "такого файла нет".to_string(),
@@ -200,13 +223,16 @@ pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathB
         files.push(main.to_path_buf());
     }
     // Один файл берём один раз: под своим именем, а если его здесь нет, то по первой ссылке.
-    let mut known: HashSet<PathBuf> = files.iter().cloned().collect();
-    found.links.sort();
-    for link in found.links {
-        // О ссылке в никуда скажет чтение файла.
-        let real = fs::canonicalize(&link).unwrap_or_else(|_| link.clone());
-        if known.insert(real) {
-            files.push(link);
+    // Без ссылок не сравниваем: `--watch` обходит проект несколько раз в секунду.
+    if !found.links.is_empty() {
+        let mut known: HashSet<PathBuf> = files.iter().cloned().collect();
+        found.links.sort();
+        for link in found.links {
+            // О ссылке в никуда скажет чтение файла.
+            let real = fs::canonicalize(&link).unwrap_or_else(|_| link.clone());
+            if known.insert(real) {
+                files.push(link);
+            }
         }
     }
     // Пути сравниваются по частям, а части по байтам.

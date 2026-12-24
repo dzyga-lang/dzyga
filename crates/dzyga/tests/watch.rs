@@ -5,7 +5,7 @@ mod common;
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -66,6 +66,26 @@ impl Lines {
     }
 }
 
+fn save_files(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let files = files.iter().map(|(name, text)| (*name, text.as_bytes()));
+    let files: Vec<_> = files.collect();
+    save_project(&format!("watch_{name}"), &files)
+}
+
+fn command(folder: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));
+    command
+        .args(["run", "--watch"])
+        .args(args)
+        .current_dir(folder)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Своя группа, чтобы остановить всех сразу.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
+}
+
 /// Команда, которая работает. Вместе с этим значением останавливаются и она, и программа.
 struct Watch {
     folder: PathBuf,
@@ -78,21 +98,11 @@ struct Watch {
 impl Watch {
     /// Запускает `dzyga run --watch` в новой папке с этими файлами.
     fn start(name: &str, files: &[(&str, &str)], args: &[&str]) -> Self {
-        let files = files.iter().map(|(name, text)| (*name, text.as_bytes()));
-        let files: Vec<_> = files.collect();
-        let folder = save_project(&format!("watch_{name}"), &files);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));
-        command
-            .args(["run", "--watch"])
-            .args(args)
-            .current_dir(&folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Своя группа, чтобы остановить всех сразу.
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut command = Running(command.spawn().unwrap());
+        Self::start_in(save_files(name, files), args, Stdio::piped())
+    }
+
+    fn start_in(folder: PathBuf, args: &[&str], input: Stdio) -> Self {
+        let mut command = Running(command(&folder, args).stdin(input).spawn().unwrap());
         Self {
             folder,
             input: command.0.stdin.take(),
@@ -158,11 +168,7 @@ impl Watch {
 
     fn stop(&mut self) {
         #[cfg(unix)]
-        {
-            let group = format!("-{}", self.command.0.id());
-            let mut kill = Command::new("kill");
-            let _ = kill.args(["-KILL", "--", &group]).status();
-        }
+        kill_group("KILL", self.command.0.id());
         let _ = self.command.0.kill();
         let _ = self.command.0.wait();
     }
@@ -185,6 +191,13 @@ impl Drop for Watch {
             self.stop();
         }
     }
+}
+
+/// Сигнал команде и программе сразу. Их могло уже и не быть.
+#[cfg(unix)]
+fn kill_group(signal: &str, command: u32) {
+    let (signal, group) = (format!("-{signal}"), format!("-{command}"));
+    let _ = Command::new("kill").args([&signal, "--", &group]).status();
 }
 
 fn changed(names: &str) -> String {
@@ -445,16 +458,215 @@ fn killed_program() {
     watch.end();
 }
 
-/// Остановили только команду: вечная программа без неё не остаётся.
+// «Ввод при перезапуске»
+
+#[test]
+fn input_from_a_file() {
+    let files = [("a.dzg", "puts gets"), ("in.txt", "0\n1\n2\n")];
+    // Во второй раз две первые буквы прочитали ещё до команды.
+    for (name, read, expected) in [("input_file", 0, "0"), ("input_rest", 2, "1")] {
+        let folder = save_files(name, &files);
+        let mut input = File::open(folder.join("in.txt")).unwrap();
+        input.read_exact(&mut vec![0; read]).unwrap();
+        let watch = Watch::start_in(folder, &["a.dzg"], input.into());
+        watch.out.expect(&[expected]);
+        watch.errors.expect(&[DONE]);
+        for _ in 0..2 {
+            watch.touch("a.dzg");
+            watch.expect_run("a.dzg", expected);
+        }
+        watch.end();
+    }
+}
+
+/// Остановленная программа тоже успела что-то прочитать.
+#[test]
+fn input_from_a_file_after_a_stop() {
+    let files = [("a.dzg", "puts gets\nloop { }"), ("in.txt", "1\n2\n")];
+    let folder = save_files("input_stop", &files);
+    let input = File::open(folder.join("in.txt")).unwrap();
+    let watch = Watch::start_in(folder, &["a.dzg"], input.into());
+    watch.out.expect(&["1"]);
+    watch.touch("a.dzg");
+    watch.out.expect(&["1"]);
+    watch.errors.expect(&[&changed("a.dzg")]);
+    watch.end();
+}
+
+#[test]
+fn input_from_a_pipe() {
+    let mut watch = Watch::one("input_pipe", "puts gets");
+    let mut input = watch.input.take().unwrap();
+    input.write_all(b"1\n").unwrap();
+    watch.out.expect(&["1"]);
+    watch.errors.expect(&[DONE]);
+    watch.touch("a.dzg");
+    watch.errors.expect(&[&changed("a.dzg")]);
+    input.write_all(b"2\n").unwrap();
+    watch.out.expect(&["2"]);
+    watch.errors.expect(&[DONE]);
+    watch.end();
+}
+
+// «Конец команды»
+
+/// Каким сигналом закончилась команда. Если не закончилась, тест падает.
+#[cfg(unix)]
+#[track_caller]
+fn signal(watch: &mut Watch) -> Option<i32> {
+    // Вывод закрывается вместе с командой и программой.
+    while watch.out.next().is_some() {}
+    let status = watch.command.0.wait().unwrap();
+    std::os::unix::process::ExitStatusExt::signal(&status)
+}
+
+/// Ctrl+C в терминале это `INT` всей группе.
+#[cfg(unix)]
+#[test]
+fn ctrl_c() {
+    for (name, text) in [
+        (
+            "ctrl_c_loop",
+            "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"закрыли\"\nend",
+        ),
+        ("ctrl_c_gets", "puts \"a\"\ngets"),
+    ] {
+        let mut watch = Watch::one(name, text);
+        watch.out.expect(&["a"]);
+        let program = watch.program();
+        kill_group("INT", watch.command.0.id());
+        // Кроме `a`, программа ничего не вывела.
+        assert_eq!(watch.out.next(), None);
+        assert_eq!(signal(&mut watch), Some(2));
+        check_gone(&[program]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_while_waiting() {
+    let mut watch = Watch::one("ctrl_c_waiting", "puts \"a\"");
+    watch.errors.expect(&[DONE]);
+    kill_group("INT", watch.command.0.id());
+    assert_eq!(signal(&mut watch), Some(2));
+    assert_eq!(watch.errors.next(), None);
+}
+
+/// Остановили только команду: вечная программа без неё не остаётся, `finally` не выполняет.
 #[cfg(unix)]
 #[test]
 fn program_ends_with_the_command() {
-    let mut watch = Watch::one("ends_with_the_command", "puts \"a\"\nloop { }");
+    let text = "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"закрыли\"\nend";
+    for (name, number) in [("KILL", 9), ("INT", 2), ("TERM", 15)] {
+        let mut watch = Watch::one(&format!("ends_{name}"), text);
+        watch.out.expect(&["a"]);
+        let program = watch.program();
+        kill(name, watch.command.0.id());
+        assert_eq!(watch.out.next(), None);
+        assert_eq!(signal(&mut watch), Some(number));
+        check_gone(&[program]);
+    }
+}
+
+/// Поток ошибок закрыт. Команда заканчивается, когда ей есть что сказать.
+#[test]
+fn closed_errors() {
+    for (name, text) in [
+        ("closed_errors_end", "puts \"a\""),
+        ("closed_errors_typo", "puts \"a\"\nloop { }"),
+    ] {
+        let folder = save_files(name, &[("a.dzg", text)]);
+        let child = command(&folder, &["a.dzg"]).stdin(Stdio::null()).spawn();
+        let mut child = Running(child.unwrap());
+        drop(child.0.stderr.take());
+        let out = Lines::new(child.0.stdout.take().unwrap());
+        out.expect(&["a"]);
+        // Первая программа уже закончилась, вторую надо останавливать.
+        if text.contains("loop") {
+            let new = folder.join("новый текст");
+            fs::write(&new, "puts nmae").unwrap();
+            fs::rename(new, folder.join("a.dzg")).unwrap();
+        }
+        // Вывод закрыт, значит, программы тоже нет.
+        assert_eq!(out.next(), None);
+        assert_eq!(child.0.wait().unwrap().code(), Some(1));
+    }
+}
+
+// «Файл, за которым не следить»
+
+/// Команда сразу закончилась с кодом 1, а в потоке ошибок одна строка: имя и причина.
+#[track_caller]
+fn check_refused(folder: &Path, file: &str, reason: &str) {
+    let mut watch = Watch::start_in(folder.to_path_buf(), &[file], Stdio::piped());
+    let line = format!("dzyga: не получилось прочитать `{file}`: {reason}");
+    watch.errors.expect(&[&line]);
+    assert_eq!(watch.errors.next(), None);
+    assert_eq!(watch.out.next(), None);
+    assert_eq!(watch.command.0.wait().unwrap().code(), Some(1));
+}
+
+#[test]
+fn missing_file_and_folder() {
+    let folder = save_files("missing", &[("lib/a.dzg", "")]);
+    check_refused(&folder, "missing.dzg", "такого файла нет");
+    check_refused(&folder, "lib", "это папка");
+}
+
+#[cfg(unix)]
+#[test]
+fn file_without_access_at_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = save_files("closed_at_the_start", &[("a.dzg", "puts 1")]);
+    let path = folder.join("a.dzg");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    // Для root закрытых файлов нет.
+    if fs::read(&path).is_err() {
+        check_refused(&folder, "a.dzg", "нет доступа");
+    }
+}
+
+#[cfg(unix)]
+const NOT_A_FILE: &str = "это не обычный файл, за ним не проследить";
+
+#[cfg(unix)]
+fn make_pipe(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn pipe_instead_of_a_file() {
+    let folder = save_files("pipe", &[("b.dzg", "puts 1")]);
+    make_pipe(&folder.join("a.dzg"));
+    check_refused(&folder, "a.dzg", NOT_A_FILE);
+    check_refused(&folder, "/dev/stdin", NOT_A_FILE);
+    // Ввод из обычного файла второй раз был бы пустым.
+    let input = File::open(folder.join("b.dzg")).unwrap();
+    let mut watch = Watch::start_in(folder, &["/dev/stdin"], input.into());
+    let line = format!("dzyga: не получилось прочитать `/dev/stdin`: {NOT_A_FILE}");
+    watch.errors.expect(&[&line]);
+    assert_eq!(watch.out.next(), None);
+    assert_eq!(watch.command.0.wait().unwrap().code(), Some(1));
+}
+
+/// Файл заменили каналом во время работы: команда его не читает и ждёт дальше.
+#[cfg(unix)]
+#[test]
+fn file_becomes_a_pipe() {
+    let watch = Watch::one("becomes_a_pipe", "puts \"a\"\nloop { }");
     watch.out.expect(&["a"]);
-    let program = watch.program();
-    kill("KILL", watch.command.0.id());
-    watch.command.0.wait().unwrap();
-    check_gone(&[program]);
+    let pipe = watch.folder.join("pipe");
+    make_pipe(&pipe);
+    fs::rename(pipe, watch.folder.join("a.dzg")).unwrap();
+    let error = watch.errors.until(OLD_WORKS);
+    let line = format!("dzyga: не получилось прочитать `a.dzg`: {NOT_A_FILE}");
+    assert_eq!(error, [line]);
+    watch.save("a.dzg", "puts \"b\"");
+    watch.expect_run("a.dzg", "b");
+    watch.end();
 }
 
 // «За чем следим»

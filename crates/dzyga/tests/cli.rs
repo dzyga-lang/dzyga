@@ -40,6 +40,19 @@ fn rejects_unknown_arguments() {
     assert!(String::from_utf8(out.stderr).unwrap().contains("нет-такой"));
 }
 
+#[test]
+fn help_names_watch() {
+    let out = dzyga(&["--help"]);
+    let help = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        help.contains("dzyga run [--watch] ФАЙЛ.dzg [АРГУМЕНТЫ]"),
+        "{help}"
+    );
+    let mut lines = help.lines().map(str::trim);
+    let option = lines.find(|line| line.starts_with("--watch"));
+    assert!(option.unwrap().contains("после каждой правки"), "{help}");
+}
+
 // dzyga run
 
 /// Опции стоят до имени файла.
@@ -163,7 +176,7 @@ fn run_needs_exactly_one_file() {
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("dzyga run ФАЙЛ.dzg [АРГУМЕНТЫ]"),
+        stderr.contains("dzyga run [--watch] ФАЙЛ.dzg [АРГУМЕНТЫ]"),
         "{stderr}"
     );
 }
@@ -1079,7 +1092,7 @@ fn arguments_and_no_file_in_a_project() {
     assert_eq!(dzyga_in(&folder, &["run", "main.dzg", "x"]), done);
     let (code, stdout, stderr) = dzyga_in(&folder, &["run"]);
     assert_eq!((code, stdout.as_str()), (Some(2), ""));
-    assert!(stderr.contains("dzyga run ФАЙЛ.dzg"), "{stderr}");
+    assert!(stderr.contains("dzyga run [--watch] ФАЙЛ.dzg"), "{stderr}");
 }
 
 /// Программа из канала: настоящего файла у неё нет, проекта тоже.

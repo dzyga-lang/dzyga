@@ -4,12 +4,14 @@
 mod snapshot;
 
 use std::env;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::project::check_can_reread;
 use crate::{Show, prepare, run_to};
 use snapshot::{Changes, Snapshot, Watched};
 
@@ -22,15 +24,18 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 const WAITING: &str = "жду правок. Остановить: Ctrl+C";
 
-/// Следит за файлом и его проектом, пока команду не остановят. `Err`, если говорить больше
-/// некому.
+/// Следит за файлом и его проектом, пока команду не остановят. `Err`, если за файлом не
+/// проследить или говорить больше некому.
 pub fn watch(path: &Path, args: Vec<String>) -> Result<u8, ()> {
+    // Это почти всегда опечатка в имени, ждать нечего.
+    check_can_reread(path)?;
     let dzyga = env::current_exe()
         .map_err(|error| eprintln!("dzyga: не получилось начать работу: {error}"))?;
     let mut runner = Runner {
         dzyga,
         path,
         args,
+        input: InputFile::new(),
         program: None,
     };
     let mut watched = Watched::new(path);
@@ -82,6 +87,8 @@ struct Runner<'a> {
     dzyga: PathBuf,
     path: &'a Path,
     args: Vec<String>,
+    /// `None`, если ввод это терминал или канал.
+    input: Option<InputFile>,
     /// Программа, если она ещё работает.
     program: Option<Running>,
 }
@@ -108,7 +115,9 @@ impl Runner<'_> {
     /// изменённые файлы, при первом запуске их нет.
     fn update(&mut self, names: Option<&[String]>) -> Result<(), ()> {
         // О предупреждениях скажет сама программа.
-        let is_good = prepare(self.path, Show::IfBroken).is_ok();
+        let is_good = check_can_reread(self.path)
+            .and_then(|()| prepare(self.path, Show::IfBroken))
+            .is_ok();
         // Пока проверяли, старая могла закончиться.
         self.look()?;
         if !is_good {
@@ -121,6 +130,9 @@ impl Runner<'_> {
         self.program = None;
         if let Some(names) = names {
             say(&changed_text(names))?;
+        }
+        if let Some(input) = &mut self.input {
+            input.rewind();
         }
         let started = Command::new(&self.dzyga)
             .arg(PROCESS)
@@ -135,6 +147,34 @@ impl Runner<'_> {
             ))?,
         }
         Ok(())
+    }
+}
+
+/// Файл, который дали команде как ввод. Место в нём общее с программой: она получает тот же
+/// открытый файл.
+struct InputFile {
+    file: File,
+    start: u64,
+}
+
+impl InputFile {
+    fn new() -> Option<Self> {
+        #[cfg(unix)]
+        let input = std::os::fd::AsFd::as_fd(&io::stdin()).try_clone_to_owned();
+        #[cfg(windows)]
+        let input = std::os::windows::io::AsHandle::as_handle(&io::stdin()).try_clone_to_owned();
+        let mut file = File::from(input.ok()?);
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let start = file.stream_position().ok()?;
+        Some(Self { file, start })
+    }
+
+    /// Возвращает на место, с которого читал первый запуск.
+    fn rewind(&mut self) {
+        // У обычного файла это получается всегда.
+        let _ = self.file.seek(SeekFrom::Start(self.start));
     }
 }
 
