@@ -119,6 +119,9 @@ impl Builder<'_> {
     /// Что известно о типе значения слева от `??`: он написан у переменной, параметра, своего
     /// поля или у результата функции.
     fn left_hint(&mut self, left: &Expr) -> Hint {
+        if let Some(left) = self.inside_dbg(left) {
+            return self.left_hint(left);
+        }
         let found = match &left.kind {
             ExprKind::Local(_) => return self.known(left),
             ExprKind::Name(name) => match self.own_field(name) {

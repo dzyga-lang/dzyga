@@ -157,6 +157,11 @@ pub fn text(program: &Program, value: &Value) -> Result<Called, String> {
     into_text(value.text(program)?)
 }
 
+/// Значение, как оно выглядит внутри массива.
+pub fn shown(program: &Program, value: &Value) -> Result<Called, String> {
+    into_text(value.code_text(program)?)
+}
+
 /// Обычный вид объекта, даже если у него есть свой `to_s`.
 pub fn plain(program: &Program, value: &Value) -> Result<Called, String> {
     into_text(value.plain_text(program)?)

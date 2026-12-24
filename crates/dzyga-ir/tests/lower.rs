@@ -550,6 +550,117 @@ fn panic_needs_one_text() {
 }
 
 #[test]
+fn exit_takes_one_plain_argument() {
+    let one = "у `exit` один аргумент, это код выхода: `exit 1`";
+    check_error("exit 1, 2", "exit 1, 2", one);
+    check_error("exit(code: 1)", "1", "у `exit` нет параметра `code`");
+    check_error("exit(1, code: 1)", "1", "у `exit` нет параметра `code`");
+    check_error(
+        "codes = [1]\nexit(*codes)",
+        "*codes",
+        "в вызове `exit` не бывает `*`, пиши аргументы по одному",
+    );
+    check_error("exit { 1 }", "{ 1 }", "`exit` блок не принимает");
+    let bang = "`!` после `exit` ничего не меняет: тип там не `T?`. Пиши `exit`";
+    check_error("exit!", "exit!", bang);
+    check_error("exit!(1)", "exit!(1)", bang);
+}
+
+#[test]
+fn exit_in_ir() {
+    check(
+        "exit\nexit 3",
+        r#"
+fn <main>()
+b0:
+  %0 = 0
+  %1 = exit(%0)
+  %2 = 3
+  %3 = exit(%2)
+  %4 = nil
+  return %4
+"#,
+    );
+}
+
+#[test]
+fn gets_takes_nothing() {
+    let nothing = "у `gets` нет аргументов";
+    check_error("gets(1)", "1", nothing);
+    check_error("items = [1]\ngets(*items)", "*items", nothing);
+    check_error(
+        "gets(chomp: true)",
+        "true",
+        "у `gets` нет параметра `chomp`",
+    );
+    check_error("gets { 1 }", "{ 1 }", "`gets` блок не принимает");
+}
+
+#[test]
+fn gets_in_ir() {
+    check(
+        "gets\ngets!",
+        r#"
+fn <main>()
+b0:
+  %0 = gets()
+  %1 = gets()
+  %2 = not nil %1
+  %3 = nil
+  return %3
+"#,
+    );
+}
+
+#[test]
+fn args_name_is_taken() {
+    let message = |what: &str| format!("`ARGS` это аргументы программы, назови {what} иначе");
+    for (declaration, what) in [
+        ("ARGS = []", "константу"),
+        ("class ARGS\nend", "класс"),
+        ("struct ARGS\n  x : Int\nend", "структуру"),
+        ("enum ARGS\n  a\nend", "`enum`"),
+        ("module ARGS\nend", "модуль"),
+        ("error ARGS\nend", "ошибку"),
+    ] {
+        for source in [
+            format!("{declaration}\nputs 1"),
+            format!("module Shop\n{declaration}\nend"),
+            format!("class User\n{declaration}\nend"),
+        ] {
+            // Не у всех типов бывают вложенные, остальное отсекает парсер.
+            if parse(&source).is_ok() {
+                check_error(&source, "ARGS", &message(what));
+            } else {
+                assert!(declaration.starts_with("module"), "{source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn args_is_not_a_type() {
+    check_error(
+        "class User < ARGS\nend",
+        "ARGS",
+        "`ARGS` это константа, наследовать можно только класс",
+    );
+    check_error(
+        "module Shop\nend\nputs Shop::ARGS",
+        "Shop::ARGS",
+        "в модуле `Shop` нет имени `ARGS`",
+    );
+}
+
+/// Одна ошибка: вызов относится к своей функции.
+#[test]
+fn own_exit_is_one_error() {
+    let def = "def exit(n : Int)\nend";
+    let message = "`exit` это встроенная функция, назови свою иначе";
+    check_error(&format!("{def}\nexit 1"), def, message);
+}
+
+#[test]
 fn integer_that_does_not_fit() {
     let message = "число не помещается в `Int`";
     check_error("puts 9223372036854775808", "9223372036854775808", message);
@@ -557,15 +668,63 @@ fn integer_that_does_not_fit() {
 }
 
 #[test]
-fn constructions_of_next_stages() {
-    let cases = [
-        ("exit 1", "exit 1", "`exit`"),
-        ("x = gets", "gets", "`gets`"),
-        ("dbg(1)", "dbg(1)", "`dbg`"),
-    ];
-    for (source, place, what) in cases {
-        check_error(source, place, &format!("пока не умею {what}"));
-    }
+fn dbg_takes_one_plain_argument() {
+    let one = "у `dbg` должен быть один обычный аргумент: `dbg(x)`";
+    check_error("dbg", "dbg", one);
+    check_error("dbg()", "dbg()", one);
+    check_error("dbg(1, 2)", "dbg(1, 2)", one);
+    check_error("items = [1]\ndbg(*items)", "dbg(*items)", one);
+    check_error("dbg(x: 1)", "1", "у `dbg` нет параметра `x`");
+    check_error("dbg(1) { 2 }", "{ 2 }", "`dbg` блок не принимает");
+    let bang = "`!` после `dbg` ничего не меняет: тип там не `T?`. Пиши `dbg`";
+    check_error("dbg!(1)", "dbg!(1)", bang);
+}
+
+#[test]
+fn dbg_in_ir() {
+    check(
+        "x = dbg(2)",
+        r#"
+fn <main>()
+b0:
+  %0 = 2
+  %1 = shown %0
+  %2 = dbg(%1)
+  x.3 = %0
+  %4 = nil
+  return %4
+"#,
+    );
+}
+
+/// Число и символ внутри `dbg` следуют типу так же, как без него.
+#[test]
+fn types_go_through_dbg() {
+    let status = "enum Status\n  ok\nend\n";
+    check_line("speed : Float = dbg(2)", "%0 = 2.0");
+    check_line("speed : Float = dbg(dbg(2))", "%0 = 2.0");
+    check_line("speed : Float = -dbg(2)", "%0 = 2.0");
+    check_line("speeds : Array(Float) = dbg([2])", "%0 = 2.0");
+    check_line("def f : Float\n  dbg(3)\nend", "%0 = 3.0");
+    check_line(
+        "def f(x : Float?) : Float\n  y = dbg(x) ?? 3\nend",
+        "%7 = 3.0",
+    );
+    check_line(
+        &format!("{status}s : Status = dbg(:ok)"),
+        "%0 = Status.ok()",
+    );
+    check_line("x = [1]\nx.f(dbg(3))", "%7 = %3.f(%4) int 0");
+    check_line("x = [1]\nx.f(-dbg(3))", "%8 = %3.f(%7) int 0");
+}
+
+/// Свой метод `dbg` это обычный вызов.
+#[test]
+fn own_dbg_method_is_an_ordinary_call() {
+    check_line(
+        "class A\n  def dbg(x : Int) : Int\n    x\n  end\n  def f(b : A)\n    b.g(dbg(3))\n  end\nend",
+        "%5 = %2.g(%4)",
+    );
 }
 
 #[test]

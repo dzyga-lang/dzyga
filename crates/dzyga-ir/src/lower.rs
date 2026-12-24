@@ -2,6 +2,7 @@
 
 mod branches;
 mod classes;
+mod dbg;
 mod enums;
 mod nil;
 mod rescue;
@@ -23,23 +24,16 @@ use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::{
     Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, EnumId, FieldId, FuncId,
     Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId, SpreadCall,
-    Ty, UnaryOp, Var, VarId, Wanted, Written, missing_argument, rest_by_name,
+    Ty, UnaryOp, Var, VarId, Wanted, missing_argument, rest_by_name,
 };
 use classes::{ClassInfo, ClassRule, lower_class};
 use enums::EnumInfo;
 use nil::Chain;
 pub use nil::split_bang;
-use scopes::{BodyConst, Missing, Named, Scope, ScopeId, path_names};
-use spread::method_call;
+use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 use unpack::{is_group, slot_text, slot_texts};
 
-const BUILTINS: &[&str] = &["puts", "panic", "loop"];
-/// Встроенные функции следующих этапов.
-const LATER_FUNCTIONS: &[&str] = &["gets", "exit", "dbg"];
-
-fn is_builtin(name: &str) -> bool {
-    BUILTINS.contains(&name) || LATER_FUNCTIONS.contains(&name)
-}
+const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop"];
 
 pub struct Lowered {
     /// Программа или все найденные ошибки по порядку в файле.
@@ -361,6 +355,7 @@ impl Context {
     /// Собирает функции, классы и константы: ими можно пользоваться и выше их описания.
     fn collect<'a>(&mut self, body: &'a [Expr]) -> Vec<Item<'a>> {
         self.scopes.push(Scope::new(None, None, "".into()));
+        self.constants.push(ARGS.into());
         let mut items = Vec::new();
         let mut next_id = Program::FIRST_OWN;
         for statement in body {
@@ -1338,7 +1333,8 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let target = self.place(array);
-        let written = indexes(args);
+        let written = self.indexes(args);
+        let literal = self.literal(value);
         let args: Vec<VarId> = args.iter().map(|arg| self.value(arg)).collect();
         let write = |b: &mut Self, new: VarId, literal: Literal| {
             let (mut args, mut written) = (args.clone(), written.clone());
@@ -1354,7 +1350,7 @@ impl<'a> Builder<'a> {
         };
         if op == Op::Assign {
             let new = self.value(value);
-            return write(self, new, literal(value));
+            return write(self, new, literal);
         }
         let read = InstrKind::Index {
             target,
@@ -1365,7 +1361,7 @@ impl<'a> Builder<'a> {
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, |b| {
                 let new = b.value(value);
-                write(b, new, literal(value))
+                write(b, new, literal)
             });
         }
         let new = self.combine(op, old, value, span);
@@ -1374,7 +1370,7 @@ impl<'a> Builder<'a> {
 
     /// Новое значение для `+=` и других составных присваиваний.
     fn combine(&mut self, op: Op, left: VarId, value: &Expr, span: Span) -> VarId {
-        let literal = literal(value);
+        let literal = self.literal(value);
         let right = self.value(value);
         let op = compound(op);
         let binary = InstrKind::Binary {
@@ -1427,6 +1423,10 @@ impl<'a> Builder<'a> {
             ExprKind::Unary { op, value } => match (op, &value.kind) {
                 (Op::Minus, ExprKind::Int(value)) => self.int(*value, true, hint, span),
                 (Op::Minus, ExprKind::Float(value)) => InstrKind::Float(-value),
+                // `-dbg(2)` то же, что `-2`.
+                (Op::Minus, _) if self.literal(expr) == Literal::Int => {
+                    InstrKind::Unary(UnaryOp::Neg, self.value_as(value, hint))
+                }
                 (Op::Minus, _) => InstrKind::Unary(UnaryOp::Neg, self.value(value)),
                 _ => InstrKind::Unary(UnaryOp::Not, self.value(value)),
             },
@@ -1436,7 +1436,12 @@ impl<'a> Builder<'a> {
                 right,
             } => return self.coalesce(left, right, hint),
             ExprKind::Binary { op, left, right } => return self.binary(*op, left, right, span),
-            ExprKind::Call { .. } | ExprKind::Super { .. } => return self.any_call(expr),
+            ExprKind::Call { .. } | ExprKind::Super { .. } => {
+                return match self.inside_dbg(expr) {
+                    Some(value) => self.dbg(value, hint, span),
+                    None => self.any_call(expr),
+                };
+            }
             ExprKind::Chain(inner) => return self.chain(inner, Self::value, span),
             ExprKind::If {
                 branches,
@@ -1562,7 +1567,7 @@ impl<'a> Builder<'a> {
         InstrKind::Index {
             target: self.place(target),
             args: args.iter().map(|arg| self.value(arg)).collect(),
-            written: indexes(args),
+            written: self.indexes(args),
         }
     }
 
@@ -1697,7 +1702,7 @@ impl<'a> Builder<'a> {
                 return self.emit(kind, span);
             }
         };
-        let literal = literal(right);
+        let literal = self.literal(right);
         let left = if op == BinaryOp::Push {
             self.place(left)
         } else {
@@ -1809,7 +1814,7 @@ impl<'a> Builder<'a> {
         }
         let values = args.iter().map(|arg| self.value(&arg.value)).collect();
         let block = self.method_block(name, block);
-        let call = method_call(receiver, name, bang, values, args, block);
+        let call = self.method_call(receiver, name, bang, values, args, block);
         self.guarded(bang, |b| {
             let value = b.emit(call, span);
             if bang {
@@ -1836,7 +1841,7 @@ impl<'a> Builder<'a> {
         let known = self.class_rule(name).is_some()
             || self.cx.function(self.scope, name).is_some()
             || BUILTINS.contains(&name);
-        if known || LATER_FUNCTIONS.contains(&name) {
+        if known {
             return self.call(written, &[], None, span);
         }
         let kind = self.unknown_name(name, span);
@@ -1881,6 +1886,7 @@ impl<'a> Builder<'a> {
         }
         if bang
             && BUILTINS.contains(&name)
+            && name != "gets"
             && let Err(message) = Bang::Useless.check(name)
         {
             self.cx.error(span, message);
@@ -1893,8 +1899,6 @@ impl<'a> Builder<'a> {
                     self.cx.error(arg.value.span, message);
                 }
             }
-        } else if LATER_FUNCTIONS.contains(&name) {
-            self.cx.unsupported(span, &format!("`{name}`"));
         } else if self.own_field(name).is_some() {
             self.cx.error(span, no_field_args(name));
         } else if let Some(message) = self.hidden(name) {
@@ -1924,6 +1928,27 @@ impl<'a> Builder<'a> {
             let text = self.emit(InstrKind::Text(value), span);
             return self.emit(InstrKind::Panic(text), span);
         }
+        // О другой ошибке в вызове уже сказали.
+        let told = block.is_some() || args.iter().any(|arg| arg.name.is_some());
+        let told = told || bang && name != "gets";
+        if name == "exit" {
+            return self.exit(&values, args, told, span);
+        }
+        if name == "gets" {
+            for arg in args.iter().filter(|arg| arg.name.is_none()) {
+                self.cx.error(arg.value.span, "у `gets` нет аргументов");
+            }
+            let line = self.emit(InstrKind::Gets, span);
+            return self.banged(written, Bang::Optional, line, span);
+        }
+        // Правильный вызов `dbg` уже забрал `value_as`.
+        if name == "dbg" {
+            if !told {
+                let message = "у `dbg` должен быть один обычный аргумент: `dbg(x)`";
+                self.cx.error(span, message);
+            }
+            return self.emit(InstrKind::Nil, span);
+        }
         if args.iter().any(Arg::is_splat) {
             return self.puts_spread(values, args, span);
         }
@@ -1934,6 +1959,26 @@ impl<'a> Builder<'a> {
             self.puts(*value, span);
         }
         self.puts(*last, span)
+    }
+
+    /// `exit` и `exit код`. `told` значит, что о другой ошибке в вызове уже сказали.
+    fn exit(&mut self, values: &[VarId], args: &[Arg], told: bool, span: Span) -> VarId {
+        let code = match values {
+            _ if args.iter().any(Arg::is_splat) => {
+                self.no_splats("exit", args);
+                return self.emit(InstrKind::Nil, span);
+            }
+            [] => self.emit(InstrKind::Int(0), span),
+            [code] => *code,
+            _ => {
+                if !told {
+                    let message = "у `exit` один аргумент, это код выхода: `exit 1`";
+                    self.cx.error(span, message);
+                }
+                return self.emit(InstrKind::Nil, span);
+            }
+        };
+        self.emit(InstrKind::Exit(code), span)
     }
 
     fn puts(&mut self, value: VarId, span: Span) -> VarId {
@@ -2039,7 +2084,7 @@ impl<'a> Builder<'a> {
             None => args.iter().map(|arg| self.value(&arg.value)).collect(),
         };
         let block = self.method_block("call", block);
-        let call = method_call(receiver, "call", bang, args_ready, args, block);
+        let call = self.method_call(receiver, "call", bang, args_ready, args, block);
         self.guarded(bang, |b| {
             let value = b.emit_call(call, ty.as_deref(), span);
             if bang {
@@ -2112,12 +2157,12 @@ impl<'a> Builder<'a> {
             self.no_block(&format!("{name}.call"), block);
         }
         let call = if args.iter().any(Arg::is_splat) {
-            spread::call(SpreadCall::Block { level }, values, args, None)
+            self.spread(SpreadCall::Block { level }, values, args, None)
         } else {
             InstrKind::CallBlock {
                 level,
                 args: values,
-                written: written(args),
+                written: self.written(args),
             }
         };
         self.emit_call(call, ty.as_deref(), span)
@@ -2395,7 +2440,7 @@ impl<'a> Builder<'a> {
                 params: signature.describe_params(),
             };
             let block = self.passed_block(name, signature, block, span);
-            let call = spread::call(call, given.written, args, block);
+            let call = self.spread(call, given.written, args, block);
             return self.guarded(bang, |b| b.emit(call, span));
         }
         let mut rest = Some(given.rest);
@@ -2582,20 +2627,6 @@ fn super_params(def: &Def) -> Vec<String> {
     names.map(|(i, _)| format!("{SUPER}.{i}")).collect()
 }
 
-/// Стоит ли в коде целое число или символ.
-fn literal(expr: &Expr) -> Literal {
-    match &expr.kind {
-        ExprKind::Int(_) => Literal::Int,
-        ExprKind::Symbol(_) => Literal::Symbol,
-        ExprKind::Unary { op, value }
-            if *op == Op::Minus && matches!(value.kind, ExprKind::Int(_)) =>
-        {
-            Literal::Int
-        }
-        _ => Literal::Other,
-    }
-}
-
 fn no_field_args(name: &str) -> String {
     format!("`{name}` это поле, аргументов и блока у него нет")
 }
@@ -2620,26 +2651,6 @@ fn path(expr: &Expr) -> String {
         ExprKind::Index { target, .. } => format!("{}[...]", path(target)),
         _ => "...".into(),
     }
-}
-
-fn indexes(args: &[Expr]) -> Written {
-    let mut written = Written::default();
-    for (i, arg) in args.iter().enumerate() {
-        written.add(i, literal(arg));
-    }
-    written
-}
-
-fn written(args: &[Arg]) -> Written {
-    let labels = args.iter().filter_map(|arg| arg.name.as_ref());
-    let mut written = Written {
-        labels: labels.map(|label| Rc::from(&*label.name)).collect(),
-        ..Written::default()
-    };
-    for (i, arg) in args.iter().enumerate() {
-        written.add(i, literal(&arg.value));
-    }
-    written
 }
 
 /// Операция из `+=` и других составных присваиваний.

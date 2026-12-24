@@ -24,11 +24,13 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub classes: Vec<Class>,
     pub enums: Vec<Enum>,
-    /// Имена констант.
+    /// Имена констант. Первая это `ARGS`, её значение есть ещё до первой команды.
     pub constants: Vec<String>,
 }
 
 impl Program {
+    pub const ARGS: ConstId = 0;
+
     pub const MAIN: FuncId = 0;
     pub const LOOP: FuncId = 1;
     pub const EACH: FuncId = 2;
@@ -354,7 +356,8 @@ pub enum RegionKind {
     /// Код, после которого выполняется `finally`: любой выход. Он ждёт, пока закончится тело.
     Finally { body: BlockId },
     /// Само тело `finally`. Ничего не перехватывает, но выход отсюда заменяет тот, который ждёт.
-    /// Только `panic` заменить нельзя, он идёт дальше сам.
+    /// `panic` заменить нельзя, он идёт дальше сам, а `exit` заменяет только `panic` или другой
+    /// `exit`.
     FinallyBody,
     /// Сам вызов `find!`, без его аргументов: ошибка из него становится `panic`.
     Bang,
@@ -520,6 +523,8 @@ pub enum InstrKind {
     },
     /// Переводит значение в строку, как для вывода.
     Text(VarId),
+    /// Переводит значение в строку, как внутри массива.
+    Shown(VarId),
     /// Обычный вид объекта: его свой `to_s` не вызываем.
     Plain(VarId),
     /// `x.hash` у объекта: свой, а если его нет, то встроенный.
@@ -692,6 +697,16 @@ pub enum InstrKind {
     Raised(VarId),
     /// Останавливает программу с этой готовой строкой.
     Panic(VarId),
+    /// Завершает программу с этим кодом. Если это не `Int`, то `panic`.
+    Exit(VarId),
+    /// Запись `dbg`: место инструкции, код из `expr` и готовая строка `text`.
+    Dbg {
+        /// Выражение внутри `dbg`.
+        expr: Span,
+        text: VarId,
+    },
+    /// Следующая строка ввода или `nil`.
+    Gets,
     /// Метод ищем при запуске, по типу значения. Чтение поля через точку тоже здесь.
     Method {
         receiver: VarId,

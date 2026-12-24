@@ -1,5 +1,13 @@
 use crate::Span;
 
+/// Строка и столбец этого места, с единицы. Столбец считаем в символах.
+pub fn line_col(source: &str, at: usize) -> (usize, usize) {
+    let before = &source[..at];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line = before.matches('\n').count() + 1;
+    (line, before[line_start..].chars().count() + 1)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub span: Span,
@@ -9,10 +17,7 @@ pub struct Error {
 impl Error {
     /// Строка и столбец начала ошибки, с единицы. Столбец считаем в символах.
     pub fn line_col(&self, source: &str) -> (usize, usize) {
-        let before = &source[..self.span.start];
-        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-        let line = before.matches('\n').count() + 1;
-        (line, before[line_start..].chars().count() + 1)
+        line_col(source, self.span.start)
     }
 
     /// Сообщение для человека: место, строка из файла и отметка под ошибкой.

@@ -183,6 +183,13 @@ impl Value {
         Ok(writer.finish())
     }
 
+    /// Текст значения, как его пишут в коде: так оно выглядит внутри массива.
+    pub fn code_text(&self, program: &Program) -> Result<Vec<Piece>, String> {
+        let mut writer = Writer::new(program);
+        writer.code(self, 0)?;
+        Ok(writer.finish())
+    }
+
     /// Обычный вид этого объекта. У значений внутри него свой `to_s` вызываем как всегда.
     pub fn plain_text(&self, program: &Program) -> Result<Vec<Piece>, String> {
         let mut writer = Writer::new(program);

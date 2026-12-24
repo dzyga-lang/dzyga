@@ -2932,7 +2932,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 17] = [
+const EXAMPLES: [&str; 18] = [
     "hello",
     "variables",
     "functions",
@@ -2950,6 +2950,7 @@ const EXAMPLES: [&str; 17] = [
     "errors",
     "short_forms",
     "ruby_syntax",
+    "script",
 ];
 
 fn example(name: &str) -> String {

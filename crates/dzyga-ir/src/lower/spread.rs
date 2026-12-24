@@ -4,55 +4,10 @@
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::Arg;
 
-use super::{Builder, FunctionType, Hint, Signature, written};
+use super::{Builder, FunctionType, Hint, Signature};
 use crate::{
     BinaryOp, BlockSource, End, InstrKind, ItemPart, MethodParam, Spread, SpreadCall, VarId,
 };
-
-/// `values` это значения `args`, у `*items` уже разложенные в массив.
-pub fn call(
-    call: SpreadCall,
-    values: Vec<VarId>,
-    args: &[Arg],
-    block: Option<BlockSource>,
-) -> InstrKind {
-    let splats = args.iter().enumerate().filter(|(_, arg)| arg.is_splat());
-    InstrKind::Spread(Box::new(Spread {
-        call,
-        args: values,
-        splats: splats.map(|(i, _)| i).collect(),
-        written: written(args),
-        block,
-    }))
-}
-
-/// Вызов метода, который ищут при запуске.
-pub fn method_call(
-    receiver: VarId,
-    name: &str,
-    bang: bool,
-    values: Vec<VarId>,
-    args: &[Arg],
-    block: Option<BlockSource>,
-) -> InstrKind {
-    let name = name.into();
-    if args.iter().any(Arg::is_splat) {
-        let method = SpreadCall::Method {
-            receiver,
-            name,
-            bang,
-        };
-        return call(method, values, args, block);
-    }
-    InstrKind::Method {
-        receiver,
-        name,
-        bang,
-        args: values,
-        written: written(args),
-        block,
-    }
-}
 
 impl Signature {
     /// То, что о параметрах нужно знать при запуске.
@@ -68,6 +23,53 @@ impl Signature {
 }
 
 impl Builder<'_> {
+    /// `values` это значения `args`, у `*items` уже разложенные в массив.
+    pub fn spread(
+        &self,
+        call: SpreadCall,
+        values: Vec<VarId>,
+        args: &[Arg],
+        block: Option<BlockSource>,
+    ) -> InstrKind {
+        let splats = args.iter().enumerate().filter(|(_, arg)| arg.is_splat());
+        InstrKind::Spread(Box::new(Spread {
+            call,
+            args: values,
+            splats: splats.map(|(i, _)| i).collect(),
+            written: self.written(args),
+            block,
+        }))
+    }
+
+    /// Вызов метода, который ищут при запуске.
+    pub fn method_call(
+        &self,
+        receiver: VarId,
+        name: &str,
+        bang: bool,
+        values: Vec<VarId>,
+        args: &[Arg],
+        block: Option<BlockSource>,
+    ) -> InstrKind {
+        let name = name.into();
+        if args.iter().any(Arg::is_splat) {
+            let method = SpreadCall::Method {
+                receiver,
+                name,
+                bang,
+            };
+            return self.spread(method, values, args, block);
+        }
+        InstrKind::Method {
+            receiver,
+            name,
+            bang,
+            args: values,
+            written: self.written(args),
+            block,
+        }
+    }
+
     /// Ошибка о каждом `*items` там, где число аргументов известно заранее.
     pub fn no_splats(&mut self, name: &str, args: &[Arg]) {
         for arg in args.iter().filter(|arg| arg.is_splat()) {
@@ -117,7 +119,8 @@ impl Builder<'_> {
 
     /// `puts(*items)`: каждый элемент на своей строке, а без аргументов пустая строка.
     pub fn puts_spread(&mut self, values: Vec<VarId>, args: &[Arg], span: Span) -> VarId {
-        let items = self.emit(call(SpreadCall::Array, values, args, None), span);
+        let items = self.spread(SpreadCall::Array, values, args, None);
+        let items = self.emit(items, span);
         let size = self.emit(InstrKind::Walk { items, pair: None }, span);
         let index = self.emit(InstrKind::Int(0), span);
         let one = self.emit(InstrKind::Int(1), span);

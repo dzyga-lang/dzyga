@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_panic, execute, launch};
 
 /// `find` и `title` те же, что в `examples/errors.dzg`.
 const START: &str = "error NotFound
@@ -599,9 +599,7 @@ raise MISSING if true",
     let source = format!(
         "{START}MISSING = NotFound.new(id: 7)\nbegin\n  raise MISSING\nrescue NotFound\nend\nraise MISSING"
     );
-    let program = dzyga_ir::lower(&dzyga_syntax::parse(&source).unwrap());
-    let stop = dzyga_interp::run(&program.program.unwrap(), &mut Vec::new());
-    let Err(dzyga_interp::Stop::Raised(error)) = stop else {
+    let Some(dzyga_interp::Stop::Raised(error)) = launch(&source).1 else {
         panic!("ошибку никто не ловил");
     };
     assert_eq!(error.span.start, source.rfind("raise MISSING").unwrap());

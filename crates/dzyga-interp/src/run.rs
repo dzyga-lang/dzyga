@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::rc::Rc;
 
 use dzyga_ir::{
@@ -10,13 +10,15 @@ use dzyga_syntax::Error;
 use crate::branches;
 use crate::equal;
 use crate::hash;
+use crate::input::Input;
 use crate::keys;
 use crate::lazy::{self, Lazy};
 use crate::ops;
+use crate::output::Output;
 use crate::range::Range;
 use crate::spread;
 use crate::steps::{
-    Steps, arrange, binary, call_method, index, member, plain, set_index, set_name, text,
+    Steps, arrange, binary, call_method, index, member, plain, set_index, set_name, shown, text,
 };
 use crate::table::Kind;
 use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
@@ -24,12 +26,28 @@ use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
 /// Сколько вызовов может быть друг в друге.
 const MAX_CALLS: usize = 10_000;
 
+/// То, что программа получает снаружи и куда пишет.
+pub struct Env<'a> {
+    /// Имя и текст файла: по ним `dbg` называет место и выражение.
+    pub file: &'a str,
+    pub source: &'a str,
+    /// Аргументы программы: `ARGS`.
+    pub args: Vec<String>,
+    /// Ввод для `gets`.
+    pub input: &'a mut dyn Read,
+    pub out: &'a mut dyn Write,
+    /// Поток ошибок для `dbg`.
+    pub errors: &'a mut dyn Write,
+}
+
 /// Почему программа остановилась раньше конца.
 #[derive(Debug)]
 pub enum Stop {
     Panic(Error),
     /// Ошибка программы, которую никто не поймал. Место это её первый `raise`.
     Raised(Error),
+    /// `exit` с этим кодом.
+    Exit(u8),
     /// Не получилось записать вывод.
     Output(io::Error),
 }
@@ -217,6 +235,8 @@ impl Frame {
                     let old = old.expect("в `finally` входят только с выходом");
                     exit = match (&old, &new) {
                         (Exit::Panic(_), _) | (_, Exit::Resume) => old,
+                        (Exit::Quit(_), Exit::Panic(_) | Exit::Quit(_)) => new,
+                        (Exit::Quit(_), _) => old,
                         _ => new,
                     };
                 }
@@ -235,16 +255,33 @@ impl Frame {
     }
 }
 
-/// Выполняет программу. Вывод сбрасывает перед выходом, в том числе при `panic`.
-pub fn run(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
-    let result = execute(program, out);
-    let flushed = out.flush();
-    result?;
-    Ok(flushed?)
+/// Выполняет программу. Вывод сбрасывает перед выходом, в том числе при `panic` и `exit`.
+pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
+    let mut input = Input::new(env.input);
+    let mut output = Output {
+        out: env.out,
+        errors: env.errors,
+        file: env.file,
+        source: env.source,
+    };
+    let result = execute(program, env.args, &mut input, &mut output);
+    let flushed = output.out.flush();
+    // О `panic` и ошибке сказать важнее, а `exit 0` не должен скрыть, что вывод пропал.
+    if matches!(result, Ok(()) | Err(Stop::Exit(_))) {
+        flushed?;
+    }
+    result
 }
 
-fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
+fn execute(
+    program: &Program,
+    args: Vec<String>,
+    input: &mut Input,
+    output: &mut Output,
+) -> Result<(), Stop> {
     let mut constants: Vec<Option<Value>> = vec![None; program.constants.len()];
+    let args = args.into_iter().map(|arg| Value::Str(arg.into()));
+    constants[Program::ARGS] = Some(Value::array(args.collect()));
     // Свой стек вместо стека Rust: глубокая рекурсия не роняет процесс.
     let mut frames = vec![Frame::new(program, Program::MAIN, Vec::new(), 0)];
     loop {
@@ -531,8 +568,19 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 (value, _) => Ok(value.clone()),
             },
             InstrKind::Puts(text) => {
-                writeln!(out, "{}", text.map_or("", |id| vars[id].as_str()))?;
+                writeln!(output.out, "{}", text.map_or("", |id| vars[id].as_str()))?;
                 Ok(Value::Nil)
+            }
+            InstrKind::Dbg { expr, text } => {
+                output.dbg(instr.span, *expr, vars[*text].as_str())?;
+                Ok(Value::Nil)
+            }
+            InstrKind::Gets => {
+                // Иначе вопрос появился бы после ответа. На каждой строке сбрасывать дорого.
+                if input.may_wait() {
+                    output.out.flush()?;
+                }
+                input.line()
             }
             InstrKind::Raised(value) => match vars[*value].inner() {
                 Value::Error(error) if error.place.is_none() => {
@@ -545,6 +593,18 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 }
             },
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
+            InstrKind::Exit(code) => match vars[*code].inner() {
+                Value::Int(code) => {
+                    // Система хранит только младшие 8 бит.
+                    let exit = Exit::Quit(*code as u8);
+                    leave(program, &mut frames, exit)?;
+                    continue;
+                }
+                other => {
+                    let ty = other.type_name();
+                    Err(format!("код в `exit` это `Int`, а здесь `{ty}`"))
+                }
+            },
             InstrKind::Place(_) => unreachable!("внутри `Place` обычное чтение"),
             InstrKind::Same(left, right) => {
                 let same = equal::same(&vars[*left], &vars[*right]);
@@ -552,6 +612,7 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             }
             InstrKind::PlainHash(value) => Ok(hash::plain(&vars[*value])),
             InstrKind::Text(_)
+            | InstrKind::Shown(_)
             | InstrKind::Plain(_)
             | InstrKind::Hash(_)
             | InstrKind::NewHash(_)
@@ -621,6 +682,8 @@ enum Exit {
     /// Ошибка программы.
     Raise(Value),
     Panic(Error),
+    /// `exit` с этим кодом.
+    Quit(u8),
 }
 
 /// Снимает вызовы по одному, пока выход не дойдёт до места или его не перехватит область.
@@ -652,6 +715,7 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
     }
     Err(match exit {
         Exit::Panic(error) => Stop::Panic(error),
+        Exit::Quit(code) => Stop::Exit(code),
         Exit::Raise(Value::Error(error)) => Stop::Raised(Error {
             span: error.place.expect("место записал `raise`"),
             message: error.title(program),
@@ -691,6 +755,7 @@ fn call(
     let class = program.functions[frame.func].class;
     match kind {
         InstrKind::Text(value) => text(program, &frame.vars[*value]),
+        InstrKind::Shown(value) => shown(program, &frame.vars[*value]),
         InstrKind::Plain(value) => plain(program, &frame.vars[*value]),
         InstrKind::Hash(value) => hash::hash(program, &frame.vars[*value]),
         InstrKind::NewHash(pairs) => {

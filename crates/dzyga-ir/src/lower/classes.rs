@@ -12,10 +12,9 @@ use dzyga_syntax::{Error, Op, Span};
 
 use super::{
     Builder, Context, Hint, Item, LocalKind, Named, Owner, Place, ScopeId, Signature, bang,
-    literal, lower_def, no_field_args, path, split_bang, written,
+    lower_def, no_field_args, path, split_bang,
 };
 use crate::ir::title;
-use crate::lower::spread::method_call;
 use crate::names::SELF;
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
@@ -1037,6 +1036,7 @@ impl Builder<'_> {
             return self.value(value);
         }
         let object = self.place(object);
+        let literal = self.literal(value);
         let write = |b: &mut Self, value: VarId, literal: Literal| {
             let write = InstrKind::SetName {
                 object,
@@ -1049,7 +1049,7 @@ impl Builder<'_> {
         };
         if op == Op::Assign {
             let new = self.value(value);
-            return write(self, new, literal(value));
+            return write(self, new, literal);
         }
         let read = InstrKind::Method {
             receiver: object,
@@ -1063,7 +1063,7 @@ impl Builder<'_> {
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, |b| {
                 let new = b.value(value);
-                write(b, new, literal(value))
+                write(b, new, literal)
             });
         }
         let new = self.combine(op, old, value, span);
@@ -1238,7 +1238,7 @@ impl Builder<'_> {
             name: "with".into(),
             bang: false,
             args: values,
-            written: written(args),
+            written: self.written(args),
             block: None,
         };
         self.emit(call, span)
@@ -1303,7 +1303,7 @@ impl Builder<'_> {
         span: Span,
     ) -> VarId {
         let receiver = self.object(span);
-        let mut call = method_call(receiver, name, bang, values, args, block);
+        let mut call = self.method_call(receiver, name, bang, values, args, block);
         // Без `*` числа для `Float` уже стали дробными, а символы вариантами: типы у наследника
         // такие же.
         if let InstrKind::Method { written, .. } = &mut call {

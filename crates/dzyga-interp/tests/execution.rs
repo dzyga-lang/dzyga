@@ -399,3 +399,35 @@ puts Limits.new.all",
         "[10, 2]\n",
     );
 }
+
+// «Имена встроенных функций»: метод и переменная
+
+#[test]
+fn builtin_names_for_a_method_and_a_variable() {
+    check(
+        "class Door
+  def exit : Int
+    5
+  end
+  def go : Int
+    exit
+  end
+end
+gets = 1
+dbg = 2
+puts Door.new.go, gets, dbg",
+        "5\n1\n2\n",
+    );
+    check(
+        "module Door
+  def exit(n : Int) : Int
+    n
+  end
+  def go : Int
+    exit(5)
+  end
+end
+puts Door.go",
+        "5\n",
+    );
+}

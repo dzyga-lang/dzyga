@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_exit, check_panic, execute};
 
 /// Функции те же, что в `examples/errors.dzg`.
 const START: &str = "error NotFound
@@ -596,6 +596,16 @@ end",
         "10000\n",
         "f(counter)",
         "panic: слишком глубокая рекурсия",
+    );
+}
+
+/// Остальное про `exit` в `exit.rs`.
+#[test]
+fn exit_runs_finally() {
+    check_exit(
+        "begin\n  exit 3\nfinally\n  puts \"закрыли\"\nend\nputs \"дальше\"",
+        "закрыли\n",
+        3,
     );
 }
 

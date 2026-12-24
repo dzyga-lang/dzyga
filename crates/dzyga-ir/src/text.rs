@@ -116,6 +116,7 @@ impl Program {
                     write!(f, "{} {} {}{literal}", var(left), op.text(), var(right))
                 }
                 InstrKind::Text(value) => write!(f, "text {}", var(value)),
+                InstrKind::Shown(value) => write!(f, "shown {}", var(value)),
                 InstrKind::Plain(value) => write!(f, "plain text {}", var(value)),
                 InstrKind::Hash(value) => write!(f, "hash {}", var(value)),
                 InstrKind::PlainHash(value) => write!(f, "plain hash {}", var(value)),
@@ -253,6 +254,9 @@ impl Program {
                 }
                 InstrKind::Raised(value) => write!(f, "raised {}", var(value)),
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
+                InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
+                InstrKind::Dbg { text, .. } => write!(f, "dbg({})", var(text)),
+                InstrKind::Gets => write!(f, "gets()"),
                 InstrKind::Method {
                     receiver,
                     name,

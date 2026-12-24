@@ -8,14 +8,17 @@ use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
 use super::classes::BUILTIN_TYPES;
 use super::enums::EnumInfo;
-use super::{Context, Item, Signature, is_builtin};
-use crate::{ClassId, ConstId, EnumId, FuncId};
+use super::{BUILTINS, Context, Item, Signature};
+use crate::{ClassId, ConstId, EnumId, FuncId, Program};
 
 pub type ScopeId = usize;
 
 /// Константа с таким именем путала бы: `Set[0]` создаёт `Set`, `Range` это тип, а `Error` любая
 /// ошибка.
 const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set", "Range", "Error"];
+
+/// Константа с аргументами программы.
+pub const ARGS: &str = "ARGS";
 
 /// Тело с именами: файл, модуль, класс, структура или `error`.
 pub struct Scope {
@@ -101,7 +104,7 @@ impl Context {
                 ExprKind::Def(def) => {
                     items.push(Item::Def(scope, def));
                     let signature = self.signature(def, next_id);
-                    if scope == Scope::FILE && is_builtin(&def.name) {
+                    if scope == Scope::FILE && BUILTINS.contains(&def.name.as_str()) {
                         let message =
                             format!("`{}` это встроенная функция, назови свою иначе", def.name);
                         self.error(statement.span, message);
@@ -131,6 +134,7 @@ impl Context {
                             format!("`{name}` это встроенный тип, назови константу иначе");
                         self.error(target.span, message);
                     }
+                    self.check_args(name, target.span, "константу");
                     let id = self.constants.len();
                     self.constants.push(self.scopes[scope].full_name(name));
                     self.declare(scope, name, Named::Const(id), statement.span);
@@ -193,6 +197,15 @@ impl Context {
             let message = format!("`{name}` это встроенный тип, назови {what} иначе");
             self.error(span, message);
         }
+        self.check_args(name, span, what);
+    }
+
+    /// Имя `ARGS` занято в любом теле.
+    fn check_args(&mut self, name: &str, span: Span, what: &str) {
+        if name == ARGS {
+            let message = format!("`ARGS` это аргументы программы, назови {what} иначе");
+            self.error(span, message);
+        }
     }
 
     /// Первое объявление имени остаётся, о втором говорим ошибкой.
@@ -241,7 +254,8 @@ impl Context {
     fn find_around(&self, scope: Option<ScopeId>, name: &str) -> Option<Named> {
         let next = |scope: &ScopeId| self.scopes[*scope].outer;
         let mut around = std::iter::successors(scope, next);
-        around.find_map(|scope| self.scopes[scope].own(name))
+        let found = around.find_map(|scope| self.scopes[scope].own(name));
+        found.or_else(|| (name == ARGS).then_some(Named::Const(Program::ARGS)))
     }
 
     /// Имя по правилам кода, написанного прямо в этом теле: само тело, предки его класса,

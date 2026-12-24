@@ -1,6 +1,10 @@
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Output};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 fn dzyga(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dzyga"))
@@ -34,11 +38,22 @@ fn rejects_unknown_arguments() {
 
 // dzyga run
 
-/// Запускает программу из временного файла `имя.dzg`.
-fn run_source(name: &str, source: &str) -> (Option<i32>, String, String) {
+/// Временный файл `имя.dzg` с этой программой.
+fn save(name: &str, source: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.dzg"));
     fs::write(&path, source).unwrap();
-    let out = dzyga(&["run", path.to_str().unwrap()]);
+    path
+}
+
+/// Запускает программу из временного файла `имя.dzg`.
+fn run_source(name: &str, source: &str) -> (Option<i32>, String, String) {
+    run_with_args(name, source, &[])
+}
+
+/// То же с аргументами программы.
+fn run_with_args(name: &str, source: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    let path = save(name, source);
+    let out = dzyga(&[&["run", path.to_str().unwrap()], args].concat());
     let stdout = String::from_utf8(out.stdout).unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
     (out.status.code(), stdout, stderr)
@@ -75,6 +90,23 @@ fn runs_examples() {
     }
 }
 
+/// Команда из `examples/README.md`.
+#[test]
+fn runs_script_example() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("run")
+        .arg(examples.join("script.dzg"))
+        .arg("100")
+        .stdin(fs::File::open(examples.join("script.in")).unwrap())
+        .output()
+        .unwrap();
+    let expected = fs::read(examples.join("script.out")).unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(out.stdout == expected, "вывод не совпал с .out");
+    assert!(out.stderr.is_empty());
+}
+
 #[test]
 fn runs_empty_file() {
     let nothing = (Some(0), String::new(), String::new());
@@ -84,13 +116,189 @@ fn runs_empty_file() {
 
 #[test]
 fn run_needs_exactly_one_file() {
-    for args in [&["run"][..], &["run", "a.dzg", "b.dzg"]] {
-        let out = dzyga(args);
-        assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.is_empty());
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        assert!(stderr.contains("dzyga run ФАЙЛ.dzg"), "{stderr}");
+    let out = dzyga(&["run"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("dzyga run ФАЙЛ.dzg [АРГУМЕНТЫ]"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn second_file_is_an_argument() {
+    let other = save("second_file", "puts \"второй\"");
+    let other = other.to_str().unwrap();
+    let (code, stdout, stderr) = run_with_args("first_file", "puts ARGS", &[other]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    assert_eq!(stdout, format!("[{other:?}]\n"));
+}
+
+#[test]
+fn arguments_after_the_file() {
+    for (name, args, expected) in [
+        ("args", &["x", "y z", ""][..], "[\"x\", \"y z\", \"\"]\n"),
+        ("args_none", &[], "[]\n"),
+        (
+            "args_options",
+            &["--help", "--", "-V"],
+            "[\"--help\", \"--\", \"-V\"]\n",
+        ),
+    ] {
+        let result = run_with_args(name, "puts ARGS", args);
+        assert_eq!(result, (Some(0), expected.into(), String::new()), "{name}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn argument_that_is_not_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = save("args_bytes", "puts 1");
+    let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("run")
+        .arg(path)
+        .args([OsStr::new("a"), OsStr::from_bytes(b"\xFF")])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("номер 2 не в UTF-8"), "{stderr}");
+}
+
+/// Столько ждём программу, прежде чем решить, что она зависла.
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// Останавливает программу, даже если тест упал.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn question_is_seen_before_the_answer() {
+    let path = save(
+        "question",
+        "puts \"Имя?\"\nname = gets\nputs \"Привет, #{name}\"",
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("run")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = Running(child);
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    // Читает другой поток: если вопроса нет, чтение само не закончится.
+    let (send, seen) = mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        send.send(line).unwrap();
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        send.send(rest).unwrap();
+    });
+    let question = seen.recv_timeout(LIMIT).expect("вопроса не видно");
+    assert_eq!(question, "Имя?\n");
+    stdin.write_all("Аня\n".as_bytes()).unwrap();
+    let answer = seen.recv_timeout(LIMIT).expect("программа не закончилась");
+    assert_eq!(answer, "Привет, Аня\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_instead_of_input() {
+    let path = save("folder_input", "puts 1\nputs gets");
+    let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("run")
+        .arg(path)
+        .stdin(fs::File::open(env!("CARGO_TARGET_TMPDIR")).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"1\n");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(":2:6: panic: не получилось прочитать ввод: это папка"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn dbg_does_not_change_the_output() {
+    let (code, stdout, stderr) = run_source("dbg", "x = 5\nputs dbg(x * 2)");
+    assert_eq!((code, stdout.as_str()), (Some(0), "10\n"));
+    assert!(stderr.ends_with("dbg.dzg:2:6: x * 2 = 10\n"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1);
+}
+
+#[test]
+fn dbg_keeps_the_order_in_one_file() {
+    let path = save("dbg_order", "puts \"a\"\ndbg(1)\nputs \"b\"");
+    let both = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dbg_order.txt");
+    let file = fs::File::create(&both).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("run")
+        .arg(&path)
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let expected = format!("a\n{}:2:1: 1 = 1\nb\n", path.display());
+    assert_eq!(fs::read_to_string(both).unwrap(), expected);
+}
+
+/// В потоке ошибок только сам `panic`.
+#[test]
+fn dbg_with_a_panic_prints_nothing() {
+    let (code, stdout, stderr) = run_source("dbg_panic", "dbg(1 / 0)");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(
+        stderr.contains(":1:5: panic: деление на ноль\ndbg(1 / 0)\n"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 3, "{stderr}");
+}
+
+/// Как `dzyga run a.dzg | head -1`: сообщение об ошибке, а не паника Rust.
+#[test]
+fn closed_output_is_an_error_not_a_crash() {
+    let path = save(
+        "closed_output",
+        "for n in 1..200_000\n  puts n\nend\nexit 0",
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("run")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = Running(child);
+    let mut line = String::new();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "1\n");
+    drop(stdout);
+    let mut stderr = String::new();
+    let mut from = child.0.stderr.take().unwrap();
+    from.read_to_string(&mut stderr).unwrap();
+    assert!(stderr.contains("не получилось записать вывод"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(child.0.wait().unwrap().code(), Some(1));
 }
 
 #[test]
@@ -133,11 +341,71 @@ fn warning_does_not_stop_the_program() {
 
 #[test]
 fn reports_construction_of_next_stage() {
-    let (code, stdout, stderr) = run_source("exit", "puts 1\nexit 1");
+    let source = "error NotFound
+end
+puts 1
+begin
+  raise NotFound.new
+rescue e : NotFound
+  case e
+    in _ : NotFound then 1
+  end
+end";
+    let (code, stdout, stderr) = run_source("next_stage", source);
     assert_eq!(code, Some(1));
     assert_eq!(stdout, "");
-    assert!(stderr.contains(":2:1: пока не умею `exit`"), "{stderr}");
-    assert!(stderr.ends_with("\n^^^^^^\n"), "{stderr}");
+    assert!(stderr.contains(":8:12: пока не умею"), "{stderr}");
+    assert!(stderr.ends_with("\n           ^^^^^^^^\n"), "{stderr}");
+}
+
+#[test]
+fn exit_codes() {
+    for (name, exit, status) in [
+        ("exit_one", "exit 1", 1),
+        ("exit_three", "exit 3", 3),
+        ("exit_zero", "exit", 0),
+        ("exit_parens", "exit()", 0),
+        ("exit_300", "exit 300", 44),
+        ("exit_256", "exit 256", 0),
+        ("exit_minus", "exit(-1)", 255),
+        ("exit_finally", "begin\n  exit 1\nfinally\n  exit 2\nend", 2),
+        (
+            "exit_error",
+            "error A\nend\nbegin\n  raise A.new\nfinally\n  exit 4\nend",
+            4,
+        ),
+    ] {
+        let result = run_source(name, &format!("puts \"a\"\n{exit}\nputs \"b\""));
+        assert_eq!(
+            result,
+            (Some(status), "a\n".into(), String::new()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn exit_and_panic() {
+    for (name, first, last) in [
+        ("exit_then_panic", "exit 0", "1 / 0"),
+        ("panic_then_exit", "1 / 0", "exit 0"),
+        ("exit_wrong_code", "exit false", "2"),
+    ] {
+        let source = format!("puts \"a\"\nbegin\n  {first}\nfinally\n  {last}\nend");
+        let (code, stdout, stderr) = run_source(name, &source);
+        assert_eq!((code, stdout.as_str()), (Some(1), "a\n"), "{name}");
+        assert!(stderr.contains("panic: "), "{stderr}");
+    }
+}
+
+/// Вывод больше буфера дописывается до завершения.
+#[test]
+fn exit_keeps_long_output() {
+    let source = "for n in 1..50_000\n  puts n\nend\nexit 3";
+    let (code, stdout, stderr) = run_source("exit_long", source);
+    assert_eq!((code, stderr.as_str()), (Some(3), ""));
+    assert_eq!(stdout.lines().count(), 50_000);
+    assert!(stdout.ends_with("\n50000\n"));
 }
 
 #[test]

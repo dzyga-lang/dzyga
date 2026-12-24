@@ -1,0 +1,60 @@
+# Запуск: dzyga run examples/script.dzg 100 < examples/script.in
+# Складывает цены из ввода. Аргумент это самая маленькая большая цена.
+
+class Report
+  limit : Int
+  prices : Array(Int) = []
+
+  # Считается при первом чтении и запоминается.
+  lazy total : Int = sum
+
+  # Поля и методы видны все, в том числе ниже.
+  lazy big : Array(Int) = prices.select { |price| price >= limit }
+
+  def add(price : Int)
+    prices << price
+  end
+
+  private def sum : Int
+    puts "считаю"
+    prices.sum
+  end
+end
+
+puts ARGS
+
+report = Report.new(limit: ARGS.first?.to_i ?? 0)
+bad = 0
+
+# В конце ввода gets даёт nil. Переноса в конце строки нет.
+line = gets
+while line
+  price = line.to_i
+  if price
+    report.add(price)
+  else
+    puts "не число: #{line}"
+    bad += 1
+  end
+  line = gets
+end
+
+begin
+  # То, что ещё не посчитали, не выводится.
+  puts report
+  puts report.total
+  puts report.total
+  puts report
+
+  # Новая цена в сумму уже не попадёт.
+  report.add(5)
+  puts report.total
+  puts report.big
+
+  exit 3 if bad > 0
+  puts "ошибок нет"
+finally
+  puts "конец"
+end
+
+puts "сюда не дойдём"

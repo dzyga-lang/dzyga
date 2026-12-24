@@ -4,15 +4,15 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::{fs, thread};
 
-use dzyga_interp::Stop;
+use dzyga_interp::{Env, Stop};
 
 const HELP: &str = "\
 Dzyga, язык программирования
 
-Использование: dzyga run ФАЙЛ.dzg
+Использование: dzyga run ФАЙЛ.dzg [АРГУМЕНТЫ]
                dzyga [ОПЦИЯ]
 
-  run ФАЙЛ.dzg   запустить программу
+  run ФАЙЛ.dzg   запустить программу, аргументы после файла она получит в ARGS
 
   -V, --version  показать версию
   -h, --help     показать эту справку";
@@ -28,9 +28,8 @@ fn main() -> ExitCode {
     match words[..] {
         ["-V" | "--version"] => println!("dzyga {}", env!("CARGO_PKG_VERSION")),
         [] | ["-h" | "--help"] => println!("{HELP}"),
-        ["run", _] => return run_in_thread(Path::new(&args[1])),
         ["run"] => return wrong_usage("не указан файл"),
-        ["run", _, ..] => return wrong_usage("`run` запускает один файл"),
+        ["run", ..] => return run_with_args(Path::new(&args[1]), &args[2..]),
         _ => return wrong_usage(&format!("не понимаю `{}`", words.join(" "))),
     }
     ExitCode::SUCCESS
@@ -41,15 +40,29 @@ fn wrong_usage(problem: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn run_in_thread(path: &Path) -> ExitCode {
+/// Всё после имени файла получает программа, даже `--help` и `--`.
+fn run_with_args(path: &Path, args: &[OsString]) -> ExitCode {
+    let mut texts = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        let Some(text) = arg.to_str() else {
+            let number = i + 1;
+            eprintln!("dzyga: аргумент программы номер {number} не в UTF-8: {arg:?}");
+            return ExitCode::from(2);
+        };
+        texts.push(text.to_string());
+    }
+    run_in_thread(path, texts)
+}
+
+fn run_in_thread(path: &Path, args: Vec<String>) -> ExitCode {
     let result = thread::scope(|scope| {
         thread::Builder::new()
             .stack_size(STACK_SIZE)
-            .spawn_scoped(scope, || run(path))
+            .spawn_scoped(scope, || run(path, args))
             .map(|thread| thread.join().unwrap_or(Err(())))
     });
     match result {
-        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Ok(code)) => ExitCode::from(code),
         Ok(Err(())) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("dzyga: не получилось начать работу: {error}");
@@ -58,8 +71,8 @@ fn run_in_thread(path: &Path) -> ExitCode {
     }
 }
 
-/// Запускает программу. О проблеме сообщает сам.
-fn run(path: &Path) -> Result<(), ()> {
+/// Запускает программу и даёт её код выхода. О проблеме сообщает сам.
+fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     let file = path.display().to_string();
     let source = fs::read_to_string(path).map_err(|error| {
         let reason = match error.kind() {
@@ -86,8 +99,19 @@ fn run(path: &Path) -> Result<(), ()> {
     let program = lowered.program.map_err(show)?;
 
     let mut out = BufWriter::new(io::stdout().lock());
-    dzyga_interp::run(&program, &mut out).map_err(|stop| match stop {
-        Stop::Panic(error) | Stop::Raised(error) => show(vec![error]),
-        Stop::Output(error) => eprintln!("dzyga: не получилось записать вывод: {error}"),
-    })
+    let env = Env {
+        file: &file,
+        source: &source,
+        args,
+        input: &mut io::stdin().lock(),
+        out: &mut out,
+        errors: &mut io::stderr(),
+    };
+    match dzyga_interp::run(&program, env) {
+        Ok(()) => return Ok(0),
+        Err(Stop::Exit(code)) => return Ok(code),
+        Err(Stop::Panic(error) | Stop::Raised(error)) => show(vec![error]),
+        Err(Stop::Output(error)) => eprintln!("dzyga: не получилось записать вывод: {error}"),
+    }
+    Err(())
 }

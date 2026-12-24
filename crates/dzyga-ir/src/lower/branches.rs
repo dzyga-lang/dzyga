@@ -78,6 +78,9 @@ impl Builder<'_> {
 
     /// Что известно о типе значения: он написан у переменной, параметра или своего поля.
     pub fn known(&mut self, value: &Expr) -> Hint {
+        if let Some(value) = self.inside_dbg(value) {
+            return self.known(value);
+        }
         match &value.kind {
             ExprKind::Local(name) => match self.local(name) {
                 Some((_, LocalKind::Var { hint, .. })) => hint.clone(),
