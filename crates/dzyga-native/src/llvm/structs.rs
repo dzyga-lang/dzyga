@@ -11,7 +11,7 @@ use dzyga_runtime::MAX_CALLS;
 use dzyga_syntax::Span;
 
 use super::{Code, Module, is_stored, llvm};
-use crate::check::is_compiled;
+use crate::check::is_field;
 use crate::structs::{Size, has_self, measure, method};
 
 /// Structs up to this many numbers go to functions and back by value, the others by pointer.
@@ -76,7 +76,7 @@ impl Module<'_> {
     pub fn layouts(&self) -> String {
         let mut text = String::new();
         for (id, class) in self.program.classes.iter().enumerate() {
-            let known = class.fields.iter().all(|field| is_compiled(field.ty));
+            let known = class.fields.iter().all(|field| is_field(field.ty));
             if class.is_struct() && known {
                 let fields: Vec<_> = class.fields.iter().map(|field| llvm(field.ty)).collect();
                 writeln!(text, "%s{id} = type {{ {} }}", fields.join(", ")).unwrap();

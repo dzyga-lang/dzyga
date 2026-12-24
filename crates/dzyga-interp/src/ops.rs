@@ -321,9 +321,7 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
         "last" => edge(items.last()),
         "include?" => unreachable!("`include?` is run by `equal`"),
         "join" => unreachable!("`join` is run by `steps`"),
-        "sum" => items.iter().try_fold(Value::Int(0), |sum, item| {
-            binary(BinaryOp::Add, &sum, item).map_err(|reason| format!("`sum`: {reason}"))
-        }),
+        "sum" => sum(Value::Int(0), &items),
         "sort" => sorted(&items).map(Value::array),
         _ => sorted(&items).map(|sorted| {
             drop(items);
@@ -331,6 +329,20 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
             Value::Array(array.clone())
         }),
     }
+}
+
+/// The sum of `Array(Float)`: an empty one gives `0.0`.
+pub fn float_sum(array: &Value) -> Outcome {
+    match array.inner() {
+        Value::Array(array) => sum(Value::Float(0.0), &array.items.borrow()),
+        _ => unreachable!("the type is checked before the run"),
+    }
+}
+
+fn sum(start: Value, items: &[Value]) -> Outcome {
+    items.iter().try_fold(start, |sum, item| {
+        binary(BinaryOp::Add, &sum, item).map_err(|reason| format!("`sum`: {reason}"))
+    })
 }
 
 /// The longest array that is created at once. The system can agree to give more memory than it
@@ -567,4 +579,43 @@ pub fn parse_float(text: &str) -> Option<f64> {
         return None;
     }
     text.parse().ok().filter(|value: &f64| value.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use dzyga_ir::{Ty, Types, builtin_methods};
+
+    use super::*;
+    use crate::table::Kind;
+
+    /// The compiler has its own list of methods, and it must be the same.
+    #[test]
+    fn methods_are_the_same_in_the_compiler() {
+        let mut types = Types::default();
+        let (array, table) = (types.array(Ty::Int), types.hash(Ty::Int, Ty::Int));
+        let (set, tuple) = (types.set(Ty::Int), types.tuple(vec![Ty::Int]));
+        let range = Range {
+            start: Some(1),
+            end: Some(2),
+            exclusive: false,
+        };
+        for (ty, value) in [
+            (Ty::Int, Value::Int(1)),
+            (Ty::Float, Value::Float(1.0)),
+            (Ty::Text, Value::Str("a".into())),
+            (Ty::Bool, Value::Bool(true)),
+            (Ty::Symbol, Value::Symbol("a".into())),
+            (array, Value::array(Vec::new())),
+            (table, Value::Hash(Table::new(Kind::Hash))),
+            (set, Value::Set(Table::new(Kind::Set))),
+            (tuple, Value::tuple(vec![Value::Int(1)])),
+            (Ty::Range, Value::Range(Rc::new(range))),
+        ] {
+            let mut known = builtin_methods(ty);
+            let mut real = methods(&value).to_vec();
+            known.sort_unstable();
+            real.sort_unstable();
+            assert_eq!(known, real, "{value:?}");
+        }
+    }
 }

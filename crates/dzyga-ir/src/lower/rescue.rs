@@ -7,8 +7,9 @@ use dzyga_syntax::ast::{Begin, BlockArg, Body, ClassKind, Expr, ExprKind, TypePa
 use super::classes::BUILTIN_TYPES;
 use super::flow::{Flow, place_of};
 use super::scopes::{Named, path_names};
-use super::{Builder, Hint, path, split_bang};
-use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, VarId};
+use super::{Builder, path, split_bang};
+use crate::types::later;
+use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, Ty, VarId};
 
 /// What `rescue` catches.
 pub enum Caught {
@@ -18,7 +19,7 @@ pub enum Caught {
 
 impl Builder<'_> {
     /// `result` is the variable for the value, if it is needed.
-    pub fn begin(&mut self, begin: &Begin, result: Option<VarId>, hint: &Hint, span: Span) {
+    pub fn begin(&mut self, begin: &Begin, result: Option<VarId>, hint: Ty, span: Span) {
         match &begin.finally {
             None => self.rescues(begin, result, hint, span),
             Some(body) => {
@@ -29,7 +30,7 @@ impl Builder<'_> {
     }
 
     /// The `begin` body and its `rescue` parts, without `finally`.
-    fn rescues(&mut self, begin: &Begin, result: Option<VarId>, hint: &Hint, span: Span) {
+    fn rescues(&mut self, begin: &Begin, result: Option<VarId>, hint: Ty, span: Span) {
         if begin.rescues.is_empty() {
             return self.branch_body(&begin.body, result, hint, span);
         }
@@ -48,7 +49,7 @@ impl Builder<'_> {
             self.scoped(|b| {
                 if let Some((name, span)) = &part.name {
                     b.check_name(name, *span, "the variable");
-                    b.declare(name, Hint::default(), InstrKind::Move(error), *span);
+                    b.declare(name, Ty::Dynamic, InstrKind::Move(error), *span);
                 }
                 b.branch_body(&part.body, result, hint, part.span);
             });
@@ -223,13 +224,7 @@ impl Builder<'_> {
     }
 
     /// `value rescue fallback`
-    pub fn rescue_in_line(
-        &mut self,
-        value: &Expr,
-        fallback: &Expr,
-        hint: &Hint,
-        span: Span,
-    ) -> VarId {
+    pub fn rescue_in_line(&mut self, value: &Expr, fallback: &Expr, hint: Ty, span: Span) -> VarId {
         let result = self.var(None);
         let after = self.block();
         let (_, end) = self.rescued(after, value.span, span, |b| {
@@ -255,6 +250,8 @@ impl Builder<'_> {
         code: impl FnOnce(&mut Self),
     ) -> (VarId, Flow) {
         let error = self.var(None);
+        // Which errors come here is not checked yet.
+        self.f.vars[error].ty = later(span);
         let handler = self.block();
         let outer = self.f.region;
         self.f.region = Some(self.region(RegionKind::Rescue { error, handler }, span));

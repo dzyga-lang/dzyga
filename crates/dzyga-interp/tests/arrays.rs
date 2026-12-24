@@ -1,7 +1,7 @@
 //! Scenarios of the `arrays` spec and of the `for` loop over an array from `execution`.
 
 mod common;
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const EMPTY: &str = "items : Array(Int) = []\n";
 const WALKED: &str = "`<<` changes the size of the array, but it is being iterated";
@@ -103,7 +103,8 @@ puts items",
         "[50, 20, 80, 10]\n[5, 2, 8]\n[5, 2, 8, 1]\n",
     );
     // "Yes" by the rules of a condition.
-    check("puts [1, nil, 0, false].select { |n| n }", "[1, 0]\n");
+    check("puts [1, nil, 0].select { |n| n }", "[1, 0]\n");
+    check_dynamic("puts [1, nil, 0, false].select { |n| n }", "[1, 0]\n");
     check(
         &format!("{EMPTY}puts items.map {{ |n| panic \"called\" }}"),
         "[]\n",
@@ -331,7 +332,7 @@ fn array_inside_itself() {
 #[test]
 fn many_levels() {
     let source = "a = [1]\nfor _ in 1..200_000\n  a = [a]\nend\nputs \"end\"";
-    check(source, "end\n");
+    check_dynamic(source, "end\n");
 }
 
 #[test]
@@ -552,7 +553,10 @@ fn join() {
         (r#"["a", "b"].join"#, "ab"),
         (r#"["a"].join(", ")"#, "a"),
         (r#"items.join(", ")"#, ""),
-        (r#"[1, 2.5, nil, :ok, true].join("-")"#, "1-2.5--ok-true"),
+        (r#"[1, nil, 3].join("-")"#, "1--3"),
+        (r#"[2.5, 1.0].join("-")"#, "2.5-1.0"),
+        (r#"[:ok, :no].join("-")"#, "ok-no"),
+        (r#"[true, false].join("-")"#, "true-false"),
         (r#""a,b,c".split(",").join(",")"#, "a,b,c"),
     ] {
         check(
@@ -572,8 +576,12 @@ fn join_calls_own_to_s() {
   end
 end
 puts [User.new(name: \"Anya\"), User.new(name: \"Boris\")].join(\", \")
-puts [1, User.new(name: \"Anya\"), 2].join(\"-\")",
-        "Anya, Boris\n1-Anya-2\n",
+puts [nil, User.new(name: \"Anya\"), nil].join(\"-\")",
+        "Anya, Boris\n-Anya-\n",
+    );
+    check_dynamic(
+        r#"puts [1, 2.5, nil, :ok, true].join("-")"#,
+        "1-2.5--ok-true\n",
     );
 }
 

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{Arg, Expr, ExprKind};
 use dzyga_syntax::{Op, Span};
 
-use super::{Builder, Hint};
-use crate::{InstrKind, Literal, VarId, Written};
+use super::Builder;
+use crate::{InstrKind, Literal, Ty, VarId, Written};
 
 impl Builder<'_> {
     /// `x` from `dbg(x)`. `None` if it is another expression, a wrong call or an own `dbg` method.
@@ -34,7 +34,7 @@ impl Builder<'_> {
         (!own).then_some(&arg.value)
     }
 
-    pub fn dbg(&mut self, value: &Expr, hint: &Hint, span: Span) -> VarId {
+    pub fn dbg(&mut self, value: &Expr, hint: Ty, span: Span) -> VarId {
         let result = self.value_as(value, hint);
         let text = self.emit(InstrKind::Shown(result), span);
         let expr = value.span;

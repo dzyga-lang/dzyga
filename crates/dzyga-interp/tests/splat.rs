@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const TYPES: &str = "enum Status
   ok
@@ -471,16 +471,18 @@ fn splat_in_an_array() {
         ("[*b, *b]", "[3, 3]"),
         ("[*1..3]", "[1, 2, 3]"),
         ("[*Set[5, 6]]", "[5, 6]"),
-        ("[*(1, \"a\")]", "[1, \"a\"]"),
+        ("[*(1, 2)]", "[1, 2]"),
         ("[*none]", "[]"),
         ("[1, *none]", "[1]"),
         ("[*none, *none]", "[]"),
         ("Set[*[1, 2, 2], 3]", "Set[1, 2, 3]"),
         ("Set[*none]", "Set[]"),
-        ("[*[*a, 5], [*b]]", "[1, 2, 5, [3]]"),
+        ("[*[*a, 5], *[*b]]", "[1, 2, 5, 3]"),
     ] {
         check(&format!("{start}puts({code})"), &format!("{expected}\n"));
     }
+    // Elements of different types
+    check_dynamic("puts [*(1, \"a\"), [*[3]]]", "[1, \"a\", [3]]\n");
     // Only the arguments of a call have the limit of ten million.
     check("items = [*1..10_000_001]\nputs [*items].size", "10000001\n");
 }
@@ -500,7 +502,7 @@ copy[0].x = 9
 puts points[0].x, copy[0].x, more.map { |p| p.x }",
         "1\n9\n[1, 1]\n",
     );
-    check("x : Array(Float) = [1, *[2]]\nputs x", "[1.0, 2]\n");
+    check("x : Array(Float) = [1, *[2.0]]\nputs x", "[1.0, 2.0]\n");
 }
 
 #[test]
@@ -515,6 +517,10 @@ puts [*a, grow.call, *a]",
         "[1, 7, 1, 2]\n",
     );
     check(
+        "items = [1]\nputs [*items, *(items << 7)], [*(items << 5), *items]",
+        "[1, 1, 7]\n[1, 7, 5, 1, 7, 5]\n",
+    );
+    check_dynamic(
         "items = [1]\nputs [*items, items << 1]\nputs [items << 5, *items]",
         "[1, [1, 1]]\n[[1, 1, 5], 1, 1, 5]\n",
     );

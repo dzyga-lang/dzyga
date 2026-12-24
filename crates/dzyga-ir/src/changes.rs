@@ -222,8 +222,8 @@ impl<'a> Origins<'a> {
                     _ => self.of(*cell),
                 },
                 InstrKind::Index { target, .. } => match self.function.vars[*target].ty {
-                    // An element is changed right in the array.
-                    Ty::Array(_) => match self.of(*target) {
+                    // An element is changed right in the collection.
+                    Ty::Array(_) | Ty::Hash(_) => match self.of(*target) {
                         constant @ Origin::Constant(_) => constant,
                         _ => Origin::Variable,
                     },

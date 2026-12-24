@@ -575,10 +575,9 @@ fn literals_in_assign() {
     check(&format!("{car}car.fix\nputs car.speed"), "6.0\n");
     check(&format!("{car}car.fix_self\nputs car.speed"), "7.0\n");
     // An array element.
-    check(
-        "prices : Array(Float?) = [nil]\nprices[0] ??= 2\nputs prices",
-        "[2]\n",
-    );
+    let element = "prices : Array(Float?) = [nil]\nprices[0] ??= 2\nputs prices";
+    check(element, "[2.0]\n");
+    check_dynamic(element, "[2]\n");
     // A typo through a dot.
     check_panic(
         &status(
@@ -612,9 +611,9 @@ end
 order = Order.new
 order.status ??= :ok
 order[0] ??= 3
-puts [order.status, order[0]]",
+puts order.status, order[0]",
         ),
-        "[ok, 3.0]\n",
+        "ok\n3.0\n",
     );
 }
 

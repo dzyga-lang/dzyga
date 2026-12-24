@@ -109,10 +109,10 @@ def flip(s : Status) : Status\n  in :ok then :error\nend\nputs rate(5), [flip(:o
             "1.0\n[error]\n",
         ),
         (
-            "def show(n : Int)\n  in _ then 5\nend\nputs [show(1)]",
-            "[nil]\n",
+            "def show(n : Int)\n  in _ then 5\nend\nputs show(1) == nil",
+            "true\n",
         ),
-        ("puts [case 1\n  in 1\nend]", "[nil]\n"),
+        ("x = case 1\n  in 1\nend\nputs x == nil", "true\n"),
         (
             "n = 0\nwhile true\n  n += 1\n  case n\n    in 2 then next\n    in 4 then break\n    in _ then puts n\n  end\nend\nputs \"end\"",
             "1\n3\nend\n",
@@ -178,7 +178,7 @@ fn names() {
             "def spoil(p : Point) : Bool\n  p.x = 5\n  false\nend\np = Point.new(x: 1)\ncase p\n  in q if spoil(q) then 1\n  in Point(x:) then puts x\nend",
             "1\n",
         ),
-        ("case nil\n  in v then puts [v]\nend", "[nil]\n"),
+        ("case nil\n  in v then puts v == nil\nend", "true\n"),
     ] {
         shows(code, expected);
     }

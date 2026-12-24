@@ -4,6 +4,7 @@ mod assert;
 mod assert_raises;
 mod branches;
 mod classes;
+mod collections;
 mod console;
 mod dbg;
 mod enums;
@@ -28,12 +29,11 @@ use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 use crate::builtins::builtins;
 use crate::changes;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
-use crate::types;
 use crate::types::{Mixed, Source, Unsupported, later};
 use crate::{
-    Arrays, Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId,
-    FieldId, FuncId, Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
-    RegionId, SpreadCall, Ty, UnaryOp, Var, VarId, Wanted, missing_argument, rest_by_name,
+    Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId, FieldId,
+    FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
+    RegionId, SpreadCall, Ty, Types, UnaryOp, Var, VarId, missing_argument, rest_by_name,
 };
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
 pub use console::{Added, Console, Opened};
@@ -42,7 +42,6 @@ use flow::{Changes, Flow, place_of};
 use nil::Chain;
 pub use nil::split_bang;
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
-use spread::has_splat;
 use typing::ConstCode;
 use unpack::{is_group, slot_text, slot_texts};
 
@@ -177,11 +176,12 @@ fn lower_in(
     cx.check()?;
     let program = Program {
         functions,
-        classes: cx.classes.iter().map(|class| class.describe()).collect(),
+        classes: cx.describe_classes(0).collect(),
         enums: cx.enums.iter().map(|info| info.about.clone()).collect(),
         constants: cx.constants.clone(),
-        arrays: cx.arrays.borrow().clone(),
+        types: cx.types.borrow().clone(),
         tests,
+        is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
     };
     cx.check_changes(&program, 0);
     Ok(program)
@@ -254,7 +254,7 @@ fn lower_constant(
     }
     let hint = function.hint(ty);
     let place = value.span;
-    let value = function.value_as(value, &hint);
+    let value = function.value_as(value, hint);
     let constant = &function.cx.constants[id];
     let name = constant.name.clone();
     if let (Some(_), Some(span)) = (constant.func, constant.span) {
@@ -351,7 +351,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     let end = def.body.last().map_or(def.name_span, |last| last.span);
     let result = if def.result.is_some() {
         let hint = function.hint(def.result.as_ref());
-        let result = function.tail(&def.body, &hint, end);
+        let result = function.tail(&def.body, hint, end);
         function.expect_result(def, result, end);
         result
     } else {
@@ -383,7 +383,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
             function.set_declared(&param.name, ty);
         }
         let hint = function.hint(param.ty.as_ref());
-        let value = function.value_as(default, &hint);
+        let value = function.value_as(default, hint);
         let ty = function.cx.param_type(owner.scope, param);
         function.expect(ty, value, default.span);
         function.end(End::Return(value));
@@ -431,7 +431,7 @@ struct Context {
     enums: Vec<Rc<EnumInfo>>,
     constants: Vec<Constant>,
     /// Types of arrays seen so far.
-    arrays: RefCell<Arrays>,
+    types: RefCell<Types>,
     /// The console appends to the program: any class may get a subclass later.
     in_console: bool,
     /// Where the current console input starts. Zero until there were inputs.
@@ -473,137 +473,19 @@ struct Context {
 struct Signature {
     id: FuncId,
     params: Vec<ParamInfo>,
-    result: Hint,
+    result: Ty,
     bang: Bang,
     /// Set for a function with `&block`.
     block: Option<Option<Rc<FunctionType>>>,
 }
 
-/// The type of a block or a lambda: `Int -> Int`.
-struct FunctionType {
-    params: Vec<Hint>,
-    result: Hint,
-    /// The result is `nil`, whatever stands at the end.
-    nil: bool,
-}
-
-/// What is known about a value from the type written for this place. `?` in the type is ignored.
-#[derive(Clone, Default)]
-enum Hint {
-    /// The type is not written or has nothing of what is below.
-    #[default]
-    None,
-    /// An integer from the code becomes a float.
-    Float,
-    /// A symbol from the code becomes a variant.
-    Enum(EnumId),
-    Lambda(Rc<FunctionType>),
-    /// The element.
-    Array(Rc<Hint>),
-    /// The key and the value.
-    Hash(Rc<(Hint, Hint)>),
-    /// The value.
-    Set(Rc<Hint>),
-    /// The parts in order.
-    Tuple(Rc<[Hint]>),
-}
-
-impl Hint {
-    fn is_empty(&self) -> bool {
-        matches!(self, Self::None)
-    }
-
-    fn array(item: Self) -> Self {
-        if item.is_empty() {
-            return Self::None;
-        }
-        Self::Array(Rc::new(item))
-    }
-
-    fn hash(key: Self, value: Self) -> Self {
-        if key.is_empty() && value.is_empty() {
-            return Self::None;
-        }
-        Self::Hash(Rc::new((key, value)))
-    }
-
-    fn set(item: Self) -> Self {
-        if item.is_empty() {
-            return Self::None;
-        }
-        Self::Set(Rc::new(item))
-    }
-
-    fn tuple(parts: Vec<Self>) -> Self {
-        if parts.iter().all(Self::is_empty) {
-            return Self::None;
-        }
-        Self::Tuple(parts.into())
-    }
-
-    /// The hint for values right in `[ ]`.
-    fn item(&self) -> Self {
-        match self {
-            Self::Array(item) => Self::clone(item),
-            _ => Self::None,
-        }
-    }
-
-    /// The hints for keys and values in `{ }`.
-    fn entry(&self) -> (Self, Self) {
-        match self {
-            Self::Hash(entry) => (**entry).clone(),
-            _ => (Self::None, Self::None),
-        }
-    }
-
-    /// The hint for values in `Set[ ]`.
-    fn set_item(&self) -> Self {
-        match self {
-            Self::Set(item) => Self::clone(item),
-            _ => Self::None,
-        }
-    }
-
-    /// The hint for the part of a tuple with this number.
-    fn part(&self, index: usize) -> Self {
-        match self {
-            Self::Tuple(parts) => parts.get(index).cloned().unwrap_or_default(),
-            _ => Self::None,
-        }
-    }
-
-    fn own_enum(&self) -> Option<EnumId> {
-        match self {
-            Self::Enum(id) => Some(*id),
-            _ => None,
-        }
-    }
-
-    fn lambda(&self) -> Option<&Rc<FunctionType>> {
-        match self {
-            Self::Lambda(ty) => Some(ty),
-            _ => None,
-        }
-    }
-
-    /// What must be known at run time.
-    fn wanted(&self) -> Option<Wanted> {
-        match self {
-            Self::Float => Some(Wanted::Float),
-            Self::Enum(id) => Some(Wanted::Enum(*id)),
-            _ => None,
-        }
-    }
-}
-
 struct ParamInfo {
     name: String,
+    /// For `*parts` it is the type of an element.
     ty: Ty,
-    hint: Hint,
     default: Option<FuncId>,
     borrow: Option<Borrow>,
-    /// `*parts`, then `hint` is about its element.
+    /// `*parts`
     rest: bool,
 }
 
@@ -611,7 +493,7 @@ impl Context {
     /// Collects functions, classes and constants: they can be used above their description too.
     fn collect<'a>(&mut self, files: &[&'a [Expr]], main: Option<usize>) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
-        let args = types::array_of(&self.arrays, Ty::Text, Span { start: 0, end: 0 });
+        let args = self.array_of(Ty::Text);
         self.constants.push(Constant {
             name: ARGS.into(),
             span: None,
@@ -652,9 +534,15 @@ impl Context {
     fn finish_collect(&mut self, items: &[Item], next_id: FuncId) {
         self.inherit(items);
         self.check_nested_structs(items);
-        self.described = self.classes.iter().map(|class| class.describe()).collect();
+        self.described = self.describe_classes(0).collect();
         self.described_enums = self.enums.iter().map(|info| info.about.clone()).collect();
         self.first_block = next_id;
+    }
+
+    /// The classes from this number as they are in the program.
+    fn describe_classes(&self, first: ClassId) -> impl Iterator<Item = crate::Class> {
+        let classes = self.classes[first..].iter();
+        classes.map(|class| class.describe(&self.types.borrow()))
     }
 
     /// Errors in file order, if there are any. Puts warnings in order too.
@@ -757,7 +645,6 @@ impl Context {
             params.push(ParamInfo {
                 name: param.name.clone(),
                 ty: Ty::Never,
-                hint: Hint::default(),
                 default: param.default.as_ref().map(|_| take_id()),
                 borrow: param.borrow,
                 rest: param.rest,
@@ -766,7 +653,7 @@ impl Context {
         Signature {
             id,
             params,
-            result: Hint::default(),
+            result: Ty::Dynamic,
             bang: match &def.result {
                 result if !def.raises.is_empty() => Bang::Raises {
                     optional: bang(result.as_ref()) == Bang::Optional,
@@ -812,7 +699,6 @@ impl Context {
             if param.block {
                 signature.block = Some(self.block_type(scope, param.ty.as_ref()));
             } else if let Some(known) = params.next() {
-                known.hint = self.hint(scope, param.ty.as_ref());
                 known.ty = self.param_type(scope, param);
                 if let Some(default) = known.default {
                     self.results.insert(default, known.ty);
@@ -823,48 +709,19 @@ impl Context {
 
     // What is known from the type. `scope` is the body where the type is written.
 
-    fn hint(&self, scope: ScopeId, ty: Option<&Type>) -> Hint {
+    fn hint(&self, scope: ScopeId, ty: Option<&Type>) -> Ty {
         let Some(ty) = ty else {
-            return Hint::None;
+            return Ty::Dynamic;
         };
-        match &ty.kind {
-            TypeKind::Nil => Hint::None,
-            TypeKind::Optional(ty) => self.hint(scope, Some(ty)),
-            TypeKind::Function { .. } => match self.block_type(scope, Some(ty)) {
-                Some(ty) => Hint::Lambda(ty),
-                None => Hint::None,
-            },
-            TypeKind::Tuple(parts) => {
-                let parts = parts.iter().map(|ty| self.hint(scope, Some(ty)));
-                Hint::tuple(parts.collect())
-            }
-            TypeKind::Named { path, args } => match (path.as_slice(), args.as_slice()) {
-                ([name], [item]) if name == "Array" => Hint::array(self.hint(scope, Some(item))),
-                ([name], [item]) if name == "Set" => Hint::set(self.hint(scope, Some(item))),
-                ([name], [key, value]) if name == "Hash" => {
-                    let (key, value) = (self.hint(scope, Some(key)), self.hint(scope, Some(value)));
-                    Hint::hash(key, value)
-                }
-                ([name], []) if name == "Float" => Hint::Float,
-                (_, []) => match self.find_type(scope, path) {
-                    Some(Named::Enum(id)) => Hint::Enum(id),
-                    _ => Hint::None,
-                },
-                _ => Hint::None,
-            },
-        }
+        self.written(scope, ty)
     }
 
     fn block_type(&self, scope: ScopeId, ty: Option<&Type>) -> Option<Rc<FunctionType>> {
-        let TypeKind::Function { params, result, .. } = &ty?.kind else {
+        let TypeKind::Function { .. } = &ty?.kind else {
             return None;
         };
-        let params = params.iter().map(|ty| self.hint(scope, Some(ty)));
-        Some(Rc::new(FunctionType {
-            params: params.collect(),
-            result: self.hint(scope, Some(result)),
-            nil: result.kind == TypeKind::Nil,
-        }))
+        let ty = self.written(scope, ty?);
+        self.types.borrow().lambda(ty)
     }
 
     /// Names that need a cell: they occur in lambdas inside this code.
@@ -895,7 +752,7 @@ enum LocalKind {
         id: VarId,
         /// Whether the variable holds a cell with the value and not the value itself.
         cell: bool,
-        hint: Hint,
+        hint: Ty,
     },
     /// The `&block` parameter.
     Block {
@@ -924,7 +781,7 @@ enum Place<'a> {
     /// The value of a field default or of a constant from a body.
     Value,
     /// What is known about the result of the lambda.
-    Lambda(Hint),
+    Lambda(Ty),
 }
 
 /// Builds one function and the language blocks inside it.
@@ -1006,7 +863,7 @@ struct Code {
     /// The last language block inside this code, if an error leaves it this way.
     raising_block: Option<Span>,
     /// What is known about the result of the language block.
-    result: Hint,
+    result: Ty,
     /// Values without a name that are `nil` in some branches: the place and the error for a type
     /// without `?`.
     maybe_nil: HashMap<VarId, (Span, String)>,
@@ -1017,6 +874,8 @@ struct Code {
     in_lambdas: Rc<HashSet<String>>,
     /// New variables of a console input: empty cells for them already exist.
     given: HashMap<String, VarId>,
+    /// Types of values after `*` in calls, by the array `Splat` gave.
+    stars: HashMap<VarId, Ty>,
 }
 
 impl Code {
@@ -1040,16 +899,17 @@ impl Code {
             rescues: 0,
             raises: false,
             raising_block: None,
-            result: Hint::default(),
+            result: Ty::Dynamic,
             maybe_nil: HashMap::new(),
             mixed: HashMap::new(),
             in_lambdas,
             given: HashMap::new(),
+            stars: HashMap::new(),
         }
     }
 
     /// Gives a name to the cell that already lies in this variable.
-    fn see_cell(&mut self, name: &str, id: VarId, hint: Hint) {
+    fn see_cell(&mut self, name: &str, id: VarId, hint: Ty) {
         let name = name.to_string();
         let cell = true;
         let kind = LocalKind::Var { id, cell, hint };
@@ -1120,24 +980,20 @@ impl<'a> Builder<'a> {
     ) -> Self {
         let mut builder = Self::new(cx, Place::Def(def), owner, id, body);
         builder.def = Some(def);
-        let own = owner.object.then(|| (SELF, Hint::default(), end_of(body)));
+        let own = owner.object.then(|| (SELF, Ty::Dynamic, end_of(body)));
         let params = builder.typed(params.iter().copied());
         builder.params(own.into_iter().chain(params));
         builder
     }
 
     /// What is known from a type written in this code.
-    fn hint(&self, ty: Option<&Type>) -> Hint {
+    fn hint(&self, ty: Option<&Type>) -> Ty {
         self.cx.hint(self.scope, ty)
     }
 
     /// The parameters and what is known from their types.
-    fn typed<'p>(&self, params: impl Iterator<Item = &'p Param>) -> Vec<(&'p str, Hint, Span)> {
-        let params = params.map(|p| {
-            let hint = self.hint(p.ty.as_ref());
-            let hint = if p.rest { Hint::array(hint) } else { hint };
-            (&*p.name, hint, p.span)
-        });
+    fn typed<'p>(&self, params: impl Iterator<Item = &'p Param>) -> Vec<(&'p str, Ty, Span)> {
+        let params = params.map(|p| (&*p.name, self.cx.param_var_type(self.scope, p), p.span));
         params.collect()
     }
 
@@ -1198,7 +1054,7 @@ impl<'a> Builder<'a> {
     // Variables
 
     /// A new variable with this value.
-    fn declare(&mut self, name: &str, hint: Hint, value: InstrKind, span: Span) {
+    fn declare(&mut self, name: &str, hint: Ty, value: InstrKind, span: Span) {
         if self.f.nested == 0
             && let Some(cell) = self.f.given.remove(name)
         {
@@ -1217,7 +1073,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn local_var(&mut self, name: &str, cell: bool, hint: Hint) -> VarId {
+    fn local_var(&mut self, name: &str, cell: bool, hint: Ty) -> VarId {
         let id = self.var(Some(name.to_string()));
         let name = name.to_string();
         let kind = LocalKind::Var { id, cell, hint };
@@ -1227,7 +1083,7 @@ impl<'a> Builder<'a> {
 
     /// Parameters: their values already lie in the first variables, cells are created in the same
     /// place.
-    fn params<'p>(&mut self, params: impl Iterator<Item = (&'p str, Hint, Span)>) {
+    fn params<'p>(&mut self, params: impl Iterator<Item = (&'p str, Ty, Span)>) {
         let mut cells = Vec::new();
         // `super` without parentheses in a lambda takes all parameters of the method, even `_`.
         let of_method = matches!(self.place, Place::Def(_)) && self.outer.is_empty();
@@ -1299,21 +1155,9 @@ impl<'a> Builder<'a> {
             ExprKind::If {
                 branches,
                 otherwise,
-            } => self.if_else(
-                branches,
-                otherwise.as_ref(),
-                None,
-                &Hint::default(),
-                expr.span,
-            ),
+            } => self.if_else(branches, otherwise.as_ref(), None, Ty::Dynamic, expr.span),
             ExprKind::Case { value, branches } => {
-                self.case(
-                    value.as_deref(),
-                    branches,
-                    None,
-                    &Hint::default(),
-                    expr.span,
-                );
+                self.case(value.as_deref(), branches, None, Ty::Dynamic, expr.span);
             }
             ExprKind::While { condition, body } => self.while_loop(condition, body),
             ExprKind::For { slots, items, body } => {
@@ -1334,7 +1178,7 @@ impl<'a> Builder<'a> {
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.after),
                     None => {
-                        let value = self.optional(value.as_deref(), &Hint::default(), expr.span);
+                        let value = self.optional(value.as_deref(), Ty::Dynamic, expr.span);
                         self.give_away(value, expr.span);
                         End::Break(value)
                     }
@@ -1349,8 +1193,8 @@ impl<'a> Builder<'a> {
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.next),
                     None => {
-                        let hint = self.f.result.clone();
-                        let value = self.optional(value.as_deref(), &hint, expr.span);
+                        let hint = self.f.result;
+                        let value = self.optional(value.as_deref(), hint, expr.span);
                         self.give_away(value, expr.span);
                         self.leave(value)
                     }
@@ -1358,7 +1202,7 @@ impl<'a> Builder<'a> {
                 self.end(end);
             }
             ExprKind::Raise(value) => self.raise(value, expr.span),
-            ExprKind::Begin(begin) => self.begin(begin, None, &Hint::default(), expr.span),
+            ExprKind::Begin(begin) => self.begin(begin, None, Ty::Dynamic, expr.span),
             // Functions, types and tests are already collected, only constants are computed here.
             ExprKind::Def(_) | ExprKind::Enum(_) | ExprKind::Test(_) | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
@@ -1449,7 +1293,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The value, or `nil` if it is not written.
-    fn optional(&mut self, value: Option<&Expr>, hint: &Hint, span: Span) -> VarId {
+    fn optional(&mut self, value: Option<&Expr>, hint: Ty, span: Span) -> VarId {
         match value {
             Some(value) => self.value_as(value, hint),
             None => self.emit(InstrKind::Nil, span),
@@ -1475,7 +1319,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Commands and the value of the last of them.
-    fn tail(&mut self, body: &[Expr], hint: &Hint, end: Span) -> VarId {
+    fn tail(&mut self, body: &[Expr], hint: Ty, end: Span) -> VarId {
         let Some((last, before)) = body.split_last() else {
             return self.emit(InstrKind::Nil, end);
         };
@@ -1491,7 +1335,7 @@ impl<'a> Builder<'a> {
         branches: &[(Expr, Body)],
         otherwise: Option<&Body>,
         result: Option<VarId>,
-        hint: &Hint,
+        hint: Ty,
         span: Span,
     ) {
         let after = self.block();
@@ -1517,7 +1361,7 @@ impl<'a> Builder<'a> {
     }
 
     /// `condition ? yes : no`
-    fn ternary(&mut self, condition: &Expr, parts: [&Expr; 2], hint: &Hint) -> VarId {
+    fn ternary(&mut self, condition: &Expr, parts: [&Expr; 2], hint: Ty) -> VarId {
         let result = self.var(None);
         let after = self.block();
         let tested = self.condition(condition);
@@ -1538,7 +1382,7 @@ impl<'a> Builder<'a> {
         result
     }
 
-    fn branch_body(&mut self, body: &Body, result: Option<VarId>, hint: &Hint, span: Span) {
+    fn branch_body(&mut self, body: &Body, result: Option<VarId>, hint: Ty, span: Span) {
         let Some(result) = result else {
             return self.body(body);
         };
@@ -1678,7 +1522,7 @@ impl<'a> Builder<'a> {
                 [slot] if !is_group(slot) => {
                     b.declare(
                         &slot_text(slot),
-                        Hint::default(),
+                        Ty::Dynamic,
                         item(ItemPart::Key),
                         items.span,
                     );
@@ -1728,15 +1572,14 @@ impl<'a> Builder<'a> {
 
     fn return_value(&mut self, value: Option<&Expr>, span: Span) {
         let (hint, problem) = match &self.place {
-            Place::File | Place::Value => (
-                Hint::default(),
-                Some("`return` outside a function or a lambda"),
-            ),
+            Place::File | Place::Value => {
+                (Ty::Dynamic, Some("`return` outside a function or a lambda"))
+            }
             Place::Test => {
                 let message = "`return` is not allowed in a test, it is not a function";
-                (Hint::default(), Some(message))
+                (Ty::Dynamic, Some(message))
             }
-            Place::Lambda(hint) => (hint.clone(), None),
+            Place::Lambda(hint) => (*hint, None),
             Place::Def(def) => {
                 let problem = match (&def.result, value) {
                     (None, Some(_)) => Some(
@@ -1756,7 +1599,7 @@ impl<'a> Builder<'a> {
         } else if self.leaves_check() {
             self.no_leaving_check("return", span);
         }
-        let result = self.optional(value, &hint, span);
+        let result = self.optional(value, hint, span);
         if let (Place::Def(def), Some(value)) = (&self.place, value) {
             self.expect_result(def, result, value.span);
         }
@@ -1783,7 +1626,7 @@ impl<'a> Builder<'a> {
             ExprKind::Const(name) => {
                 let hint = self.hint(ty);
                 let place = value.span;
-                let value = self.value_as(value, &hint);
+                let value = self.value_as(value, hint);
                 let in_file = matches!(self.place, Place::File);
                 if !in_file || self.f.nested > 0 || !self.outer.is_empty() {
                     let message = if matches!(self.place, Place::Test) {
@@ -1853,9 +1696,9 @@ impl<'a> Builder<'a> {
             ExprKind::Local(_) => match self.local(name) {
                 Some((level, LocalKind::Var { id, cell, hint })) => {
                     if ty.is_some() {
-                        *hint = written.clone();
+                        *hint = written;
                     }
-                    Some((level, *id, *cell, hint.clone()))
+                    Some((level, *id, *cell))
                 }
                 Some((_, LocalKind::Block { .. })) => {
                     let message = format!("block `{name}` cannot be replaced");
@@ -1867,12 +1710,12 @@ impl<'a> Builder<'a> {
             _ => None,
         };
         if op == Op::Assign {
-            let Some((level, var, cell, hint)) = known else {
+            let Some((level, var, cell)) = known else {
                 // The new name is visible only after the assignment.
                 let hint = written;
                 self.assigned.push(name.clone());
                 let place = value.span;
-                let value = self.value_as(value, &hint);
+                let value = self.value_as(value, hint);
                 self.assigned.pop();
                 let declared = ty.map(|ty| self.local_type(ty));
                 match declared {
@@ -1887,7 +1730,8 @@ impl<'a> Builder<'a> {
                 return value;
             };
             let place = value.span;
-            let value = self.value_as(value, &hint);
+            let hint = self.var_place(name, place);
+            let value = self.value_as(value, hint);
             if let Some(ty) = ty {
                 let ty = self.local_type(ty);
                 self.expect(ty, value, place);
@@ -1896,7 +1740,7 @@ impl<'a> Builder<'a> {
             return value;
         }
 
-        let Some((level, var, cell, hint)) = known else {
+        let Some((level, var, cell)) = known else {
             let message = self.file_var(name).unwrap_or_else(|| {
                 format!("there is no variable `{name}` yet, first write `{name} = ...`")
             });
@@ -1907,8 +1751,9 @@ impl<'a> Builder<'a> {
         let old = self.emit(old, target.span);
         if op == Op::CoalesceAssign {
             let key = (self.code(level).id, var);
+            let hint = self.var_place(name, value.span);
             return self.or_else(old, target.span, Some(key), |b| {
-                let value = b.value_as(value, &hint);
+                let value = b.value_as(value, hint);
                 b.write(level, var, cell, value, span);
                 value
             });
@@ -1937,7 +1782,8 @@ impl<'a> Builder<'a> {
         let target = self.place(array);
         let written = self.indexes(args);
         let literal = self.literal(value);
-        let args: Vec<VarId> = args.iter().map(|arg| self.value(arg)).collect();
+        let (key, item) = self.index_places(target, array);
+        let args: Vec<VarId> = args.iter().map(|arg| self.value_as(arg, key)).collect();
         let write = |b: &mut Self, new: VarId, literal: Literal| {
             let (mut args, mut written) = (args.clone(), written.clone());
             written.add(args.len(), literal);
@@ -1951,8 +1797,7 @@ impl<'a> Builder<'a> {
             new
         };
         if op == Op::Assign {
-            let hint = self.item_hint(array);
-            let new = self.value_as(value, &hint);
+            let new = self.value_as(value, item);
             return write(self, new, literal);
         }
         let read = InstrKind::Index {
@@ -1962,8 +1807,11 @@ impl<'a> Builder<'a> {
         };
         let old = self.emit(read, place);
         if op == Op::CoalesceAssign {
+            // In a dynamic file the value stays as it is.
+            let is_dynamic = self.cx.is_dynamic(span);
+            let item = if is_dynamic { Ty::Dynamic } else { item };
             return self.or_else(old, place, None, |b| {
-                let new = b.value(value);
+                let new = b.value_as(value, item);
                 write(b, new, literal)
             });
         }
@@ -1974,8 +1822,13 @@ impl<'a> Builder<'a> {
     /// The new value for `+=` and other compound assignments.
     fn combine(&mut self, op: Op, left: VarId, value: &Expr, span: Span) -> VarId {
         let literal = self.literal(value);
-        let right = self.value(value);
         let op = compound(op);
+        let hint = if op == BinaryOp::Push {
+            self.pushed_place(left, None, span)
+        } else {
+            Ty::Dynamic
+        };
+        let right = self.value_as(value, hint);
         let left = if op == BinaryOp::Push {
             // An own `<<` changes the struct. A copy that was read is fine: the result is written
             // back.
@@ -1996,28 +1849,28 @@ impl<'a> Builder<'a> {
     // Expressions
 
     fn value(&mut self, expr: &Expr) -> VarId {
-        self.value_as(expr, &Hint::default())
+        self.value_as(expr, Ty::Dynamic)
     }
 
     /// The value for a place with a written type: there an integer from the code becomes a float, a
     /// symbol becomes an `enum` variant, and for a lambda the number of parameters is checked.
-    fn value_as(&mut self, expr: &Expr, hint: &Hint) -> VarId {
+    fn value_as(&mut self, expr: &Expr, hint: Ty) -> VarId {
         let value = self.compute(expr, hint);
         self.f.places.insert(value, expr.span);
         self.note_source(expr, value);
         value
     }
 
-    fn compute(&mut self, expr: &Expr, hint: &Hint) -> VarId {
+    fn compute(&mut self, expr: &Expr, hint: Ty) -> VarId {
         let span = expr.span;
         let kind = match &expr.kind {
             ExprKind::Nil => InstrKind::Nil,
             ExprKind::Bool(value) => InstrKind::Bool(*value),
             ExprKind::Int(value) => self.int(*value, false, hint, span),
             ExprKind::Float(value) => InstrKind::Float(*value),
-            ExprKind::Symbol(name) => match hint.own_enum() {
-                Some(id) => self.symbol_variant(id, name, span),
-                None => InstrKind::Symbol(name.as_str().into()),
+            ExprKind::Symbol(name) => match self.cx.without_nil(hint) {
+                Ty::Enum(id) => self.symbol_variant(id, name, span),
+                _ => InstrKind::Symbol(name.as_str().into()),
             },
             ExprKind::Str(pieces) => self.string(pieces, span),
             // The copy is needed so that an assignment later in the same line does not change the
@@ -2111,37 +1964,10 @@ impl<'a> Builder<'a> {
                 InstrKind::Nil
             }
             ExprKind::SelfRef => return self.self_value(span),
-            ExprKind::Array(items) => {
-                let hint = hint.item();
-                if has_splat(items) {
-                    return self.joined(items, &hint, span);
-                }
-                let values = items.iter().map(|item| self.value_as(item, &hint));
-                let values: Vec<VarId> = values.collect();
-                return self.array(items, values, &hint, span);
-            }
-            ExprKind::Hash(pairs) => {
-                let (key_hint, value_hint) = hint.entry();
-                let pairs = pairs.iter().map(|(key, value)| {
-                    let key = self.value_as(key, &key_hint);
-                    (key, self.value_as(value, &value_hint))
-                });
-                InstrKind::NewHash(pairs.collect())
-            }
-            ExprKind::Set(items) => {
-                let hint = hint.set_item();
-                if has_splat(items) {
-                    let array = self.joined(items, &hint, span);
-                    return self.emit(InstrKind::SetFrom(array), span);
-                }
-                let items = items.iter().map(|item| self.value_as(item, &hint));
-                InstrKind::NewSet(items.collect())
-            }
-            ExprKind::Tuple(parts) => {
-                let parts = parts.iter().enumerate();
-                let parts = parts.map(|(i, part)| self.value_as(part, &hint.part(i)));
-                InstrKind::Tuple(parts.collect())
-            }
+            ExprKind::Array(items) => return self.new_array(items, hint, span),
+            ExprKind::Hash(pairs) => return self.new_hash(pairs, hint, span),
+            ExprKind::Set(items) => return self.new_set(items, hint, span),
+            ExprKind::Tuple(parts) => return self.new_tuple(parts, hint, span),
             ExprKind::Index { target, args } => self.index(target, args),
             ExprKind::Range {
                 start,
@@ -2156,12 +1982,18 @@ impl<'a> Builder<'a> {
                 self.may_raise();
                 return self.tried(|b| b.value_as(value, hint));
             }
-            ExprKind::Splat(value) => InstrKind::Splat(self.value(value)),
+            ExprKind::Splat(value) => {
+                let value = self.value(value);
+                let array = self.emit(InstrKind::Splat(value), span);
+                self.f.stars.insert(array, self.f.vars[value].ty);
+                return array;
+            }
             ExprKind::Lambda(lambda) => {
-                if let Some(ty) = hint.lambda() {
+                let ty = self.cx.types.borrow().lambda(hint);
+                if let Some(ty) = &ty {
                     self.check_lambda_params(lambda, ty, span);
                 }
-                self.lambda(lambda, hint.lambda().map(Rc::as_ref), span)
+                self.lambda(lambda, ty.as_deref(), span)
             }
             ExprKind::Rescue { value, fallback } => {
                 return self.rescue_in_line(value, fallback, hint, span);
@@ -2201,9 +2033,13 @@ impl<'a> Builder<'a> {
     }
 
     fn index(&mut self, target: &Expr, args: &[Expr]) -> InstrKind {
+        let place = self.place(target);
+        let (key, _) = self.index_places(place, target);
+        // A read compares the key with `==`, so a number stays as it is.
+        let key = self.compared_place(key);
         InstrKind::Index {
-            target: self.place(target),
-            args: args.iter().map(|arg| self.value(arg)).collect(),
+            target: place,
+            args: args.iter().map(|arg| self.value_as(arg, key)).collect(),
             written: self.indexes(args),
         }
     }
@@ -2289,13 +2125,13 @@ impl<'a> Builder<'a> {
         InstrKind::Nil
     }
 
-    fn int(&mut self, value: u64, negative: bool, hint: &Hint, span: Span) -> InstrKind {
+    fn int(&mut self, value: u64, negative: bool, hint: Ty, span: Span) -> InstrKind {
         let wide = i128::from(value);
         let Ok(value) = i64::try_from(if negative { -wide } else { wide }) else {
             self.cx.error(span, "the number does not fit in `Int`");
             return InstrKind::Nil;
         };
-        if matches!(hint, Hint::Float) {
+        if self.cx.without_nil(hint) == Ty::Float {
             InstrKind::Float(value as f64)
         } else {
             InstrKind::Int(value)
@@ -2355,12 +2191,19 @@ impl<'a> Builder<'a> {
         };
         let literal = self.literal(right);
         let (left, hint) = if op == BinaryOp::Push {
-            let hint = self.item_hint(left);
-            (self.place(left), hint)
+            let place = self.place(left);
+            (place, self.pushed_place(place, Some(left), span))
         } else {
-            (self.value(left), Hint::None)
+            let value = self.value(left);
+            let ty = self.cx.without_nil(self.f.vars[value].ty);
+            let is_equal = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
+            if is_equal && ty.is_collection() && !self.cx.is_dynamic(span) {
+                (value, self.compared_place(ty))
+            } else {
+                (value, Ty::Dynamic)
+            }
         };
-        let right = self.value_as(right, &hint);
+        let right = self.value_as(right, hint);
         let binary = InstrKind::Binary {
             op,
             left,
@@ -2370,9 +2213,9 @@ impl<'a> Builder<'a> {
         self.emit(binary, span)
     }
 
-    /// The hint for a value put into this array. Only for integers in the code, and only if
+    /// The place for a value put into this array in a dynamic file. Only for integers in the code, and only if
     /// `Array(Float)` is written for the variable: `prices << 1 << 2`, `prices[0] = 3`.
-    fn item_hint(&mut self, mut array: &Expr) -> Hint {
+    fn item_hint(&mut self, mut array: &Expr) -> Ty {
         while let ExprKind::Binary {
             op: Op::Shl, left, ..
         } = &array.kind
@@ -2380,14 +2223,17 @@ impl<'a> Builder<'a> {
             array = left;
         }
         let ExprKind::Local(name) = &array.kind else {
-            return Hint::None;
+            return Ty::Dynamic;
         };
-        match self.local(name) {
-            Some((_, LocalKind::Var { hint, .. })) => match hint.item() {
-                Hint::Float => Hint::Float,
-                _ => Hint::None,
-            },
-            _ => Hint::None,
+        let Some((_, LocalKind::Var { hint, .. })) = self.local(name) else {
+            return Ty::Dynamic;
+        };
+        let hint = *hint;
+        let item = self.item_place(hint);
+        if self.cx.without_nil(item) == Ty::Float {
+            Ty::Float
+        } else {
+            Ty::Dynamic
         }
     }
 
@@ -2469,24 +2315,33 @@ impl<'a> Builder<'a> {
                 let mut order = Order::new(&signature.params);
                 let hint = |(index, known)| signature.params.get(index).filter(|_| known);
                 let hints = args.iter().map(|arg| hint(order.next(arg)));
-                let hints = hints.map(|param| param.map(|param| param.hint.clone()));
+                let hints = hints.map(|param| param.map(|param| param.ty));
                 self.hinted(args, hints)
             }
             (None, Some(class)) if name == "with" => {
-                let label = |arg: &Arg| Some(class.written_to(&arg.name.as_ref()?.name)?.0);
+                let label = |arg: &Arg| class.written_to(&arg.name.as_ref()?.name);
                 self.hinted(args, args.iter().map(label))
             }
-            _ => args.iter().map(|arg| self.value(&arg.value)).collect(),
+            _ => {
+                let place = self.wanted_place(receiver, name, span);
+                let args = args.iter();
+                args.map(|arg| self.value_as(&arg.value, place)).collect()
+            }
         };
         let block_type = signature.and_then(|signature| signature.block.clone()?);
         let block = match (block_type, block) {
             (Some(ty), Some(block)) => {
                 self.check_block_params(name, ty.params.len(), block);
-                self.block_arg(name, block, None, Some(&ty.result))
+                self.block_arg(name, block, None, Some(ty.result))
             }
             (_, block) => self.method_block(name, block),
         };
-        let call = self.method_call(receiver, name, bang, values, args, block);
+        let is_sum = name == "sum" && !bang && args.is_empty() && block.is_none();
+        let call = if is_sum && self.has_floats(receiver, span) {
+            InstrKind::Sum(receiver)
+        } else {
+            self.method_call(receiver, name, bang, values, args, block)
+        };
         self.guarded(bang, span, |b| {
             let value = b.emit(call, span);
             if bang {
@@ -2496,10 +2351,16 @@ impl<'a> Builder<'a> {
         })
     }
 
+    /// Whether this is `Array(Float)` in a file with checked types.
+    fn has_floats(&self, items: VarId, span: Span) -> bool {
+        let is_array = matches!(self.f.vars[items].ty, Ty::Array(_));
+        is_array && !self.cx.is_dynamic(span) && self.item_place(self.f.vars[items].ty) == Ty::Float
+    }
+
     /// Values of arguments with what is known about them.
-    fn hinted(&mut self, args: &[Arg], hints: impl Iterator<Item = Option<Hint>>) -> Vec<VarId> {
+    fn hinted(&mut self, args: &[Arg], hints: impl Iterator<Item = Option<Ty>>) -> Vec<VarId> {
         let args = args.iter().zip(hints);
-        args.map(|(arg, hint)| self.value_as(&arg.value, &hint.unwrap_or_default()))
+        args.map(|(arg, hint)| self.value_as(&arg.value, hint.unwrap_or_default()))
             .collect()
     }
 
@@ -2779,7 +2640,10 @@ impl<'a> Builder<'a> {
                     }
                     return self.call_block(name, level, ty, args, block, span);
                 }
-                Some((_, LocalKind::Var { hint, .. })) => ty = hint.lambda().cloned(),
+                Some((_, LocalKind::Var { hint, .. })) => {
+                    let hint = *hint;
+                    ty = self.cx.types.borrow().lambda(hint);
+                }
                 None => {}
             }
         }
@@ -2787,7 +2651,7 @@ impl<'a> Builder<'a> {
             && let Some(field) = self.own_field(name)
         {
             owner = name;
-            ty = field.hint.lambda().cloned();
+            ty = self.cx.types.borrow().lambda(field.hint);
         }
         if bang && ty.is_some() {
             let dot = if safe { "?." } else { "." };
@@ -2832,7 +2696,7 @@ impl<'a> Builder<'a> {
                 self.cx.error(arg.value.span, message);
             }
             let hint = ty.and_then(|ty| ty.params.get(i));
-            values.push(self.value_as(&arg.value, hint.unwrap_or(&Hint::default())));
+            values.push(self.value_as(&arg.value, hint.copied().unwrap_or_default()));
         }
         if let Some(ty) = ty
             && ty.params.len() != args.len()
@@ -2847,7 +2711,7 @@ impl<'a> Builder<'a> {
     /// A call of a block or a lambda. If the result in the type is `nil`, there will be no other.
     fn emit_call(&mut self, call: InstrKind, ty: Option<&FunctionType>, span: Span) -> VarId {
         let result = self.emit(call, span);
-        if ty.is_some_and(|ty| ty.nil) {
+        if ty.is_some_and(|ty| ty.result == Ty::Nil) {
             return self.emit(InstrKind::Nil, span);
         }
         result
@@ -2897,15 +2761,15 @@ impl<'a> Builder<'a> {
         name: &str,
         block: &BlockArg,
         need: Option<usize>,
-        result: Option<&Hint>,
+        result: Option<Ty>,
     ) -> Option<BlockSource> {
         let (value, span) = match block {
             BlockArg::Code(block) => {
-                let result = result.cloned().unwrap_or_default();
+                let result = result.unwrap_or_default();
                 return Some(BlockSource::Code(self.code_block(block, result)));
             }
             BlockArg::Method(method) => {
-                let result = result.cloned().unwrap_or_default();
+                let result = result.unwrap_or_default();
                 return Some(BlockSource::Code(self.method_name(method, result)));
             }
             BlockArg::Value { value, span } => (value, *span),
@@ -2921,7 +2785,7 @@ impl<'a> Builder<'a> {
                     return None;
                 }
                 Some((level, LocalKind::Block { ty, .. })) => {
-                    let discard = ty.as_ref().is_some_and(|ty| ty.nil);
+                    let discard = ty.as_ref().is_some_and(|ty| ty.result == Ty::Nil);
                     let given = ty.as_ref().map(|ty| ty.params.len());
                     if let (Some(need), Some(given)) = (need, given)
                         && need != given
@@ -2935,7 +2799,8 @@ impl<'a> Builder<'a> {
                     return Some(BlockSource::Own { level, discard });
                 }
                 Some((_, LocalKind::Var { hint, .. })) => {
-                    discard = hint.lambda().is_some_and(|ty| ty.nil);
+                    let hint = *hint;
+                    discard = self.gives_nothing(hint);
                 }
                 None => {}
             }
@@ -2943,14 +2808,13 @@ impl<'a> Builder<'a> {
         if let ExprKind::Name(name) = &value.kind
             && let Some(field) = self.own_field(name)
         {
-            discard = field.hint.lambda().is_some_and(|ty| ty.nil);
+            discard = self.gives_nothing(field.hint);
         }
         let value = if let ExprKind::Lambda(lambda) = &value.kind {
             // `passed_block` checks the number of parameters, only the result is needed here.
             let ty = result.map(|result| FunctionType {
                 params: Vec::new(),
-                result: result.clone(),
-                nil: false,
+                result,
             });
             let lambda = self.lambda(lambda, ty.as_ref(), value.span);
             self.emit(lambda, value.span)
@@ -2958,6 +2822,12 @@ impl<'a> Builder<'a> {
             self.value(value)
         };
         Some(BlockSource::Value { value, discard })
+    }
+
+    /// Whether a call of the lambda with this type always gives `nil`.
+    fn gives_nothing(&self, ty: Ty) -> bool {
+        let ty = self.cx.types.borrow().lambda(ty);
+        ty.is_some_and(|ty| ty.result == Ty::Nil)
     }
 
     /// A lambda written where its type is known: the number of parameters must match.
@@ -2996,7 +2866,7 @@ impl<'a> Builder<'a> {
             };
             let kind = match kind {
                 LocalKind::Var { id, hint, .. } => {
-                    let (id, hint) = (*id, hint.clone());
+                    let (id, hint) = (*id, *hint);
                     // A lambda outlives the method, and the struct may disappear or change.
                     cells.push(if name == SELF && self.in_struct() {
                         let object = self.object(span);
@@ -3024,8 +2894,8 @@ impl<'a> Builder<'a> {
             code.locals.push(Local { name, kind });
         }
 
-        let result = ty.map(|ty| ty.result.clone()).unwrap_or_default();
-        let place = std::mem::replace(&mut self.place, Place::Lambda(result.clone()));
+        let result = ty.map(|ty| ty.result).unwrap_or_default();
+        let place = std::mem::replace(&mut self.place, Place::Lambda(result));
         let outer = std::mem::take(&mut self.outer);
         let around = std::mem::replace(&mut self.f, code);
         self.see_outside(&outside);
@@ -3036,15 +2906,18 @@ impl<'a> Builder<'a> {
         }
         let typed = self.typed(params.iter());
         let wanted = typed.iter().enumerate();
-        let wanted = wanted.filter_map(|(i, (_, hint, _))| Some((i, hint.wanted()?)));
+        let types = self.cx.types.borrow();
+        let wanted = wanted.filter_map(|(i, (_, hint, _))| Some((i, types.wanted(*hint)?)));
         let wanted = wanted.collect();
+        drop(types);
         self.params(typed.into_iter());
         for ty in params.iter().filter_map(|param| param.ty.as_ref()) {
             self.cx.check_type(self.scope, ty);
         }
-        let value = self.tail(&lambda.body, &result, span);
+        let value = self.tail(&lambda.body, result, span);
         self.give_away(value, span);
         self.end(End::Return(value));
+        self.settle_empty();
         self.settle_mixed();
         let code = std::mem::replace(&mut self.f, around);
         self.outer = outer;
@@ -3066,7 +2939,7 @@ impl<'a> Builder<'a> {
 
     /// `&:name` is the block `{ |x| x.name }`. The parameter is called `&:name`: a program cannot
     /// have such a variable.
-    fn method_name(&mut self, method: &MethodName, result: Hint) -> FuncId {
+    fn method_name(&mut self, method: &MethodName, result: Ty) -> FuncId {
         let MethodName { name, span } = method;
         let span = *span;
         let param = format!("&:{name}");
@@ -3093,13 +2966,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The body of a language block is a separate IR function.
-    fn code_block(&mut self, block: &CodeBlock, result: Hint) -> FuncId {
+    fn code_block(&mut self, block: &CodeBlock, result: Ty) -> FuncId {
         // The place is taken at once: there may be other blocks inside.
         let index = self.cx.blocks.len();
         self.cx.blocks.push(None);
         let names = self.f.in_lambdas.clone();
         let mut code = Code::new(self.cx.first_block + index, names);
-        code.result = result.clone();
+        code.result = result;
         let around = self.enter_repeated(place_of(&block.body));
         let known = self.flow_now();
         self.outer.push(std::mem::replace(&mut self.f, code));
@@ -3109,15 +2982,16 @@ impl<'a> Builder<'a> {
         // such names.
         let names: Vec<String> = block.params.iter().map(slot_text).collect();
         let params = names.iter().map(String::as_str);
-        self.params(params.map(|name| (name, Hint::default(), block.span)));
+        self.params(params.map(|name| (name, Ty::Dynamic, block.span)));
         for (param, slot) in block.params.iter().enumerate() {
             if is_group(slot) {
                 self.declare_parts(slot, param);
             }
         }
-        let value = self.tail(&block.body, &result, block.span);
+        let value = self.tail(&block.body, result, block.span);
         self.give_away(value, block.span);
         self.end(End::Return(value));
+        self.settle_empty();
         self.settle_mixed();
 
         let outer = self
@@ -3175,7 +3049,7 @@ impl<'a> Builder<'a> {
                 func: signature.id,
                 name: name.into(),
                 object,
-                params: signature.describe_params(),
+                params: signature.describe_params(&self.cx.types.borrow()),
             };
             let block = self.passed_block(name, signature, block, span);
             let call = self.spread(call, given.written, args, block);
@@ -3187,7 +3061,7 @@ impl<'a> Builder<'a> {
             let value = match (value, param.default) {
                 _ if param.rest => {
                     let items = rest.take().unwrap_or_default();
-                    self.rest_array(items, span)
+                    self.rest_array(items, param.ty, span)
                 }
                 (Some(value), _) => value,
                 (None, Some(default)) => {
@@ -3233,9 +3107,9 @@ impl<'a> Builder<'a> {
             }
             let to_rest = rest == Some(index);
             let hint = params.get(index).filter(|_| known);
-            let hint = hint.map(|param| param.hint.clone());
-            let value = self.value_as(&arg.value, &hint.unwrap_or_default());
-            if let Some(param) = params.get(index).filter(|param| known && !param.rest) {
+            let hint = hint.map(|param| param.ty);
+            let value = self.value_as(&arg.value, hint.unwrap_or_default());
+            if let Some(param) = params.get(index).filter(|_| known) {
                 self.expect(param.ty, value, arg.value.span);
             }
             given.written.push(value);
@@ -3324,7 +3198,7 @@ impl<'a> Builder<'a> {
             self.check_lambda_params(lambda, ty, value.span);
         }
         let need = ty.map(|ty| ty.params.len());
-        let source = self.block_arg(name, block, need, ty.map(|ty| &ty.result));
+        let source = self.block_arg(name, block, need, ty.map(|ty| ty.result));
         if signature.block.is_none() {
             self.no_block(name, block);
         }

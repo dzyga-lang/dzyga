@@ -258,7 +258,7 @@ impl Code<'_, '_> {
         let Ty::Array(id) = self.ty(array) else {
             unreachable!("only arrays get here");
         };
-        self.module.program.arrays.item(id)
+        self.module.program.types.item(id)
     }
 
     /// A pointer to the header of this array.

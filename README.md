@@ -48,7 +48,7 @@ puts "a" + "b"     # `+` does not work with strings, write `"#{a}#{b}"`
 
 `dzyga check file.dzg` only looks for errors and runs nothing. Without a file it checks the whole project with its tests. If there are no errors, it lists every call with `!` outside tests: these are the places where the program can stop because of `nil`.
 
-For now types are known for numbers, `Bool`, strings, symbols, ranges, structs, classes, `enum`, errors, arrays, constants, values that can be `nil` and calls of functions and methods. A typo in a name, a wrong argument and a write to a closed field are errors too, even if this line never runs:
+For now types are known for numbers, `Bool`, strings, symbols, ranges, structs, classes, `enum`, errors, arrays, `Hash`, `Set`, tuples, constants, values that can be `nil` and calls of functions and methods. A typo in a name, a wrong argument and a write to a closed field are errors too, even if this line never runs:
 
 ```
 a.dzg:5:6: `User` has no method `nmae`, maybe you meant `name`
@@ -78,7 +78,24 @@ puts user.name    # error
      ^^^^
 ```
 
-`Hash`, `Set`, tuples, blocks and the lists of errors in `raises` are not checked yet: a mistake there is still a `panic` while the program runs.
+All elements of a collection have one type, and it is written in brackets: `Array(Int)`, `Set(String)`, `Hash(String, Int)`. A tuple has a type for each part: `(String, Int)`. An empty collection needs a written type, and reading from a `Hash` can give `nil`:
+
+```ruby
+ages : Hash(String, Int) = {}
+ages["Anya"] = 30
+name, age = ("Boris", 25)
+ages[name] = age
+puts ages["Anya"] + 1    # error
+puts (ages["Anya"] ?? 0) + 1
+```
+
+```
+a.dzg:5:6: this is `Int?`, it can be `nil`, `+` does not work with `nil`. Write a value for `nil` after `??` or put it into a variable first and check it with `if`
+puts ages["Anya"] + 1    # error
+     ^^^^^^^^^^^^
+```
+
+Blocks and the lists of errors in `raises` are not checked yet: a mistake there is still a `panic` while the program runs.
 
 A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types:
 

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const POINT: &str = "struct Point
   x : Int
@@ -246,7 +246,7 @@ fn elements() {
             "1\n",
         ),
         (
-            "q = items.first\nq.x = 7\nr = items.last\nr.x = 7\nputs items[0].x, items[1].x",
+            "q = items.first ?? p\nq.x = 7\nr = items.last ?? p\nr.x = 7\nputs items[0].x, items[1].x",
             "1\n2\n",
         ),
         (
@@ -258,15 +258,14 @@ fn elements() {
 puts same[0].x\nsame[0].x = 7\nputs items[0].x",
             "1\n1\n",
         ),
-        (
-            "one = [p]\nsorted = one.sort\nsorted[0].x = 7\nputs one[0].x",
-            "1\n",
-        ),
         ("items[0].move(3)\nputs items[0].x", "4\n"),
         ("deep = [items]\ndeep[0][1].x = 8\nputs items[1].x", "8\n"),
     ] {
         check_point(&format!("{items}{code}"), expected);
     }
+    // One element has nothing to be compared with.
+    let sorted = "one = [p]\nsorted = one.sort\nsorted[0].x = 7\nputs one[0].x";
+    check_dynamic(&format!("{POINT}{sorted}"), "1\n");
 }
 
 #[test]
@@ -693,8 +692,8 @@ fn write_goes_to_the_new_struct() {
         "7\n1\n1\n",
     );
     let hash = "lines = {1 => line}\nlines[1].from.x = lines[1].reset\n";
-    check_line(
-        &format!("{hash}puts lines[1].from.x, line.from.x"),
+    check_dynamic(
+        &format!("{LINE}{hash}puts lines[1].from.x, line.from.x"),
         "7\n1\n",
     );
     let lambda = "reset = ->() { line.reset }\nline.from.x = reset.call\nputs line.from.x";
@@ -774,21 +773,22 @@ fn write_goes_to_the_replaced_variable() {
 
 #[test]
 fn write_goes_to_the_replaced_element() {
-    for start in [
-        "items = [Point.new(x: 1)]",
-        "items = {0 => Point.new(x: 1)}",
-    ] {
-        let code = format!(
-            "{start}\nold = items[0]\nf = ->() do\n  items[0] = Point.new(x: 0)\n  7\nend\n"
-        );
-        check_line(
-            &format!("{code}items[0].x = f.call\nputs items[0].x, old.x"),
-            "7\n1\n",
-        );
-        check_line(
-            &format!("{code}items[0].move(f.call)\nputs items[0].x, old.x"),
-            "7\n1\n",
-        );
+    let replace = |start: &str| {
+        format!(
+            "{LINE}{start}\nold = items[0]\nf = ->() do\n  items[0] = Point.new(x: 0)\n  7\nend\n"
+        )
+    };
+    let array = replace("items = [Point.new(x: 1)]");
+    for write in ["items[0].x = f.call", "items[0].move(f.call)"] {
+        check(&format!("{array}{write}\nputs items[0].x, old.x"), "7\n1\n");
+    }
+    let hash = replace("items = {0 => Point.new(x: 1)}");
+    check(
+        &format!("{hash}items[0]?.move(f.call)\nputs items[0]?.x, old?.x"),
+        "7\n1\n",
+    );
+    for write in ["items[0].x = f.call", "items[0].move(f.call)"] {
+        check_dynamic(&format!("{hash}{write}\nputs items[0].x, old.x"), "7\n1\n");
     }
 }
 

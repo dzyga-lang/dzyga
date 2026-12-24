@@ -142,6 +142,7 @@ impl Program {
                 }
                 InstrKind::NewSet(items) => write!(f, "Set[{}]", list(function, items)),
                 InstrKind::Join(arrays) => write!(f, "join {}", list(function, arrays)),
+                InstrKind::Sum(items) => write!(f, "sum of {}", var(items)),
                 InstrKind::SetFrom(array) => write!(f, "set from {}", var(array)),
                 InstrKind::Tuple(parts) => write!(f, "({})", list(function, parts)),
                 InstrKind::CheckTuple { value, count, .. } => {

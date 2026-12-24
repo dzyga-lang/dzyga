@@ -8,8 +8,7 @@ use dzyga_syntax::{Error, Sources, Span, Tree};
 
 use super::classes::no_text;
 use super::{
-    Builder, Context, Hint, Item, LocalKind, Owner, Place, bodies, is_declaration, lower_in,
-    lower_items,
+    Builder, Context, Item, LocalKind, Owner, Place, bodies, is_declaration, lower_in, lower_items,
 };
 use crate::{ConstId, End, FuncId, InstrKind, Program, Ty};
 
@@ -26,7 +25,7 @@ pub struct Console {
 #[derive(Clone)]
 struct ConsoleVar {
     name: String,
-    hint: Hint,
+    hint: Ty,
     ty: Ty,
     /// Whether some lambda changes it.
     loose: bool,
@@ -106,7 +105,7 @@ impl Console {
         let new = tree.locals[known..].iter();
         let new = new.map(|name| ConsoleVar {
             name: name.clone(),
-            hint: Hint::default(),
+            hint: Ty::Dynamic,
             ty: Ty::Never,
             loose: false,
         });
@@ -124,10 +123,8 @@ impl Console {
             program.enums.len(),
             program.constants.len(),
         );
-        let classes = cx.classes[program.classes.len()..].iter();
-        program
-            .classes
-            .extend(classes.map(|class| class.describe()));
+        let classes: Vec<_> = cx.describe_classes(program.classes.len()).collect();
+        program.classes.extend(classes);
         let enums = cx.enums[program.enums.len()..].iter();
         program.enums.extend(enums.map(|info| info.about.clone()));
         let constants = &cx.constants[program.constants.len()..];
@@ -144,6 +141,7 @@ impl Console {
             let func = Err(errors);
             return Added { func, warnings };
         }
+        program.types = cx.types.borrow().clone();
         self.cx = cx;
         self.vars = vars;
         self.own_check = own_check;
@@ -177,7 +175,7 @@ impl Context {
             classes: self.classes.clone(),
             enums: self.enums.clone(),
             constants: self.constants.clone(),
-            arrays: self.arrays.clone(),
+            types: self.types.clone(),
             results: self.results.clone(),
             dynamic: self.dynamic.clone(),
             in_console: true,
@@ -230,7 +228,7 @@ impl Builder<'_> {
                 input.changes.loose.insert((id, cell));
             }
             if i < known {
-                input.f.see_cell(name, cell, hint.clone());
+                input.f.see_cell(name, cell, *hint);
             } else {
                 input.f.given.insert(name.clone(), cell);
             }
@@ -250,7 +248,7 @@ impl Builder<'_> {
         input.end(End::Return(result));
         for (i, var) in vars.iter_mut().enumerate() {
             if let Some((_, LocalKind::Var { hint, .. })) = input.local(&var.name) {
-                var.hint = hint.clone();
+                var.hint = *hint;
             }
             // The cells are the first variables.
             var.ty = input.f.vars[i].ty;

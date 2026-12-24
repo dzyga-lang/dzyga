@@ -1,7 +1,7 @@
 //! Scenarios of the `values` spec.
 
 mod common;
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 /// The value of each expression as `puts` prints it.
 #[track_caller]
@@ -325,7 +325,7 @@ fn integer_in_array_where_float_is_written() {
         "[1.0, 2.5]\n",
     );
     check(
-        "def first(items : Array(Float)) : Float\n  items.first\nend\nputs first([1, 2])",
+        "def first(items : Array(Float)) : Float\n  items[0]\nend\nputs first([1, 2])",
         "1.0\n",
     );
     check(
@@ -350,28 +350,47 @@ fn integer_put_into_an_array() {
         "prices << 3 << 4\nprices[0] = 5\nputs prices",
         "[5.0, 4.0]\n",
     );
-    // A computed value stays as it is until types are checked in `run`.
-    run("prices << 1 + 2\nputs prices", "[3]\n");
-    run("n = 3\nprices << n\nputs prices", "[3]\n");
+    // A computed value stays as it is, and only a dynamic file can put it there.
+    for code in [
+        "prices << 1 + 2\nputs prices",
+        "n = 3\nprices << n\nputs prices",
+    ] {
+        check_dynamic(&format!("{PRICES}{code}"), "[3]\n");
+    }
     run("f = ->() { prices << 3 }\nf.call()\nputs prices", "[3.0]\n");
     check(
         "def add(prices : Array(Float))\n  prices << 3\n  prices[0] = 4\nend\n\
          prices = [1.5]\nadd(prices)\nputs prices",
         "[4.0, 3.0]\n",
     );
-    check(
-        "prices : Array(Float) = [1.5]\nprices <<= 3\nputs prices",
-        "[1.5, 3]\n",
-    );
-    // Through a dot and an index the type is not looked at yet.
+    // A dynamic file looks only at the type written for the variable.
     let car = "class Car\n  prices : Array(Float) = []\nend\ncar = Car.new\n";
-    check(&format!("{car}car.prices << 3\nputs car.prices"), "[3]\n");
-    check(
-        "rows : Array(Array(Float)) = [[]]\nrows[0] << 3\nputs rows",
-        "[[3]]\n",
-    );
-    // Without the type and with another type nothing changes.
-    check("items = [1.5]\nitems << 3\nputs items", "[1.5, 3]\n");
+    for (code, ordinary, dynamic) in [
+        (
+            "prices : Array(Float) = [1.5]\nprices <<= 3\nputs prices",
+            "[1.5, 3.0]\n",
+            "[1.5, 3]\n",
+        ),
+        (
+            &format!("{car}car.prices << 3\ncar.prices[0] = 4\nputs car.prices"),
+            "[4.0]\n",
+            "[4]\n",
+        ),
+        (
+            "rows : Array(Array(Float)) = [[]]\nrows[0] << 3\nputs rows",
+            "[[3.0]]\n",
+            "[[3]]\n",
+        ),
+        (
+            "items = [1.5]\nitems << 3\nputs items",
+            "[1.5, 3.0]\n",
+            "[1.5, 3]\n",
+        ),
+    ] {
+        check(code, ordinary);
+        check_dynamic(code, dynamic);
+    }
+    // With another type nothing changes.
     check(
         "items : Array(Int) = [1]\nitems << 3\nputs items",
         "[1, 3]\n",
@@ -459,12 +478,13 @@ A(rates: {failed => 4.0})
 }
 
 #[test]
-fn write_to_a_collection_keeps_the_number() {
-    check(
-        "prices : Hash(String, Float) = {}\nprices[\"a\"] = 2\nputs prices",
-        "{\"a\" => 2}\n",
-    );
-    check("s : Set(Float) = Set[]\ns << 3\nputs s", "Set[3]\n");
+fn write_to_a_collection() {
+    let prices = "prices : Hash(String, Float) = {}\nprices[\"a\"] = 2\nputs prices";
+    check(prices, "{\"a\" => 2.0}\n");
+    check_dynamic(prices, "{\"a\" => 2}\n");
+    let set = "s : Set(Float) = Set[]\ns << 3\nputs s";
+    check(set, "Set[3.0]\n");
+    check_dynamic(set, "Set[3]\n");
 }
 
 #[test]
@@ -474,13 +494,16 @@ fn text_of_arrays() {
         ("[]", "[]"),
         ("[[1], [2]]", "[[1], [2]]"),
         (r#"["a, b", "c"]"#, r#"["a, b", "c"]"#),
-        ("[:ok, nil, true, 1.0]", "[:ok, nil, true, 1.0]"),
+        ("[:ok, nil]", "[:ok, nil]"),
+        ("[nil, true]", "[nil, true]"),
+        ("[1.0, nil]", "[1.0, nil]"),
         (r#"["\"\n"]"#, r#"["\"\n"]"#),
         (r#"["\t\\"]"#, r#"["\t\\"]"#),
         (r##"["\#{x} #1"]"##, r##"["\#{x} #1"]"##),
         (r##""#{["a"]}""##, r#"["a"]"#),
         (r#"["a"].to_s"#, r#"["a"]"#),
     ]);
+    check_dynamic("puts [:ok, nil, true, 1.0]", "[:ok, nil, true, 1.0]\n");
 }
 
 #[test]

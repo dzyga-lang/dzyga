@@ -466,7 +466,7 @@ fn results_of_the_wrong_type() {
 #[test]
 fn numbers_through_a_dot() {
     let class = "class Calc\n  def half(x : Float) : Float\n    x / 2\n  end\n  \
-                 def first(items : Array(Float)) : Float\n    items.first\n  end\n  \
+                 def first(items : Array(Float)) : Float\n    items.first!\n  end\n  \
                  def run(&block : Int -> Float) : Float\n    try block.call(0)\n  end\nend\n\
                  calc = Calc.new\n";
     for (i, (code, ordinary, dynamic)) in [

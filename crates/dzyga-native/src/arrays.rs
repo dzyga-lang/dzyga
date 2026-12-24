@@ -14,7 +14,7 @@ use dzyga_ir::{
 };
 use dzyga_syntax::{Error, Span};
 
-use crate::check::unsupported;
+use crate::check::{is_item, unsupported};
 use crate::structs;
 
 /// A block and an instruction in it.
@@ -280,6 +280,15 @@ impl<'a> Arrays<'a> {
             errors.push(error);
             return;
         }
+        if let (true, Ty::Array(id)) = (items.is_empty(), self.ty(instr.target)) {
+            let item = self.program.types.item(id);
+            if !is_item(item) {
+                let program = self.program;
+                let ty = type_name(&program.classes, &program.enums, &program.types, item);
+                let what = format!("elements of type `{ty}` in an array");
+                errors.push(unsupported(instr.span, &what));
+            }
+        }
     }
 
     /// An array that is written to a variable must be a new one.
@@ -415,7 +424,7 @@ impl<'a> Arrays<'a> {
         let owner = owners.iter().find(|owner| self.name(**owner) == name);
         let ty = owner.map_or(Ty::EMPTY, |owner| self.ty(*owner));
         let program = self.program;
-        let ty = type_name(&program.classes, &program.enums, &program.arrays, ty);
+        let ty = type_name(&program.classes, &program.enums, &program.types, ty);
         errors.push(Error {
             span: instr.span,
             message: format!(

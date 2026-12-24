@@ -188,8 +188,9 @@ def group(requests : Array(Request), &key : Request -> String) : Hash(String, Ar
   groups : Hash(String, Array(Request)) = {}
   for request in requests
     name = try key.call(request)
-    groups[name] ??= []
-    groups[name] << request
+    items = groups[name] ?? []
+    items << request
+    groups[name] = items
   end
   groups
 end
@@ -236,7 +237,7 @@ summaries : Hash(String, Summary) = {}
 for request in requests
   name = "#{request.method} #{route(request.path)}"
   summaries[name] ??= Summary.new(count: 0, total: 0, slowest: 0)
-  summaries[name].add(request.duration)
+  summaries[name]?.add(request.duration)
 end
 rows = summaries.keys.sort.map do |name|
   summary = summaries[name] ?? panic("the key is from the same Hash")

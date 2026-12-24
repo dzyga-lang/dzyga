@@ -7,6 +7,8 @@ mod equal;
 mod hash;
 mod input;
 mod keys;
+#[cfg(debug_assertions)]
+mod kinds;
 mod lazy;
 mod ops;
 mod output;

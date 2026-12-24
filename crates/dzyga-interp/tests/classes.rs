@@ -1,6 +1,6 @@
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const COUNTER: &str = "class Counter
   name : String = \"\"
@@ -141,7 +141,7 @@ fn break_in_a_block_of_a_method() {
         "7\n",
     );
     // Default values are computed before the method body, and the block is the same.
-    check(
+    check_dynamic(
         &format!("{LIST}x = list.walk {{ |n| break n if n == 3 }}\nputs x"),
         "3\n",
     );
@@ -346,7 +346,7 @@ Spy.new.look(user)"
 fn object_is_not_copied() {
     check(
         &counter(
-            "clicks = Counter.new\nsame = clicks\nsame.increment\n[clicks].first.increment\nputs clicks.count",
+            "clicks = Counter.new\nsame = clicks\nsame.increment\n[clicks].first?.increment\nputs clicks.count",
         ),
         "2\n",
     );
@@ -419,7 +419,7 @@ IDS = Set[(1, \"a\"), (2, \"b\")]\nputs IDS",
         "30\nSet[(1, \"a\"), (2, \"b\")]\n",
     );
     // `Hash` inside itself does not hang the check.
-    check("a = {1 => 1}\na[2] = a\nA = a\nputs A.size", "2\n");
+    check_dynamic("a = {1 => 1}\na[2] = a\nA = a\nputs A.size", "2\n");
 }
 
 // Types in a method signature
@@ -429,7 +429,7 @@ const CALC: &str = "class Calc
     x / 2
   end
   def first(items : Array(Float)) : Float
-    items.first
+    items.first!
   end
   def own_first : Float
     self.first([1, 2])
@@ -463,7 +463,7 @@ fn types_of_a_method() {
     ] {
         check(&format!("{CALC}puts {code}"), &format!("{expected}\n"));
     }
-    check(&format!("{CALC}n = 3\nputs calc.half(n)"), "1\n");
+    check_dynamic(&format!("{CALC}n = 3\nputs calc.half(n)"), "1\n");
     check_panic(
         &format!("{CALC}calc.apply(->(a, b) {{ a }})"),
         "change.call(1)",
@@ -576,8 +576,8 @@ c = Counter.new(name: \"Clicks\", count: 5)
 #[test]
 fn own_to_s() {
     check(
-        &format!("{CLICKS}puts c, \"#{{c}}\", c.to_s, [c], [c, 1, [c]]"),
-        "Clicks: 5\nClicks: 5\nClicks: 5\n[Clicks: 5]\n[Clicks: 5, 1, [Clicks: 5]]\n",
+        &format!("{CLICKS}puts c, \"#{{c}}\", c.to_s, [c], [[c, nil], [nil]]"),
+        "Clicks: 5\nClicks: 5\nClicks: 5\n[Clicks: 5]\n[[Clicks: 5, nil], [nil]]\n",
     );
     check(
         &format!("{CLICKS}puts c.show"),
@@ -641,7 +641,7 @@ a = User.new\nb = User.new\na.friend = b\nb.friend = a\n";
         &format!("{user}puts a"),
         "User(friend: User(friend: User(...)))\n",
     );
-    check(
+    check_dynamic(
         &format!("{user}a.friend = [a]\nputs a"),
         "User(friend: [User(...)])\n",
     );

@@ -120,7 +120,7 @@ fn raise_goes_through_the_language() {
         )
     };
     let to_s = class("def to_s : String");
-    for code in ["puts a", "puts \"#{a}\"", "puts [1, a]", "a.to_s"] {
+    for code in ["puts a", "puts \"#{a}\"", "puts [a, a]", "a.to_s"] {
         caught(&to_s, code);
     }
     let equal = class("def hash : Int\n    1\n  end\n  def ==(other : User) : Bool");
@@ -418,8 +418,8 @@ fn rescue_in_a_function() {
         "user1\nnobody\n",
     );
     shows(
-        "def f\n  try find(8)\nrescue NotFound\n  5\nend\nputs [f]",
-        "[nil]\n",
+        "def f\n  try find(8)\nrescue NotFound\n  5\nend\nputs f == nil",
+        "true\n",
     );
 }
 

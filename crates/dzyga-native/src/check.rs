@@ -45,7 +45,7 @@ pub fn check(
     if errors.is_empty() {
         // Something unknown slipped through: say it here, not with broken code later.
         for id in &found {
-            errors.extend(first_unknown(&program.functions[*id]));
+            errors.extend(first_unknown(program, &program.functions[*id]));
         }
         errors.append(&mut rest);
     }
@@ -94,16 +94,35 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
     found
 }
 
-/// Whether a field can have this type.
-pub fn is_compiled(ty: Ty) -> bool {
+fn is_compiled(ty: Ty) -> bool {
     !is_unknown(ty) && !matches!(ty, Ty::Text | Ty::Symbol | Ty::Range)
+}
+
+/// Whether a field can have this type. An array in a struct needs an owner, we cannot do it yet.
+pub fn is_field(ty: Ty) -> bool {
+    is_compiled(ty) && !matches!(ty, Ty::Array(_))
+}
+
+/// Whether elements of an array can have this type.
+pub fn is_item(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Never | Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_)
+    )
 }
 
 /// Values of these types cannot appear in a compiled program. Who creates them tells about it.
 fn is_unknown(ty: Ty) -> bool {
     let is_object = matches!(
         ty,
-        Ty::Class(_) | Ty::Enum(_) | Ty::Error(_) | Ty::Optional(_)
+        Ty::Class(_)
+            | Ty::Enum(_)
+            | Ty::Error(_)
+            | Ty::Optional(_)
+            | Ty::Hash(_)
+            | Ty::Set(_)
+            | Ty::Tuple(_)
+            | Ty::Function(_)
     );
     ty == Ty::Dynamic || is_object
 }
@@ -152,7 +171,7 @@ fn check_structs(
     let params = function.vars[..function.params].iter();
     for (ty, span) in made.chain(params.map(|var| (var.ty, None))) {
         let ty = match ty {
-            Ty::Array(id) => program.arrays.item(id),
+            Ty::Array(id) => program.types.item(id),
             ty => ty,
         };
         let Ty::Struct(id) = ty else {
@@ -163,7 +182,7 @@ fn check_structs(
         }
         let mut known = true;
         structs::visit(program, id, |class| {
-            for field in class.fields.iter().filter(|field| !is_compiled(field.ty)) {
+            for field in class.fields.iter().filter(|field| !is_field(field.ty)) {
                 let (ty, span) = &field.written;
                 errors.push(unsupported(*span, &format!("type `{ty}`")));
                 known = false;
@@ -187,7 +206,7 @@ fn check_structs(
     }
 }
 
-fn first_unknown(function: &Function) -> Option<Error> {
+fn first_unknown(program: &Program, function: &Function) -> Option<Error> {
     let strange = |end: &End| !matches!(end, End::Jump(_) | End::Branch { .. } | End::Return(_));
     function.blocks.iter().find_map(|block| {
         // Only these make a text that `puts` and `panic` can print by pieces.
@@ -199,6 +218,7 @@ fn first_unknown(function: &Function) -> Option<Error> {
         };
         let unknown = |instr: &Instr| match function.vars[instr.target].ty {
             Ty::Text => !printed(&instr.kind),
+            Ty::Array(id) => !is_item(program.types.item(id)),
             ty => !is_compiled(ty),
         };
         let instr = block.instrs.iter().find(|instr| unknown(instr));
@@ -233,7 +253,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::Text(value) => match ty(value) {
             Ty::Nil => Some("`nil`".into()),
             Ty::Struct(id) => own_to_s(program, id),
-            Ty::Array(id) => match program.arrays.item(id) {
+            Ty::Array(id) => match program.types.item(id) {
                 Ty::Struct(id) => own_to_s(program, id),
                 _ => None,
             },
@@ -299,6 +319,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::Array(_) => None,
         InstrKind::Join(_) => Some("`*` in an array".into()),
         InstrKind::NewHash(_) => Some("a hash".into()),
+        InstrKind::Sum(_) => Some("method `sum` of an array".into()),
         InstrKind::NewSet(_) | InstrKind::SetFrom(_) => Some("a set".into()),
         InstrKind::Tuple(_) => Some("a tuple".into()),
         InstrKind::Lambda { .. } => Some("a lambda".into()),

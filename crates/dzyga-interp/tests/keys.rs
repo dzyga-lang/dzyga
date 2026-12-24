@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const POINT: &str = "struct Point
   x : Int
@@ -46,13 +46,17 @@ fn different_keys() {
         "\"b\"",
         ":ok",
         "true",
-        "nil",
         "(0, 1)",
         "((1, nil), :a)",
     ] {
         check(&format!("puts({{{key} => \"a\"}}[{key}])"), "a\n");
         check(&format!("puts Set[{key}].include?({key})"), "true\n");
     }
+    check(
+        "names : Hash(Int?, String) = {nil => \"a\"}\nputs names[nil]
+ids : Set(Int?) = Set[nil]\nputs ids.include?(nil)",
+        "a\ntrue\n",
+    );
 }
 
 #[test]
@@ -134,6 +138,10 @@ fn hash_of_a_collection() {
 #[test]
 fn int_and_float() {
     check(
+        "puts Set[1.0, 1.0]\nputs({1.0 => \"a\"}[1])\nputs Set[0.0, -0.0].size",
+        "Set[1.0]\na\n1\n",
+    );
+    check_dynamic(
         "puts Set[1, 1.0]\nputs({1 => \"a\"}[1.0])\nputs Set[0.0, -0.0].size
 puts Set[9007199254740993, 9007199254740992].size",
         "Set[1]\na\n1\n2\n",
@@ -165,7 +173,7 @@ fn variant_and_symbol() {
             "{PAYMENT}counts : Hash(Payment, Int) = {{:pending => 2}}
 puts counts[Payment.pending], counts[:pending]
 puts Set[Payment.paid(1), Payment.paid(2), Payment.paid(1)].size
-puts Set[:pending].include?(Payment.pending)"
+all : Set(Payment) = Set[:pending]\nputs all.include?(Payment.pending)"
         ),
         "2\n2\n2\ntrue\n",
     );
@@ -214,9 +222,9 @@ fn creation_with_another_type() {
 #[test]
 fn nil_among_keys() {
     check(
-        "puts Set[\"a\", nil].include?(nil)\nages = {\"Anya\" => 30}\nputs ages[nil] == nil
-s = Set[nil, 1]\ns.delete(1)\ns << \"a\"\nputs s",
-        "true\ntrue\nSet[nil, \"a\"]\n",
+        "puts Set[\"a\", nil].include?(nil)\nages : Hash(String?, Int) = {\"Anya\" => 30}
+puts ages[nil] == nil\ns = Set[nil, 1]\ns.delete(1)\ns << 5\nputs s",
+        "true\ntrue\nSet[nil, 5]\n",
     );
 }
 
@@ -243,7 +251,7 @@ fn tuple_of_another_type() {
 
 #[test]
 fn empty_collection_takes_any_key() {
-    check(
+    check_dynamic(
         "counts : Hash(String, Int) = {}\nputs counts[5] == nil
 h = {\"a\" => 1}\nh.delete(\"a\")\nh[5] = 1\nputs h",
         "true\n{5 => 1}\n",
@@ -274,7 +282,7 @@ fn every_operation_with_own_keys() {
         &format!(
             "{USER}h = {{a => 1, c => 2}}
 puts h[b] ?? 0, h.key?(b), h.key?(User.new(id: 3))
-h[b] = 5\nh[b] += 1\nh[User.new(id: 3)] ??= 7\nputs h.values
+h[b] = 5\nh[b] = (h[b] ?? 0) + 1\nh[User.new(id: 3)] ??= 7\nputs h.values
 puts h.delete(b) ?? 0, h.delete(b) == nil, h.size
 s = Set[a]\ns << b << c\nputs s.size, s.include?(b), s.delete(b), s.delete(b), s.size"
         ),
@@ -355,7 +363,7 @@ dog = Dog.new\nputs Set[dog].include?(dog)",
 #[test]
 fn incomparable_keys_with_the_same_hash_are_different() {
     // `nil` in the first key lets another type through, and `hash` of both is 1.
-    check(
+    check_dynamic(
         "class A
   def ==(other : A) : Bool
     true

@@ -9,10 +9,10 @@ use dzyga_syntax::{Error, Span};
 use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
 use super::scopes::Missing;
-use super::{Builder, Context, Hint, LocalKind, Named, Owner, Place, ScopeId, path};
+use super::{Builder, Context, LocalKind, Named, Owner, Place, ScopeId, path};
 use crate::names::similar;
 use crate::types::{self, Known, Source, Unsupported, later, told};
-use crate::{BinaryOp, ClassId, ConstId, Instr, InstrKind, OuterVar, Program, Ty, VarId};
+use crate::{ClassId, ConstId, Instr, InstrKind, OuterVar, Program, Ty, VarId};
 use std::rc::Rc;
 
 /// Numbers with a size. They are in the plans, `run` does not have them yet.
@@ -49,18 +49,38 @@ impl Context {
         if let Some(known) = types::written(ty) {
             return known;
         }
-        if let TypeKind::Optional(inner) = &ty.kind {
-            return self.optional(self.written(scope, inner));
-        }
-        let TypeKind::Named { path, args } = &ty.kind else {
-            return later(ty.span);
+        let inner = |ty: &Type| self.written(scope, ty);
+        let (path, args) = match &ty.kind {
+            TypeKind::Nil => unreachable!("the language has `nil` by itself"),
+            TypeKind::Optional(ty) => {
+                let ty = inner(ty);
+                return self.optional(ty);
+            }
+            TypeKind::Tuple(parts) => {
+                let parts = parts.iter().map(inner).collect();
+                return self.types.borrow_mut().tuple(parts);
+            }
+            TypeKind::Function { params, result, .. } => {
+                let (params, result) = (params.iter().map(inner).collect(), inner(result));
+                return self.types.borrow_mut().function(params, result);
+            }
+            TypeKind::Named { path, args } => (path, args),
         };
         match (path.as_slice(), args.as_slice()) {
             ([name], [item]) if name == "Array" => {
-                let item = self.written(scope, item);
-                return types::array_of(&self.arrays, item, ty.span);
+                let item = inner(item);
+                return self.types.borrow_mut().array(item);
             }
-            ([name], _) if BUILTIN_TYPES.contains(&name.as_str()) => return later(ty.span),
+            ([name], [item]) if name == "Set" => {
+                let item = inner(item);
+                return self.types.borrow_mut().set(item);
+            }
+            ([name], [key, value]) if name == "Hash" => {
+                let (key, value) = (inner(key), inner(value));
+                return self.types.borrow_mut().hash(key, value);
+            }
+            // `check_type` tells about it.
+            ([name], _) if BUILTIN_TYPES.contains(&name.as_str()) => return told(),
             _ => {}
         }
         match self.find_type(scope, path) {
@@ -93,6 +113,12 @@ impl Context {
                 }
                 for arg in args {
                     self.check_type(scope, arg);
+                }
+                if let ([name], Some(key)) = (path.as_slice(), args.first())
+                    && matches!(name.as_str(), "Hash" | "Set")
+                    && let Some(message) = self.key_problem(self.written(scope, key))
+                {
+                    self.type_error(key.span, message);
                 }
             }
         }
@@ -149,13 +175,38 @@ impl Context {
         }
     }
 
-    /// `later` if the type is missing or not checked yet, `check_signature` tells about it.
+    /// The type of an argument. `check_signature` tells about a missing one.
     pub fn param_type(&self, scope: ScopeId, param: &Param) -> Ty {
-        match &param.ty {
-            Some(ty) if !param.rest => self.written(scope, ty),
-            Some(ty) => later(ty.span),
-            None => told(),
+        let ty = param.ty.as_ref();
+        ty.map_or_else(told, |ty| self.written(scope, ty))
+    }
+
+    /// The type of the variable the function sees: `*parts` is an array.
+    pub fn param_var_type(&self, scope: ScopeId, param: &Param) -> Ty {
+        let ty = self.param_type(scope, param);
+        if param.rest {
+            self.types.borrow_mut().array(ty)
+        } else {
+            ty
         }
+    }
+
+    pub fn key_problem(&self, key: Ty) -> Option<String> {
+        let (classes, enums) = (&self.described, &self.described_enums);
+        types::key_problem(classes, enums, &self.types.borrow(), key)
+    }
+
+    pub fn array_of(&self, item: Ty) -> Ty {
+        self.types.borrow_mut().array(item)
+    }
+
+    /// The type of a value that has these types in different places.
+    pub fn common(&self, all: &[Ty]) -> Result<Ty, (usize, usize)> {
+        types::common(&self.described, &mut self.types.borrow_mut(), all)
+    }
+
+    pub fn has_empty(&self, ty: Ty) -> bool {
+        types::has_empty(&self.types.borrow(), ty)
     }
 
     /// Finds the type of the constant if nobody has needed it before. Its value may stand below or
@@ -248,37 +299,29 @@ impl Context {
 
     pub fn type_name(&self, ty: Ty) -> String {
         let (classes, enums) = (&self.described, &self.described_enums);
-        types::type_name(classes, enums, &self.arrays.borrow(), ty)
+        types::type_name(classes, enums, &self.types.borrow(), ty)
     }
 
     pub fn accepts(&self, want: Ty, got: Ty) -> bool {
-        types::accepts(&self.described, &self.arrays.borrow(), want, got)
+        types::accepts(&self.described, &self.types.borrow(), want, got)
     }
 
     pub fn optional(&self, ty: Ty) -> Ty {
-        self.arrays.borrow_mut().optional(ty)
+        self.types.borrow_mut().optional(ty)
     }
 
     pub fn without_nil(&self, ty: Ty) -> Ty {
-        self.arrays.borrow().without_nil(ty)
+        self.types.borrow().without_nil(ty)
     }
 
-    /// The hint for a value that goes to the same place as a value of this type.
-    pub fn type_hint(&self, ty: Ty) -> Hint {
-        match self.without_nil(ty) {
-            Ty::Float => Hint::Float,
-            Ty::Enum(id) => Hint::Enum(id),
-            array @ Ty::Array(id) if array != Ty::EMPTY => {
-                let item = self.arrays.borrow().item(id);
-                Hint::array(self.type_hint(item))
-            }
-            _ => Hint::None,
-        }
+    /// Whether a number, a symbol or a lambda from the code depends on this type.
+    pub fn changes_literals(&self, ty: Ty) -> bool {
+        types::changes_literals(&self.types.borrow(), ty)
     }
 
     fn advice(&self, want: Ty, got: Ty) -> String {
         let (classes, enums) = (&self.described, &self.described_enums);
-        types::advice(classes, enums, &self.arrays.borrow(), want, got)
+        types::advice(classes, enums, &self.types.borrow(), want, got)
     }
 
     /// The error about an object of a class in a constant.
@@ -341,6 +384,8 @@ impl Builder<'_> {
                 if param.ty.is_none() {
                     self.no_param_type(param);
                 }
+                let known = self.cx.param_var_type(self.scope, param);
+                self.set_declared(&param.name, known);
                 continue;
             }
             let known = self.cx.param_type(self.scope, param);
@@ -397,8 +442,8 @@ impl Builder<'_> {
     fn is_compiled(&self, ty: Ty) -> bool {
         let simple = |ty| matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_));
         match ty {
-            Ty::EMPTY => true,
-            Ty::Array(id) => simple(self.cx.arrays.borrow().item(id)),
+            ty if ty.is_empty() => matches!(ty, Ty::Array(_)),
+            Ty::Array(id) => simple(self.cx.types.borrow().item(id)),
             ty => simple(ty),
         }
     }
@@ -488,7 +533,7 @@ impl Builder<'_> {
         }
         let got = self.f.vars[value].ty;
         let place = self.cx.without_nil(want);
-        if got == Ty::EMPTY && matches!(place, Ty::Array(_) | Ty::Dynamic) {
+        if self.cx.has_empty(got) && self.cx.accepts(want, got) {
             self.f.vars[value].ty = place;
         }
         if !self.cx.accepts(want, got)
@@ -510,7 +555,7 @@ impl Builder<'_> {
         }
     }
 
-    fn unexpected(&mut self, what: &str, want: Ty, got: Ty, span: Span) {
+    pub fn unexpected(&mut self, what: &str, want: Ty, got: Ty, span: Span) {
         let advice = self.cx.advice(want, got);
         let (want, got) = (self.cx.type_name(want), self.cx.type_name(got));
         let message = format!("{what}expected `{want}`, but this is `{got}`{advice}");
@@ -566,10 +611,45 @@ impl Builder<'_> {
 
     /// The constant must not get an object of a class.
     pub fn check_constant(&mut self, id: ConstId, value: VarId, span: Span) {
-        let found = self.cx.object_in_constant(id, self.f.vars[value].ty);
-        if let Some(message) = found.filter(|_| self.is_reachable()) {
-            self.type_error(span, message);
+        if self.is_reachable()
+            && let Some((place, message)) = self.object_in_literal(id, value, span)
+        {
+            self.type_error(place, message);
         }
+    }
+
+    /// An object of a class in this value or in the elements written in the code. What lies in
+    /// other collections is seen only at run time: they can be empty.
+    fn object_in_literal(&self, id: ConstId, value: VarId, span: Span) -> Option<(Span, String)> {
+        let mut values = vec![(value, span)];
+        while let Some((value, span)) = values.pop() {
+            if let Some(message) = self.cx.object_in_constant(id, self.f.vars[value].ty) {
+                return Some((span, message));
+            }
+            if self.f.vars[value].name.is_some() {
+                continue;
+            }
+            let instrs = self.f.blocks.iter().flat_map(|block| &block.instrs);
+            let mut written = instrs.filter(|instr| instr.target == value);
+            let (Some(only), None) = (written.next(), written.next()) else {
+                continue;
+            };
+            let parts = match &only.kind {
+                InstrKind::Array(parts)
+                | InstrKind::NewSet(parts)
+                | InstrKind::Tuple(parts)
+                | InstrKind::Join(parts) => parts.clone(),
+                InstrKind::NewHash(pairs) => pairs.iter().flat_map(|(a, b)| [*a, *b]).collect(),
+                InstrKind::Copy(from)
+                | InstrKind::Move(from)
+                | InstrKind::SetFrom(from)
+                | InstrKind::Elements(from) => vec![*from],
+                _ => continue,
+            };
+            let parts = parts.into_iter().rev();
+            values.extend(parts.map(|part| (part, self.first_place(part).unwrap_or(span))));
+        }
+        None
     }
 
     pub fn expect_result(&mut self, def: &Def, value: VarId, span: Span) {
@@ -587,12 +667,14 @@ impl Builder<'_> {
     /// A value for a place whose type is not checked yet: a block or a lambda.
     pub fn give_away(&mut self, value: VarId, span: Span) {
         // Maybe nobody needs the value: `each { |n| if n > 0 then n else "no" end }`.
-        self.f.mixed.remove(&value);
+        if self.f.mixed.remove(&value).is_some() {
+            self.f.vars[value].ty = later(span);
+        }
         self.empty_goes_away(value, span);
     }
 
-    fn empty_goes_away(&mut self, value: VarId, span: Span) {
-        if self.f.vars[value].ty == Ty::EMPTY && self.f.vars[value].name.is_none() {
+    pub fn empty_goes_away(&mut self, value: VarId, span: Span) {
+        if self.cx.has_empty(self.f.vars[value].ty) && self.f.vars[value].name.is_none() {
             self.f.vars[value].ty = later(span);
         }
     }
@@ -631,7 +713,7 @@ impl Builder<'_> {
             maybe_nil: &self.f.maybe_nil,
             classes: &self.cx.described,
             enums: &self.cx.described_enums,
-            arrays: &self.cx.arrays,
+            types: &self.cx.types,
             mixed: &self.f.mixed,
             settled: &settled,
             empty: &empty,
@@ -647,6 +729,7 @@ impl Builder<'_> {
             },
             int: &|var| self.int_from_code(var),
             symbol: &|var| self.symbol_from_code(var),
+            star: &|var| self.f.stars.get(&var).copied().unwrap_or_else(told),
             source: &|var| self.f.sources.get(&var).cloned(),
             in_chain: chained.is_some(),
         };
@@ -675,12 +758,12 @@ impl Builder<'_> {
             self.f.mixed.remove(&id);
         }
         for (id, ty) in empty.into_inner() {
-            let var = &mut self.f.vars[id];
-            if var.ty == Ty::EMPTY && var.name.is_none() {
-                var.ty = ty;
+            let var = &self.f.vars[id];
+            if var.name.is_none() && self.cx.has_empty(var.ty) {
+                self.f.vars[id].ty = self.cx.without_nil(ty);
             }
         }
-        if new == Ty::Dynamic {
+        if !new.is_known() && new != Ty::Never {
             // Who takes `[]` here is not checked yet.
             for id in kind.uses() {
                 self.empty_goes_away(id, span);
@@ -854,21 +937,16 @@ impl Builder<'_> {
         if new == Ty::Never || old == new {
             return;
         }
-        if old == Ty::EMPTY && matches!(self.cx.without_nil(new), Ty::Array(_) | Ty::Dynamic) {
-            // `ready ? [] : [1]`. For a variable `[]` is already an error, see `settle_empty`.
-            if name.is_none() {
-                self.code(level).vars[id].ty = new;
-            }
-            return;
-        }
         if old == Ty::Never {
             self.code(level).vars[id].ty = new;
             return;
         }
         if self.cx.accepts(old, new) {
             // A written type stays, a type we do not know spreads.
-            if new == Ty::Dynamic && name.is_none() {
-                self.code(level).vars[id].ty = new;
+            if name.is_none() && (!new.is_known() || self.cx.has_empty(old)) {
+                // `ready ? [] : [1]`. For a variable `[]` is already an error, see `settle_empty`.
+                let joined = self.join_types(old, new).unwrap_or(new);
+                self.code(level).vars[id].ty = joined;
             }
             return;
         }
@@ -906,101 +984,8 @@ impl Builder<'_> {
     }
 
     /// The type of a value that has one type in one branch and another type in another.
-    fn join_types(&self, a: Ty, b: Ty) -> Option<Ty> {
-        let with_nil = [a, b].iter().any(|ty| *ty == Ty::Nil || is_optional(*ty));
-        let (a, b) = (self.cx.without_nil(a), self.cx.without_nil(b));
-        let joined = match (a, b) {
-            (Ty::Never | Ty::EMPTY, ty) | (ty, Ty::Never) => ty,
-            _ if self.cx.accepts(a, b) => a,
-            _ if self.cx.accepts(b, a) => b,
-            _ => return None,
-        };
-        Some(if with_nil {
-            self.cx.optional(joined)
-        } else {
-            joined
-        })
-    }
-
-    /// An array for `*parts`. Its elements are not checked yet.
-    pub fn rest_array(&mut self, items: Vec<VarId>, span: Span) -> VarId {
-        self.array_as(items, later(span), span)
-    }
-
-    fn array_as(&mut self, items: Vec<VarId>, ty: Ty, span: Span) -> VarId {
-        let target = self.var(None);
-        self.f.vars[target].ty = ty;
-        if self.is_reachable() {
-            let kind = InstrKind::Array(items);
-            let block = &mut self.f.blocks[self.f.current];
-            block.instrs.push(Instr { target, kind, span });
-        }
-        target
-    }
-
-    /// The instruction for `[a, b]`. `hint` is about the elements.
-    pub fn array(&mut self, items: &[Expr], values: Vec<VarId>, hint: &Hint, span: Span) -> VarId {
-        let mut told = false;
-        if matches!(hint, Hint::Float) {
-            for (item, value) in items.iter().zip(&values) {
-                if self.f.vars[*value].ty == Ty::Int {
-                    self.expect(Ty::Float, *value, item.span);
-                    told = true;
-                }
-            }
-        }
-        if !told {
-            return self.emit(InstrKind::Array(values), span);
-        }
-        let ty = types::array_of(&self.cx.arrays, Ty::Float, span);
-        self.array_as(values, ty, span)
-    }
-
-    /// Gives a type to every `[]` whose value went to a place with a type, and tells about the
-    /// others. Called when all the code is ready.
-    pub fn settle_empty(&mut self) {
-        let is_empty = |ty: Ty| ty == Ty::EMPTY;
-        if !self.f.vars.iter().any(|var| is_empty(var.ty)) {
-            return;
-        }
-        let mut changed = true;
-        while changed {
-            changed = false;
-            let instrs = self
-                .f
-                .blocks
-                .iter()
-                .rev()
-                .flat_map(|b| b.instrs.iter().rev());
-            for instr in instrs {
-                let from = match instr.kind {
-                    InstrKind::Copy(from) | InstrKind::Move(from) => from,
-                    InstrKind::Binary {
-                        op: BinaryOp::Push,
-                        left,
-                        ..
-                    } => left,
-                    _ => continue,
-                };
-                let ty = self.f.vars[instr.target].ty;
-                let from = &mut self.f.vars[from];
-                if !is_empty(ty) && is_empty(from.ty) && from.name.is_none() {
-                    from.ty = ty;
-                    changed = true;
-                }
-            }
-        }
-        let instrs = self.f.blocks.iter().flat_map(|block| &block.instrs);
-        let unknown = instrs.filter(|instr| {
-            matches!(&instr.kind, InstrKind::Array(items) if items.is_empty())
-                && is_empty(self.f.vars[instr.target].ty)
-        });
-        let unknown: Vec<Span> = unknown.map(|instr| instr.span).collect();
-        for span in unknown {
-            let message =
-                "the type of `[]` is not known here, write it: `items : Array(Int) = []`".into();
-            self.type_error(span, message);
-        }
+    pub fn join_types(&self, a: Ty, b: Ty) -> Option<Ty> {
+        types::join(&self.cx.described, &mut self.cx.types.borrow_mut(), a, b)
     }
 
     /// The integer written in the code whose value lies in this variable.

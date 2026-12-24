@@ -5,8 +5,8 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Expr, ExprKind, Slot, SlotKind};
 
-use super::{Builder, Hint, LocalKind};
-use crate::{InstrKind, VarId};
+use super::{Builder, LocalKind};
+use crate::{InstrKind, Ty, VarId};
 
 impl Builder<'_> {
     pub fn check_slots(&mut self, slots: &[Slot], what: &str) {
@@ -29,7 +29,7 @@ impl Builder<'_> {
         let names = slots.iter().flat_map(Slot::names);
         self.assigned
             .extend(names.map(|(name, _)| name.to_string()));
-        let tuple = self.value_as(value, &hint);
+        let tuple = self.value_as(value, hint);
         self.assigned.truncate(assigned);
 
         let places = Some(slot_texts(slots).into());
@@ -42,7 +42,7 @@ impl Builder<'_> {
                 let value = self.emit(read, place);
                 self.write(level, var, cell, value, place);
             } else {
-                self.declare(name, Hint::default(), read, place);
+                self.declare(name, Ty::Dynamic, read, place);
             }
         }
         tuple
@@ -70,7 +70,7 @@ impl Builder<'_> {
     /// What is known about the tuple from the types of the variables on the left. `written` is how
     /// many parts it has if it is written right here: without that it is unknown which parts the
     /// places after `*rest` take.
-    fn slots_hint(&mut self, slots: &[Slot], written: usize) -> Hint {
+    fn slots_hint(&mut self, slots: &[Slot], written: usize) -> Ty {
         let mut hints = Vec::new();
         for (i, slot) in slots.iter().enumerate() {
             if let SlotKind::Rest(_) = slot.kind {
@@ -78,21 +78,18 @@ impl Builder<'_> {
                 let Some(first) = written.checked_sub(after).filter(|first| *first >= i) else {
                     break;
                 };
-                hints.resize(first, Hint::None);
+                hints.resize(first, Ty::Dynamic);
             } else {
                 hints.push(self.slot_hint(slot));
             }
         }
-        Hint::tuple(hints)
+        self.cx.types.borrow_mut().tuple(hints)
     }
 
-    fn slot_hint(&mut self, slot: &Slot) -> Hint {
+    fn slot_hint(&mut self, slot: &Slot) -> Ty {
         match &slot.kind {
-            SlotKind::Skip | SlotKind::Rest(_) => Hint::None,
-            SlotKind::Name(name) => match self.local(name) {
-                Some((_, LocalKind::Var { hint, .. })) => hint.clone(),
-                _ => Hint::None,
-            },
+            SlotKind::Skip | SlotKind::Rest(_) => Ty::Dynamic,
+            SlotKind::Name(name) => self.var_place(name, slot.span),
             SlotKind::Group(slots) => self.slots_hint(slots, 0),
         }
     }
@@ -158,11 +155,11 @@ impl Builder<'_> {
             SlotKind::Skip => {}
             SlotKind::Rest(_) => unreachable!("`*` is only allowed to the left of `=`"),
             SlotKind::Name(name) => {
-                self.declare(name, Hint::default(), InstrKind::Move(value), slot.span);
+                self.declare(name, Ty::Dynamic, InstrKind::Move(value), slot.span);
             }
             SlotKind::Group(slots) => {
                 for (name, read, span) in self.parts(slots, value, slot.span, None) {
-                    self.declare(name, Hint::default(), read, span);
+                    self.declare(name, Ty::Dynamic, read, span);
                 }
             }
         }

@@ -615,7 +615,9 @@ pub fn can_build(source: &str) -> Result<bool, Problem> {
         }
         let lowered = lower_files(&trees, 0, &sources);
         if let Ok(program) = &lowered.program {
-            can = dzyga_native::check(program, &lowered.type_errors, &lowered.unsupported).is_ok();
+            // `dzyga build` itself refuses dynamic files.
+            can = sources.files().iter().all(|file| file.dynamic.is_none())
+                && dzyga_native::check(program, &lowered.type_errors, &lowered.unsupported).is_ok();
         }
         Ok(())
     })?;

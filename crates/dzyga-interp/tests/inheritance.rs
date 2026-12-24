@@ -716,7 +716,7 @@ dog = Dog.new
 #[test]
 fn objects_with_a_common_ancestor() {
     check(
-        &format!("{FAMILY}puts cat == dog, [cat, dog].include?(dog)"),
+        &format!("{FAMILY}all : Array(Animal) = [cat, dog]\nputs cat == dog, all.include?(dog)"),
         "false\ntrue\n",
     );
     check(

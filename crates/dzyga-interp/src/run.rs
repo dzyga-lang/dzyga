@@ -184,6 +184,17 @@ impl Frame {
         Ok(Self::new(program, lambda.func, vars, target))
     }
 
+    /// Puts the result of an instruction or of a call into its variable.
+    fn write(&mut self, program: &Program, target: VarId, value: Value) {
+        #[cfg(debug_assertions)]
+        if self.steps.is_none() {
+            crate::kinds::check(program, self.func, target, &value);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = program;
+        self.vars[target] = value;
+    }
+
     /// What the calling function will get.
     fn result(&self, value: VarId) -> Value {
         if self.discard {
@@ -326,7 +337,7 @@ pub fn execute(
                     let caller = frames
                         .last_mut()
                         .expect("a service call is not the first one");
-                    caller.vars[target] = value;
+                    caller.write(program, target, value);
                 }
                 Ok(Step::Fail(error)) => {
                     frames.pop();
@@ -359,7 +370,7 @@ pub fn execute(
                         // The value is already there: repeat the same read.
                         caller.next -= 1;
                     } else {
-                        caller.vars[target] = value;
+                        caller.write(program, target, value);
                     }
                 }
                 End::JumpOut(to) => leave(program, &mut frames, Exit::Jump(*to))?,
@@ -457,6 +468,7 @@ pub fn execute(
                     ))
                 }
             },
+            InstrKind::Sum(items) => ops::float_sum(&vars[*items]),
             InstrKind::Unary(op, value) => ops::unary(*op, &vars[*value]),
             InstrKind::Concat(parts) => {
                 let text: String = parts.iter().map(|id| vars[*id].as_str()).collect();
@@ -737,7 +749,7 @@ pub fn execute(
             },
         };
         match value {
-            Ok(value) => frames[top].vars[instr.target] = value,
+            Ok(value) => frames[top].write(program, instr.target, value),
             Err(reason) => {
                 let exit = panic(program, &frames, reason);
                 leave(program, &mut frames, exit)?;
@@ -802,7 +814,8 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
         {
             let caller = frames.last_mut();
             let caller = caller.expect("the block is written inside a call that somebody called");
-            caller.vars[target] = if discard { Value::Nil } else { value.clone() };
+            let value = if discard { Value::Nil } else { value.clone() };
+            caller.write(program, target, value);
             return Ok(());
         }
     }

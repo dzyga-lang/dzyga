@@ -1,6 +1,8 @@
 //! Types of values. What we do not check yet is `Dynamic`, see `later`. The interpreter does not
 //! look at types.
 
+mod collections;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -8,11 +10,15 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{ClassKind, Type, TypeKind};
 use dzyga_syntax::{Error, Span};
 
+pub use self::collections::{
+    Parts, builtin_methods, changes_literals, common, compared_place, has_empty, is_complete, join,
+    key_problem, parts_after_star,
+};
 use crate::ir::{inherits, related};
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
-    ArrayId, Arrays, Bang, BinaryOp, Class, ClassId, ConstId, Enum, EnumId, FieldId, FuncId,
-    InstrKind, Literal, Method, MethodParam, OuterVar, Ty, UnaryOp, Var, VarId, Written,
+    Bang, BinaryOp, Class, ClassId, ConstId, Enum, EnumId, FieldId, FuncId, InstrKind, Literal,
+    Method, MethodParam, OuterVar, Spread, Ty, TypeId, Types, UnaryOp, Var, VarId, Written,
 };
 
 /// Something in a signature or in a body that `dzyga build` cannot do yet. It does not get in the
@@ -47,31 +53,6 @@ pub fn told() -> Ty {
     Ty::Dynamic
 }
 
-/// `Array(item)`, or `later` if we do not check arrays of such elements yet.
-#[track_caller]
-pub fn array_of(arrays: &RefCell<Arrays>, item: Ty, span: Span) -> Ty {
-    let found = arrays.borrow_mut().of(item);
-    match found {
-        Some(array) => array,
-        None if item == Ty::Dynamic => item,
-        None => later(span),
-    }
-}
-
-/// Methods of an array that are not checked yet.
-const ARRAY_METHODS: &[&str] = &[
-    "first",
-    "last",
-    "include?",
-    "sum",
-    "sort",
-    "sort_in_place",
-    "each",
-    "map",
-    "select",
-    "join",
-];
-
 /// The result of a method of a string.
 enum Gives {
     Type(Ty),
@@ -80,6 +61,27 @@ enum Gives {
     /// It can be `nil`.
     Maybe,
 }
+
+/// Methods of a string without a block.
+const TEXT_METHODS: &[&str] = &[
+    "to_i",
+    "to_f",
+    "strip",
+    "downcase",
+    "upcase",
+    "size",
+    "empty?",
+    "chars",
+    "split",
+    "include?",
+    "start_with?",
+    "end_with?",
+    "index",
+    "sub",
+    "gsub",
+    "ljust",
+    "rjust",
+];
 
 /// How many arguments the method of a string needs at least, their types and the result.
 fn text_method(name: &str) -> Option<(usize, &'static [Ty], Gives)> {
@@ -124,6 +126,8 @@ struct Dotted<'a> {
     written: &'a Written,
     /// Whether there is a block.
     block: bool,
+    /// Set for a call with `*items`: `args` here are those before the unpacking.
+    spread: Option<&'a Spread>,
 }
 
 impl Dotted<'_> {
@@ -158,6 +162,10 @@ impl Ty {
             Self::Enum(_) => "enum",
             Self::Error(_) => "Error",
             Self::Array(_) => "Array",
+            Self::Hash(_) => "Hash",
+            Self::Set(_) => "Set",
+            Self::Tuple(_) => "Tuple",
+            Self::Function(_) => "Function",
             Self::Optional(_) => "nil",
         }
     }
@@ -166,9 +174,9 @@ impl Ty {
         matches!(self, Self::Int | Self::Float)
     }
 
-    /// Whether we know enough to talk about an error.
+    /// Whether we know enough to talk about an error. Lambdas are not checked yet.
     pub fn is_known(self) -> bool {
-        !matches!(self, Self::Never | Self::Dynamic)
+        !matches!(self, Self::Never | Self::Dynamic | Self::Function(_))
     }
 
     /// The type of objects of this class, of this struct or of this `error`.
@@ -188,43 +196,96 @@ impl Ty {
         }
     }
 
-    /// Whether a value of type `got` can be where `self` is written, if it does not depend on
-    /// parents and `?`, see `accepts`.
+    /// The number in `Types`, if there are other types inside.
+    pub fn number(self) -> Option<TypeId> {
+        match self {
+            Self::Array(id)
+            | Self::Hash(id)
+            | Self::Set(id)
+            | Self::Tuple(id)
+            | Self::Function(id)
+            | Self::Optional(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether a value of type `got` can be where `self` is written, if there are no other types
+    /// inside and it does not depend on parents and `?`, see `accepts`.
     pub fn accepts(self, got: Self) -> bool {
-        let arrays = matches!((self, got), (Self::Array(_), Self::Array(_)));
-        self == got
-            || !self.is_known()
-            || !got.is_known()
-            || arrays && (self == Self::EMPTY || got == Self::EMPTY)
+        self == got || !self.is_known() || !got.is_known()
     }
 }
 
 /// Whether a value of type `got` can be where `want` is written. A subclass can be instead of its
-/// ancestor, and `T` instead of `T?`.
-pub fn accepts(classes: &[Class], arrays: &Arrays, want: Ty, got: Ty) -> bool {
+/// ancestor, and `T` instead of `T?`. A tuple never changes, so its parts fit one by one, and
+/// types inside other collections must be the same.
+pub fn accepts(classes: &[Class], types: &Types, want: Ty, got: Ty) -> bool {
     match (want, got) {
+        _ if want == got => true,
         (Ty::Optional(_), Ty::Nil) => true,
         (Ty::Optional(want), got) => {
-            let got = arrays.without_nil(got);
-            accepts(classes, arrays, arrays.item(want), got)
+            let got = types.without_nil(got);
+            accepts(classes, types, types.item(want), got)
         }
         (Ty::Class(want), Ty::Class(got)) => inherits(classes, got, want),
         (Ty::Error(None), Ty::Error(_)) => true,
-        _ => want.accepts(got),
+        (Ty::Tuple(want), Ty::Tuple(got)) => {
+            let (want, got) = (types.parts(want), types.parts(got));
+            let mut parts = want.iter().zip(&*got);
+            want.len() == got.len() && parts.all(|(a, b)| accepts(classes, types, *a, *b))
+        }
+        _ => same(types, want, got),
+    }
+}
+
+/// Whether it is the same type. What we do not know, for example the elements of `[]`, is not a
+/// difference.
+fn same(types: &Types, a: Ty, b: Ty) -> bool {
+    if a.accepts(b) {
+        return true;
+    }
+    match (a, b) {
+        (Ty::Array(a), Ty::Array(b))
+        | (Ty::Set(a), Ty::Set(b))
+        | (Ty::Optional(a), Ty::Optional(b)) => same(types, types.item(a), types.item(b)),
+        (Ty::Hash(a), Ty::Hash(b)) => {
+            let ((a, x), (b, y)) = (types.pair(a), types.pair(b));
+            same(types, a, b) && same(types, x, y)
+        }
+        (Ty::Tuple(a), Ty::Tuple(b)) => {
+            let (a, b) = (types.parts(a), types.parts(b));
+            a.len() == b.len() && a.iter().zip(&*b).all(|(a, b)| same(types, *a, *b))
+        }
+        _ => false,
     }
 }
 
 /// The name for an error message, the full one: `Shop::Size`.
-pub fn type_name(classes: &[Class], enums: &[Enum], arrays: &Arrays, ty: Ty) -> String {
+pub fn type_name(classes: &[Class], enums: &[Enum], types: &Types, ty: Ty) -> String {
+    let name = |ty: Ty| type_name(classes, enums, types, ty);
+    let list = |types: &[Ty]| {
+        types
+            .iter()
+            .map(|ty| name(*ty))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let is_unknown = |ty| matches!(ty, Ty::Never | Ty::Dynamic);
     match ty {
-        Ty::Array(id) if ty != Ty::EMPTY => {
-            let item = type_name(classes, enums, arrays, arrays.item(id));
-            format!("Array({item})")
+        Ty::Array(id) | Ty::Set(id) if is_unknown(types.item(id)) => ty.name().into(),
+        ty if ty.is_empty() => ty.name().into(),
+        Ty::Array(id) => format!("Array({})", name(types.item(id))),
+        Ty::Set(id) => format!("Set({})", name(types.item(id))),
+        Ty::Hash(id) => {
+            let (key, value) = types.pair(id);
+            format!("Hash({}, {})", name(key), name(value))
         }
-        Ty::Optional(id) => {
-            let inner = type_name(classes, enums, arrays, arrays.item(id));
-            format!("{inner}?")
+        Ty::Tuple(id) => format!("({})", list(&types.parts(id))),
+        Ty::Function(id) => {
+            let ty = types.function_type(id);
+            format!("({}) -> {}", list(&ty.params), name(ty.result))
         }
+        Ty::Optional(id) => format!("{}?", name(types.item(id))),
         Ty::Struct(id) | Ty::Class(id) | Ty::Error(Some(id)) => classes[id].name.to_string(),
         Ty::Enum(id) => enums[id].name.to_string(),
         ty => ty.name().into(),
@@ -268,13 +329,13 @@ pub fn text(ty: &Type) -> String {
 }
 
 /// What to do when a value of the other type is needed.
-pub fn advice(classes: &[Class], enums: &[Enum], arrays: &Arrays, want: Ty, got: Ty) -> String {
-    let inner = arrays.without_nil(got);
-    if matches!(got, Ty::Optional(_)) && accepts(classes, arrays, want, inner) {
+pub fn advice(classes: &[Class], enums: &[Enum], types: &Types, want: Ty, got: Ty) -> String {
+    let inner = types.without_nil(got);
+    if matches!(got, Ty::Optional(_)) && accepts(classes, types, want, inner) {
         return ". It can be `nil`: check it with `if` or write a value for `nil` after `??`"
             .into();
     }
-    match (arrays.without_nil(want), inner) {
+    match (types.without_nil(want), inner) {
         (Ty::Float, Ty::Int) => ", write `.to_f`".into(),
         (Ty::Int, Ty::Float) => ", write `.round`, `.floor` or `.to_i`".into(),
         (Ty::Enum(id), Ty::Symbol) => {
@@ -346,7 +407,7 @@ impl From<String> for Problem {
 pub struct Known<'a> {
     pub classes: &'a [Class],
     pub enums: &'a [Enum],
-    pub arrays: &'a RefCell<Arrays>,
+    pub types: &'a RefCell<Types>,
     pub vars: &'a [Var],
     /// Values that are `nil` in some branches, with the place and the error for a type without `?`.
     pub maybe_nil: &'a HashMap<VarId, (Span, String)>,
@@ -354,7 +415,7 @@ pub struct Known<'a> {
     pub mixed: &'a HashMap<VarId, Mixed>,
     /// Filled here: such values that went to a place with a type.
     pub settled: &'a RefCell<Vec<VarId>>,
-    /// Filled here: `[]` that went to a place with this type.
+    /// Filled here: `[]` that went to a place with this type, maybe inside another collection.
     pub empty: &'a RefCell<Vec<(VarId, Ty)>>,
     /// The class in whose text the code is written.
     pub from: Option<ClassId>,
@@ -368,6 +429,8 @@ pub struct Known<'a> {
     pub int: &'a dyn Fn(VarId) -> Option<i64>,
     /// The same for a symbol.
     pub symbol: &'a dyn Fn(VarId) -> Option<Rc<str>>,
+    /// The type of what stands after `*`, for the array in this variable.
+    pub star: &'a dyn Fn(VarId) -> Ty,
     /// How the value in the variable is written, if it can be `nil`.
     pub source: &'a dyn Fn(VarId) -> Option<Source>,
     /// Whether it is inside a chain with `?.`.
@@ -394,19 +457,19 @@ impl Known<'_> {
     }
 
     fn name(&self, ty: Ty) -> String {
-        type_name(self.classes, self.enums, &self.arrays.borrow(), ty)
+        type_name(self.classes, self.enums, &self.types.borrow(), ty)
     }
 
     fn accepts(&self, want: Ty, got: Ty) -> bool {
-        accepts(self.classes, &self.arrays.borrow(), want, got)
+        accepts(self.classes, &self.types.borrow(), want, got)
     }
 
     fn without_nil(&self, ty: Ty) -> Ty {
-        self.arrays.borrow().without_nil(ty)
+        self.types.borrow().without_nil(ty)
     }
 
     fn optional(&self, ty: Ty) -> Ty {
-        self.arrays.borrow_mut().optional(ty)
+        self.types.borrow_mut().optional(ty)
     }
 
     /// An error if the value can be `nil`, and `what` cannot be done with `nil`.
@@ -473,10 +536,6 @@ impl Known<'_> {
     fn field(&self, class: ClassId, field: FieldId) -> Ty {
         let class = self.classes.get(class);
         class.map_or_else(|| later(self.span), |class| class.fields[field].ty)
-    }
-
-    fn array_of(&self, item: Ty) -> Ty {
-        array_of(self.arrays, item, self.span)
     }
 
     fn wrong_place(&self, place: VarId, message: String) -> Problem {
@@ -553,7 +612,12 @@ impl Known<'_> {
                     self.not_nil(*left, &format!("`{}`", op.text()))?;
                     unreachable!("the left value can be `nil`")
                 }
-                _ if matches!(ty(left), Ty::Array(_)) => self.array_operator(*op, *left, *right)?,
+                None if *op == BinaryOp::Push && ty(left).is_collection() => {
+                    match self.push(*left, *right) {
+                        Some(pushed) => pushed?,
+                        None => self.binary(*op, ty(left), ty(right))?,
+                    }
+                }
                 Some(class) if self.is_ready(*right) => {
                     self.operator(class, *op, *left, *right, *literal)?
                 }
@@ -647,6 +711,7 @@ impl Known<'_> {
                     args: &[],
                     written: &written,
                     block: false,
+                    spread: None,
                 };
                 self.dotted(*object, &call)?
             }
@@ -664,6 +729,7 @@ impl Known<'_> {
                     args,
                     written,
                     block: block.is_some(),
+                    spread: None,
                 };
                 self.dotted(*receiver, &call)?
             }
@@ -673,15 +739,10 @@ impl Known<'_> {
                 written,
             } => match self.class(ty(target)) {
                 Some(class) => self.index(class, "[]", args, written)?,
-                None => match ty(target) {
-                    Ty::Optional(_) => {
-                        self.not_nil(*target, "`[]`")?;
-                        unreachable!("the value can be `nil`")
-                    }
-                    Ty::Array(id) => self.element(id, args)?,
-                    Ty::Text => self.character(args)?,
-                    other => self.no_index(other, "[]")?,
-                },
+                None => {
+                    self.not_nil(*target, "`[]`")?;
+                    self.read_index(*target, args)?
+                }
             },
             InstrKind::SetIndex {
                 target,
@@ -692,55 +753,38 @@ impl Known<'_> {
                     self.index(class, "[]=", args, written)?;
                     Ty::Nil
                 }
-                None => match (ty(target), args.split_last()) {
-                    (Ty::Optional(_), _) => {
-                        self.not_nil(*target, "`[]=`")?;
-                        unreachable!("the value can be `nil`")
-                    }
-                    (Ty::Array(id), Some((value, args))) => {
-                        self.element(id, args)?;
-                        self.put(id, *value)?;
-                        Ty::Nil
-                    }
-                    (other, _) => self.no_index(other, "[]=")?,
-                },
-            },
-            InstrKind::Array(items) => self.array(items)?,
-            InstrKind::Walk { items, .. } => match ty(items) {
-                Ty::Optional(_) => {
-                    self.not_nil(*items, "`for`")?;
-                    unreachable!("the value can be `nil`")
-                }
-                Ty::Array(_) | Ty::Range => Ty::Int,
-                Ty::Int | Ty::Float | Ty::Bool | Ty::Nil | Ty::Text | Ty::Symbol => {
-                    let got = self.name(ty(items));
-                    let message = format!("`for` cannot go over `{got}`");
-                    return Err(self.wrong_place(*items, message));
-                }
-                Ty::Never => Ty::Never,
-                Ty::Struct(_) | Ty::Class(_) | Ty::Enum(_) | Ty::Error(_) | Ty::Dynamic => {
-                    later(self.span)
+                None => {
+                    self.not_nil(*target, "`[]=`")?;
+                    self.write_index(*target, args)?
                 }
             },
-            InstrKind::Item { items, .. } => match ty(items) {
-                Ty::Array(id) => self.arrays.borrow().item(id),
-                Ty::Range => Ty::Int,
-                Ty::Never => Ty::Never,
-                _ => later(self.span),
-            },
+            InstrKind::Sum(_) => Ty::Float,
+            InstrKind::Array(items) => self.array(items),
+            InstrKind::Walk { items, pair } => self.walk(*items, pair.as_deref())?,
+            InstrKind::Item { items, part, .. } => self.walked(*items, *part),
             InstrKind::EndWalk | InstrKind::Assert { .. } => Ty::Nil,
             InstrKind::Raised(error) => {
                 self.not_nil(*error, "`raise`")?;
                 later(self.span)
             }
-            InstrKind::CheckTuple { value, .. } | InstrKind::CheckParts { value, .. } => {
-                self.not_nil(*value, "taking parts")?;
-                later(self.span)
-            }
-            InstrKind::Splat(items) => {
-                self.not_nil(*items, "`*`")?;
-                later(self.span)
-            }
+            InstrKind::CheckTuple {
+                value,
+                count,
+                places,
+            } => self.check_tuple(*value, *count, places.as_deref())?,
+            InstrKind::CheckParts { value, count } => self.check_parts(*value, *count)?,
+            InstrKind::Part {
+                value,
+                index,
+                from_end,
+            } => self.part(*value, *index, *from_end),
+            InstrKind::Rest {
+                value,
+                before,
+                after,
+            } => self.rest(*value, *before, *after)?,
+            InstrKind::Splat(items) | InstrKind::Elements(items) => self.after_star(*items)?,
+            InstrKind::Spread(spread) => self.spread(spread)?,
             _ => later(self.span),
         })
     }
@@ -758,6 +802,8 @@ impl Known<'_> {
                 }
                 if call.block {
                     self.with_block(receiver, call.name)
+                } else if call.spread.is_some() {
+                    self.spread_builtin(receiver, call.name)
                 } else {
                     self.builtin(receiver, call.name, call.args, call.written)
                 }
@@ -801,9 +847,7 @@ impl Known<'_> {
             return Err(self.wrong_place(value, message.clone()));
         }
         if self.accepts(want, got) {
-            if got == Ty::EMPTY {
-                self.empty.borrow_mut().push((value, want));
-            }
+            self.empty.borrow_mut().push((value, want));
             return Ok(());
         }
         let place = self.without_nil(want);
@@ -824,101 +868,10 @@ impl Known<'_> {
     }
 
     fn unfit(&self, want: Ty, got: Ty, value: VarId, what: &str) -> Problem {
-        let advice = advice(self.classes, self.enums, &self.arrays.borrow(), want, got);
+        let advice = advice(self.classes, self.enums, &self.types.borrow(), want, got);
         let (want, got) = (self.name(want), self.name(got));
         let message = format!("{what}expected `{want}`, but this is `{got}`{advice}");
         self.wrong_place(value, message)
-    }
-
-    // Arrays
-
-    /// `[a, b]`: all elements have the same type.
-    fn array(&self, items: &[VarId]) -> Outcome {
-        if items.is_empty() {
-            return Ok(Ty::EMPTY);
-        }
-        // `[1, nil]` is an array of `Int?`.
-        if items
-            .iter()
-            .any(|item| matches!(self.ty(*item), Ty::Nil | Ty::Optional(_)))
-        {
-            return Ok(later(self.span));
-        }
-        let first = &items[0];
-        let types = || items.iter().map(|item| self.ty(*item));
-        // `[Dog.new, Cat.new]`: we do not look for their common type yet.
-        if types().any(|ty| matches!(ty, Ty::Class(_) | Ty::Enum(_) | Ty::Error(_))) {
-            return Ok(later(self.span));
-        }
-        if types().any(|ty| !ty.is_known()) {
-            let types: Vec<Ty> = types().collect();
-            return Ok(unknown(&types));
-        }
-        let want = self.ty(*first);
-        for item in items {
-            let got = self.ty(*item);
-            if got == Ty::EMPTY {
-                // The array around cannot be compiled yet, that error is enough.
-                self.empty.borrow_mut().push((*item, later(self.span)));
-            }
-            if !want.accepts(got) {
-                let (want, got) = (self.name(want), self.name(got));
-                let message = format!(
-                    "elements of an array must have the same type, but here are `{want}` and \
-                     `{got}`"
-                );
-                return Err(self.wrong_place(*item, message));
-            }
-        }
-        Ok(self.array_of(want))
-    }
-
-    /// `items[args]`
-    fn element(&self, array: ArrayId, args: &[VarId]) -> Outcome {
-        let [index] = args else {
-            let count = args.len();
-            return Err(format!("an array takes one index, got: {count}").into());
-        };
-        self.not_nil(*index, "an index")?;
-        match self.ty(*index) {
-            Ty::Int => Ok(self.arrays.borrow().item(array)),
-            Ty::Range => Ok(Ty::Array(array)),
-            got if got.is_known() => {
-                let got = self.name(got);
-                let message = format!("an index of an array must be `Int`, but this is `{got}`");
-                Err(self.wrong_place(*index, message))
-            }
-            got => Ok(got),
-        }
-    }
-
-    /// A new element. An integer in the code is already a float if `Array(Float)` is written, and
-    /// otherwise `run` puts an integer.
-    fn put(&self, array: ArrayId, value: VarId) -> Result<(), Problem> {
-        let want = self.arrays.borrow().item(array);
-        if (want, self.ty(value)) == (Ty::Float, Ty::Int)
-            && let Some(number) = (self.int)(value)
-        {
-            let message = format!("expected `Float`, but this is `Int`, write `{number}.0`");
-            return Err(self.wrong_place(value, message));
-        }
-        self.fits(want, value, Literal::Other, "")
-    }
-
-    /// `items op value`
-    fn array_operator(&self, op: BinaryOp, left: VarId, right: VarId) -> Outcome {
-        let (left_ty, right_ty) = (self.ty(left), self.ty(right));
-        let Ty::Array(id) = left_ty else {
-            unreachable!("only arrays get here");
-        };
-        if right_ty == Ty::Never {
-            return Ok(Ty::Never);
-        }
-        if op == BinaryOp::Push {
-            self.put(id, right)?;
-            return Ok(left_ty);
-        }
-        self.binary(op, left_ty, right_ty)
     }
 
     // Objects, structs and errors
@@ -956,6 +909,9 @@ impl Known<'_> {
                 if call.block {
                     return Err(no_block("with").into());
                 }
+                if call.spread.is_some() {
+                    return Ok(Ty::Struct(id));
+                }
                 let fields = class.with_fields(self.classes, args.len(), written, self.from);
                 for (field, arg) in fields.map_err(misfit)? {
                     let want = class.written_to(field);
@@ -968,11 +924,23 @@ impl Known<'_> {
         };
         call.check_bang(method.bang)?;
         let title = format!("`{name}` of {}", class.title());
-        let places = arrange(&method.params, &title, args.len(), written).map_err(misfit)?;
-        for (param, arg) in method.params.iter().zip(places) {
-            if let Some(arg) = arg {
-                let what = format!("argument `{}` of `{name}`: ", param.name);
-                self.fits(param.ty, args[arg], written.literal(arg), &what)?;
+        let fits = |param: &MethodParam, arg: usize| {
+            let what = format!("argument `{}` of `{name}`: ", param.name);
+            self.fits(param.ty, args[arg], written.literal(arg), &what)
+        };
+        if let Some(spread) = call.spread {
+            self.spread_fits(&method.params, &title, spread, name)?;
+        } else {
+            let places = arrange(&method.params, &title, args.len(), written).map_err(misfit)?;
+            for (param, arg) in method.params.iter().zip(places) {
+                if let Some(arg) = arg {
+                    fits(param, arg)?;
+                }
+            }
+            if let Some(rest) = method.params.iter().position(|param| param.rest) {
+                for arg in rest..args.len() - written.labels.len() {
+                    fits(&method.params[rest], arg)?;
+                }
             }
         }
         if method.block != call.block {
@@ -1062,15 +1030,13 @@ impl Known<'_> {
         if types.iter().any(|ty| !ty.is_known()) {
             return Ok(unknown(&types));
         }
+        if let Some(result) = self.equal_collections(op, left, right) {
+            return result;
+        }
         let [left_ty, right_ty] = types.map(|ty| self.without_nil(ty));
         match (left_ty, right_ty) {
             // `nil` can be compared with anything.
             (Ty::Never, _) | (_, Ty::Never) => {}
-            (Ty::Array(_), Ty::Array(_)) if left_ty.accepts(right_ty) => {
-                self.empty
-                    .borrow_mut()
-                    .extend([(left, right_ty), (right, left_ty)]);
-            }
             (Ty::Struct(a), Ty::Struct(b)) if a == b => {
                 if let Some(method) = self.classes[a].method("==") {
                     if self.ty(right) == right_ty {
@@ -1156,7 +1122,7 @@ impl Known<'_> {
         match op {
             // The builder checks the condition itself: it knows its place.
             UnaryOp::Not | UnaryOp::Truth => Ok(Ty::Bool),
-            _ if !value.is_known() => Ok(value),
+            _ if !value.is_known() => Ok(unknown(&[value])),
             UnaryOp::Neg if value.is_number() => Ok(value),
             UnaryOp::BitNot if value == Ty::Int => Ok(Ty::Int),
             UnaryOp::Neg | UnaryOp::BitNot => {
@@ -1218,10 +1184,11 @@ impl Known<'_> {
 
     fn unknown_name(&self, receiver: Ty, name: &str) -> Outcome {
         if !receiver.is_known() {
-            return Ok(receiver);
+            return Ok(unknown(&[receiver]));
         }
+        let advice = self.method_advice(receiver, name);
         let receiver = self.name(receiver);
-        Err(format!("`{receiver}` has no method `{name}`").into())
+        Err(format!("`{receiver}` has no method `{name}`{advice}").into())
     }
 
     /// `!` only changes something after a method that can give `nil`.
@@ -1229,8 +1196,7 @@ impl Known<'_> {
         let optional = match receiver {
             Ty::Never | Ty::Dynamic => true,
             Ty::Text => text_method(name).is_none_or(|(.., gives)| matches!(gives, Gives::Maybe)),
-            Ty::Array(_) => matches!(name, "first" | "last"),
-            _ => false,
+            _ => self.may_give_nil(receiver, name),
         };
         if optional || self.builtin_names(receiver, name).is_none() {
             return Ok(());
@@ -1238,40 +1204,21 @@ impl Known<'_> {
         Bang::Useless.check(name).map_err(Problem::from)
     }
 
-    /// Whether the value has a method with this name, and whether it needs a block.
-    fn builtin_names(&self, receiver: Ty, name: &str) -> Option<bool> {
-        let plain = match receiver {
-            Ty::Int => matches!(name, "to_f" | "abs"),
-            Ty::Float => matches!(name, "to_i" | "abs" | "floor" | "round"),
-            Ty::Text => text_method(name).is_some(),
-            Ty::Range => matches!(name, "size" | "sum" | "include?" | "to_a"),
-            Ty::Array(_) => matches!(name, "size" | "empty?") || ARRAY_METHODS.contains(&name),
-            _ => false,
-        };
-        let block = matches!(receiver, Ty::Array(_) | Ty::Range)
-            && matches!(name, "each" | "map" | "select");
-        if block {
-            Some(true)
-        } else {
-            (plain || matches!(name, "to_s" | "hash")).then_some(false)
-        }
-    }
-
-    /// A call with a block. Blocks themselves are not checked yet.
-    fn with_block(&self, receiver: Ty, name: &str) -> Outcome {
+    /// A built-in method with `*items`: how many arguments there will be is seen only at run time.
+    fn spread_builtin(&self, receiver: Ty, name: &str) -> Outcome {
         if !receiver.is_known() {
-            return Ok(receiver);
+            return Ok(unknown(&[receiver]));
         }
         match self.builtin_names(receiver, name) {
             None => self.unknown_name(receiver, name),
-            Some(true) => Ok(later(self.span)),
-            Some(false) => Err(no_block(name).into()),
+            Some(true) => Err(format!("method `{name}` needs a block").into()),
+            Some(false) => Ok(later(self.span)),
         }
     }
 
     fn builtin(&self, receiver: Ty, name: &str, args: &[VarId], written: &Written) -> Outcome {
         if !receiver.is_known() {
-            return Ok(receiver);
+            return Ok(unknown(&[receiver]));
         }
         let Some(needs_block) = self.builtin_names(receiver, name) else {
             return self.unknown_name(receiver, name);
@@ -1286,28 +1233,7 @@ impl Known<'_> {
             (_, "to_s") => Ty::Text,
             (_, "hash") => Ty::Int,
             (Ty::Text, _) => return self.text_call(name, args),
-            (Ty::Range, "include?") => {
-                let [wanted] = args else {
-                    return Err(wrong_count(name, 1, 1).into());
-                };
-                let got = self.ty(*wanted);
-                let number = self.without_nil(got);
-                if number.is_known() && !number.is_number() {
-                    let got = self.name(got);
-                    let message =
-                        format!("`include?` looks for a number in `Range`, found `{got}`");
-                    return Err(self.wrong_place(*wanted, message));
-                }
-                return Ok(Ty::Bool);
-            }
-            (Ty::Range, "to_a") => self.array_of(Ty::Int),
-            (Ty::Range, _) => Ty::Int,
-            (Ty::Int, "to_f") => Ty::Float,
-            (Ty::Int | Ty::Float, "abs") => receiver,
-            (Ty::Float, _) => Ty::Int,
-            (_, "size") => Ty::Int,
-            (_, "empty?") => Ty::Bool,
-            _ => return Ok(later(self.span)),
+            _ => return self.row_method(receiver, name, args),
         };
         if args.is_empty() {
             Ok(result)
@@ -1335,7 +1261,7 @@ impl Known<'_> {
         }
         Ok(match gives {
             Gives::Type(ty) => ty,
-            Gives::Parts => self.array_of(Ty::Text),
+            Gives::Parts => self.types.borrow_mut().array(Ty::Text),
             Gives::Maybe => self.optional(match name {
                 "to_f" => Ty::Float,
                 _ => Ty::Int,
@@ -1360,15 +1286,6 @@ impl Known<'_> {
         );
         Err(self.wrong_place(*index, message))
     }
-
-    /// `op` is `[]` or `[]=`.
-    fn no_index(&self, target: Ty, op: &str) -> Outcome {
-        if !target.is_known() {
-            return Ok(target);
-        }
-        let target = self.name(target);
-        Err(format!("`{op}` does not work with `{target}`").into())
-    }
 }
 
 /// The method that does `x op value` for a struct. Comparisons go through `<=>`.
@@ -1384,6 +1301,5 @@ pub fn own_operator(class: &Class, op: BinaryOp) -> Option<&Method> {
 /// The type when we do not know the operands: a value that never exists gives nothing.
 fn unknown(values: &[Ty]) -> Ty {
     let never = values.iter().find(|ty| **ty == Ty::Never);
-    let unknown = values.iter().find(|ty| !ty.is_known());
-    *never.or(unknown).expect("one of the types is not known")
+    *never.unwrap_or(&Ty::Dynamic)
 }

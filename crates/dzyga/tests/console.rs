@@ -247,6 +247,18 @@ fn assignment_did_not_happen() {
     );
 }
 
+#[test]
+fn type_of_a_collection_is_kept_between_inputs() {
+    check_errors(
+        "x : Array(Float) = []\nx << 3\nx << \"a\"\nh : Hash(String, Int) = {}\nh[\"a\"] = 1\nh[5]\nx\n",
+        "=> []\n=> [3.0]\n=> {}\n=> 1\n=> [3.0]\n",
+        &[
+            "(console 3):1:6: expected `Float`, but this is `String`",
+            "(console 6):1:3: `[]` looks for `String` in `Hash(String, Int)`, found `Int`",
+        ],
+    );
+}
+
 // Declarations
 
 #[test]

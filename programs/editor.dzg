@@ -94,8 +94,9 @@ class Events
   private handlers : Hash(Symbol, Array(String -> nil)) = {}
 
   def on(name : Symbol, handler : String -> nil)
-    handlers[name] ??= []
-    handlers[name] << handler
+    list = handlers[name] ?? []
+    list << handler
+    handlers[name] = list
   end
 
   def send(name : Symbol, text : String)

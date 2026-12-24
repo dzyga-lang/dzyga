@@ -11,7 +11,7 @@ use dzyga_syntax::ast::{
 
 use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
 use crate::lower::scopes::{Missing, ScopeId};
-use crate::lower::{Builder, Context, Hint, Item, LocalKind, super_params};
+use crate::lower::{Builder, Context, Item, LocalKind, Ty, super_params};
 use crate::{Access, Bang, BlockSource, ClassId, FieldId, InstrKind, VarId};
 
 impl Context {
@@ -797,8 +797,8 @@ impl Builder<'_> {
             }
         };
         let hint = match usual {
-            Usual::Write(field) => parent.fields[field].hint.clone(),
-            _ => Hint::default(),
+            Usual::Write(field) => parent.fields[field].ty,
+            _ => Ty::Dynamic,
         };
         // `==` and a setter have one parameter, `to_s`, `hash` and a getter have none.
         let param = def.params.first();
@@ -811,7 +811,7 @@ impl Builder<'_> {
                     && !arg.is_splat()
                     && arg.name.as_ref().is_none_or(|n| *n.name == param.name) =>
             {
-                Some(self.value_as(&arg.value, &hint))
+                Some(self.value_as(&arg.value, hint))
             }
             (_, None) => {
                 let message = format!("`{name}` takes no arguments and no block");
@@ -868,7 +868,7 @@ impl Builder<'_> {
             self.cx.error(span, message);
             return None;
         }
-        let discard = ty.is_some_and(|ty| ty.nil);
+        let discard = ty.is_some_and(|ty| ty.result == Ty::Nil);
         Some(BlockSource::Own { level, discard })
     }
 }

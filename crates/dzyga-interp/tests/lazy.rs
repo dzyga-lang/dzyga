@@ -1,6 +1,6 @@
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 /// `total` is 60 and says when it is being computed.
 const ORDER: &str = "class Order
@@ -108,10 +108,8 @@ orders = [Order.new(n: 1), Order.new(n: 2)]
 
 #[test]
 fn read_with_empty_splat_and_safe_dot() {
-    check_order(
-        "puts order?.total\nputs order.total(*[])",
-        "counting\n60\n60\n",
-    );
+    check_order("puts order?.total", "counting\n60\n");
+    check_dynamic(&format!("{ORDER}puts order.total(*[])"), "counting\n60\n");
 }
 
 // What is visible in the expression of a `lazy`

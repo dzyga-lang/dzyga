@@ -7,7 +7,7 @@ words = <"  one two   three ">.split()
 puts($words)
 puts($words.join(<", ">))
 puts(<"a,,b,">.split(<",">))
-puts([1, nil, :ok].join(<"-">))
+puts([<"1">, nil, <"ok">].join(<"-">))
 file = <"report.csv">
 puts($file.start_with?(<"report">))
 puts($file.end_with?(<".txt">))

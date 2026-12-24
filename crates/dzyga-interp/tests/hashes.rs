@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const AGES: &str = "ages = {\"Anya\" => 30, \"Boris\" => 25}\n";
 
@@ -60,7 +60,11 @@ fn repeated_key() {
 
 #[test]
 fn type_is_not_written() {
-    check("x = {}\nx[\"a\"] = 1\nputs x", "{\"a\" => 1}\n");
+    check(
+        "x : Hash(String, Int) = {}\nx[\"a\"] = 1\nputs x",
+        "{\"a\" => 1}\n",
+    );
+    check_dynamic("x = {}\nx[\"a\"] = 1\nputs x", "{\"a\" => 1}\n");
 }
 
 #[test]
@@ -193,8 +197,8 @@ fn hash_and_key_are_computed_once() {
         "def next_word : String\n  puts \"key\"\n  \"yes\"\nend
 def same(h : Hash(String, Int)) : Hash(String, Int)\n  puts \"hash\"\n  h\nend
 counts = {\"yes\" => 2}
-counts[next_word()] += 1
-same(counts)[next_word()] *= 5
+counts[next_word()] = 3
+same(counts)[next_word()] = 15
 same(counts)[next_word()] ??= 7
 puts counts",
         "key\nhash\nkey\nhash\nkey\n{\"yes\" => 15}\n",
@@ -489,7 +493,7 @@ fn removal_during_a_walk() {
 fn replacement_during_a_walk() {
     check(
         "ages = {\"a\" => 1, \"b\" => 2}\nages.each { |k, v| ages[k] = v * 10 }\nputs ages
-for k, v in ages\n  ages[k] += v\nend\nputs ages",
+for k, v in ages\n  ages[k] = v + v\nend\nputs ages",
         "{\"a\" => 10, \"b\" => 20}\n{\"a\" => 20, \"b\" => 40}\n",
     );
 }
@@ -527,7 +531,8 @@ fn inner_walk_does_not_unlock_the_outer() {
 #[test]
 fn output() {
     check(
-        "puts({\"a\" => 1})\nputs({:ok => nil})\nputs({})
+        "puts({\"a\" => 1})\nlost : Hash(Symbol, Int?) = {:ok => nil}\nputs lost
+empty : Hash(Symbol, Int) = {}\nputs empty
 puts [{\"a\" => [1]}]\nputs \"#{{\"a\" => {\"b\" => 2}}}\"\nputs({1.5 => (1, \"x\")}.to_s)",
         "{\"a\" => 1}\n{:ok => nil}\n{}\n[{\"a\" => [1]}]\n{\"a\" => {\"b\" => 2}}\n{1.5 => (1, \"x\")}\n",
     );
@@ -560,9 +565,11 @@ fn equality() {
 h = {\"a\" => 1}
 puts h == {\"a\" => 2}, h == {\"b\" => 1}, h == {\"a\" => 1, \"b\" => 2}, h == nil
 puts h != {\"a\" => 2}, h == {\"a\" => 1.0}, h == h
-puts({\"a\" => nil} == {\"b\" => nil})
+none : Hash(String, Int?) = {\"b\" => nil}
+puts none == {\"a\" => nil}
 puts({\"a\" => {\"b\" => [1]}} == {\"a\" => {\"b\" => [1]}})
-puts({} == {})
+empty : Hash(String, Int) = {}
+puts empty == {}
 puts [h].include?({\"a\" => 1})",
         "true\nfalse\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n",
     );
@@ -574,7 +581,7 @@ fn own_equality_of_a_value() {
         &format!(
             "{USER}a = User.new(id: 1)\nb = User.new(id: 1)\nc = User.new(id: 2)
 puts({{\"x\" => a}} == {{\"x\" => b}}, {{\"x\" => a}} == {{\"x\" => c}})
-puts({{\"x\" => a, \"y\" => 1}} == {{\"x\" => b, \"y\" => 2}})"
+puts({{\"x\" => a, \"y\" => a}} == {{\"x\" => b, \"y\" => c}})"
         ),
         "true\nfalse\nfalse\n",
     );
@@ -585,10 +592,11 @@ fn own_equality_of_a_key() {
     check(
         &format!(
             "{USER}a = User.new(id: 1)\nb = User.new(id: 1)\nc = User.new(id: 2)
+lost : Hash(User, Int?) = {{c => nil}}
 puts({{a => 1, c => 2}} == {{c => 2, b => 1}})
-puts({{a => 1}} == {{b => 2}}, {{a => 1}} == {{c => 1}}, {{a => nil}} == {{c => nil}})
+puts({{a => 1}} == {{b => 2}}, {{a => 1}} == {{c => 1}}, lost == {{a => nil}})
 puts({{a => {{b => a}}}} == {{b => {{a => b}}}}, {{a => {{b => a}}}} == {{b => {{a => c}}}})
-puts({{a => {{b => 1}}, c => 5}} == {{b => {{a => 1}}, c => 6}})
+puts({{a => {{b => 1}}, c => {{c => 5}}}} == {{b => {{a => 1}}, c => {{c => 6}}}})
 puts [{{a => 1}}, {{c => 1}}].include?({{b => 1}})
 puts({{a => 1}} != {{b => 1}})"
         ),
@@ -628,7 +636,7 @@ fn comparison_with_another_type() {
 
 #[test]
 fn write_to_a_field() {
-    check(
+    check_dynamic(
         &format!("{POINT}points[\"a\"].x = 5\npoints[\"a\"].y += 1\nputs points"),
         "{\"a\" => Point(x: 5, y: 3)}\n",
     );
@@ -671,7 +679,7 @@ fn struct_with_own_keys_is_changed_in_place() {
     check(
         &format!(
             "{POINT}{USER}a = User.new(id: 1)\nh = {{a => Point.new(x: 1, y: 2)}}
-h[User.new(id: 1)].x = 5\nq = h[a] ?? Point.new(x: 0, y: 0)\nq.x = 9\nputs h.values"
+h[User.new(id: 1)]?.move(4)\nq = h[a] ?? Point.new(x: 0, y: 0)\nq.x = 9\nputs h.values"
         ),
         "[Point(x: 5, y: 2)]\n",
     );
@@ -735,7 +743,7 @@ fn hash_inside_itself_with_own_keys() {
 
 #[test]
 fn long_chain_is_released() {
-    check(
+    check_dynamic(
         "a = {\"x\" => 1}\nfor _ in 1..1_000_000\n  a = {\"x\" => a}\nend\nputs \"end\"",
         "end\n",
     );
@@ -743,7 +751,7 @@ fn long_chain_is_released() {
 
 #[test]
 fn mixed_long_chain_is_released() {
-    check(
+    check_dynamic(
         "a = {\"x\" => 1}\nfor _ in 1..100_000\n  a = {\"x\" => [(a, 1)]}\nend
 f = ->() { a }\na = {}\nputs \"end\"",
         "end\n",

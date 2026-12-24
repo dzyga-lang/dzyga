@@ -8,8 +8,8 @@ use dzyga_syntax::ast::{
 use super::classes::BUILTIN_TYPES;
 use super::flow::Flow;
 use super::scopes::{Missing, Named};
-use super::{Builder, Hint, LocalKind, Place};
-use crate::{BlockId, ClassId, End, InstrKind, VarId, Written};
+use super::{Builder, LocalKind, Place};
+use crate::{BlockId, ClassId, End, InstrKind, Ty, VarId, Written};
 
 /// The number of the value whose `nil` always goes to this branch.
 fn takes_nil(branch: &Branch) -> Option<usize> {
@@ -33,7 +33,7 @@ fn takes_nil(branch: &Branch) -> Option<usize> {
 }
 
 /// The value being checked and what is known from its type.
-type Checked = (VarId, Hint);
+type Checked = (VarId, Ty);
 
 impl Builder<'_> {
     /// Branches right in a `def` have no `value`: they check its parameters. `result` is the
@@ -43,7 +43,7 @@ impl Builder<'_> {
         value: Option<&Expr>,
         branches: &[Branch],
         result: Option<VarId>,
-        hint: &Hint,
+        hint: Ty,
         span: Span,
     ) {
         let (values, def, place) = match value {
@@ -131,26 +131,26 @@ impl Builder<'_> {
 
     /// What is known about the type of the value: it is written for a variable, a parameter, an
     /// own field or an own method, also after `self.`.
-    pub fn known(&mut self, value: &Expr) -> Hint {
+    pub fn known(&mut self, value: &Expr) -> Ty {
         if let Some(value) = self.inside_dbg(value) {
             return self.known(value);
         }
         match &value.kind {
             ExprKind::Local(name) => match self.local(name) {
-                Some((_, LocalKind::Var { hint, .. })) => hint.clone(),
-                _ => Hint::default(),
+                Some((_, LocalKind::Var { hint, .. })) => *hint,
+                _ => Ty::Dynamic,
             },
             ExprKind::Name(name) => self
                 .own_field(name)
                 .map(|field| field.hint)
-                .or_else(|| self.own_method(name).map(|method| method.result.clone()))
+                .or_else(|| self.own_method(name).map(|method| method.result))
                 .unwrap_or_default(),
             ExprKind::Call {
                 receiver: Some(receiver),
                 name,
                 ..
             } if receiver.kind == ExprKind::SelfRef => self.self_hint(name).unwrap_or_default(),
-            _ => Hint::default(),
+            _ => Ty::Dynamic,
         }
     }
 
@@ -206,7 +206,10 @@ impl Builder<'_> {
                 self.f.current = found;
             }
             PatternKind::Variant { name, data } => {
-                let known = hint.own_enum().map(|id| self.cx.enums[id].clone());
+                let known = match self.cx.without_nil(*hint) {
+                    Ty::Enum(id) => Some(self.cx.enums[id].clone()),
+                    _ => None,
+                };
                 let variant = known.as_ref().map(|e| e.about.matched(name, data.len()));
                 let variant = match variant.transpose() {
                     Ok(variant) => variant,
@@ -228,7 +231,7 @@ impl Builder<'_> {
                         continue;
                     }
                     let hint = known.as_ref().zip(variant);
-                    let hint = hint.map(|(known, id)| known.data[id].params[index].hint.clone());
+                    let hint = hint.map(|(known, id)| known.data[id].params[index].ty);
                     let part = self.emit(InstrKind::Data { value, index }, pattern.span);
                     self.pattern(pattern, &(part, hint.unwrap_or_default()), next);
                 }
@@ -284,7 +287,7 @@ impl Builder<'_> {
     /// A new variable of the branch. It gets a struct as a copy.
     fn branch_name(&mut self, name: &str, value: VarId, span: Span) {
         self.check_name(name, span, "the variable");
-        self.declare(name, Hint::default(), InstrKind::Copy(value), span);
+        self.declare(name, Ty::Dynamic, InstrKind::Copy(value), span);
     }
 
     /// `in Timeout`: only a name with a capital letter.
@@ -394,7 +397,7 @@ impl Builder<'_> {
     }
 
     /// Checks that this field is visible here. The result is what is known from its type.
-    fn branch_field(&mut self, class: ClassId, field: &FieldPattern) -> Option<Hint> {
+    fn branch_field(&mut self, class: ClassId, field: &FieldPattern) -> Option<Ty> {
         match self.cx.classes[class].readable(&field.name, self.class) {
             Ok(hint) => Some(hint),
             Err(problem) => {

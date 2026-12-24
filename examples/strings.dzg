@@ -13,7 +13,7 @@ words = "  one two   three ".split
 puts words
 puts words.join(", ")
 puts "a,,b,".split(",")
-puts [1, nil, :ok].join("-")
+puts ["1", nil, "ok"].join("-")
 
 # Searching.
 file = "report.csv"

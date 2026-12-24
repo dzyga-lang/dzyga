@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub use dzyga_syntax::ast::{Borrow, ClassKind};
@@ -13,8 +14,8 @@ pub type ClassId = usize;
 pub type EnumId = usize;
 /// Number of a region inside a function.
 pub type RegionId = usize;
-/// Number of an array type in `Arrays`.
-pub type ArrayId = usize;
+/// Number of what lies inside a type in `Types`.
+pub type TypeId = usize;
 /// Number of a field in an object.
 pub type FieldId = usize;
 
@@ -29,9 +30,11 @@ pub struct Program {
     /// The first one is `ARGS`, it has a value even before the first command.
     pub constants: Vec<Constant>,
     /// What lies in arrays of each type: `Ty::Array` has a number in this list.
-    pub arrays: Arrays,
+    pub types: Types,
     /// In file order. A normal run does not execute them.
     pub tests: Vec<Test>,
+    /// Whether types are checked in every file of the program.
+    pub is_checked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +198,8 @@ pub struct Variant {
     pub name: Rc<str>,
     /// Names of the data in order.
     pub data: Vec<Rc<str>>,
+    /// Their types.
+    pub types: Vec<Ty>,
 }
 
 /// The error here is the text both for an error before the run and for `panic`.
@@ -419,11 +424,12 @@ pub struct Var {
     pub ty: Ty,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Ty {
     /// The variable never gets a value: the code before it always leaves.
     Never,
     /// The type is known only at run time.
+    #[default]
     Dynamic,
     Int,
     Float,
@@ -438,65 +444,172 @@ pub enum Ty {
     Enum(EnumId),
     /// `None` is any error: `Error`.
     Error(Option<ClassId>),
-    /// The number in `Arrays`: `Ty` stays small and is copied.
-    Array(ArrayId),
-    /// `T?`, a value of this type or `nil`. The number is in `Arrays` too.
-    Optional(ArrayId),
+    /// The number in `Types`: `Ty` stays small and is copied.
+    Array(TypeId),
+    Hash(TypeId),
+    Set(TypeId),
+    Tuple(TypeId),
+    /// A lambda. Lambdas themselves are not checked yet, this is only a written type.
+    Function(TypeId),
+    /// `T?`, a value of this type or `nil`.
+    Optional(TypeId),
 }
 
-/// Types inside other types by their number: elements of arrays and `T` of `T?`.
+/// The type of a block or a lambda: `(Int) -> Int`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FunctionType {
+    pub params: Vec<Ty>,
+    /// If it is `nil`, the call gives `nil`, whatever stands at the end of the body.
+    pub result: Ty,
+}
+
+/// What lies inside a type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Inner {
+    /// The element of an array or of a `Set`, `T` of `T?`.
+    One(Ty),
+    /// The key and the value of a `Hash`.
+    Pair(Ty, Ty),
+    /// The parts of a tuple.
+    Parts(Rc<[Ty]>),
+    Function(Rc<FunctionType>),
+}
+
+/// Types inside other types by their number. The same types have the same number.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Arrays(Vec<Ty>);
+pub struct Types {
+    /// The second is how many types it has inside, with the nested ones.
+    list: Vec<(Inner, usize)>,
+    numbers: HashMap<Inner, TypeId>,
+}
 
-impl Default for Arrays {
+impl Default for Types {
     fn default() -> Self {
-        Self(vec![Ty::Never])
+        Self {
+            // The first number is for `[]`, `{}` and `Set[]`.
+            list: vec![(Inner::One(Ty::Never), 1)],
+            numbers: HashMap::from([
+                (Inner::One(Ty::Never), 0),
+                (Inner::Pair(Ty::Never, Ty::Never), 0),
+            ]),
+        }
     }
 }
 
-impl Arrays {
-    /// The type of an array with these elements. `None` if we do not know such arrays yet.
-    pub fn of(&mut self, item: Ty) -> Option<Ty> {
-        match item {
-            Ty::Never | Ty::Dynamic | Ty::Nil | Ty::Array(_) => return None,
-            Ty::Class(_) | Ty::Enum(_) | Ty::Error(_) | Ty::Optional(_) => return None,
-            _ => {}
+/// `t = (t, t)` written many times gives a type that is too big to walk through.
+const MAX_TYPE: usize = 1000;
+
+impl Types {
+    pub fn array(&mut self, item: Ty) -> Ty {
+        self.make(Inner::One(item), Ty::Array)
+    }
+
+    pub fn hash(&mut self, key: Ty, value: Ty) -> Ty {
+        self.make(Inner::Pair(key, value), Ty::Hash)
+    }
+
+    pub fn set(&mut self, item: Ty) -> Ty {
+        self.make(Inner::One(item), Ty::Set)
+    }
+
+    pub fn tuple(&mut self, parts: Vec<Ty>) -> Ty {
+        self.make(Inner::Parts(parts.into()), Ty::Tuple)
+    }
+
+    pub fn function(&mut self, params: Vec<Ty>, result: Ty) -> Ty {
+        let function = FunctionType { params, result };
+        self.make(Inner::Function(Rc::new(function)), Ty::Function)
+    }
+
+    /// We do not check a type that is too big.
+    fn make(&mut self, inner: Inner, ty: fn(TypeId) -> Ty) -> Ty {
+        self.number(inner).map_or(Ty::Dynamic, ty)
+    }
+
+    fn number(&mut self, inner: Inner) -> Option<TypeId> {
+        if let Some(number) = self.numbers.get(&inner) {
+            return Some(*number);
         }
-        Some(Ty::Array(self.number(item)))
+        let size = |ty: &Ty| ty.number().map_or(1, |id| self.list[id].1);
+        let size = 1 + match &inner {
+            Inner::One(item) => size(item),
+            Inner::Pair(key, value) => size(key) + size(value),
+            Inner::Parts(parts) => parts.iter().map(size).sum(),
+            Inner::Function(ty) => ty.params.iter().chain([&ty.result]).map(size).sum(),
+        };
+        if size > MAX_TYPE {
+            return None;
+        }
+        self.list.push((inner.clone(), size));
+        self.numbers.insert(inner, self.list.len() - 1);
+        Some(self.list.len() - 1)
     }
 
-    fn number(&mut self, item: Ty) -> ArrayId {
-        // The first number is for `[]`.
-        let known = self.0.iter().skip(1).position(|known| *known == item);
-        known.map_or_else(
-            || {
-                self.0.push(item);
-                self.0.len() - 1
-            },
-            |known| known + 1,
-        )
-    }
-
-    /// `ty?`. There is no `T??`, and `nil?` is just `nil`.
+    /// `ty?`. There is no `T??`, and `nil?` is just `nil`. Lambdas are not checked yet.
     pub fn optional(&mut self, ty: Ty) -> Ty {
         match ty {
             Ty::Never | Ty::Nil => Ty::Nil,
-            Ty::Dynamic | Ty::Optional(_) => ty,
-            ty => Ty::Optional(self.number(ty)),
+            Ty::Dynamic | Ty::Optional(_) | Ty::Function(_) => ty,
+            ty => self.make(Inner::One(ty), Ty::Optional),
         }
     }
 
     /// The type without `?`. After `nil` itself is taken away nothing is left.
     pub fn without_nil(&self, ty: Ty) -> Ty {
         match ty {
-            Ty::Optional(id) => self.0[id],
+            Ty::Optional(id) => self.item(id),
             Ty::Nil => Ty::Never,
             ty => ty,
         }
     }
 
-    pub fn item(&self, id: ArrayId) -> Ty {
-        self.0[id]
+    /// The element of an array or of a `Set`, `T` of `T?`.
+    pub fn item(&self, id: TypeId) -> Ty {
+        match self.list[id].0 {
+            Inner::One(item) => item,
+            _ => unreachable!("this type has one type inside"),
+        }
+    }
+
+    /// The key and the value of a `Hash`.
+    pub fn pair(&self, id: TypeId) -> (Ty, Ty) {
+        match self.list[id].0 {
+            Inner::Pair(key, value) => (key, value),
+            // `{}`
+            _ => (Ty::Never, Ty::Never),
+        }
+    }
+
+    /// The parts of a tuple.
+    pub fn parts(&self, id: TypeId) -> Rc<[Ty]> {
+        match &self.list[id].0 {
+            Inner::Parts(parts) => parts.clone(),
+            _ => unreachable!("only a tuple has parts"),
+        }
+    }
+
+    pub fn function_type(&self, id: TypeId) -> Rc<FunctionType> {
+        match &self.list[id].0 {
+            Inner::Function(ty) => ty.clone(),
+            _ => unreachable!("this is not a type of a lambda"),
+        }
+    }
+
+    /// The type of the lambda, if this is a lambda or a lambda with `?`.
+    pub fn lambda(&self, ty: Ty) -> Option<Rc<FunctionType>> {
+        match self.without_nil(ty) {
+            Ty::Function(id) => Some(self.function_type(id)),
+            _ => None,
+        }
+    }
+
+    /// What a value from the code becomes at run time in a place of this type.
+    pub fn wanted(&self, ty: Ty) -> Option<Wanted> {
+        match self.without_nil(ty) {
+            Ty::Float => Some(Wanted::Float),
+            Ty::Enum(id) => Some(Wanted::Enum(id)),
+            _ => None,
+        }
     }
 }
 
@@ -728,6 +841,8 @@ pub enum InstrKind {
     Join(Vec<VarId>),
     /// A new `Set` of the elements of this array.
     SetFrom(VarId),
+    /// `items.sum` for `Array(Float)`: an empty array gives `0.0` and not `0`.
+    Sum(VarId),
     Tuple(Vec<VarId>),
     /// Stops the program if this is not a tuple of `count` parts. Nobody needs the result.
     CheckTuple {
@@ -1007,6 +1122,7 @@ impl InstrKind {
             | Self::PlainHash(value)
             | Self::Bound(value)
             | Self::SetFrom(value)
+            | Self::Sum(value)
             | Self::CheckTuple { value, .. }
             | Self::CheckParts { value, .. }
             | Self::Part { value, .. }

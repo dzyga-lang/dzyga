@@ -5,17 +5,18 @@
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, Expr, ExprKind};
 
-use super::{Builder, FunctionType, Hint, Signature};
+use super::{Builder, Signature};
 use crate::{
-    BinaryOp, BlockSource, End, InstrKind, ItemPart, MethodParam, Spread, SpreadCall, VarId,
+    BinaryOp, BlockSource, End, FunctionType, InstrKind, ItemPart, MethodParam, Spread, SpreadCall,
+    Types, VarId,
 };
 
 impl Signature {
     /// What must be known about the parameters at run time.
-    pub fn describe_params(&self) -> Vec<MethodParam> {
+    pub fn describe_params(&self, types: &Types) -> Vec<MethodParam> {
         let params = self.params.iter().map(|param| MethodParam {
             name: param.name.as_str().into(),
-            wanted: param.hint.wanted(),
+            wanted: types.wanted(param.ty),
             ty: param.ty,
             default: param.default,
             borrow: param.borrow,
@@ -26,31 +27,6 @@ impl Signature {
 }
 
 impl Builder<'_> {
-    /// The array for `[a, *b, c]`. Values are computed left to right, and `*b` is copied at once:
-    /// `b` may change later.
-    pub fn joined(&mut self, items: &[Expr], hint: &Hint, span: Span) -> VarId {
-        let mut arrays = Vec::new();
-        let mut plain = Vec::new();
-        for item in items {
-            let ExprKind::Splat(value) = &item.kind else {
-                plain.push(self.value_as(item, hint));
-                continue;
-            };
-            if !plain.is_empty() {
-                arrays.push(self.emit(InstrKind::Array(std::mem::take(&mut plain)), span));
-            }
-            let value = self.value(value);
-            arrays.push(self.emit(InstrKind::Elements(value), item.span));
-        }
-        if !plain.is_empty() {
-            arrays.push(self.emit(InstrKind::Array(plain), span));
-        }
-        match arrays[..] {
-            [only] => only,
-            _ => self.emit(InstrKind::Join(arrays), span),
-        }
-    }
-
     /// `values` are the values of `args`, those of `*items` are already unpacked into an array.
     pub fn spread(
         &self,
@@ -129,7 +105,7 @@ impl Builder<'_> {
                 None
             };
             let hint = place.and_then(|place| ty.params.get(place));
-            values.push(self.value_as(&arg.value, hint.unwrap_or(&Hint::default())));
+            values.push(self.value_as(&arg.value, hint.copied().unwrap_or_default()));
             if arg.is_splat() {
                 continue;
             }

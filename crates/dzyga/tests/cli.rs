@@ -719,7 +719,7 @@ puts \"end\"";
 
 #[test]
 fn deeply_nested_array_does_not_crash() {
-    let source = "a = [1]\nfor _ in 1..1_000_000\n  a = [a]\nend\nputs \"end\"";
+    let source = "# dynamic\na = [1]\nfor _ in 1..1_000_000\n  a = [a]\nend\nputs \"end\"";
     let (code, stdout, _) = run_source("nested", source);
     assert_eq!((code, stdout.as_str()), (Some(0), "end\n"));
 }

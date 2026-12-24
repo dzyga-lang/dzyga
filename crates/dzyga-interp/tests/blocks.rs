@@ -25,8 +25,8 @@ fn function_with_a_block() {
 #[test]
 fn block_without_result() {
     check(
-        "def f(&block : Int -> nil)\n  puts [try block.call(1)]\nend\nf { |n| 5 }",
-        "[nil]\n",
+        "def f(&block : Int -> nil)\n  puts (try block.call(1)) == nil\nend\nf { |n| 5 }",
+        "true\n",
     );
     check(
         "def f(&block)\n  puts [try block.call(1)]\nend\nf { |_| }",
@@ -365,7 +365,7 @@ class Cat < Animal
 end
 ";
     check(
-        &format!("{animals}puts [Dog.new, Cat.new].map(&:sound)"),
+        &format!("{animals}all : Array(Animal) = [Dog.new, Cat.new]\nputs all.map(&:sound)"),
         "[\"woof\", \"meow\"]\n",
     );
 }

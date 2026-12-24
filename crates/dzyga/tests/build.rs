@@ -2666,17 +2666,19 @@ fn array_methods_that_are_not_supported() {
 
 #[test]
 fn elements_that_are_not_supported() {
-    array_error(
-        "def f(names : borrow Array(String))\nend\nf([])",
-        "Array(String)",
-        &["not supported yet", "`Array(String)`"],
-    );
+    let found = array_errors("def f(names : borrow Array(String))\nend\nf([])");
+    let places: Vec<&str> = found.iter().map(|(place, _)| &**place).collect();
+    assert_eq!(places, ["Array(String)", "[]"], "{found:?}");
+    let yet = |(_, text): &(String, String)| text.contains("not supported yet");
+    assert!(found.iter().all(yet), "{found:?}");
     array_error(
         "class Car\nend\ncars = [Car.new]",
         "Car.new",
         &["not supported yet", "`Car`"],
     );
-    array_error("x = [nil]", "nil", &["not supported yet", "`nil`"]);
+    let found = array_errors("x : Array(Int?) = [nil]");
+    assert!(found.iter().any(|(place, _)| place == "nil"), "{found:?}");
+    assert!(found.iter().all(yet), "{found:?}");
     let named = "struct Name\n  x : Int = 0\n  def to_s : String\n    \"a\"\n  end\nend\n";
     let code = format!("{named}names = [Name.new]\nputs names");
     array_error(&code, "puts names", &["not supported yet", "`to_s`"]);

@@ -16,4 +16,4 @@ pub use lower::{
     lower_tests,
 };
 pub use structs::{Misfit, Use, arrange, is_exact};
-pub use types::{Unsupported, own_operator, type_name};
+pub use types::{Unsupported, builtin_methods, own_operator, type_name};

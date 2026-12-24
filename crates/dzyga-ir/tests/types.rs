@@ -40,7 +40,7 @@ fn variables(source: &str) -> Vec<String> {
     let vars = &program.functions[Program::MAIN].vars;
     let vars = vars.iter().filter_map(|var| {
         let name = var.name.as_ref()?;
-        let ty = type_name(&program.classes, &program.enums, &program.arrays, var.ty);
+        let ty = type_name(&program.classes, &program.enums, &program.types, var.ty);
         Some(format!("{name}: {ty}"))
     });
     vars.collect()
@@ -86,15 +86,14 @@ fn operations_with_wrong_types() {
 
 #[test]
 fn methods_that_do_not_exist() {
-    for (code, ty, name) in [
-        ("7.round", "Int", "round"),
-        ("7.to_i", "Int", "to_i"),
-        ("1.5.to_f", "Float", "to_f"),
-        ("true.abs", "Bool", "abs"),
-    ] {
+    for (code, ty, name) in [("7.round", "Int", "round"), ("true.abs", "Bool", "abs")] {
         let message = format!("`{ty}` has no method `{name}`");
         check_error(&format!("x = {code}"), code, &message);
     }
+    let advice = "`Int` has no method `to_i`, maybe you meant `to_f`";
+    check_error("x = 7.to_i", "7.to_i", advice);
+    let advice = "`Float` has no method `to_f`, maybe you meant `to_i`";
+    check_error("x = 1.5.to_f", "1.5.to_f", advice);
     let message = "method `abs` takes no arguments";
     check_error("x = 5.abs(1)", "5.abs(1)", message);
 }
@@ -459,7 +458,7 @@ fn type_of_an_array_by_its_elements() {
         "g: Int",
         "h: Bool",
         "i: Array(String)",
-        "j: Dynamic",
+        "j: Array(Array(Int))",
         "k: Array(Symbol)",
     ];
     assert_eq!(variables(source), expected);
@@ -515,7 +514,8 @@ fn elements_of_different_types() {
 fn array_of_another_type() {
     let both = &["`Array(Float)`", "`Array(Int)`"];
     check_array("items = [1]\nshow(items)", "items", both);
-    check_array("items = [1]\nitems = [1.5]", "items = [1.5]", both);
+    let element = &["`Int`", "`Float`"];
+    check_array("items = [1]\nitems = [1.5]", "1.5", element);
     check_array("items = true ? [1] : [1.5]", "[1.5]", both);
 }
 
@@ -526,9 +526,8 @@ fn integers_in_an_array_of_floats() {
     let ready = "ready = true\nprices << -3\nprices << (ready ? 3 : 4)";
     check_array_ok(&format!("{prices}{ready}"));
     check_array_ok("show([1, 2])");
-    // The type is not written: `run` puts an integer there.
-    check_array("p = [1.5]\np << 3", "3", &["`Float`", "`Int`", "`3.0`"]);
-    check_array("p = [1.5]\np[0] = 3", "3", &["`Float`", "`Int`", "`3.0`"]);
+    // The type is not written, but it is known.
+    check_array_ok("p = [1.5]\np << 3\np[0] = 3");
     for code in [
         "prices << n",
         "prices[0] = n",

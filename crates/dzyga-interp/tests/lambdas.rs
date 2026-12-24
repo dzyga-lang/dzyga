@@ -93,8 +93,8 @@ fn written_type() {
         "1.5\n",
     );
     check(
-        "def f(change : Int -> nil) : nil\n  change.call(1)\nend\nputs [f(->(x) { 5 })]",
-        "[nil]\n",
+        "def f(change : Int -> nil) : nil\n  change.call(1)\nend\nputs f(->(x) { 5 }) == nil",
+        "true\n",
     );
     check(
         "def f(change : Int -> nil) : Array(nil)\n  [1].map(&change)\nend\nputs f(->(x) { 5 })",
@@ -102,8 +102,8 @@ fn written_type() {
     );
     // `nil` also when the lambda was left through `return`, including from a block.
     check(
-        "f : Int -> nil = ->(x) { [x].each { |n| return n } }\nputs [f.call(1)], [1].map(&f)",
-        "[nil]\n[nil]\n",
+        "f : Int -> nil = ->(x) { [x].each { |n| return n } }\nputs f.call(1) == nil, [1].map(&f)",
+        "true\n[nil]\n",
     );
 }
 

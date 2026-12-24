@@ -1,6 +1,6 @@
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const STATS: &str = "def stats(items : Array(Int)) : (Int, Int)
   (items.size, items.sum)
@@ -191,10 +191,10 @@ fn number_and_symbol_by_the_written_type() {
         &format!("{status}def f : (Float, Int, Status)\n  (1, 2, :ok)\nend\nputs f"),
         "(1.0, 2, ok)\n",
     );
-    check("x : Float = 0\nx, y = (1, 2)\nputs [x, y]", "[1.0, 2]\n");
+    check("x : Float = 0\nx, y = (1, 2)\nputs x, y", "1.0\n2\n");
     check(
-        "x : Float = 0\ny, (_, x) = (1, (2, 3))\nputs [x, y]",
-        "[3.0, 1]\n",
+        "x : Float = 0\ny, (_, x) = (1, (2, 3))\nputs x, y",
+        "3.0\n1\n",
     );
     check(
         "x : Array((Int, Float))? = [(1, 2)]\nputs x",
@@ -419,12 +419,12 @@ fn chain(levels: usize) -> String {
 
 #[test]
 fn long_chain_is_released() {
-    check(&format!("{}puts \"done\"", chain(1_000_000)), "done\n");
+    check_dynamic(&format!("{}puts \"done\"", chain(1_000_000)), "done\n");
 }
 
 #[test]
 fn long_chain_in_a_lambda_is_released() {
-    check(
+    check_dynamic(
         &format!("{}f = ->() {{ t }}\nputs \"done\"", chain(1_000_000)),
         "done\n",
     );
@@ -453,12 +453,28 @@ while i < 1_000_000\n  b = Box.new(value: (b, 1))\n  i += 1\nend\nputs \"done\"\
 #[test]
 fn rest_of_an_array() {
     for (code, expected) in [
-        ("a, *b = [1, 2, 3]\nputs [a, b]", "[1, [2, 3]]"),
-        ("*a, b = [1, 2, 3]\nputs [a, b]", "[[1, 2], 3]"),
-        ("a, *b, c = [1, 2, 3, 4]\nputs [a, b, c]", "[1, [2, 3], 4]"),
-        ("*a, b, c = [1, 2, 3, 4]\nputs [a, b, c]", "[[1, 2], 3, 4]"),
-        ("a, *_, c = [1, 2, 3, 4]\nputs [a, c]", "[1, 4]"),
-        ("a, *b = [1]\nputs [a, b]", "[1, []]"),
+        ("a, *b = [1, 2, 3]\nputs a, b", "1\n[2, 3]"),
+        ("*a, b = [1, 2, 3]\nputs a, b", "[1, 2]\n3"),
+        ("a, *b, c = [1, 2, 3, 4]\nputs a, b, c", "1\n[2, 3]\n4"),
+        ("*a, b, c = [1, 2, 3, 4]\nputs a, b, c", "[1, 2]\n3\n4"),
+        ("a, *_, c = [1, 2, 3, 4]\nputs a, c", "1\n4"),
+        ("a, *b = [1]\nputs a, b", "1\n[]"),
+        ("a, *b = (1, \"b\", \"c\")\nputs a, b", "1\n[\"b\", \"c\"]"),
+        ("a, b, *c = (1, 2)\nputs a, b", "1\n2"),
+        (
+            "(a, b), *c = [(1, 2), (3, 4)]\nputs a, b, c",
+            "1\n2\n[(3, 4)]",
+        ),
+        (
+            "*c, (a, b) = [(3, 4), (1, 2)]\nputs a, b, c",
+            "1\n2\n[(3, 4)]",
+        ),
+        ("items = [1, 2]\na, *items = items\nputs a, items", "1\n[2]"),
+    ] {
+        check(code, &format!("{expected}\n"));
+    }
+    // Elements of different types, and a variable that changes its type
+    for (code, expected) in [
         ("a, *b = (1, \"b\", 3)\nputs [a, b]", "[1, [\"b\", 3]]"),
         ("a, b, *c = (1, 2)\nputs [a, b, c]", "[1, 2, []]"),
         ("(a, b), *c = [(1, 2), 3]\nputs [a, b, c]", "[1, 2, [3]]"),
@@ -468,7 +484,7 @@ fn rest_of_an_array() {
             "[1, [2]]",
         ),
     ] {
-        check(code, &format!("{expected}\n"));
+        check_dynamic(code, &format!("{expected}\n"));
     }
     check(
         "def f : Array(Int)\n  a, *b = [1, 2]\nend\nputs f",
@@ -520,11 +536,11 @@ puts change.call(5), show.call, rest",
 #[test]
 fn rest_and_the_written_type() {
     check(
-        "a : Float = 0\nc : Float = 0\na, *b, c = (1, 2, 3)\nputs [a, b, c]",
-        "[1.0, [2], 3.0]\n",
+        "a : Float = 0\nc : Float = 0\na, *b, c = (1, 2, 3)\nputs a, b, c",
+        "1.0\n[2]\n3.0\n",
     );
     // Array elements are not converted, the same as in `f(*items)`.
-    check(
+    check_dynamic(
         "rest : Array(Float) = []\na, *rest = [1, 2]\nputs rest",
         "[2]\n",
     );

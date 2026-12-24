@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const IDS: &str = "ids = Set[1, 2, 3]\n";
 
@@ -28,7 +28,8 @@ fn empty() {
 
 #[test]
 fn type_is_not_written() {
-    check("x = Set[]\nx << 1\nputs x", "Set[1]\n");
+    check("x : Set(Int) = Set[]\nx << 1\nputs x", "Set[1]\n");
+    check_dynamic("x = Set[]\nx << 1\nputs x", "Set[1]\n");
 }
 
 #[test]
@@ -230,7 +231,7 @@ fn equality() {
     check(
         "s = Set[1, 2]
 puts s == Set[2, 1], s == Set[1], s == Set[1, 3], s == nil, s != Set[1, 3]
-puts Set[(1, \"a\")] == Set[(1.0, \"a\")], Set[] == Set[]",
+puts Set[(1, \"a\")] == Set[(1.0, \"a\")]\nnone : Set(Int) = Set[]\nputs none == Set[]",
         "true\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\n",
     );
 }

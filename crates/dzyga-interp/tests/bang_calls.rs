@@ -398,7 +398,7 @@ fn error_and_nil() {
   def self.save(id : Int) raises NotFound
   end
   def bare
-    puts [save!(1), self.save!(1)]
+    puts save!(1) == nil, self.save!(1) == nil
   end
 end
 def load(id : Int) : String? raises NotFound
@@ -419,8 +419,10 @@ repo = Repo.new
         check_panic(&source(five), five, "NotFound: no user 5");
     }
     check(
-        &source("x = save!(1)\nputs [x, repo.save!(1), Repo.save!(1)]\nrepo.bare"),
-        "[nil, nil, nil]\n[nil, nil]\n",
+        &source(
+            "x = save!(1)\nputs x == nil, repo.save!(1) == nil, Repo.save!(1) == nil\nrepo.bare",
+        ),
+        "true\ntrue\ntrue\ntrue\ntrue\n",
     );
 }
 

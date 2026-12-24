@@ -1,6 +1,6 @@
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const POINT: &str = "struct Point
   x : Int
@@ -164,11 +164,12 @@ fn own_equality() {
         ),
         // From left to right, up to the first difference.
         ("[a, loud] == [c, a], [loud] == [a, b]", "false\nfalse\n"),
-        ("[a, 1] == [c, \"x\"]", "false\n"),
-        ("[loud, 1] == [loud, 2]", "==\nfalse\n"),
+        ("(a, 1) == (c, 2)", "false\n"),
+        ("(loud, 1) == (loud, 2)", "==\nfalse\n"),
     ] {
         check(&format!("{USER}puts({code})"), expected);
     }
+    check_dynamic(&format!("{USER}puts([a, 1] == [c, \"x\"])"), "false\n");
     check_panic(
         &format!("{USER}a == 5"),
         "a == 5",

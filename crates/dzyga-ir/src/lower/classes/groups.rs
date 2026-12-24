@@ -12,7 +12,7 @@ use dzyga_syntax::ast::{
 
 use super::{BUILTIN_TYPES, ClassInfo, FieldInfo};
 use crate::lower::scopes::{Missing, Scope};
-use crate::lower::{Builder, Context, Hint, Owner, Place, bang, end_of};
+use crate::lower::{Builder, Context, Owner, Place, Ty, bang, end_of};
 use crate::names::SELF;
 use crate::types::later;
 use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind};
@@ -103,12 +103,12 @@ pub fn lower_group<'a>(
             GroupItemKind::Let(value) => {
                 let code = std::slice::from_ref(&value.value);
                 let mut function = Builder::new(cx, Place::Value, owner, functions.len(), code);
-                function.params(std::iter::once((SELF, Hint::default(), item.span)));
+                function.params(std::iter::once((SELF, Ty::Dynamic, item.span)));
                 if let Some(ty) = &value.ty {
                     function.cx.check_type(Scope::FILE, ty);
                 }
                 let hint = function.hint(inner.ty(&value.name));
-                let result = function.value_as(&value.value, &hint);
+                let result = function.value_as(&value.value, hint);
                 function.give_away(result, item.span);
                 function.end(End::Return(result));
                 functions.push(function.finish(format!("<let {}>", value.name), 1));
@@ -157,7 +157,7 @@ fn lower_body(
     functions: &mut Vec<Function>,
 ) {
     let mut function = Builder::new(cx, Place::Test, owner, functions.len(), body);
-    let object = owner.object.then(|| (SELF, Hint::default(), end_of(body)));
+    let object = owner.object.then(|| (SELF, Ty::Dynamic, end_of(body)));
     function.params(object.into_iter());
     for statement in body {
         function.statement(statement);
@@ -220,7 +220,6 @@ impl Context {
         let field = FieldInfo {
             name: name.into(),
             access: Access::Read,
-            hint: self.hint(Scope::FILE, ty),
             ty: later(value.name_span),
             written: ("".into(), value.name_span),
             // Without a type it is unknown whether it can be `nil`, so `!` is allowed.

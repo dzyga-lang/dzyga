@@ -6,7 +6,7 @@ use dzyga_syntax::{Op, Span};
 use super::classes::ClassRule;
 use super::flow::{Flow, Key};
 use super::scopes::Named;
-use super::{Builder, Hint, LocalKind};
+use super::{Builder, LocalKind};
 use crate::names::SELF;
 use crate::types::told;
 use crate::{Bang, BlockId, End, InstrKind, RegionKind, Ty, VarId};
@@ -149,23 +149,24 @@ impl Builder<'_> {
 
     /// `left ?? right`. The type of the right part comes from the place, or from the left if the
     /// place has no written type.
-    pub fn coalesce(&mut self, left: &Expr, right: &Expr, hint: &Hint) -> VarId {
+    pub fn coalesce(&mut self, left: &Expr, right: &Expr, hint: Ty) -> VarId {
         let old = self.value_as(left, hint);
         let ty = self.cx.without_nil(self.f.vars[old].ty);
-        let mut hint = hint.clone();
-        if hint.is_empty() {
-            hint = self.left_hint(left);
-        }
         let is_checked = !self.cx.is_dynamic(left.span);
-        if hint.is_empty() && is_checked {
-            hint = self.cx.type_hint(ty);
+        let mut hint = hint;
+        if is_checked {
+            if hint == Ty::Dynamic {
+                hint = ty;
+            }
+        } else if !self.cx.changes_literals(hint) {
+            hint = self.left_hint(left);
         }
         // `x : Float = n ?? 2` with `n : Int?`: the whole value is `Int`, and `2` is not to blame.
         if is_checked && matches!(ty, Ty::Int | Ty::Symbol) {
-            hint = Hint::None;
+            hint = Ty::Dynamic;
         }
         self.or_else(old, left.span, None, |b| {
-            let value = b.value_as(right, &hint);
+            let value = b.value_as(right, hint);
             if ty.is_known() {
                 let whole = b.cx.optional(ty);
                 // In the error the type is without `?`: a value for `nil` is needed.
@@ -180,7 +181,7 @@ impl Builder<'_> {
 
     /// What is known about the type of the value to the left of `??`: it is written for a variable,
     /// a parameter, an own field or the result of a function.
-    fn left_hint(&mut self, left: &Expr) -> Hint {
+    fn left_hint(&mut self, left: &Expr) -> Ty {
         if let Some(left) = self.inside_dbg(left) {
             return self.left_hint(left);
         }
@@ -204,7 +205,7 @@ impl Builder<'_> {
                 (_, Some(Named::Class(id))) => self.cx.classes[id].class_result(name),
                 (_, Some(Named::Module(scope))) => {
                     let function = self.cx.scopes[scope].functions.get(name);
-                    function.map(|function| function.result.clone())
+                    function.map(|function| function.result)
                 }
                 _ => None,
             },
@@ -222,24 +223,24 @@ impl Builder<'_> {
     }
 
     /// What is known about `self.name`: the result of the method or getter, or the field.
-    pub fn self_hint(&self, name: &str) -> Option<Hint> {
+    pub fn self_hint(&self, name: &str) -> Option<Ty> {
         match self.own_method(name) {
-            Some(getter) => Some(getter.result.clone()),
+            Some(getter) => Some(getter.result),
             None => self.own_field(name).map(|field| field.hint),
         }
     }
 
     /// The result of the method or function called by this name.
-    fn called_hint(&self, name: &str) -> Option<Hint> {
+    fn called_hint(&self, name: &str) -> Option<Ty> {
         if let Some(method) = self.own_method(name) {
-            return Some(method.result.clone());
+            return Some(method.result);
         }
         match self.class_rule(name) {
             Some(ClassRule::Call(id)) => self.cx.classes[id].class_result(name),
             Some(ClassRule::Wrong(_)) => None,
             None => {
                 let function = self.cx.function(self.scope, name)?;
-                Some(function.result.clone())
+                Some(function.result)
             }
         }
     }

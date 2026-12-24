@@ -5,7 +5,7 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Enum};
 
-use super::{Builder, Context, Hint, ParamInfo, ScopeId, Signature, split_bang};
+use super::{Builder, Context, ParamInfo, ScopeId, Signature, split_bang};
 use crate::{Bang, EnumId, InstrKind, Ty, VarId, Variant};
 
 pub struct EnumInfo {
@@ -26,20 +26,20 @@ impl EnumInfo {
                 .iter()
                 .map(|d| d.name.as_str().into())
                 .collect(),
+            types: vec![Ty::Never; variant.data.len()],
         });
         let data = declared.variants.iter().map(|variant| {
             let params = variant.data.iter().map(|data| ParamInfo {
                 ty: Ty::Never,
                 name: data.name.clone(),
                 rest: false,
-                hint: Hint::default(),
                 default: None,
                 borrow: None,
             });
             Signature {
                 id: 0,
                 params: params.collect(),
-                result: Hint::default(),
+                result: Ty::Dynamic,
                 bang: Bang::Useless,
                 block: None,
             }
@@ -65,24 +65,20 @@ impl Context {
     pub fn fill_enum(&mut self, id: EnumId, declared: &Enum) {
         let scope = self.enums[id].scope;
         let variants = declared.variants.iter();
-        let types: Vec<Vec<(Hint, Ty)>> = variants
+        let types: Vec<Vec<Ty>> = variants
             .map(|variant| {
                 let data = variant.data.iter();
-                data.map(|data| {
-                    (
-                        self.hint(scope, Some(&data.ty)),
-                        self.written(scope, &data.ty),
-                    )
-                })
-                .collect()
+                data.map(|data| self.written(scope, &data.ty)).collect()
             })
             .collect();
         let info = Rc::get_mut(&mut self.enums[id]).expect("nobody has the description yet");
-        for (signature, types) in info.data.iter_mut().zip(types) {
-            for (param, (hint, ty)) in signature.params.iter_mut().zip(types) {
-                param.hint = hint;
-                param.ty = ty;
+        for (signature, types) in info.data.iter_mut().zip(&types) {
+            for (param, ty) in signature.params.iter_mut().zip(types) {
+                param.ty = *ty;
             }
+        }
+        for (variant, types) in info.about.variants.iter_mut().zip(types) {
+            variant.types = types;
         }
     }
 
