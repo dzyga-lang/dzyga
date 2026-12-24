@@ -6,10 +6,16 @@ We agree on the syntax using the examples, then they become tests for the interp
 
 An example with several files is a directory with a `Spinfile`, for now there is one: `project`.
 
-These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `script` and `tests`, `cargo test` compares their output with `.out`:
+These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `numbers`, `script` and `tests`, `cargo test` compares their output with `.out`:
 
 ```bash
 cargo run -- run examples/hello.dzg
+```
+
+`numbers` is the only example that also compiles:
+
+```bash
+cargo run -- build examples/numbers.dzg && ./numbers
 ```
 
 `script` gets an argument and input, and ends with exit code 3:

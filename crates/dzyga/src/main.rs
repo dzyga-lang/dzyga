@@ -1,3 +1,4 @@
+mod build;
 mod console;
 mod project;
 mod test;
@@ -18,12 +19,16 @@ const HELP: &str = "\
 Dzyga, a programming language
 
 Usage: dzyga run [--watch] FILE.dzg [ARGS]
+       dzyga build [-o PATH] FILE.dzg
        dzyga test [FILE.dzg]
        dzyga console
        dzyga [OPTION]
 
   run FILE.dzg     run a program, it gets the arguments after the file in ARGS
       --watch      run the program again after every change, goes before the file name
+  build FILE.dzg   compile the program into an executable file, `clang` 15 or newer is needed.
+                   For now only numbers, functions, conditions and loops
+      -o PATH      where to put it, by default the name of the program in the current folder
   test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file
   console          type code line by line and see the answer at once. Project names are visible,
                    to leave: exit, Ctrl+D or Ctrl+C
@@ -33,9 +38,6 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
 
 The project root is the directory with a Spinfile. The .dzg files in it and in nested directories
 see each other.";
-
-/// The tree is walked by recursion, and a long expression inside parentheses can be very deep.
-const STACK_SIZE: usize = 512 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -61,6 +63,12 @@ fn main() -> ExitCode {
                 watch::watch
             };
             return with_args(command, Path::new(file), args);
+        }
+        ["build", ..] => {
+            return match build::request(&args[1..]) {
+                Ok(request) => in_thread(|| build::build(&request)),
+                Err(problem) => wrong_usage(&problem),
+            };
         }
         ["test"] => {
             return match project::current_root() {
@@ -130,7 +138,9 @@ fn with_args(
 fn in_thread(command: impl FnOnce() -> Result<u8, ()> + Send) -> ExitCode {
     let result = thread::scope(|scope| {
         thread::Builder::new()
-            .stack_size(STACK_SIZE)
+            // The tree is walked by recursion, and a long expression inside parentheses can be
+            // very deep.
+            .stack_size(dzyga_runtime::STACK_SIZE)
             .spawn_scoped(scope, command)
             .map(|thread| thread.join().unwrap_or(Err(())))
     });
@@ -191,7 +201,7 @@ fn prepare(path: &Path, show: Show) -> Result<(Project, Program), ()> {
 }
 
 fn wrong_output(error: io::Error) {
-    eprintln!("dzyga: could not write the output: {error}");
+    eprintln!("{}", dzyga_runtime::wrong_output(&error));
 }
 
 /// Runs the program and returns its exit code. Reports a problem itself.

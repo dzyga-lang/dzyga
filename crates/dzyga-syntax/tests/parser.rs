@@ -3266,7 +3266,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 20] = [
+const EXAMPLES: [&str; 21] = [
     "hello",
     "variables",
     "functions",
@@ -3285,6 +3285,7 @@ const EXAMPLES: [&str; 20] = [
     "short_forms",
     "ruby_syntax",
     "ruby_operators",
+    "numbers",
     "script",
     "tests",
 ];

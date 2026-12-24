@@ -301,8 +301,7 @@ impl<'a> Writer<'a> {
             Value::Nil => out.push_str("nil"),
             Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
             Value::Int(value) => write!(out, "{value}").expect("writing to a string works"),
-            // `{:?}` gives the shortest form, always with `.0` or an exponent.
-            Value::Float(value) => write!(out, "{value:?}").expect("writing to a string works"),
+            Value::Float(value) => out.push_str(&dzyga_runtime::float_text(*value)),
             Value::Symbol(name) => {
                 out.push(':');
                 out.push_str(name);

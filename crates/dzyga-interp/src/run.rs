@@ -5,6 +5,7 @@ use dzyga_ir::{
     Bang, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind, Program,
     RegionKind, Spread, SpreadCall, VarId, Written,
 };
+use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, Sources, Span};
 
 use crate::assert::{Failed, no_error};
@@ -23,9 +24,6 @@ use crate::steps::{
 };
 use crate::table::Kind;
 use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
-
-/// How many calls can be inside each other.
-const MAX_CALLS: usize = 10_000;
 
 /// What the program gets from outside and where it writes.
 pub struct Env<'a> {
@@ -1295,7 +1293,7 @@ fn home(frames: &[Frame], from: usize, level: usize) -> usize {
 /// Starts a call. If there is no room for it, this is a `panic`.
 fn push(program: &Program, frames: &mut Vec<Frame>, called: Frame) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
-        let exit = panic(program, frames, "recursion is too deep".into());
+        let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
     }
     frames.push(called);

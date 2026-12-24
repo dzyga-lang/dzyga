@@ -1,6 +1,7 @@
 name: Release
 
-# The v0.1.0 tag builds the archives, publishes the release and updates the Homebrew formula.
+# The v0.1.0 tag builds the archives and publishes the release.
+# dzyga-lang/homebrew-tap updates the Homebrew formula from it.
 # A manual run only builds the archives, nothing is published.
 on:
   push:
@@ -70,25 +71,9 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Build the formula
-        run: release/formula.sh "$VERSION" dist > dzyga.rb
+      - name: Check that the formula builds
+        run: release/formula.sh "$VERSION" dist
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Dzyga $VERSION" --generate-notes
-      - uses: actions/checkout@v7
-        with:
-          repository: dzyga-lang/homebrew-tap
-          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
-          path: tap
-      - name: Update the formula
-        run: |
-          mkdir -p tap/Formula
-          cp dzyga.rb tap/Formula/dzyga.rb
-          cd tap
-          git add Formula/dzyga.rb
-          git diff --cached --quiet && exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update dzyga to $VERSION"
-          git push

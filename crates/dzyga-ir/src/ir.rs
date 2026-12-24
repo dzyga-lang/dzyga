@@ -352,6 +352,8 @@ pub struct Function {
     pub block_params: Option<usize>,
     /// Set for the body of a language block: the function in whose text it is written.
     pub outer: Option<FuncId>,
+    /// The type of the result. Types of parameters are in `vars`.
+    pub result: Ty,
     pub vars: Vec<Var>,
     /// Parts of the code whose exits are caught. An outer one always goes before an inner one.
     pub regions: Vec<Region>,
@@ -368,8 +370,16 @@ pub struct Var {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ty {
+    /// The variable never gets a value: the code before it always leaves.
+    Never,
     /// The type is known only at run time.
     Dynamic,
+    Int,
+    Float,
+    Bool,
+    Nil,
+    /// Text for `puts` and `panic`.
+    Text,
 }
 
 #[derive(Clone, Debug, PartialEq)]

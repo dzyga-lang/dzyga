@@ -104,6 +104,7 @@ impl Code {
                 // Array methods pass an element to the block, `loop` passes nothing.
                 block_params: Some(params),
                 outer: None,
+                result: Ty::Dynamic,
                 vars: Vec::new(),
                 regions: Vec::new(),
                 blocks: Vec::new(),

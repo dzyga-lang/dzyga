@@ -11,6 +11,7 @@ mod nil;
 mod rescue;
 mod scopes;
 mod spread;
+mod typing;
 mod unpack;
 
 use std::collections::{HashMap, HashSet};
@@ -24,6 +25,7 @@ use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
 use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
+use crate::types::TypeError;
 use crate::{
     Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId, FieldId,
     FuncId, Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId,
@@ -36,6 +38,7 @@ use nil::Chain;
 pub use nil::split_bang;
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 use spread::has_splat;
+use typing::{param_type, result_type};
 use unpack::{is_group, slot_text, slot_texts};
 
 const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop"];
@@ -45,6 +48,8 @@ pub struct Lowered {
     pub program: Result<Program, Vec<Error>>,
     /// Warnings do not prevent the run.
     pub warnings: Vec<Error>,
+    /// Only for compiled programs, the interpreter runs the program anyway.
+    pub type_errors: Vec<TypeError>,
 }
 
 /// Lowers the tree that `dzyga_syntax::parse` gave.
@@ -88,6 +93,7 @@ fn lower_as(
     Lowered {
         program,
         warnings: cx.warnings,
+        type_errors: cx.type_errors,
     }
 }
 
@@ -135,7 +141,9 @@ fn lower_in(
     }
     let nil = main.emit(InstrKind::Nil, end_of(body));
     main.end(End::Return(nil));
-    let mut functions = vec![main.finish("<main>".into(), 0)];
+    let mut main = main.finish("<main>".into(), 0);
+    main.result = Ty::Nil;
+    let mut functions = vec![main];
     functions.extend(builtins());
     let mut tests = Vec::new();
     lower_items(cx, items, &mut functions, &mut tests);
@@ -273,10 +281,14 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         function.f.locals.push(Local { name, kind });
     }
     function.keep_params();
+    function.check_signature(def);
     let end = end_of(&def.body);
     let result = if def.result.is_some() {
         let hint = function.hint(def.result.as_ref());
-        function.tail(&def.body, &hint, end)
+        let result = function.tail(&def.body, &hint, end);
+        let place = def.body.last().map_or(end, |last| last.span);
+        function.expect_result(def, result, place);
+        result
     } else {
         for statement in &def.body {
             function.statement(statement);
@@ -288,6 +300,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     let block = def.params.iter().find(|p| p.block);
     let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
     function.block_params = block_type.map(|ty| ty.params.len());
+    function.result = result_type(def);
     functions.push(function);
 
     // A default value is a separate function of the previous parameters.
@@ -299,16 +312,26 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         let id = functions.len();
         let mut function = Builder::with_params(cx, def, owner, id, &params[..i], code);
         function.in_param = true;
+        for param in &params[..i] {
+            function.set_declared(&param.name, param_type(param));
+        }
         let hint = function.hint(param.ty.as_ref());
         let value = function.value_as(default, &hint);
+        let ty = param_type(param);
+        function.expect(ty, value, default.span);
         function.end(End::Return(value));
-        functions.push(function.finish(format!("{full_name}.{}", param.name), own + i));
+        let mut function = function.finish(format!("{full_name}.{}", param.name), own + i);
+        function.result = ty;
+        functions.push(function);
     }
 }
 
 /// What is known about the whole program.
 #[derive(Default)]
 struct Context {
+    type_errors: Vec<TypeError>,
+    /// Types of results of functions with a written signature.
+    results: HashMap<FuncId, Ty>,
     /// Bodies with names, the first one is the file itself.
     scopes: Vec<Rc<Scope>>,
     classes: Vec<Rc<ClassInfo>>,
@@ -479,6 +502,7 @@ impl Hint {
 
 struct ParamInfo {
     name: String,
+    ty: Ty,
     hint: Hint,
     default: Option<FuncId>,
     /// `*parts`, then `hint` is about its element.
@@ -608,6 +632,7 @@ impl Context {
             }
             params.push(ParamInfo {
                 name: param.name.clone(),
+                ty: Ty::Dynamic,
                 hint: Hint::default(),
                 default: param.default.as_ref().map(|_| take_id()),
                 rest: param.rest,
@@ -652,15 +677,20 @@ impl Context {
         }
     }
 
-    fn fill_signature(&self, scope: ScopeId, def: &Def, signature: &mut Rc<Signature>) {
+    fn fill_signature(&mut self, scope: ScopeId, def: &Def, signature: &mut Rc<Signature>) {
         let signature = Rc::get_mut(signature).expect("nobody has the signature yet");
         signature.result = self.hint(scope, def.result.as_ref());
+        self.results.insert(signature.id, result_type(def));
         let mut params = signature.params.iter_mut();
         for param in &def.params {
             if param.block {
                 signature.block = Some(self.block_type(scope, param.ty.as_ref()));
             } else if let Some(known) = params.next() {
                 known.hint = self.hint(scope, param.ty.as_ref());
+                known.ty = param_type(param);
+                if let Some(default) = known.default {
+                    self.results.insert(default, known.ty);
+                }
             }
         }
     }
@@ -898,6 +928,7 @@ impl Code {
             wanted_params: Vec::new(),
             block_params: None,
             outer,
+            result: Ty::Dynamic,
             vars: self.vars,
             regions: self.regions,
             blocks: blocks.collect(),
@@ -977,7 +1008,8 @@ impl<'a> Builder<'a> {
     }
 
     fn var(&mut self, name: Option<String>) -> VarId {
-        let ty = Ty::Dynamic;
+        // Values that come to the variable set the type.
+        let ty = Ty::Never;
         self.f.vars.push(Var { name, ty });
         self.f.vars.len() - 1
     }
@@ -990,8 +1022,9 @@ impl<'a> Builder<'a> {
 
     /// Code after `return`, `break`, `next` and `raise` is checked but does not get into the IR.
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
-        let block = &mut self.f.blocks[self.f.current];
-        if block.end.is_none() {
+        if self.f.blocks[self.f.current].end.is_none() {
+            self.set_type(target, &kind, span);
+            let block = &mut self.f.blocks[self.f.current];
             block.instrs.push(Instr { target, kind, span });
         }
     }
@@ -1036,6 +1069,7 @@ impl<'a> Builder<'a> {
         for (name, hint, span) in params {
             let cell = for_super || self.f.in_lambdas.contains(name);
             let id = self.local_var(name, cell, hint);
+            self.f.vars[id].ty = Ty::Dynamic;
             if cell {
                 cells.push((id, span));
             }
@@ -1271,7 +1305,7 @@ impl<'a> Builder<'a> {
     ) {
         let after = self.block();
         for (condition, body) in branches {
-            let condition = self.value(condition);
+            let condition = self.condition(condition);
             let yes = self.block();
             let no = self.block();
             self.branch(condition, yes, no);
@@ -1289,7 +1323,7 @@ impl<'a> Builder<'a> {
     fn ternary(&mut self, condition: &Expr, parts: [&Expr; 2], hint: &Hint) -> VarId {
         let result = self.var(None);
         let after = self.block();
-        let condition = self.value(condition);
+        let condition = self.condition(condition);
         let blocks = [self.block(), self.block()];
         self.branch(condition, blocks[0], blocks[1]);
         for (part, block) in parts.into_iter().zip(blocks) {
@@ -1316,7 +1350,7 @@ impl<'a> Builder<'a> {
         let after = self.block();
         self.end(End::Jump(check));
         self.f.current = check;
-        let condition = self.value(condition);
+        let condition = self.condition(condition);
         self.branch(condition, pass, after);
         self.f.current = pass;
         self.f.loops.push(Loop {
@@ -1496,6 +1530,9 @@ impl<'a> Builder<'a> {
             self.no_leaving_check("return", span);
         }
         let result = self.optional(value, &hint, span);
+        if let (Place::Def(def), Some(value)) = (&self.place, value) {
+            self.expect_result(def, result, value.span);
+        }
         let end = if self.outer.is_empty() {
             self.leave(result)
         } else {
@@ -1604,12 +1641,25 @@ impl<'a> Builder<'a> {
                 // The new name is visible only after the assignment.
                 let hint = written;
                 self.assigned.push(name.clone());
+                let place = value.span;
                 let value = self.value_as(value, &hint);
                 self.assigned.pop();
+                let declared = ty.map(|ty| self.local_type(ty));
+                if let Some(ty) = declared {
+                    self.expect(ty, value, place);
+                }
                 self.declare(name, hint, InstrKind::Move(value), span);
+                if let Some(ty) = declared {
+                    self.set_declared(name, ty);
+                }
                 return value;
             };
+            let place = value.span;
             let value = self.value_as(value, &hint);
+            if let Some(ty) = ty {
+                let ty = self.local_type(ty);
+                self.expect(ty, value, place);
+            }
             self.write(level, var, cell, value, span);
             return value;
         }
@@ -1757,7 +1807,7 @@ impl<'a> Builder<'a> {
                 }
                 (Op::Minus, _) => InstrKind::Unary(UnaryOp::Neg, self.value(value)),
                 (Op::Tilde, _) => InstrKind::Unary(UnaryOp::BitNot, self.value(value)),
-                _ => InstrKind::Unary(UnaryOp::Not, self.value(value)),
+                _ => InstrKind::Unary(UnaryOp::Not, self.condition(value)),
             },
             ExprKind::Binary {
                 op: Op::Coalesce,
@@ -2067,7 +2117,7 @@ impl<'a> Builder<'a> {
     /// `&&` and `||`: the right part is computed only if it is needed.
     fn logic(&mut self, op: Op, left: &Expr, right: &Expr, span: Span) -> VarId {
         let result = self.var(None);
-        let left_value = self.value(left);
+        let left_value = self.condition(left);
         self.emit_to(
             result,
             InstrKind::Unary(UnaryOp::Truth, left_value),
@@ -2081,7 +2131,7 @@ impl<'a> Builder<'a> {
             self.branch(result, after, more);
         }
         self.f.current = more;
-        let right = self.value(right);
+        let right = self.condition(right);
         self.emit_to(result, InstrKind::Unary(UnaryOp::Truth, right), span);
         self.end(End::Jump(after));
         self.f.current = after;
@@ -2899,6 +2949,9 @@ impl<'a> Builder<'a> {
             let hint = params.get(index).filter(|_| known);
             let hint = hint.map(|param| param.hint.clone());
             let value = self.value_as(&arg.value, &hint.unwrap_or_default());
+            if let Some(param) = params.get(index).filter(|param| known && !param.rest) {
+                self.expect(param.ty, value, arg.value.span);
+            }
             given.written.push(value);
             if to_rest && arg.name.is_none() {
                 given.rest.push(value);

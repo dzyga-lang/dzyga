@@ -102,6 +102,7 @@ impl Console {
         lower_items(&mut cx, items, functions, &mut Vec::new());
         let checked = cx.check();
         let warnings = std::mem::take(&mut cx.warnings);
+        cx.type_errors.clear();
         if let Err(errors) = checked {
             functions.truncate(first);
             let func = Err(errors);

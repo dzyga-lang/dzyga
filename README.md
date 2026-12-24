@@ -2,7 +2,7 @@
 
 A programming language with the elegance of Ruby, the speed of Rust in hot code and actors like in Erlang.
 
-The compiler is written in Rust. The project is at the very beginning: the `dzyga` command uses an interpreter to run programs and projects with classes, modules, collections, errors and tests. There are no type checks before running, packages, actors or machine code yet.
+The compiler is written in Rust. The project is at the very beginning: the `dzyga` command uses an interpreter to run programs and projects with classes, modules, collections, errors and tests. There are no type checks before running, packages or actors yet. Programs with numbers already compile into machine code.
 
 ## Installation
 
@@ -36,6 +36,26 @@ cargo run -- run examples/hello.dzg
 The command itself: `dzyga run file.dzg args`. The program gets the arguments in `ARGS`. The exit code is 0 if the program reached the end, the one you give to `exit`, 1 on an error in the program or a `panic`, 2 if the command is called incorrectly.
 
 `dzyga run --watch file.dzg args` watches the project files and runs the program again after every change. If the change has an error, it is shown and the old program keeps running. Stop: Ctrl+C.
+
+## Compiling a program
+
+```bash
+cargo run -- build examples/numbers.dzg
+./numbers
+```
+
+`dzyga build [-o PATH] FILE.dzg` makes an executable file, by default in the current folder. It does not need `dzyga` or the source to run. The build itself needs `clang` 15 or newer: `xcode-select --install` on macOS, the package `clang` on Linux. To use another one, write its path in `DZYGA_CLANG`. The tests of this repository need it too.
+
+The compiled program works the same as in `dzyga run`: the same output, the same `panic`, the same limit of recursion. Speed next to Rust is in [bench](bench/README.md).
+
+For now it compiles:
+
+- `Int`, `Float`, `Bool`, all their operators, `to_f`, `to_i`, `floor`, `round` and `abs`
+- functions with types of parameters and results
+- `if`, `?:`, `while`, `for` over a range, `break`, `next`, `return`
+- `puts` and `panic`, strings only right inside them
+
+The rest gives the error `not supported yet`. Types are checked only here, `dzyga run` does not look at them.
 
 ## A project with several files
 
@@ -83,12 +103,21 @@ There are no arrow keys or history yet. The console gets them with `rlwrap` if i
 - `crates/dzyga-syntax`: parsing of program text: the lexer and parser of stage 1a
 - `crates/dzyga-ir`: intermediate code (IR), checks of names and arguments
 - `crates/dzyga-interp`: the interpreter, runs the IR
+- `crates/dzyga-native`: compiles IR through LLVM and `clang`
+- `crates/dzyga-runtime`: what the interpreter and compiled programs share
+- `bench`: speed of compiled programs next to Rust
 - `examples`: programs in Dzyga with their expected output
 - `release`: packing of the archives and the Homebrew formula
 
 ## New version
 
-Raise `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and push a `v` tag with the same number. `.github/workflows/release.yml` does the rest.
+Raise `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and push a `v` tag with the same number. `.github/workflows/release.yml` makes the archives and the release.
+
+[homebrew-tap](https://github.com/dzyga-lang/homebrew-tap) updates the Homebrew formula once a day. To update it right after a release:
+
+```bash
+gh workflow run update.yml -R dzyga-lang/homebrew-tap
+```
 
 ## License
 
