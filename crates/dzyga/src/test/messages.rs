@@ -85,10 +85,11 @@ fn read_text(from: &mut dyn Read) -> io::Result<String> {
     String::from_utf8(read_bytes(from)?).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-/// Имена и тексты файлов, перед ними их число и номер того, который дали команде.
+/// Имена и тексты файлов, перед ними их число, номер первого с кодом и того, который дали команде.
 pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
     let files = project.sources.files();
     write_number(to, files.len())?;
+    write_number(to, project.code)?;
     write_number(to, project.main)?;
     for file in files {
         write_text(to, &file.name)?;
@@ -99,8 +100,9 @@ pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
 
 pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
     let count = read_number(from)?;
+    let code = read_number(from)?;
     let main = read_number(from)?;
-    if main >= count {
+    if main >= count || code > main {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut sources = Sources::default();
@@ -108,7 +110,11 @@ pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
         let name = read_text(from)?;
         sources.add(name, read_text(from)?);
     }
-    Ok(Project { sources, main })
+    Ok(Project {
+        sources,
+        code,
+        main,
+    })
 }
 
 #[cfg(test)]
@@ -121,11 +127,16 @@ mod tests {
         sources.add("Spinfile", "");
         sources.add("lib/ёж.dzg", "puts \"ёж\"\r\n");
         sources.add("main.dzg", "x = 1\n");
-        let sent = Project { sources, main: 2 };
+        let sent = Project {
+            sources,
+            code: 1,
+            main: 2,
+        };
         let mut bytes = Vec::new();
         write_project(&mut bytes, &sent).unwrap();
         let got = read_project(&mut &bytes[..]).unwrap();
-        assert_eq!((&got.sources, got.main), (&sent.sources, sent.main));
+        assert_eq!(got.sources, sent.sources);
+        assert_eq!((got.code, got.main), (sent.code, sent.main));
         // Команда остановилась посередине.
         for end in 0..bytes.len() {
             assert!(read_project(&mut &bytes[..end]).is_err(), "{end}");

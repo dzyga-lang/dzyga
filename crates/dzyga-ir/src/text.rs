@@ -94,9 +94,9 @@ impl Program {
                     let name = &self.functions[*func].name;
                     write!(f, "{name}[{}]", list(function, cells))
                 }
-                InstrKind::Const(id) => write!(f, "{}", self.constants[*id]),
+                InstrKind::Const(id) => write!(f, "{}", self.constants[*id].name),
                 InstrKind::SetConst(id, value) => {
-                    write!(f, "{} = {}", self.constants[*id], var(value))
+                    write!(f, "{} = {}", self.constants[*id].name, var(value))
                 }
                 InstrKind::Unary(op, value) => {
                     let op = match op {

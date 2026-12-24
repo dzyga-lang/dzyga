@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use std::thread;
 
 use dzyga_interp::{Env, Stop};
-use dzyga_ir::{Lowered, Program};
-use dzyga_syntax::ast::Expr;
+use dzyga_ir::{Lowered, Program, lower_files};
+use dzyga_syntax::Tree;
 use project::Project;
 
 const HELP: &str = "\
@@ -94,16 +94,19 @@ fn in_thread(command: impl FnOnce() -> Result<u8, ()> + Send) -> ExitCode {
     }
 }
 
-/// Разбирает и проверяет файл. Ошибки и предупреждения печатает, если `loud`.
-fn compile(project: &Project, lower: fn(&[Expr]) -> Lowered, loud: bool) -> Result<Program, ()> {
+/// Разбирает и проверяет все файлы. Ошибки и предупреждения печатает, если `loud`.
+fn compile(
+    project: &Project,
+    lower: impl Fn(&[Tree]) -> Lowered,
+    loud: bool,
+) -> Result<Program, ()> {
     let show = |errors| {
         if loud {
             project.show(errors);
         }
     };
-    let file = project.main();
-    let tree = dzyga_syntax::parse_at(&file.text, file.start).map_err(show)?;
-    let lowered = lower(&tree);
+    let trees = project.parse().map_err(show)?;
+    let lowered = lower(&trees);
     let warnings = lowered.warnings.into_iter().map(|mut warning| {
         warning.message = format!("предупреждение: {}", warning.message);
         warning
@@ -119,7 +122,8 @@ fn wrong_output(error: io::Error) {
 /// Запускает программу и даёт её код выхода. О проблеме сообщает сам.
 fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     let project = Project::read(path)?;
-    let program = compile(&project, dzyga_ir::lower, true)?;
+    let lower = |trees: &[Tree]| lower_files(trees, project.main_code(), &project.sources);
+    let program = compile(&project, lower, true)?;
     let mut out = BufWriter::new(io::stdout().lock());
     let env = Env {
         sources: &project.sources,

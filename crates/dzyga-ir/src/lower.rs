@@ -19,14 +19,14 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Group, Lambda, MethodName,
     Param, Slot, SlotKind, StrPiece, Test, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Span};
+use dzyga_syntax::{Error, Op, Sources, Span, Tree};
 
 use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::{
-    Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, EnumId, FieldId, FuncId,
-    Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId, SpreadCall,
-    Ty, UnaryOp, Var, VarId, Wanted, missing_argument, rest_by_name,
+    Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId, FieldId,
+    FuncId, Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId,
+    SpreadCall, Ty, UnaryOp, Var, VarId, Wanted, missing_argument, rest_by_name,
 };
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
 use enums::EnumInfo;
@@ -46,20 +46,51 @@ pub struct Lowered {
 
 /// Переводит дерево, которое дал `dzyga_syntax::parse`.
 pub fn lower(body: &[Expr]) -> Lowered {
-    lower_as(body, false)
+    lower_as(&[body], 0, None, false)
 }
 
 /// Та же программа для запуска тестов: команды файла проверены, но выполняются из них только
 /// константы.
 pub fn lower_tests(body: &[Expr]) -> Lowered {
-    lower_as(body, true)
+    lower_as(&[body], 0, None, true)
 }
 
-fn lower_as(body: &[Expr], only_constants: bool) -> Lowered {
-    let mut cx = Context::default();
-    let items = cx.collect(body);
+/// Переводит все файлы проекта вместе. Выполняются команды только из `main`, это его номер в
+/// `trees`.
+pub fn lower_files(trees: &[Tree], main: usize, sources: &Sources) -> Lowered {
+    let bodies: Vec<&[Expr]> = trees.iter().map(|tree| &*tree.body).collect();
+    let main_name = &sources.file(trees[main].start).name;
+    lower_as(&bodies, main, Some((sources, main_name)), false)
+}
 
+/// `project` это файлы проекта и имя запущенного.
+fn lower_as(
+    files: &[&[Expr]],
+    main: usize,
+    project: Option<(&Sources, &str)>,
+    only_constants: bool,
+) -> Lowered {
+    let mut cx = Context::default();
+    if let Some((sources, main_name)) = project {
+        cx.files = sources.files().iter().map(|file| file.start).collect();
+        let others = files.iter().enumerate().filter(|(id, _)| *id != main);
+        for (_, body) in others {
+            cx.check_no_commands(body, main_name);
+        }
+    }
+    let items = cx.collect(files, main);
+    if let Some((sources, _)) = project {
+        cx.name_other_places(sources);
+    }
+
+    let body = files[main];
+    let others = std::mem::take(&mut cx.other_constants);
     let mut main = Builder::new(&mut cx, Place::File, Owner::FILE, Program::MAIN, body);
+    // Чтение константы без значения само вызывает её функцию.
+    for constant in others {
+        let read = InstrKind::Const(constant.id);
+        main.emit(InstrKind::Place(Box::new(read)), constant.span);
+    }
     for statement in body {
         if only_constants {
             main.only_constant(statement);
@@ -81,6 +112,8 @@ fn lower_as(body: &[Expr], only_constants: bool) -> Lowered {
             // О неверном родителе уже сказали, а без него ошибкой стало бы каждое имя оттуда.
             Item::Class(id, _) if cx.classes[id].broken => {}
             Item::Const(scope, ..) if cx.in_broken(scope) => {}
+            // О командах этого файла уже сказали, а их переменные могут быть и в значении.
+            Item::Const(Scope::FILE, _, _, value) if cx.has_commands(value.span) => {}
             Item::Enum(..) => {}
             Item::Class(id, class) => lower_class(&mut cx, id, class, &mut functions),
             Item::Const(scope, id, ty, value) => {
@@ -90,8 +123,12 @@ fn lower_as(body: &[Expr], only_constants: bool) -> Lowered {
                     Builder::new(&mut cx, Place::Value, owner, functions.len(), code);
                 let hint = function.hint(ty);
                 let value = function.value_as(value, &hint);
+                let constant = &function.cx.constants[id];
+                let name = constant.name.clone();
+                if let (Some(_), Some(span)) = (constant.func, constant.span) {
+                    function.emit(InstrKind::SetConst(id, value), span);
+                }
                 function.end(End::Return(value));
-                let name = function.cx.constants[id].clone();
                 functions.push(function.finish(name, 0));
             }
             Item::Test(test, span) => {
@@ -144,7 +181,8 @@ enum Item<'a> {
     Class(ClassId, &'a Class),
     /// Своих функций у `enum` нет.
     Enum(EnumId, &'a Enum),
-    /// Константа из тела модуля или класса: её тип и значение.
+    /// Константа, у которой своя функция: из тела модуля или класса и любая из файла, который не
+    /// запускали. Её тип и значение.
     Const(ScopeId, ConstId, Option<&'a Type>, &'a Expr),
     /// `test` и место от этого слова до `end`.
     Test(&'a Test, Span),
@@ -233,15 +271,26 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     }
 }
 
-/// То, что известно обо всём файле.
+/// То, что известно обо всей программе.
 #[derive(Default)]
 struct Context {
     /// Тела с именами, первое это сам файл.
     scopes: Vec<Scope>,
     classes: Vec<Rc<ClassInfo>>,
     enums: Vec<Rc<EnumInfo>>,
-    /// Полные имена констант.
-    constants: Vec<String>,
+    constants: Vec<Constant>,
+    /// Начала файлов программы. Пусто, если он один.
+    files: Vec<usize>,
+    /// Собираем ли имена из файла, который запустили.
+    in_main: bool,
+    /// Константы остальных файлов в том порядке, в каком их вычисляют.
+    other_constants: Vec<BodyConst>,
+    /// Номер ошибки о повторе имени и место, где это имя уже есть в другом файле.
+    other_places: Vec<(usize, Span)>,
+    /// Номера остальных файлов, в которых есть команды: это ошибка.
+    with_commands: HashSet<usize>,
+    /// Номера файлов со своей функцией или методом `assert_raises`.
+    own_checks: HashSet<usize>,
     /// Константы из тел, которые ещё не отнесли к командам файла.
     body_constants: Vec<BodyConst>,
     /// Где в файле начинается `module` или `class` и какие в нём константы.
@@ -392,21 +441,70 @@ struct ParamInfo {
 
 impl Context {
     /// Собирает функции, классы и константы: ими можно пользоваться и выше их описания.
-    fn collect<'a>(&mut self, body: &'a [Expr]) -> Vec<Item<'a>> {
+    fn collect<'a>(&mut self, files: &[&'a [Expr]], main: usize) -> Vec<Item<'a>> {
         self.scopes.push(Scope::new(None, None, "".into()));
-        self.constants.push(ARGS.into());
+        self.constants.push(Constant {
+            name: ARGS.into(),
+            span: None,
+            func: None,
+        });
         let mut items = Vec::new();
         let mut next_id = Program::FIRST_OWN;
-        for statement in body {
-            let one = std::slice::from_ref(statement);
-            self.collect_body(Scope::FILE, one, &mut items, &mut next_id);
-            let constants = std::mem::take(&mut self.body_constants);
-            self.constants_at.insert(statement.span.start, constants);
+        for (file, body) in files.iter().enumerate() {
+            self.in_main = file == main;
+            if !self.in_main {
+                self.collect_body(Scope::FILE, body, &mut items, &mut next_id);
+                self.other_constants.append(&mut self.body_constants);
+                continue;
+            }
+            for statement in *body {
+                let one = std::slice::from_ref(statement);
+                self.collect_body(Scope::FILE, one, &mut items, &mut next_id);
+                let constants = std::mem::take(&mut self.body_constants);
+                self.constants_at.insert(statement.span.start, constants);
+            }
         }
         self.inherit(&items);
         self.check_nested_structs(&items);
         self.first_block = next_id;
         items
+    }
+
+    /// Номер файла, в котором стоит это место.
+    fn file(&self, span: Span) -> usize {
+        self.files.partition_point(|start| *start <= span.start)
+    }
+
+    fn same_file(&self, a: Span, b: Span) -> bool {
+        self.file(a) == self.file(b)
+    }
+
+    /// В файле, который не запускали, могут быть только объявления. Говорим о первой команде.
+    fn check_no_commands(&mut self, body: &[Expr], main: &str) {
+        let Some(command) = body.iter().find(|expr| !is_declaration(expr)) else {
+            return;
+        };
+        let message = format!(
+            "запущен `{main}`, а в остальных файлах проекта могут быть только объявления, \
+             константы и тесты. Перенеси эту команду в `{main}` или в функцию"
+        );
+        self.error(command.span, message);
+        let file = self.file(command.span);
+        self.with_commands.insert(file);
+    }
+
+    /// Дописывает к ошибкам о повторе имени место в другом файле.
+    fn name_other_places(&mut self, sources: &Sources) {
+        for (error, other) in std::mem::take(&mut self.other_places) {
+            let name = &sources.file(other.start).name;
+            let (line, _) = sources.line_col(other.start);
+            let place = format!(". Другое объявление: {name}:{line}");
+            self.errors[error].message += &place;
+        }
+    }
+
+    fn has_commands(&self, span: Span) -> bool {
+        self.with_commands.contains(&self.file(span))
     }
 
     /// Прямо в теле класса с неверным родителем.
@@ -1942,7 +2040,7 @@ impl<'a> Builder<'a> {
         let known = self.class_rule(name).is_some()
             || self.cx.function(self.scope, name).is_some()
             || BUILTINS.contains(&name)
-            || self.is_assert_raises(name);
+            || self.is_assert_raises(name, span);
         if known {
             return self.call(written, &[], None, span);
         }
@@ -1999,7 +2097,7 @@ impl<'a> Builder<'a> {
             let value = self.call_function(written, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);
         }
-        if self.is_assert_raises(name) {
+        if self.is_assert_raises(name, span) {
             return self.assert_raises(bang, args, block, span);
         }
         if bang
@@ -2793,6 +2891,20 @@ fn bang(ty: Option<&Type>) -> Bang {
     match ty.map(|ty| &ty.kind) {
         Some(TypeKind::Optional(_)) => Bang::Optional,
         _ => Bang::Useless,
+    }
+}
+
+/// Объявление это или команда. Константа тоже объявление.
+fn is_declaration(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Def(_)
+        | ExprKind::Class(_)
+        | ExprKind::Enum(_)
+        | ExprKind::Module(_)
+        | ExprKind::Test(_)
+        | ExprKind::Group(_) => true,
+        ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),
+        _ => false,
     }
 }
 

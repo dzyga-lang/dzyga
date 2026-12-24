@@ -24,10 +24,21 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub classes: Vec<Class>,
     pub enums: Vec<Enum>,
-    /// Имена констант. Первая это `ARGS`, её значение есть ещё до первой команды.
-    pub constants: Vec<String>,
+    /// Первая это `ARGS`, её значение есть ещё до первой команды.
+    pub constants: Vec<Constant>,
     /// По порядку в файле. Обычный запуск их не выполняет.
     pub tests: Vec<Test>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Constant {
+    /// Полное имя: `Shop::MAX`.
+    pub name: String,
+    /// Всё присваивание. У `ARGS` его нет.
+    pub span: Option<Span>,
+    /// Есть у константы из файла, который не запускали: функция, которая даёт ей значение.
+    /// Её вызывает первое чтение.
+    pub func: Option<FuncId>,
 }
 
 /// Один тест: что и в каком порядке для него выполнить.

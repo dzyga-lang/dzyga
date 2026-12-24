@@ -9,7 +9,7 @@ use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 use super::classes::{BUILTIN_TYPES, count_functions};
 use super::enums::EnumInfo;
 use super::{BUILTINS, Context, Item, Signature};
-use crate::{ClassId, ConstId, EnumId, FuncId, Program};
+use crate::{ClassId, ConstId, Constant, EnumId, FuncId, Program};
 
 pub type ScopeId = usize;
 
@@ -30,6 +30,10 @@ pub struct Scope {
     pub name: Rc<str>,
     /// Функции файла или модуля. `def self.` лежат в описании класса.
     pub functions: HashMap<String, Rc<Signature>>,
+    /// Где они объявлены.
+    function_places: HashMap<String, Span>,
+    /// Есть у модуля: имена всех его частей. В одном файле часть только одна.
+    parts: Vec<Span>,
     /// Имена с большой буквы и места, где они объявлены.
     names: HashMap<String, (Named, Span)>,
 }
@@ -70,6 +74,8 @@ impl Scope {
             class,
             name,
             functions: HashMap::new(),
+            function_places: HashMap::new(),
+            parts: Vec::new(),
             names: HashMap::new(),
         }
     }
@@ -103,16 +109,20 @@ impl Context {
             match &statement.kind {
                 ExprKind::Def(def) => {
                     items.push(Item::Def(scope, def));
+                    self.note_own_check(&def.name, statement.span);
                     let signature = self.signature(def, next_id);
                     if scope == Scope::FILE && BUILTINS.contains(&def.name.as_str()) {
                         let message =
                             format!("`{}` это встроенная функция, назови свою иначе", def.name);
                         self.error(statement.span, message);
                     }
-                    if self.scopes[scope].functions.contains_key(&def.name) {
+                    let known = self.scopes[scope].function_places.get(&def.name);
+                    if let Some(known) = known.copied() {
                         let message = format!("функция `{}` уже есть", def.name);
-                        self.error(statement.span, message);
+                        self.repeated(statement.span, message, known);
                     } else {
+                        let places = &mut self.scopes[scope].function_places;
+                        places.insert(def.name.clone(), statement.span);
                         let functions = &mut self.scopes[scope].functions;
                         functions.insert(def.name.clone(), Rc::new(signature));
                     }
@@ -136,10 +146,15 @@ impl Context {
                     }
                     self.check_args(name, target.span, "константу");
                     let id = self.constants.len();
-                    self.constants.push(self.scopes[scope].full_name(name));
+                    self.constants.push(Constant {
+                        name: self.scopes[scope].full_name(name),
+                        span: Some(statement.span),
+                        // В запущенном файле значение появляется, когда выполнение дошло до места.
+                        func: (!self.in_main).then_some(*next_id),
+                    });
                     self.declare(scope, name, Named::Const(id), statement.span);
-                    // Константу файла вычисляют прямо на её месте.
-                    if scope != Scope::FILE {
+                    // Константу запущенного файла вычисляют прямо на её месте.
+                    if scope != Scope::FILE || !self.in_main {
                         items.push(Item::Const(scope, id, ty.as_ref(), value));
                         self.body_constants.push(BodyConst {
                             id,
@@ -174,6 +189,9 @@ impl Context {
         let scope = self.scopes.len();
         let name: Rc<str> = self.scopes[outer].full_name(&class.name).into();
         items.push(Item::Class(id, class));
+        for method in &class.methods {
+            self.note_own_check(&method.def.name, class.name_span);
+        }
         self.scopes
             .push(Scope::new(Some(outer), Some(id), name.clone()));
         self.collect_class(class, name, scope, next_id);
@@ -191,11 +209,20 @@ impl Context {
         self.declare(scope, &declared.name, Named::Enum(id), declared.name_span);
     }
 
+    /// Модуль с тем же именем из другого файла это тот же модуль.
     fn collect_module(&mut self, outer: ScopeId, module: &Module) -> ScopeId {
         self.check_type_name(&module.name, module.name_span, "модуль");
+        if let Some(Named::Module(known)) = self.scopes[outer].own(&module.name) {
+            let mut parts = self.scopes[known].parts.iter();
+            if !parts.any(|part| self.same_file(*part, module.name_span)) {
+                self.scopes[known].parts.push(module.name_span);
+                return known;
+            }
+        }
         let scope = self.scopes.len();
         let name = self.scopes[outer].full_name(&module.name).into();
         self.scopes.push(Scope::new(Some(outer), None, name));
+        self.scopes[scope].parts.push(module.name_span);
         self.declare(outer, &module.name, Named::Module(scope), module.name_span);
         scope
     }
@@ -224,7 +251,7 @@ impl Context {
             return;
         };
         let constant = |what| format!("`{name}` это уже константа, назови {what} иначе");
-        let (span, message) = match (known, new) {
+        let (at, message) = match (known, new) {
             (Named::Const(_), Named::Const(_)) => {
                 let message = format!("константа `{name}` уже есть, менять её нельзя");
                 (span, message)
@@ -243,6 +270,15 @@ impl Context {
             (Named::Enum(_), _) => (span, format!("`enum` `{name}` уже есть")),
             (Named::Module(_), _) => (span, format!("модуль `{name}` уже есть")),
         };
+        let other = if at == span { known_span } else { span };
+        self.repeated(at, message, other);
+    }
+
+    /// Ошибка о повторе имени. Если другое объявление в другом файле, называет и его.
+    fn repeated(&mut self, span: Span, message: String, other: Span) {
+        if !self.same_file(span, other) {
+            self.other_places.push((self.errors.len(), other));
+        }
         self.error(span, message);
     }
 
@@ -315,7 +351,7 @@ impl Context {
         for name in rest {
             let (next, what) = match found {
                 Named::Const(id) => {
-                    let name = &self.constants[id];
+                    let name = &self.constants[id].name;
                     let message = format!("`{name}` это константа, `::` после неё не бывает");
                     return Err(Missing::Error(message));
                 }

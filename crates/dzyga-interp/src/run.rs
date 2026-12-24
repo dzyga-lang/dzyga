@@ -2,8 +2,8 @@ use std::io::{self, Read, Write};
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Bang, BlockId, BlockSource, ClassId, ClassKind, End, FuncId, InstrKind, Program, RegionKind,
-    Spread, SpreadCall, VarId, Written,
+    Bang, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind, Program,
+    RegionKind, Spread, SpreadCall, VarId, Written,
 };
 use dzyga_syntax::{Error, Sources, Span};
 
@@ -13,7 +13,7 @@ use crate::equal;
 use crate::hash;
 use crate::input::Input;
 use crate::keys;
-use crate::lazy::{self, Lazy};
+use crate::lazy::{self, Pending};
 use crate::ops;
 use crate::output::Output;
 use crate::range::Range;
@@ -118,8 +118,8 @@ pub struct Frame {
     walks: Vec<Walk>,
     /// Выходы, которые ждут конца своего `finally`. Последний ждёт самый внутренний.
     waiting: Vec<Exit>,
-    /// Есть у вызова выражения `lazy`: поле, куда пойдёт результат.
-    lazy: Option<Box<Lazy>>,
+    /// Есть у вызова выражения `lazy` и функции константы: то, что он считает.
+    pending: Option<Box<Pending>>,
 }
 
 impl Frame {
@@ -137,7 +137,7 @@ impl Frame {
             discard: false,
             walks: Vec::new(),
             waiting: Vec::new(),
-            lazy: None,
+            pending: None,
         }
     }
 
@@ -146,8 +146,8 @@ impl Frame {
         self
     }
 
-    pub fn with_lazy(mut self, lazy: Lazy) -> Self {
-        self.lazy = Some(Box::new(lazy));
+    pub fn with_pending(mut self, pending: Pending) -> Self {
+        self.pending = Some(Box::new(pending));
         self
     }
 
@@ -164,7 +164,7 @@ impl Frame {
             discard: false,
             walks: Vec::new(),
             waiting: Vec::new(),
-            lazy: None,
+            pending: None,
         }
     }
 
@@ -345,14 +345,14 @@ pub fn execute(
                 }
                 End::Return(value) => {
                     let (target, value) = (frame.target, frame.result(*value));
-                    let lazy = frame.lazy.take();
+                    let pending = frame.pending.take();
                     frames.pop();
                     let Some(caller) = frames.last_mut() else {
                         return Ok(());
                     };
-                    if let Some(lazy) = lazy {
-                        lazy.store(value);
-                        // Поле уже не пустое: повторяем то же чтение.
+                    if let Some(pending) = pending {
+                        pending.store(value);
+                        // Значение уже есть: повторяем то же чтение.
                         caller.next -= 1;
                     } else {
                         caller.vars[target] = value;
@@ -426,10 +426,13 @@ pub fn execute(
             }
             InstrKind::Const(id) => match &constants[*id] {
                 Some(value) => read(value.clone(), place, Some(Lock::Constant(*id))),
-                None => {
-                    let name = &program.constants[*id];
-                    Err(format!("константа `{name}` ещё не получила значение"))
-                }
+                None => match start_constant(program, &frames, output.sources, *id, instr.span) {
+                    Ok(called) => {
+                        push(program, &mut frames, called)?;
+                        continue;
+                    }
+                    Err(reason) => Err(reason),
+                },
             },
             InstrKind::SetConst(id, value) => match vars[*value].object_inside() {
                 None => {
@@ -437,7 +440,7 @@ pub fn execute(
                     Ok(vars[*value].clone())
                 }
                 Some(class) => {
-                    let name = &program.constants[*id];
+                    let name = &program.constants[*id].name;
                     Err(format!(
                         "в константу `{name}` нельзя положить объект класса `{class}`"
                     ))
@@ -631,7 +634,7 @@ pub fn execute(
             }
             InstrKind::NoError { expected, raised } => {
                 let raised = raised.map(|error| &vars[error]);
-                let message = no_error(program, output.sources, expected, raised);
+                let message = no_error(program, output.sources, instr.span, expected, raised);
                 let span = instr.span;
                 leave(program, &mut frames, Exit::Panic(Error { span, message }))?;
                 continue;
@@ -756,12 +759,10 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
         let Some(further) = frame.catch(program, exit) else {
             return Ok(());
         };
-        exit = match (further, &frame.lazy) {
-            // Снаружи эту ошибку уже не поймать.
-            (Exit::Raise(Value::Error(error)), Some(lazy)) => Exit::Panic(Error {
-                span: error.place.expect("место записал `raise`"),
-                message: lazy.escaped(program, &error),
-            }),
+        exit = match (further, &frame.pending) {
+            (Exit::Raise(Value::Error(error)), Some(pending)) => {
+                Exit::Panic(pending.escaped(program, &error))
+            }
             (further, _) => further,
         };
         let (target, discard) = (frame.target, frame.discard);
@@ -787,6 +788,25 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
         Exit::Result { .. } => unreachable!("вызов, который прерывают, есть в стеке"),
         Exit::Jump(_) | Exit::Resume => unreachable!("они не выходят из своего вызова"),
     })
+}
+
+/// Вызов, который даст значение константе, или текст `panic`.
+#[cold]
+fn start_constant(
+    program: &Program,
+    frames: &[Frame],
+    sources: &Sources,
+    id: ConstId,
+    span: Span,
+) -> Result<Frame, String> {
+    let computing = frames.iter().filter_map(|frame| match &frame.pending {
+        Some(pending) => match **pending {
+            Pending::Constant(id) => Some(id),
+            Pending::Field(_) => None,
+        },
+        None => None,
+    });
+    lazy::start_constant(program, sources, id, span, computing)
 }
 
 /// Само чтение и нужно ли от него место, а не значение.

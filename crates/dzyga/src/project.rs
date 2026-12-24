@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
-use dzyga_syntax::{Error, SourceFile, Sources, parse_spinfile};
+use dzyga_syntax::{Error, SourceFile, Sources, Tree, check_together, parse_one, parse_spinfile};
 
 #[cfg(test)]
 mod tests;
@@ -16,14 +16,16 @@ const SPINFILE: &str = "Spinfile";
 
 /// Тексты, с которыми работает команда.
 pub struct Project {
-    /// `Spinfile`, если он есть, стоит первым.
+    /// `Spinfile`, если он есть, стоит первым, дальше файлы с кодом по порядку.
     pub sources: Sources,
+    /// Номер первого файла с кодом.
+    pub code: usize,
     /// Номер файла, который дали команде.
     pub main: usize,
 }
 
 impl Project {
-    /// Читает файл и находит его проект. О проблеме сообщает сам.
+    /// Читает файл и весь его проект. О проблеме сообщает сам.
     pub fn read(path: &Path) -> Result<Self, ()> {
         let name = path.display().to_string();
         let text = read_text(path, &name)?;
@@ -44,21 +46,64 @@ impl Project {
             for (path, error) in &problems {
                 cannot_read(&shown(path), error);
             }
-            if !problems.is_empty() {
+            let mut all_read = problems.is_empty();
+            let code = sources.files().len();
+            let mut main = code;
+            for path in &files {
+                if *path == real {
+                    // Второй раз не читаем: файл могли изменить.
+                    main = sources.files().len();
+                    sources.add(&*name, &*text);
+                    continue;
+                }
+                let name = shown(path);
+                match read_text(path, &name) {
+                    Ok(text) => sources.add(name, text),
+                    Err(()) => all_read = false,
+                }
+            }
+            if !all_read {
                 return Err(());
             }
-            if files.len() > 1 {
-                eprintln!("dzyga: пока не умею проект из нескольких файлов");
-                return Err(());
-            }
+            return Ok(Self {
+                sources,
+                code,
+                main,
+            });
         }
-        let main = sources.files().len();
         sources.add(name, text);
-        Ok(Self { sources, main })
+        Ok(Self {
+            sources,
+            code: 0,
+            main: 0,
+        })
     }
 
-    pub fn main(&self) -> &SourceFile {
-        &self.sources.files()[self.main]
+    /// Файлы с кодом по порядку.
+    pub fn code(&self) -> &[SourceFile] {
+        &self.sources.files()[self.code..]
+    }
+
+    /// Номер запущенного файла среди файлов с кодом.
+    pub fn main_code(&self) -> usize {
+        self.main - self.code
+    }
+
+    /// Разбирает все файлы с кодом. Ошибки показывает из всех сразу.
+    pub fn parse(&self) -> Result<Vec<Tree>, Vec<Error>> {
+        let mut trees = Vec::new();
+        let mut errors = Vec::new();
+        for file in self.code() {
+            match parse_one(&file.text, file.start) {
+                Ok(tree) => trees.push(tree),
+                Err(found) => errors.extend(found),
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        check_together(&trees)?;
+        Ok(trees)
     }
 
     pub fn show(&self, errors: Vec<Error>) {

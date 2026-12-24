@@ -824,21 +824,258 @@ fn spinfile_that_cannot_be_read() {
 }
 
 #[test]
-fn many_files_are_not_supported_yet() {
+fn tests_of_many_files_are_not_supported_yet() {
     let files: [(&str, &[u8]); 3] = [
         ("Spinfile", b""),
         ("main.dzg", b"puts 1"),
         ("lib/a.dzg", b"def f\nend"),
     ];
-    let folder = save_project("many_files", &files);
-    for command in ["run", "test"] {
-        let (code, stdout, stderr) = dzyga_in(&folder, &[command, "main.dzg"]);
-        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{command}");
+    let folder = save_project("tests_of_many_files", &files);
+    let (code, stdout, stderr) = dzyga_in(&folder, &["test", "main.dzg"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.contains("пока не умею"), "{stderr}");
+}
+
+/// Запускает `file` из папки `from` этого проекта.
+fn run_in(folder: &Path, from: &str, file: &str) -> (Option<i32>, String, String) {
+    dzyga_in(&folder.join(from), &["run", file])
+}
+
+/// Программа дошла до конца, поток ошибок пустой.
+#[track_caller]
+fn check_run(folder: &Path, file: &str, expected: &str) {
+    let done = (Some(0), expected.to_string(), String::new());
+    assert_eq!(run_in(folder, "", file), done);
+}
+
+/// Программа не началась, в потоке ошибок есть этот текст.
+#[track_caller]
+fn check_not_started(folder: &Path, file: &str, text: &str) {
+    let (code, stdout, stderr) = run_in(folder, "", file);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    assert!(stderr.contains(text), "{stderr}");
+}
+
+const HELLO: &[u8] = "def hello : String\n  \"привет\"\nend".as_bytes();
+
+#[test]
+fn root_is_above_the_file() {
+    let files: [(&str, &[u8]); 3] = [
+        ("shop/Spinfile", b""),
+        ("shop/text.dzg", HELLO),
+        ("shop/bin/start.dzg", b"puts hello"),
+    ];
+    let folder = save_project("root_above", &files);
+    check_run(&folder, "shop/bin/start.dzg", "привет\n");
+}
+
+/// Папка с тестами лежит внутри репозитория: `Spinfile` не должно быть и выше неё.
+#[test]
+fn file_without_a_project() {
+    let folder = save_project("no_project", &[("a.dzg", b"puts hello"), ("b.dzg", HELLO)]);
+    check_not_started(&folder, "a.dzg", "a.dzg:1:6: `hello` не знаю");
+}
+
+#[test]
+fn project_inside_a_project() {
+    let files: [(&str, &[u8]); 5] = [
+        ("shop/Spinfile", b""),
+        ("shop/text.dzg", HELLO),
+        ("shop/main.dzg", b"puts hello"),
+        ("shop/tools/Spinfile", b""),
+        ("shop/tools/a.dzg", b"puts hello"),
+    ];
+    let folder = save_project("project_inside", &files);
+    check_not_started(&folder, "shop/tools/a.dzg", "shop/tools/a.dzg:1:6: `hello`");
+    check_run(&folder, "shop/main.dzg", "привет\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_in_a_project() {
+    use std::os::unix::fs::symlink;
+
+    let files: [(&str, &[u8]); 4] = [
+        ("shop/Spinfile", b""),
+        ("shop/lib/cart.dzg", b"class Cart\n  n : Int = 1\nend"),
+        ("shop/main.dzg", b"puts Cart.new.n"),
+        ("bin/readme.txt", b""),
+    ];
+    let folder = save_project("links", &files);
+    let shop = fs::canonicalize(folder.join("shop")).unwrap();
+    // Ссылка на файл проекта снаружи, на сам корень и второе имя файла внутри.
+    symlink(shop.join("main.dzg"), folder.join("bin/shop.dzg")).unwrap();
+    symlink(&shop, folder.join("shop/again")).unwrap();
+    symlink(shop.join("lib/cart.dzg"), folder.join("shop/copy.dzg")).unwrap();
+    check_run(&folder, "bin/shop.dzg", "1\n");
+    check_run(&folder, "shop/main.dzg", "1\n");
+}
+
+#[test]
+fn files_of_a_project() {
+    let files: [(&str, &[u8]); 9] = [
+        ("Spinfile", b""),
+        ("lib/shop/cart.dzg", b"class Cart\n  n : Int = 1\nend"),
+        ("main.dzg", b"puts Cart.new.n"),
+        // Дальше то, что в проект не входит.
+        (".old/a.dzg", b"("),
+        (".b.dzg", b"("),
+        ("tools/Spinfile", b""),
+        ("tools/c.dzg", b"("),
+        ("notes.txt", b"("),
+        (".try.dzg", b"puts Cart.new.n + 1"),
+    ];
+    let folder = save_project("files_of_a_project", &files);
+    check_run(&folder, "main.dzg", "1\n");
+    // Скрытый файл входит, если запустили его самого, а команды `main.dzg` тогда лишние.
+    check_not_started(&folder, ".try.dzg", "main.dzg:1:1: запущен `.try.dzg`");
+    fs::write(folder.join("main.dzg"), "").unwrap();
+    check_run(&folder, ".try.dzg", "2\n");
+}
+
+#[test]
+fn syntax_errors_of_all_files() {
+    let files: [(&str, &[u8]); 4] = [
+        ("Spinfile", b""),
+        ("lib/b.dzg", b"def"),
+        ("lib/a.dzg", b"\nx = ("),
+        ("main.dzg", b"puts nothing"),
+    ];
+    let folder = save_project("syntax_errors", &files);
+    let (code, stdout, stderr) = run_in(&folder, "", "main.dzg");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    let places = stderr.lines().filter(|line| line.contains(".dzg:"));
+    let places: Vec<&str> = places.map(|line| line.split(':').next().unwrap()).collect();
+    // Имена проверяем, когда все файлы разобраны.
+    assert_eq!(places, ["lib/a.dzg", "lib/b.dzg"], "{stderr}");
+}
+
+#[test]
+fn files_that_are_not_utf8() {
+    let files: [(&str, &[u8]); 4] = [
+        ("Spinfile", b""),
+        ("lib/a.dzg", b"# \xFF"),
+        ("lib/b.dzg", b"\xFF"),
+        ("main.dzg", b"puts 1"),
+    ];
+    let folder = save_project("files_not_utf8", &files);
+    let (code, stdout, stderr) = run_in(&folder, "", "main.dzg");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    for (line, name) in lines.iter().zip(["`lib/a.dzg`", "`lib/b.dzg`"]) {
+        assert!(line.contains(name) && line.contains("UTF-8"), "{stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn files_without_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let files: [(&str, &[u8]); 3] = [
+        ("Spinfile", b""),
+        ("lib/a.dzg", b"def f\nend"),
+        ("main.dzg", b"puts 1"),
+    ];
+    let folder = save_project("files_without_access", &files);
+    for closed in ["lib/a.dzg", "lib"] {
+        let path = folder.join(closed);
+        let before = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        // Для root закрытых файлов нет.
+        let is_root = fs::read(folder.join("lib/a.dzg")).is_ok();
+        let result = run_in(&folder, "", "main.dzg");
+        // Сначала возвращаем права: иначе папку не удалить и в следующий раз.
+        fs::set_permissions(&path, before).unwrap();
+        if is_root {
+            return;
+        }
+        let (code, stdout, stderr) = result;
+        assert_eq!((code, stdout.as_str()), (Some(1), ""));
         assert!(
-            stderr.contains("пока не умею проект из нескольких файлов"),
+            stderr.contains(&format!("`{closed}`: нет доступа")),
             "{stderr}"
         );
     }
+}
+
+#[test]
+fn panic_names_its_file() {
+    let math = "# 1\n# 2\n# 3\n# 4\n# 5\ndef half(x : Int) : Int\n  10 / x\nend";
+    let files = [
+        ("shop/Spinfile", &b""[..]),
+        ("shop/lib/math.dzg", math.as_bytes()),
+        ("shop/main.dzg", b"puts half(0)"),
+    ];
+    let folder = save_project("panic_in_a_file", &files);
+    let full = folder.join("shop/main.dzg");
+    let full_math = folder.join("shop/lib/math.dzg").display().to_string();
+    for (from, file, name) in [
+        ("shop", "main.dzg", "lib/math.dzg"),
+        ("shop/lib", "../main.dzg", "math.dzg"),
+        ("", "shop/main.dzg", "shop/lib/math.dzg"),
+        ("", full.to_str().unwrap(), &*full_math),
+    ] {
+        let (code, stdout, stderr) = run_in(&folder, from, file);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""));
+        let expected = format!("{name}:7:3: panic: деление на ноль\n  10 / x\n  ^^^^^^\n");
+        assert_eq!(stderr, expected);
+    }
+}
+
+#[test]
+fn uncaught_error_dbg_and_warning_name_their_file() {
+    let find = "error Lost\n  message : String = \"нет\"\nend\ndef find(id : Int) raises Lost\n  \
+                dbg(id)\n  raise Lost\nend\ndef shadow\n  n = 1\n  for n in 1..2\n  end\nend";
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("lib/find.dzg", find.as_bytes()),
+        ("main.dzg", b"puts 1\ntry find(7)"),
+    ];
+    let folder = save_project("error_in_a_file", &files);
+    let (code, stdout, stderr) = run_in(&folder, "", "main.dzg");
+    assert_eq!((code, stdout.as_str()), (Some(1), "1\n"));
+    let first = stderr.lines().next().unwrap();
+    assert!(
+        first.starts_with("lib/find.dzg:10:3: предупреждение: "),
+        "{stderr}"
+    );
+    let end = "lib/find.dzg:5:3: id = 7\nlib/find.dzg:6:3: Lost: нет\n  raise Lost\n  ^^^^^^^^^^\n";
+    assert!(stderr.ends_with(end), "{stderr}");
+}
+
+#[test]
+fn error_from_a_constant_looks_uncaught() {
+    let a = "error Lost\n  message : String = \"нет\"\nend\ndef load : Int raises Lost\n  \
+             raise Lost\nend\nA = try load()";
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("lib/a.dzg", a.as_bytes()),
+        ("main.dzg", b"puts 1"),
+    ];
+    let folder = save_project("error_in_a_constant", &files);
+    let (code, stdout, stderr) = run_in(&folder, "", "main.dzg");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert_eq!(
+        stderr,
+        "lib/a.dzg:5:3: Lost: нет\n  raise Lost\n  ^^^^^^^^^^\n"
+    );
+}
+
+#[test]
+fn arguments_and_no_file_in_a_project() {
+    let files: [(&str, &[u8]); 3] = [
+        ("Spinfile", b""),
+        ("lib/a.dzg", b"def args : Array(String)\n  ARGS\nend"),
+        ("main.dzg", b"puts args"),
+    ];
+    let folder = save_project("arguments_in_a_project", &files);
+    let done = (Some(0), "[\"x\"]\n".to_string(), String::new());
+    assert_eq!(dzyga_in(&folder, &["run", "main.dzg", "x"]), done);
+    let (code, stdout, stderr) = dzyga_in(&folder, &["run"]);
+    assert_eq!((code, stdout.as_str()), (Some(2), ""));
+    assert!(stderr.contains("dzyga run ФАЙЛ.dzg"), "{stderr}");
 }
 
 /// Программа из канала: настоящего файла у неё нет, проекта тоже.

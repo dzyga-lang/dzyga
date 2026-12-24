@@ -13,10 +13,12 @@ use crate::steps::shown;
 use crate::table::Table;
 use crate::value::{Object, Value};
 
-/// Текст непройденного `assert_raises`. `raised` это ошибка, которая пришла вместо ожидаемой.
+/// Текст непройденного `assert_raises`. `span` это его место, `raised` это ошибка, которая пришла
+/// вместо ожидаемой.
 pub fn no_error(
     program: &Program,
     sources: &Sources,
+    span: Span,
     expected: &str,
     raised: Option<&Value>,
 ) -> String {
@@ -27,7 +29,13 @@ pub fn no_error(
     message += &error.title(program);
     let place = error.place.expect("место записал `raise`");
     let (line, _) = sources.line_col(place.start);
-    message + &format!("\n  строка:   {line}")
+    let file = sources.file(place.start);
+    if file.start == sources.file(span.start).start {
+        message + &format!("\n  строка:   {line}")
+    } else {
+        // Номер без имени приняли бы за строку файла с проверкой.
+        message + &format!("\n  строка:   {}:{line}", file.name)
+    }
 }
 
 /// То, чего нет с одной из сторон.

@@ -15,8 +15,8 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dzyga_ir::{Program, lower_tests};
-use dzyga_syntax::{Error, Span};
+use dzyga_ir::{Lowered, Program, lower_tests};
+use dzyga_syntax::{Error, Span, Tree};
 
 use crate::project::Project;
 use crate::{compile, wrong_output};
@@ -55,10 +55,19 @@ impl Outcome {
     }
 }
 
+/// Проект из нескольких файлов сюда пока не попадает.
+fn lower_one(trees: &[Tree]) -> Lowered {
+    lower_tests(&trees[0].body)
+}
+
 /// Проверяет файл, выполняет его тесты и даёт код выхода. О проблеме сообщает сам.
 pub fn test(path: &Path) -> Result<u8, ()> {
     let project = Project::read(path)?;
-    let program = compile(&project, lower_tests, true)?;
+    if project.code().len() > 1 {
+        eprintln!("dzyga: пока не умею `dzyga test` в проекте из нескольких файлов");
+        return Err(());
+    }
+    let program = compile(&project, lower_one, true)?;
     let mut out = BufWriter::new(io::stdout().lock());
     if program.tests.is_empty() {
         let printed = writeln!(out, "Тестов нет").and_then(|()| out.flush());

@@ -745,7 +745,7 @@ impl Lock {
         let reason = match self {
             Self::Copy => "это копия, изменение пропадёт".into(),
             Self::Constant(id) => {
-                let constant = &program.constants[*id];
+                let constant = &program.constants[*id].name;
                 format!("она лежит в константе `{constant}`")
             }
             Self::Closed { class, field } => {

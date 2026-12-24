@@ -55,6 +55,23 @@ pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
 
 /// То же для файла, который начинается с `base`: оттуда считаем все места.
 pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
+    let trees = [parse_one(source, base)?];
+    check_together(&trees)?;
+    let [tree] = trees;
+    Ok(tree.body)
+}
+
+/// Дерево одного из файлов проекта. Когда разобраны все, их проверяет `check_together`.
+pub struct Tree {
+    /// Начало файла среди остальных.
+    pub start: usize,
+    pub body: Body,
+    /// Чтения закрытых переменных, для которых в самом файле нет функции или метода.
+    gone_reads: Vec<GoneRead>,
+}
+
+/// Разбирает один файл проекта, который начинается с `base`.
+pub fn parse_one(source: &str, base: usize) -> Result<Tree, Vec<Error>> {
     let lexed = lex_at(source, base);
     if !lexed.errors.is_empty() {
         return Err(lexed.errors);
@@ -72,6 +89,7 @@ pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
         gone_reads: Vec::new(),
         in_def: false,
         on_class: false,
+        modules: Vec::new(),
         in_module: false,
         level: 1,
         class_fields: None,
@@ -86,6 +104,35 @@ pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
         tests: HashSet::new(),
     };
     parser.program().map_err(|error| vec![*error])
+}
+
+/// Проверяет чтения закрытых переменных: такое имя может быть функцией или методом из любого
+/// файла. От каждого файла не больше одной ошибки.
+pub fn check_together(trees: &[Tree]) -> Result<(), Vec<Error>> {
+    if trees.iter().all(|tree| tree.gone_reads.is_empty()) {
+        return Ok(());
+    }
+    let functions = functions_by_name(trees);
+    let classes = classes_by_name(trees);
+    let mut errors = Vec::new();
+    for (file, tree) in trees.iter().enumerate() {
+        let is_known = |read: &&GoneRead| {
+            let mut found = functions.get(&*read.name).into_iter().flatten();
+            // Функции модулей из своего файла уже проверил парсер. Вторая часть модуля в том же
+            // файле это ошибка, о ней скажет перевод в IR.
+            found.any(|function| {
+                function.is_visible_in(&read.modules)
+                    && (function.modules.is_empty() || function.file != file)
+            }) || is_inherited(&classes, read)
+        };
+        let unknown = tree.gone_reads.iter().find(|read| !is_known(read));
+        errors.extend(unknown.map(|read| read.error.clone()));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 fn without_comments(tokens: &[Token]) -> Vec<Token> {
@@ -131,6 +178,8 @@ struct Parser<'a> {
     in_def: bool,
     /// Внутри `def self.`: объекта там нет.
     on_class: bool,
+    /// Имена модулей вокруг, снаружи внутрь.
+    modules: Vec<String>,
     /// Прямо в модуле. У класса внутри модуля вместо этого есть `class_fields`.
     in_module: bool,
     /// Глубина, на которой стоит то, что написано прямо в файле, модуле или классе.
@@ -161,6 +210,8 @@ struct Parser<'a> {
 /// Чтение переменной, которой здесь уже нет.
 struct GoneRead {
     name: String,
+    /// Модули вокруг, снаружи внутрь.
+    modules: Vec<String>,
     /// Родитель класса, в тексте которого оно стоит: имя может быть и оттуда.
     parent: Option<String>,
     /// Стоит ли оно в классе, который ещё не дочитали. Во вложенном классе методов внешнего нет.
@@ -197,7 +248,7 @@ struct Args {
 }
 
 impl Parser<'_> {
-    fn program(&mut self) -> Parsed<Body> {
+    fn program(&mut self) -> Parsed<Tree> {
         let body = self.statements()?;
         if self.at_keyword(Keyword::In) {
             return self.lost_branch();
@@ -208,13 +259,11 @@ impl Parser<'_> {
         if self.peek().is_some() {
             return self.unexpected();
         }
-        let gone_reads = std::mem::take(&mut self.gone_reads);
-        let classes = classes_by_name(&body);
-        let is_known = |read: &GoneRead| has_def(&body, &read.name) || is_inherited(&classes, read);
-        match gone_reads.into_iter().find(|read| !is_known(read)) {
-            Some(read) => Err(Box::new(read.error)),
-            None => Ok(body),
-        }
+        Ok(Tree {
+            start: self.base,
+            body,
+            gone_reads: std::mem::take(&mut self.gone_reads),
+        })
     }
 
     /// Команды до слова, которое закрывает тело, или до конца файла.
@@ -1755,6 +1804,7 @@ impl Parser<'_> {
         let outer_gone = std::mem::take(&mut self.gone);
         let outer_reads = self.gone_reads.len();
         let outer_module = std::mem::replace(&mut self.in_module, true);
+        self.modules.push(name.clone());
         let outer_level = std::mem::replace(&mut self.level, self.depth + 1);
         let mut body = Vec::new();
         while self.peek().is_some() && !self.at_keyword(Keyword::End) {
@@ -1767,6 +1817,7 @@ impl Parser<'_> {
         self.close(word)?;
         self.locals = outer;
         self.gone = outer_gone;
+        self.modules.pop();
         self.in_module = outer_module;
         self.level = outer_level;
         // Имя из закрытого тела может быть и функцией этого модуля.
@@ -4057,6 +4108,7 @@ impl Parser<'_> {
         };
         self.gone_reads.push(GoneRead {
             name: name.to_string(),
+            modules: self.modules.clone(),
             parent: self.parent.clone(),
             in_class: self.class_fields.is_some(),
             error,
@@ -4466,10 +4518,51 @@ fn has_def(body: &[Expr], name: &str) -> bool {
         .any(|e| matches!(&e.kind, ExprKind::Def(def) if def.name == name))
 }
 
-/// Все классы файла по последнему имени. Какой из одноимённых нужен, знает только перевод в IR.
-fn classes_by_name(body: &[Expr]) -> HashMap<&str, Vec<&Class>> {
+/// Где объявлена функция.
+struct FunctionPlace<'a> {
+    file: usize,
+    /// Модули вокруг, снаружи внутрь.
+    modules: Vec<&'a str>,
+}
+
+impl FunctionPlace<'_> {
+    /// Видна ли она без имени модуля в коде внутри этих модулей.
+    fn is_visible_in(&self, modules: &[String]) -> bool {
+        self.modules.len() <= modules.len() && self.modules.iter().zip(modules).all(|(a, b)| a == b)
+    }
+}
+
+/// Все функции файлов и модулей по имени.
+fn functions_by_name(trees: &[Tree]) -> HashMap<&str, Vec<FunctionPlace<'_>>> {
+    let mut functions: HashMap<&str, Vec<FunctionPlace>> = HashMap::new();
+    for (file, tree) in trees.iter().enumerate() {
+        let mut bodies: Vec<(Vec<&str>, &[Expr])> = vec![(Vec::new(), &tree.body)];
+        while let Some((modules, body)) = bodies.pop() {
+            for expr in body {
+                match &expr.kind {
+                    ExprKind::Def(def) => {
+                        let modules = modules.clone();
+                        let place = FunctionPlace { file, modules };
+                        functions.entry(&def.name).or_default().push(place);
+                    }
+                    ExprKind::Module(module) => {
+                        let mut inside = modules.clone();
+                        inside.push(&module.name);
+                        bodies.push((inside, &module.body));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    functions
+}
+
+/// Все классы программы по последнему имени. Какой из одноимённых нужен, знает только перевод
+/// в IR.
+fn classes_by_name(trees: &[Tree]) -> HashMap<&str, Vec<&Class>> {
     let mut classes: HashMap<&str, Vec<&Class>> = HashMap::new();
-    let mut bodies = vec![body];
+    let mut bodies: Vec<&[Expr]> = trees.iter().map(|tree| &*tree.body).collect();
     while let Some(body) = bodies.pop() {
         for expr in body {
             match &expr.kind {

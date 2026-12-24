@@ -5,15 +5,30 @@ use dzyga_syntax::ast::{Arg, BlockArg, Body, TypePath};
 
 use super::rescue::Caught;
 use super::scopes::path_names;
-use super::{Builder, Loop};
+use super::{Builder, Context, Loop};
 use crate::{Bang, End, InstrKind, VarId};
 
 const NAME: &str = "assert_raises";
 
+impl Context {
+    /// Запоминает файл, где есть своя функция или метод `assert_raises`.
+    pub fn note_own_check(&mut self, name: &str, span: Span) {
+        if name == NAME {
+            let file = self.file(span);
+            self.own_checks.insert(file);
+        }
+    }
+
+    fn has_own_check(&self, span: Span) -> bool {
+        self.own_checks.contains(&self.file(span))
+    }
+}
+
 impl Builder<'_> {
     /// Проверка ли это: своя функция или метод с таким именем оставляет его обычным во всём файле.
-    pub fn is_assert_raises(&self, name: &str) -> bool {
-        name == NAME && self.own_field(name).is_none() && !self.cx.declares(name)
+    /// `span` это место в этом файле.
+    pub fn is_assert_raises(&self, name: &str, span: Span) -> bool {
+        name == NAME && self.own_field(name).is_none() && !self.cx.has_own_check(span)
     }
 
     /// Результат это пойманная ошибка.

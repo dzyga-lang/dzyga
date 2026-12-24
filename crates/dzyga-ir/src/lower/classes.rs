@@ -737,18 +737,6 @@ fn common(name: &str, object: VarId) -> Option<InstrKind> {
     }
 }
 
-impl Context {
-    /// Есть ли в файле своя функция, метод или `def self.` с этим именем, видно их здесь или нет.
-    pub fn declares(&self, name: &str) -> bool {
-        let methods =
-            |class: &ClassInfo| class.method(name).is_some() || class.class_method(name).is_some();
-        self.scopes
-            .iter()
-            .any(|scope| scope.functions.contains_key(name))
-            || self.classes.iter().any(|class| methods(class))
-    }
-}
-
 impl Builder<'_> {
     // Имена внутри класса
 
