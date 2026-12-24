@@ -8,8 +8,11 @@ use dzyga_syntax::Error;
 
 use crate::branches;
 use crate::equal;
+use crate::hash;
+use crate::keys;
 use crate::ops;
 use crate::steps::{Steps, binary, call_method, index, member, plain, set_index, set_name, text};
+use crate::table::Kind;
 use crate::value::{Lambda, Lock, Object, Value, Variant, Walk};
 
 /// Сколько вызовов может быть друг в друге.
@@ -82,7 +85,7 @@ pub struct Frame {
     home: Option<usize>,
     /// Вместо результата вызвавшая функция получит `nil`.
     discard: bool,
-    /// Массивы, которые этот вызов сейчас обходит.
+    /// Коллекции, которые этот вызов сейчас обходит.
     walks: Vec<Walk>,
 }
 
@@ -286,14 +289,23 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             }
             InstrKind::Bound(value) => ops::bound(&vars[*value]),
             InstrKind::Array(items) => Ok(Value::array(frame.all(items))),
-            InstrKind::Walk(array) => match ops::walked(&vars[*array]) {
-                Ok(array) => {
-                    let (walk, size) = (Walk::new(array), ops::walked_size(array));
+            InstrKind::Tuple(parts) => Ok(Value::tuple(frame.all(parts))),
+            InstrKind::CheckTuple { value, count } => ops::check_tuple(&vars[*value], *count),
+            InstrKind::Part { value, index } => match &vars[*value] {
+                Value::Tuple(tuple) => tuple.parts[*index].copy(),
+                _ => unreachable!("это кортеж: `CheckTuple` уже проверил"),
+            },
+            InstrKind::Walk { items, pair } => match ops::walk(&vars[*items], pair.as_deref()) {
+                Ok(walk) => {
+                    let size = ops::size(walk.size());
                     frames[top].walks.push(walk);
                     Ok(size)
                 }
                 Err(reason) => Err(reason),
             },
+            InstrKind::Item { items, index, part } => {
+                ops::item(&vars[*items], &vars[*index], *part).copy()
+            }
             InstrKind::EndWalk => {
                 frames[top].walks.pop();
                 Ok(Value::Nil)
@@ -385,8 +397,12 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 let same = equal::same(&vars[*left], &vars[*right]);
                 Ok(Value::Bool(same))
             }
+            InstrKind::PlainHash(value) => Ok(hash::plain(&vars[*value])),
             InstrKind::Text(_)
             | InstrKind::Plain(_)
+            | InstrKind::Hash(_)
+            | InstrKind::NewHash(_)
+            | InstrKind::NewSet(_)
             | InstrKind::Binary { .. }
             | InstrKind::Index { .. }
             | InstrKind::SetIndex { .. }
@@ -443,7 +459,7 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                             Err(reason) => Err(reason),
                         }
                     }
-                    Err(reason) => Err(reason),
+                    Err(reason) => Err(reason + &unpack_hint(program, passed, &frame.all(args))),
                 }
             }
         };
@@ -463,7 +479,7 @@ fn as_read(kind: &InstrKind) -> (&InstrKind, bool) {
 }
 
 /// То, что прочитали: копия для нового места или само место.
-fn read(value: Value, place: bool, lock: Option<Lock>) -> ops::Outcome {
+pub fn read(value: Value, place: bool, lock: Option<Lock>) -> ops::Outcome {
     if place {
         Ok(value.at(lock))
     } else {
@@ -484,6 +500,19 @@ fn call(
     match kind {
         InstrKind::Text(value) => text(program, &frame.vars[*value]),
         InstrKind::Plain(value) => plain(program, &frame.vars[*value]),
+        InstrKind::Hash(value) => hash::hash(program, &frame.vars[*value]),
+        InstrKind::NewHash(pairs) => {
+            let pairs = pairs.iter().map(|(key, value)| {
+                let (key, value) = (&frame.vars[*key], &frame.vars[*value]);
+                (key.clone(), value.clone())
+            });
+            keys::build(program, Kind::Hash, pairs.collect())
+        }
+        InstrKind::NewSet(items) => {
+            let items = frame.all(items).into_iter();
+            let pairs = items.map(|item| (item, Value::Nil));
+            keys::build(program, Kind::Set, pairs.collect())
+        }
         InstrKind::Binary {
             op,
             left,
@@ -499,10 +528,7 @@ fn call(
             written,
         } => {
             let target = &frame.vars[*target];
-            match index(program, target, frame.all(args), written)? {
-                Called::Value(value) => read(value, place, target.lock()).map(Called::Value),
-                called => Ok(called),
-            }
+            index(program, target, frame.all(args), written, place)
         }
         InstrKind::SetIndex {
             target,
@@ -596,25 +622,37 @@ impl MethodCall<'_> {
             let called = Frame::lambda(program, lambda, self.args, self.written, 0)?;
             return Ok(Called::Frame(Box::new(called)));
         }
-        if let Some(func) = array_function(receiver, name) {
+        if let Some(func) = block_function(receiver, name) {
             if !self.args.is_empty() {
                 return Err(no_args(name));
             }
-            if self.block.is_none() {
+            let Some(block) = self.block else {
                 return Err(needs_block(name));
-            }
-            let called = Frame::new(program, func, vec![receiver.clone()], 0);
-            let called = called.with_block(accept(program, func, self.block)?);
+            };
+            let hint = items_hint(program, &block, receiver);
+            let block = accept(program, func, Some(block)).map_err(|reason| reason + &hint)?;
+            let called = Frame::new(program, func, vec![receiver.clone()], 0).with_block(block);
             return Ok(Called::Frame(Box::new(called)));
         }
         if name == "to_s" {
             return self.into_text(program);
+        }
+        if name == "hash" {
+            return self.into_hash(program);
         }
         if let (Value::Array(array), "include?", [wanted]) = (receiver, name, &self.args[..]) {
             if self.block.is_some() {
                 return Err(no_block(name));
             }
             return equal::include(program, array, wanted);
+        }
+        if let (Value::Hash(table) | Value::Set(table), [key]) = (receiver, &self.args[..])
+            && let Some(action) = keys::method(table.kind, name)
+        {
+            if self.block.is_some() {
+                return Err(no_block(name));
+            }
+            return keys::start(program, table, key.clone(), action);
         }
         let value = ops::method(receiver, name, &self.args)?;
         if self.block.is_some() {
@@ -632,13 +670,24 @@ impl MethodCall<'_> {
     }
 
     pub fn into_text(self, program: &Program) -> Result<Called, String> {
+        self.check_empty()?;
+        text(program, self.receiver)
+    }
+
+    pub fn into_hash(self, program: &Program) -> Result<Called, String> {
+        self.check_empty()?;
+        hash::hash(program, self.receiver)
+    }
+
+    /// У метода нет ни аргументов, ни блока.
+    fn check_empty(&self) -> Result<(), String> {
         if !self.args.is_empty() {
             return Err(no_args(self.name));
         }
         if self.block.is_some() {
             return Err(no_block(self.name));
         }
-        text(program, self.receiver)
+        Ok(())
     }
 }
 
@@ -648,11 +697,13 @@ fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
         return Err(Bang::after_call("f.call(...)"));
     }
     let bang = match (receiver, name) {
-        (Value::Array(_), "first" | "last") | (Value::Str(_), "to_i" | "to_f") => Bang::Optional,
+        (Value::Array(_), "first" | "last")
+        | (Value::Str(_), "to_i" | "to_f")
+        | (Value::Hash(_), "delete") => Bang::Optional,
         _ => Bang::Useless,
     };
-    let known = name == "to_s"
-        || array_function(receiver, name).is_some()
+    let known = matches!(name, "to_s" | "hash")
+        || block_function(receiver, name).is_some()
         || ops::methods(receiver).contains(&name);
     if known { bang.check(name) } else { Ok(()) }
 }
@@ -731,10 +782,42 @@ fn check_count(program: &Program, func: FuncId, what: &str, given: usize) -> Res
     ))
 }
 
-/// Готовая функция для метода массива с блоком.
-fn array_function(receiver: &Value, name: &str) -> Option<FuncId> {
+/// Совет, когда в блок пришёл один кортеж, а параметров столько, сколько в нём частей.
+fn unpack_hint(program: &Program, passed: &Passed, args: &[Value]) -> String {
+    let function = &program.functions[passed.func()];
+    match (&passed.code, args) {
+        (PassedCode::Block { .. }, [Value::Tuple(tuple)])
+            if tuple.parts.len() == function.params =>
+        {
+            let params = function.vars[..function.params].iter();
+            let names: Vec<&str> = params
+                .map(|var| var.name.as_deref().unwrap_or("_"))
+                .collect();
+            format!(". Кортеж разбирают в скобках: `|({})|`", names.join(", "))
+        }
+        _ => String::new(),
+    }
+}
+
+/// Совет для блока, который получит элементы этой коллекции. Есть ли там кортежи, судим по
+/// первому.
+fn items_hint(program: &Program, passed: &Passed, items: &Value) -> String {
+    let first = match items {
+        Value::Array(array) => array.items.borrow().first().cloned(),
+        Value::Set(table) => table.sample(),
+        Value::Hash(_) => return ". `Hash` даёт ключ и значение: `|key, value|`".into(),
+        _ => None,
+    };
+    first.map_or(String::new(), |first| {
+        unpack_hint(program, passed, &[first])
+    })
+}
+
+/// Готовая функция для метода коллекции с блоком.
+fn block_function(receiver: &Value, name: &str) -> Option<FuncId> {
     match (receiver, name) {
-        (Value::Array(_), "each") => Some(Program::EACH),
+        (Value::Array(_) | Value::Set(_), "each") => Some(Program::EACH),
+        (Value::Hash(_), "each") => Some(Program::EACH_PAIR),
         (Value::Array(_), "map") => Some(Program::MAP),
         (Value::Array(_), "select") => Some(Program::SELECT),
         _ => None,

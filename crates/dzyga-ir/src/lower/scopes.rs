@@ -13,6 +13,9 @@ use crate::{ClassId, ConstId, EnumId, FuncId};
 
 pub type ScopeId = usize;
 
+/// Константу с таким именем было бы не прочитать: `Set[0]` создаёт `Set`.
+const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set"];
+
 /// Тело с именами: файл, модуль, класс или структура.
 pub struct Scope {
     /// Тело вокруг, у файла его нет.
@@ -122,6 +125,11 @@ impl Context {
                     let ExprKind::Const(name) = &target.kind else {
                         continue;
                     };
+                    if TAKEN_CONSTANTS.contains(&name.as_str()) {
+                        let message =
+                            format!("`{name}` это встроенный тип, назови константу иначе");
+                        self.error(target.span, message);
+                    }
                     let id = self.constants.len();
                     self.constants.push(self.scopes[scope].full_name(name));
                     self.declare(scope, name, Named::Const(id), statement.span);
@@ -315,7 +323,11 @@ impl Context {
     pub fn find_path(&self, scope: ScopeId, path: &[&str]) -> Result<Named, Missing> {
         let (first, rest) = path.split_first().expect("в пути есть хотя бы одно имя");
         let Some(found) = self.find(scope, first) else {
-            return Err(Missing::Error(if rest.is_empty() {
+            return Err(Missing::Error(if rest.is_empty() && *first == "Hash" {
+                "`Hash` это встроенный тип, создают его так: `{\"a\" => 1}`, пустой `{}`".into()
+            } else if rest.is_empty() && *first == "Set" {
+                "`Set` это встроенный тип, создают его так: `Set[1, 2]`, пустой `Set[]`".into()
+            } else if rest.is_empty() {
                 format!("константы `{first}` нет")
             } else {
                 format!("ни модуля, ни класса `{first}` нет")

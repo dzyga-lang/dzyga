@@ -1,7 +1,7 @@
 //! Какие имена встречаются внутри лямбд. Узнаём заранее: переменной с таким именем
 //! нужна ячейка с самого начала.
 
-use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, StrPiece};
+use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Slot, StrPiece};
 
 use crate::lower::split_bang;
 
@@ -77,6 +77,12 @@ impl Names<'_> {
         }
     }
 
+    fn slots(&mut self, slots: &[Slot]) {
+        for (name, _) in slots.iter().flat_map(Slot::names) {
+            self.add(name);
+        }
+    }
+
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Local(name) => self.add(name),
@@ -101,7 +107,15 @@ impl Names<'_> {
                     }
                 }
             }
-            ExprKind::Array(items) => self.body(items),
+            ExprKind::Array(items) | ExprKind::Set(items) | ExprKind::Tuple(items) => {
+                self.body(items);
+            }
+            ExprKind::Hash(pairs) => {
+                for (key, value) in pairs {
+                    self.expr(key);
+                    self.expr(value);
+                }
+            }
             ExprKind::Call {
                 receiver,
                 name,
@@ -175,11 +189,13 @@ impl Names<'_> {
                 self.expr(condition);
                 self.body(body);
             }
-            ExprKind::For {
-                name, items, body, ..
-            } => {
+            ExprKind::Unpack { slots, value } => {
+                self.slots(slots);
+                self.expr(value);
+            }
+            ExprKind::For { slots, items, body } => {
                 // Имя нужно и здесь: по нему лямбда предупредит, что снаружи такое уже есть.
-                self.add(name);
+                self.slots(slots);
                 self.expr(items);
                 self.body(body);
             }

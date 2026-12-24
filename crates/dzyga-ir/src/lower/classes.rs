@@ -22,7 +22,9 @@ use crate::{
 };
 
 /// Типы, которые есть в языке сами.
-pub const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "Symbol", "Array"];
+pub const BUILTIN_TYPES: &[&str] = &[
+    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set",
+];
 
 fn is_operator(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
@@ -379,10 +381,21 @@ impl Context {
             .collect();
         let numbers = structs.iter().enumerate();
         let numbers: HashMap<ClassId, usize> = numbers.map(|(n, (id, _))| (*id, n)).collect();
+        // Типы, значения которых лежат прямо в структуре, и места, где они написаны.
+        let direct = structs.iter().map(|(_, class)| {
+            let mut found = Vec::new();
+            for field in &class.fields {
+                let mut paths = Vec::new();
+                direct_types(&field.ty, &mut paths);
+                found.extend(paths.into_iter().map(|path| (path, field.ty.span)));
+            }
+            found
+        });
+        let direct: Vec<Vec<(&[String], Span)>> = direct.collect();
         let mut seen = vec![false; structs.len()];
         let mut around = vec![false; structs.len()];
         for first in 0..structs.len() {
-            // Структура и номер её поля, которое смотрим следующим.
+            // Структура и номер её типа из `direct`, который смотрим следующим.
             let mut path = vec![(first, 0)];
             while let Some((number, next)) = path.last_mut() {
                 let number = *number;
@@ -393,16 +406,15 @@ impl Context {
                     }
                     around[number] = true;
                 }
-                let (id, class) = structs[number];
-                let Some(field) = class.fields.get(*next) else {
+                let (id, _) = structs[number];
+                let Some((path_in, span)) = direct[number].get(*next) else {
                     seen[number] = true;
                     around[number] = false;
                     path.pop();
                     continue;
                 };
                 *next += 1;
-                let inner = direct_type(&field.ty)
-                    .and_then(|path| self.find_type(self.classes[id].scope, path));
+                let inner = self.find_type(self.classes[id].scope, path_in);
                 // Вариант `enum` лежит отдельно, как объект класса.
                 let Some(Named::Class(inner)) = inner else {
                     continue;
@@ -416,7 +428,7 @@ impl Context {
                          положи в массив",
                         self.classes[structs[*inner].0].name
                     );
-                    self.error(field.ty.span, message);
+                    self.error(*span, message);
                 } else {
                     path.push((*inner, 0));
                 }
@@ -469,6 +481,8 @@ impl Context {
             }
         } else if def.name == "to_s" {
             self.check_to_s(method);
+        } else if def.name == "hash" {
+            self.check_hash(method);
         } else if info.visible_field(&def.name).is_some() && !def.params.is_empty() {
             let message = format!("`{0}` это поле, у его геттера нет параметров", def.name);
             self.error(method.span, message);
@@ -567,6 +581,38 @@ impl Context {
             }
         }
     }
+
+    fn check_hash(&mut self, method: &Method) {
+        let def = &method.def;
+        if method.private {
+            let message = "по `hash` ищут ключ, он не может быть `private`";
+            self.error(method.span, message);
+        }
+        if !def.params.is_empty() {
+            self.error(method.span, "у `hash` нет параметров");
+        }
+        match &def.result {
+            Some(ty) if is_named(ty, "Int") => {}
+            Some(ty) => self.error(ty.span, "`hash` возвращает `Int`, напиши `: Int`"),
+            None => {
+                let message = "у `hash` нужен тип результата: `def hash : Int`";
+                self.error(method.span, message);
+            }
+        }
+    }
+
+    /// По `hash` ищут ключ, а сравнивают через `==`: если свой только `==`, равный ключ
+    /// не найдётся.
+    fn check_equality(&mut self, class: &Class) {
+        let own = |name: &str| {
+            let mut methods = class.methods.iter();
+            methods.find(|method| !method.on_class && method.def.name == name)
+        };
+        if let (Some(equal), None) = (own("=="), own("hash")) {
+            let message = "вместе с `==` нужен свой `hash`, напиши рядом `def hash : Int`";
+            self.error(equal.span, message);
+        }
+    }
 }
 
 fn is_named(ty: &Type, name: &str) -> bool {
@@ -576,11 +622,30 @@ fn is_named(ty: &Type, name: &str) -> bool {
     }
 }
 
-/// Имя типа, значение которого лежит прямо в поле. Массив и лямбда держат его отдельно.
-fn direct_type(ty: &Type) -> Option<&[String]> {
+/// Имена типов, значения которых лежат прямо в поле, без повторов. Массив и лямбда держат их
+/// отдельно, а кортеж нет.
+fn direct_types<'t>(ty: &'t Type, found: &mut Vec<&'t [String]>) {
     match &ty.kind {
-        TypeKind::Named { path, args } if args.is_empty() => Some(path),
-        TypeKind::Optional(ty) => direct_type(ty),
+        TypeKind::Named { path, args } if args.is_empty() => {
+            if !found.contains(&path.as_slice()) {
+                found.push(path);
+            }
+        }
+        TypeKind::Optional(ty) => direct_types(ty, found),
+        TypeKind::Tuple(parts) => {
+            for part in parts {
+                direct_types(part, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Метод, который есть у каждого объекта, даже если его не писали.
+fn common(name: &str, object: VarId) -> Option<InstrKind> {
+    match name {
+        "to_s" => Some(InstrKind::Text(object)),
+        "hash" => Some(InstrKind::Hash(object)),
         _ => None,
     }
 }
@@ -597,7 +662,7 @@ impl Builder<'_> {
     }
 
     /// Видимое поле класса, даже если объекта здесь нет.
-    fn class_field(&self, name: &str) -> Option<OwnField> {
+    pub fn class_field(&self, name: &str) -> Option<OwnField> {
         let class = self.class?;
         let info = &self.cx.classes[class];
         let id = info.visible_field(name)?;
@@ -1025,10 +1090,12 @@ impl Builder<'_> {
             };
             return self.banged(written, field.bang, value, span);
         }
-        if name == "to_s" && plain {
+        let is_common = name == "to_s" || name == "hash";
+        if is_common && plain {
             let object = self.object(span);
-            let text = self.emit(InstrKind::Text(object), span);
-            return self.banged(written, Bang::Useless, text, span);
+            let kind = common(name, object).expect("имя проверили");
+            let value = self.emit(kind, span);
+            return self.banged(written, Bang::Useless, value, span);
         }
         if name == "with" && self.in_struct() {
             let copy = self.self_with(args, block, span);
@@ -1036,8 +1103,8 @@ impl Builder<'_> {
         }
         let message = if field.is_some() {
             no_field_args(name)
-        } else if name == "to_s" {
-            "у `to_s` нет аргументов и блока".to_string()
+        } else if is_common {
+            format!("у `{name}` нет аргументов и блока")
         } else if let Some(message) = self.hidden(name) {
             message
         } else {
@@ -1110,10 +1177,13 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         let object = self.object(span);
-        // `Text` проверит, что вернулась строка.
-        if name == "to_s" && args.is_empty() && block.is_none() {
-            let text = self.emit(InstrKind::Text(object), span);
-            return self.banged(written_name, signature.bang, text, span);
+        // `Text` проверит, что вернулась строка, а `Hash`, что вернулось целое число.
+        if args.is_empty()
+            && block.is_none()
+            && let Some(kind) = common(name, object)
+        {
+            let value = self.emit(kind, span);
+            return self.banged(written_name, signature.bang, value, span);
         }
         if !self.is_overridden(name) {
             let value = self.call_function(name, signature, Some(object), args, block, span);

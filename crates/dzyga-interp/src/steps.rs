@@ -9,8 +9,10 @@ use dzyga_ir::{
 };
 
 use crate::equal::{Search, equal};
+use crate::hash::Mixer;
+use crate::keys::{self, Action, Keys};
 use crate::ops;
-use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block};
+use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
 use crate::value::{Lock, Object, Piece, Value};
 
 /// Служебный вызов: что уже готово и что осталось.
@@ -35,6 +37,10 @@ pub enum Steps {
     },
     /// Вызывает свои `==`.
     Equal(Search),
+    /// Вызывает свои `hash`.
+    Hash(Mixer),
+    /// Ищет ключ в `Hash` или `Set`.
+    Keys(Keys),
     /// Вызывает свой `<=>` и превращает его результат в результат `<` и других сравнений.
     Order {
         /// `None`, когда уже вызвали.
@@ -109,6 +115,8 @@ impl Steps {
                 Ok(Step::Done(Value::Str(std::mem::take(text).into())))
             }
             Self::Equal(search) => search.next(program, &result),
+            Self::Hash(mixer) => mixer.next(program, &result),
+            Self::Keys(keys) => keys.next(program, result),
             Self::Order { call, class, op } => {
                 if let Some(call) = call.take() {
                     return Ok(Step::Call(call));
@@ -179,6 +187,9 @@ pub fn call_method(
         if name == "to_s" {
             return call.into_text(program);
         }
+        if name == "hash" {
+            return call.into_hash(program);
+        }
         let title = format!("`{name}` {}", class.title());
         let rest = arrange(program, method, &title, call.args, call.written)?;
         if method.block && call.block.is_none() {
@@ -210,6 +221,10 @@ pub fn call_method(
     if name == "to_s" {
         call.check_bang(Bang::Useless)?;
         return call.into_text(program);
+    }
+    if name == "hash" {
+        call.check_bang(Bang::Useless)?;
+        return call.into_hash(program);
     }
     if name == "with" && class.is_struct() {
         call.check_bang(Bang::Useless)?;
@@ -323,6 +338,14 @@ pub fn binary(
     }
     let order = op == BinaryOp::Compare || ops::is_order(op);
     let name = if order { "<=>" } else { op.text() };
+    if let (BinaryOp::Push, Value::Set(table)) = (op, left.inner()) {
+        let action = Action::Put {
+            value: Value::Nil,
+            rest: Vec::new(),
+            result: left.inner().clone(),
+        };
+        return keys::start(program, table, right.clone(), action);
+    }
     let Some(method) = own_operator(program, left, name) else {
         return ops::binary(op, left, right).map(Called::Value);
     };
@@ -344,27 +367,32 @@ pub fn binary(
     Ok(Called::Frame(Box::new(Frame::steps(steps))))
 }
 
-/// `target[args]`. Структуру из массива не копирует, это решает тот, кто вызвал.
+/// `target[args]`. Когда результат это не свой `[]`, структура копируется или остаётся на
+/// месте, если нужно `place`.
 pub fn index(
     program: &Program,
     target: &Value,
     args: Vec<Value>,
     written: &Written,
+    place: bool,
 ) -> Result<Called, String> {
-    match own_operator(program, target, "[]") {
-        Some(method) => {
-            check_indexes(program, target, method, method.params.len(), args.len())?;
-            call_index(program, target, method, args, written)
-        }
-        None => ops::index(target, &args).map(Called::Value),
+    if let Some(method) = own_operator(program, target, "[]") {
+        check_indexes(program, target, method, method.params.len(), args.len())?;
+        return call_index(program, target, method, args, written);
     }
+    let lock = target.lock();
+    if let Value::Hash(table) = target.inner() {
+        let action = Action::Get { place, lock };
+        return keys::start(program, table, ops::only_key(args)?, action);
+    }
+    read(ops::index(target, &args)?, place, lock).map(Called::Value)
 }
 
 /// `target[args] = value`, значение последнее в `args`.
 pub fn set_index(
     program: &Program,
     target: &Value,
-    args: Vec<Value>,
+    mut args: Vec<Value>,
     written: &Written,
 ) -> Result<Called, String> {
     if let Some(method) = own_operator(program, target, "[]=") {
@@ -372,8 +400,16 @@ pub fn set_index(
         check_indexes(program, target, method, need, given)?;
         return call_index(program, target, method, args, written);
     }
-    let (value, args) = args.split_last().expect("значение есть всегда");
-    ops::set_index(target, args, value)?;
+    let value = args.pop().expect("значение есть всегда");
+    if let Value::Hash(table) = target.inner() {
+        let action = Action::Put {
+            value,
+            rest: Vec::new(),
+            result: Value::Nil,
+        };
+        return keys::start(program, table, ops::only_key(args)?, action);
+    }
+    ops::set_index(target, &args, &value)?;
     Ok(Called::Value(Value::Nil))
 }
 

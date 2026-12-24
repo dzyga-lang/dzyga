@@ -1,0 +1,448 @@
+mod common;
+
+use common::{check, check_panic, execute};
+
+const STATS: &str = "def stats(items : Array(Int)) : (Int, Int)
+  (items.size, items.sum)
+end
+";
+
+const PAIRS: &str = "pairs = [(\"Аня\", 30), (\"Борис\", 25)]\n";
+
+const POINT: &str = "struct Point
+  x : Int
+  y : Int
+end
+";
+
+const DEEP: &str = "слишком глубокая вложенность кортежей";
+
+// Создание, вывод, сравнение
+
+#[test]
+fn result_of_a_function() {
+    check(&format!("{STATS}puts stats([1, 2, 3])"), "(3, 6)\n");
+}
+
+#[test]
+fn plain_parentheses() {
+    check("puts (5)\nputs((5))", "5\n5\n");
+}
+
+#[test]
+fn argument_after_a_space() {
+    check("puts (1, 2)\nputs((3, 4))", "(1, 2)\n(3, 4)\n");
+}
+
+#[test]
+fn parts_are_computed_from_left_to_right() {
+    check(
+        "def show(n : Int) : Int\n  puts n\n  n\nend\nputs((show(1), show(2)))",
+        "1\n2\n(1, 2)\n",
+    );
+}
+
+#[test]
+fn output() {
+    check(
+        "puts((\"a\", nil, :ok))\nputs [(1, 2)]\nputs \"#{(1, \"a\")}\"\nputs (1, (2.0, [3])).to_s",
+        "(\"a\", nil, :ok)\n[(1, 2)]\n(1, \"a\")\n(1, (2.0, [3]))\n",
+    );
+}
+
+#[test]
+fn own_to_s_inside() {
+    check(
+        "class A\n  def to_s : String\n    \"свой\"\n  end\nend\nputs((A.new, 1))",
+        "(свой, 1)\n",
+    );
+}
+
+#[test]
+fn equality() {
+    check(
+        "puts (1, \"a\") == (1, \"a\"), (1, 2) == (2, 1), (1, 2) == nil, (1, 2) != (1, 3)
+puts [(1, 2)].include?((1.0, 2)), (1, nil) == (1, 5)",
+        "true\nfalse\nfalse\ntrue\ntrue\nfalse\n",
+    );
+}
+
+#[test]
+fn equality_of_other_types() {
+    check_panic(
+        "(1, 2) == (1, 2, 3)",
+        "(1, 2) == (1, 2, 3)",
+        "`==` не подходит: слева кортеж, в котором частей 2, а справа 3",
+    );
+    check_panic(
+        "(1, 2) == 5",
+        "(1, 2) == 5",
+        "`==` не подходит для `кортеж` и `Int`",
+    );
+}
+
+#[test]
+fn own_equality_inside() {
+    let user = "class User
+  id : Int
+  def ==(other : User) : Bool
+    id == other.id
+  end
+  def hash : Int
+    id.hash
+  end
+end
+a = User.new(id: 1)
+b = User.new(id: 1)
+c = User.new(id: 2)
+";
+    check(
+        &format!("{user}puts (a, 1) == (b, 1), (a, 1) == (c, 1), (a, 1) == (b, 2)"),
+        "true\nfalse\nfalse\n",
+    );
+}
+
+#[test]
+fn no_order() {
+    check_panic(
+        "(1, 2) < (1, 3)",
+        "(1, 2) < (1, 3)",
+        "`<` не подходит для `кортеж` и `кортеж`",
+    );
+}
+
+// Разбор в присваивании
+
+#[test]
+fn new_variables() {
+    check(
+        &format!("{STATS}count, sum = stats([4, 5])\nputs \"#{{count}} #{{sum}}\""),
+        "2 9\n",
+    );
+}
+
+#[test]
+fn known_variable() {
+    check("sum = 0\nif true\n  _, sum = (1, 7)\nend\nputs sum", "7\n");
+    check(
+        "def f(n : Int) : Int\n  n, _ = (n + 1, 0)\n  n\nend\nputs f(1)",
+        "2\n",
+    );
+}
+
+#[test]
+fn nested_groups() {
+    check("(a, b), c = ((1, 2), 3)\nputs a + b + c", "6\n");
+    check(
+        "a, (_, (b, c)) = (1, (2, (3, 4)))\nputs [a, b, c]",
+        "[1, 3, 4]\n",
+    );
+}
+
+#[test]
+fn unpacking_in_the_last_line() {
+    check(
+        "def f : (Int, Int)\n  a, b = (1, 2)\nend\nputs f",
+        "(1, 2)\n",
+    );
+}
+
+#[test]
+fn swap() {
+    check("a = 1\nb = 2\na, b = (b, a)\nputs [a, b]", "[2, 1]\n");
+}
+
+#[test]
+fn right_side_is_computed_once() {
+    check(
+        "def make : (Int, (Int, Int))\n  puts \"раз\"\n  (1, (2, 3))\nend
+a, (b, c) = make\nputs a + b + c",
+        "раз\n6\n",
+    );
+}
+
+#[test]
+fn variable_captured_by_a_lambda() {
+    // Старая переменная и новая: лямбда видит новое значение обеих.
+    check(
+        "a = 0
+show_a = ->() { puts a }
+a, b = (1, 2)
+show_a.call
+change = ->() { a, b = (a + 10, b + 10) }
+change.call
+puts [a, b]",
+        "1\n[11, 12]\n",
+    );
+}
+
+#[test]
+fn variable_outside_a_block() {
+    check(
+        "last = 0\nseen = 0\n[1, 2].each { |n| last, seen = (n, seen + 1) }\nputs [last, seen]",
+        "[2, 2]\n",
+    );
+}
+
+#[test]
+fn number_and_symbol_by_the_written_type() {
+    let status = "enum Status\n  ok\n  failed\nend\n";
+    check(
+        &format!("{status}def f : (Float, Int, Status)\n  (1, 2, :ok)\nend\nputs f"),
+        "(1.0, 2, ok)\n",
+    );
+    check("x : Float = 0\nx, y = (1, 2)\nputs [x, y]", "[1.0, 2]\n");
+    check(
+        "x : Float = 0\ny, (_, x) = (1, (2, 3))\nputs [x, y]",
+        "[3.0, 1]\n",
+    );
+    check(
+        "x : Array((Int, Float))? = [(1, 2)]\nputs x",
+        "[(1, 2.0)]\n",
+    );
+    check(
+        "x : (Array(Float), (Float, Int)?) = ([1], (2, 3))\nputs x",
+        "([1.0], (2.0, 3))\n",
+    );
+}
+
+// Разбор в параметрах блока
+
+#[test]
+fn block_with_groups() {
+    check(
+        &format!("{PAIRS}pairs.each {{ |(name, age)| puts \"#{{name}}: #{{age}}\" }}"),
+        "Аня: 30\nБорис: 25\n",
+    );
+    check("[((1, 2), 3)].each { |((a, b), _)| puts a + b }", "3\n");
+    check(
+        "def apply(&block : ((Int, Int)) -> Int) : Int\n  try block.call((1, 2))\nend
+puts apply { |(a, b)| a + b }",
+        "3\n",
+    );
+    check(
+        "def apply(&block : ((Int, Int), Int) -> Int) : Int\n  try block.call((1, 2), 3)\nend
+puts apply { |(a, b), c| a * 100 + b * 10 + c }",
+        "123\n",
+    );
+}
+
+#[test]
+fn group_captured_by_a_lambda() {
+    check(
+        "fs = [(1, 2), (3, 4)].map { |(a, b)| ->() { a * b } }\nfs.each { |f| puts f.call }",
+        "2\n12\n",
+    );
+}
+
+#[test]
+fn block_without_parentheses() {
+    let each = "у блока для `each` должен быть один параметр, а здесь 2";
+    for (code, hint) in [
+        (
+            "[(\"Аня\", 30)].each { |name, age| puts name }",
+            ". Кортеж разбирают в скобках: `|(name, age)|`",
+        ),
+        (
+            "[((1, 2), 3)].each { |(a, _), c| puts a }",
+            ". Кортеж разбирают в скобках: `|((a, _), c)|`",
+        ),
+        ("[5].each { |a, b| puts a }", ""),
+        ("[(1, 2, 3)].each { |a, b| puts a }", ""),
+    ] {
+        check_panic(code, code, &format!("{each}{hint}"));
+    }
+    check_panic(
+        "def f(&block)\n  try block.call((1, 2))\nend\nf { |a, b| puts a }",
+        "block.call((1, 2))",
+        "у блока параметров 2, а передали аргументов 1. \
+         Кортеж разбирают в скобках: `|(a, b)|`",
+    );
+}
+
+// Разбор в `for`
+
+#[test]
+fn for_with_groups() {
+    check(
+        &format!("{PAIRS}for (name, _) in pairs\n  puts name\nend"),
+        "Аня\nБорис\n",
+    );
+    check(
+        "for ((a, b), c) in [((1, 2), 3)]\n  puts a + b + c\nend",
+        "6\n",
+    );
+}
+
+#[test]
+fn for_keeps_the_taken_name() {
+    check(
+        &format!("{PAIRS}name = \"Глеб\"\nfor (name, _) in pairs\nend\nputs name"),
+        "Глеб\n",
+    );
+}
+
+#[test]
+fn for_with_two_names() {
+    check_panic(
+        &format!("{PAIRS}for name, age in pairs\n  puts name\nend"),
+        "pairs",
+        "массив даёт по одному элементу, кортеж разбирают в скобках: `for (name, age) in`",
+    );
+    check_panic(
+        "for (a, _), b in [1]\nend",
+        "[1]",
+        "массив даёт по одному элементу, кортеж разбирают в скобках: `for ((a, _), b) in`",
+    );
+    check_panic(
+        "for a, b in 1..3\n  puts a\nend",
+        "1..3",
+        "диапазон даёт по одному числу, второе имя в `for` лишнее",
+    );
+}
+
+#[test]
+fn for_over_a_tuple() {
+    for slots in ["n", "a, b"] {
+        check_panic(
+            &format!("for {slots} in (1, 2)\nend"),
+            "(1, 2)",
+            "`for` обходит диапазон, массив, `Hash` или `Set`, а это `кортеж`",
+        );
+    }
+}
+
+// Нечего разобрать и чего у кортежа нет
+
+#[test]
+fn nothing_to_unpack() {
+    let need = |count, given| format!("нужен кортеж, в котором частей {count}, а {given}");
+    for (code, place, message) in [
+        (
+            "a, b = (1, 2, 3)",
+            "a, b = (1, 2, 3)",
+            need(2, "здесь их 3"),
+        ),
+        (
+            "a, b, c = (1, 2)",
+            "a, b, c = (1, 2)",
+            need(3, "здесь их 2"),
+        ),
+        ("a, b = [1, 2]", "a, b = [1, 2]", need(2, "это `Array`")),
+        ("a, b = nil", "a, b = nil", need(2, "это `nil`")),
+        (
+            "[5].each { |(a, b)| puts a }",
+            "(a, b)",
+            need(2, "это `Int`"),
+        ),
+        ("for (a, b) in [5]\nend", "(a, b)", need(2, "это `Int`")),
+        ("a, (b, c) = (1, 2)", "(b, c)", need(2, "это `Int`")),
+    ] {
+        check_panic(code, place, &message);
+    }
+}
+
+#[test]
+fn no_index_and_no_methods() {
+    let hint = ", части кортежа достают так: `a, b = t`";
+    for (code, message) in [
+        ("t[0]", "`[]` не подходит для `кортеж`"),
+        ("t[0] = 5", "`[]` не подходит для `кортеж`"),
+        ("t.size", "у `кортеж` нет метода `size`"),
+        ("t.each { |n| puts n }", "у `кортеж` нет метода `each`"),
+    ] {
+        let source = format!("t = (1, 2)\n{code}");
+        let (_, text) = execute(&source).1.unwrap();
+        assert_eq!(text, format!("panic: {message}{hint}"), "{code}");
+    }
+}
+
+// Структуры
+
+#[test]
+fn struct_is_copied() {
+    check(
+        &format!(
+            "{POINT}p = Point.new(x: 1, y: 2)\nt = (p, 5)\np.x = 7\nq, _ = t\nq.x = 9\nputs t, q"
+        ),
+        "(Point(x: 1, y: 2), 5)\nPoint(x: 9, y: 2)\n",
+    );
+    check(
+        &format!(
+            "{POINT}items = [(Point.new(x: 1, y: 2), 5)]
+items.each {{ |(p, _)| p.x = 7 }}
+for (p, _) in items
+  p.x = 8
+end
+puts items"
+        ),
+        "[(Point(x: 1, y: 2), 5)]\n",
+    );
+}
+
+#[test]
+fn array_and_object_stay_the_same() {
+    check(
+        "items = [1]\nt = (items, 5)\nitems << 2\nputs t",
+        "([1, 2], 5)\n",
+    );
+    check(
+        "class A\n  writable n : Int\nend\na = A.new(n: 1)\nb, _ = (a, 1)\nb.n = 5\nputs a.n",
+        "5\n",
+    );
+}
+
+#[test]
+fn object_does_not_get_into_a_constant() {
+    let user = "class User\nend\n";
+    check_panic(
+        &format!("{user}USERS = (1, (User.new, 1))"),
+        "USERS = (1, (User.new, 1))",
+        "в константу `USERS` нельзя положить объект класса `User`",
+    );
+    check(
+        "PAIR = (1, [2])\na, _ = PAIR\nputs a, PAIR",
+        "1\n(1, [2])\n",
+    );
+}
+
+// Глубокая вложенность
+
+/// Кортеж, в котором вложено столько уровней.
+fn chain(levels: usize) -> String {
+    format!("t = (0, 1)\ni = 0\nwhile i < {levels}\n  t = (t, 1)\n  i += 1\nend\n")
+}
+
+#[test]
+fn long_chain_is_released() {
+    check(&format!("{}puts \"готово\"", chain(1_000_000)), "готово\n");
+}
+
+#[test]
+fn long_chain_in_a_lambda_is_released() {
+    check(
+        &format!("{}f = ->() {{ t }}\nputs \"готово\"", chain(1_000_000)),
+        "готово\n",
+    );
+}
+
+#[test]
+fn deep_tuple() {
+    for code in ["puts t", "t == t", "t.hash"] {
+        check_panic(&format!("{}{code}", chain(10_000)), code, DEEP);
+    }
+}
+
+#[test]
+fn long_chain_of_structs_in_tuples() {
+    let source = "struct Box\n  value : Int\nend\nb = Box.new(value: 0)\ni = 0
+while i < 1_000_000\n  b = Box.new(value: (b, 1))\n  i += 1\nend\nputs \"готово\"\n";
+    let source = format!("{source}puts b");
+    let (out, panic) = execute(&source);
+    let (_, message) = panic.unwrap();
+    assert_eq!(out, "готово\n");
+    assert!(
+        message.contains("слишком глубокая вложенность"),
+        "{message}"
+    );
+}

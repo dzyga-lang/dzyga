@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Mark, Param, Pattern,
-    PatternKind, StrPiece, Type, TypeKind,
+    PatternKind, Slot, SlotKind, StrPiece, Type, TypeKind,
 };
 use dzyga_syntax::{lex, parse};
 
@@ -33,6 +33,12 @@ fn expr(e: &Expr) -> String {
             format!("<{}>", pieces.join(" "))
         }
         ExprKind::Array(items) => format!("[{}]", list(items, expr)),
+        ExprKind::Hash(pairs) => {
+            let pair = |(key, value): &(Expr, Expr)| format!("{} => {}", expr(key), expr(value));
+            format!("hash{{{}}}", list(pairs, pair))
+        }
+        ExprKind::Set(items) => format!("set[{}]", list(items, expr)),
+        ExprKind::Tuple(items) => format!("tuple({})", list(items, expr)),
         ExprKind::Local(name) => format!("${name}"),
         ExprKind::Name(name) | ExprKind::Const(name) => name.clone(),
         ExprKind::Path { scope, name } => format!("{}::{name}", expr(scope)),
@@ -107,10 +113,12 @@ fn expr(e: &Expr) -> String {
         ExprKind::While { condition, body } => {
             format!("while {} {{ {} }}", expr(condition), show(body))
         }
-        ExprKind::For {
-            name, items, body, ..
-        } => {
-            format!("for {name} in {} {{ {} }}", expr(items), show(body))
+        ExprKind::Unpack { slots, value } => {
+            format!("unpack {} = {}", list(slots, slot), expr(value))
+        }
+        ExprKind::For { slots, items, body } => {
+            let slots = list(slots, slot);
+            format!("for {slots} in {} {{ {} }}", expr(items), show(body))
         }
         ExprKind::Return(None) => "return".into(),
         ExprKind::Return(Some(value)) => format!("return {}", expr(value)),
@@ -174,10 +182,18 @@ fn show_enum(declared: &Enum) -> String {
 fn block_arg(block: &BlockArg) -> String {
     match block {
         BlockArg::Code(block) => {
-            let params = list(&block.params, |param| param.name.clone());
+            let params = list(&block.params, slot);
             format!(" {{|{params}| {} }}", show(&block.body))
         }
         BlockArg::Value { value, .. } => format!(" &{}", expr(value)),
+    }
+}
+
+fn slot(s: &Slot) -> String {
+    match &s.kind {
+        SlotKind::Skip => "_".into(),
+        SlotKind::Name(name) => name.clone(),
+        SlotKind::Group(slots) => format!("({})", list(slots, slot)),
     }
 }
 
@@ -1049,9 +1065,14 @@ fn names_what_it_cannot_do_yet() {
         ("test \"x\" do\nend", "`test`"),
         ("a.map(&:name)", "`&:name`"),
         ("a.map &:name", "`&:name`"),
-        ("v = {\"a\" => 1}", "`Hash`"),
-        ("(1, 2)", "кортежи"),
-        ("a, b = f", "присваивание нескольким переменным"),
+        (
+            "->((a, b)) { a }",
+            "разбирать кортежи в параметрах `def` и лямбды",
+        ),
+        (
+            "def f((a, b) : (Int, Int))\nend",
+            "разбирать кортежи в параметрах `def` и лямбды",
+        ),
         ("sql\"x\"", "макрос `sql\"...\"`"),
         ("def f\n  1\nrescue A\nend", "`rescue`"),
         ("def f(n : Int)\n  requires n > 0\nend", "`requires`"),
@@ -1091,6 +1112,13 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "->() { ".repeat(deep),
         "case a\nin _\n".repeat(deep),
         "case ".repeat(deep),
+        "{".repeat(deep),
+        "{1 => ".repeat(deep),
+        "Set[".repeat(deep),
+        "(1, ".repeat(deep),
+        format!("a.b {{ |{}", "(_, ".repeat(deep)),
+        format!("for {}", "(".repeat(deep)),
+        format!("a, {}b{}, c = t", "(".repeat(deep), ")".repeat(deep)),
         "module A\n".repeat(1000),
         "class A\n".repeat(1000),
         "a(&->() do\n".repeat(deep),
@@ -1100,6 +1128,290 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
     }
     assert!(error(&format!("1{}", " + 1".repeat(deep))).contains("слишком длинное"));
     assert!(error(&format!("a{}", ".b".repeat(deep))).contains("слишком длинное"));
+}
+
+// Коллекции и кортежи
+
+/// Ошибка целиком, без текста программы.
+#[track_caller]
+fn check_error(source: &str, place: &str, parts: &[&str]) {
+    let message = error(source);
+    assert!(
+        message.starts_with(&format!("{place} ")),
+        "{source}: {message}"
+    );
+    for part in parts {
+        assert!(message.contains(part), "{source}: {message}");
+    }
+}
+
+#[test]
+fn hashes() {
+    check("puts({\"a\" => 1})", "puts(hash{<\"a\"> => 1})");
+    check("v = {}", "v = hash{}");
+    check("f 1, {}", "f(1, hash{})");
+    check("[{}, {1 => {}}]", "[hash{}, hash{1 => hash{}}]");
+    check("{a => b, f(1) => c ?? d}", "hash{a => b, f(1) => (c ?? d)}");
+    check(
+        "{(1, 2) => \"x\"}.size",
+        "hash{tuple(1, 2) => <\"x\">}.size()",
+    );
+    check("def f\n  return {}\nend", "def f() { return hash{} }");
+    check("a.map { |n| {n => 1} }", "a.map() {|n| hash{$n => 1} }");
+    check("->() { {} }", "->() { hash{} }");
+    check("v = {\n  1 =>\n    2\n}", "v = hash{1 => 2}");
+    // Лямбда и блок внутри значения закрывают свои скобки сами.
+    check(
+        "v = {1 => ->(n) { n }, 2 => a.map { |n| n }}",
+        "v = hash{1 => ->(n) { $n }, 2 => a.map() {|n| $n }}",
+    );
+}
+
+#[test]
+fn hash_without_parens_opens_a_block() {
+    let advice = "`puts({...})`";
+    check_error("puts {\"a\" => 1}", "1:6", &[advice]);
+    check_error("puts {\n  f(1) => 1\n}", "1:6", &[advice]);
+    check_error("puts {[1, 2] => 1}", "1:6", &[advice]);
+    check_error("a.b {1 => 2}", "1:5", &["`b({...})`"]);
+    // Дальше первой команды и после параметров это не `Hash`.
+    check_error("puts {\n  a\n  1 => 2\n}", "3:5", &["не ждали здесь"]);
+    check_error("puts { |a| a => 1 }", "1:14", &["не ждали здесь"]);
+    check("puts {}", "puts() {||  }");
+}
+
+#[test]
+fn wrong_hashes() {
+    check_error("x = {a: 1}", "1:6", &["`struct`", "`\"a\" => ...`"]);
+    check_error("x = {if: 1}", "1:6", &["`struct`"]);
+    check_error("x = {\"a\": 1}", "1:9", &["`\"a\" => ...`"]);
+    check_error("x = {1, 2}", "1:6", &["`Set[1, 2]`"]);
+    check_error("x = {1}", "1:6", &["`Set[1, 2]`"]);
+    check_error("x = {1 => 2, 3}", "1:14", &["`=>`"]);
+    check_error("x = {1 2}", "1:8", &["`=>`"]);
+}
+
+#[test]
+fn unclosed_hash() {
+    let lost = "не хватает `}` для `{`";
+    for source in [
+        "x = {\"a\" => 1",
+        "x = {\"a\" => 1\n",
+        "x = {\"a\" => 1\nputs x\n",
+        "x = {\"a\" => 1,\n",
+        "x = {\"a\" =>",
+        "x = {\"a\"",
+        "x = {",
+        "x = {\nputs(1)\n",
+    ] {
+        assert_eq!(error(source), format!("1:5 {lost}"), "{source}");
+    }
+    assert_eq!(error("f({1 => 2)"), format!("1:3 {lost}"));
+    // Скобка есть, забыли запятую.
+    check_error("x = {\n  1 => 2\n  3 => 4\n}", "3:3", &["`,` или `}`"]);
+}
+
+#[test]
+fn hash_inside_interpolation() {
+    check("\"#{{\"a\" => 1}.size}\"", "<#{hash{<\"a\"> => 1}.size()}>");
+}
+
+#[test]
+fn sets() {
+    check("seen : Set(Int) = Set[]", "seen : Set(Int) = set[]");
+    check("v = Set[1, 2].size", "v = set[1, 2].size()");
+    check("Set[1][0]", "set[1][0]");
+    check("ITEMS[0]", "ITEMS[0]");
+    check("Http::Set[0]", "Http::Set[0]");
+    assert!(error("ITEMS[]").contains("нужен индекс"));
+    check_error("x = Set [1]", "1:9", &["пробел не нужен"]);
+    assert!(error("Set[0] = 1").contains("сюда нельзя присвоить"));
+}
+
+#[test]
+fn tuples() {
+    check("foo (1, 2)", "foo(tuple(1, 2))");
+    check("foo(1, 2)", "foo(1, 2)");
+    check("puts((3, 4))", "puts(tuple(3, 4))");
+    check("puts (1, 2), 3", "puts(tuple(1, 2), 3)");
+    check("puts (5)", "puts(5)");
+    check("((1, 2), 3)", "tuple(tuple(1, 2), 3)");
+    check("(1, 2) == t", "(tuple(1, 2) == t)");
+    check("(a, b).hash", "tuple(a, b).hash()");
+    check(r##""#{(1, "a")}""##, "<#{tuple(1, <\"a\">)}>");
+    let short = "в кортеже минимум два значения";
+    for (source, place) in [
+        ("x = ()", "1:5"),
+        ("x = (1,)", "1:5"),
+        ("x = (\n1,\n)", "1:5"),
+    ] {
+        check_error(source, place, &[short]);
+    }
+}
+
+#[test]
+fn comma_before_closing_bracket_of_collections() {
+    check("v = {\n  1 => 2,\n  3 => 4,\n}", "v = hash{1 => 2, 3 => 4}");
+    check("Set[\n  1,\n]", "set[1]");
+    check("(\n  1,\n  2,\n)", "tuple(1, 2)");
+    check_error("x = {\"a\" => 1,}", "1:15", &["не ждали здесь: `}`"]);
+    check_error("Set[1,]", "1:7", &["не ждали здесь: `]`"]);
+    check_error("(1, 2,)", "1:7", &["не ждали здесь: `)`"]);
+}
+
+#[test]
+fn groups_in_block_parameters() {
+    check(
+        "points.each { |(x, y), title| puts title }",
+        "points.each() {|(x, y), title| puts($title) }",
+    );
+    check(
+        "a.b do |((x, _), _), y| x + y end",
+        "a.b() {|((x, _), _), y| ($x + $y) }",
+    );
+    for (source, place) in [
+        ("items.each { |(a)| puts a }", "1:15"),
+        ("items.each { |()| 1 }", "1:15"),
+        ("items.each { |(a,)| 1 }", "1:15"),
+        ("items.each { |b, ((a), c)| 1 }", "1:19"),
+    ] {
+        check_error(source, place, &["в скобках минимум два имени"]);
+    }
+}
+
+#[test]
+fn names_in_groups_of_a_block() {
+    check_error(
+        "a = 1\npairs.each { |(a, b)| puts b }",
+        "2:16",
+        &["`a` уже есть"],
+    );
+    check_error("f { |(x, y), x| y }", "1:14", &["`x` уже есть"]);
+    check_error("f { |(x, x)| x }", "1:10", &["`x` уже есть"]);
+    check("f { |(_, _), _| 1 }", "f() {|(_, _), _| 1 }");
+    check_error("f { |(x, y)| x }\nputs y", "2:6", &["внутри блока"]);
+    check_error(
+        "class A\n  x : Int\n  def f\n    a { |(x, y)| y }\n  end\nend",
+        "4:11",
+        &["`x` это поле"],
+    );
+}
+
+#[test]
+fn places_in_for() {
+    check(
+        "for name, age in ages\n  name\n  age\nend",
+        "for name, age in ages { $name; $age }",
+    );
+    check("for _, age in ages\nend", "for _, age in ages {  }");
+    check(
+        "for (x, y), title in points\n  x\nend",
+        "for (x, y), title in points { $x }",
+    );
+    check("for (a, _) in t\n  a\nend", "for (a, _) in t { $a }");
+    check("for _ in 1..2\n  _\nend", "for _ in (1..2) { $_ }");
+    // Имя снаружи занять можно.
+    check("a = 1\nfor (a, b) in t\nend", "a = 1; for (a, b) in t {  }");
+    check_error(
+        "for a, b, c in items\nend",
+        "1:11",
+        &["`for (a, b, c) in ...`"],
+    );
+    check_error("for a, a in t\nend", "1:8", &["`a` здесь уже есть"]);
+    check_error("for (a) in t\nend", "1:5", &["минимум два"]);
+    check_error("for a, b in t\nend\nb", "3:1", &["внутри `for`"]);
+}
+
+#[test]
+fn several_variables() {
+    check(
+        "count, sum = stats(items)\n(a, b), _ = t\n[count, sum, a, b]",
+        "unpack count, sum = stats(items); unpack (a, b), _ = t; [$count, $sum, $a, $b]",
+    );
+    check("a, b = (b, a)", "unpack a, b = tuple(b, a)");
+    check(
+        "a = 1\na, b = (b, a)\nb",
+        "a = 1; unpack a, b = tuple(b, $a); $b",
+    );
+    check("_, (a, (b, _)) = t", "unpack _, (a, (b, _)) = t");
+    check("a,\nb =\n  t", "unpack a, b = t");
+    check("a, b = f 1, 2", "unpack a, b = f(1, 2)");
+    check("if c then a, b = t end", "if c { unpack a, b = t }");
+    check("x.each do |a, b| c = 1 end", "x.each() {|a, b| c = 1 }");
+    check("x.each { a, b = t }", "x.each() {|| unpack a, b = t }");
+    check("puts a, b", "puts(a, b)");
+    check("puts (a), b", "puts(a, b)");
+    assert!(error("puts a, b = 1").contains("сюда нельзя присвоить"));
+    // Переменная из закрытого тела здесь создаётся заново.
+    check(
+        "if c\n  a = 1\nend\na, b = t\na",
+        "if c { a = 1 }; unpack a, b = t; $a",
+    );
+}
+
+#[test]
+fn only_variables_among_several() {
+    for (source, place) in [
+        ("user.name, x = t", "1:1"),
+        ("items[0], x = t", "1:1"),
+        ("MAX, x = t", "1:1"),
+        ("self.a, x = t", "1:1"),
+        ("x, user.name = t", "1:4"),
+        ("x, items[0] = t", "1:4"),
+        ("x, MAX = t", "1:4"),
+        ("(x, a.b), y = t", "1:5"),
+        ("a, = t", "1:4"),
+    ] {
+        check_error(source, place, &["только переменные"]);
+    }
+    check_error("a, a = t", "1:4", &["`a` здесь уже есть"]);
+    check_error("a, (b, a) = t", "1:8", &["`a` здесь уже есть"]);
+    check_error("a : Int, b = t", "1:3", &["тип у них не пишем"]);
+    check_error("a, b : Int = t", "1:6", &["тип у них не пишем"]);
+    check_error("a, b += t", "1:6", &["`+=`"]);
+    check_error("a, b ??= t", "1:6", &["`??=`"]);
+    check_error("(a, b) = t", "1:1", &["`a, b = ...`"]);
+    check_error("((a, b), c) = t", "1:1", &["`(a, b), c = ...`"]);
+    check_error("(a), b = t", "1:1", &["минимум два"]);
+    check_error("a, b = t = 1", "1:10", &["не ждали здесь: `=`"]);
+    let field = "class A\n  writable count : Int\n  def f\n    count, sum = t\n  end\nend";
+    check_error(field, "4:5", &["`count` это поле"]);
+    let param = "class A\n  a : Int\n  def f(a : Int)\n    a, b = t\n  end\nend";
+    check_error(param, "4:5", &["`a` здесь параметр", "`self.a`"]);
+}
+
+#[test]
+fn several_variables_with_trailing_if() {
+    check_error("a = 1\na, b = t if ready", "2:4", &["`b` больше нигде"]);
+    check_error("(a, b), _ = t if ready", "1:2", &["`a` больше нигде"]);
+    check(
+        "a = 1\nb = 2\na, b = t if ready",
+        "a = 1; b = 2; if ready { unpack a, b = t }",
+    );
+}
+
+#[test]
+fn tuple_without_parens() {
+    for (source, place, advice) in [
+        ("a, b = b, a", "1:8", "`a, b = (b, a)`"),
+        ("x = 1, 2", "1:5", "`x = (1, 2)`"),
+        ("x : A = 1, f(2, 3)", "1:9", "`x : A = (1, f(2, 3))`"),
+        ("x = 1, 2 if a", "1:5", "`x = (1, 2)`"),
+        ("a.b = 1, 2", "1:7", "`a.b = (1, 2)`"),
+        ("def f\n  return 1, 2\nend", "2:10", "`return (1, 2)`"),
+        ("a { break 1, 2 }", "1:11", "`break (1, 2)`"),
+        ("a { next 1, 2 if b }", "1:10", "`next (1, 2)`"),
+        ("1, 2", "1:1", "`(1, 2)`"),
+        ("a, b", "1:1", "`(a, b)`"),
+        ("x = 1,\n  2", "1:5", "`(a, b)`"),
+    ] {
+        check_error(source, place, &["берём в скобки", advice]);
+    }
+    check_error("x = 1,", "1:6", &["не ждали здесь: `,`"]);
+    check(
+        "def f\n  return (1, 2)\nend",
+        "def f() { return tuple(1, 2) }",
+    );
 }
 
 // Классы
@@ -2055,7 +2367,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 13] = [
+const EXAMPLES: [&str; 14] = [
     "hello",
     "variables",
     "functions",
@@ -2069,6 +2381,7 @@ const EXAMPLES: [&str; 13] = [
     "matching",
     "enums",
     "nil",
+    "collections",
 ];
 
 fn example(name: &str) -> String {

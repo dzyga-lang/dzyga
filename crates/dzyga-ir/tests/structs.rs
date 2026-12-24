@@ -303,7 +303,7 @@ fn wrong_operators() {
     ];
     for (def, place, message) in cases {
         for word in ["class", "struct"] {
-            let source = format!("{word} A\n  {def}\nend");
+            let source = format!("{word} A\n  {def}\n  def hash : Int\n    1\n  end\nend");
             check_error(&source, place.unwrap_or(def), message);
         }
     }

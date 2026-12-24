@@ -187,6 +187,7 @@ impl Context {
             }
             add_method(&mut info.methods, known, method);
         }
+        self.check_equality(class);
         for (method, written) in own_class_methods.into_iter().zip(on_class) {
             let errors = self.errors.len();
             self.check_method(class, &info, written);
@@ -567,6 +568,7 @@ fn show_signature(method: &Method) -> String {
 /// Что вызывает `super`, если своего метода у предков нет.
 enum Usual {
     Text,
+    Hash,
     Same,
     Read(FieldId),
     Write(FieldId),
@@ -676,6 +678,7 @@ impl Builder<'_> {
             ("==", _) => Usual::Same,
             (_, Some(field)) if name.ends_with('=') => Usual::Write(field),
             (_, Some(field)) => Usual::Read(field),
+            ("hash", None) => Usual::Hash,
             (_, None) => {
                 let message = format!("у {} и его предков нет метода `{name}`", parent.title());
                 return self.wrong_super(message, args, block, span);
@@ -685,7 +688,7 @@ impl Builder<'_> {
             Usual::Write(field) => parent.fields[field].hint.clone(),
             _ => Hint::default(),
         };
-        // У `==` и сеттера один параметр, у `to_s` и геттера их нет.
+        // У `==` и сеттера один параметр, у `to_s`, `hash` и геттера их нет.
         let param = def.params.first();
         let value = match (args, param) {
             (None, None) => None,
@@ -710,6 +713,7 @@ impl Builder<'_> {
         let class = parent.id;
         let kind = match (usual, value) {
             (Usual::Text, _) => InstrKind::Plain(object),
+            (Usual::Hash, _) => InstrKind::PlainHash(object),
             (Usual::Same, Some(value)) => InstrKind::Same(object, value),
             (Usual::Write(field), Some(value)) => InstrKind::SetField {
                 object,

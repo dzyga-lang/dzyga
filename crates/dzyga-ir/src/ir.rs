@@ -16,7 +16,8 @@ pub type FieldId = usize;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
-    /// Сначала команды самого файла, потом готовые `loop`, `each`, `map` и `select`.
+    /// Сначала команды самого файла, потом готовые `loop`, `each`, `map`,
+    /// `select` и `each` у `Hash`.
     /// Дальше функции и методы из файла, тела блоков языка и лямбды.
     pub functions: Vec<Function>,
     pub classes: Vec<Class>,
@@ -31,8 +32,10 @@ impl Program {
     pub const EACH: FuncId = 2;
     pub const MAP: FuncId = 3;
     pub const SELECT: FuncId = 4;
+    /// `each` у `Hash`: в блок идут ключ и значение.
+    pub const EACH_PAIR: FuncId = 5;
     /// С этого номера идёт код из файла.
-    pub const FIRST_OWN: FuncId = 5;
+    pub const FIRST_OWN: FuncId = 6;
 
     /// Сам ли это класс `ancestor` или его наследник.
     pub fn inherits(&self, class: ClassId, ancestor: ClassId) -> bool {
@@ -326,6 +329,13 @@ pub struct OuterVar {
     pub var: VarId,
 }
 
+/// Что взять из `Hash` при обходе. У массива и `Set` это всегда `Key`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemPart {
+    Key,
+    Value,
+}
+
 /// Что передают в вызов как блок.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BlockSource {
@@ -449,6 +459,10 @@ pub enum InstrKind {
     Text(VarId),
     /// Обычный вид объекта: его свой `to_s` не вызываем.
     Plain(VarId),
+    /// `x.hash` у объекта: свой, а если его нет, то встроенный.
+    Hash(VarId),
+    /// Встроенный `hash` объекта: свой не вызываем.
+    PlainHash(VarId),
     /// Тот же ли это объект.
     Same(VarId, VarId),
     /// Склеивает готовые строки.
@@ -456,6 +470,20 @@ pub enum InstrKind {
     /// Граница диапазона в `for`: то же значение, если это `Int`.
     Bound(VarId),
     Array(Vec<VarId>),
+    /// Новый `Hash` из этих ключей и значений.
+    NewHash(Vec<(VarId, VarId)>),
+    NewSet(Vec<VarId>),
+    Tuple(Vec<VarId>),
+    /// Останавливает программу, если это не кортеж из `count` частей. Результат никому не нужен.
+    CheckTuple {
+        value: VarId,
+        count: usize,
+    },
+    /// Копия части кортежа с этим номером. Что она есть, уже проверил `CheckTuple`.
+    Part {
+        value: VarId,
+        index: usize,
+    },
     Index {
         target: VarId,
         args: Vec<VarId>,
@@ -468,8 +496,18 @@ pub enum InstrKind {
         args: Vec<VarId>,
         written: Written,
     },
-    /// Начинает обход массива, результат это его размер. До конца обхода размер не меняется.
-    Walk(VarId),
+    /// Начинает обход массива, `Hash` или `Set`, результат это его размер. До конца обхода размер не меняется.
+    Walk {
+        items: VarId,
+        /// Есть, если в `for` два места: как они написаны, для текста `panic`.
+        pair: Option<Rc<str>>,
+    },
+    /// Копия элемента с этим номером. Обход уже начали, номер меньше размера.
+    Item {
+        items: VarId,
+        index: VarId,
+        part: ItemPart,
+    },
     /// Заканчивает последний обход, начатый в этом вызове функции.
     EndWalk,
     Call {

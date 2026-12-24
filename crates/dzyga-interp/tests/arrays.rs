@@ -341,6 +341,6 @@ fn for_over_an_array() {
     check_panic(
         "x = 5\nfor n in x\nend",
         "x",
-        "`for` обходит диапазон или массив, а это `Int`",
+        "`for` обходит диапазон, массив, `Hash` или `Set`, а это `Int`",
     );
 }

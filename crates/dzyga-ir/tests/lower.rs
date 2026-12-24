@@ -761,7 +761,7 @@ b1:
   %7 = %6 < %4
   if %7 then b2 else b4
 b2:
-  n.8 = %3[%6]
+  n.8 = item %3 %6
   %9 = place items.2
   %10 = 0
   %11 = %9[%10] int 0

@@ -118,7 +118,7 @@ Point.new + Point.new",
         deep,
     );
     check_panic(
-        "class A\n  def ==(other : A) : Bool\n    self == other\n  end\nend\nA.new == A.new",
+        "class A\n  def ==(other : A) : Bool\n    self == other\n  end\n  def hash : Int\n    1\n  end\nend\nA.new == A.new",
         "self == other",
         deep,
     );
@@ -132,6 +132,9 @@ const USER: &str = "class User
   def ==(other : User) : Bool
     puts \"==\" if name == \"громкий\"
     id == other.id
+  end
+  def hash : Int
+    id.hash
   end
 end
 a = User.new(id: 1)
@@ -193,7 +196,7 @@ fn own_equality_inside_a_struct() {
 #[test]
 fn own_equality_of_a_struct() {
     check(
-        "struct A\n  x : Int\n  y : Int\n  def ==(other : A) : Bool\n    x == other.x\n  end\nend
+        "struct A\n  x : Int\n  y : Int\n  def ==(other : A) : Bool\n    x == other.x\n  end\n  def hash : Int\n    x.hash\n  end\nend
 a = A.new(x: 1, y: 1)\nb = A.new(x: 1, y: 2)\nputs a == b, [a] == [b], [a].include?(b)",
         "true\ntrue\ntrue\n",
     );
@@ -209,6 +212,9 @@ fn include_uses_the_items_from_the_start() {
     items << A.new(id: 5, items: [])
     id == other.id
   end
+  def hash : Int
+    id.hash
+  end
 end
 items : Array(A) = []
 items << A.new(id: 1, items: items) << A.new(id: 2, items: items)
@@ -220,7 +226,7 @@ puts items.include?(A.new(id: 5, items: [])), items.size",
 #[test]
 fn equality_returns_not_a_bool() {
     check_panic(
-        "class User\n  def ==(other : User) : Bool\n    5\n  end\nend\na = User.new\na == User.new",
+        "class User\n  def ==(other : User) : Bool\n    5\n  end\n  def hash : Int\n    1\n  end\nend\na = User.new\na == User.new",
         "a == User.new",
         "`==` класса `User` вернул `Int`, а нужен `Bool`",
     );
@@ -372,7 +378,7 @@ total = Total.new\ntotal << 5\nputs total.sum\nall = [total]\nall[0] << 1\nputs 
 fn other_operators_work_with_a_copy() {
     let source = |def: &str| {
         format!(
-            "struct Point\n  x : Int\n  def {def}\n    x += 1\n    {}\n  end\nend
+            "struct Point\n  x : Int\n  def {def}\n    x += 1\n    {}\n  end\n  def hash : Int\n    1\n  end\nend
 p = Point.new(x: 1)\n",
             match def {
                 "to_s : String" => "\"\"",

@@ -20,6 +20,12 @@ pub enum ExprKind {
     Symbol(String),
     Str(Vec<StrPiece>),
     Array(Vec<Expr>),
+    /// `{"a" => 1}`: ключи и значения по порядку в коде.
+    Hash(Vec<(Expr, Expr)>),
+    /// `Set[1, 2]`
+    Set(Vec<Expr>),
+    /// `(a, b)`, частей две или больше.
+    Tuple(Vec<Expr>),
     /// Переменная или параметр: парсер видел, где она появилась.
     Local(String),
     /// Другое имя без скобок: поле или метод без аргументов.
@@ -82,6 +88,11 @@ pub enum ExprKind {
         op: Op,
         value: Box<Expr>,
     },
+    /// `a, (b, _) = value`. Мест два или больше, имена не повторяются.
+    Unpack {
+        slots: Vec<Slot>,
+        value: Box<Expr>,
+    },
     If {
         /// Условие и тело: `if`, потом все `elsif`.
         branches: Vec<(Expr, Body)>,
@@ -97,8 +108,8 @@ pub enum ExprKind {
         body: Body,
     },
     For {
-        name: String,
-        name_span: Span,
+        /// Одно или два: `for name, age in ages`. Имена не повторяются.
+        slots: Vec<Slot>,
         items: Box<Expr>,
         body: Body,
     },
@@ -155,16 +166,37 @@ pub struct Lambda {
 /// Блок, который написан после вызова.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodeBlock {
-    pub params: Vec<BlockParam>,
+    pub params: Vec<Slot>,
     pub body: Body,
     /// От `{` или `do` до конца блока.
     pub span: Span,
 }
 
+/// Куда попадает значение: параметр блока, место в `for` или слева от `=` через запятую.
 #[derive(Clone, Debug, PartialEq)]
-pub struct BlockParam {
-    pub name: String,
+pub struct Slot {
+    pub kind: SlotKind,
     pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SlotKind {
+    /// `_`
+    Skip,
+    Name(String),
+    /// `(a, b)` разбирает кортеж. Мест внутри два или больше.
+    Group(Vec<Slot>),
+}
+
+impl Slot {
+    /// Все имена слева направо, вместе с теми, что в скобках. `_` сюда не входит.
+    pub fn names(&self) -> Vec<(&str, Span)> {
+        match &self.kind {
+            SlotKind::Skip => Vec::new(),
+            SlotKind::Name(name) => vec![(name, self.span)],
+            SlotKind::Group(slots) => slots.iter().flat_map(Self::names).collect(),
+        }
+    }
 }
 
 /// `in :paid(sum) if sum < total then ...`

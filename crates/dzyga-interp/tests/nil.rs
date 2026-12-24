@@ -237,6 +237,9 @@ fn coalesce_does_not_call_own_equality() {
     puts \"==\"
     true
   end
+  def hash : Int
+    1
+  end
 end
 a : A? = A.new
 puts (a ?? A.new(n: 5)).n ?? 1

@@ -4,7 +4,7 @@
 
 На примерах согласуем синтаксис, потом они становятся тестами для интерпретатора и компилятора.
 
-Уже запускаются `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums` и `nil`, `cargo test` сверяет их вывод с `.out`:
+Уже запускаются `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil` и `collections`, `cargo test` сверяет их вывод с `.out`:
 
 ```bash
 cargo run -- run examples/hello.dzg
@@ -15,5 +15,4 @@ cargo run -- run examples/hello.dzg
 | Пример | Что в нём | Этап |
 |---|---|---|
 | `errors` | `error`, `raises`, `raise`, `try`, `rescue`, `finally`, вызов с `!` | 1в |
-| `collections` | `Hash`, `Set`, кортежи | 1в |
 | `decorators` | декораторы | 3 |

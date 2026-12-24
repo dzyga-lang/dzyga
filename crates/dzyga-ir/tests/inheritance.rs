@@ -443,10 +443,16 @@ fn wrong_type_in_an_operator() {
   def ==(other : Animal) : Bool
     true
   end
+  def hash : Int
+    1
+  end
 end
 class Dog < Animal
   def ==(other : Dog) : Bool
     true
+  end
+  def hash : Int
+    1
   end
 end",
         "Dog",
@@ -633,7 +639,9 @@ fn wrong_arguments_of_the_usual_method() {
     for call in ["super()", "super(1, 2)", "super(x: 1)"] {
         let def = format!("def age=(value : Int)\n    {call}\n  end");
         check_error(&dog(&def), call, &one("age="));
-        let def = format!("def ==(value : Dog) : Bool\n    {call}\n  end");
+        let def = format!(
+            "def ==(value : Dog) : Bool\n    {call}\n  end\n  def hash : Int\n    1\n  end"
+        );
         check_error(&dog(&def), call, &one("=="));
     }
     check_ok(&dog(

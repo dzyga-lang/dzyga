@@ -5,13 +5,14 @@ mod classes;
 mod enums;
 mod nil;
 mod scopes;
+mod unpack;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, Param, StrPiece,
-    Type, TypeKind,
+    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, Param, Slot,
+    StrPiece, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Span};
 
@@ -19,14 +20,15 @@ use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::{
     Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, EnumId, FieldId, FuncId,
-    Function, Instr, InstrKind, Literal, OuterVar, Program, Ty, UnaryOp, Var, VarId, Wanted,
-    Written,
+    Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Ty, UnaryOp, Var, VarId,
+    Wanted, Written,
 };
 use classes::{ClassInfo, ClassRule, lower_class};
 use enums::EnumInfo;
 use nil::Chain;
 pub use nil::split_bang;
 use scopes::{BodyConst, Missing, Named, Scope, ScopeId, path_names};
+use unpack::{is_group, slot_text, slot_texts};
 
 const BUILTINS: &[&str] = &["puts", "panic", "loop"];
 /// Встроенные функции следующих этапов.
@@ -236,49 +238,113 @@ struct FunctionType {
     nil: bool,
 }
 
-/// Что известно о значении из типа, написанного для этого места.
+/// Что известно о значении из типа, написанного для этого места. `?` в типе не считаем.
 #[derive(Clone, Default)]
-struct Hint {
-    float: Depth,
-    /// Где символ из кода становится вариантом этого `enum`.
-    of_enum: Option<(EnumId, usize)>,
-    lambda: Option<Rc<FunctionType>>,
+enum Hint {
+    /// Тип не написан или в нём нет ничего из того, что ниже.
+    #[default]
+    None,
+    /// Целое число из кода станет дробным.
+    Float,
+    /// Символ из кода станет вариантом.
+    Enum(EnumId),
+    Lambda(Rc<FunctionType>),
+    /// Элемент.
+    Array(Rc<Hint>),
+    /// Ключ и значение.
+    Hash(Rc<(Hint, Hint)>),
+    /// Значение.
+    Set(Rc<Hint>),
+    /// Части по порядку.
+    Tuple(Rc<[Hint]>),
 }
-
-/// Где целое число из кода становится `Float`: `Some(0)` само число, `Some(1)` числа
-/// прямо в `[ ]`, `Some(2)` в массивах внутри него и так далее.
-type Depth = Option<usize>;
 
 impl Hint {
     fn is_empty(&self) -> bool {
-        self.float.is_none() && self.of_enum.is_none() && self.lambda.is_none()
+        matches!(self, Self::None)
+    }
+
+    fn array(item: Self) -> Self {
+        if item.is_empty() {
+            return Self::None;
+        }
+        Self::Array(Rc::new(item))
+    }
+
+    fn hash(key: Self, value: Self) -> Self {
+        if key.is_empty() && value.is_empty() {
+            return Self::None;
+        }
+        Self::Hash(Rc::new((key, value)))
+    }
+
+    fn set(item: Self) -> Self {
+        if item.is_empty() {
+            return Self::None;
+        }
+        Self::Set(Rc::new(item))
+    }
+
+    fn tuple(parts: Vec<Self>) -> Self {
+        if parts.iter().all(Self::is_empty) {
+            return Self::None;
+        }
+        Self::Tuple(parts.into())
     }
 
     /// Подсказка для значений прямо в `[ ]`.
     fn item(&self) -> Self {
-        let deeper = |depth: usize| depth.checked_sub(1);
-        Self {
-            float: self.float.and_then(deeper),
-            of_enum: self
-                .of_enum
-                .and_then(|(id, depth)| Some((id, deeper(depth)?))),
-            lambda: None,
+        match self {
+            Self::Array(item) => Self::clone(item),
+            _ => Self::None,
         }
     }
 
-    /// `enum`, если это тип самого значения, а не элементов массива.
+    /// Подсказки для ключей и значений в `{ }`.
+    fn entry(&self) -> (Self, Self) {
+        match self {
+            Self::Hash(entry) => (**entry).clone(),
+            _ => (Self::None, Self::None),
+        }
+    }
+
+    /// Подсказка для значений в `Set[ ]`.
+    fn set_item(&self) -> Self {
+        match self {
+            Self::Set(item) => Self::clone(item),
+            _ => Self::None,
+        }
+    }
+
+    /// Подсказка для части кортежа с этим номером.
+    fn part(&self, index: usize) -> Self {
+        match self {
+            Self::Tuple(parts) => parts.get(index).cloned().unwrap_or_default(),
+            _ => Self::None,
+        }
+    }
+
     fn own_enum(&self) -> Option<EnumId> {
-        self.of_enum
-            .filter(|(_, depth)| *depth == 0)
-            .map(|(id, _)| id)
+        match self {
+            Self::Enum(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn lambda(&self) -> Option<&Rc<FunctionType>> {
+        match self {
+            Self::Lambda(ty) => Some(ty),
+            _ => None,
+        }
     }
 
     /// То, что нужно знать при запуске.
     fn wanted(&self) -> Option<Wanted> {
-        if self.float == Some(0) {
-            return Some(Wanted::Float);
+        match self {
+            Self::Float => Some(Wanted::Float),
+            Self::Enum(id) => Some(Wanted::Enum(*id)),
+            _ => None,
         }
-        self.own_enum().map(Wanted::Enum)
     }
 }
 
@@ -392,37 +458,34 @@ impl Context {
     // Что известно из типа. `scope` это тело, где тип написан.
 
     fn hint(&self, scope: ScopeId, ty: Option<&Type>) -> Hint {
-        Hint {
-            float: float_depth(ty),
-            of_enum: self.enum_depth(scope, ty),
-            lambda: self.lambda_type(scope, ty),
-        }
-    }
-
-    /// Какой `enum` написан в типе и сколько `Array` вокруг него. `?` не считаем.
-    fn enum_depth(&self, scope: ScopeId, ty: Option<&Type>) -> Option<(EnumId, usize)> {
-        match &ty?.kind {
-            TypeKind::Named { path, args } => match (path.as_slice(), args.as_slice()) {
-                ([name], [item]) if name == "Array" => {
-                    let (id, depth) = self.enum_depth(scope, Some(item))?;
-                    Some((id, depth + 1))
-                }
-                (_, []) => match self.find_type(scope, path)? {
-                    Named::Enum(id) => Some((id, 0)),
-                    _ => None,
-                },
-                _ => None,
+        let Some(ty) = ty else {
+            return Hint::None;
+        };
+        match &ty.kind {
+            TypeKind::Nil => Hint::None,
+            TypeKind::Optional(ty) => self.hint(scope, Some(ty)),
+            TypeKind::Function { .. } => match self.block_type(scope, Some(ty)) {
+                Some(ty) => Hint::Lambda(ty),
+                None => Hint::None,
             },
-            TypeKind::Optional(ty) => self.enum_depth(scope, Some(ty)),
-            _ => None,
-        }
-    }
-
-    /// Тип лямбды, `?` после него не считаем.
-    fn lambda_type(&self, scope: ScopeId, ty: Option<&Type>) -> Option<Rc<FunctionType>> {
-        match &ty?.kind {
-            TypeKind::Optional(ty) => self.lambda_type(scope, Some(ty)),
-            _ => self.block_type(scope, ty),
+            TypeKind::Tuple(parts) => {
+                let parts = parts.iter().map(|ty| self.hint(scope, Some(ty)));
+                Hint::tuple(parts.collect())
+            }
+            TypeKind::Named { path, args } => match (path.as_slice(), args.as_slice()) {
+                ([name], [item]) if name == "Array" => Hint::array(self.hint(scope, Some(item))),
+                ([name], [item]) if name == "Set" => Hint::set(self.hint(scope, Some(item))),
+                ([name], [key, value]) if name == "Hash" => {
+                    let (key, value) = (self.hint(scope, Some(key)), self.hint(scope, Some(value)));
+                    Hint::hash(key, value)
+                }
+                ([name], []) if name == "Float" => Hint::Float,
+                (_, []) => match self.find_type(scope, path) {
+                    Some(Named::Enum(id)) => Hint::Enum(id),
+                    _ => Hint::None,
+                },
+                _ => Hint::None,
+            },
         }
     }
 
@@ -770,14 +833,11 @@ impl<'a> Builder<'a> {
                 );
             }
             ExprKind::While { condition, body } => self.while_loop(condition, body),
-            ExprKind::For {
-                name,
-                name_span,
-                items,
-                body,
-            } => {
-                self.check_name(name, *name_span, "переменную");
-                self.for_loop(name, items, body, expr.span);
+            ExprKind::For { slots, items, body } => {
+                self.for_loop(slots, items, body, expr.span);
+            }
+            ExprKind::Unpack { slots, value } => {
+                self.unpack(slots, value, expr.span);
             }
             ExprKind::Return(value) => self.return_value(value.as_deref(), expr.span),
             // Без цикла вокруг они относятся к блоку языка, остальное не пропускает парсер.
@@ -915,8 +975,11 @@ impl<'a> Builder<'a> {
         self.f.current = after;
     }
 
-    fn for_loop(&mut self, name: &str, items: &Expr, body: &Body, span: Span) {
-        // Для массива `first` это номер элемента, а `last` размер.
+    fn for_loop(&mut self, slots: &[Slot], items: &Expr, body: &Body, span: Span) {
+        self.check_slots(slots, "переменную");
+        // Два места бывают только у `Hash`. Он ли справа, видно при запуске.
+        let pair = (slots.len() > 1).then(|| slot_texts(slots));
+        // Для коллекции `first` это номер элемента, а `last` размер.
         let (array, first, last, exclusive) = match &items.kind {
             ExprKind::Range {
                 start,
@@ -925,16 +988,26 @@ impl<'a> Builder<'a> {
             } => {
                 let first = self.bound(start);
                 let last = end.as_ref().map(|end| self.bound(end));
+                if pair.is_some() {
+                    let reason = "диапазон даёт по одному числу, второе имя в `for` лишнее";
+                    let reason = self.emit(InstrKind::Str(reason.into()), items.span);
+                    self.emit(InstrKind::Panic(reason), items.span);
+                }
                 (None, first, last, *exclusive)
             }
             _ => {
                 let array = self.value(items);
-                let size = self.emit(InstrKind::Walk(array), items.span);
+                let pair = pair.map(Rc::from);
+                let walk = InstrKind::Walk { items: array, pair };
+                let size = self.emit(walk, items.span);
                 let first = self.emit(InstrKind::Int(0), items.span);
                 (Some(array), first, Some(size), true)
             }
         };
-        if name != "_" && self.local(name).is_some() {
+        for (name, _) in slots.iter().flat_map(Slot::names) {
+            if self.local(name).is_none() {
+                continue;
+            }
             let header = Span {
                 start: span.start,
                 end: items.span.end,
@@ -971,15 +1044,35 @@ impl<'a> Builder<'a> {
         self.f.current = pass;
         self.f.loops.push(Loop { after, next: step });
         self.scoped(|b| {
-            let item = match array {
-                Some(target) => InstrKind::Index {
-                    target,
-                    args: vec![counter],
-                    written: Written::default(),
+            let item = |part| match array {
+                Some(items) => InstrKind::Item {
+                    items,
+                    index: counter,
+                    part,
                 },
                 None => InstrKind::Copy(counter),
             };
-            b.declare(name, Hint::default(), item, items.span);
+            match slots {
+                [slot] if !is_group(slot) => {
+                    b.declare(
+                        &slot_text(slot),
+                        Hint::default(),
+                        item(ItemPart::Key),
+                        items.span,
+                    );
+                }
+                slots => {
+                    // Обе части читаем до того, как начнём разбирать кортежи.
+                    let parts = [ItemPart::Key, ItemPart::Value].into_iter();
+                    let parts = parts.zip(slots);
+                    let parts: Vec<_> = parts
+                        .map(|(part, slot)| (slot, b.emit(item(part), slot.span)))
+                        .collect();
+                    for (slot, part) in parts {
+                        b.declare_parts(slot, part);
+                    }
+                }
+            }
             b.body(body);
         });
         self.f.loops.pop();
@@ -1237,7 +1330,7 @@ impl<'a> Builder<'a> {
         let kind = match &expr.kind {
             ExprKind::Nil => InstrKind::Nil,
             ExprKind::Bool(value) => InstrKind::Bool(*value),
-            ExprKind::Int(value) => self.int(*value, false, hint.float, span),
+            ExprKind::Int(value) => self.int(*value, false, hint, span),
             ExprKind::Float(value) => InstrKind::Float(*value),
             ExprKind::Symbol(name) => match hint.own_enum() {
                 Some(id) => self.symbol_variant(id, name, span),
@@ -1263,7 +1356,7 @@ impl<'a> Builder<'a> {
             ExprKind::Name(name) => return self.bare_name(name, span),
             ExprKind::Const(_) | ExprKind::Path { .. } => self.constant(expr),
             ExprKind::Unary { op, value } => match (op, &value.kind) {
-                (Op::Minus, ExprKind::Int(value)) => self.int(*value, true, hint.float, span),
+                (Op::Minus, ExprKind::Int(value)) => self.int(*value, true, hint, span),
                 (Op::Minus, ExprKind::Float(value)) => InstrKind::Float(-value),
                 (Op::Minus, _) => InstrKind::Unary(UnaryOp::Neg, self.value(value)),
                 _ => InstrKind::Unary(UnaryOp::Not, self.value(value)),
@@ -1354,6 +1447,7 @@ impl<'a> Builder<'a> {
                 op,
                 value,
             } => InstrKind::Copy(self.assign(target, ty.as_ref(), *op, value, span)),
+            ExprKind::Unpack { slots, value } => InstrKind::Copy(self.unpack(slots, value, span)),
             ExprKind::While { .. }
             | ExprKind::For { .. }
             | ExprKind::Return(_)
@@ -1372,6 +1466,24 @@ impl<'a> Builder<'a> {
                 let items = items.iter().map(|item| self.value_as(item, &hint));
                 InstrKind::Array(items.collect())
             }
+            ExprKind::Hash(pairs) => {
+                let (key_hint, value_hint) = hint.entry();
+                let pairs = pairs.iter().map(|(key, value)| {
+                    let key = self.value_as(key, &key_hint);
+                    (key, self.value_as(value, &value_hint))
+                });
+                InstrKind::NewHash(pairs.collect())
+            }
+            ExprKind::Set(items) => {
+                let hint = hint.set_item();
+                let items = items.iter().map(|item| self.value_as(item, &hint));
+                InstrKind::NewSet(items.collect())
+            }
+            ExprKind::Tuple(parts) => {
+                let parts = parts.iter().enumerate();
+                let parts = parts.map(|(i, part)| self.value_as(part, &hint.part(i)));
+                InstrKind::Tuple(parts.collect())
+            }
             ExprKind::Index { target, args } => self.index(target, args),
             ExprKind::Range { .. } => self.unsupported(span, "диапазоны вне `for`"),
             ExprKind::Try(value) => {
@@ -1385,10 +1497,10 @@ impl<'a> Builder<'a> {
                 return value;
             }
             ExprKind::Lambda(lambda) => {
-                if let Some(ty) = &hint.lambda {
+                if let Some(ty) = hint.lambda() {
                     self.check_lambda_params(lambda, ty, span);
                 }
-                self.lambda(lambda, hint.lambda.as_deref(), span)
+                self.lambda(lambda, hint.lambda().map(Rc::as_ref), span)
             }
             ExprKind::Rescue { .. } => self.unsupported(span, "`rescue`"),
         };
@@ -1499,13 +1611,13 @@ impl<'a> Builder<'a> {
         InstrKind::Nil
     }
 
-    fn int(&mut self, value: u64, negative: bool, float: Depth, span: Span) -> InstrKind {
+    fn int(&mut self, value: u64, negative: bool, hint: &Hint, span: Span) -> InstrKind {
         let wide = i128::from(value);
         let Ok(value) = i64::try_from(if negative { -wide } else { wide }) else {
             self.cx.error(span, "число не помещается в `Int`");
             return InstrKind::Nil;
         };
-        if float == Some(0) {
+        if matches!(hint, Hint::Float) {
             InstrKind::Float(value as f64)
         } else {
             InstrKind::Int(value)
@@ -1784,7 +1896,7 @@ impl<'a> Builder<'a> {
                     }
                     return self.call_block(name, level, ty, args, block, span);
                 }
-                Some((_, LocalKind::Var { hint, .. })) => ty = hint.lambda.clone(),
+                Some((_, LocalKind::Var { hint, .. })) => ty = hint.lambda().cloned(),
                 None => {}
             }
         }
@@ -1792,7 +1904,7 @@ impl<'a> Builder<'a> {
             && let Some(field) = self.own_field(name)
         {
             owner = name;
-            ty = field.hint.lambda;
+            ty = field.hint.lambda().cloned();
         }
         if bang && ty.is_some() {
             let dot = if safe { "?." } else { "." };
@@ -1930,7 +2042,7 @@ impl<'a> Builder<'a> {
                     return Some(BlockSource::Own { level, discard });
                 }
                 Some((_, LocalKind::Var { hint, .. })) => {
-                    discard = hint.lambda.as_ref().is_some_and(|ty| ty.nil);
+                    discard = hint.lambda().is_some_and(|ty| ty.nil);
                 }
                 None => {}
             }
@@ -1938,7 +2050,7 @@ impl<'a> Builder<'a> {
         if let ExprKind::Name(name) = &value.kind
             && let Some(field) = self.own_field(name)
         {
-            discard = field.hint.lambda.is_some_and(|ty| ty.nil);
+            discard = field.hint.lambda().is_some_and(|ty| ty.nil);
         }
         let value = if let ExprKind::Lambda(lambda) = &value.kind {
             // Число параметров проверяет `passed_block`, здесь нужен только результат.
@@ -2059,11 +2171,16 @@ impl<'a> Builder<'a> {
         code.result = result.clone();
         self.outer.push(std::mem::replace(&mut self.f, code));
 
-        for param in &block.params {
-            self.check_name(&param.name, param.span, "параметр блока");
+        self.check_slots(&block.params, "параметр блока");
+        // У группы параметр скрытый: он называется, как она написана, таких имён не бывает.
+        let names: Vec<String> = block.params.iter().map(slot_text).collect();
+        let params = names.iter().map(String::as_str);
+        self.params(params.map(|name| (name, Hint::default(), block.span)));
+        for (param, slot) in block.params.iter().enumerate() {
+            if is_group(slot) {
+                self.declare_parts(slot, param);
+            }
         }
-        let params = block.params.iter();
-        self.params(params.map(|p| (&*p.name, Hint::default(), block.span)));
         let value = self.tail(&block.body, &result, block.span);
         self.end(End::Return(value));
 
@@ -2311,19 +2428,6 @@ fn bang(ty: Option<&Type>) -> Bang {
     match ty.map(|ty| &ty.kind) {
         Some(TypeKind::Optional(_)) => Bang::Optional,
         _ => Bang::Useless,
-    }
-}
-
-/// Написан ли в типе `Float` и сколько `Array` вокруг него. `?` не считаем.
-fn float_depth(ty: Option<&Type>) -> Depth {
-    match &ty?.kind {
-        TypeKind::Named { path, args } => match (path.as_slice(), args.as_slice()) {
-            ([name], []) if name == "Float" => Some(0),
-            ([name], [item]) if name == "Array" => Some(float_depth(Some(item))? + 1),
-            _ => None,
-        },
-        TypeKind::Optional(ty) => float_depth(Some(ty)),
-        _ => None,
     }
 }
 

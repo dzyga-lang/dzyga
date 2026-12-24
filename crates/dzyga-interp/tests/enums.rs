@@ -183,7 +183,7 @@ puts waiting == nil, Payment.failed(\"a\") == :pending",
         "true\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\n",
     );
     check(
-        "class A\n  n : Int\n  def ==(other : A) : Bool\n    n == other.n\n  end\nend
+        "class A\n  n : Int\n  def ==(other : A) : Bool\n    n == other.n\n  end\n  def hash : Int\n    n.hash\n  end\nend
 enum E\n  a(v : A)\nend\nputs E.a(A.new(n: 1)) == E.a(A.new(n: 1)), E.a(A.new(n: 1)) == E.a(A.new(n: 2))",
         "true\nfalse\n",
     );

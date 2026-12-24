@@ -679,7 +679,7 @@ fn super_in_equality() {
     check(
         &pair(
             "  name : String",
-            "  def ==(other : B) : Bool\n    super || name == other.name\n  end",
+            "  def ==(other : B) : Bool\n    super || name == other.name\n  end\n  def hash : Int\n    name.hash\n  end",
             "b = B.new(name: \"Рекс\")\nputs b == b, b == B.new(name: \"Бим\")
 puts b == B.new(name: \"Рекс\")",
         ),
@@ -740,12 +740,12 @@ fn family(animal: &str, dog: &str) -> String {
 
 #[test]
 fn equality_of_the_parent() {
-    let equal = "  def ==(other : Animal) : Bool\n    puts \"Animal\"\n    id == other.id\n  end\n";
+    let equal = "  def ==(other : Animal) : Bool\n    puts \"Animal\"\n    id == other.id\n  end\n  def hash : Int\n    id.hash\n  end\n";
     check(
         &format!("{}puts cat == dog", family(equal, "")),
         "Animal\ntrue\n",
     );
-    let own = "  def ==(other : Animal) : Bool\n    puts \"Dog\"\n    false\n  end\n";
+    let own = "  def ==(other : Animal) : Bool\n    puts \"Dog\"\n    false\n  end\n  def hash : Int\n    id.hash\n  end\n";
     check(
         &format!("{}puts dog == cat\nputs cat == dog", family(equal, own)),
         "Dog\nfalse\nAnimal\ntrue\n",
@@ -754,7 +754,7 @@ fn equality_of_the_parent() {
 
 #[test]
 fn equality_only_in_an_heir() {
-    let own = "  def ==(other : Dog) : Bool\n    puts \"Dog\"\n    true\n  end\n";
+    let own = "  def ==(other : Dog) : Bool\n    puts \"Dog\"\n    true\n  end\n  def hash : Int\n    id.hash\n  end\n";
     check(
         &format!(
             "{}puts dog == animal, animal == dog, dog == cat, dog == Dog.new",

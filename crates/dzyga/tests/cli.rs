@@ -61,6 +61,7 @@ fn runs_examples() {
         "matching",
         "enums",
         "nil",
+        "collections",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

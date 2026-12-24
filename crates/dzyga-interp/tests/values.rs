@@ -335,6 +335,95 @@ fn integer_in_array_where_float_is_written() {
     );
 }
 
+const STATUS: &str = "enum Status\n  ok\n  failed\nend\n";
+
+#[test]
+fn number_and_symbol_in_a_hash() {
+    check(
+        "prices : Hash(String, Float) = {\"a\" => 2}\nputs prices",
+        "{\"a\" => 2.0}\n",
+    );
+    // `ok` без двоеточия это вариант, а не символ.
+    check(
+        &format!("{STATUS}rates : Hash(Status, Float) = {{:ok => 1, :failed => -2}}\nputs rates"),
+        "{ok => 1.0, failed => -2.0}\n",
+    );
+    check(
+        "h : Hash(Float, Int) = {1 => 1, 1.0 => 2}\nputs h",
+        "{1.0 => 2}\n",
+    );
+}
+
+#[test]
+fn number_and_symbol_in_a_set() {
+    check("s : Set(Float) = Set[1, 2]\nputs s", "Set[1.0, 2.0]\n");
+    check(
+        &format!("{STATUS}s : Set(Status) = Set[:ok]\nputs s"),
+        "Set[ok]\n",
+    );
+}
+
+#[test]
+fn number_and_symbol_in_nested_collections() {
+    check(
+        "x : Hash(String, Array((Int, Float)))? = {\"a\" => [(1, 2)]}\nputs x",
+        "{\"a\" => [(1, 2.0)]}\n",
+    );
+    check(
+        &format!(
+            "{STATUS}x : Hash(Status, Hash(Float, Set(Float?))) = {{:ok => {{1 => Set[2, nil]}}}}
+puts x
+y : Set((Status, Float)) = Set[(:ok, 1)]
+puts y
+z : Array(Set(Status)) = [Set[:ok]]
+puts z
+t : (Hash(String, Float), Set(Status)) = ({{\"a\" => 1}}, Set[:ok])
+puts t"
+        ),
+        "{ok => {1.0 => Set[2.0, nil]}}
+Set[(ok, 1.0)]
+[Set[ok]]
+({\"a\" => 1.0}, Set[ok])
+",
+    );
+}
+
+#[test]
+fn collection_type_in_a_signature_and_a_field() {
+    check(
+        &format!(
+            "{STATUS}def f(h : Hash(String, Float), s : Set(Float) = Set[1]) : Set(Status)
+  puts h, s
+  Set[:ok]
+end
+puts f({{\"a\" => 2}})
+class A
+  rates : Hash(Status, Float) = {{:ok => 3}}
+end
+puts A.new, A.new(rates: {{:failed => 4}})
+x : Hash(String, Float)? = nil
+x ??= {{\"a\" => 5}}
+puts x"
+        ),
+        "{\"a\" => 2.0}
+Set[1.0]
+Set[ok]
+A(rates: {ok => 3.0})
+A(rates: {failed => 4.0})
+{\"a\" => 5.0}
+",
+    );
+}
+
+#[test]
+fn write_to_a_collection_keeps_the_number() {
+    check(
+        "prices : Hash(String, Float) = {}\nprices[\"a\"] = 2\nputs prices",
+        "{\"a\" => 2}\n",
+    );
+    check("s : Set(Float) = Set[]\ns << 3\nputs s", "Set[3]\n");
+}
+
 #[test]
 fn text_of_arrays() {
     shows(&[

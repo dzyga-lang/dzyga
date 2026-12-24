@@ -1,12 +1,15 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::fmt::Write;
 use std::rc::Rc;
 
 use dzyga_ir::{Access, ClassId, ConstId, EnumId, FieldId, FuncId, Program};
 
-/// Сколько массивов, объектов, структур и вариантов можно вложить друг в друга при выводе, сравнении
-/// и копировании.
+use crate::table::Table;
+
+/// Сколько коллекций, объектов, структур, вариантов и кортежей можно вложить друг в друга при
+/// выводе, сравнении, копировании и вычислении `hash`.
 /// Предел нужен и для массива, который лежит сам в себе.
 pub const MAX_NESTING: usize = 500;
 
@@ -23,6 +26,8 @@ pub enum Value {
     Symbol(Rc<str>),
     Str(Rc<str>),
     Array(Rc<Array>),
+    Hash(Rc<Table>),
+    Set(Rc<Table>),
     Lambda(Rc<Lambda>),
     Object(Rc<Object>),
     /// У каждой переменной, поля и элемента массива свой `Rc`, общим он бывает только у места
@@ -30,7 +35,9 @@ pub enum Value {
     Struct(Rc<Object>),
     /// Вариант `enum`. Менять его нельзя, поэтому он бывает общим.
     Variant(Rc<Variant>),
-    /// Структура или массив перед точкой, `[ ]` или `<<` и `self` структуры. Тоже не доходит
+    /// Менять его нельзя, а структуры из него достают копией, поэтому он тоже бывает общим.
+    Tuple(Rc<Tuple>),
+    /// Структура, массив или `Hash` перед точкой, `[ ]` или `<<` и `self` структуры. Тоже не доходит
     /// до программы.
     Place(Rc<Place>),
     /// Переменная, которую видит лямбда. Лежит только в переменных IR, до программы не доходит.
@@ -47,9 +54,11 @@ impl Value {
             Self::Symbol(_) => "Symbol",
             Self::Str(_) => "String",
             Self::Array(_) => "Array",
+            Self::Hash(table) | Self::Set(table) => table.kind.name(),
             Self::Lambda(_) => "лямбда",
             Self::Object(object) | Self::Struct(object) => &object.class_name,
             Self::Variant(variant) => &variant.enum_name,
+            Self::Tuple(_) => "кортеж",
             Self::Place(place) => place.value.type_name(),
             Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
@@ -80,8 +89,8 @@ impl Value {
     pub fn at(self, lock: Option<Lock>) -> Self {
         let keep = match &self {
             Self::Struct(_) => true,
-            // Массив общий, менять структуры в нём нельзя, только если он в константе.
-            Self::Array(_) => matches!(lock, Some(Lock::Constant(_))),
+            // Коллекция общая, менять структуры в ней нельзя, только если она в константе.
+            Self::Array(_) | Self::Hash(_) => matches!(lock, Some(Lock::Constant(_))),
             _ => false,
         };
         if keep {
@@ -110,6 +119,10 @@ impl Value {
             items: RefCell::new(items),
             walks: std::cell::Cell::new(0),
         }))
+    }
+
+    pub fn tuple(parts: Vec<Value>) -> Self {
+        Self::Tuple(Rc::new(Tuple { parts }))
     }
 
     pub fn cell(value: Value) -> Self {
@@ -174,11 +187,11 @@ impl Value {
         }
     }
 
-    /// Имя класса объекта, если это объект или он есть внутри массива, структуры или варианта.
+    /// Имя класса объекта, если это объект или он есть внутри коллекции, структуры, варианта или кортежа.
     pub fn object_inside(&self) -> Option<Rc<str>> {
         let mut values = vec![self.clone()];
-        // Массив может лежать сам в себе, а вариант сразу в нескольких местах, поэтому каждый
-        // смотрим один раз.
+        // Массив может лежать сам в себе, а вариант и кортеж сразу в нескольких местах,
+        // поэтому каждый смотрим один раз.
         let mut seen: HashSet<*const ()> = HashSet::new();
         while let Some(value) = values.pop() {
             match value {
@@ -186,8 +199,17 @@ impl Value {
                 Self::Array(array) if seen.insert(Rc::as_ptr(&array).cast()) => {
                     values.extend(array.items.borrow().iter().cloned());
                 }
+                Self::Hash(table) | Self::Set(table) if seen.insert(Rc::as_ptr(&table).cast()) => {
+                    let Ok(()) = table.each(|key, value| {
+                        values.extend([key.clone(), value.clone()]);
+                        Ok::<(), Infallible>(())
+                    });
+                }
                 Self::Variant(variant) if seen.insert(Rc::as_ptr(&variant).cast()) => {
                     values.extend(variant.data.iter().cloned());
+                }
+                Self::Tuple(tuple) if seen.insert(Rc::as_ptr(&tuple).cast()) => {
+                    values.extend(tuple.parts.iter().cloned());
                 }
                 Self::Struct(object) => {
                     values.extend(object.fields.borrow().iter().flatten().cloned());
@@ -252,14 +274,19 @@ impl<'a> Writer<'a> {
             Value::Str(text) => write_quoted(text, out),
             Value::Array(array) => {
                 check_nesting(depth, "массивов")?;
-                out.push('[');
-                for (i, item) in array.items.borrow().iter().enumerate() {
-                    if i > 0 {
-                        self.text.push_str(", ");
-                    }
-                    self.code(item, depth + 1)?;
-                }
-                self.text.push(']');
+                self.list("[", &array.items.borrow(), "]", depth)?;
+            }
+            Value::Hash(table) => {
+                check_nesting(depth, "`Hash`")?;
+                self.hash(table, depth)?;
+            }
+            Value::Set(table) => {
+                check_nesting(depth, "`Set`")?;
+                self.set(table, depth)?;
+            }
+            Value::Tuple(tuple) => {
+                check_nesting(depth, "кортежей")?;
+                self.list("(", &tuple.parts, ")", depth)?;
             }
             Value::Lambda(_) => out.push_str("<lambda>"),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
@@ -267,6 +294,51 @@ impl<'a> Writer<'a> {
             Value::Place(place) => self.code(&place.value, depth)?,
             Value::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
+        Ok(())
+    }
+
+    /// Значения через запятую между `open` и `close`.
+    fn list(
+        &mut self,
+        open: &str,
+        items: &[Value],
+        close: &str,
+        depth: usize,
+    ) -> Result<(), String> {
+        self.text.push_str(open);
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                self.text.push_str(", ");
+            }
+            self.code(item, depth + 1)?;
+        }
+        self.text.push_str(close);
+        Ok(())
+    }
+
+    /// `{"a" => 1}`
+    fn hash(&mut self, table: &Table, depth: usize) -> Result<(), String> {
+        let mut before = "{";
+        table.each(|key, value| {
+            self.text.push_str(std::mem::replace(&mut before, ", "));
+            self.code(key, depth + 1)?;
+            self.text.push_str(" => ");
+            self.code(value, depth + 1)
+        })?;
+        self.text
+            .push_str(if table.size() == 0 { "{}" } else { "}" });
+        Ok(())
+    }
+
+    /// `Set[1, 2]`
+    fn set(&mut self, table: &Table, depth: usize) -> Result<(), String> {
+        let mut before = "";
+        self.text.push_str("Set[");
+        table.each(|key, _| {
+            self.text.push_str(std::mem::replace(&mut before, ", "));
+            self.code(key, depth + 1)
+        })?;
+        self.text.push(']');
         Ok(())
     }
 
@@ -415,6 +487,18 @@ impl Drop for Variant {
     }
 }
 
+#[derive(Debug)]
+pub struct Tuple {
+    /// Две или больше.
+    pub parts: Vec<Value>,
+}
+
+impl Drop for Tuple {
+    fn drop(&mut self) {
+        release(std::mem::take(&mut self.parts));
+    }
+}
+
 /// Объект класса или структура.
 #[derive(Debug)]
 pub struct Object {
@@ -478,7 +562,7 @@ impl Drop for Object {
     }
 }
 
-/// Где лежит структура. По массиву тоже надо знать, что он из константы.
+/// Где лежит структура. По массиву и `Hash` тоже надо знать, что они из константы.
 #[derive(Debug)]
 pub struct Place {
     value: Value,
@@ -552,10 +636,13 @@ impl Drop for Cell {
         if matches!(
             value,
             Value::Array(_)
+                | Value::Hash(_)
+                | Value::Set(_)
                 | Value::Lambda(_)
                 | Value::Object(_)
                 | Value::Struct(_)
                 | Value::Variant(_)
+                | Value::Tuple(_)
                 | Value::Place(_)
         ) {
             release(vec![std::mem::replace(value, Value::Nil)]);
@@ -564,13 +651,19 @@ impl Drop for Cell {
 }
 
 /// Вложенные значения освобождаем циклом: рекурсия на миллионе уровней уронит процесс.
-/// Массивы, лямбды, объекты, структуры и варианты могут лежать друг в друге, поэтому цикл один на всех.
-fn release(mut values: Vec<Value>) {
+/// Коллекции, лямбды, объекты, структуры, варианты и кортежи могут лежать друг в друге, поэтому
+/// цикл один на всех.
+pub fn release(mut values: Vec<Value>) {
     while let Some(value) = values.pop() {
         match value {
             Value::Array(array) => {
                 if let Some(mut array) = Rc::into_inner(array) {
                     values.append(array.items.get_mut());
+                }
+            }
+            Value::Hash(table) | Value::Set(table) => {
+                if let Some(mut table) = Rc::into_inner(table) {
+                    values.extend(table.take());
                 }
             }
             Value::Lambda(lambda) => {
@@ -588,6 +681,11 @@ fn release(mut values: Vec<Value>) {
                     values.append(&mut variant.data);
                 }
             }
+            Value::Tuple(tuple) => {
+                if let Some(mut tuple) = Rc::into_inner(tuple) {
+                    values.append(&mut tuple.parts);
+                }
+            }
             Value::Place(place) => {
                 if let Some(place) = Rc::into_inner(place) {
                     values.push(place.value);
@@ -603,18 +701,37 @@ fn release(mut values: Vec<Value>) {
     }
 }
 
-/// Обход массива. Заканчивается, когда это значение уничтожают.
-pub struct Walk(Rc<Array>);
+/// Обход коллекции. Заканчивается, когда это значение уничтожают.
+pub enum Walk {
+    Array(Rc<Array>),
+    Table(Rc<Table>),
+}
 
 impl Walk {
-    pub fn new(array: &Rc<Array>) -> Self {
+    pub fn array(array: &Rc<Array>) -> Self {
         array.walks.set(array.walks.get() + 1);
-        Self(array.clone())
+        Self::Array(array.clone())
+    }
+
+    pub fn table(table: &Rc<Table>) -> Self {
+        table.start_walk();
+        Self::Table(table.clone())
+    }
+
+    /// До конца обхода он не меняется.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Array(array) => array.items.borrow().len(),
+            Self::Table(table) => table.size(),
+        }
     }
 }
 
 impl Drop for Walk {
     fn drop(&mut self) {
-        self.0.walks.set(self.0.walks.get() - 1);
+        match self {
+            Self::Array(array) => array.walks.set(array.walks.get() - 1),
+            Self::Table(table) => table.end_walk(),
+        }
     }
 }

@@ -8,8 +8,8 @@
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
-    Block, BlockSource, End, Function, InstrKind, Literal, OuterVar, Program, UnaryOp, VarId,
-    Written,
+    Block, BlockSource, End, Function, InstrKind, ItemPart, Literal, OuterVar, Program, UnaryOp,
+    VarId, Written,
 };
 
 impl Display for Program {
@@ -96,10 +96,23 @@ impl Program {
                 }
                 InstrKind::Text(value) => write!(f, "text {}", var(value)),
                 InstrKind::Plain(value) => write!(f, "plain text {}", var(value)),
+                InstrKind::Hash(value) => write!(f, "hash {}", var(value)),
+                InstrKind::PlainHash(value) => write!(f, "plain hash {}", var(value)),
                 InstrKind::Same(left, right) => write!(f, "{} same {}", var(left), var(right)),
                 InstrKind::Concat(parts) => write!(f, "concat {}", list(function, parts)),
                 InstrKind::Bound(value) => write!(f, "bound {}", var(value)),
                 InstrKind::Array(items) => write!(f, "[{}]", list(function, items)),
+                InstrKind::NewHash(pairs) => {
+                    let pair = |(key, value)| format!("{} => {}", var(key), var(value));
+                    let pairs: Vec<String> = pairs.iter().map(|(k, v)| pair((k, v))).collect();
+                    write!(f, "{{{}}}", pairs.join(", "))
+                }
+                InstrKind::NewSet(items) => write!(f, "Set[{}]", list(function, items)),
+                InstrKind::Tuple(parts) => write!(f, "({})", list(function, parts)),
+                InstrKind::CheckTuple { value, count } => {
+                    write!(f, "check tuple {} {count}", var(value))
+                }
+                InstrKind::Part { value, index } => write!(f, "part {} {index}", var(value)),
                 InstrKind::Index {
                     target,
                     args,
@@ -118,7 +131,15 @@ impl Program {
                     let written = note(written);
                     write!(f, "{}[{args}] = {}{written}", var(target), var(value))
                 }
-                InstrKind::Walk(array) => write!(f, "walk {}", var(array)),
+                InstrKind::Walk { items, pair: None } => write!(f, "walk {}", var(items)),
+                InstrKind::Walk { items, .. } => write!(f, "walk pairs {}", var(items)),
+                InstrKind::Item { items, index, part } => {
+                    let part = match part {
+                        ItemPart::Key => "item",
+                        ItemPart::Value => "value",
+                    };
+                    write!(f, "{part} {} {}", var(items), var(index))
+                }
                 InstrKind::EndWalk => write!(f, "end walk"),
                 InstrKind::Call { func, args, block } => {
                     let name = &self.functions[*func].name;

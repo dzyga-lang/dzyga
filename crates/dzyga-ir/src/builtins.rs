@@ -1,13 +1,15 @@
 //! Готовые функции с блоком. Они написаны на IR, а не на Rust: вызов блока не занимает
 //! стек Rust, и `break` с `return` снимают их так же, как функции из файла.
 
+use std::rc::Rc;
+
 use dzyga_syntax::Span;
 
-use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, Ty, Var, VarId, Written};
+use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Ty, Var, VarId, Written};
 
-/// По порядку номеров: `LOOP`, `EACH`, `MAP`, `SELECT`.
+/// По порядку номеров: `LOOP`, `EACH`, `MAP`, `SELECT`, `EACH_PAIR`.
 pub fn builtins() -> Vec<Function> {
-    vec![loop_forever(), each(), map(), select()]
+    vec![loop_forever(), each(), map(), select(), each_pair()]
 }
 
 fn loop_forever() -> Function {
@@ -22,6 +24,17 @@ fn each() -> Function {
     let mut code = Code::new("each", 1);
     let walk = code.walk();
     code.call_block(walk.pass, vec![walk.item]);
+    code.end(walk.pass, End::Jump(walk.step));
+    code.end(walk.after, End::Return(walk.array));
+    code.function
+}
+
+fn each_pair() -> Function {
+    let mut code = Code::new("each", 1);
+    code.function.block_params = Some(2);
+    let walk = code.walk_as(Some("key, value".into()));
+    let value = code.item(&walk, ItemPart::Value);
+    code.call_block(walk.pass, vec![walk.item, value]);
     code.end(walk.pass, End::Jump(walk.step));
     code.end(walk.after, End::Return(walk.array));
     code.function
@@ -63,9 +76,10 @@ fn select() -> Function {
 /// Выполнение начинается с этого блока.
 const START: usize = 0;
 
-/// Обход массива из первого параметра. Концы блоков `pass` и `after` дописывает метод.
+/// Обход коллекции из первого параметра. Концы блоков `pass` и `after` дописывает метод.
 struct Walk {
     array: VarId,
+    index: VarId,
     item: VarId,
     pass: usize,
     step: usize,
@@ -99,6 +113,11 @@ impl Code {
     }
 
     fn walk(&mut self) -> Walk {
+        self.walk_as(None)
+    }
+
+    /// `pair` есть у обхода `Hash`.
+    fn walk_as(&mut self, pair: Option<Rc<str>>) -> Walk {
         let array = 0;
         self.block();
         let check = self.block();
@@ -106,7 +125,7 @@ impl Code {
         let step = self.block();
         let after = self.block();
 
-        let size = self.emit(START, InstrKind::Walk(array));
+        let size = self.emit(START, InstrKind::Walk { items: array, pair });
         let index = self.emit(START, InstrKind::Int(0));
         let one = self.emit(START, InstrKind::Int(1));
         self.end(START, End::Jump(check));
@@ -119,26 +138,31 @@ impl Code {
         };
         self.end(check, more);
 
-        let args = vec![index];
-        let item = self.emit(
-            pass,
-            InstrKind::Index {
-                target: array,
-                args,
-                written: Written::default(),
-            },
-        );
+        let part = ItemPart::Key;
+        let item = InstrKind::Item {
+            items: array,
+            index,
+            part,
+        };
+        let item = self.emit(pass, item);
         let next = InstrKind::binary(BinaryOp::Add, index, one);
         self.emit_to(step, index, next);
         self.end(step, End::Jump(check));
         self.emit(after, InstrKind::EndWalk);
         Walk {
             array,
+            index,
             item,
             pass,
             step,
             after,
         }
+    }
+
+    /// Другая часть пары, на которой сейчас обход.
+    fn item(&mut self, walk: &Walk, part: ItemPart) -> VarId {
+        let (items, index) = (walk.array, walk.index);
+        self.emit(walk.pass, InstrKind::Item { items, index, part })
     }
 
     fn call_block(&mut self, block: usize, args: Vec<VarId>) -> VarId {

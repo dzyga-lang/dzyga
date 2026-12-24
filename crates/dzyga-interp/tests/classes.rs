@@ -375,6 +375,52 @@ fn object_in_a_constant() {
     check("a = [1]\na << a\nA = a\nputs A.size", "2\n");
 }
 
+#[test]
+fn object_in_a_collection_in_a_constant() {
+    let types = "class User
+end
+struct Card
+  owner : User
+end
+enum Owners
+  all(users : Hash(String, User))
+end
+user = User.new
+";
+    for value in [
+        "{\"a\" => user}",
+        "{user => 1}",
+        "Set[user]",
+        "(user, 1)",
+        "{(user, 1) => 2}",
+        "{\"a\" => {\"b\" => user}}",
+        "{\"a\" => Set[user]}",
+        "[{\"a\" => [user]}]",
+        "([{1 => user}], 2)",
+        "Set[Card.new(owner: user)]",
+        "{\"a\" => Card.new(owner: user)}",
+        "Owners.all({\"a\" => user})",
+    ] {
+        let code = format!("USERS = {value}");
+        check_panic(
+            &format!("{types}{code}"),
+            &code,
+            "в константу `USERS` нельзя положить объект класса `User`",
+        );
+    }
+}
+
+#[test]
+fn collection_without_objects_in_a_constant() {
+    check(
+        "AGES = {\"Аня\" => 30}\nputs AGES[\"Аня\"] ?? 0
+IDS = Set[(1, \"a\"), (2, \"b\")]\nputs IDS",
+        "30\nSet[(1, \"a\"), (2, \"b\")]\n",
+    );
+    // `Hash` внутри себя проверку не вешает.
+    check("a = {1 => 1}\na[2] = a\nA = a\nputs A.size", "2\n");
+}
+
 // Типы в сигнатуре метода
 
 const CALC: &str = "class Calc

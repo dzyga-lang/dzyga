@@ -3,11 +3,15 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use dzyga_ir::{BinaryOp, Literal, Program, UnaryOp, Wanted};
+use dzyga_ir::{BinaryOp, ItemPart, Literal, Program, UnaryOp, Wanted};
 
-use crate::value::{Array, Value, Variant};
+use crate::table::Table;
+use crate::value::{Array, Value, Variant, Walk};
 
 pub type Outcome = Result<Value, String>;
+
+/// Совет, когда у кортежа берут часть.
+const UNPACK: &str = ", части кортежа достают так: `a, b = t`";
 
 pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
     match (op, value) {
@@ -176,6 +180,8 @@ pub fn methods(receiver: &Value) -> &'static [&'static str] {
             "sort",
             "sort_in_place",
         ],
+        Value::Hash(_) => &["size", "empty?", "key?", "keys", "values", "delete"],
+        Value::Set(_) => &["size", "empty?", "include?", "delete"],
         _ => &[],
     }
 }
@@ -186,12 +192,16 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         let ty = receiver.type_name();
         let hint = match receiver {
             Value::Variant(_) => ", данные варианта достают веткой `in`",
+            Value::Tuple(_) => UNPACK,
             _ => "",
         };
         return Err(format!("у `{ty}` нет метода `{name}`{hint}"));
     }
     if let Value::Array(array) = receiver {
         return array_method(array, name, args);
+    }
+    if let Value::Hash(table) | Value::Set(table) = receiver {
+        return table_method(table, name, args);
     }
     let result = match (receiver, name) {
         (Value::Int(n), "to_f") => Value::Float(*n as f64),
@@ -219,17 +229,40 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
     }
 }
 
+/// Методы `Hash` и `Set` без блока. Имя уже проверили.
+fn table_method(table: &Table, name: &str, args: &[Value]) -> Outcome {
+    let has_key = matches!(name, "key?" | "include?" | "delete");
+    check_args(name, args, usize::from(has_key))?;
+    match name {
+        "size" => Ok(size(table.size())),
+        "empty?" => Ok(Value::Bool(table.size() == 0)),
+        "keys" | "values" => {
+            let mut items = Vec::with_capacity(table.size());
+            table.each(|key, value| {
+                items.push(if name == "keys" { key } else { value }.copy()?);
+                Ok::<(), String>(())
+            })?;
+            Ok(Value::array(items))
+        }
+        _ => unreachable!("методы с ключом выполняет `keys`"),
+    }
+}
+
+fn check_args(name: &str, args: &[Value], needed: usize) -> Result<(), String> {
+    if args.len() == needed {
+        return Ok(());
+    }
+    let count = if needed == 0 {
+        "нет аргументов"
+    } else {
+        "должен быть один аргумент"
+    };
+    Err(format!("у метода `{name}` {count}"))
+}
+
 /// Методы массива без блока. Имя уже проверили.
 fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
-    let needed = usize::from(name == "include?");
-    if args.len() != needed {
-        let count = if needed == 0 {
-            "нет аргументов"
-        } else {
-            "должен быть один аргумент"
-        };
-        return Err(format!("у метода `{name}` {count}"));
-    }
+    check_args(name, args, usize::from(name == "include?"))?;
     let edge = |item: Option<&Value>| item.map_or(Ok(Value::Nil), Value::copy);
     let items = array.items.borrow();
     match name {
@@ -250,7 +283,7 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
     }
 }
 
-fn size(count: usize) -> Value {
+pub fn size(count: usize) -> Value {
     Value::Int(i64::try_from(count).expect("столько элементов не поместится в память"))
 }
 
@@ -288,19 +321,55 @@ fn int_with_float(a: i64, b: f64) -> Ordering {
     rough.then_with(|| i128::from(a).cmp(&(b as i128)))
 }
 
-/// Массив для обхода через `for`.
-pub fn walked(value: &Value) -> Result<&Rc<Array>, String> {
-    match value {
-        Value::Array(array) => Ok(array),
+/// Начинает обход через `for`. `pair` это два места, если их написали без скобок.
+pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
+    match (value, pair) {
+        (Value::Array(array), None) => Ok(Walk::array(array)),
+        (Value::Set(table), None) | (Value::Hash(table), Some(_)) => Ok(Walk::table(table)),
+        (Value::Hash(_), None) => {
+            Err("`Hash` даёт сразу ключ и значение, пиши `for key, value in`".into())
+        }
+        (Value::Set(_), Some(pair)) => Err(format!(
+            "`Set` даёт по одному значению, кортеж разбирают в скобках: `for ({pair}) in`"
+        )),
+        (Value::Array(_), Some(pair)) => Err(format!(
+            "массив даёт по одному элементу, кортеж разбирают в скобках: `for ({pair}) in`"
+        )),
         _ => {
             let ty = value.type_name();
-            Err(format!("`for` обходит диапазон или массив, а это `{ty}`"))
+            Err(format!(
+                "`for` обходит диапазон, массив, `Hash` или `Set`, а это `{ty}`"
+            ))
         }
     }
 }
 
-pub fn walked_size(array: &Array) -> Value {
-    size(array.items.borrow().len())
+/// Элемент или часть пары с этим номером в обходе, без копии структуры.
+pub fn item(items: &Value, index: &Value, part: ItemPart) -> Value {
+    let Value::Int(index) = index else {
+        unreachable!("номер в обходе всегда `Int`");
+    };
+    let index = usize::try_from(*index).expect("номер в обходе не меньше нуля");
+    match items {
+        Value::Array(array) => array.items.borrow()[index].clone(),
+        Value::Hash(table) | Value::Set(table) => {
+            let (key, value) = table.entry(index);
+            match part {
+                ItemPart::Key => key,
+                ItemPart::Value => value,
+            }
+        }
+        _ => unreachable!("обход уже начали"),
+    }
+}
+
+/// Ключ из `[ ]` у `Hash`.
+pub fn only_key(args: Vec<Value>) -> Outcome {
+    let given = args.len();
+    match <[Value; 1]>::try_from(args) {
+        Ok([key]) => Ok(key),
+        Err(_) => Err(format!("у `Hash` в `[]` один ключ, а здесь {given}")),
+    }
 }
 
 /// Сам элемент, без копии структуры.
@@ -317,11 +386,27 @@ pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), St
     Ok(())
 }
 
+/// Кортеж ли это из `count` частей.
+pub fn check_tuple(value: &Value, count: usize) -> Outcome {
+    let problem = match value {
+        Value::Tuple(tuple) if tuple.parts.len() == count => return Ok(Value::Nil),
+        Value::Tuple(tuple) => format!("здесь их {}", tuple.parts.len()),
+        _ => format!("это `{}`", value.type_name()),
+    };
+    Err(format!(
+        "нужен кортеж, в котором частей {count}, а {problem}"
+    ))
+}
+
 /// Массив и номер элемента, который в нём точно есть.
 fn element<'a>(target: &'a Value, args: &[Value]) -> Result<(&'a Array, usize), String> {
     let Value::Array(array) = target.inner() else {
         let ty = target.type_name();
-        return Err(format!("`[]` не подходит для `{ty}`"));
+        let hint = match target.inner() {
+            Value::Tuple(_) => UNPACK,
+            _ => "",
+        };
+        return Err(format!("`[]` не подходит для `{ty}`{hint}"));
     };
     let [index] = args else {
         let given = args.len();
