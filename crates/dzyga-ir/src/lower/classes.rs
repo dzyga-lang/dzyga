@@ -23,7 +23,7 @@ use crate::{
 
 /// Типы, которые есть в языке сами.
 pub const BUILTIN_TYPES: &[&str] = &[
-    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Error",
+    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error",
 ];
 
 /// Поле, которое есть у каждой ошибки.

@@ -1,0 +1,74 @@
+struct Point
+  x : Int
+  y : Int
+end
+
+class User
+  name : String
+  email : String?
+
+  def greeting : String
+    "Привет, #{name}!"
+  end
+end
+
+# name: это то же, что name: name.
+def user(name : String, email : String? = nil) : User
+  User.new(name:, email:)
+end
+
+users = [user("Аня", "anya@example.com"), user("Борис")]
+
+# &:name это то же, что { |u| u.name }.
+puts users.map(&:name)
+puts users.map(&:greeting)
+puts users.select(&:email).size
+puts [" Да ", "НЕТ"].map(&:strip).map(&:downcase)
+
+# ! после имени работает как обычно: nil станет panic.
+puts ["1", "20"].map(&:to_i!).sum
+
+puts 1_000_000
+
+# with даёт копию, другой только x.
+point = Point.new(x: 1, y: 2)
+puts point.with(x: 5)
+puts point
+
+# Диапазон это обычное значение, его тип Range.
+week = 1..7
+puts week
+puts week.size
+puts week.sum
+puts week.include?(7)
+puts week.select { |n| n % 3 == 0 }
+
+for day in week
+  break if day > 2
+  puts "день #{day}"
+end
+
+# 1...4 не включает 4.
+puts (1...4).map { |n| n * n }
+puts (1...4).to_a
+
+# 1.. без конца, выходим через break.
+found = (1..).each { |n| break n if n * n > 50 }
+puts found
+
+# Срез это новый массив.
+items = [5, 2, 8, 1]
+puts items[2..]
+puts items[0...2]
+
+# Конец может быть дальше последнего элемента.
+puts items[1..10]
+puts items[4..]
+
+# Диапазон для среза можно передать в функцию.
+def page(items : Array(Int), part : Range) : Array(Int)
+  items[part]
+end
+
+puts page(items, 1..2)
+puts items

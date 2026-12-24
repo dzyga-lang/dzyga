@@ -344,3 +344,160 @@ fn for_over_an_array() {
         "`for` обходит диапазон, массив, `Hash` или `Set`, а это `Int`",
     );
 }
+
+// Срез
+
+const ITEMS: &str = "items = [5, 2, 8, 1]\n";
+
+#[track_caller]
+fn check_slices(items: &str, cases: &[(&str, &str)]) {
+    for (code, expected) in cases {
+        check(&format!("{items}puts {code}"), &format!("{expected}\n"));
+    }
+}
+
+#[test]
+fn slices() {
+    check_slices(
+        ITEMS,
+        &[
+            ("items[2..]", "[8, 1]"),
+            ("items[0..2]", "[5, 2, 8]"),
+            ("items[0...2]", "[5, 2]"),
+            ("items[1..1]", "[2]"),
+            ("items[1..].map { |n| n * 10 }", "[20, 80, 10]"),
+            ("items[1..][0]", "2"),
+        ],
+    );
+    check(
+        &format!("{ITEMS}part = items[0..1]\npart << 9\npart[0] = 7\nputs part\nputs items"),
+        "[7, 2, 9]\n[5, 2, 8, 1]\n",
+    );
+    check(&format!("{ITEMS}part = 1..2\nputs items[part]"), "[2, 8]\n");
+    check(
+        "items = [5, 2]\nitems.each { |_| puts items[1..] }",
+        "[2]\n[2]\n",
+    );
+    check(
+        "def load : Array(Int)\n  puts \"load\"\n  [1, 2, 3]\nend
+def from : Int\n  puts \"from\"\n  1\nend
+def to : Int\n  puts \"to\"\n  2\nend
+puts load()[from()..to()]",
+        "load\nfrom\nto\n[2, 3]\n",
+    );
+}
+
+#[test]
+fn slice_copies_structures_but_not_objects() {
+    let point = "struct Point\n  x : Int\n  y : Int\nend\n";
+    check(
+        &format!(
+            "{point}points = [Point.new(x: 1, y: 2)]\npart = points[0..]\npart[0].x = 9
+puts points[0].x, part[0].x"
+        ),
+        "1\n9\n",
+    );
+    check(
+        &format!(
+            "{point}ALL = [Point.new(x: 1, y: 2)]\npart = ALL[0..]\npart[0].x = 9\nputs ALL, part"
+        ),
+        "[Point(x: 1, y: 2)]\n[Point(x: 9, y: 2)]\n",
+    );
+    check(
+        "class User\n  writable name : String\nend\nusers = [User.new(name: \"Аня\")]
+users[0..][0].name = \"Борис\"\nputs users[0].name",
+        "Борис\n",
+    );
+}
+
+#[test]
+fn slice_bounds() {
+    check_slices(
+        "items = [1, 2, 3]\n",
+        &[
+            ("items[1..10]", "[2, 3]"),
+            ("items[0...10]", "[1, 2, 3]"),
+            ("items[1..9223372036854775807]", "[2, 3]"),
+            ("items[1...9223372036854775807]", "[2, 3]"),
+            ("items[3..]", "[]"),
+            ("items[3..10]", "[]"),
+            ("items[2..0]", "[]"),
+            ("items[1...1]", "[]"),
+            ("items[0...0]", "[]"),
+        ],
+    );
+    check_slices(
+        "items : Array(Int) = []\n",
+        &[("items[0..]", "[]"), ("items[0...5]", "[]")],
+    );
+}
+
+#[test]
+fn slice_outside_of_an_array() {
+    for part in ["4..", "5..0", "9223372036854775807.."] {
+        let code = format!("[1, 2, 3][{part}]");
+        let message = format!("срез `{part}` начинается за концом массива, размер массива 3");
+        check_panic(&code, &code, &message);
+    }
+    for (part, advice) in [
+        ("-2..", "items.size - 2.."),
+        ("0..-1", "0.."),
+        ("1..-1", "1.."),
+        ("0...-1", "0...items.size - 1"),
+        ("0..-2", "0..items.size - 2"),
+        ("-3..-2", "items.size - 3..items.size - 2"),
+        ("-2..1", "items.size - 2..1"),
+        ("9..-1", "9.."),
+        (
+            "-9223372036854775808..",
+            "items.size - 9223372036854775808..",
+        ),
+    ] {
+        let code = format!("[1, 2, 3][{part}]");
+        let message = format!(
+            "в срезе `{part}` отрицательная граница, а счёта с конца нет, размер массива 3. \
+             Пиши `items[{advice}]`"
+        );
+        check_panic(&code, &code, &message);
+    }
+}
+
+#[test]
+fn range_as_an_index_of_other_types() {
+    for (code, ty) in [
+        ("\"abc\"[0..1]", "String"),
+        ("Set[1][0..1]", "Set"),
+        ("(1..3)[0..1]", "Range"),
+    ] {
+        check_panic(code, code, &format!("`[]` не подходит для `{ty}`"));
+    }
+    let (_, panic) = execute("t = (1, 2)\nt[0..1]");
+    let message = panic.unwrap().1;
+    assert!(
+        message.contains("`[]` не подходит для `кортеж`"),
+        "{message}"
+    );
+    check("puts({1..3 => \"мало\"}[1..3])", "мало\n");
+    check("part = 1..3\nputs({1..3 => \"мало\"}[part])", "мало\n");
+    for kind in ["class", "struct"] {
+        check(
+            &format!(
+                "{kind} Book\n  pages : Array(Int)\n  def [](part : Range) : Array(Int)
+    pages[part]\n  end\nend\nbook = Book.new(pages: [5, 2, 8])\nputs book[1..]"
+            ),
+            "[2, 8]\n",
+        );
+    }
+}
+
+#[test]
+fn wrong_slices() {
+    let two = "у массива один индекс, а здесь 2";
+    check_panic("[1, 2][0, 2]", "[1, 2][0, 2]", two);
+    check_panic("[1, 2][0..1, 2]", "[1, 2][0..1, 2]", two);
+    let source = "items = [1, 2]\nbegin\n  items[0..1] = [7, 8]\nfinally\n  puts items\nend";
+    let (out, panic) = execute(source);
+    assert_eq!(out, "[1, 2]\n");
+    let message = "panic: индекс массива это `Range`, а нужен `Int`";
+    assert_eq!(panic.unwrap().1, message);
+}

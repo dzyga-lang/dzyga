@@ -12,6 +12,7 @@ use crate::equal;
 use crate::hash;
 use crate::keys;
 use crate::ops;
+use crate::range::Range;
 use crate::steps::{Steps, binary, call_method, index, member, plain, set_index, set_name, text};
 use crate::table::Kind;
 use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
@@ -365,6 +366,14 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 Ok(Value::Str(text.into()))
             }
             InstrKind::Bound(value) => ops::bound(&vars[*value]),
+            InstrKind::Range {
+                start,
+                end,
+                exclusive,
+            } => {
+                let end = end.map(|end| &vars[end]);
+                Ok(Range::value(&vars[*start], end, *exclusive))
+            }
             InstrKind::Array(items) => Ok(Value::array(frame.all(items))),
             InstrKind::Tuple(parts) => Ok(Value::tuple(frame.all(parts))),
             InstrKind::CheckTuple { value, count } => ops::check_tuple(&vars[*value], *count),
@@ -374,14 +383,15 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             },
             InstrKind::Walk { items, pair } => match ops::walk(&vars[*items], pair.as_deref()) {
                 Ok(walk) => {
-                    let size = ops::size(walk.size());
+                    let size = walk.size();
                     frames[top].walks.push(walk);
                     Ok(size)
                 }
                 Err(reason) => Err(reason),
             },
             InstrKind::Item { items, index, part } => {
-                ops::item(&vars[*items], &vars[*index], *part).copy()
+                let item = ops::item(&vars[*items], &vars[*index], *part);
+                item.and_then(|item| item.copy())
             }
             InstrKind::EndWalk => {
                 frames[top].walks.pop();
@@ -977,10 +987,10 @@ fn items_hint(program: &Program, passed: &Passed, items: &Value) -> String {
 /// Готовая функция для метода коллекции с блоком.
 fn block_function(receiver: &Value, name: &str) -> Option<FuncId> {
     match (receiver, name) {
-        (Value::Array(_) | Value::Set(_), "each") => Some(Program::EACH),
+        (Value::Array(_) | Value::Set(_) | Value::Range(_), "each") => Some(Program::EACH),
         (Value::Hash(_), "each") => Some(Program::EACH_PAIR),
-        (Value::Array(_), "map") => Some(Program::MAP),
-        (Value::Array(_), "select") => Some(Program::SELECT),
+        (Value::Array(_) | Value::Range(_), "map") => Some(Program::MAP),
+        (Value::Array(_) | Value::Range(_), "select") => Some(Program::SELECT),
         _ => None,
     }
 }

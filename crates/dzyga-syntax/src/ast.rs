@@ -167,6 +167,8 @@ pub enum BlockArg {
     Code(Box<CodeBlock>),
     /// `&double`. Место вместе с `&`.
     Value { value: Box<Expr>, span: Span },
+    /// `&:name`: блок, который вызывает этот метод у своего параметра.
+    Method(Box<MethodName>),
 }
 
 impl BlockArg {
@@ -174,8 +176,18 @@ impl BlockArg {
         match self {
             Self::Code(block) => block.span,
             Self::Value { span, .. } => *span,
+            Self::Method(method) => method.span,
         }
     }
+}
+
+/// `&:name` после вызова.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MethodName {
+    /// Вместе с `?` или `!`.
+    pub name: String,
+    /// Вместе с `&`.
+    pub span: Span,
 }
 
 /// `->(a : Int, b) { ... }` или то же с `do ... end`.

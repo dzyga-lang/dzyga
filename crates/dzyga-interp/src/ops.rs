@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{BinaryOp, ItemPart, Literal, Program, UnaryOp, Wanted};
 
+use crate::range::Range;
 use crate::table::Table;
 use crate::value::{Array, Value, Variant, Walk};
 
@@ -182,6 +183,7 @@ pub fn methods(receiver: &Value) -> &'static [&'static str] {
         ],
         Value::Hash(_) => &["size", "empty?", "key?", "keys", "values", "delete"],
         Value::Set(_) => &["size", "empty?", "include?", "delete"],
+        Value::Range(_) => &["size", "sum", "include?", "to_a"],
         _ => &[],
     }
 }
@@ -199,6 +201,10 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
     }
     if let Value::Array(array) = receiver {
         return array_method(array, name, args);
+    }
+    if let Value::Range(range) = receiver {
+        check_args(name, args, usize::from(name == "include?"))?;
+        return range.method(name, args);
     }
     if let Value::Hash(table) | Value::Set(table) = receiver {
         return table_method(table, name, args);
@@ -316,7 +322,7 @@ fn order(left: &Value, right: &Value) -> Ordering {
 
 /// Большие `Int` в `Float` теряют точность, и два разных числа могут быть равны одному
 /// `Float`. Поэтому равные сравниваем ещё раз, уже точно.
-fn int_with_float(a: i64, b: f64) -> Ordering {
+pub fn int_with_float(a: i64, b: f64) -> Ordering {
     let rough = (a as f64).partial_cmp(&b).unwrap_or(Ordering::Equal);
     rough.then_with(|| i128::from(a).cmp(&(b as i128)))
 }
@@ -326,6 +332,10 @@ pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
     match (value, pair) {
         (Value::Array(array), None) => Ok(Walk::array(array)),
         (Value::Set(table), None) | (Value::Hash(table), Some(_)) => Ok(Walk::table(table)),
+        (Value::Range(range), None) => Ok(Walk::Range(range.clone())),
+        (Value::Range(_), Some(_)) => {
+            Err("диапазон даёт по одному числу, второе имя в `for` лишнее".into())
+        }
         (Value::Hash(_), None) => {
             Err("`Hash` даёт сразу ключ и значение, пиши `for key, value in`".into())
         }
@@ -345,12 +355,15 @@ pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
 }
 
 /// Элемент или часть пары с этим номером в обходе, без копии структуры.
-pub fn item(items: &Value, index: &Value, part: ItemPart) -> Value {
+pub fn item(items: &Value, index: &Value, part: ItemPart) -> Outcome {
     let Value::Int(index) = index else {
         unreachable!("номер в обходе всегда `Int`");
     };
+    if let Value::Range(range) = items {
+        return range.item(*index);
+    }
     let index = usize::try_from(*index).expect("номер в обходе не меньше нуля");
-    match items {
+    Ok(match items {
         Value::Array(array) => array.items.borrow()[index].clone(),
         Value::Hash(table) | Value::Set(table) => {
             let (key, value) = table.entry(index);
@@ -360,7 +373,7 @@ pub fn item(items: &Value, index: &Value, part: ItemPart) -> Value {
             }
         }
         _ => unreachable!("обход уже начали"),
-    }
+    })
 }
 
 /// Ключ из `[ ]` у `Hash`.
@@ -376,6 +389,13 @@ pub fn only_key(args: Vec<Value>) -> Outcome {
 pub fn index(target: &Value, args: &[Value]) -> Outcome {
     let (array, position) = element(target, args)?;
     Ok(array.items.borrow()[position].clone())
+}
+
+/// Новый массив из элементов, номера которых попали в диапазон.
+pub fn slice(array: &Array, part: &Range) -> Outcome {
+    let items = array.items.borrow();
+    let items = items[part.slice(items.len())?].iter().map(Value::copy);
+    items.collect::<Result<_, _>>().map(Value::array)
 }
 
 pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), String> {

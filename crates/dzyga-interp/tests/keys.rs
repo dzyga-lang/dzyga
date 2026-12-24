@@ -528,3 +528,19 @@ fn own_equality_does_not_return_bool() {
         "`==` класса `A` вернул `Int`, а нужен `Bool`",
     );
 }
+
+#[test]
+fn range_as_a_key() {
+    check("puts Set[1..3, 1..3, 1...3].size", "2\n");
+    check("puts (1..3).hash == (1..3).hash", "true\n");
+    check(
+        "puts({1..3 => \"мало\", (4..) => \"много\"}[4..])",
+        "много\n",
+    );
+    check("puts Set[(1..3, 1)].include?((1..3, 1))", "true\n");
+    check_panic(
+        "Set[1..3].include?(2)",
+        "Set[1..3].include?(2)",
+        "ключ не подходит: в `Set` лежит `Range`, а здесь `Int`",
+    );
+}

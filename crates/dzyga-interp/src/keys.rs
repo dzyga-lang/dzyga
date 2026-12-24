@@ -267,7 +267,8 @@ fn same_type(
         (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_))
         | (Value::Bool(_), Value::Bool(_))
         | (Value::Str(_), Value::Str(_))
-        | (Value::Symbol(_), Value::Symbol(_)) => true,
+        | (Value::Symbol(_), Value::Symbol(_))
+        | (Value::Range(_), Value::Range(_)) => true,
         (Value::Variant(a), Value::Variant(b)) => a.of == b.of,
         (Value::Variant(variant), Value::Symbol(name))
         | (Value::Symbol(name), Value::Variant(variant)) => {

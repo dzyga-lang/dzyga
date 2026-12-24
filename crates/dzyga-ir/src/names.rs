@@ -73,7 +73,7 @@ impl Names<'_> {
         match block {
             Some(BlockArg::Code(block)) => self.body(&block.body),
             Some(BlockArg::Value { value, .. }) => self.expr(value),
-            None => {}
+            Some(BlockArg::Method(_)) | None => {}
         }
     }
 

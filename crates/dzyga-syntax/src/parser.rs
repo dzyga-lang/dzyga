@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr, ExprKind,
-    Field, FieldPattern, Lambda, Mark, Method, Module, Param, Pattern, PatternKind, RescuePart,
-    Slot, SlotKind, StrPiece, Type, TypeKind, TypePath, Variant, VariantData,
+    Field, FieldPattern, Lambda, Mark, Method, MethodName, Module, Param, Pattern, PatternKind,
+    RescuePart, Slot, SlotKind, StrPiece, Type, TypeKind, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
 
@@ -2919,16 +2919,33 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `&double`
+    /// `&double` или `&:name`
     fn block_value(&mut self) -> Parsed<BlockArg> {
-        let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
-        if let Some(TokenKind::Symbol(name)) = next {
-            return self.unsupported(&format!("`&:{name}`"));
-        }
         let start = self.bump_span().start;
+        if self.at_op(Op::Colon) || matches!(self.peek(), Some(TokenKind::Symbol(_))) {
+            return self.block_method(start);
+        }
         let value = Box::new(self.arg_value()?);
         let span = self.span_from(start);
         Ok(BlockArg::Value { value, span })
+    }
+
+    /// `&:name`, `&` уже прочитали.
+    fn block_method(&mut self, start: usize) -> Parsed<BlockArg> {
+        let name = match self.peek() {
+            Some(TokenKind::Symbol(name))
+                if !name.starts_with(|c: char| c.is_ascii_uppercase()) =>
+            {
+                name.clone()
+            }
+            _ => {
+                let message = "после `&:` нужно имя метода с маленькой буквы: `&:name`";
+                return fail(self.span(), message);
+            }
+        };
+        self.pos += 1;
+        let span = self.span_from(start);
+        Ok(BlockArg::Method(Box::new(MethodName { name, span })))
     }
 
     /// Выражения через запятую в скобках.

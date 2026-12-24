@@ -25,16 +25,17 @@ fn check_ok(source: &str) {
     }
 }
 
-// Имена `Hash` и `Set` заняты
+// Имена `Hash`, `Set` и `Range` заняты
 
 #[test]
 fn taken_type_names() {
-    for name in ["Hash", "Set"] {
+    for name in ["Hash", "Set", "Range"] {
         for (source, what) in [
             (format!("class {name}\nend"), "класс"),
             (format!("struct {name}\nend"), "структуру"),
             (format!("enum {name}\n  a\nend"), "`enum`"),
             (format!("module {name}\nend"), "модуль"),
+            (format!("error {name}\nend"), "ошибку"),
         ] {
             let message = format!("`{name}` это встроенный тип, назови {what} иначе");
             check_error(&source, name, &message);
@@ -45,7 +46,7 @@ fn taken_type_names() {
 
 #[test]
 fn taken_constant_names() {
-    for name in ["Hash", "Set"] {
+    for name in ["Hash", "Set", "Range"] {
         let message = format!("`{name}` это встроенный тип, назови константу иначе");
         check_error(&format!("{name} = 5"), name, &message);
         check_error(&format!("module Shop\n  {name} = 5\nend"), name, &message);
@@ -58,7 +59,10 @@ fn taken_constant_names() {
 fn wrong_creation() {
     let hash = "`Hash` это встроенный тип, создают его так: `{\"a\" => 1}`, пустой `{}`";
     let set = "`Set` это встроенный тип, создают его так: `Set[1, 2]`, пустой `Set[]`";
+    let range = "`Range` это встроенный тип, создают его так: `1..3`, без конца `1..`";
     for (source, place, message) in [
+        ("x = Range.new(1, 3)", "Range", range),
+        ("x = Range", "Range", range),
         ("x = Set.new", "Set", set),
         ("x = Set", "Set", set),
         ("x = Set.new([1])", "Set", set),

@@ -5,6 +5,7 @@ mod equal;
 mod hash;
 mod keys;
 mod ops;
+mod range;
 mod run;
 mod steps;
 mod table;

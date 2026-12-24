@@ -161,6 +161,7 @@ impl Parts<'_> {
                 self.ready(7, error.object.class);
                 self.fields(&error.object, depth)?;
             }
+            Value::Range(range) => self.ready(8, range),
             Value::Array(_) | Value::Hash(_) | Value::Set(_) | Value::Lambda(_) => {
                 let ty = value.type_name();
                 return Err(format!(

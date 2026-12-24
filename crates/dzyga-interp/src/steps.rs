@@ -385,6 +385,10 @@ pub fn index(
         let action = Action::Get { place, lock };
         return keys::start(program, table, ops::only_key(args)?, action);
     }
+    // Срез это новый массив: где лежал старый, для него уже не важно.
+    if let (Value::Array(array), [Value::Range(part)]) = (target.inner(), &args[..]) {
+        return ops::slice(array, part).map(Called::Value);
+    }
     read(ops::index(target, &args)?, place, lock).map(Called::Value)
 }
 

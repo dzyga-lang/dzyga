@@ -121,6 +121,15 @@ impl Program {
                 InstrKind::Same(left, right) => write!(f, "{} same {}", var(left), var(right)),
                 InstrKind::Concat(parts) => write!(f, "concat {}", list(function, parts)),
                 InstrKind::Bound(value) => write!(f, "bound {}", var(value)),
+                InstrKind::Range {
+                    start,
+                    end,
+                    exclusive,
+                } => {
+                    let dots = if *exclusive { "..." } else { ".." };
+                    let end = end.as_ref().map_or(String::new(), var);
+                    write!(f, "range {}{dots}{end}", var(start))
+                }
                 InstrKind::Array(items) => write!(f, "[{}]", list(function, items)),
                 InstrKind::NewHash(pairs) => {
                     let pair = |(key, value)| format!("{} => {}", var(key), var(value));

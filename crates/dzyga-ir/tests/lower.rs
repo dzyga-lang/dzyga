@@ -559,13 +559,6 @@ fn integer_that_does_not_fit() {
 #[test]
 fn constructions_of_next_stages() {
     let cases = [
-        ("x = [1][0..]", "0..", "диапазоны вне `for`"),
-        (
-            "x = 1\nfor n in (if true then 1..2 end)\nend",
-            "1..2",
-            "диапазоны вне `for`",
-        ),
-        ("x = 1..2", "1..2", "диапазоны вне `for`"),
         ("exit 1", "exit 1", "`exit`"),
         ("x = gets", "gets", "`gets`"),
         ("dbg(1)", "dbg(1)", "`dbg`"),
@@ -1187,4 +1180,70 @@ fn for_variable_with_a_name_taken_outside_the_lambda() {
     let source = "n = 1\nf = ->() {\n  for n in [1]\n  end\n}";
     let warnings = lower(&parse(source).unwrap()).warnings;
     assert_eq!(describe(source, warnings)[0].0, "for n in [1]");
+}
+
+// `&:имя`
+
+#[test]
+fn method_name_is_a_block_with_one_parameter() {
+    let block = ir("[1].map { |n| n.abs }");
+    assert_eq!(ir("[1].map(&:abs)"), block.replace("n.0", "&:abs.0"));
+}
+
+#[test]
+fn wrong_method_name_instead_of_a_block() {
+    let f = "def f(&block : (Int, Int) -> Int) : Int\n  try block.call(1, 2)\nend\n";
+    check_error(
+        &format!("{f}f(&:abs)"),
+        "&:abs",
+        "у блока для `f` должно быть параметров 2, а у `&:abs` он один",
+    );
+    check_error("puts(&:name)", "&:name", "`puts` блок не принимает");
+    check_error("def g\nend\ng(&:name)", "&:name", "`g` блок не принимает");
+    check_error(
+        "loop(&:name)",
+        "&:name",
+        "у блока `loop` нет параметров, `&:name` вызвать не у чего",
+    );
+}
+
+// Диапазоны
+
+#[test]
+fn range_outside_of_a_loop() {
+    check(
+        "x = 1...2\ny = 3..",
+        r#"
+fn <main>()
+b0:
+  %0 = 1
+  %1 = bound %0
+  %2 = 2
+  %3 = bound %2
+  %4 = range %1...%3
+  x.5 = %4
+  %6 = 3
+  %7 = bound %6
+  %8 = range %7..
+  y.9 = %8
+  %10 = nil
+  return %10
+"#,
+    );
+}
+
+#[test]
+fn written_range_in_a_loop_is_not_a_value() {
+    for source in [
+        "for n in 1..5\nend",
+        "for n in (1...5)\nend",
+        "for n in 1..\nend",
+    ] {
+        let text = ir(source);
+        assert!(
+            !text.contains("range") && !text.contains("walk %"),
+            "{text}"
+        );
+    }
+    assert!(ir("r = 1..5\nfor n in r\nend").contains("walk %"));
 }

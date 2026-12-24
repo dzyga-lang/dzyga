@@ -514,8 +514,15 @@ pub enum InstrKind {
     Same(VarId, VarId),
     /// Склеивает готовые строки.
     Concat(Vec<VarId>),
-    /// Граница диапазона в `for`: то же значение, если это `Int`.
+    /// Граница диапазона: то же значение, если это `Int`.
     Bound(VarId),
+    /// Диапазон с этими границами, их уже проверил `Bound`.
+    Range {
+        start: VarId,
+        /// `None` у `1..`
+        end: Option<VarId>,
+        exclusive: bool,
+    },
     Array(Vec<VarId>),
     /// Новый `Hash` из этих ключей и значений.
     NewHash(Vec<(VarId, VarId)>),
@@ -543,7 +550,7 @@ pub enum InstrKind {
         args: Vec<VarId>,
         written: Written,
     },
-    /// Начинает обход массива, `Hash` или `Set`, результат это его размер. До конца обхода размер не меняется.
+    /// Начинает обход массива, `Hash`, `Set` или диапазона, результат это его размер. До конца обхода размер не меняется.
     Walk {
         items: VarId,
         /// Есть, если в `for` два места: как они написаны, для текста `panic`.

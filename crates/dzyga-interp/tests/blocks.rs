@@ -316,3 +316,208 @@ fn block_call_with_rescue() {
         "0\n",
     );
 }
+
+// `&:имя` вместо блока
+
+const USER: &str = "class User
+  name : String
+  def greeting : String
+    \"Привет, #{name}!\"
+  end
+  private def secret : Int
+    name.size
+  end
+  def secrets(users : Array(User)) : Array(Int)
+    users.map(&:secret)
+  end
+end
+users = [User.new(name: \"Аня\"), User.new(name: \"Борис\")]
+";
+
+#[test]
+fn method_name_reads_a_field_or_calls_a_method() {
+    check(
+        &format!("{USER}puts users.map(&:name)\nputs users.map(&:greeting)"),
+        "[\"Аня\", \"Борис\"]\n[\"Привет, Аня!\", \"Привет, Борис!\"]\n",
+    );
+    check("puts [\" а \", \"б\"].map(&:strip)", "[\"а\", \"б\"]\n");
+    check("puts [[1], [], [2, 3]].select(&:empty?)", "[[]]\n");
+    check("names = [1, -2].map &:abs\nputs names", "[1, 2]\n");
+    check("puts Set[1, 2].each(&:to_s)", "Set[1, 2]\n");
+}
+
+#[test]
+fn method_name_of_a_child() {
+    let animals = "class Animal
+  def sound : String
+    \"\"
+  end
+end
+class Dog < Animal
+  def sound : String
+    \"гав\"
+  end
+end
+class Cat < Animal
+  def sound : String
+    \"мяу\"
+  end
+end
+";
+    check(
+        &format!("{animals}puts [Dog.new, Cat.new].map(&:sound)"),
+        "[\"гав\", \"мяу\"]\n",
+    );
+}
+
+#[test]
+fn method_name_for_own_functions() {
+    check(&format!("{REPEAT}puts repeat(1, -5, &:abs)"), "5\n");
+    check(&format!("{REPEAT}x = repeat 1, -5, &:abs\nputs x"), "5\n");
+    check(
+        "def f(&block : Int -> nil)\n  try block.call(-5)\nend
+def g(&block : Int -> nil) : Int?\n  try block.call(-5)\nend
+f(&:abs)\nputs [g(&:abs)]",
+        "[nil]\n",
+    );
+    let class = "class A
+  n : Int
+  def self.twice(&block : Int -> Int) : Int
+    try block.call(-2)
+  end
+  def own(&block : Int -> Int) : Int
+    try block.call(n)
+  end
+end
+";
+    check(
+        &format!("{class}puts A.twice(&:abs), A.new(n: -3).own(&:abs)"),
+        "2\n3\n",
+    );
+}
+
+#[test]
+fn method_name_in_super_lambda_and_method() {
+    check(
+        "class A
+  def f(&block : Int -> Int) : Int
+    try block.call(-5)
+  end
+end
+class B < A
+  def f(&block : Int -> Int) : Int
+    super(&:abs) + (try block.call(1))
+  end
+end
+puts B.new.f { |n| n * 10 }",
+        "15\n",
+    );
+    check(
+        &format!("{USER}f = ->() {{ users.map(&:name) }}\nputs f.call"),
+        "[\"Аня\", \"Борис\"]\n",
+    );
+    check(
+        &format!(
+            "{USER}def names(all : Array(User)) : Array(String)\n  all.map(&:name)\nend\nputs names(users)"
+        ),
+        "[\"Аня\", \"Борис\"]\n",
+    );
+    check(
+        "puts [[1, -2], [-3]].map { |a| a.map(&:abs) }",
+        "[[1, 2], [3]]\n",
+    );
+}
+
+#[test]
+fn method_name_with_a_bang() {
+    check("puts [\"1\", \"20\"].map(&:to_i!)", "[1, 20]\n");
+    check_panic(
+        "[\"1\", \"а\"].map(&:to_i!)",
+        "&:to_i!",
+        "`to_i!` вместо значения получил `nil`",
+    );
+}
+
+#[test]
+fn method_name_calls_lambdas() {
+    check(
+        "handlers = [->() { 1 }, ->() { 2 }]\nputs handlers.map(&:call)",
+        "[1, 2]\n",
+    );
+}
+
+#[test]
+fn method_name_and_private() {
+    check(&format!("{USER}puts users[0].secrets(users)"), "[3, 5]\n");
+    check_panic(
+        &format!("{USER}users.map(&:secret)"),
+        "&:secret",
+        "`secret` это `private` метод класса `User`, снаружи его вызвать нельзя",
+    );
+}
+
+#[test]
+fn method_name_gets_a_copy_of_a_structure() {
+    let point = "struct Point
+  x : Int
+  def move
+    self.x = 9
+  end
+end
+points = [Point.new(x: 1)]
+";
+    for call in ["&:move", "{ |p| p.move }"] {
+        let call = match call.strip_prefix('&') {
+            Some(_) => format!("points.each({call})"),
+            None => format!("points.each {call}"),
+        };
+        check(&format!("{point}{call}\nputs points[0].x"), "1\n");
+    }
+}
+
+#[test]
+fn error_from_a_method_name() {
+    check(
+        "error NotFound
+end
+class Page
+  def load raises NotFound
+    raise NotFound.new
+  end
+end
+pages = [Page.new]
+begin
+  pages.each(&:load)
+rescue NotFound
+  puts \"нет\"
+end",
+        "нет\n",
+    );
+}
+
+#[test]
+fn wrong_method_names() {
+    check_panic("[1].map(&:nope)", "&:nope", "у `Int` нет метода `nope`");
+    check_panic(
+        "[\"а\", nil].map(&:size)",
+        "&:size",
+        "у `nil` нет метода `size`",
+    );
+    check_panic(
+        "[[1]].map(&:include?)",
+        "&:include?",
+        "у метода `include?` должен быть один аргумент",
+    );
+    check_panic("[[1]].map(&:map)", "&:map", "методу `map` нужен блок");
+    check_panic(
+        "{\"a\" => 1}.each(&:size)",
+        "{\"a\" => 1}.each(&:size)",
+        "у блока для `each` должно быть параметров 2, а здесь 1. \
+         `Hash` даёт ключ и значение: `|key, value|`",
+    );
+    check_panic(
+        "name = :size\n[[1]].map(&name)",
+        "[[1]].map(&name)",
+        "после `&` нужна лямбда, а это `Symbol`",
+    );
+}

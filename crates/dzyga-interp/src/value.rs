@@ -7,6 +7,8 @@ use std::rc::Rc;
 use dzyga_ir::{Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Program};
 use dzyga_syntax::Span;
 
+use crate::ops;
+use crate::range::Range;
 use crate::table::Table;
 
 /// Сколько коллекций, объектов, структур, ошибок, вариантов и кортежей можно вложить друг в друга при
@@ -29,6 +31,8 @@ pub enum Value {
     Array(Rc<Array>),
     Hash(Rc<Table>),
     Set(Rc<Table>),
+    /// За `Rc`, чтобы остальные значения не стали больше.
+    Range(Rc<Range>),
     Lambda(Rc<Lambda>),
     Object(Rc<Object>),
     /// У каждой переменной, поля и элемента массива свой `Rc`, общим он бывает только у места
@@ -58,6 +62,7 @@ impl Value {
             Self::Str(_) => "String",
             Self::Array(_) => "Array",
             Self::Hash(table) | Self::Set(table) => table.kind.name(),
+            Self::Range(_) => "Range",
             Self::Lambda(_) => "лямбда",
             Self::Object(object) | Self::Struct(object) => &object.class_name,
             Self::Error(error) => &error.object.class_name,
@@ -301,6 +306,7 @@ impl<'a> Writer<'a> {
                 check_nesting(depth, "кортежей")?;
                 self.list("(", &tuple.parts, ")", depth)?;
             }
+            Value::Range(range) => write!(out, "{range}").expect("в строку пишем всегда"),
             Value::Lambda(_) => out.push_str("<lambda>"),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
             Value::Error(error) => self.error(value, &error.object, depth)?,
@@ -788,6 +794,8 @@ pub fn release(mut values: Vec<Value>) {
 pub enum Walk {
     Array(Rc<Array>),
     Table(Rc<Table>),
+    /// Менять его нельзя, поэтому и закрывать не надо.
+    Range(Rc<Range>),
 }
 
 impl Walk {
@@ -802,10 +810,11 @@ impl Walk {
     }
 
     /// До конца обхода он не меняется.
-    pub fn size(&self) -> usize {
+    pub fn size(&self) -> Value {
         match self {
-            Self::Array(array) => array.items.borrow().len(),
-            Self::Table(table) => table.size(),
+            Self::Array(array) => ops::size(array.items.borrow().len()),
+            Self::Table(table) => ops::size(table.size()),
+            Self::Range(range) => Value::Int(range.passes()),
         }
     }
 }
@@ -815,6 +824,7 @@ impl Drop for Walk {
         match self {
             Self::Array(array) => array.walks.set(array.walks.get() - 1),
             Self::Table(table) => table.end_walk(),
+            Self::Range(_) => {}
         }
     }
 }

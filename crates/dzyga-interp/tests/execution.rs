@@ -285,3 +285,32 @@ while a < 2
 end";
     check(source, "1\n2\n");
 }
+
+// `for` по диапазону из выражения
+
+#[test]
+fn for_over_a_range_from_an_expression() {
+    let pass = "for n in r\n  puts n\nend\n";
+    check(&format!("r = 1...3\n{pass}{pass}"), "1\n2\n1\n2\n");
+    check(
+        "def days : Range\n  1..2\nend\nfor n in days\n  puts n\nend",
+        "1\n2\n",
+    );
+    check("for n in (if true then 1..2 end)\n  puts n\nend", "1\n2\n");
+    check(&format!("r = 5..1\n{pass}puts 0"), "0\n");
+    check(
+        "r = 1..\nfor n in r\n  break if n == 5\nend\nputs \"дальше\"",
+        "дальше\n",
+    );
+    check(
+        "r = 9223372036854775806..9223372036854775807\nfor n in r\n  puts n\nend",
+        "9223372036854775806\n9223372036854775807\n",
+    );
+}
+
+#[test]
+fn two_names_for_a_range() {
+    let message = "диапазон даёт по одному числу, второе имя в `for` лишнее";
+    check_panic("r = 1..3\nfor a, b in r\nend", "r", message);
+    check_panic("for a, b in 1..3\nend", "1..3", message);
+}

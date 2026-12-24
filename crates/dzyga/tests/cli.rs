@@ -63,6 +63,7 @@ fn runs_examples() {
         "nil",
         "collections",
         "errors",
+        "short_forms",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);
@@ -131,19 +132,17 @@ fn warning_does_not_stop_the_program() {
 
 #[test]
 fn reports_construction_of_next_stage() {
-    let (code, _, stderr) = run_source("range", "x = 1..2");
-    assert_eq!(code, Some(1));
-    let message = ":1:5: пока не умею диапазоны вне `for`";
-    assert!(stderr.contains(message), "{stderr}");
-    assert!(stderr.ends_with("\n    ^^^^\n"), "{stderr}");
-}
-
-#[test]
-fn reports_exit_before_running() {
     let (code, stdout, stderr) = run_source("exit", "puts 1\nexit 1");
     assert_eq!(code, Some(1));
     assert_eq!(stdout, "");
     assert!(stderr.contains(":2:1: пока не умею `exit`"), "{stderr}");
+    assert!(stderr.ends_with("\n^^^^^^\n"), "{stderr}");
+}
+
+#[test]
+fn runs_a_range_outside_of_a_loop() {
+    let (code, stdout, _) = run_source("range", "x = 1..2\nputs x");
+    assert_eq!((code, stdout.as_str()), (Some(0), "1..2\n"));
 }
 
 #[test]

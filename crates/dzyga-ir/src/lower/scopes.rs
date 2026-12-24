@@ -13,9 +13,9 @@ use crate::{ClassId, ConstId, EnumId, FuncId};
 
 pub type ScopeId = usize;
 
-/// Константу с таким именем было бы не прочитать: `Set[0]` создаёт `Set`, а `Error` это любая
+/// Константа с таким именем путала бы: `Set[0]` создаёт `Set`, `Range` это тип, а `Error` любая
 /// ошибка.
-const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set", "Error"];
+const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set", "Range", "Error"];
 
 /// Тело с именами: файл, модуль, класс, структура или `error`.
 pub struct Scope {
@@ -330,6 +330,8 @@ impl Context {
                 "`Hash` это встроенный тип, создают его так: `{\"a\" => 1}`, пустой `{}`".into()
             } else if rest.is_empty() && *first == "Set" {
                 "`Set` это встроенный тип, создают его так: `Set[1, 2]`, пустой `Set[]`".into()
+            } else if rest.is_empty() && *first == "Range" {
+                "`Range` это встроенный тип, создают его так: `1..3`, без конца `1..`".into()
             } else if rest.is_empty() && *first == "Error" {
                 "`Error` это любая ошибка, создать её нельзя. Объяви свою, например \
                  `error NotFound`, и создай `NotFound.new(...)`"

@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, Param, Slot,
-    StrPiece, Type, TypeKind,
+    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, MethodName, Param,
+    Slot, SlotKind, StrPiece, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Span};
 
@@ -1480,7 +1480,15 @@ impl<'a> Builder<'a> {
                 InstrKind::Tuple(parts.collect())
             }
             ExprKind::Index { target, args } => self.index(target, args),
-            ExprKind::Range { .. } => self.unsupported(span, "диапазоны вне `for`"),
+            ExprKind::Range {
+                start,
+                end,
+                exclusive,
+            } => InstrKind::Range {
+                start: self.bound(start),
+                end: end.as_ref().map(|end| self.bound(end)),
+                exclusive: *exclusive,
+            },
             ExprKind::Try(value) => {
                 self.may_raise();
                 return self.tried(|b| b.value_as(value, hint));
@@ -1911,6 +1919,12 @@ impl<'a> Builder<'a> {
             Some(BlockArg::Code(block)) if !block.params.is_empty() => {
                 self.cx.error(block.span, "у блока `loop` нет параметров");
             }
+            Some(BlockArg::Method(method)) => {
+                let MethodName { name, span } = &**method;
+                let message =
+                    format!("у блока `loop` нет параметров, `&:{name}` вызвать не у чего");
+                self.cx.error(*span, message);
+            }
             Some(_) => {}
         }
         let source = block.and_then(|block| self.block_arg("loop", block, Some(0), None));
@@ -2093,6 +2107,10 @@ impl<'a> Builder<'a> {
                 let result = result.cloned().unwrap_or_default();
                 return Some(BlockSource::Code(self.code_block(block, result)));
             }
+            BlockArg::Method(method) => {
+                let result = result.cloned().unwrap_or_default();
+                return Some(BlockSource::Code(self.method_name(method, result)));
+            }
             BlockArg::Value { value, span } => (value, *span),
         };
         let mut discard = false;
@@ -2236,6 +2254,34 @@ impl<'a> Builder<'a> {
         function.wanted_params = wanted;
         self.cx.blocks[index] = Some(function);
         InstrKind::Lambda { func, cells }
+    }
+
+    /// `&:name` это блок `{ |x| x.name }`. Параметр называется `&:name`: такой переменной в
+    /// программе быть не может.
+    fn method_name(&mut self, method: &MethodName, result: Hint) -> FuncId {
+        let MethodName { name, span } = method;
+        let span = *span;
+        let param = format!("&:{name}");
+        let receiver = Expr {
+            kind: ExprKind::Local(param.clone()),
+            span,
+        };
+        let call = ExprKind::Call {
+            receiver: Some(Box::new(receiver)),
+            safe: false,
+            name: name.clone(),
+            args: Vec::new(),
+            block: None,
+        };
+        let block = CodeBlock {
+            params: vec![Slot {
+                kind: SlotKind::Name(param),
+                span,
+            }],
+            body: vec![Expr { kind: call, span }],
+            span,
+        };
+        self.code_block(&block, result)
     }
 
     /// Тело блока языка это отдельная функция IR.
@@ -2400,6 +2446,16 @@ impl<'a> Builder<'a> {
                  Ненужный параметр пиши как `_`"
             );
             self.cx.error(block.span, message);
+        }
+        if let (Some(ty), BlockArg::Method(method)) = (ty, block)
+            && ty.params.len() != 1
+        {
+            let need = ty.params.len();
+            let message = format!(
+                "у блока для `{name}` должно быть параметров {need}, а у `&:{}` он один",
+                method.name
+            );
+            self.cx.error(method.span, message);
         }
         // Лямбду из переменной проверим при запуске, а эта написана прямо здесь.
         if let (Some(ty), BlockArg::Value { value, .. }) = (ty, block)

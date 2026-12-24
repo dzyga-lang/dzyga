@@ -200,6 +200,7 @@ fn block_arg(block: &BlockArg) -> String {
             format!(" {{|{params}| {} }}", show(&block.body))
         }
         BlockArg::Value { value, .. } => format!(" &{}", expr(value)),
+        BlockArg::Method(method) => format!(" &:{}", method.name),
     }
 }
 
@@ -1078,8 +1079,6 @@ fn names_what_it_cannot_do_yet() {
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
         ("test \"x\" do\nend", "`test`"),
-        ("a.map(&:name)", "`&:name`"),
-        ("a.map &:name", "`&:name`"),
         (
             "->((a, b)) { a }",
             "разбирать кортежи в параметрах `def` и лямбды",
@@ -1102,7 +1101,6 @@ fn names_what_it_cannot_do_yet() {
             "{message}"
         );
     }
-    assert!(error("a.map(&:name)").starts_with("1:7 "));
     // Те же слова как обычные имена.
     check("test = 1\ntest + 1", "test = 1; ($test + 1)");
     check(
@@ -1147,6 +1145,62 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
     }
     assert!(error(&format!("1{}", " + 1".repeat(deep))).contains("слишком длинное"));
     assert!(error(&format!("a{}", ".b".repeat(deep))).contains("слишком длинное"));
+}
+
+// `&:имя`
+
+#[test]
+fn method_name_instead_of_a_block() {
+    check("users.map(&:name)", "users.map() &:name");
+    check("names = users.map &:name", "names = users.map() &:name");
+    check("rows.select(&:empty?)", "rows.select() &:empty?");
+    check("texts.map(&:to_i!)", "texts.map() &:to_i!");
+    check("items.map(&:next)", "items.map() &:next");
+    check("items.map(&:_name)", "items.map() &:_name");
+    check("repeat(1, -5, &:abs)", "repeat(1, (-5)) &:abs");
+    check("repeat 1, &:abs", "repeat(1) &:abs");
+    check("f(\n  &:abs\n)", "f() &:abs");
+    check(
+        "a.map(&:strip).map(&:downcase)",
+        "a.map() &:strip.map() &:downcase",
+    );
+    check("puts a.map(&:b) if c", "if c { puts(a.map() &:b) }");
+}
+
+#[test]
+fn place_of_a_method_name() {
+    let source = "users.map(&:to_i!)";
+    let body = parse(source).unwrap();
+    let ExprKind::Call {
+        block: Some(block), ..
+    } = &body[0].kind
+    else {
+        panic!("нужен вызов с блоком");
+    };
+    let span = block.span();
+    assert_eq!(&source[span.start..span.end], "&:to_i!");
+}
+
+#[test]
+fn wrong_method_name_instead_of_a_block() {
+    let last = "аргумент с `&` должен быть последним";
+    check_error("repeat(&:abs, 3, 1)", "1:8", &[last]);
+    let taken = "у этого вызова блок уже есть";
+    check_error("items.map(&:name) { |n| n }", "1:19", &[taken]);
+    check_error("items.map &:name do |n| n end", "1:18", &[taken]);
+
+    let name = "после `&:` нужно имя метода";
+    check_error("items.map(&:+)", "1:12", &[name]);
+    check_error("items.map(&:[])", "1:12", &[name]);
+    check_error("items.map(&:Name)", "1:12", &[name]);
+    check_error("items.map(&:name=)", "1:17", &["`=`"]);
+
+    check_error("items.map(&:round(2))", "1:18", &["`(`"]);
+    check_error("items.map(&:name.size)", "1:17", &["`.`"]);
+    check_error("items.map &:round(2)", "1:18", &["`(`"]);
+    check_error("items.map &:name.size", "1:17", &["`.`"]);
+    check_error("f = &:name", "1:5", &["`&`"]);
+    check_error("[&:name]", "1:2", &["`&`"]);
 }
 
 // Коллекции и кортежи
@@ -2385,7 +2439,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 15] = [
+const EXAMPLES: [&str; 16] = [
     "hello",
     "variables",
     "functions",
@@ -2401,6 +2455,7 @@ const EXAMPLES: [&str; 15] = [
     "nil",
     "collections",
     "errors",
+    "short_forms",
 ];
 
 fn example(name: &str) -> String {
