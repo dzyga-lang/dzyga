@@ -1,0 +1,41 @@
+  * insert(line: 0, text: "The cat sat on the mat.")
+  * insert(line: 1, text: "The dog looked at the cat.")
+  * insert(line: 1, text: "A cat is not a dog.")
+1| The cat sat on the mat.
+2| A cat is not a dog.
+3| The dog looked at the cat.
+  * replace(line: 0, old: "The cat sat on the mat.", new_text: "The fox sat on the mat."), replace(line: 1, old: "A cat is not a dog.", new_text: "A fox is not a dog."), replace(line: 2, old: "The dog looked at the cat.", new_text: "The dog looked at the fox.")
+1| The fox sat on the mat.
+2| A fox is not a dog.
+3| The dog looked at the fox.
+  * undone: 3
+  * undone: 3
+  * undone: 1
+1| The cat sat on the mat.
+2| The dog looked at the cat.
+  * replace(line: 0, old: "The cat sat on the mat.", new_text: "The bigcat sat on the mat.")
+1| The bigcat sat on the mat.
+2| A cat is not a dog.
+3| The dog looked at the cat.
+delete 9: no line 9
+delete two: `two` is not a number
+dance: unknown command
+  * insert(line: 0, text: "---"), insert(line: 4, text: "---")
+1| ---
+2| The bigcat sat on the mat.
+3| A cat is not a dog.
+4| The dog looked at the cat.
+5| ---
+  * undone: 2
+play bad: no line 50
+play nothing: no macro nothing
+1| The bigcat sat on the mat.
+2| A cat is not a dog.
+3| The dog looked at the cat.
+  * undone: 2
+  * undone: 1
+  * undone: 1
+  * undone: 1
+  * undone: 1
+undo: nothing to undo
+Changes: 6, lines: 0, cursor: 1:8

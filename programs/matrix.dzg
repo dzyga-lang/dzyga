@@ -1,0 +1,247 @@
+# Exact fractions and matrices: linear equations without rounding errors.
+
+error Singular
+  message : String = "the matrix has no inverse"
+end
+
+error WrongSize
+  left : String
+  right : String
+  message : String = "#{left} and #{right} do not fit"
+end
+
+def gcd(a : Int, b : Int) : Int
+  b == 0 ? a.abs : gcd(b, a % b)
+end
+
+struct Fraction
+  top : Int
+  bottom : Int = 1
+
+  # Always reduced, the sign is at the top: 2/-4 -> -1/2.
+  def self.of(top : Int, bottom : Int = 1) : Fraction
+    panic "the bottom of a fraction is zero" if bottom == 0
+    sign = bottom < 0 ? -1 : 1
+    common = gcd(top, bottom)
+    new(top: sign * top / common, bottom: bottom.abs / common)
+  end
+
+  def +(other : Fraction) : Fraction
+    Fraction.of(top * other.bottom + other.top * bottom, bottom * other.bottom)
+  end
+
+  def -(other : Fraction) : Fraction
+    self + other * Fraction.of(-1)
+  end
+
+  def *(other : Fraction) : Fraction
+    Fraction.of(top * other.top, bottom * other.bottom)
+  end
+
+  def /(other : Fraction) : Fraction
+    Fraction.of(top * other.bottom, bottom * other.top)
+  end
+
+  def <=>(other : Fraction) : Int
+    top * other.bottom <=> other.top * bottom
+  end
+
+  def zero? : Bool
+    top == 0
+  end
+
+  def to_f : Float
+    top.to_f / bottom
+  end
+
+  def to_s : String
+    bottom == 1 ? "#{top}" : "#{top}/#{bottom}"
+  end
+end
+
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+# workaround: no String#rjust
+def rjust(text : String, width : Int) : String
+  "#{repeat(" ", width - text.size)}#{text}"
+end
+ZERO = Fraction.of(0)
+ONE = Fraction.of(1)
+
+struct Matrix
+  rows : Array(Array(Fraction))
+
+  def self.of(rows : Array(Array(Int))) : Matrix
+    new(rows: rows.map { |row| row.map { |n| Fraction.of(n) } })
+  end
+
+  def self.identity(size : Int) : Matrix
+    build(size, size) { |i, j| i == j ? ONE : ZERO }
+  end
+
+  def self.build(height : Int, width : Int, &cell : (Int, Int) -> Fraction) : Matrix
+    # A variable cannot be called `rows` here, a field has this name.
+    cells = try (0...height).map do |i|
+      try (0...width).map { |j| try cell.call(i, j) }
+    end
+    new(rows: cells)
+  end
+
+  def height : Int
+    rows.size
+  end
+
+  def width : Int
+    rows[0].size
+  end
+
+  def [](i : Int, j : Int) : Fraction
+    rows[i][j]
+  end
+
+  def +(other : Matrix) : Matrix
+    try Matrix.build(height, width) { |i, j| self[i, j] + other[i, j] }
+  end
+
+  def *(other : Matrix) : Matrix raises WrongSize
+    raise WrongSize.new(left: size, right: other.size) if width != other.height
+    try Matrix.build(height, other.width) do |i, j|
+      total = ZERO
+      for k in 0...width
+        total += self[i, k] * other[k, j]
+      end
+      total
+    end
+  end
+
+  def ==(other : Matrix) : Bool
+    rows == other.rows
+  end
+
+  def hash : Int
+    (height, width).hash
+  end
+
+  def size : String
+    "#{height}x#{width}"
+  end
+
+  def transpose : Matrix
+    try Matrix.build(width, height) { |i, j| self[j, i] }
+  end
+
+  # The determinant and the inverse matrix, by Gauss.
+  def solve : (Fraction, Matrix) raises Singular
+    left = copy_of_rows
+    right = Matrix.identity(height).rows
+    determinant = ONE
+    for column in 0...height
+      pivot = (column...height).select { |i| !left[i][column].zero? }.first
+      raise Singular if pivot == nil
+      if pivot != column
+        swap(left, pivot, column)
+        swap(right, pivot, column)
+        determinant *= Fraction.of(-1)
+      end
+      value = left[column][column]
+      determinant *= value
+      left[column] = left[column].map { |x| x / value }
+      right[column] = right[column].map { |x| x / value }
+      for i in 0...height
+        next if i == column
+        factor = left[i][column]
+        left[i] = subtract(left[i], left[column], factor)
+        right[i] = subtract(right[i], right[column], factor)
+      end
+    end
+    (determinant, Matrix.new(rows: right))
+  end
+
+  def determinant : Fraction
+    result = solve rescue nil
+    return ZERO if result == nil
+    value, _ = result
+    value
+  end
+
+  def inverse : Matrix raises Singular
+    _, result = try solve
+    result
+  end
+
+  def to_s : String
+    cells = rows.map { |row| row.map(&:to_s) }
+    longest = 0
+    cells.each { |row| row.each { |cell| longest = cell.size if cell.size > longest } }
+    join(cells.map { |row| join(row.map { |cell| rjust(cell, longest) }, " ") }, "\n")
+  end
+
+  private
+
+  def copy_of_rows : Array(Array(Fraction))
+    rows.map { |row| [*row] }
+  end
+
+  def subtract(row : Array(Fraction), other : Array(Fraction), factor : Fraction) : Array(Fraction)
+    (0...row.size).map { |i| row[i] - other[i] * factor }
+  end
+
+  def swap(items : Array(Array(Fraction)), a : Int, b : Int)
+    old = items[a]
+    items[a] = items[b]
+    items[b] = old
+  end
+end
+
+half = Fraction.of(1, 2)
+third = Fraction.of(1, 3)
+puts half + third, half - third, half * third, half / third
+puts Fraction.of(2, -4), Fraction.of(6, 3)
+puts half > third, half == Fraction.of(5, 10)
+puts Fraction.of(-7, 4).to_f
+
+a = Matrix.of([[2, 1, -1], [-3, -1, 2], [-2, 1, 2]])
+puts a
+puts "Determinant: #{a.determinant}"
+inverse = try a.inverse
+puts "Inverse:"
+puts inverse
+puts "Product is the identity: #{try a * inverse == Matrix.identity(3)}"
+
+# 2x + y - z = 8, -3x - y + 2z = -11, -2x + y + 2z = -3
+b = Matrix.of([[8], [-11], [-3]])
+puts "Solution:"
+puts (try inverse * b).transpose
+
+# Computers usually fail here: the numbers are badly conditioned.
+hilbert = Matrix.build(4, 4) { |i, j| Fraction.of(1, i + j + 1) }
+puts hilbert
+puts "Determinant: #{hilbert.determinant}"
+puts try hilbert.inverse
+
+same = Matrix.of([[1, 2], [2, 4]])
+puts "Determinant: #{same.determinant}"
+begin
+  puts try same.inverse
+rescue e : Singular
+  puts e.message
+end
+begin
+  puts try a * same
+rescue e : WrongSize
+  puts e.message
+end
+puts same + same == same * Matrix.of([[2, 0], [0, 2]])

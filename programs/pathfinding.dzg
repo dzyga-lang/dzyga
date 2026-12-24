@@ -1,0 +1,325 @@
+# Paths on a map: breadth-first search, Dijkstra and A*.
+
+struct Point
+  x : Int
+  y : Int
+
+  def +(other : Point) : Point
+    Point.new(x: x + other.x, y: y + other.y)
+  end
+
+  def distance(to : Point) : Int
+    (x - to.x).abs + (y - to.y).abs
+  end
+
+  def to_s : String
+    "(#{x}, #{y})"
+  end
+end
+
+enum Terrain
+  wall
+  ground(cost : Int)
+end
+
+error NoPath
+  from : Point
+  to : Point
+  message : String = "no path from #{from} to #{to}"
+end
+
+error BadMap
+  row : Int
+  problem : String
+  message : String = "row #{row}: #{problem}"
+end
+
+UP = Point.new(x: 0, y: -1)
+RIGHT = Point.new(x: 1, y: 0)
+DOWN = Point.new(x: 0, y: 1)
+LEFT = Point.new(x: -1, y: 0)
+SIDES = [UP, RIGHT, DOWN, LEFT]
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no Array#reverse
+def reverse(items : Array(T)) : Array(T) forall T
+  last = items.size - 1
+  (0..last).map { |i| items[last - i] }
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# A queue where the smallest priority comes first, a binary heap.
+class Heap
+  private items : Array((Int, Point)) = []
+  size : Int = 0
+
+  def push(priority : Int, point : Point)
+    # An array never gets shorter, so the places after `size` are used again.
+    if size < items.size
+      items[size] = (priority, point)
+    else
+      items << (priority, point)
+    end
+    size += 1
+    child = size - 1
+    while child > 0 && less?(child, (child - 1) / 2)
+      swap(child, (child - 1) / 2)
+      child = (child - 1) / 2
+    end
+  end
+
+  def pop : Point?
+    return nil if size == 0
+    _, point = items[0]
+    # workaround: no Array#pop
+    size -= 1
+    items[0] = items[size]
+    parent = 0
+    loop do
+      smallest = parent
+      for child in [parent * 2 + 1, parent * 2 + 2]
+        smallest = child if child < size && less?(child, smallest)
+      end
+      break if smallest == parent
+      swap(parent, smallest)
+      parent = smallest
+    end
+    point
+  end
+
+  private
+
+  def less?(a : Int, b : Int) : Bool
+    first, _ = items[a]
+    second, _ = items[b]
+    first < second
+  end
+
+  def swap(a : Int, b : Int)
+    old = items[a]
+    items[a] = items[b]
+    items[b] = old
+  end
+end
+
+struct Route
+  points : Array(Point)
+  cost : Int
+  visited : Int
+end
+
+class Grid
+  private cells : Array(Array(Terrain)) = []
+  start : Point = Point.new(x: 0, y: 0)
+  finish : Point = Point.new(x: 0, y: 0)
+
+  # `#` is a wall, a digit is the cost of a step, `.` costs 1.
+  def self.parse(text : String) : Grid raises BadMap
+    grid = Grid.new
+    row = 0
+    for line in lines(text)
+      try grid.add(line, row)
+      row += 1
+    end
+    grid
+  end
+
+  def add(line : Array(String), y : Int) raises BadMap
+    if !cells.empty? && line.size != cells[0].size
+      raise BadMap.new(row: y, problem: "expected #{cells[0].size} cells, found #{line.size}")
+    end
+    x = -1
+    row = try line.map do |char|
+      x += 1
+      case char
+        in "\#" then Terrain.wall
+        in "."  then Terrain.ground(1)
+        in "S"
+          start = Point.new(x:, y:)
+          Terrain.ground(1)
+        in "F"
+          finish = Point.new(x:, y:)
+          Terrain.ground(1)
+        in _
+          cost = char.to_i ?? raise BadMap.new(row: y, problem: "unknown cell `#{char}`")
+          Terrain.ground(cost)
+      end
+    end
+    cells << row
+  end
+
+  # The cost of a step to this cell, nil if there is no way.
+  def cost(point : Point) : Int?
+    return nil if point.y < 0 || point.y >= cells.size
+    row = cells[point.y]
+    return nil if point.x < 0 || point.x >= row.size
+    case row[point.x]
+      in :wall         then nil
+      in :ground(cost) then cost
+    end
+  end
+
+  # The fewest steps, the cost of the ground is not important.
+  def shortest : Route raises NoPath
+    queue = [start]
+    next_one = 0
+    came_from : Hash(Point, Point) = {}
+    seen = Set[start]
+    while next_one < queue.size
+      # workaround: no Array#shift, the queue only grows
+      point = queue[next_one]
+      next_one += 1
+      return route(came_from, next_one) if point == finish
+      for side in SIDES
+        near = point + side
+        next if cost(near) == nil || seen.include?(near)
+        seen << near
+        came_from[near] = point
+        queue << near
+      end
+    end
+    raise NoPath.new(from: start, to: finish)
+  end
+
+  # Dijkstra, and with `guess` it is A*.
+  def cheapest(guess : Point -> Int = ->(_ : Point) { 0 }) : Route raises NoPath
+    heap = Heap.new
+    heap.push(0, start)
+    costs = {start => 0}
+    came_from : Hash(Point, Point) = {}
+    done : Set(Point) = Set[]
+    while heap.size > 0
+      point = heap.pop!
+      next if done.include?(point)
+      done << point
+      return route(came_from, done.size) if point == finish
+      for side in SIDES
+        near = point + side
+        step = cost(near)
+        next if step == nil
+        # workaround: no `costs[point]!`
+        total = (costs[point] ?? 0) + step
+        if total < (costs[near] ?? total + 1)
+          costs[near] = total
+          came_from[near] = point
+          heap.push(total + guess.call(near), near)
+        end
+      end
+    end
+    raise NoPath.new(from: start, to: finish)
+  end
+
+  def draw(route : Route) : String
+    on_route = Set[*route.points]
+    rows = (0...cells.size).map do |y|
+      row = (0...cells[y].size).map do |x|
+        point = Point.new(x:, y:)
+        if point == start
+          "S"
+        elsif point == finish
+          "F"
+        elsif on_route.include?(point)
+          "*"
+        else
+          case cells[y][x]
+            in :wall         then "\#"
+            in :ground(1)    then "."
+            in :ground(cost) then "#{cost}"
+          end
+        end
+      end
+      join(row, "")
+    end
+    join(rows, "\n")
+  end
+
+  private def route(came_from : Hash(Point, Point), visited : Int) : Route
+    points = [finish]
+    total = 0
+    point = finish
+    while point != start
+      total += cost(point) ?? 0
+      point = came_from[point] ?? start
+      points << point
+    end
+    Route.new(points: reverse(points), cost: total, visited:)
+  end
+end
+
+def lines(text : String) : Array(Array(String))
+  result : Array(Array(String)) = [[]]
+  for char in chars(text.strip)
+    if char == "\n"
+      result << []
+    else
+      result.last! << char
+    end
+  end
+  result
+end
+
+def show(name : String, grid : Grid, route : Route)
+  puts "#{name}: steps #{route.points.size - 1}, cost #{route.cost}, visited #{route.visited}"
+  puts grid.draw(route)
+end
+
+SWAMP = """
+  S.9.....
+  .#9####.
+  ..9....F
+  .#####..
+  ........
+  """
+
+grid = try Grid.parse(SWAMP)
+show("Shortest", grid, try grid.shortest)
+show("Dijkstra", grid, try grid.cheapest)
+finish = grid.finish
+show("A*", grid, try grid.cheapest(->(point) { point.distance(finish) }))
+puts "Way: #{join((try grid.shortest).points[..3].map(&:to_s), " -> ")} ..."
+
+island = try Grid.parse("S.#.\n..#.\n###F")
+begin
+  try island.shortest
+rescue e : NoPath
+  puts e.message
+end
+puts (island.cheapest rescue "no way at all")
+
+for bad in ["S..\n..F.", "S.\n.x"]
+  begin
+    try Grid.parse(bad)
+  rescue e : BadMap
+    puts "bad map, #{e.message}"
+  end
+end

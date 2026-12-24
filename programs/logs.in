@@ -1,0 +1,16 @@
+# web server, 24 December
+08:59:58 GET /users 200 40ms user=anya
+09:00:01 GET /users/5 200 35ms user=anya
+09:00:04 GET /users/17?full=1 200 65ms user=boris ip=10.0.0.1
+09:01:10 POST /users 201 120ms user=vera
+09:02:00 GET /users/5/orders 500 900ms user=anya
+
+09:02:30 GET /users/5/orders 200 301ms ip=10.0.0.7
+9h GET /users 200 10ms
+10:00:00 PATCH /users/5 200 10ms
+10:00:01 GET /users two 10ms
+10:00:02 GET /users 200 10s
+10:00:03 GET
+10:15:00 DELETE /users/17 204 80ms user=vera
+10:15:01 GET /users/17 404 5ms user=vera
+10:20:00 GET /users 503 300ms

@@ -1,0 +1,27 @@
++ 11
+  `a` 5
+  + 6
+    + 2
+      `c` 1
+      `d` 1
+    + 4
+      `b` 2
+      `r` 2
+`a`     0
+`c`   100
+`d`   101
+`b`   110
+`r`   111
+01101110100010101101110
+[110, 138, 220]
+abracadabra
+"aaaaaaa"
+  56 bits -> 7, bytes: 1, restored
+"abcdefgh"
+  64 bits -> 24, bytes: 3, restored
+"she sells sea shells by the sea shore"
+  296 bits -> 114, bytes: 15, restored
+"to be, or not to be, that is the question"
+  328 bits -> 142, bytes: 18, restored
+error: wrong bit `x` at bit 3
+error: the end in the middle of a code at bit 1

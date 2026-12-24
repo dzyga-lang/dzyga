@@ -1,0 +1,323 @@
+# Regular expressions: text -> tree -> search with backtracking.
+# Supports . [a-z] [^x] * + ? | ( ) ^ $ \d \w \s
+
+enum Pattern
+  char(value : String)
+  any
+  one_of(ranges : Array((String, String)), inverted : Bool)
+  sequence(items : Array(Pattern))
+  choice(options : Array(Pattern))
+  many(item : Pattern, least : Int, most : Int?)
+  group(number : Int, inside : Pattern)
+  line_start
+  line_end
+end
+
+error PatternError
+  position : Int
+  problem : String
+  message : String = "#{problem} at #{position}"
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+class PatternParser
+  private source : Array(String)
+  private position : Int = 0
+  groups : Int = 0
+
+  def parse : Pattern raises PatternError
+    result = try choice
+    try fail("extra )") if position < source.size
+    result
+  end
+
+  private
+
+  def choice : Pattern raises PatternError
+    options = [try sequence]
+    while accept("|")
+      options << (try sequence)
+    end
+    options.size == 1 ? options[0] : Pattern.choice(options)
+  end
+
+  def sequence : Pattern raises PatternError
+    items : Array(Pattern) = []
+    while peek != nil && peek != "|" && peek != ")"
+      items << (try repeated)
+    end
+    items.size == 1 ? items[0] : Pattern.sequence(items)
+  end
+
+  def repeated : Pattern raises PatternError
+    item = try single
+    case peek
+      in "*"
+        position += 1
+        Pattern.many(item, 0, nil)
+      in "+"
+        position += 1
+        Pattern.many(item, 1, nil)
+      in "?"
+        position += 1
+        Pattern.many(item, 0, 1)
+      in _ then item
+    end
+  end
+
+  def single : Pattern raises PatternError
+    char = try take
+    case char
+      in "."  then Pattern.any
+      in "^"  then Pattern.line_start
+      in "$"  then Pattern.line_end
+      in "["  then try set
+      in "\\" then escaped(try take)
+      in "("
+        groups += 1
+        number = groups
+        inside = try choice
+        try fail("a ) is missing") if !accept(")")
+        Pattern.group(number, inside)
+      in "*" | "+" | "?" then try fail("nothing to repeat")
+      in _ then Pattern.char(char)
+    end
+  end
+
+  def escaped(char : String) : Pattern
+    case char
+      in "d" then Pattern.one_of([("0", "9")], false)
+      in "w" then Pattern.one_of([("a", "z"), ("A", "Z"), ("0", "9"), ("_", "_")], false)
+      in "s" then Pattern.one_of([(" ", " "), ("\t", "\t"), ("\n", "\n")], false)
+      in _   then Pattern.char(char)
+    end
+  end
+
+  def set : Pattern raises PatternError
+    inverted = accept("^")
+    ranges : Array((String, String)) = []
+    while !accept("]")
+      from = try take
+      to = from
+      if peek == "-" && position + 1 < source.size && source[position + 1] != "]"
+        position += 1
+        to = try take
+        try fail("the range #{from}-#{to} is upside down") if from > to
+      end
+      ranges << (from, to)
+    end
+    Pattern.one_of(ranges, inverted)
+  end
+
+  def peek : String?
+    position < source.size ? source[position] : nil
+  end
+
+  def take : String raises PatternError
+    char = peek ?? (try fail("unexpected end"))
+    position += 1
+    char
+  end
+
+  def accept(char : String) : Bool
+    return false if peek != char
+    position += 1
+    true
+  end
+
+  def fail(problem : String) raises PatternError
+    raise PatternError.new(position:, problem:)
+  end
+end
+
+struct Match
+  start : Int
+  finish : Int
+  groups : Hash(Int, (Int, Int))
+  text : Array(String)
+
+  def [](number : Int) : String?
+    return join(text[start...finish], "") if number == 0
+    group = groups[number]
+    return nil if group == nil
+    from, to = group
+    join(text[from...to], "")
+  end
+
+  def to_s : String
+    "\"#{self[0]}\" at #{start}"
+  end
+end
+
+class Regex
+  source : String
+  private pattern : Pattern
+  private text : Array(String) = []
+  private groups : Hash(Int, (Int, Int)) = {}
+
+  def self.compile(source : String) : Regex raises PatternError
+    new(source:, pattern: try PatternParser.new(source: chars(source)).parse)
+  end
+
+  def search(text : String, from : Int = 0) : Match?
+    self.text = chars(text)
+    for start in from..self.text.size
+      groups = {}
+      finish = match(pattern, start, ->(position) { position })
+      return Match.new(start:, finish:, groups:, text: self.text) if finish != nil
+    end
+    nil
+  end
+
+  def match?(text : String) : Bool
+    search(text) != nil
+  end
+
+  def scan(text : String) : Array(Match)
+    found : Array(Match) = []
+    from = 0
+    while from <= text.size
+      match = search(text, from:)
+      break if match == nil
+      found << match
+      from = match.finish > match.start ? match.finish : match.finish + 1
+    end
+    found
+  end
+
+  def replace(text : String, &change : Match -> String) : String
+    letters = chars(text)
+    parts : Array(String) = []
+    position = 0
+    for match in scan(text)
+      parts << join(letters[position...match.start], "")
+      parts << (try change.call(match))
+      position = match.finish
+    end
+    parts << join(letters[position..], "")
+    join(parts, "")
+  end
+
+  # `rest` matches everything after this pattern. It returns the end of the whole match.
+  private def match(pattern : Pattern, at : Int, rest : Int -> Int?) : Int?
+    case pattern
+      in :char(value) if at < text.size && text[at] == value then rest.call(at + 1)
+      in :any if at < text.size && text[at] != "\n"          then rest.call(at + 1)
+      in :one_of(ranges, inverted) if at < text.size
+        char = text[at]
+        inside = !ranges.select { |(from, to)| from <= char && char <= to }.empty?
+        inside != inverted ? rest.call(at + 1) : nil
+      in :sequence(items) then match_all(items, 0, at, rest)
+      in :choice(options)
+        for option in options
+          finish = match(option, at, rest)
+          return finish if finish != nil
+        end
+        nil
+      in :many(item, least, most) then match_many(item, least, most, at, rest)
+      in :group(number, inside)
+        old = groups[number]
+        finish = match(inside, at, ->(position) do
+          before = groups[number]
+          groups[number] = (at, position)
+          result = rest.call(position)
+          restore(number, before) if result == nil
+          result
+        end)
+        restore(number, old) if finish == nil
+        finish
+      in :line_start if at == 0         then rest.call(at)
+      in :line_end if at == text.size   then rest.call(at)
+      in _                              then nil
+    end
+  end
+
+  private def match_all(items : Array(Pattern), index : Int, at : Int, rest : Int -> Int?) : Int?
+    return rest.call(at) if index == items.size
+    match(items[index], at, ->(next_at) { match_all(items, index + 1, next_at, rest) })
+  end
+
+  # Takes as many as possible, then fewer.
+  private def match_many(item : Pattern, least : Int, most : Int?, at : Int, rest : Int -> Int?) : Int?
+    if most == nil || most > 0
+      left = most == nil ? nil : most - 1
+      finish = match(item, at, ->(next_at) do
+        # An empty match would repeat forever.
+        return nil if next_at == at
+        match_many(item, least > 0 ? least - 1 : 0, left, next_at, rest)
+      end)
+      return finish if finish != nil
+    end
+    least == 0 ? rest.call(at) : nil
+  end
+
+  private def restore(number : Int, old : (Int, Int)?)
+    if old == nil then groups.delete(number) else groups[number] = old end
+  end
+end
+
+def check(source : String, *texts : String)
+  regex = try Regex.compile(source)
+  results = texts.map { |text| "\"#{text}\" #{regex.match?(text) ? "yes" : "no"}" }
+  puts "/#{source}/ #{join(results, ", ")}"
+rescue e : PatternError
+  puts "/#{source}/ error: #{e.message}"
+end
+
+check("abc", "xxabcxx", "ab")
+check("^a.c$", "abc", "abcd", "a\nc")
+check("^ab*c+$", "ac", "abbbcc", "ab")
+check("^colou?r$", "color", "colour", "colouur")
+check("^(cat|dog|)s?$", "cats", "dog", "s", "bird")
+check("^[a-c_][^0-9]*$", "b-x", "_1", "d")
+check("^(ab|a)(bc|c)$", "abc", "abbc", "ac", "ab")
+check("^(a*)*b$", "aaaaaaaaaaaa", "aab")
+check("\\d+\\.\\d", "v 12.5", "12-5")
+check("(a", "a")
+check("a)", "a")
+check("*a", "a")
+check("[z-a]", "a")
+check("[ab", "a")
+
+date = try Regex.compile("(\\d+)-(\\d+)(-(\\d+))?")
+text = "from 2026-12-24 to 2027-01, not 5-"
+date.scan(text).each do |match|
+  puts "#{match}: #{match[1]}, #{match[2]}, #{match[4] ?? "no day"}"
+end
+puts date.replace(text) { |match| "#{match[2]}/#{match[1]}" }
+
+word = try Regex.compile("\\w+")
+puts word.scan("Hello, big  world_1!").map { |match| match[0] }
+puts (try Regex.compile("x*")).scan("axxb").map(&:to_s)

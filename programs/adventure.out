@@ -1,0 +1,67 @@
+== Hall ==
+Dust and old portraits.
+There is a statue here.
+Exits: east, north.
+> take the statue
+The statue is too heavy.
+> north
+The door is locked.
+> dance
+I do not understand "dance".
+> use key
+You do not have the key.
+> east
+== Kitchen ==
+Something is boiling.
+There is a lamp here.
+Cook looks at you.
+Exits: west, south.
+> talk
+Cook: Do not go down without a light.
+> talk
+Cook: The key? It is in the cellar.
+> talk
+Cook: I am busy.
+> talk
+Cook: I am busy.
+> take lamp
+You take the lamp: a little oil inside.
+> use lamp
+The lamp is burning.
+> i
+You have: lamp.
+> go south
+== Cellar ==
+Barrels along the walls.
+There is a key here.
+Exits: north.
+> take key
+You take the key: it is rusty.
+> north
+== Kitchen ==
+Something is boiling.
+Cook looks at you.
+Exits: west, south.
+> drop lamp
+You put down the lamp.
+> look
+== Kitchen ==
+Something is boiling.
+There is a lamp here.
+Cook looks at you.
+Exits: west, south.
+> west
+== Hall ==
+Dust and old portraits.
+There is a statue here.
+Exits: east, north.
+> use key
+The key turns with a click.
+> talk
+There is nobody here.
+> go up
+I do not understand "go up".
+> 
+Say something.
+> north
+You are free! Moves: 5.

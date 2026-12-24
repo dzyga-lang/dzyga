@@ -1,0 +1,36 @@
+module Library
+  enum Genre
+    novel
+    science
+    children(age : Int)
+  end
+
+  class Book
+    code : String
+    title : String
+    author : String
+    genre : Genre = :novel
+    copies : Int = 1
+
+    def for_age?(age : Int) : Bool
+      case genre
+        in :children(_)  then true
+        in :novel        then age >= 12
+        in :science      then age >= 14
+      end
+    end
+
+    # Two books are the same if the codes are the same.
+    def ==(other : Book) : Bool
+      code == other.code
+    end
+
+    def hash : Int
+      code.hash
+    end
+
+    def to_s : String
+      "\"#{title}\", #{author}"
+    end
+  end
+end

@@ -1,0 +1,19 @@
+tests/catalog.dzg
+  Library::Catalog
+    ✓ lends a book
+    ✓ takes the book back
+    ✓ counts every late day
+    when something is wrong
+      ✓ does not know the book
+      ✓ says when the book will be back
+      ✓ keeps the limit
+      ✓ checks the age
+tests/reader.dzg
+  Library::Reader
+    ✓ pays only what it owes
+    ✓ shows the fine
+  Library::Teacher
+    ✓ has more books and more time
+    ✓ never owes anything
+
+Tests: 11, all passed

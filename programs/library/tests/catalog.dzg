@@ -1,0 +1,60 @@
+describe Library::Catalog do
+  let catalog = Library::Catalog.new
+  let reader = Library::Reader.new(name: "Anya", age: 30)
+
+  before do
+    for n in 1..3
+      catalog.add(Library::Book.new(code: "B#{n}", title: "Book #{n}", author: "A"))
+    end
+  end
+
+  it "lends a book" do
+    loan = try catalog.lend("B1", reader)
+    assert loan.due == 15
+    assert catalog.available(loan.book) == 0
+    assert catalog.taken_by(reader) == [loan.book]
+  end
+
+  it "takes the book back" do
+    try catalog.lend("B1", reader)
+    assert catalog.give_back!("B1", reader) == 0
+    assert try catalog.give_back("B1", reader) == nil
+    assert catalog.taken_by(reader).empty?
+  end
+
+  it "counts every late day" do
+    try catalog.lend("B1", reader)
+    catalog.wait(16)
+    assert catalog.late.size == 1
+    assert catalog.give_back!("B1", reader) == 2 * Library::FINE_PER_DAY
+    assert reader.fine == 10
+  end
+
+  context "when something is wrong" do
+    let other = Library::Reader.new(name: "Boris", age: 10)
+
+    it "does not know the book" do
+      e = assert_raises(Library::UnknownBook) { try catalog.lend("Z", reader) }
+      assert e.code == "Z"
+    end
+
+    it "says when the book will be back" do
+      catalog.lend!("B1", Library::Reader.new(name: "Vera", age: 50))
+      e = assert_raises(Library::NoCopies) { try catalog.lend("B1", reader) }
+      assert e.back_on == 15
+    end
+
+    it "keeps the limit" do
+      catalog.lend!("B1", reader)
+      catalog.lend!("B2", reader)
+      e = assert_raises(Library::Refused) { try catalog.lend("B3", reader) }
+      assert e.reason == Library::Reason.limit(2)
+    end
+
+    it "checks the age" do
+      e = assert_raises(Library::Refused) { try catalog.lend("B1", other) }
+      assert e.reason == :age
+      assert e.message == "Boris is refused: too young for this book"
+    end
+  end
+end

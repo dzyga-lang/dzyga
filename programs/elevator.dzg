@@ -1,0 +1,279 @@
+# A simulation of elevators in a building. Every second is one step.
+
+enum Direction
+  up
+  down
+end
+
+enum State
+  idle
+  moving(direction : Direction)
+  open(seconds : Int)
+end
+
+struct Passenger
+  name : String
+  from : Int
+  to : Int
+  appears : Int
+
+  def direction : Direction
+    to > from ? :up : :down
+  end
+end
+
+struct Trip
+  passenger : Passenger
+  entered : Int
+  left : Int
+
+  def waited : Int
+    entered - passenger.appears
+  end
+
+  def total : Int
+    left - passenger.appears
+  end
+end
+
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+# workaround: no String#ljust
+def ljust(text : String, width : Int) : String
+  "#{text}#{repeat(" ", width - text.size)}"
+end
+# workaround: no String#rjust
+def rjust(text : String, width : Int) : String
+  "#{repeat(" ", width - text.size)}#{text}"
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+class Elevator
+  name : String
+  floor : Int = 1
+  capacity : Int = 2
+  state : State = :idle
+  private riding : Array((Passenger, Int)) = []
+  private heading : Direction? = nil
+  stops : Set(Int) = Set[]
+  distance : Int = 0
+
+  DOORS = 2
+
+  def load : Int
+    riding.size
+  end
+
+  def full? : Bool
+    load >= capacity
+  end
+
+  def call(floor : Int)
+    stops << floor
+  end
+
+  # Goes on in the same direction while there are stops there.
+  def step
+    case state
+      in :open(1) then state = :idle
+      in :open(seconds)
+        state = State.open(seconds - 1)
+        return
+      in _ then nil
+    end
+    direction = choose
+    heading = direction
+    if direction == nil
+      state = :idle
+    else
+      state = State.moving(direction)
+      floor += direction == :up ? 1 : -1
+      distance += 1
+    end
+  end
+
+  def arrived? : Bool
+    stops.include?(floor)
+  end
+
+  def open
+    stops.delete(floor)
+    state = State.open(DOORS)
+  end
+
+  def enter(passenger : Passenger, time : Int)
+    riding << (passenger, time)
+    stops << passenger.to
+  end
+
+  # Those who leave here.
+  def leave(time : Int) : Array(Trip)
+    here = riding.select { |(passenger, _)| passenger.to == floor }
+    riding = riding.select { |(passenger, _)| passenger.to != floor }
+    here.map { |(passenger, entered)| Trip.new(passenger:, entered:, left: time) }
+  end
+
+  # How far the call is, taking into account where the elevator is going.
+  def price(passenger : Passenger) : Int
+    away = (floor - passenger.from).abs
+    case state
+      in :idle      then away
+      in :open(_)   then away + 1
+      in :moving(d) if d == passenger.direction && on_the_way?(passenger.from, d) then away
+      in _          then away + 20
+    end
+  end
+
+  private
+
+  def on_the_way?(target : Int, direction : Direction) : Bool
+    direction == :up ? target >= floor : target <= floor
+  end
+
+  def choose : Direction?
+    above = false
+    below = false
+    for stop in stops
+      above = true if stop > floor
+      below = true if stop < floor
+    end
+    case heading
+      in :up if above   then :up
+      in :down if below then :down
+      in _ if above     then :up
+      in _ if below     then :down
+      in _              then nil
+    end
+  end
+end
+
+class Building
+  floors : Int
+  elevators : Array(Elevator)
+  passengers : Array(Passenger)
+  private waiting : Array(Passenger) = []
+  private time : Int = 0
+  trips : Array(Trip) = []
+  verbose : Bool = false
+
+  def run : Int
+    while trips.size < passengers.size
+      panic "somebody waits too long" if time > 500
+      appear
+      elevators.each { |elevator| serve(elevator) }
+      draw if verbose
+      elevators.each(&:step)
+      time += 1
+    end
+    time
+  end
+
+  private
+
+  def appear
+    for passenger in passengers.select { |p| p.appears == time }
+      waiting << passenger
+    end
+    # Those who did not fit press the button again when the elevator has gone.
+    for passenger in waiting
+      send_nearest(passenger) if !expected?(passenger.from)
+    end
+  end
+
+  def expected?(floor : Int) : Bool
+    !elevators.select { |e| e.floor == floor && e.full? || e.stops.include?(floor) }.empty?
+  end
+
+  def send_nearest(passenger : Passenger)
+    # workaround: no Enumerable#min_by
+    best = elevators[0]
+    for elevator in elevators
+      best = elevator if elevator.price(passenger) < best.price(passenger)
+    end
+    best.call(passenger.from)
+  end
+
+  def serve(elevator : Elevator)
+    return if !elevator.arrived?
+    elevator.open
+    left = elevator.leave(time)
+    left.each { |trip| trips << trip }
+    remaining : Array(Passenger) = []
+    for passenger in waiting
+      if passenger.from == elevator.floor && !elevator.full?
+        elevator.enter(passenger, time)
+      else
+        remaining << passenger
+      end
+    end
+    waiting = remaining
+  end
+
+  def draw
+    cells = (1..floors).map do |floor|
+      here = elevators.select { |elevator| elevator.floor == floor }.map { |e| cell(e) }
+      ljust(join(here, ""), 4)
+    end
+    puts "#{rjust("#{time}", 3)} |#{join(cells, "|")}|"
+  end
+
+  def cell(elevator : Elevator) : String
+    mark = case elevator.state
+      in :idle          then "."
+      in :moving(:up)   then ">"
+      in :moving(:down) then "<"
+      in :open(_)       then "="
+    end
+    "#{elevator.name}#{mark}"
+  end
+end
+
+def report(title : String, building : Building)
+  time = building.run
+  puts "#{title}: #{time} seconds"
+  for trip in building.trips
+    name = ljust(trip.passenger.name, 6)
+    puts "  #{name} waited #{rjust("#{trip.waited}", 2)}, on the way #{rjust("#{trip.total}", 2)}"
+  end
+  waits = building.trips.map(&:waited)
+  puts "  average wait #{tenths(waits.sum * 10 / waits.size)}"
+  puts "  floors passed: #{join(building.elevators.map { |e| "#{e.name} #{e.distance}" }, ", ")}"
+end
+
+# workaround: no way to format a Float. 35 -> "3.5"
+def tenths(value : Int) : String
+  "#{value / 10}.#{value % 10}"
+end
+
+def people : Array(Passenger)
+  [
+    Passenger.new(name: "Anya", from: 1, to: 5, appears: 0),
+    Passenger.new(name: "Boris", from: 3, to: 1, appears: 1),
+    Passenger.new(name: "Vera", from: 2, to: 4, appears: 2),
+    Passenger.new(name: "Gleb", from: 5, to: 1, appears: 12),
+    Passenger.new(name: "Dina", from: 5, to: 2, appears: 12),
+    Passenger.new(name: "Egor", from: 5, to: 3, appears: 12),
+  ]
+end
+
+one = Building.new(floors: 5, elevators: [Elevator.new(name: "A")], passengers: people[..0], verbose: true)
+report("One passenger", one)
+
+report("One elevator", Building.new(floors: 5, elevators: [Elevator.new(name: "A")], passengers: people))
+
+pair = [Elevator.new(name: "A"), Elevator.new(name: "B", floor: 5)]
+report("Two elevators", Building.new(floors: 5, elevators: pair, passengers: people, verbose: true))
+
+big = [Elevator.new(name: "A", capacity: 10)]
+report("A big elevator", Building.new(floors: 5, elevators: big, passengers: people))

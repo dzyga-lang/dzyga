@@ -1,0 +1,32 @@
+- Dzyga & friends
+  - Lists
+  - Code
+<h1>Dzyga &amp; <b>friends</b></h1>
+<p>A language with <i>elegant syntax</i> and <code>x &lt; y</code> checks. Read <a href="https://example.com/?a=1&amp;b=2">the <i>docs</i></a>.</p>
+<h2>Lists</h2>
+<ul>
+  <li>one</li>
+  <li><b>two</b> and <b><i>three</i></b></li>
+  <li>2 * 3 * 4</li>
+</ul>
+<ol>
+  <li>first</li>
+  <li>second</li>
+</ol>
+<p>4. not a third</p>
+<blockquote>
+<p>A quote</p>
+<ul>
+  <li>with a list</li>
+</ul>
+<h3>And a header</h3>
+</blockquote>
+<hr>
+<h2>Code</h2>
+<pre class="ruby">def add(a : Int)
+  a + 1 if a &gt; 0
+
+end</pre>
+<p>Not closed: **bold, `code and [link](here</p>
+Blocks: 11
+[plain(text: "a "), bold(items: [plain(text: "b "), italic(items: [plain(text: "c")]), plain(text: " d")])]

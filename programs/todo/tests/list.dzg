@@ -1,0 +1,42 @@
+describe TodoList do
+  let list = TodoList.new(today: Date.new(year: 2026, month: 12, day: 24))
+
+  it "understands the marks" do
+    task = try list.add("wash the car @tomorrow !high #home #car *2")
+    assert task.title == "wash the car"
+    assert task.due == Date.new(year: 2026, month: 12, day: 25)
+    assert task.priority == :high
+    assert task.repeat == Repeat.every(2)
+    assert task.tags == Set["car", "home"]
+  end
+
+  it "refuses strange marks" do
+    assert_raises(BadCommand) { try list.add("a !soon") }
+    assert_raises(BadCommand) { try list.add("a *0 @today") }
+    assert_raises(BadCommand) { try list.add("@today") }
+    assert_raises(BadDate) { try list.add("a @someday") }
+    assert list.open.empty?
+  end
+
+  it "shows the important first" do
+    for text in ["a !low", "b", "c @+5", "d @+1", "e !high", "f @2026-12-01"]
+      try list.add(text)
+    end
+    assert list.open.map(&:title) == ["f", "e", "d", "c", "b", "a"]
+  end
+
+  it "repeats a task" do
+    try list.add("gym @today *weekly")
+    copy = list.finish!("1")
+    assert copy.id == 2
+    assert copy.due == Date.new(year: 2026, month: 12, day: 31)
+    assert list.open.size == 1
+    assert list.done.size == 1
+  end
+
+  it "does not skip numbers" do
+    try list.add("a")
+    assert try list.finish("1") == nil
+    assert (try list.add("b")).id == 2
+  end
+end

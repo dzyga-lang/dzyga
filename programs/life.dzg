@@ -1,0 +1,240 @@
+# Conway's Game of Life. The field has no edges: only live cells are kept.
+
+struct Cell
+  x : Int
+  y : Int
+
+  def neighbours : Array(Cell)
+    result : Array(Cell) = []
+    for dx in -1..1
+      for dy in -1..1
+        result << Cell.new(x: x + dx, y: y + dy) if dx != 0 || dy != 0
+      end
+    end
+    result
+  end
+end
+
+struct Box
+  left : Int
+  right : Int
+  top : Int
+  bottom : Int
+
+  def to_s : String
+    "#{right - left + 1}x#{bottom - top + 1} at (#{left}, #{top})"
+  end
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+class World
+  name : String
+  private cells : Set(Cell) = Set[]
+  generation : Int = 0
+
+  # A picture: # is a live cell.
+  def self.parse(name : String, picture : Array(String)) : World
+    world = World.new(name:)
+    y = 0
+    # workaround: no Array#each_with_index
+    for row in picture
+      x = 0
+      for char in chars(row)
+        world.add(Cell.new(x:, y:)) if char == "\#"
+        x += 1
+      end
+      y += 1
+    end
+    world
+  end
+
+  def add(cell : Cell)
+    cells << cell
+  end
+
+  def alive?(cell : Cell) : Bool
+    cells.include?(cell)
+  end
+
+  def size : Int
+    cells.size
+  end
+
+  def step
+    counts : Hash(Cell, Int) = {}
+    for cell in cells
+      for near in cell.neighbours
+        counts[near] = (counts[near] ?? 0) + 1
+      end
+    end
+
+    born_or_survived : Set(Cell) = Set[]
+    for cell, count in counts
+      lives = case count
+        in 3 then true
+        in 2 then alive?(cell)
+        in _ then false
+      end
+      born_or_survived << cell if lives
+    end
+    cells = born_or_survived
+    generation += 1
+  end
+
+  def run(steps : Int)
+    for _ in 1..steps
+      step
+    end
+  end
+
+  def box : Box?
+    # workaround: no Set#first, and no Set#map to find the edges
+    result : Box? = nil
+    for cell in cells
+      result ??= Box.new(left: cell.x, right: cell.x, top: cell.y, bottom: cell.y)
+      box = result
+      next if box == nil
+      result = Box.new(
+        left: min(box.left, cell.x),
+        right: max(box.right, cell.x),
+        top: min(box.top, cell.y),
+        bottom: max(box.bottom, cell.y),
+      )
+    end
+    result
+  end
+
+  def same_cells?(other : World) : Bool
+    cells == other.cells
+  end
+
+  def copy : World
+    result = World.new(name:, generation:)
+    cells.each { |cell| result.add(cell) }
+    result
+  end
+
+  def to_s : String
+    "#{name}, generation #{generation}: #{size} cells, #{box ?? "nothing left"}"
+  end
+end
+
+# workaround: no Array#min and Array#max
+def min(a : Int, b : Int) : Int
+  a < b ? a : b
+end
+
+def max(a : Int, b : Int) : Int
+  a > b ? a : b
+end
+
+def draw(world : World, x : Range, y : Range)
+  for row in y
+    line = ""
+    for column in x
+      line = "#{line}#{world.alive?(Cell.new(x: column, y: row)) ? "\#" : "."}"
+    end
+    puts line
+  end
+end
+
+enum Fate
+  died(generation : Int)
+  still(generation : Int)
+  repeats(period : Int, since : Int)
+  unknown
+end
+
+# Runs the world and looks for the moment when it repeats itself.
+def fate(start : World, limit : Int) : Fate
+  world = start.copy
+  history : Array(World) = [world.copy]
+  while world.generation < limit
+    world.step
+    return Fate.died(world.generation) if world.size == 0
+    for old in history
+      next if !old.same_cells?(world)
+      period = world.generation - old.generation
+      return period == 1 ? Fate.still(old.generation) : Fate.repeats(period, old.generation)
+    end
+    history << world.copy
+  end
+  :unknown
+end
+
+def describe(fate : Fate) : String
+  in :died(generation)         then "dies in generation #{generation}"
+  in :still(generation)        then "does not change from generation #{generation}"
+  in :repeats(period, 0)       then "repeats every #{period} generations"
+  in :repeats(period, since)   then "repeats every #{period} generations from generation #{since}"
+  in :unknown                  then "is not clear yet"
+end
+
+glider = World.parse("Glider", [
+  ".#.",
+  "..#",
+  "###",
+])
+
+puts glider
+for step in 0..4
+  puts repeat("=", 6)
+  draw(glider, 0..5, 0..4)
+  glider.step if step < 4
+end
+puts glider
+glider.run(96)
+puts glider
+
+patterns = [
+  World.parse("Blinker", ["###"]),
+  World.parse("Block", ["##", "##"]),
+  World.parse("Beehive", [".##.", "#..#", ".##."]),
+  World.parse("Toad", [".###", "###."]),
+  World.parse("Pair", ["##"]),
+  World.parse("Row of four", ["####"]),
+  World.parse("Row of five", ["#####"]),
+  World.parse("Diehard", ["......#.", "##......", ".#...###"]),
+  World.parse("Glider", [".#.", "..#", "###"]),
+]
+puts repeat("=", 6)
+for world in patterns
+  puts "#{world.name} #{describe(fate(world, 135))}"
+end
+
+pentomino = World.parse("R-pentomino", [".##", "##.", ".#."])
+pentomino.run(100)
+puts pentomino

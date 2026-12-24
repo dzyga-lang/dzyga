@@ -1,0 +1,285 @@
+# Sales from CSV: parsing with quotes, checks, grouping and tables.
+
+enum Region
+  north
+  south
+  east
+end
+
+error CsvError
+  row : Int
+  problem : String
+  message : String = "row #{row}: #{problem}"
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+# workaround: no String#ljust
+def ljust(text : String, width : Int) : String
+  "#{text}#{repeat(" ", width - text.size)}"
+end
+# workaround: no String#rjust
+def rjust(text : String, width : Int) : String
+  "#{repeat(" ", width - text.size)}#{text}"
+end
+# workaround: no Array#sort_by, and Array#sort does not use <=> of the elements
+def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
+  sorted : Array(T) = [*items]
+  for i in 1...sorted.size
+    item = sorted[i]
+    place = i
+    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+      sorted[place] = sorted[place - 1]
+      place -= 1
+    end
+    sorted[place] = item
+  end
+  sorted
+end
+module Csv
+  enum State
+    start
+    plain
+    quoted
+    after_quote
+  end
+
+  # Quotes can hold commas and line breaks, a double quote inside is written twice.
+  def parse(text : String) : Array(Array(String)) raises CsvError
+    rows : Array(Array(String)) = []
+    row : Array(String) = []
+    field = ""
+    state : State = :start
+    for char in chars(text)
+      case state
+        in :start | :plain
+          if char == "\"" && state == :start
+            state = :quoted
+          elsif char == "," || char == "\n"
+            row << field
+            field = ""
+            state = :start
+            if char == "\n"
+              rows << row
+              row = []
+            end
+          else
+            raise CsvError.new(row: rows.size + 1, problem: "a quote in the middle") if char == "\""
+            field = "#{field}#{char}"
+            state = :plain
+          end
+        in :quoted
+          if char == "\"" then state = :after_quote else field = "#{field}#{char}" end
+        in :after_quote
+          case char
+            in "\""
+              field = "#{field}\""
+              state = :quoted
+            in "," | "\n"
+              row << field
+              field = ""
+              state = :start
+              if char == "\n"
+                rows << row
+                row = []
+              end
+            in _ then raise CsvError.new(row: rows.size + 1, problem: "`#{char}` after a quote")
+          end
+      end
+    end
+    raise CsvError.new(row: rows.size + 1, problem: "a quote is not closed") if state == :quoted
+    if field != "" || !row.empty?
+      row << field
+      rows << row
+    end
+    rows
+  end
+
+  def line(fields : Array(String)) : String
+    join(fields.map { |field| escape(field) }, ",")
+  end
+
+  def escape(field : String) : String
+    special = chars(field).select { |char| ["\"", ",", "\n"].include?(char) }
+    return field if special.empty?
+    doubled = chars(field).map { |char| char == "\"" ? "\"\"" : char }
+    "\"#{join(doubled, "")}\""
+  end
+end
+
+struct Sale
+  product : String
+  region : Region
+  count : Int
+  price : Float
+
+  def total : Float
+    count * price
+  end
+end
+
+def region(text : String) : Region?
+  case text.strip.downcase
+    in "north" then :north
+    in "south" then :south
+    in "east"  then :east
+    in _       then nil
+  end
+end
+
+struct Table
+  header : Array(String)
+  rows : Array(Array(String))
+
+  # The cell by the name of the column.
+  def read(row : Int, column : String) : String raises CsvError
+    for i in 0...header.size
+      next if header[i] != column
+      cells = rows[row]
+      return cells[i] if i < cells.size
+      raise CsvError.new(row: row + 2, problem: "no value for #{column}")
+    end
+    raise CsvError.new(row: 1, problem: "no column #{column}")
+  end
+end
+
+def load(text : String) : (Array(Sale), Array(String)) raises CsvError
+  header, *rows = try Csv.parse(text)
+  table = Table.new(header:, rows:)
+  sales : Array(Sale) = []
+  problems : Array(String) = []
+  (0...rows.size).each do |i|
+    sales << (try sale(table, i))
+  rescue e : CsvError
+    problems << e.message
+  end
+  (sales, problems)
+end
+
+def sale(table : Table, row : Int) : Sale raises CsvError
+  name = try table.read(row, "region")
+  price = try table.read(row, "price")
+  Sale.new(
+    product: (try table.read(row, "product")).strip,
+    region: region(name) ?? raise CsvError.new(row: row + 2, problem: "unknown region #{name}"),
+    count: (try table.read(row, "count")).to_i ?? raise CsvError.new(row: row + 2, problem: "wrong count"),
+    price: price.to_f ?? raise CsvError.new(row: row + 2, problem: "wrong price #{price}"),
+  )
+end
+
+# workaround: no way to format a Float. 1234.5 -> "1234.50"
+def money(value : Float) : String
+  cents = (value * 100).round
+  rest = cents % 100
+  "#{cents / 100}.#{rest < 10 ? "0" : ""}#{rest}"
+end
+
+# workaround: no Enumerable#group_by
+def totals(sales : Array(Sale), &key : Sale -> String) : Hash(String, Float)
+  result : Hash(String, Float) = {}
+  for sale in sales
+    name = try key.call(sale)
+    result[name] = (result[name] ?? 0.0) + sale.total
+  end
+  result
+end
+
+def chart(title : String, values : Hash(String, Float))
+  puts title
+  total = 0.0
+  values.values.each { |value| total += value }
+  sorted = sort_by(values.keys) { |name| -((values[name] ?? 0.0) * 100).round }
+  for name in sorted
+    value = values[name] ?? 0.0
+    bar = repeat("\#", (value * 20 / total).round)
+    puts "  #{ljust(name, 14)}#{rjust(money(value), 9)}  #{bar}"
+  end
+end
+
+DATA = """
+  product,region,count,price
+  Tea,north,10,2.5
+  "Honey, dark",south,3,12.25
+  Tea,South,4,2.5
+  "The ""Best"" jam",east,2,7.1
+  "Honey, dark",north,1,12.25
+  Salt,west,5,1
+  Tea,north,many,2.5
+  Salt,east
+  Salt,east,20,0.35
+  """
+
+sales, problems = try load(DATA)
+puts "Sales: #{sales.size}"
+problems.each { |problem| puts "  skipped #{problem}" }
+
+all = 0.0
+sales.each { |sale| all += sale.total }
+puts "Total: #{money(all)}"
+chart("Products", totals(sales, &:product))
+chart("Regions", totals(sales) { |sale| sale.region.to_s })
+
+# product x region
+regions : Array(Region) = [:north, :south, :east]
+puts "#{ljust("", 16)}#{join(regions.map { |region| rjust(region.to_s, 6) }, "")}"
+products = Set[*sales.map(&:product)]
+for product in products
+  cells = regions.map do |region|
+    found = sales.select { |sale| sale.product == product && sale.region == region }
+    rjust("#{found.map(&:count).sum}", 6)
+  end
+  puts "#{ljust(product, 16)}#{join(cells, "")}"
+end
+
+lines = sales.map { |sale| Csv.line([sale.product, "#{sale.count}"]) }
+puts join(lines, "\n")
+again = try Csv.parse(join(lines, "\n"))
+puts again.map { |row| row[0] } == sales.map(&:product)
+
+for bad in ["a,\"b", "a\n\"b\"c", "a\nb\nc\"d", "", "x,y\n1,2"]
+  begin
+    rows = try Csv.parse(bad)
+    puts "#{rows}"
+  rescue e : CsvError
+    puts "error in #{e.message}"
+  end
+end

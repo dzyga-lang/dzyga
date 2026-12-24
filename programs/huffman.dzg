@@ -1,0 +1,275 @@
+# Huffman coding: frequent characters get short codes.
+
+error DecodeError
+  position : Int
+  problem : String
+  message : String = "#{problem} at bit #{position}"
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+# workaround: no String#ljust
+def ljust(text : String, width : Int) : String
+  "#{text}#{repeat(" ", width - text.size)}"
+end
+# workaround: no String#rjust
+def rjust(text : String, width : Int) : String
+  "#{repeat(" ", width - text.size)}#{text}"
+end
+# workaround: no Array#sort_by, and Array#sort does not use <=> of the elements
+def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
+  sorted : Array(T) = [*items]
+  for i in 1...sorted.size
+    item = sorted[i]
+    place = i
+    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+      sorted[place] = sorted[place - 1]
+      place -= 1
+    end
+    sorted[place] = item
+  end
+  sorted
+end
+# A node of the code tree. The parent class only knows the weight.
+class Node
+  weight : Int
+  # The order of creation: it makes the choice between equal weights the same every time.
+  number : Int
+end
+
+class Leaf < Node
+  char : String
+end
+
+class Branch < Node
+  zero : Node
+  one : Node
+end
+
+# workaround: Array#sort does not use <=>, and there is no Array#shift.
+# The array is kept sorted from the heaviest to the lightest, `size` is how many are left.
+class Queue
+  private nodes : Array(Node) = []
+  private left : Int = 0
+
+  def size : Int
+    left
+  end
+
+  def push(node : Node)
+    if left < nodes.size
+      nodes[left] = node
+    else
+      nodes << node
+    end
+    left += 1
+    place = left - 1
+    while place > 0 && lighter?(nodes[place - 1], nodes[place])
+      old = nodes[place]
+      nodes[place] = nodes[place - 1]
+      nodes[place - 1] = old
+      place -= 1
+    end
+  end
+
+  def pop : Node
+    panic "the queue is empty" if left == 0
+    left -= 1
+    nodes[left]
+  end
+
+  private def lighter?(a : Node, b : Node) : Bool
+    a.weight == b.weight ? a.number < b.number : a.weight < b.weight
+  end
+end
+
+class Codec
+  private root : Node
+  private codes : Hash(String, String) = {}
+
+  def self.for_text(text : String) : Codec
+    panic "the text is empty" if text == ""
+    counts : Hash(String, Int) = {}
+    for char in chars(text)
+      counts[char] = (counts[char] ?? 0) + 1
+    end
+
+    queue = Queue.new
+    number = 0
+    for char, count in counts
+      queue.push(Leaf.new(weight: count, number:, char:))
+      number += 1
+    end
+    while queue.size > 1
+      zero = queue.pop
+      one = queue.pop
+      queue.push(Branch.new(weight: zero.weight + one.weight, number:, zero:, one:))
+      number += 1
+    end
+
+    codec = Codec.new(root: queue.pop)
+    codec.collect
+    codec
+  end
+
+  def collect
+    visit(root, "")
+  end
+
+  def encode(text : String) : String
+    join(chars(text).map { |char| codes[char] ?? panic("no code for `#{char}`") }, "")
+  end
+
+  def decode(bits : String) : String raises DecodeError
+    result = ""
+    position = 0
+    node = root
+    for bit in chars(bits)
+      position += 1
+      node = case node
+        in branch : Branch if bit == "0" then branch.zero
+        in branch : Branch if bit == "1" then branch.one
+        in _ : Branch then raise DecodeError.new(position:, problem: "wrong bit `#{bit}`")
+        # The text has only one different character, its code is "0".
+        in leaf : Leaf then leaf
+      end
+      case node
+        in leaf : Leaf
+          result = "#{result}#{leaf.char}"
+          node = root
+        in _ then nil
+      end
+    end
+    raise DecodeError.new(position:, problem: "the end in the middle of a code") if node != root
+    result
+  end
+
+  def table : Array((String, String))
+    pairs = codes.keys.map { |char| (char, codes[char] ?? "") }
+    sort_by(pairs) { |(_, code)| code.size }
+  end
+
+  def draw
+    draw_node(root, "")
+  end
+
+  private
+
+  def visit(node : Node, code : String)
+    case node
+      in leaf : Leaf then codes[leaf.char] = code == "" ? "0" : code
+      in branch : Branch
+        visit(branch.zero, "#{code}0")
+        visit(branch.one, "#{code}1")
+    end
+  end
+
+  def draw_node(node : Node, indent : String)
+    case node
+      in leaf : Leaf then puts "#{indent}`#{leaf.char}` #{leaf.weight}"
+      in branch : Branch
+        puts "#{indent}+ #{branch.weight}"
+        draw_node(branch.zero, "#{indent}  ")
+        draw_node(branch.one, "#{indent}  ")
+    end
+  end
+end
+
+# Bits as numbers from 0 to 255, the last one is filled with zeros.
+def pack(bits : String) : Array(Int)
+  bytes : Array(Int) = []
+  value = 0
+  count = 0
+  for bit in chars(bits)
+    value = value << 1 | (bit == "1" ? 1 : 0)
+    count += 1
+    if count == 8
+      bytes << value
+      value = 0
+      count = 0
+    end
+  end
+  bytes << (value << 8 - count) if count > 0
+  bytes
+end
+
+def unpack(bytes : Array(Int), size : Int) : String
+  bits = ""
+  for i in 0...size
+    byte = bytes[i / 8]
+    bits = "#{bits}#{byte >> 7 - i % 8 & 1}"
+  end
+  bits
+end
+
+def report(text : String)
+  codec = Codec.for_text(text)
+  bits = codec.encode(text)
+  bytes = pack(bits)
+  restored = try codec.decode(unpack(bytes, bits.size))
+  puts "\"#{text}\""
+  puts "  #{text.size * 8} bits -> #{bits.size}, bytes: #{bytes.size}, #{restored == text ? "restored" : "BROKEN"}"
+end
+
+text = "abracadabra"
+codec = Codec.for_text(text)
+codec.draw
+for (char, code) in codec.table
+  puts "#{ljust("`#{char}`", 5)}#{rjust(code, 4)}"
+end
+bits = codec.encode(text)
+puts bits
+puts pack(bits)
+puts try codec.decode(bits)
+
+report("aaaaaaa")
+report("abcdefgh")
+report("she sells sea shells by the sea shore")
+report("to be, or not to be, that is the question")
+
+for bad in ["01x", "1"]
+  begin
+    puts try codec.decode(bad)
+  rescue e : DecodeError
+    puts "error: #{e.message}"
+  end
+end

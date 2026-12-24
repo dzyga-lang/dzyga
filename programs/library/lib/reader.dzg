@@ -1,0 +1,53 @@
+module Library
+  class Reader
+    name : String
+    age : Int
+    fine : Int = 0
+
+    # How many books can be taken at once.
+    def limit : Int
+      2
+    end
+
+    def days : Int
+      14
+    end
+
+    def owe(sum : Int)
+      fine += sum
+    end
+
+    def pay(sum : Int) : Int
+      paid = sum > fine ? fine : sum
+      fine -= paid
+      sum - paid
+    end
+
+    def to_s : String
+      fine > 0 ? "#{name} (owes #{fine})" : name
+    end
+  end
+
+  class Student < Reader
+    school : String
+
+    def limit : Int
+      super + 3
+    end
+
+    def to_s : String
+      "#{super}, #{school}"
+    end
+  end
+
+  # Teachers never pay fines.
+  class Teacher < Student
+    def days : Int
+      super * 4
+    end
+
+    def owe(sum : Int)
+      super(0)
+    end
+  end
+end

@@ -1,0 +1,32 @@
+UA1001 Anya, account: 1000.00
+UA1002 Boris, credit up to 500.00: 0.00
+UA1003 Vera, savings 12%: 10000.00
+Total: 11000.00
+Anya to Boris: ok
+Anya to Boris again: 50.50 short (needed 800.00, available 749.50)
+Boris takes 700: ok
+Boris takes 10: ok
+Boris takes 100: 59.50 short (needed 100.00, available 40.50)
+Nobody: refused, there is no account UA1
+Zero: wrong sum 0.00
+Minus: wrong sum -0.05
+Vera to Anya: refused, the account of Anya is frozen
+Vera still has 10000.00
+UA1001 Anya, account: 749.50
+UA1002 Boris, credit up to 500.00: -464.50
+UA1003 Vera, savings 12%: 10100.00
+Total: 10385.00
+UA1001 Anya, account: 749.50
+  deposit          1000.00   1000.00
+  to Boris         -250.50    749.50
+UA1002 Boris, credit up to 500.00: -464.50
+  from Anya         250.50    250.50
+  withdrawal       -700.00   -449.50
+  withdrawal        -10.00   -459.50
+  fee: credit        -5.00   -464.50
+UA1003 Vera, savings 12%: 10100.00
+  deposit         10000.00  10000.00
+  interest          100.00  10100.00
+a new account cannot start with a debt
+-0.05
+-464.50

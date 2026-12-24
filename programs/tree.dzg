@@ -1,0 +1,294 @@
+# A sorted map on an AVL tree with String keys: insert, delete, ranges, and its own check.
+
+class Node
+  writable key : String
+  writable value : Int
+  writable left : Node? = nil
+  writable right : Node? = nil
+  writable height : Int = 1
+
+  def update
+    a = height_of(left)
+    b = height_of(right)
+    height = 1 + (a > b ? a : b)
+  end
+
+  # Positive when the left side is higher.
+  def balance : Int
+    height_of(left) - height_of(right)
+  end
+end
+
+def height_of(node : Node?) : Int
+  node?.height ?? 0
+end
+
+struct Entry
+  key : String
+  value : Int
+
+  def to_s : String
+    "#{key}=#{value}"
+  end
+end
+
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+class SortedMap
+  private root : Node? = nil
+  size : Int = 0
+  rotations : Int = 0
+
+  def [](key : String) : Int?
+    node = root
+    while node
+      case key <=> node.key
+        in 0  then return node.value
+        in -1 then node = node.left
+        in _  then node = node.right
+      end
+    end
+    nil
+  end
+
+  def []=(key : String, value : Int)
+    root = insert(root, key, value)
+  end
+
+  def delete(key : String) : Int?
+    old = self[key]
+    root = remove(root, key) if old != nil
+    old
+  end
+
+  def height : Int
+    height_of(root)
+  end
+
+  # In the order of the keys. `false` from the block stops the walk.
+  def each(&visit : Entry -> Bool)
+    # Not recursive: `false` must stop the whole walk at once.
+    path : Array(Node) = []
+    depth = 0
+    node = root
+    while node || depth > 0
+      while node
+        if depth < path.size then path[depth] = node else path << node end
+        depth += 1
+        node = node.left
+      end
+      depth -= 1
+      node = path[depth]
+      return if !(try visit.call(Entry.new(key: node.key, value: node.value)))
+      node = node.right
+    end
+  end
+
+  def entries : Array(Entry)
+    result : Array(Entry) = []
+    each do |entry|
+      result << entry
+      true
+    end
+    result
+  end
+
+  def between(from : String, to : String) : Array(Entry)
+    result : Array(Entry) = []
+    each do |entry|
+      result << entry if entry.key >= from && entry.key <= to
+      entry.key < to
+    end
+    result
+  end
+
+  def first : Entry?
+    result : Entry? = nil
+    each do |entry|
+      result = entry
+      false
+    end
+    result
+  end
+
+  def draw
+    draw_node(root, 0)
+  end
+
+  # Checks the rules of the tree itself.
+  def check
+    keys = entries.map(&:key)
+    assert keys == keys.sort
+    assert keys.size == size
+    check_node(root)
+  end
+
+  def to_s : String
+    "{#{join(entries.map(&:to_s), ", ")}}"
+  end
+
+  private
+
+  def insert(node : Node?, key : String, value : Int) : Node
+    if node == nil
+      size += 1
+      return Node.new(key:, value:)
+    end
+    case key <=> node.key
+      in 0  then node.value = value
+      in -1 then node.left = insert(node.left, key, value)
+      in _  then node.right = insert(node.right, key, value)
+    end
+    rebalance(node)
+  end
+
+  def remove(node : Node?, key : String) : Node?
+    return nil if node == nil
+    case key <=> node.key
+      in -1 then node.left = remove(node.left, key)
+      in 1  then node.right = remove(node.right, key)
+      in _
+        left = node.left
+        right = node.right
+        if left == nil || right == nil
+          size -= 1
+          return left ?? right
+        end
+        # The next key by order takes the place of the removed one.
+        next_node = leftmost(right)
+        node.key = next_node.key
+        node.value = next_node.value
+        node.right = remove(right, next_node.key)
+    end
+    rebalance(node)
+  end
+
+  def leftmost(node : Node) : Node
+    left = node.left
+    left == nil ? node : leftmost(left)
+  end
+
+  def rebalance(node : Node) : Node
+    node.update
+    left = node.left
+    right = node.right
+    if node.balance > 1 && left
+      node.left = rotate_left(left) if left.balance < 0
+      return rotate_right(node)
+    end
+    if node.balance < -1 && right
+      node.right = rotate_right(right) if right.balance > 0
+      return rotate_left(node)
+    end
+    node
+  end
+
+  def rotate_right(node : Node) : Node
+    top = node.left ?? panic("nothing to rotate")
+    node.left = top.right
+    top.right = node
+    finish_rotation(node, top)
+  end
+
+  def rotate_left(node : Node) : Node
+    top = node.right ?? panic("nothing to rotate")
+    node.right = top.left
+    top.left = node
+    finish_rotation(node, top)
+  end
+
+  def finish_rotation(node : Node, top : Node) : Node
+    rotations += 1
+    node.update
+    top.update
+    top
+  end
+
+  def draw_node(node : Node?, depth : Int)
+    return if node == nil
+    draw_node(node.right, depth + 1)
+    puts "#{repeat("    ", depth)}#{node.key}"
+    draw_node(node.left, depth + 1)
+  end
+
+  def check_node(node : Node?)
+    return if node == nil
+    assert node.balance.abs <= 1
+    check_node(node.left)
+    check_node(node.right)
+  end
+end
+
+# Random numbers that are the same every time.
+class Random
+  private state : Int = 42
+
+  def next_int(limit : Int) : Int
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+    state / 65_536 % limit
+  end
+end
+
+words = ["pine", "oak", "maple", "birch", "ash", "alder", "willow", "rowan", "linden", "elm"]
+map = SortedMap.new
+for word in words
+  map[word] = word.size
+end
+map.check
+puts map
+puts "Size #{map.size}, height #{map.height}, rotations #{map.rotations}"
+map.draw
+
+puts map["oak"] ?? "nothing"
+puts map["palm"] ?? "nothing"
+map["oak"] = 100
+puts map["oak"], map.size
+puts map.between("b", "n")
+puts map.first ?? "empty", SortedMap.new.first ?? "empty"
+
+puts map.delete("maple"), map.delete("maple")
+map.check
+puts map
+map.draw
+
+# In ascending order a simple tree would be a list 500 high.
+ordered = SortedMap.new
+for n in 100..599
+  ordered["k#{n}"] = n
+end
+ordered.check
+puts "Ordered: size #{ordered.size}, height #{ordered.height}"
+
+# The same operations on our tree and on Hash.
+random = Random.new
+tree = SortedMap.new
+hash : Hash(String, Int) = {}
+for i in 1..2000
+  key = "k#{random.next_int(300)}"
+  if random.next_int(3) == 0
+    assert tree.delete(key) == hash.delete(key)
+  else
+    tree[key] = i
+    hash[key] = i
+  end
+end
+tree.check
+assert tree.entries.map(&:key) == hash.keys.sort
+puts "Random: the tree and Hash agree, size equal: #{tree.size == hash.size}"
+for key in hash.keys
+  tree.delete(key)
+end
+puts "After deleting everything: #{tree}, height #{tree.height}"

@@ -1,0 +1,17 @@
+Stack
+  ✓ is empty at first
+  ✓ does not give what it does not have
+  with three values
+    ✓ gives the last one first
+    ✓ is not changed by looking
+    ✓ can be left in the middle
+Ring
+  ✓ keeps the order in a circle
+  ✓ does not take too much
+Cache
+  ✓ counts once
+  ✓ forgets the oldest
+✓ groups
+✓ ranges
+
+Tests: 11, all passed

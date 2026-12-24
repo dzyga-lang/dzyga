@@ -1,0 +1,362 @@
+# A line editor with undo, redo, macros and events. Commands come from the script below.
+
+error EditError
+  message : String
+end
+
+struct Cursor
+  line : Int = 0
+  column : Int = 0
+
+  def to_s : String
+    "#{line + 1}:#{column + 1}"
+  end
+end
+
+enum Change
+  insert(line : Int, text : String)
+  remove(line : Int, text : String)
+  replace(line : Int, old : String, new_text : String)
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no String#split
+def split(text : String, separator : String) : Array(String)
+  parts : Array(String) = []
+  part = ""
+  for char in chars(text)
+    if char == separator
+      parts << part
+      part = ""
+    else
+      part = "#{part}#{char}"
+    end
+  end
+  parts << part
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# workaround: no String#index and no String#replace
+def find(text : String, part : String, from : Int = 0) : Int?
+  letters = chars(text)
+  size = part.size
+  for i in from..letters.size - size
+    return i if join(letters[i...i + size], "") == part
+  end
+  nil
+end
+
+def replace_all(text : String, old : String, new_text : String) : String
+  result = ""
+  letters = chars(text)
+  position = 0
+  while true
+    place = find(text, old, position)
+    break if place == nil
+    result = "#{result}#{join(letters[position...place], "")}#{new_text}"
+    position = place + old.size
+  end
+  "#{result}#{join(letters[position..], "")}"
+end
+
+# Whoever wants to know about changes gives a lambda.
+class Events
+  private handlers : Hash(Symbol, Array(String -> nil)) = {}
+
+  def on(name : Symbol, handler : String -> nil)
+    handlers[name] ??= []
+    handlers[name] << handler
+  end
+
+  def send(name : Symbol, text : String)
+    (handlers[name] ?? []).each { |handler| handler.call(text) }
+  end
+end
+
+class Document
+  events : Events = Events.new
+  lines : Array(String) = []
+  cursor : Cursor = Cursor.new
+  # A list of groups: one command can make several changes, and they are undone together.
+  private done : Array(Array(Change)) = []
+  private undone : Array(Array(Change)) = []
+  private group : Array(Change)? = nil
+
+  def insert(line : Int, text : String) raises EditError
+    try check(line, lines.size)
+    apply(Change.insert(line, text))
+  end
+
+  def remove(line : Int) raises EditError
+    try check(line, lines.size - 1)
+    apply(Change.remove(line, lines[line]))
+  end
+
+  def replace(line : Int, text : String) raises EditError
+    try check(line, lines.size - 1)
+    apply(Change.replace(line, lines[line], text)) if lines[line] != text
+  end
+
+  # Everything inside is one step for undo. An error takes all of it back.
+  def together(&work : () -> nil)
+    changes : Array(Change) = []
+    before = undone
+    group = changes
+    finished = false
+    begin
+      try work.call
+      finished = true
+    finally
+      group = nil
+      if finished
+        remember(changes) if !changes.empty?
+      else
+        reverse(changes).each { |change| run(inverse(change)) }
+        undone = before
+      end
+    end
+  end
+
+  def undo raises EditError
+    changes = done.last
+    raise EditError.new(message: "nothing to undo") if changes == nil
+    done = without_last(done)
+    undone << changes
+    reverse(changes).each { |change| run(inverse(change)) }
+    events.send(:undo, "#{changes.size}")
+  end
+
+  def redo raises EditError
+    changes = undone.last
+    raise EditError.new(message: "nothing to redo") if changes == nil
+    undone = without_last(undone)
+    done << changes
+    changes.each { |change| run(change) }
+    events.send(:redo, "#{changes.size}")
+  end
+
+  def move(line : Int, column : Int) raises EditError
+    try check(line, lines.size - 1)
+    cursor.line = line
+    cursor.column = column > lines[line].size ? lines[line].size : column
+  end
+
+  def type(text : String) raises EditError
+    try check(cursor.line, lines.size - 1)
+    letters = chars(lines[cursor.line])
+    before = join(letters[...cursor.column], "")
+    after = join(letters[cursor.column..], "")
+    try replace(cursor.line, "#{before}#{text}#{after}")
+    cursor.column += text.size
+  end
+
+  def to_s : String
+    number = 0
+    rows = lines.map do |line|
+      number += 1
+      "#{number}| #{line}"
+    end
+    join(rows, "\n")
+  end
+
+  private
+
+  def check(line : Int, last : Int) raises EditError
+    raise EditError.new(message: "no line #{line + 1}") if line < 0 || line > last
+  end
+
+  def apply(change : Change)
+    run(change)
+    undone = []
+    current = group
+    if current == nil then remember([change]) else current << change end
+  end
+
+  def remember(changes : Array(Change))
+    done << changes
+    events.send(:change, join(changes.map(&:to_s), ", "))
+  end
+
+  def run(change : Change)
+    in :insert(line, text)          then lines = [*lines[...line], text, *lines[line..]]
+    in :remove(line, _)             then lines = [*lines[...line], *lines[line + 1..]]
+    in :replace(line, _, new_text)  then lines[line] = new_text
+  end
+
+  def inverse(change : Change) : Change
+    in :insert(line, text)           then Change.remove(line, text)
+    in :remove(line, text)           then Change.insert(line, text)
+    in :replace(line, old, new_text) then Change.replace(line, new_text, old)
+  end
+end
+
+# workaround: no Array#reverse
+def reverse(items : Array(T)) : Array(T) forall T
+  last = items.size - 1
+  (0..last).map { |i| items[last - i] }
+end
+# workaround: no Array#pop
+def without_last(items : Array(T)) : Array(T) forall T
+  items[...items.size - 1]
+end
+
+class Editor
+  document : Document = Document.new
+  private macros : Hash(String, Array(String)) = {}
+  private recording : String? = nil
+  private commands : Hash(String, String -> nil) = {}
+
+  def setup
+    commands = {
+      "add" => ->(text) { try document.insert(document.lines.size, text) },
+      "insert" => ->(rest) {
+        line, text = head(rest)
+        try document.insert(try number(line), text)
+      },
+      "delete" => ->(rest) { try document.remove(try number(rest)) },
+      "goto" => ->(rest) {
+        line, column = head(rest)
+        try document.move(try number(line), try number(column))
+      },
+      "type" => ->(text) { try document.type(text) },
+      "replace" => ->(rest) {
+        old, new_text = head(rest)
+        try replace_everywhere(old, new_text)
+      },
+      "undo" => ->(_) { try document.undo },
+      "redo" => ->(_) { try document.redo },
+      "print" => ->(_) { puts document },
+      "record" => ->(name) {
+        recording = name
+        macros[name] = []
+      },
+      "play" => ->(name) {
+        steps = macros[name] ?? raise EditError.new(message: "no macro #{name}")
+        try document.together { try steps.each { |step| try execute(step) } }
+      },
+    }
+  end
+
+  def run(line : String)
+    name = recording
+    if line == "stop"
+      recording = nil
+    elsif name != nil
+      macros[name] = [*(macros[name] ?? []), line]
+    else
+      try execute(line)
+    end
+  rescue e : EditError
+    puts "#{line}: #{e.message}"
+  end
+
+  private
+
+  def execute(line : String) raises EditError
+    name, rest = head(line)
+    command = commands[name] ?? raise EditError.new(message: "unknown command")
+    try command.call(rest)
+  end
+
+  def replace_everywhere(old : String, new_text : String) raises EditError
+    try document.together do
+      for i in 0...document.lines.size
+        try document.replace(i, replace_all(document.lines[i], old, new_text))
+      end
+    end
+  end
+
+  def number(text : String) : Int raises EditError
+    (text.to_i ?? raise EditError.new(message: "`#{text}` is not a number")) - 1
+  end
+end
+
+# "add some text" -> ("add", "some text")
+def head(line : String) : (String, String)
+  first, *rest = split(line, " ")
+  (first, join(rest, " "))
+end
+
+editor = Editor.new
+editor.setup
+
+changes = 0
+editor.document.events.on(:change, ->(text) { changes += 1 })
+editor.document.events.on(:change, ->(text) { puts "  * #{text}" })
+editor.document.events.on(:undo, ->(count) { puts "  * undone: #{count}" })
+
+script = """
+  add The cat sat on the mat.
+  add The dog looked at the cat.
+  insert 2 A cat is not a dog.
+  print
+  replace cat fox
+  print
+  undo
+  redo
+  undo
+  undo
+  print
+  redo
+  goto 1 5
+  type big
+  print
+  delete 9
+  delete two
+  dance
+  record sign
+  insert 1 ---
+  add ---
+  stop
+  play sign
+  print
+  undo
+  record bad
+  add one more line
+  delete 50
+  stop
+  play bad
+  play nothing
+  print
+  redo
+  undo
+  undo
+  undo
+  undo
+  undo
+  undo
+  """
+for line in split(script.strip, "\n")
+  editor.run(line)
+end
+puts "Changes: #{changes}, lines: #{editor.document.lines.size}, cursor: #{editor.document.cursor}"

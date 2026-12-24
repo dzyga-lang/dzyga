@@ -1,0 +1,29 @@
+describe Library::Reader do
+  let reader = Library::Reader.new(name: "Anya", age: 30)
+
+  it "pays only what it owes" do
+    reader.owe(20)
+    assert reader.pay(15) == 0
+    assert reader.pay(15) == 10
+    assert reader.fine == 0
+  end
+
+  it "shows the fine" do
+    reader.owe(5)
+    assert reader.to_s == "Anya (owes 5)"
+  end
+end
+
+describe Library::Teacher do
+  let teacher = Library::Teacher.new(name: "Olga", age: 40, school: "S")
+
+  it "has more books and more time" do
+    assert teacher.limit == 5
+    assert teacher.days == 56
+  end
+
+  it "never owes anything" do
+    teacher.owe(100)
+    assert teacher.fine == 0
+  end
+end

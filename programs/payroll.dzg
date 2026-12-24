@@ -1,0 +1,306 @@
+# Salaries: different kinds of employees, taxes, bonuses and pay slips. Money is in whole units.
+
+error InvalidHours
+  name : String
+  hours : Int
+  message : String = "#{name} cannot work #{hours} hours a month"
+end
+
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+# workaround: no String#*
+def repeat(text : String, times : Int) : String
+  result = ""
+  for _ in 1..times
+    result = "#{result}#{text}"
+  end
+  result
+end
+# workaround: no String#ljust
+def ljust(text : String, width : Int) : String
+  "#{text}#{repeat(" ", width - text.size)}"
+end
+# workaround: no String#rjust
+def rjust(text : String, width : Int) : String
+  "#{repeat(" ", width - text.size)}#{text}"
+end
+# workaround: no Array#sort_by, and Array#sort does not use <=> of the elements
+def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
+  sorted : Array(T) = [*items]
+  for i in 1...sorted.size
+    item = sorted[i]
+    place = i
+    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+      sorted[place] = sorted[place - 1]
+      place -= 1
+    end
+    sorted[place] = item
+  end
+  sorted
+end
+enum Deduction
+  tax(percent : Int)
+  fixed(name : String, sum : Int)
+end
+
+struct Slip
+  name : String
+  position : String
+  gross : Int
+  deductions : Array((String, Int)) = []
+
+  def taken : Int
+    deductions.map { |(_, sum)| sum }.sum
+  end
+
+  def net : Int
+    gross - taken
+  end
+end
+
+class Employee
+  name : String
+  hired : Int
+  manager : Manager? = nil
+  deductions : Array(Deduction) = [Deduction.tax(18), Deduction.tax(2)]
+
+  def position : String
+    "employee"
+  end
+
+  # Every kind of employees counts it in its own way.
+  def base(month : Int) : Int
+    0
+  end
+
+  # 1% for every full year, 10% at most.
+  def bonus(month : Int) : Int
+    years = (month - hired) / 12
+    percent = years > 10 ? 10 : years
+    base(month) * percent / 100
+  end
+
+  def gross(month : Int) : Int
+    base(month) + bonus(month)
+  end
+
+  def report_to(manager : Manager)
+    self.manager = manager
+    manager.accept(self)
+  end
+
+  def slip(month : Int) : Slip
+    total = gross(month)
+    rows = deductions.map do |deduction|
+      case deduction
+        in :tax(percent)      then ("tax #{percent}%", total * percent / 100)
+        in :fixed(title, sum) then (title, sum)
+      end
+    end
+    Slip.new(name:, position:, gross: total, deductions: rows)
+  end
+
+  # Everybody above, from the closest one.
+  def chain : Array(String)
+    boss = manager
+    boss == nil ? [] : [boss.name, *boss.chain]
+  end
+
+  def to_s : String
+    "#{name} (#{position})"
+  end
+end
+
+class Salaried < Employee
+  salary : Int
+
+  def position : String
+    "engineer"
+  end
+
+  def base(month : Int) : Int
+    salary
+  end
+end
+
+class Hourly < Employee
+  rate : Int
+  private hours : Hash(Int, Int) = {}
+
+  NORM = 160
+
+  def position : String
+    "worker"
+  end
+
+  def work(month : Int, count : Int) raises InvalidHours
+    raise InvalidHours.new(name:, hours: count) if count < 0 || count > 400
+    hours[month] = (hours[month] ?? 0) + count
+  end
+
+  # Overtime costs one and a half.
+  def base(month : Int) : Int
+    count = hours[month] ?? 0
+    overtime = count > NORM ? count - NORM : 0
+    (count - overtime) * rate + overtime * rate * 3 / 2
+  end
+end
+
+class Seller < Salaried
+  sales : Hash(Int, Int) = {}
+  percent : Int = 5
+
+  def position : String
+    "seller"
+  end
+
+  def sell(month : Int, sum : Int)
+    sales[month] = (sales[month] ?? 0) + sum
+  end
+
+  def base(month : Int) : Int
+    super + (sales[month] ?? 0) * percent / 100
+  end
+end
+
+class Manager < Salaried
+  private team : Array(Employee) = []
+
+  def position : String
+    team.size > 2 ? "head" : "manager"
+  end
+
+  def accept(employee : Employee)
+    team << employee
+  end
+
+  # The usual bonus and 500 for everyone in the team.
+  def bonus(month : Int) : Int
+    super + team.size * 500
+  end
+
+  # Direct and indirect.
+  def everyone : Array(Employee)
+    result : Array(Employee) = []
+    for employee in team
+      result << employee
+      case employee
+        in boss : Manager then boss.everyone.each { |e| result << e }
+        in _              then nil
+      end
+    end
+    result
+  end
+
+  def draw(depth : Int = 0)
+    puts "#{repeat("  ", depth)}#{self}"
+    for employee in team
+      case employee
+        in boss : Manager then boss.draw(depth + 1)
+        in other          then puts "#{repeat("  ", depth + 1)}#{other}"
+      end
+    end
+  end
+end
+
+# A trainee costs half and pays only one tax.
+class Trainee < Salaried
+  deductions : Array(Deduction) = [Deduction.tax(18)]
+
+  def position : String
+    "trainee"
+  end
+
+  def gross(month : Int) : Int
+    super / 2
+  end
+end
+
+class Company
+  employees : Array(Employee) = []
+
+  def hire(*people : Employee)
+    people.each { |person| employees << person }
+  end
+
+  def slips(month : Int) : Array(Slip)
+    employees.map { |employee| employee.slip(month) }
+  end
+
+  # By the class, the most special one first.
+  def count_kinds : Hash(String, Int)
+    kinds : Hash(String, Int) = {}
+    for employee in employees
+      kind = case employee
+        in _ : Seller   then "sellers"
+        in _ : Manager  then "managers"
+        in _ : Salaried then "on a salary"
+        in _            then "by the hour"
+      end
+      kinds[kind] = (kinds[kind] ?? 0) + 1
+    end
+    kinds
+  end
+end
+
+def money(sum : Int) : String
+  thousands = sum / 1000
+  rest = sum % 1000
+  return "#{sum}" if thousands == 0
+  "#{thousands} #{rest < 10 ? "00" : rest < 100 ? "0" : ""}#{rest}"
+end
+
+def show(slip : Slip)
+  puts "#{slip.name}, #{slip.position}"
+  puts "  #{ljust("gross", 10)}#{rjust(money(slip.gross), 8)}"
+  slip.deductions.each { |(name, sum)| puts "  #{ljust(name, 10)}#{rjust("-#{money(sum)}", 8)}" }
+  puts "  #{ljust("net", 10)}#{rjust(money(slip.net), 8)}"
+end
+
+anna = Manager.new(name: "Anna", hired: 0, salary: 60_000)
+boris = Manager.new(name: "Boris", hired: 60, salary: 40_000)
+vera = Salaried.new(name: "Vera", hired: 110, salary: 35_000)
+gleb = Hourly.new(name: "Gleb", hired: 100, rate: 100)
+dina = Seller.new(name: "Dina", hired: 90, salary: 10_000)
+egor = Trainee.new(name: "Egor", hired: 125, salary: 20_000)
+
+boris.report_to(anna)
+vera.report_to(boris)
+gleb.report_to(boris)
+egor.report_to(vera.manager!)
+dina.report_to(anna)
+
+company = Company.new
+company.hire(anna, boris, vera, gleb, dina, egor)
+
+MONTH = 130
+try gleb.work(MONTH, 100)
+try gleb.work(MONTH, 80)
+gleb.work(MONTH, 1000) rescue puts("nobody can work 1000 hours")
+begin
+  try gleb.work(MONTH, -8)
+rescue e : InvalidHours
+  puts e.message
+end
+dina.sell(MONTH, 200_000)
+dina.deductions << Deduction.fixed("phone", 150)
+
+anna.draw
+puts company.count_kinds
+puts "Above Egor: #{join(egor.chain, ", ")}"
+puts "Under Anna: #{join(anna.everyone.map(&:name), ", ")}"
+
+slips = company.slips(MONTH)
+slips.each { |slip| show(slip) }
+
+puts "Net:"
+for slip in sort_by(slips, &:net)
+  puts "  #{ljust(slip.name, 6)}#{rjust(money(slip.net), 7)}"
+end
+puts "The company pays #{money(slips.map(&:gross).sum)}"
+puts "Others do not pay for the phone: #{vera.deductions.size}"

@@ -1,0 +1,42 @@
+# A list of tasks. Commands come from the input: add, done, delete, list, tags, today, history.
+# Run: dzyga run main.dzg < main.in
+
+def execute(list : TodoList, line : String)
+  command, *rest = words(line)
+  argument = join(rest, " ")
+  case command
+    in "add"    then puts "added #{(try list.add(argument)).id}"
+    in "done"
+      again = try list.finish(argument)
+      puts again == nil ? "done" : "done, next time is #{again.due}"
+    in "delete" then puts "deleted \"#{(try list.delete(argument)).title}\""
+    in "today"
+      try list.move_to(argument)
+      puts "today is #{list.today.weekday} #{list.today}, late: #{late(list)}"
+    in "list" | "history"
+      tasks = command == "history" ? list.done : list.open(after(argument, "\#"))
+      puts "nothing here" if tasks.empty?
+      tasks.each { |task| puts task.line(list.today) }
+    in "tags"
+      for tag, count in list.tags
+        puts "#{ljust(tag, 8)}#{count}"
+      end
+    in _ then raise BadCommand.new(message: "unknown command #{command}")
+  end
+rescue e : Error
+  puts "error: #{e.message}"
+end
+
+def late(list : TodoList) : Int
+  list.open.select { |task| task.late?(list.today) }.size
+end
+
+list = TodoList.new(today: try Date.parse("2026-12-24"))
+while true
+  # workaround: no `while line = gets`
+  line = gets
+  break if line == nil
+  next if line.strip == ""
+  puts "> #{line}"
+  execute(list, line)
+end

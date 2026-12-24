@@ -1,0 +1,13 @@
+Countdown: 3 2 1, steps 26
+Factorial: 3628800, steps 100
+Primes: 2 3 5 7 11 13 17 19 23 29, steps 1140
+Zero: stopped, division by zero at 2 (div)
+Empty: stopped, the stack is empty at 0 (add)
+Nothing: stopped, an empty variable at 0 (load(slot: 0))
+Return: stopped, nowhere to return at 0 (ret)
+Forever: stopped, too many steps at 0 (jump(to: 0))
+Label: not assembled, line 1: unknown label nowhere
+Typo: not assembled, line 2: unknown instruction pritn
+Number: not assembled, line 1: wrong number one
+Extra: not assembled, line 3: add takes no argument
+Twice: not assembled, line 2: the label a is repeated

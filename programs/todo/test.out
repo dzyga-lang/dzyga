@@ -1,0 +1,17 @@
+tests/date.dzg
+  Date
+    ✓ reads and prints
+    ✓ does not accept what does not exist
+    ✓ knows leap years
+    ✓ adds days
+    ✓ counts days and compares
+    ✓ knows days of the week
+tests/list.dzg
+  TodoList
+    ✓ understands the marks
+    ✓ refuses strange marks
+    ✓ shows the important first
+    ✓ repeats a task
+    ✓ does not skip numbers
+
+Tests: 11, all passed

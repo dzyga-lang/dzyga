@@ -1,0 +1,327 @@
+# A JSON parser: text -> tree -> text. Errors show the line and the column.
+
+enum Json
+  null
+  bool(value : Bool)
+  number(value : Float)
+  text(value : String)
+  list(items : Array(Json))
+  object(fields : Hash(String, Json))
+end
+
+error JsonError
+  line : Int
+  column : Int
+  problem : String
+  message : String = "#{line}:#{column}: #{problem}"
+end
+
+# workaround: no String#chars and no way to read one character of a string.
+# Strings can only be compared, so every character is found by a binary search in this table.
+ASCII = [
+  "\t", "\n", " ", "!", "\"", "\#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@",
+  "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`",
+  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+]
+
+def chars(text : String) : Array(String)
+  result : Array(String) = []
+  prefix = ""
+  while result.size < text.size
+    low = 0
+    high = ASCII.size - 1
+    while low < high
+      middle = (low + high + 1) / 2
+      if "#{prefix}#{ASCII[middle]}" <= text then low = middle else high = middle - 1 end
+    end
+    prefix = "#{prefix}#{ASCII[low]}"
+    result << ASCII[low]
+  end
+  result
+end
+# workaround: no Array#join
+def join(parts : Array(String), separator : String) : String
+  first, *rest = parts.empty? ? [""] : parts
+  text = first
+  rest.each { |part| text = "#{text}#{separator}#{part}" }
+  text
+end
+class Parser
+  private source : Array(String)
+  private position : Int = 0
+
+  def self.parse(text : String) : Json raises JsonError
+    parser = Parser.new(source: chars(text))
+    result = try parser.value
+    try parser.finish
+    result
+  end
+
+  def value : Json raises JsonError
+    skip_spaces
+    char = peek
+    case char
+      in nil then try fail("unexpected end")
+      in "{" then try object
+      in "[" then try list
+      in "\"" then Json.text(try string)
+      in "t" then try word("true", Json.bool(true))
+      in "f" then try word("false", Json.bool(false))
+      in "n" then try word("null", Json.null)
+      in _
+        if char == "-" || digit?(char)
+          try number
+        else
+          try fail("unexpected `#{char}`")
+        end
+    end
+  end
+
+  def finish raises JsonError
+    skip_spaces
+    char = peek
+    try fail("extra `#{char}` after the value") if char != nil
+  end
+
+  private
+
+  def object : Json raises JsonError
+    fields : Hash(String, Json) = {}
+    advance
+    skip_spaces
+    if accept("}")
+      return Json.object(fields)
+    end
+    try loop do
+      skip_spaces
+      try fail("a key must be a string") if peek != "\""
+      key = try string
+      try fail("the key `#{key}` is repeated") if fields.key?(key)
+      skip_spaces
+      try expect(":")
+      fields[key] = try value
+      skip_spaces
+      break if accept("}")
+      try expect(",")
+    end
+    Json.object(fields)
+  end
+
+  def list : Json raises JsonError
+    items : Array(Json) = []
+    advance
+    skip_spaces
+    return Json.list(items) if accept("]")
+    try loop do
+      items << (try value)
+      skip_spaces
+      break if accept("]")
+      try expect(",")
+    end
+    Json.list(items)
+  end
+
+  def string : String raises JsonError
+    advance
+    text = ""
+    while true
+      char = peek
+      try fail("a string is not closed") if char == nil || char == "\n"
+      advance
+      return text if char == "\""
+      char = try escape if char == "\\"
+      text = "#{text}#{char}"
+    end
+  end
+
+  def escape : String raises JsonError
+    char = peek
+    advance
+    case char
+      in "n"               then "\n"
+      in "t"               then "\t"
+      in "\"" | "\\" | "/" then char
+      in _                 then try fail("unknown escape")
+    end
+  end
+
+  def number : Json raises JsonError
+    text = ""
+    while number_part?(peek)
+      text = "#{text}#{peek}"
+      advance
+    end
+    value = text.to_f
+    try fail("wrong number `#{text}`") if value == nil
+    Json.number(value)
+  end
+
+  def word(text : String, result : Json) : Json raises JsonError
+    for char in chars(text)
+      try fail("expected `#{text}`") if !accept(char)
+    end
+    result
+  end
+
+  def number_part?(char : String?) : Bool
+    char != nil && (digit?(char) || ["-", "+", ".", "e", "E"].include?(char))
+  end
+
+  def digit?(char : String) : Bool
+    "0" <= char && char <= "9"
+  end
+
+  def peek : String?
+    position < source.size ? source[position] : nil
+  end
+
+  def advance
+    position += 1
+  end
+
+  def accept(char : String) : Bool
+    return false if peek != char
+    advance
+    true
+  end
+
+  def expect(char : String) raises JsonError
+    try fail("expected `#{char}`, found `#{peek ?? "end"}`") if !accept(char)
+  end
+
+  def skip_spaces
+    while [" ", "\n", "\t"].include?(peek)
+      advance
+    end
+  end
+
+  def fail(problem : String) raises JsonError
+    line = 1
+    column = 1
+    for char in source[0...position]
+      column += 1
+      if char == "\n"
+        line += 1
+        column = 1
+      end
+    end
+    raise JsonError.new(line:, column:, problem:)
+  end
+end
+
+def quoted(text : String) : String
+  escaped = chars(text).map do |char|
+    case char
+      in "\"" then "\\\""
+      in "\\" then "\\\\"
+      in "\n" then "\\n"
+      in "\t" then "\\t"
+      in _    then char
+    end
+  end
+  "\"#{join(escaped, "")}\""
+end
+
+def show_number(value : Float) : String
+  whole = value.to_i
+  whole == value ? "#{whole}" : "#{value}"
+end
+
+# In one line.
+def compact(json : Json) : String
+  in :null          then "null"
+  in :bool(value)   then "#{value}"
+  in :number(value) then show_number(value)
+  in :text(value)   then quoted(value)
+  in :list(items)   then "[#{join(items.map { |item| compact(item) }, ",")}]"
+  in :object(fields)
+    pairs = fields.keys.map { |key| "#{quoted(key)}:#{compact(fields[key] ?? Json.null)}" }
+    "{#{join(pairs, ",")}}"
+end
+
+# With line breaks and indentation.
+def pretty(json : Json, indent : String = "") : String
+  inner = "#{indent}  "
+  case json
+    in :list(items) if !items.empty?
+      lines = items.map { |item| "#{inner}#{pretty(item, inner)}" }
+      "[\n#{join(lines, ",\n")}\n#{indent}]"
+    in :object(fields) if !fields.empty?
+      lines : Array(String) = []
+      for key, value in fields
+        lines << "#{inner}#{quoted(key)}: #{pretty(value, inner)}"
+      end
+      "{\n#{join(lines, ",\n")}\n#{indent}}"
+    in _ then compact(json)
+  end
+end
+
+# dig(json, "user", "tags", 0)
+def dig(json : Json, *path : String) : Json?
+  current : Json? = json
+  for step in path
+    current = case current
+      in :object(fields) then fields[step]
+      in :list(items)
+        index = step.to_i
+        index != nil && (0...items.size).include?(index) ? items[index] : nil
+      in _ then nil
+    end
+  end
+  current
+end
+
+ORDER = """
+  {
+    "id": 17,
+    "client": {"name": "Anya \\"Ann\\" K.", "phone": null},
+    "items": [
+      {"title": "Tea", "price": 12.5, "count": 2},
+      {"title": "Honey", "price": 25e1, "count": 1}
+    ],
+    "paid": true, "tags": [], "extra": {}
+  }
+  """
+
+order = try Parser.parse(ORDER)
+puts pretty(order)
+puts compact(order)
+
+puts "The same after printing: #{try Parser.parse(compact(order)) == order}"
+puts "The same after pretty: #{try Parser.parse(pretty(order)) == order}"
+
+puts dig(order, "client", "name")
+puts dig(order, "items", "1", "title")
+puts dig(order, "items", "5", "title") ?? "no such item"
+puts dig(order, "client", "phone")
+
+def total(order : Json) : Float
+  sum = 0.0
+  case dig(order, "items")
+    in :list(items)
+      for item in items
+        sum += number(dig(item, "price")) * number(dig(item, "count"))
+      end
+    in _ then panic "an order without items"
+  end
+  sum
+end
+
+def number(json : Json?) : Float
+  in :number(value) then value
+  in _              then 0.0
+end
+
+puts "Total: #{total(order)}"
+
+for text in ["", "[1, 2", "{\"a\" 1}", "[1,]", "tru", "{\"a\": 1, \"a\": 2}", "\"abc", "1 2", "[-]",
+  "[1,\n 2,\n x]", "\"\\q\""]
+  begin
+    puts compact(try Parser.parse(text))
+  rescue e : JsonError
+    puts "error at #{e.message}"
+  end
+end

@@ -1,0 +1,55 @@
+lexer, ast, parser, runtime, app, docs, tests, package
+Alone, workers: 1
+ 0  worker 1 starts docs
+ 1  docs is ready
+ 1  worker 1 starts lexer
+ 4  lexer is ready
+ 4  worker 1 starts ast
+ 6  ast is ready
+ 6  worker 1 starts runtime
+12  runtime is ready
+12  worker 1 starts parser
+17  parser is ready
+17  worker 1 starts app
+21  app is ready
+21  worker 1 starts tests
+28  tests is ready
+28  worker 1 starts package
+29  package is ready
+  time 29, done 8 of 8
+Together, workers: 2
+ 0  worker 1 starts docs
+ 0  worker 2 starts lexer
+ 1  docs is ready
+ 1  worker 1 starts ast
+ 3  lexer is ready
+ 3  ast is ready
+ 3  worker 1 starts runtime
+ 3  worker 2 starts parser
+ 8  parser is ready
+ 9  runtime is ready
+ 9  worker 1 starts app
+13  app is ready
+13  worker 1 starts tests
+20  tests is ready
+20  worker 1 starts package
+21  package is ready
+  time 21, done 8 of 8
+Broken, workers: 3
+ 0  worker 1 starts docs
+ 0  worker 2 starts lexer
+ 0  worker 3 starts ast
+ 1  docs is ready
+ 1  worker 1 starts runtime
+ 2  ast failed: no memory
+ 2  parser is skipped because of ast
+ 2  app is skipped because of parser
+ 2  tests is skipped because of app
+ 2  package is skipped because of tests
+ 3  lexer is ready
+ 7  runtime is ready
+  time 7, done 3 of 8
+skipped(because_of: "parser")
+finished(at: 7)
+Cycle: tasks wait for each other: app -> lexer -> package -> tests -> app
+Unknown: site needs an unknown task design

@@ -1,0 +1,58 @@
+# A library: readers take books, are late, and pay fines.
+
+def try_to_lend(catalog : Library::Catalog, code : String, reader : Library::Reader)
+  loan = try catalog.lend(code, reader)
+  puts "day #{catalog.today}: #{reader.name} takes #{loan.book} until day #{loan.due}"
+rescue e : Library::Refused
+  puts "day #{catalog.today}: #{e.message}"
+rescue e : Error
+  puts "day #{catalog.today}: sorry, #{e.message}"
+end
+
+def give_back(catalog : Library::Catalog, code : String, reader : Library::Reader)
+  text = case catalog.give_back!(code, reader)
+    in 0   then "nothing to pay"
+    in sum then "late, the fine is #{sum}"
+  end
+  puts "day #{catalog.today}: #{reader.name} returns #{code}, #{text}"
+end
+
+catalog = Library::Catalog.new
+catalog.add(
+  Library::Book.new(code: "D1", title: "Dune", author: "Herbert"),
+  Library::Book.new(code: "C1", title: "Cosmos", author: "Sagan", genre: :science, copies: 2),
+  Library::Book.new(code: "M1", title: "Moomins", author: "Jansson", genre: Library::Genre.children(6)),
+  Library::Book.new(code: "E1", title: "Emma", author: "Austen"),
+)
+
+anya = Library::Reader.new(name: "Anya", age: 30)
+petro = Library::Student.new(name: "Petro", age: 13, school: "School 5")
+olga = Library::Teacher.new(name: "Olga", age: 40, school: "School 5")
+
+try_to_lend(catalog, "D1", anya)
+try_to_lend(catalog, "D1", olga)
+try_to_lend(catalog, "C1", petro)
+try_to_lend(catalog, "M1", petro)
+try_to_lend(catalog, "M1", petro)
+try_to_lend(catalog, "C1", anya)
+try_to_lend(catalog, "E1", anya)
+try_to_lend(catalog, "X1", anya)
+puts "Petro has: #{join(catalog.taken_by(petro).map(&:title), ", ")}"
+
+catalog.wait(18)
+puts "Late: #{join(catalog.late.map { |loan| "#{loan.reader.name} #{loan.book.code}" }, ", ")}"
+give_back(catalog, "D1", anya)
+give_back(catalog, "C1", anya)
+puts anya
+try_to_lend(catalog, "E1", anya)
+puts "Change: #{anya.pay(50)}"
+try_to_lend(catalog, "E1", anya)
+
+try_to_lend(catalog, "D1", olga)
+catalog.wait(60)
+give_back(catalog, "D1", olga)
+puts olga, petro
+
+puts "The most popular: #{catalog.most_popular ?? "nothing"}"
+puts "For Petro: #{catalog.search { |book| book.for_age?(petro.age) }.map(&:code)}"
+puts "Free copies of Cosmos: #{catalog.available(catalog.find!("C1"))}"

@@ -1,0 +1,90 @@
+module Library
+  FINE_PER_DAY = 5
+
+  struct Loan
+    book : Book
+    reader : Reader
+    due : Int
+
+    def late(today : Int) : Int
+      today > due ? today - due : 0
+    end
+  end
+
+  class Catalog
+    private books : Hash(String, Book) = {}
+    private loans : Array(Loan) = []
+    # How many times every book was taken.
+    private popular : Hash(Book, Int) = {}
+    today : Int = 1
+
+    def add(*items : Book)
+      items.each { |book| books[book.code] = book }
+    end
+
+    def wait(days : Int)
+      today += days
+    end
+
+    def find(code : String) : Book raises UnknownBook
+      books[code] ?? raise UnknownBook.new(code:)
+    end
+
+    def available(book : Book) : Int
+      book.copies - loans.select { |loan| loan.book == book }.size
+    end
+
+    def lend(code : String, reader : Reader) : Loan raises UnknownBook, NoCopies, Refused
+      book = try find(code)
+      reason = refusal(book, reader)
+      raise Refused.new(reader:, reason:) if reason != nil
+      if available(book) == 0
+        days = loans.select { |loan| loan.book == book }.map(&:due).sort
+        raise NoCopies.new(book:, back_on: days[0])
+      end
+      loan = Loan.new(book:, reader:, due: today + reader.days)
+      loans << loan
+      popular[book] = (popular[book] ?? 0) + 1
+      loan
+    end
+
+    # Returns what the reader has to pay for this book, nil if the reader does not have it.
+    def give_back(code : String, reader : Reader) : Int? raises UnknownBook
+      book = try find(code)
+      loan = loans.select { |l| l.book == book && l.reader == reader }.first
+      return nil if loan == nil
+      loans = loans.select { |l| l.book != book || l.reader != reader }
+      before = reader.fine
+      reader.owe(loan.late(today) * FINE_PER_DAY)
+      reader.fine - before
+    end
+
+    def taken_by(reader : Reader) : Array(Book)
+      loans.select { |loan| loan.reader == reader }.map(&:book)
+    end
+
+    def late : Array(Loan)
+      loans.select { |loan| loan.late(today) > 0 }
+    end
+
+    def search(&fits : Book -> Bool) : Array(Book)
+      try books.values.select(&fits)
+    end
+
+    def most_popular : Book?
+      best : Book? = nil
+      for book, times in popular
+        best = book if best == nil || times > (popular[best] ?? 0)
+      end
+      best
+    end
+
+    private def refusal(book : Book, reader : Reader) : Reason?
+      taken = taken_by(reader)
+      return Reason.fine(reader.fine) if reader.fine > 0
+      return Reason.age if !book.for_age?(reader.age)
+      return Reason.already_taken if taken.include?(book)
+      taken.size >= reader.limit ? Reason.limit(taken.size) : nil
+    end
+  end
+end
