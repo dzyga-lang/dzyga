@@ -70,7 +70,8 @@ puts items";
 #[test]
 fn adding_an_element() {
     check(&format!("{EMPTY}items << 1 << 2\nputs items"), "[1, 2]\n");
-    check_panic("1 << 2", "1 << 2", "`<<` не подходит для `Int` и `Int`");
+    check_panic("nil << 1", "nil << 1", "`<<` не подходит для `nil` и `Int`");
+    check("puts 1 << 2", "4\n");
     check_panic(
         "\"a\" << \"b\"",
         "\"a\" << \"b\"",

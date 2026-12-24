@@ -2596,7 +2596,7 @@ impl Parser<'_> {
         let token = &self.tokens[last];
         match token.kind {
             TokenKind::Op(Op::Question | Op::Colon) => token.space_before,
-            TokenKind::Op(op) => binary_power(op).is_some(),
+            TokenKind::Op(op) => op == Op::Tilde || binary_power(op).is_some(),
             _ => false,
         }
     }
@@ -3426,9 +3426,14 @@ impl Parser<'_> {
         self.enter()?;
         let start = self.start();
         let expr = match self.peek() {
-            Some(TokenKind::Op(op @ (Op::Bang | Op::Minus))) if !self.at_negative_number() => {
+            Some(TokenKind::Op(op @ (Op::Bang | Op::Minus | Op::Tilde)))
+                if !self.at_negative_number() =>
+            {
                 let op = *op;
                 self.pos += 1;
+                if op == Op::Tilde {
+                    self.skip_newlines();
+                }
                 let value = Box::new(self.unary()?);
                 self.expr(start, ExprKind::Unary { op, value })
             }
@@ -3501,6 +3506,10 @@ impl Parser<'_> {
                 }
                 Some(TokenKind::Op(Op::Minus)) if bare && spaced && !self.space_after() => {
                     return self.unclear_minus(expr.span);
+                }
+                // `foo & x` это оператор, а `foo &x` вызов с лямбдой.
+                Some(TokenKind::Op(Op::Amp)) if self.space_after() => {
+                    return Ok(chained(expr, safe_chain));
                 }
                 Some(kind) if bare && spaced && starts_argument(kind) => {
                     if self.command_at != Some(first) {
@@ -4700,6 +4709,11 @@ fn is_assign(op: Op) -> bool {
             | Op::StarAssign
             | Op::SlashAssign
             | Op::PercentAssign
+            | Op::AmpAssign
+            | Op::PipeAssign
+            | Op::CaretAssign
+            | Op::ShlAssign
+            | Op::ShrAssign
             | Op::CoalesceAssign
     )
 }
@@ -4719,9 +4733,11 @@ fn binary_power(op: Op) -> Option<u8> {
         Op::EqEq | Op::NotEq | Op::Compare => 2,
         Op::Less | Op::LessEq | Op::Greater | Op::GreaterEq => 3,
         Op::Coalesce => 4,
-        Op::Shl => 5,
-        Op::Plus | Op::Minus | Op::WrappingPlus | Op::WrappingMinus => 6,
-        Op::Star | Op::Slash | Op::Percent | Op::WrappingStar => 7,
+        Op::Pipe | Op::Caret => 5,
+        Op::Amp => 6,
+        Op::Shl | Op::Shr => 7,
+        Op::Plus | Op::Minus | Op::WrappingPlus | Op::WrappingMinus => 8,
+        Op::Star | Op::Slash | Op::Percent | Op::WrappingStar => 9,
         _ => return None,
     })
 }
@@ -4750,7 +4766,14 @@ fn starts_expression(kind: &TokenKind) -> bool {
         ),
         TokenKind::Op(op) => matches!(
             op,
-            Op::LParen | Op::LBracket | Op::LBrace | Op::Minus | Op::Bang | Op::Arrow | Op::Dollar
+            Op::LParen
+                | Op::LBracket
+                | Op::LBrace
+                | Op::Minus
+                | Op::Bang
+                | Op::Tilde
+                | Op::Arrow
+                | Op::Dollar
         ),
         TokenKind::Comment(_) | TokenKind::Newline => false,
     }

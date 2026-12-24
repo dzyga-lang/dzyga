@@ -1671,6 +1671,13 @@ impl<'a> Builder<'a> {
         let literal = self.literal(value);
         let right = self.value(value);
         let op = compound(op);
+        let left = if op == BinaryOp::Push {
+            // Свой `<<` меняет структуру. Прочитанную копию можно: результат запишем обратно.
+            let copy = InstrKind::Copy(left);
+            self.emit(InstrKind::Place(Box::new(copy)), span)
+        } else {
+            left
+        };
         let binary = InstrKind::Binary {
             op,
             left,
@@ -1726,6 +1733,7 @@ impl<'a> Builder<'a> {
                     InstrKind::Unary(UnaryOp::Neg, self.value_as(value, hint))
                 }
                 (Op::Minus, _) => InstrKind::Unary(UnaryOp::Neg, self.value(value)),
+                (Op::Tilde, _) => InstrKind::Unary(UnaryOp::BitNot, self.value(value)),
                 _ => InstrKind::Unary(UnaryOp::Not, self.value(value)),
             },
             ExprKind::Binary {
@@ -1998,6 +2006,10 @@ impl<'a> Builder<'a> {
             Op::GreaterEq => BinaryOp::GreaterEq,
             Op::Compare => BinaryOp::Compare,
             Op::Shl => BinaryOp::Push,
+            Op::Shr => BinaryOp::Shr,
+            Op::Amp => BinaryOp::BitAnd,
+            Op::Pipe => BinaryOp::BitOr,
+            Op::Caret => BinaryOp::BitXor,
             _ => {
                 let kind = self.unsupported(span, &format!("`{}`", op.text()));
                 return self.emit(kind, span);
@@ -2989,6 +3001,11 @@ fn compound(op: Op) -> BinaryOp {
         Op::StarAssign => BinaryOp::Mul,
         Op::SlashAssign => BinaryOp::Div,
         Op::PercentAssign => BinaryOp::Rem,
+        Op::AmpAssign => BinaryOp::BitAnd,
+        Op::PipeAssign => BinaryOp::BitOr,
+        Op::CaretAssign => BinaryOp::BitXor,
+        Op::ShlAssign => BinaryOp::Push,
+        Op::ShrAssign => BinaryOp::Shr,
         _ => unreachable!("других присваиваний нет"),
     }
 }

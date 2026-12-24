@@ -185,8 +185,10 @@ impl<'a> Lexer<'a> {
 
     fn number(&mut self) -> Option<TokenKind> {
         let start = self.pos;
-        if self.rest().starts_with("0x") {
-            return self.hex();
+        for (prefix, radix) in [("0x", 16), ("0b", 2), ("0o", 8)] {
+            if self.rest().starts_with(prefix) {
+                return self.prefixed(prefix, radix);
+            }
         }
         self.eat_while(|c| c.is_ascii_digit() || c == '_');
         // Дробное, только если после точки цифра: иначе это `1..5` или `1.minutes`.
@@ -207,6 +209,10 @@ impl<'a> Lexer<'a> {
         }
         let text = self.number_text(start)?;
         let digits = text.replace('_', "");
+        if matches!(digits.as_bytes(), [b'0', b'0'..=b'9', ..]) {
+            self.extra_zero(start, &digits, float);
+            return None;
+        }
         if float {
             let value: f64 = digits.parse().expect("дробное число");
             if value.is_infinite() {
@@ -218,17 +224,38 @@ impl<'a> Lexer<'a> {
         self.int(start, &digits, 10)
     }
 
-    fn hex(&mut self) -> Option<TokenKind> {
+    /// В Ruby `010` это 8, в других языках 10. Поэтому такой записи нет.
+    fn extra_zero(&mut self, start: usize, digits: &str, float: bool) {
+        let whole = digits.find(|c: char| !c.is_ascii_digit());
+        let (whole, tail) = digits.split_at(whole.unwrap_or(digits.len()));
+        let short = match whole.trim_start_matches('0') {
+            "" => "0",
+            short => short,
+        };
+        let octal = !float && short != "0" && short.bytes().all(|c| c < b'8');
+        let advice = if octal {
+            format!(", восьмеричное число пиши `0o{short}`")
+        } else {
+            String::new()
+        };
+        self.error(
+            start,
+            format!("лишний ноль в начале числа, пиши `{short}{tail}`{advice}"),
+        );
+    }
+
+    /// Число с `0x`, `0b` или `0o` в начале.
+    fn prefixed(&mut self, prefix: &str, radix: u32) -> Option<TokenKind> {
         let start = self.pos;
-        self.pos += "0x".len();
+        self.pos += prefix.len();
         let digits_start = self.pos;
-        self.eat_while(|c| c.is_ascii_hexdigit() || c == '_');
+        self.eat_while(|c| c.is_digit(radix) || c == '_');
         if self.pos == digits_start && !self.peek().is_some_and(char::is_alphanumeric) {
-            self.error(start, "после `0x` нужны цифры");
+            self.error(start, format!("после `{prefix}` нужны цифры"));
             return None;
         }
         let text = self.number_text(start)?;
-        self.int(start, &text["0x".len()..].replace('_', ""), 16)
+        self.int(start, &text[prefix.len()..].replace('_', ""), radix)
     }
 
     /// Текст числа, если к нему ничего не прилипло и `_` стоят правильно.
@@ -241,14 +268,9 @@ impl<'a> Lexer<'a> {
             return None;
         }
         let text = &source[start..self.pos];
-        let digits = text.strip_prefix("0x");
-        let is_digit = |c: char| {
-            if digits.is_some() {
-                c.is_ascii_hexdigit()
-            } else {
-                c.is_ascii_digit()
-            }
-        };
+        let hex = text.strip_prefix("0x");
+        let is_digit = |c: char| c.is_digit(if hex.is_some() { 16 } else { 10 });
+        let digits = hex.or(text.strip_prefix("0b")).or(text.strip_prefix("0o"));
         let mut parts = digits.unwrap_or(text).split('_').peekable();
         let mut first = true;
         while let Some(part) = parts.next() {
@@ -279,6 +301,12 @@ impl<'a> Lexer<'a> {
         for (text, message) in [
             ("||=", "оператора `||=` нет, пиши `??=`"),
             ("**", "оператора `**` нет"),
+            ("&.", "оператора `&.` нет, пиши `?.`"),
+            (
+                "=~",
+                "оператора `=~` нет. Биты меняет `~`, перед ним нужен пробел: `x = ~y`",
+            ),
+            ("!~", "оператора `!~` нет"),
         ] {
             if self.rest().starts_with(text) {
                 self.pos += text.len();

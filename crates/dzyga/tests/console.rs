@@ -109,6 +109,7 @@ fn function_in_several_lines() {
 #[test]
 fn brackets_and_operators() {
     check("[1,\n2]\n1 +\n2\n", "=> [1, 2]\n=> 3\n");
+    check("4 |\n3\n40 >>\n2\n~\n5\n", "=> 7\n=> 10\n=> -6\n");
     check("[1, 2].\nsize\n", "=> 2\n");
     check("\"\"\"\n  а\n\"\"\"\n", "=> \"а\\n\"\n");
 }

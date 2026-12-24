@@ -435,3 +435,40 @@ fn text_of_a_struct() {
         "Point(x: 1, y: 2)\n[Point(x: 1, y: 2)]\nPoint(x: 1, y: 2)\n",
     );
 }
+
+#[test]
+fn own_shift_in_a_compound_assignment() {
+    check(
+        "class Log
+  lines : Array(String) = []
+
+  def <<(line : String) : Log
+    lines << line
+    self
+  end
+end
+log = Log.new
+same = log
+log <<= \"a\"
+puts same.lines",
+        "[\"a\"]\n",
+    );
+    // Структуру тоже можно: результат записываем обратно.
+    check(
+        "struct Total
+  sum : Int = 0
+
+  def <<(n : Int) : Total
+    sum += n
+    self
+  end
+end
+total = Total.new
+old = total
+total <<= 5
+list = [total]
+list[0] <<= 1
+puts total.sum, old.sum, list[0].sum",
+        "5\n0\n6\n",
+    );
+}

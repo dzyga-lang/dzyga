@@ -126,6 +126,53 @@ fn hex_numbers() {
 }
 
 #[test]
+fn binary_and_octal_numbers() {
+    check("0b1010 0b1111_0000 0o17", "10 _240 _15");
+    assert_eq!(errors("0b"), ["1:1 после `0b` нужны цифры"]);
+    for bad in ["0b12", "0o8", "0B1", "0O7", "0XFF", "0b1e5"] {
+        assert_eq!(errors(bad), [format!("1:1 не понимаю число `{bad}`")]);
+    }
+    for bad in ["0b_1", "0b1_", "0o1__7"] {
+        assert_eq!(
+            errors(bad),
+            ["1:1 `_` в числе ставим только между цифрами"],
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn extra_zero() {
+    let octal = ", восьмеричное число пиши `0o";
+    for (bad, short, octal) in [
+        ("010", "10", format!("{octal}10`")),
+        ("007", "7", format!("{octal}7`")),
+        ("0_1", "1", format!("{octal}1`")),
+        ("08", "8", String::new()),
+        ("00", "0", String::new()),
+        ("01.5", "1.5", String::new()),
+        ("00.5", "0.5", String::new()),
+    ] {
+        let message = format!("1:1 лишний ноль в начале числа, пиши `{short}`{octal}");
+        assert_eq!(errors(bad), [message], "{bad}");
+        let end = lex(bad).errors[0].span.end;
+        assert_eq!(end, bad.len(), "{bad}");
+    }
+    check("0 0.5 1.05 1e05 0e5", "0 _0.5 _1.05 _100000.0 _0.0");
+}
+
+#[test]
+fn bit_operators() {
+    check("a & b | c ^ ~d", "n:a _& _n:b _| _n:c _^ _~ n:d");
+    check("a >> b << c", "n:a _>> _n:b _<< _n:c");
+    check(
+        "a &= 1 |= 1 ^= 1 <<= 1 >>= 1",
+        "n:a _&= _1 _|= _1 _^= _1 _<<= _1 _>>= _1",
+    );
+    check("a >= b <= c <=> d", "n:a _>= _n:b _<= _n:c _<=> _n:d");
+}
+
+#[test]
 fn powers_of_ten() {
     check("1e5 1.5e-3 2e+3", "100000.0 _0.0015 _2000.0");
     check("1_0e1_0", "100000000000.0");
@@ -151,6 +198,10 @@ fn operators_from_other_languages() {
     assert_eq!(errors("a ||= 1"), ["1:3 оператора `||=` нет, пиши `??=`"]);
     assert_eq!(errors("a ** 2"), ["1:3 оператора `**` нет"]);
     check("a || b", "n:a _|| _n:b");
+    assert_eq!(errors("user&.name"), ["1:5 оператора `&.` нет, пиши `?.`"]);
+    assert!(errors("a =~ b")[0].starts_with("1:3 оператора `=~` нет"));
+    assert_eq!(errors("a !~ b"), ["1:3 оператора `!~` нет"]);
+    check("a = ~b", "n:a _= _~ n:b");
 }
 
 #[test]

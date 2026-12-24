@@ -825,6 +825,8 @@ impl InstrKind {
 pub enum UnaryOp {
     Neg,
     Not,
+    /// `~`
+    BitNot,
     /// Перевод в `Bool` по правилам условия.
     Truth,
 }
@@ -847,8 +849,13 @@ pub enum BinaryOp {
     GreaterEq,
     /// `<=>`
     Compare,
-    /// `<<`
+    /// `<<`: добавить элемент, а у `Int` сдвиг.
     Push,
+    /// `>>`
+    Shr,
+    BitAnd,
+    BitOr,
+    BitXor,
 }
 
 impl BinaryOp {
@@ -871,6 +878,10 @@ impl BinaryOp {
             Self::GreaterEq => ">=",
             Self::Compare => "<=>",
             Self::Push => "<<",
+            Self::Shr => ">>",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
         }
     }
 }

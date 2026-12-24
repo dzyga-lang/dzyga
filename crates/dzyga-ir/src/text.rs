@@ -102,6 +102,7 @@ impl Program {
                     let op = match op {
                         UnaryOp::Neg => "-",
                         UnaryOp::Not => "!",
+                        UnaryOp::BitNot => "~",
                         UnaryOp::Truth => "bool ",
                     };
                     write!(f, "{op}{}", var(value))

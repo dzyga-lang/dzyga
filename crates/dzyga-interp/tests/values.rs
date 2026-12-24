@@ -483,3 +483,110 @@ fn size_of_a_string() {
     let message = "у метода `size` нет аргументов";
     check_panic("\"a\".size(1)", "\"a\".size(1)", message);
 }
+
+#[test]
+fn extra_zero_in_a_string() {
+    // В коде лишний ноль это ошибка, в строке нет.
+    shows(&[("\"010\".to_i", "10")]);
+}
+
+#[test]
+fn bit_operators() {
+    shows(&[
+        ("12 & 10", "8"),
+        ("12 | 10", "14"),
+        ("12 ^ 10", "6"),
+        ("~5", "-6"),
+        ("~0", "-1"),
+        ("(-1 & 255)", "255"),
+        ("(-8 | 1)", "-7"),
+    ]);
+    check(
+        "READ = 0b01\nWRITE = 0b10\nmode = READ | WRITE\n\
+         puts mode & WRITE != 0, mode & ~WRITE",
+        "true\n1\n",
+    );
+}
+
+#[test]
+fn bit_operators_need_integers() {
+    for (code, message) in [
+        ("1 & 2.0", "`&` не подходит для `Int` и `Float`"),
+        ("\"a\" | \"b\"", "`|` не подходит для `String` и `String`"),
+        ("[1] & [1]", "`&` не подходит для `Array` и `Array`"),
+        ("5 ^ nil", "`^` не подходит для `Int` и `nil`"),
+        ("~1.5", "`~` не подходит для `Float`"),
+        (
+            "true & false",
+            "`&` не подходит для `Bool` и `Bool`, пиши `&&`",
+        ),
+        (
+            "true | false",
+            "`|` не подходит для `Bool` и `Bool`, пиши `||`",
+        ),
+        (
+            "true ^ false",
+            "`^` не подходит для `Bool` и `Bool`, пиши `!=`",
+        ),
+        ("~true", "`~` не подходит для `Bool`, пиши `!`"),
+        ("1.5 << 2", "`<<` не подходит для `Float` и `Int`"),
+        ("1 << 2.0", "`<<` не подходит для `Int` и `Float`"),
+        ("[1] >> 1", "`>>` не подходит для `Array` и `Int`"),
+    ] {
+        check_panic(&format!("x = {code}"), code, message);
+    }
+}
+
+#[test]
+fn shifts() {
+    shows(&[
+        ("1 << 10", "1024"),
+        ("(-3 << 2)", "-12"),
+        ("20 >> 2", "5"),
+        ("(-5 >> 1)", "-3"),
+        ("1 << 62", "4611686018427387904"),
+        ("(-1 << 63)", "-9223372036854775808"),
+        ("0 << 1000", "0"),
+        ("8 >> 64", "0"),
+        ("8 >> 1000", "0"),
+        ("(-8 >> 1000)", "-1"),
+        ("8 >> 4294967296", "0"),
+    ]);
+    for code in ["1 << 63", "1 << 64", "3 << 62", "1 << 4294967296"] {
+        let message =
+            format!("переполнение `Int`: {code}. Лишние биты отбрасывает `*%`: `a *% (1 << n)`");
+        check_panic(&format!("x = {code}"), code, &message);
+    }
+    for op in ["<<", ">>"] {
+        let code = format!("8 {op} -1");
+        let message = format!("сдвиг `{op}` на отрицательное число -1");
+        check_panic(&format!("x = {code}"), &code, &message);
+    }
+}
+
+#[test]
+fn compound_bit_assignments() {
+    check(
+        "x = 12\nx &= 10\nputs x\nx |= 1\nputs x\nx ^= 3\nputs x\nx <<= 4\nputs x\nx >>= 1\nputs x",
+        "8\n9\n10\n160\n80\n",
+    );
+    check(
+        "class Doc
+  writable mode : Int = 1
+end
+def next_index : Int
+  puts \"index\"
+  1
+end
+file = Doc.new
+file.mode |= 4
+items = [1, 2]
+items[next_index()] <<= 3
+puts file.mode, items",
+        "index\n5\n[1, 16]\n",
+    );
+    check(
+        "items = [1]\nsame = items\nitems <<= 2\nputs items, same",
+        "[1, 2]\n[1, 2]\n",
+    );
+}

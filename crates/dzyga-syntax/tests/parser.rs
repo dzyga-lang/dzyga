@@ -432,6 +432,77 @@ fn neighbour_levels_of_precedence() {
 }
 
 #[test]
+fn place_of_bit_operators() {
+    check("a & b == 0", "((a & b) == 0)");
+    check("a | b & c", "(a | (b & c))");
+    check("a | b ^ c", "((a | b) ^ c)");
+    check("a ^ b | c", "((a ^ b) | c)");
+    check("1 + 2 << 3", "((1 + 2) << 3)");
+    check("a + b >> c", "((a + b) >> c)");
+    check("a << b >> c", "((a << b) >> c)");
+    check("a << b & c", "((a << b) & c)");
+    check("a ?? b | c", "(a ?? (b | c))");
+    check("~a.b", "(~a.b())");
+    check("~5.abs", "(~5.abs())");
+    check("~a & b", "((~a) & b)");
+    check("~-5", "(~(-5))");
+}
+
+#[test]
+fn bit_operators_next_to_other_marks() {
+    check_locals("x | 1", "($x | 1)");
+    check("a = b |\n  c", "a = (b | c)");
+    check("a >> b", "(a >> b)");
+    check("foo ~5", "foo((~5))");
+    check("a = ~\n  b", "a = (~b)");
+    check("a ? ~b : c", "(a ? (~b) : c)");
+    check(
+        "n = 1\na.map { |x| x | 1 }\na.map do |x| x | n end\nloop { n | 1 }",
+        "n = 1; a.map() {|x| ($x | 1) }; a.map() {|x| ($x | $n) }; loop() {|| ($n | 1) }",
+    );
+    check(
+        "case 3\nin 1 | 2 if n | 1 == 3 then n | 4\nend",
+        "case 3 in (1 | 2) if ((n | 1) == 3) { (n | 4) }",
+    );
+    check_error("a > b > c", "1:7", &["два сравнения подряд"]);
+}
+
+#[test]
+fn compound_bit_assignments() {
+    check_locals("x |= 1", "$x |= 1");
+    check_locals("x ^= 1", "$x ^= 1");
+    check_locals("x >>= 1", "$x >>= 1");
+    check("user.flags &= 3", "user.flags() &= 3");
+    check_locals("items[0] <<= 2", "$items[0] <<= 2");
+    check_error("MAX |= 1", "1:1", &["константу `MAX` менять нельзя"]);
+    check_error("a, b |= t", "1:6", &["`|=` работает с одной переменной"]);
+    check_error("a = b |= 1", "1:7", &["не ждали здесь: `|=`"]);
+}
+
+#[test]
+fn ampersand_after_a_value() {
+    for source in ["x & y", "x&y", "x &y"] {
+        check_locals(source, "($x & $y)");
+    }
+    check_locals("x &:name", "($x & :name)");
+    check("foo & x", "(foo & x)");
+    check("foo&x", "(foo & x)");
+    check("foo &\n  x", "(foo & x)");
+    check("a.b & x", "(a.b() & x)");
+    check("items[0] &y", "(items[0] & y)");
+    check("f(1) &y", "(f(1) & y)");
+    check("5 &y", "(5 & y)");
+    check("puts a & b, 1", "puts((a & b), 1)");
+
+    check("foo &x", "foo() &x");
+    check("foo &:x", "foo() &:x");
+    check("items.map &x", "items.map() &x");
+    check("foo 1, &x", "foo(1) &x");
+    check("foo(&x)", "foo() &x");
+    check_locals("x.map &y", "$x.map() &$y");
+}
+
+#[test]
 fn same_level_goes_left_to_right() {
     check("a - b - c", "((a - b) - c)");
     check("a / b * c % d", "(((a / b) * c) % d)");
@@ -738,7 +809,7 @@ fn chain_after_a_block() {
 
 #[test]
 fn pipe_opens_parameters_only_at_the_start() {
-    assert!(error("a.map { b |n| n }").contains("не ждали здесь: `|`"));
+    check("a.map { b |n| n }", "a.map() {|| ((b | n) | n) }");
     assert!(error("a.map { |n n }").contains("`,` или `|`"));
     assert!(error("a.map { | | 1 }").contains("нужно имя параметра"));
 }
@@ -1174,6 +1245,7 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
     for source in [
         "(".repeat(deep),
         "-".repeat(deep),
+        "~".repeat(deep),
         "[".repeat(deep),
         "try ".repeat(deep),
         "if a\n".repeat(deep),
@@ -1209,6 +1281,7 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         assert!(error(&source).contains("слишком глубокая вложенность"));
     }
     assert!(error(&format!("1{}", " + 1".repeat(deep))).contains("слишком длинное"));
+    assert!(error(&format!("1{}", " | 1".repeat(deep))).contains("слишком длинное"));
     assert!(error(&format!("a{}", ".b".repeat(deep))).contains("слишком длинное"));
 }
 
@@ -2574,6 +2647,10 @@ fn wrong_operators_in_def() {
         ("+ (a : A) : A", "2:9 нужно: новая строка"),
         ("&&(a : A) : Bool", "2:7 оператор `&&` определить нельзя"),
         ("+%(a : A) : A", "2:7 оператор `+%` определить нельзя"),
+        ("|(a : A) : A", "2:7 оператор `|` определить нельзя"),
+        ("&(a : A) : A", "2:7 оператор `&` определить нельзя"),
+        (">>(n : Int) : A", "2:7 оператор `>>` определить нельзя"),
+        ("~ : A", "2:7 оператор `~` определить нельзя"),
         ("!(a : A) : A", "2:7 оператор `!` определить нельзя"),
         (
             "!=(a : A) : Bool",

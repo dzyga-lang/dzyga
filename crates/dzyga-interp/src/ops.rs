@@ -23,6 +23,9 @@ pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
             .map(Value::Int)
             .ok_or_else(|| format!("переполнение `Int`: -({n})")),
         (UnaryOp::Neg, Value::Float(n)) => Ok(Value::Float(-n)),
+        (UnaryOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
+        (UnaryOp::BitNot, Value::Bool(_)) => Err("`~` не подходит для `Bool`, пиши `!`".into()),
+        (UnaryOp::BitNot, _) => Err(format!("`~` не подходит для `{}`", value.type_name())),
         (UnaryOp::Neg, _) => Err(format!("`-` не подходит для `{}`", value.type_name())),
     }
 }
@@ -30,10 +33,8 @@ pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
 /// Без своих операторов. `==` и `!=` здесь нет, они в `equal`.
 pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
     let left = left.inner();
-    if op == BinaryOp::Push {
-        return push(left, right);
-    }
     match (left, right) {
+        (Value::Array(array), _) if op == BinaryOp::Push => push(array, right),
         (Value::Int(a), Value::Int(b)) => ints(op, *a, *b),
         (Value::Int(a), Value::Float(b)) => floats(op, *a as f64, *b, left, right),
         (Value::Float(a), Value::Int(b)) => floats(op, *a, *b as f64, left, right),
@@ -46,6 +47,15 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
             Ok(Value::Bool(compare(op, Some(a.cmp(b)))))
         }
         (Value::Str(a), Value::Str(b)) if op == BinaryOp::Compare => Ok(sign(a.cmp(b))),
+        (Value::Bool(_), Value::Bool(_)) => {
+            let advice = match op {
+                BinaryOp::BitAnd => ", пиши `&&`",
+                BinaryOp::BitOr => ", пиши `||`",
+                BinaryOp::BitXor => ", пиши `!=`",
+                _ => "",
+            };
+            Err(mismatch(op, left, right) + advice)
+        }
         _ => Err(mismatch(op, left, right)),
     }
 }
@@ -60,15 +70,39 @@ pub fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
     format!("`{}` не подходит для `{left}` и `{right}`", op.text())
 }
 
-fn push(left: &Value, right: &Value) -> Outcome {
-    let Value::Array(array) = left else {
-        return Err(mismatch(BinaryOp::Push, left, right));
-    };
+fn push(array: &Rc<Array>, right: &Value) -> Outcome {
     if array.is_walked() {
         return Err("`<<` меняет размер массива, а его сейчас обходят".into());
     }
     array.items.borrow_mut().push(right.clone());
-    Ok(left.clone())
+    Ok(Value::Array(array.clone()))
+}
+
+fn is_bits(op: BinaryOp) -> bool {
+    use BinaryOp::{BitAnd, BitOr, BitXor, Push, Shr};
+    matches!(op, BitAnd | BitOr | BitXor | Push | Shr)
+}
+
+/// `a << n` и `a >> n`.
+fn shift(op: BinaryOp, a: i64, n: i64) -> Outcome {
+    let text = op.text();
+    let Ok(places) = u64::try_from(n) else {
+        return Err(format!("сдвиг `{text}` на отрицательное число {n}"));
+    };
+    let last = i64::BITS - 1;
+    let places = u32::try_from(places).unwrap_or(u32::MAX);
+    if op == BinaryOp::Shr {
+        // Дальше остаётся только знак.
+        return Ok(Value::Int(a >> places.min(last)));
+    }
+    let moved = a << places.min(last);
+    let fits = a == 0 || places <= last && moved >> places == a;
+    if fits {
+        return Ok(Value::Int(moved));
+    }
+    Err(format!(
+        "переполнение `Int`: {a} << {n}. Лишние биты отбрасывает `*%`: `a *% (1 << n)`"
+    ))
 }
 
 fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
@@ -87,6 +121,10 @@ fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
         BinaryOp::WrappingAdd => Some(a.wrapping_add(b)),
         BinaryOp::WrappingSub => Some(a.wrapping_sub(b)),
         BinaryOp::WrappingMul => Some(a.wrapping_mul(b)),
+        BinaryOp::BitAnd => Some(a & b),
+        BinaryOp::BitOr => Some(a | b),
+        BinaryOp::BitXor => Some(a ^ b),
+        BinaryOp::Push | BinaryOp::Shr => return shift(op, a, b),
         BinaryOp::Compare => return Ok(sign(a.cmp(&b))),
         _ => return Ok(Value::Bool(compare(op, a.partial_cmp(&b)))),
     };
@@ -107,6 +145,9 @@ fn floor_rem(a: i64, b: i64) -> i64 {
 }
 
 fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome {
+    if is_bits(op) {
+        return Err(mismatch(op, left, right));
+    }
     if b == 0.0 && matches!(op, BinaryOp::Div | BinaryOp::Rem) {
         return Err("деление на ноль".into());
     }
