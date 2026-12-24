@@ -74,6 +74,12 @@ pub enum ExprKind {
         exclusive: bool,
     },
     Try(Box<Expr>),
+    /// `condition ? yes : no`
+    Ternary {
+        condition: Box<Expr>,
+        yes: Box<Expr>,
+        no: Box<Expr>,
+    },
     /// `value rescue fallback`
     Rescue {
         value: Box<Expr>,
@@ -117,6 +123,7 @@ pub enum ExprKind {
     /// Значение бывает только у блока, в цикле его нет.
     Break(Option<Box<Expr>>),
     Next(Option<Box<Expr>>),
+    /// Отдельная команда или то, что справа от `??`.
     Raise(Box<Expr>),
     /// `begin ... end`. У `def`, блока и лямбды с `rescue` или `finally` в конце всё тело это
     /// одна такая команда.
@@ -136,14 +143,15 @@ pub struct Begin {
     pub finally: Option<Body>,
 }
 
-/// `rescue e : NotFound` с новой строки и команды после него.
+/// `rescue e : NotFound, Timeout` с новой строки и команды после него.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RescuePart {
     /// Новая переменная, видна только в `body`.
     pub name: Option<(String, Span)>,
-    pub path: TypePath,
+    /// Хотя бы один.
+    pub types: Vec<TypePath>,
     pub body: Body,
-    /// От `rescue` до конца типа.
+    /// От `rescue` до конца последнего типа.
     pub span: Span,
 }
 
@@ -271,6 +279,39 @@ pub enum PatternKind {
         name: Option<String>,
         path: TypePath,
     },
+    /// `1 | 2..5`: подходит любой. Их два или больше, новых имён внутри нет.
+    Either(Vec<Pattern>),
+    /// `3..9`. Границы это целые числа, в том числе с минусом.
+    Range {
+        start: Box<Expr>,
+        /// `None` у `10..`
+        end: Option<Box<Expr>>,
+        exclusive: bool,
+    },
+}
+
+impl Pattern {
+    /// Первое новое имя в образце и его место.
+    pub fn first_name(&self) -> Option<(&str, Span)> {
+        match &self.kind {
+            PatternKind::Name(name) => Some((name, self.span)),
+            PatternKind::Class {
+                name: Some(name), ..
+            } => {
+                let end = self.span.start + name.len();
+                Some((name, Span { end, ..self.span }))
+            }
+            PatternKind::Variant { data, .. } => data.iter().find_map(Self::first_name),
+            PatternKind::Struct { fields, .. } => {
+                fields.iter().find_map(|field| field.pattern.first_name())
+            }
+            PatternKind::Any
+            | PatternKind::Literal(_)
+            | PatternKind::Class { name: None, .. }
+            | PatternKind::Either(_)
+            | PatternKind::Range { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -326,6 +367,8 @@ pub struct Class {
     pub methods: Vec<Method>,
     /// Константы, классы, структуры, `enum` и `error` прямо в теле, по порядку в файле.
     pub items: Body,
+    /// Где стоят строки с одним `private`, по порядку в файле.
+    pub privates: Vec<Span>,
 }
 
 /// Имя типа не в сигнатуре: родитель класса или тип в ветке `in`.
@@ -348,6 +391,7 @@ pub enum ClassKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub name: String,
+    /// `private` может стоять и отдельной строкой выше, тогда место указывает на неё.
     pub mark: Option<(Mark, Span)>,
     pub ty: Type,
     pub default: Option<Expr>,
@@ -364,7 +408,9 @@ pub enum Mark {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Method {
-    pub private: bool,
+    /// Где стоит `private`: перед `def` или отдельной строкой выше. На `def self.` строка не
+    /// действует.
+    pub private: Option<Span>,
     /// `def self.guest`: метод самого класса, а не объекта.
     pub on_class: bool,
     pub def: Def,

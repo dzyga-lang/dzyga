@@ -187,6 +187,12 @@ fn raise_without_new() {
     check_error(
         &format!("{NOT_FOUND}raise NotFound"),
         "NotFound",
+        "у `NotFound` не у всех полей есть значения, пиши `raise NotFound.new(id: ...)`",
+    );
+    // В `??` это уже не имя сразу после `raise`.
+    check_error(
+        &format!("{NOT_FOUND}x = nil\nraise x ?? NotFound"),
+        "NotFound",
         "`NotFound` это ошибка, а не значение. Новую создают так: `NotFound.new(...)`",
     );
 }
@@ -212,6 +218,60 @@ fn wrong_type_in_rescue() {
         );
         check_error(&source, name, message);
     }
+}
+
+#[test]
+fn raise_of_another_type() {
+    for (name, what) in [
+        ("User", "класс"),
+        ("Point", "структура"),
+        ("Status", "`enum`"),
+        ("Shop", "модуль"),
+        ("Error", "любая ошибка, а не какая-то одна"),
+        ("String", "встроенный тип"),
+    ] {
+        let source = format!(
+            "class User\nend\nstruct Point\n  x : Int\nend\nenum Status\n  ok\nend\nmodule Shop\nend\nraise {name}"
+        );
+        let message = format!(
+            "`{name}` это {what}, бросить можно только свою ошибку: объяви `error NotFound` и \
+             пиши `raise NotFound`"
+        );
+        check_error(&source, name, &message);
+    }
+    check_error("raise NotFuond", "NotFuond", "константы `NotFuond` нет");
+}
+
+#[test]
+fn wrong_second_type_in_rescue() {
+    for (name, message) in [
+        ("Timeuot", "ошибки `Timeuot` нет"),
+        ("User", "`User` это класс, а здесь нужно имя ошибки"),
+    ] {
+        let source =
+            format!("{NOT_FOUND}class User\nend\nbegin\n  1\nrescue NotFound, {name}\n  2\nend");
+        check_error(&source, name, message);
+    }
+}
+
+/// Для внешнего `try` это такой же `raise`, как отдельной строкой.
+#[test]
+fn raise_after_coalesce_needs_an_outer_try() {
+    let code = "def find(id : Int) : String?\n  nil\nend\nids = [1]\n";
+    let map = "ids.map { |id| find(id) ?? raise NotFound.new(id: id) }";
+    check_error(
+        &format!("{NOT_FOUND}{code}{map}"),
+        map,
+        "ошибка из блока прервёт и `map`, перед вызовом нужен `try`: `try ids.map`",
+    );
+    let ternary = "ids.map { |id| id > 1 ? \"\" : (nil ?? raise NotFound.new(id: id)) }";
+    check_error(
+        &format!("{NOT_FOUND}{code}{ternary}"),
+        ternary,
+        "ошибка из блока прервёт и `map`, перед вызовом нужен `try`: `try ids.map`",
+    );
+    let source = format!("{NOT_FOUND}{code}try {map}");
+    assert!(lower(&parse(&source).unwrap()).program.is_ok());
 }
 
 /// Имя закрывает внешнюю переменную без предупреждения.

@@ -191,6 +191,9 @@ impl Program {
                 InstrKind::IsLiteral { value, literal } => {
                     write!(f, "{} is {}", var(value), var(literal))
                 }
+                InstrKind::InRange { value, range } => {
+                    write!(f, "{} in {}", var(value), var(range))
+                }
                 InstrKind::IsVariant { value, name, count } => {
                     write!(f, "{} is :{name}({count})", var(value))
                 }

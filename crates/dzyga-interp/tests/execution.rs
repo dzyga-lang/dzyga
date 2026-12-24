@@ -314,3 +314,88 @@ fn two_names_for_a_range() {
     check_panic("r = 1..3\nfor a, b in r\nend", "r", message);
     check_panic("for a, b in 1..3\nend", "1..3", message);
 }
+
+// Значение `?:`
+
+#[test]
+fn ternary() {
+    check(
+        "n = 5
+puts n > 3 ? \"больше\" : \"меньше\"
+puts n < 3 ? \"мало\" : n < 10 ? \"средне\" : \"много\"
+puts nil ? 1 : 2, 0 ? 1 : 2
+puts \"[#{n > 3 ? \"да\" : \"нет\"}]\"
+n == 5 ? puts(\"пять\") : puts(\"нет\")
+add = ->(a : Int) { n > a ? n : a }
+puts add.call(7), add.call(1)",
+        "больше\nсредне\n2\n1\n[да]\nпять\n7\n5\n",
+    );
+}
+
+#[test]
+fn ternary_runs_one_part() {
+    check(
+        "def load(n : Int) : Int
+  puts \"load #{n}\"
+  n
+end
+puts true ? 1 : load(2)
+puts false ? load(1) : load(2)",
+        "1\nload 2\n2\n",
+    );
+}
+
+#[test]
+fn ternary_follows_the_type() {
+    check(
+        "enum Status
+  ok
+  error
+end
+ready = false
+x : Float = ready ? 1 : 2
+s : Status = ready ? :ok : :error
+puts x, s, s == Status.error
+def half(x : Float) : Float
+  x / 2
+end
+puts half(ready ? 1 : ready ? 2 : 3)",
+        "2.0\nerror\ntrue\n1.5\n",
+    );
+}
+
+#[test]
+fn ternary_copies_a_struct() {
+    check(
+        "struct Point
+  x : Int
+end
+p = Point.new(x: 1)
+q = Point.new(x: 2)
+r = true ? p : q
+r.x = 5
+puts p.x, q.x, r.x",
+        "1\n2\n5\n",
+    );
+}
+
+/// `private` поле видно в `?:`, а переменные блок захватывает и оттуда.
+#[test]
+fn ternary_in_a_class() {
+    check(
+        "DEBUG = false
+class Limits
+  low : Int = 1
+  limit : Int = DEBUG ?
+    low :
+    low + 9
+  def all : Array(Int)
+    [1, 2].map { |n| n > 1 ? extra : limit }
+  end
+  private
+  extra : Int = 2
+end
+puts Limits.new.all",
+        "[10, 2]\n",
+    );
+}

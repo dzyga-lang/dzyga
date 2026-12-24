@@ -78,6 +78,9 @@ fn expr(e: &Expr) -> String {
             format!("({}{dots}{end})", expr(start))
         }
         ExprKind::Try(value) => format!("(try {})", expr(value)),
+        ExprKind::Ternary { condition, yes, no } => {
+            format!("({} ? {} : {})", expr(condition), expr(yes), expr(no))
+        }
         ExprKind::Rescue { value, fallback } => {
             format!("({} rescue {})", expr(value), expr(fallback))
         }
@@ -132,8 +135,8 @@ fn expr(e: &Expr) -> String {
             for part in &begin.rescues {
                 let name = part.name.as_ref();
                 let name = name.map_or(String::new(), |(name, _)| format!("${name} : "));
-                let (path, body) = (part.path.path.join("::"), show(&part.body));
-                text += &format!(" rescue {name}{path} {{ {body} }}");
+                let types = list(&part.types, |ty| ty.path.join("::"));
+                text += &format!(" rescue {name}{types} {{ {} }}", show(&part.body));
             }
             if let Some(body) = &begin.finally {
                 text += &format!(" finally {{ {} }}", show(body));
@@ -175,6 +178,19 @@ fn pattern(p: &Pattern) -> String {
         PatternKind::Class { name, path } => {
             let name = name.as_ref().map_or("_".into(), |name| format!("${name}"));
             format!("{name} : {}", path.path.join("::"))
+        }
+        PatternKind::Either(patterns) => {
+            let patterns: Vec<String> = patterns.iter().map(pattern).collect();
+            format!("({})", patterns.join(" | "))
+        }
+        PatternKind::Range {
+            start,
+            end,
+            exclusive,
+        } => {
+            let dots = if *exclusive { "..." } else { ".." };
+            let end = end.as_ref().map_or(String::new(), |e| expr(e));
+            format!("({}{dots}{end})", expr(start))
         }
     }
 }
@@ -239,6 +255,7 @@ fn show_def(def: &Def) -> String {
 }
 
 /// Поля и методы на отдельных строках: сначала все поля, потом все методы, потом остальное.
+/// Если в теле есть строка `private`, то всё по порядку в файле.
 fn show_class(class: &Class) -> String {
     let word = match class.kind {
         ClassKind::Class => "class",
@@ -250,29 +267,43 @@ fn show_class(class: &Class) -> String {
         format!(" < {}", parent.path.join("::"))
     });
     let mut text = format!("{word} {}{parent}\n", class.name);
+    let above = |span: dzyga_syntax::Span| class.privates.contains(&span);
+    let line = |span: &dzyga_syntax::Span| (span.start, "  private\n".to_string());
+    let mut lines: Vec<(usize, String)> = class.privates.iter().map(line).collect();
     for field in &class.fields {
         let mark = match field.mark {
+            Some((_, span)) if above(span) => "",
             Some((Mark::Private, _)) => "private ",
             Some((Mark::Writable, _)) => "writable ",
             None => "",
         };
-        text += &format!("  {mark}{} : {}", field.name, ty(&field.ty));
+        let mut line = format!("  {mark}{} : {}", field.name, ty(&field.ty));
         if let Some(value) = &field.default {
-            text += &format!(" = {}", expr(value));
+            line += &format!(" = {}", expr(value));
         }
-        text += "\n";
+        lines.push((field.span.start, line + "\n"));
     }
     for method in &class.methods {
-        let private = if method.private { "private " } else { "" };
+        let private = match method.private {
+            Some(span) if !above(span) => "private ",
+            _ => "",
+        };
         let def = show_def(&method.def);
         let def = if method.on_class {
             def.replacen("def ", "def self.", 1)
         } else {
             def
         };
-        text += &format!("  {private}{def}\n");
+        lines.push((method.span.start, format!("  {private}{def}\n")));
     }
-    text + &items(&class.items) + "end"
+    for item in &class.items {
+        lines.push((item.span.start, items(std::slice::from_ref(item))));
+    }
+    if !class.privates.is_empty() {
+        lines.sort_by_key(|(start, _)| *start);
+    }
+    text.extend(lines.into_iter().map(|(_, line)| line));
+    text + "end"
 }
 
 /// Тело модуля или константы и типы класса, с отступом.
@@ -1060,11 +1091,6 @@ fn names_what_it_cannot_do_yet() {
             "case a\n  in (a, b) then 1\nend",
             "разбирать кортежи в ветке `in`",
         ),
-        ("case a\n  in 1..5 then 1\nend", "диапазоны в ветке `in`"),
-        (
-            "case a\n  in :ok | :error then 1\nend",
-            "несколько вариантов в одной ветке `in`",
-        ),
         ("struct Pair(T)\nend", "структуры с параметрами"),
         ("class IntStack < Stack(Int)\nend", "родителя с параметрами"),
         ("class Stack(T)\nend", "классы с параметрами"),
@@ -1126,6 +1152,9 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "case ".repeat(deep),
         "begin\n".repeat(deep),
         "puts begin\n".repeat(deep),
+        "a ?? raise ".repeat(deep),
+        "a ? ".repeat(deep),
+        "a ? b : ".repeat(deep),
         "begin\nrescue A\n".repeat(deep),
         "begin\nfinally\n".repeat(deep),
         "a do\nrescue A\n".repeat(deep),
@@ -1565,7 +1594,7 @@ fn fields() {
             "writable def name : String\n  end",
             "2:3 `writable` бывает только у поля",
         ),
-        ("private", "2:3 после `private` нужно поле или `def`"),
+        ("writable", "2:3 после `writable` нужно поле"),
         ("name : String\n  name : Int", "3:3 поле `name` уже есть"),
         ("next : Int", "2:3 `next` это слово языка"),
         ("ready? : Bool", "2:3 у поля в имени не бывает `?` и `!`"),
@@ -1574,6 +1603,248 @@ fn fields() {
     for (line, expected) in cases {
         let message = error(&format!("class A\n  {line}\nend"));
         assert!(message.starts_with(expected), "{message}");
+    }
+}
+
+// `?:`
+
+#[test]
+fn ternary() {
+    for (source, tree) in [
+        // Место среди операторов.
+        (
+            "x = a || b ? 1 : 2 rescue 3",
+            "x = (((a || b) ? 1 : 2) rescue 3)",
+        ),
+        ("try a ? b : c", "(try (a ? b : c))"),
+        ("a ? 1..2 : 3", "(a ? (1..2) : 3)"),
+        ("a ? 1 : 2..3", "(a ? 1 : (2..3))"),
+        ("1..2 ? 3 : 4", "((1..2) ? 3 : 4)"),
+        ("puts 1 if a ? b : c", "if (a ? b : c) { puts(1) }"),
+        ("a ? b : c if d", "if d { (a ? b : c) }"),
+        ("a ? (try b) : (try c)", "(a ? (try b) : (try c))"),
+        // Подряд.
+        ("a ? 1 : b ? 2 : 3", "(a ? 1 : (b ? 2 : 3))"),
+        ("a ? b ? 1 : 2 : 3", "(a ? (b ? 1 : 2) : 3)"),
+        // Имя с `?` и символы.
+        ("list.empty? ? 1 : 2", "(list.empty?() ? 1 : 2)"),
+        ("ready? ? 1 : 2", "(ready? ? 1 : 2)"),
+        ("ok ? :yes : :no", "(ok ? :yes : :no)"),
+        // Другие записи с `?` и `:`.
+        ("a ?? b ? c : d", "((a ?? b) ? c : d)"),
+        ("a?.b ? c : d", "({a?.b()} ? c : d)"),
+        ("x : Int? = a ? 1 : 2", "x : Int? = (a ? 1 : 2)"),
+        ("f(size: a ? 1 : 2)", "f(size: (a ? 1 : 2))"),
+        (
+            "puts size: a ? 1 : 2, b: 3",
+            "puts(size: (a ? 1 : 2), b: 3)",
+        ),
+        (
+            "puts n > 3 ? \"да\" : \"нет\"",
+            "puts(((n > 3) ? <\"да\"> : <\"нет\">))",
+        ),
+        (
+            "puts n > 3 ? \"да\" : \"нет\", 5",
+            "puts(((n > 3) ? <\"да\"> : <\"нет\">), 5)",
+        ),
+        ("x = {a ? 1 : 2 => 3}", "x = hash{(a ? 1 : 2) => 3}"),
+        ("a ? {\"x\" => 1} : {}", "(a ? hash{<\"x\"> => 1} : hash{})"),
+        ("a ? f(x ?.b) : c", "(a ? f({x?.b()}) : c)"),
+        ("a ? x ?.b : c", "(a ? {x?.b()} : c)"),
+        ("a ? -1 : b - 1", "(a ? (-1) : (b - 1))"),
+        ("a ? [1] : b[0]", "(a ? [1] : b[0])"),
+        // Новая строка после `?` и `:`.
+        ("x = a ?\n  b :\n  c\ny", "x = (a ? b : c); y"),
+        ("x = a ? # раз\n\n  b : # два\n  c", "x = (a ? b : c)"),
+        ("f(\n  a ?\n    b :\n    c,\n)", "f((a ? b : c))"),
+        (
+            "puts a ? b : c, d ?\n  1 :\n  2",
+            "puts((a ? b : c), (d ? 1 : 2))",
+        ),
+    ] {
+        check(source, tree);
+    }
+}
+
+/// Строка после `?`, `:` и оператора похожа на поле, но это продолжение значения.
+#[test]
+fn ternary_in_a_field() {
+    let field = |value: &str| format!("class A\n  limit : Int = {value}\n  last : Int?\nend");
+    for (value, tree) in [
+        ("DEBUG ?\n    low :\n    high", "(DEBUG ? low : high)"),
+        (
+            "DEBUG ? 1 :\n    # пояснение\n    low ? 2 : 3",
+            "(DEBUG ? 1 : (low ? 2 : 3))",
+        ),
+        ("DEBUG ? 1 +\n    low : 3", "(DEBUG ? (1 + low) : 3)"),
+        ("a ? b ?\n    c :\n    d :\n    e", "(a ? (b ? c : d) : e)"),
+    ] {
+        check(&field(value), &field(tree));
+        // Поля `low` нет, поэтому переменную с таким именем создать можно.
+        let source = field(value).replace(
+            "\nend",
+            "\n  def f\n    low = 1\n    c = 2\n    d = low + c\n  end\nend",
+        );
+        let tree = show(&parse(&source).unwrap());
+        assert!(tree.contains("d = ($low + $c)"), "{tree}");
+    }
+    // `?` у типа строку не продолжает.
+    let source = "class A\n  a : Int ?\n  b : Int?\n  def f\n    b = 1\n    b\n  end\nend";
+    let tree = show(&parse(source).unwrap());
+    assert!(tree.contains("b = 1; b }"), "{tree}");
+}
+
+#[test]
+fn errors_in_ternary() {
+    let vars = "x = 1\nb = 2\nf = 3\n";
+    let cases = [
+        // Нет пробела.
+        ("y = x ?1 : 2", "4:7 вокруг `?` и `:` нужны пробелы"),
+        ("y = x? 1 : 2", "4:5 `x?` это имя вместе с `?`"),
+        ("y = ready? 1 : 2", "4:5 `ready?` это имя вместе с `?`"),
+        ("ready? 1 : 2", "4:1 `ready?` это имя вместе с `?`"),
+        ("puts ready? 1 : 2", "4:6 `ready?` это имя вместе с `?`"),
+        ("puts(b, ready? 1 : 2)", "4:9 `ready?` это имя вместе с `?`"),
+        (
+            "puts [1].empty? 1 : 2",
+            "4:10 `empty?` это имя вместе с `?`",
+        ),
+        ("y = x?1:2", "4:5 `x?` это имя вместе с `?`"),
+        ("y = f(x)? 1 : 2", "4:9 вокруг `?` и `:` нужны пробелы"),
+        ("y = x[0]? 1 : 2", "4:9 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ? 1:2", "4:10 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ? 1 :2", "4:11 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ? 1: 2", "4:10 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ? 1:b", "4:10 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ? b: 3", "4:10 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ? c: 3", "4:10 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ? b :c", "4:11 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ? c :d", "4:11 вокруг `?` и `:` нужны пробелы"),
+        ("y = x ?.abs : 1", "4:7 `?.` это вызов с проверкой на `nil`"),
+        (
+            "puts(x ?.abs : 1)",
+            "4:8 `?.` это вызов с проверкой на `nil`",
+        ),
+        // Знак на новой строке.
+        (
+            "y = x ? b\n  : c",
+            "5:3 строка уже закончилась, поставь `:` в конце предыдущей",
+        ),
+        (
+            "y = x ? b\n  :c",
+            "5:3 строка уже закончилась, поставь `:` в конце предыдущей",
+        ),
+        ("y = x\n  ? b : c", "5:3 `?` ставь в той же строке"),
+        // Нет второй части.
+        ("y = x ? b", "4:7 после `?` нужны `:` и второе значение"),
+        (
+            "y = x ? b\nputs 1",
+            "4:7 после `?` нужны `:` и второе значение",
+        ),
+        ("y = (x ? b)", "4:8 после `?` нужны `:` и второе значение"),
+    ];
+    for (code, expected) in cases {
+        let message = error(&format!("{vars}{code}"));
+        assert!(message.starts_with(expected), "{code}\n{message}");
+        assert!(message.contains("`a ? b :"), "{code}\n{message}");
+    }
+    for (code, expected) in [
+        (
+            "x ? try b : c",
+            "4:5 `try` посередине выражения берём в скобки",
+        ),
+        (
+            "x ? b : try c",
+            "4:9 `try` посередине выражения берём в скобки",
+        ),
+        ("x ? add 1, 2 : 3", "4:5 здесь нужны скобки: `add(...)`"),
+        ("x ? add :ok : 3", "4:5 здесь нужны скобки: `add(...)`"),
+        ("x ? 1 : add 2", "4:9 здесь нужны скобки: `add(...)`"),
+        (
+            "x ? b.include? 1 : 2",
+            "4:5 здесь нужны скобки: `b.include?(...)`",
+        ),
+        ("x ? 1 : 2 : 3", "4:11 не ждали здесь: `:`"),
+        ("x ? 1 : 2 = 3", "4:1 сюда нельзя присвоить"),
+        ("x ? raise b : 2", "4:5 `raise` это отдельная команда"),
+        ("x ? : 2", "4:5 не ждали здесь: `:`"),
+    ] {
+        let message = error(&format!("{vars}{code}"));
+        assert!(message.starts_with(expected), "{code}\n{message}");
+    }
+}
+
+#[test]
+fn private_on_its_own_line() {
+    for word in ["class", "struct"] {
+        let source = format!(
+            "{word} A\n  a : Int\n  def f\n  end\n  private\n  b : Int = 1\n  def g\n  end\n  X = 1\n  private\n  private def h\n  end\n  def self.k\n  end\n  private\nend"
+        );
+        let tree = source.replace("\n  end\n", " {  }\n");
+        let tree = ["f", "g", "h", "k"].iter().fold(tree, |tree, name| {
+            tree.replace(&format!("{name} {{"), &format!("{name}() {{"))
+        });
+        check(&source, &tree);
+    }
+    // Пометка есть у всего, что ниже строки, кроме `def self.`.
+    let source =
+        "class A\n  a : Int\n  private\n  b : Int\n  def g\n  end\n  def self.k\n  end\nend";
+    let body = parse(source).unwrap();
+    let ExprKind::Class(class) = &body[0].kind else {
+        panic!("{:?}", body[0]);
+    };
+    let line = Some(class.privates[0]);
+    let fields: Vec<_> = class.fields.iter().map(|f| f.mark).collect();
+    assert_eq!(fields, [None, line.map(|span| (Mark::Private, span))]);
+    let methods: Vec<_> = class.methods.iter().map(|m| m.private).collect();
+    assert_eq!(methods, [line, None]);
+    // Поля с такими именами остаются полями, а запись в одну строку новой не мешает.
+    check(
+        "class A\n  public : Int\n  protected : Int\n  private\n  private : Int\nend",
+        "class A\n  public : Int\n  protected : Int\n  private\n  private : Int\nend",
+    );
+}
+
+#[test]
+fn errors_near_a_private_line() {
+    let open = "в языке нет: открытое пиши выше строки `private`";
+    let only = "`private` бывает только в классе и структуре";
+    let cases = [
+        (
+            "class A\n  private\n  writable name : String\nend",
+            "3:3 поле уже `private`".to_string(),
+        ),
+        ("class A\n  public\nend", format!("2:3 `public` {open}")),
+        (
+            "class A\n  private\n  protected\n  a : Int\nend",
+            format!("3:3 `protected` {open}"),
+        ),
+        (
+            "class A\n  public def f\n  end\nend",
+            format!("2:3 `public` {open}"),
+        ),
+        (
+            "class A\n  private :name\nend",
+            "2:11 имя после `private` не пишут".into(),
+        ),
+        ("module A\n  private\nend", format!("2:3 {only}")),
+        ("enum A\n  ok\n  private\nend", format!("3:3 {only}")),
+        (
+            "error A\n  private\nend",
+            "2:3 у полей `error` не бывает `private`".into(),
+        ),
+        (
+            "class A\n  private\n  writable\nend",
+            "3:3 после `writable` нужно поле".into(),
+        ),
+        (
+            "class A\n  private\n  a : Int\n  a : Int\nend",
+            "4:3 поле `a` уже есть".into(),
+        ),
+    ];
+    for (source, expected) in cases {
+        let message = error(source);
+        assert!(message.starts_with(&expected), "{message}");
     }
 }
 
@@ -2300,6 +2571,69 @@ fn patterns() {
 }
 
 #[test]
+fn several_patterns_and_ranges() {
+    check(
+        "def f(a : Int, b : Symbol) : Int\n  in 1 | 3..5, :ok | :error then 1\nend",
+        "def f(a : Int, b : Symbol) : Int { case params in (1 | (3..5)), (:ok | :error) { 1 } }",
+    );
+    check(
+        "case v\n  in :pair(:empty | :dot(_), Point(x: 0 | 1)) then 1\nend",
+        "case v in :pair((:empty | :dot(_)), Point(x: (0 | 1))) { 1 }",
+    );
+    check(
+        "case v\n  in :ok |\n    :done then 1\n  in _ : A | nil | -1...-0 then 2\nend",
+        "case v in (:ok | :done) { 1 } in (_ : A | nil | ((-1)...(-0))) { 2 }",
+    );
+    check(
+        "case v\n  in 10.. then 1\n  in 5... if ready then 2\n  in 3..\n    3\n  in :a(1.., 2.. | nil) then 4\nend",
+        "case v in (10..) { 1 } in (5...) if ready { 2 } in (3..) { 3 } in :a((1..), ((2..) | nil)) { 4 }",
+    );
+}
+
+#[test]
+fn names_next_to_a_pipe() {
+    for (pattern, column) in [
+        ("0 | n", 10),
+        ("n | 0", 6),
+        (":paid(sum) | :pending", 12),
+        (":pending | :paid(sum)", 23),
+        ("Point(x:) | nil", 12),
+        ("d : Dog | nil", 6),
+        (":a(0 | n, 1)", 13),
+    ] {
+        let message = error(&format!("case v\n  in {pattern} then 1\nend"));
+        let expected = format!("2:{column} в образце с `|` новых имён не бывает");
+        assert!(message.starts_with(&expected), "{pattern}\n{message}");
+        assert!(message.contains("`_` или отдельные ветки"), "{message}");
+    }
+}
+
+#[test]
+fn wrong_bounds_in_a_branch() {
+    pattern_errors(&[
+        ("1.5..3", "2:6 границы диапазона в ветке это целые числа"),
+        ("1..2.5", "2:9 границы диапазона"),
+        ("1..-2.5", "2:9 границы диапазона"),
+        ("\"a\"..\"z\"", "2:6 границы диапазона"),
+        ("0..MAX", "2:9 границы диапазона"),
+        ("1..n", "2:9 границы диапазона"),
+        ("n..1", "2:6 границы диапазона"),
+        ("..5", "2:6 у диапазона в ветке нужно начало"),
+        ("1..2..3", "2:10 нужно: `then` или новая строка"),
+    ]);
+}
+
+/// Узлы не растут: от их размера зависит, сколько стека занимает вложенный код.
+#[test]
+fn size_of_nodes() {
+    assert_eq!(size_of::<Expr>(), 112);
+    assert_eq!(size_of::<Pattern>(), 128);
+    assert_eq!(size_of::<Arg>(), 136);
+    assert_eq!(size_of::<Param>(), 232);
+    assert_eq!(size_of::<BlockArg>(), 32);
+}
+
+#[test]
 fn case_is_a_value() {
     check(
         "text = case status\n  in :ok then 1\n  in :error then 2\nend\nputs text",
@@ -2350,8 +2684,10 @@ fn errors_in_patterns() {
         ("f(1)", "2:7 нужно: `then` или новая строка"),
         ("0 \"ноль\"", "2:8 нужно: `then` или новая строка"),
     ]);
-    let deep = format!("case v\n  in {} then 1\nend", ":a(".repeat(100_000));
-    assert!(error(&deep).contains("слишком глубокая вложенность"));
+    for part in [":a(", ":a(0 | ", "P(x: "] {
+        let deep = format!("case v\n  in {} then 1\nend", part.repeat(100_000));
+        assert!(error(&deep).contains("слишком глубокая вложенность"));
+    }
 }
 
 #[test]
@@ -2559,16 +2895,33 @@ fn raise_is_a_command() {
     check_errors(&[
         ("begin\n  f()\nrescue e : Error\n  raise\nend", "4:3 "),
         ("e = 1\nx = raise e", "2:5 `raise` это отдельная команда"),
-        (
-            "e = 1\nuser = nil\nuser ?? raise e",
-            "3:9 `raise` это отдельная команда",
-        ),
         ("e = 1\nf(raise e)", "2:3 `raise` это отдельная команда"),
+        ("e = 1\na || raise e", "2:6 `raise` это отдельная команда"),
+        ("e = 1\nx ??= raise e", "2:7 `raise` это отдельная команда"),
+        ("e = 1\nx = a ?? raise e rescue 5", "2:18 ловить в той же"),
+        ("x = a ?? raise", "1:10 после `raise` нужна ошибка"),
+        ("x = a ?? raise \"нет\"", "1:16 бросают только ошибку"),
         ("raise NotFound, \"нет\"", "1:15 "),
         ("e = 1\nraise e rescue 5", "2:9 "),
     ]);
     assert!(error("begin\n  f()\nrescue e : Error\n  raise\nend").contains("`raise e`"));
     assert!(error("raise NotFound, \"нет\"").contains("NotFound.new(message: ...)"));
+}
+
+#[test]
+fn raise_after_coalesce() {
+    check(
+        "user = find(1) ?? raise NotFound.new(id: 1)",
+        "user = (find(1) ?? raise NotFound.new(id: 1))",
+    );
+    check("f(a ?? raise NotFound, 2)", "f((a ?? raise NotFound), 2)");
+    check(
+        "e = 1\na || b ?? raise e || c\na ?? b ??\n  raise e if c",
+        "e = 1; (a || (b ?? raise ($e || c))); if c { ((a ?? b) ?? raise $e) }",
+    );
+    // Вызов без скобок там же, где он бывает и без `raise`.
+    check("x = a ?? raise make 1, 2", "x = (a ?? raise make(1, 2))");
+    assert!(error("f(a ?? raise make 1, 2)").contains("нужны скобки: `make(...)`"));
 }
 
 #[test]
@@ -2584,6 +2937,10 @@ fn begin_with_all_parts() {
         "x = begin\n  f()\nrescue NotFound\n  1\nrescue e : Http::Timeout\n  e\nfinally\n  g()\nend",
         "x = begin { f() } rescue NotFound { 1 } rescue $e : Http::Timeout { $e } finally { g() }",
     );
+    check(
+        "begin\n  1\nrescue NotFound, Http::Timeout\n  2\nrescue e : NotFound,\n    Timeout\n  e\nend",
+        "begin { 1 } rescue NotFound, Http::Timeout { 2 } rescue $e : NotFound, Timeout { $e }",
+    );
     check("x = begin f() end", "x = begin { f() }");
     check("puts begin\n  5\nend", "puts(begin { 5 })");
 }
@@ -2597,8 +2954,24 @@ fn errors_in_begin() {
         ("rescue\n  1", "3:", "`rescue Error`"),
         ("rescue e\n  1", "3:", "`rescue e : Error`"),
         ("rescue NotFound => e\n  1", "3:", "`rescue e : NotFound`"),
-        ("rescue NotFound, Timeout\n  1", "3:", "`rescue`"),
+        (
+            "rescue NotFound, Timeout => e\n  1",
+            "3:26 ",
+            "`rescue e : NotFound, Timeout`",
+        ),
+        (
+            "rescue a : NotFound, b : Timeout\n  1",
+            "3:22 ",
+            "`rescue a : NotFound, Timeout`",
+        ),
+        (
+            "rescue NotFound, e : Timeout\n  1",
+            "3:18 ",
+            "`rescue e : NotFound, Timeout`",
+        ),
+        ("rescue NotFound,\n  1", "4:3 ", "имя ошибки"),
         ("rescue _ : NotFound\n  1", "3:", "`rescue NotFound`"),
+        ("rescue _ : A, B\n  1", "3:", "`rescue A, B`"),
         ("rescue NotFound\n  1\nelse\n  2", "5:1", "`else`"),
     ] {
         let text = error(&begin(rest));

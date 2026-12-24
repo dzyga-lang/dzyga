@@ -25,6 +25,17 @@ pub fn is_literal(program: &Program, value: &Value, literal: &Value) -> Outcome 
     Ok(Value::Bool(same))
 }
 
+/// Подходит ли значение диапазону из ветки.
+pub fn in_range(value: &Value, range: &Value) -> Outcome {
+    let Value::Range(range) = range else {
+        unreachable!("в ветке написан диапазон");
+    };
+    match value {
+        Value::Nil | Value::Int(_) | Value::Float(_) => range.include(value),
+        _ => Err(wrong_type(&format!("число из `{range}`"), value)),
+    }
+}
+
 /// `count` это сколько данных написано в ветке.
 pub fn is_variant(program: &Program, value: &Value, name: &str, count: usize) -> Outcome {
     Ok(Value::Bool(match value {

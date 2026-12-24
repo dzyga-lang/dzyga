@@ -229,6 +229,11 @@ fn wrong_variants_in_branches() {
     check_errors(&[
         ("def f(s : Status)\n  in :okk then 1\nend", ":okk", missing),
         (
+            "def f(s : Status)\n  in :ok | :okk then 1\nend",
+            ":okk",
+            missing,
+        ),
+        (
             "def f(s : Status?)\n  case s\n    in :okk then 1\n  end\nend",
             ":okk",
             missing,
@@ -396,4 +401,16 @@ b5:
   jump b1
 "
     );
+}
+
+#[test]
+fn too_big_bounds_in_a_branch() {
+    for (range, place) in [
+        ("0..9223372036854775808", "9223372036854775808"),
+        ("9223372036854775808..", "9223372036854775808"),
+        ("-9223372036854775809..0", "-9223372036854775809"),
+    ] {
+        let source = format!("case 1\n  in {range} then 1\nend");
+        check_error(&source, place, "число не помещается в `Int`");
+    }
 }

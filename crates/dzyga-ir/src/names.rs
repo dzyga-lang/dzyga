@@ -153,6 +153,11 @@ impl Names<'_> {
                     self.expr(end);
                 }
             }
+            ExprKind::Ternary { condition, yes, no } => {
+                self.expr(condition);
+                self.expr(yes);
+                self.expr(no);
+            }
             ExprKind::Rescue { value, fallback } => {
                 self.expr(value);
                 self.expr(fallback);

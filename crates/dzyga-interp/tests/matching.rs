@@ -7,6 +7,7 @@ use common::{check, check_panic};
 const TYPES: &str = "enum Payment
   pending
   paid(sum : Int)
+  failed(reason : String)
 end
 enum Status
   ok
@@ -363,4 +364,109 @@ fn conditions() {
         "100 / n",
         "деление на ноль",
     );
+}
+
+// `|`
+
+#[test]
+fn several_patterns() {
+    let size =
+        "def size(n : Int) : String\n  in 1 | 2 then \"мало\"\n  in _ then \"другое\"\nend\n";
+    shows(
+        &format!("{size}puts [1, 2, 3].map {{ |n| size(n) }}"),
+        "[\"мало\", \"мало\", \"другое\"]\n",
+    );
+    shows(
+        "for p in [Payment.pending, Payment.paid(5), Payment.failed(\"карта\")]\n  case p\n    in :pending | :failed(_) then puts \"нет денег\"\n    in :paid(_) then puts \"есть\"\n  end\nend",
+        "нет денег\nесть\nнет денег\n",
+    );
+    shows(
+        "case Payment.paid(0)\n  in :paid(0 | 1) then puts 1\nend
+case Point.new(x: 1, y: 5)\n  in Point(x: 0 | 1) then puts 2\nend",
+        "1\n2\n",
+    );
+    shows(
+        "for name in [nil, \"\", \"Аня\"]\n  case name\n    in nil | \"\" then puts \"нет имени\"\n    in _ then puts \"есть\"\n  end\nend",
+        "нет имени\nнет имени\nесть\n",
+    );
+    shows(
+        "class Cat < Animal\nend\nfor a in [Dog.new, Animal.new, Cat.new]\n  case a\n    in _ : Cat | _ : Dog then puts \"да\"\n    in _ then puts \"нет\"\n  end\nend",
+        "да\nнет\nда\n",
+    );
+    shows(
+        "def f(a : Int, b : Int) : Int\n  in 1 | 2, 3 | 4 then 1\n  in _, _ then 0\nend\nputs f(2, 3), f(2, 5), f(5, 3)",
+        "1\n0\n0\n",
+    );
+}
+
+#[test]
+fn several_patterns_of_another_type() {
+    panics(
+        "case 5\n  in 1 | \"a\" then 1\nend",
+        "\"a\"",
+        "ветка `in` ждёт `String`, а здесь `Int`",
+    );
+    shows("case 1\n  in 1 | \"a\" then puts 1\nend", "1\n");
+}
+
+#[test]
+fn condition_after_several_patterns_runs_once() {
+    shows(
+        "def check : Bool\n  puts \"check\"\n  false\nend\ncase 2\n  in 1 | 2 | 2..3 if check() then puts 1\n  in _ then puts 2\nend",
+        "check\n2\n",
+    );
+}
+
+// Диапазоны
+
+#[test]
+fn ranges_in_branches() {
+    let has = |value: &str, range: &str| {
+        shows(
+            &format!("case {value}\n  in {range} then puts \"да\"\n  in _ then puts \"нет\"\nend"),
+            "да\n",
+        );
+    };
+    let misses = |value: &str, range: &str| {
+        shows(
+            &format!("case {value}\n  in {range} then puts \"да\"\n  in _ then puts \"нет\"\nend"),
+            "нет\n",
+        );
+    };
+    for (value, range) in [
+        ("3", "3..9"),
+        ("9", "3..9"),
+        ("1000", "10.."),
+        ("10", "10..."),
+        ("-3", "-5..-1"),
+        ("2.5", "1..3"),
+        ("9223372036854775807", "0..9223372036854775807"),
+        ("-9223372036854775808", "-9223372036854775808..0"),
+    ] {
+        has(value, range);
+    }
+    for (value, range) in [
+        ("10", "3..9"),
+        ("9", "3...9"),
+        ("3", "5..1"),
+        ("nil", "0.."),
+        ("3.5", "1..3"),
+    ] {
+        misses(value, range);
+    }
+    shows(
+        "def f(n : Int?) : String\n  in 0.. then \"да\"\n  in _ then \"нет\"\nend\nputs f(nil), f(0)",
+        "нет\nда\n",
+    );
+}
+
+#[test]
+fn range_and_another_type() {
+    for (value, name) in [("\"a\"", "String"), ("1..3", "Range"), (":a", "Symbol")] {
+        panics(
+            &format!("case {value}\n  in 1..3 then 1\n  in _ then 2\nend"),
+            "1..3",
+            &format!("ветка `in` ждёт число из `1..3`, а здесь `{name}`"),
+        );
+    }
 }

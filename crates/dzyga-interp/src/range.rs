@@ -142,7 +142,7 @@ impl Range {
     }
 
     /// Лежит ли число между границами.
-    fn include(&self, wanted: &Value) -> Outcome {
+    pub fn include(&self, wanted: &Value) -> Outcome {
         let compare = |bound: i64| match wanted {
             Value::Int(n) => Some(bound.cmp(n)),
             Value::Float(n) => Some(int_with_float(bound, *n)),

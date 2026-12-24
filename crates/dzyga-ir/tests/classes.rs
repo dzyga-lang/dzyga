@@ -438,3 +438,85 @@ b0:
 ";
     assert_eq!(ir.trim(), expected.trim(), "\n{ir}");
 }
+
+// `private` отдельной строкой
+
+/// Код и текст каждого предупреждения.
+fn warnings(source: &str) -> Vec<(&str, String)> {
+    let lowered = lower(&parse(source).unwrap());
+    assert!(lowered.program.is_ok(), "{source}");
+    let warnings = lowered.warnings.into_iter();
+    warnings
+        .map(|w| (&source[w.span.start..w.span.end], w.message))
+        .collect()
+}
+
+#[test]
+fn open_class_method_below_a_private_line() {
+    let guest = "def self.guest : Int\n    1\n  end";
+    let source =
+        format!("class User\n  def self.a\n  end\n  private\n  {guest}\nend\nputs User.guest");
+    let message = "`private` отдельной строкой не закрывает `def self.guest`, он открыт. Чтобы \
+                   закрыть, пиши `private def self.guest`, чтобы оставить открытым, перенеси его \
+                   выше `private`";
+    assert_eq!(warnings(&source), [(guest, message.to_string())]);
+}
+
+#[test]
+fn private_class_method_below_a_private_line() {
+    let class = "class User
+  def self.guest : User
+    create
+  end
+  private
+  private def self.create : User
+    User.new
+  end
+end
+";
+    assert_eq!(warnings(&format!("{class}puts User.guest")), []);
+    check_error(
+        &format!("{class}User.create"),
+        "User.create",
+        "`create` это `private` метод класса `User`, вызвать его можно только из текста \
+         этого класса",
+    );
+}
+
+#[test]
+fn private_line_and_an_heir() {
+    check_error(
+        "class User\n  private\n  def secret : Int\n    1\n  end\nend
+class Admin < User\n  def f : Int\n    secret\n  end\nend",
+        "secret",
+        "`secret` это `private` метод класса `User`, наследнику он не виден",
+    );
+    let def = "def name : Int\n    2\n  end";
+    check_error(
+        &format!(
+            "class A\n  def name : Int\n    1\n  end\nend\nclass B < A\n  private\n  {def}\nend"
+        ),
+        def,
+        "`name` это открытый метод класса `A`, `private` здесь лишний",
+    );
+}
+
+#[test]
+fn methods_that_are_never_private_below_a_private_line() {
+    for (def, message) in [
+        (
+            "def to_s : String\n    \"\"\n  end",
+            "`to_s` нужен для вывода, он не может быть `private`",
+        ),
+        (
+            "def +(other : Money) : Money\n    self\n  end",
+            "оператор `+` не может быть `private`",
+        ),
+    ] {
+        check_error(
+            &format!("class Money\n  private\n  {def}\nend"),
+            def,
+            message,
+        );
+    }
+}

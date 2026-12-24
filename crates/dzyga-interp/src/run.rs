@@ -403,6 +403,7 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             InstrKind::IsLiteral { value, literal } => {
                 branches::is_literal(program, &vars[*value], &vars[*literal])
             }
+            InstrKind::InRange { value, range } => branches::in_range(&vars[*value], &vars[*range]),
             InstrKind::IsVariant { value, name, count } => {
                 branches::is_variant(program, &vars[*value], name, *count)
             }

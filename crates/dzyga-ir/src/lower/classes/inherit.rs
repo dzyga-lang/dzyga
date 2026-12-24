@@ -321,7 +321,7 @@ impl Context {
             return;
         }
         // Иначе код родителя с `self.name = ...` упал бы у объекта наследника.
-        if let Some(field) = field.filter(|_| method.private) {
+        if let Some(field) = field.filter(|_| method.private.is_some()) {
             let owner = self.classes[field.owner].title();
             let what = if name == base {
                 "геттер"
@@ -365,7 +365,7 @@ impl Context {
         let name = &method.def.name;
         let from = &self.classes[known.from];
         let (owner, from_scope) = (from.title(), from.scope);
-        if method.private {
+        if method.private.is_some() {
             let message = format!("`{name}` это открытый метод {owner}, `private` здесь лишний");
             self.error(method.span, message);
             return;

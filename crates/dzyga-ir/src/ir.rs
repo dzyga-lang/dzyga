@@ -589,6 +589,11 @@ pub enum InstrKind {
         value: VarId,
         literal: VarId,
     },
+    /// Лежит ли число в диапазоне из ветки, как у `include?`.
+    InRange {
+        value: VarId,
+        range: VarId,
+    },
     /// Тот ли это вариант или символ. `count` это сколько данных у него в ветке.
     IsVariant {
         value: VarId,

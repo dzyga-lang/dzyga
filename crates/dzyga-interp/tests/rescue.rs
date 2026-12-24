@@ -858,3 +858,176 @@ class B < A\n  def load : Int{raises}\n    2\n  end\nend\nputs B.new.load"
         );
     }
 }
+
+// Несколько типов в `rescue`
+
+const MORE: &str = "error Timeout\nend\n";
+
+#[test]
+fn several_types_in_rescue() {
+    shows(
+        &format!(
+            "{MORE}def f(n : Int) raises NotFound, Timeout, Invalid
+  raise NotFound.new(id: 1) if n == 1
+  raise Timeout if n == 2
+  raise Invalid.new(field: \"x\")
+end
+for n in 1..3
+  begin
+    try f(n)
+  rescue NotFound, Timeout
+    puts \"первый\"
+  rescue Invalid
+    puts \"второй\"
+  end
+end"
+        ),
+        "первый\nпервый\nвторой\n",
+    );
+    shows(
+        &format!(
+            "{MORE}begin\n  raise Timeout\nrescue e : NotFound, Timeout\n  puts e.message\nend"
+        ),
+        "Timeout\n",
+    );
+    for types in ["NotFound, Error", "Error, NotFound", "Invalid, Invalid"] {
+        shows(
+            &format!("begin\n  raise Invalid.new(field: \"x\")\nrescue {types}\n  puts 1\nend"),
+            "1\n",
+        );
+    }
+}
+
+#[test]
+fn field_of_one_of_the_errors() {
+    let source = format!(
+        "{START}{MORE}begin\n  raise Timeout\nrescue e : NotFound, Timeout\n  puts e.id\nend"
+    );
+    let (_, stop) = execute(&source);
+    let (place, message) = stop.unwrap();
+    assert_eq!(place, "e.id");
+    assert!(
+        message.starts_with("panic: ") && message.contains("`id`") && message.contains("Timeout"),
+        "{message}"
+    );
+}
+
+#[test]
+fn several_types_without_begin() {
+    shows(
+        &format!(
+            "{MORE}def f : Int
+  raise Timeout
+rescue NotFound, Timeout
+  1
+end
+g = ->() do
+  raise Timeout
+rescue NotFound, Timeout
+  2
+end
+puts f, g.call
+items = [0].map do |n|
+  raise Timeout
+rescue NotFound, Timeout
+  3
+end
+puts items"
+        ),
+        "1\n2\n[3]\n",
+    );
+}
+
+// `raise` без `new`
+
+#[test]
+fn raise_without_new() {
+    shows(
+        &format!(
+            "{MORE}module Shop\n  error Lost\n    id : Int = 0\n  end\nend
+begin\n  raise Timeout\nrescue e : Error\n  puts e.message\nend
+begin\n  raise Shop::Lost\nrescue e : Shop::Lost\n  puts e.id\nend"
+        ),
+        "Timeout\n0\n",
+    );
+    shows(
+        "def tick : Int
+  puts \"считаю\"
+  1
+end
+error Late
+  at : Int = tick()
+end
+for _ in 1..2
+  begin
+    raise Late
+  rescue e : Late
+    puts e.at
+  end
+end",
+        "считаю\n1\nсчитаю\n1\n",
+    );
+    shows(
+        "MISSING = NotFound.new(id: 7)\nbegin\n  raise MISSING\nrescue e : NotFound\n  puts e.id\nend",
+        "7\n",
+    );
+}
+
+// `raise` после `??`
+
+const NAMES: &str = "def name(id : Int) : String?
+  in 1 then \"Аня\"
+  in _ then nil
+end
+def lost(id : Int) : NotFound
+  puts \"новая\"
+  NotFound.new(id: id)
+end
+";
+
+#[test]
+fn raise_after_coalesce() {
+    shows(
+        &format!("{NAMES}name = name(1) ?? raise lost(1)\nputs name"),
+        "Аня\n",
+    );
+    shows(
+        &format!(
+            "{NAMES}begin\n  puts(name(9) ?? raise lost(9))\nrescue e : NotFound\n  puts e.id\nend"
+        ),
+        "новая\n9\n",
+    );
+    shows(
+        &format!(
+            "{NAMES}def load(id : Int) : String raises NotFound\n  name(id) ?? raise NotFound.new(id: id)\nend
+puts try load(1)\nbegin\n  try load(9)\nrescue e : NotFound\n  puts e.id\nend"
+        ),
+        "Аня\n9\n",
+    );
+    shows(
+        &format!(
+            "{MORE}begin\n  begin\n    x = nil ?? raise Timeout\n    puts x\n  finally\n    puts \"конец\"\n  end\nrescue Timeout\n  puts \"поймали\"\nend"
+        ),
+        "конец\nпоймали\n",
+    );
+}
+
+#[test]
+fn place_of_raise_after_coalesce() {
+    uncaught(
+        "puts 1\nx = nil ?? raise NotFound.new(id: 9)",
+        "1\n",
+        "raise NotFound.new(id: 9)",
+        "NotFound: нет пользователя 9",
+    );
+}
+
+/// Ошибка из части `?:` летит как обычно, и `try` вокруг её видит.
+#[test]
+fn raise_inside_a_ternary() {
+    let map = "[1, 2].map { |n| n == 1 ? \"один\" : (name(9) ?? raise lost(n)) }";
+    shows(
+        &format!("{NAMES}begin\n  puts try {map}\nrescue e : NotFound\n  puts e.id\nend"),
+        "новая\n2\n",
+    );
+}

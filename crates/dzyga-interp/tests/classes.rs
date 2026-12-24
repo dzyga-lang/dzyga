@@ -660,3 +660,78 @@ node = Node.new(prev: nil)\nfor _ in 1..1000\n  node = Node.new(prev: node)\nend
         "слишком глубокая вложенность объектов",
     );
 }
+
+// `private` отдельной строкой
+
+#[test]
+fn private_line() {
+    let user = "class User
+  name : String = \"Аня\"
+  def show : String
+    \"#{name} #{secret} #{token} #{count}\"
+  end
+  private
+  token : String
+  count : Int = 0
+  def secret : Int
+    5
+  end
+end
+user = User.new(token: \"x\")
+";
+    check(
+        &format!("{user}puts user.show, user.name"),
+        "Аня 5 x 0\nАня\n",
+    );
+    for (code, message) in [
+        ("user.secret", "`secret` это `private` метод"),
+        ("user.count", "`count` это `private` поле"),
+        ("user.token", "`token` это `private` поле"),
+    ] {
+        let source = format!("{user}puts {code}");
+        let (_, stop) = execute(&source);
+        let (place, text) = stop.unwrap();
+        assert_eq!(place, code);
+        assert!(text.starts_with(&format!("panic: {message}")), "{text}");
+    }
+}
+
+#[test]
+fn private_line_in_a_struct() {
+    let point = "struct Point
+  x : Int
+  def sum : Int
+    x + code
+  end
+  private
+  code : Int = 1
+end
+p = Point.new(x: 2)
+";
+    check(&format!("{point}puts p.sum"), "3\n");
+    let source = format!("{point}puts p.code");
+    let (place, text) = execute(&source).1.unwrap();
+    assert_eq!(place, "p.code");
+    assert!(text.contains("`code` это `private` поле"), "{text}");
+}
+
+#[test]
+fn private_line_does_not_touch_the_rest() {
+    check(
+        "class Order
+  def total : Int
+    MAX
+  end
+  private
+  MAX = 5
+  class Item
+    price : Int = 3
+  end
+  def self.guest : Int
+    7
+  end
+end
+puts Order::MAX, Order::Item.new.price, Order.guest, Order.new.total",
+        "5\n3\n7\n5\n",
+    );
+}

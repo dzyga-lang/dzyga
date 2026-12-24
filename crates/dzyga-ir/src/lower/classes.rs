@@ -8,7 +8,7 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{
     Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Method, Type, TypeKind,
 };
-use dzyga_syntax::{Op, Span};
+use dzyga_syntax::{Error, Op, Span};
 
 use super::{
     Builder, Context, Hint, Item, LocalKind, Named, Owner, Place, ScopeId, Signature, bang,
@@ -128,6 +128,12 @@ impl ClassInfo {
     /// Что известно о результате `def self.` с этим именем.
     pub fn class_result(&self, name: &str) -> Option<Hint> {
         Some(self.class_method(name)?.signature.result.clone())
+    }
+
+    /// Поля, которые `new` ждёт обязательно.
+    pub fn fields_without_default(&self) -> Vec<Rc<str>> {
+        let fields = self.fields.iter().filter(|field| field.default.is_none());
+        fields.map(|field| field.name.clone()).collect()
     }
 
     /// Ошибка, когда имя класса написано как значение.
@@ -274,6 +280,26 @@ fn has_message(class: &Class) -> bool {
 // Объявление
 
 impl Context {
+    /// Строка `private` на `def self.` не действует, а в чужом коде об этом часто забывают.
+    fn warn_open_class_methods(&mut self, class: &Class) {
+        let Some(line) = class.privates.first() else {
+            return;
+        };
+        for method in &class.methods {
+            let below = method.span.start > line.start;
+            if below && method.on_class && method.private.is_none() {
+                let name = &method.def.name;
+                let message = format!(
+                    "`private` отдельной строкой не закрывает `def self.{name}`, он открыт. Чтобы \
+                     закрыть, пиши `private def self.{name}`, чтобы оставить открытым, перенеси его \
+                     выше `private`"
+                );
+                let span = method.span;
+                self.warnings.push(Error { span, message });
+            }
+        }
+    }
+
     /// `name` это полное имя.
     pub fn collect_class(
         &mut self,
@@ -292,6 +318,7 @@ impl Context {
                 self.error(field.ty.span, message);
             }
         }
+        self.warn_open_class_methods(class);
         let id = self.classes.len();
         let mut take_id = || {
             *next_id += 1;
@@ -357,7 +384,7 @@ impl Context {
             };
             methods.push(MethodInfo {
                 name: name.as_str().into(),
-                private: method.private,
+                private: method.private.is_some(),
                 signature: Rc::new(self.signature(&method.def, next_id)),
                 owner: id,
                 from: id,
@@ -503,7 +530,7 @@ impl Context {
             let written = class.fields.iter().find(|field| field.name == name);
             if let Some((Mark::Writable, span)) = written.and_then(|field| field.mark)
                 && info.fields[field].owner == info.id
-                && !method.private
+                && method.private.is_none()
                 && class.kind == ClassKind::Class
             {
                 let message = format!(
@@ -547,7 +574,7 @@ impl Context {
     fn check_operator(&mut self, method: &Method) {
         let def = &method.def;
         let name = def.name.as_str();
-        if method.private {
+        if method.private.is_some() {
             let message = format!("оператор `{name}` не может быть `private`");
             self.error(method.span, message);
         }
@@ -599,7 +626,7 @@ impl Context {
 
     fn check_to_s(&mut self, method: &Method) {
         let def = &method.def;
-        if method.private {
+        if method.private.is_some() {
             self.error(
                 method.span,
                 "`to_s` нужен для вывода, он не может быть `private`",
@@ -620,7 +647,7 @@ impl Context {
 
     fn check_hash(&mut self, method: &Method) {
         let def = &method.def;
-        if method.private {
+        if method.private.is_some() {
             let message = "по `hash` ищут ключ, он не может быть `private`";
             self.error(method.span, message);
         }

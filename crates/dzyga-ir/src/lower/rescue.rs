@@ -4,7 +4,8 @@
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Begin, BlockArg, Body, ClassKind, Expr, ExprKind, TypePath};
 
-use super::scopes::Named;
+use super::classes::BUILTIN_TYPES;
+use super::scopes::{Named, path_names};
 use super::{Builder, Hint, path, split_bang};
 use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, VarId};
 
@@ -34,11 +35,9 @@ impl Builder<'_> {
         });
         for part in &begin.rescues {
             let next = self.block();
-            if let Some(Caught::Only(class)) = self.caught(&part.path) {
-                let value = error;
-                let same = self.emit(InstrKind::IsError { value, class }, part.span);
-                self.check(same, next);
-            }
+            let caught = part.types.iter().filter_map(|path| self.caught(path));
+            let caught: Vec<Caught> = caught.collect();
+            self.check_error(error, &caught, part.span, next);
             self.scoped(|b| {
                 if let Some((name, span)) = &part.name {
                     b.check_name(name, *span, "переменную");
@@ -52,6 +51,91 @@ impl Builder<'_> {
         // Ни один не подошёл: та же ошибка летит дальше.
         self.end(End::Raise(error));
         self.f.current = after;
+    }
+
+    /// Идём дальше, если ошибка подходит хотя бы одному типу, иначе к следующему `rescue`.
+    fn check_error(&mut self, value: VarId, caught: &[Caught], span: Span, next: BlockId) {
+        let classes = caught.iter().map(|caught| match caught {
+            Caught::Any => None,
+            Caught::Only(class) => Some(*class),
+        });
+        // `Error` ловит всё, а о неверных типах уже сказали.
+        let classes: Option<Vec<ClassId>> = classes.collect();
+        let Some((last, before)) = classes.as_deref().and_then(<[_]>::split_last) else {
+            return;
+        };
+        let found = self.block();
+        for class in before {
+            let same = self.emit(
+                InstrKind::IsError {
+                    value,
+                    class: *class,
+                },
+                span,
+            );
+            let other = self.block();
+            self.branch(same, found, other);
+            self.f.current = other;
+        }
+        let same = self.emit(
+            InstrKind::IsError {
+                value,
+                class: *last,
+            },
+            span,
+        );
+        self.branch(same, found, next);
+        self.f.current = found;
+    }
+
+    /// `raise value`
+    pub fn raise(&mut self, value: &Expr, span: Span) {
+        self.may_raise();
+        let value = self.raised_value(value);
+        let error = self.emit(InstrKind::Raised(value), span);
+        self.end(End::Raise(error));
+    }
+
+    /// То, что бросают. `NotFound` без `new` здесь значит `NotFound.new`.
+    fn raised_value(&mut self, value: &Expr) -> VarId {
+        let what = match self.named(value) {
+            Some(Named::Const(_)) => return self.value(value),
+            Some(Named::Class(id)) => match self.cx.classes[id].kind {
+                ClassKind::Error => return self.new_error(id, value),
+                ClassKind::Class => "класс",
+                ClassKind::Struct => "структура",
+            },
+            Some(Named::Enum(_)) => "`enum`",
+            Some(Named::Module(_)) => "модуль",
+            None => match path_names(value).as_deref() {
+                Some(["Error"]) => "любая ошибка, а не какая-то одна",
+                Some([name]) if BUILTIN_TYPES.contains(name) => "встроенный тип",
+                _ => return self.value(value),
+            },
+        };
+        let name = path(value);
+        let message = format!(
+            "`{name}` это {what}, бросить можно только свою ошибку: объяви `error NotFound` и \
+             пиши `raise NotFound`"
+        );
+        self.cx.error(value.span, message);
+        self.emit(InstrKind::Nil, value.span)
+    }
+
+    /// `NotFound.new`, где `new` не написан: у всех полей должны быть значения.
+    fn new_error(&mut self, id: ClassId, name: &Expr) -> VarId {
+        let empty = self.cx.classes[id].fields_without_default();
+        if empty.is_empty() {
+            return self.class_call(id, "new", &[], None, name.span);
+        }
+        let written = path(name);
+        let fields: Vec<String> = empty.iter().map(|name| format!("{name}: ...")).collect();
+        let message = format!(
+            "у `{written}` не у всех полей есть значения, пиши `raise {written}.new({})`",
+            fields.join(", ")
+        );
+        self.cx.error(name.span, message);
+        self.emit(InstrKind::Nil, name.span)
     }
 
     /// `code`, а после него `body`, как бы `code` ни закончился. В IR тело `finally` одно:

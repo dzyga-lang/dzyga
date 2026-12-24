@@ -110,6 +110,34 @@ impl Builder<'_> {
                 let same = self.emit(InstrKind::IsLiteral { value, literal }, span);
                 self.check(same, next);
             }
+            PatternKind::Range {
+                start,
+                end,
+                exclusive,
+            } => {
+                let range = InstrKind::Range {
+                    start: self.value(start),
+                    end: end.as_ref().map(|end| self.value(end)),
+                    exclusive: *exclusive,
+                };
+                let range = self.emit(range, span);
+                let inside = self.emit(InstrKind::InRange { value, range }, span);
+                self.check(inside, next);
+            }
+            // Подошёл один: остальные не проверяем.
+            PatternKind::Either(patterns) => {
+                let found = self.block();
+                let (last, before) = patterns.split_last().expect("образцов два или больше");
+                for pattern in before {
+                    let other = self.block();
+                    self.pattern(pattern, checked, other);
+                    self.end(End::Jump(found));
+                    self.f.current = other;
+                }
+                self.pattern(last, checked, next);
+                self.end(End::Jump(found));
+                self.f.current = found;
+            }
             PatternKind::Variant { name, data } => {
                 let known = hint.own_enum().map(|id| self.cx.enums[id].clone());
                 let variant = known.as_ref().map(|e| e.about.matched(name, data.len()));

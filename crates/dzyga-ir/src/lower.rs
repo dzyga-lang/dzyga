@@ -899,12 +899,7 @@ impl<'a> Builder<'a> {
                 };
                 self.end(end);
             }
-            ExprKind::Raise(value) => {
-                self.may_raise();
-                let value = self.value(value);
-                let error = self.emit(InstrKind::Raised(value), expr.span);
-                self.end(End::Raise(error));
-            }
+            ExprKind::Raise(value) => self.raise(value, expr.span),
             ExprKind::Begin(begin) => self.begin(begin, None, &Hint::default(), expr.span),
             // Функции и типы уже собраны, на их месте вычисляем только константы.
             ExprKind::Def(_) | ExprKind::Enum(_) => {}
@@ -994,6 +989,23 @@ impl<'a> Builder<'a> {
         self.branch_body(otherwise.unwrap_or(&Vec::new()), result, hint, span);
         self.end(End::Jump(after));
         self.f.current = after;
+    }
+
+    /// `condition ? yes : no`
+    fn ternary(&mut self, condition: &Expr, parts: [&Expr; 2], hint: &Hint) -> VarId {
+        let result = self.var(None);
+        let after = self.block();
+        let condition = self.value(condition);
+        let blocks = [self.block(), self.block()];
+        self.branch(condition, blocks[0], blocks[1]);
+        for (part, block) in parts.into_iter().zip(blocks) {
+            self.f.current = block;
+            let value = self.value_as(part, hint);
+            self.emit_to(result, InstrKind::Move(value), part.span);
+            self.end(End::Jump(after));
+        }
+        self.f.current = after;
+        result
     }
 
     fn branch_body(&mut self, body: &Body, result: Option<VarId>, hint: &Hint, span: Span) {
@@ -1424,6 +1436,9 @@ impl<'a> Builder<'a> {
                 let result = self.var(None);
                 self.if_else(branches, otherwise.as_ref(), Some(result), hint, span);
                 return result;
+            }
+            ExprKind::Ternary { condition, yes, no } => {
+                return self.ternary(condition, [yes, no], hint);
             }
             ExprKind::Case { value, branches } => {
                 let result = self.var(None);
