@@ -274,6 +274,61 @@ fn raise_after_coalesce_needs_an_outer_try() {
     assert!(lower(&parse(&source).unwrap()).program.is_ok());
 }
 
+#[test]
+fn raise_after_logic_needs_an_outer_try() {
+    for value in [
+        "id > 0 || raise NotFound.new(id: id)",
+        "id > 0 && raise NotFound.new(id: id)",
+        "id > 0 ? 1 : raise NotFound.new(id: id)",
+    ] {
+        let each = format!("ids.each {{ |id| {value} }}");
+        check_error(
+            &format!("{NOT_FOUND}ids = [1]\n{each}"),
+            &each,
+            "ошибка из блока прервёт и `each`, перед вызовом нужен `try`: `try ids.each`",
+        );
+        let source = format!("{NOT_FOUND}ids = [1]\ntry {each}");
+        assert!(lower(&parse(&source).unwrap()).program.is_ok());
+    }
+}
+
+// Слова из Ruby
+
+/// Все ошибки стоят на этих местах, и в каждой есть совет.
+#[track_caller]
+fn check_hints(source: &str, places: &[&str], advice: &str) {
+    let errors = errors(source);
+    let found: Vec<_> = errors.iter().map(|(_, place, _)| *place).collect();
+    assert_eq!(found, places, "{source}");
+    for (_, _, message) in &errors {
+        assert!(message.starts_with("слова `"), "{source}: {message}");
+        assert!(message.contains(advice), "{source}: {message}");
+    }
+}
+
+#[test]
+fn ruby_words() {
+    check_hints("def f\n  1\nensure\n  2\nend", &["ensure"], "`finally`");
+    check_hints("begin\n  1\nensure\n  2\nend", &["ensure"], "`finally`");
+    let calls = "yield\n  yield 1\n  x = yield(1)\n  [1].each { |n| yield n }\n  x";
+    let places = ["yield", "yield 1", "yield(1)", "yield n"];
+    for source in [
+        format!("def f : Int\n  {calls}\nend"),
+        format!("class A\n  def f : Int\n  {calls}\n  end\nend"),
+    ] {
+        check_hints(&source, &places, "`&block`");
+        check_hints(&source, &places, "`try block.call(...)`");
+    }
+    let ready = "ready = true\n";
+    check_hints(&format!("{ready}if not ready\nend"), &["not ready"], "`!`");
+    check_hints(&format!("{ready}x = not(ready)"), &["not(ready)"], "`!`");
+    check_hints("if unless\nend", &["unless"], "`if !(...)`");
+    check_hints("puts until", &["until"], "`while !(...)`");
+    check_hints("puts when", &["when"], "`in 1`");
+    check_hints("puts and", &["and"], "`&&`");
+    check_hints("puts or", &["or"], "`||`");
+}
+
 /// Имя закрывает внешнюю переменную без предупреждения.
 #[test]
 fn name_in_rescue_does_not_warn() {

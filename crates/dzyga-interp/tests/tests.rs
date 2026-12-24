@@ -833,3 +833,9 @@ fn assert_raises_in_a_group() {
                   assert acc.balance == 0\n  end\nend";
     check_passed(source, &[""]);
 }
+
+#[test]
+fn raise_after_or_in_a_test() {
+    let source = "error Bad\nend\ntest \"a\" do\n  begin\n    false || raise Bad\n  rescue Bad\n    puts \"поймали\"\n  end\nend";
+    check_passed(source, &["поймали\n"]);
+}

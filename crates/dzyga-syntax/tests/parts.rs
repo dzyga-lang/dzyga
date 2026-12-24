@@ -83,6 +83,9 @@ fn unfinished_code() {
         "1 <<\n",
         "1 >>\n",
         "~\n",
+        "ok ||\n",
+        "a ?\n",
+        "a ? raise e :\n",
         "[*a,\n",
         "[1, *a\n",
         "Set[*a,\n",
@@ -133,6 +136,16 @@ fn wrong_code_is_not_unfinished() {
         "if\n",
         "def f(a, a)\nend\n",
         "break\n",
+        "unless true\n",
+        "until x\n",
+        "x = until y\n",
+        "def f\n  unless 1\n",
+        "case 5\nwhen 1\n",
+        "case 5\nin 0 then 1\nwhen 1\n",
+        // `raise` без значения это ошибка сразу, как и после `??`.
+        "ok ?? raise\n",
+        "ok || raise\n",
+        "ok ? 1 : raise\n",
     ] {
         check_wrong(source);
     }

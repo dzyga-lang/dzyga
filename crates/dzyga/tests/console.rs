@@ -511,3 +511,21 @@ fn broken_project() {
         assert!(errors.starts_with(start), "{name}: {errors}");
     }
 }
+
+/// Слова из Ruby дают подсказку сразу и не ждут `end`.
+#[test]
+fn words_of_ruby() {
+    let (out, errors, code) = run("unless true\nuntil x\ncase 5\nwhen 1\n1 + 1\nensure\n");
+    assert_eq!((out.as_str(), code), ("=> 2\n", 0), "{errors}");
+    let lines = first_lines(&errors);
+    let starts = [
+        ("(console 1):1:1:", "`if !(...)`"),
+        ("(console 2):1:1:", "`while !(...)`"),
+        ("(console 3):2:1:", "`in 1`"),
+        ("(console 5):1:1:", "`finally`"),
+    ];
+    assert_eq!(lines.len(), starts.len(), "{errors}");
+    for (line, (start, advice)) in lines.iter().zip(starts) {
+        assert!(line.starts_with(start) && line.contains(advice), "{line}");
+    }
+}

@@ -135,6 +135,7 @@ fn runs_examples() {
         "errors",
         "short_forms",
         "ruby_syntax",
+        "ruby_operators",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);
@@ -891,6 +892,30 @@ fn root_is_above_the_file() {
 fn file_without_a_project() {
     let folder = save_project("no_project", &[("a.dzg", b"puts hello"), ("b.dzg", HELLO)]);
     check_not_started(&folder, "a.dzg", "a.dzg:1:6: `hello` не знаю");
+}
+
+/// Подсказка для слов из Ruby есть и в других файлах проекта.
+#[test]
+fn words_of_ruby_in_a_project() {
+    for (name, code, text) in [
+        (
+            "ruby_unless",
+            "def hello\n  puts 1 unless true\nend",
+            "lib.dzg:2:10: слова `unless` нет, пиши `if !(...)`",
+        ),
+        (
+            "ruby_yield",
+            "def hello\n  yield 1\nend",
+            "lib.dzg:2:3: слова `yield` нет, возьми блок параметром `&block`",
+        ),
+    ] {
+        let files: [(&str, &[u8]); 3] = [
+            ("Spinfile", b""),
+            ("lib.dzg", code.as_bytes()),
+            ("main.dzg", b"hello()"),
+        ];
+        check_not_started(&save_project(name, &files), "main.dzg", text);
+    }
 }
 
 #[test]

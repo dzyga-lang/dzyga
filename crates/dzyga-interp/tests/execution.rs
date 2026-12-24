@@ -431,3 +431,19 @@ puts Door.go",
         "5\n",
     );
 }
+
+/// Свои имена важнее подсказок для слов из Ruby.
+#[test]
+fn own_names_like_words_of_ruby() {
+    check(
+        "def ensure : Int\n  5\nend\nclass A\n  yield : Int = 6\n  def show\n    puts yield\n  end\nend\n\
+         puts ensure\nA.new.show\nwhen = 7\nputs when",
+        "5\n6\n7\n",
+    );
+    check(
+        "def yield(x : Int) : Int\n  x\nend\ndef not(x : Bool) : Bool\n  !x\nend\n\
+         def when(x : Int) : Int\n  puts \"when #{x}\"\n  x\nend\ndef until(x : Int) : Int\n  x\nend\n\
+         a = yield 5\nb = not true\nwhen 5\nputs a, b, when(6), until(7)",
+        "when 5\nwhen 6\n5\nfalse\n6\n7\n",
+    );
+}

@@ -1261,6 +1261,8 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "begin\n".repeat(deep),
         "puts begin\n".repeat(deep),
         "a ?? raise ".repeat(deep),
+        "a || raise ".repeat(deep),
+        "a ? raise ".repeat(deep),
         "a ? ".repeat(deep),
         "a ? b : ".repeat(deep),
         "f(*".repeat(deep),
@@ -1966,7 +1968,7 @@ fn errors_in_ternary() {
         ),
         ("x ? 1 : 2 : 3", "4:11 не ждали здесь: `:`"),
         ("x ? 1 : 2 = 3", "4:1 сюда нельзя присвоить"),
-        ("x ? raise b : 2", "4:5 `raise` это отдельная команда"),
+        ("x ? 1 + raise b : 2", "4:9 `raise` это отдельная команда"),
         ("x ? : 2", "4:5 не ждали здесь: `:`"),
     ] {
         let message = error(&format!("{vars}{code}"));
@@ -3139,7 +3141,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 19] = [
+const EXAMPLES: [&str; 20] = [
     "hello",
     "variables",
     "functions",
@@ -3157,6 +3159,7 @@ const EXAMPLES: [&str; 19] = [
     "errors",
     "short_forms",
     "ruby_syntax",
+    "ruby_operators",
     "script",
     "tests",
 ];
@@ -3264,12 +3267,8 @@ fn raise_is_a_command() {
         ("begin\n  f()\nrescue e : Error\n  raise\nend", "4:3 "),
         ("e = 1\nx = raise e", "2:5 `raise` это отдельная команда"),
         ("e = 1\nf(raise e)", "2:3 `raise` это отдельная команда"),
-        ("e = 1\na || raise e", "2:6 `raise` это отдельная команда"),
+        ("e = 1\n1 + raise e", "2:5 `raise` это отдельная команда"),
         ("e = 1\nx ??= raise e", "2:7 `raise` это отдельная команда"),
-        (
-            "e = 1\ne ? 1 : raise e",
-            "2:9 `raise` это отдельная команда",
-        ),
         ("e = 1\nx = a ?? raise e rescue 5", "2:18 ловить в той же"),
         ("x = a ?? raise", "1:10 после `raise` нужна ошибка"),
         ("x = a ?? raise \"нет\"", "1:16 бросают только ошибку"),
@@ -3294,6 +3293,72 @@ fn raise_after_coalesce() {
     // Вызов без скобок там же, где он бывает и без `raise`.
     check("x = a ?? raise make 1, 2", "x = (a ?? raise make(1, 2))");
     assert!(error("f(a ?? raise make 1, 2)").contains("нужны скобки: `make(...)`"));
+}
+
+#[test]
+fn raise_after_logic() {
+    check(
+        "e = 1\nok || raise e\nx = a && raise NotFound.new(id: 1)\nok || raise e if ready",
+        "e = 1; (ok || raise $e); x = (a && raise NotFound.new(id: 1)); if ready { (ok || raise $e) }",
+    );
+    check("f(a || raise A, 2)", "f((a || raise A), 2)");
+    check("a ||\n  raise make 1, 2", "(a || raise make(1, 2))");
+    check("(a && raise A) || b", "((a && raise A) || b)");
+    // `??` забирает всё, как и раньше.
+    check("a ?? raise b || c", "(a ?? raise (b || c))");
+}
+
+#[test]
+fn raise_in_a_ternary() {
+    check("a ? 1 : raise A", "(a ? 1 : raise A)");
+    check("a ? raise A : 1", "(a ? raise A : 1)");
+    check(
+        "a ?\n  raise A.new(id: 1) :\n  b || c",
+        "(a ? raise A.new(id: 1) : (b || c))",
+    );
+    check("a ? 1 : raise A if b", "if b { (a ? 1 : raise A) }");
+}
+
+#[test]
+fn operator_after_raise_needs_parentheses() {
+    for (source, place) in [
+        ("a && raise(e) || b", "1:15"),
+        ("a || raise e ? 1 : 2", "1:14"),
+        ("a ? b : raise e && c", "1:17"),
+        ("a ? raise e || c : b", "1:13"),
+        ("f(a && raise(e) || b)", "1:17"),
+        // Операторы в скобках и блоке не в счёт, как и имена `if:` и `.end`.
+        ("a || raise f(b || c) && d", "1:22"),
+        ("a || raise b.map { |x| x || 1 } && c", "1:33"),
+        ("a || raise f(if: 1) || c", "1:21"),
+        ("a || raise b.end || c", "1:18"),
+    ] {
+        check_error(source, place, &["скобки", "`(a && raise e) || b`"]);
+    }
+    for source in [
+        "a || raise f(b || c)",
+        "a || raise (b ? c : d)",
+        "a || raise \"#{b || c}\".x",
+        "a || raise b.map { |x| x || 1 }",
+    ] {
+        parse(source).unwrap_or_else(|e| panic!("{source}: {}", e[0].message));
+    }
+}
+
+#[test]
+fn wrong_raise_after_logic() {
+    check_errors(&[
+        ("a || raise", "1:6 после `raise` нужна ошибка"),
+        ("a ? raise : 1", "1:5 после `raise` нужна ошибка"),
+        ("a && raise \"нет\"", "1:12 бросают только ошибку"),
+        ("a || raise e rescue 5", "1:14 ловить в той же"),
+        ("a ? 1 : raise e rescue 5", "1:17 ловить в той же"),
+        ("a ? raise e", "1:3 после `?` нужны `:`"),
+        (
+            "a ? raise make 1 : 2",
+            "1:11 здесь нужны скобки: `make(...)`",
+        ),
+    ]);
 }
 
 #[test]
@@ -3908,4 +3973,126 @@ fn wrong_assert() {
         &["`assert (try load(5) rescue false)`"],
     );
     check_error("assert a = 5", "1:10", &["`==`"]);
+}
+
+// Слова из Ruby
+
+#[test]
+fn unless_and_until() {
+    for (source, place, advice) in [
+        ("unless ready\n  1\nend", "1:1", "`if !(...)`"),
+        ("unless !ready\n  1\nelse\n  2\nend", "1:1", "`if !(...)`"),
+        ("unless (ready)\n  1\nend", "1:1", "`if !(...)`"),
+        ("unless -x > 1\n  1\nend", "1:1", "`if !(...)`"),
+        ("x = until done\n  1\nend", "1:5", "`while !(...)`"),
+        ("puts 1 unless ready", "1:8", "`if !(...)`"),
+        ("return unless ready", "1:8", "`if !(...)`"),
+        ("save unless ready", "1:6", "`if !(...)`"),
+        ("raise A unless ready", "1:9", "`if !(...)`"),
+        ("x = 1\nx += 1 until x > 3", "2:8", "`while !(...)`"),
+        ("begin\n  1\nend until ready", "3:5", "`while !(...)`"),
+        // В любом теле.
+        ("def f\n  unless a\n  end\nend", "2:3", "`if !(...)`"),
+        (
+            "a.each do |x|\n  puts x unless b\nend",
+            "2:10",
+            "`if !(...)`",
+        ),
+        ("a.each { |x| puts x unless b }", "1:21", "`if !(...)`"),
+        ("class A\n  unless a\n  end\nend", "2:3", "`if !(...)`"),
+        (
+            "class A\n  def f\n    until a\n    end\n  end\nend",
+            "3:5",
+            "`while !(...)`",
+        ),
+        ("module A\n  unless a\n  end\nend", "2:3", "`if !(...)`"),
+        (
+            "test \"a\" do\n  unless a\n  end\nend",
+            "2:3",
+            "`if !(...)`",
+        ),
+    ] {
+        check_error(source, place, &[advice]);
+    }
+    let own = "def until(x : Int) : Int\n  x\nend\n";
+    check_error(
+        &format!("{own}until 5"),
+        "4:1",
+        &["`while !(...)`", "`until(...)`"],
+    );
+    parse(&format!("{own}until(5)")).unwrap();
+}
+
+#[test]
+fn and_and_or() {
+    for (source, place, advice) in [
+        ("a = 2\nif a > 1 and b\nend", "2:10", "`&&`"),
+        ("a = 2\nif a and b\nend", "2:6", "`&&`"),
+        ("puts 1 or puts 2", "1:8", "`||`"),
+        ("ready and go", "1:7", "`&&`"),
+        ("ready and not go", "1:7", "`&&`"),
+        ("user.ok? or go", "1:10", "`||`"),
+        ("f(a) and go", "1:6", "`&&`"),
+        ("f(1 or 2)", "1:5", "`||`"),
+        ("[1 and 2]", "1:4", "`&&`"),
+        ("a ? 1 or 2 : 3", "1:7", "`||`"),
+    ] {
+        check_error(source, place, &[advice]);
+    }
+}
+
+#[test]
+fn when_instead_of_in() {
+    for (source, place) in [
+        ("case n\nwhen 1\n  2\nend", "2:1"),
+        ("case n\n  when String then 2\nend", "2:3"),
+        ("case n\n  in 0 then 1\n  when 1 then 2\nend", "3:3"),
+        (
+            "case n\n  in 0\n    puts 1\n  when 1, 2\n    puts 2\nend",
+            "4:3",
+        ),
+        (
+            "def f(n : Int)\n  case n\n    in 0 then 1\n    when 1 then 2\n  end\nend",
+            "4:5",
+        ),
+    ] {
+        check_error(source, place, &["`in 1`"]);
+    }
+    // Не прямо в теле ветки это обычный вызов.
+    for source in [
+        "when 5",
+        "case n\n  in 0 then when(5)\nend",
+        "case n\n  in 0\n    if a\n      when 5\n    end\nend",
+        "case n\n  in 0 then 1\nend\nwhen 5",
+    ] {
+        parse(source).unwrap_or_else(|e| panic!("{source}: {}", e[0].message));
+    }
+}
+
+#[test]
+fn not_and_yield_inside_an_expression() {
+    check_error("puts not ready", "1:6", &["`!`"]);
+    check_error("a && not b", "1:6", &["`!`"]);
+    check_error(
+        "puts yield 1",
+        "1:6",
+        &["`&block`", "`try block.call(...)`"],
+    );
+}
+
+#[test]
+fn ruby_words_are_ordinary_names() {
+    for source in [
+        "until = 5\nputs until + 1\nputs until - 1\nputs until -1",
+        "f(until: 5, not: 5)",
+        "x.until 5",
+        "x.unless(5).and 6",
+        ":unless",
+        "and = 5\nputs and + 1",
+        "yield 5\nnot true\nwhen(5)\nwhen 5",
+        "puts until, when",
+        "class A\n  when : Int\n  until : Int\n  def f(unless : Int)\n    until - 1\n  end\nend",
+    ] {
+        parse(source).unwrap_or_else(|e| panic!("{source}: {}", e[0].message));
+    }
 }

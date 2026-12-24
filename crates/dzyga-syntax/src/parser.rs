@@ -7,7 +7,7 @@ use crate::ast::{
     Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind, StrPiece,
     Test, Type, TypeKind, TypePath, Variant, VariantData,
 };
-use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at};
+use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
 
 /// Сколько выражений можно вложить друг в друга.
 const MAX_DEPTH: usize = 128;
@@ -121,6 +121,7 @@ pub fn parse_part(source: &str, base: usize, locals: &[String]) -> Result<Tree, 
         depth: 0,
         command_at: None,
         part_at: None,
+        case_body: None,
         lambda_raises: true,
         lets: Vec::new(),
         tests: HashSet::new(),
@@ -235,6 +236,8 @@ struct Parser<'a> {
     command_at: Option<usize>,
     /// Номер токена, с которого начинается часть `?:`, если мы внутри неё.
     part_at: Option<usize>,
+    /// Глубина команд прямо в теле ветки `case`, если мы в нём.
+    case_body: Option<usize>,
     /// Относится ли `raises` к типу лямбды. В результате `def` без скобок это ошибки `def`.
     lambda_raises: bool,
     /// Какие слова из `TEST_WORDS` в файле объявлены через `def`.
@@ -401,6 +404,7 @@ impl Parser<'_> {
         let start = self.start();
         let visible = self.locals.len();
         self.no_dots_first()?;
+        self.no_when()?;
         let mut statement = match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 let (def, span) = self.def()?;
@@ -604,15 +608,61 @@ impl Parser<'_> {
         fail(self.span(), message)
     }
 
-    /// `left ?? raise e`, стоим на `raise`. Ему достаётся всё до конца выражения.
-    fn or_raise(&mut self, left: Expr) -> Parsed<Expr> {
+    /// `left ?? raise e`, `left || raise e` или `left && raise e`, стоим на `raise`. Ему
+    /// достаётся всё до конца выражения.
+    fn or_raise(&mut self, op: Op, left: Expr) -> Parsed<Expr> {
         self.enter()?;
         let raise = self.start();
         // В аргументе вызов без скобок писать нельзя и здесь.
+        let first = self.pos + 1;
         let value = self.raised(self.command_at.is_some())?;
+        if op != Op::Coalesce {
+            self.no_logic_after_raise(first)?;
+        }
         let right = Box::new(self.expr(raise, ExprKind::Raise(value)));
         self.depth -= 1;
-        Ok(self.join(Op::Coalesce, left, right))
+        Ok(self.join(op, left, right))
+    }
+
+    /// `raise e` в одной из частей `?:`.
+    fn raise_in_part(&mut self) -> Parsed<Box<Expr>> {
+        let start = self.start();
+        let first = self.pos + 1;
+        let outer = self.part_at.replace(first);
+        let value = self.raised(false)?;
+        self.part_at = outer;
+        self.no_logic_after_raise(first)?;
+        Ok(Box::new(self.expr(start, ExprKind::Raise(value))))
+    }
+
+    /// Ошибка, если в том, что досталось `raise`, вне скобок есть `&&`, `||` или `?:`: в Ruby
+    /// `a && raise(e) || b` читается иначе. `first` это номер токена после `raise`.
+    fn no_logic_after_raise(&self, first: usize) -> Parsed<()> {
+        // Сколько скобок и тел с `end` открыто.
+        let mut open = 0_usize;
+        for at in first..self.pos {
+            let before = &self.tokens[at - 1].kind;
+            let label = self.tokens.get(at + 1);
+            let label =
+                label.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before);
+            // `x.end` и `if: 1` это имена.
+            if label || matches!(before, TokenKind::Op(Op::Dot | Op::SafeDot)) {
+                continue;
+            }
+            match self.tokens[at].kind {
+                TokenKind::Op(Op::LParen | Op::LBracket | Op::LBrace) => open += 1,
+                TokenKind::Op(Op::RParen | Op::RBracket | Op::RBrace)
+                | TokenKind::Keyword(Keyword::End) => open = open.saturating_sub(1),
+                TokenKind::Keyword(word) if self.opens_body(at, word) => open += 1,
+                TokenKind::Op(Op::AndAnd | Op::OrOr | Op::Question) if open == 0 => {
+                    let message = "`raise` забирает всё до конца выражения, поэтому часть с ним \
+                                   возьми в скобки: `(a && raise e) || b`";
+                    return fail(self.tokens[at].span, message);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn at_handler(&self) -> bool {
@@ -1988,6 +2038,7 @@ impl Parser<'_> {
                 word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
             )) => self.unsupported(&format!("`{}` внутри модуля", word.text())),
             _ if self.at_constant() => self.assignment(),
+            Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
                 "прямо в модуле могут быть только `def`, константы, классы, структуры, `enum`, `error` и модули",
@@ -2294,6 +2345,9 @@ impl Parser<'_> {
         self.newline_after_header()?;
         self.skip_newlines();
         if self.peek().is_some() && !self.at_keyword(Keyword::In) {
+            if self.at_name("when") {
+                return self.ruby_word(self.span());
+            }
             return self.expected("ветка `in`");
         }
         let branches = self.with_do(true, |p| p.branches(None))?;
@@ -2353,7 +2407,12 @@ impl Parser<'_> {
             return self.expected("`then` или новая строка");
         }
         let word = "ветки `in`";
+        let outer = self.case_body.take();
+        if params.is_none() {
+            self.case_body = Some(self.depth + 1);
+        }
         let body = self.body(word)?;
+        self.case_body = outer;
         self.forget_locals(visible, word);
         Ok(Branch {
             patterns,
@@ -2941,6 +3000,11 @@ impl Parser<'_> {
     }
 
     fn not_a_member<T>(&self, kind: ClassKind) -> Parsed<T> {
+        if let Some(TokenKind::Name(name)) = self.peek()
+            && ruby_hint(name).is_some()
+        {
+            return self.ruby_word(self.span());
+        }
         let message = match kind {
             ClassKind::Class => {
                 "прямо в классе могут быть только поля, `def`, константы, классы, структуры, `enum` и `error`"
@@ -3392,6 +3456,9 @@ impl Parser<'_> {
         if self.at_keyword(Keyword::Try) {
             return self.try_inside().map(Box::new);
         }
+        if self.at_keyword(Keyword::Raise) {
+            return self.raise_in_part();
+        }
         let command = self.command_at.take();
         let outer = self.part_at.replace(self.pos);
         let value = if self.at_range() {
@@ -3407,6 +3474,7 @@ impl Parser<'_> {
 
     /// Стоит ли здесь `:` от `?:`. `question` это место `?`.
     fn ternary_colon(&self, question: Span) -> Parsed<()> {
+        self.no_word_after_value()?;
         match self.peek() {
             Some(TokenKind::Op(Op::Colon)) => self.spaces_around(),
             Some(TokenKind::Symbol(_)) => fail(self.span(), SPACES),
@@ -3542,8 +3610,9 @@ impl Parser<'_> {
             compared = is_comparison(op).then_some(power);
             self.pos += 1;
             self.skip_newlines();
-            if op == Op::Coalesce && self.at_keyword(Keyword::Raise) {
-                return self.or_raise(left);
+            if matches!(op, Op::Coalesce | Op::OrOr | Op::AndAnd) && self.at_keyword(Keyword::Raise)
+            {
+                return self.or_raise(op, left);
             }
             if self.at_keyword(Keyword::Try) {
                 return self.try_inside();
@@ -3644,6 +3713,7 @@ impl Parser<'_> {
                     return Ok(chained(expr, safe_chain));
                 }
                 Some(kind) if bare && spaced && starts_argument(kind) => {
+                    self.no_and()?;
                     if self.command_at != Some(first) {
                         return self.no_parens(expr.span);
                     }
@@ -3676,6 +3746,9 @@ impl Parser<'_> {
         }
         if !in_part && name.ends_with('?') && self.colon_ahead() {
             return self.name_with_question(self.pos - 1);
+        }
+        if ruby_hint(name).is_some() {
+            return self.ruby_call(callee);
         }
         fail(callee, format!("здесь нужны скобки: `{name}(...)`"))
     }
@@ -3718,6 +3791,92 @@ impl Parser<'_> {
         self.pos += 1;
         let scope = Box::new(scope);
         Ok(self.expr(start, ExprKind::Path { scope, name }))
+    }
+
+    // Слова из Ruby
+
+    fn at_name(&self, name: &str) -> bool {
+        matches!(self.peek(), Some(TokenKind::Name(found)) if found == name)
+    }
+
+    /// Стоит ли здесь через пробел значение, как в `foo 1`.
+    fn value_follows(&self, at: usize) -> bool {
+        let Some(token) = self.tokens.get(at) else {
+            return false;
+        };
+        let close = self
+            .tokens
+            .get(at + 1)
+            .is_some_and(|t| !t.space_before && t.kind != TokenKind::Newline);
+        token.space_before
+            && match token.kind {
+                TokenKind::Op(Op::Minus | Op::Amp) => close,
+                ref kind => starts_argument(kind),
+            }
+    }
+
+    /// Ошибка со словом, которого у нас нет, и его заменой.
+    fn ruby_word<T>(&self, word: Span) -> Parsed<T> {
+        fail(word, ruby_hint(self.text(word)).unwrap_or_default())
+    }
+
+    /// То же там, где слово похоже на вызов без скобок своей функции с таким именем.
+    fn ruby_call<T>(&self, word: Span) -> Parsed<T> {
+        let name = self.text(word);
+        let hint = ruby_hint(name).unwrap_or_default();
+        fail(
+            word,
+            format!("{hint}. Свою функцию с таким именем вызывай со скобками: `{name}(...)`"),
+        )
+    }
+
+    /// `unless x` и `until x`, само слово уже прочитали. Имя искать поздно: раньше нашёлся бы
+    /// лишний `end`.
+    fn no_unless(&self, name: &str) -> Parsed<()> {
+        if matches!(name, "unless" | "until")
+            && !self.is_field(name)
+            && self.value_follows(self.pos)
+        {
+            return self.ruby_call(self.tokens[self.pos - 1].span);
+        }
+        Ok(())
+    }
+
+    /// `ready and go`: `and` или `or` между именем и значением.
+    fn no_and(&self) -> Parsed<()> {
+        if let Some(TokenKind::Name(name)) = self.peek()
+            && matches!(name.as_str(), "and" | "or")
+            && !self.locals.contains(name)
+            && self.value_follows(self.pos + 1)
+        {
+            return self.ruby_word(self.span());
+        }
+        Ok(())
+    }
+
+    /// `when 1` с начала строки прямо в теле ветки `case`.
+    fn no_when(&self) -> Parsed<()> {
+        if self.case_body == Some(self.depth)
+            && self.at_name("when")
+            && self.tokens[self.pos - 1].kind == TokenKind::Newline
+            && !self.locals.iter().any(|name| name == "when")
+            && self.value_follows(self.pos + 1)
+        {
+            return self.ruby_call(self.span());
+        }
+        Ok(())
+    }
+
+    /// Слово из Ruby после законченного выражения: обычного имени здесь быть не может.
+    fn no_word_after_value(&self) -> Parsed<()> {
+        match self.peek() {
+            Some(TokenKind::Name(name))
+                if matches!(name.as_str(), "unless" | "until" | "and" | "or") =>
+            {
+                self.ruby_word(self.span())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn unclear_minus(&self, callee: Span) -> Parsed<Expr> {
@@ -4242,7 +4401,8 @@ impl Parser<'_> {
             TokenKind::Keyword(Keyword::Raise) => {
                 return fail(
                     self.span(),
-                    "`raise` это отдельная команда, внутри выражения её пишут только после `??`",
+                    "`raise` это отдельная команда, внутри выражения её пишут только после `??`, \
+                     `||`, `&&` и в `a ? b : c`",
                 );
             }
             _ => return self.unexpected(),
@@ -4281,6 +4441,7 @@ impl Parser<'_> {
             ExprKind::Local(name)
         } else {
             self.inside_expression(&name)?;
+            self.no_unless(&name)?;
             self.note_gone(&name, start);
             ExprKind::Name(name)
         };
@@ -4682,6 +4843,7 @@ impl Parser<'_> {
     }
 
     fn unexpected<T>(&self) -> Parsed<T> {
+        self.no_word_after_value()?;
         if self.at_op(Op::Question) {
             let message = "`?` ставь в той же строке, что и условие: `a ? b : c`";
             return fail(self.span(), message);
@@ -4697,6 +4859,7 @@ impl Parser<'_> {
     }
 
     fn expected<T>(&self, what: &str) -> Parsed<T> {
+        self.no_word_after_value()?;
         fail(
             self.span(),
             format!("нужно: {what}, а здесь {}", self.found()),

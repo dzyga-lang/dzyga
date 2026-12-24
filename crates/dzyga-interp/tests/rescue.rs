@@ -1029,3 +1029,84 @@ fn raise_inside_a_ternary() {
         "новая\n2\n",
     );
 }
+
+// `raise` после `||`, `&&` и в `?:`
+
+const LOGIC: &str = "error Timeout
+end
+def check(age : Int) : Bool raises Invalid
+  age > 0 || raise Invalid.new(field: \"age\")
+end
+def label(n : Int) : String raises Invalid
+  n > 0 ? \"№#{n}\" : raise Invalid.new(field: \"n\")
+end
+";
+
+#[test]
+fn raise_after_or() {
+    shows(
+        &format!(
+            "{LOGIC}begin\n  puts try check(5)\n  puts try check(0)\nrescue e : Invalid\n  puts e.field\nend"
+        ),
+        "true\nage\n",
+    );
+    // Без `new`.
+    uncaught(
+        "error Timeout\nend\nputs true || raise Timeout\nputs false || raise Timeout",
+        "true\n",
+        "raise Timeout",
+        "Timeout",
+    );
+}
+
+#[test]
+fn raise_after_and() {
+    let code = "[false, true].each do |done|\n  x = done && raise Timeout\n  puts x\nrescue Timeout\n  puts \"поймали\"\nend";
+    shows(&format!("{LOGIC}{code}"), "false\nпоймали\n");
+}
+
+#[test]
+fn raise_in_both_parts_of_a_ternary() {
+    shows(
+        &format!(
+            "{LOGIC}begin\n  puts try label(5)\n  puts try label(0)\nrescue e : Invalid\n  puts e.field\nend"
+        ),
+        "№5\nn\n",
+    );
+    shows(
+        &format!("{LOGIC}bad = false\nx = bad ? raise Timeout : 5\nputs x"),
+        "5\n",
+    );
+    shows(
+        &format!("{LOGIC}ok = true\nx : Float = ok ? 1 : raise Timeout\nputs x"),
+        "1.0\n",
+    );
+}
+
+/// Если бросать не надо, выражение после `raise` не вычисляется.
+#[test]
+fn value_after_raise_is_lazy() {
+    let make = "def make : Invalid\n  puts \"создали\"\n  Invalid.new(field: \"a\")\nend\nok = true\nbad = false\n";
+    shows(
+        &format!(
+            "{make}ok || raise make()\nbad && raise make()\nx = ok ? 1 : raise make()\ny = bad ? raise make() : 2\nputs x, y"
+        ),
+        "1\n2\n",
+    );
+}
+
+#[test]
+fn raise_after_logic_in_a_block() {
+    caught(
+        "",
+        "try [1, 7].each { |id| id < 5 || raise NotFound.new(id: id) }",
+    );
+    caught(
+        "",
+        "try [1, 7].each { |id| id > 5 && raise NotFound.new(id: id) }",
+    );
+    caught(
+        "",
+        "try [1, 7].map { |id| id < 5 ? id : raise NotFound.new(id: id) }",
+    );
+}

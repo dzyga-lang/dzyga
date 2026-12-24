@@ -1,0 +1,58 @@
+# *rest забирает в массив всё, чему не хватило имён. Стоять может в любом месте.
+first, *rest = [1, 2, 3]
+puts first, rest
+
+*init, last = [1, 2, 3]
+puts init, last
+
+head, *_, tail = ("а", "б", "в", "г")
+puts "#{head} #{tail}"
+
+# *items в [ ] и Set[ ] раскладывает коллекцию.
+puts [0, *rest, *8..9]
+puts Set[*rest, 2, 5]
+
+# У диапазона может не быть начала.
+items = [5, 2, 8, 1]
+puts items[..1], items[...1]
+puts (..5).include?(-100)
+
+def state(t : Int) : String
+  in ..0   then "лёд"
+  in 1..99 then "вода"
+  in 100.. then "пар"
+end
+
+puts [-5, 0, 20, 100].map { |t| state(t) }
+
+# Битовые операторы работают с Int.
+READ = 0b001
+WRITE = 0b010
+EXEC = 0b100
+
+mode = READ | WRITE
+mode |= EXEC
+mode &= ~WRITE
+puts mode, mode & WRITE == 0
+puts 0o17, 1 << 10, -5 >> 1, 6 ^ 3
+
+code = 17
+for n in rest
+  code = (code ^ n) *% 16777619
+end
+puts code
+
+error Invalid
+end
+
+# raise можно писать после ||, && и в ? :.
+def check(age : Int) : String raises Invalid
+  age > 0 || raise Invalid
+  age < 150 ? "возраст #{age}" : raise Invalid
+end
+
+[30, -1, 200].each do |age|
+  puts try check(age)
+rescue Invalid
+  puts "неверный возраст #{age}"
+end

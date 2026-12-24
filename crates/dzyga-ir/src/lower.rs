@@ -20,7 +20,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Group, Lambda, MethodName,
     Param, Slot, SlotKind, StrPiece, Test, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Sources, Span, Tree};
+use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
 use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
@@ -2194,6 +2194,8 @@ impl<'a> Builder<'a> {
             message
         } else if let Some(message) = self.hidden(name) {
             message
+        } else if let Some(hint) = ruby_hint(name) {
+            hint
         } else {
             format!("`{name}` не знаю: нет ни переменной, ни функции с таким именем")
         };
@@ -2253,7 +2255,8 @@ impl<'a> Builder<'a> {
         } else if let Some(message) = self.hidden(name) {
             self.cx.error(span, message);
         } else {
-            self.cx.error(span, format!("функции `{name}` нет"));
+            let message = ruby_hint(name).unwrap_or_else(|| format!("функции `{name}` нет"));
+            self.cx.error(span, message);
         }
         if name == "loop" {
             return self.loop_forever(args, block, span);
