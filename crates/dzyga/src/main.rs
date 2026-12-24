@@ -1,15 +1,16 @@
+mod project;
 mod test;
 
 use std::ffi::OsString;
-use std::io::{self, BufWriter, ErrorKind};
+use std::io::{self, BufWriter};
 use std::path::Path;
 use std::process::ExitCode;
-use std::{fs, thread};
+use std::thread;
 
 use dzyga_interp::{Env, Stop};
 use dzyga_ir::{Lowered, Program};
-use dzyga_syntax::Error;
 use dzyga_syntax::ast::Expr;
+use project::Project;
 
 const HELP: &str = "\
 Dzyga, язык программирования
@@ -50,7 +51,7 @@ fn main() -> ExitCode {
             };
             return wrong_usage(&problem);
         }
-        [test::PROCESS, file] => return in_thread(|| test::process::serve(file.into())),
+        [test::PROCESS] => return in_thread(test::process::serve),
         _ => return wrong_usage(&format!("не понимаю `{}`", words.join(" "))),
     }
     ExitCode::SUCCESS
@@ -93,47 +94,15 @@ fn in_thread(command: impl FnOnce() -> Result<u8, ()> + Send) -> ExitCode {
     }
 }
 
-/// Файл с программой.
-struct Source {
-    /// Имя, как его написали в команде.
-    file: String,
-    text: String,
-}
-
-impl Source {
-    fn read(path: &Path) -> Result<Self, ()> {
-        let file = path.display().to_string();
-        match fs::read_to_string(path) {
-            Ok(text) => Ok(Self { file, text }),
-            Err(error) => {
-                let reason = match error.kind() {
-                    ErrorKind::NotFound => "такого файла нет".to_string(),
-                    ErrorKind::PermissionDenied => "нет доступа".to_string(),
-                    ErrorKind::IsADirectory => "это папка".to_string(),
-                    ErrorKind::InvalidData => "это не текст в UTF-8".to_string(),
-                    _ => error.to_string(),
-                };
-                eprintln!("dzyga: не получилось прочитать `{file}`: {reason}");
-                Err(())
-            }
-        }
-    }
-
-    fn show(&self, errors: Vec<Error>) {
-        for error in errors {
-            eprintln!("{}", error.render(&self.file, &self.text));
-        }
-    }
-}
-
 /// Разбирает и проверяет файл. Ошибки и предупреждения печатает, если `loud`.
-fn compile(source: &Source, lower: fn(&[Expr]) -> Lowered, loud: bool) -> Result<Program, ()> {
+fn compile(project: &Project, lower: fn(&[Expr]) -> Lowered, loud: bool) -> Result<Program, ()> {
     let show = |errors| {
         if loud {
-            source.show(errors);
+            project.show(errors);
         }
     };
-    let tree = dzyga_syntax::parse(&source.text).map_err(show)?;
+    let file = project.main();
+    let tree = dzyga_syntax::parse_at(&file.text, file.start).map_err(show)?;
     let lowered = lower(&tree);
     let warnings = lowered.warnings.into_iter().map(|mut warning| {
         warning.message = format!("предупреждение: {}", warning.message);
@@ -149,12 +118,11 @@ fn wrong_output(error: io::Error) {
 
 /// Запускает программу и даёт её код выхода. О проблеме сообщает сам.
 fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
-    let source = Source::read(path)?;
-    let program = compile(&source, dzyga_ir::lower, true)?;
+    let project = Project::read(path)?;
+    let program = compile(&project, dzyga_ir::lower, true)?;
     let mut out = BufWriter::new(io::stdout().lock());
     let env = Env {
-        file: &source.file,
-        source: &source.text,
+        sources: &project.sources,
         args,
         input: &mut io::stdin().lock(),
         out: &mut out,
@@ -163,7 +131,7 @@ fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     match dzyga_interp::run(&program, env) {
         Ok(()) => return Ok(0),
         Err(Stop::Exit { code, .. }) => return Ok(code),
-        Err(Stop::Panic(error) | Stop::Raised(error)) => source.show(vec![error]),
+        Err(Stop::Panic(error) | Stop::Raised(error)) => project.show(vec![error]),
         Err(Stop::Output(error)) => wrong_output(error),
     }
     Err(())

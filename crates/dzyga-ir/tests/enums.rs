@@ -1,7 +1,7 @@
 //! Ошибки в `enum` и ветках `in`, которые видны до запуска.
 
 use dzyga_ir::lower;
-use dzyga_syntax::parse;
+use dzyga_syntax::{Sources, parse};
 
 const TYPES: &str = "enum Payment
   pending
@@ -53,7 +53,7 @@ fn check_errors(cases: &[(&str, &str, &str)]) {
 fn check_ok(source: &str) {
     let lowered = lower(&parse(source).unwrap());
     if let Err(errors) = lowered.program {
-        panic!("{}", errors[0].render("test", source));
+        panic!("{}", errors[0].render(&Sources::one("test", source)));
     }
     assert!(lowered.warnings.is_empty());
 }

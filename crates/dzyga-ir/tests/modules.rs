@@ -1,11 +1,12 @@
 //! Ошибки в модулях, константах и типах из тел, которые видны до запуска.
 
 use dzyga_ir::lower;
-use dzyga_syntax::parse;
+use dzyga_syntax::{Sources, parse};
 
 /// Одна ошибка: место, номер его начала и текст.
 fn error(source: &str) -> (usize, &str, String) {
-    let tree = parse(source).unwrap_or_else(|e| panic!("{}", e[0].render("test", source)));
+    let tree =
+        parse(source).unwrap_or_else(|e| panic!("{}", e[0].render(&Sources::one("test", source))));
     let errors = lower(&tree).program.err();
     let mut errors = errors.unwrap_or_else(|| panic!("ошибок нет:\n{source}"));
     assert_eq!(errors.len(), 1, "{errors:?}\n{source}");
@@ -29,7 +30,7 @@ fn check_last(source: &str, place: &str, message: &str) {
 #[track_caller]
 fn check_ok(source: &str) {
     if let Err(errors) = lower(&parse(source).unwrap()).program {
-        panic!("{}", errors[0].render("test", source));
+        panic!("{}", errors[0].render(&Sources::one("test", source)));
     }
 }
 

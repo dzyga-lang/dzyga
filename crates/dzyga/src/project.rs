@@ -1,0 +1,204 @@
+//! Файл, который дали команде, и проект, в котором он лежит.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Component, Path, PathBuf};
+
+use dzyga_syntax::{Error, SourceFile, Sources, parse_spinfile};
+
+#[cfg(test)]
+mod tests;
+
+/// Файл в корне проекта.
+const SPINFILE: &str = "Spinfile";
+
+/// Тексты, с которыми работает команда.
+pub struct Project {
+    /// `Spinfile`, если он есть, стоит первым.
+    pub sources: Sources,
+    /// Номер файла, который дали команде.
+    pub main: usize,
+}
+
+impl Project {
+    /// Читает файл и находит его проект. О проблеме сообщает сам.
+    pub fn read(path: &Path) -> Result<Self, ()> {
+        let name = path.display().to_string();
+        let text = read_text(path, &name)?;
+        let mut sources = Sources::default();
+        // У канала вроде `/dev/stdin` настоящего пути может и не быть, проекта у него тоже нет.
+        let real = fs::canonicalize(path).ok();
+        if let Some(real) = real
+            && let Some(root) = real.parent().and_then(find_root)
+        {
+            let current = if path.is_absolute() {
+                None
+            } else {
+                fs::canonicalize(".").ok()
+            };
+            let shown = |path: &Path| shown_path(path, current.as_deref());
+            read_spinfile(&mut sources, &root, shown)?;
+            let (files, problems) = find_files(&root, Some(&real));
+            for (path, error) in &problems {
+                cannot_read(&shown(path), error);
+            }
+            if !problems.is_empty() {
+                return Err(());
+            }
+            if files.len() > 1 {
+                eprintln!("dzyga: пока не умею проект из нескольких файлов");
+                return Err(());
+            }
+        }
+        let main = sources.files().len();
+        sources.add(name, text);
+        Ok(Self { sources, main })
+    }
+
+    pub fn main(&self) -> &SourceFile {
+        &self.sources.files()[self.main]
+    }
+
+    pub fn show(&self, errors: Vec<Error>) {
+        show(&self.sources, errors);
+    }
+}
+
+fn show(sources: &Sources, errors: Vec<Error>) {
+    for error in errors {
+        eprintln!("{}", error.render(sources));
+    }
+}
+
+fn read_spinfile(
+    sources: &mut Sources,
+    root: &Path,
+    shown: impl Fn(&Path) -> String,
+) -> Result<(), ()> {
+    let path = root.join(SPINFILE);
+    let name = shown(&path);
+    let text = read_text(&path, &name)?;
+    let checked = parse_spinfile(&text);
+    sources.add(name, text);
+    checked.map_err(|errors| show(sources, errors))
+}
+
+fn read_text(path: &Path, name: &str) -> Result<String, ()> {
+    fs::read_to_string(path).map_err(|error| cannot_read(name, &error))
+}
+
+fn cannot_read(name: &str, error: &io::Error) {
+    let reason = match error.kind() {
+        ErrorKind::NotFound => "такого файла нет".to_string(),
+        ErrorKind::PermissionDenied => "нет доступа".to_string(),
+        ErrorKind::IsADirectory => "это папка".to_string(),
+        ErrorKind::InvalidData => "это не текст в UTF-8".to_string(),
+        _ => error.to_string(),
+    };
+    eprintln!("dzyga: не получилось прочитать `{name}`: {reason}");
+}
+
+/// Ближайшая папка со `Spinfile`: эта или выше. Путь к папке должен быть настоящим.
+pub fn find_root(folder: &Path) -> Option<PathBuf> {
+    let mut folders = folder.ancestors();
+    folders.find(|folder| is_root(folder)).map(PathBuf::from)
+}
+
+/// Папка с именем `Spinfile` не считается, как и папка `Gemfile` в Bundler.
+fn is_root(folder: &Path) -> bool {
+    folder.join(SPINFILE).is_file()
+}
+
+/// Файлы проекта по порядку и то, что прочитать не получилось. Корень и `main` это настоящие
+/// пути. `main` входит всегда.
+pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathBuf, io::Error)>) {
+    let mut found = Found::default();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if let Err(error) = found.look(&folder, &mut folders) {
+            found.problems.push((folder, error));
+        }
+    }
+
+    let mut files = found.files;
+    if let Some(main) = main
+        && !files.iter().any(|file| file == main)
+    {
+        files.push(main.to_path_buf());
+    }
+    // Один файл берём один раз: под своим именем, а если его здесь нет, то по первой ссылке.
+    let mut known: HashSet<PathBuf> = files.iter().cloned().collect();
+    found.links.sort();
+    for link in found.links {
+        // О ссылке в никуда скажет чтение файла.
+        let real = fs::canonicalize(&link).unwrap_or_else(|_| link.clone());
+        if known.insert(real) {
+            files.push(link);
+        }
+    }
+    // Пути сравниваются по частям, а части по байтам.
+    files.sort();
+    found.problems.sort_by(|(a, _), (b, _)| a.cmp(b));
+    (files, found.problems)
+}
+
+#[derive(Default)]
+struct Found {
+    files: Vec<PathBuf>,
+    /// Ссылки на файлы.
+    links: Vec<PathBuf>,
+    problems: Vec<(PathBuf, io::Error)>,
+}
+
+impl Found {
+    /// Разбирает одну папку. Вложенные, которые тоже входят в проект, добавляет в `folders`.
+    fn look(&mut self, folder: &Path, folders: &mut Vec<PathBuf>) -> io::Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            let is_code = path.extension() == Some(OsStr::new("dzg"));
+            if kind.is_dir() {
+                if !is_root(&path) {
+                    folders.push(path);
+                }
+            } else if kind.is_file() && is_code {
+                self.files.push(path);
+            } else if kind.is_symlink() && is_code {
+                // Каналы и прочее, что не файл, не читаем: чтение могло бы не закончиться.
+                if fs::metadata(&path).is_ok_and(|target| !target.is_file()) {
+                    continue;
+                }
+                self.links.push(path);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Как назвать файл проекта: путём от текущей папки, а без неё полным. Оба пути настоящие.
+pub fn shown_path(path: &Path, current: Option<&Path>) -> String {
+    let Some(current) = current else {
+        return path.display().to_string();
+    };
+    let same = path.components().zip(current.components());
+    let same = same.take_while(|(a, b)| a == b).count();
+    // На Windows файл может быть на другом диске.
+    if same == 0 {
+        return path.display().to_string();
+    }
+    let up = current
+        .components()
+        .skip(same)
+        .map(|_| Component::ParentDir);
+    let shown: PathBuf = up.chain(path.components().skip(same)).collect();
+    if shown.as_os_str().is_empty() {
+        return ".".to_string();
+    }
+    shown.display().to_string()
+}

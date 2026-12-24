@@ -1,4 +1,4 @@
-//! Процесс, который выполняет тесты. Файл он не читает: текст и номера тестов даёт команда.
+//! Процесс, который выполняет тесты. Файлы он не читает: их тексты и номера тестов даёт команда.
 
 use std::cell::RefCell;
 use std::io::{self, StdoutLock, Write};
@@ -9,7 +9,7 @@ use dzyga_interp::{TestEnv, run_test};
 use dzyga_ir::lower_tests;
 
 use super::messages::{self, Message};
-use crate::{Source, compile};
+use crate::compile;
 
 /// Сколько строк одного теста показываем.
 const MAX_LINES: usize = 1000;
@@ -17,10 +17,9 @@ const MAX_LINES: usize = 1000;
 const MAX_SIZE: usize = 1024 * 1024;
 
 /// Выполняет тесты, пока команда их даёт. `Err`, если говорить больше не с кем.
-pub fn serve(file: String) -> Result<u8, ()> {
+pub fn serve() -> Result<u8, ()> {
     let quiet = |_: io::Error| ();
-    let text = messages::read_text(&mut io::stdin()).map_err(quiet)?;
-    let source = Source { file, text };
+    let project = messages::read_project(&mut io::stdin()).map_err(quiet)?;
 
     // Ввод закрылся, значит, команды больше нет, и заканчиваем сразу: тест может быть вечным.
     let (send, numbers) = mpsc::channel();
@@ -35,18 +34,17 @@ pub fn serve(file: String) -> Result<u8, ()> {
     thread::Builder::new().spawn(watch).map_err(quiet)?;
 
     // Об ошибках и предупреждениях уже сказала команда.
-    let program = compile(&source, lower_tests, false)?;
+    let program = compile(&project, lower_tests, false)?;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;
     for test in numbers {
         let printed = RefCell::new(Printed::new(&mut out));
         let env = TestEnv {
-            file: &source.file,
-            source: &source.text,
+            sources: &project.sources,
             out: &mut Shared(&printed),
             errors: &mut Shared(&printed),
             failed: &mut |error| {
-                let text = error.render(&source.file, &source.text);
+                let text = error.render(&project.sources);
                 let text = Message::Failed(shorten(text));
                 text.write(printed.borrow_mut().to)
             },

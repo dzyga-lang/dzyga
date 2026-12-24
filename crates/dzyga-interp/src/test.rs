@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use dzyga_ir::{FuncId, Program};
-use dzyga_syntax::Error;
+use dzyga_syntax::{Error, Sources};
 
 use crate::input::Input;
 use crate::output::Output;
@@ -13,9 +13,8 @@ use crate::value::{Object, Value};
 
 /// Куда пишет тест. Ввод и `ARGS` у него всегда пустые.
 pub struct TestEnv<'a> {
-    /// Имя и текст файла: по ним `dbg` называет место и выражение.
-    pub file: &'a str,
-    pub source: &'a str,
+    /// Файлы программы: по ним `dbg` называет место и выражение.
+    pub sources: &'a Sources,
     pub out: &'a mut dyn Write,
     /// Поток ошибок для `dbg`.
     pub errors: &'a mut dyn Write,
@@ -32,8 +31,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
     let mut output = Output {
         out: env.out,
         errors: env.errors,
-        file: env.file,
-        source: env.source,
+        sources: env.sources,
     };
     let mut constants = no_constants(program, Vec::new());
     // Объект группы: значения `let` у всех частей теста общие.

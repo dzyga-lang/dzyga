@@ -10,8 +10,14 @@ pub struct Lexed {
 
 /// Разбивает программу на токены. После ошибки идёт дальше, чтобы показать все сразу.
 pub fn lex(source: &str) -> Lexed {
+    lex_at(source, 0)
+}
+
+/// То же для файла, который начинается с `base`: оттуда считаем все места.
+pub fn lex_at(source: &str, base: usize) -> Lexed {
     let mut lexer = Lexer {
         source,
+        base,
         pos: 0,
         nesting: 0,
         errors: Vec::new(),
@@ -36,6 +42,9 @@ enum Until {
 
 struct Lexer<'a> {
     source: &'a str,
+    /// Начало файла среди остальных.
+    base: usize,
+    /// Место в `source`.
     pos: usize,
     nesting: usize,
     errors: Vec<Error>,
@@ -155,7 +164,7 @@ impl<'a> Lexer<'a> {
     /// `:ok` это символ, а в `name: 1` и `a::b` двоеточие отдельно.
     fn starts_symbol(&self, prev: Option<&Token>) -> bool {
         let glued_to_value = prev.is_some_and(|t| {
-            t.span.end == self.pos
+            t.span.end == self.base + self.pos
                 && matches!(
                     t.kind,
                     TokenKind::Name(_)
@@ -308,10 +317,7 @@ impl<'a> Lexer<'a> {
             let newline = self.newline_len();
             if self.peek().is_none() || (newline > 0 && !triple) {
                 self.errors.push(Error {
-                    span: Span {
-                        start: open,
-                        end: open + quote.len(),
-                    },
+                    span: self.span(open, open + quote.len()),
                     message: format!("строка не закрыта, нужна `{quote}`"),
                 });
                 break;
@@ -350,10 +356,7 @@ impl<'a> Lexer<'a> {
             self.pos += "}".len();
         } else {
             self.errors.push(Error {
-                span: Span {
-                    start,
-                    end: start + "#{".len(),
-                },
+                span: self.span(start, start + "#{".len()),
                 message: "вставка не закрыта, нужна `}`".to_string(),
             });
         }
@@ -424,9 +427,14 @@ impl<'a> Lexer<'a> {
     }
 
     fn span_from(&self, start: usize) -> Span {
+        self.span(start, self.pos)
+    }
+
+    /// Место среди всех файлов по месту в `source`.
+    fn span(&self, start: usize, end: usize) -> Span {
         Span {
-            start,
-            end: self.pos,
+            start: self.base + start,
+            end: self.base + end,
         }
     }
 

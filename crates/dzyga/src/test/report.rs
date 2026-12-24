@@ -3,14 +3,13 @@
 use std::io::{self, Write};
 
 use dzyga_ir::{ClassId, Program};
-use dzyga_syntax::line_col;
+use dzyga_syntax::Sources;
 
 use super::Outcome;
 
 pub struct Report<'a> {
     program: &'a Program,
-    file: &'a str,
-    source: &'a str,
+    sources: &'a Sources,
     /// Группы, названия которых уже напечатаны, снаружи внутрь.
     open: Vec<ClassId>,
     /// Номера упавших тестов и их поломки.
@@ -18,11 +17,10 @@ pub struct Report<'a> {
 }
 
 impl<'a> Report<'a> {
-    pub fn new(program: &'a Program, file: &'a str, source: &'a str) -> Self {
+    pub fn new(program: &'a Program, sources: &'a Sources) -> Self {
         Self {
             program,
-            file,
-            source,
+            sources,
             open: Vec::new(),
             failed: Vec::new(),
         }
@@ -71,8 +69,9 @@ impl<'a> Report<'a> {
         for (i, (id, failures)) in self.failed.iter().enumerate() {
             let test = &self.program.tests[*id];
             let name = self.program.full_name(test);
-            let (line, _) = line_col(self.source, test.span.start);
-            writeln!(out, "\n{}. {name} ({}:{line})", i + 1, self.file)?;
+            let file = &self.sources.file(test.span.start).name;
+            let (line, _) = self.sources.line_col(test.span.start);
+            writeln!(out, "\n{}. {name} ({file}:{line})", i + 1)?;
             for failure in failures {
                 writeln!(out, "{failure}")?;
             }

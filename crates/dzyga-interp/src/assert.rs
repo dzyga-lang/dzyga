@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dzyga_ir::{Access, BinaryOp, Program};
-use dzyga_syntax::{Error, Span, line_col};
+use dzyga_syntax::{Error, Sources, Span};
 
 use crate::equal::same_key;
 use crate::keys::{self, Action, check_type};
@@ -14,14 +14,19 @@ use crate::table::Table;
 use crate::value::{Object, Value};
 
 /// Текст непройденного `assert_raises`. `raised` это ошибка, которая пришла вместо ожидаемой.
-pub fn no_error(program: &Program, source: &str, expected: &str, raised: Option<&Value>) -> String {
+pub fn no_error(
+    program: &Program,
+    sources: &Sources,
+    expected: &str,
+    raised: Option<&Value>,
+) -> String {
     let mut message = format!("assert_raises не прошёл\n  ждали:    {expected}\n  получили: ");
     let Some(Value::Error(error)) = raised else {
         return message + "ошибки не было";
     };
     message += &error.title(program);
     let place = error.place.expect("место записал `raise`");
-    let (line, _) = line_col(source, place.start);
+    let (line, _) = sources.line_col(place.start);
     message + &format!("\n  строка:   {line}")
 }
 

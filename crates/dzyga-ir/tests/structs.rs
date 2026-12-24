@@ -1,7 +1,7 @@
 //! Ошибки в структурах и операторах, которые видны до запуска.
 
 use dzyga_ir::lower;
-use dzyga_syntax::parse;
+use dzyga_syntax::{Sources, parse};
 
 /// Код, на который указывает каждая ошибка, его место и её текст.
 fn errors(source: &str) -> Vec<(usize, &str, String)> {
@@ -23,7 +23,7 @@ fn check_error(source: &str, place: &str, message: &str) {
 #[track_caller]
 fn check_ok(source: &str) {
     if let Err(errors) = lower(&parse(source).unwrap()).program {
-        panic!("{}", errors[0].render("test", source));
+        panic!("{}", errors[0].render(&Sources::one("test", source)));
     }
 }
 

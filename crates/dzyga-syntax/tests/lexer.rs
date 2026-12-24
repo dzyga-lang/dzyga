@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use dzyga_syntax::{Keyword, StrPart, Token, TokenKind, lex};
+use dzyga_syntax::{Keyword, Sources, StrPart, Token, TokenKind, lex};
 
 /// Токены одной строкой: `n:` имя, `c:` константа, `k:` слово языка, `s:` символ.
 /// `_` перед токеном значит, что перед ним был пробел.
@@ -53,7 +53,7 @@ fn errors(source: &str) -> Vec<String> {
         .errors
         .iter()
         .map(|e| {
-            let (line, col) = e.line_col(source);
+            let (line, col) = Sources::one("test", source).line_col(e.span.start);
             format!("{line}:{col} {}", e.message)
         })
         .collect()
@@ -325,7 +325,7 @@ fn deep_nesting_is_an_error_not_a_crash() {
 fn renders_error() {
     let source = "x = 1\nпуть = 2\n";
     assert_eq!(
-        lex(source).errors[0].render("a.dzg", source),
+        lex(source).errors[0].render(&Sources::one("a.dzg", source)),
         "a.dzg:2:1: имена пишем латиницей, а здесь `путь`\nпуть = 2\n^^^^"
     );
 }

@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 
 use dzyga_interp::{Env, Stop, run};
 use dzyga_ir::lower;
-use dzyga_syntax::parse;
+use dzyga_syntax::{Sources, parse};
 
 /// Вывод программы и почему она остановилась раньше конца. Аргументов нет, ввод пустой.
 pub fn launch(source: &str) -> (String, Option<Stop>) {
@@ -29,8 +29,7 @@ pub fn launch_in(
 ) -> Option<Stop> {
     let program = lower(&parse(source).unwrap()).program.unwrap();
     let env = Env {
-        file: "a.dzg",
-        source,
+        sources: &Sources::one("a.dzg", source),
         args: args.iter().map(|arg| arg.to_string()).collect(),
         input,
         out,

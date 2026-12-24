@@ -5,7 +5,7 @@ use dzyga_ir::{
     Bang, BlockId, BlockSource, ClassId, ClassKind, End, FuncId, InstrKind, Program, RegionKind,
     Spread, SpreadCall, VarId, Written,
 };
-use dzyga_syntax::{Error, Span};
+use dzyga_syntax::{Error, Sources, Span};
 
 use crate::assert::{Failed, no_error};
 use crate::branches;
@@ -29,9 +29,8 @@ const MAX_CALLS: usize = 10_000;
 
 /// То, что программа получает снаружи и куда пишет.
 pub struct Env<'a> {
-    /// Имя и текст файла: по ним `dbg` называет место и выражение.
-    pub file: &'a str,
-    pub source: &'a str,
+    /// Файлы программы: по ним `dbg` называет место и выражение.
+    pub sources: &'a Sources,
     /// Аргументы программы: `ARGS`.
     pub args: Vec<String>,
     /// Ввод для `gets`.
@@ -268,8 +267,7 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
     let mut output = Output {
         out: env.out,
         errors: env.errors,
-        file: env.file,
-        source: env.source,
+        sources: env.sources,
     };
     let mut constants = no_constants(program, env.args);
     let main = Program::MAIN;
@@ -633,7 +631,7 @@ pub fn execute(
             }
             InstrKind::NoError { expected, raised } => {
                 let raised = raised.map(|error| &vars[error]);
-                let message = no_error(program, output.source, expected, raised);
+                let message = no_error(program, output.sources, expected, raised);
                 let span = instr.span;
                 leave(program, &mut frames, Exit::Panic(Error { span, message }))?;
                 continue;

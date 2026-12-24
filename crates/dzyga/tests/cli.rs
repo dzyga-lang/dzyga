@@ -715,6 +715,149 @@ fn run_skips_the_tests_of_the_example() {
     assert!(out.stderr.is_empty());
 }
 
+// Проект
+
+/// Пустая папка `имя` с этими файлами.
+fn save_project(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&folder);
+    for (file, text) in files {
+        let path = folder.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    folder
+}
+
+/// Запускает команду из этой папки.
+fn dzyga_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    (out.status.code(), stdout, stderr)
+}
+
+#[test]
+fn good_spinfile() {
+    for (i, spinfile) in ["# Магазин\ndzyga \"0.1\"\n", "", "# пусто"]
+        .iter()
+        .enumerate()
+    {
+        let code = b"test \"a\" do\n  assert 1 == 2\nend\ndbg 1 + 1\nputs 1";
+        let files = [("Spinfile", spinfile.as_bytes()), ("main.dzg", code)];
+        let folder = save_project(&format!("good_spinfile_{i}"), &files);
+        let (code, stdout, stderr) = dzyga_in(&folder, &["run", "main.dzg"]);
+        assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
+        assert_eq!(stderr, "main.dzg:4:1: 1 + 1 = 2\n");
+        // `Spinfile` стоит на линейке раньше, но места в отчёте от этого не меняются.
+        let (code, stdout, stderr) = dzyga_in(&folder, &["test", "main.dzg"]);
+        assert_eq!((code, stderr.as_str()), (Some(1), ""));
+        assert!(
+            stdout.contains("1. a (main.dzg:1)\nmain.dzg:2:10: assert"),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
+fn error_in_spinfile() {
+    let main = b"puts 1\ntest \"a\" do\nend";
+    let files: [(&str, &[u8]); 2] = [
+        ("shop/Spinfile", b"# \xD0\x9C\ndzyga \"0.2\"\n"),
+        ("shop/bin/main.dzg", main),
+    ];
+    let folder = save_project("error_in_spinfile", &files);
+    let full = folder.join("shop/bin/main.dzg");
+    let full = full.to_str().unwrap();
+    for command in ["run", "test"] {
+        for (from, file, spinfile) in [
+            ("", "shop/bin/main.dzg", "shop/Spinfile".to_string()),
+            ("shop", "bin/main.dzg", "Spinfile".to_string()),
+            ("shop/bin", "main.dzg", "../Spinfile".to_string()),
+            ("", full, folder.join("shop/Spinfile").display().to_string()),
+        ] {
+            let (code, stdout, stderr) = dzyga_in(&folder.join(from), &[command, file]);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{command} {file}");
+            assert!(stderr.starts_with(&format!("{spinfile}:2:7: ")), "{stderr}");
+            assert!(
+                stderr.ends_with("\ndzyga \"0.2\"\n      ^^^^^\n"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spinfile_that_is_not_utf8() {
+    let files: [(&str, &[u8]); 2] = [("Spinfile", b"# \xFF"), ("main.dzg", b"puts 1")];
+    let folder = save_project("spinfile_not_utf8", &files);
+    let (code, stdout, stderr) = dzyga_in(&folder, &["run", "main.dzg"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(
+        stderr.contains("`Spinfile`") && stderr.contains("UTF-8"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn spinfile_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = save_project(
+        "spinfile_closed",
+        &[("Spinfile", b""), ("main.dzg", b"puts 1")],
+    );
+    let spinfile = folder.join("Spinfile");
+    fs::set_permissions(&spinfile, fs::Permissions::from_mode(0o000)).unwrap();
+    // Для root закрытых файлов нет.
+    if fs::read(&spinfile).is_ok() {
+        return;
+    }
+    let (code, stdout, stderr) = dzyga_in(&folder, &["run", "main.dzg"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.contains("`Spinfile`: нет доступа"), "{stderr}");
+}
+
+#[test]
+fn many_files_are_not_supported_yet() {
+    let files: [(&str, &[u8]); 3] = [
+        ("Spinfile", b""),
+        ("main.dzg", b"puts 1"),
+        ("lib/a.dzg", b"def f\nend"),
+    ];
+    let folder = save_project("many_files", &files);
+    for command in ["run", "test"] {
+        let (code, stdout, stderr) = dzyga_in(&folder, &[command, "main.dzg"]);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{command}");
+        assert!(
+            stderr.contains("пока не умею проект из нескольких файлов"),
+            "{stderr}"
+        );
+    }
+}
+
+/// Программа из канала: настоящего файла у неё нет, проекта тоже.
+#[cfg(unix)]
+#[test]
+fn program_from_the_input() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .args(["run", "/dev/stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"puts 1").unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b"1\n"[..]));
+}
+
 // dzyga test
 
 fn dzyga_in_repo(args: &[&str]) -> Output {

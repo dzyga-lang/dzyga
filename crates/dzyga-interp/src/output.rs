@@ -2,14 +2,13 @@
 
 use std::io::{self, Write};
 
-use dzyga_syntax::{Span, line_col};
+use dzyga_syntax::{Sources, Span};
 
 pub struct Output<'a> {
     pub out: &'a mut dyn Write,
     pub errors: &'a mut dyn Write,
-    /// Имя и текст файла: по ним `dbg` называет место и выражение.
-    pub file: &'a str,
-    pub source: &'a str,
+    /// Файлы программы: по ним `dbg` называет место и выражение.
+    pub sources: &'a Sources,
 }
 
 impl Output<'_> {
@@ -17,8 +16,8 @@ impl Output<'_> {
     pub fn dbg(&mut self, span: Span, expr: Span, value: &str) -> io::Result<()> {
         // Оба потока могут идти в одно место, порядок там как в программе.
         self.out.flush()?;
-        let (file, code) = (self.file, &self.source[expr.start..expr.end]);
-        let (line, col) = line_col(self.source, span.start);
+        let (file, code) = (&self.sources.file(span.start).name, self.sources.text(expr));
+        let (line, col) = self.sources.line_col(span.start);
         let (code, more) = match code.split_once('\n') {
             Some((first, _)) => (first.trim_end(), " ..."),
             None => (code, ""),

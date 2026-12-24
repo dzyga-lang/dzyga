@@ -1,7 +1,11 @@
-//! Что говорят друг другу команда и процесс с тестами. Команда передаёт текст файла и номера
+//! Что говорят друг другу команда и процесс с тестами. Команда передаёт все файлы и номера
 //! тестов, обратно идут `Message`.
 
 use std::io::{self, Read, Write};
+
+use dzyga_syntax::Sources;
+
+use crate::project::Project;
 
 /// Перед каждым стоят его первая буква и длина.
 #[derive(Debug, PartialEq)]
@@ -73,10 +77,58 @@ pub fn read_number(from: &mut dyn Read) -> io::Result<usize> {
     Ok(u64::from_le_bytes(bytes) as usize)
 }
 
-pub fn write_text(to: &mut dyn Write, text: &str) -> io::Result<()> {
+fn write_text(to: &mut dyn Write, text: &str) -> io::Result<()> {
     write_bytes(to, text.as_bytes())
 }
 
-pub fn read_text(from: &mut dyn Read) -> io::Result<String> {
+fn read_text(from: &mut dyn Read) -> io::Result<String> {
     String::from_utf8(read_bytes(from)?).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+/// Имена и тексты файлов, перед ними их число и номер того, который дали команде.
+pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
+    let files = project.sources.files();
+    write_number(to, files.len())?;
+    write_number(to, project.main)?;
+    for file in files {
+        write_text(to, &file.name)?;
+        write_text(to, &file.text)?;
+    }
+    Ok(())
+}
+
+pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
+    let count = read_number(from)?;
+    let main = read_number(from)?;
+    if main >= count {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut sources = Sources::default();
+    for _ in 0..count {
+        let name = read_text(from)?;
+        sources.add(name, read_text(from)?);
+    }
+    Ok(Project { sources, main })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_arrive_unchanged() {
+        let mut sources = Sources::default();
+        sources.add("Spinfile", "");
+        sources.add("lib/ёж.dzg", "puts \"ёж\"\r\n");
+        sources.add("main.dzg", "x = 1\n");
+        let sent = Project { sources, main: 2 };
+        let mut bytes = Vec::new();
+        write_project(&mut bytes, &sent).unwrap();
+        let got = read_project(&mut &bytes[..]).unwrap();
+        assert_eq!((&got.sources, got.main), (&sent.sources, sent.main));
+        // Команда остановилась посередине.
+        for end in 0..bytes.len() {
+            assert!(read_project(&mut &bytes[..end]).is_err(), "{end}");
+        }
+    }
 }

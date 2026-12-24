@@ -5,7 +5,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     GroupName, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Type, TypeKind,
 };
-use dzyga_syntax::{lex, parse};
+use dzyga_syntax::{Sources, lex, parse};
 
 /// Дерево со всеми скобками. `$x` это переменная, `x` имя, которое парсер не нашёл,
 /// `{a?.b()}` цепочка с `?.` до её конца.
@@ -386,7 +386,7 @@ fn list<T>(items: &[T], show: impl Fn(&T) -> String) -> String {
 fn check(source: &str, expected: &str) {
     match parse(source) {
         Ok(body) => assert_eq!(show(&body), expected, "{source}"),
-        Err(errors) => panic!("{}", errors[0].render("test", source)),
+        Err(errors) => panic!("{}", errors[0].render(&Sources::one("test", source))),
     }
 }
 
@@ -403,7 +403,7 @@ fn check_locals(source: &str, expected: &str) {
 #[track_caller]
 fn error(source: &str) -> String {
     let errors = parse(source).expect_err(source);
-    let (line, col) = errors[0].line_col(source);
+    let (line, col) = Sources::one("test", source).line_col(errors[0].span.start);
     format!("{line}:{col} {}", errors[0].message)
 }
 
@@ -2331,7 +2331,7 @@ fn function_of_a_module_with_the_name_of_a_closed_variable() {
         format!("class A < Shop::B\n{function}end\nmodule Shop\n  class B\n{v}  end\nend"),
     ] {
         if let Err(errors) = parse(&good) {
-            panic!("{}", errors[0].render("test", &good));
+            panic!("{}", errors[0].render(&Sources::one("test", &good)));
         }
     }
     for bad in [
@@ -2991,7 +2991,8 @@ fn example(name: &str) -> String {
 fn trees_of_examples() {
     for name in EXAMPLES {
         let source = example(name);
-        let body = parse(&source).unwrap_or_else(|e| panic!("{}", e[0].render(name, &source)));
+        let body = parse(&source)
+            .unwrap_or_else(|e| panic!("{}", e[0].render(&Sources::one(name, &source))));
         let tree: String = body.iter().map(|e| expr(e) + "\n").collect();
         let path: PathBuf = [
             env!("CARGO_MANIFEST_DIR"),
@@ -3015,7 +3016,7 @@ fn cut_examples_do_not_crash() {
         for token in lex(&source).tokens {
             for cut in [&source[..token.span.start], &source[token.span.start..]] {
                 if let Err(errors) = parse(cut) {
-                    errors[0].render(name, cut);
+                    errors[0].render(&Sources::one(name, cut));
                 }
             }
         }
@@ -3648,7 +3649,7 @@ fn cut_tests_do_not_crash() {
     for token in lex(source).tokens {
         for cut in [&source[..token.span.start], &source[token.span.start..]] {
             if let Err(errors) = parse(cut) {
-                errors[0].render("test", cut);
+                errors[0].render(&Sources::one("test", cut));
             }
         }
     }

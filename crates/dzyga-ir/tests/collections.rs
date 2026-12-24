@@ -1,7 +1,7 @@
 //! `Hash`, `Set`, кортежи и `hash`: то, что видно до запуска.
 
 use dzyga_ir::lower;
-use dzyga_syntax::parse;
+use dzyga_syntax::{Sources, parse};
 
 /// Код, на который указывает каждая ошибка, и её текст.
 fn errors(source: &str) -> Vec<(&str, String)> {
@@ -21,7 +21,7 @@ fn check_error(source: &str, place: &str, message: &str) {
 #[track_caller]
 fn check_ok(source: &str) {
     if let Err(errors) = lower(&parse(source).unwrap()).program {
-        panic!("{}", errors[0].render("test", source));
+        panic!("{}", errors[0].render(&Sources::one("test", source)));
     }
 }
 

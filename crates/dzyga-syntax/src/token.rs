@@ -1,4 +1,4 @@
-/// Место в файле, в байтах.
+/// Место в коде, в байтах. Файл и место в нём находит `Sources`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub start: usize,

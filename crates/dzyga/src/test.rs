@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use dzyga_ir::{Program, lower_tests};
 use dzyga_syntax::{Error, Span};
 
-use crate::{Source, compile, wrong_output};
+use crate::project::Project;
+use crate::{compile, wrong_output};
 use messages::Message;
 use report::Report;
 
@@ -56,8 +57,8 @@ impl Outcome {
 
 /// Проверяет файл, выполняет его тесты и даёт код выхода. О проблеме сообщает сам.
 pub fn test(path: &Path) -> Result<u8, ()> {
-    let source = Source::read(path)?;
-    let program = compile(&source, lower_tests, true)?;
+    let project = Project::read(path)?;
+    let program = compile(&project, lower_tests, true)?;
     let mut out = BufWriter::new(io::stdout().lock());
     if program.tests.is_empty() {
         let printed = writeln!(out, "Тестов нет").and_then(|()| out.flush());
@@ -65,7 +66,7 @@ pub fn test(path: &Path) -> Result<u8, ()> {
     }
 
     let run = Run {
-        source: &source,
+        project: &project,
         places: program.tests.iter().map(|test| test.name_span).collect(),
         next: AtomicUsize::new(0),
         stopped: AtomicBool::new(false),
@@ -83,7 +84,7 @@ pub fn test(path: &Path) -> Result<u8, ()> {
             }
         }
         drop(send);
-        let result = print(&program, &source, &outcomes, &mut out);
+        let result = print(&program, &project, &outcomes, &mut out);
         // Процессы, которые ещё работают, больше не нужны.
         run.stopped.store(true, Ordering::Relaxed);
         result
@@ -93,11 +94,11 @@ pub fn test(path: &Path) -> Result<u8, ()> {
 /// Печатает тесты по порядку в файле: каждый ждёт все, что выше.
 fn print(
     program: &Program,
-    source: &Source,
+    project: &Project,
     outcomes: &Receiver<(usize, io::Result<Outcome>)>,
     out: &mut dyn Write,
 ) -> Result<u8, ()> {
-    let mut report = Report::new(program, &source.file, &source.text);
+    let mut report = Report::new(program, &project.sources);
     let mut ready = BTreeMap::new();
     let mut next = 0;
     while next < program.tests.len() {
@@ -118,7 +119,7 @@ fn print(
 
 /// Один прогон: общее для потоков, у каждого из которых свой процесс.
 struct Run<'a> {
-    source: &'a Source,
+    project: &'a Project,
     /// Места названий всех тестов.
     places: Vec<Span>,
     /// Тест, который возьмёт следующий свободный процесс.
@@ -184,7 +185,7 @@ impl Run<'_> {
             span: self.places[test],
             message: reason,
         };
-        let failure = error.render(&self.source.file, &self.source.text);
+        let failure = error.render(&self.project.sources);
         outcome.failures.push(failure);
         Ok(Some(outcome))
     }
@@ -193,7 +194,7 @@ impl Run<'_> {
         let child = {
             let _one = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
             Command::new(env::current_exe()?)
-                .args([PROCESS, &self.source.file])
+                .arg(PROCESS)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?
@@ -216,7 +217,7 @@ impl Run<'_> {
         process.messages = messages;
         let mut input = process.child.stdin.take().expect("ввод даём сами");
         // Если процесса уже нет, об этом скажет его вывод.
-        let _ = messages::write_text(&mut input, &self.source.text);
+        let _ = messages::write_project(&mut input, self.project);
         process.input = Some(input);
         Ok(process)
     }

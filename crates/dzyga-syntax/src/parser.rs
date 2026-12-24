@@ -6,7 +6,7 @@ use crate::ast::{
     Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind, StrPiece,
     Test, Type, TypeKind, TypePath, Variant, VariantData,
 };
-use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex};
+use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at};
 
 /// Сколько выражений можно вложить друг в друга.
 const MAX_DEPTH: usize = 128;
@@ -50,17 +50,23 @@ const RESCUED: &str = "`rescue`";
 
 /// Разбирает файл. Если ошибок нет в тексте, но есть в разборе, вернёт только первую.
 pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
-    let lexed = lex(source);
+    parse_at(source, 0)
+}
+
+/// То же для файла, который начинается с `base`: оттуда считаем все места.
+pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
+    let lexed = lex_at(source, base);
     if !lexed.errors.is_empty() {
         return Err(lexed.errors);
     }
     let tokens = without_comments(&lexed.tokens);
     let mut parser = Parser {
         source,
+        base,
         own_words: own_words(&tokens),
         tokens,
         pos: 0,
-        end: source.len(),
+        end: base + source.len(),
         locals: Vec::new(),
         gone: Vec::new(),
         gone_reads: Vec::new(),
@@ -110,6 +116,8 @@ type Parsed<T> = Result<T, Box<Error>>;
 
 struct Parser<'a> {
     source: &'a str,
+    /// Начало файла среди остальных. Текст по месту берёт только `text`.
+    base: usize,
     tokens: Vec<Token>,
     pos: usize,
     /// Где кончается код, который сейчас читаем: конец файла или `#{}`.
@@ -2349,7 +2357,7 @@ impl Parser<'_> {
             if self.at_op(Op::LParen) && !self.space_before() {
                 end = self.closing_bracket();
             }
-            let pattern = &self.source[from..end];
+            let pattern = self.text(Span { start: from, end });
             let message = format!("в ветке имя `enum` не пишем: `:{pattern}`");
             return fail(Span { end, ..path.span }, message);
         }
@@ -3985,7 +3993,10 @@ impl Parser<'_> {
     fn symbol(&mut self, name: String) -> Parsed<Expr> {
         let span = self.bump_span();
         if self.at_op(Op::LParen) && !self.space_before() {
-            let data = &self.source[span.end..self.closing_bracket()];
+            let data = self.text(Span {
+                start: span.end,
+                end: self.closing_bracket(),
+            });
             let message =
                 format!("вариант с данными пишем с именем `enum`, например `Payment.{name}{data}`");
             return fail(span, message);
@@ -4368,7 +4379,7 @@ impl Parser<'_> {
     }
 
     fn text(&self, span: Span) -> &str {
-        &self.source[span.start..span.end]
+        &self.source[span.start - self.base..span.end - self.base]
     }
 
     fn enter(&mut self) -> Parsed<()> {

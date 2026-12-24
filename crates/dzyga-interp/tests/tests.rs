@@ -2,7 +2,7 @@ use std::io;
 
 use dzyga_interp::{Env, TestEnv, run, run_test};
 use dzyga_ir::{Program, lower, lower_tests};
-use dzyga_syntax::parse;
+use dzyga_syntax::{Sources, parse};
 
 /// Вывод одного теста и его поломки: код под отметкой и текст.
 type Outcome<'a> = (String, Vec<(&'a str, String)>);
@@ -15,8 +15,7 @@ fn launch<'a>(program: &Program, test: usize, source: &'a str) -> Outcome<'a> {
     let mut out = Vec::new();
     let mut failures = Vec::new();
     let env = TestEnv {
-        file: "a.dzg",
-        source,
+        sources: &Sources::one("a.dzg", source),
         out: &mut out,
         errors: &mut io::sink(),
         failed: &mut |error| {
@@ -71,8 +70,7 @@ fn run_file(source: &str) -> String {
     let program = lower(&parse(source).unwrap()).program.unwrap();
     let mut out = Vec::new();
     let env = Env {
-        file: "a.dzg",
-        source,
+        sources: &Sources::one("a.dzg", source),
         args: Vec::new(),
         input: &mut io::empty(),
         out: &mut out,
@@ -138,8 +136,7 @@ fn private_method_is_closed() {
         let source = format!("{class}def f\n  puts A.new.secret\nend\nf");
         let program = lower(&parse(&source).unwrap()).program.unwrap();
         let env = Env {
-            file: "a.dzg",
-            source: &source,
+            sources: &Sources::one("a.dzg", &source),
             args: Vec::new(),
             input: &mut io::empty(),
             out: &mut io::sink(),
