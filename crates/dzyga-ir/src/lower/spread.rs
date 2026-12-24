@@ -16,6 +16,7 @@ impl Signature {
         let params = self.params.iter().map(|param| MethodParam {
             name: param.name.as_str().into(),
             wanted: param.hint.wanted(),
+            ty: param.ty,
             default: param.default,
             rest: param.rest,
         });

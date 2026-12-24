@@ -1,24 +1,46 @@
 //! Types while the tree becomes IR. A variable cannot be read above its first value, so one pass
 //! from top to bottom is enough, even with loops.
 
-use dzyga_syntax::ast::{Def, Expr, Param, Type};
+use dzyga_syntax::ast::{ClassKind, Def, Expr, Param, Type, TypeKind};
 use dzyga_syntax::{Error, Span};
 
-use super::{Builder, LocalKind};
-use crate::types::{self, TypeError};
+use super::{Builder, Context, LocalKind, Named, ScopeId};
+use crate::types::{self, Known, TypeError};
 use crate::{ConstId, InstrKind, Ty, VarId};
 
-/// `Dynamic` if the type is missing or not known yet, `check_signature` tells about it.
-pub fn param_type(param: &Param) -> Ty {
-    match &param.ty {
-        Some(ty) if !param.rest => types::written(ty),
-        _ => Ty::Dynamic,
+impl Context {
+    /// The written type, `Dynamic` if we do not know it yet. `scope` is the body it is written in.
+    pub fn written(&self, scope: ScopeId, ty: &Type) -> Ty {
+        let known = types::written(ty);
+        let TypeKind::Named { path, args } = &ty.kind else {
+            return known;
+        };
+        if known != Ty::Dynamic || !args.is_empty() {
+            return known;
+        }
+        match self.find_type(scope, path) {
+            Some(Named::Class(id)) if self.classes[id].kind == ClassKind::Struct => Ty::Struct(id),
+            _ => Ty::Dynamic,
+        }
     }
-}
 
-/// A function without a result type gives `nil`.
-pub fn result_type(def: &Def) -> Ty {
-    def.result.as_ref().map_or(Ty::Nil, types::written)
+    /// `Dynamic` if the type is missing or not known yet, `check_signature` tells about it.
+    pub fn param_type(&self, scope: ScopeId, param: &Param) -> Ty {
+        match &param.ty {
+            Some(ty) if !param.rest => self.written(scope, ty),
+            _ => Ty::Dynamic,
+        }
+    }
+
+    /// A function without a result type gives `nil`.
+    pub fn result_type(&self, scope: ScopeId, def: &Def) -> Ty {
+        let result = def.result.as_ref();
+        result.map_or(Ty::Nil, |ty| self.written(scope, ty))
+    }
+
+    fn type_name(&self, ty: Ty) -> String {
+        types::type_name(&self.described, ty)
+    }
 }
 
 impl Builder<'_> {
@@ -46,7 +68,7 @@ impl Builder<'_> {
                 self.type_error(param.span, message);
                 continue;
             }
-            let known = param_type(param);
+            let known = self.cx.param_type(self.scope, param);
             match &param.ty {
                 None => {
                     let name = &param.name;
@@ -54,12 +76,12 @@ impl Builder<'_> {
                         format!("parameter `{name}` has no type, write it: `{name} : Int`");
                     self.type_error(param.span, message);
                 }
-                Some(ty) if known == Ty::Dynamic => self.unknown_type(ty),
+                Some(ty) if matches!(known, Ty::Dynamic | Ty::Nil) => self.unknown_type(ty),
                 Some(_) => self.set_declared(&param.name, known),
             }
         }
         if let Some(ty) = &def.result
-            && types::written(ty) == Ty::Dynamic
+            && self.cx.written(self.scope, ty) == Ty::Dynamic
         {
             self.unknown_type(ty);
         }
@@ -67,7 +89,7 @@ impl Builder<'_> {
 
     /// The type written for a variable.
     pub fn local_type(&mut self, ty: &Type) -> Ty {
-        let known = types::written(ty);
+        let known = self.cx.written(self.scope, ty);
         if known == Ty::Dynamic {
             self.unknown_type(ty);
         }
@@ -93,7 +115,7 @@ impl Builder<'_> {
         let got = self.f.vars[value].ty;
         if self.is_reachable() && !want.accepts(got) {
             let advice = types::advice(want, got);
-            let (want, got) = (want.name(), got.name());
+            let (want, got) = (self.cx.type_name(want), self.cx.type_name(got));
             let message = format!("expected `{want}`, but this is `{got}`{advice}");
             self.type_error(span, message);
         }
@@ -114,7 +136,8 @@ impl Builder<'_> {
 
     pub fn expect_result(&mut self, def: &Def, value: VarId, span: Span) {
         if def.result.is_some() {
-            self.expect(result_type(def), value, span);
+            let result = self.cx.result_type(self.scope, def);
+            self.expect(result, value, span);
         }
     }
 
@@ -128,7 +151,8 @@ impl Builder<'_> {
         let value = self.value(expr);
         let got = self.f.vars[value].ty;
         if self.is_reachable() && !Ty::Bool.accepts(got) {
-            let message = format!("a condition must be `Bool`, but this is `{}`", got.name());
+            let got = self.cx.type_name(got);
+            let message = format!("a condition must be `Bool`, but this is `{got}`");
             self.type_error(expr.span, message);
         }
         value
@@ -137,17 +161,26 @@ impl Builder<'_> {
     /// Finds the type of a new value and compares it with what is already in the variable.
     pub fn set_type(&mut self, target: VarId, kind: &InstrKind, span: Span) {
         let results = &self.cx.results;
-        let call = |func| results.get(&func).copied().unwrap_or(Ty::Dynamic);
         let constants = &self.cx.constants;
         // A command cannot read a constant that is given a value below: it panics. A lambda can.
-        let constant = |id: ConstId| match constants[id].ty {
-            Ty::Never if !self.outer.is_empty() => Ty::Dynamic,
-            ty => ty,
+        let in_lambda = !self.outer.is_empty();
+        let known = Known {
+            classes: &self.cx.described,
+            vars: &self.f.vars,
+            from: self.class,
+            call: &|func| results.get(&func).copied().unwrap_or(Ty::Dynamic),
+            constant: &|id: ConstId| match constants[id].ty {
+                Ty::Never if in_lambda => Ty::Dynamic,
+                ty => ty,
+            },
+            int: &|var| self.int_from_code(var),
         };
-        let new = match types::result(kind, &self.f.vars, call, constant) {
+        let new = match known.result(kind) {
             Ok(new) => new,
-            Err(message) => {
-                self.type_error(span, message);
+            Err(problem) => {
+                let place = problem.place.and_then(|var| self.f.places.get(&var));
+                let span = place.copied().unwrap_or(span);
+                self.type_error(span, problem.message);
                 Ty::Dynamic
             }
         };
@@ -168,28 +201,32 @@ impl Builder<'_> {
             return;
         }
         let advice = types::advice(old, new);
+        let (old_name, new_name) = (self.cx.type_name(old), self.cx.type_name(new));
         let message = match &var.name {
-            Some(name) => format!(
-                "`{name}` is `{}`, but the new value is `{}`{advice}",
-                old.name(),
-                new.name()
-            ),
-            None if old == Ty::Nil || new == Ty::Nil => {
-                let ty = if old == Ty::Nil { new } else { old };
-                format!(
-                    "this can be `nil`: not every branch gives `{}`. Add `else` with a value",
-                    ty.name()
-                )
+            Some(name) => {
+                format!("`{name}` is `{old_name}`, but the new value is `{new_name}`{advice}")
             }
-            None => format!(
-                "branches have different types: `{}` and `{}`",
-                old.name(),
-                new.name()
-            ),
+            None if old == Ty::Nil || new == Ty::Nil => {
+                let ty = if old == Ty::Nil { new_name } else { old_name };
+                format!("this can be `nil`: not every branch gives `{ty}`. Add `else` with a value")
+            }
+            None => {
+                format!("branches have different types: `{old_name}` and `{new_name}`")
+            }
         };
         self.type_error(span, message);
         if self.f.vars[target].name.is_none() {
             self.f.vars[target].ty = Ty::Dynamic;
+        }
+    }
+
+    /// The integer written in the code whose value lies in this variable.
+    fn int_from_code(&self, var: VarId) -> Option<i64> {
+        let instrs = self.f.blocks[self.f.current].instrs.iter().rev();
+        let mut written = instrs.filter(|instr| instr.target == var);
+        match written.next()?.kind {
+            InstrKind::Int(value) => Some(value),
+            _ => None,
         }
     }
 }

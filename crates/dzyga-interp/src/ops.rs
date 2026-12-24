@@ -47,7 +47,7 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
             Err("`+` does not join `String` and `String`, write `\"#{a}#{b}\"`".into())
         }
         // The order of UTF-8 bytes is the same as the order of character codes.
-        (Value::Str(a), Value::Str(b)) if is_order(op) => {
+        (Value::Str(a), Value::Str(b)) if op.is_order() => {
             Ok(Value::Bool(compare(op, Some(a.cmp(b)))))
         }
         (Value::Str(a), Value::Str(b)) if op == BinaryOp::Compare => Ok(sign(a.cmp(b))),
@@ -62,11 +62,6 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
         }
         _ => Err(mismatch(op, left, right)),
     }
-}
-
-pub fn is_order(op: BinaryOp) -> bool {
-    use BinaryOp::{Greater, GreaterEq, Less, LessEq};
-    matches!(op, Less | LessEq | Greater | GreaterEq)
 }
 
 pub fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
@@ -451,8 +446,9 @@ pub fn slice(array: &Array, part: &Range) -> Outcome {
 
 pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), String> {
     let (array, position) = element(target, args)?;
+    let value = array.items.borrow()[position].replaced(value.clone());
     // Drop the old value when the array is already free.
-    let old = std::mem::replace(&mut array.items.borrow_mut()[position], value.clone());
+    let old = std::mem::replace(&mut array.items.borrow_mut()[position], value);
     drop(old);
     Ok(())
 }

@@ -3,17 +3,24 @@
 //! Functions are called by number: names in Dzyga can have `?` and any letters. The last
 //! parameter of every function is how many calls are around it, see `MAX_CALLS`.
 
-use std::collections::{HashMap, HashSet};
+mod structs;
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
 use dzyga_ir::{
-    BinaryOp, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, UnaryOp, VarId,
+    BinaryOp, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, UnaryOp,
+    VarId, Written,
 };
-use dzyga_runtime::{MAX_CALLS, no_constant};
+use dzyga_runtime::no_constant;
 use dzyga_syntax::{Error, Sources, Span};
 
+use self::structs::{Passing, add_value};
 use crate::check::early_reads;
+use crate::frames::{Body, plan};
+use crate::structs::{Origins, Size, changing};
 
 /// Functions of `dzyga-runtime/src/native.rs` and LLVM.
 const DECLARED: &str = "\
@@ -36,6 +43,7 @@ declare void @dzyga_panic_to_int(ptr, ptr, i64, double) #0
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare double @llvm.fabs.f64(double)
 declare double @llvm.trunc.f64(double)
 declare double @llvm.floor.f64(double)
@@ -47,13 +55,17 @@ attributes #0 = { cold noreturn nounwind }
 /// until the check.
 const MAX_GROUP: usize = 64;
 
+/// How much stack one level of comparing two structs takes, with a reserve.
+const EQUAL_FRAME: u64 = 80;
+
 const INFINITY: &str = "0x7FF0000000000000";
 /// 2^63 and -2^63: they are exact in `Float`.
 const INT_LIMIT: &str = "0x43E0000000000000";
 const INT_MIN: &str = "0xC3E0000000000000";
 
-/// The whole module: these functions of the program and `dzyga_main`, which runs its commands.
-pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> String {
+/// The whole module: these functions of the program and `dzyga_main`, which runs its commands. An
+/// error if their variables do not fit on the stack.
+pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Result<String, Error> {
     let mut module = Module {
         program,
         sources,
@@ -63,19 +75,35 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Stri
         slow: String::new(),
         slow_count: 0,
         early: early_reads(program),
+        changing: changing(program),
+        sizes: HashMap::new(),
+        shown: HashSet::new(),
+        compared: HashSet::new(),
+        helpers: String::new(),
     };
     module.globals();
-    let bodies: Vec<String> = functions
-        .iter()
-        .map(|id| Code::new(&mut module, *id).write())
-        .collect();
+    let mut bodies = BTreeMap::new();
+    let mut texts = Vec::new();
+    for id in functions {
+        let (header, text, body) = Code::new(&mut module, *id).write();
+        bodies.insert(*id, body);
+        texts.push((*id, header, text));
+    }
+    let plan = plan(program, &bodies)?;
+    let mut bodies = String::new();
+    for (id, header, text) in texts {
+        let inline = plan[&id].text();
+        writeln!(bodies, "{header} nounwind{inline} {{\n{text}}}\n").unwrap();
+    }
     let main = Program::MAIN;
-    format!(
-        "{DECLARED}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n",
+    Ok(format!(
+        "{DECLARED}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n",
+        module.layouts(),
         module.constants,
-        bodies.join("\n"),
+        module.helpers,
+        bodies,
         module.slow
-    )
+    ))
 }
 
 struct Module<'a> {
@@ -90,13 +118,20 @@ struct Module<'a> {
     slow_count: usize,
     /// Reads of constants that need a check, see `early_reads`.
     early: HashSet<(FuncId, ConstId)>,
+    /// Methods that change their struct, see `structs::changing`.
+    changing: HashSet<FuncId>,
+    sizes: HashMap<ClassId, Size>,
+    /// Structs that already have a function for printing and for comparing in `helpers`.
+    shown: HashSet<ClassId>,
+    compared: HashSet<ClassId>,
+    helpers: String,
 }
 
 impl Module<'_> {
     /// Places for constants of the program, and for some of them a mark that the value is there.
     fn globals(&mut self) {
         for (id, constant) in self.program.constants.iter().enumerate() {
-            if is_stored(constant.ty) {
+            if is_stored(constant.ty) || matches!(constant.ty, Ty::Struct(_)) {
                 let ty = llvm(constant.ty);
                 let global = "internal global";
                 writeln!(self.constants, "@c{id} = {global} {ty} zeroinitializer").unwrap();
@@ -200,20 +235,49 @@ struct Code<'a, 'm> {
     known: HashMap<VarId, String>,
     /// Operations with `Float` since the last check, see `flush`.
     group: Vec<FloatOp>,
+    /// Variables that hold a pointer to a struct and not a value.
+    places: HashSet<VarId>,
+    /// Parameters that are pointers to a struct of the caller.
+    borrowed: HashSet<VarId>,
+    /// Places on the stack that are not variables, and how many bytes they all take.
+    rooms: String,
+    frame: u64,
+    slow_args: usize,
+    /// The deepest nesting of structs that this function compares.
+    compared_depth: u64,
 }
 
-fn llvm(ty: Ty) -> &'static str {
-    match ty {
+fn llvm(ty: Ty) -> Cow<'static, str> {
+    let name = match ty {
+        Ty::Struct(id) => return format!("%s{id}").into(),
         Ty::Int => "i64",
         Ty::Float => "double",
         Ty::Bool => "i1",
         Ty::Never | Ty::Nil => "void",
         Ty::Dynamic | Ty::Text => unreachable!("`check` does not let it through"),
-    }
+    };
+    name.into()
 }
 
+/// Whether it is a number or a `Bool`.
 fn is_stored(ty: Ty) -> bool {
     matches!(ty, Ty::Int | Ty::Float | Ty::Bool)
+}
+
+/// Whether this line is an instruction that computes something. Reads, writes and jumps do not count:
+/// `-O2` removes almost all of them.
+fn is_work(line: &str) -> bool {
+    let line = line.trim_start_matches("  ");
+    let code = line.split_once(" = ").map_or(line, |(_, code)| code);
+    let moves = [
+        "load ",
+        "store ",
+        "getelementptr ",
+        "insertvalue ",
+        "extractvalue ",
+        "br ",
+    ];
+    !line.ends_with(':') && !moves.iter().any(|start| code.starts_with(start))
 }
 
 fn float(value: f64) -> String {
@@ -223,6 +287,9 @@ fn float(value: f64) -> String {
 impl<'a, 'm> Code<'a, 'm> {
     fn new(module: &'a mut Module<'m>, id: FuncId) -> Self {
         let function = &module.program.functions[id];
+        let origins = Origins::new(module.program, function);
+        let places = (0..function.vars.len()).filter(|id| origins.is_place(*id));
+        let places = places.collect();
         Self {
             module,
             function,
@@ -233,11 +300,20 @@ impl<'a, 'm> Code<'a, 'm> {
             pieces: HashMap::new(),
             known: HashMap::new(),
             group: Vec::new(),
+            places,
+            borrowed: HashSet::new(),
+            rooms: String::new(),
+            frame: 0,
+            slow_args: 0,
+            compared_depth: 0,
         }
     }
 
-    fn write(mut self) -> String {
+    /// The header without attributes, the body and its size.
+    fn write(mut self) -> (String, String, Body) {
         self.find_pieces();
+        let params = self.params();
+        let start = std::mem::take(&mut self.text);
         for (id, block) in self.function.blocks.iter().enumerate() {
             writeln!(self.text, "b{id}:").unwrap();
             self.known.clear();
@@ -251,34 +327,77 @@ impl<'a, 'm> Code<'a, 'm> {
         }
 
         let vars = self.function.vars.iter().enumerate();
-        let mut places = String::new();
+        let mut rooms = std::mem::take(&mut self.rooms);
         for (id, var) in vars {
             let stored = match self.pieces.get(&id).map(Vec::as_slice) {
-                // The text of a number keeps the number.
+                // The text of a value keeps the value.
                 Some([Piece::Value(own, ty)]) if *own == id => *ty,
                 _ => var.ty,
             };
-            if is_stored(stored) {
-                writeln!(places, "  %v{id} = alloca {}", llvm(stored)).unwrap();
+            let is_struct = matches!(stored, Ty::Struct(_))
+                && !self.places.contains(&id)
+                && !self.borrowed.contains(&id);
+            if is_stored(stored) || is_struct {
+                writeln!(rooms, "  %v{id} = alloca {}", llvm(stored)).unwrap();
+                self.count(stored);
             }
         }
-        let mut params = Vec::new();
-        for (id, var) in self.function.vars[..self.function.params]
-            .iter()
-            .enumerate()
-        {
-            let ty = llvm(var.ty);
-            params.push(format!("{ty} %p{id}, "));
-            writeln!(places, "  store {ty} %p{id}, ptr %v{id}").unwrap();
+        let result = self.function.result;
+        let result = if self.module.is_big(result) {
+            "void".into()
+        } else {
+            llvm(result)
+        };
+        let header = format!("define internal {result} @f{}({params}i32 %calls)", self.id);
+        let code = format!("{start}  br label %b0\n{}{}", self.text, self.panics);
+        let body = Body {
+            instrs: code.lines().filter(|line| is_work(line)).count(),
+            frame: self
+                .frame
+                .saturating_add(8 * self.slow_args as u64 + EQUAL_FRAME * self.compared_depth),
+        };
+        (header, format!("entry:\n{rooms}{code}"), body)
+    }
+
+    /// Counts a new place on the stack.
+    fn count(&mut self, ty: Ty) {
+        let bytes = match ty {
+            Ty::Struct(id) => self.module.size(id).bytes,
+            _ => 8,
+        };
+        self.frame = self.frame.saturating_add(bytes);
+    }
+
+    /// Descriptions of the parameters. Puts their values into variables.
+    fn params(&mut self) -> String {
+        let mut params = String::new();
+        if self.module.is_big(self.function.result) {
+            params.push_str("ptr noalias %r, ");
         }
-        format!(
-            "define internal {} @f{}({}i32 %calls) nounwind {{\nentry:\n{places}  br label %b0\n{}{}}}\n",
-            llvm(self.function.result),
-            self.id,
-            params.concat(),
-            self.text,
-            self.panics
-        )
+        for id in 0..self.function.params {
+            let ty = self.ty(id);
+            let (from, to) = (format!("%p{id}"), format!("%v{id}"));
+            let written = match (ty, self.module.passing(self.id, id)) {
+                (Ty::Struct(class), Passing::Value) => {
+                    self.unpack(class, &from, &to);
+                    llvm(ty)
+                }
+                (Ty::Struct(class), Passing::Copied) => {
+                    self.copy_struct(class, &from, &to);
+                    "ptr noalias".into()
+                }
+                (Ty::Struct(_), Passing::Place) => {
+                    self.borrowed.insert(id);
+                    "ptr noalias".into()
+                }
+                _ => {
+                    self.line(&format!("store {} {from}, ptr {to}", llvm(ty)));
+                    llvm(ty)
+                }
+            };
+            write!(params, "{written} {from}, ").unwrap();
+        }
+        params
     }
 
     /// Texts go only to `puts` and `panic`, so we remember what they consist of. The block that
@@ -390,10 +509,25 @@ impl<'a, 'm> Code<'a, 'm> {
             }
             InstrKind::Binary { left, right, .. } if never(left) || never(right) => return true,
             InstrKind::Call { args, .. } if args.iter().any(never) => return true,
-            InstrKind::Method { receiver, .. } if never(receiver) => return true,
+            InstrKind::Method { receiver, args, .. }
+                if never(receiver) || args.iter().any(never) =>
+            {
+                return true;
+            }
+            InstrKind::Index { target, args, .. } | InstrKind::SetIndex { target, args, .. }
+                if never(target) || args.iter().any(never) =>
+            {
+                return true;
+            }
             InstrKind::Member { object, .. } if never(object) => return true,
-
-            InstrKind::SetConst(_, value) if never(value) => return true,
+            InstrKind::SetConst(_, value)
+            | InstrKind::SetField { value, .. }
+            | InstrKind::SetName { value, .. }
+                if never(value) =>
+            {
+                return true;
+            }
+            InstrKind::SetName { object, .. } if never(object) => return true,
             // The value appears below, so there is nothing to read.
             InstrKind::Const(id) if never(&target) => {
                 self.flush();
@@ -409,31 +543,85 @@ impl<'a, 'm> Code<'a, 'm> {
                     let reason = self.no_constant(*id, span);
                     self.panic_if(&empty, "dzyga_panic_ready", &reason, span);
                 }
-                self.value(&format!("load {}, ptr @c{id}", llvm(self.ty(target))))
+                self.read(target, &format!("@c{id}"));
+                return false;
             }
             InstrKind::SetConst(id, from) => {
                 let ty = self.module.program.constants[*id].ty;
-                let value = self.load(*from);
-                self.line(&format!("store {} {value}, ptr @c{id}", llvm(ty)));
+                self.write_value(*from, ty, &format!("@c{id}"));
                 if self.module.is_marked(*id) {
                     self.line(&format!("store i1 true, ptr @ready{id}"));
                 }
-                value
+                self.move_value(*from, target);
+                return false;
+            }
+
+            // The fields get their values right after this.
+            InstrKind::New(_) => return false,
+            InstrKind::Field {
+                object,
+                class,
+                field,
+            } => {
+                let place = self.field_pointer(*class, *object, *field);
+                self.read(target, &place);
+                return false;
+            }
+            InstrKind::SetField {
+                object,
+                class,
+                field,
+                value,
+            } => {
+                let object = self.pointer(*object);
+                self.write_field(*class, &object, *field, *value);
+                return false;
+            }
+            InstrKind::SetName {
+                object,
+                name,
+                value,
+                ..
+            } => {
+                let Ty::Struct(class) = self.ty(*object) else {
+                    unreachable!("`check` does not let it through");
+                };
+                let field = self.module.program.classes[class].field(name);
+                let field = field.expect("types do not let it through");
+                let object = self.pointer(*object);
+                self.write_field(class, &object, field, *value);
+                return false;
+            }
+            InstrKind::Index {
+                target: x, args, ..
+            } => {
+                self.struct_index(target, "[]", *x, args, span);
+                return false;
+            }
+            InstrKind::SetIndex {
+                target: x, args, ..
+            } => {
+                self.struct_index(target, "[]=", *x, args, span);
+                return false;
             }
 
             InstrKind::Nil | InstrKind::Str(_) | InstrKind::Concat(_) => return false,
             InstrKind::Bool(value) => value.to_string(),
             InstrKind::Int(value) => value.to_string(),
             InstrKind::Float(value) => float(*value),
-            InstrKind::Copy(from) | InstrKind::Move(from) | InstrKind::Bound(from) => {
-                if !is_stored(self.ty(*from)) {
-                    return false;
-                }
-                self.load(*from)
+            InstrKind::Copy(from)
+            | InstrKind::Move(from)
+            | InstrKind::Bound(from)
+            | InstrKind::Ready(from) => {
+                self.move_value(*from, target);
+                return false;
             }
             InstrKind::Text(value) => {
                 let ty = self.ty(*value);
-                if is_stored(ty) {
+                if let Ty::Struct(id) = ty {
+                    let from = self.pointer(*value);
+                    self.copy_struct(id, &from, &format!("%v{target}"));
+                } else if is_stored(ty) {
                     let value = self.load(*value);
                     self.store(target, ty, &value);
                 }
@@ -457,11 +645,30 @@ impl<'a, 'm> Code<'a, 'm> {
             InstrKind::Unary(op, value) => self.unary(*op, *value, span),
             InstrKind::Binary {
                 op, left, right, ..
-            } => self.binary(*op, *left, *right, span),
-            InstrKind::Call { func, args, .. } => match self.call(*func, args, span) {
-                Some(value) => value,
-                None => return false,
+            } => match self.ty(*left) {
+                Ty::Struct(id) => {
+                    self.struct_operator(target, *op, id, [*left, *right], span);
+                    return false;
+                }
+                _ => self.binary(*op, *left, *right, span),
             },
+            InstrKind::Call { func, args, .. } => {
+                self.call(target, *func, args, span);
+                return false;
+            }
+            InstrKind::Method {
+                receiver,
+                args,
+                written,
+                ..
+            } if matches!(self.ty(*receiver), Ty::Struct(_)) => {
+                self.struct_method(target, kind, args, written, span);
+                return false;
+            }
+            InstrKind::Member { object, .. } if matches!(self.ty(*object), Ty::Struct(_)) => {
+                self.struct_method(target, kind, &[], &Written::default(), span);
+                return false;
+            }
             InstrKind::Method {
                 receiver: value,
                 name,
@@ -476,6 +683,18 @@ impl<'a, 'm> Code<'a, 'm> {
         };
         self.store(target, self.ty(target), &value);
         false
+    }
+
+    /// Copies a value from one variable to another.
+    fn move_value(&mut self, from: VarId, target: VarId) {
+        let ty = self.ty(from);
+        if let Ty::Struct(_) = ty {
+            let from = self.pointer(from);
+            self.read(target, &from);
+        } else if is_stored(ty) {
+            let value = self.load(from);
+            self.store(target, self.ty(target), &value);
+        }
     }
 
     fn end(&mut self, end: &End) {
@@ -494,7 +713,17 @@ impl<'a, 'm> Code<'a, 'm> {
                 if self.ty(*value) == Ty::Never {
                     return self.line("unreachable");
                 }
-                let value = self.load(*value);
+                let value = match self.function.result {
+                    Ty::Struct(id) => {
+                        let from = self.pointer(*value);
+                        if self.module.is_big(Ty::Struct(id)) {
+                            self.copy_struct(id, &from, "%r");
+                            return self.line("ret void");
+                        }
+                        self.small_value(id, &from)
+                    }
+                    _ => self.load(*value),
+                };
                 let ty = llvm(self.function.result);
                 self.line(&format!("ret {ty} {value}"));
             }
@@ -505,19 +734,20 @@ impl<'a, 'm> Code<'a, 'm> {
     /// Adds the text to the line the runtime is putting together.
     fn add_text(&mut self, id: VarId) {
         for piece in self.pieces[&id].clone() {
-            let (name, arg) = match piece {
-                Piece::Text(text) if text.is_empty() => continue,
-                Piece::Text(text) => ("", self.module.text(&text)),
+            match piece {
+                Piece::Text(text) if text.is_empty() => {}
+                Piece::Text(text) => {
+                    let text = self.module.text(&text);
+                    self.line(&format!("call void @dzyga_text({text})"));
+                }
+                Piece::Value(id, Ty::Struct(class)) => {
+                    self.show_struct(class, &format!("%v{id}"));
+                }
                 Piece::Value(id, ty) => {
                     let value = self.value(&format!("load {}, ptr %v{id}", llvm(ty)));
-                    match ty {
-                        Ty::Int => ("_int", format!("i64 {value}")),
-                        Ty::Float => ("_float", format!("double {value}")),
-                        _ => ("_bool", format!("i1 zeroext {value}")),
-                    }
+                    self.line(&add_value(ty, &value));
                 }
-            };
-            self.line(&format!("call void @dzyga_text{name}({arg})"));
+            }
         }
     }
 
@@ -527,29 +757,6 @@ impl<'a, 'm> Code<'a, 'm> {
         let place = constant.other_place(self.module.sources, read);
         let reason = no_constant(&constant.name, place);
         self.module.text(&reason)
-    }
-
-    /// `None` if the function gives nothing.
-    fn call(&mut self, func: FuncId, args: &[VarId], span: Span) -> Option<String> {
-        let mut values = Vec::new();
-        for arg in args {
-            let value = self.load(*arg);
-            values.push(format!("{} {value}, ", llvm(self.ty(*arg))));
-        }
-        let deep = self.value(&format!("icmp ugt i32 %calls, {MAX_CALLS}"));
-        self.panic_if(&deep, "dzyga_panic_deep", "", span);
-        let calls = self.value("add nuw i32 %calls, 1");
-        let result = self.module.program.functions[func].result;
-        let call = format!(
-            "call {} @f{func}({}i32 {calls})",
-            llvm(result),
-            values.concat()
-        );
-        if is_stored(result) {
-            return Some(self.value(&call));
-        }
-        self.line(&call);
-        None
     }
 
     fn unary(&mut self, op: UnaryOp, id: VarId, span: Span) -> String {
@@ -852,6 +1059,8 @@ impl<'a, 'm> Code<'a, 'm> {
         let text = std::mem::replace(&mut self.text, text);
         let panics = std::mem::replace(&mut self.panics, panics);
 
+        // Those that do not fit into registers go through the stack.
+        self.slow_args = self.slow_args.max(args.len());
         let id = self.module.slow_count;
         self.module.slow_count += 1;
         let noreturn = if returns { "" } else { " noreturn" };

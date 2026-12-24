@@ -402,7 +402,13 @@ pub fn execute(
             InstrKind::Symbol(name) => Ok(Value::Symbol(name.clone())),
             InstrKind::Str(text) => Ok(Value::Str(text.clone())),
             InstrKind::Copy(from) => read(vars[*from].clone(), place, None),
-            InstrKind::Move(from) => Ok(vars[*from].clone()),
+            // Only `Move` writes into a variable that already has a value.
+            InstrKind::Move(from) => Ok(match &vars[*from] {
+                value @ Value::Struct(_) if is_variable(program, frame.func, instr.target) => {
+                    vars[instr.target].replaced(value.clone())
+                }
+                value => value.clone(),
+            }),
             InstrKind::Outer(from) => {
                 let owner = home(&frames, top, from.level);
                 read(frames[owner].vars[from.var].clone(), place, None)
@@ -410,7 +416,8 @@ pub fn execute(
             InstrKind::SetOuter(to, value) => {
                 let value = vars[*value].clone();
                 let owner = home(&frames, top, to.level);
-                frames[owner].vars[to.var] = value.clone();
+                let place = &mut frames[owner].vars[to.var];
+                *place = place.replaced(value.clone());
                 Ok(value)
             }
             InstrKind::NewCell(value) => Ok(Value::cell(vars[*value].clone())),
@@ -828,6 +835,11 @@ fn start_constant(
         None => None,
     });
     lazy::start_constant(program, sources, id, span, computing)
+}
+
+/// Whether this is a variable from the program and not an intermediate value.
+fn is_variable(program: &Program, func: FuncId, var: VarId) -> bool {
+    program.functions[func].vars[var].name.is_some()
 }
 
 /// The read itself and whether it needs a place and not a value.

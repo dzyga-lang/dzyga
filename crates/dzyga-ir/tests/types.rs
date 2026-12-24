@@ -248,3 +248,147 @@ fn written_type_of_a_constant() {
     // The written type is used even when the value is wrong.
     check_error("n = 1\nRATE : Float = n\nx : Float = RATE", "n", message);
 }
+
+const POINT: &str = "struct Point\n  x : Float = 0\n  y : Float = 0\n  private code : Int = 0\n\n  \
+    def move(dx : Float, dy : Float = 0)\n    x += dx\n    y += dy\n  end\n\n  \
+    def sum : Float\n    x + y + code\n  end\n\n  \
+    private def reset\n    x = 0\n  end\nend\n\
+    struct Size\n  x : Float\nend\n\
+    struct Line\n  from : Point\n  to : Point\nend\n\
+    p = Point.new(x: 1)\nq = Point.new\nsize = Size.new(x: 1)\nn = 3\n";
+
+/// One error in the code after the common structs.
+#[track_caller]
+fn check_struct(code: &str, place: &str, words: &[&str]) {
+    let source = format!("{POINT}{code}");
+    let found = errors(&source);
+    let [(at, message)] = &found[..] else {
+        panic!("{code}: {found:?}");
+    };
+    assert_eq!(*at, place, "{code}: {message}");
+    for word in words {
+        assert!(message.contains(word), "{code}: {message}");
+    }
+}
+
+#[track_caller]
+fn check_struct_ok(code: &str) {
+    check_ok(&format!("{POINT}{code}"));
+}
+
+#[test]
+fn types_of_fields() {
+    check_struct("a : Int = p.x", "p.x", &["`Int`", "`Float`"]);
+    check_struct_ok("r = Point.new(x: 1)\ns = p.with(x: 1)\np.x = 1\np.x += 1\ns.x = -1");
+    check_struct("r = Point.new(x: n)", "n", &["`Float`", ".to_f"]);
+    check_struct("r = p.with(x: n)", "n", &["`Float`", ".to_f"]);
+    check_struct("p.x = n", "n", &["`Float`", ".to_f"]);
+    let line = "line = Line.new(from: p, to: q)\n";
+    check_struct(&format!("{line}line.from = 5"), "5", &["`Point`", "`Int`"]);
+    check_struct(
+        "line = Line.new(from: true, to: q)",
+        "true",
+        &["`Point`", "`Bool`"],
+    );
+    check_struct_ok(&format!(
+        "{line}line.from = q\nline.from.x = 1\nx : Float = line.to.x"
+    ));
+    check_struct("a = p.z", "p.z", &["`z`", "`Point`"]);
+    check_struct("p.z = 5", "p.z", &["`z`", "`Point`"]);
+    check_struct("r = p.with(z: 5)", "5", &["`z`", "`Point`"]);
+}
+
+/// `Float` holds only some of such integers, and `run` would keep this one as it is.
+#[test]
+fn big_integer_in_a_float_field() {
+    check_struct("p.x = 9007199254740993", "9007199254740993", &[".to_f"]);
+    check_struct_ok("p.x = 9007199254740992");
+}
+
+#[test]
+fn field_with_a_wrong_default() {
+    check_error(
+        "struct Point\n  x : Int = 1.5\nend",
+        "1.5",
+        "expected `Int`, but this is `Float`, write `.round`, `.floor` or `.to_i`",
+    );
+}
+
+#[test]
+fn different_structs() {
+    let function = "def f(p : Point) : Float\n  p.x\nend\n";
+    check_struct(
+        &format!("{function}a = f(size)"),
+        "size",
+        &["`Point`", "`Size`"],
+    );
+    check_struct(
+        "p = Size.new(x: 1)",
+        "p = Size.new(x: 1)",
+        &["`p`", "`Point`", "`Size`"],
+    );
+    check_error(
+        "module A\n  struct Size\n    x : Int\n  end\nend\nmodule B\n  struct Size\n    x : Int\n  \
+         end\n  def make : A::Size\n    Size.new(x: 1)\n  end\nend",
+        "Size.new(x: 1)",
+        "expected `A::Size`, but this is `B::Size`",
+    );
+    check_struct("if p\n  puts 1\nend", "p", &["`Bool`", "`Point`"]);
+}
+
+#[test]
+fn types_of_method_calls() {
+    check_struct("p.move(n)", "n", &["`Float`", ".to_f"]);
+    check_struct_ok("p.move(1)\np.move(dy: 1, dx: 2)\np.move(1.5, 2)\na : Float = p.sum");
+    for (call, place) in [
+        ("p.move", "p.move"),
+        ("p.move(1, 2, 3)", "3"),
+        ("p.move(dz: 1)", "1"),
+        ("p.move(1, dx: 2)", "2"),
+    ] {
+        check_struct(call, place, &["`move`"]);
+    }
+    check_struct("p.fly", "p.fly", &["`fly`", "`Point`"]);
+    check_struct("a = p.move(1) + 1", "p.move(1) + 1", &["`nil`"]);
+    check_struct("a = p.x(1)", "p.x(1)", &["`x`", "field"]);
+    for (code, place, name) in [
+        ("a = p.code", "p.code", "`code`"),
+        ("p.code = 1", "p.code", "`code`"),
+        ("r = p.with(code: 1)", "1", "`code`"),
+        ("p.reset", "p.reset", "`reset`"),
+    ] {
+        check_struct(code, place, &[name, "`private`"]);
+    }
+}
+
+#[test]
+fn types_of_own_operators() {
+    let vec = "struct Vec\n  x : Float\n  def *(k : Float) : Vec\n    Vec.new(x: x * k)\n  end\n  \
+               def [](i : Int) : Float\n    x\n  end\n  def []=(i : Int, value : Float)\n    \
+               x = value\n  end\n  def <=>(other : Vec) : Int\n    x <=> other.x\n  end\nend\n\
+               v = Vec.new(x: 1)\n";
+    check_struct_ok(&format!(
+        "{vec}v = v * 2\nv[0] = 1\na : Float = v[0]\nb : Bool = v < v\nc : Int = v <=> v"
+    ));
+    check_struct(&format!("{vec}v = v * n"), "n", &["`Float`", ".to_f"]);
+    check_struct(&format!("{vec}v[0] = n"), "n", &["`Float`", ".to_f"]);
+    check_struct(&format!("{vec}a = v[1.5]"), "1.5", &["`Int`", "`Float`"]);
+    check_struct(&format!("{vec}a = v[1, 2]"), "v[1, 2]", &["`[]`", "2"]);
+    check_struct(&format!("{vec}a = v < 5"), "5", &["`Vec`", "`Int`"]);
+    for (code, op) in [
+        ("p - q", "`-`"),
+        ("p < q", "`<`"),
+        ("-p", "`-`"),
+        ("2 * p", "`*`"),
+        ("p[0]", "`[]`"),
+    ] {
+        check_struct(&format!("a = {code}"), code, &[op, "`Point`"]);
+    }
+    check_struct("p[0] = 1", "p[0]", &["`[]=`", "`Point`"]);
+    check_struct("a = p == size", "p == size", &["`==`", "`Point`", "`Size`"]);
+    check_struct("a = p == 5", "p == 5", &["`==`", "`Point`", "`Int`"]);
+    check_struct_ok("a : Bool = p == q\nb : Bool = p != q");
+    let sum = "struct Pair\n  a : Int\n  def +(other : Pair) : Size\n    Size.new(x: 1)\n  end\n\
+               end\nr = Pair.new(a: 1)\n";
+    check_struct(&format!("{sum}r += r"), "r += r", &["`Pair`", "`Size`"]);
+}

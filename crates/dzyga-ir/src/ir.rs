@@ -289,6 +289,10 @@ pub struct Field {
     pub owner: ClassId,
     /// Set if the written type is `Float` or an `enum`.
     pub wanted: Option<Wanted>,
+    /// The type of a struct field, `Dynamic` if we do not know it yet.
+    pub ty: Ty,
+    /// How this type is written and where.
+    pub written: (Rc<str>, Span),
     pub bang: Bang,
     /// The function with the `lazy` expression, its parameter is `self`. A subclass may have its
     /// own.
@@ -341,6 +345,7 @@ pub struct MethodParam {
     pub name: Rc<str>,
     /// Set if the written type is `Float` or an `enum`.
     pub wanted: Option<Wanted>,
+    pub ty: Ty,
     /// The function of the default value, it takes `self` and the previous parameters.
     pub default: Option<FuncId>,
     /// `*parts`: an array of the remaining arguments, `wanted` is about its element. Parameters
@@ -357,6 +362,8 @@ pub struct Function {
     pub cells: usize,
     /// How many of the next variables are parameters.
     pub params: usize,
+    /// The default value of a parameter: it sees the previous parameters themselves, not copies.
+    pub is_default: bool,
     /// Numbers of the lambda parameters that have `Float` or an `enum` written.
     pub wanted_params: Vec<(usize, Wanted)>,
     /// How many parameters the block passed here must have. `None` if there is no block or its type
@@ -392,6 +399,7 @@ pub enum Ty {
     Nil,
     /// Text for `puts` and `panic`.
     Text,
+    Struct(ClassId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -914,6 +922,14 @@ pub enum BinaryOp {
 }
 
 impl BinaryOp {
+    /// `<`, `<=`, `>` and `>=`
+    pub fn is_order(self) -> bool {
+        matches!(
+            self,
+            Self::Less | Self::LessEq | Self::Greater | Self::GreaterEq
+        )
+    }
+
     /// How the operation is written in a program.
     pub fn text(self) -> &'static str {
         match self {

@@ -5,6 +5,7 @@ mod builtins;
 mod ir;
 mod lower;
 mod names;
+mod structs;
 mod text;
 mod types;
 
@@ -12,4 +13,5 @@ pub use ir::*;
 pub use lower::{
     Added, Console, Lowered, Opened, lower, lower_files, lower_project_tests, lower_tests,
 };
-pub use types::TypeError;
+pub use structs::{Misfit, Use, arrange, is_exact};
+pub use types::{TypeError, own_operator, type_name};

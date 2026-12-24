@@ -94,6 +94,21 @@ impl Value {
         }
     }
 
+    /// What to store in a place where `self` is now, when `new` is written there. A struct is
+    /// written into the one that is already there: a method or an assignment that started earlier
+    /// may still be working with that place.
+    pub fn replaced(&self, new: Self) -> Self {
+        match (self, &new) {
+            (Self::Struct(old), Self::Struct(value))
+                if old.class == value.class && !Rc::ptr_eq(old, value) && old.is_shared() =>
+            {
+                old.refill(value);
+                self.clone()
+            }
+            _ => new,
+        }
+    }
+
     /// The same value, but a struct stays where it is stored. `lock` is why it cannot be changed.
     pub fn at(self, lock: Option<Lock>) -> Self {
         let keep = match &self {
@@ -700,23 +715,11 @@ impl Object {
         })
     }
 
-    /// Writes the field. A struct is written into the one that is already there: a method or an
-    /// assignment that started earlier may still be working with that place.
     pub fn set(&self, field: FieldId, value: Value) {
-        if let Value::Struct(new) = &value {
-            let old = match &self.fields.borrow()[field] {
-                Slot::Ready(Value::Struct(old)) if old.class == new.class && old.is_shared() => {
-                    Some(old.clone())
-                }
-                _ => None,
-            };
-            if let Some(old) = old {
-                if !Rc::ptr_eq(&old, new) {
-                    old.refill(new);
-                }
-                return;
-            }
-        }
+        let value = match self.fields.borrow()[field].value() {
+            Some(old) => old.replaced(value),
+            None => value,
+        };
         // Drop the old value when the fields are already free.
         let old = std::mem::replace(&mut self.fields.borrow_mut()[field], Slot::Ready(value));
         drop(old);
@@ -827,6 +830,7 @@ impl Cell {
     }
 
     pub fn set(&self, value: Value) {
+        let value = self.0.borrow().replaced(value);
         // Drop the old value when the cell is already free.
         let old = self.0.replace(value);
         drop(old);

@@ -1,0 +1,79 @@
+# Structs that `dzyga build` can compile: values without the heap, copied when assigned.
+struct Point
+  x : Float
+  y : Float = 0
+
+  def +(other : Point) : Point
+    Point.new(x: x + other.x, y: y + other.y)
+  end
+
+  def *(k : Float) : Point
+    self.with(x: x * k, y: y * k)
+  end
+
+  def <=>(other : Point) : Int
+    size2 <=> other.size2
+  end
+
+  # The square of the distance from the center.
+  def size2 : Float
+    x * x + y * y
+  end
+
+  def move(dx : Float, dy : Float = 0)
+    x += dx
+    y += dy
+  end
+
+  def self.diagonal(size : Float) : Point
+    Point.new(x: size, y: size)
+  end
+end
+
+struct Box
+  from : Point
+  to : Point
+  open : Bool = false
+  private moves : Int = 0
+
+  def width : Float
+    to.x - from.x
+  end
+
+  def shift(step : Point)
+    from += step
+    to += step
+    moves += 1
+  end
+
+  def moved? : Bool
+    moves > 0
+  end
+end
+
+ORIGIN = Point.new(x: 0)
+STEP = 0.5
+
+# An argument is a copy, so the box of the caller stays the same.
+def shifted(box : Box, times : Int) : Box
+  for _ in 1..times
+    box.shift(Point.diagonal(STEP))
+  end
+  box
+end
+
+p = Point.new(x: 1, y: 2)
+q = p
+q.x = 10
+q.move(0.5)
+puts p, q
+puts p + q * 2
+puts p == Point.new(x: 1, y: 2), p != q, p < q
+
+box = Box.new(from: ORIGIN, to: p)
+box.to.y = 4
+box.from.move(-1, 1)
+puts box
+puts shifted(box, 4)
+puts box.moved?, shifted(box, 4).moved?
+puts "width #{box.width}, the origin is still #{ORIGIN}"

@@ -365,7 +365,7 @@ pub fn binary(
     if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
         return equal(program, op, left, right);
     }
-    let order = op == BinaryOp::Compare || ops::is_order(op);
+    let order = op == BinaryOp::Compare || op.is_order();
     let name = if order { "<=>" } else { op.text() };
     if let (BinaryOp::Push, Value::Set(table)) = (op, left.inner()) {
         let action = Action::Put {

@@ -743,3 +743,65 @@ fn copies_do_not_change_when_the_field_is_replaced() {
         "1\n2\n3\n",
     );
 }
+
+/// `p` is replaced by the code that gives 7. Then the write and the method work with the new one.
+#[test]
+fn write_goes_to_the_replaced_variable() {
+    let start = "p = Point.new(x: 1)\nold = p\n";
+    let new = "if true\n  p = Point.new(x: 0)\n  7\nelse\n  1\nend";
+    check_line(&format!("{start}p.x = {new}\nputs p.x, old.x"), "7\n1\n");
+    check_line(&format!("{start}p.x += {new}\nputs p.x, old.x"), "8\n1\n");
+    check_line(&format!("{start}p.move({new})\nputs p.x, old.x"), "7\n1\n");
+    let param = format!("def f(p : Point) : Point\n  p.x = {new}\n  p\nend\n");
+    check_line(
+        &format!("{param}q = Point.new(x: 1)\nputs f(q).x, q.x"),
+        "7\n1\n",
+    );
+    // A lambda and a block see the variable itself.
+    let lambda = "f = ->() do\n  p = Point.new(x: 0)\n  7\nend\n";
+    check_line(
+        &format!("{start}{lambda}p.x = f.call\nputs p.x, old.x"),
+        "7\n1\n",
+    );
+    check_line(
+        &format!("{start}{lambda}p.move(f.call)\nputs p.x, old.x"),
+        "7\n1\n",
+    );
+    let block = "def run(&code : () -> Int) : Int\n  try code.call\nend\n";
+    let call = "p.x = run do\n  p = Point.new(x: 0)\n  7\nend\n";
+    check_line(&format!("{block}{start}{call}puts p.x, old.x"), "7\n1\n");
+}
+
+#[test]
+fn write_goes_to_the_replaced_element() {
+    for start in [
+        "items = [Point.new(x: 1)]",
+        "items = {0 => Point.new(x: 1)}",
+    ] {
+        let code = format!(
+            "{start}\nold = items[0]\nf = ->() do\n  items[0] = Point.new(x: 0)\n  7\nend\n"
+        );
+        check_line(
+            &format!("{code}items[0].x = f.call\nputs items[0].x, old.x"),
+            "7\n1\n",
+        );
+        check_line(
+            &format!("{code}items[0].move(f.call)\nputs items[0].x, old.x"),
+            "7\n1\n",
+        );
+    }
+}
+
+#[test]
+fn values_do_not_change_when_the_variable_is_replaced() {
+    check_line(
+        "items = []\np = Point.new(x: 0)\nfor n in 1..3\n  p = Point.new(x: n)\n  \
+         r = n == 2 ? p : line.from\n  items << p << r << (n == 3 ? p : r)\nend\n\
+         items.each { |item| puts item.x }",
+        "1\n1\n1\n2\n2\n2\n3\n1\n3\n",
+    );
+    check_line(
+        "p, q = (line.from, line.to)\np.x = 5\nold = p\np, q = (q, p)\nputs p.x, q.x, old.x",
+        "1\n5\n5\n",
+    );
+}

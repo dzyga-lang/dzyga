@@ -185,6 +185,7 @@ fn runs_examples() {
         "ruby_syntax",
         "ruby_operators",
         "numbers",
+        "structs",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

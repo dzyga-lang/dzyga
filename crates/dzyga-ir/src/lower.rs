@@ -38,7 +38,6 @@ use nil::Chain;
 pub use nil::split_bang;
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 use spread::has_splat;
-use typing::{param_type, result_type};
 use unpack::{is_group, slot_text, slot_texts};
 
 const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop"];
@@ -333,7 +332,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     let block = def.params.iter().find(|p| p.block);
     let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
     function.block_params = block_type.map(|ty| ty.params.len());
-    function.result = result_type(def);
+    function.result = cx.result_type(owner.scope, def);
     functions.push(function);
 
     // A default value is a separate function of the previous parameters.
@@ -346,15 +345,17 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         let mut function = Builder::with_params(cx, def, owner, id, &params[..i], code);
         function.in_param = true;
         for param in &params[..i] {
-            function.set_declared(&param.name, param_type(param));
+            let ty = function.cx.param_type(owner.scope, param);
+            function.set_declared(&param.name, ty);
         }
         let hint = function.hint(param.ty.as_ref());
         let value = function.value_as(default, &hint);
-        let ty = param_type(param);
+        let ty = function.cx.param_type(owner.scope, param);
         function.expect(ty, value, default.span);
         function.end(End::Return(value));
         let mut function = function.finish(format!("{full_name}.{}", param.name), own + i);
         function.result = ty;
+        function.is_default = true;
         functions.push(function);
     }
 }
@@ -368,6 +369,8 @@ struct Context {
     /// Bodies with names, the first one is the file itself.
     scopes: Vec<Rc<Scope>>,
     classes: Vec<Rc<ClassInfo>>,
+    /// The same as it will be in the program: types of structs are looked up here.
+    described: Rc<[crate::Class]>,
     enums: Vec<Rc<EnumInfo>>,
     constants: Vec<Constant>,
     /// The console appends to the program: any class may get a subclass later.
@@ -588,6 +591,7 @@ impl Context {
     fn finish_collect(&mut self, items: &[Item], next_id: FuncId) {
         self.inherit(items);
         self.check_nested_structs(items);
+        self.described = self.classes.iter().map(|class| class.describe()).collect();
         self.first_block = next_id;
     }
 
@@ -716,14 +720,15 @@ impl Context {
     fn fill_signature(&mut self, scope: ScopeId, def: &Def, signature: &mut Rc<Signature>) {
         let signature = Rc::get_mut(signature).expect("nobody has the signature yet");
         signature.result = self.hint(scope, def.result.as_ref());
-        self.results.insert(signature.id, result_type(def));
+        let result = self.result_type(scope, def);
+        self.results.insert(signature.id, result);
         let mut params = signature.params.iter_mut();
         for param in &def.params {
             if param.block {
                 signature.block = Some(self.block_type(scope, param.ty.as_ref()));
             } else if let Some(known) = params.next() {
                 known.hint = self.hint(scope, param.ty.as_ref());
-                known.ty = param_type(param);
+                known.ty = self.param_type(scope, param);
                 if let Some(default) = known.default {
                     self.results.insert(default, known.ty);
                 }
@@ -882,6 +887,8 @@ impl Draft {
 struct Code {
     id: FuncId,
     vars: Vec<Var>,
+    /// Where the expressions are whose values lie in these variables.
+    places: HashMap<VarId, Span>,
     blocks: Vec<Draft>,
     current: BlockId,
     regions: Vec<Region>,
@@ -917,6 +924,7 @@ impl Code {
         Self {
             id,
             vars: Vec::new(),
+            places: HashMap::new(),
             blocks: vec![Draft::new(None)],
             current: 0,
             regions: Vec::new(),
@@ -961,6 +969,7 @@ impl Code {
             class,
             cells: 0,
             params,
+            is_default: false,
             wanted_params: Vec::new(),
             block_params: None,
             outer,
@@ -1105,7 +1114,10 @@ impl<'a> Builder<'a> {
         for (name, hint, span) in params {
             let cell = for_super || self.f.in_lambdas.contains(name);
             let id = self.local_var(name, cell, hint);
-            self.f.vars[id].ty = Ty::Dynamic;
+            self.f.vars[id].ty = match self.class {
+                Some(class) if name == SELF && !cell && self.in_struct() => Ty::Struct(class),
+                _ => Ty::Dynamic,
+            };
             if cell {
                 cells.push((id, span));
             }
@@ -1820,6 +1832,12 @@ impl<'a> Builder<'a> {
     /// The value for a place with a written type: there an integer from the code becomes a float, a
     /// symbol becomes an `enum` variant, and for a lambda the number of parameters is checked.
     fn value_as(&mut self, expr: &Expr, hint: &Hint) -> VarId {
+        let value = self.compute(expr, hint);
+        self.f.places.insert(value, expr.span);
+        value
+    }
+
+    fn compute(&mut self, expr: &Expr, hint: &Hint) -> VarId {
         let span = expr.span;
         let kind = match &expr.kind {
             ExprKind::Nil => InstrKind::Nil,

@@ -1,8 +1,10 @@
 //! Compiles the IR: finds what the program uses, writes LLVM IR as text and gives it to `clang`.
 
 mod check;
+mod frames;
 mod link;
 mod llvm;
+mod structs;
 
 use std::path::Path;
 
@@ -29,5 +31,6 @@ pub fn build(
 ) -> Result<(), Failure> {
     let functions = check(program, type_errors).map_err(Failure::Program)?;
     let code = llvm::write(program, &functions, sources);
+    let code = code.map_err(|error| Failure::Program(vec![error]))?;
     link::link(&code, output).map_err(Failure::Build)
 }

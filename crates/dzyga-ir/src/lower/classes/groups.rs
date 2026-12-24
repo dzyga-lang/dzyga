@@ -14,7 +14,7 @@ use super::{BUILTIN_TYPES, ClassInfo, FieldInfo};
 use crate::lower::scopes::{Missing, Scope};
 use crate::lower::{Builder, Context, Hint, Owner, Place, bang, end_of};
 use crate::names::SELF;
-use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind};
+use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind, Ty};
 
 /// What a nested group gets from the groups around.
 #[derive(Clone, Default)]
@@ -216,6 +216,8 @@ impl Context {
             name: name.into(),
             access: Access::Read,
             hint: self.hint(Scope::FILE, ty),
+            ty: Ty::Dynamic,
+            written: ("".into(), value.name_span),
             // Without a type it is unknown whether it can be `nil`, so `!` is allowed.
             bang: ty.map_or(Bang::Optional, |ty| bang(Some(ty))),
             default: Some(func),

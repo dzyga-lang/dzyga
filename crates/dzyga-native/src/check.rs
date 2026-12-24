@@ -1,31 +1,37 @@
 //! Finds functions the program can reach and everything in them that we cannot compile yet.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_ir::{
-    ConstId, End, FuncId, Function, InstrKind, Program, SpreadCall, Ty, TypeError, VarId,
+    Class, ClassId, ConstId, End, FuncId, Function, InstrKind, Program, SpreadCall, Ty, TypeError,
+    Use, VarId,
 };
 use dzyga_syntax::{Error, Span};
+
+use crate::structs::{self, Change, Origin, Origins, Size, What};
+
+/// A struct bigger than this does not fit on the stack.
+const MAX_STRUCT: u64 = 16 << 20;
+/// The same limit as `dzyga run` has for showing and comparing.
+const MAX_DEPTH: usize = 500;
 
 /// Functions to compile, or everything that is in the way.
 pub fn check(program: &Program, type_errors: &[TypeError]) -> Result<Vec<FuncId>, Vec<Error>> {
     let mut found = BTreeSet::from([Program::MAIN]);
     let mut queue = vec![Program::MAIN];
     let mut errors = Vec::new();
+    let changing = structs::changing(program);
+    let mut sizes = HashMap::new();
     while let Some(id) = queue.pop() {
         let own = type_errors.iter().filter(|found| found.func == id);
         errors.extend(own.map(|found| found.error.clone()));
         let function = &program.functions[id];
         check_function(program, function, &mut errors);
+        check_structs(program, function, &mut sizes, &mut errors);
+        check_changes(program, id, &changing, &mut errors);
         let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-        for instr in instrs {
-            if let InstrKind::Call { func, .. } = instr.kind
-                && !Program::is_builtin(func)
-                && found.insert(func)
-            {
-                queue.push(func);
-            }
-        }
+        let calls = instrs.flat_map(|instr| structs::calls(program, function, &instr.kind));
+        queue.extend(calls.filter(|func| found.insert(*func)));
     }
     if errors.is_empty() {
         // Something unknown slipped through: say it here, not with broken code later.
@@ -46,11 +52,11 @@ pub fn check(program: &Program, type_errors: &[TypeError]) -> Result<Vec<FuncId>
 /// the first command that leads to the function.
 pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
     let calls = |id: FuncId| {
-        let blocks = program.functions[id].blocks.iter();
-        let instrs = blocks.flat_map(|block| &block.instrs);
-        instrs.filter_map(|instr| match instr.kind {
-            InstrKind::Call { func, .. } => Some((instr.span.start, func)),
-            _ => None,
+        let function = &program.functions[id];
+        let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+        instrs.flat_map(|instr| {
+            let calls = structs::calls(program, function, &instr.kind).into_iter();
+            calls.map(|func| (instr.span.start, func))
         })
     };
     let mut commands: Vec<_> = calls(Program::MAIN).collect();
@@ -66,11 +72,7 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
             queue.extend(calls(id).map(|(_, func)| func));
             let instrs = program.functions[id].blocks.iter();
             for instr in instrs.flat_map(|block| &block.instrs) {
-                let kind = match &instr.kind {
-                    InstrKind::Place(read) => read,
-                    kind => kind,
-                };
-                if let InstrKind::Const(read) = kind
+                if let InstrKind::Const(read) = structs::inner(&instr.kind)
                     && let Some(place) = program.constants[*read].span
                     && start < place.end
                 {
@@ -82,7 +84,7 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
     found
 }
 
-fn unsupported(span: Span, what: &str) -> Error {
+pub fn unsupported(span: Span, what: &str) -> Error {
     let message = format!("not supported yet: {what}");
     Error { span, message }
 }
@@ -114,6 +116,92 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
         .chain(&function.blocks)
         .find_map(|block| block.instrs.first());
     errors.extend(instr.map(|instr| unsupported(instr.span, "handling errors here")));
+}
+
+/// Structs of this function: types of their fields and their size.
+fn check_structs(
+    program: &Program,
+    function: &Function,
+    sizes: &mut HashMap<ClassId, Size>,
+    errors: &mut Vec<Error>,
+) {
+    let mut seen = HashSet::new();
+    let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let made = instrs.map(|instr| (function.vars[instr.target].ty, Some(instr.span)));
+    // A parameter needs no place of its own for the error: the caller has made the struct.
+    let params = function.vars[..function.params].iter();
+    for (ty, span) in made.chain(params.map(|var| (var.ty, None))) {
+        let Ty::Struct(id) = ty else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut known = true;
+        structs::visit(program, id, |class| {
+            for field in class.fields.iter().filter(|field| field.ty == Ty::Dynamic) {
+                let (ty, span) = &field.written;
+                errors.push(unsupported(*span, &format!("type `{ty}`")));
+                known = false;
+            }
+            true
+        });
+        if !known {
+            continue;
+        }
+        structs::measure(program, id, sizes);
+        let (size, name) = (sizes[&id], &program.classes[id].name);
+        let what = if size.depth > MAX_DEPTH {
+            format!("struct `{name}`: structs are nested deeper than {MAX_DEPTH}")
+        } else if size.bytes > MAX_STRUCT {
+            let limit = MAX_STRUCT >> 20;
+            format!("struct `{name}` is bigger than {limit} MB")
+        } else {
+            continue;
+        };
+        errors.extend(span.map(|span| unsupported(span, &what)));
+    }
+}
+
+/// Changes of a struct that would be lost, or that a constant does not allow.
+fn check_changes(
+    program: &Program,
+    id: FuncId,
+    changing: &HashSet<FuncId>,
+    errors: &mut Vec<Error>,
+) {
+    let function = &program.functions[id];
+    let origins = Origins::new(program, function);
+    let operator = structs::copying_operator(program, id, function);
+    for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
+        let change = structs::change(program, function, &instr.kind, changing);
+        let Some(Change { object, what }) = change else {
+            continue;
+        };
+        let constant =
+            |id: ConstId| format!("the struct is in constant `{}`", program.constants[id].name);
+        let reason = match (origins.of(object), operator) {
+            (Origin::Itself, Some(operator)) => format!("`{operator}` works with a copy"),
+            (Origin::Itself | Origin::Variable, _) => continue,
+            (Origin::Constant(id), _) => constant(id),
+            (Origin::Setter(path), _) => format!("`{path}` has its own setter"),
+            (Origin::Copy, _) => "it is a copy, the change would be lost".into(),
+        };
+        let message = match what {
+            What::Field(class, field) => {
+                let class = &program.classes[class];
+                let (name, class) = (&class.fields[field].name, class.title());
+                format!("field `{name}` of {class} cannot be changed: {reason}")
+            }
+            What::Method(name) => {
+                format!("`{name}` changes the struct, it cannot be called here: {reason}")
+            }
+        };
+        errors.push(Error {
+            span: instr.span,
+            message,
+        });
+    }
 }
 
 fn first_unknown(function: &Function) -> Option<Error> {
@@ -149,7 +237,11 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             (ty(from) == Ty::Text).then(|| "a string outside `puts` and `panic`".into())
         }
         InstrKind::Place(read) => problem(program, function, read),
-        InstrKind::Text(value) => (ty(value) == Ty::Nil).then(|| "`nil`".into()),
+        InstrKind::Text(value) => match ty(value) {
+            Ty::Nil => Some("`nil`".into()),
+            Ty::Struct(id) => own_to_s(program, id),
+            _ => None,
+        },
         InstrKind::Unary(_, value) => {
             (ty(value) == Ty::Text).then(|| "an operation with a string".into())
         }
@@ -181,8 +273,14 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             Ty::Int | Ty::Float | Ty::Bool if matches!(&**name, "to_s" | "hash") => {
                 Some(format!("method `{name}`"))
             }
+            Ty::Struct(_) => {
+                let (_, class, found) = structs::method(program, function, kind)?;
+                let common = matches!(found, Use::Common) || matches!(&**name, "to_s" | "hash");
+                common.then(|| format!("method `{name}` of {}", class.title()))
+            }
             _ => None,
         },
+        InstrKind::Hash(value) => quiet(value, "method `hash`"),
         // The file being run gives values to its own constants, and `SetConst` is checked there.
         InstrKind::Const(id) => match program.constants[*id] {
             ref read if *id != Program::ARGS && read.func.is_none() => None,
@@ -202,6 +300,17 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::Lambda { .. } => Some("a lambda".into()),
         InstrKind::NewCell(_) => Some("a variable that a lambda uses".into()),
         InstrKind::Variant { .. } => Some("an `enum` value".into()),
+        InstrKind::New(id) if program.classes[*id].is_struct() => {
+            let class = &program.classes[*id];
+            let mut setters = class.methods.iter();
+            let setter = setters.find(|method| {
+                method.name.ends_with('=') && {
+                    let field = method.name.strip_suffix('=').unwrap_or_default();
+                    class.field(field).is_some()
+                }
+            });
+            setter.map(|setter| own_setter(class, &setter.name))
+        }
         InstrKind::New(id) => Some(format!("an object of `{}`", program.classes[*id].name)),
         InstrKind::Raised(_) => Some("`raise`".into()),
         InstrKind::Exit(_) => Some("`exit`".into()),
@@ -215,12 +324,22 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         },
         InstrKind::NoBranch { .. } => Some("branches with `in`".into()),
         InstrKind::Walk { items, .. } => quiet(items, "`for` over this value"),
-        InstrKind::Index { target, .. } => quiet(target, "`[ ]` here"),
-        InstrKind::SetIndex { target, .. } => quiet(target, "`[ ]` here"),
+        InstrKind::Index { target, .. } | InstrKind::SetIndex { target, .. } => match ty(target) {
+            Ty::Struct(_) => None,
+            _ => quiet(target, "`[ ]` here"),
+        },
         InstrKind::NotNil { value, .. } => quiet(value, "`!` after a call"),
         InstrKind::Splat(value) | InstrKind::Elements(value) => quiet(value, "`*` before a value"),
         InstrKind::CheckTuple { value, .. } | InstrKind::CheckParts { value, .. } => {
             quiet(value, "unpacking")
+        }
+        InstrKind::SetField { class, .. } if program.classes[*class].is_struct() => None,
+        InstrKind::SetName { object, name, .. } if matches!(ty(object), Ty::Struct(_)) => {
+            let (id, class) = structs::class(program, ty(object))?;
+            match class.find_write(id, name, function.class) {
+                Ok(Use::Method(_)) => Some(own_setter(class, &format!("{name}="))),
+                _ => None,
+            }
         }
         InstrKind::SetField { .. } | InstrKind::SetName { .. } => Some("changing a field".into()),
         InstrKind::IsLiteral { value, literal } if ty(literal) == Ty::Nil => {
@@ -229,7 +348,27 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::IsLiteral { value, .. } | InstrKind::InRange { value, .. } => {
             quiet(value, "`case`")
         }
+        InstrKind::IsVariant { value, .. } | InstrKind::IsClass { value, .. } => {
+            quiet(value, "`case`")
+        }
         // They only work with values that somebody has already told about.
         _ => None,
     }
+}
+
+/// The own `to_s` that printing this struct would call.
+fn own_to_s(program: &Program, id: ClassId) -> Option<String> {
+    let mut found = None;
+    structs::visit(program, id, |class| {
+        if class.method("to_s").is_some() {
+            found = Some(format!("own `to_s` of {}", class.title()));
+        }
+        true
+    });
+    found
+}
+
+/// `name` is the name of the setter: `x=`.
+fn own_setter(class: &Class, name: &str) -> String {
+    format!("own setter `{name}` of {}", class.title())
 }

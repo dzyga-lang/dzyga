@@ -198,7 +198,9 @@ impl Table {
     pub fn replace(&self, hash: i64, id: EntryId, value: Value) -> Value {
         let mut data = self.data.borrow_mut();
         let place = data.place(hash, id);
-        std::mem::replace(&mut data.at(place).value, value)
+        let place = &mut data.at(place).value;
+        let value = place.replaced(value);
+        std::mem::replace(place, value)
     }
 
     /// Adds a key at the end. It is already checked that there is no such key yet.

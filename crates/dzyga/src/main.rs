@@ -27,7 +27,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   run FILE.dzg     run a program, it gets the arguments after the file in ARGS
       --watch      run the program again after every change, goes before the file name
   build FILE.dzg   compile the program into an executable file, `clang` 15 or newer is needed.
-                   For now only numbers, functions, conditions and loops
+                   For now only numbers, structs, functions, conditions and loops
       -o PATH      where to put it, by default the name of the program in the current folder
   test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file
   console          type code line by line and see the answer at once. Project names are visible,

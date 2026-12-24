@@ -18,9 +18,10 @@ use super::{
 };
 use crate::ir::title;
 use crate::names::SELF;
+use crate::types;
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
-    InstrKind, Literal, VarId, Written,
+    InstrKind, Literal, Ty, VarId, Written,
 };
 pub use groups::{Around, count_functions, lower_group, lower_test};
 pub use inherit::no_text;
@@ -64,6 +65,9 @@ struct FieldInfo {
     name: Rc<str>,
     access: Access,
     hint: Hint,
+    /// Known only in a struct.
+    ty: Ty,
+    written: (Rc<str>, Span),
     bang: Bang,
     /// The default value or the `lazy` expression.
     default: Option<FuncId>,
@@ -201,6 +205,8 @@ impl ClassInfo {
             access: field.access,
             owner: field.owner,
             wanted: field.hint.wanted(),
+            ty: field.ty,
+            written: field.written.clone(),
             bang: field.bang,
             lazy: field.default.filter(|_| field.lazy),
         });
@@ -277,9 +283,14 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         function.params(std::iter::once((SELF, Hint::default(), default.span)));
         let hint = function.hint(Some(&field.ty));
         let value = function.value_as(default, &hint);
+        let result = function.cx.results.get(&function.f.id).copied();
+        let result = result.unwrap_or(Ty::Dynamic);
+        function.expect(result, value, default.span);
         function.end(End::Return(value));
         let name = format!("{}.@{}", function.cx.classes[id].name, field.name);
-        functions.push(function.finish(name, 1));
+        let mut function = function.finish(name, 1);
+        function.result = result;
+        functions.push(function);
     }
     if class.kind == ClassKind::Error && !has_message(class) {
         let span = class.name_span;
@@ -356,6 +367,8 @@ impl Context {
                 Some((Mark::Private, _)) => Access::Private,
             },
             hint: Hint::default(),
+            ty: Ty::Dynamic,
+            written: (types::text(&field.ty).into(), field.ty.span),
             bang: bang(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
             lazy: field.lazy,
@@ -368,6 +381,8 @@ impl Context {
                 name: MESSAGE.into(),
                 access: Access::Read,
                 hint: Hint::default(),
+                ty: Ty::Dynamic,
+                written: ("String".into(), class.name_span),
                 bang: Bang::Useless,
                 default: Some(take_id()),
                 lazy: false,
@@ -429,6 +444,16 @@ impl Context {
         let mut class_methods = std::mem::take(&mut info.class_methods);
         for (known, field) in fields.iter_mut().zip(&class.fields) {
             known.hint = self.hint(scope, Some(&field.ty));
+            if class.kind == ClassKind::Struct {
+                known.ty = match self.written(scope, &field.ty) {
+                    // It takes no place, and there is nothing to read from it.
+                    Ty::Nil => Ty::Dynamic,
+                    ty => ty,
+                };
+                if let Some(default) = known.default {
+                    self.results.insert(default, known.ty);
+                }
+            }
         }
         let (mut on_object, mut on_class) = (methods.iter_mut(), class_methods.iter_mut());
         for method in &class.methods {
