@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use dzyga_syntax::Span;
 
-use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Ty, Var, VarId, Written};
+use crate::types::later;
+use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Var, VarId, Written};
 
 /// In the order of their numbers: `LOOP`, `EACH`, `MAP`, `SELECT`, `EACH_PAIR`.
 pub fn builtins() -> Vec<Function> {
@@ -74,6 +75,8 @@ fn select() -> Function {
     code.function
 }
 
+/// These functions are not in the file.
+const NOWHERE: Span = Span { start: 0, end: 0 };
 /// Execution starts from this block.
 const START: usize = 0;
 
@@ -106,7 +109,7 @@ impl Code {
                 // Array methods pass an element to the block, `loop` passes nothing.
                 block_params: Some(params),
                 outer: None,
-                result: Ty::Dynamic,
+                result: later(NOWHERE),
                 vars: Vec::new(),
                 regions: Vec::new(),
                 blocks: Vec::new(),
@@ -181,7 +184,7 @@ impl Code {
     }
 
     fn var(&mut self) -> VarId {
-        let ty = Ty::Dynamic;
+        let ty = later(NOWHERE);
         self.function.vars.push(Var { name: None, ty });
         self.function.vars.len() - 1
     }
@@ -206,7 +209,7 @@ impl Code {
 
     fn emit_to(&mut self, block: usize, target: VarId, kind: InstrKind) {
         // There is no place in the file: a `panic` here is reported at the place of the call.
-        let span = Span { start: 0, end: 0 };
+        let span = NOWHERE;
         let instr = Instr { target, kind, span };
         self.function.blocks[block].instrs.push(instr);
     }

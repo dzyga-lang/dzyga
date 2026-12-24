@@ -158,3 +158,36 @@ fn errors_from_another_start() {
         check_moved(source);
     }
 }
+
+#[test]
+fn mark_of_a_dynamic_file() {
+    let is_dynamic = |text| Sources::one("a.dzg", text).files()[0].dynamic.is_some();
+    for text in [
+        "# dynamic",
+        "# dynamic\nputs 1 + \"a\"",
+        "# dynamic  \r\nputs 1",
+        "#!/usr/bin/env dzyga\n# dynamic\nputs 1",
+    ] {
+        assert!(is_dynamic(text), "{text:?}");
+    }
+    for text in [
+        "",
+        "puts 1\n# dynamic",
+        "puts 1 # dynamic",
+        "# dynamic file",
+        "#dynamic",
+        " # dynamic",
+        "\n# dynamic",
+        "# comment\n# dynamic",
+        "#!/usr/bin/env dzyga\nputs 1\n# dynamic",
+    ] {
+        assert!(!is_dynamic(text), "{text:?}");
+    }
+    let mut sources = Sources::one("a.dzg", "puts 1");
+    sources.add("b.dzg", "# dynamic\nputs 2");
+    let marks = sources.files().iter().map(|file| file.dynamic);
+    let marks: Vec<_> = marks
+        .map(|mark| mark.map(|span| sources.text(span)))
+        .collect();
+    assert_eq!(marks, [None, Some("# dynamic")]);
+}

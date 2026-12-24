@@ -3,8 +3,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_ir::{
-    Class, ClassId, ConstId, End, FuncId, Function, InstrKind, Program, SpreadCall, Ty, TypeError,
-    Use, VarId,
+    Class, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, SpreadCall, Ty,
+    Unsupported, Use, VarId,
 };
 use dzyga_syntax::{Error, Span};
 
@@ -17,15 +17,20 @@ const MAX_STRUCT: u64 = 16 << 20;
 const MAX_DEPTH: usize = 500;
 
 /// Functions to compile, or everything that is in the way.
-pub fn check(program: &Program, type_errors: &[TypeError]) -> Result<Vec<FuncId>, Vec<Error>> {
+pub fn check(
+    program: &Program,
+    type_errors: &[Error],
+    unsupported: &[Unsupported],
+) -> Result<Vec<FuncId>, Vec<Error>> {
     let mut found = BTreeSet::from([Program::MAIN]);
     let mut queue = vec![Program::MAIN];
-    let mut errors = Vec::new();
+    // A type error in a function that nobody calls is an error too, as in `dzyga run`.
+    let mut errors = type_errors.to_vec();
     let changing = structs::changing(program);
     let mut sizes = HashMap::new();
     let mut rest = Vec::new();
     while let Some(id) = queue.pop() {
-        let own = type_errors.iter().filter(|found| found.func == id);
+        let own = unsupported.iter().filter(|found| found.func == id);
         errors.extend(own.map(|found| found.error.clone()));
         let function = &program.functions[id];
         check_function(program, function, &mut errors);
@@ -88,6 +93,11 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
     found
 }
 
+/// Whether a field can have this type.
+pub fn is_compiled(ty: Ty) -> bool {
+    !matches!(ty, Ty::Dynamic | Ty::Text | Ty::Symbol | Ty::Range)
+}
+
 pub fn unsupported(span: Span, what: &str) -> Error {
     let message = format!("not supported yet: {what}");
     Error { span, message }
@@ -143,7 +153,7 @@ fn check_structs(
         }
         let mut known = true;
         structs::visit(program, id, |class| {
-            for field in class.fields.iter().filter(|field| field.ty == Ty::Dynamic) {
+            for field in class.fields.iter().filter(|field| !is_compiled(field.ty)) {
                 let (ty, span) = &field.written;
                 errors.push(unsupported(*span, &format!("type `{ty}`")));
                 known = false;
@@ -211,8 +221,18 @@ fn check_changes(
 fn first_unknown(function: &Function) -> Option<Error> {
     let strange = |end: &End| !matches!(end, End::Jump(_) | End::Branch { .. } | End::Return(_));
     function.blocks.iter().find_map(|block| {
-        let unknown = |id: VarId| function.vars[id].ty == Ty::Dynamic;
-        let instr = block.instrs.iter().find(|instr| unknown(instr.target));
+        // Only these make a text that `puts` and `panic` can print by pieces.
+        let printed = |kind: &InstrKind| {
+            matches!(
+                kind,
+                InstrKind::Str(_) | InstrKind::Text(_) | InstrKind::Concat(_)
+            )
+        };
+        let unknown = |instr: &Instr| match function.vars[instr.target].ty {
+            Ty::Text => !printed(&instr.kind),
+            ty => !is_compiled(ty),
+        };
+        let instr = block.instrs.iter().find(|instr| unknown(instr));
         let instr = instr.or_else(|| block.instrs.last().filter(|_| strange(&block.end)));
         instr.map(|instr| unsupported(instr.span, "this code"))
     })

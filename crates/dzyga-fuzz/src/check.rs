@@ -138,13 +138,10 @@ fn check_lowered(lowered: &Lowered, sources: &Sources) -> Checked {
         }
         Err(errors) => check_errors(errors, sources)?,
         Ok(program) => {
-            let errors: Vec<Error> = lowered
-                .type_errors
-                .iter()
-                .map(|found| found.error.clone())
-                .collect();
-            check_errors(&errors, sources)?;
-            if let Err(errors) = dzyga_native::check(program, &lowered.type_errors) {
+            check_errors(&lowered.type_errors, sources)?;
+            if let Err(errors) =
+                dzyga_native::check(program, &lowered.type_errors, &lowered.unsupported)
+            {
                 check_errors(&errors, sources)?;
             }
         }
@@ -618,7 +615,7 @@ pub fn can_build(source: &str) -> Result<bool, Problem> {
         }
         let lowered = lower_files(&trees, 0, &sources);
         if let Ok(program) = &lowered.program {
-            can = dzyga_native::check(program, &lowered.type_errors).is_ok();
+            can = dzyga_native::check(program, &lowered.type_errors, &lowered.unsupported).is_ok();
         }
         Ok(())
     })?;

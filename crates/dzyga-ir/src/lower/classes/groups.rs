@@ -14,7 +14,8 @@ use super::{BUILTIN_TYPES, ClassInfo, FieldInfo};
 use crate::lower::scopes::{Missing, Scope};
 use crate::lower::{Builder, Context, Hint, Owner, Place, bang, end_of};
 use crate::names::SELF;
-use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind, Ty};
+use crate::types::later;
+use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind};
 
 /// What a nested group gets from the groups around.
 #[derive(Clone, Default)]
@@ -103,8 +104,12 @@ pub fn lower_group<'a>(
                 let code = std::slice::from_ref(&value.value);
                 let mut function = Builder::new(cx, Place::Value, owner, functions.len(), code);
                 function.params(std::iter::once((SELF, Hint::default(), item.span)));
+                if let Some(ty) = &value.ty {
+                    function.cx.check_type(Scope::FILE, ty);
+                }
                 let hint = function.hint(inner.ty(&value.name));
                 let result = function.value_as(&value.value, &hint);
+                function.give_away(result, item.span);
                 function.end(End::Return(result));
                 functions.push(function.finish(format!("<let {}>", value.name), 1));
             }
@@ -216,7 +221,7 @@ impl Context {
             name: name.into(),
             access: Access::Read,
             hint: self.hint(Scope::FILE, ty),
-            ty: Ty::Dynamic,
+            ty: later(value.name_span),
             written: ("".into(), value.name_span),
             // Without a type it is unknown whether it can be `nil`, so `!` is allowed.
             bang: ty.map_or(Bang::Optional, |ty| bang(Some(ty))),

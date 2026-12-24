@@ -559,11 +559,13 @@ fn names_are_checked_everywhere() {
 }
 
 #[test]
-fn types_are_checked_only_in_build() {
+fn build_and_run_give_the_same_type_error() {
     let source = "x : Float = 1 + 2\nputs x";
-    check_errors("only_build", source, &[("1:13", "write `.to_f`")]);
-    let folder = save("only_build", source);
-    assert_eq!(dzyga(&folder, &["run", "a.dzg"]), done("3\n"));
+    check_errors("same_type_error", source, &[("1:13", "write `.to_f`")]);
+    let folder = save("same_type_error", source);
+    let run = dzyga(&folder, &["run", "a.dzg"]);
+    assert_eq!((run.0, &*run.1), (Some(1), ""));
+    assert_eq!(run, dzyga(&folder, &["build", "a.dzg"]));
     let expected = [("1:5", "`Int` and `Bool`"), ("2:11", "expected `Int`")];
     check_errors("two_types", "x = 1 + true\ny : Int = 1.5", &expected);
 }
@@ -966,7 +968,7 @@ fn constant_without_a_value() {
         ("puts 1\nputs MAX\nMAX = 5".into(), "2:6"),
         ("x = 1 + MAX\nputs x\nMAX = 5".into(), "1:9"),
         ("x : Bool = MAX\nputs x\nMAX = true".into(), "1:12"),
-        ("MAX = MAX".into(), "1:7"),
+        ("MAX : Int = MAX".into(), "1:13"),
         (
             "for n in 1..2\n  puts n\n  puts MAX\nend\nMAX = 5".into(),
             "3:8",
@@ -2534,7 +2536,7 @@ fn array_errors(code: &str) -> Vec<(String, String)> {
     let lowered = dzyga_ir::lower(&body);
     let program = lowered.program;
     let program = program.unwrap_or_else(|e| panic!("{code}: {}", e[0].message));
-    let errors = dzyga_native::check(&program, &lowered.type_errors);
+    let errors = dzyga_native::check(&program, &lowered.type_errors, &lowered.unsupported);
     let errors = errors.err().unwrap_or_default().into_iter();
     let errors = errors.map(|error| {
         let place = &source[error.span.start..error.span.end];

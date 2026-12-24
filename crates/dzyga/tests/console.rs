@@ -155,8 +155,8 @@ fn line_not_in_utf8() {
 #[test]
 fn shown_values() {
     check(
-        "\"a\"\nnil\n:ok\n[1, \"b\"]\nX = 5\n",
-        "=> \"a\"\n=> nil\n=> :ok\n=> [1, \"b\"]\n=> 5\n",
+        "\"a\"\nnil\n:ok\n[\"a\", \"b\"]\nX = 5\n",
+        "=> \"a\"\n=> nil\n=> :ok\n=> [\"a\", \"b\"]\n=> 5\n",
     );
     check("puts \"hello\"\n", "hello\n=> nil\n");
     check("x = 0\nwhile x < 2\n  x += 1\nend\n", "=> 0\n=> nil\n");
@@ -220,8 +220,8 @@ fn unpacking_with_a_star() {
         "=> [1, 2]\n=> [2]\n=> [2, 5]\n=> [1, 2, 5]\n",
     );
     // After a `panic` the old values are in place, and there are no new variables.
-    let (out, errors, _) = run("a = 1\nrest = [2]\na, b, *rest = [9]\n[a, rest]\nb\n");
-    assert_eq!(out, "=> 1\n=> [2]\n=> [1, [2]]\n");
+    let (out, errors, _) = run("a = 1\nrest = [2]\na, b, *rest = [9]\n(a, rest)\nb\n");
+    assert_eq!(out, "=> 1\n=> [2]\n=> (1, [2])\n");
     let lines = first_lines(&errors);
     assert_eq!(lines.len(), 2, "{errors}");
     assert!(
@@ -241,7 +241,7 @@ fn assignment_did_not_happen() {
     assert_eq!(lines[2], format!("(console 5):1:1: {UNKNOWN_Y}"));
     // A lambda from an interrupted input keeps its variables.
     check_errors(
-        "xs = []\na = 1\nxs << ->() { a }\nb = 2\nxs << ->() { b }\nxs[1].call\n",
+        "xs : Array(() -> Int) = []\na = 1\nxs << ->() { a }\nb = 2\nxs << ->() { b }\nxs[1].call\n",
         "=> []\n=> 1\n=> [<lambda>]\n=> 2\n=> [<lambda>, <lambda>]\n=> 2\n",
         &[],
     );
@@ -537,4 +537,29 @@ fn words_of_ruby() {
     for (line, (start, advice)) in lines.iter().zip(starts) {
         assert!(line.starts_with(start) && line.contains(advice), "{line}");
     }
+}
+
+// Types
+
+#[test]
+fn types_between_inputs() {
+    let (out, errors, code) = run("x = 1\nx = \"a\"\nx\n");
+    assert_eq!((&*out, code), ("=> 1\n=> 1\n", 0));
+    let lines = first_lines(&errors);
+    assert_eq!(lines.len(), 1, "{errors}");
+    assert!(lines[0].starts_with("(console 2):1:1: "), "{errors}");
+    assert!(lines[0].contains("`Int`") && lines[0].contains("`String`"));
+    // The input with an error leaves nothing: neither a variable nor a function.
+    let source = "x : Float = 1\nputs 5; y = 1 + true\ny\nx += 1\ndef f : Int\n  1.5\nend\nf()\n";
+    let (out, errors, _) = run(source);
+    assert_eq!(out, "=> 1.0\n=> 2.0\n");
+    let lines = first_lines(&errors);
+    assert_eq!(lines.len(), 4, "{errors}");
+    assert!(lines[1].contains("unknown name `y`"), "{errors}");
+    assert!(lines[2].contains("`.round`"), "{errors}");
+    // Types of functions and constants are known later too.
+    let source = "def two : Int\n  2\nend\nLIMIT = \"a\"\nputs two + LIMIT\n";
+    let (out, errors, _) = run(source);
+    assert_eq!(out, "=> \"a\"\n");
+    assert!(first_lines(&errors)[0].contains("`Int` and `String`"));
 }

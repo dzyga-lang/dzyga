@@ -9,7 +9,7 @@ mod structs;
 
 use std::path::Path;
 
-use dzyga_ir::{Program, TypeError};
+use dzyga_ir::{Program, Unsupported};
 use dzyga_syntax::{Error, Sources};
 
 pub use check::check;
@@ -26,11 +26,12 @@ pub enum Failure {
 /// Builds the program and puts it at `output`. An old file there stays if something goes wrong.
 pub fn build(
     program: &Program,
-    type_errors: &[TypeError],
+    type_errors: &[Error],
+    unsupported: &[Unsupported],
     sources: &Sources,
     output: &Path,
 ) -> Result<(), Failure> {
-    let functions = check(program, type_errors).map_err(Failure::Program)?;
+    let functions = check(program, type_errors, unsupported).map_err(Failure::Program)?;
     let code = llvm::write(program, &functions, sources);
     let code = code.map_err(|error| Failure::Program(vec![error]))?;
     link::link(&code, output).map_err(Failure::Build)

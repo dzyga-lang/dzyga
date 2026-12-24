@@ -2,7 +2,7 @@
 
 A programming language with the elegance of Ruby, the speed of Rust in hot code and actors like in Erlang.
 
-The compiler is written in Rust. The project is at the very beginning: the `dzyga` command uses an interpreter to run programs and projects with classes, modules, collections, errors and tests. There are no type checks before running, packages or actors yet. Programs with numbers, structs and arrays already compile into machine code.
+The compiler is written in Rust. The project is at the very beginning: the `dzyga` command uses an interpreter to run programs and projects with classes, modules, collections, errors and tests. Types are checked before the run, but not everywhere yet. There are no packages or actors. Programs with numbers, structs and arrays already compile into machine code.
 
 ## Installation
 
@@ -36,6 +36,29 @@ cargo run -- run examples/hello.dzg
 The command itself: `dzyga run file.dzg args`. The program gets the arguments in `ARGS`. The exit code is 0 if the program reached the end, the one you give to `exit`, 1 on an error in the program or a `panic`, 2 if the command is called incorrectly.
 
 `dzyga run --watch file.dzg args` watches the project files and runs the program again after every change. If the change has an error, it is shown and the old program keeps running. Stop: Ctrl+C.
+
+## Types
+
+`run`, `test`, `console` and `build` check types first. If something is wrong, all errors are shown and nothing is run:
+
+```ruby
+x : Int = 1.5      # expected `Int`, but this is `Float`, write `.round`, `.floor` or `.to_i`
+puts "a" + "b"     # `+` does not work with strings, write `"#{a}#{b}"`
+```
+
+`dzyga check file.dzg` only looks for errors and runs nothing. Without a file it checks the whole project with its tests. If there are no errors, it lists every call with `!` outside tests: these are the places where the program can stop because of `nil`.
+
+For now types are known for numbers, `Bool`, strings, symbols, ranges, structs, arrays, constants and calls of functions. Values that can be `nil`, objects of classes, `Hash`, `Set`, tuples, blocks and errors are not checked yet: a mistake there is still a `panic` while the program runs.
+
+A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types:
+
+```ruby
+# dynamic
+def double(x)
+  puts x * 2
+end
+double(2)
+```
 
 ## Compiling a program
 
@@ -74,7 +97,7 @@ An array belongs to one variable, and its memory is freed when the function ends
 
 Structs lie on the stack. A function that calls itself can have 48 KB of variables, all the others 16 MB together, for more there is an error before the build.
 
-The rest gives the error `not supported yet`. Types are checked only here, `dzyga run` does not look at them.
+The rest gives the error `not supported yet`.
 
 ## A project with several files
 

@@ -1,27 +1,62 @@
-//! Types of values. For now they are known only for numbers, `Bool` and text, the rest is
-//! `Dynamic`. The interpreter does not look at them.
+//! Types of values. What we do not check yet is `Dynamic`, see `later`. The interpreter does not
+//! look at types.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
-use dzyga_syntax::Error;
 use dzyga_syntax::ast::{Type, TypeKind};
+use dzyga_syntax::{Error, Span};
 
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
-    ArrayId, Arrays, BinaryOp, Class, ClassId, ConstId, FieldId, FuncId, InstrKind, Literal,
-    Method, MethodParam, Ty, UnaryOp, Var, VarId, Written,
+    ArrayId, Arrays, Bang, BinaryOp, Class, ClassId, ConstId, FieldId, FuncId, InstrKind, Literal,
+    Method, MethodParam, OuterVar, Ty, UnaryOp, Var, VarId, Written,
 };
 
-/// A type error, or a type that the program needs and the compiler does not know yet. `run` does
-/// not show them: until types are checked everywhere, only compiled programs need them.
+/// Something in a signature or in a body that `dzyga build` cannot do yet. It does not get in the
+/// way of other commands.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TypeError {
-    /// The function with this error: it does not matter if nobody calls the function.
+pub struct Unsupported {
+    /// The function with this place: it does not matter if nobody calls the function.
     pub func: FuncId,
     pub error: Error,
 }
 
-/// Methods of an array that `run` knows and a compiled program does not.
+/// The type of a value that we do not check yet: next to it the check says nothing. With
+/// `DZYGA_LATER` in the environment a debug build lists the places in the compiler and in the
+/// program that still come here.
+#[track_caller]
+pub fn later(span: Span) -> Ty {
+    #[cfg(debug_assertions)]
+    {
+        static SHOW: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("DZYGA_LATER").is_some());
+        if *SHOW {
+            let place = std::panic::Location::caller();
+            eprintln!("later: {place}, program: {}..{}", span.start, span.end);
+        }
+    }
+    let _ = span;
+    Ty::Dynamic
+}
+
+/// The type of a value after an error about it: one error is enough.
+pub fn told() -> Ty {
+    Ty::Dynamic
+}
+
+/// `Array(item)`, or `later` if we do not check arrays of such elements yet.
+#[track_caller]
+pub fn array_of(arrays: &RefCell<Arrays>, item: Ty, span: Span) -> Ty {
+    let found = arrays.borrow_mut().of(item);
+    match found {
+        Some(array) => array,
+        None if item == Ty::Dynamic => item,
+        None => later(span),
+    }
+}
+
+/// Methods of an array that are not checked yet.
 const ARRAY_METHODS: &[&str] = &[
     "first",
     "last",
@@ -32,7 +67,47 @@ const ARRAY_METHODS: &[&str] = &[
     "each",
     "map",
     "select",
+    "join",
 ];
+
+/// The result of a method of a string.
+enum Gives {
+    Type(Ty),
+    /// `Array(String)`
+    Parts,
+    /// It can be `nil`.
+    Maybe,
+}
+
+/// How many arguments the method of a string needs at least, their types and the result.
+fn text_method(name: &str) -> Option<(usize, &'static [Ty], Gives)> {
+    let text = Gives::Type(Ty::Text);
+    Some(match name {
+        "to_i" | "to_f" => (0, &[], Gives::Maybe),
+        "strip" | "downcase" | "upcase" => (0, &[], text),
+        "size" => (0, &[], Gives::Type(Ty::Int)),
+        "empty?" => (0, &[], Gives::Type(Ty::Bool)),
+        "chars" => (0, &[], Gives::Parts),
+        "split" => (0, &[Ty::Text], Gives::Parts),
+        "include?" | "start_with?" | "end_with?" => (1, &[Ty::Text], Gives::Type(Ty::Bool)),
+        "index" => (1, &[Ty::Text], Gives::Maybe),
+        "sub" | "gsub" => (2, &[Ty::Text, Ty::Text], text),
+        "ljust" | "rjust" => (1, &[Ty::Int, Ty::Text], text),
+        _ => return None,
+    })
+}
+
+/// `method `name` takes ...`: `min` and `max` are how many arguments it can have.
+fn wrong_count(name: &str, min: usize, max: usize) -> String {
+    let count = match (min, max) {
+        (0, 0) => "no arguments",
+        (0, _) => "at most one argument",
+        (1, 1) => "one argument",
+        (1, _) => "one or two arguments",
+        _ => "two arguments",
+    };
+    format!("method `{name}` takes {count}")
+}
 
 impl Ty {
     /// `[]` until we know what lies in it.
@@ -49,6 +124,8 @@ impl Ty {
             Self::Bool => "Bool",
             Self::Nil => "nil",
             Self::Text => "String",
+            Self::Symbol => "Symbol",
+            Self::Range => "Range",
             Self::Struct(_) => "struct",
             Self::Array(_) => "Array",
         }
@@ -59,7 +136,7 @@ impl Ty {
     }
 
     /// Whether we know enough to talk about an error.
-    fn is_known(self) -> bool {
+    pub fn is_known(self) -> bool {
         !matches!(self, Self::Never | Self::Dynamic)
     }
 
@@ -84,17 +161,23 @@ pub fn type_name(classes: &[Class], arrays: &Arrays, ty: Ty) -> String {
     }
 }
 
-/// The written type if the language has it by itself, `Dynamic` if we do not know it yet.
-pub fn written(ty: &Type) -> Ty {
+/// The written type if the language has it by itself and we check it.
+pub fn written(ty: &Type) -> Option<Ty> {
     match &ty.kind {
-        TypeKind::Nil => Ty::Nil,
+        TypeKind::Nil => Some(Ty::Nil),
         TypeKind::Named { path, args } if args.is_empty() => match path.as_slice() {
-            [name] if name == "Int" => Ty::Int,
-            [name] if name == "Float" => Ty::Float,
-            [name] if name == "Bool" => Ty::Bool,
-            _ => Ty::Dynamic,
+            [name] => Some(match name.as_str() {
+                "Int" => Ty::Int,
+                "Float" => Ty::Float,
+                "Bool" => Ty::Bool,
+                "String" => Ty::Text,
+                "Symbol" => Ty::Symbol,
+                "Range" => Ty::Range,
+                _ => return None,
+            }),
+            _ => None,
         },
-        _ => Ty::Dynamic,
+        _ => None,
     }
 }
 
@@ -142,10 +225,16 @@ pub struct Known<'a> {
     pub classes: &'a [Class],
     pub arrays: &'a RefCell<Arrays>,
     pub vars: &'a [Var],
+    /// Values that are `nil` in some branches, with the place and the error for a type without `?`.
+    pub maybe_nil: &'a HashMap<VarId, (Span, String)>,
     /// Filled here: `[]` that went to a place with this type.
     pub empty: &'a RefCell<Vec<(VarId, Ty)>>,
     /// The class in whose text the code is written.
     pub from: Option<ClassId>,
+    /// The whole instruction.
+    pub span: Span,
+    /// The variable of the code around a block.
+    pub outer: &'a dyn Fn(OuterVar) -> Ty,
     pub call: &'a dyn Fn(FuncId) -> Ty,
     pub constant: &'a dyn Fn(ConstId) -> Ty,
     /// The integer written in the code whose value lies in the variable.
@@ -174,22 +263,63 @@ impl Known<'_> {
     /// The hidden classes of test groups are created later, they are not in the list.
     fn field(&self, class: ClassId, field: FieldId) -> Ty {
         let class = self.classes.get(class);
-        class.map_or(Ty::Dynamic, |class| class.fields[field].ty)
+        class.map_or_else(|| later(self.span), |class| class.fields[field].ty)
+    }
+
+    fn array_of(&self, item: Ty) -> Ty {
+        array_of(self.arrays, item, self.span)
+    }
+
+    fn wrong_place(&self, place: VarId, message: String) -> Problem {
+        Problem {
+            place: Some(place),
+            message,
+        }
     }
 
     /// The type of the result.
     pub fn result(&self, kind: &InstrKind) -> Outcome {
         let ty = |id: &VarId| self.ty(*id);
         Ok(match kind {
-            InstrKind::Nil | InstrKind::Puts(_) => Ty::Nil,
+            InstrKind::Nil
+            | InstrKind::Puts(_)
+            | InstrKind::Dbg { .. }
+            | InstrKind::Store { .. }
+            | InstrKind::SetOuter(..) => Ty::Nil,
             InstrKind::Bool(_) => Ty::Bool,
             InstrKind::Int(_) => Ty::Int,
             InstrKind::Float(_) => Ty::Float,
-            InstrKind::Str(_) | InstrKind::Text(_) | InstrKind::Concat(_) => Ty::Text,
+            InstrKind::Str(_)
+            | InstrKind::Text(_)
+            | InstrKind::Shown(_)
+            | InstrKind::Plain(_)
+            | InstrKind::Concat(_) => Ty::Text,
+            InstrKind::Symbol(_) => Ty::Symbol,
+            InstrKind::Range { .. } => Ty::Range,
             InstrKind::Panic(_) => Ty::Never,
-            InstrKind::Copy(from) | InstrKind::Move(from) | InstrKind::SetConst(_, from) => {
-                ty(from)
-            }
+            InstrKind::Exit(code) => match ty(code) {
+                got if Ty::Int.accepts(got) => Ty::Never,
+                got => {
+                    let got = self.name(got);
+                    let message = format!("expected `Int` as the code in `exit`, found `{got}`");
+                    return Err(self.wrong_place(*code, message));
+                }
+            },
+            // The type of a cell is the type of the value in it.
+            InstrKind::Copy(from)
+            | InstrKind::Move(from)
+            | InstrKind::SetConst(_, from)
+            | InstrKind::Snapshot(from)
+            | InstrKind::NewCell(from)
+            | InstrKind::Load(from) => ty(from),
+            InstrKind::Outer(var) => (self.outer)(*var),
+            InstrKind::IsLiteral { .. }
+            | InstrKind::InRange { .. }
+            | InstrKind::IsVariant { .. }
+            | InstrKind::IsClass { .. }
+            | InstrKind::IsError { .. }
+            | InstrKind::Same(..) => Ty::Bool,
+            InstrKind::Hash(_) | InstrKind::PlainHash(_) => Ty::Int,
             InstrKind::Const(id) => (self.constant)(*id),
             InstrKind::Place(read) => self.result(read)?,
             InstrKind::Unary(op, value) => self.unary(*op, ty(value))?,
@@ -215,7 +345,7 @@ impl Known<'_> {
             InstrKind::Call { func, .. } => (self.call)(*func),
             InstrKind::New(id) => match self.classes.get(*id) {
                 Some(class) if class.is_struct() => Ty::Struct(*id),
-                _ => Ty::Dynamic,
+                _ => later(self.span),
             },
             InstrKind::Ready(object) => ty(object),
             InstrKind::Field { class, field, .. } => self.field(*class, *field),
@@ -244,22 +374,35 @@ impl Known<'_> {
                     self.fits(want, *value, *literal)?;
                     self.nothing(want)
                 }
-                None => Ty::Dynamic,
+                None => self.unknown_name(ty(object), &format!("{name}="))?,
             },
             InstrKind::Member { object, name, .. } => match self.class(ty(object)) {
                 Some((id, class)) => self.method(id, class, name, &[], &Written::default())?,
-                None => self.builtin(ty(object), name, 0)?,
+                None => self.builtin(ty(object), name, &[], &Written::default())?,
             },
             InstrKind::Method {
                 receiver,
                 name,
-                bang: false,
+                bang,
                 args,
                 written,
-                block: None,
+                block,
             } => match self.class(ty(receiver)) {
-                Some((id, class)) => self.method(id, class, name, args, written)?,
-                None => self.builtin(ty(receiver), name, args.len())?,
+                Some((id, class)) if !bang && block.is_none() => {
+                    self.method(id, class, name, args, written)?
+                }
+                Some(_) => later(self.span),
+                None => {
+                    let receiver = ty(receiver);
+                    if *bang {
+                        self.check_bang(receiver, name)?;
+                    }
+                    if block.is_some() {
+                        self.with_block(receiver, name)?
+                    } else {
+                        self.builtin(receiver, name, args, written)?
+                    }
+                }
             },
             InstrKind::Index {
                 target,
@@ -269,7 +412,8 @@ impl Known<'_> {
                 Some((_, class)) => self.index(class, "[]", args, written)?,
                 None => match ty(target) {
                     Ty::Array(id) => self.element(id, args)?,
-                    _ => Ty::Dynamic,
+                    Ty::Text => self.character(args)?,
+                    other => self.no_index(other, "[]")?,
                 },
             },
             InstrKind::SetIndex {
@@ -287,34 +431,37 @@ impl Known<'_> {
                         self.put(id, *value)?;
                         Ty::Nil
                     }
-                    _ => Ty::Dynamic,
+                    (other, _) => self.no_index(other, "[]=")?,
                 },
             },
             InstrKind::Array(items) => self.array(items)?,
             InstrKind::Walk { items, .. } => match ty(items) {
-                Ty::Array(_) => Ty::Int,
-                Ty::Int | Ty::Float | Ty::Bool => {
+                Ty::Array(_) | Ty::Range => Ty::Int,
+                Ty::Int | Ty::Float | Ty::Bool | Ty::Nil | Ty::Text | Ty::Symbol => {
                     let got = self.name(ty(items));
                     return Err(Problem {
                         place: Some(*items),
                         message: format!("`for` cannot go over `{got}`"),
                     });
                 }
-                _ => Ty::Dynamic,
+                Ty::Never => Ty::Never,
+                Ty::Struct(_) | Ty::Dynamic => later(self.span),
             },
             InstrKind::Item { items, .. } => match ty(items) {
                 Ty::Array(id) => self.arrays.borrow().item(id),
-                _ => Ty::Dynamic,
+                Ty::Range => Ty::Int,
+                Ty::Never => Ty::Never,
+                _ => later(self.span),
             },
-            InstrKind::EndWalk => Ty::Nil,
-            _ => Ty::Dynamic,
+            InstrKind::EndWalk | InstrKind::Assert { .. } => Ty::Nil,
+            _ => later(self.span),
         })
     }
 
     /// The type of an instruction whose result nobody needs.
     fn nothing(&self, written: Ty) -> Ty {
         match written {
-            Ty::Dynamic => Ty::Dynamic,
+            Ty::Dynamic => written,
             _ => Ty::Nil,
         }
     }
@@ -327,6 +474,12 @@ impl Known<'_> {
     /// written in the code: an integer there becomes a float.
     fn fits(&self, want: Ty, value: VarId, literal: Literal) -> Result<(), Problem> {
         let got = self.ty(value);
+        if want.is_known()
+            && want != Ty::Nil
+            && let Some((_, message)) = self.maybe_nil.get(&value)
+        {
+            return Err(self.wrong_place(value, message.clone()));
+        }
         if want.accepts(got) {
             if got == Ty::EMPTY {
                 self.empty.borrow_mut().push((value, want));
@@ -349,9 +502,14 @@ impl Known<'_> {
 
     /// `[a, b]`: all elements have the same type.
     fn array(&self, items: &[VarId]) -> Outcome {
-        let Some(first) = items.first() else {
+        if items.is_empty() {
             return Ok(Ty::EMPTY);
-        };
+        }
+        // `[1, nil]` is an array of `Int?`.
+        if items.iter().any(|item| self.ty(*item) == Ty::Nil) {
+            return Ok(later(self.span));
+        }
+        let first = &items[0];
         let types = || items.iter().map(|item| self.ty(*item));
         if types().any(|ty| !ty.is_known()) {
             let types: Vec<Ty> = types().collect();
@@ -362,7 +520,7 @@ impl Known<'_> {
             let got = self.ty(*item);
             if got == Ty::EMPTY {
                 // The array around cannot be compiled yet, that error is enough.
-                self.empty.borrow_mut().push((*item, Ty::Dynamic));
+                self.empty.borrow_mut().push((*item, later(self.span)));
             }
             if !want.accepts(got) {
                 let (want, got) = (self.name(want), self.name(got));
@@ -375,7 +533,7 @@ impl Known<'_> {
                 });
             }
         }
-        Ok(self.arrays.borrow_mut().of(want))
+        Ok(self.array_of(want))
     }
 
     /// `items[args]`
@@ -386,6 +544,7 @@ impl Known<'_> {
         };
         match self.ty(*index) {
             Ty::Int => Ok(self.arrays.borrow().item(array)),
+            Ty::Range => Ok(Ty::Array(array)),
             got if got.is_known() => Err(Problem {
                 place: Some(*index),
                 message: format!(
@@ -416,7 +575,7 @@ impl Known<'_> {
     fn array_operator(&self, op: BinaryOp, left: VarId, right: VarId) -> Outcome {
         let (left_ty, right_ty) = (self.ty(left), self.ty(right));
         let Ty::Array(id) = left_ty else {
-            return Ok(Ty::Dynamic);
+            unreachable!("only arrays get here");
         };
         if right_ty == Ty::Never {
             return Ok(Ty::Never);
@@ -426,11 +585,10 @@ impl Known<'_> {
             return Ok(left_ty);
         }
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && left_ty.accepts(right_ty) {
-            // `run` can do it, `check` will say that we cannot yet.
             self.empty
                 .borrow_mut()
                 .extend([(left, right_ty), (right, left_ty)]);
-            return Ok(Ty::Dynamic);
+            return Ok(Ty::Bool);
         }
         self.binary(op, left_ty, right_ty)
     }
@@ -466,10 +624,13 @@ impl Known<'_> {
                 }
                 return Ok(Ty::Struct(id));
             }
-            Use::Common => return Ok(Ty::Dynamic),
+            Use::Common if args.is_empty() => {
+                return Ok(if name == "hash" { Ty::Int } else { Ty::Text });
+            }
+            Use::Common => return Err(wrong_count(name, 0, 0).into()),
         };
         if method.params.iter().any(|param| param.rest) {
-            return Ok(Ty::Dynamic);
+            return Ok(later(self.span));
         }
         let title = format!("`{name}` of {}", class.title());
         let places = arrange(&method.params, &title, args.len(), written).map_err(misfit)?;
@@ -478,9 +639,8 @@ impl Known<'_> {
                 self.fits(param.ty, args[arg], written.literal(arg))?;
             }
         }
-        // The common `to_s` and `hash` do more than their own code.
-        if method.block || ["to_s", "hash"].contains(&name) {
-            return Ok(Ty::Dynamic);
+        if method.block {
+            return Ok(later(self.span));
         }
         Ok((self.call)(method.func))
     }
@@ -497,7 +657,7 @@ impl Known<'_> {
         let (left_ty, right_ty) = (self.ty(left), self.ty(right));
         let is_equality = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
         if is_equality && right_ty == Ty::Nil {
-            return Ok(Ty::Dynamic);
+            return Ok(Ty::Bool);
         }
         let wrong = || {
             let (left, right) = (self.name(left_ty), self.name(right_ty));
@@ -516,7 +676,7 @@ impl Known<'_> {
             None => return Err(wrong().into()),
         };
         Ok(match op {
-            _ if right_ty == Ty::Dynamic => Ty::Dynamic,
+            _ if right_ty == Ty::Dynamic => right_ty,
             op if op == BinaryOp::Compare || op.is_order() => {
                 self.compared(Ty::Int, result, class, "<=>")?;
                 if op == BinaryOp::Compare {
@@ -552,7 +712,7 @@ impl Known<'_> {
             );
         }
         if method.params.iter().any(|param| param.rest) {
-            return Ok(Ty::Dynamic);
+            return Ok(later(self.span));
         }
         self.all_fit(&method.params, args, written)?;
         Ok((self.call)(method.func))
@@ -573,11 +733,10 @@ impl Known<'_> {
     // Numbers
 
     fn unary(&self, op: UnaryOp, value: Ty) -> Outcome {
-        let ready = !value.is_known() || value == Ty::Text;
         match op {
             // The builder checks the condition itself: it knows its place.
             UnaryOp::Not | UnaryOp::Truth => Ok(Ty::Bool),
-            _ if ready => Ok(unknown(&[value])),
+            _ if !value.is_known() => Ok(value),
             UnaryOp::Neg if value.is_number() => Ok(value),
             UnaryOp::BitNot if value == Ty::Int => Ok(Ty::Int),
             UnaryOp::Neg | UnaryOp::BitNot => {
@@ -596,14 +755,19 @@ impl Known<'_> {
         let numbers = left.is_number() && right.is_number();
         let ints = left == Ty::Int && right == Ty::Int;
         let bools = left == Ty::Bool && right == Ty::Bool;
-        let repeat = op == Mul && left == Ty::Text && right == Ty::Int;
-        // Strings have their own rules, and `nil` can be compared with anything.
         let texts = left == Ty::Text && right == Ty::Text;
-        let with_nil = matches!(op, Eq | NotEq) && (left == Ty::Nil || right == Ty::Nil);
-        if !left.is_known() || !right.is_known() || texts || repeat || with_nil {
+        let same = left == right && matches!(left, Ty::Symbol | Ty::Range);
+        // `nil` can be compared with anything.
+        let with_nil = left == Ty::Nil || right == Ty::Nil;
+        if !left.is_known() || !right.is_known() {
             return Ok(unknown(&[left, right]));
         }
         match op {
+            Mul if left == Ty::Text && right == Ty::Int => Ok(Ty::Text),
+            Add if texts => Err(String::from(
+                "`+` does not join `String` and `String`, write `\"#{a}#{b}\"`",
+            )
+            .into()),
             Add | Sub | Mul | Div | Rem if ints => Ok(Ty::Int),
             Add | Sub | Mul | Div | Rem if numbers => Ok(Ty::Float),
             WrappingAdd | WrappingSub | WrappingMul | BitAnd | BitOr | BitXor | Push | Shr
@@ -611,39 +775,171 @@ impl Known<'_> {
             {
                 Ok(Ty::Int)
             }
-            Less | LessEq | Greater | GreaterEq if numbers => Ok(Ty::Bool),
-            Eq | NotEq if numbers || bools => Ok(Ty::Bool),
-            Compare if numbers => Ok(Ty::Int),
+            Less | LessEq | Greater | GreaterEq if numbers || texts => Ok(Ty::Bool),
+            Eq | NotEq if numbers || bools || texts || same || with_nil => Ok(Ty::Bool),
+            Compare if numbers || texts => Ok(Ty::Int),
             _ => {
+                let advice = match op {
+                    Mul if left == Ty::Int && right == Ty::Text => {
+                        ", write the string first: `\"...\" * count`"
+                    }
+                    BitAnd if bools => ", write `&&`",
+                    BitOr if bools => ", write `||`",
+                    BitXor if bools => ", write `!=`",
+                    _ => "",
+                };
                 let (op, left, right) = (op.text(), self.name(left), self.name(right));
-                Err(format!("`{op}` does not work with `{left}` and `{right}`").into())
+                Err(format!("`{op}` does not work with `{left}` and `{right}`{advice}").into())
             }
         }
     }
 
-    /// A method of a value that is not a struct.
-    fn builtin(&self, receiver: Ty, name: &str, args: usize) -> Outcome {
+    // Methods and `[]` of what is not a struct
+
+    fn unknown_name(&self, receiver: Ty, name: &str) -> Outcome {
+        if !receiver.is_known() {
+            return Ok(receiver);
+        }
+        let receiver = self.name(receiver);
+        Err(format!("`{receiver}` has no method `{name}`").into())
+    }
+
+    /// `!` only changes something after a method that can give `nil`.
+    fn check_bang(&self, receiver: Ty, name: &str) -> Result<(), Problem> {
+        let optional = match receiver {
+            Ty::Never | Ty::Dynamic => true,
+            Ty::Text => text_method(name).is_none_or(|(.., gives)| matches!(gives, Gives::Maybe)),
+            Ty::Array(_) => matches!(name, "first" | "last"),
+            _ => false,
+        };
+        if optional || self.builtin_names(receiver, name).is_none() {
+            return Ok(());
+        }
+        Bang::Useless.check(name).map_err(Problem::from)
+    }
+
+    /// Whether the value has a method with this name, and whether it needs a block.
+    fn builtin_names(&self, receiver: Ty, name: &str) -> Option<bool> {
+        let plain = match receiver {
+            Ty::Int => matches!(name, "to_f" | "abs"),
+            Ty::Float => matches!(name, "to_i" | "abs" | "floor" | "round"),
+            Ty::Text => text_method(name).is_some(),
+            Ty::Range => matches!(name, "size" | "sum" | "include?" | "to_a"),
+            Ty::Array(_) => matches!(name, "size" | "empty?") || ARRAY_METHODS.contains(&name),
+            _ => false,
+        };
+        let block = matches!(receiver, Ty::Array(_) | Ty::Range)
+            && matches!(name, "each" | "map" | "select");
+        if block {
+            Some(true)
+        } else {
+            (plain || matches!(name, "to_s" | "hash")).then_some(false)
+        }
+    }
+
+    /// A call with a block. Blocks themselves are not checked yet.
+    fn with_block(&self, receiver: Ty, name: &str) -> Outcome {
+        if !receiver.is_known() {
+            return Ok(receiver);
+        }
+        match self.builtin_names(receiver, name) {
+            None => self.unknown_name(receiver, name),
+            Some(true) => Ok(later(self.span)),
+            Some(false) => Err(format!("method `{name}` does not take a block").into()),
+        }
+    }
+
+    fn builtin(&self, receiver: Ty, name: &str, args: &[VarId], written: &Written) -> Outcome {
+        if !receiver.is_known() {
+            return Ok(receiver);
+        }
+        let Some(needs_block) = self.builtin_names(receiver, name) else {
+            return self.unknown_name(receiver, name);
+        };
+        if !written.labels.is_empty() {
+            return Err(format!("`{name}` cannot have named arguments").into());
+        }
+        if needs_block {
+            return Err(format!("method `{name}` needs a block").into());
+        }
         let result = match (receiver, name) {
-            (Ty::Never, _) => return Ok(Ty::Never),
-            // Every value has these two, but we cannot compile them yet.
-            (Ty::Dynamic | Ty::Text | Ty::Nil, _) | (_, "to_s" | "hash") => {
-                return Ok(Ty::Dynamic);
+            (_, "to_s") => Ty::Text,
+            (_, "hash") => Ty::Int,
+            (Ty::Text, _) => return self.text_call(name, args),
+            (Ty::Range, "include?") => {
+                let [wanted] = args else {
+                    return Err(wrong_count(name, 1, 1).into());
+                };
+                let got = self.ty(*wanted);
+                if got.is_known() && !got.is_number() && got != Ty::Nil {
+                    let got = self.name(got);
+                    let message =
+                        format!("`include?` looks for a number in `Range`, found `{got}`");
+                    return Err(self.wrong_place(*wanted, message));
+                }
+                return Ok(Ty::Bool);
             }
+            (Ty::Range, "to_a") => self.array_of(Ty::Int),
+            (Ty::Range, _) => Ty::Int,
             (Ty::Int, "to_f") => Ty::Float,
             (Ty::Int | Ty::Float, "abs") => receiver,
-            (Ty::Float, "to_i" | "floor" | "round") => Ty::Int,
-            (Ty::Array(_), "size") => Ty::Int,
-            (Ty::Array(_), "empty?") => Ty::Bool,
-            (Ty::Array(_), name) if ARRAY_METHODS.contains(&name) => return Ok(Ty::Dynamic),
-            _ => {
-                let receiver = self.name(receiver);
-                return Err(format!("`{receiver}` has no method `{name}`").into());
-            }
+            (Ty::Float, _) => Ty::Int,
+            (_, "size") => Ty::Int,
+            (_, "empty?") => Ty::Bool,
+            _ => return Ok(later(self.span)),
         };
-        if args > 0 {
-            return Err(format!("method `{name}` takes no arguments").into());
+        if args.is_empty() {
+            Ok(result)
+        } else {
+            Err(wrong_count(name, 0, 0).into())
         }
-        Ok(result)
+    }
+
+    /// `text.name(args)`, the name is already checked.
+    fn text_call(&self, name: &str, args: &[VarId]) -> Outcome {
+        let (min, types, gives) = text_method(name).expect("the name is already checked");
+        if args.len() < min || args.len() > types.len() {
+            return Err(wrong_count(name, min, types.len()).into());
+        }
+        for (arg, want) in args.iter().zip(types) {
+            let got = self.ty(*arg);
+            if !want.accepts(got) {
+                let (want, got) = (self.name(*want), self.name(got));
+                let message = format!("method `{name}` expected `{want}`, got `{got}`");
+                return Err(self.wrong_place(*arg, message));
+            }
+        }
+        Ok(match gives {
+            Gives::Type(ty) => ty,
+            Gives::Parts => self.array_of(Ty::Text),
+            Gives::Maybe => later(self.span),
+        })
+    }
+
+    /// `text[args]`
+    fn character(&self, args: &[VarId]) -> Outcome {
+        let [index] = args else {
+            let count = args.len();
+            return Err(format!("a string takes one index, got: {count}").into());
+        };
+        let got = self.ty(*index);
+        if !got.is_known() || matches!(got, Ty::Int | Ty::Range) {
+            return Ok(Ty::Text);
+        }
+        let message = format!(
+            "an index of a string must be `Int`, but this is `{}`",
+            self.name(got)
+        );
+        Err(self.wrong_place(*index, message))
+    }
+
+    /// `op` is `[]` or `[]=`.
+    fn no_index(&self, target: Ty, op: &str) -> Outcome {
+        if !target.is_known() {
+            return Ok(target);
+        }
+        let target = self.name(target);
+        Err(format!("`{op}` does not work with `{target}`").into())
     }
 }
 
@@ -659,9 +955,7 @@ pub fn own_operator(class: &Class, op: BinaryOp) -> Option<&Method> {
 
 /// The type when we do not know the operands: a value that never exists gives nothing.
 fn unknown(values: &[Ty]) -> Ty {
-    if values.contains(&Ty::Never) {
-        Ty::Never
-    } else {
-        Ty::Dynamic
-    }
+    let never = values.iter().find(|ty| **ty == Ty::Never);
+    let unknown = values.iter().find(|ty| !ty.is_known());
+    *never.or(unknown).expect("one of the types is not known")
 }

@@ -26,7 +26,8 @@ use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
 use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
-use crate::types::TypeError;
+use crate::types;
+use crate::types::{Unsupported, later};
 use crate::{
     Arrays, Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId,
     FieldId, FuncId, Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
@@ -39,6 +40,7 @@ use nil::Chain;
 pub use nil::split_bang;
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 use spread::has_splat;
+use typing::ConstCode;
 use unpack::{is_group, slot_text, slot_texts};
 
 const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop"];
@@ -48,8 +50,22 @@ pub struct Lowered {
     pub program: Result<Program, Vec<Error>>,
     /// Warnings do not prevent the run.
     pub warnings: Vec<Error>,
-    /// Only for compiled programs, the interpreter runs the program anyway.
-    pub type_errors: Vec<TypeError>,
+    /// Type errors in file order. The interpreter could run the program anyway.
+    pub type_errors: Vec<Error>,
+    /// What gets in the way only of `dzyga build`.
+    pub unsupported: Vec<Unsupported>,
+}
+
+impl Lowered {
+    /// The program if it can be run: without type errors too.
+    pub fn checked(self) -> Result<Program, Vec<Error>> {
+        let program = self.program?;
+        if self.type_errors.is_empty() {
+            Ok(program)
+        } else {
+            Err(self.type_errors)
+        }
+    }
 }
 
 /// Lowers the tree that `dzyga_syntax::parse` gave.
@@ -61,6 +77,11 @@ pub fn lower(body: &[Expr]) -> Lowered {
 /// executed.
 pub fn lower_tests(body: &[Expr]) -> Lowered {
     lower_as(&[body], Some(0), None, true)
+}
+
+/// The same for a file that the command reads.
+pub fn lower_file_tests(tree: &Tree, sources: &Sources) -> Lowered {
+    lower_as(&[&tree.body], Some(0), Some((sources, None)), true)
 }
 
 /// Lowers all files of a project together. Only commands from `main` are executed, it is its number
@@ -92,8 +113,9 @@ fn lower_as(
     let program = lower_in(&mut cx, files, main, project, only_constants);
     Lowered {
         program,
-        warnings: cx.warnings,
-        type_errors: cx.type_errors,
+        warnings: std::mem::take(&mut cx.warnings),
+        type_errors: cx.take_type_errors(),
+        unsupported: cx.unsupported,
     }
 }
 
@@ -107,6 +129,8 @@ fn lower_in(
 ) -> Result<Program, Vec<Error>> {
     if let Some((sources, main_name)) = project {
         cx.files = sources.files().iter().map(|file| file.start).collect();
+        let dynamic = sources.files().iter().filter(|file| file.dynamic.is_some());
+        cx.dynamic = dynamic.map(|file| file.start).collect();
         if let Some(main_name) = main_name {
             let others = files.iter().enumerate().filter(|(id, _)| Some(*id) != main);
             for (_, body) in others {
@@ -178,7 +202,7 @@ fn lower_items(
             // The commands of this file have been reported, and their variables may be in the value
             // too.
             Item::Const(Scope::FILE, _, _, value) if cx.has_commands(value.span) => {}
-            Item::Enum(..) => {}
+            Item::Enum(id, declared) => cx.check_enum_types(id, declared),
             Item::Class(id, class) => lower_class(cx, id, class, functions),
             Item::Const(scope, id, ty, value) => {
                 let ready = cx.ready_constants.remove(&id);
@@ -315,6 +339,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         function.f.locals.push(Local { name, kind });
     }
     function.keep_params();
+    function.cx.forall.clone_from(&def.forall);
     function.check_signature(def);
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);
@@ -374,7 +399,21 @@ fn borrows(params: &[&Param], first: VarId) -> Vec<(VarId, Borrow)> {
 /// What is known about the whole program.
 #[derive(Default)]
 struct Context {
-    type_errors: Vec<TypeError>,
+    type_errors: Vec<Error>,
+    unsupported: Vec<Unsupported>,
+    /// Constants whose types depend on themselves.
+    circles: Vec<Error>,
+    /// Where dynamic files start.
+    dynamic: HashSet<usize>,
+    /// What constants without a known type are made from.
+    constant_code: HashMap<ConstId, Rc<ConstCode>>,
+    /// Constants whose types are being found now.
+    finding: Vec<ConstId>,
+    /// The same when there are too many of them for the stack, see `find_constant_type`.
+    waiting: Vec<ConstId>,
+    deeper: Option<ConstId>,
+    /// `T` in `forall T` of the function being lowered.
+    forall: Vec<String>,
     /// Types of results of functions with a written signature.
     results: HashMap<FuncId, Ty>,
     /// Bodies with names, the first one is the file itself.
@@ -565,11 +604,12 @@ impl Context {
     /// Collects functions, classes and constants: they can be used above their description too.
     fn collect<'a>(&mut self, files: &[&'a [Expr]], main: Option<usize>) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
+        let args = types::array_of(&self.arrays, Ty::Text, Span { start: 0, end: 0 });
         self.constants.push(Constant {
             name: ARGS.into(),
             span: None,
             func: None,
-            ty: Ty::Dynamic,
+            ty: args,
         });
         let mut items = Vec::new();
         let mut next_id = Program::FIRST_OWN;
@@ -617,6 +657,18 @@ impl Context {
         }
         self.errors.sort_by_key(|error| error.span.start);
         Err(std::mem::take(&mut self.errors))
+    }
+
+    /// Type errors in file order.
+    fn take_type_errors(&mut self) -> Vec<Error> {
+        let mut errors = std::mem::take(&mut self.type_errors);
+        for circle in std::mem::take(&mut self.circles) {
+            self.type_error(circle.span, circle.message);
+        }
+        errors.append(&mut self.type_errors);
+        errors.sort_by_key(|error| (error.span.start, error.span.end));
+        errors.dedup();
+        errors
     }
 
     /// The number of the file this place is in.
@@ -686,7 +738,7 @@ impl Context {
             }
             params.push(ParamInfo {
                 name: param.name.clone(),
-                ty: Ty::Dynamic,
+                ty: Ty::Never,
                 hint: Hint::default(),
                 default: param.default.as_ref().map(|_| take_id()),
                 borrow: param.borrow,
@@ -928,6 +980,9 @@ struct Code {
     raising_block: Option<Span>,
     /// What is known about the result of the language block.
     result: Hint,
+    /// Values without a name that are `nil` in some branches: the place and the error for a type
+    /// without `?`.
+    maybe_nil: HashMap<VarId, (Span, String)>,
     /// Names that occur in lambdas. Variables with these names need a cell.
     in_lambdas: Rc<HashSet<String>>,
     /// New variables of a console input: empty cells for them already exist.
@@ -954,6 +1009,7 @@ impl Code {
             raises: false,
             raising_block: None,
             result: Hint::default(),
+            maybe_nil: HashMap::new(),
             in_lambdas,
             given: HashMap::new(),
         }
@@ -989,7 +1045,8 @@ impl Code {
             borrows: Vec::new(),
             block_params: None,
             outer,
-            result: Ty::Dynamic,
+            // Set by the builder if the type is written.
+            result: Ty::Never,
             vars: self.vars,
             regions: self.regions,
             blocks: blocks.collect(),
@@ -1132,8 +1189,8 @@ impl<'a> Builder<'a> {
             let cell = for_super || self.f.in_lambdas.contains(name);
             let id = self.local_var(name, cell, hint);
             self.f.vars[id].ty = match self.class {
-                Some(class) if name == SELF && !cell && self.in_struct() => Ty::Struct(class),
-                _ => Ty::Dynamic,
+                Some(class) if name == SELF && self.in_struct() => Ty::Struct(class),
+                _ => later(span),
             };
             if cell {
                 cells.push((id, span));
@@ -1226,6 +1283,7 @@ impl<'a> Builder<'a> {
                     Some(around) => self.jump(around.after),
                     None => {
                         let value = self.optional(value.as_deref(), &Hint::default(), expr.span);
+                        self.give_away(value, expr.span);
                         End::Break(value)
                     }
                 };
@@ -1241,6 +1299,7 @@ impl<'a> Builder<'a> {
                     None => {
                         let hint = self.f.result.clone();
                         let value = self.optional(value.as_deref(), &hint, expr.span);
+                        self.give_away(value, expr.span);
                         self.leave(value)
                     }
                 };
@@ -1429,6 +1488,7 @@ impl<'a> Builder<'a> {
         let after = self.block();
         self.end(End::Jump(check));
         self.f.current = check;
+        let endless = matches!(condition.kind, ExprKind::Bool(true));
         let condition = self.condition(condition);
         self.branch(condition, pass, after);
         self.f.current = pass;
@@ -1441,6 +1501,17 @@ impl<'a> Builder<'a> {
         self.f.loops.pop();
         self.end(End::Jump(check));
         self.f.current = after;
+        let leaves = |end: &End| matches!(end, End::Jump(to) | End::JumpOut(to) if *to == after);
+        if endless
+            && !self
+                .f
+                .blocks
+                .iter()
+                .any(|b| b.end.as_ref().is_some_and(leaves))
+        {
+            // Without `break` nothing after the loop runs.
+            self.end(End::Jump(after));
+        }
     }
 
     fn for_loop(&mut self, slots: &[Slot], items: &Expr, body: &Body, span: Span) {
@@ -1612,6 +1683,7 @@ impl<'a> Builder<'a> {
         if let (Place::Def(def), Some(value)) = (&self.place, value) {
             self.expect_result(def, result, value.span);
         }
+        self.give_away(result, span);
         let end = if self.outer.is_empty() {
             self.leave(result)
         } else {
@@ -2831,9 +2903,10 @@ impl<'a> Builder<'a> {
                     } else {
                         self.cell(level, id, span)
                     });
+                    let cell = *cells.last().expect("the cell has just been added");
                     code.vars.push(Var {
                         name: Some(name.clone()),
-                        ty: Ty::Dynamic,
+                        ty: self.f.vars[cell].ty,
                     });
                     LocalKind::Var {
                         id: code.vars.len() - 1,
@@ -2863,7 +2936,11 @@ impl<'a> Builder<'a> {
         let wanted = wanted.filter_map(|(i, (_, hint, _))| Some((i, hint.wanted()?)));
         let wanted = wanted.collect();
         self.params(typed.into_iter());
+        for ty in params.iter().filter_map(|param| param.ty.as_ref()) {
+            self.cx.check_type(self.scope, ty);
+        }
         let value = self.tail(&lambda.body, &result, span);
+        self.give_away(value, span);
         self.end(End::Return(value));
         let code = std::mem::replace(&mut self.f, around);
         self.outer = outer;
@@ -2932,6 +3009,7 @@ impl<'a> Builder<'a> {
             }
         }
         let value = self.tail(&block.body, &result, block.span);
+        self.give_away(value, block.span);
         self.end(End::Return(value));
 
         let outer = self
@@ -2999,7 +3077,7 @@ impl<'a> Builder<'a> {
             let value = match (value, param.default) {
                 _ if param.rest => {
                     let items = rest.take().unwrap_or_default();
-                    self.emit(InstrKind::Array(items), span)
+                    self.rest_array(items, span)
                 }
                 (Some(value), _) => value,
                 (None, Some(default)) => {

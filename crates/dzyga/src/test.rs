@@ -15,7 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dzyga_ir::{Lowered, lower_project_tests, lower_tests};
+use dzyga_ir::{Lowered, lower_file_tests, lower_project_tests};
 use dzyga_syntax::{Error, Span, Tree};
 
 use crate::project::Project;
@@ -56,12 +56,12 @@ impl Outcome {
 }
 
 /// A project has no main file here, and a file on its own computes constants in line order.
-fn lower_for(project: &Project) -> impl Fn(&[Tree]) -> Lowered {
+pub fn lower_for(project: &Project) -> impl Fn(&[Tree]) -> Lowered {
     |trees| {
         if project.is_real() {
             lower_project_tests(trees, &project.sources)
         } else {
-            lower_tests(&trees[0].body)
+            lower_file_tests(&trees[0], &project.sources)
         }
     }
 }

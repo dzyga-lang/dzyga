@@ -18,7 +18,7 @@ use super::{
 };
 use crate::ir::title;
 use crate::names::SELF;
-use crate::types;
+use crate::types::{self, later};
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
     InstrKind, Literal, Ty, VarId, Written,
@@ -270,6 +270,7 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         object,
     };
     for field in &class.fields {
+        cx.check_type(scope, &field.ty);
         let Some(default) = &field.default else {
             continue;
         };
@@ -284,7 +285,7 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         let hint = function.hint(Some(&field.ty));
         let value = function.value_as(default, &hint);
         let result = function.cx.results.get(&function.f.id).copied();
-        let result = result.unwrap_or(Ty::Dynamic);
+        let result = result.unwrap_or_else(|| later(default.span));
         function.expect(result, value, default.span);
         function.end(End::Return(value));
         let name = format!("{}.@{}", function.cx.classes[id].name, field.name);
@@ -367,7 +368,7 @@ impl Context {
                 Some((Mark::Private, _)) => Access::Private,
             },
             hint: Hint::default(),
-            ty: Ty::Dynamic,
+            ty: Ty::Never,
             written: (types::text(&field.ty).into(), field.ty.span),
             bang: bang(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
@@ -381,7 +382,7 @@ impl Context {
                 name: MESSAGE.into(),
                 access: Access::Read,
                 hint: Hint::default(),
-                ty: Ty::Dynamic,
+                ty: Ty::Text,
                 written: ("String".into(), class.name_span),
                 bang: Bang::Useless,
                 default: Some(take_id()),
@@ -444,11 +445,12 @@ impl Context {
         let mut class_methods = std::mem::take(&mut info.class_methods);
         for (known, field) in fields.iter_mut().zip(&class.fields) {
             known.hint = self.hint(scope, Some(&field.ty));
+            known.ty = later(field.ty.span);
             if class.kind == ClassKind::Struct {
                 known.ty = match self.written(scope, &field.ty) {
                     // `nil` takes no place, and there is nothing to read from it. An array in a
                     // struct needs an owner, we cannot do it yet.
-                    Ty::Nil | Ty::Array(_) => Ty::Dynamic,
+                    Ty::Nil | Ty::Array(_) => later(field.ty.span),
                     ty => ty,
                 };
                 if let Some(default) = known.default {

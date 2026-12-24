@@ -405,15 +405,15 @@ pub enum Ty {
     Float,
     Bool,
     Nil,
-    /// Text for `puts` and `panic`.
     Text,
+    Symbol,
+    Range,
     Struct(ClassId),
     /// The number in `Arrays`: `Ty` stays small and is copied.
     Array(ArrayId),
 }
 
-/// Types of elements by the number of the array type. Elements are only what can lie in an array
-/// of a compiled program: numbers, `Bool` and structs.
+/// Types of elements by the number of the array type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arrays(Vec<Ty>);
 
@@ -424,16 +424,16 @@ impl Default for Arrays {
 }
 
 impl Arrays {
-    /// The type of an array with these elements, `Dynamic` if we do not know such arrays yet.
-    pub fn of(&mut self, item: Ty) -> Ty {
-        if !matches!(item, Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_)) {
-            return Ty::Dynamic;
+    /// The type of an array with these elements. `None` if we do not know such arrays yet.
+    pub fn of(&mut self, item: Ty) -> Option<Ty> {
+        if matches!(item, Ty::Never | Ty::Dynamic | Ty::Nil | Ty::Array(_)) {
+            return None;
         }
         let known = self.0.iter().position(|known| *known == item);
-        Ty::Array(known.unwrap_or_else(|| {
+        Some(Ty::Array(known.unwrap_or_else(|| {
             self.0.push(item);
             self.0.len() - 1
-        }))
+        })))
     }
 
     pub fn item(&self, id: ArrayId) -> Ty {

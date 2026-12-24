@@ -6,6 +6,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Enum};
 
 use super::{Builder, Context, Hint, ParamInfo, ScopeId, Signature, split_bang};
+use crate::types::later;
 use crate::{Bang, EnumId, InstrKind, Ty, VarId, Variant};
 
 pub struct EnumInfo {
@@ -29,7 +30,7 @@ impl EnumInfo {
         });
         let data = declared.variants.iter().map(|variant| {
             let params = variant.data.iter().map(|data| ParamInfo {
-                ty: Ty::Dynamic,
+                ty: Ty::Never,
                 name: data.name.clone(),
                 rest: false,
                 hint: Hint::default(),
@@ -72,10 +73,20 @@ impl Context {
             })
             .collect();
         let info = Rc::get_mut(&mut self.enums[id]).expect("nobody has the description yet");
-        for (signature, hints) in info.data.iter_mut().zip(hints) {
-            for (param, hint) in signature.params.iter_mut().zip(hints) {
+        for ((signature, hints), variant) in info.data.iter_mut().zip(hints).zip(&declared.variants)
+        {
+            let params = signature.params.iter_mut().zip(hints);
+            for ((param, hint), data) in params.zip(&variant.data) {
                 param.hint = hint;
+                param.ty = later(data.ty.span);
             }
+        }
+    }
+
+    pub fn check_enum_types(&mut self, id: EnumId, declared: &Enum) {
+        let scope = self.enums[id].scope;
+        for data in declared.variants.iter().flat_map(|variant| &variant.data) {
+            self.check_type(scope, &data.ty);
         }
     }
 }

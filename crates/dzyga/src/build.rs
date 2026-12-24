@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use dzyga_ir::lower_files;
 use dzyga_native::Failure;
-use dzyga_syntax::{Error, Span};
+use dzyga_syntax::Error;
 
 use crate::as_warnings;
 use crate::project::Project;
@@ -74,7 +74,8 @@ pub fn build(request: &Request) -> Result<u8, ()> {
     let lowered = lower_files(&trees, main, &project.sources);
     project.show(as_warnings(lowered.warnings));
     let program = lowered.program.map_err(|errors| project.show(errors))?;
-    match dzyga_native::build(&program, &lowered.type_errors, &project.sources, output) {
+    let (errors, unsupported) = (&lowered.type_errors, &lowered.unsupported);
+    match dzyga_native::build(&program, errors, unsupported, &project.sources, output) {
         Ok(()) => return Ok(0),
         Err(Failure::Program(errors)) => project.show(errors),
         Err(Failure::Build(problem)) => eprintln!("dzyga: {problem}"),
@@ -100,12 +101,8 @@ fn busy(project: &Project, file: &Path, output: &Path) -> Option<String> {
 /// Files that start with `# dynamic`.
 fn dynamic_files(project: &Project) -> Vec<Error> {
     let files = project.code().iter().filter_map(|file| {
-        let line = file.text.lines().next()?.trim_end();
-        (line == "# dynamic").then(|| Error {
-            span: Span {
-                start: file.start,
-                end: file.start + line.len(),
-            },
+        Some(Error {
+            span: file.dynamic?,
             message: "not supported yet: dynamic files".into(),
         })
     });

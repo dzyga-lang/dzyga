@@ -804,3 +804,19 @@ fn many_files() {
     watch.expect_run("lib/a.dzg, lib/b.dzg, lib/c.dzg and 2 more", "a");
     watch.end();
 }
+
+#[test]
+fn type_error_in_a_change() {
+    let watch = Watch::one("type_error", "puts 1");
+    watch.out.expect(&["1"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("a.dzg", "puts 2\nx : Int = 1.5");
+    let lines = watch.errors.until(BROKEN);
+    assert!(
+        lines.iter().any(|line| line.contains("a.dzg:2:11: ")),
+        "{lines:?}"
+    );
+    watch.save("a.dzg", "puts 3\nx : Int = 2");
+    watch.expect_run("a.dzg", "3");
+    watch.end();
+}

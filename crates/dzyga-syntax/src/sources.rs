@@ -14,6 +14,27 @@ pub struct SourceFile {
     pub text: String,
     /// Where the file starts on the ruler.
     pub start: usize,
+    /// The `# dynamic` line, if the file has it: types in such a file are not checked.
+    pub dynamic: Option<Span>,
+}
+
+/// The line that makes a file dynamic.
+const DYNAMIC: &str = "# dynamic";
+
+/// Where `# dynamic` is: only in the first line, or in the second if the first one starts with
+/// `#!`.
+fn dynamic_line(text: &str) -> Option<Span> {
+    let first = text.split('\n').next().unwrap_or_default();
+    let start = if first.starts_with("#!") {
+        first.len() + 1
+    } else {
+        0
+    };
+    let line = text.get(start..)?.split('\n').next()?;
+    (line.trim_end() == DYNAMIC).then_some(Span {
+        start,
+        end: start + DYNAMIC.len(),
+    })
 }
 
 impl Sources {
@@ -27,10 +48,16 @@ impl Sources {
     /// Puts a file after the others.
     pub fn add(&mut self, name: impl Into<String>, text: impl Into<String>) {
         let start = self.next_start();
+        let text = text.into();
+        let dynamic = dynamic_line(&text).map(|line| Span {
+            start: start + line.start,
+            end: start + line.end,
+        });
         self.files.push(SourceFile {
             name: name.into(),
-            text: text.into(),
+            text,
             start,
+            dynamic,
         });
     }
 

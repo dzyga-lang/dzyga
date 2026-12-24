@@ -11,16 +11,23 @@ use super::{
     Builder, Context, Hint, Item, LocalKind, Owner, Place, bodies, is_declaration, lower_in,
     lower_items,
 };
-use crate::{ConstId, End, FuncId, InstrKind, Program};
+use crate::{ConstId, End, FuncId, InstrKind, Program, Ty};
 
 pub struct Console {
     cx: Context,
     program: Program,
     /// Console variables in the order an input gets their cells.
-    vars: Vec<(String, Hint)>,
+    vars: Vec<ConsoleVar>,
     /// Whether there was an input with its own `assert_raises` function: after it this is an
     /// ordinary name.
     own_check: bool,
+}
+
+#[derive(Clone)]
+struct ConsoleVar {
+    name: String,
+    hint: Hint,
+    ty: Ty,
 }
 
 pub struct Opened {
@@ -47,6 +54,7 @@ impl Console {
         };
         let project = Some((sources, None));
         let program = lower_in(&mut cx, &bodies(trees), None, project, true);
+        let program = program.and_then(|program| cx.check_types().map(|()| program));
         let warnings = std::mem::take(&mut cx.warnings);
         let console = program.map(|program| {
             // Test groups have class numbers too.
@@ -69,7 +77,7 @@ impl Console {
 
     /// Names of the variables: the next input is parsed with them.
     pub fn vars(&self) -> Vec<String> {
-        self.vars.iter().map(|(name, _)| name.clone()).collect()
+        self.vars.iter().map(|var| var.name.clone()).collect()
     }
 
     /// Appends an input. If it has errors, everything stays as it was.
@@ -94,15 +102,18 @@ impl Console {
 
         let known = self.vars.len();
         let new = tree.locals[known..].iter();
-        let new = new.map(|name| (name.clone(), Hint::default()));
+        let new = new.map(|name| ConsoleVar {
+            name: name.clone(),
+            hint: Hint::default(),
+            ty: Ty::Never,
+        });
         let mut vars: Vec<_> = self.vars.iter().cloned().chain(new).collect();
         let input = Builder::input(&mut cx, &tree.body, first, &mut vars, known);
         let functions = &mut self.program.functions;
         functions.push(input);
         lower_items(&mut cx, items, functions, &mut Vec::new());
-        let checked = cx.check();
+        let checked = cx.check().and_then(|()| cx.check_types());
         let warnings = std::mem::take(&mut cx.warnings);
-        cx.type_errors.clear();
         if let Err(errors) = checked {
             functions.truncate(first);
             let func = Err(errors);
@@ -152,12 +163,24 @@ impl Context {
             enums: self.enums.clone(),
             constants: self.constants.clone(),
             arrays: self.arrays.clone(),
+            results: self.results.clone(),
+            dynamic: self.dynamic.clone(),
             in_console: true,
             in_main: true,
             input: start,
             old_classes: self.old_classes.clone(),
             files,
             ..Self::default()
+        }
+    }
+
+    fn check_types(&mut self) -> Result<(), Vec<Error>> {
+        self.unsupported.clear();
+        let errors = self.take_type_errors();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
         }
     }
 
@@ -179,12 +202,13 @@ impl Builder<'_> {
         cx: &mut Context,
         body: &[Expr],
         id: FuncId,
-        vars: &mut [(String, Hint)],
+        vars: &mut [ConsoleVar],
         known: usize,
     ) -> crate::Function {
         let mut input = Builder::new(cx, Place::File, Owner::FILE, id, body);
-        for (i, (name, hint)) in vars.iter().enumerate() {
+        for (i, ConsoleVar { name, hint, ty }) in vars.iter().enumerate() {
             let cell = input.var(Some(name.clone()));
+            input.f.vars[cell].ty = *ty;
             if i < known {
                 input.f.see_cell(name, cell, hint.clone());
             } else {
@@ -204,10 +228,12 @@ impl Builder<'_> {
             input.emit(InstrKind::Shown(value), last.span)
         };
         input.end(End::Return(result));
-        for (name, hint) in vars.iter_mut() {
-            if let Some((_, LocalKind::Var { hint: known, .. })) = input.local(name) {
-                *hint = known.clone();
+        for (i, var) in vars.iter_mut().enumerate() {
+            if let Some((_, LocalKind::Var { hint, .. })) = input.local(&var.name) {
+                var.hint = hint.clone();
             }
+            // The cells are the first variables.
+            var.ty = input.f.vars[i].ty;
         }
         let mut function = input.finish("<console>".into(), 0);
         function.cells = vars.len();

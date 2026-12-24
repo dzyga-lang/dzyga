@@ -1,17 +1,27 @@
-//! Types of values and type errors. Only compiled programs need them for now.
+//! Types of values and type errors.
 
 use dzyga_ir::{Program, lower, type_name};
-use dzyga_syntax::parse;
+use dzyga_syntax::{Error, parse};
 
 /// Type errors: the code each one points at and its text.
 fn errors(source: &str) -> Vec<(&str, String)> {
     let lowered = lower(&parse(source).unwrap());
     assert!(lowered.program.is_ok(), "{source}");
-    let errors = lowered.type_errors.into_iter().map(|found| {
-        let span = found.error.span;
-        (&source[span.start..span.end], found.error.message)
-    });
-    errors.collect()
+    let errors = lowered.type_errors.into_iter();
+    errors.map(|found| at(source, found)).collect()
+}
+
+fn at(source: &str, error: Error) -> (&str, String) {
+    (&source[error.span.start..error.span.end], error.message)
+}
+
+/// What only `dzyga build` complains about: the program has no type errors.
+#[track_caller]
+fn unsupported(source: &str) -> Vec<(&str, String)> {
+    let lowered = lower(&parse(source).unwrap());
+    assert_eq!(lowered.type_errors, [], "{source}");
+    let found = lowered.unsupported.into_iter();
+    found.map(|found| at(source, found.error)).collect()
 }
 
 #[track_caller]
@@ -105,10 +115,11 @@ fn types_in_a_signature_that_are_not_supported() {
         ("String", "not supported yet: type `String`".to_string()),
         ("Int?", "not supported yet: type `Int?`".to_string()),
     ];
-    assert_eq!(errors(source), expected);
+    assert_eq!(unsupported(source), expected);
     let source = "x : Hash(String, Array(Int)) = {}";
     let message = "not supported yet: type `Hash(String, Array(Int))`";
-    check_error(source, "Hash(String, Array(Int))", message);
+    let expected = [("Hash(String, Array(Int))", message.to_string())];
+    assert_eq!(unsupported(source), expected);
 }
 
 #[test]
@@ -188,22 +199,23 @@ fn several_errors() {
     assert_eq!(places, ["1 + true", "1.5"]);
 }
 
-/// The type error knows its function: it does not matter if nobody calls the function.
+/// The build needs to know if the program can reach the place.
 #[test]
-fn error_knows_its_function() {
-    let source = "def bad : Int\n  true\nend\nx = 1 + true";
+fn unsupported_place_knows_its_function() {
+    let source = "def bad(x : Int?)\nend\ny : Int? = 5";
     let lowered = lower(&parse(source).unwrap());
     let program = lowered.program.unwrap();
-    let names = lowered.type_errors.iter();
+    let names = lowered.unsupported.iter();
     let names = names.map(|found| &*program.functions[found.func].name);
     assert_eq!(names.collect::<Vec<_>>(), ["<main>", "bad"]);
 }
 
-/// Every example still becomes IR, and types do not get in the way of what `run` can do.
+/// Every example becomes IR without type errors.
 #[test]
 fn examples_become_ir() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
     let mut count = 0;
+    let mut wrong = Vec::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|ending| ending != "dzg") || path.ends_with("decorators.dzg")
@@ -213,9 +225,12 @@ fn examples_become_ir() {
         let source = std::fs::read_to_string(&path).unwrap();
         let lowered = lower(&parse(&source).unwrap());
         assert!(lowered.program.is_ok(), "{path:?}");
+        let found = lowered.type_errors.into_iter();
+        wrong.extend(found.map(|error| format!("{path:?}: {:?}", at(&source, error))));
         count += 1;
     }
     assert!(count > 15, "{count}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -433,7 +448,7 @@ fn type_of_an_array_by_its_elements() {
     );
     let source = "struct Point\n  x : Int = 0\nend\na = [1]\nb = [1.5, 2.5]\nc = [a[0] == 1]\n\
                   d = [Point.new]\ne : Array(Float) = []\nf = d[0]\ng = a.size\nh = a.empty?\n\
-                  i = [\"a\"]\nj = [[1]]";
+                  i = [\"a\"]\nj = [[1]]\nk = [:a]";
     let expected = [
         "a: Array(Int)",
         "b: Array(Float)",
@@ -443,8 +458,9 @@ fn type_of_an_array_by_its_elements() {
         "f: Point",
         "g: Int",
         "h: Bool",
-        "i: Dynamic",
+        "i: Array(String)",
         "j: Dynamic",
+        "k: Array(Symbol)",
     ];
     assert_eq!(variables(source), expected);
     check_ok(source);
@@ -590,11 +606,194 @@ fn arrays_in_a_signature() {
             "not supported yet: type `Array(Float)`".to_string(),
         ),
     ];
-    assert_eq!(errors(source), expected);
+    assert_eq!(unsupported(source), expected);
     let source = "def f(items : borrow Array(String))\nend\nf([])";
-    check_error(
-        source,
-        "Array(String)",
-        "not supported yet: type `Array(String)`",
+    let message = "not supported yet: type `Array(String)`";
+    let expected = [("Array(String)", message.to_string())];
+    assert_eq!(unsupported(source), expected);
+}
+
+// Names of types
+
+#[test]
+fn names_of_types() {
+    let none = |name: &str| format!("there is no type `{name}`");
+    for (source, place, message) in [
+        (
+            "def f(x : Strng)\nend",
+            "Strng",
+            "there is no type `Strng`, maybe you meant `String`".to_string(),
+        ),
+        (
+            "struct Point\n  x : Int\nend\ndef f(x : Pont)\nend",
+            "Pont",
+            "there is no type `Pont`, maybe you meant `Point`".to_string(),
+        ),
+        ("items : Array(Nope) = []", "Nope", none("Nope")),
+        ("def f : Nope?\nend", "Nope", none("Nope")),
+        ("def f(&block : Nope -> Int)\nend", "Nope", none("Nope")),
+        ("def f(*parts : Nope)\nend", "Nope", none("Nope")),
+        ("struct A\n  x : (Int, Nope)\nend", "Nope", none("Nope")),
+        ("class A\n  x : Nope\nend", "Nope", none("Nope")),
+        ("error A\n  x : Nope\nend", "Nope", none("Nope")),
+        ("enum A\n  b(x : Nope)\nend", "Nope", none("Nope")),
+        ("LIMIT : Nope = 5", "Nope", none("Nope")),
+        ("module M\n  LIMIT : Nope = 5\nend", "Nope", none("Nope")),
+        ("f = ->(x : Nope) { 1 }", "Nope", none("Nope")),
+        (
+            "def f(items : Array)\nend",
+            "Array",
+            "`Array` needs the type of its elements, for example `Array(Int)`".into(),
+        ),
+        (
+            "x : Hash(Int) = {}",
+            "Hash(Int)",
+            "`Hash` needs the types of its keys and values, for example `Hash(String, Int)`".into(),
+        ),
+        (
+            "def f(items : Set)\nend",
+            "Set",
+            "`Set` needs the type of its elements, for example `Set(Int)`".into(),
+        ),
+        (
+            "def f(x : UInt8)\nend",
+            "UInt8",
+            "not supported yet: type `UInt8`".into(),
+        ),
+        (
+            "module Shop\nend\ndef f(x : Shop)\nend",
+            "Shop",
+            "`Shop` is a module, not a type".into(),
+        ),
+        (
+            "LIMIT = 5\ndef f(x : LIMIT)\nend",
+            "LIMIT",
+            "`LIMIT` is a constant, not a type".into(),
+        ),
+    ] {
+        check_error(source, place, &message);
+    }
+    check_ok("def f(x : T, y : Array(T)) : T forall T\n  z : T = x\n  z\nend\nf(1, [1])");
+}
+
+#[test]
+fn names_with_a_question_mark() {
+    let message = "`ok?` must return `Bool` because of `?` in its name, but here is `Int`";
+    check_error("def ok? : Int\n  5\nend", "ok?", message);
+    let message = "`ok?` must return `Bool` because of `?` in its name, write `: Bool` after it";
+    check_error("def ok?\nend", "ok?", message);
+    check_error("class A\n  def ok?\n  end\nend", "ok?", message);
+    check_ok("def adult?(age : Int) : Bool\n  age >= 18\nend\nputs adult?(20)");
+}
+
+// Strings, symbols and ranges
+
+#[track_caller]
+fn check_words(source: &str, place: &str, words: &[&str]) {
+    let found = errors(source);
+    let [(at, message)] = &found[..] else {
+        panic!("{source}: {found:?}");
+    };
+    assert_eq!(*at, place, "{source}: {message}");
+    for word in words {
+        assert!(message.contains(word), "{source}: {message}");
+    }
+}
+
+#[test]
+fn types_of_strings() {
+    check_ok(
+        "x : String = \"a\" * 2\ny : Int = \"a\".size\nputs 1, x\nz = x == \"b\" && x < \"c\"",
     );
+    for (source, place, words) in [
+        (
+            "x = \"a\" * 2.5",
+            "\"a\" * 2.5",
+            &["`*`", "`String`", "`Float`"][..],
+        ),
+        ("x = \"a\" + \"b\"", "\"a\" + \"b\"", &["#{a}#{b}"]),
+        (
+            "x = \"a\" == 5",
+            "\"a\" == 5",
+            &["`==`", "`String`", "`Int`"],
+        ),
+        ("x = \"a\" < 5", "\"a\" < 5", &["`<`", "`String`", "`Int`"]),
+        ("x = 2 * \"a\"", "2 * \"a\"", &["`*`", "`String`", "`Int`"]),
+        ("x = \"a\".round", "\"a\".round", &["`round`", "`String`"]),
+        ("x = \"a\".size(1)", "\"a\".size(1)", &["`size`"]),
+        (
+            "x = \"a1\".include?(1)",
+            "1",
+            &["`include?`", "`String`", "`Int`"],
+        ),
+        (
+            "x = \"a-b\".gsub(from: \"-\", to: \"+\")",
+            "\"a-b\".gsub(from: \"-\", to: \"+\")",
+            &["`gsub`"],
+        ),
+        (
+            "x = :ok\nx = \"ok\"",
+            "x = \"ok\"",
+            &["`Symbol`", "`String`"],
+        ),
+        ("x = dbg(5)\ny : String = x", "x", &["`String`", "`Int`"]),
+        ("exit \"1\"", "\"1\"", &["`Int`", "`String`"]),
+        ("x : Int = ARGS", "ARGS", &["`Int`", "`Array(String)`"]),
+    ] {
+        check_words(source, place, words);
+    }
+}
+
+#[test]
+fn types_of_ranges() {
+    check_ok("x : Range = 1..3\nfor n in x\n  y : Int = n\nend\nz = 1..\nw = ..5");
+    for (source, place, words) in [
+        ("x = 1..2.5", "2.5", &["`Int`", "`Float`"][..]),
+        (
+            "for n in 1..3\n  x : String = n\nend",
+            "n",
+            &["`String`", "`Int`"],
+        ),
+        ("x = (1..3)[0]", "(1..3)[0]", &["`[]`", "`Range`"]),
+        ("x = (1..3) + 1", "(1..3) + 1", &["`+`", "`Range`"]),
+    ] {
+        check_words(source, place, words);
+    }
+    let places: Vec<_> = errors("x = \"a\"..\"z\"")
+        .into_iter()
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(places, ["\"a\"", "\"z\""]);
+}
+
+// Constants
+
+#[test]
+fn constant_below() {
+    let words = &["`Int`", "`String`"];
+    let source = "f = ->() { LIMIT + \"a\" }\nLIMIT = 5";
+    check_words(source, "LIMIT + \"a\"", words);
+    let source = "def f\n  x : String = LIMIT\nend\nLIMIT = HALF * 2\nHALF = 5";
+    check_words(source, "LIMIT", words);
+    let source = "module A\n  ONE = TWO\n  TWO = ONE\nend";
+    check_words(source, "TWO = ONE", &["`A::TWO`", "`TWO : Int = ...`"]);
+    check_words("MAX = MAX", "MAX = MAX", &["`MAX`", "write it"]);
+}
+
+/// A value that can be `nil` waits for its own check: `run` runs it, the build cannot do it yet.
+#[test]
+fn values_that_can_be_nil() {
+    let source = "ready = true\nx = if ready then 1 end\nputs x if x";
+    assert!(!unsupported(source).is_empty());
+    let source = "x = nil\nx = 5\nputs x";
+    assert!(!unsupported(source).is_empty());
+    check_ok("line : String? = gets\nwhile line\n  line = gets\nend");
+}
+
+#[test]
+fn endless_loop_gives_no_value() {
+    check_ok("def f(n : Int) : Int\n  while true\n    return n if n > 0\n  end\nend\nf(1)");
+    let source = "def f(n : Int) : Int\n  while true\n    break if n > 0\n  end\nend\nf(1)";
+    let message = "expected `Int`, but this is `nil`";
+    check_error(source, "while true\n    break if n > 0\n  end", message);
 }

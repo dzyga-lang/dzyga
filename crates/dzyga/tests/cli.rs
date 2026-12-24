@@ -489,7 +489,8 @@ fn exit_and_panic() {
         ("panic_then_exit", "1 / 0", "exit 0"),
         ("exit_wrong_code", "exit false", "2"),
     ] {
-        let source = format!("puts \"a\"\nbegin\n  {first}\nfinally\n  {last}\nend");
+        // `exit false` is a type error in an ordinary file.
+        let source = format!("# dynamic\nputs \"a\"\nbegin\n  {first}\nfinally\n  {last}\nend");
         let (code, stdout, stderr) = run_source(name, &source);
         assert_eq!((code, stdout.as_str()), (Some(1), "a\n"), "{name}");
         assert!(stderr.contains("panic: "), "{stderr}");

@@ -9,6 +9,7 @@ use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
 use super::classes::{BUILTIN_TYPES, count_functions};
 use super::enums::EnumInfo;
+use super::typing::ConstCode;
 use super::{BUILTINS, Context, Item, Signature};
 use crate::{ClassId, ConstId, Constant, EnumId, FuncId, Program, Ty};
 
@@ -170,9 +171,15 @@ impl Context {
                         span: Some(statement.span),
                         // In the file being run the value appears when the run gets to the place.
                         func: (!self.in_main).then_some(*next_id),
-                        // The commands will tell. The other files are not compiled yet.
-                        ty: if self.in_main { Ty::Never } else { Ty::Dynamic },
+                        // The first read or the assignment itself will tell.
+                        ty: Ty::Never,
                     });
+                    let code = ConstCode {
+                        scope,
+                        ty: ty.clone(),
+                        value: (**value).clone(),
+                    };
+                    self.constant_code.insert(id, Rc::new(code));
                     self.declare(scope, name, Named::Const(id), statement.span);
                     // A constant of the file being run is computed right in its place.
                     if scope != Scope::FILE || !self.in_main {
@@ -445,6 +452,18 @@ impl Context {
             Ok(found @ (Named::Class(_) | Named::Enum(_))) => Some(found),
             _ => None,
         }
+    }
+
+    /// Names of types that code in this body sees without `::`.
+    pub fn type_names(&self, scope: ScopeId) -> Vec<String> {
+        let next = |scope: &ScopeId| self.scopes[*scope].outer;
+        let around = std::iter::successors(Some(scope), next);
+        let names = around.flat_map(|scope| &self.scopes[scope].names);
+        let types =
+            names.filter(|(_, (named, _))| matches!(named, Named::Class(_) | Named::Enum(_)));
+        let mut names: Vec<String> = types.map(|(name, _)| name.clone()).collect();
+        names.sort_unstable();
+        names
     }
 
     /// The parent written for a class. Looked up around the class, not in the class itself.

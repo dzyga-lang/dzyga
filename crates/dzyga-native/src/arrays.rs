@@ -265,6 +265,8 @@ impl<'a> Arrays<'a> {
         for item in items {
             let error = match self.ty(*item) {
                 Ty::Text => unsupported(self.span(*item, instr), "a string in an array"),
+                Ty::Symbol => unsupported(self.span(*item, instr), "a symbol in an array"),
+                Ty::Range => unsupported(self.span(*item, instr), "a range in an array"),
                 Ty::Nil => unsupported(self.span(*item, instr), "`nil` in an array"),
                 Ty::Array(_) => match self.borrowed(&self.roots(*item).owners, false) {
                     Some(name) => Error {

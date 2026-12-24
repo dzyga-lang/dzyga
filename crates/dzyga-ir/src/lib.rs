@@ -11,7 +11,8 @@ mod types;
 
 pub use ir::*;
 pub use lower::{
-    Added, Console, Lowered, Opened, lower, lower_files, lower_project_tests, lower_tests,
+    Added, Console, Lowered, Opened, lower, lower_file_tests, lower_files, lower_project_tests,
+    lower_tests,
 };
 pub use structs::{Misfit, Use, arrange, is_exact};
-pub use types::{TypeError, own_operator, type_name};
+pub use types::{Unsupported, own_operator, type_name};

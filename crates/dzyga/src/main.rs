@@ -1,4 +1,5 @@
 mod build;
+mod check;
 mod console;
 mod project;
 mod test;
@@ -21,6 +22,7 @@ Dzyga, a programming language
 Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga build [-o PATH] FILE.dzg
        dzyga test [FILE.dzg]
+       dzyga check [FILE.dzg]
        dzyga console
        dzyga [OPTION]
 
@@ -30,6 +32,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
                    For now only numbers, structs, functions, conditions and loops
       -o PATH      where to put it, by default the name of the program in the current folder
   test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file
+  check [FILE.dzg] find errors without running the code, then list all calls with `!`
   console          type code line by line and see the answer at once. Project names are visible,
                    to leave: exit, Ctrl+D or Ctrl+C
 
@@ -70,22 +73,28 @@ fn main() -> ExitCode {
                 Err(problem) => wrong_usage(&problem),
             };
         }
-        ["test"] => {
+        [command @ ("test" | "check")] => {
+            let all = if command == "test" {
+                test::test_all
+            } else {
+                check::check_all
+            };
             return match project::current_root() {
-                Some(root) => in_thread(|| test::test_all(&root)),
+                Some(root) => in_thread(|| all(&root)),
                 None => wrong_usage("no file given, and there is no `Spinfile` here or above"),
             };
         }
-        ["test", option] if option.starts_with('-') => {
+        ["test" | "check", option] if option.starts_with('-') => {
             return wrong_usage(&format!("unknown option `{option}`"));
         }
         ["test", _] => return in_thread(|| test::test(Path::new(&args[1]))),
-        ["test", ref rest @ ..] => {
+        ["check", _] => return in_thread(|| check::check(Path::new(&args[1]))),
+        [command @ ("test" | "check"), ref rest @ ..] => {
             // The option comes first: `dzyga test --native a.dzg`.
             let option = rest.iter().find(|word| word.starts_with('-'));
             let problem = match option {
                 Some(option) => format!("unknown option `{option}`"),
-                None => format!("`dzyga test` takes one file, `{}` is extra", rest[1]),
+                None => format!("`dzyga {command}` takes one file, `{}` is extra", rest[1]),
             };
             return wrong_usage(&problem);
         }
@@ -176,11 +185,13 @@ fn compile(
         }
     };
     let trees = project.parse().map_err(print)?;
-    let lowered = lower(&trees);
-    if show != Show::IfBroken || lowered.program.is_err() {
-        print(as_warnings(lowered.warnings));
+    let mut lowered = lower(&trees);
+    let warnings = as_warnings(std::mem::take(&mut lowered.warnings));
+    let checked = lowered.checked();
+    if show != Show::IfBroken || checked.is_err() {
+        print(warnings);
     }
-    lowered.program.map_err(print)
+    checked.map_err(print)
 }
 
 /// Warnings the way they are shown.
