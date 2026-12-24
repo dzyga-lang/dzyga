@@ -2,13 +2,16 @@ use dzyga_interp::{Stop, run};
 use dzyga_ir::lower;
 use dzyga_syntax::parse;
 
-/// Вывод программы и, если она остановилась, код под отметкой и текст `panic`.
+/// Вывод программы и, если она остановилась, код под отметкой и текст `panic` или
+/// ошибки, которую никто не поймал.
 pub fn execute(source: &str) -> (String, Option<(&str, String)>) {
     let program = lower(&parse(source).unwrap()).program.unwrap();
     let mut out = Vec::new();
     let panic = match run(&program, &mut out) {
         Ok(()) => None,
-        Err(Stop::Panic(e)) => Some((&source[e.span.start..e.span.end], e.message)),
+        Err(Stop::Panic(e) | Stop::Raised(e)) => {
+            Some((&source[e.span.start..e.span.end], e.message))
+        }
         Err(Stop::Output(error)) => unreachable!("{error}"),
     };
     (String::from_utf8(out).unwrap(), panic)

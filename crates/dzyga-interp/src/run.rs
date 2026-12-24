@@ -2,7 +2,8 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Bang, BlockId, BlockSource, ClassId, ClassKind, End, FuncId, InstrKind, Program, VarId, Written,
+    Bang, BlockId, BlockSource, ClassId, ClassKind, End, FuncId, InstrKind, Program, RegionKind,
+    VarId, Written,
 };
 use dzyga_syntax::Error;
 
@@ -22,6 +23,8 @@ const MAX_CALLS: usize = 10_000;
 #[derive(Debug)]
 pub enum Stop {
     Panic(Error),
+    /// Ошибка программы, которую никто не поймал. Место это её первый `raise`.
+    Raised(Error),
     /// Не получилось записать вывод.
     Output(io::Error),
 }
@@ -142,6 +145,40 @@ impl Frame {
         Ok(Self::new(program, lambda.func, vars, target))
     }
 
+    /// Что получит вызвавшая функция.
+    fn result(&self, value: VarId) -> Value {
+        if self.discard {
+            Value::Nil
+        } else {
+            self.vars[value].clone()
+        }
+    }
+
+    /// Ищет от внутренней области к внешней ту, которая перехватит этот выход, и переходит в неё.
+    fn catch(&mut self, program: &Program, exit: &Exit) -> bool {
+        // У служебного вызова своего кода нет, а значит, и областей.
+        if self.steps.is_some() {
+            return false;
+        }
+        let function = &program.functions[self.func];
+        let mut next = function.blocks[self.block].region;
+        while let Some(id) = next {
+            let region = &function.regions[id];
+            match (region.kind, exit) {
+                (RegionKind::Rescue { error }, Exit::Raise(value)) => {
+                    self.vars[error] = value.clone();
+                    self.walks.truncate(region.walks);
+                    self.block = region.handler;
+                    self.next = 0;
+                    return true;
+                }
+                (RegionKind::Rescue { .. }, Exit::Result { .. } | Exit::Panic(_)) => {}
+            }
+            next = region.outer;
+        }
+        false
+    }
+
     fn all(&self, ids: &[VarId]) -> Vec<Value> {
         ids.iter().map(|id| self.vars[*id].clone()).collect()
     }
@@ -177,52 +214,53 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                     let caller = frames.last_mut().expect("служебный вызов не первый");
                     caller.vars[target] = value;
                 }
-                Err(reason) => return Err(panic(program, &frames, reason)),
+                Err(reason) => {
+                    let exit = panic(program, &frames, reason);
+                    leave(program, &mut frames, exit)?;
+                }
             }
             continue;
         }
         let block = &program.functions[frame.func].blocks[frame.block];
         let Some(instr) = block.instrs.get(frame.next) else {
-            // Сколько вызовов останется, куда записать результат и сам результат.
-            let (left, target, value) = match &block.end {
+            match &block.end {
                 End::Jump(to) => {
                     frame.block = *to;
                     frame.next = 0;
-                    continue;
                 }
                 End::Branch { condition, yes, no } => {
                     let truth = frame.vars[*condition].truth();
                     frame.block = if truth { *yes } else { *no };
                     frame.next = 0;
-                    continue;
                 }
-                End::Return(value) => (top, frame.target, frame.vars[*value].clone()),
+                End::Return(value) => {
+                    let (target, value) = (frame.target, frame.result(*value));
+                    frames.pop();
+                    let Some(caller) = frames.last_mut() else {
+                        return Ok(());
+                    };
+                    caller.vars[target] = value;
+                }
                 End::Break(value) => {
                     let value = frame.vars[*value].clone();
                     let home = frame.home.expect("`break` бывает только в блоке");
                     // Сразу над местом, где написан блок, стоит вызов, которому его передали.
-                    (home + 1, frames[home + 1].target, value)
+                    let last = home + 1;
+                    leave(program, &mut frames, Exit::Result { last, value })?;
                 }
                 End::ReturnOuter(value) => {
                     let value = frame.vars[*value].clone();
-                    let mut function = top;
-                    while let Some(home) = frames[function].home {
-                        function = home;
+                    let mut last = top;
+                    while let Some(home) = frames[last].home {
+                        last = home;
                     }
-                    (function, frames[function].target, value)
+                    leave(program, &mut frames, Exit::Result { last, value })?;
                 }
-            };
-            // Для `break` это вызов, которому передали блок, у него `discard` не бывает.
-            let value = if frames[left].discard {
-                Value::Nil
-            } else {
-                value
-            };
-            frames.truncate(left);
-            let Some(caller) = frames.last_mut() else {
-                return Ok(());
-            };
-            caller.vars[target] = value;
+                End::Raise(error) => {
+                    let exit = Exit::Raise(frame.vars[*error].clone());
+                    leave(program, &mut frames, exit)?;
+                }
+            }
             continue;
         };
         frame.next += 1;
@@ -322,6 +360,9 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             InstrKind::IsClass { value, class } => {
                 branches::is_class(program, &vars[*value], *class)
             }
+            InstrKind::IsError { value, class } => {
+                Ok(Value::Bool(vars[*value].as_object().class == *class))
+            }
             InstrKind::Data { value, index } => match &vars[*value] {
                 Value::Variant(variant) => variant.data[*index].copy(),
                 _ => unreachable!("это вариант: ветка уже проверила"),
@@ -391,6 +432,16 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 writeln!(out, "{}", text.map_or("", |id| vars[id].as_str()))?;
                 Ok(Value::Nil)
             }
+            InstrKind::Raised(value) => match vars[*value].inner() {
+                Value::Error(error) if error.place.is_none() => {
+                    Ok(Raised::value(error.object.clone(), Some(instr.span)))
+                }
+                Value::Error(error) => Ok(Value::Error(error.clone())),
+                other => {
+                    let ty = other.type_name();
+                    Err(format!("после `raise` нужна ошибка, а это `{ty}`"))
+                }
+            },
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
             InstrKind::Place(_) => unreachable!("внутри `Place` обычное чтение"),
             InstrKind::Same(left, right) => {
@@ -465,9 +516,55 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
         };
         match value {
             Ok(value) => frames[top].vars[instr.target] = value,
-            Err(reason) => return Err(panic(program, &frames, reason)),
+            Err(reason) => {
+                let exit = panic(program, &frames, reason);
+                leave(program, &mut frames, exit)?;
+            }
         }
     }
+}
+
+/// Выход, который прерывает вызовы.
+enum Exit {
+    /// `break` и `return` из блока языка: `value` становится результатом вызова с номером
+    /// `last`, он прерывается последним.
+    Result {
+        last: usize,
+        value: Value,
+    },
+    /// Ошибка программы.
+    Raise(Value),
+    Panic(Error),
+}
+
+/// Снимает вызовы по одному, пока выход не дойдёт до места или его не перехватит область.
+/// После этого программа идёт дальше с верхнего вызова. `Err` это конец программы.
+fn leave(program: &Program, frames: &mut Vec<Frame>, exit: Exit) -> Result<(), Stop> {
+    while let Some(frame) = frames.last_mut() {
+        if frame.catch(program, &exit) {
+            return Ok(());
+        }
+        let (target, discard) = (frame.target, frame.discard);
+        // Вместе с вызовом заканчиваются его обходы и поиск ключа.
+        frames.pop();
+        if let Exit::Result { last, value } = &exit
+            && *last == frames.len()
+        {
+            let caller = frames.last_mut();
+            let caller = caller.expect("блок написан внутри вызова, который кто-то вызвал");
+            caller.vars[target] = if discard { Value::Nil } else { value.clone() };
+            return Ok(());
+        }
+    }
+    Err(match exit {
+        Exit::Panic(error) => Stop::Panic(error),
+        Exit::Raise(Value::Error(error)) => Stop::Raised(Error {
+            span: error.place.expect("место записал `raise`"),
+            message: error.title(program),
+        }),
+        Exit::Raise(_) => unreachable!("бросают только ошибку: `Raised` уже проверил"),
+        Exit::Result { .. } => unreachable!("вызов, который прерывают, есть в стеке"),
+    })
 }
 
 /// Само чтение и нужно ли от него место, а не значение.
@@ -831,9 +928,11 @@ fn home(frames: &[Frame], from: usize, level: usize) -> usize {
     })
 }
 
+/// Начинает вызов. Если он не помещается, это `panic`.
 fn push(program: &Program, frames: &mut Vec<Frame>, called: Frame) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
-        return Err(panic(program, frames, "слишком глубокая рекурсия".into()));
+        let exit = panic(program, frames, "слишком глубокая рекурсия".into());
+        return leave(program, frames, exit);
     }
     frames.push(called);
     Ok(())
@@ -841,7 +940,7 @@ fn push(program: &Program, frames: &mut Vec<Frame>, called: Frame) -> Result<(),
 
 /// Место это инструкция, которая сейчас выполняется. У готовых функций места в файле нет,
 /// поэтому для них берём место вызова. У служебных вызовов тоже.
-fn panic(program: &Program, frames: &[Frame], reason: String) -> Stop {
+fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
     let mut frames = frames.iter().rev();
     let frame = frames
         .find(|frame| frame.steps.is_none() && !Program::is_builtin(frame.func))
@@ -849,5 +948,5 @@ fn panic(program: &Program, frames: &[Frame], reason: String) -> Stop {
     let block = &program.functions[frame.func].blocks[frame.block];
     let span = block.instrs[frame.next - 1].span;
     let message = format!("panic: {reason}");
-    Stop::Panic(Error { span, message })
+    Exit::Panic(Error { span, message })
 }

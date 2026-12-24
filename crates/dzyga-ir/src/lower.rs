@@ -4,6 +4,7 @@ mod branches;
 mod classes;
 mod enums;
 mod nil;
+mod rescue;
 mod scopes;
 mod unpack;
 
@@ -11,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, Begin, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, Param, Slot,
+    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Lambda, Param, Slot,
     StrPiece, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Span};
@@ -20,8 +21,8 @@ use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::{
     Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, EnumId, FieldId, FuncId,
-    Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Ty, UnaryOp, Var, VarId,
-    Wanted, Written,
+    Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId, Ty,
+    UnaryOp, Var, VarId, Wanted, Written,
 };
 use classes::{ClassInfo, ClassRule, lower_class};
 use enums::EnumInfo;
@@ -216,8 +217,6 @@ struct Context {
     blocks: Vec<Option<Function>>,
     /// Номер первого из них: они идут после всех функций.
     first_block: FuncId,
-    /// Сколько `block.call` уже встретили. По нему видно, нужен ли `try`.
-    block_calls: usize,
 }
 
 /// Подсказки о типах здесь появляются, когда известны все имена, см. `fill_hints`.
@@ -579,12 +578,34 @@ struct Builder<'a> {
     outer: Vec<Code>,
 }
 
+/// Блок IR, который ещё собираем.
+struct Draft {
+    region: Option<RegionId>,
+    instrs: Vec<Instr>,
+    end: Option<End>,
+}
+
+impl Draft {
+    fn new(region: Option<RegionId>) -> Self {
+        Self {
+            region,
+            instrs: Vec::new(),
+            end: None,
+        }
+    }
+}
+
 /// Одна функция IR.
 struct Code {
     id: FuncId,
     vars: Vec<Var>,
-    blocks: Vec<(Vec<Instr>, Option<End>)>,
+    blocks: Vec<Draft>,
     current: BlockId,
+    regions: Vec<Region>,
+    /// Область, в которую попадают новые блоки.
+    region: Option<RegionId>,
+    /// Сколько обходов коллекций открыто в этом месте.
+    walks: usize,
     locals: Vec<Local>,
     loops: Vec<Loop>,
     /// Цепочки с `?.` вокруг этого места, последняя самая близкая.
@@ -604,8 +625,11 @@ impl Code {
         Self {
             id,
             vars: Vec::new(),
-            blocks: vec![(Vec::new(), None)],
+            blocks: vec![Draft::new(None)],
             current: 0,
+            regions: Vec::new(),
+            region: None,
+            walks: 0,
             locals: Vec::new(),
             loops: Vec::new(),
             chains: Vec::new(),
@@ -623,9 +647,10 @@ impl Code {
         params: usize,
         outer: Option<FuncId>,
     ) -> Function {
-        let blocks = self.blocks.into_iter().map(|(instrs, end)| Block {
-            instrs,
-            end: end.expect("у каждого блока есть переход"),
+        let blocks = self.blocks.into_iter().map(|block| Block {
+            region: block.region,
+            instrs: block.instrs,
+            end: block.end.expect("у каждого блока есть переход"),
         });
         Function {
             name,
@@ -636,6 +661,7 @@ impl Code {
             block_params: None,
             outer,
             vars: self.vars,
+            regions: self.regions,
             blocks: blocks.collect(),
         }
     }
@@ -694,13 +720,13 @@ impl<'a> Builder<'a> {
     // Блоки и инструкции
 
     fn block(&mut self) -> BlockId {
-        self.f.blocks.push((Vec::new(), None));
+        self.f.blocks.push(Draft::new(self.f.region));
         self.f.blocks.len() - 1
     }
 
-    /// Заканчивает текущий блок. После `return`, `break` и `next` он уже закончен.
+    /// Заканчивает текущий блок. После `return`, `break`, `next` и `raise` он уже закончен.
     fn end(&mut self, end: End) {
-        self.f.blocks[self.f.current].1.get_or_insert(end);
+        self.f.blocks[self.f.current].end.get_or_insert(end);
     }
 
     fn branch(&mut self, condition: VarId, yes: BlockId, no: BlockId) {
@@ -719,11 +745,11 @@ impl<'a> Builder<'a> {
         target
     }
 
-    /// Код после `return`, `break` и `next` проверяем, но в IR он не попадает.
+    /// Код после `return`, `break`, `next` и `raise` проверяем, но в IR он не попадает.
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
-        let (instrs, end) = &mut self.f.blocks[self.f.current];
-        if end.is_none() {
-            instrs.push(Instr { target, kind, span });
+        let block = &mut self.f.blocks[self.f.current];
+        if block.end.is_none() {
+            block.instrs.push(Instr { target, kind, span });
         }
     }
 
@@ -862,10 +888,11 @@ impl<'a> Builder<'a> {
                 self.end(end);
             }
             ExprKind::Raise(value) => {
-                self.value(value);
-                self.unsupported(expr.span, "`raise`");
+                let value = self.value(value);
+                let error = self.emit(InstrKind::Raised(value), expr.span);
+                self.end(End::Raise(error));
             }
-            ExprKind::Begin(begin) => self.begin(begin, expr.span),
+            ExprKind::Begin(begin) => self.begin(begin, None, &Hint::default(), expr.span),
             // Функции и типы уже собраны, на их месте вычисляем только константы.
             ExprKind::Def(_) | ExprKind::Enum(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
@@ -929,29 +956,6 @@ impl<'a> Builder<'a> {
             self.statement(statement);
         }
         self.value_as(last, hint)
-    }
-
-    /// Пока только ищет ошибки во всех частях: выполнять `begin` ещё не умеем.
-    fn begin(&mut self, begin: &Begin, span: Span) {
-        self.body(&begin.body);
-        for part in &begin.rescues {
-            self.scoped(|b| {
-                if let Some((name, span)) = &part.name {
-                    b.declare(name, Hint::default(), InstrKind::Nil, *span);
-                }
-                b.body(&part.body);
-            });
-        }
-        if let Some(body) = &begin.finally {
-            self.body(body);
-        }
-        if let Some(part) = begin.rescues.first() {
-            self.unsupported(part.span, "`rescue`");
-        } else if begin.finally.is_some() {
-            self.unsupported(span, "`finally`");
-        } else {
-            self.unsupported(span, "`begin`");
-        }
     }
 
     /// `result` это переменная для значения `if`, если оно нужно.
@@ -1028,6 +1032,7 @@ impl<'a> Builder<'a> {
                 let pair = pair.map(Rc::from);
                 let walk = InstrKind::Walk { items: array, pair };
                 let size = self.emit(walk, items.span);
+                self.f.walks += 1;
                 let first = self.emit(InstrKind::Int(0), items.span);
                 (Some(array), first, Some(size), true)
             }
@@ -1120,6 +1125,7 @@ impl<'a> Builder<'a> {
         self.end(End::Jump(check));
         self.f.current = after;
         if array.is_some() {
+            self.f.walks -= 1;
             self.emit(InstrKind::EndWalk, items.span);
         }
     }
@@ -1469,6 +1475,11 @@ impl<'a> Builder<'a> {
                 self.case(value.as_deref(), branches, Some(result), hint, span);
                 return result;
             }
+            ExprKind::Begin(begin) => {
+                let result = self.var(None);
+                self.begin(begin, Some(result), hint, span);
+                return result;
+            }
             ExprKind::Assign {
                 target,
                 ty,
@@ -1482,7 +1493,6 @@ impl<'a> Builder<'a> {
             | ExprKind::Break(_)
             | ExprKind::Next(_)
             | ExprKind::Raise(_)
-            | ExprKind::Begin(_)
             | ExprKind::Def(_)
             | ExprKind::Class(_)
             | ExprKind::Enum(_)
@@ -1516,23 +1526,16 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Index { target, args } => self.index(target, args),
             ExprKind::Range { .. } => self.unsupported(span, "диапазоны вне `for`"),
-            ExprKind::Try(value) => {
-                let calls = self.cx.block_calls;
-                self.f.tries += 1;
-                let value = self.value_as(value, hint);
-                self.f.tries -= 1;
-                if self.cx.block_calls == calls {
-                    self.cx.unsupported(span, "`try`");
-                }
-                return value;
-            }
+            ExprKind::Try(value) => return self.tried(|b| b.value_as(value, hint)),
             ExprKind::Lambda(lambda) => {
                 if let Some(ty) = hint.lambda() {
                     self.check_lambda_params(lambda, ty, span);
                 }
                 self.lambda(lambda, hint.lambda().map(Rc::as_ref), span)
             }
-            ExprKind::Rescue { .. } => self.unsupported(span, "`rescue`"),
+            ExprKind::Rescue { value, fallback } => {
+                return self.rescue_in_line(value, fallback, hint, span);
+            }
         };
         self.emit(kind, span)
     }
@@ -1611,6 +1614,8 @@ impl<'a> Builder<'a> {
                 return self.emit(member, span);
             }
             ExprKind::Chain(inner) => return self.chain(inner, Self::place, span),
+            // `try` ничего не меняет, поэтому структура остаётся на месте.
+            ExprKind::Try(value) => return self.tried(|b| b.place(value)),
             _ => return self.value(expr),
         };
         self.emit(InstrKind::Place(Box::new(read)), span)
@@ -1906,7 +1911,6 @@ impl<'a> Builder<'a> {
                 Some((level, LocalKind::Block { ty, in_lambda })) => {
                     let (ty, in_lambda) = (ty.clone(), *in_lambda);
                     if in_lambda {
-                        self.cx.block_calls += 1;
                         let message = format!(
                             "`{name}.call` внутри лямбды нельзя: она может жить дольше блока"
                         );
@@ -1914,7 +1918,6 @@ impl<'a> Builder<'a> {
                         return self.emit(InstrKind::Nil, span);
                     }
                     if safe || bang {
-                        self.cx.block_calls += 1;
                         let message = if safe {
                             format!("блок есть всегда, пиши через точку: `{name}.call(...)`")
                         } else {
@@ -2008,7 +2011,6 @@ impl<'a> Builder<'a> {
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        self.cx.block_calls += 1;
         if self.f.tries == 0 {
             let message = format!("перед `{name}.call` нужен `try`: `try {name}.call(...)`");
             self.cx.error(span, message);
@@ -2415,7 +2417,7 @@ fn path(expr: &Expr) -> String {
             let dot = if *safe { "?." } else { "." };
             format!("{}{dot}{name}", path(receiver))
         }
-        ExprKind::Chain(inner) => path(inner),
+        ExprKind::Chain(inner) | ExprKind::Try(inner) => path(inner),
         ExprKind::Index { target, .. } => format!("{}[...]", path(target)),
         _ => "...".into(),
     }

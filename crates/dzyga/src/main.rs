@@ -87,7 +87,7 @@ fn run(path: &Path) -> Result<(), ()> {
 
     let mut out = BufWriter::new(io::stdout().lock());
     dzyga_interp::run(&program, &mut out).map_err(|stop| match stop {
-        Stop::Panic(error) => show(vec![error]),
+        Stop::Panic(error) | Stop::Raised(error) => show(vec![error]),
         Stop::Output(error) => eprintln!("dzyga: не получилось записать вывод: {error}"),
     })
 }

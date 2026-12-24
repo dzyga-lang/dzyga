@@ -559,20 +559,12 @@ fn integer_that_does_not_fit() {
 #[test]
 fn constructions_of_next_stages() {
     let cases = [
-        ("x = try 1", "try 1", "`try`"),
-        (
-            "def add(a : Int, b : Int) : Int\n  a + b\nend\nx = try add(1, 2)",
-            "try add(1, 2)",
-            "`try`",
-        ),
-        ("try [1].each { |n| n }", "try [1].each { |n| n }", "`try`"),
         ("x = [1][0..]", "0..", "диапазоны вне `for`"),
         (
             "x = 1\nfor n in (if true then 1..2 end)\nend",
             "1..2",
             "диапазоны вне `for`",
         ),
-        ("x = 1 rescue 2", "1 rescue 2", "`rescue`"),
         ("x = 1..2", "1..2", "диапазоны вне `for`"),
         ("exit 1", "exit 1", "`exit`"),
         ("x = gets", "gets", "`gets`"),
@@ -1173,9 +1165,22 @@ fn own_block_with_other_parameters() {
 }
 
 #[test]
+fn try_adds_nothing() {
+    for code in ["x = 1", "[1].each { |n| n }"] {
+        let with_try = code
+            .replacen("[1]", "try [1]", 1)
+            .replacen("= 1", "= try 1", 1);
+        assert_eq!(ir(&with_try), ir(code));
+    }
+}
+
+#[test]
 fn try_before_a_lambda() {
-    let source = "double = ->(x : Int) { x }\ntry double.call(5)";
-    check_error(source, "try double.call(5)", "пока не умею `try`");
+    let source = |code: &str| format!("double = ->(x : Int) {{ x }}\n{code}");
+    assert_eq!(
+        ir(&source("try double.call(5)")),
+        ir(&source("double.call(5)"))
+    );
 }
 
 #[test]

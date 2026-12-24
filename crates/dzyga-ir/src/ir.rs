@@ -11,6 +11,8 @@ pub type FuncId = usize;
 pub type ConstId = usize;
 pub type ClassId = usize;
 pub type EnumId = usize;
+/// Номер области внутри функции.
+pub type RegionId = usize;
 /// Номер поля в объекте.
 pub type FieldId = usize;
 
@@ -283,6 +285,8 @@ pub struct Function {
     /// Есть у тела блока языка: функция, в тексте которой он написан.
     pub outer: Option<FuncId>,
     pub vars: Vec<Var>,
+    /// Части кода, выход из которых перехватывают. Внешняя всегда раньше внутренней.
+    pub regions: Vec<Region>,
     /// Выполнение начинается с первого блока.
     pub blocks: Vec<Block>,
 }
@@ -302,8 +306,30 @@ pub enum Ty {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
+    /// Самая внутренняя область, в которой лежит блок.
+    pub region: Option<RegionId>,
     pub instrs: Vec<Instr>,
     pub end: End,
+}
+
+/// Часть кода, выход из которой перехватывают. На обычный ход программы она ничего не
+/// добавляет: в неё смотрим, только когда вызов вернул ошибку или его прерывают.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    /// Область вокруг. Код самого перехвата лежит уже в ней.
+    pub outer: Option<RegionId>,
+    pub kind: RegionKind,
+    /// Блок, куда перейти.
+    pub handler: BlockId,
+    /// Сколько обходов этого вызова начали до области. Остальные при переходе заканчиваем.
+    pub walks: usize,
+}
+
+/// Что область перехватывает.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionKind {
+    /// Только ошибку, и кладёт её в эту переменную.
+    Rescue { error: VarId },
 }
 
 /// Чем кончается блок.
@@ -320,6 +346,8 @@ pub enum End {
     Break(VarId),
     /// `return` в блоке языка: завершает функцию, в тексте которой он написан.
     ReturnOuter(VarId),
+    /// Бросает готовую ошибку. Её получает область вокруг, а если её нет, вызвавшая функция.
+    Raise(VarId),
 }
 
 /// Переменная функции, внутри которой написан блок языка.
@@ -547,6 +575,11 @@ pub enum InstrKind {
         value: VarId,
         class: ClassId,
     },
+    /// Та ли это ошибка. В `value` всегда ошибка: её поймал `rescue`.
+    IsError {
+        value: VarId,
+        class: ClassId,
+    },
     /// Данные варианта с этим номером. Какой это вариант, уже проверили.
     Data {
         value: VarId,
@@ -598,6 +631,9 @@ pub enum InstrKind {
     },
     /// Печатает готовую строку. Без неё печатает пустую.
     Puts(Option<VarId>),
+    /// Ошибка для `raise`: запоминает его место, если её ещё не бросали. Другое значение
+    /// останавливает программу.
+    Raised(VarId),
     /// Останавливает программу с этой готовой строкой.
     Panic(VarId),
     /// Метод ищем при запуске, по типу значения. Чтение поля через точку тоже здесь.

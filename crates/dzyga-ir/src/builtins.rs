@@ -103,6 +103,7 @@ impl Code {
                 block_params: Some(params),
                 outer: None,
                 vars: Vec::new(),
+                regions: Vec::new(),
                 blocks: Vec::new(),
             },
         };
@@ -184,7 +185,11 @@ impl Code {
         // Настоящий конец пишет `end`.
         let end = End::Jump(0);
         let instrs = Vec::new();
-        self.function.blocks.push(Block { instrs, end });
+        self.function.blocks.push(Block {
+            region: None,
+            instrs,
+            end,
+        });
         self.function.blocks.len() - 1
     }
 

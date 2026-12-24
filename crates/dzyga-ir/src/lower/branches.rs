@@ -91,7 +91,7 @@ impl Builder<'_> {
     }
 
     /// Идём дальше, если условие верно, иначе к следующей ветке.
-    fn check(&mut self, condition: VarId, next: BlockId) {
+    pub fn check(&mut self, condition: VarId, next: BlockId) {
         let yes = self.block();
         self.branch(condition, yes, next);
         self.f.current = yes;
@@ -180,7 +180,6 @@ impl Builder<'_> {
 
     /// То, что названо в ветке. `what` это что там должно быть.
     fn branch_type(&mut self, path: &TypePath, what: &str) -> Option<Named> {
-        let name = path.path.join("::");
         let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
         let is_error = match self.cx.find_path(self.scope, &names) {
             Ok(Named::Class(id)) => self.cx.classes[id].kind == ClassKind::Error,
@@ -190,6 +189,13 @@ impl Builder<'_> {
             self.unsupported(path.span, "проверять ошибку в ветке `in`");
             return None;
         }
+        self.named_type(path, what)
+    }
+
+    /// Класс, структура или `error` с этим именем. `what` это что должно быть на этом месте.
+    pub fn named_type(&mut self, path: &TypePath, what: &str) -> Option<Named> {
+        let name = path.path.join("::");
+        let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
         let message = if BUILTIN_TYPES.contains(&name.as_str()) {
             format!("`{name}` это встроенный тип, а здесь нужно имя {what}")
         } else {

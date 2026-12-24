@@ -152,7 +152,8 @@ impl Builder<'_> {
                 ..
             } => return self.left_hint(left),
             // `self?.speed` то же, что `self.speed`.
-            ExprKind::Chain(inner) => return self.left_hint(inner),
+            ExprKind::Chain(inner) | ExprKind::Try(inner) => return self.left_hint(inner),
+            ExprKind::Rescue { value, .. } => return self.left_hint(value),
             _ => None,
         };
         found.unwrap_or_default()

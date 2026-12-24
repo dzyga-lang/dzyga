@@ -182,35 +182,151 @@ fn errors_in_patterns() {
 
 /// Об именах из частей `begin` лишних ошибок нет.
 #[test]
-fn raise_and_begin_are_not_ready() {
-    for (code, place, message) in [
-        (
-            "raise NotFound.new(id: 7)",
-            "raise NotFound.new(id: 7)",
-            "пока не умею `raise`",
-        ),
-        ("begin\n  1\nend", "begin\n  1\nend", "пока не умею `begin`"),
-        (
-            "x = begin\n  a = 1\n  a\nrescue e : NotFound\n  f = ->() { e.id }\n  f.call\nrescue Error\n  2\nend\nputs x",
-            "rescue e : NotFound",
-            "пока не умею `rescue`",
-        ),
-        (
-            "begin\n  1\nfinally\n  b = 1\n  puts b\nend",
-            "begin\n  1\nfinally\n  b = 1\n  puts b\nend",
-            "пока не умею `finally`",
-        ),
-        (
-            "def f(n : Int) : Int\n  in 0 then 1\n  in m then m\nrescue e : NotFound\n  e.id + n\nend",
-            "rescue e : NotFound",
-            "пока не умею `rescue`",
-        ),
-        (
-            "[1].each do |id|\n  puts id\nrescue NotFound\n  puts id\nend",
-            "rescue NotFound",
-            "пока не умею `rescue`",
-        ),
+fn finally_is_not_ready() {
+    for code in [
+        "begin\n  1\nfinally\n  b = 1\n  puts b\nend",
+        "begin\n  a = 1\n  a\nrescue e : NotFound\n  f = ->() { e.id }\n  f.call\nfinally\n  1\nend",
     ] {
-        check_error(&format!("{NOT_FOUND}{code}"), place, message);
+        check_error(
+            &format!("{NOT_FOUND}{code}"),
+            code,
+            "пока не умею `finally`",
+        );
     }
 }
+
+// `raise` и `rescue`
+
+#[test]
+fn raise_without_new() {
+    check_error(
+        &format!("{NOT_FOUND}raise NotFound"),
+        "NotFound",
+        "`NotFound` это ошибка, а не значение. Новую создают так: `NotFound.new(...)`",
+    );
+}
+
+#[test]
+fn wrong_type_in_rescue() {
+    for (name, message) in [
+        ("NotFuond", "ошибки `NotFuond` нет"),
+        ("User", "`User` это класс, а здесь нужно имя ошибки"),
+        ("Point", "`Point` это структура, а здесь нужно имя ошибки"),
+        ("Status", "`Status` это `enum`, а здесь нужно имя ошибки"),
+        ("Shop", "`Shop` это модуль, а здесь нужно имя ошибки"),
+        ("LIMIT", "`LIMIT` это константа, а здесь нужно имя ошибки"),
+        (
+            "String",
+            "`String` это встроенный тип, а здесь нужно имя ошибки",
+        ),
+        ("Shop::NotFound", "в модуле `Shop` нет имени `NotFound`"),
+    ] {
+        let source = format!(
+            "class User\nend\nstruct Point\n  x : Int\nend\nenum Status\n  ok\nend\nmodule Shop\nend\n\
+             LIMIT = 1\nbegin\n  1\nrescue e : {name}\n  puts e\nend"
+        );
+        check_error(&source, name, message);
+    }
+}
+
+/// Имя закрывает внешнюю переменную без предупреждения.
+#[test]
+fn name_in_rescue_does_not_warn() {
+    let source = format!("{NOT_FOUND}e = 5\nbegin\n  1\nrescue e : NotFound\n  puts e.id\nend");
+    let lowered = lower(&parse(&source).unwrap());
+    assert!(lowered.program.is_ok());
+    assert!(lowered.warnings.is_empty());
+}
+
+#[test]
+fn right_side_of_rescue_needs_its_own_try() {
+    let f = |code: &str| format!("def f(&block : Int -> Int) : Int\n  {code}\nend");
+    assert!(
+        lower(&parse(&f("block.call(1) rescue 0")).unwrap())
+            .program
+            .is_ok()
+    );
+    check_error(
+        &f("1 rescue block.call(1)"),
+        "block.call(1)",
+        "перед `block.call` нужен `try`: `try block.call(...)`",
+    );
+}
+
+/// Обычный ход не меняется: области видны только в списке и у блоков.
+#[test]
+fn regions() {
+    let source = format!(
+        "{NOT_FOUND}def f(items : Array(Int))
+  for n in items
+    begin
+      raise NotFound.new(id: n)
+    rescue e : NotFound
+      puts 1 rescue 2
+    end
+  end
+end"
+    );
+    let ir = lower(&parse(&source).unwrap()).program.unwrap().to_string();
+    let f = &ir[ir.find("fn f(").unwrap()..];
+    let f = &f[..f.find("\n\n").unwrap_or(f.len())];
+    assert_eq!(f.trim(), REGIONS.trim());
+}
+
+const REGIONS: &str = r#"
+fn f(items.0)
+r0 = rescue %7 to b6 walks 1
+r1 = rescue %19 to b11 walks 1
+b0:
+  %1 = items.0
+  %2 = walk %1
+  %3 = 0
+  %4 = %3
+  jump b1
+b1:
+  %5 = %4 < %2
+  if %5 then b2 else b4
+b2:
+  n.6 = item %1 %4
+  jump b7
+b3:
+  %24 = 1
+  %4 = %4 + %24
+  jump b1
+b4:
+  %25 = end walk
+  %26 = nil
+  return %26
+b5:
+  jump b3
+b6:
+  %16 = %7 is error NotFound
+  if %16 then b9 else b8
+b7 in r0:
+  %8 = n.6
+  %9 = new NotFound
+  %10 = %9.@id = %8
+  %11 = %9
+  %12 = call NotFound.@message(%11)
+  %13 = %9.@message = %12
+  %14 = ready %9
+  %15 = raised %14
+  raise %15
+b8:
+  raise %7
+b9:
+  e.17 = %7
+  jump b12
+b10:
+  jump b5
+b11:
+  %23 = 2
+  %18 = %23
+  jump b10
+b12 in r1:
+  %20 = 1
+  %21 = text %20
+  %22 = puts(%21)
+  %18 = %22
+  jump b10
+"#;

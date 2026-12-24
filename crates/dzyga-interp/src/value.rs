@@ -539,13 +539,29 @@ impl Drop for Tuple {
 pub struct Raised {
     pub object: Rc<Object>,
     /// Где её бросили. `None`, пока не бросали.
-    #[expect(dead_code, reason = "место появится вместе с `raise`")]
     pub place: Option<Span>,
 }
 
 impl Raised {
     pub fn value(object: Rc<Object>, place: Option<Span>) -> Value {
         Value::Error(Rc::new(Self { object, place }))
+    }
+
+    /// Имя и `message`, а если это одно и то же, то один раз.
+    pub fn title(&self, program: &Program) -> String {
+        let class = &program.classes[self.object.class];
+        let message = class.field("message");
+        let message = message.expect("`message` есть у каждой ошибки");
+        let message = match self.object.get(message, program) {
+            Ok(Value::Str(text) | Value::Symbol(text)) => text,
+            // До проверки типов там может лежать что угодно.
+            Ok(other) => other.shown(program).into(),
+            Err(_) => class.name.clone(),
+        };
+        if message == class.name {
+            return message.to_string();
+        }
+        format!("{}: {message}", class.name)
     }
 
     /// Ошибка внутри `new`: место без `lock`, поэтому её поля ещё можно записать.

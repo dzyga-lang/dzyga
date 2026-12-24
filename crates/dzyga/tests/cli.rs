@@ -138,20 +138,68 @@ fn reports_construction_of_next_stage() {
 }
 
 #[test]
-fn reports_exit_and_try_before_running() {
-    for (name, last, message) in [
-        ("exit", "exit 1", ":2:1: пока не умею `exit`"),
-        (
-            "try",
-            "x = try add(1, 2)\ndef add(a : Int, b : Int) : Int\n  a + b\nend",
-            ":2:5: пока не умею `try`",
-        ),
+fn reports_exit_before_running() {
+    let (code, stdout, stderr) = run_source("exit", "puts 1\nexit 1");
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "");
+    assert!(stderr.contains(":2:1: пока не умею `exit`"), "{stderr}");
+}
+
+#[test]
+fn runs_try_before_a_call() {
+    let source = "x = try add(1, 2)\nputs x\ndef add(a : Int, b : Int) : Int\n  a + b\nend";
+    let (code, stdout, _) = run_source("try", source);
+    assert_eq!((code, stdout.as_str()), (Some(0), "3\n"));
+}
+
+const FIND: &str = "error NotFound
+  id : Int
+  message : String = \"нет пользователя #{id}\"
+end
+def find(id : Int) : String raises NotFound
+  raise NotFound.new(id: id) if id > 2
+  \"user#{id}\"
+end
+";
+
+#[test]
+fn uncaught_error_keeps_output_and_shows_place() {
+    let text = ":6:3: NotFound: нет пользователя 7\n  raise NotFound.new(id: id) if id > 2\n  ^^^";
+    for (name, last) in [
+        ("uncaught", "puts try find(7)"),
+        ("uncaught_block", "try [7].each { |id| try find(id) }"),
+        ("uncaught_lambda", "f = ->() { try find(7) }\nf.call"),
     ] {
-        let (code, stdout, stderr) = run_source(name, &format!("puts 1\n{last}"));
+        let (code, stdout, stderr) = run_source(name, &format!("{FIND}puts \"a\"\n{last}"));
         assert_eq!(code, Some(1), "{name}");
-        assert_eq!(stdout, "", "{name}");
-        assert!(stderr.contains(message), "{stderr}");
+        assert_eq!(stdout, "a\n", "{name}");
+        assert!(stderr.contains(text), "{stderr}");
     }
+}
+
+#[test]
+fn uncaught_error_without_a_message_is_named_once() {
+    let source = "error Invalid\n  field : String\nend\nraise Invalid.new(field: \"name\")";
+    let (code, _, stderr) = run_source("uncaught_name", source);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains(":4:1: Invalid\nraise Invalid"), "{stderr}");
+}
+
+#[test]
+fn many_errors_in_a_loop() {
+    let source = format!(
+        "{FIND}count = 0
+for i in 1..1_000_000
+  begin
+    try find(i + 2)
+  rescue NotFound
+    count += 1
+  end
+end
+puts count"
+    );
+    let (code, stdout, _) = run_source("many_errors", &source);
+    assert_eq!((code, stdout.as_str()), (Some(0), "1000000\n"));
 }
 
 #[test]

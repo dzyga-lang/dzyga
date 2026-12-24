@@ -3,13 +3,15 @@
 //! `self.0.@count` это само поле, `self.0.count()` может оказаться геттером.
 //! `place x.0` читает структуру без копии, `place x.0.name` тоже.
 //! `super.1` это второй параметр метода, который лямбда взяла для `super` без скобок.
+//! `r0 = rescue %3 to b2` это область: блоки `b1 in r0` лежат в ней, ошибка из них попадает в
+//! `%3` и в `b2`. `walks 1` это сколько обходов начали до неё.
 //! `^1 x.0` это переменная на один блок языка выше. Готовые функции вроде `each` не показываем.
 
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
-    Block, BlockSource, End, Function, InstrKind, ItemPart, Literal, OuterVar, Program, UnaryOp,
-    VarId, Written,
+    Block, BlockSource, End, Function, InstrKind, ItemPart, Literal, OuterVar, Program, RegionId,
+    RegionKind, UnaryOp, VarId, Written,
 };
 
 impl Display for Program {
@@ -28,8 +30,21 @@ impl Display for Program {
                 write!(f, "[{}]", list(function, cells))?;
             }
             writeln!(f, "({})", list(function, params))?;
+            for (id, region) in function.regions.iter().enumerate() {
+                let RegionKind::Rescue { error } = region.kind;
+                let (error, handler) = (var(function, error), region.handler);
+                write!(
+                    f,
+                    "r{id}{} = rescue {error} to b{handler}",
+                    inside(region.outer)
+                )?;
+                if region.walks > 0 {
+                    write!(f, " walks {}", region.walks)?;
+                }
+                writeln!(f)?;
+            }
             for (id, block) in function.blocks.iter().enumerate() {
-                writeln!(f, "b{id}:")?;
+                writeln!(f, "b{id}{}:", inside(block.region))?;
                 self.write_block(f, function, block)?;
             }
         }
@@ -168,6 +183,9 @@ impl Program {
                 InstrKind::IsClass { value, class } => {
                     write!(f, "{} is {}", var(value), self.classes[*class].name)
                 }
+                InstrKind::IsError { value, class } => {
+                    write!(f, "{} is error {}", var(value), self.classes[*class].name)
+                }
                 InstrKind::Data { value, index } => write!(f, "data {} {index}", var(value)),
                 InstrKind::NoBranch { values, .. } => {
                     write!(f, "no branch for {}", list(function, values))
@@ -212,6 +230,7 @@ impl Program {
                 InstrKind::Puts(text) => {
                     write!(f, "puts({})", text.as_ref().map_or(String::new(), var))
                 }
+                InstrKind::Raised(value) => write!(f, "raised {}", var(value)),
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
                 InstrKind::Method {
                     receiver,
@@ -238,6 +257,7 @@ impl Program {
             End::Return(value) => writeln!(f, "  return {}", var(value)),
             End::Break(value) => writeln!(f, "  break {}", var(value)),
             End::ReturnOuter(value) => writeln!(f, "  return outer {}", var(value)),
+            End::Raise(value) => writeln!(f, "  raise {}", var(value)),
         }
     }
 
@@ -260,6 +280,10 @@ impl Program {
         let discard = if *discard { " -> nil" } else { "" };
         format!(" &{source}{discard}")
     }
+}
+
+fn inside(region: Option<RegionId>) -> String {
+    region.map_or(String::new(), |id| format!(" in r{id}"))
 }
 
 fn literal_note(literal: Literal) -> &'static str {
