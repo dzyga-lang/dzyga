@@ -137,7 +137,26 @@ def text(payment : Payment) : String
 ^^^
 ```
 
-The lists of errors in `raises` are not checked yet: a mistake there is still a `panic` while the program runs.
+A function names in `raises` the errors that can leave it. A call that can raise needs `try` before it, which lets the error go further, or `rescue` after it, which catches the error. A `try` or a `rescue` with nothing to do is an error too.
+
+```ruby
+error NotFound
+  id : Int
+end
+
+def find(id : Int) : String raises NotFound
+  raise NotFound.new(id: id) if id > 2
+  "user#{id}"
+end
+
+puts find(1)
+```
+
+```
+a.dzg:10:6: `find` can raise `NotFound`: write `try` before the call or `rescue` after it
+puts find(1)
+     ^^^^^^^
+```
 
 A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types:
 

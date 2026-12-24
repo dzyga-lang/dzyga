@@ -113,7 +113,16 @@ impl Builder<'_> {
                     }
                 }
                 if let Some(condition) = &branch.condition {
+                    let thrown = b.thrown_now();
                     let tested = b.condition(condition);
+                    if let Some((span, what)) = b.thrown_in_condition(thrown) {
+                        let message = format!(
+                            "the condition of a branch must change nothing, and no error can leave \
+                             it, but {what}. Catch it: `... rescue false`"
+                        );
+                        b.type_error(span, message);
+                    }
+                    b.thrown_since(thrown);
                     b.cx.conditions.push(condition.span);
                     b.check(tested.value, next);
                     b.flow = tested.yes;
@@ -315,7 +324,9 @@ impl Builder<'_> {
                         block: None,
                     };
                     self.cx.getters.push(field.name_span);
-                    let part = self.emit(read, field.name_span);
+                    let why = "but a pattern reads the field silently, `try` has no place there: \
+                               read it in the branch";
+                    let part = self.without_try(why.into(), |b| b.emit(read, field.name_span));
                     self.pattern(
                         &field.pattern,
                         &(part, hint.unwrap_or_default()),

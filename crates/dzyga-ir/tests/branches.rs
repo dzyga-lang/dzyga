@@ -551,7 +551,7 @@ fn condition_and_hidden_calls() {
 fn condition_and_errors() {
     let start = "error Bad\nend\ndef check(n : Int) : Bool raises Bad\n  raise Bad.new if n > 1\n  true\nend\n\
                  def safe(n : Int) : Bool\n  begin\n    try check(n)\n  rescue Bad\n    false\n  end\nend\n";
-    let words = ["`check`", "raises an error"];
+    let words = ["`check` can raise `Bad`", "must change nothing"];
     changes(start, "n : Int", "(try check(n))", "check(n)", &words);
     changes(start, "n : Int", "safe(n)", "", &[]);
     changes(start, "n : Int", "(try check(n) rescue false)", "", &[]);

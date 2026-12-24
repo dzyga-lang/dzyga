@@ -3501,7 +3501,9 @@ impl Parser<'_> {
         }
         let value = Box::new(self.try_value()?);
         self.depth -= 1;
-        Ok(self.expr(start, ExprKind::Try(value)))
+        let end = start + "try".len();
+        let word = Span { start, end };
+        Ok(self.expr(start, ExprKind::Try { word, value }))
     }
 
     /// A range, `?:` or something that binds tighter.

@@ -113,12 +113,12 @@ struct Matrix
   end
 
   def +(other : Matrix) : Matrix
-    try Matrix.build(height, width) { |i, j| self[i, j] + other[i, j] }
+    Matrix.build(height, width) { |i, j| self[i, j] + other[i, j] }
   end
 
   def *(other : Matrix) : Matrix raises WrongSize
     raise WrongSize.new(left: size, right: other.size) if width != other.height
-    try Matrix.build(height, other.width) do |i, j|
+    Matrix.build(height, other.width) do |i, j|
       total = ZERO
       for k in 0...width
         total += self[i, k] * other[k, j]
@@ -140,7 +140,7 @@ struct Matrix
   end
 
   def transpose : Matrix
-    try Matrix.build(width, height) { |i, j| self[j, i] }
+    Matrix.build(width, height) { |i, j| self[j, i] }
   end
 
   # The determinant and the inverse matrix, by Gauss.
@@ -244,4 +244,4 @@ begin
 rescue e : WrongSize
   puts e.message
 end
-puts same + same == same * Matrix.of([[2, 0], [0, 2]])
+puts same + same == (try same * Matrix.of([[2, 0], [0, 2]]))

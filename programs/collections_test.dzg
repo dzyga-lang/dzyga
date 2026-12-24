@@ -214,7 +214,7 @@ describe Ring do
 
   it "does not take too much" do
     (1..3).each { |n| ring.push!(n) }
-    e = assert_raises(Full, EmptyCollection) { try ring.push(4) }
+    e = assert_raises(Full) { try ring.push(4) }
     assert e.limit == 3
     assert ring.to_a == [1, 2, 3]
   end

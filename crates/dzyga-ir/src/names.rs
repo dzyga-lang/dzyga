@@ -183,7 +183,7 @@ impl Names<'_> {
                 self.body(args);
             }
             ExprKind::Unary { value, .. }
-            | ExprKind::Try(value)
+            | ExprKind::Try { value, .. }
             | ExprKind::Assert(value)
             | ExprKind::Splat(value)
             | ExprKind::Chain(value) => self.expr(value),

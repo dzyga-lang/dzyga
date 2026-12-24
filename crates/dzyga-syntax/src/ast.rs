@@ -75,7 +75,11 @@ pub enum ExprKind {
         end: Option<Box<Expr>>,
         exclusive: bool,
     },
-    Try(Box<Expr>),
+    Try {
+        /// Only the word: the expression can start earlier, with a parenthesis.
+        word: Span,
+        value: Box<Expr>,
+    },
     /// `*items` in a call, `[ ]` and `Set[ ]`. Only directly in `Arg.value` when the argument has
     /// no name, and directly in an element.
     Splat(Box<Expr>),

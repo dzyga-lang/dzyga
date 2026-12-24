@@ -1,11 +1,15 @@
 //! `error` and what is seen before the run in programs that have it.
 
-use dzyga_ir::lower;
-use dzyga_syntax::parse;
+use dzyga_ir::{Lowered, lower, lower_files};
+use dzyga_syntax::{Sources, parse, parse_one};
 
 /// The code each error points to, its place and its text.
 fn errors(source: &str) -> Vec<(usize, &str, String)> {
-    let errors = lower(&parse(source).unwrap()).program.err();
+    errors_of(source, lower(&parse(source).unwrap()))
+}
+
+fn errors_of(source: &str, lowered: Lowered) -> Vec<(usize, &str, String)> {
+    let errors = lowered.program.err();
     let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
     errors
         .into_iter()
@@ -13,9 +17,25 @@ fn errors(source: &str) -> Vec<(usize, &str, String)> {
         .collect()
 }
 
+/// The program as if it had the line `# dynamic`.
+fn lower_dynamic(source: &str) -> Lowered {
+    let tree = parse_one(source, 0).unwrap();
+    lower_files(&[tree], 0, &Sources::one("a.dzg", "# dynamic\n"))
+}
+
 #[track_caller]
 fn check_error(source: &str, place: &str, message: &str) {
-    let errors = errors(source);
+    check_one(source, &errors(source), place, message);
+}
+
+#[track_caller]
+fn check_dynamic_error(source: &str, place: &str, message: &str) {
+    let errors = errors_of(source, lower_dynamic(source));
+    check_one(source, &errors, place, message);
+}
+
+#[track_caller]
+fn check_one(source: &str, errors: &[(usize, &str, String)], place: &str, message: &str) {
     let found: Vec<_> = errors.iter().map(|(_, p, m)| (*p, m.as_str())).collect();
     assert_eq!(found, [(place, message)], "{source}");
 }
@@ -287,21 +307,21 @@ fn wrong_second_type_in_rescue() {
 fn raise_after_coalesce_needs_an_outer_try() {
     let code = "def find(id : Int) : String?\n  nil\nend\nids = [1]\n";
     let map = "ids.map { |id| find(id) ?? raise NotFound.new(id: id) }";
-    check_error(
+    check_dynamic_error(
         &format!("{NOT_FOUND}{code}{map}"),
         map,
         "an error from the block interrupts `map` too, `try` is needed before the call: `try \
          ids.map`",
     );
     let ternary = "ids.map { |id| id > 1 ? \"\" : (nil ?? raise NotFound.new(id: id)) }";
-    check_error(
+    check_dynamic_error(
         &format!("{NOT_FOUND}{code}{ternary}"),
         ternary,
         "an error from the block interrupts `map` too, `try` is needed before the call: `try \
          ids.map`",
     );
     let source = format!("{NOT_FOUND}{code}try {map}");
-    assert!(lower(&parse(&source).unwrap()).program.is_ok());
+    assert!(lower_dynamic(&source).program.is_ok());
 }
 
 #[test]
@@ -312,14 +332,14 @@ fn raise_after_logic_needs_an_outer_try() {
         "id > 0 ? 1 : raise NotFound.new(id: id)",
     ] {
         let each = format!("ids.each {{ |id| {value} }}");
-        check_error(
+        check_dynamic_error(
             &format!("{NOT_FOUND}ids = [1]\n{each}"),
             &each,
             "an error from the block interrupts `each` too, `try` is needed before the call: `try \
              ids.each`",
         );
         let source = format!("{NOT_FOUND}ids = [1]\ntry {each}");
-        assert!(lower(&parse(&source).unwrap()).program.is_ok());
+        assert!(lower_dynamic(&source).program.is_ok());
     }
 }
 
@@ -674,10 +694,10 @@ fn call_with_a_raising_block_needs_try() {
             "ids.map",
         ),
     ] {
-        check_error(&with_find(code), call, &outer_try(name, written));
+        check_dynamic_error(&with_find(code), call, &outer_try(name, written));
     }
     // We do not repeat how to write a complex expression before a dot.
-    check_error(
+    check_dynamic_error(
         &with_find("[1, 5].map { |id| try find(id) }"),
         "[1, 5].map { |id| try find(id) }",
         "an error from the block interrupts `map` too, `try` is needed before the call",
@@ -707,7 +727,7 @@ fn call_of_an_own_method_or_super_needs_try() {
             "try each {"
         };
         let source = with_find("nil").replace(place, code);
-        check_error(&source, call, &outer_try(name, written));
+        check_dynamic_error(&source, call, &outer_try(name, written));
     }
 }
 
@@ -721,7 +741,7 @@ fn rescue_and_finally_of_a_block_are_not_caught() {
         "ids.each do |id|\n    find(id) rescue try find(1)\n  end",
         "ids.each do |id|\n    1\n  rescue e : NotFound\n    raise e\n  end",
     ] {
-        check_error(&with_find(call), call, &outer_try("each", "ids.each"));
+        check_dynamic_error(&with_find(call), call, &outer_try("each", "ids.each"));
     }
 }
 
@@ -753,7 +773,7 @@ fn outer_try_is_not_needed() {
         "ids.map(&block)",
     ] {
         let source = with_find(code);
-        let errors = lower(&parse(&source).unwrap()).program.err();
+        let errors = lower_dynamic(&source).program.err();
         assert_eq!(errors, None, "{code}");
     }
 }
@@ -890,7 +910,8 @@ fn try_in_the_assert_raises_block() {
         "{NOT_FOUND}assert_raises(NotFound) {{ [1].each {{ |n| raise NotFound.new(id: n) }} }}"
     );
     let message = "an error from the block interrupts `each` too, `try` is needed before the call";
-    assert_eq!(errors(&source)[0].2.split(": ").next(), Some(message));
+    let errors = errors_of(&source, lower_dynamic(&source));
+    assert_eq!(errors[0].2.split(": ").next(), Some(message));
 }
 
 #[test]

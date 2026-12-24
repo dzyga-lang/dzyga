@@ -228,7 +228,14 @@ fn unify(types: &mut Types, a: Ty, b: Ty) -> Option<Ty> {
             let params = params.map(|(a, b)| unify(types, *a, *b));
             let params = params.collect::<Option<Vec<_>>>()?;
             let result = unify(types, a.result, b.result)?;
-            types.function(params, result)
+            let mut raises = a.raises.clone();
+            raises.extend(&b.raises);
+            if raises.contains(&None) {
+                raises = vec![None];
+            }
+            raises.sort_unstable();
+            raises.dedup();
+            types.function(params, result, raises)
         }
         (Ty::Array(a), Ty::Array(b)) => {
             let item = unify(types, types.item(a), types.item(b))?;

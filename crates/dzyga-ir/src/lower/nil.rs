@@ -215,7 +215,9 @@ impl Builder<'_> {
                 ..
             } => return self.left_hint(left),
             // `self?.speed` is the same as `self.speed`.
-            ExprKind::Chain(inner) | ExprKind::Try(inner) => return self.left_hint(inner),
+            ExprKind::Chain(inner) | ExprKind::Try { value: inner, .. } => {
+                return self.left_hint(inner);
+            }
             ExprKind::Rescue { value, .. } => return self.left_hint(value),
             _ => None,
         };
@@ -291,7 +293,11 @@ impl Builder<'_> {
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;
+        let thrown = self.thrown_now();
+        self.f.tries += 1;
         let result = code(self);
+        self.f.tries -= 1;
+        self.thrown_since(thrown);
         self.f.region = outer;
         let after = self.block();
         self.end(End::Jump(after));

@@ -389,6 +389,14 @@ impl Context {
             let param = def.params.first();
             ("setter", param.and_then(|param| param.ty.as_ref()))
         };
+        if let Some((span, error)) = self.extra_error((scope, &def.raises), (known_scope, &[]))
+            && what == "getter"
+        {
+            let message = format!(
+                "the getter cannot raise {error}: field `{field}` of {owner} raises nothing"
+            );
+            self.type_error(span, message);
+        }
         if ty.is_some_and(|ty| self.types(scope, known_scope).same(ty, known)) {
             return;
         }
@@ -497,6 +505,13 @@ impl Context {
         if !same(self, &def.result, &known.result) {
             let span = def.result.as_ref().map_or(method.span, |ty| ty.span);
             self.error(span, format!("the result type of `{name}` must be {need}"));
+        }
+        let extra = self.extra_error((scope, &def.raises), (known_scope, &known.raises));
+        if let Some((span, error)) = extra {
+            let message = format!(
+                "`{name}` cannot raise {error}: it is not in `raises` of `{name}` in {owner}"
+            );
+            self.type_error(span, message);
         }
     }
 }

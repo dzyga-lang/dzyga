@@ -311,6 +311,11 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         let result = result.unwrap_or_else(|| later(default.span));
         function.expect(result, value, default.span);
         function.end(End::Return(value));
+        function.check_no_errors(if field.lazy {
+            "but no error can leave a `lazy` expression"
+        } else {
+            "but no error can leave the default value of a field"
+        });
         let name = format!("{}.@{}", function.cx.classes[id].name, field.name);
         let mut function = function.finish(name, 1);
         function.result = result;
@@ -462,6 +467,9 @@ impl Context {
     /// itself.
     pub fn fill_class(&mut self, id: ClassId, class: &Class) {
         let scope = self.classes[id].scope;
+        if self.is_dynamic(class.name_span) {
+            self.dynamic_classes.insert(id);
+        }
         let info = Rc::get_mut(&mut self.classes[id]).expect("nobody has the description yet");
         let mut fields = std::mem::take(&mut info.fields);
         let mut methods = std::mem::take(&mut info.methods);
@@ -579,6 +587,20 @@ impl Context {
     /// `info` is the description of the class together with the parent fields.
     fn check_method(&mut self, class: &Class, info: &ClassInfo, method: &Method) {
         let def = &method.def;
+        self.check_raises(self.classes[info.id].scope, &def.raises);
+        let is_called_silently = ["to_s", "hash", "==", "<=>", "[]="].contains(&def.name.as_str())
+            || def.name.ends_with('=') && !is_operator(&def.name);
+        if let Some(raised) = def.raises.first()
+            && is_called_silently
+            && !method.on_class
+        {
+            let message = format!(
+                "`{}` cannot have `raises`: `try` has no place where it is called. Catch the \
+                 error inside",
+                def.name
+            );
+            self.type_error(raised.span, message);
+        }
         let rest = def.params.iter().find(|param| param.rest);
         let fixed = is_operator(&def.name)
             || def.name.ends_with('=')
@@ -1168,7 +1190,7 @@ impl Builder<'_> {
             written: Written::default(),
             block: None,
         };
-        let old = self.emit(read, place);
+        let old = self.emit_compound(read, place);
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, None, |b| {
                 let new = b.value_as(value, hint);
@@ -1210,7 +1232,10 @@ impl Builder<'_> {
             let value = self.value_as(value, hint);
             return self.write_self(name, setter.as_deref(), field.as_ref(), value, place);
         }
+        let why = self.f.compound.clone();
+        let around = std::mem::replace(&mut self.f.no_try, why);
         let old = self.self_call(name, &[], None, place);
+        self.f.no_try = around;
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, None, |b| {
                 let value = b.value_as(value, hint);

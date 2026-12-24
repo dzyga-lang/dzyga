@@ -48,7 +48,7 @@ pub fn launch_in(
     launch_program(&program(source), source, args, input, out, errors)
 }
 
-fn launch_program(
+pub fn launch_program(
     program: &Program,
     source: &str,
     args: &[&str],

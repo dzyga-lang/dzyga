@@ -6,12 +6,14 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Op, Span};
 
 use super::flow::place_of;
+use super::raises::Thrown;
 use super::unpack::{is_group, slot_text};
 use super::{Builder, Code, Local, LocalKind, Place, Signature, super_params};
 use crate::names::{SELF, SUPER, names};
 use crate::types::{self, Mixed, Wants, told};
 use crate::{
-    Bang, BlockSource, End, FuncId, FunctionType, InstrKind, Program, SpreadCall, Ty, Var, VarId,
+    Bang, BlockSource, ClassId, End, FuncId, FunctionType, InstrKind, Program, SpreadCall, Ty, Var,
+    VarId,
 };
 use std::rc::Rc;
 
@@ -24,6 +26,8 @@ pub struct BlockPlace {
     /// Whether the type is written in the function that is called: then the number of parameters is
     /// checked in any file.
     pub written: bool,
+    /// Errors in the type of the block. If there are none there, the block can raise any.
+    pub raises: Vec<Option<ClassId>>,
 }
 
 impl BlockPlace {
@@ -32,6 +36,7 @@ impl BlockPlace {
             params: Some(ty.params.clone()),
             wants: Wants::of(ty.result),
             written: true,
+            raises: ty.raises.clone(),
         }
     }
 }
@@ -45,11 +50,15 @@ pub struct GivenValue {
 
 /// The block that has just been built, until its call gets into the IR.
 pub struct Ready {
-    source: BlockSource,
+    pub source: BlockSource,
     /// What the block gives.
     gives: Ty,
     /// Values of `break`, each of them can be the value of the call.
     breaks: Mixed,
+    /// Errors that leave the block.
+    pub thrown: Vec<Thrown>,
+    /// Whether the block stands after `&`: then `try` is not needed.
+    pub is_free: bool,
 }
 
 /// `receiver.call(args)`
@@ -99,6 +108,7 @@ impl Builder<'_> {
             params: Some(Vec::new()),
             wants: Wants::Nothing,
             written: true,
+            raises: Vec::new(),
         };
         let source = block.and_then(|block| self.block_arg("loop", block, &nothing));
         if let (Some(block), Some(BlockSource::Value { .. })) = (block, &source) {
@@ -337,7 +347,7 @@ impl Builder<'_> {
                     }
                     let source = BlockSource::Own { level, discard };
                     self.check_passed(name, place, ty.as_deref(), span);
-                    self.passed_ready(source.clone(), place, ty.as_deref());
+                    self.passed_ready(source.clone(), name, place, ty.as_deref());
                     return Some(source);
                 }
                 Some((_, LocalKind::Var { hint, .. })) => {
@@ -373,22 +383,30 @@ impl Builder<'_> {
             self.type_error(value_span, message);
         }
         let source = BlockSource::Value { value, discard };
-        self.passed_ready(source.clone(), place, ty.as_deref());
+        self.passed_ready(source.clone(), name, place, ty.as_deref());
         Some(source)
     }
 
     /// `&f` and `&block` do not have `break`, and what they give is known from their type.
-    fn passed_ready(&mut self, source: BlockSource, place: &BlockPlace, ty: Option<&FunctionType>) {
+    fn passed_ready(
+        &mut self,
+        source: BlockSource,
+        name: &str,
+        place: &BlockPlace,
+        ty: Option<&FunctionType>,
+    ) {
         let gives = match place.wants {
             Wants::Type(ty) => ty,
             Wants::Nothing => Ty::Nil,
             _ => ty.map_or_else(told, |ty| ty.result),
         };
-        let breaks = Vec::new();
+        let faults = self.passed_faults(&source, ty);
         self.f.ready = Some(Ready {
             source,
             gives,
-            breaks,
+            breaks: Vec::new(),
+            thrown: Self::thrown_by(faults, name),
+            is_free: true,
         });
     }
 
@@ -416,6 +434,18 @@ impl Builder<'_> {
             let (want, got) = (self.cx.type_name(*want), self.cx.type_name(*got));
             let message =
                 format!("the block for `{name}` gets `{want}`, but this one takes `{got}`");
+            self.type_error(span, message);
+            return;
+        }
+        let is_extra = |id: &&Option<ClassId>| !place.raises.contains(id);
+        if !place.raises.is_empty()
+            && !place.raises.contains(&None)
+            && let Some(extra) = ty.raises.iter().find(is_extra)
+        {
+            let extra = extra.map_or("Error".into(), |id| self.cx.classes[id].name.clone());
+            let message = format!(
+                "this block can raise `{extra}`, but it is not in `raises` of the block for `{name}`"
+            );
             self.type_error(span, message);
             return;
         }
@@ -463,6 +493,7 @@ impl Builder<'_> {
             params: Some(params),
             wants,
             written: false,
+            raises: Vec::new(),
         }
     }
 
@@ -517,6 +548,10 @@ impl Builder<'_> {
                         self.cell(level, id, span)
                     });
                     let cell = *cells.last().expect("the cell has just been added");
+                    let key = (self.code(level).id, id);
+                    if let Some(note) = self.cx.notes.get(&key).cloned() {
+                        self.cx.notes.insert((code.id, code.vars.len()), note);
+                    }
                     code.vars.push(Var {
                         name: Some(name.clone()),
                         ty: self.f.vars[cell].ty,
@@ -564,6 +599,7 @@ impl Builder<'_> {
         self.gives(0, value, lambda.body.last(), span);
         self.end(End::Return(value));
         let result = self.given_type("the lambda");
+        let raises = self.raises_here();
         self.settle_empty();
         self.settle_mixed();
         let code = std::mem::replace(&mut self.f, around);
@@ -584,7 +620,7 @@ impl Builder<'_> {
         let ty = if self.cx.is_dynamic(span) {
             told()
         } else {
-            self.cx.types.borrow_mut().function(types, result)
+            self.cx.types.borrow_mut().function(types, result, raises)
         };
         self.emit_typed(InstrKind::Lambda { func, cells }, ty, span)
     }
@@ -632,17 +668,22 @@ impl Builder<'_> {
             body: vec![Expr { kind: call, span }],
             span,
         };
-        self.code_block(&block, place)
+        self.block_code(&block, place, true)
     }
 
-    /// The body of a language block is a separate IR function.
     pub fn code_block(&mut self, block: &CodeBlock, place: &BlockPlace) -> FuncId {
+        self.block_code(block, place, false)
+    }
+
+    /// The body of a language block is a separate IR function. `is_free` is for `&:name`.
+    fn block_code(&mut self, block: &CodeBlock, place: &BlockPlace, is_free: bool) -> FuncId {
         // The place is taken at once: there may be other blocks inside.
         let index = self.cx.blocks.len();
         self.cx.blocks.push(None);
         let names = self.f.in_lambdas.clone();
         let mut code = Code::new(self.cx.first_block + index, names);
         code.wants = place.wants;
+        code.tries = usize::from(is_free);
         let around = self.enter_repeated(place_of(&block.body));
         let known = self.flow_now();
         self.outer.push(std::mem::replace(&mut self.f, code));
@@ -668,6 +709,7 @@ impl Builder<'_> {
         self.gives(0, value, block.body.last(), block.span);
         self.end(End::Return(value));
         let gives = self.given_type("the block");
+        self.check_block_raises(&place.raises);
         self.settle_empty();
         self.settle_mixed();
 
@@ -677,6 +719,7 @@ impl Builder<'_> {
             .expect("a block is written inside a function");
         let mut code = std::mem::replace(&mut self.f, outer);
         let breaks = std::mem::take(&mut code.breaks);
+        let thrown = std::mem::take(&mut code.thrown);
         self.flow = known;
         self.leave_repeated(around);
         let id = code.id;
@@ -688,6 +731,8 @@ impl Builder<'_> {
             source: BlockSource::Code(id),
             gives,
             breaks,
+            thrown,
+            is_free,
         });
         id
     }

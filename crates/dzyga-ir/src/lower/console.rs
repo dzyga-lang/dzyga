@@ -177,6 +177,8 @@ impl Context {
             constants: self.constants.clone(),
             types: self.types.clone(),
             results: self.results.clone(),
+            raises: self.raises.clone(),
+            dynamic_classes: self.dynamic_classes.clone(),
             dynamic: self.dynamic.clone(),
             in_console: true,
             in_main: true,

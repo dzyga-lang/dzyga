@@ -183,9 +183,12 @@ impl Writer {
         let a = self.var();
         self.line(depth, &format!("if {a}"));
         self.line(depth + 1, "begin");
-        for _ in 0..3 {
+        let raises = self.random.below(3);
+        for i in 0..3 {
             let value = self.random.below(4);
             let line = match self.random.below(3) {
+                // Without it there is nothing to catch.
+                _ if i == raises => format!("n += (try load({value})) ?? 1"),
                 0 => format!("{a} = nil"),
                 1 => format!("{a} = 5"),
                 _ => format!("n += (try load({value})) ?? 1"),
@@ -340,12 +343,18 @@ impl Writer {
                     head.into()
                 };
                 self.line(depth, &head);
+                if self.caught {
+                    self.line(depth + 1, "try load(0)");
+                }
                 self.inside(depth + 1, true, self.in_def);
                 self.line(depth, "}");
             }
             22 | 23 => {
                 self.line(depth, "f = ->() {");
+                // The type of `f` does not let errors out.
+                let caught = std::mem::replace(&mut self.caught, false);
                 self.inside(depth + 1, false, true);
+                self.caught = caught;
                 self.line(depth + 1, "nil");
                 self.line(depth, "}");
             }
@@ -367,6 +376,7 @@ impl Writer {
             _ => {
                 let caught = std::mem::replace(&mut self.caught, true);
                 self.line(depth, "begin");
+                self.line(depth + 1, "try load(0)");
                 self.body(depth + 1);
                 self.caught = caught;
                 self.line(depth, "rescue Error");

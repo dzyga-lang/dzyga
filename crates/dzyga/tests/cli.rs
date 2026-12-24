@@ -515,7 +515,8 @@ fn runs_a_range_outside_of_a_loop() {
 
 #[test]
 fn runs_try_before_a_call() {
-    let source = "x = try add(1, 2)\nputs x\ndef add(a : Int, b : Int) : Int\n  a + b\nend";
+    let source =
+        "x = try add(1, 2)\nputs x\ndef add(a : Int, b : Int) : Int raises Error\n  a + b\nend";
     let (code, stdout, _) = run_source("try", source);
     assert_eq!((code, stdout.as_str()), (Some(0), "3\n"));
 }
@@ -536,7 +537,7 @@ fn uncaught_error_keeps_output_and_shows_place() {
     for (name, last) in [
         ("uncaught", "puts try find(7)"),
         ("uncaught_block", "try [7].each { |id| try find(id) }"),
-        ("uncaught_lambda", "f = ->() { try find(7) }\nf.call"),
+        ("uncaught_lambda", "f = ->() { try find(7) }\ntry f.call"),
     ] {
         let (code, stdout, stderr) = run_source(name, &format!("{FIND}puts \"a\"\n{last}"));
         assert_eq!(code, Some(1), "{name}");

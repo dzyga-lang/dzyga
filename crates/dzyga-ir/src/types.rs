@@ -273,7 +273,9 @@ pub fn accepts(classes: &[Class], types: &Types, want: Ty, got: Ty) -> bool {
         // Nobody sees the result where `nil` is written, so any lambda with these parameters fits.
         (Ty::Function(want), Ty::Function(got)) => {
             let (want, got) = (types.function_type(want), types.function_type(got));
+            let raises = |id| want.raises.contains(&None) || want.raises.contains(id);
             same_types(types, &want.params, &got.params)
+                && got.raises.iter().all(raises)
                 && (want.result == Ty::Nil || same(types, want.result, got.result))
         }
         _ => same(types, want, got),
@@ -301,7 +303,9 @@ pub fn same(types: &Types, a: Ty, b: Ty) -> bool {
         (Ty::Tuple(a), Ty::Tuple(b)) => same_types(types, &types.parts(a), &types.parts(b)),
         (Ty::Function(a), Ty::Function(b)) => {
             let (a, b) = (types.function_type(a), types.function_type(b));
-            same_types(types, &a.params, &b.params) && same(types, a.result, b.result)
+            a.raises == b.raises
+                && same_types(types, &a.params, &b.params)
+                && same(types, a.result, b.result)
         }
         _ => false,
     }
@@ -334,7 +338,15 @@ pub fn type_name(classes: &[Class], enums: &[Enum], types: &Types, ty: Ty) -> St
                 [one] if !matches!(one, Ty::Function(_) | Ty::Tuple(_)) => name(one),
                 _ => format!("({})", list(&ty.params)),
             };
-            format!("{params} -> {}", name(ty.result))
+            let raises = ty.raises.iter();
+            let raises: Vec<&str> = raises
+                .map(|id| id.map_or("Error", |id| &classes[id].name))
+                .collect();
+            let raises = match raises.as_slice() {
+                [] => String::new(),
+                raises => format!(" raises {}", raises.join(", ")),
+            };
+            format!("{params} -> {}{raises}", name(ty.result))
         }
         Ty::Optional(id) => match types.item(id) {
             ty @ Ty::Function(_) => format!("({})?", name(ty)),
@@ -379,14 +391,22 @@ pub fn text(ty: &Type) -> String {
             _ => format!("{}?", text(ty)),
         },
         TypeKind::Tuple(parts) => format!("({})", list(parts)),
-        TypeKind::Function { params, result, .. } => {
+        TypeKind::Function {
+            params,
+            result,
+            raises,
+        } => {
+            let raises = match raises.as_slice() {
+                [] => String::new(),
+                raises => format!(" raises {}", list(raises)),
+            };
             let params = match params.as_slice() {
                 [one] if !matches!(one.kind, TypeKind::Function { .. } | TypeKind::Tuple(_)) => {
                     text(one)
                 }
                 _ => format!("({})", list(params)),
             };
-            format!("{params} -> {}", text(result))
+            format!("{params} -> {}{raises}", text(result))
         }
     }
 }
@@ -404,6 +424,18 @@ pub fn advice(classes: &[Class], enums: &[Enum], types: &Types, want: Ty, got: T
         (Ty::Enum(id), Ty::Symbol) => {
             let name = &enums[id].name;
             format!(", write the type of the variable: `name : {name} = ...`")
+        }
+        (Ty::Function(want), Ty::Function(got)) => {
+            let (want, got) = (types.function_type(want), types.function_type(got));
+            let extra = got
+                .raises
+                .iter()
+                .find(|id| !want.raises.contains(id) && !want.raises.contains(&None));
+            let Some(extra) = extra else {
+                return String::new();
+            };
+            let name = extra.map_or("Error", |id| &classes[id].name);
+            format!(". Catch `{name}` inside or add it to the type: `raises {name}`")
         }
         _ => earlier(classes, enums, want, got),
     }
@@ -504,6 +536,8 @@ pub struct Known<'a> {
     pub block: Ty,
     /// The type of `&block` this many language blocks above.
     pub own_block: &'a dyn Fn(usize) -> Option<Rc<FunctionType>>,
+    /// If the value is one of several errors, all of them.
+    pub errors: &'a dyn Fn(VarId) -> Option<Rc<[ClassId]>>,
 }
 
 /// How a value that can be `nil` is written in the code.
@@ -850,7 +884,15 @@ impl Known<'_> {
             InstrKind::EndWalk | InstrKind::Assert { .. } => Ty::Nil,
             InstrKind::Raised(error) => {
                 self.not_nil(*error, "`raise`")?;
-                later(self.span)
+                let ty = self.ty(*error);
+                if !Ty::Error(None).accepts(ty) && !matches!(ty, Ty::Error(_) | Ty::Never) {
+                    let message = format!(
+                        "only an error can be raised, but this is `{}`",
+                        self.name(ty)
+                    );
+                    return Err(self.wrong_place(*error, message));
+                }
+                Ty::Error(None)
             }
             InstrKind::CheckTuple {
                 value,
@@ -880,6 +922,9 @@ impl Known<'_> {
         match (receiver.class(), receiver) {
             (Some(id), _) => self.method(id, call),
             (None, Ty::Optional(_)) => Err(self.dot_after_nil(object, call)),
+            (None, Ty::Error(None)) if (self.errors)(object).is_some() => {
+                self.one_of_errors(object, call)
+            }
             (None, Ty::Enum(_) | Ty::Error(_)) => self.special(receiver, call),
             (None, Ty::Function(id)) if call.name == "call" => {
                 if call.bang {
@@ -1132,6 +1177,48 @@ impl Known<'_> {
         };
         let receiver = self.name(receiver);
         Err(format!("`{receiver}` has no method `{name}`{hint}").into())
+    }
+
+    /// `e.name`, where `e` is one of several errors: only a field that all of them have.
+    fn one_of_errors(&self, object: VarId, call: &Dotted) -> Outcome {
+        let is_plain = call.args.is_empty() && !call.block && call.spread.is_none();
+        if !is_plain || matches!(call.name, "message" | "to_s" | "hash") {
+            return self.special(self.ty(object), call);
+        }
+        let classes = (self.errors)(object).unwrap_or_default();
+        let name = call.name;
+        let mut found: Option<(Ty, ClassId)> = None;
+        for id in &*classes {
+            let class = &self.classes[*id];
+            let Some(field) = class.field(name) else {
+                let message = format!(
+                    "this can be `{}`, and it has no field `{name}`. Write a separate `rescue` \
+                     for it",
+                    class.name
+                );
+                return Err(message.into());
+            };
+            let ty = class.fields[field].ty;
+            match found {
+                Some((first, other)) if !self.accepts(first, ty) || !self.accepts(ty, first) => {
+                    let message = format!(
+                        "field `{name}` is `{}` in `{}` and `{}` in `{}`. Write a separate \
+                         `rescue` for each error",
+                        self.name(first),
+                        self.classes[other].name,
+                        self.name(ty),
+                        class.name
+                    );
+                    return Err(message.into());
+                }
+                Some(_) => {}
+                None => found = Some((ty, *id)),
+            }
+        }
+        if call.bang {
+            self.check_bang(self.ty(object), name)?;
+        }
+        Ok(found.map_or_else(told, |(ty, _)| ty))
     }
 
     /// `x op value`, where `x` is an object or a struct, and the operation is not `==`.

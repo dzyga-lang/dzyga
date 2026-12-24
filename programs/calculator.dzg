@@ -206,7 +206,7 @@ end
 
 class Calculator
   private variables : Hash(String, Float) = {"pi" => 3.141592653589793}
-  private functions : Hash(String, Array(Float) -> Float) = {
+  private functions : Hash(String, Array(Float) -> Float raises MathError) = {
     "abs" => ->(args) { args[0].abs },
     "max" => ->(args) { args[0] > args[1] ? args[0] : args[1] },
     "sqrt" => ->(args) { try square_root(args[0]) },

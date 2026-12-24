@@ -1,0 +1,669 @@
+//! Which errors can leave each piece of the code: `raises`, `try` and what is left for `rescue`.
+
+use std::rc::Rc;
+
+use dzyga_syntax::Span;
+use dzyga_syntax::ast::{ClassKind, Def, Type, TypeKind};
+
+use super::classes::BUILTIN_TYPES;
+use super::flow::Key;
+use super::rescue::Caught;
+use super::scopes::{Missing, Named, ScopeId};
+use super::{Builder, Context};
+use crate::types::own_operator;
+use crate::{
+    BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Program, SpreadCall, Ty, VarId,
+};
+
+/// An error that can leave some code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fault {
+    /// Any error: `raises Error`.
+    Any,
+    Only(ClassId),
+    /// Whatever the `&block` of this function raises. It is known only where the block is written.
+    Block,
+    /// Maybe there is an error, but we know nothing about it: the code is in a dynamic file or its
+    /// types are not known. It can be caught, but this is not required.
+    Unknown,
+}
+
+impl Fault {
+    /// Whether we know that there can be an error.
+    fn is_sure(self) -> bool {
+        self != Self::Unknown
+    }
+}
+
+/// An error and the place it comes from.
+#[derive(Clone)]
+pub struct Thrown {
+    fault: Fault,
+    /// The call or the `raise`.
+    span: Span,
+    /// The name of what is called. `None` for `raise`.
+    name: Option<Rc<str>>,
+    /// Whether there is already an error message about it.
+    told: bool,
+}
+
+/// What a function can raise and its name.
+#[derive(Clone)]
+pub struct Raises {
+    name: Rc<str>,
+    faults: Rc<[Fault]>,
+}
+
+/// What is known about an error in a variable besides its type.
+#[derive(Clone, Default)]
+pub struct Note {
+    /// The error is one of these.
+    pub classes: Option<Rc<[ClassId]>>,
+    /// What came to `rescue`: `raise e` raises only this.
+    faults: Option<Rc<[Fault]>>,
+}
+
+impl Note {
+    pub fn of(classes: Rc<[ClassId]>) -> Self {
+        Self {
+            classes: Some(classes),
+            faults: None,
+        }
+    }
+}
+
+/// What has been caught by the `rescue` parts above.
+#[derive(Default)]
+pub struct CaughtAbove {
+    all: bool,
+    classes: Vec<ClassId>,
+}
+
+/// The same errors always give the same list. `None` is any error.
+pub fn error_list(mut raises: Vec<Option<ClassId>>) -> Vec<Option<ClassId>> {
+    if raises.contains(&None) {
+        return vec![None];
+    }
+    raises.sort_unstable();
+    raises.dedup();
+    raises
+}
+
+impl Context {
+    /// The error with this name in `raises`, `None` is any error.
+    fn raised_type(&self, scope: ScopeId, ty: &Type) -> Result<Option<ClassId>, Option<String>> {
+        let TypeKind::Named { path, args } = &ty.kind else {
+            let message = "after `raises` there must be a name of an error: `raises NotFound`";
+            return Err(Some(message.into()));
+        };
+        let name = path.join("::");
+        if !args.is_empty() {
+            return Err(Some(format!("`{name}` has no types in parentheses")));
+        }
+        if name == "Error" {
+            return Ok(None);
+        }
+        let what = if BUILTIN_TYPES.contains(&name.as_str()) {
+            "a built-in type"
+        } else {
+            let names: Vec<&str> = path.iter().map(String::as_str).collect();
+            match self.find_path(scope, &names) {
+                Ok(Named::Class(id)) => match self.classes[id].kind {
+                    ClassKind::Error => return Ok(Some(id)),
+                    ClassKind::Class => "a class",
+                    ClassKind::Struct => "a struct",
+                },
+                Ok(Named::Enum(_)) => "an `enum`",
+                Ok(Named::Module(_)) => "a module",
+                Ok(Named::Const(_)) => "a constant",
+                Err(Missing::Error(_)) if names.len() == 1 => {
+                    return Err(Some(format!("there is no error `{name}`")));
+                }
+                Err(Missing::Error(message)) => return Err(Some(message)),
+                Err(Missing::Told | Missing::Parent(_)) => return Err(None),
+            }
+        };
+        let message = format!("`{name}` is {what}, but a valid error name is needed here");
+        Err(Some(message))
+    }
+
+    /// Reports wrong names after `raises`.
+    pub fn check_raises(&mut self, scope: ScopeId, raises: &[Type]) {
+        for ty in raises {
+            if let Err(Some(message)) = self.raised_type(scope, ty) {
+                self.type_error(ty.span, message);
+            }
+        }
+    }
+
+    /// The errors in the type of a lambda. `check_raises` tells about wrong names.
+    pub fn lambda_raises(&self, scope: ScopeId, raises: &[Type]) -> Vec<Option<ClassId>> {
+        let raises = raises
+            .iter()
+            .filter_map(|ty| self.raised_type(scope, ty).ok());
+        error_list(raises.collect())
+    }
+
+    /// The errors after `raises` in the signature.
+    fn declared(&self, scope: ScopeId, raises: &[Type]) -> Vec<Fault> {
+        let raises = raises.iter().map(|ty| match self.raised_type(scope, ty) {
+            Ok(None) => Fault::Any,
+            Ok(Some(id)) => Fault::Only(id),
+            // It has been reported, there is no need to report everything that follows from it.
+            Err(_) => Fault::Unknown,
+        });
+        raises.collect()
+    }
+
+    pub fn note_raises(&mut self, scope: ScopeId, def: &Def, func: FuncId) {
+        let mut faults = self.declared(scope, &def.raises);
+        if self.is_dynamic(def.name_span) {
+            faults.push(Fault::Unknown);
+        }
+        let name = def.name.as_str().into();
+        let faults = faults.into();
+        self.raises.insert(func, Raises { name, faults });
+    }
+
+    /// The first error of `raises` that the parent method does not have, and where it is written.
+    pub fn extra_error(
+        &self,
+        (scope, raises): (ScopeId, &[Type]),
+        (known_scope, known): (ScopeId, &[Type]),
+    ) -> Option<(Span, String)> {
+        let known = self.declared(known_scope, known);
+        if known.contains(&Fault::Any) || known.contains(&Fault::Unknown) {
+            return None;
+        }
+        let faults = self.declared(scope, raises).into_iter().zip(raises);
+        let mut extra = faults.filter(|(fault, _)| fault.is_sure() && !known.contains(fault));
+        let (fault, ty) = extra.next()?;
+        Some((ty.span, self.fault_names(&[fault])))
+    }
+
+    /// "`NotFound`, `Invalid`"
+    fn fault_names(&self, faults: &[Fault]) -> String {
+        let mut names = Vec::new();
+        for fault in faults {
+            let name = match fault {
+                Fault::Any => "`Error`".to_string(),
+                Fault::Only(id) => format!("`{}`", self.classes[*id].name),
+                Fault::Block | Fault::Unknown => continue,
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(", ")
+    }
+}
+
+fn in_type(ty: &FunctionType) -> Vec<Fault> {
+    let raises = ty.raises.iter();
+    raises
+        .map(|raised| raised.map_or(Fault::Any, Fault::Only))
+        .collect()
+}
+
+impl Builder<'_> {
+    /// How many errors can already leave this code: for `thrown_since`.
+    pub fn thrown_now(&self) -> usize {
+        self.f.thrown.len()
+    }
+
+    /// Takes away everything that was added after `thrown_now`.
+    pub fn thrown_since(&mut self, start: usize) -> Vec<Thrown> {
+        self.f.thrown.split_off(start)
+    }
+
+    /// How many error messages there are: after a new one we do not know everything about the code.
+    pub fn told_now(&self) -> usize {
+        self.cx.errors.len() + self.cx.type_errors.len()
+    }
+
+    // Calls
+
+    /// What `kind` itself can raise, without its block, and the name of what it calls.
+    fn faults_of(&self, kind: &InstrKind) -> (Rc<str>, Vec<Fault>) {
+        let nothing = || ("".into(), Vec::new());
+        let ty = |var: &VarId| self.f.vars[*var].ty;
+        match kind {
+            InstrKind::Place(read) => self.faults_of(read),
+            InstrKind::Call { func, .. } => self.function_faults(*func).unwrap_or_else(nothing),
+            InstrKind::Method { receiver, name, .. } => self.method_faults(ty(receiver), name),
+            InstrKind::Member { object, name, .. } => self.method_faults(ty(object), name),
+            InstrKind::Index { target, .. } => match self.cx.without_nil(ty(target)).class() {
+                Some(_) => self.method_faults(ty(target), "[]"),
+                None => nothing(),
+            },
+            InstrKind::Binary { op, left, .. } => self.operator_faults(*op, ty(left)),
+            InstrKind::CallBlock { level, .. } => ("call".into(), self.own_block_faults(*level)),
+            InstrKind::New(class) if self.cx.dynamic_classes.contains(class) => {
+                ("new".into(), vec![Fault::Unknown])
+            }
+            InstrKind::Spread(spread) => match &spread.call {
+                SpreadCall::Function { func, .. } => {
+                    self.function_faults(*func).unwrap_or_else(nothing)
+                }
+                SpreadCall::Method { receiver, name, .. } => self.method_faults(ty(receiver), name),
+                SpreadCall::Block { level } => ("call".into(), self.own_block_faults(*level)),
+                SpreadCall::Array => nothing(),
+            },
+            _ => nothing(),
+        }
+    }
+
+    fn function_faults(&self, func: FuncId) -> Option<(Rc<str>, Vec<Fault>)> {
+        let raises = self.cx.raises.get(&func)?;
+        Some((raises.name.clone(), raises.faults.to_vec()))
+    }
+
+    fn method_faults(&self, receiver: Ty, name: &str) -> (Rc<str>, Vec<Fault>) {
+        let receiver = self.cx.without_nil(receiver);
+        let faults = match (receiver.class(), receiver) {
+            (Some(id), _) => {
+                let method = self
+                    .cx
+                    .described
+                    .get(id)
+                    .and_then(|class| class.method(name));
+                let found = method.and_then(|method| self.function_faults(method.func));
+                found.map_or_else(Vec::new, |(_, faults)| faults)
+            }
+            (None, Ty::Function(id)) if name == "call" => {
+                in_type(&self.cx.types.borrow().function_type(id))
+            }
+            (None, Ty::Dynamic) => vec![Fault::Unknown],
+            _ => Vec::new(),
+        };
+        (name.into(), faults)
+    }
+
+    fn operator_faults(&self, op: BinaryOp, left: Ty) -> (Rc<str>, Vec<Fault>) {
+        let left = self.cx.without_nil(left);
+        let class = left.class().and_then(|id| self.cx.described.get(id));
+        let method = class.and_then(|class| own_operator(class, op));
+        let found = method.and_then(|method| self.function_faults(method.func));
+        let faults = match found {
+            Some((_, faults)) => faults,
+            None if left == Ty::Dynamic => vec![Fault::Unknown],
+            None => Vec::new(),
+        };
+        (op.text().into(), faults)
+    }
+
+    /// What the `&block` of the function `level` language blocks above can raise.
+    fn own_block_faults(&self, level: usize) -> Vec<Fault> {
+        match self.own_block(level) {
+            Some(ty) if !ty.raises.is_empty() => in_type(&ty),
+            _ => vec![Fault::Block],
+        }
+    }
+
+    /// What `&f` or `&block` with this type can raise.
+    pub fn passed_faults(&self, source: &BlockSource, ty: Option<&FunctionType>) -> Vec<Fault> {
+        match (source, ty) {
+            (BlockSource::Own { level, .. }, _) => self.own_block_faults(*level),
+            (_, Some(ty)) => in_type(ty),
+            (_, None) => vec![Fault::Unknown],
+        }
+    }
+
+    /// The call is about to get into the IR: remembers what it can raise and checks that there is a
+    /// `try`.
+    pub fn note_faults(&mut self, kind: &InstrKind, span: Span) {
+        let (name, faults) = self.faults_of(kind);
+        let mut inside = Vec::new();
+        // There is no place for `try` before a call with `&`.
+        let mut is_free = true;
+        if let Some(source) = kind.block() {
+            let ready = self.f.ready.as_mut();
+            match ready.filter(|ready| ready.source == *source) {
+                Some(ready) => {
+                    is_free = ready.is_free;
+                    inside = std::mem::take(&mut ready.thrown);
+                }
+                None => {
+                    inside = Self::thrown_by(self.passed_faults(source, None), &name);
+                }
+            }
+            for thrown in inside.iter_mut().filter(|_| is_free) {
+                thrown.span = span;
+            }
+        }
+        if faults.is_empty() && inside.is_empty() {
+            return;
+        }
+        let is_sure = faults.iter().any(|fault| fault.is_sure());
+        if is_sure && let Some(why) = &self.f.no_try {
+            let names = self.cx.fault_names(&faults);
+            let message = format!("`{name}` can raise {names}, {why}");
+            self.type_error(span, message);
+            return;
+        }
+        let mut told = false;
+        if self.f.tries == 0 && is_sure {
+            told = true;
+            // `call_block` tells about the block itself.
+            let is_block = matches!(kind, InstrKind::CallBlock { .. })
+                || matches!(kind, InstrKind::Spread(spread)
+                    if matches!(spread.call, SpreadCall::Block { .. }));
+            if !is_block {
+                let names = self.cx.fault_names(&faults);
+                let message = format!(
+                    "`{name}` can raise {names}: write `try` before the call or `rescue` after it"
+                );
+                self.type_error(span, message);
+            }
+        } else if self.f.tries == 0
+            && !is_free
+            && inside.iter().any(|one| one.fault.is_sure() && !one.told)
+        {
+            told = true;
+            let inside: Vec<Fault> = inside.iter().map(|one| one.fault).collect();
+            let names = self.cx.fault_names(&inside);
+            let names = if names.is_empty() {
+                names
+            } else {
+                format!(" ({names})")
+            };
+            let called = self.called(kind).unwrap_or(name.clone());
+            let message = format!(
+                "an error from the block{names} interrupts `{called}` too, `try` is needed before \
+                 the call"
+            );
+            self.type_error(span, message);
+        }
+        let own = faults.into_iter().map(|fault| Thrown {
+            fault,
+            span,
+            name: Some(name.clone()),
+            told: false,
+        });
+        let new = own.chain(inside).map(|mut one| {
+            one.told |= told;
+            one
+        });
+        self.f.thrown.extend(new);
+    }
+
+    /// The name of the function with a block, also if it raises nothing itself.
+    fn called(&self, kind: &InstrKind) -> Option<Rc<str>> {
+        match kind {
+            InstrKind::Call { func, .. } if *func == Program::LOOP => Some("loop".into()),
+            InstrKind::Call { func, .. } => Some(self.cx.raises.get(func)?.name.clone()),
+            InstrKind::Method { name, .. } => Some(name.clone()),
+            InstrKind::Spread(spread) => match &spread.call {
+                SpreadCall::Function { name, .. } | SpreadCall::Method { name, .. } => {
+                    Some(name.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Instructions of `code` stand where `try` cannot be written. `why` is the end of the error.
+    pub fn without_try<T>(&mut self, why: String, code: impl FnOnce(&mut Self) -> T) -> T {
+        let around = self.f.no_try.replace(why);
+        let result = code(self);
+        self.f.no_try = around;
+        result
+    }
+
+    // `raise`
+
+    /// `raise` of this value. `note` is what is known about the variable it is read from.
+    pub fn note_raise(&mut self, value: VarId, note: Option<Note>, span: Span) {
+        if !self.is_reachable() {
+            return;
+        }
+        let note = note.unwrap_or_default();
+        let faults = match (note.faults, note.classes, self.f.vars[value].ty) {
+            (Some(faults), ..) => faults.to_vec(),
+            (None, Some(classes), _) => classes.iter().map(|id| Fault::Only(*id)).collect(),
+            (None, None, Ty::Error(Some(id))) => vec![Fault::Only(id)],
+            (None, None, Ty::Error(None)) => vec![Fault::Any],
+            _ => vec![Fault::Unknown],
+        };
+        self.f.thrown.extend(faults.into_iter().map(|fault| Thrown {
+            fault,
+            span,
+            name: None,
+            told: false,
+        }));
+    }
+
+    // `rescue`
+
+    /// Takes the errors that a `rescue` with these types catches. `left` is what has not been
+    /// caught above. `is_known` is whether we know everything about the code.
+    pub fn catch(
+        &mut self,
+        left: &mut Vec<Thrown>,
+        above: &mut CaughtAbove,
+        types: &[(Caught, Span)],
+        whole: Span,
+        is_known: bool,
+    ) -> Vec<Thrown> {
+        let mut found = Vec::new();
+        let any = types
+            .iter()
+            .any(|(caught, _)| matches!(caught, Caught::Any));
+        let mut here: Vec<Option<ClassId>> = Vec::new();
+        for (caught, span) in types {
+            let span = if types.len() == 1 { whole } else { *span };
+            let id = match caught {
+                Caught::Any => None,
+                Caught::Only(id) => Some(*id),
+            };
+            let name = id.map_or("Error".into(), |id| self.cx.classes[id].name.to_string());
+            let problem = if here.contains(&id) {
+                Some(format!("`{name}` is already in this list"))
+            } else if any && id.is_some() {
+                Some(format!(
+                    "`Error` catches any error, so `{name}` is not needed here"
+                ))
+            } else if above.all || id.is_some_and(|id| above.classes.contains(&id)) {
+                Some(format!("`{name}` has already been caught above"))
+            } else if id.is_none() && left.is_empty() {
+                Some(if above.classes.is_empty() {
+                    "there is nothing to catch: no error can come from this code".into()
+                } else {
+                    "there is nothing to catch: all errors have already been caught above".into()
+                })
+            } else {
+                let fits = |one: &Thrown| match (one.fault, id) {
+                    (Fault::Only(got), Some(id)) => got == id,
+                    _ => true,
+                };
+                (!left.iter().any(fits))
+                    .then(|| format!("there is nothing to catch: `{name}` cannot come from here"))
+            };
+            here.push(id);
+            if let Some(message) = problem.filter(|_| is_known) {
+                self.type_error(span, message);
+            }
+        }
+        for id in here {
+            let Some(id) = id else {
+                above.all = true;
+                found.append(left);
+                continue;
+            };
+            above.classes.push(id);
+            let mut caught = false;
+            left.retain(|one| {
+                let fits = one.fault == Fault::Only(id);
+                if fits {
+                    found.push(one.clone());
+                }
+                caught |= fits || !matches!(one.fault, Fault::Only(_));
+                !fits
+            });
+            // Any error may be this one too.
+            if caught && !found.iter().any(|one| one.fault == Fault::Only(id)) {
+                found.push(Thrown {
+                    fault: Fault::Only(id),
+                    span: whole,
+                    name: None,
+                    told: false,
+                });
+            }
+        }
+        found
+    }
+
+    /// What is known about the variable after `rescue`.
+    pub fn caught_note(types: &[(Caught, Span)], found: &[Thrown]) -> Note {
+        let classes = types.iter().map(|(caught, _)| match caught {
+            Caught::Any => None,
+            Caught::Only(id) => Some(*id),
+        });
+        let classes: Option<Rc<[ClassId]>> = classes.collect();
+        let mut faults: Vec<Fault> = Vec::new();
+        for one in found {
+            if !faults.contains(&one.fault) {
+                faults.push(one.fault);
+            }
+        }
+        Note {
+            classes: classes.filter(|classes| classes.len() > 1),
+            faults: Some(faults.into()),
+        }
+    }
+
+    /// Errors that were not caught go on.
+    pub fn throw_again(&mut self, left: Vec<Thrown>) {
+        self.f.thrown.extend(left);
+    }
+
+    /// Whether there is nothing to the right of `try` that could raise an error.
+    pub fn check_useless_try(&mut self, start: usize, told: usize, word: Span) {
+        if self.f.thrown.len() == start && self.told_now() == told && self.is_reachable() {
+            let message = "nothing here can raise an error, `try` is not needed";
+            self.type_error(word, message.into());
+        }
+    }
+
+    // Variables
+
+    pub fn set_note(&mut self, key: Key, note: Note) {
+        self.cx.notes.insert(key, note);
+    }
+
+    /// What is known about the error in this variable.
+    pub fn note_of(&mut self, name: &str) -> Option<Note> {
+        let key = self.key(name)?;
+        self.cx.notes.get(&key).cloned()
+    }
+
+    // The end of the code
+
+    /// Errors of `def` must be in its `raises`.
+    pub fn check_declared(&mut self, def: &Def) {
+        let declared = self.cx.declared(self.scope, &def.raises);
+        if declared.contains(&Fault::Any) || declared.contains(&Fault::Unknown) {
+            return;
+        }
+        let name = &def.name;
+        self.tell_thrown(&declared, |cx, extra| {
+            // Nothing else is needed next to `Error`.
+            let all: Vec<Fault> = if extra.contains(&Fault::Any) {
+                vec![Fault::Any]
+            } else {
+                declared.iter().chain(extra).copied().collect()
+            };
+            let all = cx.fault_names(&all).replace('`', "");
+            format!(
+                "but `{name}` does not say so. Catch the error with `rescue` or add it to the \
+                 first line: `raises {all}`"
+            )
+        });
+    }
+
+    /// No error can leave this code: `why` tells what it is.
+    pub fn check_no_errors(&mut self, why: &str) {
+        self.tell_thrown(&[], |_, _| format!("{why}. Catch it: `(... rescue ...)`"));
+    }
+
+    /// Errors of a language block whose type has `raises`.
+    pub fn check_block_raises(&mut self, allowed: &[Option<ClassId>]) {
+        if allowed.is_empty() || allowed.contains(&None) {
+            return;
+        }
+        let allowed: Vec<Fault> = allowed
+            .iter()
+            .flatten()
+            .map(|id| Fault::Only(*id))
+            .collect();
+        self.tell_thrown(&allowed, |cx, _| {
+            let may = cx.fault_names(&allowed);
+            format!("but this block can only raise {may}")
+        });
+    }
+
+    /// Reports all errors that are not in `allowed`, once for each place they come from. `why` is
+    /// the end of the message.
+    fn tell_thrown(&mut self, allowed: &[Fault], why: impl Fn(&Context, &[Fault]) -> String) {
+        let mut places: Vec<(Span, Option<Rc<str>>, Vec<Fault>)> = Vec::new();
+        for one in &mut self.f.thrown {
+            let is_fine = matches!(one.fault, Fault::Block | Fault::Unknown);
+            if one.told || is_fine || allowed.contains(&one.fault) {
+                continue;
+            }
+            match places.iter_mut().find(|(span, ..)| *span == one.span) {
+                Some((_, _, faults)) if faults.contains(&one.fault) => {}
+                Some((_, _, faults)) => faults.push(one.fault),
+                None => places.push((one.span, one.name.clone(), vec![one.fault])),
+            }
+            one.told = true;
+        }
+        for (span, name, faults) in places {
+            let names = self.cx.fault_names(&faults);
+            let why = why(self.cx, &faults);
+            let message = match name {
+                Some(name) => format!("`{name}` can raise {names}, {why}"),
+                None => format!("{names} is raised here, {why}"),
+            };
+            self.type_error(span, message);
+        }
+    }
+
+    /// The errors for the type of a lambda that ends here.
+    pub fn raises_here(&self) -> Vec<Option<ClassId>> {
+        let raises = self.f.thrown.iter().filter_map(|one| match one.fault {
+            Fault::Any => Some(None),
+            Fault::Only(id) => Some(Some(id)),
+            Fault::Block | Fault::Unknown => None,
+        });
+        error_list(raises.collect())
+    }
+
+    /// An error in the condition of an `in` branch: where it comes from and the text about it.
+    pub fn thrown_in_condition(&self, start: usize) -> Option<(Span, String)> {
+        let one = self.f.thrown[start..].iter().find(|one| !one.told)?;
+        let what = match (one.fault, &one.name) {
+            (Fault::Only(_) | Fault::Any, Some(name)) => {
+                format!("`{name}` can raise {}", self.cx.fault_names(&[one.fault]))
+            }
+            (Fault::Only(_) | Fault::Any, None) => {
+                format!("it raises {}", self.cx.fault_names(&[one.fault]))
+            }
+            _ => return None,
+        };
+        Some((one.span, what))
+    }
+
+    /// Errors of the block that is passed after `&` to a call of `name`.
+    pub fn thrown_by(faults: Vec<Fault>, name: &str) -> Vec<Thrown> {
+        let faults = faults.into_iter().map(|fault| Thrown {
+            fault,
+            // The call itself, see `note_faults`.
+            span: Span { start: 0, end: 0 },
+            name: Some(name.into()),
+            told: false,
+        });
+        faults.collect()
+    }
+}

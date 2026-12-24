@@ -244,7 +244,7 @@ def unpack(bytes : Array(Int), size : Int) : String
   bits
 end
 
-def report(text : String)
+def report(text : String) raises DecodeError
   codec = Codec.for_text(text)
   bits = codec.encode(text)
   bytes = pack(bits)
@@ -264,10 +264,10 @@ puts bits
 puts pack(bits)
 puts try codec.decode(bits)
 
-report("aaaaaaa")
-report("abcdefgh")
-report("she sells sea shells by the sea shore")
-report("to be, or not to be, that is the question")
+try report("aaaaaaa")
+try report("abcdefgh")
+try report("she sells sea shells by the sea shore")
+try report("to be, or not to be, that is the question")
 
 for bad in ["01x", "1"]
   begin

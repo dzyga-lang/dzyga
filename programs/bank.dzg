@@ -165,15 +165,15 @@ module Bank
     private accounts : Hash(String, Account) = {}
     private opened : Int = 0
 
-    def open(owner : String, sum : Int = 0) : Account raises WrongSum
+    def open(owner : String, sum : Int = 0) : Account raises WrongSum, Frozen
       try add(Account.new(number: next_number, owner:), sum)
     end
 
-    def open_savings(owner : String, rate : Int, sum : Int = 0) : Account raises WrongSum
+    def open_savings(owner : String, rate : Int, sum : Int = 0) : Account raises WrongSum, Frozen
       try add(Savings.new(number: next_number, owner:, rate:), sum)
     end
 
-    def open_credit(owner : String, limit : Int) : Account raises WrongSum
+    def open_credit(owner : String, limit : Int) : Account raises WrongSum, Frozen
       try add(Credit.new(number: next_number, owner:, limit:), 0)
     end
 
@@ -212,7 +212,7 @@ module Bank
       "UA#{1000 + opened}"
     end
 
-    def add(account : Account, sum : Int) : Account raises WrongSum
+    def add(account : Account, sum : Int) : Account raises WrongSum, Frozen
       try account.deposit(sum) if sum != 0
       accounts[account.number] = account
       account

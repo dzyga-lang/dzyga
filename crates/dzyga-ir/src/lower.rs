@@ -11,6 +11,7 @@ mod dbg;
 mod enums;
 mod flow;
 mod nil;
+mod raises;
 mod rescue;
 mod scopes;
 mod spread;
@@ -41,9 +42,10 @@ use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
 pub use console::{Added, Console, Opened};
 use enums::EnumInfo;
-use flow::{Changes, Flow, place_of};
+use flow::{Changes, Flow, Key, place_of};
 use nil::Chain;
 pub use nil::split_bang;
+use raises::{Note, Raises, Thrown};
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 use typing::{ConstCode, Late, LetCode};
 use unpack::{is_group, slot_text, slot_texts};
@@ -364,6 +366,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         function.emit(InstrKind::Nil, end)
     };
     function.end(End::Return(result));
+    function.check_declared(def);
     let mut function = function.finish(full_name.clone(), own + params.len());
     function.borrows = borrows(&params, own);
     let block = def.params.iter().find(|p| p.block);
@@ -390,6 +393,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         let ty = function.cx.param_type(owner.scope, param);
         function.expect(ty, value, default.span);
         function.end(End::Return(value));
+        function.check_no_errors("but no error can leave the default value of a parameter");
         let mut function = function.finish(format!("{full_name}.{}", param.name), own + i);
         function.result = ty;
         function.is_default = true;
@@ -427,6 +431,12 @@ struct Context {
     forall: Vec<String>,
     /// Types of results of functions with a written signature.
     results: HashMap<FuncId, Ty>,
+    /// What each function can raise.
+    raises: HashMap<FuncId, Raises>,
+    /// Classes from dynamic files: we do not know what their fields do.
+    dynamic_classes: HashSet<ClassId>,
+    /// Variables with errors after `rescue`.
+    notes: HashMap<Key, Note>,
     /// Bodies with names, the first one is the file itself.
     scopes: Vec<Rc<Scope>>,
     classes: Vec<Rc<ClassInfo>>,
@@ -708,6 +718,7 @@ impl Context {
         signature.result = self.hint(scope, def.result.as_ref());
         let result = self.result_type(scope, def);
         self.results.insert(signature.id, result);
+        self.note_raises(scope, def, signature.id);
         let mut params = signature.params.iter_mut();
         for param in &def.params {
             if param.block {
@@ -871,6 +882,16 @@ struct Code {
     tries: usize,
     /// How many `rescue` catch errors in this place.
     rescues: usize,
+    /// Errors that can leave this code from the places that are already built.
+    thrown: Vec<Thrown>,
+    /// Set where a call stands in a place `try` cannot be written before: why it is so.
+    no_try: Option<String>,
+    /// The same text for the parts of the compound assignment that is being built.
+    compound: Option<String>,
+    /// The `try` whose `rescue` in the same line tells that there is nothing to catch.
+    try_with_rescue: Option<Span>,
+    /// Values that are one of these errors.
+    errors: HashMap<VarId, Rc<[ClassId]>>,
     /// Whether there is a `try` or a `raise` here whose error nobody catches.
     raises: bool,
     /// The last language block inside this code, if an error leaves it this way.
@@ -922,6 +943,11 @@ impl Code {
             not_nil: HashSet::new(),
             only_nil: None,
             rescues: 0,
+            thrown: Vec::new(),
+            no_try: None,
+            compound: None,
+            try_with_rescue: None,
+            errors: HashMap::new(),
             raises: false,
             raising_block: None,
             wants: Wants::Unknown,
@@ -1064,6 +1090,7 @@ impl<'a> Builder<'a> {
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
         if self.f.blocks[self.f.current].end.is_none() {
             self.set_type(target, &kind, span);
+            self.note_faults(&kind, span);
             self.add_breaks(target, &kind);
             let block = &mut self.f.blocks[self.f.current];
             let stops = matches!(
@@ -1084,6 +1111,10 @@ impl<'a> Builder<'a> {
 
     /// A new variable with this value.
     fn declare(&mut self, name: &str, hint: Ty, value: InstrKind, span: Span) {
+        let errors = match &value {
+            InstrKind::Move(value) => self.f.errors.get(value).cloned(),
+            _ => None,
+        };
         if self.f.nested == 0
             && let Some(cell) = self.f.given.remove(name)
         {
@@ -1099,6 +1130,14 @@ impl<'a> Builder<'a> {
         } else {
             let id = self.local_var(name, false, hint);
             self.emit_to(id, value, span);
+        }
+        // `e = assert_raises(NotFound, Timeout) { ... }`
+        if let Some(classes) = errors
+            && !self.changes.in_console
+            && self.is_set_once(name)
+            && let Some(key) = self.key(name)
+        {
+            self.set_note(key, Note::of(classes));
         }
     }
 
@@ -1660,6 +1699,30 @@ impl<'a> Builder<'a> {
         value: &Expr,
         span: Span,
     ) -> VarId {
+        let why = (op != Op::Assign).then(|| {
+            let (target, value) = (path(target), path(value));
+            let whole = if op == Op::CoalesceAssign {
+                format!("(try {target}) ?? {value}")
+            } else {
+                format!("try {target} {} {value}", compound(op).text())
+            };
+            let op = op.text();
+            format!("and `try` has no place in `{target} {op} {value}`: write `{target} = {whole}`")
+        });
+        let around = std::mem::replace(&mut self.f.compound, why);
+        let result = self.assign_place(target, ty, op, value, span);
+        self.f.compound = around;
+        result
+    }
+
+    fn assign_place(
+        &mut self,
+        target: &Expr,
+        ty: Option<&Type>,
+        op: Op,
+        value: &Expr,
+        span: Span,
+    ) -> VarId {
         let name = match &target.kind {
             ExprKind::Local(name) | ExprKind::Name(name) => name,
             ExprKind::Const(name) => {
@@ -1844,7 +1907,7 @@ impl<'a> Builder<'a> {
             args: args.clone(),
             written: written.clone(),
         };
-        let old = self.emit(read, place);
+        let old = self.emit_compound(read, place);
         if op == Op::CoalesceAssign {
             // In a dynamic file the value stays as it is.
             let is_dynamic = self.cx.is_dynamic(span);
@@ -1882,7 +1945,15 @@ impl<'a> Builder<'a> {
             right,
             literal,
         };
-        self.emit(binary, span)
+        self.emit_compound(binary, span)
+    }
+
+    /// An instruction of `a += b`: there is no place for `try` before it.
+    fn emit_compound(&mut self, kind: InstrKind, span: Span) -> VarId {
+        let around = std::mem::replace(&mut self.f.no_try, self.f.compound.clone());
+        let value = self.emit(kind, span);
+        self.f.no_try = around;
+        value
     }
 
     // Expressions
@@ -2017,9 +2088,9 @@ impl<'a> Builder<'a> {
                 end: end.as_ref().map(|end| self.bound(end)),
                 exclusive: *exclusive,
             },
-            ExprKind::Try(value) => {
+            ExprKind::Try { word, value } => {
                 self.may_raise();
-                return self.tried(|b| b.value_as(value, hint));
+                return self.checked_try(span, *word, |b| b.value_as(value, hint));
             }
             ExprKind::Splat(value) => {
                 let value = self.value(value);
@@ -2131,9 +2202,9 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Chain(inner) => return self.chain(inner, Self::place, span),
             // `try` changes nothing, so the struct stays in place.
-            ExprKind::Try(value) => {
+            ExprKind::Try { word, value } => {
                 self.may_raise();
-                return self.tried(|b| b.place(value));
+                return self.checked_try(span, *word, |b| b.place(value));
             }
             _ => return self.value(expr),
         };
@@ -2305,7 +2376,9 @@ impl<'a> Builder<'a> {
             }
             _ => unreachable!("only calls get here"),
         };
-        self.check_outer_try(expr);
+        if self.cx.is_dynamic(span) {
+            self.check_outer_try(expr);
+        }
         value
     }
 
@@ -2816,7 +2889,7 @@ struct Given {
 fn is_call(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Call { .. } | ExprKind::Super { .. } | ExprKind::Chain(_) => true,
-        ExprKind::Try(value) => is_call(value),
+        ExprKind::Try { value, .. } => is_call(value),
         _ => false,
     }
 }
@@ -2848,7 +2921,7 @@ fn path(expr: &Expr) -> String {
             let dot = if *safe { "?." } else { "." };
             format!("{}{dot}{name}", path(receiver))
         }
-        ExprKind::Chain(inner) | ExprKind::Try(inner) => path(inner),
+        ExprKind::Chain(inner) | ExprKind::Try { value: inner, .. } => path(inner),
         ExprKind::Index { target, .. } => format!("{}[...]", path(target)),
         _ => "...".into(),
     }

@@ -6,12 +6,13 @@ use dzyga_syntax::ast::{Begin, BlockArg, Body, ClassKind, Expr, ExprKind, TypePa
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::{Flow, place_of};
+use super::raises::{CaughtAbove, Thrown};
 use super::scopes::{Named, path_names};
 use super::{Builder, path, split_bang};
-use crate::types::later;
 use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, Ty, VarId};
 
 /// What `rescue` catches.
+#[derive(Clone, Copy)]
 pub enum Caught {
     Any,
     Only(ClassId),
@@ -36,20 +37,40 @@ impl Builder<'_> {
         }
         let after = self.block();
         let place = place_of(&begin.body);
-        let (error, end) = self.rescued(after, place, span, |b| {
+        let told = self.told_now();
+        let was_reachable = self.is_reachable();
+        let (error, end, mut left) = self.rescued(after, place, span, |b| {
             b.branch_body(&begin.body, result, hint, span);
         });
+        // After an error in the body or in dead code we do not know what it raises.
+        let is_known = was_reachable && self.told_now() == told;
+        let mut above = CaughtAbove::default();
         let mut ways = vec![end];
         let known = self.flow_now();
         for part in &begin.rescues {
             let next = self.block();
-            let caught = part.types.iter().filter_map(|path| self.caught(path));
-            let caught: Vec<Caught> = caught.collect();
-            self.check_error(error, &caught, part.span, next);
+            let types = part.types.iter();
+            let types: Vec<(Caught, Span)> = types
+                .filter_map(|path| Some((self.caught(path)?, path.span)))
+                .collect();
+            self.check_error(
+                error,
+                types.iter().map(|(caught, _)| *caught),
+                part.span,
+                next,
+            );
+            let is_known = is_known && types.len() == part.types.len();
+            let found = self.catch(&mut left, &mut above, &types, part.span, is_known);
             self.scoped(|b| {
                 if let Some((name, span)) = &part.name {
                     b.check_name(name, *span, "the variable");
+                    b.f.vars[error].ty = Self::error_type(&types);
                     b.declare(name, Ty::Dynamic, InstrKind::Move(error), *span);
+                    b.f.vars[error].ty = Ty::Error(None);
+                    let is_changed = b.is_changed_in(name, place_of(&part.body));
+                    if let Some(key) = b.key(name).filter(|_| !is_changed) {
+                        b.set_note(key, Self::caught_note(&types, &found));
+                    }
                 }
                 b.branch_body(&part.body, result, hint, part.span);
             });
@@ -60,15 +81,30 @@ impl Builder<'_> {
         }
         // None matched: the same error goes on.
         self.end(End::Raise(error));
+        self.throw_again(left);
         self.f.current = after;
         self.flow = Flow::join(ways);
     }
 
+    /// The type of the variable after `rescue`.
+    fn error_type(types: &[(Caught, Span)]) -> Ty {
+        match types {
+            [(Caught::Only(id), _)] => Ty::Error(Some(*id)),
+            _ => Ty::Error(None),
+        }
+    }
+
     /// We go on if the error matches at least one type, otherwise to the next `rescue`.
-    pub fn check_error(&mut self, value: VarId, caught: &[Caught], span: Span, next: BlockId) {
-        let classes = caught.iter().map(|caught| match caught {
+    pub fn check_error(
+        &mut self,
+        value: VarId,
+        caught: impl Iterator<Item = Caught>,
+        span: Span,
+        next: BlockId,
+    ) {
+        let classes = caught.map(|caught| match caught {
             Caught::Any => None,
-            Caught::Only(class) => Some(*class),
+            Caught::Only(class) => Some(class),
         });
         // `Error` catches everything, and wrong types have already been reported.
         let classes: Option<Vec<ClassId>> = classes.collect();
@@ -102,8 +138,13 @@ impl Builder<'_> {
     /// `raise value`
     pub fn raise(&mut self, value: &Expr, span: Span) {
         self.may_raise();
+        let note = match &value.kind {
+            ExprKind::Local(name) => self.note_of(name),
+            _ => None,
+        };
         let value = self.raised_value(value);
         let error = self.emit(InstrKind::Raised(value), span);
+        self.note_raise(value, note, span);
         self.end(End::Raise(error));
     }
 
@@ -227,12 +268,31 @@ impl Builder<'_> {
     pub fn rescue_in_line(&mut self, value: &Expr, fallback: &Expr, hint: Ty, span: Span) -> VarId {
         let result = self.var(None);
         let after = self.block();
-        let (_, end) = self.rescued(after, value.span, span, |b| {
+        let told = self.told_now();
+        let was_reachable = self.is_reachable();
+        let around = self.f.try_with_rescue.replace(value.span);
+        let (_, end, left) = self.rescued(after, value.span, span, |b| {
             let value = b.tried(|b| b.value_as(value, hint));
             b.emit_to(result, InstrKind::Move(value), span);
         });
+        self.f.try_with_rescue = around;
+        if left.is_empty() && was_reachable && self.told_now() == told {
+            let message = "nothing to the left can raise an error, `rescue` is not needed";
+            self.type_error(span, message.into());
+        }
+        let hint = match self.f.vars[result].ty {
+            ty if hint == Ty::Dynamic && !self.cx.is_dynamic(span) && ty != Ty::Never => {
+                self.cx.without_nil(ty)
+            }
+            _ => hint,
+        };
         let value = self.value_as(fallback, hint);
-        self.emit_to(result, InstrKind::Move(value), span);
+        let is_nil = self.f.vars[value].ty == Ty::Nil;
+        self.emit_to(result, InstrKind::Move(value), fallback.span);
+        if is_nil && let Some((place, message)) = self.f.maybe_nil.get_mut(&result) {
+            *place = fallback.span;
+            *message = "this is `nil`: write a value of the same type after `rescue`".into();
+        }
         self.flow = Flow::join(vec![end, self.flow_now()]);
         self.end(End::Jump(after));
         self.f.current = after;
@@ -240,18 +300,18 @@ impl Builder<'_> {
     }
 
     /// The code whose errors are caught. Without an error it goes to `after`. Next we build the
-    /// handler, the result is the variable with the caught error and what is known if there was no
-    /// error. `place` is the code itself, `span` is the whole construct.
+    /// handler, the result is the variable with the caught error, what is known if there was no
+    /// error, and the errors that come here. `place` is the code itself, `span` is the whole construct.
     pub fn rescued(
         &mut self,
         after: BlockId,
         place: Span,
         span: Span,
         code: impl FnOnce(&mut Self),
-    ) -> (VarId, Flow) {
+    ) -> (VarId, Flow, Vec<Thrown>) {
         let error = self.var(None);
-        // Which errors come here is not checked yet.
-        self.f.vars[error].ty = later(span);
+        self.f.vars[error].ty = Ty::Error(None);
+        let thrown = self.thrown_now();
         let handler = self.block();
         let outer = self.f.region;
         self.f.region = Some(self.region(RegionKind::Rescue { error, handler }, span));
@@ -269,7 +329,7 @@ impl Builder<'_> {
         // The error can come from any place of the code.
         self.flow = known;
         self.forget(place);
-        (error, end)
+        (error, end, self.thrown_since(thrown))
     }
 
     /// The code to the right of `try`. It does nothing by itself: an error goes the same way with
@@ -278,6 +338,23 @@ impl Builder<'_> {
         self.f.tries += 1;
         let result = code(self);
         self.f.tries -= 1;
+        result
+    }
+
+    /// The same, and besides there must be something to try. `span` is the whole expression, `word`
+    /// is only the `try`.
+    pub fn checked_try<T>(
+        &mut self,
+        span: Span,
+        word: Span,
+        code: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let with_rescue = self.f.try_with_rescue.take() == Some(span);
+        let (thrown, told) = (self.thrown_now(), self.told_now());
+        let result = self.tried(code);
+        if !with_rescue {
+            self.check_useless_try(thrown, told, word);
+        }
         result
     }
 

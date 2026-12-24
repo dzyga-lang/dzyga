@@ -235,7 +235,7 @@ class Editor
   document : Document = Document.new
   private macros : Hash(String, Array(String)) = {}
   private recording : String? = nil
-  private commands : Hash(String, String -> nil) = {}
+  private commands : Hash(String, String -> nil raises EditError) = {}
 
   def setup
     commands = {

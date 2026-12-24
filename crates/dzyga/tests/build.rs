@@ -477,21 +477,21 @@ fn new_of_a_class_is_one_error() {
 #[test]
 fn place_of_error_handling() {
     for (i, (source, place)) in [
-        ("puts 1\nbegin\nrescue Error\nend", "2:1"),
-        ("puts 1\nbegin\nrescue Error\n  puts 2\nend", "2:1"),
+        ("puts 1\nbegin\n  try l\nrescue Error\nend", "2:1"),
+        ("puts 1\nbegin\n  try l\nrescue Error\n  puts 2\nend", "2:1"),
         ("puts 1\nbegin\nfinally\nend", "2:1"),
         ("puts 1\nbegin\nfinally\n  puts 2\nend", "2:1"),
-        ("puts 1\nbegin\n  puts 2\nrescue Error\nend", "2:1"),
+        ("puts 1\nbegin\n  puts try l\nrescue Error\nend", "2:1"),
         (
-            "puts 1\nif true\n  begin\n  rescue Error\n  end\nend",
+            "puts 1\nif true\n  begin\n    try l\n  rescue Error\n  end\nend",
             "3:3",
         ),
         (
-            "puts 1\nbegin\n  begin\n  rescue Error\n  end\nfinally\nend",
+            "puts 1\nbegin\n  begin\n    try l\n  rescue Error\n  end\nfinally\nend",
             "2:1",
         ),
         // The body of a function has no `begin`.
-        ("def f\nrescue Error\nend\nputs 1\nf", "2:1"),
+        ("def f\n  try l\nrescue Error\nend\nputs 1\nf", "2:3"),
         ("def f\nfinally\n  puts 2\nend\nputs 1\nf", "2:1"),
         (
             "def f : Int raises Error\n  5\nend\nputs 1\nx = try f rescue 3",
@@ -502,7 +502,8 @@ fn place_of_error_handling() {
     .enumerate()
     {
         let expected = [(place, "handling errors here")];
-        check_errors(&format!("handling_{i}"), source, &expected);
+        let source = format!("{source}\ndef l : Int raises Error\n  5\nend");
+        check_errors(&format!("handling_{i}"), &source, &expected);
     }
 }
 

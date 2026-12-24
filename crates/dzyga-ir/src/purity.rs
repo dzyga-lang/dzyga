@@ -10,8 +10,8 @@ use crate::changes::inner;
 use crate::names::SELF;
 use crate::types::own_operator;
 use crate::{
-    BinaryOp, Block, BlockSource, ClassId, FuncId, Function, Instr, InstrKind, OuterVar, Program,
-    RegionId, RegionKind, SpreadCall, Ty, VarId, inherits,
+    BinaryOp, BlockSource, ClassId, FuncId, Function, Instr, InstrKind, OuterVar, Program,
+    SpreadCall, Ty, VarId, inherits,
 };
 
 /// A function, and whether its `self` is a new object nobody has seen yet.
@@ -24,7 +24,6 @@ type Blame = (FuncId, String);
 #[derive(Default)]
 struct Step {
     does: Option<String>,
-    raises: bool,
     calls: Vec<Node>,
 }
 
@@ -32,9 +31,8 @@ struct Step {
 #[derive(Default)]
 struct Calls {
     does: HashMap<Node, Blame>,
-    raises: HashMap<Node, Blame>,
-    /// Who calls each function and whether an error is caught there.
-    callers: HashMap<Node, Vec<(Node, bool)>>,
+    /// Who calls each function.
+    callers: HashMap<Node, Vec<Node>>,
 }
 
 struct Purity<'a> {
@@ -68,17 +66,17 @@ pub fn check(
     let purity = Purity::new(program);
     let mut found = Vec::new();
     for id in first..program.functions.len() {
-        for (block, instr) in instrs(&program.functions[id]) {
+        for instr in instrs(&program.functions[id]) {
             let around = |span: &&Span| contains(**span, instr.span);
             if let Some(condition) = conditions.iter().find(around) {
-                found.push((id, block, instr, Some(*condition)));
+                found.push((id, instr, Some(*condition)));
             } else if getters.contains(&instr.span) {
-                found.push((id, block, instr, None));
+                found.push((id, instr, None));
             }
         }
     }
     let mut steps = Vec::new();
-    for (id, block, instr, condition) in found {
+    for (id, instr, condition) in found {
         // What a language block does is known from the call it is given to.
         let mut step = match condition {
             Some(condition) if purity.is_inside(id, condition) => Step::default(),
@@ -89,26 +87,21 @@ pub fn check(
                 .does
                 .or_else(|| purity.write_outside(id, instr, condition));
         }
-        let caught = purity.is_caught(id, block.region, condition);
-        steps.push((id, instr.span, step, caught, condition.is_some()));
+        steps.push((id, instr.span, step, condition.is_some()));
     }
     let calls = purity.follow(steps.iter().flat_map(|(_, _, step, ..)| step.calls.clone()));
 
     let mut errors = Vec::new();
-    for (id, span, step, caught, is_condition) in steps {
+    for (id, span, step, is_condition) in steps {
         let what = if is_condition {
             "the condition of a branch must change nothing"
         } else {
             "a branch reads this field through its getter, and it must change nothing"
         };
-        let direct = step
-            .does
-            .or((step.raises && !caught).then(|| RAISES.into()));
         let mut called = step.calls.iter();
-        let reason = direct.map(|does| format!("it {does}")).or_else(|| {
+        let reason = step.does.map(|does| format!("it {does}")).or_else(|| {
             called.find_map(|node| {
-                let raises = calls.raises.get(node).filter(|_| !caught);
-                let (guilty, does) = calls.does.get(node).or(raises)?;
+                let (guilty, does) = calls.does.get(node)?;
                 let (first, last) = (purity.around(node.0), purity.around(*guilty));
                 let name = |id: FuncId| program.functions[id].name.replace('@', "");
                 let (own, first, last) = (last == purity.around(id), name(first), name(last));
@@ -129,15 +122,12 @@ pub fn check(
     errors
 }
 
-const RAISES: &str = "raises an error";
-
 fn contains(outer: Span, inner: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
-fn instrs(function: &Function) -> impl Iterator<Item = (&Block, &Instr)> {
-    let blocks = function.blocks.iter();
-    blocks.flat_map(|block| block.instrs.iter().map(move |instr| (block, instr)))
+fn instrs(function: &Function) -> impl Iterator<Item = &Instr> {
+    function.blocks.iter().flat_map(|block| &block.instrs)
 }
 
 impl<'a> Purity<'a> {
@@ -147,7 +137,7 @@ impl<'a> Purity<'a> {
         let mut created: HashMap<FuncId, Vec<Span>> = HashMap::new();
         for (id, function) in program.functions.iter().enumerate() {
             let mut own: HashMap<VarId, Vec<&Instr>> = HashMap::new();
-            for (_, instr) in instrs(function) {
+            for instr in instrs(function) {
                 own.entry(instr.target).or_default().push(instr);
                 if let InstrKind::SetOuter(var, _) = &instr.kind {
                     outer_writes.insert(owner(program, id, *var));
@@ -188,22 +178,18 @@ impl<'a> Purity<'a> {
         let mut calls = Calls::default();
         let mut queue: VecDeque<Node> = first.collect();
         let mut seen = HashSet::new();
-        let (mut doing, mut raising) = (VecDeque::new(), VecDeque::new());
+        let mut doing = VecDeque::new();
         while let Some(node) = queue.pop_front() {
             if !seen.insert(node) {
                 continue;
             }
-            for (block, instr) in instrs(&self.program.functions[node.0]) {
+            for instr in instrs(&self.program.functions[node.0]) {
                 let step = self.step(node, instr);
-                let caught = self.is_caught(node.0, block.region, None);
                 if let Some(does) = step.does {
                     doing.push_back((node, (node.0, does)));
                 }
-                if step.raises && !caught {
-                    raising.push_back((node, (node.0, RAISES.to_string())));
-                }
                 for next in step.calls {
-                    calls.callers.entry(next).or_default().push((node, caught));
+                    calls.callers.entry(next).or_default().push(node);
                     queue.push_back(next);
                 }
             }
@@ -212,39 +198,12 @@ impl<'a> Purity<'a> {
             if calls.does.contains_key(&node) {
                 continue;
             }
-            for (caller, _) in calls.callers.get(&node).into_iter().flatten() {
+            for caller in calls.callers.get(&node).into_iter().flatten() {
                 doing.push_back((*caller, blame.clone()));
             }
             calls.does.insert(node, blame);
         }
-        while let Some((node, blame)) = raising.pop_front() {
-            if calls.raises.contains_key(&node) {
-                continue;
-            }
-            for (caller, caught) in calls.callers.get(&node).into_iter().flatten() {
-                if !caught {
-                    raising.push_back((*caller, blame.clone()));
-                }
-            }
-            calls.raises.insert(node, blame);
-        }
         calls
-    }
-
-    /// Whether an error from this region does not leave the function, or the condition.
-    fn is_caught(&self, id: FuncId, mut region: Option<RegionId>, condition: Option<Span>) -> bool {
-        let regions = &self.program.functions[id].regions;
-        while let Some(id) = region {
-            let catches = matches!(
-                regions[id].kind,
-                RegionKind::Rescue { .. } | RegionKind::Bang
-            );
-            if catches && condition.is_none_or(|span| contains(span, regions[id].span)) {
-                return true;
-            }
-            region = regions[id].outer;
-        }
-        false
     }
 
     /// The condition writes a variable that is declared outside of it.
@@ -334,7 +293,6 @@ impl<'a> Purity<'a> {
             InstrKind::Puts(_) | InstrKind::Dbg { .. } => step.does = Some("prints".into()),
             InstrKind::Gets => step.does = Some("reads input".into()),
             InstrKind::Exit(_) => step.does = Some("ends the program".into()),
-            InstrKind::Raised(_) => step.raises = true,
             InstrKind::CallBlock { .. } => step.does = Some(calls_unknown("a block")),
             InstrKind::SetField {
                 object,

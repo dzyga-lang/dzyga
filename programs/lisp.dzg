@@ -7,7 +7,7 @@ enum Value
   bool(value : Bool)
   symbol(name : String)
   list(items : Array(Value))
-  builtin(name : String, run : Array(Value) -> Value)
+  builtin(name : String, run : Array(Value) -> Value raises LispError)
   function(params : Array(String), body : Value, scope : Scope)
 end
 
@@ -271,7 +271,7 @@ end
 
 def global_scope : Scope
   scope = Scope.new
-  add = ->(name : String, run : Array(Value) -> Value) do
+  add = ->(name : String, run : Array(Value) -> Value raises LispError) do
     scope.define(name, Value.builtin(name, run))
   end
 

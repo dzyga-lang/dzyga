@@ -461,6 +461,9 @@ pub struct FunctionType {
     pub params: Vec<Ty>,
     /// If it is `nil`, the call gives `nil`, whatever stands at the end of the body.
     pub result: Ty,
+    /// Errors that can leave the call, in order and without repeats. `None` is any error, it stands
+    /// alone. For a block an empty list means that nobody knows them here.
+    pub raises: Vec<Option<ClassId>>,
 }
 
 /// What lies inside a type.
@@ -516,8 +519,12 @@ impl Types {
         self.make(Inner::Parts(parts.into()), Ty::Tuple)
     }
 
-    pub fn function(&mut self, params: Vec<Ty>, result: Ty) -> Ty {
-        let function = FunctionType { params, result };
+    pub fn function(&mut self, params: Vec<Ty>, result: Ty, raises: Vec<Option<ClassId>>) -> Ty {
+        let function = FunctionType {
+            params,
+            result,
+            raises,
+        };
         self.make(Inner::Function(Rc::new(function)), Ty::Function)
     }
 

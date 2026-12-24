@@ -78,7 +78,7 @@ fn expr(e: &Expr) -> String {
             let bound = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| expr(e));
             format!("({}{dots}{})", bound(start), bound(end))
         }
-        ExprKind::Try(value) => format!("(try {})", expr(value)),
+        ExprKind::Try { value, .. } => format!("(try {})", expr(value)),
         ExprKind::Splat(value) => format!("*{}", expr(value)),
         ExprKind::Ternary { condition, yes, no } => {
             format!("({} ? {} : {})", expr(condition), expr(yes), expr(no))

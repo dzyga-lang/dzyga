@@ -108,7 +108,7 @@ impl Builder<'_> {
         self.flow.dead = true;
     }
 
-    fn key(&mut self, name: &str) -> Option<Key> {
+    pub fn key(&mut self, name: &str) -> Option<Key> {
         let (level, kind) = self.local(name)?;
         let LocalKind::Var { id, .. } = kind else {
             return None;
@@ -159,6 +159,18 @@ impl Builder<'_> {
         inside
             .filter_map(|change| Some((self.key(&change.name)?, change.lambda)))
             .collect()
+    }
+
+    /// Whether the code at `place` gives this visible variable another value.
+    pub fn is_changed_in(&mut self, name: &str, place: Span) -> bool {
+        let key = self.key(name);
+        self.changed(place).iter().any(|(one, _)| Some(*one) == key)
+    }
+
+    /// Whether the variable never gets another value after the first one.
+    pub fn is_set_once(&self, name: &str) -> bool {
+        let changes = self.changes.all.iter();
+        changes.filter(|change| change.name == name).count() < 2
     }
 
     /// Forgets what was known about variables that change in this code.

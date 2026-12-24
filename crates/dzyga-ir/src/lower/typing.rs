@@ -77,9 +77,14 @@ impl Context {
                 let parts = parts.iter().map(inner).collect();
                 return self.types.borrow_mut().tuple(parts);
             }
-            TypeKind::Function { params, result, .. } => {
+            TypeKind::Function {
+                params,
+                result,
+                raises,
+            } => {
                 let (params, result) = (params.iter().map(inner).collect(), inner(result));
-                return self.types.borrow_mut().function(params, result);
+                let raises = self.lambda_raises(scope, raises);
+                return self.types.borrow_mut().function(params, result, raises);
             }
             TypeKind::Named { path, args } => (path, args),
         };
@@ -117,10 +122,15 @@ impl Context {
                     self.check_type(scope, part);
                 }
             }
-            TypeKind::Function { params, result, .. } => {
+            TypeKind::Function {
+                params,
+                result,
+                raises,
+            } => {
                 for part in params.iter().chain([&**result]) {
                     self.check_type(scope, part);
                 }
+                self.check_raises(scope, raises);
             }
             TypeKind::Named { path, args } => {
                 let count = args.len();
@@ -457,6 +467,10 @@ impl Builder<'_> {
         }
         if let Some(ty) = &def.result {
             self.cx.check_type(self.scope, ty);
+        }
+        // `check_method` tells about methods.
+        if self.class.is_none() {
+            self.cx.check_raises(self.scope, &def.raises);
         }
         self.check_question(def);
         for param in &def.params {
@@ -833,6 +847,7 @@ impl Builder<'_> {
             in_chain: chained.is_some(),
             block: self.block_gives(kind),
             own_block: &|level| self.own_block(level),
+            errors: &|var| self.f.errors.get(&var).cloned(),
         };
         let new = match known.result(kind) {
             Ok(new) => new,
@@ -855,6 +870,15 @@ impl Builder<'_> {
             Some(key) if self.is_sure(key) => self.cx.without_nil(new),
             _ => new,
         };
+        if let Some(key) = self.read_variable(inner)
+            && let Some(classes) = self
+                .cx
+                .notes
+                .get(&key)
+                .and_then(|note| note.classes.clone())
+        {
+            self.f.errors.insert(target, classes);
+        }
         for id in settled.into_inner() {
             self.f.mixed.remove(&id);
         }
@@ -954,7 +978,7 @@ impl Builder<'_> {
     }
 
     /// The type of `&block` of the code that is `level` language blocks away.
-    fn own_block(&self, level: usize) -> Option<Rc<crate::FunctionType>> {
+    pub fn own_block(&self, level: usize) -> Option<Rc<crate::FunctionType>> {
         let code = match level {
             0 => &self.f,
             level => &self.outer[self.outer.len() - level],
