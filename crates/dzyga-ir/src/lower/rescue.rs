@@ -1,12 +1,12 @@
-//! Ошибки: `begin`, `rescue` и `try`. `begin` с `rescue` это область IR: ошибка из неё
+//! Ошибки: `begin`, `rescue`, `finally` и `try`. `begin` с `rescue` это область IR: ошибка из неё
 //! переходит в её обработчик, а он обычными ветками выбирает `rescue`.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Begin, ClassKind, Expr, TypePath};
+use dzyga_syntax::ast::{Begin, Body, ClassKind, Expr, TypePath};
 
 use super::scopes::Named;
 use super::{Builder, Hint};
-use crate::{BlockId, ClassId, End, InstrKind, Region, RegionKind, VarId};
+use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, VarId};
 
 /// Что ловит `rescue`.
 enum Caught {
@@ -17,38 +17,101 @@ enum Caught {
 impl Builder<'_> {
     /// `result` это переменная для значения, если оно нужно.
     pub fn begin(&mut self, begin: &Begin, result: Option<VarId>, hint: &Hint, span: Span) {
-        let after = self.block();
+        match &begin.finally {
+            None => self.rescues(begin, result, hint, span),
+            Some(body) => self.finally(body, |b| b.rescues(begin, result, hint, span)),
+        }
+    }
+
+    /// Тело `begin` и его `rescue`, без `finally`.
+    fn rescues(&mut self, begin: &Begin, result: Option<VarId>, hint: &Hint, span: Span) {
         if begin.rescues.is_empty() {
-            self.branch_body(&begin.body, result, hint, span);
-        } else {
-            let body = |b: &mut Self| b.branch_body(&begin.body, result, hint, span);
-            let error = self.rescued(after, body);
-            for part in &begin.rescues {
-                let next = self.block();
-                if let Some(Caught::Only(class)) = self.caught(&part.path) {
-                    let value = error;
-                    let same = self.emit(InstrKind::IsError { value, class }, part.span);
-                    self.check(same, next);
-                }
-                self.scoped(|b| {
-                    if let Some((name, span)) = &part.name {
-                        b.check_name(name, *span, "переменную");
-                        b.declare(name, Hint::default(), InstrKind::Move(error), *span);
-                    }
-                    b.branch_body(&part.body, result, hint, part.span);
-                });
-                self.end(End::Jump(after));
-                self.f.current = next;
+            return self.branch_body(&begin.body, result, hint, span);
+        }
+        let after = self.block();
+        let body = |b: &mut Self| b.branch_body(&begin.body, result, hint, span);
+        let error = self.rescued(after, body);
+        for part in &begin.rescues {
+            let next = self.block();
+            if let Some(Caught::Only(class)) = self.caught(&part.path) {
+                let value = error;
+                let same = self.emit(InstrKind::IsError { value, class }, part.span);
+                self.check(same, next);
             }
-            // Ни один не подошёл: та же ошибка летит дальше.
-            self.end(End::Raise(error));
+            self.scoped(|b| {
+                if let Some((name, span)) = &part.name {
+                    b.check_name(name, *span, "переменную");
+                    b.declare(name, Hint::default(), InstrKind::Move(error), *span);
+                }
+                b.branch_body(&part.body, result, hint, part.span);
+            });
+            self.end(End::Jump(after));
+            self.f.current = next;
         }
-        if let Some(body) = &begin.finally {
-            self.body(body);
-            self.cx.unsupported(span, "`finally`");
-        }
-        self.end(End::Jump(after));
+        // Ни один не подошёл: та же ошибка летит дальше.
+        self.end(End::Raise(error));
         self.f.current = after;
+    }
+
+    /// `code`, а после него `body`, как бы `code` ни закончился. В IR тело `finally` одно:
+    /// куда идти после него, помнит вызов.
+    fn finally(&mut self, body: &Body, code: impl FnOnce(&mut Self)) {
+        let after = self.block();
+        let outer = self.f.region;
+        let finally_region = self.region(RegionKind::FinallyBody);
+        self.f.region = Some(finally_region);
+        let finally_body = self.block();
+        self.f.region = outer;
+
+        self.f.region = Some(self.region(RegionKind::Finally { body: finally_body }));
+        let inside = self.block();
+        self.end(End::Jump(inside));
+        self.f.current = inside;
+        code(self);
+        self.end(End::JumpOut(after));
+
+        self.f.region = Some(finally_region);
+        self.f.current = finally_body;
+        self.body(body);
+        self.end(End::Resume);
+        self.f.region = outer;
+        self.f.current = after;
+    }
+
+    /// Новая область внутри текущей.
+    fn region(&mut self, kind: RegionKind) -> RegionId {
+        self.f.regions.push(Region {
+            outer: self.f.region,
+            kind,
+            walks: self.f.walks,
+        });
+        self.f.regions.len() - 1
+    }
+
+    /// `break` и `next` цикла: переход в его блок `to`.
+    pub fn jump(&self, to: BlockId) -> End {
+        if self.leaves_finally(self.f.blocks[to].region) {
+            End::JumpOut(to)
+        } else {
+            End::Jump(to)
+        }
+    }
+
+    /// `return` и `next` из самой функции, блока или лямбды.
+    pub fn leave(&self, value: VarId) -> End {
+        if self.leaves_finally(None) {
+            End::ReturnOut(value)
+        } else {
+            End::Return(value)
+        }
+    }
+
+    /// Есть ли `finally` между этим местом и областью `to` вокруг него.
+    fn leaves_finally(&self, to: Option<RegionId>) -> bool {
+        let outer = |id: &RegionId| self.f.regions[*id].outer;
+        std::iter::successors(self.f.region, outer)
+            .take_while(|id| Some(*id) != to)
+            .any(|id| !matches!(self.f.regions[id].kind, RegionKind::Rescue { .. }))
     }
 
     /// `value rescue fallback`
@@ -78,13 +141,7 @@ impl Builder<'_> {
         let error = self.var(None);
         let handler = self.block();
         let outer = self.f.region;
-        self.f.regions.push(Region {
-            outer,
-            kind: RegionKind::Rescue { error },
-            handler,
-            walks: self.f.walks,
-        });
-        self.f.region = Some(self.f.regions.len() - 1);
+        self.f.region = Some(self.region(RegionKind::Rescue { error, handler }));
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;

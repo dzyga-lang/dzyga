@@ -90,6 +90,8 @@ pub struct Frame {
     discard: bool,
     /// Коллекции, которые этот вызов сейчас обходит.
     walks: Vec<Walk>,
+    /// Выходы, которые ждут конца своего `finally`. Последний ждёт самый внутренний.
+    waiting: Vec<Exit>,
 }
 
 impl Frame {
@@ -106,6 +108,7 @@ impl Frame {
             home: None,
             discard: false,
             walks: Vec::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -126,6 +129,7 @@ impl Frame {
             home: None,
             discard: false,
             walks: Vec::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -155,28 +159,55 @@ impl Frame {
     }
 
     /// Ищет от внутренней области к внешней ту, которая перехватит этот выход, и переходит в неё.
-    fn catch(&mut self, program: &Program, exit: &Exit) -> bool {
+    /// Если такой нет, отдаёт выход для вызова ниже: из `finally` он мог смениться.
+    fn catch(&mut self, program: &Program, mut exit: Exit) -> Option<Exit> {
         // У служебного вызова своего кода нет, а значит, и областей.
         if self.steps.is_some() {
-            return false;
+            return Some(exit);
         }
         let function = &program.functions[self.func];
         let mut next = function.blocks[self.block].region;
-        while let Some(id) = next {
+        loop {
+            if let Exit::Jump(to) = exit
+                && function.blocks[to].region == next
+            {
+                self.go(to);
+                return None;
+            }
+            let Some(id) = next else {
+                return Some(exit);
+            };
             let region = &function.regions[id];
             match (region.kind, exit) {
-                (RegionKind::Rescue { error }, Exit::Raise(value)) => {
-                    self.vars[error] = value.clone();
+                (RegionKind::Rescue { error, handler }, Exit::Raise(value)) => {
+                    self.vars[error] = value;
                     self.walks.truncate(region.walks);
-                    self.block = region.handler;
-                    self.next = 0;
-                    return true;
+                    self.go(handler);
+                    return None;
                 }
-                (RegionKind::Rescue { .. }, Exit::Result { .. } | Exit::Panic(_)) => {}
+                (RegionKind::Rescue { .. }, other) => exit = other,
+                (RegionKind::Finally { body }, exit) => {
+                    self.waiting.push(exit);
+                    self.walks.truncate(region.walks);
+                    self.go(body);
+                    return None;
+                }
+                (RegionKind::FinallyBody, new) => {
+                    let old = self.waiting.pop();
+                    let old = old.expect("в `finally` входят только с выходом");
+                    exit = match (&old, &new) {
+                        (Exit::Panic(_), _) | (_, Exit::Resume) => old,
+                        _ => new,
+                    };
+                }
             }
             next = region.outer;
         }
-        false
+    }
+
+    fn go(&mut self, to: BlockId) {
+        self.block = to;
+        self.next = 0;
     }
 
     fn all(&self, ids: &[VarId]) -> Vec<Value> {
@@ -224,14 +255,10 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
         let block = &program.functions[frame.func].blocks[frame.block];
         let Some(instr) = block.instrs.get(frame.next) else {
             match &block.end {
-                End::Jump(to) => {
-                    frame.block = *to;
-                    frame.next = 0;
-                }
+                End::Jump(to) => frame.go(*to),
                 End::Branch { condition, yes, no } => {
                     let truth = frame.vars[*condition].truth();
-                    frame.block = if truth { *yes } else { *no };
-                    frame.next = 0;
+                    frame.go(if truth { *yes } else { *no });
                 }
                 End::Return(value) => {
                     let (target, value) = (frame.target, frame.result(*value));
@@ -241,6 +268,12 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                     };
                     caller.vars[target] = value;
                 }
+                End::JumpOut(to) => leave(program, &mut frames, Exit::Jump(*to))?,
+                End::ReturnOut(value) => {
+                    let (last, value) = (top, frame.vars[*value].clone());
+                    leave(program, &mut frames, Exit::Result { last, value })?;
+                }
+                End::Resume => leave(program, &mut frames, Exit::Resume)?,
                 End::Break(value) => {
                     let value = frame.vars[*value].clone();
                     let home = frame.home.expect("`break` бывает только в блоке");
@@ -524,10 +557,14 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
     }
 }
 
-/// Выход, который прерывает вызовы.
+/// Выход, который прерывает вызовы или проходит через `finally`.
 enum Exit {
-    /// `break` и `return` из блока языка: `value` становится результатом вызова с номером
-    /// `last`, он прерывается последним.
+    /// Переход в блок того же вызова.
+    Jump(BlockId),
+    /// Конец тела `finally`: дальше идёт выход, который ждал.
+    Resume,
+    /// `break` и `return` из блока языка, `return` через `finally`: `value` становится
+    /// результатом вызова с номером `last`, он прерывается последним.
     Result {
         last: usize,
         value: Value,
@@ -539,11 +576,12 @@ enum Exit {
 
 /// Снимает вызовы по одному, пока выход не дойдёт до места или его не перехватит область.
 /// После этого программа идёт дальше с верхнего вызова. `Err` это конец программы.
-fn leave(program: &Program, frames: &mut Vec<Frame>, exit: Exit) -> Result<(), Stop> {
+fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(), Stop> {
     while let Some(frame) = frames.last_mut() {
-        if frame.catch(program, &exit) {
+        let Some(further) = frame.catch(program, exit) else {
             return Ok(());
-        }
+        };
+        exit = further;
         let (target, discard) = (frame.target, frame.discard);
         // Вместе с вызовом заканчиваются его обходы и поиск ключа.
         frames.pop();
@@ -564,6 +602,7 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, exit: Exit) -> Result<(), S
         }),
         Exit::Raise(_) => unreachable!("бросают только ошибку: `Raised` уже проверил"),
         Exit::Result { .. } => unreachable!("вызов, который прерывают, есть в стеке"),
+        Exit::Jump(_) | Exit::Resume => unreachable!("они не выходят из своего вызова"),
     })
 }
 

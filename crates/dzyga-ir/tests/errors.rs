@@ -180,21 +180,6 @@ fn errors_in_patterns() {
     }
 }
 
-/// Об именах из частей `begin` лишних ошибок нет.
-#[test]
-fn finally_is_not_ready() {
-    for code in [
-        "begin\n  1\nfinally\n  b = 1\n  puts b\nend",
-        "begin\n  a = 1\n  a\nrescue e : NotFound\n  f = ->() { e.id }\n  f.call\nfinally\n  1\nend",
-    ] {
-        check_error(
-            &format!("{NOT_FOUND}{code}"),
-            code,
-            "пока не умею `finally`",
-        );
-    }
-}
-
 // `raise` и `rescue`
 
 #[test]
@@ -330,3 +315,78 @@ b12 in r1:
   %18 = %22
   jump b10
 "#;
+
+/// Тело `finally` в IR одно, сколько бы из кода ни было выходов.
+#[test]
+fn one_body_of_finally() {
+    let source = "def f(n : Int) : Int
+  while true
+    begin
+      return n if n > 1
+      next
+    finally
+      break if n == 0
+    end
+  end
+  1
+end";
+    let program = lower(&parse(source).unwrap()).program.unwrap();
+    assert_eq!(
+        program.to_string(),
+        "fn <main>()
+b0:
+  %0 = nil
+  return %0
+
+fn f(n.0)
+r0 = finally body
+r1 = finally to b5
+b0:
+  jump b1
+b1:
+  %1 = true
+  if %1 then b2 else b3
+b2:
+  jump b6
+b3:
+  %9 = 1
+  return %9
+b4:
+  jump b1
+b5 in r0:
+  %6 = n.0
+  %7 = 0
+  %8 = %6 == %7 int
+  if %8 then b11 else b12
+b6 in r1:
+  %2 = n.0
+  %3 = 1
+  %4 = %2 > %3 int
+  if %4 then b8 else b9
+b7 in r1:
+  jump out b1
+b8 in r1:
+  %5 = n.0
+  return out %5
+b9 in r1:
+  jump b7
+b10 in r0:
+  resume
+b11 in r0:
+  jump out b3
+b12 in r0:
+  jump b10
+"
+    );
+    // Каждый уровень добавляет одинаковое число блоков, а не удваивает их.
+    let blocks = |deep: usize| {
+        let (open, close) = (
+            "begin\n".repeat(deep),
+            "finally\n  puts 1\nend\n".repeat(deep),
+        );
+        let source = format!("for n in 1..2\n{open}next if n == 1\nbreak\n{close}end");
+        let program = lower(&parse(&source).unwrap()).program.unwrap();
+        program.functions[0].blocks.len()
+    };
+    assert_eq!(blocks(40) - blocks(20), blocks(20) - blocks(0));
+}

@@ -5,6 +5,8 @@
 //! `super.1` это второй параметр метода, который лямбда взяла для `super` без скобок.
 //! `r0 = rescue %3 to b2` это область: блоки `b1 in r0` лежат в ней, ошибка из них попадает в
 //! `%3` и в `b2`. `walks 1` это сколько обходов начали до неё.
+//! `r0 = finally to b2` перехватывает любой выход, само тело `finally` лежит в `r1 = finally body`.
+//! `jump out b3` и `return out %4` это выходы через `finally`, `resume` его конец.
 //! `^1 x.0` это переменная на один блок языка выше. Готовые функции вроде `each` не показываем.
 
 use std::fmt::{self, Display, Formatter};
@@ -31,13 +33,14 @@ impl Display for Program {
             }
             writeln!(f, "({})", list(function, params))?;
             for (id, region) in function.regions.iter().enumerate() {
-                let RegionKind::Rescue { error } = region.kind;
-                let (error, handler) = (var(function, error), region.handler);
-                write!(
-                    f,
-                    "r{id}{} = rescue {error} to b{handler}",
-                    inside(region.outer)
-                )?;
+                write!(f, "r{id}{} = ", inside(region.outer))?;
+                match region.kind {
+                    RegionKind::Rescue { error, handler } => {
+                        write!(f, "rescue {} to b{handler}", var(function, error))?;
+                    }
+                    RegionKind::Finally { body } => write!(f, "finally to b{body}")?,
+                    RegionKind::FinallyBody => write!(f, "finally body")?,
+                }
                 if region.walks > 0 {
                     write!(f, " walks {}", region.walks)?;
                 }
@@ -255,6 +258,9 @@ impl Program {
                 writeln!(f, "  if {} then b{yes} else b{no}", var(condition))
             }
             End::Return(value) => writeln!(f, "  return {}", var(value)),
+            End::JumpOut(to) => writeln!(f, "  jump out b{to}"),
+            End::ReturnOut(value) => writeln!(f, "  return out {}", var(value)),
+            End::Resume => writeln!(f, "  resume"),
             End::Break(value) => writeln!(f, "  break {}", var(value)),
             End::ReturnOuter(value) => writeln!(f, "  return outer {}", var(value)),
             End::Raise(value) => writeln!(f, "  raise {}", var(value)),

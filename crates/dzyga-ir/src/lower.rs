@@ -869,7 +869,7 @@ impl<'a> Builder<'a> {
             // Без цикла вокруг они относятся к блоку языка, остальное не пропускает парсер.
             ExprKind::Break(value) => {
                 let end = match self.f.loops.last() {
-                    Some(around) => End::Jump(around.after),
+                    Some(around) => self.jump(around.after),
                     None => {
                         let value = self.optional(value.as_deref(), &Hint::default(), expr.span);
                         End::Break(value)
@@ -879,10 +879,11 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Next(value) => {
                 let end = match self.f.loops.last() {
-                    Some(around) => End::Jump(around.next),
+                    Some(around) => self.jump(around.next),
                     None => {
                         let hint = self.f.result.clone();
-                        End::Return(self.optional(value.as_deref(), &hint, expr.span))
+                        let value = self.optional(value.as_deref(), &hint, expr.span);
+                        self.leave(value)
                     }
                 };
                 self.end(end);
@@ -1156,11 +1157,12 @@ impl<'a> Builder<'a> {
             self.cx.error(span, message);
         }
         let result = self.optional(value, &hint, span);
-        self.end(if self.outer.is_empty() {
-            End::Return(result)
+        let end = if self.outer.is_empty() {
+            self.leave(result)
         } else {
             End::ReturnOuter(result)
-        });
+        };
+        self.end(end);
     }
 
     /// Результат лежит и в самом месте, поэтому как значение его берут через копию.

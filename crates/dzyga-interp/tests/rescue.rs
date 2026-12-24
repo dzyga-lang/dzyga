@@ -1,4 +1,4 @@
-//! Сценарии спеки `rescue`: `raise`, `try`, `begin` и `rescue`. `finally` здесь нет.
+//! Сценарии спеки `rescue`: `raise`, `try`, `begin` и `rescue`. `finally` в `finally.rs`.
 
 mod common;
 

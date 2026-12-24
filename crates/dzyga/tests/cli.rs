@@ -211,6 +211,69 @@ fn panic_keeps_output_and_shows_place() {
 }
 
 #[test]
+fn finally_runs_before_the_program_stops() {
+    for (name, code, place) in [
+        (
+            "finally_error",
+            "raise NotFound.new(id: 7)",
+            ":10:3: NotFound: нет пользователя 7\n  raise NotFound",
+        ),
+        (
+            "finally_panic",
+            "1 / 0",
+            ":10:3: panic: деление на ноль\n  1 / 0",
+        ),
+    ] {
+        let source = format!("{FIND}begin\n  {code}\nfinally\n  puts \"закрыли\"\nend\nputs 1");
+        let (code, stdout, stderr) = run_source(name, &source);
+        assert_eq!(code, Some(1), "{name}");
+        assert_eq!(stdout, "закрыли\n", "{name}");
+        assert!(stderr.contains(place), "{stderr}");
+    }
+}
+
+/// Каждый проход уходит из `begin` по-своему.
+#[test]
+fn many_finally_in_a_loop() {
+    let source = format!(
+        "{FIND}count = 0
+for i in 1..1_000_000
+  begin
+    begin
+      next if i % 3 == 0
+      try find(7) if i % 3 == 1
+    finally
+      count += 1
+    end
+  rescue NotFound
+  end
+end
+puts count"
+    );
+    let (code, stdout, _) = run_source("many_finally", &source);
+    assert_eq!((code, stdout.as_str()), (Some(0), "1000000\n"));
+}
+
+#[test]
+fn endless_recursion_with_finally_is_a_panic() {
+    let source = "class Counter
+  writable count : Int = 0
+end
+def f(counter : Counter)
+  f(counter)
+finally
+  counter.count += 1
+end
+f(Counter.new)";
+    let (code, stdout, stderr) = run_source("finally_recursion", source);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(
+        stderr.contains(":5:3: panic: слишком глубокая рекурсия"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn endless_recursion_is_a_panic() {
     let (code, _, stderr) = run_source("recursion", "def f\n  f\nend\nf");
     assert_eq!(code, Some(1));
