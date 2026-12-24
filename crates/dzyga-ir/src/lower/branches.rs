@@ -77,7 +77,7 @@ impl Builder<'_> {
     }
 
     /// Что известно о типе значения: он написан у переменной, параметра или своего поля.
-    fn known(&mut self, value: &Expr) -> Hint {
+    pub fn known(&mut self, value: &Expr) -> Hint {
         match &value.kind {
             ExprKind::Local(name) => match self.local(name) {
                 Some((_, LocalKind::Var { hint, .. })) => hint.clone(),
@@ -150,6 +150,7 @@ impl Builder<'_> {
                     let read = InstrKind::Method {
                         receiver: value,
                         name: field.name.as_str().into(),
+                        bang: false,
                         args: Vec::new(),
                         written: Written::default(),
                         block: None,

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Access, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method, MethodParam,
+    Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method, MethodParam,
     Program, Written,
 };
 
@@ -175,6 +175,7 @@ pub fn call_method(
     let name = call.name;
     if let Some(method) = class.method(name) {
         check_method(program, method, call.class)?;
+        call.check_bang(method.bang)?;
         if name == "to_s" {
             return call.into_text(program);
         }
@@ -197,6 +198,7 @@ pub fn call_method(
     }
     if let Some(id) = class.field(name) {
         check_read(program, &class.fields[id], call.class)?;
+        call.check_bang(class.fields[id].bang)?;
         if !call.args.is_empty() || call.block.is_some() {
             let class = class.title();
             return Err(format!(
@@ -206,9 +208,11 @@ pub fn call_method(
         return object.get(id, program)?.copy().map(Called::Value);
     }
     if name == "to_s" {
+        call.check_bang(Bang::Useless)?;
         return call.into_text(program);
     }
     if name == "with" && class.is_struct() {
+        call.check_bang(Bang::Useless)?;
         return with(program, call, class);
     }
     let hint = class
@@ -290,6 +294,7 @@ pub fn member(
     let call = MethodCall {
         receiver: target,
         name,
+        bang: false,
         args: Vec::new(),
         written: &Written::default(),
         block: None,

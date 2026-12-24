@@ -38,6 +38,9 @@ pub enum ExprKind {
         args: Vec<Arg>,
         block: Option<BlockArg>,
     },
+    /// Вся цепочка, где есть `?.`, до самого конца: `a?.b.c[0]`. Если слева от `?.` стоит
+    /// `nil`, её остаток пропускаем.
+    Chain(Box<Expr>),
     /// Вызов метода родителя.
     Super {
         /// `None` у `super` без скобок и аргументов: родителю уходят параметры метода.
@@ -72,7 +75,7 @@ pub enum ExprKind {
     },
     Assign {
         /// `Local`, `Name`, `Const`, `Index` или `Call` без аргументов.
-        /// `Name` это новая переменная или поле своего класса.
+        /// `Name` это новая переменная или поле своего класса. `Chain` здесь не бывает.
         target: Box<Expr>,
         ty: Option<Type>,
         /// `Assign`, `PlusAssign` и другие.

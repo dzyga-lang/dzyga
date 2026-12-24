@@ -187,6 +187,7 @@ impl Program {
                     let literal = literal_note(*literal);
                     write!(f, "{}.{name} = {}{literal}", var(object), var(value))
                 }
+                InstrKind::NotNil { value, .. } => write!(f, "not nil {}", var(value)),
                 InstrKind::Puts(text) => {
                     write!(f, "puts({})", text.as_ref().map_or(String::new(), var))
                 }
@@ -194,6 +195,7 @@ impl Program {
                 InstrKind::Method {
                     receiver,
                     name,
+                    bang,
                     args,
                     written,
                     block,
@@ -201,7 +203,8 @@ impl Program {
                     let block = self.passed(function, block.as_ref());
                     let args = list(function, args);
                     let written = note(written);
-                    write!(f, "{}.{name}({args}){written}{block}", var(receiver))
+                    let bang = if *bang { "!" } else { "" };
+                    write!(f, "{}.{name}{bang}({args}){written}{block}", var(receiver))
                 }
             }?;
             writeln!(f)?;

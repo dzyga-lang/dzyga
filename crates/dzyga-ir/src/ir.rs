@@ -181,6 +181,37 @@ pub enum Wanted {
     Enum(EnumId),
 }
 
+/// Что может сделать `!` после имени функции, метода или поля.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Bang {
+    /// Тип записан как `T?`: вместо `nil` будет `panic`.
+    Optional,
+    /// У функции есть `raises`.
+    Raises,
+    /// Ничего.
+    #[default]
+    Useless,
+}
+
+/// Ошибка здесь это текст и для ошибки до запуска, и для `panic`.
+impl Bang {
+    /// Можно ли написать `name!`.
+    pub fn check(self, name: &str) -> Result<(), String> {
+        match self {
+            Self::Optional => Ok(()),
+            Self::Raises => Err("пока не умею `!` у функции с `raises`".into()),
+            Self::Useless => Err(format!(
+                "`!` после `{name}` ничего не меняет: тип там не `T?`. Пиши `{name}`"
+            )),
+        }
+    }
+
+    /// Ошибка о `!` у вызова лямбды или блока. `call` это вызов, как он написан, без `!`.
+    pub fn after_call(call: &str) -> String {
+        format!("у `call` не бывает `!`, пиши `{call} ?? panic(\"...\")`")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub name: Rc<str>,
@@ -189,6 +220,7 @@ pub struct Field {
     pub owner: ClassId,
     /// Есть, если написан тип `Float` или `enum`.
     pub wanted: Option<Wanted>,
+    pub bang: Bang,
 }
 
 /// Что можно делать с полем вне текста класса.
@@ -210,6 +242,7 @@ pub struct Method {
     pub params: Vec<MethodParam>,
     /// Нужен ли методу блок.
     pub block: bool,
+    pub bang: Bang,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -518,6 +551,12 @@ pub enum InstrKind {
         /// Что в коде стоит справа.
         literal: Literal,
     },
+    /// То же значение, а если это `nil`, то `panic`.
+    NotNil {
+        value: VarId,
+        /// Имя вызова вместе с `!`, для текста `panic`.
+        name: Rc<str>,
+    },
     /// Печатает готовую строку. Без неё печатает пустую.
     Puts(Option<VarId>),
     /// Останавливает программу с этой готовой строкой.
@@ -525,7 +564,10 @@ pub enum InstrKind {
     /// Метод ищем при запуске, по типу значения. Чтение поля через точку тоже здесь.
     Method {
         receiver: VarId,
+        /// Без `!`.
         name: Rc<str>,
+        /// Стоит ли после имени `!`: до вызова проверяем, что он там что-то меняет.
+        bang: bool,
         args: Vec<VarId>,
         written: Written,
         block: Option<BlockSource>,

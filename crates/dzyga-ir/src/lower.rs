@@ -3,6 +3,7 @@
 mod branches;
 mod classes;
 mod enums;
+mod nil;
 mod scopes;
 
 use std::collections::{HashMap, HashSet};
@@ -17,12 +18,14 @@ use dzyga_syntax::{Error, Op, Span};
 use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::{
-    BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, EnumId, FieldId, FuncId,
+    Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, End, EnumId, FieldId, FuncId,
     Function, Instr, InstrKind, Literal, OuterVar, Program, Ty, UnaryOp, Var, VarId, Wanted,
     Written,
 };
 use classes::{ClassInfo, ClassRule, lower_class};
 use enums::EnumInfo;
+use nil::Chain;
+pub use nil::split_bang;
 use scopes::{BodyConst, Missing, Named, Scope, ScopeId, path_names};
 
 const BUILTINS: &[&str] = &["puts", "panic", "loop"];
@@ -220,6 +223,7 @@ struct Signature {
     id: FuncId,
     params: Vec<ParamInfo>,
     result: Hint,
+    bang: Bang,
     /// Есть у функции с `&block`.
     block: Option<Option<Rc<FunctionType>>>,
 }
@@ -246,6 +250,10 @@ struct Hint {
 type Depth = Option<usize>;
 
 impl Hint {
+    fn is_empty(&self) -> bool {
+        self.float.is_none() && self.of_enum.is_none() && self.lambda.is_none()
+    }
+
     /// Подсказка для значений прямо в `[ ]`.
     fn item(&self) -> Self {
         let deeper = |depth: usize| depth.checked_sub(1);
@@ -336,6 +344,10 @@ impl Context {
             id,
             params,
             result: Hint::default(),
+            bang: match &def.result {
+                _ if !def.raises.is_empty() => Bang::Raises,
+                result => bang(result.as_ref()),
+            },
             block,
         }
     }
@@ -512,6 +524,8 @@ struct Code {
     current: BlockId,
     locals: Vec<Local>,
     loops: Vec<Loop>,
+    /// Цепочки с `?.` вокруг этого места, последняя самая близкая.
+    chains: Vec<Chain>,
     /// Сколько тел `if`, `while` и `for` открыто.
     nested: usize,
     /// Сколько `try` стоит слева от этого места. `try` снаружи блока языка сюда не входит.
@@ -531,6 +545,7 @@ impl Code {
             current: 0,
             locals: Vec::new(),
             loops: Vec::new(),
+            chains: Vec::new(),
             nested: 0,
             tries: 0,
             result: Hint::default(),
@@ -1030,10 +1045,6 @@ impl<'a> Builder<'a> {
         value: &Expr,
         span: Span,
     ) -> VarId {
-        if op == Op::CoalesceAssign {
-            self.cx.unsupported(span, "`??=`");
-            return self.value(value);
-        }
         let name = match &target.kind {
             ExprKind::Local(name) | ExprKind::Name(name) => name,
             ExprKind::Const(name) => {
@@ -1130,13 +1141,20 @@ impl<'a> Builder<'a> {
             return value;
         }
 
-        let Some((level, var, cell, _)) = known else {
+        let Some((level, var, cell, hint)) = known else {
             let message = format!("переменной `{name}` ещё нет, сначала напиши `{name} = ...`");
             self.cx.error(target.span, message);
             return self.value(value);
         };
         let old = self.read(level, var, cell, target.span);
         let old = self.emit(old, target.span);
+        if op == Op::CoalesceAssign {
+            return self.or_else(old, target.span, |b| {
+                let value = b.value_as(value, &hint);
+                b.write(level, var, cell, value, span);
+                value
+            });
+        }
         let new = self.combine(op, old, value, span);
         self.write(level, var, cell, new, span);
         new
@@ -1147,7 +1165,7 @@ impl<'a> Builder<'a> {
         params.into_iter().any(|param| param.name == name)
     }
 
-    /// `items[i] = x` и `items[i] += x`: массив и индекс вычисляем один раз.
+    /// `items[i] = x`, `items[i] += x` и `items[i] ??= x`: массив и индекс вычисляем один раз.
     fn assign_index(
         &mut self,
         array: &Expr,
@@ -1158,28 +1176,38 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let target = self.place(array);
-        let mut written = indexes(args);
-        let mut args: Vec<VarId> = args.iter().map(|arg| self.value(arg)).collect();
-        let value = if op == Op::Assign {
-            written.add(args.len(), literal(value));
-            self.value(value)
-        } else {
-            let read = InstrKind::Index {
+        let written = indexes(args);
+        let args: Vec<VarId> = args.iter().map(|arg| self.value(arg)).collect();
+        let write = |b: &mut Self, new: VarId, literal: Literal| {
+            let (mut args, mut written) = (args.clone(), written.clone());
+            written.add(args.len(), literal);
+            args.push(new);
+            let write = InstrKind::SetIndex {
                 target,
-                args: args.clone(),
-                written: written.clone(),
+                args,
+                written,
             };
-            let old = self.emit(read, place);
-            self.combine(op, old, value, span)
+            b.emit(write, place);
+            new
         };
-        args.push(value);
-        let write = InstrKind::SetIndex {
+        if op == Op::Assign {
+            let new = self.value(value);
+            return write(self, new, literal(value));
+        }
+        let read = InstrKind::Index {
             target,
-            args,
-            written,
+            args: args.clone(),
+            written: written.clone(),
         };
-        self.emit(write, place);
-        value
+        let old = self.emit(read, place);
+        if op == Op::CoalesceAssign {
+            return self.or_else(old, place, |b| {
+                let new = b.value(value);
+                write(b, new, literal(value))
+            });
+        }
+        let new = self.combine(op, old, value, span);
+        write(self, new, Literal::Other)
     }
 
     /// Новое значение для `+=` и других составных присваиваний.
@@ -1240,6 +1268,11 @@ impl<'a> Builder<'a> {
                 (Op::Minus, _) => InstrKind::Unary(UnaryOp::Neg, self.value(value)),
                 _ => InstrKind::Unary(UnaryOp::Not, self.value(value)),
             },
+            ExprKind::Binary {
+                op: Op::Coalesce,
+                left,
+                right,
+            } => return self.coalesce(left, right, hint),
             ExprKind::Binary { op, left, right } => return self.binary(*op, left, right, span),
             ExprKind::Call {
                 receiver: None,
@@ -1251,39 +1284,56 @@ impl<'a> Builder<'a> {
             ExprKind::Super { args, block } => {
                 return self.super_call(args.as_deref(), block.as_ref(), span);
             }
-            ExprKind::Call { safe: true, .. } => self.unsupported(span, "`?.`"),
+            ExprKind::Chain(inner) => return self.chain(inner, Self::value, span),
             ExprKind::Call {
                 receiver: Some(receiver),
-                name,
+                safe,
+                name: written_name,
                 args,
                 block,
-                ..
             } => {
+                let (name, bang) = split_bang(written_name);
                 if matches!(receiver.kind, ExprKind::SelfRef) && self.has_self() {
-                    return self.self_call(name, args, block.as_ref(), span);
+                    return self.self_call(written_name, args, block.as_ref(), span);
+                }
+                if *safe && self.safe_after_type(receiver, name, span) {
+                    self.check_rest(name, args, block.as_ref());
+                    return self.emit(InstrKind::Nil, span);
                 }
                 match self.named(receiver) {
                     Some(Named::Class(id)) => {
-                        return self.class_call(id, name, args, block.as_ref(), span);
+                        return self.class_call(id, written_name, args, block.as_ref(), span);
                     }
                     Some(Named::Enum(id)) => {
-                        return self.variant_call(id, name, args, block.as_ref(), span);
+                        return self.variant_call(id, written_name, args, block.as_ref(), span);
                     }
                     Some(Named::Module(scope)) => {
-                        return self.module_call(scope, name, args, block.as_ref(), span);
+                        return self.module_call(scope, written_name, args, block.as_ref(), span);
                     }
                     Some(Named::Const(_)) | None => {}
                 }
                 if name == "call" {
-                    return self.call_value(receiver, args, block.as_ref(), span);
+                    let call = CallValue {
+                        receiver,
+                        safe: *safe,
+                        bang,
+                        args,
+                    };
+                    return self.call_value(&call, block.as_ref(), span);
                 }
-                InstrKind::Method {
-                    receiver: self.place(receiver),
+                let call = InstrKind::Method {
+                    receiver: self.before_dot(receiver, *safe),
                     args: args.iter().map(|arg| self.value(&arg.value)).collect(),
-                    name: name.as_str().into(),
+                    name: name.into(),
+                    bang,
                     written: written(args),
                     block: self.method_block(name, block.as_ref()),
+                };
+                if bang {
+                    let value = self.emit(call, span);
+                    return self.not_nil(written_name, value, span);
                 }
+                call
             }
             ExprKind::If {
                 branches,
@@ -1405,12 +1455,12 @@ impl<'a> Builder<'a> {
             ExprKind::Index { target, args } => self.index(target, args),
             ExprKind::Call {
                 receiver: Some(receiver),
-                safe: false,
+                safe,
                 name,
                 args,
                 block: None,
             } if args.is_empty() && self.may_be_field(receiver, name) => {
-                let object = self.place(receiver);
+                let object = self.before_dot(receiver, *safe);
                 let member = InstrKind::Member {
                     object,
                     name: name.as_str().into(),
@@ -1418,6 +1468,7 @@ impl<'a> Builder<'a> {
                 };
                 return self.emit(member, span);
             }
+            ExprKind::Chain(inner) => return self.chain(inner, Self::place, span),
             _ => return self.value(expr),
         };
         self.emit(InstrKind::Place(Box::new(read)), span)
@@ -1425,6 +1476,10 @@ impl<'a> Builder<'a> {
 
     /// Может ли `receiver.name` быть полем. Остальное проверяет обычный вызов.
     fn may_be_field(&self, receiver: &Expr, name: &str) -> bool {
+        // Результат `position!` это копия, как у вызова.
+        if split_bang(name).1 {
+            return false;
+        }
         match &receiver.kind {
             ExprKind::SelfRef => {
                 self.has_self()
@@ -1544,18 +1599,24 @@ impl<'a> Builder<'a> {
     // Вызовы
 
     /// Имя без скобок, которое не переменная: поле, метод или функция без аргументов или опечатка.
-    fn bare_name(&mut self, name: &str, span: Span) -> VarId {
-        if let Some(field) = self.own_field(name) {
-            return self.read_field(&field, span);
+    fn bare_name(&mut self, written: &str, span: Span) -> VarId {
+        let (name, bang) = split_bang(written);
+        if bang && let Some(message) = self.bang_after_name(name) {
+            self.cx.error(span, message);
+            return self.emit(InstrKind::Nil, span);
         }
-        if self.own_method(name).is_some() {
-            return self.call(name, &[], None, span);
+        if let Some(field) = self.own_field(name) {
+            let value = self.read_field(&field, span);
+            return self.banged(written, field.bang, value, span);
+        }
+        if self.own_method(name).is_some() || written == "super!" {
+            return self.call(written, &[], None, span);
         }
         let known = self.class_rule(name).is_some()
             || self.cx.function(self.scope, name).is_some()
             || BUILTINS.contains(&name);
         if known || LATER_FUNCTIONS.contains(&name) {
-            return self.call(name, &[], None, span);
+            return self.call(written, &[], None, span);
         }
         let kind = self.unknown_name(name, span);
         self.emit(kind, span)
@@ -1573,12 +1634,19 @@ impl<'a> Builder<'a> {
         InstrKind::Nil
     }
 
-    fn call(&mut self, name: &str, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
+    fn call(&mut self, written: &str, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
+        let (name, bang) = split_bang(written);
+        if written == "super!" {
+            let message = "у `super` не бывает `!`, пиши `super ?? panic(\"...\")`";
+            self.cx.error(span, message);
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
         if let Some(signature) = self.own_method(name) {
-            return self.call_method(name, &signature, args, block, span);
+            return self.call_method(written, &signature, args, block, span);
         }
         match self.class_rule(name) {
-            Some(ClassRule::Call(id)) => return self.class_call(id, name, args, block, span),
+            Some(ClassRule::Call(id)) => return self.class_call(id, written, args, block, span),
             Some(ClassRule::Wrong(message)) => {
                 self.cx.error(span, message);
                 self.check_rest(name, args, block);
@@ -1587,7 +1655,14 @@ impl<'a> Builder<'a> {
             None => {}
         }
         if let Some(signature) = self.cx.function(self.scope, name) {
-            return self.call_function(name, &signature, None, args, block, span);
+            let value = self.call_function(name, &signature, None, args, block, span);
+            return self.banged(written, signature.bang, value, span);
+        }
+        if bang
+            && BUILTINS.contains(&name)
+            && let Err(message) = Bang::Useless.check(name)
+        {
+            self.cx.error(span, message);
         }
         let values: Vec<VarId> = args.iter().map(|arg| self.value(&arg.value)).collect();
         if BUILTINS.contains(&name) {
@@ -1674,13 +1749,13 @@ impl<'a> Builder<'a> {
     }
 
     /// `x.call(...)`, где `x` это блок, переменная с типом лямбды или любое другое значение.
-    fn call_value(
-        &mut self,
-        receiver: &Expr,
-        args: &[Arg],
-        block: Option<&BlockArg>,
-        span: Span,
-    ) -> VarId {
+    fn call_value(&mut self, call: &CallValue, block: Option<&BlockArg>, span: Span) -> VarId {
+        let CallValue {
+            receiver,
+            safe,
+            bang,
+            args,
+        } = *call;
         let mut ty = None;
         let mut owner = "";
         if let ExprKind::Local(name) = &receiver.kind {
@@ -1696,6 +1771,17 @@ impl<'a> Builder<'a> {
                         self.cx.error(span, message);
                         return self.emit(InstrKind::Nil, span);
                     }
+                    if safe || bang {
+                        self.cx.block_calls += 1;
+                        let message = if safe {
+                            format!("блок есть всегда, пиши через точку: `{name}.call(...)`")
+                        } else {
+                            Bang::after_call(&format!("{name}.call(...)"))
+                        };
+                        self.cx.error(span, message);
+                        self.check_rest("call", args, block);
+                        return self.emit(InstrKind::Nil, span);
+                    }
                     return self.call_block(name, level, ty, args, block, span);
                 }
                 Some((_, LocalKind::Var { hint, .. })) => ty = hint.lambda.clone(),
@@ -1708,7 +1794,12 @@ impl<'a> Builder<'a> {
             owner = name;
             ty = field.hint.lambda;
         }
-        let receiver = self.place(receiver);
+        if bang && ty.is_some() {
+            let dot = if safe { "?." } else { "." };
+            let message = Bang::after_call(&format!("{owner}{dot}call(...)"));
+            self.cx.error(span, message);
+        }
+        let receiver = self.before_dot(receiver, safe);
         let args_ready = match &ty {
             Some(ty) => self.typed_args(&format!("лямбды `{owner}`"), owner, Some(ty), args, span),
             None => args.iter().map(|arg| self.value(&arg.value)).collect(),
@@ -1716,11 +1807,16 @@ impl<'a> Builder<'a> {
         let call = InstrKind::Method {
             receiver,
             name: "call".into(),
+            bang,
             args: args_ready,
             written: written(args),
             block: self.method_block("call", block),
         };
-        self.emit_call(call, ty.as_deref(), span)
+        let value = self.emit_call(call, ty.as_deref(), span);
+        if bang {
+            return self.not_nil("call!", value, span);
+        }
+        value
     }
 
     /// Аргументы `call`, когда о блоке или лямбде известен тип. Без типа проверяем только имена.
@@ -1984,15 +2080,17 @@ impl<'a> Builder<'a> {
     fn module_call(
         &mut self,
         scope: ScopeId,
-        name: &str,
+        written: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
+        let (name, _) = split_bang(written);
         let module = &self.cx.scopes[scope];
         let full_name = format!("{}.{name}", module.name);
         if let Some(signature) = module.functions.get(name).cloned() {
-            return self.call_function(&full_name, &signature, None, args, block, span);
+            let value = self.call_function(&full_name, &signature, None, args, block, span);
+            return self.banged(written, signature.bang, value, span);
         }
         let message = format!("в модуле `{}` нет функции `{name}`", module.name);
         self.cx.error(span, message);
@@ -2119,6 +2217,16 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// `receiver.call(args)`
+struct CallValue<'a> {
+    receiver: &'a Expr,
+    /// `?.`
+    safe: bool,
+    /// `call!`
+    bang: bool,
+    args: &'a [Arg],
+}
+
 /// Под этими именами параметры метода видит `super` без скобок. Настоящее имя может занять
 /// переменная `for`, а `_` бывает несколько раз.
 fn super_params(def: &Def) -> Vec<String> {
@@ -2152,11 +2260,15 @@ fn path(expr: &Expr) -> String {
         ExprKind::Path { scope, name } => format!("{}::{name}", path(scope)),
         ExprKind::Call {
             receiver: Some(receiver),
+            safe,
             name,
             args,
             block: None,
-            ..
-        } if args.is_empty() => format!("{}.{name}", path(receiver)),
+        } if args.is_empty() => {
+            let dot = if *safe { "?." } else { "." };
+            format!("{}{dot}{name}", path(receiver))
+        }
+        ExprKind::Chain(inner) => path(inner),
         ExprKind::Index { target, .. } => format!("{}[...]", path(target)),
         _ => "...".into(),
     }
@@ -2191,6 +2303,14 @@ fn compound(op: Op) -> BinaryOp {
         Op::SlashAssign => BinaryOp::Div,
         Op::PercentAssign => BinaryOp::Rem,
         _ => unreachable!("других присваиваний нет"),
+    }
+}
+
+/// Что сделает `!` у значения с таким типом.
+fn bang(ty: Option<&Type>) -> Bang {
+    match ty.map(|ty| &ty.kind) {
+        Some(TypeKind::Optional(_)) => Bang::Optional,
+        _ => Bang::Useless,
     }
 }
 

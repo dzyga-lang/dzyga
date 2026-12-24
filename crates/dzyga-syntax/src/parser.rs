@@ -306,6 +306,7 @@ impl Parser<'_> {
         let word = self.bump_span();
         let name_span = self.span();
         let name = self.name("после `for` нужно имя переменной")?;
+        no_bang(&name, name_span, "переменной")?;
         self.not_a_field(&name, name_span, "переменную")?;
         if !self.eat_keyword(Keyword::In) {
             return self.expected("`in`");
@@ -535,6 +536,10 @@ impl Parser<'_> {
             _ if self.on_class => return self.expected("имя метода"),
             _ => return self.expected("имя функции"),
         };
+        if let Some(base) = name.strip_suffix('!') {
+            let message = format!("`{name}` не объявляют: он сам получается из `def {base}`");
+            return fail(name_span, message);
+        }
         self.pos += 1;
         let is_operator = !name.starts_with(|c: char| c.is_alphabetic() || c == '_');
         if !is_operator && self.at_op(Op::Assign) && !self.space_before() {
@@ -542,7 +547,7 @@ impl Parser<'_> {
                 let message = format!("сеттер `{name}=` бывает только в классе");
                 return fail(name_span, message);
             }
-            if name.ends_with(['?', '!']) {
+            if name.ends_with('?') {
                 return fail(name_span, "у сеттера в имени не бывает `?` и `!`");
             }
             self.pos += 1;
@@ -1604,7 +1609,9 @@ impl Parser<'_> {
                 return fail(self.span(), "параметр с `&` должен быть последним");
             }
             let block = self.eat_op(Op::Amp);
+            let name_span = self.span();
             let name = self.name("нужно имя параметра")?;
+            no_bang(&name, name_span, "параметра")?;
             if name != "_" && self.locals.contains(&name) {
                 let span = self.span_from(start);
                 return fail(span, format!("параметр `{name}` уже есть"));
@@ -1909,8 +1916,9 @@ impl Parser<'_> {
             })
     }
 
-    /// Точки, индексы и вызовы после значения.
+    /// Точки, индексы и вызовы после значения. Цепочку с `?.` отмечаем целиком.
     fn postfix(&mut self) -> Parsed<Expr> {
+        let mut safe_chain = false;
         let first = self.pos;
         let start = self.start();
         let mut expr = self.primary()?;
@@ -1937,43 +1945,10 @@ impl Parser<'_> {
             match self.peek() {
                 Some(TokenKind::Op(op @ (Op::Dot | Op::SafeDot))) => {
                     let safe = *op == Op::SafeDot;
-                    self.pos += 1;
-                    self.skip_newlines();
-                    if let Some(TokenKind::Const(name)) = self.peek()
-                        && matches!(expr.kind, ExprKind::Const(_) | ExprKind::Path { .. })
-                    {
-                        let scope = self.text(expr.span);
-                        let message =
-                            format!("имя с большой буквы берут через `::`: `{scope}::{name}`");
-                        return fail(self.span(), message);
-                    }
-                    let name = self.name("после точки нужно имя")?;
-                    let args = self.call_args()?.unwrap_or_default();
-                    let receiver = Some(Box::new(expr));
-                    let kind = ExprKind::Call {
-                        receiver,
-                        safe,
-                        name,
-                        args: args.list,
-                        block: args.block,
-                    };
-                    expr = self.expr(start, kind);
+                    safe_chain |= safe;
+                    expr = self.after_dot(start, expr, safe)?;
                 }
-                Some(TokenKind::Op(Op::ColonColon)) => {
-                    self.pos += 1;
-                    let name = match self.peek() {
-                        Some(TokenKind::Const(name)) => name.clone(),
-                        Some(TokenKind::Name(name)) => {
-                            let scope = self.text(expr.span);
-                            let message = format!("вызывают через точку: `{scope}.{name}`");
-                            return fail(self.span(), message);
-                        }
-                        _ => return self.expected("имя с большой буквы"),
-                    };
-                    self.pos += 1;
-                    let scope = Box::new(expr);
-                    expr = self.expr(start, ExprKind::Path { scope, name });
-                }
+                Some(TokenKind::Op(Op::ColonColon)) => expr = self.path(start, expr)?,
                 Some(TokenKind::Op(Op::LBracket)) if !(bare && spaced) => {
                     let args = self.list(Op::RBracket)?;
                     if args.is_empty() {
@@ -2007,12 +1982,53 @@ impl Parser<'_> {
                         let name = self.text(expr.span);
                         return fail(expr.span, format!("здесь нужны скобки: `{name}(...)`"));
                     }
-                    return self.command(start, expr);
+                    let call = self.command(start, expr)?;
+                    return Ok(chained(call, safe_chain));
                 }
-                _ => return Ok(expr),
+                _ => return Ok(chained(expr, safe_chain)),
             }
         }
         fail(self.span(), "слишком длинное выражение")
+    }
+
+    // Отдельно от `postfix`, чтобы вложенные выражения занимали меньше стека.
+    fn after_dot(&mut self, start: usize, receiver: Expr, safe: bool) -> Parsed<Expr> {
+        self.pos += 1;
+        self.skip_newlines();
+        if let Some(TokenKind::Const(name)) = self.peek()
+            && matches!(receiver.kind, ExprKind::Const(_) | ExprKind::Path { .. })
+        {
+            let scope = self.text(receiver.span);
+            let message = format!("имя с большой буквы берут через `::`: `{scope}::{name}`");
+            return fail(self.span(), message);
+        }
+        let name = self.name("после точки нужно имя")?;
+        let args = self.call_args()?.unwrap_or_default();
+        let kind = ExprKind::Call {
+            receiver: Some(Box::new(receiver)),
+            safe,
+            name,
+            args: args.list,
+            block: args.block,
+        };
+        Ok(self.expr(start, kind))
+    }
+
+    /// `Http::Url`, стоим на `::`.
+    fn path(&mut self, start: usize, scope: Expr) -> Parsed<Expr> {
+        self.pos += 1;
+        let name = match self.peek() {
+            Some(TokenKind::Const(name)) => name.clone(),
+            Some(TokenKind::Name(name)) => {
+                let scope = self.text(scope.span);
+                let message = format!("вызывают через точку: `{scope}.{name}`");
+                return fail(self.span(), message);
+            }
+            _ => return self.expected("имя с большой буквы"),
+        };
+        self.pos += 1;
+        let scope = Box::new(scope);
+        Ok(self.expr(start, ExprKind::Path { scope, name }))
     }
 
     fn unclear_minus(&self, callee: Span) -> Parsed<Expr> {
@@ -2184,6 +2200,7 @@ impl Parser<'_> {
     fn new_param(&mut self, owner: &str) -> Parsed<String> {
         let span = self.span();
         let name = self.name("нужно имя параметра")?;
+        no_bang(&name, span, "параметра")?;
         if name != "_" && self.locals.contains(&name) {
             let message = format!("`{name}` уже есть, назови параметр {owner} иначе");
             return fail(span, message);
@@ -2696,6 +2713,24 @@ fn fail<T>(span: Span, message: impl Into<String>) -> Parsed<T> {
         span,
         message: message.into(),
     }))
+}
+
+/// Готовая цепочка. `safe` говорит, есть ли в ней `?.`.
+fn chained(expr: Expr, safe: bool) -> Expr {
+    if !safe {
+        return expr;
+    }
+    let span = expr.span;
+    let kind = ExprKind::Chain(Box::new(expr));
+    Expr { kind, span }
+}
+
+/// Имя с `!` это уже вызов, поэтому назвать так переменную или параметр нельзя.
+fn no_bang(name: &str, span: Span, owner: &str) -> Parsed<()> {
+    if name.ends_with('!') {
+        return fail(span, format!("у {owner} в имени не бывает `!`"));
+    }
+    Ok(())
 }
 
 /// Есть ли прямо в этом теле функция с таким именем.

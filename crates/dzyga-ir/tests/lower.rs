@@ -559,9 +559,6 @@ fn integer_that_does_not_fit() {
 #[test]
 fn constructions_of_next_stages() {
     let cases = [
-        ("x = 1 ?? 2", "1 ?? 2", "`??`"),
-        ("x = 1\nx ??= 2", "x ??= 2", "`??=`"),
-        ("x = 1?.to_s", "1?.to_s", "`?.`"),
         ("x = try 1", "try 1", "`try`"),
         (
             "def add(a : Int, b : Int) : Int\n  a + b\nend\nx = try add(1, 2)",

@@ -386,3 +386,11 @@ fn strip_and_downcase() {
     let message = "у метода `strip` нет аргументов";
     check_panic("\"a\".strip(1)", "\"a\".strip(1)", message);
 }
+
+#[test]
+fn size_of_a_string() {
+    // Флаг это два символа Unicode.
+    check("puts \"Киев\".size, \"\".size, \"🇺🇦\".size", "4\n0\n2\n");
+    let message = "у метода `size` нет аргументов";
+    check_panic("\"a\".size(1)", "\"a\".size(1)", message);
+}

@@ -7,7 +7,8 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::{lex, parse};
 
-/// Дерево со всеми скобками. `$x` это переменная, `x` имя, которое парсер не нашёл.
+/// Дерево со всеми скобками. `$x` это переменная, `x` имя, которое парсер не нашёл,
+/// `{a?.b()}` цепочка с `?.` до её конца.
 fn show(body: &[Expr]) -> String {
     let lines: Vec<String> = body.iter().map(expr).collect();
     lines.join("; ")
@@ -49,6 +50,7 @@ fn expr(e: &Expr) -> String {
             let block = block.as_ref().map_or(String::new(), block_arg);
             format!("{receiver}{name}({}){block}", list(args, arg))
         }
+        ExprKind::Chain(chain) => format!("{{{}}}", expr(chain)),
         ExprKind::Super { args, block } => {
             let args = args.as_ref();
             let args = args.map_or(String::new(), |args| format!("({})", list(args, arg)));
@@ -373,7 +375,7 @@ fn sign_after_name_and_space() {
     check("foo :x", "foo(:x)");
     check("foo : Int = 1", "foo : Int = 1");
     check("foo !x", "foo((!x))");
-    check("x?.y", "x?.y()");
+    check("x?.y", "{x?.y()}");
     check("x.blank?().to_s", "x.blank?().to_s()");
     check("a.b [1]", "a.b([1])");
     check("a.b[1]", "a.b()[1]");
@@ -489,7 +491,7 @@ fn calls() {
 fn lines() {
     check("a +\n  b", "(a + b)");
     check("v =\n  1", "v = 1");
-    check("a\n  # пояснение\n  .b\n  ?.c", "a.b()?.c()");
+    check("a\n  # пояснение\n  .b\n  ?.c", "{a.b()?.c()}");
     check("a # раз\n- b", "a; (-b)");
     check("[1,\n 2]", "[1, 2]");
     check("v = 1..\nb", "v = (1..); b");
@@ -516,11 +518,16 @@ fn assignments() {
     assert_eq!(error("a = b = 0"), "1:7 не ждали здесь: `=`");
     assert!(error("f(x = 1)").starts_with("1:5"));
     assert!(error("MAX += 5").contains("менять нельзя"));
+    assert!(error("MAX ??= 5").contains("менять нельзя"));
     for bad in [
         "1 = 2",
         "a() = 1",
         "a.b() = 1",
         "a?.b = 1",
+        "a?.b.c = 1",
+        "a?.b[0] = 1",
+        "a?.b += 1",
+        "a?.b ??= 1",
         "a + b = 1",
         "a? = 1",
         "(a) = 1",
@@ -529,6 +536,56 @@ fn assignments() {
     }
     assert!(error("x: Int = 1").contains("нужен пробел"));
     assert!(error("x : Int").contains("значение переменной"));
+}
+
+#[test]
+fn safe_call_inside_an_index_can_be_assigned() {
+    check(
+        "items = []\na = nil\nitems[a?.b] = 1",
+        "items = []; a = nil; $items[{$a?.b()}] = 1",
+    );
+}
+
+#[test]
+fn end_of_a_safe_chain() {
+    // Точки и индекс.
+    check("a?.b.c[0].d", "{a?.b().c()[0].d()}");
+    check("a?.b?.c.d", "{a?.b()?.c().d()}");
+    // Скобки.
+    check("(a?.b).c", "{a?.b()}.c()");
+    // Оператор.
+    check("a?.b.c ?? d.e", "({a?.b().c()} ?? d.e())");
+    check("-a?.b + 1", "((-{a?.b()}) + 1)");
+    // Новая строка.
+    check("a?.b\n  .c", "{a?.b().c()}");
+    // Аргументы и блок цепочку не кончают, внутри них цепочки свои.
+    check("a?.f(b?.c, d.e).g", "{a?.f({b?.c()}, d.e()).g()}");
+    check("a?.each { |n| n?.x }.y", "{a?.each() {|n| {$n?.x()} }.y()}");
+    check("a?.f 1, 2", "{a?.f(1, 2)}");
+    check("a.b.c", "a.b().c()");
+}
+
+#[test]
+fn bang_in_a_declared_name() {
+    let message = "`save!` не объявляют: он сам получается из `def save`";
+    for (source, place) in [
+        ("def save! : Int\n  1\nend", "1:5"),
+        ("module M\n  def save! : Int\n    1\n  end\nend", "2:7"),
+        ("class A\n  def save! : Int\n    1\n  end\nend", "2:7"),
+        ("struct A\n  def save! : Int\n    1\n  end\nend", "2:7"),
+        ("class A\n  def self.save! : Int\n    1\n  end\nend", "2:12"),
+    ] {
+        assert_eq!(error(source), format!("{place} {message}"), "{source}");
+    }
+    let param = "у параметра в имени не бывает `!`";
+    assert_eq!(error("def f(x! : Int)\nend"), format!("1:7 {param}"));
+    assert_eq!(error("def f(&x!)\nend"), format!("1:8 {param}"));
+    assert_eq!(error("items.each { |x!| puts 1 }"), format!("1:15 {param}"));
+    assert_eq!(error("->(x! : Int) { 1 }"), format!("1:4 {param}"));
+    assert_eq!(
+        error("for x! in items\nend"),
+        "1:5 у переменной в имени не бывает `!`"
+    );
 }
 
 #[test]
@@ -1998,7 +2055,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 12] = [
+const EXAMPLES: [&str; 13] = [
     "hello",
     "variables",
     "functions",
@@ -2011,6 +2068,7 @@ const EXAMPLES: [&str; 12] = [
     "modules",
     "matching",
     "enums",
+    "nil",
 ];
 
 fn example(name: &str) -> String {

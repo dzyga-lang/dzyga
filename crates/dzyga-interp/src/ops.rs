@@ -160,12 +160,38 @@ pub fn bound(value: &Value) -> Outcome {
     }
 }
 
-/// Методы без блока. `to_s` здесь нет: у объекта он может быть свой.
+/// Имена встроенных методов без блока. `to_s` здесь нет: у объекта он может быть свой.
+pub fn methods(receiver: &Value) -> &'static [&'static str] {
+    match receiver {
+        Value::Int(_) => &["to_f", "abs"],
+        Value::Float(_) => &["to_i", "abs", "floor", "round"],
+        Value::Str(_) => &["to_i", "to_f", "strip", "downcase", "size"],
+        Value::Array(_) => &[
+            "size",
+            "empty?",
+            "first",
+            "last",
+            "include?",
+            "sum",
+            "sort",
+            "sort_in_place",
+        ],
+        _ => &[],
+    }
+}
+
+/// Вызывает один из `methods`.
 pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
-    if let Value::Array(array) = receiver
-        && let Some(result) = array_method(array, name, args)
-    {
-        return result;
+    if !methods(receiver).contains(&name) {
+        let ty = receiver.type_name();
+        let hint = match receiver {
+            Value::Variant(_) => ", данные варианта достают веткой `in`",
+            _ => "",
+        };
+        return Err(format!("у `{ty}` нет метода `{name}`{hint}"));
+    }
+    if let Value::Array(array) = receiver {
+        return array_method(array, name, args);
     }
     let result = match (receiver, name) {
         (Value::Int(n), "to_f") => Value::Float(*n as f64),
@@ -183,16 +209,8 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
             Value::Str(text.trim_matches([' ', '\t', '\n', '\r']).into())
         }
         (Value::Str(text), "downcase") => Value::Str(text.to_lowercase().into()),
-        (Value::Variant(_), _) => {
-            let ty = receiver.type_name();
-            return Err(format!(
-                "у `{ty}` нет метода `{name}`, данные варианта достают веткой `in`"
-            ));
-        }
-        _ => {
-            let ty = receiver.type_name();
-            return Err(format!("у `{ty}` нет метода `{name}`"));
-        }
+        (Value::Str(text), "size") => size(text.chars().count()),
+        _ => unreachable!("имя есть в `methods`"),
     };
     if args.is_empty() {
         Ok(result)
@@ -201,25 +219,21 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
     }
 }
 
-/// Методы массива без блока. `None`, если такого метода нет.
-fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Option<Outcome> {
-    let needed = match name {
-        "include?" => 1,
-        "size" | "empty?" | "first" | "last" | "sum" | "sort" | "sort_in_place" => 0,
-        _ => return None,
-    };
+/// Методы массива без блока. Имя уже проверили.
+fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
+    let needed = usize::from(name == "include?");
     if args.len() != needed {
         let count = if needed == 0 {
             "нет аргументов"
         } else {
             "должен быть один аргумент"
         };
-        return Some(Err(format!("у метода `{name}` {count}")));
+        return Err(format!("у метода `{name}` {count}"));
     }
     let edge = |item: Option<&Value>| item.map_or(Ok(Value::Nil), Value::copy);
     let items = array.items.borrow();
-    Some(match name {
-        "size" => Ok(size(&items)),
+    match name {
+        "size" => Ok(size(items.len())),
         "empty?" => Ok(Value::Bool(items.is_empty())),
         "first" => edge(items.first()),
         "last" => edge(items.last()),
@@ -233,11 +247,11 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Option<Outcome
             *array.items.borrow_mut() = sorted;
             Value::Array(array.clone())
         }),
-    })
+    }
 }
 
-fn size(items: &[Value]) -> Value {
-    Value::Int(i64::try_from(items.len()).expect("столько элементов не поместится в память"))
+fn size(count: usize) -> Value {
+    Value::Int(i64::try_from(count).expect("столько элементов не поместится в память"))
 }
 
 fn sorted(items: &[Value]) -> Result<Vec<Value>, String> {
@@ -286,7 +300,7 @@ pub fn walked(value: &Value) -> Result<&Rc<Array>, String> {
 }
 
 pub fn walked_size(array: &Array) -> Value {
-    size(&array.items.borrow())
+    size(array.items.borrow().len())
 }
 
 /// Сам элемент, без копии структуры.

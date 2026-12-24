@@ -11,14 +11,14 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Op, Span};
 
 use super::{
-    Builder, Context, Hint, Item, LocalKind, Named, Owner, Place, ScopeId, Signature, literal,
-    lower_def, no_field_args, path, written,
+    Builder, Context, Hint, Item, LocalKind, Named, Owner, Place, ScopeId, Signature, bang,
+    literal, lower_def, no_field_args, path, split_bang, written,
 };
 use crate::ir::title;
 use crate::names::SELF;
 use crate::{
-    Access, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function, InstrKind,
-    Literal, MethodParam, VarId, Written,
+    Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
+    InstrKind, Literal, MethodParam, VarId, Written,
 };
 
 /// Типы, которые есть в языке сами.
@@ -53,6 +53,7 @@ struct FieldInfo {
     name: Rc<str>,
     access: Access,
     hint: Hint,
+    bang: Bang,
     default: Option<FuncId>,
     /// Класс, где поле объявлено впервые.
     owner: ClassId,
@@ -119,6 +120,11 @@ impl ClassInfo {
             .filter(|method| self.sees_method(method))
     }
 
+    /// Что известно о результате `def self.` с этим именем.
+    pub fn class_result(&self, name: &str) -> Option<Hint> {
+        Some(self.class_method(name)?.signature.result.clone())
+    }
+
     /// Ошибка, когда имя класса написано как значение.
     pub fn not_a_value(&self) -> String {
         let (what, create) = match self.kind {
@@ -162,6 +168,7 @@ impl ClassInfo {
             access: field.access,
             owner: field.owner,
             wanted: field.hint.wanted(),
+            bang: field.bang,
         });
         let methods = self.methods.iter().map(|method| {
             let params = method.signature.params.iter().map(|param| MethodParam {
@@ -176,6 +183,7 @@ impl ClassInfo {
                 func: method.signature.id,
                 params: params.collect(),
                 block: method.signature.block.is_some(),
+                bang: method.signature.bang,
             }
         });
         let class_methods = self.class_methods.iter().map(|method| ClassMethod {
@@ -204,6 +212,7 @@ pub struct OwnField {
     class: ClassId,
     id: FieldId,
     pub hint: Hint,
+    pub bang: Bang,
     /// Предок, где поле объявлено. `None`, если оно написано в этом классе.
     pub parent: Option<ClassId>,
 }
@@ -271,6 +280,7 @@ impl Context {
                 Some((Mark::Private, _)) => Access::Private,
             },
             hint: Hint::default(),
+            bang: bang(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
             owner: id,
             own: true,
@@ -598,6 +608,7 @@ impl Builder<'_> {
             class,
             id,
             hint: field.hint.clone(),
+            bang: field.bang,
         })
     }
 
@@ -809,7 +820,7 @@ impl Builder<'_> {
         }
     }
 
-    /// `count = 5` и `count += 1`, где `count` это поле.
+    /// `count = 5`, `count += 1` и `count ??= 1`, где `count` это поле.
     pub fn assign_field(
         &mut self,
         field: &OwnField,
@@ -824,6 +835,13 @@ impl Builder<'_> {
             self.value_as(value, &field.hint)
         } else {
             let old = self.read_field(field, place);
+            if op == Op::CoalesceAssign {
+                return self.or_else(old, place, |b| {
+                    let value = b.value_as(value, &field.hint);
+                    b.write_field(field, value, span);
+                    value
+                });
+            }
             self.combine(op, old, value, span)
         };
         self.write_field(field, value, span);
@@ -840,7 +858,7 @@ impl Builder<'_> {
         self.emit(write, span);
     }
 
-    /// `x.name = 5` и `x.name += 1`. Значение это то, что написано справа, а не то, что
+    /// `x.name = 5`, `x.name += 1` и `x.name ??= 1`. Значение это то, что написано справа, а не то, что
     /// записал сеттер.
     pub fn assign_name(
         &mut self,
@@ -861,31 +879,37 @@ impl Builder<'_> {
             return self.value(value);
         }
         let object = self.place(object);
-        let literal = match op {
-            Op::Assign => literal(value),
-            _ => Literal::Other,
-        };
-        let value = if op == Op::Assign {
-            self.value(value)
-        } else {
-            let read = InstrKind::Method {
-                receiver: object,
+        let write = |b: &mut Self, value: VarId, literal: Literal| {
+            let write = InstrKind::SetName {
+                object,
                 name: name.into(),
-                args: Vec::new(),
-                written: written(&[]),
-                block: None,
+                value,
+                literal,
             };
-            let old = self.emit(read, place);
-            self.combine(op, old, value, span)
+            b.emit(write, place);
+            value
         };
-        let write = InstrKind::SetName {
-            object,
+        if op == Op::Assign {
+            let new = self.value(value);
+            return write(self, new, literal(value));
+        }
+        let read = InstrKind::Method {
+            receiver: object,
             name: name.into(),
-            value,
-            literal,
+            bang: false,
+            args: Vec::new(),
+            written: Written::default(),
+            block: None,
         };
-        self.emit(write, place);
-        value
+        let old = self.emit(read, place);
+        if op == Op::CoalesceAssign {
+            return self.or_else(old, place, |b| {
+                let new = b.value(value);
+                write(b, new, literal(value))
+            });
+        }
+        let new = self.combine(op, old, value, span);
+        write(self, new, Literal::Other)
     }
 
     /// `self.name = 5`: сеттер или поле известны заранее.
@@ -910,17 +934,36 @@ impl Builder<'_> {
         if let (None, Some(field)) = (&setter, &field) {
             self.check_snapshot(field, place);
         }
-        let value = if op == Op::Assign {
-            let hint = match (&setter, &field) {
-                (Some(setter), _) => setter.params.first().map(|param| param.hint.clone()),
-                (None, field) => field.as_ref().map(|field| field.hint.clone()),
-            };
-            self.value_as(value, &hint.unwrap_or_default())
-        } else {
-            let old = self.self_call(name, &[], None, place);
-            self.combine(op, old, value, span)
+        let hint = match (&setter, &field) {
+            (Some(setter), _) => setter.params.first().map(|param| param.hint.clone()),
+            (None, field) => field.as_ref().map(|field| field.hint.clone()),
         };
-        if self.is_overridden(&setter_name) {
+        let hint = hint.unwrap_or_default();
+        if op == Op::Assign {
+            let value = self.value_as(value, &hint);
+            return self.write_self(name, setter.as_deref(), field.as_ref(), value, place);
+        }
+        let old = self.self_call(name, &[], None, place);
+        if op == Op::CoalesceAssign {
+            return self.or_else(old, place, |b| {
+                let value = b.value_as(value, &hint);
+                b.write_self(name, setter.as_deref(), field.as_ref(), value, place)
+            });
+        }
+        let value = self.combine(op, old, value, span);
+        self.write_self(name, setter.as_deref(), field.as_ref(), value, place)
+    }
+
+    /// Записывает готовое значение в `self.name`.
+    fn write_self(
+        &mut self,
+        name: &str,
+        setter: Option<&Signature>,
+        field: Option<&OwnField>,
+        value: VarId,
+        place: Span,
+    ) -> VarId {
+        if self.is_overridden(&setter_name(name)) {
             let object = self.object(place);
             let write = InstrKind::SetName {
                 object,
@@ -932,7 +975,7 @@ impl Builder<'_> {
             self.emit(write, place);
             return value;
         }
-        match (&setter, &field) {
+        match (setter, field) {
             (Some(setter), _) => {
                 let object = self.object(place);
                 self.call_setter(setter, object, value, place);
@@ -957,13 +1000,14 @@ impl Builder<'_> {
     /// `self.name`, `self.rename("x")`: всё проверяем до запуска.
     pub fn self_call(
         &mut self,
-        name: &str,
+        written: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
+        let (name, bang) = split_bang(written);
         if let Some(signature) = self.own_method(name) {
-            return self.call_method(name, &signature, args, block, span);
+            return self.call_method(written, &signature, args, block, span);
         }
         if let Some(message) = self.hidden_method(name) {
             self.cx.error(span, message);
@@ -973,17 +1017,22 @@ impl Builder<'_> {
         let plain = args.is_empty() && block.is_none();
         let field = self.own_field(name);
         if let (Some(field), true) = (&field, plain) {
-            if self.is_overridden(name) {
-                return self.call_later(name, Vec::new(), Written::default(), None, span);
-            }
-            return self.read_field(field, span);
+            let value = if self.is_overridden(name) {
+                let written = Written::default();
+                self.call_later(name, bang, Vec::new(), written, None, span)
+            } else {
+                self.read_field(field, span)
+            };
+            return self.banged(written, field.bang, value, span);
         }
         if name == "to_s" && plain {
             let object = self.object(span);
-            return self.emit(InstrKind::Text(object), span);
+            let text = self.emit(InstrKind::Text(object), span);
+            return self.banged(written, Bang::Useless, text, span);
         }
         if name == "with" && self.in_struct() {
-            return self.self_with(args, block, span);
+            let copy = self.self_with(args, block, span);
+            return self.banged(written, Bang::Useless, copy, span);
         }
         let message = if field.is_some() {
             no_field_args(name)
@@ -1027,6 +1076,7 @@ impl Builder<'_> {
         let call = InstrKind::Method {
             receiver,
             name: "with".into(),
+            bang: false,
             args: values,
             written: written(args),
             block: None,
@@ -1045,12 +1095,13 @@ impl Builder<'_> {
     /// Свой метод по голому имени или через `self`.
     pub fn call_method(
         &mut self,
-        name: &str,
+        written_name: &str,
         signature: &Signature,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
+        let (name, bang) = split_bang(written_name);
         if self.default_of.is_some() {
             let message =
                 format!("метод `{name}` в значении поля вызвать нельзя: объект ещё не готов");
@@ -1061,10 +1112,12 @@ impl Builder<'_> {
         let object = self.object(span);
         // `Text` проверит, что вернулась строка.
         if name == "to_s" && args.is_empty() && block.is_none() {
-            return self.emit(InstrKind::Text(object), span);
+            let text = self.emit(InstrKind::Text(object), span);
+            return self.banged(written_name, signature.bang, text, span);
         }
         if !self.is_overridden(name) {
-            return self.call_function(name, signature, Some(object), args, block, span);
+            let value = self.call_function(name, signature, Some(object), args, block, span);
+            return self.banged(written_name, signature.bang, value, span);
         }
         let (_, values) = self.arguments(name, signature, args, span);
         // Числа для `Float` уже стали дробными, а символы вариантами: типы у наследника
@@ -1074,13 +1127,15 @@ impl Builder<'_> {
             ..Written::default()
         };
         let block = self.passed_block(name, signature, block, span);
-        self.call_later(name, values, written, block, span)
+        let value = self.call_later(name, bang, values, written, block, span);
+        self.banged(written_name, signature.bang, value, span)
     }
 
     /// Вызов у `self`, для которого метод или геттер выбирают при запуске.
     fn call_later(
         &mut self,
         name: &str,
+        bang: bool,
         args: Vec<VarId>,
         written: Written,
         block: Option<BlockSource>,
@@ -1089,6 +1144,7 @@ impl Builder<'_> {
         let call = InstrKind::Method {
             receiver: self.object(span),
             name: name.into(),
+            bang,
             args,
             written,
             block,
@@ -1100,11 +1156,12 @@ impl Builder<'_> {
     pub fn class_call(
         &mut self,
         id: ClassId,
-        name: &str,
+        written: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
+        let (name, _) = split_bang(written);
         let class = self.cx.classes[id].clone();
         if class.broken {
             self.check_rest(name, args, block);
@@ -1115,7 +1172,8 @@ impl Builder<'_> {
                 Some(method) if !method.private || self.class == Some(method.owner) => {
                     let name = format!("{}.{name}", class.name);
                     let signature = &method.signature;
-                    return self.call_function(&name, signature, None, args, block, span);
+                    let value = self.call_function(&name, signature, None, args, block, span);
+                    return self.banged(written, signature.bang, value, span);
                 }
                 Some(method) => {
                     let owner = self.cx.classes[method.owner].title();
@@ -1202,6 +1260,7 @@ impl Builder<'_> {
                 self.emit(write, span);
             }
         }
-        self.emit(InstrKind::Ready(object), span)
+        let ready = self.emit(InstrKind::Ready(object), span);
+        self.banged(written, Bang::Useless, ready, span)
     }
 }

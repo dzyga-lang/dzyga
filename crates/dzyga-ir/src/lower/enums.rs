@@ -5,8 +5,8 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Enum};
 
-use super::{Builder, Context, Hint, ParamInfo, ScopeId, Signature};
-use crate::{EnumId, InstrKind, VarId, Variant};
+use super::{Builder, Context, Hint, ParamInfo, ScopeId, Signature, split_bang};
+use crate::{Bang, EnumId, InstrKind, VarId, Variant};
 
 pub struct EnumInfo {
     /// Тело, где он объявлен.
@@ -37,6 +37,7 @@ impl EnumInfo {
                 id: 0,
                 params: params.collect(),
                 result: Hint::default(),
+                bang: Bang::Useless,
                 block: None,
             }
         });
@@ -81,11 +82,12 @@ impl Builder<'_> {
     pub fn variant_call(
         &mut self,
         id: EnumId,
-        name: &str,
+        written: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
+        let (name, _) = split_bang(written);
         let info = self.cx.enums[id].clone();
         let full_name = format!("{}.{name}", info.about.name);
         let problem = match info.about.variant(name) {
@@ -98,7 +100,8 @@ impl Builder<'_> {
                 // О том, чего не хватает, уже сказали.
                 let data = values.into_iter().flatten().collect();
                 let of = id;
-                return self.emit(InstrKind::Variant { of, variant, data }, span);
+                let value = self.emit(InstrKind::Variant { of, variant, data }, span);
+                return self.banged(written, Bang::Useless, value, span);
             }
             Ok(_) => format!("у варианта `{name}` нет данных, пиши `{full_name}`"),
             Err(problem) => problem,

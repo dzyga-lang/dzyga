@@ -1,0 +1,29 @@
+class User
+  name : String
+  city : String? = nil
+end
+def find(id : Int) : User? { if ($id == 1) { return User.new(name: <"Аня">, city: <"Киев">) }; if ($id == 2) { return User.new(name: <"Борис">) }; nil }
+puts(({find(1)?.city()} ?? <"не указан">))
+puts(({find(2)?.city()} ?? <"не указан">))
+puts(({find(3)?.city()} ?? <"не указан">))
+user = find(1)
+if $user { puts($user.name()); city = $user.city(); if $city { puts($city.size()) } }
+puts(($user && $user.city()))
+def greet(user : User?) : String { if ($user == nil) { return <"Привет, гость!"> }; <"Привет, " #{$user.name()} "!"> }
+puts(greet(find(2)))
+puts(greet(find(3)))
+def describe(number : Int?) : String { case params in nil { <"не число"> } in 0 { <"ноль"> } in $n { <"число " #{$n}> } }
+puts(describe(<"42">.to_i()))
+puts(describe(<"0">.to_i()))
+puts(describe(<"abc">.to_i()))
+port : Int? = nil
+$port ??= 8080
+$port ??= 3000
+puts($port)
+spins = 3
+speed = if ($spins > 5) { <"быстро"> }
+puts(($speed ?? <"медленно">))
+empty : Array(Int) = []
+puts(($empty.first() ?? 0))
+puts([3, 4].first!())
+puts(find!(2).name())

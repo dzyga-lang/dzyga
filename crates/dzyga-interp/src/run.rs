@@ -1,7 +1,9 @@
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use dzyga_ir::{BlockId, BlockSource, ClassId, End, FuncId, InstrKind, Program, VarId, Written};
+use dzyga_ir::{
+    Bang, BlockId, BlockSource, ClassId, End, FuncId, InstrKind, Program, VarId, Written,
+};
 use dzyga_syntax::Error;
 
 use crate::branches;
@@ -369,6 +371,10 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                     }
                 }
             }
+            InstrKind::NotNil { value, name } => match &vars[*value] {
+                Value::Nil => Err(format!("`{name}` вместо значения получил `nil`")),
+                value => Ok(value.clone()),
+            },
             InstrKind::Puts(text) => {
                 writeln!(out, "{}", text.map_or("", |id| vars[id].as_str()))?;
                 Ok(Value::Nil)
@@ -518,6 +524,7 @@ fn call(
         InstrKind::Method {
             receiver,
             name,
+            bang,
             args,
             written,
             block,
@@ -526,6 +533,7 @@ fn call(
             let method = MethodCall {
                 receiver: &frame.vars[*receiver],
                 name,
+                bang: *bang,
                 args: frame.all(args),
                 written,
                 block: block.transpose()?,
@@ -540,7 +548,10 @@ fn call(
 /// Вызов метода, где всё уже вычислено.
 pub struct MethodCall<'a> {
     pub receiver: &'a Value,
+    /// Без `!`.
     pub name: &'a str,
+    /// Стоит ли после имени `!`.
+    pub bang: bool,
     pub args: Vec<Value>,
     pub written: &'a Written,
     pub block: Option<Passed>,
@@ -571,6 +582,9 @@ impl MethodCall<'_> {
             return call_method(program, object, self);
         }
         let receiver = self.receiver.inner();
+        if self.bang {
+            check_bang(receiver, name)?;
+        }
         if let (Value::Lambda(lambda), "call") = (receiver, name) {
             if !self.written.labels.is_empty() {
                 return Err("у `call` нет именованных аргументов".into());
@@ -609,6 +623,14 @@ impl MethodCall<'_> {
         Ok(Called::Value(value))
     }
 
+    /// `bang` это что `!` может сделать у найденного метода или поля.
+    pub fn check_bang(&self, bang: Bang) -> Result<(), String> {
+        if self.bang {
+            bang.check(self.name)?;
+        }
+        Ok(())
+    }
+
     pub fn into_text(self, program: &Program) -> Result<Called, String> {
         if !self.args.is_empty() {
             return Err(no_args(self.name));
@@ -618,6 +640,21 @@ impl MethodCall<'_> {
         }
         text(program, self.receiver)
     }
+}
+
+/// Меняет ли что-то `!` у встроенного метода. О методе, которого нет, скажет сам вызов.
+fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
+    if let (Value::Lambda(_), "call") = (receiver, name) {
+        return Err(Bang::after_call("f.call(...)"));
+    }
+    let bang = match (receiver, name) {
+        (Value::Array(_), "first" | "last") | (Value::Str(_), "to_i" | "to_f") => Bang::Optional,
+        _ => Bang::Useless,
+    };
+    let known = name == "to_s"
+        || array_function(receiver, name).is_some()
+        || ops::methods(receiver).contains(&name);
+    if known { bang.check(name) } else { Ok(()) }
 }
 
 fn no_args(name: &str) -> String {

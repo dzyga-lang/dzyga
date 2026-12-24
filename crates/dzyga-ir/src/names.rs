@@ -3,6 +3,8 @@
 
 use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, StrPiece};
 
+use crate::lower::split_bang;
+
 /// Под этим именем `self` лежит среди переменных метода.
 pub const SELF: &str = "self";
 /// Вместо этого имени лямбда берёт все параметры метода: `super` без скобок передаёт их
@@ -44,7 +46,12 @@ impl Names<'_> {
         }
     }
 
-    fn own(&mut self, name: &str) {
+    fn own(&mut self, written: &str) {
+        // `city!` читает то же поле, а `x!` после переменной это ошибка, и ей нужна сама `x`.
+        let (name, bang) = split_bang(written);
+        if bang {
+            self.add(name);
+        }
         if (self.is_own)(name) {
             self.add(SELF);
         }
@@ -121,7 +128,7 @@ impl Names<'_> {
                 self.expr(target);
                 self.body(args);
             }
-            ExprKind::Unary { value, .. } | ExprKind::Try(value) => self.expr(value),
+            ExprKind::Unary { value, .. } | ExprKind::Try(value) | ExprKind::Chain(value) => self.expr(value),
             ExprKind::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);
