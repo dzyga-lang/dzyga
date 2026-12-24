@@ -420,6 +420,8 @@ pub struct Field {
     pub name: String,
     /// `private` может стоять и отдельной строкой выше, тогда место указывает на неё.
     pub mark: Option<(Mark, Span)>,
+    /// `lazy total : Int = ...`. Выражение тогда есть всегда, `writable` не бывает.
+    pub lazy: bool,
     pub ty: Type,
     pub default: Option<Expr>,
     /// Без пометки.

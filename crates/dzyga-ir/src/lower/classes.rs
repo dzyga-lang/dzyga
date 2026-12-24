@@ -60,7 +60,9 @@ struct FieldInfo {
     access: Access,
     hint: Hint,
     bang: Bang,
+    /// Значение по умолчанию или выражение `lazy`.
     default: Option<FuncId>,
+    lazy: bool,
     /// Класс, где поле объявлено впервые.
     owner: ClassId,
     /// Написано ли поле в тексте этого класса: только такое пишут голым именем.
@@ -182,6 +184,7 @@ impl ClassInfo {
             owner: field.owner,
             wanted: field.hint.wanted(),
             bang: field.bang,
+            lazy: field.default.filter(|_| field.lazy),
         });
         let methods = self.methods.iter().map(|method| crate::Method {
             name: method.name.clone(),
@@ -245,7 +248,10 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         };
         let code = std::slice::from_ref(default);
         let mut function = Builder::new(cx, Place::Value, owner(true), functions.len(), code);
-        function.default_of = function.cx.classes[id].field(&field.name);
+        // `lazy` считают, когда объект уже готов, поэтому там видно всё, как в методе.
+        if !field.lazy {
+            function.default_of = function.cx.classes[id].field(&field.name);
+        }
         function.params(std::iter::once((SELF, Hint::default(), default.span)));
         let hint = function.hint(Some(&field.ty));
         let value = function.value_as(default, &hint);
@@ -329,6 +335,7 @@ impl Context {
             hint: Hint::default(),
             bang: bang(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
+            lazy: field.lazy,
             owner: id,
             own: true,
         });
@@ -340,6 +347,7 @@ impl Context {
                 hint: Hint::default(),
                 bang: Bang::Useless,
                 default: Some(take_id()),
+                lazy: false,
                 owner: id,
                 own: true,
             });
@@ -525,8 +533,16 @@ impl Context {
             let message = "`with` у структуры уже есть, он создаётся сам";
             self.error(method.span, message);
         } else if let Some(name) = def.name.strip_suffix('=') {
+            let field = info.visible_field(name);
+            if field.is_some_and(|field| info.fields[field].lazy) {
+                let message = format!(
+                    "`{name}` это поле `lazy`, сеттера у него не бывает: снаружи его только читают"
+                );
+                self.error(method.span, message);
+                return;
+            }
             self.check_setter(name, def, method.span);
-            let Some(field) = info.visible_field(name) else {
+            let Some(field) = field else {
                 return;
             };
             // У повторённого поля родителя пометку убрать нельзя.
@@ -898,12 +914,23 @@ impl Builder<'_> {
 
     // Поля
 
-    /// В значении поля по умолчанию видны только поля выше.
+    /// В значении поля по умолчанию видны только поля выше, и то без `lazy`.
     fn check_field(&mut self, field: &OwnField, span: Span) {
-        let Some(current) = self.default_of.filter(|current| field.id >= *current) else {
+        let Some(current) = self.default_of else {
             return;
         };
         let class = &self.cx.classes[field.class];
+        if class.fields[field.id].lazy {
+            let message = format!(
+                "поле `{}` это `lazy`, в значении другого поля его писать нельзя: объект ещё не готов",
+                field.name
+            );
+            self.cx.error(span, message);
+            return;
+        }
+        if field.id < current {
+            return;
+        }
         let current = &class.fields[current];
         let reason = if current.owner != class.id && class.fields[field.id].owner == class.id {
             format!("поле родителя `{}` получает его раньше", current.name)
@@ -1344,14 +1371,15 @@ impl Builder<'_> {
                 (Some(name), None) => format!("у {} нет поля `{name}`", class.title()),
                 (Some(name), Some(id)) => {
                     let field = &class.fields[id];
-                    if field.access != Access::Private || field.default.is_none() {
+                    let what = if field.lazy {
+                        "`lazy`"
+                    } else if field.access == Access::Private && field.default.is_some() {
+                        "`private` со значением по умолчанию"
+                    } else {
                         values[id] = Some(value);
                         continue;
-                    }
-                    format!(
-                        "поле `{name}` это `private` со значением по умолчанию, в `{new}` его \
-                         не передают"
-                    )
+                    };
+                    format!("поле `{name}` это {what}, в `{new}` его не передают")
                 }
             };
             self.cx.error(arg.value.span, problem);
@@ -1365,6 +1393,9 @@ impl Builder<'_> {
         let object = self.emit(InstrKind::New(id), span);
         for (field, value) in values.into_iter().enumerate() {
             let info = &class.fields[field];
+            if info.lazy {
+                continue;
+            }
             let value = match (value, info.default) {
                 (Some(value), _) => value,
                 (None, Some(default)) => {

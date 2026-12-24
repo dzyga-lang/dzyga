@@ -307,6 +307,25 @@ fn endless_recursion_through_a_lambda_is_a_panic() {
 }
 
 #[test]
+fn deep_recursion_through_lazy_is_a_panic() {
+    let source = "class Node
+  tail : Node?
+  lazy depth : Int = (tail?.depth ?? 0) + 1
+end
+node = Node.new(tail: nil)
+for _ in 2..100_000
+  node = Node.new(tail: node)
+end
+puts node.depth";
+    let (code, stdout, stderr) = run_source("lazy_recursion", source);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(
+        stderr.contains(":3:23: panic: слишком глубокая рекурсия"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn long_chain_of_lambdas_does_not_crash() {
     let source = "def wrap(f : () -> Int) : (() -> Int)
   ->() { f.call }

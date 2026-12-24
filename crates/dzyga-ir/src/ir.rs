@@ -234,6 +234,19 @@ pub struct Field {
     /// Есть, если написан тип `Float` или `enum`.
     pub wanted: Option<Wanted>,
     pub bang: Bang,
+    /// Функция с выражением `lazy`, её параметр это `self`. У наследника может быть своя.
+    pub lazy: Option<FuncId>,
+}
+
+impl Field {
+    /// Почему поле нельзя менять снаружи.
+    pub fn closed(&self) -> &'static str {
+        if self.lazy.is_some() {
+            "`lazy`"
+        } else {
+            "не `writable`"
+        }
+    }
 }
 
 /// Что можно делать с полем вне текста класса.

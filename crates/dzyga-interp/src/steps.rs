@@ -11,6 +11,7 @@ use dzyga_ir::{
 use crate::equal::{Search, equal};
 use crate::hash::Mixer;
 use crate::keys::{self, Action, Keys};
+use crate::lazy;
 use crate::ops;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
 use crate::value::{Lock, Object, Piece, Value};
@@ -216,7 +217,10 @@ pub fn call_method(
                 "`{name}` это поле {class}, аргументов и блока у него нет"
             ));
         }
-        return object.get(id, program)?.copy().map(Called::Value);
+        return match object.value(id) {
+            Some(value) => value.copy().map(Called::Value),
+            None => compute(program, object, id),
+        };
     }
     if name == "to_s" {
         call.check_bang(Bang::Useless)?;
@@ -240,6 +244,12 @@ pub fn call_method(
             format!(", это метод самого класса: `{}.{name}`", class.name)
         });
     Err(format!("у `{}` нет метода `{name}`{hint}", class.name))
+}
+
+/// Вызов, который посчитает `lazy`. Потом чтение повторится.
+fn compute(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<Called, String> {
+    let called = lazy::start(program, object, field)?;
+    Ok(Called::Frame(Box::new(called)))
 }
 
 /// `self` для метода: структура остаётся там, где лежит.
@@ -303,7 +313,10 @@ pub fn member(
                     None
                 }
             });
-            return Ok(Called::Value(object.get(id, program)?.at(lock)));
+            return match object.value(id) {
+                Some(value) => Ok(Called::Value(value.at(lock))),
+                None => compute(program, object, id),
+            };
         }
     }
     let call = MethodCall {
@@ -555,9 +568,9 @@ pub fn set_name(
     let field = &class.fields[id];
     check_read(program, field, from)?;
     if field.access == Access::Read && !in_family(program, field, from) {
-        let class = &class.name;
+        let (class, why) = (&class.name, field.closed());
         return Err(format!(
-            "поле `{name}` класса `{class}` снаружи менять нельзя: оно не `writable`"
+            "поле `{name}` класса `{class}` снаружи менять нельзя: оно {why}"
         ));
     }
     if let Some(lock) = target.lock() {

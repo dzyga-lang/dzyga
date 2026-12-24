@@ -11,6 +11,7 @@ use crate::branches;
 use crate::equal;
 use crate::hash;
 use crate::keys;
+use crate::lazy::{self, Lazy};
 use crate::ops;
 use crate::range::Range;
 use crate::spread;
@@ -96,6 +97,8 @@ pub struct Frame {
     walks: Vec<Walk>,
     /// Выходы, которые ждут конца своего `finally`. Последний ждёт самый внутренний.
     waiting: Vec<Exit>,
+    /// Есть у вызова выражения `lazy`: поле, куда пойдёт результат.
+    lazy: Option<Box<Lazy>>,
 }
 
 impl Frame {
@@ -113,11 +116,17 @@ impl Frame {
             discard: false,
             walks: Vec::new(),
             waiting: Vec::new(),
+            lazy: None,
         }
     }
 
     pub fn with_block(mut self, passed: Option<Passed>) -> Self {
         self.passed = passed;
+        self
+    }
+
+    pub fn with_lazy(mut self, lazy: Lazy) -> Self {
+        self.lazy = Some(Box::new(lazy));
         self
     }
 
@@ -134,6 +143,7 @@ impl Frame {
             discard: false,
             walks: Vec::new(),
             waiting: Vec::new(),
+            lazy: None,
         }
     }
 
@@ -272,11 +282,18 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 }
                 End::Return(value) => {
                     let (target, value) = (frame.target, frame.result(*value));
+                    let lazy = frame.lazy.take();
                     frames.pop();
                     let Some(caller) = frames.last_mut() else {
                         return Ok(());
                     };
-                    caller.vars[target] = value;
+                    if let Some(lazy) = lazy {
+                        lazy.store(value);
+                        // Поле уже не пустое: повторяем то же чтение.
+                        caller.next -= 1;
+                    } else {
+                        caller.vars[target] = value;
+                    }
                 }
                 End::JumpOut(to) => leave(program, &mut frames, Exit::Jump(*to))?,
                 End::ReturnOut(value) => {
@@ -444,7 +461,7 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
             InstrKind::Ready(object) => {
                 let value = vars[*object].inner();
                 let object = value.as_object();
-                match object.missing() {
+                match object.missing(program) {
                     None => Ok(value.clone()),
                     Some(field) => {
                         let class = &program.classes[object.class];
@@ -456,9 +473,18 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 }
             }
             InstrKind::Field { object, field, .. } => {
-                let object = &vars[*object];
-                let value = object.as_object().get(*field, program);
-                value.and_then(|value| read(value, place, object.lock()))
+                let target = &vars[*object];
+                let object = target.as_object();
+                match object.value(*field) {
+                    Some(value) => read(value, place, target.lock()),
+                    None => match lazy::start(program, object, *field) {
+                        Ok(called) => {
+                            push(program, &mut frames, called)?;
+                            continue;
+                        }
+                        Err(reason) => Err(reason),
+                    },
+                }
             }
             InstrKind::ParentPlace { object, field, .. } => {
                 let object = vars[*object].as_object();
@@ -466,7 +492,16 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                 let name = &class.fields[*field].name;
                 let setter = class.setter(name);
                 let lock = setter.map(|_| Lock::Setter(format!("self.{name}").into()));
-                object.get(*field, program).map(|value| value.at(lock))
+                match object.value(*field) {
+                    Some(value) => Ok(value.at(lock)),
+                    None => match lazy::start(program, object, *field) {
+                        Ok(called) => {
+                            push(program, &mut frames, called)?;
+                            continue;
+                        }
+                        Err(reason) => Err(reason),
+                    },
+                }
             }
             InstrKind::SetField {
                 object,
@@ -595,9 +630,16 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
         let Some(further) = frame.catch(program, exit) else {
             return Ok(());
         };
-        exit = further;
+        exit = match (further, &frame.lazy) {
+            // Снаружи эту ошибку уже не поймать.
+            (Exit::Raise(Value::Error(error)), Some(lazy)) => Exit::Panic(Error {
+                span: error.place.expect("место записал `raise`"),
+                message: lazy.escaped(program, &error),
+            }),
+            (further, _) => further,
+        };
         let (target, discard) = (frame.target, frame.discard);
-        // Вместе с вызовом заканчиваются его обходы и поиск ключа.
+        // Вместе с вызовом заканчиваются его обходы, поиск ключа и вычисление `lazy`.
         frames.pop();
         if let Exit::Result { last, value } = &exit
             && *last == frames.len()

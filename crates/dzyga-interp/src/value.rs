@@ -159,7 +159,7 @@ impl Value {
     }
 
     /// Объект, структура или ошибка из переменной IR, где лежит именно она.
-    pub fn as_object(&self) -> &Object {
+    pub fn as_object(&self) -> &Rc<Object> {
         self.object()
             .expect("в этой переменной всегда объект, структура или ошибка")
     }
@@ -227,10 +227,10 @@ impl Value {
                     values.extend(tuple.parts.iter().cloned());
                 }
                 Self::Error(error) if seen.insert(Rc::as_ptr(&error.object).cast()) => {
-                    values.extend(error.object.fields.borrow().iter().flatten().cloned());
+                    values.extend(error.object.values());
                 }
                 Self::Struct(object) => {
-                    values.extend(object.fields.borrow().iter().flatten().cloned());
+                    values.extend(object.values());
                 }
                 _ => {}
             }
@@ -430,7 +430,8 @@ impl<'a> Writer<'a> {
         self.text.push('(');
         let mut first = true;
         for (id, field) in class.fields.iter().enumerate() {
-            if field.access == Access::Private {
+            let not_ready = field.lazy.is_some() && object.value(id).is_none();
+            if field.access == Access::Private || not_ready {
                 continue;
             }
             if !std::mem::take(&mut first) {
@@ -583,8 +584,33 @@ pub struct Object {
     pub class: ClassId,
     /// Имя класса, чтобы назвать его в `panic` без программы.
     class_name: Rc<str>,
-    /// `None`, пока `new` не дал полю значение.
-    fields: RefCell<Vec<Option<Value>>>,
+    fields: RefCell<Vec<Slot>>,
+}
+
+/// Место поля в объекте.
+#[derive(Clone, Debug)]
+enum Slot {
+    /// `new` ещё не дал полю значение или `lazy` ещё не считали.
+    Empty,
+    /// Выражение `lazy` сейчас выполняется.
+    Computing,
+    Ready(Value),
+}
+
+impl Slot {
+    fn value(&self) -> Option<&Value> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Empty | Self::Computing => None,
+        }
+    }
+
+    fn into_value(self) -> Option<Value> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Empty | Self::Computing => None,
+        }
+    }
 }
 
 impl Object {
@@ -593,16 +619,49 @@ impl Object {
         Self {
             class,
             class_name: info.name.clone(),
-            fields: RefCell::new(vec![None; info.fields.len()]),
+            fields: RefCell::new(vec![Slot::Empty; info.fields.len()]),
         }
     }
 
     pub fn get(&self, field: FieldId, program: &Program) -> Result<Value, String> {
-        self.fields.borrow()[field].clone().ok_or_else(|| {
-            let class = &program.classes[self.class];
-            let (name, class) = (&class.fields[field].name, class.title());
-            format!("у поля `{name}` {class} ещё нет значения")
-        })
+        self.value(field)
+            .ok_or_else(|| self.no_value(field, program))
+    }
+
+    /// Значение поля, если оно уже есть.
+    pub fn value(&self, field: FieldId) -> Option<Value> {
+        self.fields.borrow()[field].value().cloned()
+    }
+
+    /// Все значения, которые уже есть.
+    fn values(&self) -> Vec<Value> {
+        let fields = self.fields.borrow();
+        fields.iter().filter_map(Slot::value).cloned().collect()
+    }
+
+    /// Текст `panic` о чтении поля без значения.
+    pub fn no_value(&self, field: FieldId, program: &Program) -> String {
+        let class = &program.classes[self.class];
+        let (name, class) = (&class.fields[field].name, class.title());
+        format!("у поля `{name}` {class} ещё нет значения")
+    }
+
+    /// Отмечает, что `lazy` без значения начали считать. `false`, если его уже считают.
+    pub fn start(&self, field: FieldId) -> bool {
+        let slot = &mut self.fields.borrow_mut()[field];
+        let empty = matches!(slot, Slot::Empty);
+        if empty {
+            *slot = Slot::Computing;
+        }
+        empty
+    }
+
+    /// Считать `lazy` закончили. Если значения нет, следующее чтение начнёт заново.
+    pub fn stop(&self, field: FieldId) {
+        let slot = &mut self.fields.borrow_mut()[field];
+        if matches!(slot, Slot::Computing) {
+            *slot = Slot::Empty;
+        }
     }
 
     fn copy(&self, depth: usize) -> Result<Self, String> {
@@ -610,9 +669,9 @@ impl Object {
             return Err(DEEP_STRUCTS.into());
         }
         let fields = self.fields.borrow();
-        let copies = fields.iter().map(|field| {
-            let copy = field.as_ref().map(|value| value.copy_at(depth + 1));
-            copy.transpose()
+        let copies = fields.iter().map(|field| match field {
+            Slot::Ready(value) => value.copy_at(depth + 1).map(Slot::Ready),
+            Slot::Empty | Slot::Computing => Ok(Slot::Empty),
         });
         Ok(Self {
             class: self.class,
@@ -623,20 +682,22 @@ impl Object {
 
     pub fn set(&self, field: FieldId, value: Value) {
         // Старое значение освобождаем, когда поля уже свободны.
-        let old = self.fields.borrow_mut()[field].replace(value);
+        let old = std::mem::replace(&mut self.fields.borrow_mut()[field], Slot::Ready(value));
         drop(old);
     }
 
-    /// Первое поле без значения.
-    pub fn missing(&self) -> Option<FieldId> {
-        self.fields.borrow().iter().position(Option::is_none)
+    /// Первое поле без значения, кроме `lazy`.
+    pub fn missing(&self, program: &Program) -> Option<FieldId> {
+        let fields = self.fields.borrow();
+        let mut empty = (0..fields.len()).filter(|id| fields[*id].value().is_none());
+        empty.find(|id| program.classes[self.class].fields[*id].lazy.is_none())
     }
 }
 
 impl Drop for Object {
     fn drop(&mut self) {
         let fields = std::mem::take(self.fields.get_mut());
-        release(fields.into_iter().flatten().collect());
+        release(fields.into_iter().filter_map(Slot::into_value).collect());
     }
 }
 
@@ -682,8 +743,9 @@ impl Lock {
             }
             Self::Closed { class, field } => {
                 let class = &program.classes[*class];
-                let (field, class) = (&class.fields[*field].name, class.title());
-                format!("она лежит в поле `{field}` {class}, а оно не `writable`")
+                let (field, class) = (&class.fields[*field], class.title());
+                let (name, why) = (&field.name, field.closed());
+                format!("она лежит в поле `{name}` {class}, а оно {why}")
             }
             Self::Setter(path) => {
                 format!("у `{path}` свой сеттер, пиши `{path} = {path}.with({name}: ...)`")
@@ -757,7 +819,8 @@ pub fn release(mut values: Vec<Value>) {
             }
             Value::Object(object) | Value::Struct(object) => {
                 if let Some(mut object) = Rc::into_inner(object) {
-                    values.extend(object.fields.get_mut().drain(..).flatten());
+                    let fields = object.fields.get_mut().drain(..);
+                    values.extend(fields.filter_map(Slot::into_value));
                 }
             }
             Value::Error(error) => {

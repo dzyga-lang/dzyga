@@ -1092,6 +1092,9 @@ impl Parser<'_> {
         let tests = TEST_WORDS.contains(&word)
             && !self.locals.iter().any(|name| name == word)
             && next.is_some_and(|t| t.space_before && starts_expression(&t.kind));
+        if declares && word == "lazy" {
+            return fail(self.span(), "`lazy` бывает только у поля класса");
+        }
         if declares || tests {
             return self.unsupported(&format!("`{word}`"));
         }
@@ -2014,7 +2017,7 @@ impl Parser<'_> {
                         names.push(name.clone());
                     } else if self.is_error(i) {
                         open += 1;
-                    } else if mark(name).is_some() {
+                    } else if mark(name).is_some() || name == "lazy" {
                         continue;
                     }
                 }
@@ -2124,6 +2127,7 @@ impl Parser<'_> {
         {
             return fail(self.span(), "у `struct` нет `lazy`");
         }
+        let lazy = class.kind == ClassKind::Class && self.lazy_mark(mark)?;
         self.reject_declaration()?;
         // Чем названо место, если конструкции в нём пока нет.
         let inside = if class.kind == ClassKind::Class {
@@ -2172,7 +2176,7 @@ impl Parser<'_> {
                                    Для `writable` перенеси поле выше неё";
                     return fail(span, message);
                 }
-                self.field_member(mark.or(above), class)
+                self.field_member(mark.or(above), lazy, class)
             }
         }
     }
@@ -2206,13 +2210,62 @@ impl Parser<'_> {
                 format!("у полей `error` не бывает `{word}`: их видно всем и менять нельзя");
             return fail(span, message);
         }
-        self.field_member(None, class)
+        if self.at_lazy() {
+            let message = "у полей `error` не бывает `lazy`: значения дают в `new`";
+            return fail(self.span(), message);
+        }
+        self.field_member(None, false, class)
     }
 
-    fn field_member(&mut self, mark: Option<(Mark, Span)>, class: &mut Class) -> Parsed<()> {
+    /// Стоит ли здесь пометка `lazy`. Поле с таким именем тоже бывает: `lazy : Bool`.
+    fn at_lazy(&self) -> bool {
+        matches!(self.peek(), Some(TokenKind::Name(word)) if word == "lazy")
+            && !self.next_is(Op::Colon)
+            && !self.next_is(Op::Assign)
+    }
+
+    /// Читает `lazy` перед полем, если он там есть. `before` это пометка перед ним.
+    fn lazy_mark(&mut self, before: Option<(Mark, Span)>) -> Parsed<bool> {
+        const ONLY_READ: &str = "`lazy` не бывает `writable`: снаружи такое поле только читают";
+        if !self.at_lazy() {
+            return Ok(false);
+        }
+        if let Some((Mark::Writable, _)) = before {
+            return fail(self.span(), ONLY_READ);
+        }
+        let word = self.bump_span();
+        if self.peek().is_none() || self.at_newline() || self.at_keyword(Keyword::End) {
+            let message = "после `lazy` нужно поле со значением: `lazy total : Int = 5`";
+            return fail(word, message);
+        }
+        match self.mark() {
+            Some((Mark::Writable, span)) => return fail(span, ONLY_READ),
+            Some((Mark::Private, span)) => {
+                let message = "`private` пишут первым: `private lazy total : Int = 5`";
+                return fail(span, message);
+            }
+            None => {}
+        }
+        if self.at_lazy() {
+            return fail(self.span(), "пометка уже есть: `lazy`");
+        }
+        let keyword = matches!(self.peek(), Some(TokenKind::Keyword(_)));
+        if (keyword && !self.next_is(Op::Colon)) || self.at_type_declaration() || self.at_constant()
+        {
+            return fail(word, "`lazy` бывает только у поля");
+        }
+        Ok(true)
+    }
+
+    fn field_member(
+        &mut self,
+        mark: Option<(Mark, Span)>,
+        lazy: bool,
+        class: &mut Class,
+    ) -> Parsed<()> {
         match self.peek() {
             Some(TokenKind::Name(_)) => {
-                let field = self.field(mark, class.kind)?;
+                let field = self.field(mark, lazy, class.kind)?;
                 if class.fields.iter().any(|known| known.name == field.name) {
                     let start = field.span.start;
                     let end = start + field.name.len();
@@ -2269,7 +2322,7 @@ impl Parser<'_> {
         next.is_some_and(|t| t.kind == TokenKind::Op(op))
     }
 
-    fn field(&mut self, mark: Option<(Mark, Span)>, kind: ClassKind) -> Parsed<Field> {
+    fn field(&mut self, mark: Option<(Mark, Span)>, lazy: bool, kind: ClassKind) -> Parsed<Field> {
         let name_span = self.span();
         let ends = matches!(
             self.tokens.get(self.pos + 1).map(|t| &t.kind),
@@ -2285,7 +2338,8 @@ impl Parser<'_> {
         let colon = self.span();
         let spaced = self.space_before();
         if !self.eat_op(Op::Colon) {
-            let message = format!("у поля нужен тип, например `{name} : Int = 0`");
+            let word = if lazy { "lazy " } else { "" };
+            let message = format!("у поля нужен тип, например `{word}{name} : Int = 0`");
             return fail(name_span, message);
         }
         let ty_start = self.start();
@@ -2298,12 +2352,17 @@ impl Parser<'_> {
         let default = if self.eat_op(Op::Assign) {
             self.skip_newlines();
             Some(self.value()?)
+        } else if lazy {
+            let ty = self.text(self.span_from(ty_start));
+            let message = format!("у поля `lazy` нужно значение: `lazy {name} : {ty} = ...`");
+            return fail(name_span, message);
         } else {
             None
         };
         Ok(Field {
             name,
             mark,
+            lazy,
             ty,
             default,
             span: self.span_from(name_span.start),

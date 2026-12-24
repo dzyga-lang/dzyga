@@ -251,9 +251,11 @@ impl Context {
             let mark = |field: &Field| field.mark.map(|(mark, _)| mark);
             let ty = show_type(&first.ty);
             let types = self.types(self.classes[known.owner].scope, scope);
-            if mark(first) != mark(field) || !types.same(&first.ty, &field.ty) {
+            let same_marks = mark(first) == mark(field) && first.lazy == field.lazy;
+            if !same_marks || !types.same(&first.ty, &field.ty) {
                 let word = match known.access {
                     Access::ReadWrite => "writable ",
+                    _ if known.lazy => "lazy ",
                     _ => "",
                 };
                 let message = format!(
@@ -617,6 +619,7 @@ impl Builder<'_> {
             (Some(_), Some(_)) if self.in_param => {
                 "`super` в значении параметра по умолчанию писать нельзя".into()
             }
+            (Some(_), None) if self.object => "`super` в выражении `lazy` писать нельзя".into(),
             (Some(_), None) => "`super` в значении константы писать нельзя".into(),
             (Some(class), Some(def)) => {
                 let class = &self.cx.classes[class];

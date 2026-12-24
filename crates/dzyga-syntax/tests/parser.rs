@@ -283,7 +283,8 @@ fn show_class(class: &Class) -> String {
             Some((Mark::Writable, _)) => "writable ",
             None => "",
         };
-        let mut line = format!("  {mark}{} : {}", field.name, ty(&field.ty));
+        let lazy = if field.lazy { "lazy " } else { "" };
+        let mut line = format!("  {mark}{lazy}{} : {}", field.name, ty(&field.ty));
         if let Some(value) = &field.default {
             line += &format!(" = {}", expr(value));
         }
@@ -1100,8 +1101,6 @@ fn names_what_it_cannot_do_yet() {
         ("struct Pair(T)\nend", "структуры с параметрами"),
         ("class IntStack < Stack(Int)\nend", "родителя с параметрами"),
         ("class Stack(T)\nend", "классы с параметрами"),
-        ("class A\n  lazy total : Int = 5\nend", "`lazy`"),
-        ("class A\n  private lazy total : Int = 5\nend", "`lazy`"),
         ("class A\n  include B\nend", "`include` внутри класса"),
         ("module A\n  actor Account\n  end\nend", "`actor`"),
         (
@@ -2374,6 +2373,154 @@ fn errors_in_structs() {
     }
     // `lazy` остаётся обычным именем.
     check("struct A\n  lazy : Int\nend", "struct A\n  lazy : Int\nend");
+}
+
+// Поля `lazy`
+
+#[test]
+fn lazy_fields() {
+    // «Обычная и `private`» и «Внутри класса»
+    check(
+        "class A
+  lazy total : Int = items.map { |i| i.price }.sum
+  private lazy size : Int = 5
+end",
+        "class A
+  lazy total : Int = items.map() {|i| $i.price() }.sum()
+  private lazy size : Int = 5
+end",
+    );
+    // «Поле с именем `lazy`»
+    for source in [
+        "class A\n  lazy : Bool = true\nend",
+        "class A\n  private lazy : Bool = true\nend",
+        "class A\n  lazy lazy : Bool = true\nend",
+        "class A\n  lazy private : Bool = true\nend",
+        "error A\n  lazy : Bool\nend",
+    ] {
+        check(source, source);
+    }
+}
+
+#[test]
+fn lazy_below_private_line() {
+    let body = parse("class A\n  private\n  lazy total : Int = 5\nend").unwrap();
+    let ExprKind::Class(class) = &body[0].kind else {
+        panic!("это не класс");
+    };
+    let field = &class.fields[0];
+    assert!(field.lazy);
+    assert_eq!(field.mark, Some((Mark::Private, class.privates[0])));
+}
+
+#[test]
+fn lazy_value_on_several_lines() {
+    let source = "class A
+  lazy user : String = begin
+    find(7)
+  rescue NotFound
+    \"гость\"
+  end
+  lazy total : Int =
+    a +
+    b
+  size : Int = 1
+end";
+    let body = parse(source).unwrap();
+    let ExprKind::Class(class) = &body[0].kind else {
+        panic!("это не класс");
+    };
+    let fields: Vec<_> = class.fields.iter().map(|f| (&*f.name, f.lazy)).collect();
+    assert_eq!(fields, [("user", true), ("total", true), ("size", false)]);
+    let value = class.fields[0].default.as_ref().unwrap();
+    assert!(matches!(value.kind, ExprKind::Begin(_)));
+    assert!(source[..value.span.end].ends_with("  end"));
+}
+
+/// Имя `lazy` поля известно и методу, который стоит выше.
+#[test]
+fn lazy_name_above_its_line() {
+    let source = "class A\n  def f\n    total = 5\n  end\n  lazy total : Int = 1\nend";
+    check(
+        source,
+        "class A\n  lazy total : Int = 1\n  def f() { total = 5 }\nend",
+    );
+}
+
+#[test]
+fn errors_in_lazy_fields() {
+    let only_read = "`lazy` не бывает `writable`: снаружи такое поле только читают";
+    let private_first = "`private` пишут первым: `private lazy total : Int = 5`";
+    let only_field = "`lazy` бывает только у поля";
+    let in_error = "у полей `error` не бывает `lazy`: значения дают в `new`";
+    let cases = [
+        // «Нет значения или типа»
+        (
+            "class A\n  lazy total : Int\nend",
+            "2:8",
+            "у поля `lazy` нужно значение: `lazy total : Int = ...`",
+        ),
+        (
+            "class A\n  lazy total = 5\nend",
+            "2:8",
+            "у поля нужен тип, например `lazy total : Int = 0`",
+        ),
+        (
+            "class A\n  lazy\nend",
+            "2:3",
+            "после `lazy` нужно поле со значением: `lazy total : Int = 5`",
+        ),
+        // «Другие пометки»
+        (
+            "class A\n  writable lazy total : Int = 5\nend",
+            "2:12",
+            only_read,
+        ),
+        (
+            "class A\n  lazy writable total : Int = 5\nend",
+            "2:8",
+            only_read,
+        ),
+        (
+            "class A\n  lazy private total : Int = 5\nend",
+            "2:8",
+            private_first,
+        ),
+        (
+            "class A\n  lazy lazy total : Int = 5\nend",
+            "2:8",
+            "пометка уже есть: `lazy`",
+        ),
+        // «Не поле»
+        (
+            "class A\n  lazy def total : Int\n  end\nend",
+            "2:3",
+            only_field,
+        ),
+        ("class A\n  lazy MAX = 5\nend", "2:3", only_field),
+        ("class A\n  lazy class Item\n  end\nend", "2:3", only_field),
+        ("class A\n  lazy error Gone\nend", "2:3", only_field),
+        (
+            "class A\n  private lazy def f\n  end\nend",
+            "2:11",
+            only_field,
+        ),
+        // «`error` и модуль»
+        ("error A\n  lazy total : Int = 5\nend", "2:3", in_error),
+        (
+            "module A\n  lazy total : Int = 5\nend",
+            "2:3",
+            "`lazy` бывает только у поля класса",
+        ),
+        (
+            "lazy total : Int = 5",
+            "1:1",
+            "`lazy` бывает только у поля класса",
+        ),
+    ];
+    for (source, place, message) in cases {
+        assert_eq!(error(source), format!("{place} {message}"), "{source}");
+    }
 }
 
 #[test]
