@@ -1252,7 +1252,6 @@ fn names_what_it_cannot_do_yet() {
             "`borrow` with type `Int`, for now only with `Array(T)`",
         ),
         ("f(move a)", "`move`"),
-        ("f(borrow a)", "`borrow`"),
         ("a = 1\nf(mut a)", "`mut`"),
         ("f(move [1])", "`move`"),
         ("f(1, x: mut a)", "`mut`"),

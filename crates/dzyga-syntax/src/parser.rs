@@ -37,6 +37,9 @@ const TEST_WORDS: &[&str] = &[
     "assert", "describe", "context", "it", "let", "before", "after",
 ];
 
+const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
+                                parameter. Pass the array itself";
+
 const ONLY_LOCALS: &str = "when there are several names to the left of `=`, they can only be variables, `_` and the same groups in parentheses";
 const INT_BOUND: &str = "range bounds in a branch are integers, compare the rest in a condition: \
                          `in n if n <= ...`";
@@ -3922,9 +3925,7 @@ impl Parser<'_> {
             return self.ruby_call(callee);
         }
         if name == "borrow" && matches!(self.peek(), Some(TokenKind::Name(_))) {
-            let message = "`borrow` is not written in a call, only in the type of a parameter. \
-                           Pass the array itself";
-            return fail(callee, message);
+            return fail(callee, BORROW_IN_A_CALL);
         }
         fail(
             callee,
@@ -4397,6 +4398,9 @@ impl Parser<'_> {
             && !ruby
             && self.value_follows(self.pos + 1)
         {
+            if word == "borrow" {
+                return fail(self.span(), BORROW_IN_A_CALL);
+            }
             return self.unsupported(&format!("`{word}`"));
         }
         Ok(())
