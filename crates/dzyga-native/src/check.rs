@@ -101,7 +101,10 @@ pub fn is_compiled(ty: Ty) -> bool {
 
 /// Values of these types cannot appear in a compiled program. Who creates them tells about it.
 fn is_unknown(ty: Ty) -> bool {
-    let is_object = matches!(ty, Ty::Class(_) | Ty::Enum(_) | Ty::Error(_));
+    let is_object = matches!(
+        ty,
+        Ty::Class(_) | Ty::Enum(_) | Ty::Error(_) | Ty::Optional(_)
+    );
     ty == Ty::Dynamic || is_object
 }
 

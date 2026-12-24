@@ -440,9 +440,11 @@ pub enum Ty {
     Error(Option<ClassId>),
     /// The number in `Arrays`: `Ty` stays small and is copied.
     Array(ArrayId),
+    /// `T?`, a value of this type or `nil`. The number is in `Arrays` too.
+    Optional(ArrayId),
 }
 
-/// Types of elements by the number of the array type.
+/// Types inside other types by their number: elements of arrays and `T` of `T?`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arrays(Vec<Ty>);
 
@@ -457,14 +459,40 @@ impl Arrays {
     pub fn of(&mut self, item: Ty) -> Option<Ty> {
         match item {
             Ty::Never | Ty::Dynamic | Ty::Nil | Ty::Array(_) => return None,
-            Ty::Class(_) | Ty::Enum(_) | Ty::Error(_) => return None,
+            Ty::Class(_) | Ty::Enum(_) | Ty::Error(_) | Ty::Optional(_) => return None,
             _ => {}
         }
-        let known = self.0.iter().position(|known| *known == item);
-        Some(Ty::Array(known.unwrap_or_else(|| {
-            self.0.push(item);
-            self.0.len() - 1
-        })))
+        Some(Ty::Array(self.number(item)))
+    }
+
+    fn number(&mut self, item: Ty) -> ArrayId {
+        // The first number is for `[]`.
+        let known = self.0.iter().skip(1).position(|known| *known == item);
+        known.map_or_else(
+            || {
+                self.0.push(item);
+                self.0.len() - 1
+            },
+            |known| known + 1,
+        )
+    }
+
+    /// `ty?`. There is no `T??`, and `nil?` is just `nil`.
+    pub fn optional(&mut self, ty: Ty) -> Ty {
+        match ty {
+            Ty::Never | Ty::Nil => Ty::Nil,
+            Ty::Dynamic | Ty::Optional(_) => ty,
+            ty => Ty::Optional(self.number(ty)),
+        }
+    }
+
+    /// The type without `?`. After `nil` itself is taken away nothing is left.
+    pub fn without_nil(&self, ty: Ty) -> Ty {
+        match ty {
+            Ty::Optional(id) => self.0[id],
+            Ty::Nil => Ty::Never,
+            ty => ty,
+        }
     }
 
     pub fn item(&self, id: ArrayId) -> Ty {

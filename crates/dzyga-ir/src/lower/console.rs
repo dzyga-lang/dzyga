@@ -28,6 +28,8 @@ struct ConsoleVar {
     name: String,
     hint: Hint,
     ty: Ty,
+    /// Whether some lambda changes it.
+    loose: bool,
 }
 
 pub struct Opened {
@@ -106,6 +108,7 @@ impl Console {
             name: name.clone(),
             hint: Hint::default(),
             ty: Ty::Never,
+            loose: false,
         });
         let mut vars: Vec<_> = self.vars.iter().cloned().chain(new).collect();
         let input = Builder::input(&mut cx, &tree.body, first, &mut vars, known);
@@ -218,9 +221,14 @@ impl Builder<'_> {
         known: usize,
     ) -> crate::Function {
         let mut input = Builder::new(cx, Place::File, Owner::FILE, id, body);
-        for (i, ConsoleVar { name, hint, ty }) in vars.iter().enumerate() {
+        input.changes.in_console = true;
+        for (i, var) in vars.iter().enumerate() {
+            let ConsoleVar { name, hint, ty, .. } = var;
             let cell = input.var(Some(name.clone()));
             input.f.vars[cell].ty = *ty;
+            if var.loose {
+                input.changes.loose.insert((id, cell));
+            }
             if i < known {
                 input.f.see_cell(name, cell, hint.clone());
             } else {
@@ -246,6 +254,7 @@ impl Builder<'_> {
             }
             // The cells are the first variables.
             var.ty = input.f.vars[i].ty;
+            var.loose = input.changes.loose.contains(&(id, i));
         }
         let mut function = input.finish("<console>".into(), 0);
         function.cells = vars.len();

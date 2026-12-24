@@ -48,7 +48,7 @@ puts "a" + "b"     # `+` does not work with strings, write `"#{a}#{b}"`
 
 `dzyga check file.dzg` only looks for errors and runs nothing. Without a file it checks the whole project with its tests. If there are no errors, it lists every call with `!` outside tests: these are the places where the program can stop because of `nil`.
 
-For now types are known for numbers, `Bool`, strings, symbols, ranges, structs, classes, `enum`, errors, arrays, constants and calls of functions and methods. A typo in a name, a wrong argument and a write to a closed field are errors too, even if this line never runs:
+For now types are known for numbers, `Bool`, strings, symbols, ranges, structs, classes, `enum`, errors, arrays, constants, values that can be `nil` and calls of functions and methods. A typo in a name, a wrong argument and a write to a closed field are errors too, even if this line never runs:
 
 ```
 a.dzg:5:6: `User` has no method `nmae`, maybe you meant `name`
@@ -56,7 +56,29 @@ puts user.nmae
      ^^^^^^^^^
 ```
 
-Values that can be `nil`, `Hash`, `Set`, tuples, blocks and the lists of errors in `raises` are not checked yet: a mistake there is still a `panic` while the program runs.
+A value that can be `nil` has a type with `?`. It must be checked before it is used. After a check the variable is an ordinary value:
+
+```ruby
+class User
+  name : String
+end
+def find(id : Int) : User?
+  id == 1 ? User.new(name: "Anya") : nil
+end
+user = find(1)
+puts user.name    # error
+if user
+  puts user.name  # `user` is `User` here
+end
+```
+
+```
+a.dzg:8:6: `user` is `User?`, it can be `nil`. Write `?.name` or check it first: `if user`
+puts user.name    # error
+     ^^^^
+```
+
+`Hash`, `Set`, tuples, blocks and the lists of errors in `raises` are not checked yet: a mistake there is still a `panic` while the program runs.
 
 A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types:
 

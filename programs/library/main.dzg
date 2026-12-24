@@ -53,6 +53,6 @@ catalog.wait(60)
 give_back(catalog, "D1", olga)
 puts olga, petro
 
-puts "The most popular: #{catalog.most_popular ?? "nothing"}"
+puts "The most popular: #{catalog.most_popular?.to_s ?? "nothing"}"
 puts "For Petro: #{catalog.search { |book| book.for_age?(petro.age) }.map(&:code)}"
 puts "Free copies of Cosmos: #{catalog.available(catalog.find!("C1"))}"

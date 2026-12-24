@@ -4,15 +4,26 @@ use dzyga_syntax::ast::{Expr, ExprKind};
 use dzyga_syntax::{Op, Span};
 
 use super::classes::ClassRule;
+use super::flow::{Flow, Key};
 use super::scopes::Named;
 use super::{Builder, Hint, LocalKind};
 use crate::names::SELF;
-use crate::{Bang, BlockId, End, InstrKind, RegionKind, VarId};
+use crate::types::told;
+use crate::{Bang, BlockId, End, InstrKind, RegionKind, Ty, VarId};
 
 /// The chain with `?.` that is being lowered now.
 pub struct Chain {
     result: VarId,
     after: BlockId,
+    /// What is known at each `?.` that skips the rest.
+    skips: Vec<Flow>,
+}
+
+impl Chain {
+    /// Whether there was a `?.` that can skip the rest.
+    pub fn is_open(&self) -> bool {
+        !self.skips.is_empty()
+    }
 }
 
 /// The name without `!` at the end and whether it was there.
@@ -35,12 +46,21 @@ impl Builder<'_> {
     ) -> VarId {
         let result = self.var(None);
         let after = self.block();
-        self.f.chains.push(Chain { result, after });
+        let skips = Vec::new();
+        self.f.chains.push(Chain {
+            result,
+            after,
+            skips,
+        });
         let value = read(self, inner);
-        self.f.chains.pop();
+        let mut ways = self.f.chains.pop().expect("the chain is still open").skips;
         self.emit_to(result, InstrKind::Move(value), span);
+        // It is `nil` because of `?.`, there is nowhere to add `else`.
+        self.f.maybe_nil.remove(&result);
+        ways.push(self.flow_now());
         self.end(End::Jump(after));
         self.f.current = after;
+        self.flow = Flow::join(ways);
         result
     }
 
@@ -58,8 +78,14 @@ impl Builder<'_> {
         self.emit_to(result, InstrKind::Nil, receiver.span);
         let is_nil = self.is_nil(object, receiver.span);
         let more = self.block();
+        let known = self.flow_now();
         self.branch(is_nil, after, more);
+        let chain = self.f.chains.last_mut();
+        chain.expect("the chain is still open").skips.push(known);
         self.f.current = more;
+        if self.f.vars[object].name.is_none() {
+            self.f.vars[object].ty = self.cx.without_nil(self.f.vars[object].ty);
+        }
         object
     }
 
@@ -85,22 +111,37 @@ impl Builder<'_> {
 
     // `??` and `??=`
 
-    /// `old`, or the value `other` gives if it is `nil`.
+    /// `old`, or the value `other` gives if it is `nil`. `var` is the variable `other` writes to.
     pub fn or_else(
         &mut self,
         old: VarId,
         place: Span,
+        var: Option<Key>,
         other: impl FnOnce(&mut Self) -> VarId,
     ) -> VarId {
         let result = self.var(None);
         self.emit_to(result, InstrKind::Move(old), place);
+        let old_ty = self.f.vars[result].ty;
         let is_nil = self.is_nil(result, place);
         let empty = self.block();
         let after = self.block();
         self.branch(is_nil, empty, after);
         self.f.current = empty;
+        let mut full = self.flow_now();
+        if let Some(var) = var {
+            full = self.with_key(full, var);
+        }
         let value = other(self);
+        self.f.vars[result].ty = self.cx.without_nil(old_ty);
+        self.f.maybe_nil.remove(&result);
+        let whole = self.cx.optional(old_ty);
+        if old_ty != Ty::Nil && !self.cx.accepts(whole, self.f.vars[value].ty) {
+            // It has already been told.
+            self.f.vars[result].ty = told();
+        }
         self.emit_to(result, InstrKind::Move(value), place);
+        self.f.maybe_nil.remove(&result);
+        self.flow = Flow::join(vec![full, self.flow_now()]);
         self.end(End::Jump(after));
         self.f.current = after;
         result
@@ -110,12 +151,26 @@ impl Builder<'_> {
     /// place has no written type.
     pub fn coalesce(&mut self, left: &Expr, right: &Expr, hint: &Hint) -> VarId {
         let old = self.value_as(left, hint);
-        let hint = if hint.is_empty() {
-            self.left_hint(left)
-        } else {
-            hint.clone()
-        };
-        self.or_else(old, left.span, |b| b.value_as(right, &hint))
+        let ty = self.cx.without_nil(self.f.vars[old].ty);
+        let mut hint = hint.clone();
+        if hint.is_empty() {
+            hint = self.left_hint(left);
+        }
+        if hint.is_empty() && !self.cx.is_dynamic(left.span) {
+            hint = self.cx.type_hint(ty);
+        }
+        self.or_else(old, left.span, None, |b| {
+            let value = b.value_as(right, &hint);
+            if ty.is_known() {
+                let whole = b.cx.optional(ty);
+                // In the error the type is without `?`: a value for `nil` is needed.
+                let fits =
+                    b.f.mixed.contains_key(&value) || b.cx.accepts(whole, b.f.vars[value].ty);
+                let want = if fits { whole } else { ty };
+                b.expect_in("after `??`: ", want, value, right.span);
+            }
+            value
+        })
     }
 
     /// What is known about the type of the value to the left of `??`: it is written for a variable,

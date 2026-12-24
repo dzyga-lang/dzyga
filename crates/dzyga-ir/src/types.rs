@@ -158,6 +158,7 @@ impl Ty {
             Self::Enum(_) => "enum",
             Self::Error(_) => "Error",
             Self::Array(_) => "Array",
+            Self::Optional(_) => "nil",
         }
     }
 
@@ -188,7 +189,7 @@ impl Ty {
     }
 
     /// Whether a value of type `got` can be where `self` is written, if it does not depend on
-    /// parents, see `accepts`.
+    /// parents and `?`, see `accepts`.
     pub fn accepts(self, got: Self) -> bool {
         let arrays = matches!((self, got), (Self::Array(_), Self::Array(_)));
         self == got
@@ -199,9 +200,14 @@ impl Ty {
 }
 
 /// Whether a value of type `got` can be where `want` is written. A subclass can be instead of its
-/// ancestor.
-pub fn accepts(classes: &[Class], want: Ty, got: Ty) -> bool {
+/// ancestor, and `T` instead of `T?`.
+pub fn accepts(classes: &[Class], arrays: &Arrays, want: Ty, got: Ty) -> bool {
     match (want, got) {
+        (Ty::Optional(_), Ty::Nil) => true,
+        (Ty::Optional(want), got) => {
+            let got = arrays.without_nil(got);
+            accepts(classes, arrays, arrays.item(want), got)
+        }
         (Ty::Class(want), Ty::Class(got)) => inherits(classes, got, want),
         (Ty::Error(None), Ty::Error(_)) => true,
         _ => want.accepts(got),
@@ -214,6 +220,10 @@ pub fn type_name(classes: &[Class], enums: &[Enum], arrays: &Arrays, ty: Ty) -> 
         Ty::Array(id) if ty != Ty::EMPTY => {
             let item = type_name(classes, enums, arrays, arrays.item(id));
             format!("Array({item})")
+        }
+        Ty::Optional(id) => {
+            let inner = type_name(classes, enums, arrays, arrays.item(id));
+            format!("{inner}?")
         }
         Ty::Struct(id) | Ty::Class(id) | Ty::Error(Some(id)) => classes[id].name.to_string(),
         Ty::Enum(id) => enums[id].name.to_string(),
@@ -258,8 +268,13 @@ pub fn text(ty: &Type) -> String {
 }
 
 /// What to do when a value of the other type is needed.
-pub fn advice(classes: &[Class], enums: &[Enum], want: Ty, got: Ty) -> String {
-    match (want, got) {
+pub fn advice(classes: &[Class], enums: &[Enum], arrays: &Arrays, want: Ty, got: Ty) -> String {
+    let inner = arrays.without_nil(got);
+    if matches!(got, Ty::Optional(_)) && accepts(classes, arrays, want, inner) {
+        return ". It can be `nil`: check it with `if` or write a value for `nil` after `??`"
+            .into();
+    }
+    match (arrays.without_nil(want), inner) {
         (Ty::Float, Ty::Int) => ", write `.to_f`".into(),
         (Ty::Int, Ty::Float) => ", write `.round`, `.floor` or `.to_i`".into(),
         (Ty::Enum(id), Ty::Symbol) => {
@@ -353,6 +368,18 @@ pub struct Known<'a> {
     pub int: &'a dyn Fn(VarId) -> Option<i64>,
     /// The same for a symbol.
     pub symbol: &'a dyn Fn(VarId) -> Option<Rc<str>>,
+    /// How the value in the variable is written, if it can be `nil`.
+    pub source: &'a dyn Fn(VarId) -> Option<Source>,
+    /// Whether it is inside a chain with `?.`.
+    pub in_chain: bool,
+}
+
+/// How a value that can be `nil` is written in the code.
+#[derive(Clone)]
+pub struct Source {
+    pub text: String,
+    /// A variable can be checked right in place, and anything else can change after the check.
+    pub is_var: bool,
 }
 
 /// Types of branches with their places. The next branch or the place the value goes to can still
@@ -371,7 +398,67 @@ impl Known<'_> {
     }
 
     fn accepts(&self, want: Ty, got: Ty) -> bool {
-        accepts(self.classes, want, got)
+        accepts(self.classes, &self.arrays.borrow(), want, got)
+    }
+
+    fn without_nil(&self, ty: Ty) -> Ty {
+        self.arrays.borrow().without_nil(ty)
+    }
+
+    fn optional(&self, ty: Ty) -> Ty {
+        self.arrays.borrow_mut().optional(ty)
+    }
+
+    /// An error if the value can be `nil`, and `what` cannot be done with `nil`.
+    fn not_nil(&self, value: VarId, what: &str) -> Result<(), Problem> {
+        let ty = self.ty(value);
+        if !matches!(ty, Ty::Optional(_)) {
+            return Ok(());
+        }
+        let message = format!(
+            "{}, {what} does not work with `nil`. Write a value for `nil` after `??` or {}",
+            self.can_be_nil(value),
+            self.check_first(value)
+        );
+        Err(self.wrong_place(value, message))
+    }
+
+    /// "`user` is `User?`, it can be `nil`"
+    fn can_be_nil(&self, value: VarId) -> String {
+        let ty = self.name(self.ty(value));
+        match (self.source)(value) {
+            Some(source) => format!("`{}` is `{ty}`, it can be `nil`", source.text),
+            None => format!("this is `{ty}`, it can be `nil`"),
+        }
+    }
+
+    /// How to check that the value is not `nil`.
+    fn check_first(&self, value: VarId) -> String {
+        match (self.source)(value) {
+            Some(Source { text, is_var: true }) => format!("check it first: `if {text}`"),
+            Some(Source { text, .. }) => {
+                let name = text.rsplit(['.', ':']).next().unwrap_or(&text);
+                let name = name.trim_end_matches(['?', '!']);
+                let name = name.split('[').next().unwrap_or(name);
+                format!("put it into a variable first, `{name} = {text}`, and check it with `if`")
+            }
+            None => "put it into a variable first and check it with `if`".into(),
+        }
+    }
+
+    /// `x.name` where `x` can be `nil`.
+    fn dot_after_nil(&self, value: VarId, call: &Dotted) -> Problem {
+        let message = format!(
+            "{}. Write `?.{}` or {}",
+            self.can_be_nil(value),
+            call.name,
+            self.check_first(value)
+        );
+        if self.in_chain {
+            // The object is the result of the chain so far, the mistake is this dot.
+            return message.into();
+        }
+        self.wrong_place(value, message)
     }
 
     fn earlier(&self, a: Ty, b: Ty) -> String {
@@ -423,6 +510,7 @@ impl Known<'_> {
             InstrKind::Exit(code) => match ty(code) {
                 got if Ty::Int.accepts(got) => Ty::Never,
                 got => {
+                    self.not_nil(*code, "`exit`")?;
                     let got = self.name(got);
                     let message = format!("expected `Int` as the code in `exit`, found `{got}`");
                     return Err(self.wrong_place(*code, message));
@@ -445,25 +533,41 @@ impl Known<'_> {
             InstrKind::Hash(_) | InstrKind::PlainHash(_) => Ty::Int,
             InstrKind::Const(id) => (self.constant)(*id),
             InstrKind::Place(read) => self.result(read)?,
-            InstrKind::Unary(op, value) => self.unary(*op, ty(value))?,
+            InstrKind::Unary(op, value) => {
+                if !matches!(op, UnaryOp::Not | UnaryOp::Truth) {
+                    let op = if *op == UnaryOp::Neg { "`-`" } else { "`~`" };
+                    self.not_nil(*value, op)?;
+                }
+                self.unary(*op, ty(value))?
+            }
             InstrKind::Binary {
                 op,
                 left,
                 right,
                 literal,
             } => match self.class(ty(left)) {
-                _ if matches!(ty(left), Ty::Array(_)) => self.array_operator(*op, *left, *right)?,
                 _ if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) => {
                     self.equal(*op, *left, *right, *literal)?
                 }
+                _ if matches!(ty(left), Ty::Optional(_)) && self.is_ready(*right) => {
+                    self.not_nil(*left, &format!("`{}`", op.text()))?;
+                    unreachable!("the left value can be `nil`")
+                }
+                _ if matches!(ty(left), Ty::Array(_)) => self.array_operator(*op, *left, *right)?,
                 Some(class) if self.is_ready(*right) => {
                     self.operator(class, *op, *left, *right, *literal)?
                 }
-                _ => self.binary(*op, ty(left), ty(right))?,
+                _ => {
+                    if ty(left).is_known() {
+                        self.not_nil(*right, &format!("`{}`", op.text()))?;
+                    }
+                    self.binary(*op, ty(left), ty(right))?
+                }
             },
             InstrKind::Bound(value) => match ty(value) {
                 got if Ty::Int.accepts(got) => got,
                 got => {
+                    self.not_nil(*value, "a range bound")?;
                     let got = self.name(got);
                     return Err(format!("a range bound must be `Int`, but this is `{got}`").into());
                 }
@@ -479,9 +583,11 @@ impl Known<'_> {
             }
             InstrKind::Variant { of, .. } => Ty::Enum(*of),
             InstrKind::NotNil { value, .. } => match ty(value) {
-                Ty::Nil => later(self.span),
-                ty => ty,
+                // `save!`: the method has `raises` and gives nothing.
+                Ty::Nil => Ty::Nil,
+                ty => self.without_nil(ty),
             },
+            InstrKind::Gets => self.optional(Ty::Text),
             InstrKind::SetField {
                 class,
                 field,
@@ -498,6 +604,14 @@ impl Known<'_> {
                 value,
                 literal,
             } => match (ty(object).class(), ty(object)) {
+                (None, Ty::Optional(_)) => {
+                    let message = format!(
+                        "{}. To write to its field `{name}` {}",
+                        self.can_be_nil(*object),
+                        self.check_first(*object)
+                    );
+                    return Err(self.wrong_place(*object, message));
+                }
                 (Some(id), _) => {
                     let class = &self.classes[id];
                     let want = match Class::find_write(self.classes, id, name, self.from)? {
@@ -534,7 +648,7 @@ impl Known<'_> {
                     written: &written,
                     block: false,
                 };
-                self.dotted(ty(object), &call)?
+                self.dotted(*object, &call)?
             }
             InstrKind::Method {
                 receiver,
@@ -551,7 +665,7 @@ impl Known<'_> {
                     written,
                     block: block.is_some(),
                 };
-                self.dotted(ty(receiver), &call)?
+                self.dotted(*receiver, &call)?
             }
             InstrKind::Index {
                 target,
@@ -560,6 +674,10 @@ impl Known<'_> {
             } => match self.class(ty(target)) {
                 Some(class) => self.index(class, "[]", args, written)?,
                 None => match ty(target) {
+                    Ty::Optional(_) => {
+                        self.not_nil(*target, "`[]`")?;
+                        unreachable!("the value can be `nil`")
+                    }
                     Ty::Array(id) => self.element(id, args)?,
                     Ty::Text => self.character(args)?,
                     other => self.no_index(other, "[]")?,
@@ -575,6 +693,10 @@ impl Known<'_> {
                     Ty::Nil
                 }
                 None => match (ty(target), args.split_last()) {
+                    (Ty::Optional(_), _) => {
+                        self.not_nil(*target, "`[]=`")?;
+                        unreachable!("the value can be `nil`")
+                    }
                     (Ty::Array(id), Some((value, args))) => {
                         self.element(id, args)?;
                         self.put(id, *value)?;
@@ -585,6 +707,10 @@ impl Known<'_> {
             },
             InstrKind::Array(items) => self.array(items)?,
             InstrKind::Walk { items, .. } => match ty(items) {
+                Ty::Optional(_) => {
+                    self.not_nil(*items, "`for`")?;
+                    unreachable!("the value can be `nil`")
+                }
                 Ty::Array(_) | Ty::Range => Ty::Int,
                 Ty::Int | Ty::Float | Ty::Bool | Ty::Nil | Ty::Text | Ty::Symbol => {
                     let got = self.name(ty(items));
@@ -603,14 +729,28 @@ impl Known<'_> {
                 _ => later(self.span),
             },
             InstrKind::EndWalk | InstrKind::Assert { .. } => Ty::Nil,
+            InstrKind::Raised(error) => {
+                self.not_nil(*error, "`raise`")?;
+                later(self.span)
+            }
+            InstrKind::CheckTuple { value, .. } | InstrKind::CheckParts { value, .. } => {
+                self.not_nil(*value, "taking parts")?;
+                later(self.span)
+            }
+            InstrKind::Splat(items) => {
+                self.not_nil(*items, "`*`")?;
+                later(self.span)
+            }
             _ => later(self.span),
         })
     }
 
     /// `x.name(...)` for any `x`.
-    fn dotted(&self, receiver: Ty, call: &Dotted) -> Outcome {
+    fn dotted(&self, object: VarId, call: &Dotted) -> Outcome {
+        let receiver = self.ty(object);
         match (receiver.class(), receiver) {
             (Some(id), _) => self.method(id, call),
+            (None, Ty::Optional(_)) => Err(self.dot_after_nil(object, call)),
             (None, Ty::Enum(_) | Ty::Error(_)) => self.special(receiver, call),
             (None, _) => {
                 if call.bang {
@@ -655,8 +795,7 @@ impl Known<'_> {
                 })
             });
         }
-        if want.is_known()
-            && want != Ty::Nil
+        if !self.accepts(want, got)
             && let Some((_, message)) = self.maybe_nil.get(&value)
         {
             return Err(self.wrong_place(value, message.clone()));
@@ -667,11 +806,12 @@ impl Known<'_> {
             }
             return Ok(());
         }
-        let is_float = want == Ty::Float && got == Ty::Int && literal.is_int();
+        let place = self.without_nil(want);
+        let is_float = place == Ty::Float && got == Ty::Int && literal.is_int();
         if is_float && (self.int)(value).is_none_or(is_exact) {
             return Ok(());
         }
-        if let (Ty::Enum(id), Ty::Symbol, Literal::Symbol) = (want, got, literal)
+        if let (Ty::Enum(id), Ty::Symbol, Literal::Symbol) = (place, got, literal)
             && let Some(name) = (self.symbol)(value)
         {
             let found = self.enums[id].by_symbol(&name);
@@ -684,7 +824,7 @@ impl Known<'_> {
     }
 
     fn unfit(&self, want: Ty, got: Ty, value: VarId, what: &str) -> Problem {
-        let advice = advice(self.classes, self.enums, want, got);
+        let advice = advice(self.classes, self.enums, &self.arrays.borrow(), want, got);
         let (want, got) = (self.name(want), self.name(got));
         let message = format!("{what}expected `{want}`, but this is `{got}`{advice}");
         self.wrong_place(value, message)
@@ -698,7 +838,10 @@ impl Known<'_> {
             return Ok(Ty::EMPTY);
         }
         // `[1, nil]` is an array of `Int?`.
-        if items.iter().any(|item| self.ty(*item) == Ty::Nil) {
+        if items
+            .iter()
+            .any(|item| matches!(self.ty(*item), Ty::Nil | Ty::Optional(_)))
+        {
             return Ok(later(self.span));
         }
         let first = &items[0];
@@ -736,6 +879,7 @@ impl Known<'_> {
             let count = args.len();
             return Err(format!("an array takes one index, got: {count}").into());
         };
+        self.not_nil(*index, "an index")?;
         match self.ty(*index) {
             Ty::Int => Ok(self.arrays.borrow().item(array)),
             Ty::Range => Ok(Ty::Array(array)),
@@ -773,12 +917,6 @@ impl Known<'_> {
         if op == BinaryOp::Push {
             self.put(id, right)?;
             return Ok(left_ty);
-        }
-        if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && left_ty.accepts(right_ty) {
-            self.empty
-                .borrow_mut()
-                .extend([(left, right_ty), (right, left_ty)]);
-            return Ok(Ty::Bool);
         }
         self.binary(op, left_ty, right_ty)
     }
@@ -918,16 +1056,26 @@ impl Known<'_> {
         format!("`{op}` does not work with `{left}` and `{right}`{earlier}")
     }
 
-    /// `==` and `!=` of everything except arrays.
+    /// `==` and `!=`. A value that can be `nil` is compared like a value without `?`.
     fn equal(&self, op: BinaryOp, left: VarId, right: VarId, literal: Literal) -> Outcome {
-        let (left_ty, right_ty) = (self.ty(left), self.ty(right));
-        if !left_ty.is_known() || !right_ty.is_known() {
-            return Ok(unknown(&[left_ty, right_ty]));
+        let types = [self.ty(left), self.ty(right)];
+        if types.iter().any(|ty| !ty.is_known()) {
+            return Ok(unknown(&types));
         }
+        let [left_ty, right_ty] = types.map(|ty| self.without_nil(ty));
         match (left_ty, right_ty) {
+            // `nil` can be compared with anything.
+            (Ty::Never, _) | (_, Ty::Never) => {}
+            (Ty::Array(_), Ty::Array(_)) if left_ty.accepts(right_ty) => {
+                self.empty
+                    .borrow_mut()
+                    .extend([(left, right_ty), (right, left_ty)]);
+            }
             (Ty::Struct(a), Ty::Struct(b)) if a == b => {
                 if let Some(method) = self.classes[a].method("==") {
-                    self.fits(method.takes(), right, literal, "")?;
+                    if self.ty(right) == right_ty {
+                        self.fits(method.takes(), right, literal, "")?;
+                    }
                     return Ok((self.call)(method.func));
                 }
             }
@@ -1029,8 +1177,6 @@ impl Known<'_> {
         let bools = left == Ty::Bool && right == Ty::Bool;
         let texts = left == Ty::Text && right == Ty::Text;
         let same = left == right && matches!(left, Ty::Symbol | Ty::Range);
-        // `nil` can be compared with anything.
-        let with_nil = left == Ty::Nil || right == Ty::Nil;
         if !left.is_known() || !right.is_known() {
             return Ok(unknown(&[left, right]));
         }
@@ -1048,7 +1194,7 @@ impl Known<'_> {
                 Ok(Ty::Int)
             }
             Less | LessEq | Greater | GreaterEq if numbers || texts => Ok(Ty::Bool),
-            Eq | NotEq if numbers || bools || texts || same || with_nil => Ok(Ty::Bool),
+            Eq | NotEq if numbers || bools || texts || same => Ok(Ty::Bool),
             Compare if numbers || texts => Ok(Ty::Int),
             _ => {
                 let advice = match op {
@@ -1145,7 +1291,8 @@ impl Known<'_> {
                     return Err(wrong_count(name, 1, 1).into());
                 };
                 let got = self.ty(*wanted);
-                if got.is_known() && !got.is_number() && got != Ty::Nil {
+                let number = self.without_nil(got);
+                if number.is_known() && !number.is_number() {
                     let got = self.name(got);
                     let message =
                         format!("`include?` looks for a number in `Range`, found `{got}`");
@@ -1178,6 +1325,9 @@ impl Known<'_> {
         for (arg, want) in args.iter().zip(types) {
             let got = self.ty(*arg);
             if !want.accepts(got) {
+                if want.accepts(self.without_nil(got)) {
+                    self.not_nil(*arg, &format!("`{name}`"))?;
+                }
                 let (want, got) = (self.name(*want), self.name(got));
                 let message = format!("method `{name}` expected `{want}`, got `{got}`");
                 return Err(self.wrong_place(*arg, message));
@@ -1186,7 +1336,10 @@ impl Known<'_> {
         Ok(match gives {
             Gives::Type(ty) => ty,
             Gives::Parts => self.array_of(Ty::Text),
-            Gives::Maybe => later(self.span),
+            Gives::Maybe => self.optional(match name {
+                "to_f" => Ty::Float,
+                _ => Ty::Int,
+            }),
         })
     }
 
@@ -1196,6 +1349,7 @@ impl Known<'_> {
             let count = args.len();
             return Err(format!("a string takes one index, got: {count}").into());
         };
+        self.not_nil(*index, "an index")?;
         let got = self.ty(*index);
         if !got.is_known() || matches!(got, Ty::Int | Ty::Range) {
             return Ok(Ty::Text);

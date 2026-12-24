@@ -276,7 +276,8 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         | Ty::Range
         | Ty::Class(_)
         | Ty::Enum(_)
-        | Ty::Error(_) => {
+        | Ty::Error(_)
+        | Ty::Optional(_) => {
             unreachable!("`check` does not let it through")
         }
     };

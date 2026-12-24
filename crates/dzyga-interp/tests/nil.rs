@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const USER: &str = "class User
   name : String = \"\"
@@ -254,7 +254,7 @@ puts a.n ?? 3";
 #[test]
 fn literals_near_coalesce() {
     // The type of the place.
-    check("n = \"abc\".to_i\nx : Float = n ?? 2\nputs x", "2.0\n");
+    check_dynamic("n = \"abc\".to_i\nx : Float = n ?? 2\nputs x", "2.0\n");
     check("x : Float = 5 ?? 2\nputs x", "5.0\n");
     // The type on the left.
     check(
@@ -274,10 +274,9 @@ fn literals_near_coalesce() {
         "2.0\n",
     );
     // After a dot.
-    check(
-        "class Car\n  speed : Float? = nil\nend\ncar = Car.new\nputs car.speed ?? 2",
-        "2\n",
-    );
+    let source = "class Car\n  speed : Float? = nil\nend\ncar = Car.new\nputs car.speed ?? 2";
+    check(source, "2.0\n");
+    check_dynamic(source, "2\n");
 }
 
 #[test]

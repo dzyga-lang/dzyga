@@ -6,9 +6,31 @@ use dzyga_syntax::ast::{
 };
 
 use super::classes::BUILTIN_TYPES;
+use super::flow::Flow;
 use super::scopes::{Missing, Named};
 use super::{Builder, Hint, LocalKind, Place};
 use crate::{BlockId, ClassId, End, InstrKind, VarId, Written};
+
+/// The number of the value whose `nil` always goes to this branch.
+fn takes_nil(branch: &Branch) -> Option<usize> {
+    if branch.condition.is_some() {
+        return None;
+    }
+    let is_nil = |pattern: &Pattern| match &pattern.kind {
+        PatternKind::Literal(literal) => literal.kind == ExprKind::Nil,
+        _ => false,
+    };
+    let takes = |pattern: &Pattern| match &pattern.kind {
+        PatternKind::Either(patterns) => patterns.iter().any(is_nil),
+        _ => is_nil(pattern),
+    };
+    let any = |pattern: &Pattern| matches!(pattern.kind, PatternKind::Any | PatternKind::Name(_));
+    let taken = branch.patterns.iter().position(takes)?;
+    let mut others = branch.patterns.iter().enumerate();
+    others
+        .all(|(i, pattern)| i == taken || any(pattern))
+        .then_some(taken)
+}
 
 /// The value being checked and what is known from its type.
 type Checked = (VarId, Hint);
@@ -39,8 +61,11 @@ impl Builder<'_> {
             }
         };
         let after = self.block();
+        let mut ways = Vec::new();
         for branch in branches {
             let next = self.block();
+            // A pattern changes nothing, but the condition after it can.
+            let mut others = vec![self.flow_now()];
             self.scoped(|b| {
                 for (pattern, value) in branch.patterns.iter().zip(&values) {
                     b.pattern(pattern, value, next);
@@ -48,16 +73,44 @@ impl Builder<'_> {
                 if let Some(condition) = &branch.condition {
                     let condition = b.value(condition);
                     b.check(condition, next);
+                    others.push(b.flow_now());
                 }
                 b.branch_body(&branch.body, result, hint, place);
             });
+            ways.push(self.flow_now());
             self.end(End::Jump(after));
             self.f.current = next;
+            self.flow = Flow::join(others);
+            if let Some(taken) = takes_nil(branch) {
+                self.nil_is_taken(value, &values, taken);
+            }
         }
         let values = values.into_iter().map(|(value, _)| value).collect();
         self.emit(InstrKind::NoBranch { def, values }, place);
         self.end(End::Jump(after));
         self.f.current = after;
+        self.flow = Flow::join(ways);
+    }
+
+    /// Below the branch `in nil` the value with this number is not `nil`.
+    fn nil_is_taken(&mut self, value: Option<&Expr>, values: &[Checked], taken: usize) {
+        let (checked, _) = values[taken];
+        self.f.vars[checked].ty = self.cx.without_nil(self.f.vars[checked].ty);
+        let name = match value {
+            Some(value) => match &value.kind {
+                ExprKind::Local(name) => Some(name.clone()),
+                _ => None,
+            },
+            None => {
+                let params = self.def.iter().flat_map(|def| &def.params);
+                let mut params = params.filter(|param| !param.block);
+                params.nth(taken).map(|param| param.name.clone())
+            }
+        };
+        if let Some(name) = name {
+            let flow = self.flow.clone();
+            self.flow = self.with_sure(flow, &name);
+        }
     }
 
     /// Values of the `def` parameters before the first branch. Taken by number: `_` may repeat.

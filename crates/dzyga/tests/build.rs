@@ -347,7 +347,7 @@ fn not_supported_yet() {
         ("name = \"a\"", "1:1", "a string"),
         ("LIMIT = \"a\"\nputs LIMIT", "1:1", "constant `LIMIT`"),
         ("LIMIT = nil", "1:1", "`nil`"),
-        ("x = nil", "1:1", "`nil`"),
+        ("x : Int? = nil", "1:1", "`nil`"),
         ("exit 1", "1:1", "`exit`"),
         ("puts ARGS", "1:6", "`ARGS`"),
         ("loop do\n  break\nend", "1:1", "a call with a block"),

@@ -148,7 +148,7 @@ class World
   end
 
   def to_s : String
-    "#{name}, generation #{generation}: #{size} cells, #{box ?? "nothing left"}"
+    "#{name}, generation #{generation}: #{size} cells, #{box?.to_s ?? "nothing left"}"
   end
 end
 

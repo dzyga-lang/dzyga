@@ -780,14 +780,211 @@ fn constant_below() {
     check_words("MAX = MAX", "MAX = MAX", &["`MAX`", "write it"]);
 }
 
-/// A value that can be `nil` waits for its own check: `run` runs it, the build cannot do it yet.
+/// `run` runs values that can be `nil`, the build cannot do it yet.
 #[test]
-fn values_that_can_be_nil() {
+fn build_without_values_that_can_be_nil() {
     let source = "ready = true\nx = if ready then 1 end\nputs x if x";
     assert!(!unsupported(source).is_empty());
-    let source = "x = nil\nx = 5\nputs x";
+    let source = "x : Int? = nil\nx = 5\nputs x";
     assert!(!unsupported(source).is_empty());
-    check_ok("line : String? = gets\nwhile line\n  line = gets\nend");
+}
+
+// `T?`
+
+const SHOP: &str = "\
+class User
+  name : String = \"\"
+  city : String? = nil
+  writable speed : Float? = nil
+end
+class Calc
+  def add(n : Int) : Int
+    n
+  end
+  def find(n : Int) : User?
+    nil
+  end
+  def save raises Bad
+    puts 1
+  end
+end
+error Bad
+end
+enum Status
+  ok
+  bad
+end
+def find(id : Int) : User?
+  User.new if id == 1
+end
+def half(n : Int) : Int
+  n / 2
+end
+ready = true
+x : Int? = nil
+flag : Bool? = nil
+price : Float? = nil
+status : Status? = nil
+calc = Calc.new
+";
+
+#[track_caller]
+fn shop_ok(code: &str) {
+    check_ok(&format!("{SHOP}{code}"));
+}
+
+#[track_caller]
+fn shop_error(code: &str, place: &str, words: &[&str]) {
+    check_words(&format!("{SHOP}{code}"), place, words);
+}
+
+#[test]
+fn value_that_can_be_nil() {
+    let words = &["`User?`", "`?.name`", "can be `nil`"];
+    shop_error("puts find(1).name", "find(1)", words);
+    shop_error("puts half(x)", "x", &["`Int`", "`Int?`", "`??`"]);
+    shop_error("User.new(name: nil)", "nil", &["`String`", "`nil`"]);
+    shop_error("y = nil", "nil", &["`y : Int? = nil`"]);
+    shop_ok("puts x == 5, x != nil, 5 == x, price == 2, status == :ok, find(1) == nil");
+    shop_ok("puts x, find(1), \"#{x} #{price}\"\ny : Int? = 5\ny = x\ny = nil");
+    shop_ok("user : User? = User.new\nusers : User? = find(1)");
+    shop_error("puts x == \"a\"", "x == \"a\"", &["`Int`", "`String`"]);
+    for (code, place) in [
+        ("puts x + 1", "x"),
+        ("puts 1 + x", "x"),
+        ("puts x < 1", "x"),
+        ("puts(-x)", "x"),
+        ("puts find(1).city", "find(1)"),
+        ("puts [1, 2][x]", "x"),
+        ("puts \"abc\"[x]", "x"),
+        ("puts calc.find(1).name", "calc.find(1)"),
+        ("puts calc.add(x)", "x"),
+        ("find(1).speed = 5", "find(1)"),
+        ("y : Int = x", "x"),
+        ("puts 1..x", "x"),
+        ("exit x", "x"),
+        (
+            "items : Array(Int)? = nil\nfor item in items\n  puts item\nend",
+            "items",
+        ),
+        ("items : Array(Int)? = nil\nputs items[0]", "items"),
+        ("items : Array(Int)? = nil\nitems[0] = 5", "items"),
+        ("items : Array(Int)? = nil\nitems << 5", "items"),
+        ("e : Error? = nil\nraise e", "e"),
+    ] {
+        shop_error(code, place, &["`nil`"]);
+    }
+    shop_error("y = 5\ny = nil", "y = nil", &["`y : Int? = ...`"]);
+    shop_ok("items : Array(Int)? = []\nputs items == [], items == nil");
+}
+
+#[test]
+fn input_can_be_nil() {
+    shop_error(
+        "line = gets\nputs line.size",
+        "line",
+        &["`String?`", "`if line`"],
+    );
+    shop_ok("line = gets\nwhile line\n  puts line.size\n  line = gets\nend");
+    shop_error("puts \"5\".to_i + 1", "\"5\".to_i", &["`Int?`"]);
+    shop_ok("puts gets!.size + \"5\".to_i!");
+}
+
+#[test]
+fn branches_with_nil() {
+    shop_ok("speed = if ready then \"fast\" end\nputs speed ?? \"slow\"");
+    assert_eq!(
+        variables("a = true\nb = if a then 5 end\nc = if a then 5 else nil end\nd = a ? nil : b"),
+        ["a: Bool", "b: Int?", "c: Int?", "d: Int?"]
+    );
+    let source = "class Animal\nend\nclass Dog < Animal\nend\nclass Cat < Animal\nend\na = 1\n";
+    let branches = "if a == 1 then Dog.new elsif a == 2 then Cat.new end";
+    check_ok(&format!("{source}x : Animal? = {branches}"));
+    check_words(
+        &format!("{source}x = {branches}"),
+        "Cat.new",
+        &["`Dog`", "`Cat`"],
+    );
+    check_words(
+        &format!("{source}x : Animal = {branches}"),
+        "if a == 1 then Dog.new elsif a == 2 then Cat.new end",
+        &["`Animal`", "`nil`"],
+    );
+    let source =
+        format!("{source}x = if a == 1 then Dog.new elsif a == 2 then nil else Animal.new end");
+    assert_eq!(variables(&source), ["a: Int", "x: Animal?"]);
+}
+
+#[test]
+fn conditions_with_nil() {
+    shop_ok("if x\n  puts 1\nend\nputs !x, x && ready, x || price");
+    for code in [
+        "if flag\nend",
+        "puts flag && ready",
+        "puts ready || flag",
+        "puts !flag",
+    ] {
+        shop_error(code, "flag", &["`flag == true`"]);
+    }
+    shop_ok("if flag != nil\n  puts 1 if flag\nend");
+    shop_error(
+        "y : User? = find(1) && find(2)",
+        "find(1) && find(2)",
+        &["`User?`", "`Bool`"],
+    );
+    shop_error("puts 1 if 0", "0", &["`Bool`", "`Int`"]);
+    shop_ok("def check(age : Int) raises Bad\n  age > 0 || raise Bad\nend");
+}
+
+#[test]
+fn chains_and_values_for_nil() {
+    shop_error(
+        "user = find(1)\nputs user?.city.size",
+        ".size",
+        &["`?.size`"],
+    );
+    shop_ok("user = find(1)\nputs user?.city?.size ?? 0");
+    shop_ok("name : String = find(1)?.name ?? \"guest\"");
+    shop_error("puts x ?? \"none\"", "\"none\"", &["`Int`", "`String`"]);
+    shop_ok("port : Int? = nil\nport ??= 8080\nputs port + 1");
+    shop_ok("y : Int? = 5\nputs (x ?? y) == nil, (x ?? panic(\"no\")) + 1");
+    shop_error("y = \"5\".to_i\nputs (x ?? y) + 1", "(x ?? y)", &["`Int?`"]);
+    shop_ok("puts (price ?? 2) / 2, [status ?? :ok]\nhalf(5 ?? 6)");
+    shop_ok("user = User.new\nuser.speed ??= 5\nputs (user.speed ?? 2) + 1, user?.name");
+    shop_error("x ??= \"a\"", "x ??= \"a\"", &["`Int?`", "`String`"]);
+}
+
+/// In a dynamic file each of these is a `panic`.
+#[test]
+fn errors_instead_of_a_panic() {
+    let class = "class Box\n  city : String? = nil\n  count : Int = 0\n  items : Array(Int) = []\nend\n\
+                 a : Box? = nil\nb = Box.new\n";
+    for (code, place, word) in [
+        ("puts (a?.city).size", "(a?.city)", "`?.size`"),
+        ("puts a?.count + 1", "a?.count", "`+`"),
+        ("a?.items << 1", "a?.items", "`<<`"),
+        ("b.city ??= \"Kyiv\"", "b.city", "writable"),
+        ("puts [3].size!", "[3].size!", "`!`"),
+        ("puts 2.5.to_i!", "2.5.to_i!", "`!`"),
+        ("puts 5.to_s!", "5.to_s!", "`!`"),
+        ("puts [1].map! { |n| n }", "[1].map! { |n| n }", "`!`"),
+        ("puts 5.hash!", "5.hash!", "`!`"),
+        ("puts 1 if \"\"", "\"\"", "`Bool`"),
+    ] {
+        check_words(&format!("{class}{code}"), place, &[word]);
+    }
+}
+
+#[test]
+fn bang_takes_nil_away() {
+    shop_ok("puts find!(1).name, calc.find!(1).name\ncalc.save!");
+    let words = &["`!`", "`add`"];
+    shop_error("calc.add!(1)", "calc.add!(1)", words);
+    shop_error(
+        "user = User.new\nuser.name!",
+        "user.name!",
+        &["`!`", "`name`"],
+    );
 }
 
 #[test]

@@ -4,6 +4,7 @@
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Body, TypePath};
 
+use super::flow::place_of;
 use super::rescue::Caught;
 use super::scopes::path_names;
 use super::{Builder, Context, Loop};
@@ -93,18 +94,20 @@ impl Builder<'_> {
         let after = self.block();
         let nothing = self.block();
         let other = self.block();
-        let error = self.rescued(nothing, span, |b| {
+        let (error, _) = self.rescued(nothing, place_of(body), span, |b| {
             // A `try` before the check itself does not apply to the code in the block.
             let tries = std::mem::take(&mut b.f.tries);
             b.f.loops.push(Loop {
                 after: nothing,
                 next: nothing,
                 asserts: true,
+                breaks: Vec::new(),
             });
             b.body(body);
             b.f.loops.pop();
             b.f.tries = tries;
         });
+        let known = self.flow_now();
         self.check_error(error, caught, span, other);
         self.emit_to(result, InstrKind::Move(error), span);
         self.end(End::Jump(after));
@@ -114,6 +117,7 @@ impl Builder<'_> {
             self.end(End::Jump(after));
         }
         self.f.current = after;
+        self.flow = known;
         result
     }
 

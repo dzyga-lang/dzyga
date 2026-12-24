@@ -143,7 +143,7 @@ class Parser
     case char
       in "n"               then "\n"
       in "t"               then "\t"
-      in "\"" | "\\" | "/" then char
+      in "\"" | "\\" | "/" then "#{char}"
       in _                 then raise error("unknown escape")
     end
   end
@@ -295,7 +295,7 @@ puts "The same after pretty: #{try Parser.parse(pretty(order)) == order}"
 
 puts dig(order, "client", "name")
 puts dig(order, "items", "1", "title")
-puts dig(order, "items", "5", "title") ?? "no such item"
+puts dig(order, "items", "5", "title")?.to_s ?? "no such item"
 puts dig(order, "client", "phone")
 
 def total(order : Json) : Float

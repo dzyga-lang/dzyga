@@ -5,6 +5,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Begin, BlockArg, Body, ClassKind, Expr, ExprKind, TypePath};
 
 use super::classes::BUILTIN_TYPES;
+use super::flow::{Flow, place_of};
 use super::scopes::{Named, path_names};
 use super::{Builder, Hint, path, split_bang};
 use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, VarId};
@@ -20,7 +21,10 @@ impl Builder<'_> {
     pub fn begin(&mut self, begin: &Begin, result: Option<VarId>, hint: &Hint, span: Span) {
         match &begin.finally {
             None => self.rescues(begin, result, hint, span),
-            Some(body) => self.finally(body, span, |b| b.rescues(begin, result, hint, span)),
+            Some(body) => {
+                let place = Self::before_finally(begin, span);
+                self.finally(body, place, span, |b| b.rescues(begin, result, hint, span));
+            }
         }
     }
 
@@ -30,9 +34,12 @@ impl Builder<'_> {
             return self.branch_body(&begin.body, result, hint, span);
         }
         let after = self.block();
-        let error = self.rescued(after, span, |b| {
+        let place = place_of(&begin.body);
+        let (error, end) = self.rescued(after, place, span, |b| {
             b.branch_body(&begin.body, result, hint, span);
         });
+        let mut ways = vec![end];
+        let known = self.flow_now();
         for part in &begin.rescues {
             let next = self.block();
             let caught = part.types.iter().filter_map(|path| self.caught(path));
@@ -45,12 +52,15 @@ impl Builder<'_> {
                 }
                 b.branch_body(&part.body, result, hint, part.span);
             });
+            ways.push(self.flow_now());
             self.end(End::Jump(after));
             self.f.current = next;
+            self.flow = known.clone();
         }
         // None matched: the same error goes on.
         self.end(End::Raise(error));
         self.f.current = after;
+        self.flow = Flow::join(ways);
     }
 
     /// We go on if the error matches at least one type, otherwise to the next `rescue`.
@@ -139,8 +149,8 @@ impl Builder<'_> {
     }
 
     /// `code`, and after it `body`, however `code` ends. The IR has one `finally` body: the call
-    /// remembers where to go after it.
-    fn finally(&mut self, body: &Body, span: Span, code: impl FnOnce(&mut Self)) {
+    /// remembers where to go after it. `place` is where `code` is written.
+    fn finally(&mut self, body: &Body, place: Span, span: Span, code: impl FnOnce(&mut Self)) {
         let after = self.block();
         let outer = self.f.region;
         let finally_region = self.region(RegionKind::FinallyBody, span);
@@ -153,12 +163,20 @@ impl Builder<'_> {
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;
+        let known = self.flow_now();
+        self.f.finals.push((place_of(body), self.f.loops.len()));
         code(self);
+        self.f.finals.pop();
+        let end = self.flow_now();
         self.end(End::JumpOut(after));
+        // The code can stop anywhere.
+        self.flow = known;
+        self.forget(place);
 
         self.f.region = Some(finally_region);
         self.f.current = finally_body;
         self.body(body);
+        self.after_finally(end, place_of(body));
         self.end(End::Resume);
         self.f.region = outer;
         self.f.current = after;
@@ -214,21 +232,28 @@ impl Builder<'_> {
     ) -> VarId {
         let result = self.var(None);
         let after = self.block();
-        self.rescued(after, span, |b| {
+        let (_, end) = self.rescued(after, value.span, span, |b| {
             let value = b.tried(|b| b.value_as(value, hint));
             b.emit_to(result, InstrKind::Move(value), span);
         });
         let value = self.value_as(fallback, hint);
         self.emit_to(result, InstrKind::Move(value), span);
+        self.flow = Flow::join(vec![end, self.flow_now()]);
         self.end(End::Jump(after));
         self.f.current = after;
         result
     }
 
     /// The code whose errors are caught. Without an error it goes to `after`. Next we build the
-    /// handler, the result is the variable with the caught error.
-    /// `span` is the place of all this code.
-    pub fn rescued(&mut self, after: BlockId, span: Span, code: impl FnOnce(&mut Self)) -> VarId {
+    /// handler, the result is the variable with the caught error and what is known if there was no
+    /// error. `place` is the code itself, `span` is the whole construct.
+    pub fn rescued(
+        &mut self,
+        after: BlockId,
+        place: Span,
+        span: Span,
+        code: impl FnOnce(&mut Self),
+    ) -> (VarId, Flow) {
         let error = self.var(None);
         let handler = self.block();
         let outer = self.f.region;
@@ -237,12 +262,17 @@ impl Builder<'_> {
         self.end(End::Jump(inside));
         self.f.current = inside;
         self.f.rescues += 1;
+        let known = self.flow_now();
         code(self);
         self.f.rescues -= 1;
+        let end = self.flow_now();
         self.end(End::Jump(after));
         self.f.region = outer;
         self.f.current = handler;
-        error
+        // The error can come from any place of the code.
+        self.flow = known;
+        self.forget(place);
+        (error, end)
     }
 
     /// The code to the right of `try`. It does nothing by itself: an error goes the same way with

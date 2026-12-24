@@ -1094,7 +1094,7 @@ impl Builder<'_> {
         } else {
             let old = self.read_field(field, place);
             if op == Op::CoalesceAssign {
-                return self.or_else(old, place, |b| {
+                return self.or_else(old, place, None, |b| {
                     let value = b.value_as(value, &field.hint);
                     b.write_field(field, value, span);
                     value
@@ -1167,7 +1167,7 @@ impl Builder<'_> {
         };
         let old = self.emit(read, place);
         if op == Op::CoalesceAssign {
-            return self.or_else(old, place, |b| {
+            return self.or_else(old, place, None, |b| {
                 let new = b.value_as(value, &hint);
                 write(b, new, literal)
             });
@@ -1209,7 +1209,7 @@ impl Builder<'_> {
         }
         let old = self.self_call(name, &[], None, place);
         if op == Op::CoalesceAssign {
-            return self.or_else(old, place, |b| {
+            return self.or_else(old, place, None, |b| {
                 let value = b.value_as(value, &hint);
                 b.write_self(name, setter.as_deref(), field.as_ref(), value, place)
             });

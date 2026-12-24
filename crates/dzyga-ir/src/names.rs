@@ -1,6 +1,7 @@
 //! Which names occur inside lambdas. We find out in advance: a variable with such a name needs a
 //! cell from the very start.
 
+use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Slot, StrPiece};
 
 use crate::lower::split_bang;
@@ -28,9 +29,34 @@ fn collect(body: &[Expr], in_lambda: bool, is_own: &dyn Fn(&str) -> bool) -> Vec
         is_own,
         in_lambda,
         names: Vec::new(),
+        lambda: None,
+        changes: Vec::new(),
     };
     found.body(body);
     found.names
+}
+
+/// An assignment to a variable.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub name: String,
+    pub at: usize,
+    /// The start of the closest lambda it is written in.
+    pub lambda: Option<usize>,
+}
+
+/// All assignments in this code, also in its blocks and lambdas, in file order.
+pub fn changes(body: &[Expr]) -> Vec<Change> {
+    let mut found = Names {
+        is_own: &|_| false,
+        in_lambda: false,
+        names: Vec::new(),
+        lambda: None,
+        changes: Vec::new(),
+    };
+    found.body(body);
+    found.changes.sort_by_key(|change| change.at);
+    found.changes
 }
 
 struct Names<'a> {
@@ -38,6 +64,9 @@ struct Names<'a> {
     in_lambda: bool,
     /// Without repeats, in file order.
     names: Vec<String>,
+    /// The start of the closest lambda around.
+    lambda: Option<usize>,
+    changes: Vec<Change>,
 }
 
 impl Names<'_> {
@@ -45,6 +74,14 @@ impl Names<'_> {
         if self.in_lambda && !self.names.iter().any(|known| known == name) {
             self.names.push(name.to_string());
         }
+    }
+
+    fn change(&mut self, name: &str, span: Span) {
+        self.changes.push(Change {
+            name: name.to_string(),
+            at: span.start,
+            lambda: self.lambda,
+        });
     }
 
     fn own(&mut self, written: &str) {
@@ -169,6 +206,9 @@ impl Names<'_> {
                 self.expr(fallback);
             }
             ExprKind::Assign { target, value, .. } => {
+                if let ExprKind::Local(name) | ExprKind::Name(name) = &target.kind {
+                    self.change(name, target.span);
+                }
                 self.expr(target);
                 self.expr(value);
             }
@@ -201,6 +241,9 @@ impl Names<'_> {
                 self.body(body);
             }
             ExprKind::Unpack { slots, value } => {
+                for (name, span) in slots.iter().flat_map(Slot::names) {
+                    self.change(name, span);
+                }
                 self.slots(slots);
                 self.expr(value);
             }
@@ -227,8 +270,10 @@ impl Names<'_> {
             }
             ExprKind::Lambda(lambda) => {
                 let outer = std::mem::replace(&mut self.in_lambda, true);
+                let around = self.lambda.replace(expr.span.start);
                 self.body(&lambda.body);
                 self.in_lambda = outer;
+                self.lambda = around;
             }
         }
     }

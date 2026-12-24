@@ -7,10 +7,11 @@ use dzyga_syntax::ast::{BlockArg, Def, Expr, ExprKind, Param, Type, TypeKind};
 use dzyga_syntax::{Error, Span};
 
 use super::classes::BUILTIN_TYPES;
+use super::flow::Key;
 use super::scopes::Missing;
-use super::{Builder, Context, Hint, LocalKind, Named, Owner, Place, ScopeId};
+use super::{Builder, Context, Hint, LocalKind, Named, Owner, Place, ScopeId, path};
 use crate::names::similar;
-use crate::types::{self, Known, Unsupported, later, told};
+use crate::types::{self, Known, Source, Unsupported, later, told};
 use crate::{BinaryOp, ClassId, ConstId, Instr, InstrKind, OuterVar, Program, Ty, VarId};
 use std::rc::Rc;
 
@@ -47,6 +48,9 @@ impl Context {
     pub fn written(&self, scope: ScopeId, ty: &Type) -> Ty {
         if let Some(known) = types::written(ty) {
             return known;
+        }
+        if let TypeKind::Optional(inner) = &ty.kind {
+            return self.optional(self.written(scope, inner));
         }
         let TypeKind::Named { path, args } = &ty.kind else {
             return later(ty.span);
@@ -248,11 +252,33 @@ impl Context {
     }
 
     pub fn accepts(&self, want: Ty, got: Ty) -> bool {
-        types::accepts(&self.described, want, got)
+        types::accepts(&self.described, &self.arrays.borrow(), want, got)
+    }
+
+    pub fn optional(&self, ty: Ty) -> Ty {
+        self.arrays.borrow_mut().optional(ty)
+    }
+
+    pub fn without_nil(&self, ty: Ty) -> Ty {
+        self.arrays.borrow().without_nil(ty)
+    }
+
+    /// The hint for a value that goes to the same place as a value of this type.
+    pub fn type_hint(&self, ty: Ty) -> Hint {
+        match self.without_nil(ty) {
+            Ty::Float => Hint::Float,
+            Ty::Enum(id) => Hint::Enum(id),
+            array @ Ty::Array(id) if array != Ty::EMPTY => {
+                let item = self.arrays.borrow().item(id);
+                Hint::array(self.type_hint(item))
+            }
+            _ => Hint::None,
+        }
     }
 
     fn advice(&self, want: Ty, got: Ty) -> String {
-        types::advice(&self.described, &self.described_enums, want, got)
+        let (classes, enums) = (&self.described, &self.described_enums);
+        types::advice(classes, enums, &self.arrays.borrow(), want, got)
     }
 
     /// The error about an object of a class in a constant.
@@ -268,6 +294,15 @@ impl Context {
             "constant `{name}` cannot hold an object of class `{object}`{place}"
         ))
     }
+}
+
+fn is_optional(ty: Ty) -> bool {
+    matches!(ty, Ty::Optional(_))
+}
+
+/// Whether it is not `nil`. A type we do not know is not a reason for an error.
+fn is_value(ty: Ty) -> bool {
+    ty != Ty::Nil && !is_optional(ty)
 }
 
 impl Builder<'_> {
@@ -399,6 +434,40 @@ impl Builder<'_> {
         }
     }
 
+    /// The first value of a variable with a written type.
+    pub fn first_value(&mut self, name: &str, value: VarId) {
+        if let Some((0, LocalKind::Var { id, .. })) = self.local(name) {
+            let id = *id;
+            self.note_value(0, id, value);
+        }
+    }
+
+    /// `x = nil` without a type: later nobody knows what else can be there.
+    pub fn check_not_only_nil(&mut self, name: &str, value: VarId, place: Span) {
+        let instrs = self.f.blocks.iter().flat_map(|block| &block.instrs);
+        let mut made = instrs.filter(|instr| instr.target == value);
+        if !made.any(|instr| instr.kind == InstrKind::Nil) || self.f.vars[value].ty != Ty::Nil {
+            return;
+        }
+        let message = format!(
+            "the type of `{name}` is not known from `nil`, write it: `{name} : Int? = nil`"
+        );
+        self.type_error(place, message);
+        self.f.vars[value].ty = told();
+    }
+
+    /// Remembers how a value that can be `nil` is written.
+    pub fn note_source(&mut self, expr: &Expr, value: VarId) {
+        if !matches!(self.f.vars[value].ty, Ty::Optional(_)) {
+            return;
+        }
+        let text = path(expr);
+        if !text.contains("...") {
+            let is_var = matches!(expr.kind, ExprKind::Local(_));
+            self.f.sources.insert(value, Source { text, is_var });
+        }
+    }
+
     /// Checks a value for a place where the type is written.
     pub fn expect(&mut self, want: Ty, value: VarId, span: Span) {
         self.expect_in("", want, value, span);
@@ -418,11 +487,11 @@ impl Builder<'_> {
             return;
         }
         let got = self.f.vars[value].ty;
-        if got == Ty::EMPTY && matches!(want, Ty::Array(_) | Ty::Dynamic) {
-            self.f.vars[value].ty = want;
+        let place = self.cx.without_nil(want);
+        if got == Ty::EMPTY && matches!(place, Ty::Array(_) | Ty::Dynamic) {
+            self.f.vars[value].ty = place;
         }
-        if want.is_known()
-            && want != Ty::Nil
+        if !self.cx.accepts(want, got)
             && let Some((place, message)) = self.f.maybe_nil.remove(&value)
         {
             // It is an error, not something the build cannot do.
@@ -511,24 +580,18 @@ impl Builder<'_> {
     }
 
     /// The code after `return`, `break`, `next` and `raise` does not run.
-    fn is_reachable(&self) -> bool {
+    pub fn is_reachable(&self) -> bool {
         self.f.blocks[self.f.current].end.is_none()
-    }
-
-    /// The value of a condition.
-    pub fn condition(&mut self, expr: &Expr) -> VarId {
-        let value = self.value(expr);
-        let got = self.f.vars[value].ty;
-        if self.is_reachable() && !Ty::Bool.accepts(got) {
-            let got = self.cx.type_name(got);
-            let message = format!("a condition must be `Bool`, but this is `{got}`");
-            self.type_error(expr.span, message);
-        }
-        value
     }
 
     /// A value for a place whose type is not checked yet: a block or a lambda.
     pub fn give_away(&mut self, value: VarId, span: Span) {
+        // Maybe nobody needs the value: `each { |n| if n > 0 then n else "no" end }`.
+        self.f.mixed.remove(&value);
+        self.empty_goes_away(value, span);
+    }
+
+    fn empty_goes_away(&mut self, value: VarId, span: Span) {
         if self.f.vars[value].ty == Ty::EMPTY && self.f.vars[value].name.is_none() {
             self.f.vars[value].ty = later(span);
         }
@@ -553,6 +616,13 @@ impl Builder<'_> {
             self.cx.find_constant_type(*id);
         }
         let (empty, settled) = (RefCell::default(), RefCell::default());
+        // An object for the next dot of the chain comes from the chain itself.
+        let chained = match inner {
+            InstrKind::Method { receiver, .. } => Some(*receiver),
+            InstrKind::Member { object, .. } => Some(*object),
+            _ => None,
+        };
+        let chained = chained.filter(|object| self.after_safe_dot(*object));
         let results = &self.cx.results;
         let constants = &self.cx.constants;
         let known = Known {
@@ -577,15 +647,29 @@ impl Builder<'_> {
             },
             int: &|var| self.int_from_code(var),
             symbol: &|var| self.symbol_from_code(var),
+            source: &|var| self.f.sources.get(&var).cloned(),
+            in_chain: chained.is_some(),
         };
         let new = match known.result(kind) {
             Ok(new) => new,
             Err(problem) => {
                 let place = problem.place.and_then(|var| self.f.places.get(&var));
-                let span = problem.span.or(place.copied()).unwrap_or(span);
+                // In a chain the mistake is this dot: `.size` in `user?.city.size`.
+                let object = chained.filter(|object| is_optional(self.f.vars[*object].ty));
+                let object = object.and_then(|object| self.f.places.get(&object));
+                let dot = object.map(|object| Span {
+                    start: object.end,
+                    ..span
+                });
+                let found = problem.span.or(place.copied()).or(dot);
+                let span = found.unwrap_or(span);
                 self.type_error(span, problem.message);
                 told()
             }
+        };
+        let new = match self.read_variable(inner) {
+            Some(key) if self.is_sure(key) => self.cx.without_nil(new),
+            _ => new,
         };
         for id in settled.into_inner() {
             self.f.mixed.remove(&id);
@@ -599,17 +683,28 @@ impl Builder<'_> {
         if new == Ty::Dynamic {
             // Who takes `[]` here is not checked yet.
             for id in kind.uses() {
-                self.give_away(id, span);
+                self.empty_goes_away(id, span);
             }
         }
         match kind {
             InstrKind::Store { cell, value } => {
                 let (level, var) = self.cell_owner(*cell);
+                self.note_value(level, var, *value);
                 self.put_value(level, var, *value, span);
             }
             InstrKind::SetOuter(OuterVar { level, var }, value) => {
+                self.note_value(*level, *var, *value);
                 self.put_value(*level, *var, *value, span);
             }
+            InstrKind::NewCell(from) if *from == target => return,
+            InstrKind::Copy(from) | InstrKind::Move(from) | InstrKind::NewCell(from)
+                if self.f.vars[target].name.is_some() =>
+            {
+                self.note_value(0, target, *from);
+            }
+            _ => {}
+        }
+        match kind {
             InstrKind::Copy(from) | InstrKind::Move(from) if self.f.mixed.contains_key(from) => {
                 self.put_value(0, target, *from, span);
                 return;
@@ -638,7 +733,43 @@ impl Builder<'_> {
         }
     }
 
-    fn code(&mut self, level: usize) -> &mut super::Code {
+    /// The variable of the program this instruction reads.
+    fn read_variable(&self, kind: &InstrKind) -> Option<Key> {
+        let (level, var) = match kind {
+            InstrKind::Copy(var) => (0, *var),
+            InstrKind::Load(cell) => self.cell_owner(*cell),
+            // The cell itself also comes this way, `cell` takes care of it.
+            InstrKind::Outer(OuterVar { level, var }) => (*level, *var),
+            _ => return None,
+        };
+        let code = match level {
+            0 => &self.f,
+            level => &self.outer[self.outer.len() - level],
+        };
+        Some((code.id, var))
+    }
+
+    /// The variable gets a value: from now on it is `T` or again `T?`.
+    fn note_value(&mut self, level: usize, var: VarId, value: VarId) {
+        let ty = self.f.vars[value].ty;
+        let code = self.code(level);
+        if matches!(code.vars[var].ty, Ty::Optional(_)) {
+            let key = (code.id, var);
+            self.note_write(key, is_value(ty));
+        }
+    }
+
+    /// Whether the value comes from a chain with `?.` that still goes on.
+    fn after_safe_dot(&self, value: VarId) -> bool {
+        !self
+            .f
+            .sources
+            .get(&value)
+            .is_some_and(|source| source.is_var)
+            && self.f.chains.last().is_some_and(super::Chain::is_open)
+    }
+
+    pub fn code(&mut self, level: usize) -> &mut super::Code {
         let around = self.outer.len() - level.min(self.outer.len());
         if level == 0 {
             &mut self.f
@@ -685,8 +816,11 @@ impl Builder<'_> {
         let mixed = self.f.mixed.entry(id).or_insert_with(|| vec![(old, first)]);
         mixed.push((new, span));
         let types = mixed.iter().map(|(ty, _)| *ty);
+        let with_nil = types.clone().any(|ty| ty == Ty::Nil || is_optional(ty));
+        let want = |ty| if with_nil { self.cx.optional(ty) } else { ty };
         let fits_all = |want: &Ty| types.clone().all(|ty| self.cx.accepts(*want, ty));
-        let common = types.clone().find(fits_all);
+        let common = types.clone().filter(|ty| *ty != Ty::Nil);
+        let common = common.map(want).find(fits_all);
         if common.is_some() {
             self.f.mixed.remove(&id);
         }
@@ -697,9 +831,10 @@ impl Builder<'_> {
     /// Called when all the code is ready.
     pub fn settle_mixed(&mut self) {
         for (_, branches) in std::mem::take(&mut self.f.mixed) {
-            let (first, _) = branches[0];
-            let other = branches[1..].iter();
-            let mut other = other.filter(|(ty, _)| !self.cx.accepts(first, *ty));
+            // `nil` fits any other type.
+            let mut types = branches.iter().filter(|(ty, _)| *ty != Ty::Nil);
+            let (first, _) = *types.next().expect("`nil` alone is not mixed");
+            let mut other = types.clone().filter(|(ty, _)| !self.cx.accepts(first, *ty));
             let (second, span) = *other.next().unwrap_or(&branches[1]);
             let (first, second) = (self.cx.type_name(first), self.cx.type_name(second));
             let message = format!("branches have different types: `{first}` and `{second}`");
@@ -714,60 +849,77 @@ impl Builder<'_> {
             self.mix(id, Ty::Never, new, place);
             return;
         }
-        let classes = self.cx.described.clone();
-        let code = self.code(level);
-        let var = &mut code.vars[id];
-        let old = var.ty;
+        let var = &self.code(level).vars[id];
+        let (old, name) = (var.ty, var.name.clone());
         if new == Ty::Never || old == new {
             return;
         }
-        if old == Ty::EMPTY && matches!(new, Ty::Array(_) | Ty::Dynamic) {
+        if old == Ty::EMPTY && matches!(self.cx.without_nil(new), Ty::Array(_) | Ty::Dynamic) {
             // `ready ? [] : [1]`. For a variable `[]` is already an error, see `settle_empty`.
-            if var.name.is_none() {
-                var.ty = new;
+            if name.is_none() {
+                self.code(level).vars[id].ty = new;
             }
             return;
         }
-        // A variable that starts with `nil` is `T?`.
-        let starts_with_nil = old == Ty::Nil && var.name.is_some();
         if old == Ty::Never {
-            var.ty = new;
+            self.code(level).vars[id].ty = new;
             return;
         }
-        if types::accepts(&classes, old, new) {
+        if self.cx.accepts(old, new) {
             // A written type stays, a type we do not know spreads.
-            if new == Ty::Dynamic && (var.name.is_none() || starts_with_nil) {
-                var.ty = new;
+            if new == Ty::Dynamic && name.is_none() {
+                self.code(level).vars[id].ty = new;
             }
             return;
         }
-        let name = var.name.clone();
-        let with_nil = name.is_none() && (old == Ty::Nil || new == Ty::Nil);
-        if starts_with_nil || with_nil {
-            var.ty = later(span);
-            self.cannot_build(span, "a value that can be `nil`");
-            if starts_with_nil {
-                return;
-            }
-        }
-        let advice = self.cx.advice(old, new);
-        let (old_name, new_name) = (self.cx.type_name(old), self.cx.type_name(new));
-        let message = match &name {
-            Some(name) => {
-                format!("`{name}` is `{old_name}`, but the new value is `{new_name}`{advice}")
-            }
-            None if with_nil => {
-                let ty = if old == Ty::Nil { new_name } else { old_name };
+        let Some(name) = name else {
+            let Some(joined) = self.join_types(old, new) else {
+                return self.mix(id, old, new, place);
+            };
+            let shown = self.cx.type_name(self.cx.without_nil(joined));
+            self.f.vars[id].ty = joined;
+            if is_optional(joined) && !is_optional(old) {
+                self.cannot_build(span, "a value that can be `nil`");
                 let message = format!(
-                    "this can be `nil`: not every branch gives `{ty}`. Add `else` with a value"
+                    "this can be `nil`: not every branch gives `{shown}`. Add `else` with a value"
                 );
                 // It is an error only in a place with a type without `?`.
                 self.f.maybe_nil.insert(id, (span, message));
-                return;
             }
-            None => return self.mix(id, old, new, place),
+            return;
         };
+        let advice = match (old, new) {
+            (Ty::Nil, ty) => self.with_question(&name, ty),
+            (ty, Ty::Nil) => self.with_question(&name, ty),
+            (old, new) => self.cx.advice(old, new),
+        };
+        let (old_name, new_name) = (self.cx.type_name(old), self.cx.type_name(new));
+        let message =
+            format!("`{name}` is `{old_name}`, but the new value is `{new_name}`{advice}");
         self.type_error(span, message);
+    }
+
+    /// How to write a variable that can also hold `nil`.
+    fn with_question(&self, name: &str, ty: Ty) -> String {
+        let ty = self.cx.type_name(self.cx.optional(ty));
+        format!(", write the type where `{name}` is created: `{name} : {ty} = ...`")
+    }
+
+    /// The type of a value that has one type in one branch and another type in another.
+    fn join_types(&self, a: Ty, b: Ty) -> Option<Ty> {
+        let with_nil = [a, b].iter().any(|ty| *ty == Ty::Nil || is_optional(*ty));
+        let (a, b) = (self.cx.without_nil(a), self.cx.without_nil(b));
+        let joined = match (a, b) {
+            (Ty::Never | Ty::EMPTY, ty) | (ty, Ty::Never) => ty,
+            _ if self.cx.accepts(a, b) => a,
+            _ if self.cx.accepts(b, a) => b,
+            _ => return None,
+        };
+        Some(if with_nil {
+            self.cx.optional(joined)
+        } else {
+            joined
+        })
     }
 
     /// An array for `*parts`. Its elements are not checked yet.

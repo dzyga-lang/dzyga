@@ -7,6 +7,7 @@ mod classes;
 mod console;
 mod dbg;
 mod enums;
+mod flow;
 mod nil;
 mod rescue;
 mod scopes;
@@ -28,7 +29,7 @@ use crate::builtins::builtins;
 use crate::changes;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::types;
-use crate::types::{Mixed, Unsupported, later};
+use crate::types::{Mixed, Source, Unsupported, later};
 use crate::{
     Arrays, Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId,
     FieldId, FuncId, Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
@@ -37,6 +38,7 @@ use crate::{
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
 pub use console::{Added, Console, Opened};
 use enums::EnumInfo;
+use flow::{Changes, Flow, place_of};
 use nil::Chain;
 pub use nil::split_bang;
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
@@ -909,6 +911,8 @@ struct Loop {
     next: BlockId,
     /// It is not a loop but an `assert_raises` block: it must not be left before the check.
     asserts: bool,
+    /// What is known at each `break`.
+    breaks: Vec<Flow>,
 }
 
 /// Whose code is being built. `return` leaves it, also from language blocks.
@@ -947,6 +951,9 @@ struct Builder<'a> {
     f: Code,
     /// The code `f` is written in, from the outside in. Starts anew for a lambda.
     outer: Vec<Code>,
+    /// What is known about variables in this place.
+    flow: Flow,
+    changes: Changes,
 }
 
 /// An IR block that is still being built.
@@ -981,6 +988,10 @@ struct Code {
     walks: usize,
     locals: Vec<Local>,
     loops: Vec<Loop>,
+    /// Bodies of `finally` whose `begin` is around, and how many loops are around it.
+    finals: Vec<(Span, usize)>,
+    /// How values that can be `nil` are written.
+    sources: HashMap<VarId, Source>,
     /// Chains with `?.` around this place, the last one is the closest.
     chains: Vec<Chain>,
     /// How many bodies of `if`, `while` and `for` are open.
@@ -1021,6 +1032,8 @@ impl Code {
             walks: 0,
             locals: Vec::new(),
             loops: Vec::new(),
+            finals: Vec::new(),
+            sources: HashMap::new(),
             chains: Vec::new(),
             nested: 0,
             tries: 0,
@@ -1078,6 +1091,7 @@ impl<'a> Builder<'a> {
     /// `body` is the code that will be built later.
     fn new(cx: &'a mut Context, place: Place<'a>, owner: Owner, id: FuncId, body: &[Expr]) -> Self {
         let in_lambdas = cx.for_cells(body, owner.class);
+        let changes = Changes::of(body);
         Self {
             cx,
             place,
@@ -1091,6 +1105,8 @@ impl<'a> Builder<'a> {
             file_vars: Vec::new(),
             f: Code::new(id, in_lambdas),
             outer: Vec::new(),
+            flow: Flow::default(),
+            changes,
         }
     }
 
@@ -1165,7 +1181,17 @@ impl<'a> Builder<'a> {
         if self.f.blocks[self.f.current].end.is_none() {
             self.set_type(target, &kind, span);
             let block = &mut self.f.blocks[self.f.current];
+            let stops = matches!(
+                kind,
+                InstrKind::Panic(_)
+                    | InstrKind::Exit(_)
+                    | InstrKind::NoBranch { .. }
+                    | InstrKind::NoError { .. }
+            );
             block.instrs.push(Instr { target, kind, span });
+            if stops {
+                self.stop_flow();
+            }
         }
     }
 
@@ -1246,10 +1272,12 @@ impl<'a> Builder<'a> {
     /// The variable of this IR function that holds the cell itself.
     fn cell(&mut self, level: usize, var: VarId, span: Span) -> VarId {
         if level == 0 {
-            var
-        } else {
-            self.emit(InstrKind::Outer(OuterVar { level, var }), span)
+            return var;
         }
+        let cell = self.emit(InstrKind::Outer(OuterVar { level, var }), span);
+        // It is not a read: the value in the cell can still be `nil`.
+        self.f.vars[cell].ty = self.code(level).vars[var].ty;
+        cell
     }
 
     fn write(&mut self, level: usize, var: VarId, cell: bool, value: VarId, span: Span) {
@@ -1299,6 +1327,9 @@ impl<'a> Builder<'a> {
             ExprKind::Break(value) => {
                 if self.f.loops.last().is_some_and(|around| around.asserts) {
                     self.no_leaving_check("break", expr.span);
+                }
+                if !self.f.loops.is_empty() {
+                    self.note_break();
                 }
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.after),
@@ -1399,6 +1430,7 @@ impl<'a> Builder<'a> {
     /// computed here, each has its own function.
     fn skipped_file(&mut self, body: &[Expr]) {
         self.f.in_lambdas = self.cx.for_cells(body, None);
+        self.changes = Changes::of(body);
         for statement in body {
             match &statement.kind {
                 ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Const(_)) => {
@@ -1463,35 +1495,46 @@ impl<'a> Builder<'a> {
         span: Span,
     ) {
         let after = self.block();
+        let mut ways = Vec::new();
         for (condition, body) in branches {
-            let condition = self.condition(condition);
+            let tested = self.condition(condition);
             let yes = self.block();
             let no = self.block();
-            self.branch(condition, yes, no);
+            self.branch(tested.value, yes, no);
             self.f.current = yes;
+            self.flow = tested.yes;
             self.branch_body(body, result, hint, span);
+            ways.push(self.flow_now());
             self.end(End::Jump(after));
             self.f.current = no;
+            self.flow = tested.no;
         }
         self.branch_body(otherwise.unwrap_or(&Vec::new()), result, hint, span);
+        ways.push(self.flow_now());
         self.end(End::Jump(after));
         self.f.current = after;
+        self.flow = Flow::join(ways);
     }
 
     /// `condition ? yes : no`
     fn ternary(&mut self, condition: &Expr, parts: [&Expr; 2], hint: &Hint) -> VarId {
         let result = self.var(None);
         let after = self.block();
-        let condition = self.condition(condition);
+        let tested = self.condition(condition);
         let blocks = [self.block(), self.block()];
-        self.branch(condition, blocks[0], blocks[1]);
-        for (part, block) in parts.into_iter().zip(blocks) {
+        self.branch(tested.value, blocks[0], blocks[1]);
+        let mut ways = Vec::new();
+        let parts = parts.into_iter().zip(blocks);
+        for ((part, block), flow) in parts.zip([tested.yes, tested.no]) {
             self.f.current = block;
+            self.flow = flow;
             let value = self.value_as(part, hint);
             self.emit_to(result, InstrKind::Move(value), part.span);
+            ways.push(self.flow_now());
             self.end(End::Jump(after));
         }
         self.f.current = after;
+        self.flow = Flow::join(ways);
         result
     }
 
@@ -1510,18 +1553,26 @@ impl<'a> Builder<'a> {
         self.end(End::Jump(check));
         self.f.current = check;
         let endless = matches!(condition.kind, ExprKind::Bool(true));
-        let condition = self.condition(condition);
-        self.branch(condition, pass, after);
+        let around = self.enter_repeated(Span {
+            end: body.last().map_or(condition.span.end, |last| last.span.end),
+            ..condition.span
+        });
+        let tested = self.condition(condition);
+        self.branch(tested.value, pass, after);
         self.f.current = pass;
+        self.flow = tested.yes;
         self.f.loops.push(Loop {
             after,
             next: check,
             asserts: false,
+            breaks: vec![tested.no],
         });
         self.body(body);
-        self.f.loops.pop();
+        let ways = self.f.loops.pop().expect("the loop is still open").breaks;
         self.end(End::Jump(check));
         self.f.current = after;
+        self.flow = Flow::join(ways);
+        self.leave_repeated(around);
         let leaves = |end: &End| matches!(end, End::Jump(to) | End::JumpOut(to) if *to == after);
         if endless
             && !self
@@ -1584,6 +1635,8 @@ impl<'a> Builder<'a> {
             });
         }
 
+        let around = self.enter_repeated(place_of(body));
+        let known = self.flow_now();
         // The counter is separate from the loop variable: that one can be changed in the body.
         let counter = self.emit(InstrKind::Move(first), items.span);
         let check = self.block();
@@ -1610,6 +1663,7 @@ impl<'a> Builder<'a> {
             after,
             next: step,
             asserts: false,
+            breaks: vec![known.clone()],
         });
         self.scoped(|b| {
             let item = |part| match array {
@@ -1643,7 +1697,9 @@ impl<'a> Builder<'a> {
             }
             b.body(body);
         });
-        self.f.loops.pop();
+        let ways = self.f.loops.pop().expect("the loop is still open").breaks;
+        self.flow = Flow::join(ways);
+        self.leave_repeated(around);
         self.end(End::Jump(step));
 
         self.f.current = step;
@@ -1819,12 +1875,14 @@ impl<'a> Builder<'a> {
                 let value = self.value_as(value, &hint);
                 self.assigned.pop();
                 let declared = ty.map(|ty| self.local_type(ty));
-                if let Some(ty) = declared {
-                    self.expect(ty, value, place);
+                match declared {
+                    Some(ty) => self.expect(ty, value, place),
+                    None => self.check_not_only_nil(name, value, place),
                 }
                 self.declare(name, hint, InstrKind::Move(value), span);
                 if let Some(ty) = declared {
                     self.set_declared(name, ty);
+                    self.first_value(name, value);
                 }
                 return value;
             };
@@ -1848,7 +1906,8 @@ impl<'a> Builder<'a> {
         let old = self.read(level, var, cell, target.span);
         let old = self.emit(old, target.span);
         if op == Op::CoalesceAssign {
-            return self.or_else(old, target.span, |b| {
+            let key = (self.code(level).id, var);
+            return self.or_else(old, target.span, Some(key), |b| {
                 let value = b.value_as(value, &hint);
                 b.write(level, var, cell, value, span);
                 value
@@ -1903,7 +1962,7 @@ impl<'a> Builder<'a> {
         };
         let old = self.emit(read, place);
         if op == Op::CoalesceAssign {
-            return self.or_else(old, place, |b| {
+            return self.or_else(old, place, None, |b| {
                 let new = b.value(value);
                 write(b, new, literal)
             });
@@ -1945,6 +2004,7 @@ impl<'a> Builder<'a> {
     fn value_as(&mut self, expr: &Expr, hint: &Hint) -> VarId {
         let value = self.compute(expr, hint);
         self.f.places.insert(value, expr.span);
+        self.note_source(expr, value);
         value
     }
 
@@ -1988,7 +2048,10 @@ impl<'a> Builder<'a> {
                 }
                 (Op::Minus, _) => InstrKind::Unary(UnaryOp::Neg, self.value(value)),
                 (Op::Tilde, _) => InstrKind::Unary(UnaryOp::BitNot, self.value(value)),
-                _ => InstrKind::Unary(UnaryOp::Not, self.condition(value)),
+                _ => {
+                    let tested = self.negation(value, span);
+                    return self.joined_condition(tested);
+                }
             },
             ExprKind::Binary {
                 op: Op::Coalesce,
@@ -2148,6 +2211,13 @@ impl<'a> Builder<'a> {
     /// What stands before a dot, `[ ]` or `<<`. A struct is not copied here: it may be changed
     /// right in place. The result of a call and of other expressions is already a copy.
     fn place(&mut self, expr: &Expr) -> VarId {
+        let value = self.place_itself(expr);
+        self.f.places.entry(value).or_insert(expr.span);
+        self.note_source(expr, value);
+        value
+    }
+
+    fn place_itself(&mut self, expr: &Expr) -> VarId {
         let span = expr.span;
         let read = match &expr.kind {
             ExprKind::SelfRef if self.has_self() => return self.object(span),
@@ -2254,7 +2324,10 @@ impl<'a> Builder<'a> {
 
     fn binary(&mut self, op: Op, left: &Expr, right: &Expr, span: Span) -> VarId {
         let op = match op {
-            Op::AndAnd | Op::OrOr => return self.logic(op, left, right, span),
+            Op::AndAnd | Op::OrOr => {
+                let tested = self.logic(op, left, right, span);
+                return self.joined_condition(tested);
+            }
             Op::Plus => BinaryOp::Add,
             Op::Minus => BinaryOp::Sub,
             Op::Star => BinaryOp::Mul,
@@ -2316,30 +2389,6 @@ impl<'a> Builder<'a> {
             },
             _ => Hint::None,
         }
-    }
-
-    /// `&&` and `||`: the right part is computed only if it is needed.
-    fn logic(&mut self, op: Op, left: &Expr, right: &Expr, span: Span) -> VarId {
-        let result = self.var(None);
-        let left_value = self.condition(left);
-        self.emit_to(
-            result,
-            InstrKind::Unary(UnaryOp::Truth, left_value),
-            left.span,
-        );
-        let more = self.block();
-        let after = self.block();
-        if op == Op::AndAnd {
-            self.branch(result, more, after);
-        } else {
-            self.branch(result, after, more);
-        }
-        self.f.current = more;
-        let right = self.condition(right);
-        self.emit_to(result, InstrKind::Unary(UnaryOp::Truth, right), span);
-        self.end(End::Jump(after));
-        self.f.current = after;
-        result
     }
 
     // Calls
@@ -2939,7 +2988,9 @@ impl<'a> Builder<'a> {
             Some(def) if name == SUPER => super_params(def),
             _ => vec![name],
         });
-        for name in names.collect::<Vec<_>>() {
+        let names: Vec<String> = names.collect();
+        let outside = self.enter_lambda(span, &names);
+        for name in names {
             let Some((level, kind)) = self.local(&name) else {
                 continue;
             };
@@ -2977,6 +3028,7 @@ impl<'a> Builder<'a> {
         let place = std::mem::replace(&mut self.place, Place::Lambda(result.clone()));
         let outer = std::mem::take(&mut self.outer);
         let around = std::mem::replace(&mut self.f, code);
+        self.see_outside(&outside);
         let params = &lambda.params;
         for param in params {
             let (start, end) = (param.span.start, param.span.start + param.name.len());
@@ -2997,6 +3049,7 @@ impl<'a> Builder<'a> {
         let code = std::mem::replace(&mut self.f, around);
         self.outer = outer;
         self.place = place;
+        self.leave_lambda(span, outside);
 
         let func = code.id;
         let mut function = code.finish(
@@ -3047,6 +3100,8 @@ impl<'a> Builder<'a> {
         let names = self.f.in_lambdas.clone();
         let mut code = Code::new(self.cx.first_block + index, names);
         code.result = result.clone();
+        let around = self.enter_repeated(place_of(&block.body));
+        let known = self.flow_now();
         self.outer.push(std::mem::replace(&mut self.f, code));
 
         self.check_slots(&block.params, "the block parameter");
@@ -3070,6 +3125,8 @@ impl<'a> Builder<'a> {
             .pop()
             .expect("a block is written inside a function");
         let code = std::mem::replace(&mut self.f, outer);
+        self.flow = known;
+        self.leave_repeated(around);
         let id = code.id;
         self.f.raising_block = code.raises.then_some(block.span);
         let name = format!("<block{}>", index + 1);

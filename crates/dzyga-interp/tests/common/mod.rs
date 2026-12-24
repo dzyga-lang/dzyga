@@ -14,6 +14,11 @@ pub fn program(source: &str) -> Program {
     if let (Ok(program), []) = (lowered.program, &lowered.type_errors[..]) {
         return program;
     }
+    dynamic(source)
+}
+
+/// The program as if it had the line `# dynamic`.
+pub fn dynamic(source: &str) -> Program {
     let tree = parse_one(source, 0).unwrap();
     let dynamic = lower_files(&[tree], 0, &Sources::one("a.dzg", "# dynamic\n"));
     assert_eq!(dynamic.type_errors, [], "{source}");
@@ -40,7 +45,17 @@ pub fn launch_in(
     out: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> Option<Stop> {
-    let program = program(source);
+    launch_program(&program(source), source, args, input, out, errors)
+}
+
+fn launch_program(
+    program: &Program,
+    source: &str,
+    args: &[&str],
+    input: &mut dyn Read,
+    out: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> Option<Stop> {
     let env = Env {
         sources: &Sources::one("a.dzg", source),
         args: args.iter().map(|arg| arg.to_string()).collect(),
@@ -48,7 +63,7 @@ pub fn launch_in(
         out,
         errors,
     };
-    run(&program, env).err()
+    run(program, env).err()
 }
 
 /// The output of the program and, if it stopped, the code under the mark and the text of the
@@ -75,6 +90,16 @@ pub fn execute_with<'a>(
 #[track_caller]
 pub fn check(source: &str, expected: &str) {
     assert_eq!(execute(source), (expected.to_string(), None));
+}
+
+/// The same for a dynamic file.
+#[track_caller]
+pub fn check_dynamic(source: &str, expected: &str) {
+    let (mut out, program) = (Vec::new(), dynamic(source));
+    let (input, errors) = (&mut io::empty(), &mut io::sink());
+    let stop = launch_program(&program, source, &[], input, &mut out, errors);
+    assert!(stop.is_none(), "{source}: {stop:?}");
+    assert_eq!(String::from_utf8(out).unwrap(), expected, "{source}");
 }
 
 #[track_caller]

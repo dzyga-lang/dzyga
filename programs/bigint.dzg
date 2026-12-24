@@ -279,5 +279,5 @@ puts "Mistakes: #{mistakes}"
 
 for text in ["", "-", "12a", "+5", "-0", "0000"]
   value = BigInt.parse(text) rescue nil
-  puts "\"#{text}\" -> #{value ?? "not a number"}"
+  puts "\"#{text}\" -> #{value?.to_s ?? "not a number"}"
 end

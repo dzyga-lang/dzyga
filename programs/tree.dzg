@@ -252,12 +252,12 @@ puts map
 puts "Size #{map.size}, height #{map.height}, rotations #{map.rotations}"
 map.draw
 
-puts map["oak"] ?? "nothing"
-puts map["palm"] ?? "nothing"
+puts map["oak"]?.to_s ?? "nothing"
+puts map["palm"]?.to_s ?? "nothing"
 map["oak"] = 100
 puts map["oak"], map.size
 puts map.between("b", "n")
-puts map.first ?? "empty", SortedMap.new.first ?? "empty"
+puts map.first?.to_s ?? "empty", SortedMap.new.first?.to_s ?? "empty"
 
 puts map.delete("maple"), map.delete("maple")
 map.check
