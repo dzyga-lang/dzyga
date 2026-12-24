@@ -564,6 +564,26 @@ fn types_between_inputs() {
     assert!(first_lines(&errors)[0].contains("`Int` and `String`"));
 }
 
+#[test]
+fn nil_between_inputs() {
+    // A check and an assignment work only inside their own input.
+    let source = "x : Int? = nil\nx + 1\nif x == nil\n  x = 5\n  puts x + 1\nend\nx + 1\n";
+    let (out, errors, _) = run(source);
+    assert_eq!(out, "=> nil\n6\n=> nil\n", "{errors}");
+    let lines = first_lines(&errors);
+    assert_eq!(lines.len(), 2, "{errors}");
+    assert!(
+        lines.iter().all(|line| line.contains("can be `nil`")),
+        "{errors}"
+    );
+    // A lambda from an earlier input changes the variable.
+    let source = "x : Int? = 5\nf = ->() { x = nil }\nif x\n  f.call\n  puts x + 1\nend\n";
+    let (_, errors, _) = run(source);
+    let lines = first_lines(&errors);
+    assert_eq!(lines.len(), 1, "{errors}");
+    assert!(lines[0].contains("can be `nil`"), "{errors}");
+}
+
 /// Two classes with one name are different types.
 #[test]
 fn class_declared_again() {

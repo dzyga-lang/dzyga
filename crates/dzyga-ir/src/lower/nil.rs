@@ -156,8 +156,13 @@ impl Builder<'_> {
         if hint.is_empty() {
             hint = self.left_hint(left);
         }
-        if hint.is_empty() && !self.cx.is_dynamic(left.span) {
+        let is_checked = !self.cx.is_dynamic(left.span);
+        if hint.is_empty() && is_checked {
             hint = self.cx.type_hint(ty);
+        }
+        // `x : Float = n ?? 2` with `n : Int?`: the whole value is `Int`, and `2` is not to blame.
+        if is_checked && matches!(ty, Ty::Int | Ty::Symbol) {
+            hint = Hint::None;
         }
         self.or_else(old, left.span, None, |b| {
             let value = b.value_as(right, &hint);

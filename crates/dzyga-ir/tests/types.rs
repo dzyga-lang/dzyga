@@ -970,6 +970,8 @@ fn errors_instead_of_a_panic() {
         ("puts [1].map! { |n| n }", "[1].map! { |n| n }", "`!`"),
         ("puts 5.hash!", "5.hash!", "`!`"),
         ("puts 1 if \"\"", "\"\"", "`Bool`"),
+        ("puts 1 if 0", "0", "`Bool`"),
+        ("n = \"abc\".to_i\nx : Float = n ?? 2", "n ?? 2", "`Int`"),
     ] {
         check_words(&format!("{class}{code}"), place, &[word]);
     }

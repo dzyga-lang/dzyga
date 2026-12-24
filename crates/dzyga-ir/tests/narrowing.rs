@@ -152,6 +152,8 @@ fn loop_that_changes_the_name() {
 
 #[test]
 fn rescue_and_finally() {
+    let code = "x = 5\nbegin\n  puts 1\nfinally\n  x = nil if ready\nend\nputs x + 1";
+    check_nil(code, &["x"]);
     let code = |body: &str, end: &str| {
         format!(
             "if x\n  begin\n    {body}\n    puts try fetch(1)\n  {end}\n    puts x + 1\n  end\nend"

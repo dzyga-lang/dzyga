@@ -2,7 +2,10 @@
 
 mod common;
 
-use common::{check, check_dynamic, check_panic, execute};
+use dzyga_ir::lower;
+use dzyga_syntax::parse;
+
+use common::{check, check_dynamic, check_dynamic_panic, check_panic, execute};
 
 const USER: &str = "class User
   name : String = \"\"
@@ -281,7 +284,8 @@ fn literals_near_coalesce() {
 
 #[test]
 fn place_is_more_important_than_the_left_side() {
-    check(
+    // In an ordinary file `Float` and `Status` do not fit together at all.
+    check_dynamic(
         &status("n : Float? = nil\ns : Status = n ?? :ok\nputs [s]"),
         "[ok]\n",
     );
@@ -612,4 +616,50 @@ puts [order.status, order[0]]",
         ),
         "[ok, 3.0]\n",
     );
+}
+
+// A dynamic file and an ordinary one
+
+/// An ordinary file with the same code does not run.
+#[test]
+fn panics_of_a_dynamic_file() {
+    let source = |code: &str| {
+        format!(
+            "class Box\n  city : String? = nil\n  items : Array(Int) = []\nend\na : Box? = nil\nb = Box.new\n{code}"
+        )
+    };
+    check_dynamic_panic(&source("a.city"), "a.city", &["city", "nil"]);
+    check_dynamic_panic(
+        &source("(a?.city).size"),
+        "(a?.city).size",
+        &["size", "nil"],
+    );
+    check_dynamic_panic(&source("a?.items << 1"), "a?.items << 1", &["<<", "nil"]);
+    check_dynamic_panic(&source("b.city ??= \"Kyiv\""), "b.city", &["city"]);
+    check_dynamic_panic("puts [3].size!", "[3].size!", &["size"]);
+}
+
+#[test]
+fn values_of_a_dynamic_file() {
+    let source = "if 0\n  puts 1\nend\nputs 2 if \"\"";
+    check_dynamic(source, "1\n2\n");
+    let closed = "class User\n  city : String? = \"Lviv\"\nend\nuser = User.new\nuser.city ??= \"Kyiv\"\nputs user.city";
+    check_dynamic(closed, "Lviv\n");
+    for source in [source, closed] {
+        let errors = lower(&parse(source).unwrap()).type_errors;
+        assert!(!errors.is_empty(), "{source}");
+    }
+}
+
+/// After a check or an assignment the variable works as an ordinary one, and nothing is dynamic.
+#[test]
+fn narrowed_values_run() {
+    for (source, expected) in [
+        ("x : Int? = nil\nx = 5\nputs x + 1", "6\n"),
+        ("port : Int? = nil\nport ??= 8080\nputs port + 1", "8081\n"),
+        ("count : Int? = 0\nif count\n  puts count + 1\nend", "1\n"),
+    ] {
+        assert_eq!(lower(&parse(source).unwrap()).type_errors, [], "{source}");
+        check(source, expected);
+    }
 }

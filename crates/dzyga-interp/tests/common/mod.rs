@@ -102,6 +102,23 @@ pub fn check_dynamic(source: &str, expected: &str) {
     assert_eq!(String::from_utf8(out).unwrap(), expected, "{source}");
 }
 
+/// The program has errors of types, and with `# dynamic` it runs and stops with a `panic`.
+#[track_caller]
+pub fn check_dynamic_panic(source: &str, place: &str, words: &[&str]) {
+    let errors = lower(&parse(source).unwrap()).type_errors;
+    assert!(!errors.is_empty(), "{source}");
+    let (mut out, program) = (Vec::new(), dynamic(source));
+    let (input, errors) = (&mut io::empty(), &mut io::sink());
+    match launch_program(&program, source, &[], input, &mut out, errors) {
+        Some(Stop::Panic(e)) => {
+            assert_eq!(&source[e.span.start..e.span.end], place, "{source}");
+            let has = |word: &&str| e.message.contains(word);
+            assert!(words.iter().all(has), "{source}: {}", e.message);
+        }
+        stop => panic!("{source}: {stop:?}"),
+    }
+}
+
 #[track_caller]
 pub fn check_panic(source: &str, place: &str, message: &str) {
     let panic = execute(source).1;

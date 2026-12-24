@@ -199,6 +199,33 @@ impl Writer {
         self.line(depth, "end");
     }
 
+    /// The right part of `??` or `&&` may not work at all.
+    fn skipped(&mut self, depth: usize) {
+        let (a, b) = (self.var(), self.var());
+        let value = self.random.pick(&["5", "nil"]);
+        let change = format!("(if true then {a} = {value} end)");
+        let line = match self.random.below(3) {
+            0 => format!("puts {b} ?? {change}"),
+            1 => format!("puts {b} != nil && {change} == nil"),
+            _ => format!("puts {b} == nil || {change} == nil"),
+        };
+        self.line(depth, &line);
+        self.line(depth, &format!("puts {a} + 1"));
+    }
+
+    /// `finally` works after everything else.
+    fn after_finally(&mut self, depth: usize) {
+        let a = self.var();
+        let value = self.random.pick(&["5", "nil"]);
+        self.line(depth, &format!("{a} = 5"));
+        self.line(depth, "begin");
+        self.line(depth + 1, "n += 1");
+        self.line(depth, "finally");
+        self.line(depth + 1, &format!("{a} = {value} if n % 2 == 0"));
+        self.line(depth, "end");
+        self.line(depth, &format!("puts {a} + 1"));
+    }
+
     /// A lambda that only reads or only writes: long ones rarely get to the end.
     fn short_lambda(&mut self, depth: usize) {
         let a = self.var();
@@ -235,7 +262,7 @@ impl Writer {
 
     fn command(&mut self, depth: usize) {
         let a = self.var();
-        let deep = if depth < 4 { 44 } else { 14 };
+        let deep = if depth < 4 { 46 } else { 14 };
         match self.random.below(deep) {
             0..=4 => self.line(depth, &format!("puts {a} + 1")),
             5..=7 => {
@@ -335,6 +362,8 @@ impl Writer {
             31..=37 => self.short_loop(depth),
             38 => self.left_loop(depth),
             39 | 40 => self.interrupted(depth),
+            41 => self.skipped(depth),
+            42 => self.after_finally(depth),
             _ => {
                 let caught = std::mem::replace(&mut self.caught, true);
                 self.line(depth, "begin");
