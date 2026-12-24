@@ -5,8 +5,10 @@ mod common;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use common::save_project;
+use common::{LIMIT, save_project};
 
 fn start(folder: &Path, input: &[u8]) -> Output {
     let mut process = Command::new(env!("CARGO_BIN_EXE_dzyga"))
@@ -428,7 +430,14 @@ fn closed_output() {
         .spawn()
         .unwrap();
     drop(process.stdout.take());
-    let _ = process.stdin.take().unwrap().write_all(b"1\n2\n3\n");
+    // Процессы соседних тестов сразу после запуска тоже держат этот вывод открытым,
+    // поэтому пишем, пока консоль не закончится.
+    let mut input = process.stdin.take().unwrap();
+    let start = Instant::now();
+    while input.write_all(b"1\n").is_ok() && start.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(input);
     let out = process.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let errors = String::from_utf8(out.stderr).unwrap();
