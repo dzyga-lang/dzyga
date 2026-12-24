@@ -9,7 +9,7 @@ use dzyga_syntax::ast::{Arg, BlockArg, Class, Def, Field, Method, Type, TypeKind
 use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
 use crate::lower::scopes::{Missing, ScopeId};
 use crate::lower::{Builder, Context, Hint, Item, LocalKind, super_params};
-use crate::{Access, BlockSource, ClassId, FieldId, InstrKind, VarId};
+use crate::{Access, Bang, BlockSource, ClassId, FieldId, InstrKind, VarId};
 
 impl Context {
     /// Дополняет описания классов тем, что они получают от родителей. Обходим без рекурсии:
@@ -428,7 +428,15 @@ impl Context {
 }
 
 /// `known` это номер метода предка с тем же именем.
-fn add_method(methods: &mut Vec<MethodInfo>, known: Option<usize>, method: MethodInfo) {
+fn add_method(methods: &mut Vec<MethodInfo>, known: Option<usize>, mut method: MethodInfo) {
+    // Наследник может бросать меньше, а `animal.find!` работает для любого.
+    let open = known.filter(|known| !methods[*known].private);
+    let raises = open.map(|known| methods[known].signature.bang);
+    if let Some(raises @ Bang::Raises { .. }) = raises {
+        let signature = Rc::get_mut(&mut method.signature);
+        let signature = signature.expect("сигнатуры ещё никому не отдали");
+        signature.bang = raises;
+    }
     match known {
         Some(known) if !methods[known].private => {
             let owner = methods[known].owner;

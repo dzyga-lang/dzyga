@@ -192,8 +192,11 @@ pub enum Wanted {
 pub enum Bang {
     /// Тип записан как `T?`: вместо `nil` будет `panic`.
     Optional,
-    /// У функции есть `raises`.
-    Raises,
+    /// У функции или у этого же метода предка есть `raises`: вместо ошибки будет `panic`.
+    Raises {
+        /// Результат записан как `T?`: вместо `nil` тоже.
+        optional: bool,
+    },
     /// Ничего.
     #[default]
     Useless,
@@ -204,12 +207,16 @@ impl Bang {
     /// Можно ли написать `name!`.
     pub fn check(self, name: &str) -> Result<(), String> {
         match self {
-            Self::Optional => Ok(()),
-            Self::Raises => Err("пока не умею `!` у функции с `raises`".into()),
+            Self::Optional | Self::Raises { .. } => Ok(()),
             Self::Useless => Err(format!(
                 "`!` после `{name}` ничего не меняет: тип там не `T?`. Пиши `{name}`"
             )),
         }
+    }
+
+    /// Вернёт ли вызов с `!` свой `nil` как есть.
+    pub fn keeps_nil(self) -> bool {
+        self == Self::Raises { optional: false }
     }
 
     /// Ошибка о `!` у вызова лямбды или блока. `call` это вызов, как он написан, без `!`.
@@ -333,6 +340,8 @@ pub enum RegionKind {
     /// Само тело `finally`. Ничего не перехватывает, но выход отсюда заменяет тот, который ждёт.
     /// Только `panic` заменить нельзя, он идёт дальше сам.
     FinallyBody,
+    /// Сам вызов `find!`, без его аргументов: ошибка из него становится `panic`.
+    Bang,
 }
 
 /// Чем кончается блок.
@@ -637,6 +646,9 @@ pub enum InstrKind {
         value: VarId,
         /// Имя вызова вместе с `!`, для текста `panic`.
         name: Rc<str>,
+        /// Есть, если метод выбирают при запуске: объект, у которого его вызвали. Можно ли
+        /// вернуть `nil`, тоже видно только там.
+        receiver: Option<VarId>,
     },
     /// Печатает готовую строку. Без неё печатает пустую.
     Puts(Option<VarId>),

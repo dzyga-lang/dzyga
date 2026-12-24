@@ -603,7 +603,7 @@ fn super_with_a_block() {
     let code = "B.new.each(1) { |n| puts n }";
     let b = format!("{each}\n    super(from + 1, &block)\n  end");
     check(&pair(&a, &b, code), "2\n");
-    let b = format!("{each}\n    super(5) {{ |n| try block.call(n * 2) }}\n  end");
+    let b = format!("{each}\n    try super(5) {{ |n| try block.call(n * 2) }}\n  end");
     check(&pair(&a, &b, code), "10\n");
 }
 
@@ -613,7 +613,7 @@ fn super_with_its_own_block() {
     check(
         &pair(
             &format!("{each}\n    [1, 2].each(&block)\n  end"),
-            &format!("{each}\n    super() {{ |n| try block.call(n * 2) }}\n  end"),
+            &format!("{each}\n    try super() {{ |n| try block.call(n * 2) }}\n  end"),
             "B.new.each { |n| puts n }",
         ),
         "2\n4\n",

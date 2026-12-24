@@ -702,8 +702,8 @@ b0:
 fn leaving_nested_blocks() {
     check(
         "def f(&block : Int -> nil) : Int
-  loop do
-    loop { return try block.call(1) }
+  try loop do
+    try loop { return try block.call(1) }
     break 2
   end
 end",
@@ -861,7 +861,6 @@ fn block_call_needs_try() {
         message,
     );
     for line in [
-        "[1].each { |n| try block.call(n) }",
         "try [1].each { |n| try block.call(n) }",
         "x = try block.call(1) + block.call(2)",
         "x = 1 + (try block.call(1))",
@@ -1116,7 +1115,7 @@ fn block_inside_a_lambda() {
     check_in_block_function("->(x : Int) { try block.call(x) }", "block.call(x)", call);
     check_in_block_function("->(x : Int) { block.call(x) }", "block.call(x)", call);
     check_in_block_function(
-        "->() { [1].each { |n| try block.call(n) } }",
+        "->() { try [1].each { |n| try block.call(n) } }",
         "block.call(n)",
         call,
     );

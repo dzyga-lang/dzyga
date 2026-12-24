@@ -1218,11 +1218,12 @@ impl Builder<'_> {
             && block.is_none()
             && let Some(kind) = common(name, object)
         {
-            let value = self.emit(kind, span);
+            let value = self.guarded(bang, |b| b.emit(kind, span));
             return self.banged(written_name, signature.bang, value, span);
         }
         if !self.is_overridden(name) {
-            let value = self.call_function(name, signature, Some(object), args, block, span);
+            let value =
+                self.call_function(written_name, signature, Some(object), args, block, span);
             return self.banged(written_name, signature.bang, value, span);
         }
         let (_, values) = self.arguments(name, signature, args, span);
@@ -1255,7 +1256,7 @@ impl Builder<'_> {
             written,
             block,
         };
-        self.emit(call, span)
+        self.guarded(bang, |b| b.emit(call, span))
     }
 
     /// `User.new(...)` или `User.guest`.
@@ -1276,7 +1277,7 @@ impl Builder<'_> {
         if name != "new" {
             let message = match class.class_method(name) {
                 Some(method) if !method.private || self.class == Some(method.owner) => {
-                    let name = format!("{}.{name}", class.name);
+                    let name = format!("{}.{written}", class.name);
                     let signature = &method.signature;
                     let value = self.call_function(&name, signature, None, args, block, span);
                     return self.banged(written, signature.bang, value, span);

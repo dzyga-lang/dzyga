@@ -430,9 +430,9 @@ puts \"дальше\"",
         "1\n2\nдальше\n",
     );
     shows(
-        "a = [1, 2].map do |n|\n  try find(7)\nfinally\n  next n * 2\nend
+        "a = try [1, 2].map do |n|\n  try find(7)\nfinally\n  next n * 2\nend
 puts a
-b = [1, 2].each do |n|\n  try find(7)\nfinally\n  break 9\nend
+b = try [1, 2].each do |n|\n  try find(7)\nfinally\n  break 9\nend
 puts b",
         "[2, 4]\n9\n",
     );

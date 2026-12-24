@@ -185,7 +185,13 @@ impl Frame {
                     self.go(handler);
                     return None;
                 }
-                (RegionKind::Rescue { .. }, other) => exit = other,
+                (RegionKind::Bang, Exit::Raise(Value::Error(error))) => {
+                    // В области только сам вызов, он сейчас и выполняется.
+                    let span = function.blocks[self.block].instrs[self.next - 1].span;
+                    let message = format!("panic: {}", error.title(program));
+                    exit = Exit::Panic(Error { span, message });
+                }
+                (RegionKind::Rescue { .. } | RegionKind::Bang, other) => exit = other,
                 (RegionKind::Finally { body }, exit) => {
                     self.waiting.push(exit);
                     self.walks.truncate(region.walks);
@@ -457,9 +463,16 @@ fn execute(program: &Program, out: &mut dyn Write) -> Result<(), Stop> {
                     }
                 }
             }
-            InstrKind::NotNil { value, name } => match &vars[*value] {
-                Value::Nil => Err(format!("`{name}` вместо значения получил `nil`")),
-                value => Ok(value.clone()),
+            InstrKind::NotNil {
+                value,
+                name,
+                receiver,
+            } => match (&vars[*value], receiver) {
+                (Value::Nil, Some(object)) if keeps_nil(program, &vars[*object], name) => {
+                    Ok(Value::Nil)
+                }
+                (Value::Nil, _) => Err(format!("`{name}` вместо значения получил `nil`")),
+                (value, _) => Ok(value.clone()),
             },
             InstrKind::Puts(text) => {
                 writeln!(out, "{}", text.map_or("", |id| vars[id].as_str()))?;
@@ -842,6 +855,18 @@ fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
         || block_function(receiver, name).is_some()
         || ops::methods(receiver).contains(&name);
     if known { bang.check(name) } else { Ok(()) }
+}
+
+/// Может ли метод объекта, который вызвали как `written`, вернуть `nil` и с `!`.
+fn keeps_nil(program: &Program, receiver: &Value, written: &str) -> bool {
+    let Some(object) = receiver.object() else {
+        return false;
+    };
+    let name = written
+        .strip_suffix('!')
+        .expect("здесь только вызовы с `!`");
+    let method = program.classes[object.class].method(name);
+    method.is_some_and(|method| method.bang.keeps_nil())
 }
 
 fn no_args(name: &str) -> String {

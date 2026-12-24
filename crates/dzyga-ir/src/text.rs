@@ -6,6 +6,7 @@
 //! `r0 = rescue %3 to b2` это область: блоки `b1 in r0` лежат в ней, ошибка из них попадает в
 //! `%3` и в `b2`. `walks 1` это сколько обходов начали до неё.
 //! `r0 = finally to b2` перехватывает любой выход, само тело `finally` лежит в `r1 = finally body`.
+//! `r0 = bang` это вызов с `!`: ошибка из него становится `panic`.
 //! `jump out b3` и `return out %4` это выходы через `finally`, `resume` его конец.
 //! `^1 x.0` это переменная на один блок языка выше. Готовые функции вроде `each` не показываем.
 
@@ -40,6 +41,7 @@ impl Display for Program {
                     }
                     RegionKind::Finally { body } => write!(f, "finally to b{body}")?,
                     RegionKind::FinallyBody => write!(f, "finally body")?,
+                    RegionKind::Bang => write!(f, "bang")?,
                 }
                 if region.walks > 0 {
                     write!(f, " walks {}", region.walks)?;

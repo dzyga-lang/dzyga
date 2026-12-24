@@ -2,10 +2,10 @@
 //! переходит в её обработчик, а он обычными ветками выбирает `rescue`.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Begin, Body, ClassKind, Expr, TypePath};
+use dzyga_syntax::ast::{Begin, BlockArg, Body, ClassKind, Expr, ExprKind, TypePath};
 
 use super::scopes::Named;
-use super::{Builder, Hint};
+use super::{Builder, Hint, path, split_bang};
 use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, VarId};
 
 /// Что ловит `rescue`.
@@ -29,8 +29,9 @@ impl Builder<'_> {
             return self.branch_body(&begin.body, result, hint, span);
         }
         let after = self.block();
-        let body = |b: &mut Self| b.branch_body(&begin.body, result, hint, span);
-        let error = self.rescued(after, body);
+        let error = self.rescued(after, |b| {
+            b.branch_body(&begin.body, result, hint, span);
+        });
         for part in &begin.rescues {
             let next = self.block();
             if let Some(Caught::Only(class)) = self.caught(&part.path) {
@@ -79,7 +80,7 @@ impl Builder<'_> {
     }
 
     /// Новая область внутри текущей.
-    fn region(&mut self, kind: RegionKind) -> RegionId {
+    pub fn region(&mut self, kind: RegionKind) -> RegionId {
         self.f.regions.push(Region {
             outer: self.f.region,
             kind,
@@ -111,7 +112,10 @@ impl Builder<'_> {
         let outer = |id: &RegionId| self.f.regions[*id].outer;
         std::iter::successors(self.f.region, outer)
             .take_while(|id| Some(*id) != to)
-            .any(|id| !matches!(self.f.regions[id].kind, RegionKind::Rescue { .. }))
+            .any(|id| match self.f.regions[id].kind {
+                RegionKind::Finally { .. } | RegionKind::FinallyBody => true,
+                RegionKind::Rescue { .. } | RegionKind::Bang => false,
+            })
     }
 
     /// `value rescue fallback`
@@ -145,7 +149,9 @@ impl Builder<'_> {
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;
+        self.f.rescues += 1;
         code(self);
+        self.f.rescues -= 1;
         self.end(End::Jump(after));
         self.f.region = outer;
         self.f.current = handler;
@@ -158,6 +164,47 @@ impl Builder<'_> {
         let result = code(self);
         self.f.tries -= 1;
         result
+    }
+
+    /// Здесь стоит `try` или `raise`. Если рядом нет `rescue`, ошибка выйдет из этого кода.
+    pub fn may_raise(&mut self) {
+        self.f.raises |= self.f.rescues == 0;
+    }
+
+    /// Проверяет `try` перед вызовом с блоком: если из блока выходит ошибка, она прервёт и вызов.
+    pub fn check_outer_try(&mut self, call: &Expr) {
+        let (receiver, name, block) = match &call.kind {
+            ExprKind::Call {
+                receiver,
+                safe,
+                name,
+                block: Some(BlockArg::Code(block)),
+                ..
+            } => {
+                let dot = if *safe { "?." } else { "." };
+                (receiver.as_ref().map(|r| (path(r), dot)), &**name, block)
+            }
+            ExprKind::Super {
+                block: Some(BlockArg::Code(block)),
+                ..
+            } => (None, "super", block),
+            _ => return,
+        };
+        let raises = self.f.raising_block.take() == Some(block.span);
+        // Из вызова с `!` ошибка не выйдет.
+        if !raises || self.f.tries > 0 || split_bang(name).1 {
+            return;
+        }
+        let written = match receiver {
+            None => format!(": `try {name}`"),
+            Some((receiver, dot)) if !receiver.starts_with("...") => {
+                format!(": `try {receiver}{dot}{name}`")
+            }
+            Some(_) => String::new(),
+        };
+        let message =
+            format!("ошибка из блока прервёт и `{name}`, перед вызовом нужен `try`{written}");
+        self.cx.error(call.span, message);
     }
 
     /// Имя после `rescue`. О неверном говорит сам.

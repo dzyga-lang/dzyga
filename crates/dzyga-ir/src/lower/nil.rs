@@ -7,7 +7,7 @@ use super::classes::ClassRule;
 use super::scopes::Named;
 use super::{Builder, Hint, LocalKind};
 use crate::names::SELF;
-use crate::{Bang, BlockId, End, InstrKind, VarId};
+use crate::{Bang, BlockId, End, InstrKind, RegionKind, VarId};
 
 /// Цепочка с `?.`, которую сейчас переводим.
 pub struct Chain {
@@ -183,7 +183,8 @@ impl Builder<'_> {
             return value;
         };
         match bang.check(name) {
-            Ok(()) => self.not_nil(written, value, span),
+            Ok(()) if bang.keeps_nil() => value,
+            Ok(()) => self.not_nil(written, value, None, span),
             Err(message) => {
                 self.cx.error(span, message);
                 value
@@ -191,10 +192,39 @@ impl Builder<'_> {
         }
     }
 
-    /// То же значение, а если это `nil`, то `panic` с именем `written`.
-    pub fn not_nil(&mut self, written: &str, value: VarId, span: Span) -> VarId {
-        let name = written.into();
-        self.emit(InstrKind::NotNil { value, name }, span)
+    /// То же значение, а если это `nil`, то `panic` с именем `written`. `receiver` это объект,
+    /// если метод выбирают при запуске.
+    pub fn not_nil(
+        &mut self,
+        written: &str,
+        value: VarId,
+        receiver: Option<VarId>,
+        span: Span,
+    ) -> VarId {
+        let check = InstrKind::NotNil {
+            value,
+            name: written.into(),
+            receiver,
+        };
+        self.emit(check, span)
+    }
+
+    /// Код самого вызова, без аргументов. Если это вызов с `!`, ошибка из него станет `panic`.
+    pub fn guarded<T>(&mut self, bang: bool, code: impl FnOnce(&mut Self) -> T) -> T {
+        if !bang {
+            return code(self);
+        }
+        let outer = self.f.region;
+        self.f.region = Some(self.region(RegionKind::Bang));
+        let inside = self.block();
+        self.end(End::Jump(inside));
+        self.f.current = inside;
+        let result = code(self);
+        self.f.region = outer;
+        let after = self.block();
+        self.end(End::Jump(after));
+        self.f.current = after;
+        result
     }
 
     /// Ошибка, если `name!` стоит после того, что не вызывают.

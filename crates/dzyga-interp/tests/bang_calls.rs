@@ -13,8 +13,6 @@ fn useless(name: &str) -> String {
     format!("`!` после `{name}` ничего не меняет: тип там не `T?`. Пиши `{name}`")
 }
 
-const RAISES: &str = "пока не умею `!` у функции с `raises`";
-
 const FIND: &str = "class User
   name : String
 end
@@ -351,19 +349,161 @@ fn own_method_named_call() {
 
 // `!` у функции с `raises`
 
+const RAISES: &str = "error NotFound
+  id : Int
+  message : String = \"нет пользователя #{id}\"
+end
+error Invalid
+  field : String
+end
+def find(id : Int) : String raises NotFound
+  raise NotFound.new(id: id) if id > 2
+  \"user#{id}\"
+end
+";
+
+/// `code` останавливается на вызове `call`, который получил `NotFound` с `id` 5.
+#[track_caller]
+fn check_raised(code: &str, call: &str) {
+    let source = format!("{RAISES}{code}");
+    check_panic(&source, call, "NotFound: нет пользователя 5");
+}
+
+#[test]
+fn error_becomes_a_panic() {
+    // Функция.
+    check(&format!("{RAISES}puts find!(1)"), "user1\n");
+    // Ошибка.
+    check_raised("find!(5)", "find!(5)");
+    check_raised("def run\n  find!(5)\nend\nrun", "find!(5)");
+    // Поймать нельзя.
+    check_raised("x = find!(5) rescue \"гость\"", "find!(5)");
+    check_raised("begin\n  find!(5)\nrescue Error\n  puts 1\nend", "find!(5)");
+    // Имя вместо текста.
+    let source = "error Empty\nend\ndef f raises Empty\n  raise Empty.new\nend\nf!";
+    check_panic(source, "f!", "Empty");
+}
+
+// Ошибка и `nil`, без результата.
+#[test]
+fn error_and_nil() {
+    let source = "class Repo
+  def find(id : Int) : String? raises NotFound
+    raise NotFound.new(id: id) if id > 2
+    nil
+  end
+  def save(id : Int) raises NotFound
+    raise NotFound.new(id: id) if id > 2
+  end
+  def self.save(id : Int) raises NotFound
+  end
+  def bare
+    puts [save!(1), self.save!(1)]
+  end
+end
+def load(id : Int) : String? raises NotFound
+  raise NotFound.new(id: id) if id > 2
+  nil
+end
+def save(id : Int) raises NotFound
+  raise NotFound.new(id: id) if id > 2
+end
+repo = Repo.new
+";
+    let source = |code: &str| format!("{RAISES}{source}{code}");
+    for (one, five, name) in [
+        ("load!(1)", "load!(5)", "load!"),
+        ("repo.find!(1)", "repo.find!(5)", "find!"),
+    ] {
+        check_panic(&source(one), one, &got_nil(name));
+        check_panic(&source(five), five, "NotFound: нет пользователя 5");
+    }
+    check(
+        &source("x = save!(1)\nputs [x, repo.save!(1), Repo.save!(1)]\nrepo.bare"),
+        "[nil, nil, nil]\n[nil, nil]\n",
+    );
+}
+
 // Через точку.
 #[test]
 fn raises_after_a_dot() {
-    let source = "class Repo
-  def find(id : Int) : Int? raises NotFound
-    puts id
-    id
+    let body = "    raise NotFound.new(id: id)\n  end\n";
+    let source = format!(
+        "class Repo\n  def find(id : Int) : Int raises NotFound\n{body}\
+         \x20 def bare\n    find!(5)\n  end\n  def through_self\n    self.find!(5)\n  end\nend\n\
+         class User\n  def self.find(id : Int) : Int raises NotFound\n{body}end\n\
+         module Shop\n  def find(id : Int) : Int raises NotFound\n{body}end\n\
+         repo = Repo.new\n"
+    );
+    for call in ["repo.find!(5)", "User.find!(5)", "Shop.find!(5)"] {
+        check_raised(&format!("{source}{call}"), call);
+    }
+    check_raised(&format!("{source}repo.bare"), "find!(5)");
+    check_raised(&format!("{source}repo.through_self"), "self.find!(5)");
+}
+
+const REPO: &str = "class Repo
+  def find : Int raises NotFound
+    raise NotFound.new(id: 5)
+  end
+  def self.load : Int raises NotFound
+    raise NotFound.new(id: 5)
+  end
+  def bare : Int
+    find!
   end
 end
-repo = Repo.new
-repo.find!(1)";
-    assert_eq!(common::execute(source).0, "");
-    check_panic(source, "repo.find!(1)", RAISES);
+";
+
+// Наследник без `raises`.
+#[test]
+fn heir_without_raises() {
+    let source = format!(
+        "{RAISES}{REPO}class Cache < Repo
+  def find : Int
+    5
+  end
+  def self.load : Int
+    6
+  end
+  def own : Int
+    self.find!
+  end
+end
+class Last < Cache
+  def find : Int
+    7
+  end
+end
+cache = Cache.new
+puts cache.find!, cache.bare, cache.own, Cache.load!, Last.new.find!, Last.new.bare"
+    );
+    check(&source, "5\n5\n5\n6\n7\n7\n");
+    check_raised(&format!("{REPO}Repo.new.bare"), "find!");
+}
+
+/// `private` метод предка здесь не виден, это другой метод.
+#[test]
+fn private_method_of_the_parent_says_nothing() {
+    let source = "class A
+  private def self.find : Int raises NotFound
+    1
+  end
+  def size : Int
+    1
+  end
+end
+class B < A
+  def size : Int
+    2
+  end
+end
+B.new.size!";
+    check_panic(
+        &format!("{RAISES}{source}"),
+        "B.new.size!",
+        &useless("size"),
+    );
 }
 
 #[test]
@@ -381,17 +521,109 @@ fn raises_only_in_the_heir() {
 end
 class Cache < Repo
   def find : Int? raises NotFound
-    puts 2
-    2
+    raise NotFound.new(id: 5)
   end
 end
 ";
-    check(&format!("{source}puts Repo.new.bare"), "1\n");
+    check(&format!("{RAISES}{source}puts Repo.new.bare"), "1\n");
     for (call, place) in [("bare", "find!"), ("through_self", "self.find!")] {
-        let source = format!("{source}Cache.new.{call}");
-        assert_eq!(common::execute(&source).0, "");
-        check_panic(&source, place, RAISES);
+        check_raised(&format!("{source}Cache.new.{call}"), place);
     }
+}
+
+// Ошибка из блока.
+#[test]
+fn error_from_a_block() {
+    let each_id = "def each_id(&block : Int -> nil) raises NotFound
+  try block.call(5)
+end
+";
+    let call = "each_id! { |id| try find(id) }";
+    check_raised(&format!("{each_id}{call}"), call);
+    // `break` и `return` из такого блока работают как обычно.
+    check(
+        &format!(
+            "{RAISES}{each_id}def f : Int\n  each_id! {{ |id| return id }}\n  0\nend\n\
+             puts f\nx = each_id! {{ |id| break 7 }}\nputs x"
+        ),
+        "5\n7\n",
+    );
+}
+
+// Ошибка из аргумента.
+#[test]
+fn error_from_an_argument() {
+    let source = "def next_id : Int raises Invalid
+  raise Invalid.new(field: \"id\")
+end
+class Repo
+  def find(id : Int) : Int raises NotFound
+    id
+  end
+  def with_block(&block : Int -> Int) : Int raises NotFound
+    try block.call(1)
+  end
+end
+def with_block(&block : Int -> Int) : Int raises NotFound
+  try block.call(1)
+end
+def later : (Int -> Int) raises Invalid
+  raise Invalid.new(field: \"block\")
+end
+repo = Repo.new
+";
+    for call in [
+        "find!(try next_id)",
+        "repo.find!(try next_id)",
+        "with_block!(&(try later))",
+        "repo.with_block!(&(try later))",
+    ] {
+        check(
+            &format!(
+                "{RAISES}{source}begin\n  {call}\nrescue e : Invalid\n  puts \"поймали\"\nend"
+            ),
+            "поймали\n",
+        );
+    }
+}
+
+/// Значение по умолчанию в вызове не написано, поэтому ошибка из него выходит из `show`.
+#[test]
+fn error_from_a_default_value() {
+    let show = "  def show(name : String = find(5)) : String raises NotFound\n    name\n  end\n";
+    check_raised(&format!("{show}show!"), "show!");
+    check_raised(&format!("class A\n{show}end\nA.new.show!"), "A.new.show!");
+}
+
+// `finally`.
+#[test]
+fn finally_runs_before_the_panic() {
+    let source = format!(
+        "{RAISES}def load : String raises NotFound
+  try find(5)
+finally
+  puts \"закрыли\"
+end
+begin
+  load!
+rescue Error
+  puts \"не здесь\"
+finally
+  puts \"снаружи\"
+end"
+    );
+    assert_eq!(common::execute(&source).0, "закрыли\nснаружи\n");
+    check_panic(&source, "load!", "NotFound: нет пользователя 5");
+}
+
+/// После `panic` обходы и цикл вокруг ни на что не влияют, а без ошибки цикл идёт дальше.
+#[test]
+fn bang_in_a_loop() {
+    check(
+        &format!("{RAISES}for id in [1, 2]\n  next if id == 1\n  puts find!(id)\nend"),
+        "user2\n",
+    );
+    check_raised("for id in [1, 5]\n  find!(id)\nend", "find!(id)");
 }
 
 // Неверный вызов с `!`

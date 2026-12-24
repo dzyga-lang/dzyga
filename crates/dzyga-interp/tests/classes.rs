@@ -113,7 +113,7 @@ puts a.f(1), a.f(1, 2), a.f(c: 5, a: 3), a.f(1, c: 0)",
 const LIST: &str = "class List
   items : Array(Int)
   def each(&block : Int -> nil)
-    items.each { |n| try block.call(n) }
+    try items.each { |n| try block.call(n) }
   end
   def walk(from : Int = 0, to : Int = from + 5, &block : Int -> nil) : String
     for n in from..to

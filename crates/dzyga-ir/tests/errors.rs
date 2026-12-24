@@ -390,3 +390,231 @@ b12 in r0:
     };
     assert_eq!(blocks(40) - blocks(20), blocks(20) - blocks(0));
 }
+
+// Спека `blocks`: `try` перед вызовом с блоком
+
+/// `code` в функции с блоком и массивом `ids`, рядом есть `find` и `Invalid`.
+fn with_find(code: &str) -> String {
+    format!(
+        "{NOT_FOUND}error Invalid
+  field : String
+end
+def find(id : Int) : String raises NotFound
+  raise NotFound.new(id: id) if id > 2
+  \"user\"
+end
+def step raises NotFound
+end
+def each_id(&block : Int -> nil) raises NotFound
+end
+module Shop
+  def each_id(&block : Int -> nil)
+  end
+end
+class Repo
+  def each(&block : Int -> nil)
+  end
+  def self.all(&block : Int -> nil)
+  end
+end
+class Cache < Repo
+  def each(&block : Int -> nil)
+    try super() {{ |id| try find(id) }}
+  end
+  def bare
+    try each {{ |id| try find(id) }}
+  end
+end
+def run(ids : Array(Int), rows : Array(Array(Int)), &block : Int -> Int)
+  {code}
+end"
+    )
+}
+
+fn outer_try(name: &str, written: &str) -> String {
+    format!("ошибка из блока прервёт и `{name}`, перед вызовом нужен `try`: `try {written}`")
+}
+
+#[test]
+fn call_with_a_raising_block_needs_try() {
+    for (code, call, name, written) in [
+        // Нет `try`.
+        (
+            "ids.map { |id| try find(id) }",
+            "ids.map { |id| try find(id) }",
+            "map",
+            "ids.map",
+        ),
+        (
+            "puts ids.map { |id| try find(id) }",
+            "ids.map { |id| try find(id) }",
+            "map",
+            "ids.map",
+        ),
+        // `raise` в блоке.
+        (
+            "ids.each { |n| raise Invalid.new(field: \"n\") if n < 0 }",
+            "ids.each { |n| raise Invalid.new(field: \"n\") if n < 0 }",
+            "each",
+            "ids.each",
+        ),
+        // Блок в блоке.
+        (
+            "rows.each { |row| try row.each { |id| try find(id) } }",
+            "rows.each { |row| try row.each { |id| try find(id) } }",
+            "each",
+            "rows.each",
+        ),
+        (
+            "try rows.each { |row| row.each { |id| try find(id) } }",
+            "row.each { |id| try find(id) }",
+            "each",
+            "row.each",
+        ),
+        // `loop`.
+        (
+            "loop do\n    try step()\n  end",
+            "loop do\n    try step()\n  end",
+            "loop",
+            "loop",
+        ),
+        // Блок внутри блока.
+        (
+            "ids.each { |n| try block.call(n) }",
+            "ids.each { |n| try block.call(n) }",
+            "each",
+            "ids.each",
+        ),
+        // Функция, модуль, `def self.` и `?.`.
+        (
+            "each_id { |id| try find(id) }",
+            "each_id { |id| try find(id) }",
+            "each_id",
+            "each_id",
+        ),
+        (
+            "Shop.each_id { |id| try find(id) }",
+            "Shop.each_id { |id| try find(id) }",
+            "each_id",
+            "Shop.each_id",
+        ),
+        (
+            "Repo.all { |id| try find(id) }",
+            "Repo.all { |id| try find(id) }",
+            "all",
+            "Repo.all",
+        ),
+        (
+            "ids?.map { |id| try find(id) }",
+            "ids?.map { |id| try find(id) }",
+            "map",
+            "ids?.map",
+        ),
+        // Аргумент вызова с `!` этот `!` не прикрывает.
+        (
+            "find!(ids.map { |id| try find(id) }.size)",
+            "ids.map { |id| try find(id) }",
+            "map",
+            "ids.map",
+        ),
+        // `rescue` вокруг вызова `try` не заменяет.
+        (
+            "begin\n    ids.map { |id| try find(id) }\n  rescue Error\n  end",
+            "ids.map { |id| try find(id) }",
+            "map",
+            "ids.map",
+        ),
+    ] {
+        check_error(&with_find(code), call, &outer_try(name, written));
+    }
+    // Как написать сложное выражение перед точкой, не повторяем.
+    check_error(
+        &with_find("[1, 5].map { |id| try find(id) }"),
+        "[1, 5].map { |id| try find(id) }",
+        "ошибка из блока прервёт и `map`, перед вызовом нужен `try`",
+    );
+}
+
+#[test]
+fn call_of_an_own_method_or_super_needs_try() {
+    for (written, call, code, name) in [
+        (
+            "super",
+            "super() { |id| try find(id) }",
+            "super() {",
+            "super",
+        ),
+        ("each", "each { |id| try find(id) }", "each {", "each"),
+        (
+            "self.each",
+            "self.each { |id| try find(id) }",
+            "self.each {",
+            "each",
+        ),
+    ] {
+        let place = if name == "super" {
+            "try super() {"
+        } else {
+            "try each {"
+        };
+        let source = with_find("nil").replace(place, code);
+        check_error(&source, call, &outer_try(name, written));
+    }
+}
+
+// `try` в `rescue` блока.
+#[test]
+fn rescue_and_finally_of_a_block_are_not_caught() {
+    for call in [
+        "ids.each do |id|\n    1\n  rescue NotFound\n    try find(id)\n  end",
+        "ids.each do |id|\n    1\n  rescue NotFound\n    2\n  finally\n    try find(id)\n  end",
+        "ids.each do |id|\n    try find(id)\n  finally\n    2\n  end",
+        "ids.each do |id|\n    find(id) rescue try find(1)\n  end",
+        "ids.each do |id|\n    1\n  rescue e : NotFound\n    raise e\n  end",
+    ] {
+        check_error(&with_find(call), call, &outer_try("each", "ids.each"));
+    }
+}
+
+#[test]
+fn outer_try_is_not_needed() {
+    for code in [
+        // Есть `try`.
+        "puts try ids.map { |id| try find(id) }",
+        "try ids.each do |id|\n    puts try find(id)\n  end",
+        "x = 1 + (try ids.map { |id| try find(id) }.size)",
+        "try rows.each { |row| try row.each { |id| try find(id) } }",
+        "try loop do\n    try step()\n  end",
+        "try ids.each { |n| try block.call(n) }",
+        // `rescue` после вызова.
+        "names = ids.map { |id| try find(id) } rescue []",
+        // Обработано в блоке.
+        "ids.map { |id| find(id) rescue \"гость\" }",
+        "ids.map { |id| (try find(id)) rescue \"гость\" }",
+        "ids.map do |id|\n    try find(id)\n  rescue NotFound\n    \"никто\"\n  end",
+        "ids.each do |id|\n    begin\n      try find(id)\n    rescue NotFound\n    end\n  end",
+        "ids.each do |id|\n    begin\n      1\n    finally\n      try find(id)\n    end\n  rescue NotFound\n  end",
+        // Лямбда внутри блока.
+        "ids.each { |id| f = ->() { try find(id) } }",
+        // Вызов с `!`.
+        "each_id! { |id| try find(id) }",
+        // Лямбда.
+        "f = ->(id : Int) { try find(id) }\n  f.call(1)\n  ids.map(&f)",
+        "ids.map(&->(id : Int) { try find(id) })",
+        "ids.map(&block)",
+    ] {
+        let source = with_find(code);
+        let errors = lower(&parse(&source).unwrap()).program.err();
+        assert_eq!(errors, None, "{code}");
+    }
+}
+
+/// Когда блок не нужен вовсе, о `try` не говорим.
+#[test]
+fn block_that_is_not_accepted_does_not_need_try() {
+    check_error(
+        &with_find("find(1) { |id| try find(id) }"),
+        "{ |id| try find(id) }",
+        "`find` блок не принимает",
+    );
+}

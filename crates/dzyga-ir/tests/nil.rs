@@ -181,7 +181,7 @@ end",
         ("find", Bang::Optional),
         ("size", Bang::Useless),
         ("show", Bang::Useless),
-        ("load", Bang::Raises),
+        ("load", Bang::Raises { optional: true }),
     ];
     assert_eq!(methods.collect::<Vec<_>>(), expected);
     let fields = class.fields.iter().map(|f| (&*f.name, f.bang));
@@ -309,28 +309,36 @@ fn bang_after_call() {
     );
 }
 
-// `!` у функции с `raises`: функция.
+/// Аргументы и лямбда после `&` вычисляются до области вызова, значение по умолчанию внутри.
 #[test]
-fn bang_after_a_function_with_raises() {
-    let source = "class User
-  def self.load : User? raises NotFound
-    nil
-  end
+fn region_of_a_call_with_bang() {
+    let ir = program(
+        "def find(id : Int, step : Int = 1, &block : Int -> Int) : Int raises NotFound
+  id
 end
-def find(id : Int) : User? raises NotFound
-  nil
-end
-def load(id : Int) : User raises NotFound
-  User.new
-end
-";
-    for code in ["find!(1)", "load!(1)", "User.load!"] {
-        check_error(
-            &format!("{source}{code}"),
-            code,
-            "пока не умею `!` у функции с `raises`",
-        );
-    }
+find!(5, &->(n : Int) { n })",
+    )
+    .to_string();
+    let main = &ir[..ir.find("\n\n").unwrap()];
+    let expected = "fn <main>()
+r0 = bang
+r1 = bang
+b0:
+  %0 = 5
+  jump b1
+b1 in r0:
+  %1 = call find.step(%0)
+  jump b2
+b2:
+  %2 = <lambda1>[]
+  jump b3
+b3 in r1:
+  %3 = call find(%0, %1) &%2
+  jump b4
+b4:
+  %4 = nil
+  return %4";
+    assert_eq!(main, expected, "\n{ir}");
 }
 
 // Неверный вызов с `!`

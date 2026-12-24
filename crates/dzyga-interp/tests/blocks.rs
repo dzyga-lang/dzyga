@@ -56,16 +56,12 @@ fn block_with_several_parameters() {
 
 #[test]
 fn block_called_from_another_block() {
-    for call in [
-        "items.each { |n| try block.call(n) }",
-        "try items.each { |n| try block.call(n) }",
-    ] {
-        let source = format!(
-            "def f(items : Array(Int), &block : Int -> nil)\n  {call}\nend\n\
-             total = 0\nf([1, 2]) {{ |n| total += n }}\nputs total"
-        );
-        check(&source, "3\n");
-    }
+    let call = "try items.each { |n| try block.call(n) }";
+    let source = format!(
+        "def f(items : Array(Int), &block : Int -> nil)\n  {call}\nend\n\
+         total = 0\nf([1, 2]) {{ |n| total += n }}\nputs total"
+    );
+    check(&source, "3\n");
 }
 
 #[test]
@@ -123,7 +119,7 @@ puts f(2)";
 fn block_passed_down_the_recursion() {
     let source = "def f(depth : Int, &block : Int -> nil)
   try block.call(depth)
-  f(depth - 1) { |n| try block.call(n * 10) } if depth > 0
+  try f(depth - 1) { |n| try block.call(n * 10) } if depth > 0
 end
 f(2) { |n| puts n }";
     check(source, "2\n10\n0\n");
@@ -154,7 +150,7 @@ fn break_in_a_block() {
     );
     check(
         "def f(&block : Int -> nil)
-  [1, 2].each { |n| try block.call(n) }
+  try [1, 2].each { |n| try block.call(n) }
   puts \"остаток\"
 end
 x = f { |n| break n * 5 }
@@ -244,4 +240,79 @@ fn endless_recursion_through_blocks() {
         assert_eq!(text, format!("panic: {message}"));
         assert!(["f", "[1].each { |n| f }"].contains(&place), "{place}");
     }
+}
+
+// `try` перед вызовом с блоком. Ошибки до запуска проверяет `dzyga-ir`.
+
+const FIND: &str = "error NotFound
+  id : Int
+end
+def find(id : Int) : String raises NotFound
+  raise NotFound.new(id: id) if id > 2
+  \"user#{id}\"
+end
+";
+
+#[test]
+fn error_leaves_a_call_with_a_block() {
+    // Есть `try`.
+    check(
+        &format!(
+            "{FIND}begin\n  puts try [1, 5].map {{ |id| try find(id) }}\n\
+             rescue e : NotFound\n  puts e.id\nend"
+        ),
+        "5\n",
+    );
+    // `do ... end`.
+    check(
+        &format!("{FIND}try [1, 2].each do |id|\n  puts try find(id)\nend"),
+        "user1\nuser2\n",
+    );
+    // `rescue` после вызова.
+    check(
+        &format!("{FIND}names = [1, 5].map {{ |id| try find(id) }} rescue []\nputs names"),
+        "[]\n",
+    );
+    // `loop`.
+    check(
+        &format!("{FIND}try loop do\n  puts try find(1)\n  break\nend"),
+        "user1\n",
+    );
+}
+
+// Часть ошибок.
+#[test]
+fn rescue_in_a_block_may_miss_an_error() {
+    check(
+        &format!(
+            "{FIND}error Invalid
+end
+def load(id : Int) : String raises NotFound, Invalid
+  raise Invalid.new if id == 0
+  try find(id)
+end
+begin
+  [5, 0].map do |id|
+    try load(id)
+  rescue NotFound
+    puts \"нет\"
+  end
+rescue Invalid
+  puts \"Invalid\"
+end"
+        ),
+        "нет\nInvalid\n",
+    );
+}
+
+// `rescue` в той же строке.
+#[test]
+fn block_call_with_rescue() {
+    check(
+        &format!(
+            "{FIND}def f(&block : Int -> Int) : Int\n  value = block.call(1) rescue 0\n  value\nend\n\
+             puts try f {{ |n| raise NotFound.new(id: n) }}"
+        ),
+        "0\n",
+    );
 }
