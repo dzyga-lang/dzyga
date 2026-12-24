@@ -113,6 +113,10 @@ fn written_type_with_nil() {
         "def f(change : (Float -> Float)?) : Float?\n  change?.call(3)\nend\nputs f(->(x) { x / 2 })",
         "1.5\n",
     );
+    check_dynamic(
+        "def f(change : (Float -> Float)?) : Float\n  change.call(3)\nend\nputs f(->(x) { x / 2 })",
+        "1.5\n",
+    );
     let f = "def f(change : (Int -> Int)?) : Int\n";
     check_panic(
         &format!("{f}  change.call(1)\nend\nf(nil)"),

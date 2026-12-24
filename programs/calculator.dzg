@@ -159,10 +159,10 @@ class Parser
     token = tokens[position].token
     position += 1
     case token
-      in :number(value)  then Expr.number(value)
-      in :operator("-")  then Expr.negative(try expression(UNARY))
-      in :name(name) if accept(:open) then Expr.call(name, try arguments)
-      in :name(name)     then Expr.variable(name)
+      in :number(value) then Expr.number(value)
+      in :operator("-") then Expr.negative(try expression(UNARY))
+      in :name(name)
+        accept(:open) ? Expr.call(name, try arguments) : Expr.variable(name)
       in :open
         inside = try expression(0)
         raise error("`)` is expected") if !accept(:close)
@@ -256,6 +256,7 @@ class Calculator
       in "*" then a * b
       in "/" then b == 0 ? raise MathError.new(message: "division by zero") : a / b
       in "^" then try power(a, b)
+      in _   then panic "unknown operator `#{operator}`"
     end
   end
 end

@@ -3,9 +3,11 @@
 
 mod builtins;
 pub mod changes;
+mod cover;
 mod ir;
 mod lower;
 mod names;
+mod purity;
 mod structs;
 mod text;
 mod types;

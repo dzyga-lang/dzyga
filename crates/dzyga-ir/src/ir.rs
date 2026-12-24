@@ -563,6 +563,16 @@ impl Types {
         }
     }
 
+    /// The types right inside this one. A lambda has no values of its types.
+    pub fn inside(&self, ty: Ty) -> Vec<Ty> {
+        match ty {
+            Ty::Array(id) | Ty::Set(id) | Ty::Optional(id) => vec![self.item(id)],
+            Ty::Hash(id) => <[Ty; 2]>::from(self.pair(id)).to_vec(),
+            Ty::Tuple(id) => self.parts(id).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The element of an array or of a `Set`, `T` of `T?`.
     pub fn item(&self, id: TypeId) -> Ty {
         match self.list[id].0 {

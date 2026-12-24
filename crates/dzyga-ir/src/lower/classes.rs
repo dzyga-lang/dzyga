@@ -108,7 +108,7 @@ impl ClassInfo {
     }
 
     /// A field of the object, even if it is `private` in an ancestor.
-    fn field(&self, name: &str) -> Option<FieldId> {
+    pub fn field(&self, name: &str) -> Option<FieldId> {
         self.fields.iter().position(|field| &*field.name == name)
     }
 

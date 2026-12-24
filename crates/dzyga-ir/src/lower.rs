@@ -30,6 +30,7 @@ use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 use crate::builtins::builtins;
 use crate::changes;
 use crate::names::{SELF, SUPER, names_in_lambdas};
+use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, later};
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, ConstId, Constant, End, EnumId, FieldId, FuncId,
@@ -467,6 +468,10 @@ struct Context {
     vars_around: HashMap<usize, Vec<String>>,
     errors: Vec<Error>,
     warnings: Vec<Error>,
+    /// Conditions after `if` in `in` branches: they must change nothing.
+    conditions: Vec<Span>,
+    /// Fields in patterns: getters read them.
+    getters: Vec<Span>,
     /// Bodies of language blocks and lambdas. `None` while a body is still being lowered.
     blocks: Vec<Option<Function>>,
     /// The number of the first of them: they go after all functions.
@@ -552,6 +557,8 @@ impl Context {
     /// Errors in file order, if there are any. Puts warnings in order too.
     fn check(&mut self) -> Result<(), Vec<Error>> {
         self.warnings.sort_by_key(|warning| warning.span.start);
+        // The body of `finally` is lowered several times.
+        self.warnings.dedup();
         if self.errors.is_empty() {
             return Ok(());
         }
@@ -566,6 +573,9 @@ impl Context {
             for error in changes::check(program, id, &changing) {
                 self.type_error(error.span, error.message);
             }
+        }
+        for error in purity::check(program, first, &self.conditions, &self.getters) {
+            self.type_error(error.span, error.message);
         }
     }
 
@@ -879,6 +889,10 @@ struct Code {
     /// Values without a name whose branches have no common type. The type of the variable is
     /// unknown until then.
     mixed: HashMap<VarId, Mixed>,
+    /// Where the names of `in` branches start that never get `nil`.
+    not_nil: HashSet<usize>,
+    /// The name that takes only `nil` in this question about branches.
+    only_nil: Option<usize>,
     /// Names that occur in lambdas. Variables with these names need a cell.
     in_lambdas: Rc<HashSet<String>>,
     /// New variables of a console input: empty cells for them already exist.
@@ -905,6 +919,8 @@ impl Code {
             chains: Vec::new(),
             nested: 0,
             tries: 0,
+            not_nil: HashSet::new(),
+            only_nil: None,
             rescues: 0,
             raises: false,
             raising_block: None,

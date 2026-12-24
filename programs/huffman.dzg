@@ -171,6 +171,7 @@ class Codec
         in _ : Branch then raise DecodeError.new(position:, problem: "wrong bit `#{bit}`")
         # The text has only one different character, its code is "0".
         in leaf : Leaf then leaf
+        in _ then panic "a node is a leaf or a branch"
       end
       case node
         in leaf : Leaf
@@ -200,6 +201,7 @@ class Codec
       in branch : Branch
         visit(branch.zero, "#{code}0")
         visit(branch.one, "#{code}1")
+      in _ then panic "a node is a leaf or a branch"
     end
   end
 
@@ -210,6 +212,7 @@ class Codec
         puts "#{indent}+ #{branch.weight}"
         draw_node(branch.zero, "#{indent}  ")
         draw_node(branch.one, "#{indent}  ")
+      in _ then panic "a node is a leaf or a branch"
     end
   end
 end

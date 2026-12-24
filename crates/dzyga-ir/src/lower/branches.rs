@@ -4,11 +4,13 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{
     Branch, ClassKind, Expr, ExprKind, FieldPattern, Pattern, PatternKind, TypePath,
 };
+use dzyga_syntax::{Error, Op};
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::Flow;
 use super::scopes::{Missing, Named};
 use super::{Builder, LocalKind, Place};
+use crate::cover::{Cover, MAX_STEPS, Shape, Stop};
 use crate::{BlockId, ClassId, End, InstrKind, Ty, VarId, Written};
 
 /// The number of the value whose `nil` always goes to this branch.
@@ -32,8 +34,32 @@ fn takes_nil(branch: &Branch) -> Option<usize> {
         .then_some(taken)
 }
 
+impl Table {
+    /// The same values with other branches above and with all steps left.
+    fn with_rows(&self, rows: Vec<Vec<Shape>>) -> Self {
+        Self {
+            columns: self.columns.clone(),
+            rows,
+            broken: false,
+            steps: MAX_STEPS,
+        }
+    }
+}
+
 /// The value being checked and what is known from its type.
 type Checked = (VarId, Ty);
+
+/// What the branches from the first one down to this place take.
+struct Table {
+    columns: Vec<Ty>,
+    /// Branches without a condition.
+    rows: Vec<Vec<Shape>>,
+    /// Some pattern was wrong or a type is not known: it is not clear what is left.
+    broken: bool,
+    /// How many steps are left for everything except the last question: whether all values are
+    /// covered.
+    steps: usize,
+}
 
 impl Builder<'_> {
     /// Branches right in a `def` have no `value`: they check its parameters. `result` is the
@@ -60,20 +86,38 @@ impl Builder<'_> {
                 (self.params_now(span), Some(def.name.as_str().into()), span)
             }
         };
+        let mut table = Table {
+            columns: values.iter().map(|(id, _)| self.f.vars[*id].ty).collect(),
+            rows: Vec::new(),
+            broken: false,
+            steps: MAX_STEPS,
+        };
         let after = self.block();
         let mut ways = Vec::new();
         for branch in branches {
             let next = self.block();
+            let shapes = self.shapes(&mut table, branch);
             // A pattern changes nothing, but the condition after it can.
             let mut others = vec![self.flow_now()];
             self.scoped(|b| {
+                let mut names = Vec::new();
                 for (pattern, value) in branch.patterns.iter().zip(&values) {
-                    b.pattern(pattern, value, next);
+                    b.pattern(pattern, value, next, &mut names);
+                }
+                for (name, value, span) in names {
+                    b.branch_name(name, value, span);
+                }
+                for (i, shape) in shapes.iter().flatten().enumerate() {
+                    if !shape.takes_nil() {
+                        b.is_not_nil(value, i);
+                    }
                 }
                 if let Some(condition) = &branch.condition {
-                    let condition = b.value(condition);
-                    b.check(condition, next);
-                    others.push(b.flow_now());
+                    let tested = b.condition(condition);
+                    b.cx.conditions.push(condition.span);
+                    b.check(tested.value, next);
+                    b.flow = tested.yes;
+                    others.push(tested.no);
                 }
                 b.branch_body(&branch.body, result, hint, place);
             });
@@ -81,10 +125,19 @@ impl Builder<'_> {
             self.end(End::Jump(after));
             self.f.current = next;
             self.flow = Flow::join(others);
-            if let Some(taken) = takes_nil(branch) {
-                self.nil_is_taken(value, &values, taken);
+            if let Some(shapes) = shapes
+                && branch.condition.is_none()
+            {
+                table.rows.push(shapes);
+            }
+            for (taken, &(checked, _)) in values.iter().enumerate() {
+                if takes_nil(branch) == Some(taken) || self.no_nil_left(&mut table, taken) {
+                    self.f.vars[checked].ty = self.cx.without_nil(self.f.vars[checked].ty);
+                    self.is_not_nil(value, taken);
+                }
             }
         }
+        self.check_covered(&table, branches, place);
         let values = values.into_iter().map(|(value, _)| value).collect();
         self.emit(InstrKind::NoBranch { def, values }, place);
         self.end(End::Jump(after));
@@ -92,10 +145,8 @@ impl Builder<'_> {
         self.flow = Flow::join(ways);
     }
 
-    /// Below the branch `in nil` the value with this number is not `nil`.
-    fn nil_is_taken(&mut self, value: Option<&Expr>, values: &[Checked], taken: usize) {
-        let (checked, _) = values[taken];
-        self.f.vars[checked].ty = self.cx.without_nil(self.f.vars[checked].ty);
+    /// The variable whose value has this number is not `nil` from here on.
+    fn is_not_nil(&mut self, value: Option<&Expr>, number: usize) {
         let name = match value {
             Some(value) => match &value.kind {
                 ExprKind::Local(name) => Some(name.clone()),
@@ -104,7 +155,7 @@ impl Builder<'_> {
             None => {
                 let params = self.def.iter().flat_map(|def| &def.params);
                 let mut params = params.filter(|param| !param.block);
-                params.nth(taken).map(|param| param.name.clone())
+                params.nth(number).map(|param| param.name.clone())
             }
         };
         if let Some(name) = name {
@@ -161,15 +212,21 @@ impl Builder<'_> {
         self.f.current = yes;
     }
 
-    /// Checks a value against a pattern. Names are created after an error too, so that they are not
-    /// reported below.
-    fn pattern(&mut self, pattern: &Pattern, checked: &Checked, next: BlockId) {
+    /// Checks a value against a pattern. `names` gets the new variables, after an error too, so that
+    /// they are not reported below. They are created when all the values of the branch match.
+    fn pattern<'p>(
+        &mut self,
+        pattern: &'p Pattern,
+        checked: &Checked,
+        next: BlockId,
+        names: &mut Vec<(&'p str, VarId, Span)>,
+    ) {
         let span = pattern.span;
         let (value, hint) = checked;
         let mut value = *value;
         match &pattern.kind {
             PatternKind::Any => {}
-            PatternKind::Name(name) => self.branch_name(name, value, span),
+            PatternKind::Name(name) => names.push((name, value, span)),
             PatternKind::Literal(literal) => {
                 let literal = self.value(literal);
                 let same = self.emit(InstrKind::IsLiteral { value, literal }, span);
@@ -197,11 +254,11 @@ impl Builder<'_> {
                     .expect("there are two or more patterns");
                 for pattern in before {
                     let other = self.block();
-                    self.pattern(pattern, checked, other);
+                    self.pattern(pattern, checked, other, names);
                     self.end(End::Jump(found));
                     self.f.current = other;
                 }
-                self.pattern(last, checked, next);
+                self.pattern(last, checked, next, names);
                 self.end(End::Jump(found));
                 self.f.current = found;
             }
@@ -233,7 +290,10 @@ impl Builder<'_> {
                     let hint = known.as_ref().zip(variant);
                     let hint = hint.map(|(known, id)| known.data[id].params[index].ty);
                     let part = self.emit(InstrKind::Data { value, index }, pattern.span);
-                    self.pattern(pattern, &(part, hint.unwrap_or_default()), next);
+                    if let Some(ty) = self.data_type(value, name, index) {
+                        self.f.vars[part].ty = ty;
+                    }
+                    self.pattern(pattern, &(part, hint.unwrap_or_default()), next, names);
                 }
             }
             PatternKind::Struct { path, fields } => {
@@ -254,8 +314,14 @@ impl Builder<'_> {
                         written: Written::default(),
                         block: None,
                     };
+                    self.cx.getters.push(field.name_span);
                     let part = self.emit(read, field.name_span);
-                    self.pattern(&field.pattern, &(part, hint.unwrap_or_default()), next);
+                    self.pattern(
+                        &field.pattern,
+                        &(part, hint.unwrap_or_default()),
+                        next,
+                        names,
+                    );
                 }
             }
             PatternKind::Const(path) => self.lone_name(path),
@@ -267,7 +333,7 @@ impl Builder<'_> {
                 }
                 if let Some(name) = name {
                     let end = span.start + name.len();
-                    self.branch_name(name, value, Span { end, ..span });
+                    names.push((name, value, Span { end, ..span }));
                 }
             }
         }
@@ -285,8 +351,13 @@ impl Builder<'_> {
     }
 
     /// A new variable of the branch. It gets a struct as a copy.
-    fn branch_name(&mut self, name: &str, value: VarId, span: Span) {
+    fn branch_name(&mut self, name: &str, mut value: VarId, span: Span) {
         self.check_name(name, span, "the variable");
+        if self.f.not_nil.contains(&span.start) {
+            let ty = self.cx.without_nil(self.f.vars[value].ty);
+            value = self.emit(InstrKind::Move(value), span);
+            self.f.vars[value].ty = ty;
+        }
         self.declare(name, Ty::Dynamic, InstrKind::Copy(value), span);
     }
 
@@ -406,4 +477,331 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+// What the branches take
+
+impl Builder<'_> {
+    /// Checks types in the patterns of the branch and tells if it takes nothing. `None` if there is
+    /// nothing to say about it.
+    fn shapes(&mut self, table: &mut Table, branch: &Branch) -> Option<Vec<Shape>> {
+        let mut shapes = Vec::new();
+        let mut names = Vec::new();
+        for (pattern, ty) in branch.patterns.iter().zip(&table.columns) {
+            shapes.push(self.shape(pattern, *ty, &mut names));
+        }
+        let (Some(first), Some(last)) = (branch.patterns.first(), branch.patterns.last()) else {
+            return None;
+        };
+        let place = Span {
+            end: last.span.end,
+            ..first.span
+        };
+        let shapes: Option<Vec<Shape>> = shapes.into_iter().collect();
+        let Some(shapes) = shapes else {
+            table.broken = true;
+            return None;
+        };
+        if self.cx.is_dynamic(place) {
+            return Some(shapes);
+        }
+        if self.missing(table, &shapes) == Ok(None) {
+            let mut alone = table.with_rows(Vec::new());
+            let message = match self.missing(&mut alone, &shapes) {
+                Ok(None) => "this branch never runs: there are no such values",
+                _ => "this branch never runs: the branches above take all its values",
+            };
+            self.cx.warnings.push(Error {
+                span: place,
+                message: message.into(),
+            });
+        }
+        // A name does not get `nil` if the branches above take it.
+        for name in names {
+            let columns = branch.patterns.iter().zip(&table.columns);
+            let shapes = columns.map(|(pattern, ty)| self.nil_shape(pattern, *ty, name));
+            let shapes: Option<Vec<Shape>> = shapes.collect();
+            if shapes.is_some_and(|shapes| self.missing(table, &shapes) == Ok(None)) {
+                self.f.not_nil.insert(name);
+            }
+        }
+        Some(shapes)
+    }
+
+    /// Values that this row takes and the branches above do not.
+    fn missing(&self, table: &mut Table, row: &[Shape]) -> Result<Option<Vec<String>>, Stop> {
+        let is_near = |known: &&Vec<Shape>| {
+            let mut pairs = known.iter().zip(row);
+            !pairs.any(|(known, asked)| known.is_apart(asked))
+        };
+        let rows = table.rows.iter().filter(is_near);
+        let rows: Vec<Vec<&Shape>> = rows.map(|row| row.iter().collect()).collect();
+        let mut cover = Cover {
+            classes: &self.cx.described,
+            enums: &self.cx.described_enums,
+            types: &self.cx.types.borrow(),
+            steps: &mut table.steps,
+        };
+        cover.missing(&rows, row.iter().collect(), table.columns.clone())
+    }
+
+    /// Whether the branches above take `nil` in this column with any other values.
+    fn no_nil_left(&self, table: &mut Table, column: usize) -> bool {
+        if !matches!(table.columns[column], Ty::Optional(_)) {
+            return false;
+        }
+        let mut row = vec![Shape::Any; table.columns.len()];
+        row[column] = Shape::Nil;
+        self.missing(table, &row) == Ok(None)
+    }
+
+    /// An error if there are values without a branch.
+    fn check_covered(&mut self, table: &Table, branches: &[Branch], place: Span) {
+        let takes_all = |row: &Vec<Shape>| row.iter().all(|shape| *shape == Shape::Any);
+        if table.broken || self.cx.is_dynamic(place) || table.rows.iter().any(takes_all) {
+            return;
+        }
+        let any = vec!["_"; table.columns.len()].join(", ");
+        let mut table = table.with_rows(table.rows.clone());
+        let row = vec![Shape::Any; table.columns.len()];
+        let message = match self.missing(&mut table, &row) {
+            Ok(None) | Err(Stop::UnknownType) => return,
+            Err(Stop::TooLong) => format!("too many cases to check, add `in {any}` at the end"),
+            Ok(Some(values)) => {
+                let values = values.join(", ");
+                let is_partial = branches.iter().any(|branch| branch.condition.is_some());
+                let note = if is_partial {
+                    ". A branch with a condition does not count"
+                } else {
+                    ""
+                };
+                if values == any {
+                    format!("other values have no branch, add `in {any}`{note}")
+                } else {
+                    format!("`{values}` has no branch, add `in {values}` or `in {any}`{note}")
+                }
+            }
+        };
+        self.type_error(place, message);
+    }
+
+    /// The type of the data of the variant, if the type of the value is known.
+    fn data_type(&self, value: VarId, name: &str, index: usize) -> Option<Ty> {
+        let Ty::Enum(id) = self.cx.without_nil(self.f.vars[value].ty) else {
+            return None;
+        };
+        let about = &self.cx.described_enums[id];
+        let variant = about.variant(name).ok()?;
+        about.variants[variant].types.get(index).copied()
+    }
+
+    /// The same as `shape`, but the name from this place takes only `nil`. Has no errors.
+    fn nil_shape(&mut self, pattern: &Pattern, ty: Ty, name: usize) -> Option<Shape> {
+        self.f.only_nil = Some(name);
+        let shape = self.shape(pattern, ty, &mut Vec::new());
+        self.f.only_nil = None;
+        shape
+    }
+
+    /// What the pattern takes from the values of this type. `None` if the pattern has an error or
+    /// the type is not known. `names` gets places of names that can be `nil`.
+    fn shape(&mut self, pattern: &Pattern, ty: Ty, names: &mut Vec<usize>) -> Option<Shape> {
+        let span = pattern.span;
+        let inner = self.cx.without_nil(ty);
+        match &pattern.kind {
+            PatternKind::Any => return Some(Shape::Any),
+            PatternKind::Name(_) => {
+                if self.f.only_nil == Some(span.start) {
+                    return Some(Shape::Nil);
+                }
+                if inner != ty {
+                    names.push(span.start);
+                }
+                return Some(Shape::Any);
+            }
+            PatternKind::Either(patterns) => {
+                let shapes = patterns.iter().map(|part| self.shape(part, ty, names));
+                let shapes: Vec<_> = shapes.collect();
+                return Some(Shape::Either(shapes.into_iter().collect::<Option<_>>()?));
+            }
+            _ if !ty.is_known() => return None,
+            PatternKind::Literal(literal) if literal.kind == ExprKind::Nil => {
+                return Some(if inner == ty {
+                    Shape::Nothing
+                } else {
+                    Shape::Nil
+                });
+            }
+            _ => {}
+        }
+        match (&pattern.kind, inner) {
+            (PatternKind::Literal(literal), _) => {
+                let (got, shape) = literal_shape(literal, inner)?;
+                if let Some(shape) = shape {
+                    return Some(shape);
+                }
+                let got = self.cx.type_name(got);
+                self.wrong_pattern(&format!("`{got}`"), ty, span);
+                None
+            }
+            (
+                PatternKind::Range {
+                    start,
+                    end,
+                    exclusive,
+                },
+                Ty::Int | Ty::Float,
+            ) => {
+                let first = start
+                    .as_ref()
+                    .map_or(Some(i64::MIN), |start| number(start))?;
+                let last = end.as_ref().map_or(Some(i64::MAX), |end| number(end))?;
+                let is_open = *exclusive && end.is_some();
+                if first > last || is_open && first == last {
+                    return Some(Shape::Nothing);
+                }
+                Some(if inner == Ty::Int {
+                    Shape::Int(first, last - i64::from(is_open))
+                } else {
+                    Shape::Key(format!("{first}..{last} {is_open}"))
+                })
+            }
+            (PatternKind::Range { .. }, _) => {
+                self.wrong_pattern("a range of numbers", ty, span);
+                None
+            }
+            (PatternKind::Variant { name, data }, Ty::Enum(id)) => {
+                let about = self.cx.described_enums[id].clone();
+                match about.matched(name, data.len()) {
+                    Ok(variant) => {
+                        let types = &about.variants[variant].types;
+                        let shapes = data.iter().zip(types);
+                        let shapes = shapes.map(|(part, ty)| self.shape(part, *ty, names));
+                        let shapes: Vec<_> = shapes.collect();
+                        let shapes = shapes.into_iter().collect::<Option<_>>()?;
+                        Some(Shape::Variant(variant, shapes))
+                    }
+                    Err(problem) => {
+                        let end = span.start + 1 + name.len();
+                        self.type_error(Span { end, ..span }, problem);
+                        None
+                    }
+                }
+            }
+            (PatternKind::Variant { name, data }, Ty::Symbol) => {
+                if data.is_empty() {
+                    return Some(Shape::Key(name.clone()));
+                }
+                let message = format!("`:{name}` is a plain symbol here, it has no data");
+                self.type_error(span, message);
+                None
+            }
+            (PatternKind::Variant { name, .. }, _) => {
+                self.wrong_pattern(&format!("variant `:{name}`"), ty, span);
+                None
+            }
+            (PatternKind::Struct { path, fields }, _) => {
+                let class = self.quiet_class(path)?;
+                if inner != Ty::Struct(class) {
+                    let name = self.cx.described[class].name.clone();
+                    self.wrong_pattern(&format!("`{name}`"), ty, path.span);
+                    return None;
+                }
+                let mut shapes = Vec::new();
+                for part in fields {
+                    let about = self.cx.classes[class].clone();
+                    let ty = about.readable(&part.name, self.class).ok()?;
+                    let id = about.field(&part.name)?;
+                    shapes.push((id, ty, self.shape(&part.pattern, ty, names)));
+                }
+                let shapes = shapes.into_iter();
+                let shapes = shapes.map(|(id, ty, shape)| Some((id, ty, shape?)));
+                Some(Shape::Struct(shapes.collect::<Option<_>>()?))
+            }
+            (PatternKind::Class { path, .. }, _) => {
+                let class = self.quiet_class(path)?;
+                let object = self.self_type(class, span);
+                if self.cx.accepts(object, inner) {
+                    // Any object fits, but not `nil`.
+                    let all = if inner == ty {
+                        Shape::Any
+                    } else {
+                        Shape::Object(class)
+                    };
+                    return Some(all);
+                }
+                if self.cx.accepts(inner, object) {
+                    return Some(Shape::Object(class));
+                }
+                let name = self.cx.described[class].name.clone();
+                self.wrong_pattern(&format!("`{name}`"), ty, path.span);
+                None
+            }
+            // `lone_name` tells about it.
+            _ => None,
+        }
+    }
+
+    fn wrong_pattern(&mut self, what: &str, ty: Ty, span: Span) {
+        let ty = self.cx.type_name(ty);
+        let message = format!("the branch has {what}, but the value here is `{ty}`");
+        self.type_error(span, message);
+    }
+
+    /// The class from a pattern. `pattern` tells about a wrong name.
+    fn quiet_class(&self, path: &TypePath) -> Option<ClassId> {
+        let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
+        match self.cx.find_path(self.scope, &names) {
+            Ok(Named::Class(id)) if id < self.cx.described.len() => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// The number from a pattern, also with a minus.
+fn number(expr: &Expr) -> Option<i64> {
+    match &expr.kind {
+        ExprKind::Int(value) => i64::try_from(*value).ok(),
+        ExprKind::Unary {
+            op: Op::Minus,
+            value,
+        } => match value.kind {
+            ExprKind::Int(value) => 0i64.checked_sub_unsigned(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The type of the literal, and what it takes from values of type `ty` if it fits them.
+fn literal_shape(literal: &Expr, ty: Ty) -> Option<(Ty, Option<Shape>)> {
+    let (value, minus) = match &literal.kind {
+        ExprKind::Unary { value, .. } => (&**value, "-"),
+        _ => (literal, ""),
+    };
+    Some(match &value.kind {
+        ExprKind::Int(_) => {
+            let number = number(literal)?;
+            let shape = match ty {
+                Ty::Int => Some(Shape::Int(number, number)),
+                Ty::Float => Some(Shape::Key(number.to_string())),
+                _ => None,
+            };
+            (Ty::Int, shape)
+        }
+        ExprKind::Float(number) => {
+            // `1.0` and `1` are the same value.
+            let text = match format!("{minus}{number}").as_str() {
+                "-0" => "0".to_string(),
+                text => text.to_string(),
+            };
+            (Ty::Float, (ty == Ty::Float).then_some(Shape::Key(text)))
+        }
+        ExprKind::Bool(value) => (Ty::Bool, (ty == Ty::Bool).then_some(Shape::Bool(*value))),
+        ExprKind::Str(parts) => {
+            let text = format!("{parts:?}");
+            (Ty::Text, (ty == Ty::Text).then_some(Shape::Key(text)))
+        }
+        _ => return None,
+    })
 }

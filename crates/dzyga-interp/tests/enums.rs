@@ -242,9 +242,9 @@ fn structs_are_copied_and_arrays_are_shared() {
     check(
         "struct Point\n  x : Int\nend\nenum Shape\n  dot(at : Point)\n  many(all : Array(Int))\nend
 p = Point.new(x: 1)\nshape = Shape.dot(p)
-case shape\n  in :dot(q) then q.x = 5\nend\np.x = 7\nputs shape
+case shape\n  in :dot(q) then q.x = 5\n  in :many(_) then puts 0\nend\np.x = 7\nputs shape
 items = [1]\nmany = Shape.many(items)
-case many\n  in :many(all) then all << 2\nend\nputs items",
+case many\n  in :many(all) then all << 2\n  in :dot(_) then puts 0\nend\nputs items",
         "dot(at: Point(x: 1))\n[1, 2]\n",
     );
 }

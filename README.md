@@ -117,6 +117,26 @@ repeat(3, 1) { |x| "#{x}" }    # error
                    ^^^^^^
 ```
 
+The branches of `case` and `def` must take all the values, and a forgotten one is shown. A branch with a condition after `if` does not count, because the condition can be false. It must also change nothing: no output, no writes to fields. A branch that never runs gives a warning.
+
+```ruby
+enum Payment
+  pending
+  paid(sum : Int)
+  failed(reason : String)
+end
+def text(payment : Payment) : String
+  in :pending   then "waiting"
+  in :paid(sum) then "paid #{sum}"
+end
+```
+
+```
+a.dzg:6:1: `:failed(_)` has no branch, add `in :failed(_)` or `in _`
+def text(payment : Payment) : String
+^^^
+```
+
 The lists of errors in `raises` are not checked yet: a mistake there is still a `panic` while the program runs.
 
 A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types:

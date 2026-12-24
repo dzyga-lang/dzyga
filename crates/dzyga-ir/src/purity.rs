@@ -1,0 +1,618 @@
+//! Code that must change nothing: a condition after `if` in an `in` branch and everything it calls.
+//! It does not matter whether the program gets to a change.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use dzyga_syntax::ast::ClassKind;
+use dzyga_syntax::{Error, Span};
+
+use crate::changes::inner;
+use crate::names::SELF;
+use crate::types::own_operator;
+use crate::{
+    BinaryOp, Block, BlockSource, ClassId, FuncId, Function, Instr, InstrKind, OuterVar, Program,
+    RegionId, RegionKind, SpreadCall, Ty, VarId, inherits,
+};
+
+/// A function, and whether its `self` is a new object nobody has seen yet.
+type Node = (FuncId, bool);
+
+/// A function that does something and what it does: "prints".
+type Blame = (FuncId, String);
+
+/// What one instruction does.
+#[derive(Default)]
+struct Step {
+    does: Option<String>,
+    raises: bool,
+    calls: Vec<Node>,
+}
+
+/// The functions that the code calls.
+#[derive(Default)]
+struct Calls {
+    does: HashMap<Node, Blame>,
+    raises: HashMap<Node, Blame>,
+    /// Who calls each function and whether an error is caught there.
+    callers: HashMap<Node, Vec<(Node, bool)>>,
+}
+
+struct Purity<'a> {
+    program: &'a Program,
+    /// The instructions that write each variable of each function.
+    made: Vec<HashMap<VarId, Vec<&'a Instr>>>,
+    /// Where each language block and lambda is created.
+    created: HashMap<FuncId, Vec<Span>>,
+    /// Variables that language blocks inside a function change.
+    outer_writes: HashSet<(FuncId, VarId)>,
+}
+
+/// Which of its own methods an object can be asked for without a call in the code.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    Text,
+    Equal,
+    Hash,
+}
+
+/// Errors in the conditions and in the getters that patterns read, in the functions from `first`.
+pub fn check(
+    program: &Program,
+    first: FuncId,
+    conditions: &[Span],
+    getters: &[Span],
+) -> Vec<Error> {
+    if conditions.is_empty() && getters.is_empty() {
+        return Vec::new();
+    }
+    let purity = Purity::new(program);
+    let mut found = Vec::new();
+    for id in first..program.functions.len() {
+        for (block, instr) in instrs(&program.functions[id]) {
+            let around = |span: &&Span| contains(**span, instr.span);
+            if let Some(condition) = conditions.iter().find(around) {
+                found.push((id, block, instr, Some(*condition)));
+            } else if getters.contains(&instr.span) {
+                found.push((id, block, instr, None));
+            }
+        }
+    }
+    let mut steps = Vec::new();
+    for (id, block, instr, condition) in found {
+        // What a language block does is known from the call it is given to.
+        let mut step = match condition {
+            Some(condition) if purity.is_inside(id, condition) => Step::default(),
+            _ => purity.step((id, false), instr),
+        };
+        if let Some(condition) = condition {
+            step.does = step
+                .does
+                .or_else(|| purity.write_outside(id, instr, condition));
+        }
+        let caught = purity.is_caught(id, block.region, condition);
+        steps.push((id, instr.span, step, caught, condition.is_some()));
+    }
+    let calls = purity.follow(steps.iter().flat_map(|(_, _, step, ..)| step.calls.clone()));
+
+    let mut errors = Vec::new();
+    for (id, span, step, caught, is_condition) in steps {
+        let what = if is_condition {
+            "the condition of a branch must change nothing"
+        } else {
+            "a branch reads this field through its getter, and it must change nothing"
+        };
+        let direct = step
+            .does
+            .or((step.raises && !caught).then(|| RAISES.into()));
+        let mut called = step.calls.iter();
+        let reason = direct.map(|does| format!("it {does}")).or_else(|| {
+            called.find_map(|node| {
+                let raises = calls.raises.get(node).filter(|_| !caught);
+                let (guilty, does) = calls.does.get(node).or(raises)?;
+                let (first, last) = (purity.around(node.0), purity.around(*guilty));
+                let name = |id: FuncId| program.functions[id].name.replace('@', "");
+                let (own, first, last) = (last == purity.around(id), name(first), name(last));
+                Some(if own {
+                    format!("it {does}")
+                } else if first == last {
+                    format!("`{last}` {does}")
+                } else {
+                    format!("`{first}` calls `{last}`, and it {does}")
+                })
+            })
+        });
+        if let Some(reason) = reason {
+            let message = format!("{what}, but {reason}");
+            errors.push(Error { span, message });
+        }
+    }
+    errors
+}
+
+const RAISES: &str = "raises an error";
+
+fn contains(outer: Span, inner: Span) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+fn instrs(function: &Function) -> impl Iterator<Item = (&Block, &Instr)> {
+    let blocks = function.blocks.iter();
+    blocks.flat_map(|block| block.instrs.iter().map(move |instr| (block, instr)))
+}
+
+impl<'a> Purity<'a> {
+    fn new(program: &'a Program) -> Self {
+        let mut made = Vec::new();
+        let mut outer_writes = HashSet::new();
+        let mut created: HashMap<FuncId, Vec<Span>> = HashMap::new();
+        for (id, function) in program.functions.iter().enumerate() {
+            let mut own: HashMap<VarId, Vec<&Instr>> = HashMap::new();
+            for (_, instr) in instrs(function) {
+                own.entry(instr.target).or_default().push(instr);
+                if let InstrKind::SetOuter(var, _) = &instr.kind {
+                    outer_writes.insert(owner(program, id, *var));
+                }
+                let func = match (&instr.kind, instr.kind.block()) {
+                    (InstrKind::Lambda { func, .. }, _) => func,
+                    (_, Some(BlockSource::Code(func))) => func,
+                    _ => continue,
+                };
+                created.entry(*func).or_default().push(instr.span);
+            }
+            made.push(own);
+        }
+        Self {
+            program,
+            made,
+            created,
+            outer_writes,
+        }
+    }
+
+    /// The function in whose text this code is.
+    fn around(&self, mut id: FuncId) -> FuncId {
+        while let Some(outer) = self.program.functions[id].outer {
+            id = outer;
+        }
+        id
+    }
+
+    /// Whether this is the code of a language block or a lambda that starts inside the condition.
+    fn is_inside(&self, id: FuncId, condition: Span) -> bool {
+        let mut created = self.created.get(&id).into_iter().flatten();
+        created.any(|span| contains(condition, *span))
+    }
+
+    /// Everything these functions call, together with those who do something.
+    fn follow(&self, first: impl Iterator<Item = Node>) -> Calls {
+        let mut calls = Calls::default();
+        let mut queue: VecDeque<Node> = first.collect();
+        let mut seen = HashSet::new();
+        let (mut doing, mut raising) = (VecDeque::new(), VecDeque::new());
+        while let Some(node) = queue.pop_front() {
+            if !seen.insert(node) {
+                continue;
+            }
+            for (block, instr) in instrs(&self.program.functions[node.0]) {
+                let step = self.step(node, instr);
+                let caught = self.is_caught(node.0, block.region, None);
+                if let Some(does) = step.does {
+                    doing.push_back((node, (node.0, does)));
+                }
+                if step.raises && !caught {
+                    raising.push_back((node, (node.0, RAISES.to_string())));
+                }
+                for next in step.calls {
+                    calls.callers.entry(next).or_default().push((node, caught));
+                    queue.push_back(next);
+                }
+            }
+        }
+        while let Some((node, blame)) = doing.pop_front() {
+            if calls.does.contains_key(&node) {
+                continue;
+            }
+            for (caller, _) in calls.callers.get(&node).into_iter().flatten() {
+                doing.push_back((*caller, blame.clone()));
+            }
+            calls.does.insert(node, blame);
+        }
+        while let Some((node, blame)) = raising.pop_front() {
+            if calls.raises.contains_key(&node) {
+                continue;
+            }
+            for (caller, caught) in calls.callers.get(&node).into_iter().flatten() {
+                if !caught {
+                    raising.push_back((*caller, blame.clone()));
+                }
+            }
+            calls.raises.insert(node, blame);
+        }
+        calls
+    }
+
+    /// Whether an error from this region does not leave the function, or the condition.
+    fn is_caught(&self, id: FuncId, mut region: Option<RegionId>, condition: Option<Span>) -> bool {
+        let regions = &self.program.functions[id].regions;
+        while let Some(id) = region {
+            let catches = matches!(
+                regions[id].kind,
+                RegionKind::Rescue { .. } | RegionKind::Bang
+            );
+            if catches && condition.is_none_or(|span| contains(span, regions[id].span)) {
+                return true;
+            }
+            region = regions[id].outer;
+        }
+        false
+    }
+
+    /// The condition writes a variable that is declared outside of it.
+    fn write_outside(&self, id: FuncId, instr: &Instr, condition: Span) -> Option<String> {
+        let (func, var) = match &instr.kind {
+            InstrKind::SetOuter(var, _) => owner(self.program, id, *var),
+            InstrKind::Store { cell, .. } => self.cell(id, *cell),
+            _ => (id, instr.target),
+        };
+        let function = &self.program.functions[func];
+        let name = function.vars[var].name.as_ref()?;
+        let writes = self.made[func].get(&var).into_iter().flatten();
+        let is_param = var < function.cells + function.params;
+        let is_outside = is_param && !self.is_inside(func, condition)
+            || writes.clone().any(|write| !contains(condition, write.span));
+        is_outside.then(|| format!("changes variable `{name}`"))
+    }
+
+    /// The variable of this function or of a function around whose cell this is.
+    fn cell(&self, id: FuncId, cell: VarId) -> (FuncId, VarId) {
+        match self.maker(id, cell).map(inner) {
+            Some(InstrKind::Outer(var)) => owner(self.program, id, *var),
+            _ => (id, cell),
+        }
+    }
+
+    /// The instruction that gives a value without a name.
+    fn maker(&self, id: FuncId, var: VarId) -> Option<&'a InstrKind> {
+        if self.program.functions[id].vars[var].name.is_some() {
+            return None;
+        }
+        self.only_write(id, var)
+    }
+
+    fn only_write(&self, id: FuncId, var: VarId) -> Option<&'a InstrKind> {
+        match self.made[id].get(&var).map(Vec::as_slice) {
+            Some([instr]) => Some(&instr.kind),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a new object that nobody has seen yet.
+    fn is_fresh(&self, (id, fresh): Node, var: VarId) -> bool {
+        if self.program.functions[id].vars[var].name.as_deref() == Some(SELF) {
+            return fresh && self.program.functions[id].cells == 0;
+        }
+        match self.maker(id, var).map(inner) {
+            Some(InstrKind::New(_)) => true,
+            Some(InstrKind::Copy(from) | InstrKind::Move(from)) => {
+                self.is_fresh((id, fresh), *from)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this collection is created here by `[ ]`, `{ }` or `Set[ ]`, and nothing else can
+    /// be in its variable.
+    fn is_own(&self, id: FuncId, var: VarId) -> bool {
+        let function = &self.program.functions[id];
+        if var < function.cells + function.params || self.outer_writes.contains(&(id, var)) {
+            return false;
+        }
+        match self.only_write(id, var).map(inner) {
+            Some(
+                InstrKind::Array(_)
+                | InstrKind::NewHash(_)
+                | InstrKind::NewSet(_)
+                | InstrKind::Join(_)
+                | InstrKind::SetFrom(_),
+            ) => true,
+            Some(InstrKind::Copy(from) | InstrKind::Move(from)) => self.is_own(id, *from),
+            Some(InstrKind::Outer(var)) => {
+                let (id, var) = owner(self.program, id, *var);
+                self.is_own(id, var)
+            }
+            _ => false,
+        }
+    }
+
+    fn step(&self, node: Node, instr: &Instr) -> Step {
+        let id = node.0;
+        let function = &self.program.functions[id];
+        let ty = |var: &VarId| function.vars[*var].ty;
+        let mut step = Step::default();
+        let kind = inner(&instr.kind);
+        match kind {
+            InstrKind::Puts(_) | InstrKind::Dbg { .. } => step.does = Some("prints".into()),
+            InstrKind::Gets => step.does = Some("reads input".into()),
+            InstrKind::Exit(_) => step.does = Some("ends the program".into()),
+            InstrKind::Raised(_) => step.raises = true,
+            InstrKind::CallBlock { .. } => step.does = Some(calls_unknown("a block")),
+            InstrKind::SetField {
+                object,
+                class,
+                field,
+                ..
+            } => {
+                if !self.is_fresh(node, *object) {
+                    let name = &self.program.classes[*class].fields[*field].name;
+                    step.does = Some(format!("changes field `{name}`"));
+                }
+            }
+            InstrKind::SetName { name, .. } => {
+                step.does = Some(format!("changes field `{name}`"));
+            }
+            InstrKind::Store { cell, .. } => {
+                let (func, var) = self.cell(id, *cell);
+                let owner = &self.program.functions[func];
+                if var < owner.cells {
+                    let name = owner.vars[var].name.as_deref().unwrap_or("?");
+                    step.does = Some(format!("changes variable `{name}`"));
+                }
+            }
+            InstrKind::Const(id) => {
+                let func = self.program.constants[*id].func;
+                step.calls.extend(func.map(|func| (func, false)));
+            }
+            InstrKind::Text(value) | InstrKind::Shown(value) => {
+                self.ask(&mut step, ty(value), Asked::Text);
+            }
+            InstrKind::Plain(value) => {
+                for id in self.classes(ty(value)) {
+                    for field in &self.program.classes[id].fields {
+                        self.ask(&mut step, field.ty, Asked::Text);
+                    }
+                }
+            }
+            InstrKind::Hash(value) => self.ask(&mut step, ty(value), Asked::Hash),
+            InstrKind::PlainHash(value) => {
+                for id in self.classes(ty(value)) {
+                    for field in &self.program.classes[id].fields {
+                        self.ask(&mut step, field.ty, Asked::Hash);
+                    }
+                }
+            }
+            InstrKind::NewHash(pairs) => {
+                for (key, _) in pairs {
+                    self.ask_key(&mut step, ty(key));
+                }
+            }
+            InstrKind::NewSet(items) => {
+                for item in items {
+                    self.ask_key(&mut step, ty(item));
+                }
+            }
+            InstrKind::SetFrom(items) => self.ask_key(&mut step, self.item(ty(items))),
+            InstrKind::Binary {
+                op, left, right, ..
+            } => self.binary(&mut step, node, *op, *left, *right),
+            InstrKind::Index { target, args, .. } => {
+                self.method(&mut step, ty(target), "[]");
+                self.look_up(&mut step, ty(target), args.first().map(ty));
+            }
+            InstrKind::SetIndex { target, args, .. } => {
+                let target_ty = ty(target);
+                self.method(&mut step, target_ty, "[]=");
+                self.look_up(&mut step, target_ty, args.first().map(ty));
+                self.change(&mut step, id, *target);
+            }
+            InstrKind::Call { func, args, .. } => {
+                if !Program::is_builtin(*func) {
+                    let fresh = args
+                        .first()
+                        .is_some_and(|first| self.is_fresh(node, *first));
+                    step.calls.push((*func, fresh));
+                }
+            }
+            InstrKind::Method {
+                receiver,
+                name,
+                args,
+                ..
+            } => self.dotted(&mut step, id, *receiver, name, args.first().map(ty)),
+            InstrKind::Member { object, name, .. } => {
+                self.dotted(&mut step, id, *object, name, None);
+            }
+            InstrKind::Spread(spread) => match &spread.call {
+                SpreadCall::Function { func, params, .. } => {
+                    step.calls.push((*func, false));
+                    let defaults = params.iter().filter_map(|param| param.default);
+                    step.calls.extend(defaults.map(|func| (func, false)));
+                }
+                SpreadCall::Method { receiver, name, .. } => {
+                    let arg = spread.args.first().map(ty);
+                    self.dotted(&mut step, id, *receiver, name, arg);
+                }
+                SpreadCall::Block { .. } => step.does = Some(calls_unknown("a block")),
+                SpreadCall::Array => {}
+            },
+            _ => {}
+        }
+        match kind.block() {
+            Some(BlockSource::Code(func)) => step.calls.push((*func, false)),
+            Some(BlockSource::Value { value, .. }) => match self.maker(id, *value).map(inner) {
+                Some(InstrKind::Lambda { func, .. }) => step.calls.push((*func, false)),
+                _ => step.does = Some(calls_unknown("a lambda")),
+            },
+            Some(BlockSource::Own { .. }) => step.does = Some(calls_unknown("a block")),
+            None => {}
+        }
+        step
+    }
+
+    fn binary(&self, step: &mut Step, node: Node, op: BinaryOp, left: VarId, right: VarId) {
+        let vars = &self.program.functions[node.0].vars;
+        let (first, second) = (vars[left].ty, vars[right].ty);
+        if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+            self.ask(step, first, Asked::Equal);
+            self.ask(step, second, Asked::Equal);
+            return;
+        }
+        for id in self.classes(first) {
+            let own = own_operator(&self.program.classes[id], op);
+            step.calls.extend(own.map(|method| (method.func, false)));
+        }
+        if op == BinaryOp::Push {
+            self.look_up(step, first, Some(second));
+            self.change(step, node.0, left);
+        }
+    }
+
+    /// `x.name(...)`, `arg` is the type of the first argument.
+    fn dotted(&self, step: &mut Step, id: FuncId, value: VarId, name: &str, arg: Option<Ty>) {
+        let ty = self.program.functions[id].vars[value].ty;
+        let ty = self.program.types.without_nil(ty);
+        if name == "call" && matches!(ty, Ty::Function(_) | Ty::Dynamic) {
+            step.does = Some(calls_unknown("a lambda"));
+        }
+        self.method(step, ty, name);
+        match name {
+            "delete" | "sort_in_place" => {
+                self.look_up(step, ty, arg);
+                self.change(step, id, value);
+            }
+            "include?" | "key?" => self.look_up(step, ty, arg),
+            "to_s" | "join" => self.ask(step, ty, Asked::Text),
+            "hash" => self.ask(step, ty, Asked::Hash),
+            // A copy of a struct gets its fields through setters.
+            "with" => {
+                for id in self.classes(ty) {
+                    let methods = self.program.classes[id].methods.iter();
+                    let is_setter = |name: &str| {
+                        let field = name.strip_suffix('=');
+                        field.is_some_and(|name| self.program.classes[id].field(name).is_some())
+                    };
+                    let setters = methods.filter(|method| is_setter(&method.name));
+                    step.calls.extend(setters.map(|method| (method.func, true)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A change of this value, if it is a collection.
+    fn change(&self, step: &mut Step, id: FuncId, value: VarId) {
+        let ty = self.program.functions[id].vars[value].ty;
+        let what = match self.program.types.without_nil(ty) {
+            Ty::Array(_) => "an array",
+            Ty::Hash(_) => "a `Hash`",
+            Ty::Set(_) => "a `Set`",
+            Ty::Dynamic => "a collection",
+            _ => return,
+        };
+        if !self.is_own(id, value) {
+            step.does = Some(format!("changes {what} that it did not create"));
+        }
+    }
+
+    /// Everything `x.name` can call: a method of the class or of any subclass, default values of its
+    /// parameters, a `lazy` field.
+    fn method(&self, step: &mut Step, ty: Ty, name: &str) {
+        for id in self.classes(ty) {
+            let class = &self.program.classes[id];
+            if let Some(method) = class.method(name) {
+                let defaults = method.params.iter().filter_map(|param| param.default);
+                let funcs = defaults.chain([method.func]);
+                step.calls.extend(funcs.map(|func| (func, false)));
+            } else if let Some(field) = class.field(name) {
+                let lazy = class.fields[field].lazy;
+                step.calls.extend(lazy.map(|func| (func, false)));
+            }
+        }
+    }
+
+    /// The classes a value of this type can have. If the type is not known, it can be any class.
+    fn classes(&self, ty: Ty) -> Vec<ClassId> {
+        let classes = &self.program.classes;
+        let all = 0..classes.len();
+        match self.program.types.without_nil(ty) {
+            Ty::Struct(id) => vec![id],
+            Ty::Class(id) | Ty::Error(Some(id)) => {
+                all.filter(|class| inherits(classes, *class, id)).collect()
+            }
+            Ty::Error(None) => {
+                let is_error = |class: &ClassId| classes[*class].kind == ClassKind::Error;
+                all.filter(is_error).collect()
+            }
+            Ty::Dynamic => all.collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Looks for a value of type `arg` in a collection.
+    fn look_up(&self, step: &mut Step, collection: Ty, arg: Option<Ty>) {
+        let Some(arg) = arg else { return };
+        match self.program.types.without_nil(collection) {
+            Ty::Hash(_) | Ty::Set(_) | Ty::Dynamic => self.ask_key(step, arg),
+            Ty::Array(_) => self.ask(step, arg, Asked::Equal),
+            _ => {}
+        }
+    }
+
+    fn ask_key(&self, step: &mut Step, ty: Ty) {
+        self.ask(step, ty, Asked::Hash);
+        self.ask(step, ty, Asked::Equal);
+    }
+
+    fn item(&self, ty: Ty) -> Ty {
+        match ty {
+            Ty::Array(id) | Ty::Set(id) => self.program.types.item(id),
+            _ => Ty::Dynamic,
+        }
+    }
+
+    /// The own methods that are called when a value of this type is shown, compared or hashed.
+    fn ask(&self, step: &mut Step, ty: Ty, asked: Asked) {
+        let name = match asked {
+            Asked::Text => "to_s",
+            Asked::Equal => "==",
+            Asked::Hash => "hash",
+        };
+        let mut seen = HashSet::new();
+        let mut queue = vec![ty];
+        while let Some(ty) = queue.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            match ty {
+                Ty::Enum(id) => {
+                    let variants = self.program.enums[id].variants.iter();
+                    queue.extend(variants.flat_map(|variant| &variant.types));
+                }
+                Ty::Struct(_) | Ty::Class(_) | Ty::Error(_) | Ty::Dynamic => {
+                    for id in self.classes(ty) {
+                        let class = &self.program.classes[id];
+                        if let Some(method) = class.method(name) {
+                            step.calls.push((method.func, false));
+                        } else if asked == Asked::Text || class.is_struct() {
+                            queue.extend(class.fields.iter().map(|field| field.ty));
+                        }
+                    }
+                }
+                ty => queue.extend(self.program.types.inside(ty)),
+            }
+        }
+    }
+}
+
+fn calls_unknown(what: &str) -> String {
+    format!("calls {what}, and what is inside is not known")
+}
+
+/// The function whose variable a language block sees, and this variable.
+fn owner(program: &Program, mut id: FuncId, var: OuterVar) -> (FuncId, VarId) {
+    for _ in 0..var.level {
+        id = program.functions[id]
+            .outer
+            .expect("the block is inside this code");
+    }
+    (id, var.var)
+}
