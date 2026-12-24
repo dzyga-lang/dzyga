@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use dzyga_ir::changes;
 use dzyga_ir::{
     Class, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, SpreadCall, Ty,
     Unsupported, Use, VarId,
@@ -9,7 +10,7 @@ use dzyga_ir::{
 use dzyga_syntax::{Error, Span};
 
 use crate::arrays;
-use crate::structs::{self, Change, Origin, Origins, Size, What};
+use crate::structs::{self, Size};
 
 /// A struct bigger than this does not fit on the stack.
 const MAX_STRUCT: u64 = 16 << 20;
@@ -35,7 +36,7 @@ pub fn check(
         let function = &program.functions[id];
         check_function(program, function, &mut errors);
         check_structs(program, function, &mut sizes, &mut errors);
-        check_changes(program, id, &changing, &mut errors);
+        errors.extend(changes::check(program, id, &changing));
         arrays::check(program, id, &changing, &mut errors, &mut rest);
         let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
         let calls = instrs.flat_map(|instr| structs::calls(program, function, &instr.kind));
@@ -95,7 +96,13 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
 
 /// Whether a field can have this type.
 pub fn is_compiled(ty: Ty) -> bool {
-    !matches!(ty, Ty::Dynamic | Ty::Text | Ty::Symbol | Ty::Range)
+    !is_unknown(ty) && !matches!(ty, Ty::Text | Ty::Symbol | Ty::Range)
+}
+
+/// Values of these types cannot appear in a compiled program. Who creates them tells about it.
+fn is_unknown(ty: Ty) -> bool {
+    let is_object = matches!(ty, Ty::Class(_) | Ty::Enum(_) | Ty::Error(_));
+    ty == Ty::Dynamic || is_object
 }
 
 pub fn unsupported(span: Span, what: &str) -> Error {
@@ -177,47 +184,6 @@ fn check_structs(
     }
 }
 
-/// Changes of a struct that would be lost, or that a constant does not allow.
-fn check_changes(
-    program: &Program,
-    id: FuncId,
-    changing: &HashSet<FuncId>,
-    errors: &mut Vec<Error>,
-) {
-    let function = &program.functions[id];
-    let origins = Origins::new(program, function);
-    let operator = structs::copying_operator(program, id, function);
-    for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
-        let change = structs::change(program, function, &instr.kind, changing);
-        let Some(Change { object, what }) = change else {
-            continue;
-        };
-        let constant =
-            |id: ConstId| format!("the struct is in constant `{}`", program.constants[id].name);
-        let reason = match (origins.of(object), operator) {
-            (Origin::Itself, Some(operator)) => format!("`{operator}` works with a copy"),
-            (Origin::Itself | Origin::Variable, _) => continue,
-            (Origin::Constant(id), _) => constant(id),
-            (Origin::Setter(path), _) => format!("`{path}` has its own setter"),
-            (Origin::Copy, _) => "it is a copy, the change would be lost".into(),
-        };
-        let message = match what {
-            What::Field(class, field) => {
-                let class = &program.classes[class];
-                let (name, class) = (&class.fields[field].name, class.title());
-                format!("field `{name}` of {class} cannot be changed: {reason}")
-            }
-            What::Method(name) => {
-                format!("`{name}` changes the struct, it cannot be called here: {reason}")
-            }
-        };
-        errors.push(Error {
-            span: instr.span,
-            message,
-        });
-    }
-}
-
 fn first_unknown(function: &Function) -> Option<Error> {
     let strange = |end: &End| !matches!(end, End::Jump(_) | End::Branch { .. } | End::Return(_));
     function.blocks.iter().find_map(|block| {
@@ -246,7 +212,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         Program::ARGS => "`ARGS`".to_string(),
         id => format!("constant `{}`", program.constants[id].name),
     };
-    let quiet = |id: &VarId, what: &str| (ty(id) != Ty::Dynamic).then(|| what.to_string());
+    let quiet = |id: &VarId, what: &str| (!is_unknown(ty(id))).then(|| what.to_string());
     match kind {
         InstrKind::Nil
         | InstrKind::Bool(_)
@@ -274,7 +240,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             (ty(value) == Ty::Text).then(|| "an operation with a string".into())
         }
         InstrKind::Binary { left, right, .. } => match (ty(left), ty(right)) {
-            (Ty::Dynamic, _) | (_, Ty::Dynamic) => None,
+            (left, right) if is_unknown(left) || is_unknown(right) => None,
             (Ty::Nil, _) | (_, Ty::Nil) => Some("`nil`".into()),
             (Ty::Text, _) | (_, Ty::Text) => Some("an operation with a string".into()),
             (Ty::Array(_), Ty::Array(_)) => Some("comparing arrays".into()),
@@ -375,7 +341,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::SetField { class, .. } if program.classes[*class].is_struct() => None,
         InstrKind::SetName { object, name, .. } if matches!(ty(object), Ty::Struct(_)) => {
             let (id, class) = structs::class(program, ty(object))?;
-            match class.find_write(id, name, function.class) {
+            match Class::find_write(&program.classes, id, name, function.class) {
                 Ok(Use::Method(_)) => Some(own_setter(class, &format!("{name}="))),
                 _ => None,
             }

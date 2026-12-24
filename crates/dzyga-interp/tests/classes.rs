@@ -455,8 +455,8 @@ fn types_of_a_method() {
     for (code, expected) in [
         ("calc.half(3)", "1.5"),
         ("calc.half(x: -3)", "-1.5"),
-        ("calc.first([1, 2])", "1"),
-        ("calc.run { |_| 1 }", "1"),
+        ("calc.first([1, 2])", "1.0"),
+        ("calc.run { |_| 1 }", "1.0"),
         ("calc.own_first", "1.0"),
         ("calc.own_half", "1.5"),
         ("calc.whole", "3.0"),

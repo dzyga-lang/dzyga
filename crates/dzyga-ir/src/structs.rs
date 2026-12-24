@@ -1,10 +1,13 @@
-//! What a name after a dot means for a struct and how arguments match parameters. The interpreter
-//! looks the same up at run time, and compiled programs need it before the run.
+//! What a name after a dot means for an object, a struct or an error and how arguments match
+//! parameters. The interpreter looks the same up at run time, here it is known before the run.
 
-use std::rc::Rc;
+use dzyga_syntax::ast::ClassKind;
 
+use crate::ir::inherits;
+use crate::names::similar;
 use crate::{
-    Access, Class, ClassId, FieldId, Literal, MethodParam, Written, missing_argument, rest_by_name,
+    Access, Class, ClassId, Field, FieldId, Literal, Method, MethodParam, Written,
+    missing_argument, rest_by_name,
 };
 
 /// What `x.name(...)` does.
@@ -40,85 +43,110 @@ impl Misfit {
 }
 
 impl Class {
-    /// `x.name` or `x.name(...)` for a struct with the number `id`. `from` is the class whose text
-    /// contains the code.
-    pub fn find(&self, id: ClassId, name: &str, from: Option<ClassId>) -> Result<Use, String> {
-        let found = self.methods.iter().position(|method| &*method.name == name);
-        if let Some(found) = found {
-            self.see_method(id, found, from)?;
-            return Ok(Use::Method(found));
-        }
-        if let Some(field) = self.field(name) {
-            self.see_field(id, field, from)?;
-            return Ok(Use::Field(field));
-        }
-        match name {
-            "to_s" | "hash" => return Ok(Use::Common),
-            "with" => return Ok(Use::With),
-            _ => {}
-        }
-        let class = &self.name;
-        let mut of_class = self.class_methods.iter();
-        let of_class =
-            of_class.any(|method| &*method.name == name && (!method.private || from == Some(id)));
-        let hint = if of_class {
-            format!(", it is a method of the class itself: `{class}.{name}`")
-        } else {
-            String::new()
-        };
-        Err(format!("`{class}` has no method `{name}`{hint}"))
-    }
-
-    /// `x.name = value`: the setter or the field.
-    pub fn find_write(
-        &self,
+    /// `x.name` or `x.name(...)` where the type of `x` is the class with the number `id`. `from` is
+    /// the class whose text contains the code.
+    pub fn find(
+        classes: &[Self],
         id: ClassId,
         name: &str,
         from: Option<ClassId>,
     ) -> Result<Use, String> {
-        let is_setter = |name_of: &Rc<str>| name_of.strip_suffix('=') == Some(name);
-        let setter = self
-            .methods
-            .iter()
-            .position(|method| is_setter(&method.name));
+        let own = &classes[id];
+        let found = own.methods.iter().position(|method| &*method.name == name);
+        if let Some(found) = found {
+            see_method(classes, &own.methods[found], from)?;
+            return Ok(Use::Method(found));
+        }
+        if let Some(field) = own.field(name) {
+            see_field(classes, &own.fields[field], from)?;
+            return Ok(Use::Field(field));
+        }
+        match name {
+            "to_s" | "hash" => return Ok(Use::Common),
+            "with" if own.is_struct() => return Ok(Use::With),
+            _ => {}
+        }
+        let (class, hint) = (&own.name, own.other_name(classes, id, name, from));
+        Err(format!("`{class}` has no method `{name}`{hint}"))
+    }
+
+    /// What the program may have meant by a method that does not exist.
+    fn other_name(
+        &self,
+        classes: &[Self],
+        id: ClassId,
+        name: &str,
+        from: Option<ClassId>,
+    ) -> String {
+        let mut of_class = self.class_methods.iter();
+        let sees = |private: bool, owner: ClassId| !private || from == Some(owner);
+        if of_class.any(|method| &*method.name == name && sees(method.private, method.owner)) {
+            let class = &self.name;
+            return format!(", it is a method of the class itself: `{class}.{name}`");
+        }
+        let mut heirs = classes.iter().enumerate().filter(|(heir, class)| {
+            let field = class.field(name).map(|field| &class.fields[field]);
+            let has = class.method(name).is_some_and(|method| !method.private)
+                || field.is_some_and(|field| field.access != Access::Private);
+            has && inherits(classes, *heir, id)
+        });
+        if let Some((_, heir)) = heirs.next() {
+            return format!(", only `{}` has `{name}`", heir.name);
+        }
+        let methods = self.methods.iter();
+        let methods = methods.filter(|method| sees(method.private, method.owner));
+        let fields = self.fields.iter();
+        let fields = fields.filter(|field| sees(field.access == Access::Private, field.owner));
+        let names = methods.map(|method| &*method.name);
+        let names = names.chain(fields.map(|field| &*field.name));
+        let names = names.filter(|name| name.starts_with(|c: char| c.is_alphabetic() || c == '_'));
+        similar(name, names.filter(|name| !name.ends_with('=')))
+            .map_or(String::new(), |name| format!(", maybe you meant `{name}`"))
+    }
+
+    /// `x.name = value`: the setter or the field.
+    pub fn find_write(
+        classes: &[Self],
+        id: ClassId,
+        name: &str,
+        from: Option<ClassId>,
+    ) -> Result<Use, String> {
+        let own = &classes[id];
+        let is_setter = |method: &Method| method.name.strip_suffix('=') == Some(name);
+        let setter = own.methods.iter().position(is_setter);
+        let field = own.field(name);
+        if own.kind == ClassKind::Error && (setter.is_some() || field.is_some()) {
+            return Err(own.never_changes(name));
+        }
         if let Some(setter) = setter {
-            self.see_method(id, setter, from)?;
+            see_method(classes, &own.methods[setter], from)?;
             return Ok(Use::Method(setter));
         }
-        let Some(field) = self.field(name) else {
-            let class = &self.name;
+        let Some(id) = field else {
+            let class = &own.name;
             return Err(format!("`{class}` has no field or setter `{name}`"));
         };
-        self.see_field(id, field, from)?;
-        Ok(Use::Field(field))
+        let field = &own.fields[id];
+        see_field(classes, field, from)?;
+        if !field.is_open(classes, from) {
+            let (class, why) = (&own.name, field.closed());
+            return Err(format!(
+                "field `{name}` of class `{class}` cannot be changed from outside: it is {why}"
+            ));
+        }
+        Ok(Use::Field(id))
     }
 
-    fn see_method(&self, id: ClassId, method: usize, from: Option<ClassId>) -> Result<(), String> {
-        let method = &self.methods[method];
-        if !method.private || from == Some(id) {
-            return Ok(());
-        }
-        let (name, class) = (&method.name, self.title());
-        Err(format!(
-            "`{name}` is a `private` method of {class}, it cannot be called from outside"
-        ))
-    }
-
-    fn see_field(&self, id: ClassId, field: FieldId, from: Option<ClassId>) -> Result<(), String> {
-        let field = &self.fields[field];
-        if field.access != Access::Private || from == Some(id) {
-            return Ok(());
-        }
-        let (name, class) = (&field.name, self.title());
-        Err(format!(
-            "`{name}` is a `private` field of {class}, it is not visible from outside"
-        ))
+    /// The error about a write to the field `name` of an error.
+    pub fn never_changes(&self, name: &str) -> String {
+        let class = self.title();
+        format!("field `{name}` of {class} cannot be changed: errors never change")
     }
 
     /// The fields `x.with(...)` changes and the numbers of the arguments for them.
     pub fn with_fields(
         &self,
-        id: ClassId,
+        classes: &[Self],
         count: usize,
         written: &Written,
         from: Option<ClassId>,
@@ -133,7 +161,7 @@ impl Class {
                 let message = format!("{} has no field `{name}`", self.title());
                 return Err(Misfit::arg(arg, message));
             };
-            self.see_field(id, field, from)
+            see_field(classes, &self.fields[field], from)
                 .map_err(|message| Misfit::arg(arg, message))?;
             if fields.iter().any(|(known, _)| *known == field) {
                 let message = format!("field `{name}` is given twice in the call to `with`");
@@ -145,8 +173,36 @@ impl Class {
     }
 }
 
-/// The number of the argument for each parameter, `None` if the default value is needed. `title` is
-/// how to call the method in an error. There must be no `*parts` among the parameters.
+impl Field {
+    /// Whether the field can be written in the text of the class `from`, if it is visible there.
+    pub fn is_open(&self, classes: &[Class], from: Option<ClassId>) -> bool {
+        self.access != Access::Read || from.is_some_and(|from| inherits(classes, from, self.owner))
+    }
+}
+
+/// What matters is the class where the name is declared, not the class of the object.
+fn see_method(classes: &[Class], method: &Method, from: Option<ClassId>) -> Result<(), String> {
+    if !method.private || from == Some(method.owner) {
+        return Ok(());
+    }
+    let (name, class) = (&method.name, classes[method.owner].title());
+    Err(format!(
+        "`{name}` is a `private` method of {class}, it cannot be called from outside"
+    ))
+}
+
+fn see_field(classes: &[Class], field: &Field, from: Option<ClassId>) -> Result<(), String> {
+    if field.access != Access::Private || from == Some(field.owner) {
+        return Ok(());
+    }
+    let (name, class) = (&field.name, classes[field.owner].title());
+    Err(format!(
+        "`{name}` is a `private` field of {class}, it is not visible from outside"
+    ))
+}
+
+/// The number of the argument for each parameter, `None` if the default value is needed or it is
+/// `*parts`. `title` is how to call the method in an error.
 pub fn arrange(
     params: &[MethodParam],
     title: &str,
@@ -155,9 +211,15 @@ pub fn arrange(
 ) -> Result<Vec<Option<usize>>, Misfit> {
     let mut found = vec![None; params.len()];
     let unnamed = count - written.labels.len();
+    let rest = params.iter().position(|param| param.rest);
+    // This many parameters are filled in order, the other arguments go to `*parts`.
+    let places = rest.unwrap_or(params.len());
     for arg in 0..count {
         let param = if arg < unnamed {
-            if arg >= params.len() {
+            if arg >= places && rest.is_some() {
+                continue;
+            }
+            if arg >= places {
                 let need = params.len();
                 return Err(Misfit::arg(
                     arg,
@@ -182,9 +244,10 @@ pub fn arrange(
         }
         found[param] = Some(arg);
     }
-    for (param, arg) in params.iter().zip(&found) {
-        if arg.is_none() && param.default.is_none() {
-            return Err(Misfit::call(missing_argument(title, &param.name, false)));
+    for (i, (param, arg)) in params.iter().zip(&found).enumerate() {
+        if arg.is_none() && param.default.is_none() && !param.rest {
+            let message = missing_argument(title, &param.name, i > places);
+            return Err(Misfit::call(message));
         }
     }
     Ok(found)

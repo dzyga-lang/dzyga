@@ -25,9 +25,10 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
 use crate::builtins::builtins;
+use crate::changes;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::types;
-use crate::types::{Unsupported, later};
+use crate::types::{Mixed, Unsupported, later};
 use crate::{
     Arrays, Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId,
     FieldId, FuncId, Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
@@ -172,14 +173,16 @@ fn lower_in(
     let mut tests = Vec::new();
     lower_items(cx, items, &mut functions, &mut tests);
     cx.check()?;
-    Ok(Program {
+    let program = Program {
         functions,
         classes: cx.classes.iter().map(|class| class.describe()).collect(),
         enums: cx.enums.iter().map(|info| info.about.clone()).collect(),
         constants: cx.constants.clone(),
         arrays: cx.arrays.borrow().clone(),
         tests,
-    })
+    };
+    cx.check_changes(&program, 0);
+    Ok(program)
 }
 
 /// Adds the functions of everything `collect` gathered, and after them the block bodies.
@@ -254,6 +257,7 @@ fn lower_constant(
     let name = constant.name.clone();
     if let (Some(_), Some(span)) = (constant.func, constant.span) {
         function.emit(InstrKind::SetConst(id, value), span);
+        function.check_constant(id, value, place);
     } else {
         function.constant_type(id, ty, value, place);
     }
@@ -421,6 +425,7 @@ struct Context {
     classes: Vec<Rc<ClassInfo>>,
     /// The same as it will be in the program: types of structs are looked up here.
     described: Rc<[crate::Class]>,
+    described_enums: Rc<[crate::Enum]>,
     enums: Vec<Rc<EnumInfo>>,
     constants: Vec<Constant>,
     /// Types of arrays seen so far.
@@ -646,6 +651,7 @@ impl Context {
         self.inherit(items);
         self.check_nested_structs(items);
         self.described = self.classes.iter().map(|class| class.describe()).collect();
+        self.described_enums = self.enums.iter().map(|info| info.about.clone()).collect();
         self.first_block = next_id;
     }
 
@@ -657,6 +663,16 @@ impl Context {
         }
         self.errors.sort_by_key(|error| error.span.start);
         Err(std::mem::take(&mut self.errors))
+    }
+
+    /// Changes of structs that would be lost, in the functions from this number.
+    fn check_changes(&mut self, program: &Program, first: FuncId) {
+        let changing = changes::changing(program);
+        for id in first..program.functions.len() {
+            for error in changes::check(program, id, &changing) {
+                self.type_error(error.span, error.message);
+            }
+        }
     }
 
     /// Type errors in file order.
@@ -983,6 +999,9 @@ struct Code {
     /// Values without a name that are `nil` in some branches: the place and the error for a type
     /// without `?`.
     maybe_nil: HashMap<VarId, (Span, String)>,
+    /// Values without a name whose branches have no common type. The type of the variable is
+    /// unknown until then.
+    mixed: HashMap<VarId, Mixed>,
     /// Names that occur in lambdas. Variables with these names need a cell.
     in_lambdas: Rc<HashSet<String>>,
     /// New variables of a console input: empty cells for them already exist.
@@ -1010,6 +1029,7 @@ impl Code {
             raising_block: None,
             result: Hint::default(),
             maybe_nil: HashMap::new(),
+            mixed: HashMap::new(),
             in_lambdas,
             given: HashMap::new(),
         }
@@ -1107,6 +1127,7 @@ impl<'a> Builder<'a> {
 
     fn finish(mut self, name: String, params: usize) -> Function {
         self.settle_empty();
+        self.settle_mixed();
         self.f.finish(name, self.class, params, None)
     }
 
@@ -1189,7 +1210,7 @@ impl<'a> Builder<'a> {
             let cell = for_super || self.f.in_lambdas.contains(name);
             let id = self.local_var(name, cell, hint);
             self.f.vars[id].ty = match self.class {
-                Some(class) if name == SELF && self.in_struct() => Ty::Struct(class),
+                Some(class) if name == SELF => self.self_type(class, span),
                 _ => later(span),
             };
             if cell {
@@ -2391,8 +2412,31 @@ impl<'a> Builder<'a> {
         {
             self.emit(InstrKind::CheckWith(receiver), splat.value.span);
         }
-        let values = args.iter().map(|arg| self.value(&arg.value)).collect();
-        let block = self.method_block(name, block);
+        let class = self.typed_class(receiver, span);
+        let class = class.map(|id| self.cx.classes[id].clone());
+        let signature = class.as_ref().and_then(|class| class.signature(name));
+        let values = match (&signature, &class) {
+            (Some(signature), _) => {
+                let mut order = Order::new(&signature.params);
+                let hint = |(index, known)| signature.params.get(index).filter(|_| known);
+                let hints = args.iter().map(|arg| hint(order.next(arg)));
+                let hints = hints.map(|param| param.map(|param| param.hint.clone()));
+                self.hinted(args, hints)
+            }
+            (None, Some(class)) if name == "with" => {
+                let label = |arg: &Arg| Some(class.written_to(&arg.name.as_ref()?.name)?.0);
+                self.hinted(args, args.iter().map(label))
+            }
+            _ => args.iter().map(|arg| self.value(&arg.value)).collect(),
+        };
+        let block_type = signature.and_then(|signature| signature.block.clone()?);
+        let block = match (block_type, block) {
+            (Some(ty), Some(block)) => {
+                self.check_block_params(name, ty.params.len(), block);
+                self.block_arg(name, block, None, Some(&ty.result))
+            }
+            (_, block) => self.method_block(name, block),
+        };
         let call = self.method_call(receiver, name, bang, values, args, block);
         self.guarded(bang, span, |b| {
             let value = b.emit(call, span);
@@ -2401,6 +2445,13 @@ impl<'a> Builder<'a> {
             }
             value
         })
+    }
+
+    /// Values of arguments with what is known about them.
+    fn hinted(&mut self, args: &[Arg], hints: impl Iterator<Item = Option<Hint>>) -> Vec<VarId> {
+        let args = args.iter().zip(hints);
+        args.map(|(arg, hint)| self.value_as(&arg.value, &hint.unwrap_or_default()))
+            .collect()
     }
 
     /// A name without parentheses that is not a variable: a field, a method or a function without
@@ -2942,6 +2993,7 @@ impl<'a> Builder<'a> {
         let value = self.tail(&lambda.body, &result, span);
         self.give_away(value, span);
         self.end(End::Return(value));
+        self.settle_mixed();
         let code = std::mem::replace(&mut self.f, around);
         self.outer = outer;
         self.place = place;
@@ -3011,6 +3063,7 @@ impl<'a> Builder<'a> {
         let value = self.tail(&block.body, &result, block.span);
         self.give_away(value, block.span);
         self.end(End::Return(value));
+        self.settle_mixed();
 
         let outer = self
             .outer
@@ -3107,34 +3160,21 @@ impl<'a> Builder<'a> {
     /// rest.
     fn arguments(&mut self, name: &str, signature: &Signature, args: &[Arg], span: Span) -> Given {
         let params = &signature.params;
-        let rest = params.iter().position(|param| param.rest);
+        let mut order = Order::new(params);
+        let rest = order.rest;
         let spread = args.iter().any(Arg::is_splat);
         let mut given = Given {
             params: vec![None; params.len()],
             rest: Vec::new(),
             written: Vec::new(),
         };
-        let mut plain = 0;
-        let mut after_splat = false;
         for arg in args {
+            let (index, known) = order.next(arg);
             if arg.is_splat() {
-                after_splat = true;
                 given.written.push(self.value(&arg.value));
                 continue;
             }
-            let index = match &arg.name {
-                None => {
-                    plain += 1;
-                    rest.map_or(plain - 1, |rest| rest.min(plain - 1))
-                }
-                Some(label) => params
-                    .iter()
-                    .position(|param| *param.name == *label.name)
-                    .unwrap_or(params.len()),
-            };
             let to_rest = rest == Some(index);
-            // However many elements `*items` has, the argument will not land left of this place.
-            let known = !after_splat || arg.name.is_some() || to_rest;
             let hint = params.get(index).filter(|_| known);
             let hint = hint.map(|param| param.hint.clone());
             let value = self.value_as(&arg.value, &hint.unwrap_or_default());
@@ -3232,6 +3272,51 @@ impl<'a> Builder<'a> {
             self.no_block(name, block);
         }
         source
+    }
+}
+
+/// Matches arguments to parameters one by one.
+struct Order<'a> {
+    params: &'a [ParamInfo],
+    /// The number of `*parts`.
+    rest: Option<usize>,
+    /// How many arguments without a name there were.
+    plain: usize,
+    after_splat: bool,
+}
+
+impl<'a> Order<'a> {
+    fn new(params: &'a [ParamInfo]) -> Self {
+        Self {
+            params,
+            rest: params.iter().position(|param| param.rest),
+            plain: 0,
+            after_splat: false,
+        }
+    }
+
+    /// The number of the parameter, which may not exist, and whether the argument surely gets
+    /// there.
+    fn next(&mut self, arg: &Arg) -> (usize, bool) {
+        if arg.is_splat() {
+            self.after_splat = true;
+            return (self.params.len(), false);
+        }
+        let index = match &arg.name {
+            None => {
+                self.plain += 1;
+                let index = self.plain - 1;
+                self.rest.map_or(index, |rest| rest.min(index))
+            }
+            Some(label) => {
+                let mut params = self.params.iter();
+                let index = params.position(|param| *param.name == *label.name);
+                index.unwrap_or(self.params.len())
+            }
+        };
+        // However many elements `*items` has, the argument will not land left of `*parts`.
+        let known = !self.after_splat || arg.name.is_some() || self.rest == Some(index);
+        (index, known)
     }
 }
 

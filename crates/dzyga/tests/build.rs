@@ -464,7 +464,7 @@ fn type_error_in_an_empty_body_in_a_project() {
 
 #[test]
 fn new_of_a_class_is_one_error() {
-    let class = "class P\n  x : Int\n  y : Int = 2\nend\n";
+    let class = "class P\n  writable x : Int\n  y : Int = 2\nend\n";
     let object = ("5:5", "an object of `P`");
     check_errors("object", &format!("{class}p = P.new(x: 1)"), &[object]);
     // A change after `new` is a separate one.
@@ -1485,7 +1485,7 @@ fn constant_struct_cannot_be_changed() {
     assert!(errors.contains("`BORDER`"), "{errors}");
 }
 
-/// The same changes stop `run` with a `panic`.
+/// The same changes stop `run` too, and in a dynamic file it is a `panic`.
 #[test]
 fn run_panics_when_a_copy_is_changed() {
     let sum = "struct Sum\n  x : Int\n  def +(o : Sum) : Sum\n    x += o.x\n    o\n  end\nend\n\
@@ -1500,10 +1500,15 @@ fn run_panics_when_a_copy_is_changed() {
     .into_iter()
     .enumerate()
     {
-        let folder = save(&format!("run_change_{i}"), &format!("{POINT}{code}"));
-        let (status, output, errors) = dzyga(&folder, &["run", "a.dzg"]);
-        assert_eq!((status, &*output), (Some(1), ""), "{code}: {errors}");
-        assert!(errors.contains(": panic: "), "{code}: {errors}");
+        for (kind, first, is_panic) in [("ordinary", "", false), ("dynamic", "# dynamic\n", true)] {
+            let folder = save(
+                &format!("run_change_{kind}_{i}"),
+                &format!("{first}{POINT}{code}"),
+            );
+            let (status, output, errors) = dzyga(&folder, &["run", "a.dzg"]);
+            assert_eq!((status, &*output), (Some(1), ""), "{code}: {errors}");
+            assert_eq!(errors.contains(": panic: "), is_panic, "{code}: {errors}");
+        }
     }
 }
 
@@ -1517,13 +1522,17 @@ fn copies_and_constants_can_be_read() {
     );
 }
 
-/// `run` panics only when it gets to the change.
+/// A dynamic file panics only when it gets to the change.
 #[test]
 fn change_under_a_condition() {
     let source = "struct Point\n  x : Int\n  def move(dx : Int)\n    if false\n      x += dx\n    \
                   end\n  end\nend\ndef make : Point\n  Point.new(x: 1)\nend\nmake().move(3)\nputs 1";
     check_errors("change_condition", source, &[("12:1", "it is a copy")]);
-    let folder = save("change_condition", source);
+    let folder = save("change_condition_run", source);
+    let (status, output, errors) = dzyga(&folder, &["run", "a.dzg"]);
+    assert_eq!((status, &*output), (Some(1), ""));
+    assert!(errors.starts_with("a.dzg:12:1: ") && errors.contains("copy"));
+    let folder = save("change_condition_dynamic", &format!("# dynamic\n{source}"));
     assert_eq!(dzyga(&folder, &["run", "a.dzg"]), done("1\n"));
 }
 
@@ -1531,11 +1540,8 @@ fn change_under_a_condition() {
 fn operator_cannot_change_its_struct() {
     let sum = "struct Sum\n  x : Int\n  def +(other : Sum) : Sum\n    x += other.x\n    \
                Sum.new(x: x)\n  end\nend\ns = Sum.new(x: 1)\n";
-    check_errors(
-        "operator_unused",
-        &format!("{sum}puts({{1 => 2}})"),
-        &[("9:6", "a hash")],
-    );
+    // Nobody has to call it.
+    check_errors("operator_unused", sum, &[("4:5", "`+` works with a copy")]);
     check_errors(
         "operator_change",
         &format!("{sum}puts s + s"),

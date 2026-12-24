@@ -339,6 +339,12 @@ impl Context {
                 self.error(method.span, message);
                 return;
             }
+            let mut written = classes[field.owner].fields.iter();
+            let written = written.find(|written| written.name == base);
+            if let Some(written) = written.map(|written| &written.ty) {
+                let from = self.classes[field.owner].scope;
+                self.check_accessor(method, scope, base, written, from, &owner);
+            }
         }
         // A getter and a setter without a field take its name too.
         let pair = (field.is_none() && !is_operator(name)).then(|| setter_name(base));
@@ -363,6 +369,36 @@ impl Context {
                 format!("`{base}` is a public field of {owner}, its {what} cannot be `private`");
             self.error(method.span, message);
         }
+    }
+
+    /// A getter or a setter for a field of an ancestor has the same type as the field: code with
+    /// `animal.age` does not know about the subclass. `known` is the type of the field.
+    fn check_accessor(
+        &mut self,
+        method: &Method,
+        scope: ScopeId,
+        field: &str,
+        known: &Type,
+        known_scope: ScopeId,
+        owner: &str,
+    ) {
+        let def = &method.def;
+        let (what, ty) = if def.name == field {
+            ("getter", def.result.as_ref())
+        } else {
+            let param = def.params.first();
+            ("setter", param.and_then(|param| param.ty.as_ref()))
+        };
+        if ty.is_some_and(|ty| self.types(scope, known_scope).same(ty, known)) {
+            return;
+        }
+        let need = show_type(known);
+        let got = ty.map_or("no type".into(), |ty| format!("`{}`", show_type(ty)));
+        let message = format!(
+            "field `{field}` of {owner} is `{need}`, its {what} must have the same type, but here \
+             is {got}"
+        );
+        self.type_error(method.span, message);
     }
 
     /// `known` is `def self.` of an ancestor with the same name.

@@ -485,7 +485,8 @@ impl Code<'_, '_> {
                 return self.read(target, &place);
             }
             Use::With => {
-                let fields = class.with_fields(id, args.len(), written, self.function.class);
+                let classes = &self.module.program.classes;
+                let fields = class.with_fields(classes, args.len(), written, self.function.class);
                 self.check_depth(1, span);
                 let copy = format!("%v{target}");
                 self.copy_struct(id, &receiver, &copy);

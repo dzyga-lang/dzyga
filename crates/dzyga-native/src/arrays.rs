@@ -414,7 +414,8 @@ impl<'a> Arrays<'a> {
         };
         let owner = owners.iter().find(|owner| self.name(**owner) == name);
         let ty = owner.map_or(Ty::EMPTY, |owner| self.ty(*owner));
-        let ty = type_name(&self.program.classes, &self.program.arrays, ty);
+        let program = self.program;
+        let ty = type_name(&program.classes, &program.enums, &program.arrays, ty);
         errors.push(Error {
             span: instr.span,
             message: format!(

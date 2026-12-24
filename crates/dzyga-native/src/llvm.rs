@@ -270,7 +270,13 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         Ty::Bool => "i1",
         Ty::Never | Ty::Nil => "void",
         Ty::Array(_) => "ptr",
-        Ty::Dynamic | Ty::Text | Ty::Symbol | Ty::Range => {
+        Ty::Dynamic
+        | Ty::Text
+        | Ty::Symbol
+        | Ty::Range
+        | Ty::Class(_)
+        | Ty::Enum(_)
+        | Ty::Error(_) => {
             unreachable!("`check` does not let it through")
         }
     };

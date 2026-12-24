@@ -1,0 +1,504 @@
+//! Changes of structs that would be lost: which methods an instruction calls, which of them change
+//! the struct they are called on, and where that struct lies.
+
+use std::collections::{HashMap, HashSet};
+
+use dzyga_syntax::Error;
+
+use crate::names::SELF;
+use crate::{
+    BinaryOp, Class, ClassId, ConstId, FieldId, FuncId, Function, InstrKind, Method, OuterVar,
+    Program, Ty, Use, VarId, Written, arrange, own_operator,
+};
+
+/// Where a struct before a dot lies.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Origin {
+    /// `self` or its field.
+    Itself,
+    /// A variable, a parameter or their field.
+    Variable,
+    Constant(ConstId),
+    /// A field with its own setter: the code as written.
+    Setter(String),
+    /// The result of a call or an operation.
+    Copy,
+    /// A field of an object that cannot be written from here.
+    Closed(ClassId, FieldId),
+    /// The copy of `self` in a lambda.
+    Lambda,
+    /// A field of an error.
+    Error,
+    /// It depends on a value whose type is not known.
+    Unknown,
+}
+
+/// A place in a function that changes a struct.
+pub struct Change<'a> {
+    pub object: VarId,
+    pub what: What<'a>,
+}
+
+pub enum What<'a> {
+    Field(ClassId, FieldId),
+    Method(&'a str),
+}
+
+/// The struct with its number.
+pub fn class(program: &Program, ty: Ty) -> Option<(ClassId, &Class)> {
+    match ty {
+        Ty::Struct(id) => Some((id, &program.classes[id])),
+        _ => None,
+    }
+}
+
+/// Whether the first parameter is `self` of a struct.
+pub fn has_self(function: &Function) -> bool {
+    // The first variables of a lambda are cells.
+    let is_method = function.params > 0 && function.cells == 0;
+    let first = function.vars.first().filter(|_| is_method);
+    first.is_some_and(|var| var.name.as_deref() == Some(SELF) && matches!(var.ty, Ty::Struct(_)))
+}
+
+/// The function in whose text the language block is written, or the function itself.
+fn around(program: &Program, mut id: FuncId) -> FuncId {
+    while let Some(outer) = program.functions[id].outer {
+        id = outer;
+    }
+    id
+}
+
+/// The read inside `Place` or the instruction itself.
+pub fn inner(kind: &InstrKind) -> &InstrKind {
+    match kind {
+        InstrKind::Place(read) => read,
+        kind => kind,
+    }
+}
+
+/// `x.name(...)` or `x.name`, where `x` is a struct.
+pub fn method<'a>(
+    program: &'a Program,
+    function: &Function,
+    kind: &'a InstrKind,
+) -> Option<(ClassId, &'a Class, Use)> {
+    let (object, name) = match kind {
+        InstrKind::Method { receiver, name, .. } => (receiver, name),
+        InstrKind::Member { object, name, .. } => (object, name),
+        _ => return None,
+    };
+    let (id, class) = class(program, function.vars[*object].ty)?;
+    let found = Class::find(&program.classes, id, name, function.class).ok()?;
+    Some((id, class, found))
+}
+
+/// The parameters of a method without arguments: their default values are called.
+fn defaults<'a>(
+    method: &'a Method,
+    count: usize,
+    written: &Written,
+) -> impl Iterator<Item = FuncId> + 'a {
+    // If the arguments are wrong, there is an error about it already.
+    let given = arrange(&method.params, "", count, written).unwrap_or_default();
+    let params = method.params.iter().zip(given);
+    params.filter_map(|(param, arg)| if arg.is_none() { param.default } else { None })
+}
+
+/// The functions this instruction calls.
+pub fn calls(program: &Program, function: &Function, kind: &InstrKind) -> Vec<FuncId> {
+    let ty = |id: &VarId| function.vars[*id].ty;
+    let kind = inner(kind);
+    match kind {
+        InstrKind::Call { func, .. } if !Program::is_builtin(*func) => vec![*func],
+        InstrKind::Method { .. } | InstrKind::Member { .. } => {
+            let Some((_, class, Use::Method(found))) = method(program, function, kind) else {
+                return Vec::new();
+            };
+            let found = &class.methods[found];
+            // These two are not supported yet, whatever their code is.
+            if ["to_s", "hash"].contains(&&*found.name) {
+                return Vec::new();
+            }
+            let none = Written::default();
+            let (count, written) = match kind {
+                InstrKind::Method { args, written, .. } => (args.len(), written),
+                _ => (0, &none),
+            };
+            defaults(found, count, written)
+                .chain([found.func])
+                .collect()
+        }
+        InstrKind::Binary { op, left, .. } => {
+            let Some((id, class)) = class(program, ty(left)) else {
+                return Vec::new();
+            };
+            if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+                return equalities(program, id);
+            }
+            own_operator(class, *op)
+                .map(|method| method.func)
+                .into_iter()
+                .collect()
+        }
+        InstrKind::Index { target, .. } => operator(program, ty(target), "[]"),
+        InstrKind::SetIndex { target, .. } => operator(program, ty(target), "[]="),
+        _ => Vec::new(),
+    }
+}
+
+fn operator(program: &Program, ty: Ty, name: &str) -> Vec<FuncId> {
+    let method = class(program, ty).and_then(|(_, class)| class.method(name));
+    method.map(|method| method.func).into_iter().collect()
+}
+
+/// Every own `==` that comparing two such structs can call.
+fn equalities(program: &Program, id: ClassId) -> Vec<FuncId> {
+    let mut found = Vec::new();
+    visit(program, id, |class| match class.method("==") {
+        Some(method) => {
+            found.push(method.func);
+            false
+        }
+        None => true,
+    });
+    found
+}
+
+/// Goes over this struct and the structs in its fields, each one once. `see` tells whether to look
+/// at the fields.
+pub fn visit<'a>(program: &'a Program, id: ClassId, mut see: impl FnMut(&'a Class) -> bool) {
+    let mut seen = HashSet::from([id]);
+    let mut queue = vec![id];
+    while let Some(id) = queue.pop() {
+        let class = &program.classes[id];
+        if !see(class) {
+            continue;
+        }
+        for field in &class.fields {
+            if let Ty::Struct(inner) = field.ty
+                && seen.insert(inner)
+            {
+                queue.push(inner);
+            }
+        }
+    }
+}
+
+/// Where the values of a function come from.
+pub struct Origins<'a> {
+    program: &'a Program,
+    function: &'a Function,
+    /// The instruction that gives each unnamed value.
+    made: HashMap<VarId, &'a InstrKind>,
+}
+
+impl<'a> Origins<'a> {
+    pub fn new(program: &'a Program, function: &'a Function) -> Self {
+        let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+        let unnamed = instrs.filter(|instr| function.vars[instr.target].name.is_none());
+        Self {
+            program,
+            function,
+            made: unnamed.map(|instr| (instr.target, &instr.kind)).collect(),
+        }
+    }
+
+    pub fn of(&self, id: VarId) -> Origin {
+        if self.function.vars[id].name.is_some() {
+            return named(self.function, id);
+        }
+        match self.made.get(&id) {
+            Some(InstrKind::New(_)) => Origin::Variable,
+            Some(InstrKind::Place(read)) => match &**read {
+                InstrKind::Copy(from) if self.function.vars[*from].name.is_some() => self.of(*from),
+                // `x <<= value`: the operator changes the value that was read, and then it is
+                // written back.
+                InstrKind::Copy(_) => Origin::Variable,
+                InstrKind::Const(id) => Origin::Constant(*id),
+                InstrKind::Field { object, .. } => self.in_object(*object),
+                InstrKind::Outer(var) => self.outer(*var),
+                InstrKind::Load(cell) => match self.made.get(cell) {
+                    Some(InstrKind::Outer(var)) => self.outer(*var),
+                    _ => self.of(*cell),
+                },
+                InstrKind::Index { target, .. } => match self.function.vars[*target].ty {
+                    // An element is changed right in the array.
+                    Ty::Array(_) => match self.of(*target) {
+                        constant @ Origin::Constant(_) => constant,
+                        _ => Origin::Variable,
+                    },
+                    Ty::Dynamic => Origin::Unknown,
+                    _ => Origin::Copy,
+                },
+                _ => Origin::Copy,
+            },
+            Some(InstrKind::Move(from)) => self.of(*from),
+            Some(InstrKind::ParentPlace {
+                object,
+                class,
+                field,
+            }) => {
+                let class = &self.program.classes[*class];
+                let name = &class.fields[*field].name;
+                if class.setter(name).is_some() {
+                    return Origin::Setter(format!("self.{name}"));
+                }
+                self.in_object(*object)
+            }
+            Some(InstrKind::Member { object, name, path }) => self.member(*object, name, path),
+            _ => Origin::Copy,
+        }
+    }
+
+    /// `object.name`
+    fn member(&self, object: VarId, name: &str, path: &str) -> Origin {
+        let Some(id) = self.function.vars[object].ty.class() else {
+            return Origin::Unknown;
+        };
+        let classes = &self.program.classes;
+        let found = Class::find(classes, id, name, self.function.class);
+        let Ok(Use::Field(field)) = found else {
+            return Origin::Copy;
+        };
+        let class = &classes[id];
+        if matches!(self.function.vars[object].ty, Ty::Error(_)) {
+            return Origin::Error;
+        }
+        if class.setter(name).is_some() {
+            return Origin::Setter(path.to_string());
+        }
+        if !class.fields[field].is_open(classes, self.function.class) && !class.is_struct() {
+            return Origin::Closed(id, field);
+        }
+        self.in_object(object)
+    }
+
+    /// Where a struct in a field of this object lies.
+    fn in_object(&self, object: VarId) -> Origin {
+        match self.function.vars[object].ty {
+            Ty::Struct(_) => self.of(object),
+            Ty::Class(_) => Origin::Variable,
+            Ty::Error(_) => Origin::Error,
+            _ => Origin::Unknown,
+        }
+    }
+
+    /// The variable of the code around a language block.
+    fn outer(&self, var: OuterVar) -> Origin {
+        let mut function = self.function;
+        for _ in 0..var.level {
+            let outer = function.outer.expect("the block is inside this code");
+            function = &self.program.functions[outer];
+        }
+        named(function, var.var)
+    }
+
+    /// Whether this variable is not a value but a place where a struct lies.
+    pub fn is_place(&self, id: VarId) -> bool {
+        if !matches!(self.function.vars[id].ty, Ty::Struct(_)) {
+            return false;
+        }
+        match self.made.get(&id) {
+            Some(InstrKind::Place(read)) => matches!(
+                **read,
+                InstrKind::Copy(_) | InstrKind::Const(_) | InstrKind::Field { .. }
+            ),
+            Some(member @ InstrKind::Member { .. }) => {
+                let found = method(self.program, self.function, member);
+                matches!(found, Some((_, _, Use::Field(_))))
+            }
+            _ => false,
+        }
+    }
+}
+
+fn named(function: &Function, id: VarId) -> Origin {
+    let var = &function.vars[id];
+    let is_self = var.name.as_deref() == Some(SELF) && matches!(var.ty, Ty::Struct(_));
+    if is_self && id < function.cells {
+        Origin::Lambda
+    } else if is_self {
+        Origin::Itself
+    } else {
+        Origin::Variable
+    }
+}
+
+/// Functions that change the struct their `self` is. It does not matter whether the program gets
+/// to the change.
+pub fn changing(program: &Program) -> HashSet<FuncId> {
+    let mut found = HashSet::new();
+    // Whose change of `self` depends on each function.
+    let mut callers: HashMap<FuncId, Vec<FuncId>> = HashMap::new();
+    let mut queue = Vec::new();
+    for (id, function) in program.functions.iter().enumerate() {
+        let id = around(program, id);
+        if !has_self(&program.functions[id]) {
+            continue;
+        }
+        let origins = Origins::new(program, function);
+        let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+        for instr in instrs {
+            let own = |object| origins.of(object) == Origin::Itself;
+            if let Some((object, ..)) = field_change(program, function, &instr.kind)
+                && own(object)
+            {
+                queue.push(id);
+            }
+            if let Some((object, funcs, _)) = calls_on(program, function, &instr.kind)
+                && own(object)
+            {
+                for func in funcs {
+                    callers.entry(func).or_default().push(id);
+                }
+            }
+        }
+    }
+    while let Some(id) = queue.pop() {
+        if found.insert(id) {
+            queue.extend(callers.remove(&id).unwrap_or_default());
+        }
+    }
+    found
+}
+
+/// The write to a field in this instruction.
+fn field_change(
+    program: &Program,
+    function: &Function,
+    kind: &InstrKind,
+) -> Option<(VarId, ClassId, FieldId)> {
+    match kind {
+        InstrKind::SetField {
+            object,
+            class,
+            field,
+            ..
+        } if program.classes[*class].is_struct() => Some((*object, *class, *field)),
+        InstrKind::SetName { object, name, .. } => {
+            let (id, _) = class(program, function.vars[*object].ty)?;
+            match Class::find_write(&program.classes, id, name, function.class) {
+                Ok(Use::Field(field)) => Some((*object, id, field)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The struct this instruction calls a method on, the functions that get it as `self` and the name
+/// of the method. Operators that work with a copy are not here.
+fn calls_on<'a>(
+    program: &'a Program,
+    function: &Function,
+    kind: &'a InstrKind,
+) -> Option<(VarId, Vec<FuncId>, &'a str)> {
+    let kind = inner(kind);
+    let object = match kind {
+        InstrKind::Call { func, args, .. } => {
+            let called = &program.functions[*func];
+            if !has_self(called) {
+                return None;
+            }
+            let name = called.name.rsplit('.').next().unwrap_or(&called.name);
+            return Some((args[0], vec![*func], name));
+        }
+        InstrKind::Method { receiver, name, .. } => (*receiver, &**name),
+        InstrKind::Member { object, name, .. } => (*object, &**name),
+        InstrKind::Binary {
+            op: BinaryOp::Push,
+            left,
+            ..
+        } => (*left, "<<"),
+        InstrKind::Index { target, .. } => (*target, "[]"),
+        InstrKind::SetIndex { target, .. } => (*target, "[]="),
+        _ => return None,
+    };
+    let (object, name) = object;
+    class(program, function.vars[object].ty)?;
+    Some((object, calls(program, function, kind), name))
+}
+
+/// What this instruction changes. `changing` are the functions that change their `self`.
+pub fn change<'a>(
+    program: &'a Program,
+    function: &Function,
+    kind: &'a InstrKind,
+    changing: &HashSet<FuncId>,
+) -> Option<Change<'a>> {
+    if let Some((object, class, field)) = field_change(program, function, kind) {
+        let what = What::Field(class, field);
+        return Some(Change { object, what });
+    }
+    let (object, funcs, name) = calls_on(program, function, kind)?;
+    let changes = funcs.iter().any(|func| changing.contains(func));
+    changes.then_some(Change {
+        object,
+        what: What::Method(name),
+    })
+}
+
+/// The operator whose code this is, if it works with a copy of `self`.
+pub fn copying_operator<'a>(
+    program: &'a Program,
+    id: FuncId,
+    function: &Function,
+) -> Option<&'a str> {
+    let class = &program.classes[function.class.filter(|_| has_self(function))?];
+    let method = class.methods.iter().find(|method| method.func == id)?;
+    let name = &*method.name;
+    let is_operator = !name.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    let copies = name == "to_s" || is_operator && !["<<", "[]", "[]="].contains(&name);
+    copies.then_some(name)
+}
+
+/// Changes of a struct that would be lost, or that a constant does not allow.
+pub fn check(program: &Program, id: FuncId, changing: &HashSet<FuncId>) -> Vec<Error> {
+    let function = &program.functions[id];
+    let mut origins = None;
+    let mut errors = Vec::new();
+    for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
+        let Some(Change { object, what }) = change(program, function, &instr.kind, changing) else {
+            continue;
+        };
+        let origins = origins.get_or_insert_with(|| Origins::new(program, function));
+        let reason = match origins.of(object) {
+            Origin::Variable | Origin::Unknown => continue,
+            Origin::Itself => {
+                let id = around(program, id);
+                match copying_operator(program, id, &program.functions[id]) {
+                    Some(operator) => format!("`{operator}` works with a copy"),
+                    None => continue,
+                }
+            }
+            Origin::Constant(id) => {
+                format!("the struct is in constant `{}`", program.constants[id].name)
+            }
+            Origin::Setter(path) => format!("`{path}` has its own setter"),
+            Origin::Copy => "it is a copy, the change would be lost".into(),
+            Origin::Closed(class, field) => {
+                let class = &program.classes[class];
+                let (field, class) = (&class.fields[field], class.title());
+                let (name, why) = (&field.name, field.closed());
+                format!("the struct is in field `{name}` of {class}, and the field is {why}")
+            }
+            Origin::Lambda => "the lambda sees a copy of the struct".into(),
+            Origin::Error => "the struct is in an error, and errors never change".into(),
+        };
+        let message = match what {
+            What::Field(class, field) => {
+                let class = &program.classes[class];
+                let (name, class) = (&class.fields[field].name, class.title());
+                format!("field `{name}` of {class} cannot be changed: {reason}")
+            }
+            What::Method(name) => {
+                format!("`{name}` changes the struct, it cannot be called here: {reason}")
+            }
+        };
+        errors.push(Error {
+            span: instr.span,
+            message,
+        });
+    }
+    errors
+}

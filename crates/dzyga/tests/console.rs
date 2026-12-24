@@ -563,3 +563,12 @@ fn types_between_inputs() {
     assert_eq!(out, "=> \"a\"\n");
     assert!(first_lines(&errors)[0].contains("`Int` and `String`"));
 }
+
+/// Two classes with one name are different types.
+#[test]
+fn class_declared_again() {
+    let input = "class A\nend\ndef show(a : A)\n  puts 1\nend\nclass A\nend\nshow(A.new)\n";
+    let (_, errors, _) = run(input);
+    assert!(errors.contains("expected `A`, but this is `A`"), "{errors}");
+    assert!(errors.contains("declared earlier"), "{errors}");
+}

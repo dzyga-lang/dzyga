@@ -113,7 +113,7 @@ impl Builder<'_> {
     fn pattern(&mut self, pattern: &Pattern, checked: &Checked, next: BlockId) {
         let span = pattern.span;
         let (value, hint) = checked;
-        let value = *value;
+        let mut value = *value;
         match &pattern.kind {
             PatternKind::Any => {}
             PatternKind::Name(name) => self.branch_name(name, value, span),
@@ -185,6 +185,7 @@ impl Builder<'_> {
                 if let Some(class) = class {
                     let same = self.emit(InstrKind::IsClass { value, class }, span);
                     self.check(same, next);
+                    value = self.narrowed(value, class, span);
                 }
                 for field in fields {
                     let hint = class.and_then(|class| self.branch_field(class, field));
@@ -206,6 +207,7 @@ impl Builder<'_> {
                 if let Some(class) = self.branch_class(path) {
                     let same = self.emit(InstrKind::IsClass { value, class }, span);
                     self.check(same, next);
+                    value = self.narrowed(value, class, span);
                 }
                 if let Some(name) = name {
                     let end = span.start + name.len();
@@ -213,6 +215,17 @@ impl Builder<'_> {
                 }
             }
         }
+    }
+
+    /// The same value, but we know that it is an object of this class.
+    fn narrowed(&mut self, value: VarId, class: ClassId, span: Span) -> VarId {
+        let ty = self.self_type(class, span);
+        if self.cx.accepts(ty, self.f.vars[value].ty) && self.f.vars[value].ty.is_known() {
+            return value;
+        }
+        let same = self.emit(InstrKind::Move(value), span);
+        self.f.vars[same].ty = ty;
+        same
     }
 
     /// A new variable of the branch. It gets a struct as a copy.

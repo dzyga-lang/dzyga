@@ -112,15 +112,15 @@ impl Console {
         let functions = &mut self.program.functions;
         functions.push(input);
         lower_items(&mut cx, items, functions, &mut Vec::new());
-        let checked = cx.check().and_then(|()| cx.check_types());
+        let mut checked = cx.check();
         let warnings = std::mem::take(&mut cx.warnings);
-        if let Err(errors) = checked {
-            functions.truncate(first);
-            let func = Err(errors);
-            return Added { func, warnings };
-        }
 
         let program = &mut self.program;
+        let known = (
+            program.classes.len(),
+            program.enums.len(),
+            program.constants.len(),
+        );
         let classes = cx.classes[program.classes.len()..].iter();
         program
             .classes
@@ -129,6 +129,18 @@ impl Console {
         program.enums.extend(enums.map(|info| info.about.clone()));
         let constants = &cx.constants[program.constants.len()..];
         program.constants.extend_from_slice(constants);
+        if checked.is_ok() {
+            cx.check_changes(program, first);
+            checked = cx.check_types();
+        }
+        if let Err(errors) = checked {
+            program.functions.truncate(first);
+            program.classes.truncate(known.0);
+            program.enums.truncate(known.1);
+            program.constants.truncate(known.2);
+            let func = Err(errors);
+            return Added { func, warnings };
+        }
         self.cx = cx;
         self.vars = vars;
         self.own_check = own_check;

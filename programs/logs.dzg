@@ -120,12 +120,12 @@ class LogParser
     return nil if text == "" || chars(text).first == "\#"
 
     time, method, path, status, duration, *rest = padded(split(text, " "))
-    try fail("not enough fields") if duration == ""
+    raise error("not enough fields") if duration == ""
     Request.new(
       time: try valid_time(time),
       method: try method_of(method),
       path: split(path, "?")[0],
-      status: status.to_i ?? (try fail("wrong status `#{status}`")),
+      status: status.to_i ?? raise error("wrong status `#{status}`"),
       duration: try milliseconds(duration),
       user: user(rest),
     )
@@ -142,7 +142,7 @@ class LogParser
   def valid_time(time : String) : String raises BadLine
     parts = split(time, ":").map(&:to_i)
     numbers = parts.select { |part| part != nil }
-    try fail("wrong time `#{time}`") if parts.size != 3 || numbers.size != 3
+    raise error("wrong time `#{time}`") if parts.size != 3 || numbers.size != 3
     time
   end
 
@@ -151,7 +151,7 @@ class LogParser
       in "GET"    then :get
       in "POST"   then :post
       in "DELETE" then :delete
-      in _        then try fail("unknown method `#{name}`")
+      in _        then raise error("unknown method `#{name}`")
     end
   end
 
@@ -160,9 +160,9 @@ class LogParser
     size = letters.size
     # workaround: no String#ends_with?
     if size < 3 || join(letters[size - 2..], "") != "ms"
-      try fail("wrong duration `#{text}`")
+      raise error("wrong duration `#{text}`")
     end
-    join(letters[...size - 2], "").to_i ?? (try fail("wrong duration `#{text}`"))
+    join(letters[...size - 2], "").to_i ?? raise error("wrong duration `#{text}`")
   end
 
   def user(fields : Array(String)) : String?
@@ -173,8 +173,8 @@ class LogParser
     nil
   end
 
-  def fail(reason : String) raises BadLine
-    raise BadLine.new(number:, reason:)
+  def error(reason : String) : BadLine
+    BadLine.new(number:, reason:)
   end
 end
 

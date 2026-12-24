@@ -40,7 +40,7 @@ fn variables(source: &str) -> Vec<String> {
     let vars = &program.functions[Program::MAIN].vars;
     let vars = vars.iter().filter_map(|var| {
         let name = var.name.as_ref()?;
-        let ty = type_name(&program.classes, &program.arrays, var.ty);
+        let ty = type_name(&program.classes, &program.enums, &program.arrays, var.ty);
         Some(format!("{name}: {ty}"))
     });
     vars.collect()
@@ -169,7 +169,7 @@ fn conditions_are_bool() {
 fn types_of_branches() {
     let source = "ready = true\nx = if ready then 1 else 2.5 end";
     let message = "branches have different types: `Int` and `Float`";
-    check_error(source, "if ready then 1 else 2.5 end", message);
+    check_error(source, "2.5", message);
     check_ok("x : Float = if true then 1 else 2.5 end");
     let source = "def f(n : Int) : Int\n  if n > 0\n    5\n  end\nend\nf(1)";
     let message = "this can be `nil`: not every branch gives `Int`. Add `else` with a value";
@@ -314,7 +314,7 @@ fn types_of_fields() {
     check_struct("r = p.with(z: 5)", "5", &["`z`", "`Point`"]);
 }
 
-/// `Float` holds only some of such integers, and `run` would keep this one as it is.
+/// `Float` holds only some of such integers.
 #[test]
 fn big_integer_in_a_float_field() {
     check_struct("p.x = 9007199254740993", "9007199254740993", &[".to_f"]);
@@ -796,4 +796,403 @@ fn endless_loop_gives_no_value() {
     let source = "def f(n : Int) : Int\n  while true\n    break if n > 0\n  end\nend\nf(1)";
     let message = "expected `Int`, but this is `nil`";
     check_error(source, "while true\n    break if n > 0\n  end", message);
+}
+
+// Classes, enums and errors
+
+const PEOPLE: &str = "\
+class User
+  name : String = \"\"
+  writable age : Int = 5
+  position : Spot = Spot.new
+  lazy total : Int = 5
+  private password : String = \"\"
+  private code : Int = 1
+  def password=(value : String)
+    password = value
+  end
+  def rename_later
+    f = ->() { name = \"x\" }
+    f.call
+    [1].each { |_| name = \"y\" }
+  end
+  def same?(other : User) : Bool
+    code == other.code && other.secret == secret
+  end
+  def rename(other : User)
+    other.name = \"z\"
+    other.position.move(1)
+  end
+  private
+  def secret : Int
+    1
+  end
+end
+class Admin < User
+  level : Int = 1
+  def rename_user(other : User)
+    other.name = \"z\"
+  end
+end
+class Order
+  writable status : Status = :ok
+  sum : Int = 0
+  def total : Int
+    sum
+  end
+  def mark(status : Status)
+    puts status
+  end
+end
+class Animal
+  age : Int = 1
+end
+class Dog < Animal
+  def bark
+    puts age
+  end
+end
+class Cat < Animal
+end
+class Calc
+  def add(x : Int) : Int
+    x
+  end
+  def half(x : Float, *more : Float) : Float
+    x / 2
+  end
+  def each_one(&block : Int -> nil)
+    try block.call(1)
+  end
+end
+struct Spot
+  x : Int = 0
+  def move(dx : Int)
+    x += dx
+  end
+  def sum : Int
+    x
+  end
+end
+struct Slot
+  owner : User
+end
+struct Vec
+  x : Int = 0
+  def +(other : Vec) : Vec
+    Vec.new(x: x + other.x)
+  end
+end
+error NotFound
+  id : Int
+  at : Spot = Spot.new
+end
+error Bad
+end
+enum Status
+  ok
+  failed
+end
+enum Payment
+  pending
+  paid(sum : Int)
+end
+enum Seat
+  empty
+  taken(by : User)
+end
+user = User.new
+order = Order.new
+calc = Calc.new
+v = Vec.new
+ready = true
+payment = Payment.pending
+gone = NotFound.new(id: 7)
+pet : Animal = Dog.new
+";
+
+#[track_caller]
+fn people_ok(code: &str) {
+    check_ok(&format!("{PEOPLE}{code}"));
+}
+
+/// One error at `place`, its text has all of `words`.
+#[track_caller]
+fn people_error(code: &str, place: &str, words: &[&str]) {
+    check_words(&format!("{PEOPLE}{code}"), place, words);
+}
+
+#[test]
+fn heir_instead_of_a_parent() {
+    let greet = "def greet(user : User)\n  puts user.name\nend\n\
+                 def ban(admin : Admin)\n  puts admin.level\nend\n";
+    people_ok(&format!(
+        "{greet}greet(Admin.new(name: \"Anya\"))\ngreet(user)"
+    ));
+    people_error(
+        &format!("{greet}ban(User.new(name: \"Anya\"))"),
+        "User.new(name: \"Anya\")",
+        &["`Admin`", "`User`"],
+    );
+    people_error("user = order", "user = order", &["`User`", "`Order`"]);
+    people_ok("user = Admin.new");
+}
+
+#[test]
+fn error_as_a_value() {
+    let show = "def show(e : Error)\n  puts e.message, e.to_s, e\nend\n";
+    people_ok(&format!("{show}show(NotFound.new(id: 1))\nshow(Bad.new)"));
+    people_error(&format!("{show}show(user)"), "user", &["`Error`", "`User`"]);
+    let code = "def f(e : Error)\n  puts e.id\nend";
+    people_error(code, "e.id", &["`Error`", "`id`"]);
+    people_error("bad : Bad = gone", "gone", &["`Bad`", "`NotFound`"]);
+}
+
+#[test]
+fn type_from_a_module() {
+    let source = "module Shop\n  class Order\n  end\nend\nclass Order\nend\n\
+                  def pay(order : Shop::Order)\nend\n";
+    check_ok(&format!("{source}pay(Shop::Order.new)"));
+    check_words(
+        &format!("{source}pay(Order.new)"),
+        "Order.new",
+        &["`Shop::Order`", "`Order`"],
+    );
+}
+
+#[test]
+fn types_of_self() {
+    let class = "class A\n  def me : A\n    self\n  end\n  def wrong : Int\n    self\n  end\nend";
+    let words = &["`Int`", "`A`"];
+    let found = errors(class);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "self");
+    assert!(words.iter().all(|word| found[0].1.contains(word)));
+}
+
+#[test]
+fn common_type_of_branches() {
+    people_ok("x = if ready then Admin.new else User.new end\nputs x.name");
+    for code in ["Admin.new else User.new", "User.new else Admin.new"] {
+        let code = format!("x = if ready then {code} end\nputs x.level");
+        people_error(&code, "x.level", &["`level`", "`User`", "only `Admin`"]);
+    }
+    let words = &["`Dog`", "`Cat`"];
+    people_error(
+        "x = if ready then Dog.new else Cat.new end",
+        "Cat.new",
+        words,
+    );
+    people_error("x = ready ? Dog.new : Cat.new", "Cat.new", words);
+    people_ok("x : Animal = if ready then Dog.new else Cat.new end\nputs x.age");
+    // The type gets wider in the last branch.
+    let three =
+        "x = if ready\n  Dog.new\nelsif 1 == 2\n  Cat.new\nelse\n  Animal.new\nend\nputs x.age";
+    people_ok(three);
+    // Every branch is compared with the written type.
+    let animal = "def f(a : Animal)\n  puts a.age\nend\n";
+    people_ok(&format!("{animal}f(ready ? Dog.new : Cat.new)"));
+    people_error(
+        &format!("{animal}f(ready ? Dog.new : user)"),
+        "user",
+        &["`Animal`", "`User`"],
+    );
+    people_ok("def g(a : Bool) : Animal\n  if a then Dog.new else Cat.new end\nend");
+    people_ok("def g(a : Bool) : Animal\n  a ? Dog.new : (a ? Cat.new : Dog.new)\nend");
+}
+
+#[test]
+fn names_through_a_dot() {
+    people_error(
+        "puts user.nmae",
+        "user.nmae",
+        &["`nmae`", "`User`", "maybe you meant `name`"],
+    );
+    people_error("pet.bark", "pet.bark", &["`bark`", "only `Dog`"]);
+    people_ok("puts pet.age, user.to_s, user.hash, payment.to_s, gone.message");
+    people_error("puts user.code", "user.code", &["`code`", "`private`"]);
+    people_error(
+        "puts user.secret",
+        "user.secret",
+        &["`secret`", "`private`"],
+    );
+    people_error("user.name(1)", "user.name(1)", &["`name`", "field"]);
+    people_error(
+        "puts user.with(age: 1)",
+        "user.with(age: 1)",
+        &["`with`", "`User`"],
+    );
+}
+
+#[test]
+fn arguments_through_a_dot() {
+    let words = &["`add`", "`x`", "`Int`", "`String`"];
+    people_error("calc.add(\"1\")", "\"1\"", words);
+    for (call, place) in [
+        ("calc.add", "calc.add"),
+        ("calc.add(1, 2)", "2"),
+        ("calc.add(y: 1)", "1"),
+        ("calc.add(1, x: 2)", "2"),
+        ("calc.add(1) { 1 }", "calc.add(1) { 1 }"),
+    ] {
+        people_error(call, place, &["add`"]);
+    }
+    people_error(
+        "calc.each_one",
+        "calc.each_one",
+        &["`Calc.each_one`", "block"],
+    );
+    let block = "calc.each_one { |m, n| puts m, n }";
+    people_error(block, "{ |m, n| puts m, n }", &["`each_one`", "1", "2"]);
+    people_ok("calc.each_one { |n| puts n }\nputs calc.half(1), calc.half(1, 2, 3.5)");
+    let words = &["`age`", "`Int`", "`String`"];
+    people_error("User.new(age: \"5\")", "\"5\"", words);
+    people_error(
+        "name : String = order.total",
+        "order.total",
+        &["`String`", "`Int`"],
+    );
+    people_error("v + 1", "1", &["`Vec`", "`Int`"]);
+    people_error("v - v", "v - v", &["`-`", "`Vec`"]);
+}
+
+#[test]
+fn literals_through_a_dot() {
+    people_ok("puts calc.half(3), calc.half(x: -3)\norder.mark(:ok)\norder.status = :failed");
+    people_error("n = 3\nputs calc.half(n)", "n", &["`Float`", ".to_f"]);
+    let advice = "write the type of the variable: `name : Status = ...`";
+    people_error("s = :ok\norder.mark(s)", "s", &["`Symbol`", advice]);
+    people_error("s = :ok\norder.status = s", "s", &["`Symbol`", advice]);
+}
+
+#[test]
+fn writes_from_outside() {
+    people_error(
+        "user.name = \"Boris\"",
+        "user.name",
+        &["`name`", "`User`", "`writable`"],
+    );
+    let source = "def nobody(u : User)\n  u.name = \"Boris\"\nend";
+    people_error(source, "u.name", &["`name`", "`User`"]);
+    people_ok("user.password = \"secret\"\nuser.age = 6\nuser.age += 1");
+    people_error("user.age = \"5\"", "\"5\"", &["`age`", "`Int`", "`String`"]);
+    people_error("user.total = 5", "user.total", &["`total`", "`lazy`"]);
+    people_error("user.nope = 5", "user.nope", &["`nope`", "`User`"]);
+    people_error("gone.id = 8", "gone.id", &["`id`", "`NotFound`"]);
+    people_error("gone.message = \"a\"", "gone.message", &["`message`"]);
+    people_error("payment.sum = 5", "payment.sum", &["`sum`", "`Payment`"]);
+    people_error(
+        "puts payment.sum",
+        "payment.sum",
+        &["`sum`", "`Payment`", "`in`"],
+    );
+    // `level` is declared below `User`.
+    let parent = "class A\n  def up(b : B)\n    b.level = 5\n  end\nend\n\
+                  class B < A\n  level : Int = 1\nend";
+    check_words(parent, "b.level", &["`level`", "`writable`"]);
+}
+
+#[test]
+fn structs_in_closed_fields() {
+    let words = &["`position`", "`User`", "`writable`"];
+    people_error("user.position.x = 5", "user.position.x", words);
+    people_error("user.position.move(5)", "user.position.move(5)", words);
+    people_ok("puts user.position.sum, user.position.x");
+    people_error("gone.at.x = 5", "gone.at.x", &["errors never change"]);
+    let class = "class Line\n  writable from : Spot = Spot.new\n  spots : Array(Spot) = []\nend\n\
+                 line = Line.new\n";
+    people_ok(&format!(
+        "{class}line.from.x = 5\nline.from.move(1)\nline.spots[0].x = 5"
+    ));
+}
+
+/// What the build alone checked before.
+#[test]
+fn changes_of_copies() {
+    let common = "struct Line\n  from : Spot\n  def shift\n    from.move(1)\n  end\n  \
+                  def twice\n    shift\n  end\nend\n\
+                  def make : Spot\n  Spot.new\nend\ndef make_line : Line\n  \
+                  Line.new(from: make)\nend\nORIGIN = make\nBORDER = make_line\n";
+    for (code, place, word) in [
+        ("make().x = 5", "make().x", "copy"),
+        ("make().move(3)", "make().move(3)", "copy"),
+        ("make_line().twice", "make_line().twice", "copy"),
+        ("ORIGIN.move(3)", "ORIGIN.move(3)", "`ORIGIN`"),
+        ("BORDER.from.x = 5", "BORDER.from.x", "`BORDER`"),
+    ] {
+        people_error(&format!("{common}{code}"), place, &[word]);
+    }
+    people_ok(&format!(
+        "{common}puts make().x, make().sum, ORIGIN.sum, ORIGIN.with(x: 5)"
+    ));
+    let sum = "struct Sum\n  x : Int\n  def +(other : Sum) : Sum\n    x += other.x\n    \
+               other\n  end\nend";
+    people_error(sum, "x += other.x", &["`+`"]);
+    let getter = "struct Box\n  from : Spot\n  def from : Spot\n    from\n  end\nend\n\
+                  box = Box.new(from: Spot.new)\nbox.from.x = 5";
+    people_error(getter, "box.from.x", &["copy"]);
+}
+
+#[test]
+fn own_getters_and_setters() {
+    let words = &["`age`", "`Int`", "`String`"];
+    for def in [
+        "def age : String\n    \"a\"\n  end",
+        "def age=(value : String)\n  end",
+    ] {
+        people_error(&format!("class Puppy < Animal\n  {def}\nend"), def, words);
+    }
+    people_ok("class Puppy < Animal\n  def age : Int\n    7\n  end\nend");
+    let class = "class Card\n  age : Int = 5\n  def age=(value : String)\n  end\nend\n";
+    check_words(class, "5", &["`String`", "`Int`"]);
+    let class = class.replace(" = 5", "");
+    check_words(
+        &format!("{class}Card.new(age: 5)"),
+        "5",
+        &["`age`", "`String`", "`Int`"],
+    );
+    check_ok(&format!("{class}Card.new(age: \"5\")"));
+    let getter = "class Card\n  age : Int = 5\n  def age : String\n    \"a\"\n  end\nend\n";
+    check_words(
+        &format!("{getter}x : Int = Card.new.age"),
+        "Card.new.age",
+        &["`Int`", "`String`"],
+    );
+}
+
+#[test]
+fn comparison_of_own_types() {
+    people_ok(
+        "puts user == Admin.new, pet == Dog.new, v == v, payment == :pending, \
+         :pending == payment, gone == gone, gone == Bad.new, user == nil, payment != nil",
+    );
+    people_error(
+        "puts user == order",
+        "user == order",
+        &["`User`", "`Order`"],
+    );
+    let source = "puts payment == Status.ok";
+    people_error(source, "payment == Status.ok", &["`Payment`", "`Status`"]);
+    people_error(
+        "puts payment == :pendng",
+        ":pendng",
+        &["`pendng`", "`enum Payment`"],
+    );
+    people_error("puts payment == :paid", ":paid", &["`in :paid(_)`"]);
+    let words = &["`Symbol`", "`name : Payment = ...`"];
+    people_error("t = :pending\nputs payment == t", "t", words);
+    people_error("puts user < user", "user < user", &["`<`", "`User`"]);
+    people_error("puts gone == 7", "gone == 7", &["`NotFound`", "`Int`"]);
+}
+
+#[test]
+fn objects_in_constants() {
+    let object = "User.new(name: \"Anya\")";
+    people_error(&format!("ADMIN = {object}"), object, &["`ADMIN`", "`User`"]);
+    let slot = "Slot.new(owner: user)";
+    let source = format!("def make : Slot\n  user = User.new\n  {slot}\nend\nFIRST = make");
+    people_error(&source, "make", &["`FIRST`", "`owner`", "`User`"]);
+    people_ok("FREE = Seat.empty\nMISSING = NotFound.new(id: 0)\nputs FREE, MISSING.id");
+    // Only the value says whether there is an object.
+    people_ok("TAKEN = Seat.taken(User.new)");
 }

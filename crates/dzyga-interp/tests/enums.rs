@@ -132,7 +132,7 @@ fn symbols_through_a_dot() {
         ("order.mark(:ok)", "[ok]\n"),
         ("order.mark(status: :ok)", "[ok]\n"),
         ("s = :ok\norder.mark(s)", "[:ok]\n"),
-        ("order.show([:ok])", "[:ok]\n"),
+        ("order.show([:ok])", "[ok]\n"),
         ("puts [order + :ok]", "[ok]\n"),
         ("puts [order[:ok]]", "[ok]\n"),
         ("order[:ok] = :error", "[ok, error]\n"),

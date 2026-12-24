@@ -65,7 +65,6 @@ struct FieldInfo {
     name: Rc<str>,
     access: Access,
     hint: Hint,
-    /// Known only in a struct.
     ty: Ty,
     written: (Rc<str>, Span),
     bang: Bang,
@@ -194,6 +193,22 @@ impl ClassInfo {
         Ok(hint.clone())
     }
 
+    /// The signature of the method `x.name(...)` calls.
+    pub fn signature(&self, name: &str) -> Option<Rc<Signature>> {
+        Some(self.method(name)?.signature.clone())
+    }
+
+    /// What is known about the value in `x.name = ...`: from the setter, if there is one, or from
+    /// the field.
+    pub fn written_to(&self, name: &str) -> Option<(Hint, Ty)> {
+        if let Some(setter) = self.setter(name) {
+            let param = setter.params.first()?;
+            return Some((param.hint.clone(), param.ty));
+        }
+        let field = &self.fields[self.field(name)?];
+        Some((field.hint.clone(), field.ty))
+    }
+
     fn setter(&self, field: &str) -> Option<&Rc<Signature>> {
         Some(&self.method(&setter_name(field))?.signature)
     }
@@ -282,7 +297,8 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
             function.default_of = function.cx.classes[id].field(&field.name);
         }
         function.params(std::iter::once((SELF, Hint::default(), default.span)));
-        let hint = function.hint(Some(&field.ty));
+        let written = function.cx.classes[id].written_to(&field.name);
+        let (hint, _) = written.unwrap_or((Hint::default(), Ty::Dynamic));
         let value = function.value_as(default, &hint);
         let result = function.cx.results.get(&function.f.id).copied();
         let result = result.unwrap_or_else(|| later(default.span));
@@ -300,7 +316,9 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         let name = function.cx.classes[id].name.clone();
         let value = function.emit(InstrKind::Str(name.clone()), span);
         function.end(End::Return(value));
-        functions.push(function.finish(format!("{name}.@{MESSAGE}"), 1));
+        let mut function = function.finish(format!("{name}.@{MESSAGE}"), 1);
+        function.result = Ty::Text;
+        functions.push(function);
     }
     for method in &class.methods {
         lower_def(cx, &method.def, owner(!method.on_class), functions);
@@ -445,18 +463,12 @@ impl Context {
         let mut class_methods = std::mem::take(&mut info.class_methods);
         for (known, field) in fields.iter_mut().zip(&class.fields) {
             known.hint = self.hint(scope, Some(&field.ty));
-            known.ty = later(field.ty.span);
-            if class.kind == ClassKind::Struct {
-                known.ty = match self.written(scope, &field.ty) {
-                    // `nil` takes no place, and there is nothing to read from it. An array in a
-                    // struct needs an owner, we cannot do it yet.
-                    Ty::Nil | Ty::Array(_) => later(field.ty.span),
-                    ty => ty,
-                };
-                if let Some(default) = known.default {
-                    self.results.insert(default, known.ty);
-                }
-            }
+            known.ty = match self.written(scope, &field.ty) {
+                // `nil` takes no place, and there is nothing to read from it. An array in a
+                // struct needs an owner, we cannot do it yet.
+                Ty::Nil | Ty::Array(_) if class.kind == ClassKind::Struct => later(field.ty.span),
+                ty => ty,
+            };
         }
         let (mut on_object, mut on_class) = (methods.iter_mut(), class_methods.iter_mut());
         for method in &class.methods {
@@ -472,6 +484,12 @@ impl Context {
         info.fields = fields;
         info.methods = methods;
         info.class_methods = class_methods;
+        for field in &info.fields {
+            // The setter gets the default value too.
+            if let (Some(default), Some((_, ty))) = (field.default, info.written_to(&field.name)) {
+                self.results.insert(default, ty);
+            }
+        }
     }
 
     fn check_struct_fields(&mut self, class: &Class) {
@@ -788,6 +806,18 @@ fn common(name: &str, object: VarId) -> Option<InstrKind> {
         "hash" => Some(InstrKind::Hash(object)),
         _ => None,
     }
+}
+
+/// Whether it is an integer that `Float` cannot hold.
+fn is_inexact(value: &Expr) -> bool {
+    let number = match &value.kind {
+        ExprKind::Unary {
+            op: Op::Minus,
+            value,
+        } => &value.kind,
+        kind => kind,
+    };
+    matches!(number, ExprKind::Int(value) if (*value as f64) as u128 != u128::from(*value))
 }
 
 impl Builder<'_> {
@@ -1119,8 +1149,12 @@ impl Builder<'_> {
             b.emit(write, place);
             value
         };
+        let class = self.typed_class(object, span);
+        let hint = class.and_then(|id| Some(self.cx.classes[id].written_to(name)?.0));
+        // Such an integer stays as it is, and then its type is wrong.
+        let hint = hint.filter(|_| !is_inexact(value)).unwrap_or_default();
         if op == Op::Assign {
-            let new = self.value(value);
+            let new = self.value_as(value, &hint);
             return write(self, new, literal);
         }
         let read = InstrKind::Method {
@@ -1134,7 +1168,7 @@ impl Builder<'_> {
         let old = self.emit(read, place);
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, |b| {
-                let new = b.value(value);
+                let new = b.value_as(value, &hint);
                 write(b, new, literal)
             });
         }
@@ -1207,6 +1241,10 @@ impl Builder<'_> {
         }
         match (setter, field) {
             (Some(setter), _) => {
+                if let Some(param) = setter.params.first() {
+                    let at = self.f.places.get(&value).copied().unwrap_or(place);
+                    self.expect_in(&format!("field `{name}`: "), param.ty, value, at);
+                }
                 let object = self.object(place);
                 self.call_setter(setter, object, value, place);
             }
@@ -1441,8 +1479,12 @@ impl Builder<'_> {
         for arg in args {
             let label = arg.name.as_ref().map(|label| &*label.name);
             let field = label.and_then(|name| class.field(name));
-            let hint = field.map(|id| class.fields[id].hint.clone());
+            let written = label.and_then(|name| class.written_to(name));
+            let hint = written.as_ref().map(|(hint, _)| hint.clone());
             let value = self.value_as(&arg.value, &hint.unwrap_or_default());
+            if let (Some(name), Some((_, ty))) = (label, written) {
+                self.expect_in(&format!("field `{name}`: "), ty, value, arg.value.span);
+            }
             let problem = match (label, field) {
                 (None, _) => format!("`{new}` needs the name of a field: `name: value`"),
                 (Some(name), None) => format!("{} has no field `{name}`", class.title()),

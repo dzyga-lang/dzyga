@@ -64,7 +64,7 @@ class Parser
     skip_spaces
     char = peek
     case char
-      in nil then try fail("unexpected end")
+      in nil then raise error("unexpected end")
       in "{" then try object
       in "[" then try list
       in "\"" then Json.text(try string)
@@ -75,7 +75,7 @@ class Parser
         if char == "-" || digit?(char)
           try number
         else
-          try fail("unexpected `#{char}`")
+          raise error("unexpected `#{char}`")
         end
     end
   end
@@ -83,7 +83,7 @@ class Parser
   def finish raises JsonError
     skip_spaces
     char = peek
-    try fail("extra `#{char}` after the value") if char != nil
+    raise error("extra `#{char}` after the value") if char != nil
   end
 
   private
@@ -97,9 +97,9 @@ class Parser
     end
     try loop do
       skip_spaces
-      try fail("a key must be a string") if peek != "\""
+      raise error("a key must be a string") if peek != "\""
       key = try string
-      try fail("the key `#{key}` is repeated") if fields.key?(key)
+      raise error("the key `#{key}` is repeated") if fields.key?(key)
       skip_spaces
       try expect(":")
       fields[key] = try value
@@ -129,7 +129,7 @@ class Parser
     text = ""
     while true
       char = peek
-      try fail("a string is not closed") if char == nil || char == "\n"
+      raise error("a string is not closed") if char == nil || char == "\n"
       advance
       return text if char == "\""
       char = try escape if char == "\\"
@@ -144,7 +144,7 @@ class Parser
       in "n"               then "\n"
       in "t"               then "\t"
       in "\"" | "\\" | "/" then char
-      in _                 then try fail("unknown escape")
+      in _                 then raise error("unknown escape")
     end
   end
 
@@ -155,13 +155,13 @@ class Parser
       advance
     end
     value = text.to_f
-    try fail("wrong number `#{text}`") if value == nil
+    raise error("wrong number `#{text}`") if value == nil
     Json.number(value)
   end
 
   def word(text : String, result : Json) : Json raises JsonError
     for char in chars(text)
-      try fail("expected `#{text}`") if !accept(char)
+      raise error("expected `#{text}`") if !accept(char)
     end
     result
   end
@@ -189,7 +189,7 @@ class Parser
   end
 
   def expect(char : String) raises JsonError
-    try fail("expected `#{char}`, found `#{peek ?? "end"}`") if !accept(char)
+    raise error("expected `#{char}`, found `#{peek ?? "end"}`") if !accept(char)
   end
 
   def skip_spaces
@@ -198,7 +198,7 @@ class Parser
     end
   end
 
-  def fail(problem : String) raises JsonError
+  def error(problem : String) : JsonError
     line = 1
     column = 1
     for char in source[0...position]
@@ -208,7 +208,7 @@ class Parser
         column = 1
       end
     end
-    raise JsonError.new(line:, column:, problem:)
+    JsonError.new(line:, column:, problem:)
   end
 end
 

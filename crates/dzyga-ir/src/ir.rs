@@ -96,23 +96,32 @@ impl Program {
 
     /// Whether this is the class `ancestor` itself or its subclass.
     pub fn inherits(&self, class: ClassId, ancestor: ClassId) -> bool {
-        self.line(class).any(|id| id == ancestor)
+        inherits(&self.classes, class, ancestor)
     }
 
     /// Whether the classes have a common ancestor. The class itself counts as an ancestor here.
     pub fn related(&self, a: ClassId, b: ClassId) -> bool {
-        self.line(a).last() == self.line(b).last()
-    }
-
-    /// The class, its parent, the parent of its parent and so on.
-    fn line(&self, class: ClassId) -> impl Iterator<Item = ClassId> {
-        std::iter::successors(Some(class), |id| self.classes[*id].parent)
+        related(&self.classes, a, b)
     }
 
     /// A built-in function: its instructions do not point to a place in the file.
     pub fn is_builtin(func: FuncId) -> bool {
         (Self::LOOP..Self::FIRST_OWN).contains(&func)
     }
+}
+
+/// The class, its parent, the parent of its parent and so on.
+fn line(classes: &[Class], class: ClassId) -> impl Iterator<Item = ClassId> {
+    std::iter::successors(Some(class), |id| classes[*id].parent)
+}
+
+/// Whether this is the class `ancestor` itself or its subclass.
+pub(crate) fn inherits(classes: &[Class], class: ClassId, ancestor: ClassId) -> bool {
+    line(classes, class).any(|id| id == ancestor)
+}
+
+pub(crate) fn related(classes: &[Class], a: ClassId, b: ClassId) -> bool {
+    line(classes, a).last() == line(classes, b).last()
 }
 
 /// Description of a class, a struct or an `error`. At run time names after a dot are looked up in
@@ -150,6 +159,13 @@ impl Class {
 
     pub fn method(&self, name: &str) -> Option<&Method> {
         self.methods.iter().find(|method| &*method.name == name)
+    }
+
+    /// The type of values that can be written to this field with `x.name = ...`.
+    pub(crate) fn written_to(&self, field: FieldId) -> Ty {
+        let field = &self.fields[field];
+        let setter = self.setter(&field.name);
+        setter.map_or(field.ty, Method::takes)
     }
 
     pub fn setter(&self, field: &str) -> Option<&Method> {
@@ -336,6 +352,14 @@ pub struct Method {
     pub bang: Bang,
 }
 
+impl Method {
+    /// The type of the parameter of a setter or an operator.
+    pub(crate) fn takes(&self) -> Ty {
+        // A wrong number of parameters has already been reported.
+        self.params.first().map_or(Ty::Dynamic, |param| param.ty)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassMethod {
     pub name: Rc<str>,
@@ -409,6 +433,11 @@ pub enum Ty {
     Symbol,
     Range,
     Struct(ClassId),
+    /// An object of this class or of its subclass.
+    Class(ClassId),
+    Enum(EnumId),
+    /// `None` is any error: `Error`.
+    Error(Option<ClassId>),
     /// The number in `Arrays`: `Ty` stays small and is copied.
     Array(ArrayId),
 }
@@ -426,8 +455,10 @@ impl Default for Arrays {
 impl Arrays {
     /// The type of an array with these elements. `None` if we do not know such arrays yet.
     pub fn of(&mut self, item: Ty) -> Option<Ty> {
-        if matches!(item, Ty::Never | Ty::Dynamic | Ty::Nil | Ty::Array(_)) {
-            return None;
+        match item {
+            Ty::Never | Ty::Dynamic | Ty::Nil | Ty::Array(_) => return None,
+            Ty::Class(_) | Ty::Enum(_) | Ty::Error(_) => return None,
+            _ => {}
         }
         let known = self.0.iter().position(|known| *known == item);
         Some(Ty::Array(known.unwrap_or_else(|| {

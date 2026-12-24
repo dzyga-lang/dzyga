@@ -2,6 +2,7 @@
 //! The interpreter runs it, and later the same code will go to LLVM.
 
 mod builtins;
+pub mod changes;
 mod ir;
 mod lower;
 mod names;

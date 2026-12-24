@@ -263,3 +263,248 @@ fn ordinary_and_dynamic_answers() {
         assert!(stderr.contains("panic: "), "{stderr}");
     }
 }
+
+const SHOP: &str = "\
+class User
+  name : String = \"\"
+  position : Spot = Spot.new
+  points : Array(Spot) = [Spot.new]
+  lazy total : Int = 5
+  lazy place : Spot = Spot.new
+  private token : String = \"\"
+  def rename(name : String)
+    puts name
+  end
+  def spot : Spot
+    position
+  end
+  private def secret : Int
+    1
+  end
+end
+class Order
+  id : Int = 1
+  def mark(status : Status)
+    puts status
+  end
+  def run(&block : Int -> nil)
+    try block.call(1)
+  end
+  def apply(change : Int -> Int) : Int
+    change.call(1)
+  end
+  def all(first : Int, *more : Int)
+    puts first
+  end
+end
+struct Spot
+  x : Int = 0
+  def move(dx : Int)
+    x += dx
+  end
+  def add : Spot
+    x += 1
+    self
+  end
+end
+struct Card
+  owner : User
+end
+class Placed
+  position : Spot = Spot.new
+  def position=(value : Spot)
+    position = value
+  end
+end
+error NotFound
+  id : Int
+  at : Spot = Spot.new
+end
+error Bad
+  user : User
+end
+enum Status
+  ok
+  failed
+end
+enum Payment
+  pending
+  paid(sum : Int)
+end
+def make : Spot
+  Spot.new
+end
+user = User.new
+order = Order.new
+gone = NotFound.new(id: 7)
+payment = Payment.pending
+";
+
+/// An ordinary file tells about it before the run, a dynamic one stops at the call. The words are
+/// in both texts.
+#[test]
+fn own_types_in_both_kinds_of_files() {
+    for (i, (code, words)) in [
+        // Classes
+        ("user.run", &["run", "User"][..]),
+        ("user.rename(name: \"a\", step: 4)", &["step", "rename"]),
+        ("user.rename(\"a\", \"b\")", &["rename"]),
+        ("user.rename", &["rename", "name"]),
+        ("order.run", &["run", "block"]),
+        ("order.run { |m, n| puts m, n }", &["1", "2"]),
+        ("order.apply(->(m, n) { m })", &["2", "1"]),
+        ("order.all", &["all", "first"]),
+        ("order.all(1, 2, more: 3)", &["more"]),
+        ("order.all(1, 2, last: 3)", &["last", "all"]),
+        ("puts user.secret", &["secret", "private"]),
+        ("ADMIN = User.new(name: \"Anya\")", &["ADMIN", "User"]),
+        ("CARD = Card.new(owner: User.new)", &["CARD", "User"]),
+        ("BAD = Bad.new(user: User.new)", &["BAD", "User"]),
+        // Fields
+        ("user.name = \"Olya\"", &["name", "writable"]),
+        ("puts user.token", &["token", "private"]),
+        ("user.age = 5", &["age", "User"]),
+        ("n = 1\nn.name = 2", &["name", "Int"]),
+        ("user.name(\"x\")", &["name", "no arguments"]),
+        (
+            "class P\n  def up(other : Q)\n    other.level = 5\n  end\nend\n\
+             class Q < P\n  level : Int = 1\nend\nP.new.up(Q.new)",
+            &["level", "writable"],
+        ),
+        ("user.position.x = 5", &["position", "writable"]),
+        ("user.position.move(3)", &["writable"]),
+        ("Placed.new.position.x = 5", &["position", "setter"]),
+        ("user.total = 5", &["total", "lazy"]),
+        ("user.place.x = 7", &["place", "lazy"]),
+        // Structs
+        ("make().x = 5", &["x", "copy"]),
+        ("make().move(3)", &["copy"]),
+        ("user.spot.x = 5", &["x", "copy"]),
+        ("s = make\ns.add.add", &["copy"]),
+        // Errors
+        ("gone.id = 8", &["id", "errors never change"]),
+        ("gone.message = \"no\"", &["message"]),
+        ("gone.at.x = 5", &["errors never change"]),
+        ("puts gone.code", &["code", "NotFound"]),
+        ("puts gone == 7", &["NotFound", "Int"]),
+        // Enums
+        ("order.mark(:okk)", &["okk", "Status"]),
+        ("puts payment == :paid", &["in :paid(_)"]),
+        ("puts payment == :pendng", &["pendng", "Payment"]),
+        ("puts payment == Status.ok", &["Payment", "Status"]),
+        ("puts Status.ok < Status.failed", &["<", "Status"]),
+        ("puts payment.sum", &["sum", "Payment", "`in`"]),
+        ("payment.sum = 5", &["sum", "Payment"]),
+        // Operators
+        ("puts user == 5", &["User", "Int"]),
+        ("puts user == order", &["User", "Order"]),
+        ("puts make < make", &["<", "Spot"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (kind, first) in [("ordinary", ""), ("dynamic", "# dynamic\n")] {
+            let source = format!("{first}puts \"start\"\n{SHOP}{code}");
+            let (status, stdout, stderr) = one(&format!("own_{kind}_{i}"), &source, "run");
+            let is_dynamic = kind == "dynamic";
+            let output = if is_dynamic { "start\n" } else { "" };
+            assert_eq!((status, &*stdout), (Some(1), output), "{code}: {stderr}");
+            assert_eq!(stderr.contains("panic: "), is_dynamic, "{code}: {stderr}");
+            assert_eq!(places(&stderr).len(), 1, "{code}: {stderr}");
+            let missing = words
+                .iter()
+                .find(|word| !places(&stderr)[0].contains(**word));
+            assert_eq!(missing, None, "{code}: {stderr}");
+        }
+    }
+}
+
+/// The value itself is wrong, and only a dynamic file gets this far.
+#[test]
+fn results_of_the_wrong_type() {
+    for (i, (def, code, words)) in [
+        (
+            "def ==(other : A) : Bool\n    5\n  end\n  def hash : Int\n    1\n  end",
+            "puts A.new == A.new",
+            ["`Bool`", "`Int`"],
+        ),
+        (
+            "def <=>(other : A) : Int\n    \"a\"\n  end",
+            "puts A.new < A.new",
+            ["`Int`", "`String`"],
+        ),
+        (
+            "def hash : Int\n    \"a\"\n  end",
+            "puts Set[A.new].size",
+            ["`Int`", "`String`"],
+        ),
+        (
+            "def to_s : String\n    5\n  end",
+            "puts A.new",
+            ["`String`", "`Int`"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("class A\n  {def}\nend\n{code}");
+        check_one(
+            &format!("result_{i}"),
+            &source,
+            "run",
+            "a.dzg:3:5: ",
+            &words,
+        );
+        let source = format!("# dynamic\n{source}");
+        let (status, _, stderr) = one(&format!("result_dynamic_{i}"), &source, "run");
+        assert_eq!(status, Some(1), "{source}");
+        assert!(stderr.contains("panic: "), "{stderr}");
+    }
+}
+
+/// In a dynamic file only a literal right in the argument gets the type of the parameter.
+#[test]
+fn numbers_through_a_dot() {
+    let class = "class Calc\n  def half(x : Float) : Float\n    x / 2\n  end\n  \
+                 def first(items : Array(Float)) : Float\n    items.first\n  end\n  \
+                 def run(&block : Int -> Float) : Float\n    try block.call(0)\n  end\nend\n\
+                 calc = Calc.new\n";
+    for (i, (code, ordinary, dynamic)) in [
+        ("calc.half(3)", "1.5\n", "1.5\n"),
+        ("calc.first([1, 2])", "1.0\n", "1\n"),
+        ("calc.run { |_| 1 }", "1.0\n", "1\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (kind, first, expected) in [("", "", ordinary), ("dynamic", "# dynamic\n", dynamic)] {
+            let source = format!("{first}{class}puts {code}");
+            let found = one(&format!("numbers_{kind}_{i}"), &source, "run");
+            assert_eq!(found, (Some(0), expected.into(), String::new()), "{code}");
+        }
+    }
+    let status = "enum Status\n  ok\nend\nclass Order\n  def show(all : Array(Status))\n    puts all\n  \
+                  end\nend\nOrder.new.show([:ok])";
+    for (name, first, expected) in [("", "", "[ok]\n"), ("dynamic", "# dynamic\n", "[:ok]\n")] {
+        let found = one(
+            &format!("symbols_{name}"),
+            &format!("{first}{status}"),
+            "run",
+        );
+        assert_eq!(found, (Some(0), expected.into(), String::new()));
+    }
+    let source = format!("# dynamic\n{class}puts calc.half(dbg(3))");
+    let expected = "a.dzg:14:16: 3 = 3\n".to_string();
+    assert_eq!(
+        one("numbers_dbg", &source, "run"),
+        (Some(0), "1.5\n".into(), expected)
+    );
+    let source = format!("{class}n = 3\nputs calc.half(n)");
+    check_one("numbers_var", &source, "run", "a.dzg:14:16: ", &[".to_f"]);
+    let (_, stdout, _) = one(
+        "numbers_var_dynamic",
+        &format!("# dynamic\n{source}"),
+        "run",
+    );
+    assert_eq!(stdout, "1\n");
+}

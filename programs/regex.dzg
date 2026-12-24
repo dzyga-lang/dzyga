@@ -59,7 +59,7 @@ class PatternParser
 
   def parse : Pattern raises PatternError
     result = try choice
-    try fail("extra )") if position < source.size
+    raise error("extra )") if position < source.size
     result
   end
 
@@ -109,9 +109,9 @@ class PatternParser
         groups += 1
         number = groups
         inside = try choice
-        try fail("a ) is missing") if !accept(")")
+        raise error("a ) is missing") if !accept(")")
         Pattern.group(number, inside)
-      in "*" | "+" | "?" then try fail("nothing to repeat")
+      in "*" | "+" | "?" then raise error("nothing to repeat")
       in _ then Pattern.char(char)
     end
   end
@@ -134,7 +134,7 @@ class PatternParser
       if peek == "-" && position + 1 < source.size && source[position + 1] != "]"
         position += 1
         to = try take
-        try fail("the range #{from}-#{to} is upside down") if from > to
+        raise error("the range #{from}-#{to} is upside down") if from > to
       end
       ranges << (from, to)
     end
@@ -146,7 +146,7 @@ class PatternParser
   end
 
   def take : String raises PatternError
-    char = peek ?? (try fail("unexpected end"))
+    char = peek ?? raise error("unexpected end")
     position += 1
     char
   end
@@ -157,8 +157,8 @@ class PatternParser
     true
   end
 
-  def fail(problem : String) raises PatternError
-    raise PatternError.new(position:, problem:)
+  def error(problem : String) : PatternError
+    PatternError.new(position:, problem:)
   end
 end
 

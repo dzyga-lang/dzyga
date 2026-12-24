@@ -314,7 +314,7 @@ begin
 rescue e : NoPath
   puts e.message
 end
-puts (island.cheapest rescue "no way at all")
+puts (island.cheapest.to_s rescue "no way at all")
 
 for bad in ["S..\n..F.", "S.\n.x"]
   begin

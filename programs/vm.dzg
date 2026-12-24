@@ -101,7 +101,7 @@ class Assembler
       next if parts.empty?
       name = label(parts[0])
       if name
-        try fail(number, "the label #{name} is repeated") if labels.key?(name)
+        raise error(number, "the label #{name} is repeated") if labels.key?(name)
         labels[name] = words.size
       else
         words << Word.new(line: number, parts:)
@@ -127,20 +127,20 @@ class Assembler
     }
     found = simple[word.parts[0]]
     if found
-      try fail(word.line, "#{word.parts[0]} takes no argument") if argument
+      raise error(word.line, "#{word.parts[0]} takes no argument") if argument
       return found
     end
-    try fail(word.line, "#{word.parts[0]} needs an argument") if argument == nil
+    raise error(word.line, "#{word.parts[0]} needs an argument") if argument == nil
     case word.parts[0]
       in "push"
-        value = argument.to_i ?? (try fail(word.line, "wrong number #{argument}"))
+        value = argument.to_i ?? raise error(word.line, "wrong number #{argument}")
         Op.push(value)
       in "load"    then Op.load(slot(argument))
       in "store"   then Op.store(slot(argument))
       in "jump"    then Op.jump(try target(word.line, argument))
       in "jump_if" then Op.jump_if(try target(word.line, argument))
       in "call"    then Op.call(try target(word.line, argument))
-      in name      then try fail(word.line, "unknown instruction #{name}")
+      in name      then raise error(word.line, "unknown instruction #{name}")
     end
   end
 
@@ -149,11 +149,11 @@ class Assembler
   end
 
   def target(line : Int, name : String) : Int raises AssemblerError
-    labels[name] ?? (try fail(line, "unknown label #{name}"))
+    labels[name] ?? raise error(line, "unknown label #{name}")
   end
 
-  def fail(line : Int, problem : String) raises AssemblerError
-    raise AssemblerError.new(line:, problem:)
+  def error(line : Int, problem : String) : AssemblerError
+    AssemblerError.new(line:, problem:)
   end
 end
 
@@ -193,7 +193,7 @@ class Machine
       op = code[position]
       return if op == :halt
       steps += 1
-      try fail("too many steps") if steps > limit
+      raise error("too many steps") if steps > limit
       position += 1
       try execute(op)
     end
@@ -220,17 +220,17 @@ class Machine
     in :equal then try binary { |a, b| a == b ? 1 : 0 }
     in :div
       try binary do |a, b|
-        try fail("division by zero") if b == 0
+        raise error("division by zero") if b == 0
         a / b
       end
-    in :load(slot)  then stack.push(memory[slot] ?? (try fail("an empty variable")))
+    in :load(slot)  then stack.push(memory[slot] ?? raise error("an empty variable"))
     in :store(slot) then memory[slot] = try pop
     in :jump(to)    then position = to
     in :jump_if(to) then position = to if (try pop) != 0
     in :call(to)
       calls.push(position)
       position = to
-    in :ret   then position = calls.pop ?? (try fail("nowhere to return"))
+    in :ret   then position = calls.pop ?? raise error("nowhere to return")
     in :print then output << (try pop)
     in :halt  then nil
   end
@@ -242,12 +242,12 @@ class Machine
   end
 
   def pop : Int raises VmError
-    stack.pop ?? (try fail("the stack is empty"))
+    stack.pop ?? raise error("the stack is empty")
   end
 
-  def fail(problem : String) raises VmError
+  def error(problem : String) : VmError
     place = position > 0 ? position - 1 : 0
-    raise VmError.new(position: place, op: code[place], problem:)
+    VmError.new(position: place, op: code[place], problem:)
   end
 end
 

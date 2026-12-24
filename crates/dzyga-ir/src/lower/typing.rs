@@ -3,14 +3,16 @@
 
 use std::cell::RefCell;
 
-use dzyga_syntax::ast::{ClassKind, Def, Expr, Param, Type, TypeKind};
+use dzyga_syntax::ast::{BlockArg, Def, Expr, ExprKind, Param, Type, TypeKind};
 use dzyga_syntax::{Error, Span};
 
 use super::classes::BUILTIN_TYPES;
 use super::scopes::Missing;
 use super::{Builder, Context, Hint, LocalKind, Named, Owner, Place, ScopeId};
+use crate::names::similar;
 use crate::types::{self, Known, Unsupported, later, told};
-use crate::{BinaryOp, ConstId, Instr, InstrKind, OuterVar, Program, Ty, VarId};
+use crate::{BinaryOp, ClassId, ConstId, Instr, InstrKind, OuterVar, Program, Ty, VarId};
+use std::rc::Rc;
 
 /// Numbers with a size. They are in the plans, `run` does not have them yet.
 const SIZED: &[&str] = &[
@@ -35,7 +37,7 @@ impl Context {
         }
     }
 
-    fn is_dynamic(&self, span: Span) -> bool {
+    pub fn is_dynamic(&self, span: Span) -> bool {
         let file = self.file(span);
         file > 0 && self.dynamic.contains(&self.files[file - 1])
     }
@@ -58,9 +60,9 @@ impl Context {
             _ => {}
         }
         match self.find_type(scope, path) {
-            Some(Named::Class(id)) if self.classes[id].kind == ClassKind::Struct => Ty::Struct(id),
-            Some(_) => later(ty.span),
-            None => told(),
+            Some(Named::Class(id)) => Ty::of_class(self.classes[id].kind, id),
+            Some(Named::Enum(id)) => Ty::Enum(id),
+            Some(_) | None => told(),
         }
     }
 
@@ -240,8 +242,31 @@ impl Context {
         result.map_or(Ty::Nil, |ty| self.written(scope, ty))
     }
 
-    fn type_name(&self, ty: Ty) -> String {
-        types::type_name(&self.described, &self.arrays.borrow(), ty)
+    pub fn type_name(&self, ty: Ty) -> String {
+        let (classes, enums) = (&self.described, &self.described_enums);
+        types::type_name(classes, enums, &self.arrays.borrow(), ty)
+    }
+
+    pub fn accepts(&self, want: Ty, got: Ty) -> bool {
+        types::accepts(&self.described, want, got)
+    }
+
+    fn advice(&self, want: Ty, got: Ty) -> String {
+        types::advice(&self.described, &self.described_enums, want, got)
+    }
+
+    /// The error about an object of a class in a constant.
+    fn object_in_constant(&self, id: ConstId, ty: Ty) -> Option<String> {
+        let (object, place) = types::object_inside(&self.described, ty)?;
+        let (name, object) = (&self.constants[id].name, &self.described[object].name);
+        let place = place.map_or(String::new(), |(class, field)| {
+            let class = &self.described[class];
+            let (field, class) = (&class.fields[field].name, class.title());
+            format!(", it is in field `{field}` of {class}")
+        });
+        Some(format!(
+            "constant `{name}` cannot hold an object of class `{object}`{place}"
+        ))
     }
 }
 
@@ -376,6 +401,22 @@ impl Builder<'_> {
 
     /// Checks a value for a place where the type is written.
     pub fn expect(&mut self, want: Ty, value: VarId, span: Span) {
+        self.expect_in("", want, value, span);
+    }
+
+    /// The same, `what` is the place for the error: "field `age`: ".
+    pub fn expect_in(&mut self, what: &str, want: Ty, value: VarId, span: Span) {
+        if want.is_known()
+            && let Some(branches) = self.f.mixed.remove(&value)
+        {
+            let wrong = branches
+                .iter()
+                .find(|(got, _)| !self.cx.accepts(want, *got));
+            if let Some((got, place)) = wrong {
+                self.unexpected(what, want, *got, *place);
+            }
+            return;
+        }
         let got = self.f.vars[value].ty;
         if got == Ty::EMPTY && matches!(want, Ty::Array(_) | Ty::Dynamic) {
             self.f.vars[value].ty = want;
@@ -391,10 +432,51 @@ impl Builder<'_> {
             self.type_error(place, message);
             return;
         }
-        if self.is_reachable() && !want.accepts(got) {
-            let advice = types::advice(want, got);
-            let (want, got) = (self.cx.type_name(want), self.cx.type_name(got));
-            let message = format!("expected `{want}`, but this is `{got}`{advice}");
+        if self.is_reachable() && !self.cx.accepts(want, got) {
+            self.unexpected(what, want, got, span);
+            // One error about this value is enough.
+            if self.f.vars[value].name.is_none() {
+                self.f.vars[value].ty = told();
+            }
+        }
+    }
+
+    fn unexpected(&mut self, what: &str, want: Ty, got: Ty, span: Span) {
+        let advice = self.cx.advice(want, got);
+        let (want, got) = (self.cx.type_name(want), self.cx.type_name(got));
+        let message = format!("{what}expected `{want}`, but this is `{got}`{advice}");
+        self.type_error(span, message);
+    }
+
+    /// The type of `self` in the text of this class. The hidden class of a test group has none.
+    pub fn self_type(&self, class: ClassId, span: Span) -> Ty {
+        match self.cx.described.get(class) {
+            Some(about) => Ty::of_class(about.kind, class),
+            None => later(span),
+        }
+    }
+
+    /// The class of the value if its methods are known before the run. In a dynamic file arguments
+    /// stay as they are.
+    pub fn typed_class(&self, value: VarId, span: Span) -> Option<ClassId> {
+        let class = self.f.vars[value].ty.class()?;
+        (!self.cx.is_dynamic(span)).then_some(class)
+    }
+
+    /// Checks how many parameters the block for a method of another object has. `need` is how many
+    /// there must be.
+    pub fn check_block_params(&mut self, name: &str, need: usize, block: &BlockArg) {
+        let (given, span) = match block {
+            BlockArg::Code(block) => (block.params.len(), block.span),
+            BlockArg::Method(method) => (1, method.span),
+            BlockArg::Value { value, .. } => match &value.kind {
+                ExprKind::Lambda(lambda) => (lambda.params.len(), value.span),
+                _ => return,
+            },
+        };
+        if need != given {
+            let message =
+                format!("the block for `{name}` must have parameters: {need}, got: {given}");
             self.type_error(span, message);
         }
     }
@@ -410,6 +492,15 @@ impl Builder<'_> {
             None => self.f.vars[value].ty,
         };
         self.cx.constants[id].ty = ty;
+        self.check_constant(id, value, span);
+    }
+
+    /// The constant must not get an object of a class.
+    pub fn check_constant(&mut self, id: ConstId, value: VarId, span: Span) {
+        let found = self.cx.object_in_constant(id, self.f.vars[value].ty);
+        if let Some(message) = found.filter(|_| self.is_reachable()) {
+            self.type_error(span, message);
+        }
     }
 
     pub fn expect_result(&mut self, def: &Def, value: VarId, span: Span) {
@@ -461,7 +552,7 @@ impl Builder<'_> {
         if let InstrKind::Const(id) = inner {
             self.cx.find_constant_type(*id);
         }
-        let empty = RefCell::default();
+        let (empty, settled) = (RefCell::default(), RefCell::default());
         let results = &self.cx.results;
         let constants = &self.cx.constants;
         let known = Known {
@@ -469,7 +560,10 @@ impl Builder<'_> {
             outer: &|OuterVar { level, var }| self.outer[self.outer.len() - level].vars[var].ty,
             maybe_nil: &self.f.maybe_nil,
             classes: &self.cx.described,
+            enums: &self.cx.described_enums,
             arrays: &self.cx.arrays,
+            mixed: &self.f.mixed,
+            settled: &settled,
             empty: &empty,
             vars: &self.f.vars,
             from: self.class,
@@ -482,16 +576,20 @@ impl Builder<'_> {
                 }
             },
             int: &|var| self.int_from_code(var),
+            symbol: &|var| self.symbol_from_code(var),
         };
         let new = match known.result(kind) {
             Ok(new) => new,
             Err(problem) => {
                 let place = problem.place.and_then(|var| self.f.places.get(&var));
-                let span = place.copied().unwrap_or(span);
+                let span = problem.span.or(place.copied()).unwrap_or(span);
                 self.type_error(span, problem.message);
                 told()
             }
         };
+        for id in settled.into_inner() {
+            self.f.mixed.remove(&id);
+        }
         for (id, ty) in empty.into_inner() {
             let var = &mut self.f.vars[id];
             if var.ty == Ty::EMPTY && var.name.is_none() {
@@ -507,10 +605,14 @@ impl Builder<'_> {
         match kind {
             InstrKind::Store { cell, value } => {
                 let (level, var) = self.cell_owner(*cell);
-                self.put_type(level, var, self.f.vars[*value].ty, span);
+                self.put_value(level, var, *value, span);
             }
             InstrKind::SetOuter(OuterVar { level, var }, value) => {
-                self.put_type(*level, *var, self.f.vars[*value].ty, span);
+                self.put_value(*level, *var, *value, span);
+            }
+            InstrKind::Copy(from) | InstrKind::Move(from) if self.f.mixed.contains_key(from) => {
+                self.put_value(0, target, *from, span);
+                return;
             }
             _ => {}
         }
@@ -520,7 +622,8 @@ impl Builder<'_> {
         {
             self.f.maybe_nil.insert(target, found);
         }
-        self.put_type(0, target, new, span);
+        let place = self.value_place(kind, span);
+        self.put_type(0, target, new, span, place);
     }
 
     /// The variable whose cell lies in this variable, and how many language blocks away it is.
@@ -535,14 +638,84 @@ impl Builder<'_> {
         }
     }
 
-    /// A value of type `new` gets into the variable that is `level` language blocks away.
-    fn put_type(&mut self, level: usize, id: VarId, new: Ty, span: Span) {
+    fn code(&mut self, level: usize) -> &mut super::Code {
         let around = self.outer.len() - level.min(self.outer.len());
-        let code = if level == 0 {
+        if level == 0 {
             &mut self.f
         } else {
             &mut self.outer[around]
-        };
+        }
+    }
+
+    /// The value from this variable gets into the variable that is `level` language blocks away.
+    fn put_value(&mut self, level: usize, id: VarId, value: VarId, span: Span) {
+        let var = &self.code(level).vars[id];
+        // Branches are checked one by one if we know where they go.
+        let is_open = var.name.is_none() || var.ty.is_known();
+        if is_open && let Some(branches) = self.f.mixed.remove(&value) {
+            for (ty, place) in branches {
+                self.put_type(level, id, ty, place, place);
+            }
+            return;
+        }
+        let place = self.f.places.get(&value).copied().unwrap_or(span);
+        self.put_type(level, id, self.f.vars[value].ty, span, place);
+    }
+
+    /// Where the first value of this variable is.
+    fn first_place(&self, id: VarId) -> Option<Span> {
+        let mut instrs = self.f.blocks.iter().flat_map(|block| &block.instrs);
+        let first = instrs.find(|instr| instr.target == id)?;
+        Some(self.value_place(&first.kind, first.span))
+    }
+
+    /// The place of the value this instruction copies.
+    fn value_place(&self, kind: &InstrKind, span: Span) -> Span {
+        match kind {
+            InstrKind::Copy(from) | InstrKind::Move(from) => {
+                self.f.places.get(from).copied().unwrap_or(span)
+            }
+            _ => span,
+        }
+    }
+
+    /// Branches gave values of types that do not fit each other.
+    fn mix(&mut self, id: VarId, old: Ty, new: Ty, span: Span) {
+        let first = self.first_place(id).unwrap_or(span);
+        let mixed = self.f.mixed.entry(id).or_insert_with(|| vec![(old, first)]);
+        mixed.push((new, span));
+        let types = mixed.iter().map(|(ty, _)| *ty);
+        let fits_all = |want: &Ty| types.clone().all(|ty| self.cx.accepts(*want, ty));
+        let common = types.clone().find(fits_all);
+        if common.is_some() {
+            self.f.mixed.remove(&id);
+        }
+        self.f.vars[id].ty = common.unwrap_or_else(told);
+    }
+
+    /// Tells about branches without a common type whose value went to a place without a type.
+    /// Called when all the code is ready.
+    pub fn settle_mixed(&mut self) {
+        for (_, branches) in std::mem::take(&mut self.f.mixed) {
+            let (first, _) = branches[0];
+            let other = branches[1..].iter();
+            let mut other = other.filter(|(ty, _)| !self.cx.accepts(first, *ty));
+            let (second, span) = *other.next().unwrap_or(&branches[1]);
+            let (first, second) = (self.cx.type_name(first), self.cx.type_name(second));
+            let message = format!("branches have different types: `{first}` and `{second}`");
+            self.type_error(span, message);
+        }
+    }
+
+    /// A value of type `new` gets into the variable that is `level` language blocks away.
+    /// `place` is where the value itself is.
+    fn put_type(&mut self, level: usize, id: VarId, new: Ty, span: Span, place: Span) {
+        if level == 0 && self.f.mixed.contains_key(&id) && new.is_known() {
+            self.mix(id, Ty::Never, new, place);
+            return;
+        }
+        let classes = self.cx.described.clone();
+        let code = self.code(level);
         let var = &mut code.vars[id];
         let old = var.ty;
         if new == Ty::Never || old == new {
@@ -561,7 +734,7 @@ impl Builder<'_> {
             var.ty = new;
             return;
         }
-        if old.accepts(new) {
+        if types::accepts(&classes, old, new) {
             // A written type stays, a type we do not know spreads.
             if new == Ty::Dynamic && (var.name.is_none() || starts_with_nil) {
                 var.ty = new;
@@ -577,7 +750,7 @@ impl Builder<'_> {
                 return;
             }
         }
-        let advice = types::advice(old, new);
+        let advice = self.cx.advice(old, new);
         let (old_name, new_name) = (self.cx.type_name(old), self.cx.type_name(new));
         let message = match &name {
             Some(name) => {
@@ -592,14 +765,9 @@ impl Builder<'_> {
                 self.f.maybe_nil.insert(id, (span, message));
                 return;
             }
-            None => {
-                format!("branches have different types: `{old_name}` and `{new_name}`")
-            }
+            None => return self.mix(id, old, new, place),
         };
         self.type_error(span, message);
-        if name.is_none() {
-            self.f.vars[id].ty = told();
-        }
     }
 
     /// An array for `*parts`. Its elements are not checked yet.
@@ -692,30 +860,13 @@ impl Builder<'_> {
             _ => None,
         }
     }
-}
 
-/// The name closest to a mistyped one, if it looks like a typo.
-fn similar(name: &str, known: impl Iterator<Item = String>) -> Option<String> {
-    let limit = (name.chars().count() / 3).max(1);
-    let found = known.map(|known| (distance(name, &known), known));
-    let found = found.filter(|(distance, _)| *distance <= limit);
-    found
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, name)| name)
-}
-
-/// How many letters must be added, removed or changed to turn one word into the other.
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut corner = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let changed = corner + usize::from(x != *y);
-            corner = row[j + 1];
-            row[j + 1] = changed.min(corner + 1).min(row[j] + 1);
+    /// The same for a symbol.
+    fn symbol_from_code(&self, var: VarId) -> Option<Rc<str>> {
+        let mut instrs = self.f.blocks.iter().flat_map(|block| &block.instrs);
+        match &instrs.find(|instr| instr.target == var)?.kind {
+            InstrKind::Symbol(name) => Some(name.clone()),
+            _ => None,
         }
     }
-    row[b.len()]
 }

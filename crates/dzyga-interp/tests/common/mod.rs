@@ -4,8 +4,21 @@
 use std::io::{self, Read, Write};
 
 use dzyga_interp::{Env, Stop, run};
-use dzyga_ir::lower;
-use dzyga_syntax::{Sources, parse};
+use dzyga_ir::{Program, lower, lower_files};
+use dzyga_syntax::{Sources, parse, parse_one};
+
+/// Only a dynamic file can run with errors of types, so such a program is taken as if it had the line
+/// `# dynamic`.
+pub fn program(source: &str) -> Program {
+    let lowered = lower(&parse(source).unwrap());
+    if let (Ok(program), []) = (lowered.program, &lowered.type_errors[..]) {
+        return program;
+    }
+    let tree = parse_one(source, 0).unwrap();
+    let dynamic = lower_files(&[tree], 0, &Sources::one("a.dzg", "# dynamic\n"));
+    assert_eq!(dynamic.type_errors, [], "{source}");
+    dynamic.program.unwrap()
+}
 
 /// The output of the program and why it stopped before the end. No arguments, the input is empty.
 pub fn launch(source: &str) -> (String, Option<Stop>) {
@@ -27,7 +40,7 @@ pub fn launch_in(
     out: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> Option<Stop> {
-    let program = lower(&parse(source).unwrap()).program.unwrap();
+    let program = program(source);
     let env = Env {
         sources: &Sources::one("a.dzg", source),
         args: args.iter().map(|arg| arg.to_string()).collect(),

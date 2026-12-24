@@ -135,7 +135,7 @@ class Parser
 
   def parse : Expr raises SyntaxError
     result = try expression(0)
-    try fail("an operator is expected") if position < tokens.size
+    raise error("an operator is expected") if position < tokens.size
     result
   end
 
@@ -155,7 +155,7 @@ class Parser
   end
 
   def prefix : Expr raises SyntaxError
-    try fail("an expression is expected") if position == tokens.size
+    raise error("an expression is expected") if position == tokens.size
     token = tokens[position].token
     position += 1
     case token
@@ -165,11 +165,11 @@ class Parser
       in :name(name)     then Expr.variable(name)
       in :open
         inside = try expression(0)
-        try fail("`)` is expected") if !accept(:close)
+        raise error("`)` is expected") if !accept(:close)
         inside
       in _
         position -= 1
-        try fail("an expression is expected")
+        raise error("an expression is expected")
     end
   end
 
@@ -180,7 +180,7 @@ class Parser
     while accept(:comma)
       args << (try expression(0))
     end
-    try fail("`)` is expected") if !accept(:close)
+    raise error("`)` is expected") if !accept(:close)
     args
   end
 
@@ -198,9 +198,9 @@ class Parser
     true
   end
 
-  def fail(problem : String) raises SyntaxError
+  def error(problem : String) : SyntaxError
     column = position < tokens.size ? tokens[position].column : (tokens.last?.column ?? 0) + 1
-    raise SyntaxError.new(column:, problem:)
+    SyntaxError.new(column:, problem:)
   end
 end
 

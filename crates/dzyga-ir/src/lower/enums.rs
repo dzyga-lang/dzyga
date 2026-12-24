@@ -6,7 +6,6 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Enum};
 
 use super::{Builder, Context, Hint, ParamInfo, ScopeId, Signature, split_bang};
-use crate::types::later;
 use crate::{Bang, EnumId, InstrKind, Ty, VarId, Variant};
 
 pub struct EnumInfo {
@@ -66,19 +65,23 @@ impl Context {
     pub fn fill_enum(&mut self, id: EnumId, declared: &Enum) {
         let scope = self.enums[id].scope;
         let variants = declared.variants.iter();
-        let hints: Vec<Vec<Hint>> = variants
+        let types: Vec<Vec<(Hint, Ty)>> = variants
             .map(|variant| {
                 let data = variant.data.iter();
-                data.map(|data| self.hint(scope, Some(&data.ty))).collect()
+                data.map(|data| {
+                    (
+                        self.hint(scope, Some(&data.ty)),
+                        self.written(scope, &data.ty),
+                    )
+                })
+                .collect()
             })
             .collect();
         let info = Rc::get_mut(&mut self.enums[id]).expect("nobody has the description yet");
-        for ((signature, hints), variant) in info.data.iter_mut().zip(hints).zip(&declared.variants)
-        {
-            let params = signature.params.iter_mut().zip(hints);
-            for ((param, hint), data) in params.zip(&variant.data) {
+        for (signature, types) in info.data.iter_mut().zip(types) {
+            for (param, (hint, ty)) in signature.params.iter_mut().zip(types) {
                 param.hint = hint;
-                param.ty = later(data.ty.span);
+                param.ty = ty;
             }
         }
     }
