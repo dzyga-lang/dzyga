@@ -44,15 +44,6 @@ pub fn check(program: &Program, type_errors: &[TypeError]) -> Result<Vec<FuncId>
         errors.append(&mut rest);
     }
     if errors.is_empty() {
-        // Arrays are checked, but there is no machine code for them yet.
-        for id in &found {
-            let instrs = program.functions[*id].blocks.iter();
-            let instrs = instrs.flat_map(|block| &block.instrs);
-            let made = instrs.filter(|instr| matches!(instr.kind, InstrKind::Array(_)));
-            errors.extend(made.map(|instr| unsupported(instr.span, "an array")));
-        }
-    }
-    if errors.is_empty() {
         return Ok(found.into_iter().collect());
     }
     errors.sort_by_key(|error| (error.span.start, error.span.end));

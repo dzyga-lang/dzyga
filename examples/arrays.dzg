@@ -1,0 +1,80 @@
+# Arrays that `dzyga build` can compile. One function owns an array, the others get it for the time
+# of a call: `borrow` to read it and `borrow mut` to change it.
+struct Point
+  x : Float
+  y : Float
+
+  def move(dx : Float)
+    x += dx
+  end
+end
+
+def total(items : borrow Array(Int)) : Int
+  sum = 0
+  for n in items
+    sum += n
+  end
+  sum
+end
+
+# The array of the caller grows.
+def fill(items : borrow mut Array(Int), count : Int)
+  for n in 1..count
+    items << n * n
+  end
+end
+
+def swap(items : borrow mut Array(Int), a : Int, b : Int)
+  kept = items[a]
+  items[a] = items[b]
+  items[b] = kept
+end
+
+# What came as `borrow mut` can go further, both ways.
+def reverse(items : borrow mut Array(Int)) : Int
+  left = 0
+  right = items.size - 1
+  while left < right
+    swap(items, left, right)
+    left += 1
+    right -= 1
+  end
+  total(items)
+end
+
+squares : Array(Int) = []
+puts squares.empty?
+fill(squares, 5)
+puts squares
+puts total(squares)
+puts reverse(squares)
+puts squares, squares.size
+squares[0] += 100
+puts "first: #{squares[0]}, all: #{squares}"
+
+# An integer from the code becomes `Float` here.
+prices : Array(Float) = [1, 2.5]
+prices << 3
+puts prices
+
+# Structs lie inside the array. `points[0]` with a dot changes it there, a variable gets a copy.
+points = [Point.new(x: 1, y: 2), Point.new(x: 3, y: 4)]
+points[0].x = 10
+points[1].move(0.5)
+copy = points[0]
+copy.x = 99
+for point in points
+  point.y = 0
+end
+puts points
+
+# Every pass makes a new array, the old one is freed.
+for size in 1..3
+  row : Array(Bool) = []
+  for n in 1..size
+    row << (n % 2 == 1)
+  end
+  puts row
+end
+
+puts total([1, 2, 3])

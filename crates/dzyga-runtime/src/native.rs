@@ -1,6 +1,7 @@
 //! The part of a compiled program that is written in Rust. The program calls these functions by
 //! name, so names and parameters here must match `dzyga-native/src/llvm.rs`.
 
+use std::ffi::c_void;
 use std::io::{self, Write};
 use std::process::exit;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -8,7 +9,8 @@ use std::thread;
 
 use crate::{
     STACK_SIZE, TOO_DEEP, ZERO_DIVISION, abs_overflow, float_overflow, float_text,
-    int_out_of_range, int_overflow, neg_overflow, negative_shift, shift_overflow, wrong_output,
+    int_out_of_range, int_overflow, neg_overflow, negative_shift, no_element, no_memory,
+    shift_overflow, wrong_output,
 };
 
 /// Output is written in parts of this size.
@@ -100,6 +102,73 @@ pub extern "C" fn dzyga_text_float(value: f64) {
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_text_bool(value: bool) {
     let _ = write!(output().line, "{value}");
+}
+
+/// Takes away the line that is ready: it will be a part of another one. The program gives it to
+/// `dzyga_text_saved` or to `dzyga_text_drop`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_text_save() -> *mut Vec<u8> {
+    Box::into_raw(Box::new(std::mem::take(&mut output().line)))
+}
+
+/// Adds a saved line to the one that is being put together.
+///
+/// # Safety
+/// `text` must be from `dzyga_text_save`, or null. Nobody can use it after that.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_text_saved(text: *mut Vec<u8>) {
+    if !text.is_null() {
+        // SAFETY: the caller promises this.
+        let mut text = unsafe { Box::from_raw(text) };
+        output().line.append(&mut text);
+    }
+}
+
+/// # Safety
+/// See `dzyga_text_saved`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_text_drop(text: *mut Vec<u8>) {
+    if !text.is_null() {
+        // SAFETY: the caller promises this.
+        drop(unsafe { Box::from_raw(text) });
+    }
+}
+
+unsafe extern "C" {
+    /// From the C library: the program itself calls `free`.
+    fn realloc(data: *mut c_void, bytes: usize) -> *mut c_void;
+}
+
+/// How many bytes such an array takes, `None` if there can be no such place.
+fn bytes(room: i64, item: usize) -> Option<usize> {
+    let bytes = usize::try_from(room).ok()?.checked_mul(item)?;
+    isize::try_from(bytes).ok()?;
+    // For 0 bytes `realloc` can give null.
+    Some(bytes.max(1))
+}
+
+/// Moves the elements to a place for `room` of them, `item` is the size of one in bytes.
+///
+/// # Safety
+/// `data` must be from this function and not freed, or null.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_grow(
+    site: &Site,
+    data: *mut c_void,
+    room: i64,
+    item: usize,
+) -> *mut c_void {
+    // SAFETY: the caller promises this.
+    let place = bytes(room, item).map(|bytes| unsafe { realloc(data, bytes) });
+    match place {
+        Some(place) if !place.is_null() => place,
+        _ => panic(site, &no_memory(room)),
+    }
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_panic_index(site: &Site, index: i64, size: i64) -> ! {
+    panic(site, &no_element(index, size));
 }
 
 /// Prints the line that is ready.
@@ -260,6 +329,16 @@ mod entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn place_for_an_array() {
+        assert_eq!(bytes(4, 8), Some(32));
+        assert_eq!(bytes(4, 0), Some(1));
+        assert_eq!(bytes(i64::MAX, 1), Some(isize::MAX as usize));
+        assert_eq!(bytes(i64::MAX, 2), None);
+        assert_eq!(bytes(i64::MAX, 16), None);
+        assert_eq!(bytes(-8, 1), None);
+    }
 
     #[test]
     fn line_goes_to_the_output_after_the_previous_one() {

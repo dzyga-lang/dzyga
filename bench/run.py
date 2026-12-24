@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent
-PROGRAMS = ["fib", "collatz", "mandelbrot", "nbody"]
+PROGRAMS = ["fib", "collatz", "mandelbrot", "nbody", "sieve", "matrix"]
 RUNS = 12
 # The second kind of Rust stops on overflow of integers, like Dzyga does.
 KINDS = {
