@@ -1252,6 +1252,17 @@ fn names_what_it_cannot_do_yet() {
             "`borrow` with type `Int`, for now only with `Array(T)`",
         ),
         ("f(move a)", "`move`"),
+        ("f(borrow a)", "`borrow`"),
+        ("a = 1\nf(mut a)", "`mut`"),
+        ("f(move [1])", "`move`"),
+        ("f(1, x: mut a)", "`mut`"),
+        ("puts mut a", "`mut`"),
+        ("@memoized\ndef f\nend", "`@`"),
+        ("class A\n  @memoized\n  def f\n  end\nend", "`@`"),
+        ("struct A\n  @memoized\n  def f\n  end\nend", "`@`"),
+        ("module A\n  @memoized\n  def f\n  end\nend", "`@`"),
+        ("class A\n  invariant 1 > 0\nend", "`invariant`"),
+        ("struct A\n  invariant (a > 0)\nend", "`invariant`"),
         ("internal class A\nend", "`internal`"),
         ("Stack(Int).new", "a type with parameters in an expression"),
     ];
@@ -1263,6 +1274,12 @@ fn names_what_it_cannot_do_yet() {
         );
     }
     // The same words as ordinary names.
+    check("f(move, mut(1), mut: 2)", "f(move, mut(1), mut: 2)");
+    check("mut = [1]\nf(mut [0])", "mut = [1]; f($mut[0])");
+    check(
+        "class A\n  invariant : Int\nend",
+        "class A\n  invariant : Int\nend",
+    );
     check("test = 1\ntest + 1", "test = 1; ($test + 1)");
     check(
         "test = 1\ntest - 1\ntest [0]",
@@ -1390,6 +1407,13 @@ fn check_error(source: &str, place: &str, parts: &[&str]) {
     );
     for part in parts {
         assert!(message.contains(part), "{source}: {message}");
+    }
+}
+
+#[test]
+fn hash_is_not_created_like_a_set() {
+    for source in ["x = Hash[\"a\" => 1]", "x = Hash[]"] {
+        check_error(source, "1:5", &["`{\"a\" => 1}`", "`{}`"]);
     }
 }
 
@@ -1759,6 +1783,11 @@ fn tuple_without_parens() {
         ("1, 2", "1:1", "`(1, 2)`"),
         ("a, b", "1:1", "`(a, b)`"),
         ("x = 1,\n  2", "1:5", "`(a, b)`"),
+        (
+            "class A\n  pair : (Int, Int) = 1, 2\nend",
+            "2:23",
+            "`pair : (Int, Int) = (1, 2)`",
+        ),
     ] {
         check_error(
             source,
@@ -1967,6 +1996,29 @@ fn ternary_in_a_field() {
 }
 
 #[test]
+fn names_with_a_question_sign_in_parts() {
+    check_locals("x ? ok?[1] : ok?(1)", "($x ? ok?[1] : ok?(1))");
+    check_locals("x ? ok?-1 : 2", "($x ? (ok? - 1) : 2)");
+    check("f(ok?: 1)", "f(ok?: 1)");
+}
+
+/// Tokens in `#{}` are others, so nothing that counts tokens outside works there.
+#[test]
+fn interpolation_does_not_see_places_outside() {
+    check_error("f { \"#{|}\" }", "1:8", &["unexpected `|`"]);
+    check_error("f { \"#{1 2}\" }", "1:10", &["unexpected `2`"]);
+    check_error("f { \"#{\"#{)}\"}\" }", "1:11", &["unexpected `)`"]);
+    let needed = &["parentheses are needed here: `f(...)`"];
+    check_error("puts(true ? \"#{[f 1]}\" : 2)", "1:17", needed);
+    check_error("puts(true ? 1 : \"#{[f 1]}\")", "1:21", needed);
+    // Everything goes on after the string.
+    check(
+        "puts [1].map { |x| \"#{x}\" }, 2",
+        "puts([1].map() {|x| <#{$x}> }, 2)",
+    );
+}
+
+#[test]
 fn errors_in_ternary() {
     let vars = "x = 1\nb = 2\nf = 3\n";
     let cases = [
@@ -1991,6 +2043,16 @@ fn errors_in_ternary() {
             "4:10 `empty?` is a name together with `?`",
         ),
         ("y = x?1:2", "4:5 `x?` is a name together with `?`"),
+        ("y = x?[1] : [2]", "4:5 `x?` is a name together with `?`"),
+        ("y = x?-1 : 2", "4:5 `x?` is a name together with `?`"),
+        ("y = x? -1 : 2", "4:5 `x?` is a name together with `?`"),
+        ("y = x?:a : :b", "4:5 `x?` is a name together with `?`"),
+        ("x?:a : :b", "4:1 `x?` is a name together with `?`"),
+        ("puts x?:a : :b", "4:6 `x?` is a name together with `?`"),
+        (
+            "puts(b.ok?:a : :b)",
+            "4:8 `ok?` is a name together with `?`",
+        ),
         (
             "y = f(x)? 1 : 2",
             "4:9 spaces are needed around `?` and `:`",
@@ -4153,6 +4215,10 @@ fn unless_and_until() {
         ("raise A unless ready", "1:9", "`if !(...)`"),
         ("x = 1\nx += 1 until x > 3", "2:8", "`while !(...)`"),
         ("begin\n  1\nend until ready", "3:5", "`while !(...)`"),
+        // After a call that could get an argument.
+        ("x = 1\nputs x.abs unless x > 3", "2:12", "`if !(...)`"),
+        ("x = 1\nputs x.abs until x > 3", "2:12", "`while !(...)`"),
+        ("puts go unless ready", "1:9", "`if !(...)`"),
         // In any body.
         ("def f\n  unless a\n  end\nend", "2:3", "`if !(...)`"),
         (
