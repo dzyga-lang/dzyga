@@ -1,11 +1,12 @@
 //! The checks themselves.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::Once;
+use std::process::{self, Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 use std::{fs, panic, thread};
 
@@ -424,12 +425,42 @@ enum Ran {
 /// How long one process can take. The machine can be busy, so there is a lot to spare.
 const LIMIT: Duration = Duration::from_secs(20);
 
+/// Everything `run` has started and not yet waited for, by the id of the process.
+static CHILDREN: Mutex<BTreeMap<u32, Child>> = Mutex::new(BTreeMap::new());
+
+fn children() -> MutexGuard<'static, BTreeMap<u32, Child>> {
+    CHILDREN.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Ends this process when its stdin gets anything or closes, and it closes even if the process
+/// on the other side is killed. The programs started here are stopped first: nobody else knows
+/// about them, and an endless loop would stay forever.
+pub fn end_with_stdin(folder: PathBuf) {
+    thread::spawn(move || {
+        let _ = io::stdin().read(&mut [0]);
+        // Nothing new can start while this is locked, and it is locked until the end.
+        let mut children = children();
+        for child in children.values_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = fs::remove_dir_all(folder);
+        process::exit(2);
+    });
+}
+
 fn run(command: &mut Command) -> io::Result<Ran> {
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    let (id, out, err) = {
+        let mut children = children();
+        let mut child = command.spawn()?;
+        let (id, out, err) = (child.id(), child.stdout.take(), child.stderr.take());
+        children.insert(id, child);
+        (id, out, err)
+    };
     let read = |from: Option<Box<dyn Read + Send>>| {
         thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -439,9 +470,11 @@ fn run(command: &mut Command) -> io::Result<Ran> {
             bytes
         })
     };
-    let out = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let err = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
-    let status = wait(&mut child)?;
+    let out = read(out.map(|pipe| Box::new(pipe) as _));
+    let err = read(err.map(|pipe| Box::new(pipe) as _));
+    let status = wait(id);
+    children().remove(&id);
+    let status = status?;
     let text = |bytes: thread::Result<Vec<u8>>| {
         String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
     };
@@ -457,17 +490,21 @@ fn run(command: &mut Command) -> io::Result<Ran> {
 }
 
 /// `None` if the process took too long, then it is stopped.
-fn wait(child: &mut std::process::Child) -> io::Result<Option<ExitStatus>> {
+fn wait(id: u32) -> io::Result<Option<ExitStatus>> {
     let start = Instant::now();
     let mut pause = Duration::from_micros(500);
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
-        if start.elapsed() > LIMIT {
-            child.kill()?;
-            child.wait()?;
-            return Ok(None);
+        {
+            let mut children = children();
+            let child = children.get_mut(&id).expect("`run` has added it");
+            if let Some(status) = child.try_wait()? {
+                return Ok(Some(status));
+            }
+            if start.elapsed() > LIMIT {
+                child.kill()?;
+                child.wait()?;
+                return Ok(None);
+            }
         }
         thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(10));

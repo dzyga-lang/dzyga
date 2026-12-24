@@ -5,7 +5,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -15,7 +15,7 @@ use std::{env, fs, process, thread};
 
 use dzyga_fuzz::known::is_known;
 use dzyga_fuzz::reduce::reduce;
-use dzyga_fuzz::{Case, Checker, Corpus, Kind};
+use dzyga_fuzz::{Case, Checker, Corpus, Kind, end_with_stdin};
 
 const HELP: &str = "\
 Usage: dzyga-fuzz KIND [--seed N] [--count N] [--seconds N] [--jobs N] [--out FOLDER]
@@ -85,6 +85,13 @@ fn main() -> ExitCode {
                 return check(kind, files);
             }
         }
+        // The same for `Tries`, it can be stopped through stdin.
+        ["try", kind, ref files @ ..] if (1..=2).contains(&files.len()) => {
+            if let Some(kind) = Kind::parse(kind) {
+                end_with_stdin(folder(process::id()));
+                return check(kind, files);
+            }
+        }
         ["reduce", kind, ref files @ ..] if (1..=2).contains(&files.len()) => {
             if let Some(kind) = Kind::parse(kind) {
                 return make_smaller(kind, files);
@@ -97,6 +104,7 @@ fn main() -> ExitCode {
                 step.parse(),
                 count.parse(),
             ) {
+                end_with_stdin(folder(process::id()));
                 worker(kind, first, step, count);
                 return ExitCode::SUCCESS;
             }
@@ -181,7 +189,7 @@ fn one_line(text: &str) -> String {
 fn worker(kind: Kind, first: u64, step: u64, count: u64) {
     let corpus = Corpus::all();
     let checker = checker();
-    let mut out = std::io::stdout();
+    let mut out = io::stdout();
     for i in 0..count {
         let seed = first + i * step;
         let _ = writeln!(out, "seed {seed}");
@@ -305,13 +313,11 @@ impl Options {
         late: &dyn Fn() -> bool,
         mut line: impl FnMut(&str),
     ) -> End {
-        let mut child = this_command()
+        let mut command = this_command();
+        command
             .args(["worker", self.kind.name()])
-            .args([first, self.jobs, count].map(|number| number.to_string()))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the process starts");
+            .args([first, self.jobs, count].map(|number| number.to_string()));
+        let mut child = start(&mut command).expect("the process starts");
         let (send, lines) = mpsc::channel();
         let out = BufReader::new(child.stdout.take().expect("there is a pipe"));
         thread::spawn(move || {
@@ -343,8 +349,7 @@ impl Options {
             let why = why_died(&mut child);
             if done { End::Done } else { End::Died(why) }
         });
-        let _ = child.kill();
-        let _ = child.wait();
+        stop(&mut child);
         let _ = fs::remove_dir_all(folder(id));
         end
     }
@@ -416,6 +421,33 @@ fn this_command() -> Command {
     Command::new(env::current_exe().expect("the path to this command"))
 }
 
+/// Starts a process that lives until its stdin closes, see `end_with_stdin`.
+fn start(command: &mut Command) -> io::Result<Child> {
+    // One at a time: on macOS a process that starts at the same moment can get a copy of the
+    // pipe, and then it does not close.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|error| error.into_inner());
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
+/// Asks the process to end, so that it stops its own programs first. `kill` alone leaves them.
+fn stop(child: &mut Child) {
+    drop(child.stdin.take());
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn why_died(child: &mut Child) -> String {
     let Ok(status) = child.wait() else {
         return "cannot wait for the process".into();
@@ -453,23 +485,18 @@ impl Tries {
             fs::write(&files[1], twin).ok()?;
             paths.push(&files[1]);
         }
-        let mut child = this_command()
-            .args(["check", kind.name()])
-            .args(paths)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .ok()?;
+        let mut command = this_command();
+        command.args(["try", kind.name()]).args(paths);
+        let mut child = start(&mut command).ok()?;
         let out = child.stdout.take()?;
         let reader = thread::spawn(move || BufReader::new(out).lines().next());
-        let start = Instant::now();
+        let begin = Instant::now();
         let status = loop {
             if let Ok(Some(status)) = child.try_wait() {
                 break Some(status);
             }
-            if start.elapsed() > limit(kind) {
-                let _ = child.kill();
-                let _ = child.wait();
+            if begin.elapsed() > limit(kind) {
+                stop(&mut child);
                 let _ = fs::remove_dir_all(folder(child.id()));
                 break None;
             }

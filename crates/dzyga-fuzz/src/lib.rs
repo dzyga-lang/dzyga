@@ -15,5 +15,5 @@ pub mod known;
 pub mod reduce;
 
 pub use case::{Case, Corpus, Kind};
-pub use check::{Checker, Problem, catch, in_thread, watch_panics};
+pub use check::{Checker, Problem, catch, end_with_stdin, in_thread, watch_panics};
 pub use programs::Twists;
