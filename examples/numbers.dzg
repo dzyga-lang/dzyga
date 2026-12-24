@@ -1,0 +1,45 @@
+# Everything `dzyga build` can compile so far: numbers, functions, conditions and loops.
+def power(base : Int, times : Int = 2) : Int
+  result = 1
+  for _ in 1..times
+    result *= base
+  end
+  result
+end
+
+def half(x : Float) : Float
+  x / 2
+end
+
+def prime?(n : Int) : Bool
+  return false if n < 2
+  i = 2
+  while i * i <= n
+    return false if n % i == 0
+    i += 1
+  end
+  true
+end
+
+def report(n : Int)
+  puts "#{n}: #{if prime?(n) then 1 else 0 end}"
+end
+
+puts power(3), power(2, times: 10)
+puts half(3), 7 / 2, -7 / 2, -7 % 3, 7.5 % 2
+puts 0.1 + 0.2, 1e300 * 10, 1e16, 5e-324, -0.0
+puts 1 == 1.0, 2 < 2.5, true != false, !true || 3 > 2
+puts 2.5.round, 2.5.to_i, 7.to_f, 9223372036854775807 +% 1
+puts 0b1010 ^ 6, 1 << 40, 17 >> 2, 5 <=> 3
+
+n = 5
+while true
+  n += 1
+  next if n % 2 == 0
+  break if n > 11
+  report n
+end
+
+limit : Float = 3
+size = limit > 2 ? 10 : 20
+puts "size #{size}, limit #{limit}"

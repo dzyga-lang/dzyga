@@ -5,6 +5,7 @@ use dzyga_ir::{
     Bang, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind, Program,
     RegionKind, Spread, SpreadCall, VarId, Written,
 };
+use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, Sources, Span};
 
 use crate::assert::{Failed, no_error};
@@ -23,9 +24,6 @@ use crate::steps::{
 };
 use crate::table::Kind;
 use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
-
-/// Сколько вызовов может быть друг в друге.
-const MAX_CALLS: usize = 10_000;
 
 /// То, что программа получает снаружи и куда пишет.
 pub struct Env<'a> {
@@ -1283,7 +1281,7 @@ fn home(frames: &[Frame], from: usize, level: usize) -> usize {
 /// Начинает вызов. Если он не помещается, это `panic`.
 fn push(program: &Program, frames: &mut Vec<Frame>, called: Frame) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
-        let exit = panic(program, frames, "слишком глубокая рекурсия".into());
+        let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
     }
     frames.push(called);

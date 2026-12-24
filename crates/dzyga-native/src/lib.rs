@@ -1,0 +1,33 @@
+//! Compiles the IR: finds what the program uses, writes LLVM IR as text and gives it to `clang`.
+
+mod check;
+mod link;
+mod llvm;
+
+use std::path::Path;
+
+use dzyga_ir::{Program, TypeError};
+use dzyga_syntax::{Error, Sources};
+
+pub use check::check;
+pub use link::CLANG;
+
+/// Why there is no program.
+pub enum Failure {
+    /// Something is wrong in the text of the program or is not supported yet.
+    Program(Vec<Error>),
+    /// The program is fine, but it could not be built.
+    Build(String),
+}
+
+/// Builds the program and puts it at `output`. An old file there stays if something goes wrong.
+pub fn build(
+    program: &Program,
+    type_errors: &[TypeError],
+    sources: &Sources,
+    output: &Path,
+) -> Result<(), Failure> {
+    let functions = check(program, type_errors).map_err(Failure::Program)?;
+    let code = llvm::write(program, &functions, sources);
+    link::link(&code, output).map_err(Failure::Build)
+}

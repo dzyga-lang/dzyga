@@ -348,6 +348,8 @@ pub struct Function {
     pub block_params: Option<usize>,
     /// Есть у тела блока языка: функция, в тексте которой он написан.
     pub outer: Option<FuncId>,
+    /// The type of the result. Types of parameters are in `vars`.
+    pub result: Ty,
     pub vars: Vec<Var>,
     /// Части кода, выход из которых перехватывают. Внешняя всегда раньше внутренней.
     pub regions: Vec<Region>,
@@ -364,8 +366,16 @@ pub struct Var {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ty {
+    /// The variable never gets a value: the code before it always leaves.
+    Never,
     /// Тип известен только при запуске.
     Dynamic,
+    Int,
+    Float,
+    Bool,
+    Nil,
+    /// Text for `puts` and `panic`.
+    Text,
 }
 
 #[derive(Clone, Debug, PartialEq)]

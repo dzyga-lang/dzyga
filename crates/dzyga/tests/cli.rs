@@ -136,6 +136,7 @@ fn runs_examples() {
         "short_forms",
         "ruby_syntax",
         "ruby_operators",
+        "numbers",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

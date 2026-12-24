@@ -4,6 +4,10 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use dzyga_ir::{BinaryOp, ItemPart, Literal, Program, UnaryOp, Wanted};
+use dzyga_runtime::{
+    ZERO_DIVISION, abs_overflow, float_overflow, int_out_of_range, int_overflow, neg_overflow,
+    negative_shift, shift_overflow,
+};
 
 use crate::range::Range;
 use crate::table::Table;
@@ -21,7 +25,7 @@ pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
         (UnaryOp::Neg, Value::Int(n)) => n
             .checked_neg()
             .map(Value::Int)
-            .ok_or_else(|| format!("переполнение `Int`: -({n})")),
+            .ok_or_else(|| neg_overflow(*n)),
         (UnaryOp::Neg, Value::Float(n)) => Ok(Value::Float(-n)),
         (UnaryOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
         (UnaryOp::BitNot, Value::Bool(_)) => Err("`~` не подходит для `Bool`, пиши `!`".into()),
@@ -87,7 +91,7 @@ fn is_bits(op: BinaryOp) -> bool {
 fn shift(op: BinaryOp, a: i64, n: i64) -> Outcome {
     let text = op.text();
     let Ok(places) = u64::try_from(n) else {
-        return Err(format!("сдвиг `{text}` на отрицательное число {n}"));
+        return Err(negative_shift(text, n));
     };
     let last = i64::BITS - 1;
     let places = u32::try_from(places).unwrap_or(u32::MAX);
@@ -100,15 +104,13 @@ fn shift(op: BinaryOp, a: i64, n: i64) -> Outcome {
     if fits {
         return Ok(Value::Int(moved));
     }
-    Err(format!(
-        "переполнение `Int`: {a} << {n}. Лишние биты отбрасывает `*%`: `a *% (1 << n)`"
-    ))
+    Err(shift_overflow(a, n))
 }
 
 fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
     let zero = b == 0 && matches!(op, BinaryOp::Div | BinaryOp::Rem);
     if zero {
-        return Err("деление на ноль".into());
+        return Err(ZERO_DIVISION.into());
     }
     let result = match op {
         BinaryOp::Add => a.checked_add(b),
@@ -130,7 +132,7 @@ fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
     };
     result
         .map(Value::Int)
-        .ok_or_else(|| format!("переполнение `Int`: {a} {} {b}", op.text()))
+        .ok_or_else(|| int_overflow(a, op.text(), b))
 }
 
 /// Остаток со знаком делителя.
@@ -149,7 +151,7 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
         return Err(mismatch(op, left, right));
     }
     if b == 0.0 && matches!(op, BinaryOp::Div | BinaryOp::Rem) {
-        return Err("деление на ноль".into());
+        return Err(ZERO_DIVISION.into());
     }
     let result = match op {
         BinaryOp::Add => a + b,
@@ -176,7 +178,7 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
     if result.is_finite() {
         Ok(Value::Float(result))
     } else {
-        Err(format!("переполнение `Float`: {a:?} {} {b:?}", op.text()))
+        Err(float_overflow(a, op.text(), b))
     }
 }
 
@@ -255,7 +257,7 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         (Value::Int(n), "abs") => n
             .checked_abs()
             .map(Value::Int)
-            .ok_or_else(|| format!("переполнение `Int`: ({n}).abs"))?,
+            .ok_or_else(|| abs_overflow(*n))?,
         (Value::Float(n), "abs") => Value::Float(n.abs()),
         (Value::Float(n), "to_i") => to_int(n.trunc(), *n, name)?,
         (Value::Float(n), "floor") => to_int(n.floor(), *n, name)?,
@@ -526,7 +528,7 @@ fn to_int(whole: f64, source: f64, name: &str) -> Outcome {
     if whole >= -limit && whole < limit {
         Ok(Value::Int(whole as i64))
     } else {
-        Err(format!("`{name}`: {source:?} не помещается в `Int`"))
+        Err(int_out_of_range(name, source))
     }
 }
 
