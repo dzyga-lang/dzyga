@@ -254,7 +254,9 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         Ty::Float => "double",
         Ty::Bool => "i1",
         Ty::Never | Ty::Nil => "void",
-        Ty::Dynamic | Ty::Text => unreachable!("`check` does not let it through"),
+        Ty::Dynamic | Ty::Text | Ty::Array(_) => {
+            unreachable!("`check` does not let it through")
+        }
     };
     name.into()
 }

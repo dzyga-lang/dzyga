@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-pub use dzyga_syntax::ast::ClassKind;
+pub use dzyga_syntax::ast::{Borrow, ClassKind};
 use dzyga_syntax::{Sources, Span};
 
 /// Number of a variable inside a function.
@@ -13,6 +13,8 @@ pub type ClassId = usize;
 pub type EnumId = usize;
 /// Number of a region inside a function.
 pub type RegionId = usize;
+/// Number of an array type in `Arrays`.
+pub type ArrayId = usize;
 /// Number of a field in an object.
 pub type FieldId = usize;
 
@@ -26,6 +28,8 @@ pub struct Program {
     pub enums: Vec<Enum>,
     /// The first one is `ARGS`, it has a value even before the first command.
     pub constants: Vec<Constant>,
+    /// What lies in arrays of each type: `Ty::Array` has a number in this list.
+    pub arrays: Arrays,
     /// In file order. A normal run does not execute them.
     pub tests: Vec<Test>,
 }
@@ -348,6 +352,8 @@ pub struct MethodParam {
     pub ty: Ty,
     /// The function of the default value, it takes `self` and the previous parameters.
     pub default: Option<FuncId>,
+    /// Set for `borrow` and `borrow mut`.
+    pub borrow: Option<Borrow>,
     /// `*parts`: an array of the remaining arguments, `wanted` is about its element. Parameters
     /// after it are passed only by name.
     pub rest: bool,
@@ -366,6 +372,8 @@ pub struct Function {
     pub is_default: bool,
     /// Numbers of the lambda parameters that have `Float` or an `enum` written.
     pub wanted_params: Vec<(usize, Wanted)>,
+    /// Parameters with `borrow` and `borrow mut`.
+    pub borrows: Vec<(VarId, Borrow)>,
     /// How many parameters the block passed here must have. `None` if there is no block or its type
     /// is not written.
     pub block_params: Option<usize>,
@@ -400,6 +408,37 @@ pub enum Ty {
     /// Text for `puts` and `panic`.
     Text,
     Struct(ClassId),
+    /// The number in `Arrays`: `Ty` stays small and is copied.
+    Array(ArrayId),
+}
+
+/// Types of elements by the number of the array type. Elements are only what can lie in an array
+/// of a compiled program: numbers, `Bool` and structs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrays(Vec<Ty>);
+
+impl Default for Arrays {
+    fn default() -> Self {
+        Self(vec![Ty::Never])
+    }
+}
+
+impl Arrays {
+    /// The type of an array with these elements, `Dynamic` if we do not know such arrays yet.
+    pub fn of(&mut self, item: Ty) -> Ty {
+        if !matches!(item, Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_)) {
+            return Ty::Dynamic;
+        }
+        let known = self.0.iter().position(|known| *known == item);
+        Ty::Array(known.unwrap_or_else(|| {
+            self.0.push(item);
+            self.0.len() - 1
+        }))
+    }
+
+    pub fn item(&self, id: ArrayId) -> Ty {
+        self.0[id]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -873,6 +912,129 @@ pub enum SpreadCall {
 }
 
 impl InstrKind {
+    /// The variables this instruction reads, in no particular order.
+    pub fn uses(&self) -> Vec<VarId> {
+        let block = |block: &Option<BlockSource>| match block {
+            Some(BlockSource::Value { value, .. }) => Some(*value),
+            _ => None,
+        };
+        match self {
+            Self::Nil
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::Float(_)
+            | Self::Symbol(_)
+            | Self::Str(_)
+            | Self::Outer(_)
+            | Self::Const(_)
+            | Self::EndWalk
+            | Self::New(_)
+            | Self::Gets => Vec::new(),
+            Self::Lambda { cells, .. } => cells.clone(),
+            Self::Copy(value)
+            | Self::Move(value)
+            | Self::Snapshot(value)
+            | Self::SetOuter(_, value)
+            | Self::NewCell(value)
+            | Self::Load(value)
+            | Self::SetConst(_, value)
+            | Self::Unary(_, value)
+            | Self::Text(value)
+            | Self::Shown(value)
+            | Self::Plain(value)
+            | Self::Hash(value)
+            | Self::PlainHash(value)
+            | Self::Bound(value)
+            | Self::SetFrom(value)
+            | Self::CheckTuple { value, .. }
+            | Self::CheckParts { value, .. }
+            | Self::Part { value, .. }
+            | Self::Rest { value, .. }
+            | Self::Walk { items: value, .. }
+            | Self::Splat(value)
+            | Self::Elements(value)
+            | Self::CheckWith(value)
+            | Self::IsVariant { value, .. }
+            | Self::IsClass { value, .. }
+            | Self::IsError { value, .. }
+            | Self::Data { value, .. }
+            | Self::Ready(value)
+            | Self::Raised(value)
+            | Self::Panic(value)
+            | Self::Exit(value)
+            | Self::Dbg { text: value, .. }
+            | Self::Member { object: value, .. }
+            | Self::Field { object: value, .. }
+            | Self::ParentPlace { object: value, .. } => vec![*value],
+            Self::Place(read) => read.uses(),
+            Self::Store { cell: a, value: b }
+            | Self::Same(a, b)
+            | Self::Binary {
+                left: a, right: b, ..
+            }
+            | Self::Item {
+                items: a, index: b, ..
+            }
+            | Self::IsLiteral {
+                value: a,
+                literal: b,
+            }
+            | Self::InRange { value: a, range: b }
+            | Self::SetField {
+                object: a,
+                value: b,
+                ..
+            }
+            | Self::SetName {
+                object: a,
+                value: b,
+                ..
+            } => vec![*a, *b],
+            Self::Concat(values)
+            | Self::Array(values)
+            | Self::NewSet(values)
+            | Self::Join(values)
+            | Self::Tuple(values)
+            | Self::CallBlock { args: values, .. }
+            | Self::Variant { data: values, .. }
+            | Self::NoBranch { values, .. } => values.clone(),
+            Self::NewHash(pairs) => pairs.iter().flat_map(|(a, b)| [*a, *b]).collect(),
+            Self::Range { start, end, .. } => start.iter().chain(end).copied().collect(),
+            Self::Index { target, args, .. } | Self::SetIndex { target, args, .. } => {
+                std::iter::once(target).chain(args).copied().collect()
+            }
+            Self::NotNil {
+                value, receiver, ..
+            } => std::iter::once(value).chain(receiver).copied().collect(),
+            Self::Puts(value) | Self::NoError { raised: value, .. } => {
+                value.iter().copied().collect()
+            }
+            Self::Assert { value, compared } => {
+                let compared = compared.iter().flat_map(|(_, left, right)| [*left, *right]);
+                std::iter::once(*value).chain(compared).collect()
+            }
+            Self::Call { args, block: b, .. } => args.iter().copied().chain(block(b)).collect(),
+            Self::Method {
+                receiver,
+                args,
+                block: b,
+                ..
+            } => {
+                let args = std::iter::once(receiver).chain(args).copied();
+                args.chain(block(b)).collect()
+            }
+            Self::Spread(spread) => {
+                let object = match &spread.call {
+                    SpreadCall::Function { object, .. } => *object,
+                    SpreadCall::Method { receiver, .. } => Some(*receiver),
+                    SpreadCall::Block { .. } | SpreadCall::Array => None,
+                };
+                let args = object.into_iter().chain(spread.args.iter().copied());
+                args.chain(block(&spread.block)).collect()
+            }
+        }
+    }
+
     /// An operation on ready values.
     pub fn binary(op: BinaryOp, left: VarId, right: VarId) -> Self {
         Self::Binary {

@@ -2,8 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
-    GroupName, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Type, TypeKind,
+    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Group,
+    GroupItemKind, GroupName, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
+    Type, TypeKind,
 };
 use dzyga_syntax::{Sources, lex, parse};
 
@@ -265,7 +266,12 @@ fn param(p: &Param) -> String {
     };
     let mut text = mark.to_string() + &p.name;
     if let Some(t) = &p.ty {
-        text += &format!(" : {}", ty(t));
+        let borrow = match p.borrow {
+            None => "",
+            Some(Borrow::Read) => "borrow ",
+            Some(Borrow::Mut) => "borrow mut ",
+        };
+        text += &format!(" : {borrow}{}", ty(t));
     }
     if let Some(value) = &p.default {
         text += &format!(" = {}", expr(value));
@@ -1241,7 +1247,10 @@ fn names_what_it_cannot_do_yet() {
         ),
         ("sql\"x\"", "macro `sql\"...\"`"),
         ("def f(n : Int)\n  requires n > 0\nend", "`requires`"),
-        ("def f(a : borrow Int)\nend", "`borrow`"),
+        (
+            "def f(a : borrow Int)\nend",
+            "`borrow` with type `Int`, for now only with `Array(T)`",
+        ),
         ("f(move a)", "`move`"),
         ("internal class A\nend", "`internal`"),
         ("Stack(Int).new", "a type with parameters in an expression"),
@@ -4247,4 +4256,87 @@ fn ruby_words_are_ordinary_names() {
     ] {
         parse(source).unwrap_or_else(|e| panic!("{source}: {}", e[0].message));
     }
+}
+
+#[test]
+fn borrow_of_a_parameter() {
+    let kinds = "def f(a : borrow Array(Int), b : borrow mut Array(Float)) : Int\n  1\nend";
+    let tree = "def f(a : borrow Array(Int), b : borrow mut Array(Float))";
+    let parsed = parse(kinds).unwrap();
+    let ExprKind::Def(def) = &parsed[0].kind else {
+        panic!("not a def: {parsed:?}");
+    };
+    assert_eq!(def.params[0].borrow, Some(Borrow::Read));
+    assert_eq!(def.params[1].borrow, Some(Borrow::Mut));
+    assert!(expr(&parsed[0]).starts_with(tree), "{}", expr(&parsed[0]));
+    parse("class A\n  def f(a : borrow Array(Int))\n  end\n  def self.g(a : borrow mut Array(Int))\n  end\nend")
+        .unwrap();
+    // A default value and a new line after it.
+    parse("def f(a : borrow Array(Int) = [1],\n  b : Int)\nend").unwrap();
+}
+
+#[test]
+fn borrow_only_of_a_parameter() {
+    let cases = [
+        ("a : borrow Array(Int) = [1]", "1:5"),
+        ("struct A\n  a : borrow Array(Int)\nend", "2:7"),
+        ("A : borrow Array(Int) = [1]", "1:5"),
+        ("def f : borrow Array(Int)\nend", "1:9"),
+        ("enum A\n  one(a : borrow Array(Int))\nend", "2:11"),
+        ("def f(*a : borrow Array(Int))\nend", "1:12"),
+        ("def f(a : Array(borrow Array(Int)))\nend", "1:17"),
+        ("def f(a : borrow Array(borrow Array(Int)))\nend", "1:24"),
+        ("def f(a : (borrow Array(Int)) -> Int)\nend", "1:12"),
+        ("def f(&a : borrow Array(Int) -> Int)\nend", "1:12"),
+        ("->(a : borrow Array(Int)) { 1 }", "1:8"),
+    ];
+    for (source, place) in cases {
+        check_error(source, place, &["`borrow` is only allowed", "parameter"]);
+    }
+}
+
+#[test]
+fn borrow_of_other_types() {
+    let cases = [
+        ("def f(p : borrow Point)\nend", "1:18", "`Point`"),
+        ("def f(n : borrow mut Int)\nend", "1:22", "`Int`"),
+        (
+            "def f(a : borrow Array(Int)?)\nend",
+            "1:18",
+            "`Array(Int)?`",
+        ),
+        ("def f(a : borrow Array)\nend", "1:18", "`Array`"),
+    ];
+    for (source, place, ty) in cases {
+        check_error(source, place, &["not supported yet", ty]);
+    }
+}
+
+#[test]
+fn borrow_in_a_call() {
+    for source in [
+        "sum(borrow items)",
+        "sum(a: borrow items)",
+        "sum borrow mut items",
+    ] {
+        let message = error(source);
+        assert!(
+            message.contains("`borrow` is not written in a call"),
+            "{message}"
+        );
+    }
+    let message = "def f(a : mut Array(Int))\nend";
+    check_error(message, "1:11", &["`borrow mut`"]);
+    let message = "def f(a : move Array(Int))\nend";
+    check_error(message, "1:11", &["not supported yet", "`move`"]);
+    check_error("send(move buffer)", "1:6", &["not supported yet", "`move`"]);
+}
+
+#[test]
+fn borrow_and_mut_are_ordinary_names() {
+    check(
+        "borrow = 1\nmut = 2\nputs borrow + mut",
+        "borrow = 1; mut = 2; puts(($borrow + $mut))",
+    );
+    parse("def borrow(mut : Int)\n  mut\nend\nborrow(mut: 1)").unwrap();
 }

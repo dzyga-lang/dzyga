@@ -535,10 +535,21 @@ pub struct Param {
     /// `*parts`: an array of the remaining arguments, `ty` is the type of one element. There is
     /// only one such parameter.
     pub rest: bool,
+    /// `borrow` before the type, the type is then always `Array(T)`.
+    pub borrow: Option<Borrow>,
     /// Required in `strict`, this is checked together with the types.
     pub ty: Option<Type>,
     pub default: Option<Expr>,
     pub span: Span,
+}
+
+/// What a function can do with an array that belongs to somebody else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Borrow {
+    /// `borrow`: only read it.
+    Read,
+    /// `borrow mut`: change it too.
+    Mut,
 }
 
 #[derive(Clone, Debug, PartialEq)]

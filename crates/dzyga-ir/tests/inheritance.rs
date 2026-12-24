@@ -736,3 +736,28 @@ b0:
   return %4";
     assert_eq!(function("B.y="), expected.trim());
 }
+
+#[test]
+fn borrow_is_a_part_of_the_type() {
+    let classes = |parent: &str, child: &str| {
+        format!(
+            "class A\n  def f(items : {parent})\n  end\nend\n\
+             class B < A\n  def f(items : {child})\n  end\nend"
+        )
+    };
+    let kinds = ["Array(Int)", "borrow Array(Int)", "borrow mut Array(Int)"];
+    for parent in kinds {
+        for child in kinds {
+            let source = classes(parent, child);
+            if parent == child {
+                check_ok(&source);
+                continue;
+            }
+            let message = format!(
+                "the type of parameter `items` must be the same as in class `A`: \
+                 `def f(items : {parent})`"
+            );
+            check_error(&source, "Array(Int)", &message);
+        }
+    }
+}

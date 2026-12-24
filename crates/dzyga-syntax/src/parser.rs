@@ -2,10 +2,10 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Arg, Begin, BlockArg, Body, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr, ExprKind,
-    Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Label, Lambda, Let, Mark,
-    Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind, StrPiece,
-    Test, Type, TypeKind, TypePath, Variant, VariantData,
+    Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr,
+    ExprKind, Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Label, Lambda, Let,
+    Mark, Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind,
+    StrPiece, Test, Type, TypeKind, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
 
@@ -3207,10 +3207,13 @@ impl Parser<'_> {
                 let span = self.span_from(start);
                 return fail(span, format!("parameter `{name}` already exists"));
             }
-            let ty = if self.eat_op(Op::Colon) {
-                Some(self.ty()?)
+            let (borrow, ty) = if !self.eat_op(Op::Colon) {
+                (None, None)
+            } else if block || rest || !self.at_name("borrow") {
+                (None, Some(self.ty()?))
             } else {
-                None
+                let (borrow, ty) = self.borrowed_type()?;
+                (Some(borrow), Some(ty))
             };
             if rest && self.at_op(Op::Assign) {
                 let message = format!(
@@ -3229,6 +3232,7 @@ impl Parser<'_> {
                 name,
                 block,
                 rest,
+                borrow,
                 ty,
                 default,
                 span: self.span_from(start),
@@ -3330,6 +3334,29 @@ impl Parser<'_> {
         Ok(ty)
     }
 
+    /// `borrow Array(T)` and `borrow mut Array(T)` of a parameter.
+    fn borrowed_type(&mut self) -> Parsed<(Borrow, Type)> {
+        self.pos += 1;
+        let borrow = if self.eat_word("mut") {
+            Borrow::Mut
+        } else {
+            Borrow::Read
+        };
+        let ty = self.ty()?;
+        let is_array = matches!(
+            &ty.kind,
+            TypeKind::Named { path, args } if *path == ["Array"] && args.len() == 1
+        );
+        if !is_array {
+            let message = format!(
+                "not supported yet: `borrow` with type `{}`, for now only with `Array(T)`",
+                self.text(ty.span)
+            );
+            return fail(ty.span, message);
+        }
+        Ok((borrow, ty))
+    }
+
     fn function_type(&mut self, start: usize, params: Vec<Type>) -> Parsed<Type> {
         self.pos += 1;
         self.skip_newlines();
@@ -3368,7 +3395,18 @@ impl Parser<'_> {
         if let Some(TokenKind::Name(word)) = self.peek()
             && ["borrow", "mut", "move"].contains(&word.as_str())
         {
-            return self.unsupported(&format!("`{word}`"));
+            return match word.as_str() {
+                "move" => self.unsupported("`move`"),
+                "mut" => fail(
+                    self.span(),
+                    "`mut` is only allowed after `borrow`: `borrow mut`",
+                ),
+                _ => fail(
+                    self.span(),
+                    "`borrow` is only allowed on an ordinary parameter of `def`: \
+                     `def sum(items : borrow Array(Int))`",
+                ),
+            };
         }
         let mut path = Vec::new();
         loop {
@@ -3829,6 +3867,11 @@ impl Parser<'_> {
         if ruby_hint(name).is_some() {
             return self.ruby_call(callee);
         }
+        if name == "borrow" && matches!(self.peek(), Some(TokenKind::Name(_))) {
+            let message = "`borrow` is not written in a call, only in the type of a parameter. \
+                           Pass the array itself";
+            return fail(callee, message);
+        }
         fail(
             callee,
             format!("parentheses are needed here: `{name}(...)`"),
@@ -4174,6 +4217,7 @@ impl Parser<'_> {
                 name,
                 block: false,
                 rest: false,
+                borrow: None,
                 ty,
                 default: None,
                 span: self.span_from(start),

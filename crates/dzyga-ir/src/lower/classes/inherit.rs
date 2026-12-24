@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Class, ClassKind, Def, Field, Method, Param, Type, TypeKind,
+    Arg, BlockArg, Borrow, Class, ClassKind, Def, Field, Method, Param, Type, TypeKind,
 };
 
 use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
@@ -452,7 +452,7 @@ impl Context {
             _ => false,
         };
         for (param, known) in def.params.iter().zip(&known.params) {
-            if !same(self, &param.ty, &known.ty) {
+            if param.borrow != known.borrow || !same(self, &param.ty, &known.ty) {
                 let span = param.ty.as_ref().map_or(param.span, |ty| ty.span);
                 let message = format!("the type of parameter `{}` must be {need}", param.name);
                 self.error(span, message);
@@ -592,7 +592,12 @@ fn show_signature(method: &Method) -> String {
             _ => "",
         };
         let ty = param.ty.as_ref();
-        let ty = ty.map_or(String::new(), |ty| format!(" : {}", show_type(ty)));
+        let borrow = match param.borrow {
+            None => "",
+            Some(Borrow::Read) => "borrow ",
+            Some(Borrow::Mut) => "borrow mut ",
+        };
+        let ty = ty.map_or(String::new(), |ty| format!(" : {borrow}{}", show_type(ty)));
         let default = if param.default.is_some() {
             " = ..."
         } else {

@@ -14,12 +14,13 @@ mod spread;
 mod typing;
 mod unpack;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Class, CodeBlock, Def, Enum, Expr, ExprKind, Group, Lambda, MethodName,
-    Param, Slot, SlotKind, StrPiece, Test, Type, TypeKind,
+    Arg, BlockArg, Body, Borrow, Class, CodeBlock, Def, Enum, Expr, ExprKind, Group, Lambda,
+    MethodName, Param, Slot, SlotKind, StrPiece, Test, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
@@ -27,9 +28,9 @@ use crate::builtins::builtins;
 use crate::names::{SELF, SUPER, names, names_in_lambdas};
 use crate::types::TypeError;
 use crate::{
-    Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId, FieldId,
-    FuncId, Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region, RegionId,
-    SpreadCall, Ty, UnaryOp, Var, VarId, Wanted, missing_argument, rest_by_name,
+    Arrays, Bang, BinaryOp, Block, BlockId, BlockSource, ClassId, ConstId, Constant, End, EnumId,
+    FieldId, FuncId, Function, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
+    RegionId, SpreadCall, Ty, UnaryOp, Var, VarId, Wanted, missing_argument, rest_by_name,
 };
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
 pub use console::{Added, Console, Opened};
@@ -152,6 +153,7 @@ fn lower_in(
         classes: cx.classes.iter().map(|class| class.describe()).collect(),
         enums: cx.enums.iter().map(|info| info.about.clone()).collect(),
         constants: cx.constants.clone(),
+        arrays: cx.arrays.borrow().clone(),
         tests,
     })
 }
@@ -329,6 +331,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     };
     function.end(End::Return(result));
     let mut function = function.finish(full_name.clone(), own + params.len());
+    function.borrows = borrows(&params, own);
     let block = def.params.iter().find(|p| p.block);
     let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
     function.block_params = block_type.map(|ty| ty.params.len());
@@ -356,8 +359,16 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         let mut function = function.finish(format!("{full_name}.{}", param.name), own + i);
         function.result = ty;
         function.is_default = true;
+        function.borrows = borrows(&params[..i], own);
         functions.push(function);
     }
+}
+
+/// `first` is the variable of the first of these parameters.
+fn borrows(params: &[&Param], first: VarId) -> Vec<(VarId, Borrow)> {
+    let params = params.iter().enumerate();
+    let borrows = params.filter_map(|(i, param)| Some((first + i, param.borrow?)));
+    borrows.collect()
 }
 
 /// What is known about the whole program.
@@ -373,6 +384,8 @@ struct Context {
     described: Rc<[crate::Class]>,
     enums: Vec<Rc<EnumInfo>>,
     constants: Vec<Constant>,
+    /// Types of arrays seen so far.
+    arrays: RefCell<Arrays>,
     /// The console appends to the program: any class may get a subclass later.
     in_console: bool,
     /// Where the current console input starts. Zero until there were inputs.
@@ -543,6 +556,7 @@ struct ParamInfo {
     ty: Ty,
     hint: Hint,
     default: Option<FuncId>,
+    borrow: Option<Borrow>,
     /// `*parts`, then `hint` is about its element.
     rest: bool,
 }
@@ -675,6 +689,7 @@ impl Context {
                 ty: Ty::Dynamic,
                 hint: Hint::default(),
                 default: param.default.as_ref().map(|_| take_id()),
+                borrow: param.borrow,
                 rest: param.rest,
             });
         }
@@ -971,6 +986,7 @@ impl Code {
             params,
             is_default: false,
             wanted_params: Vec::new(),
+            borrows: Vec::new(),
             block_params: None,
             outer,
             result: Ty::Dynamic,
@@ -1032,7 +1048,8 @@ impl<'a> Builder<'a> {
         params.collect()
     }
 
-    fn finish(self, name: String, params: usize) -> Function {
+    fn finish(mut self, name: String, params: usize) -> Function {
+        self.settle_empty();
         self.f.finish(name, self.class, params, None)
     }
 
@@ -1782,7 +1799,8 @@ impl<'a> Builder<'a> {
             new
         };
         if op == Op::Assign {
-            let new = self.value(value);
+            let hint = self.item_hint(array);
+            let new = self.value_as(value, &hint);
             return write(self, new, literal);
         }
         let read = InstrKind::Index {
@@ -1942,8 +1960,9 @@ impl<'a> Builder<'a> {
                 if has_splat(items) {
                     return self.joined(items, &hint, span);
                 }
-                let items = items.iter().map(|item| self.value_as(item, &hint));
-                InstrKind::Array(items.collect())
+                let values = items.iter().map(|item| self.value_as(item, &hint));
+                let values: Vec<VarId> = values.collect();
+                return self.array(items, values, &hint, span);
             }
             ExprKind::Hash(pairs) => {
                 let (key_hint, value_hint) = hint.entry();
@@ -2169,12 +2188,13 @@ impl<'a> Builder<'a> {
             }
         };
         let literal = self.literal(right);
-        let left = if op == BinaryOp::Push {
-            self.place(left)
+        let (left, hint) = if op == BinaryOp::Push {
+            let hint = self.item_hint(left);
+            (self.place(left), hint)
         } else {
-            self.value(left)
+            (self.value(left), Hint::None)
         };
-        let right = self.value(right);
+        let right = self.value_as(right, &hint);
         let binary = InstrKind::Binary {
             op,
             left,
@@ -2182,6 +2202,27 @@ impl<'a> Builder<'a> {
             literal,
         };
         self.emit(binary, span)
+    }
+
+    /// The hint for a value put into this array. Only for integers in the code, and only if
+    /// `Array(Float)` is written for the variable: `prices << 1 << 2`, `prices[0] = 3`.
+    fn item_hint(&mut self, mut array: &Expr) -> Hint {
+        while let ExprKind::Binary {
+            op: Op::Shl, left, ..
+        } = &array.kind
+        {
+            array = left;
+        }
+        let ExprKind::Local(name) = &array.kind else {
+            return Hint::None;
+        };
+        match self.local(name) {
+            Some((_, LocalKind::Var { hint, .. })) => match hint.item() {
+                Hint::Float => Hint::Float,
+                _ => Hint::None,
+            },
+            _ => Hint::None,
+        }
     }
 
     /// `&&` and `||`: the right part is computed only if it is needed.

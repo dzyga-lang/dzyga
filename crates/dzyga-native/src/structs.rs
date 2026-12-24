@@ -199,6 +199,12 @@ impl<'a> Origins<'a> {
                 InstrKind::Copy(_) => Origin::Variable,
                 InstrKind::Const(id) => Origin::Constant(*id),
                 InstrKind::Field { object, .. } => self.of(*object),
+                // An element is changed right in the array.
+                InstrKind::Index { target, .. }
+                    if matches!(self.function.vars[*target].ty, Ty::Array(_)) =>
+                {
+                    Origin::Variable
+                }
                 _ => Origin::Copy,
             },
             Some(member @ InstrKind::Member { object, path, .. }) => {

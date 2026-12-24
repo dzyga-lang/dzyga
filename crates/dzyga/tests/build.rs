@@ -291,7 +291,7 @@ fn clang_fails() {
 #[test]
 fn not_supported_yet() {
     for (i, (source, place, what)) in [
-        ("items = [1, 2]", "1:9", "an array"),
+        ("names = [\"a\", \"b\"]", "1:10", "a string in an array"),
         ("name = \"a\"", "1:1", "a string"),
         ("LIMIT = \"a\"\nputs LIMIT", "1:1", "constant `LIMIT`"),
         ("LIMIT = nil", "1:1", "`nil`"),
@@ -350,8 +350,8 @@ fn errors_and_objects_are_not_supported() {
 
 #[test]
 fn several_places() {
-    let expected = [("1:5", "an array"), ("2:5", "symbol `:ok`")];
-    check_errors("several", "x = [1, 2]\ny = :ok", &expected);
+    let expected = [("1:5", "a hash"), ("2:5", "symbol `:ok`")];
+    check_errors("several", "x = {1 => 2}\ny = :ok", &expected);
 }
 
 #[test]
@@ -385,10 +385,10 @@ fn only_reachable_code_matters() {
     let output = |source, name| same(name, source).1;
     let source = "def title : String\n  \"a\"\nend\nputs 1";
     assert_eq!(output(source, "extra_function"), "1\n");
-    let source = "test \"list\" do\n  assert [1].size == 1\nend\nputs 1";
+    let source = "test \"list\" do\n  assert {1 => 2}.size == 1\nend\nputs 1";
     assert_eq!(output(source, "with_tests"), "1\n");
-    let source = "def a : Int\n  b()\nend\ndef b : Int\n  x = [1]\n  2\nend\nputs a()";
-    check_errors("through_a_function", source, &[("5:7", "an array")]);
+    let source = "def a : Int\n  b()\nend\ndef b : Int\n  x = {1 => 2}\n  2\nend\nputs a()";
+    check_errors("through_a_function", source, &[("5:7", "a hash")]);
 }
 
 #[test]
@@ -2301,4 +2301,457 @@ fn chain_of_small_functions() {
     assert_eq!(dzyga(&folder, &["build", "a.dzg"]), done(""));
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     assert_eq!(program(&folder, "a"), dzyga(&folder, &["run", "a.dzg"]));
+}
+
+// Arrays
+
+const ARRAYS: &str = "\
+struct Point
+  x : Int = 0
+  y : Int = 0
+  def move(n : Int)
+    x += n
+  end
+  def move_by(all : borrow Array(Point))
+    x += all.size
+  end
+  def move_twice(n : Int)
+    self.move(n)
+  end
+  def sum(n : Int) : Int
+    x + n
+  end
+  def look(all : borrow mut Array(Point)) : Int
+    x
+  end
+  def <<(all : borrow mut Array(Point)) : Int
+    x
+  end
+  def +(all : borrow mut Array(Point)) : Int
+    x
+  end
+  def [](all : borrow mut Array(Point)) : Int
+    x
+  end
+end
+struct Line
+  from : Point = Point.new
+  def fix(n : Int)
+    from.move(n)
+  end
+end
+def total(items : borrow Array(Int)) : Int
+  items.size
+end
+def reset(items : borrow mut Array(Int))
+  items << 5
+end
+def use(items : borrow Array(Int), n : Int)
+end
+def copy(from : borrow Array(Int), to : borrow mut Array(Int))
+end
+def same(a : borrow Array(Int), b : borrow Array(Int))
+end
+def add(items : borrow mut Array(Int), n : Int)
+end
+def see_points(items : borrow Array(Point))
+end
+def reset_points(items : borrow mut Array(Point))
+end
+ready = true
+a = [1]
+b = [2]
+points = [Point.new]
+lines = [Line.new]
+";
+
+/// What is wrong with arrays in this code, if it stands after `ARRAYS`: the code each error points
+/// to and its text. While there is no machine code for arrays, a correct program gives the error
+/// `not supported yet: an array` at each `[ ]`, here it is not counted.
+fn array_errors(code: &str) -> Vec<(String, String)> {
+    let source = format!("{ARRAYS}{code}");
+    let body = dzyga_syntax::parse(&source).unwrap_or_else(|e| panic!("{code}: {}", e[0].message));
+    let lowered = dzyga_ir::lower(&body);
+    let program = lowered.program;
+    let program = program.unwrap_or_else(|e| panic!("{code}: {}", e[0].message));
+    let errors = dzyga_native::check(&program, &lowered.type_errors);
+    let errors = errors.err().unwrap_or_default().into_iter();
+    let errors = errors.filter(|error| error.message != "not supported yet: an array");
+    let errors = errors.map(|error| {
+        let place = &source[error.span.start..error.span.end];
+        (place.to_string(), error.message)
+    });
+    errors.collect()
+}
+
+#[track_caller]
+fn array_ok(code: &str) {
+    assert_eq!(array_errors(code), [], "{code}");
+}
+
+/// Exactly one error with this place and these words.
+#[track_caller]
+fn array_error(code: &str, place: &str, words: &[&str]) {
+    let found = array_errors(code);
+    let [(found_place, message)] = &found[..] else {
+        panic!("{code}: {found:?}");
+    };
+    assert_eq!(found_place, place, "{code}: {message}");
+    for word in words {
+        assert!(message.contains(word), "{code}: {message}");
+    }
+}
+
+#[test]
+fn arrays_that_pass_the_checks() {
+    for code in [
+        "total([1, 2, 3])\nfor n in [1, 2]\n  puts n\nend\nfor n in [1] << 2\n  puts n\nend",
+        "items = if ready then [1] else [2, 3] end\ntotal(items)",
+        "items : Array(Int) = ready ? [1] : []\ntotal(items)",
+        "total(if ready\n  a = [1, 2, 3]\nelse\n  [1]\nend)",
+        "x = ready ? [1] : panic(\"no\")\nputs x",
+        "a[0] += 1\na << 2 << 3\na[1] = a[0]\nputs a, a.size, a.empty?, \"#{a}\"",
+        "points[0].x = 5\npoints[0].x += 1\npoints[0].move(2)\npoints[0] = points[0].with(x: 1)\n\
+         lines[0].from.x = 1\nlines[0].fix(2)\nlines[0].from.move_twice(1)\nputs points, lines",
+        "while ready\n  x = [1]\n  total(x)\n  ready = false\nend",
+        "a = [a.size]\na = [3]\ntotal(a)",
+        "for n in a\n  a[0] = n\nend\na = [9]\nfor n in b\n  a = [n]\nend",
+    ] {
+        array_ok(code);
+    }
+}
+
+#[test]
+fn parameter_without_borrow() {
+    let source = "def total(items : Array(Int)) : Int\n  1\nend\nputs total([1])";
+    let expected = [("1:19", "not supported yet: parameter of type `Array(Int)`")];
+    check_errors("no_borrow", source, &expected);
+    check_errors(
+        "no_borrow",
+        source,
+        &[("1:19", "write `borrow Array(Int)`")],
+    );
+}
+
+#[test]
+fn second_owner_of_an_array() {
+    let yet = "not supported yet";
+    array_error("x = a", "a", &[yet, "`a`"]);
+    array_error("b = a", "a", &[yet, "`a`"]);
+    array_error("b = a << 3", "a << 3", &[yet, "`a`"]);
+    array_error("a <<= 5", "a <<= 5", &[yet, "`a`"]);
+    let assigned = "if ready then a = [1] else [2] end";
+    array_error(&format!("x = {assigned}"), assigned, &[yet, "`a`"]);
+    array_error("x = [1] << 2", "[1] << 2", &[yet]);
+    array_error("x = [[1], [2]]", "[[1], [2]]", &[yet]);
+    array_error("x = [a]", "[a]", &[yet]);
+    array_error("ITEMS = [1]", "ITEMS = [1]", &[yet, "`ITEMS`"]);
+    array_error(
+        "def f : Array(Int)\n  [1]\nend\nputs f().size",
+        "Array(Int)",
+        &[yet],
+    );
+    array_error(
+        "struct Bag\n  items : Array(Int)\nend\nx = Bag.new(items: [1])",
+        "Array(Int)",
+        &[yet],
+    );
+}
+
+#[test]
+fn array_methods_that_are_not_supported() {
+    for (code, place) in [
+        ("a.map { |n| n * 2 }", "a.map { |n| n * 2 }"),
+        ("a.each { |n| puts n }", "a.each { |n| puts n }"),
+        ("puts a.sum", "a.sum"),
+        ("x = a.sort", "a.sort"),
+        ("puts a.first", "a.first"),
+        ("puts a.include?(1)", "a.include?(1)"),
+        ("x = a[1..]", "1.."),
+        ("puts a == b", "a == b"),
+        ("puts a.hash", "a.hash"),
+        ("puts a.to_s", "a.to_s"),
+        ("x = [0, *a]", "[0, *a]"),
+        ("for (x, y) in a\nend", "(x, y)"),
+        ("for x, y in a\nend", "a"),
+    ] {
+        let found = array_errors(code);
+        let known = found
+            .iter()
+            .any(|(at, message)| at == place && message.contains("not supported yet"));
+        assert!(known, "{code}: {found:?}");
+    }
+    let found = array_errors("first, *rest = a");
+    assert!(found[0].1.contains("not supported yet"), "{found:?}");
+}
+
+#[test]
+fn elements_that_are_not_supported() {
+    array_error(
+        "def f(names : borrow Array(String))\nend\nf([])",
+        "Array(String)",
+        &["not supported yet", "`Array(String)`"],
+    );
+    array_error(
+        "class Car\nend\ncars = [Car.new]",
+        "Car.new",
+        &["not supported yet", "`Car`"],
+    );
+    array_error("x = [nil]", "nil", &["not supported yet", "`nil`"]);
+    let named = "struct Name\n  x : Int = 0\n  def to_s : String\n    \"a\"\n  end\nend\n";
+    let code = format!("{named}names = [Name.new]\nputs names");
+    array_error(&code, "puts names", &["not supported yet", "`to_s`"]);
+    let field = "struct Name\n  name : String\nend\nx : Array(Name) = []";
+    array_error(field, "String", &["not supported yet", "`String`"]);
+}
+
+#[test]
+fn array_with_an_owner_in_a_branch() {
+    let yet = "not supported yet";
+    let found = array_errors("copy(ready ? a : b, a)");
+    let places: Vec<&str> = found.iter().map(|(place, _)| &**place).collect();
+    assert_eq!(places, ["copy(ready ? a : b, a)", "a", "b"], "{found:?}");
+    assert!(found[1].1.contains(yet), "{found:?}");
+    array_error("x = ready ? a : [3]", "a", &[yet, "`a`"]);
+    array_error("x = ready ? [3] : a", "a", &[yet, "`a`"]);
+    array_error("total(ready ? a << 1 : [3])", "a << 1", &[yet, "`a`"]);
+    array_error("total(if ready then a else [3] end)", "a", &[yet, "`a`"]);
+    array_error("total(ready ? [1] : (ready ? a : [3]))", "a", &[yet, "`a`"]);
+}
+
+#[test]
+fn array_as_a_default_value() {
+    for call in ["f()", "f([3])"] {
+        array_error(
+            &format!("def f(items : borrow Array(Int) = [1, 2])\nend\n{call}"),
+            "[1, 2]",
+            &["not supported yet"],
+        );
+    }
+    array_ok("def f(items : borrow Array(Int), n : Int = items.size)\nend\nf(a)");
+}
+
+#[test]
+fn new_array_while_the_old_one_is_needed() {
+    for code in [
+        "use(a, if ready\n  a = [9]\n  1\nelse\n  2\nend)",
+        "a << (if ready\n  a = [9]\n  1\nelse\n  2\nend)",
+        "a[0] = if ready\n  a = [9]\n  1\nelse\n  2\nend",
+        "a[0] += if ready\n  a = [9]\n  1\nelse\n  2\nend",
+        "for n in a\n  a = [9]\nend",
+        "for n in a << 3\n  a = [9]\nend",
+        "for n in a\n  a = [9]\n  break\nend",
+        "for n in a\n  for m in b\n    if ready\n      a = [9]\n      panic(\"no\")\n    end\n  end\nend",
+        "same(a, if ready\n  a = [9]\nelse\n  [1]\nend)",
+    ] {
+        array_error(code, "a = [9]", &["not supported yet", "`a`"]);
+    }
+    let one = "points = [Point.new]";
+    let value = format!("if ready\n  {one}\n  1\nelse\n  2\nend");
+    for code in [
+        format!("points[0].x = {value}"),
+        format!("points[0].x += {value}"),
+        format!("points[0].move({value})"),
+        format!("puts points[0].sum({value})"),
+    ] {
+        array_error(&code, one, &["not supported yet", "`points`"]);
+    }
+    let lines = "lines[0].from.move(if ready\n  lines = [Line.new]\n  1\nelse\n  2\nend)";
+    array_error(
+        lines,
+        "lines = [Line.new]",
+        &["not supported yet", "`lines`"],
+    );
+}
+
+// `borrow`
+
+/// The code stands in a function with this parameter.
+fn in_function(param: &str, code: &str) -> String {
+    let code = code.replace('\n', "\n  ");
+    let value = if param.contains("Line") {
+        "lines"
+    } else if param.contains("Point") {
+        "points"
+    } else {
+        "a"
+    };
+    format!("def f({param})\n  p = Point.new\n  {code}\nend\nf({value})")
+}
+
+#[test]
+fn nothing_changes_through_borrow() {
+    let advice = &["`items`", "`items : borrow mut Array(Point)`"];
+    for (code, place) in [
+        ("items << p", "items << p"),
+        ("items << p << p", "items << p"),
+        ("items[0] = p", "items[0]"),
+        ("items[0].x = 5", "items[0].x"),
+        ("items[0].x += 5", "items[0].x"),
+        ("items[0].move(3)", "items[0].move(3)"),
+        ("items[0].move_twice(3)", "items[0].move_twice(3)"),
+        ("reset_points(items)", "reset_points(items)"),
+        ("reset_points(items: items)", "reset_points(items: items)"),
+        ("p.look(items)", "p.look(items)"),
+        ("puts p + items", "p + items"),
+        ("puts p << items", "p << items"),
+        ("puts p[items]", "p[items]"),
+        ("puts 1 + p.look(items)", "p.look(items)"),
+        ("puts \"#{p.look(items)}\"", "p.look(items)"),
+        ("p.move(p.look(items))", "p.look(items)"),
+    ] {
+        let code = in_function("items : borrow Array(Point)", code);
+        let found = array_errors(&code);
+        assert!(!found.is_empty(), "{code}");
+        let (at, message) = &found[0];
+        assert_eq!(at, place, "{code}: {message}");
+        for word in advice {
+            assert!(message.contains(word), "{code}: {message}");
+        }
+    }
+    for code in [
+        "items[0].from.x = 1",
+        "items[0].from.move(1)",
+        "items[0].fix(1)",
+    ] {
+        let code = in_function("items : borrow Array(Line)", code);
+        let found = array_errors(&code);
+        assert_eq!(found.len(), 1, "{code}: {found:?}");
+        assert!(found[0].1.contains("borrow mut Array(Line)"), "{found:?}");
+    }
+    let code = "struct Box\n  def f(items : borrow Array(Int))\n    items << 1\n  end\n  \
+                def self.g(items : borrow Array(Int))\n    items[0] = 1\n  end\nend\n\
+                Box.new.f(a)\nBox.g(a)";
+    let found = array_errors(code);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let default = "def f(items : borrow Array(Point), n : Int = Point.new.look(items))\nend\n\
+                   f(points)";
+    array_error(default, "Point.new.look(items)", &["`items`", "borrow mut"]);
+}
+
+#[test]
+fn reading_through_borrow() {
+    for code in [
+        "puts items[0].x\np = items[0]\np.x = 5\np.move(2)",
+        "puts items.size, items.empty?, items",
+        "for p2 in items\n  p2.x = 1\n  puts p2\nend",
+        "see_points(items)\nputs items[0].sum(items.size)",
+        "x = items[0].with(x: 5)\nx.move(1)",
+    ] {
+        array_ok(&in_function("items : borrow Array(Point)", code));
+    }
+    let further = "total(items)\nreset(items)\nitems << 1\nitems[0] = 2\nuse(items, items[0])";
+    array_ok(&in_function("items : borrow mut Array(Int)", further));
+}
+
+#[test]
+fn writing_through_borrow_is_only_a_build_error() {
+    let source = "def add(items : borrow Array(Int))\n  items << 5\nend\nitems = [1]\nadd(items)\n\
+                  puts items";
+    check_errors(
+        "write_through_borrow",
+        source,
+        &[("2:3", "`items` is borrowed")],
+    );
+    let folder = save("run_through_borrow", source);
+    let (code, output, _) = dzyga(&folder, &["run", "a.dzg"]);
+    assert_eq!((code, &*output), (Some(0), "[1, 5]\n"));
+}
+
+#[test]
+fn borrowed_array_cannot_be_saved() {
+    for param in ["items : borrow Array(Int)", "items : borrow mut Array(Int)"] {
+        for (code, place) in [
+            ("other = items", "items"),
+            ("other = [1]\nother = items", "items"),
+            ("other : Array(Int) = items", "items"),
+            ("other = [items]", "items"),
+            ("other = ready() ? items : [1]", "items"),
+        ] {
+            let code = format!(
+                "def ready : Bool\n  true\nend\n{}",
+                in_function(param, code)
+            );
+            array_error(&code, place, &["`items`"]);
+        }
+        // The result type itself is not supported either.
+        for body in ["return items", "items", "if true then items else items end"] {
+            let code = format!("def f({param}) : Array(Int)\n  {body}\nend\nputs f(a).size");
+            let found = array_errors(&code);
+            let named = found.iter().any(|(at, message)| {
+                body.contains(&**at) && message.contains("`items`") && at != "Array(Int)"
+            });
+            assert!(named, "{code}: {found:?}");
+        }
+    }
+    let param = "items : borrow mut Array(Int)";
+    let found = array_errors(&in_function(param, "other = items << 1"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "items << 1");
+    let bag = "struct Bag\n  items : Array(Int) = []\nend\n";
+    for code in [
+        "bag = Bag.new(items: items)",
+        "bag = Bag.new\nbag.items = items",
+    ] {
+        let found = array_errors(&format!("{bag}{}", in_function(param, code)));
+        let named = found
+            .iter()
+            .any(|(at, message)| at == "items" && message.contains("`items` is borrowed"));
+        assert!(named, "{code}: {found:?}");
+    }
+    array_error(
+        &in_function(param, "items = [1]"),
+        "items = [1]",
+        &["`items`"],
+    );
+    array_error(
+        &in_function(param, "items = items"),
+        "items = items",
+        &["`items`"],
+    );
+    array_ok(&in_function(param, "items << 5"));
+}
+
+#[test]
+fn one_writes_or_many_read() {
+    for (code, name) in [
+        ("copy(a, a)", "`a`"),
+        ("copy(to: a, from: a)", "`a`"),
+        ("copy(a << 1, a)", "`a`"),
+        ("copy(a, a << 1 << 2)", "`a`"),
+        ("points[0].move_by(points)", "`points`"),
+        ("points[0].look(points)", "`points`"),
+        (
+            "lines[0].from.move_by(points)\npoints[0].look(points)",
+            "`points`",
+        ),
+        ("puts points[0] << points", "`points`"),
+        ("puts points[0] + points", "`points`"),
+        ("puts points[0][points]", "`points`"),
+        ("copy(if ready\n  a = [1]\nelse\n  [2]\nend, a)", "`a`"),
+        ("puts 1 + points[0].look(points)", "`points`"),
+    ] {
+        let found = array_errors(code);
+        assert_eq!(found.len(), 1, "{code}: {found:?}");
+        assert!(found[0].1.contains(name), "{code}: {found:?}");
+    }
+    let lines = "struct Eye\n  x : Int = 0\n  def look(all : borrow mut Array(Pair)) : Int\n    x\n  \
+                 end\nend\nstruct Pair\n  from : Eye = Eye.new\nend\npairs = [Pair.new]\n";
+    let code = format!("{lines}puts pairs[0].from.look(pairs)");
+    array_error(&code, "pairs[0].from.look(pairs)", &["`pairs`"]);
+    // The same through a parameter.
+    let code = in_function("items : borrow mut Array(Int)", "copy(items, items)");
+    array_error(&code, "copy(items, items)", &["`items`"]);
+    for code in [
+        "same(a, a)",
+        "copy(a, b)",
+        "add(a, a[0])",
+        "add(a, total(a))",
+        "points[0].move(points.size)",
+        "p = points[0]\np.look(points)\np.move_by(points)",
+        "lines[0].from.move_by(points)",
+        "same(a << 1, a << 2)",
+    ] {
+        array_ok(code);
+    }
 }

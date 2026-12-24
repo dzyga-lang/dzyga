@@ -8,6 +8,7 @@ use dzyga_ir::{
 };
 use dzyga_syntax::{Error, Span};
 
+use crate::arrays;
 use crate::structs::{self, Change, Origin, Origins, Size, What};
 
 /// A struct bigger than this does not fit on the stack.
@@ -22,6 +23,7 @@ pub fn check(program: &Program, type_errors: &[TypeError]) -> Result<Vec<FuncId>
     let mut errors = Vec::new();
     let changing = structs::changing(program);
     let mut sizes = HashMap::new();
+    let mut rest = Vec::new();
     while let Some(id) = queue.pop() {
         let own = type_errors.iter().filter(|found| found.func == id);
         errors.extend(own.map(|found| found.error.clone()));
@@ -29,6 +31,7 @@ pub fn check(program: &Program, type_errors: &[TypeError]) -> Result<Vec<FuncId>
         check_function(program, function, &mut errors);
         check_structs(program, function, &mut sizes, &mut errors);
         check_changes(program, id, &changing, &mut errors);
+        arrays::check(program, id, &changing, &mut errors, &mut rest);
         let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
         let calls = instrs.flat_map(|instr| structs::calls(program, function, &instr.kind));
         queue.extend(calls.filter(|func| found.insert(*func)));
@@ -37,6 +40,16 @@ pub fn check(program: &Program, type_errors: &[TypeError]) -> Result<Vec<FuncId>
         // Something unknown slipped through: say it here, not with broken code later.
         for id in &found {
             errors.extend(first_unknown(&program.functions[*id]));
+        }
+        errors.append(&mut rest);
+    }
+    if errors.is_empty() {
+        // Arrays are checked, but there is no machine code for them yet.
+        for id in &found {
+            let instrs = program.functions[*id].blocks.iter();
+            let instrs = instrs.flat_map(|block| &block.instrs);
+            let made = instrs.filter(|instr| matches!(instr.kind, InstrKind::Array(_)));
+            errors.extend(made.map(|instr| unsupported(instr.span, "an array")));
         }
     }
     if errors.is_empty() {
@@ -131,6 +144,10 @@ fn check_structs(
     // A parameter needs no place of its own for the error: the caller has made the struct.
     let params = function.vars[..function.params].iter();
     for (ty, span) in made.chain(params.map(|var| (var.ty, None))) {
+        let ty = match ty {
+            Ty::Array(id) => program.arrays.item(id),
+            ty => ty,
+        };
         let Ty::Struct(id) = ty else {
             continue;
         };
@@ -240,6 +257,10 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::Text(value) => match ty(value) {
             Ty::Nil => Some("`nil`".into()),
             Ty::Struct(id) => own_to_s(program, id),
+            Ty::Array(id) => match program.arrays.item(id) {
+                Ty::Struct(id) => own_to_s(program, id),
+                _ => None,
+            },
             _ => None,
         },
         InstrKind::Unary(_, value) => {
@@ -249,6 +270,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             (Ty::Dynamic, _) | (_, Ty::Dynamic) => None,
             (Ty::Nil, _) | (_, Ty::Nil) => Some("`nil`".into()),
             (Ty::Text, _) | (_, Ty::Text) => Some("an operation with a string".into()),
+            (Ty::Array(_), Ty::Array(_)) => Some("comparing arrays".into()),
             _ => None,
         },
         InstrKind::Call { func, block, .. } => {
@@ -273,6 +295,10 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             Ty::Int | Ty::Float | Ty::Bool if matches!(&**name, "to_s" | "hash") => {
                 Some(format!("method `{name}`"))
             }
+            Ty::Array(_) => {
+                let known = matches!(&**name, "size" | "empty?");
+                (!known).then(|| format!("method `{name}` of an array"))
+            }
             Ty::Struct(_) => {
                 let (_, class, found) = structs::method(program, function, kind)?;
                 let common = matches!(found, Use::Common) || matches!(&**name, "to_s" | "hash");
@@ -287,13 +313,15 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             _ => Some(constant(id)),
         },
         InstrKind::SetConst(id, _) => match program.constants[*id].ty {
-            Ty::Text => Some(constant(id)),
+            Ty::Text | Ty::Array(_) => Some(constant(id)),
             Ty::Nil => Some("`nil`".into()),
             _ => None,
         },
         InstrKind::Symbol(name) => Some(format!("symbol `:{name}`")),
         InstrKind::Range { .. } => Some("a range outside `for`".into()),
-        InstrKind::Array(_) | InstrKind::Join(_) => Some("an array".into()),
+        // `arrays::check` tells about the elements.
+        InstrKind::Array(_) => None,
+        InstrKind::Join(_) => Some("`*` in an array".into()),
         InstrKind::NewHash(_) => Some("a hash".into()),
         InstrKind::NewSet(_) | InstrKind::SetFrom(_) => Some("a set".into()),
         InstrKind::Tuple(_) => Some("a tuple".into()),
@@ -323,9 +351,13 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             _ => Some("a call with `*`".into()),
         },
         InstrKind::NoBranch { .. } => Some("branches with `in`".into()),
-        InstrKind::Walk { items, .. } => quiet(items, "`for` over this value"),
+        InstrKind::Walk { items, pair } => match (ty(items), pair) {
+            (Ty::Array(_), None) => None,
+            (Ty::Array(_), Some(_)) => Some("two names in `for` over an array".into()),
+            _ => quiet(items, "`for` over this value"),
+        },
         InstrKind::Index { target, .. } | InstrKind::SetIndex { target, .. } => match ty(target) {
-            Ty::Struct(_) => None,
+            Ty::Struct(_) | Ty::Array(_) => None,
             _ => quiet(target, "`[ ]` here"),
         },
         InstrKind::NotNil { value, .. } => quiet(value, "`!` after a call"),

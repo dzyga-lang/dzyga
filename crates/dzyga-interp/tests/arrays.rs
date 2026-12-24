@@ -547,3 +547,22 @@ fn slice_without_a_start() {
         check_panic(&format!("x = {code}"), &code, &message);
     }
 }
+
+#[test]
+fn borrowed_array_is_the_same_array() {
+    check(
+        "def add(items : borrow mut Array(Int))\n  items << 5\nend\n\
+         items = [1]\nadd(items)\nputs items",
+        "[1, 5]\n",
+    );
+    check(
+        "def show(items : borrow Array(Float))\n  puts items\nend\nshow([1, 2])",
+        "[1.0, 2.0]\n",
+    );
+    // Only `dzyga build` checks that nothing is changed through `borrow`.
+    check(
+        "def add(items : borrow Array(Int))\n  items << 5\nend\n\
+         items = [1]\nadd(items)\nputs items",
+        "[1, 5]\n",
+    );
+}
