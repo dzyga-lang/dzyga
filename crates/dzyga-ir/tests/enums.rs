@@ -386,6 +386,52 @@ fn name_of_a_parent_field_in_a_branch() {
     }
 }
 
+/// The parser accepts such a pattern, so it must be found here in any place.
+#[test]
+fn constant_in_any_branch() {
+    let message =
+        "a constant is not allowed in a branch, compare in a condition: `in n if n == LIMIT`";
+    for source in [
+        "x = 1\ncase x\n  in :paid(LIMIT) then 1\nend",
+        "struct Point\n  x : Int\nend\nx = 1\ncase x\n  in Point(x: LIMIT) then 1\nend",
+        "x = 1\ncase x\n  in _ then 1\n  in LIMIT then 2\nend",
+        "x = 1\ncase x\n  in 1 | LIMIT then 2\nend",
+        "def f(x : Int)\n  case x\n    in LIMIT then 2\n  end\nend",
+        "l = ->(a : Int) do\n  case a\n    in LIMIT then 2\n  end\nend",
+        "test \"a\" do\n  case 1\n    in LIMIT then 2\n  end\nend",
+    ] {
+        check_error(source, "LIMIT", message);
+    }
+}
+
+#[test]
+fn only_a_name_with_a_capital_letter() {
+    let start =
+        "MAX = 5\nclass Dog\nend\nstruct Point\n  x : Int\nend\nmodule Http\n  LIMIT = 1\nend\n";
+    for (pattern, message) in [
+        (
+            "MAX",
+            "a constant is not allowed in a branch, compare in a condition: `in n if n == MAX`",
+        ),
+        (
+            "Http::LIMIT",
+            "a constant is not allowed in a branch, compare in a condition: \
+             `in n if n == Http::LIMIT`",
+        ),
+        (
+            "Dog",
+            "a class is checked in a branch like this: `in _ : Dog`",
+        ),
+        (
+            "Point",
+            "a struct is checked in a branch like this: `in Point(field: ...)`",
+        ),
+    ] {
+        let source = format!("{start}x = 1\ncase x\n  in {pattern} then 1\nend");
+        check_error(&source, pattern, message);
+    }
+}
+
 /// A name in a branch hides the outer one, there is no warning about it.
 #[test]
 fn name_in_a_branch_hides_the_outer_one_silently() {

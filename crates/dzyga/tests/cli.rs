@@ -876,6 +876,18 @@ fn error_in_spinfile() {
 }
 
 #[test]
+fn error_in_spinfile_of_all_tests() {
+    let files: [(&str, &[u8]); 2] = [
+        ("Spinfile", b"# a\ndzyga \"0.2\"\n"),
+        ("main.dzg", b"puts 1\ntest \"a\" do\nend"),
+    ];
+    let folder = save_project("error_in_spinfile_of_all_tests", &files);
+    let (code, stdout, stderr) = dzyga_in(&folder, &["test"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.starts_with("Spinfile:2:7: "), "{stderr}");
+}
+
+#[test]
 fn spinfile_that_is_not_utf8() {
     let files: [(&str, &[u8]); 2] = [("Spinfile", b"# \xFF"), ("main.dzg", b"puts 1")];
     let folder = save_project("spinfile_not_utf8", &files);

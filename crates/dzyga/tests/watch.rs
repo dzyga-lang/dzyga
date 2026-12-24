@@ -784,6 +784,19 @@ fn two_files() {
     watch.end();
 }
 
+/// The second change comes at different moments of the check of the first one.
+#[test]
+fn change_during_a_restart() {
+    let watch = Watch::one("change_during_a_restart", "puts \"start\"");
+    watch.out.expect(&["start"]);
+    for round in 0..6 {
+        watch.save("a.dzg", &format!("puts \"first {round}\""));
+        std::thread::sleep(Duration::from_millis(round * 40));
+        watch.save("a.dzg", &format!("puts \"last {round}\""));
+        watch.out.until(&format!("last {round}"));
+    }
+}
+
 #[test]
 fn many_files() {
     let watch = start_project("many_files");

@@ -436,6 +436,7 @@ impl<'a> Lexer<'a> {
             offset,
             len: self.pos - start,
             blank: self.newline_len() > 0 || self.rest().starts_with("\"\"\""),
+            last: self.rest().starts_with("\"\"\""),
         }
     }
 
@@ -495,6 +496,8 @@ struct Indent {
     len: usize,
     /// The line has only spaces, or `"""` comes right after.
     blank: bool,
+    /// The spaces before the closing `"""` are not a part of the text.
+    last: bool,
 }
 
 /// Removes the indent shared by all lines that are not empty.
@@ -504,7 +507,11 @@ fn remove_indent(parts: &mut [StrPart], indents: &[Indent]) {
     // From the end, so that the places of the earlier indents do not shift.
     for indent in indents.iter().rev() {
         if let StrPart::Text(text) = &mut parts[indent.part] {
-            let len = if indent.blank { indent.len } else { common };
+            let len = if indent.last {
+                indent.len
+            } else {
+                indent.len.min(common)
+            };
             text.replace_range(indent.offset..indent.offset + len, "");
         }
     }

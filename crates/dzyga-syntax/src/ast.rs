@@ -373,6 +373,8 @@ pub enum PatternKind {
         name: Option<String>,
         path: TypePath,
     },
+    /// `MAX` and `Http::Timeout`. This is always an error: which one depends on what the name is.
+    Const(TypePath),
     /// `1 | 2..5`: any of them fits. There are two or more, with no new names inside.
     Either(Vec<Pattern>),
     /// `3..9`. The bounds are integers, negative ones too.
@@ -400,7 +402,8 @@ impl Pattern {
             PatternKind::Struct { fields, .. } => {
                 fields.iter().find_map(|field| field.pattern.first_name())
             }
-            PatternKind::Any
+            PatternKind::Const(_)
+            | PatternKind::Any
             | PatternKind::Literal(_)
             | PatternKind::Class { name: None, .. }
             | PatternKind::Either(_)

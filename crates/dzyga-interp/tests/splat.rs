@@ -530,6 +530,7 @@ fn wrong_splat_in_an_array() {
         |name| format!("expected an array, `Set`, a range or a tuple after `*`, found `{name}`");
     check_panic("x = [*5]", "*5", &need("Int"));
     check_panic("x = [1, *nil]", "*nil", &need("nil"));
+    check_panic("x = [*{\"a\" => 1}]", "*{\"a\" => 1}", &need("Hash"));
     check_panic("x = Set[*{\"a\" => 1}]", "*{\"a\" => 1}", &need("Hash"));
     check_panic(
         "x = [*(1..)]",

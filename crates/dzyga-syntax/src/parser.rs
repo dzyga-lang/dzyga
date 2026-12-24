@@ -2679,11 +2679,7 @@ impl Parser<'_> {
             return fail(Span { end, ..path.span }, message);
         }
         if !self.at_op(Op::LParen) || self.space_before() {
-            let message = format!(
-                "a constant is not allowed in a branch, compare in a condition: `in n if n == \
-                 {name}`"
-            );
-            return fail(path.span, message);
+            return Ok(PatternKind::Const(path));
         }
         let open = self.bump_span().start;
         let mut fields: Vec<FieldPattern> = Vec::new();
@@ -4069,6 +4065,9 @@ impl Parser<'_> {
         let name = self.text(callee);
         if name.ends_with('?') && !self.in_part() && self.colon_ahead() {
             return self.name_with_question(self.pos - 1);
+        }
+        if ruby_hint(name).is_some() {
+            return self.ruby_call(callee);
         }
         let right = self
             .tokens

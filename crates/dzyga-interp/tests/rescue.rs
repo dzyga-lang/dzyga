@@ -938,6 +938,22 @@ puts items"
 
 // `raise` without `new`
 
+/// The default value is computed again for every error.
+#[test]
+fn raise_without_new_makes_a_new_error() {
+    let source = "error Late\n  at : String? = gets\nend
+for _ in 1..2
+  begin
+    raise Late
+  rescue e : Late
+    puts e.at
+  end
+end";
+    let (out, stop) = common::launch_with(source, &[], b"first\nsecond\n");
+    assert_eq!(out, "first\nsecond\n");
+    assert!(stop.is_none());
+}
+
 #[test]
 fn raise_without_new() {
     shows(

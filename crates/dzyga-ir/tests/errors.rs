@@ -174,6 +174,9 @@ fn errors_in_patterns() {
         ("e : Error", "Error"),
         ("NotFound(id: 7)", "NotFound"),
         ("NotFound(idd: 7)", "NotFound"),
+        ("NotFound", "NotFound"),
+        ("1 | NotFound", "NotFound"),
+        ("Error", "Error"),
     ] {
         let source = format!("{NOT_FOUND}x = 1\ncase x\nin {pattern} then 1\nend");
         check_error(&source, place, message);

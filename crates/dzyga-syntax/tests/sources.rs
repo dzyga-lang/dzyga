@@ -146,7 +146,7 @@ fn errors_from_another_start() {
         ("assert(1 == 1)", "`assert 1 == 1`"),
         ("case a\nin Payment.card(id) then 1\nend", "`:card(id)`"),
         ("case a\nin Payment.card", "`:card`"),
-        ("case a\nin LIMIT then 1\nend", "n == LIMIT"),
+        ("case a\nin x..5 then 1\nend", "bound"),
         ("f :card(5, \"é\")", "`Payment.card(5, \"é\")`"),
         ("return 1, 2", "return (1, 2)"),
         ("a, b = 1, 2", "a, b = (1, 2)"),

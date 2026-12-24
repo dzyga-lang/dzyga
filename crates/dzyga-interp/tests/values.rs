@@ -635,3 +635,9 @@ puts file.mode, items",
         "[1, 2]\n[1, 2]\n",
     );
 }
+
+/// Types are checked from stage 2b.
+#[test]
+fn unknown_type_of_a_variable() {
+    check("x : Nope = 5\nputs x", "5\n");
+}

@@ -615,3 +615,25 @@ puts set.include?(order), order == order",
         "true\nfalse\ntrue\ncounting\n60\ntrue\ntrue\n",
     );
 }
+
+#[test]
+fn written_before_a_panic() {
+    let source = "class A
+  tries : Array(Int) = []
+  lazy v : Int = count
+  def count : Int
+    tries << 1
+    v = 7
+    panic(\"first\")
+  end
+end
+a = A.new
+begin
+  a.v
+finally
+  puts a.v, a.tries.size
+end";
+    let (out, panic) = execute(source);
+    assert_eq!(out, "7\n1\n");
+    assert_eq!(panic.unwrap().1, "panic: first");
+}

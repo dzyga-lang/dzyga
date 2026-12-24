@@ -275,6 +275,13 @@ fn triple_quotes_remove_common_indent() {
         r#"html<{n:a} "\nb \"c\"\n">"#,
     );
     check("\"\"\"one\"\"\"", "<\"one\">");
+    // Only the common indent is removed from a line of spaces.
+    check(
+        "\"\"\"\n    a\n      \n  \n    b\n      \"\"\"",
+        r#"<"a\n  \n\nb\n">"#,
+    );
+    // Without text there is no common indent. Ruby does the same.
+    check("\"\"\"\n    \n  \"\"\"", r#"<"    \n">"#);
 }
 
 #[test]
@@ -305,6 +312,8 @@ fn reports_errors_with_position() {
         ["1:1 the integer is too big"]
     );
     assert_eq!(errors("12abc"), ["1:1 cannot read number `12abc`"]);
+    let span = lex("x = 12abc + 1").errors[0].span;
+    assert_eq!((span.start, span.end), (4, 9));
     for bad in ["1__0", "1_", "1_.5", "1.5_"] {
         assert_eq!(
             errors(bad),
@@ -346,6 +355,11 @@ fn unclosed_string_does_not_eat_next_line() {
     let lexed = lex("x = \"abc\ny = 1");
     assert_eq!(lexed.errors.len(), 1);
     assert_eq!(show(&lexed.tokens), "n:x _= _<\"abc\"> NL n:y _= _1");
+}
+
+#[test]
+fn triple_quotes_inside_interpolation() {
+    check("\"a#{\"\"\"\nx\"\"\"}\"", r#"<"a" {<"x">}>"#);
 }
 
 #[test]

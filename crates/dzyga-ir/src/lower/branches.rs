@@ -201,6 +201,7 @@ impl Builder<'_> {
                     self.pattern(&field.pattern, &(part, hint.unwrap_or_default()), next);
                 }
             }
+            PatternKind::Const(path) => self.lone_name(path),
             PatternKind::Class { name, path } => {
                 if let Some(class) = self.branch_class(path) {
                     let same = self.emit(InstrKind::IsClass { value, class }, span);
@@ -218,6 +219,34 @@ impl Builder<'_> {
     fn branch_name(&mut self, name: &str, value: VarId, span: Span) {
         self.check_name(name, span, "the variable");
         self.declare(name, Hint::default(), InstrKind::Copy(value), span);
+    }
+
+    /// `in Timeout`: only a name with a capital letter.
+    fn lone_name(&mut self, path: &TypePath) {
+        let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
+        let name = path.path.join("::");
+        let kind = match self.cx.find_path(self.scope, &names) {
+            Ok(Named::Class(id)) => Some(self.cx.classes[id].kind),
+            _ if names == ["Error"] => Some(ClassKind::Error),
+            _ => None,
+        };
+        let message = match kind {
+            Some(ClassKind::Error) => {
+                self.unsupported(path.span, "checking an error in an `in` branch");
+                return;
+            }
+            Some(ClassKind::Class) => {
+                format!("a class is checked in a branch like this: `in _ : {name}`")
+            }
+            Some(ClassKind::Struct) => {
+                format!("a struct is checked in a branch like this: `in {name}(field: ...)`")
+            }
+            None => format!(
+                "a constant is not allowed in a branch, compare in a condition: `in n if n == \
+                 {name}`"
+            ),
+        };
+        self.cx.error(path.span, message);
     }
 
     /// What is named in the branch. `what` is what must be there.

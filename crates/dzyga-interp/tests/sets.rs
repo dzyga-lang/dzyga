@@ -125,6 +125,8 @@ ids = Set[A.new]\nputs ids.size\nids.delete!(A.new)";
     // It did not get to the lookup, so nothing was deleted either.
     assert_eq!(out, "hash\n1\n");
     assert_eq!(panic.unwrap().0, "ids.delete!(A.new)");
+    let source = "ids = Set[1, 2]\nbegin\n  ids.delete!(2)\nfinally\n  puts ids\nend";
+    assert_eq!(execute(source).0, "Set[1, 2]\n");
 }
 
 // Iteration

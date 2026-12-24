@@ -204,6 +204,7 @@ fn pattern(p: &Pattern) -> String {
             let fields = list(fields, |f| format!("{}: {}", f.name, pattern(&f.pattern)));
             format!("{}({fields})", path.path.join("::"))
         }
+        PatternKind::Const(path) => path.path.join("::"),
         PatternKind::Class { name, path } => {
             let name = name.as_ref().map_or("_".into(), |name| format!("${name}"));
             format!("{name} : {}", path.path.join("::"))
@@ -567,6 +568,9 @@ fn unclear_minus() {
         error("a.b -x"),
         "1:5 unclear minus, write `a.b - x` or `a.b(-x)`"
     );
+    // A word from Ruby is more important than the minus.
+    assert!(error("yield -1").starts_with("1:1 there is no `yield` keyword"));
+    assert!(error("x = not -1").starts_with("1:5 there is no `not` keyword"));
 }
 
 #[test]
@@ -3207,10 +3211,6 @@ fn case_is_a_value() {
 fn errors_in_patterns() {
     pattern_errors(&[
         ("then 5", "2:6 expected pattern"),
-        (
-            "MAX",
-            "2:6 a constant is not allowed in a branch, compare in a condition: `in n if n == MAX`",
-        ),
         ("\"a#{x}\"", "2:6 a string after `in` cannot have `#{}`"),
         (
             "Payment.paid(sum)",
@@ -3397,6 +3397,25 @@ fn cut_examples_do_not_crash() {
         let source = example(name);
         for token in lex(&source).tokens {
             for cut in [&source[..token.span.start], &source[token.span.start..]] {
+                if let Err(errors) = parse(cut) {
+                    errors[0].render(&Sources::one(name, cut));
+                }
+            }
+        }
+    }
+}
+
+/// The same in the middle of a word, a string or a number.
+#[test]
+fn examples_cut_inside_a_token_do_not_crash() {
+    for name in EXAMPLES {
+        let source = example(name);
+        for token in lex(&source).tokens {
+            let middle = token.span.start + (token.span.end - token.span.start) / 2;
+            if middle == token.span.start || !source.is_char_boundary(middle) {
+                continue;
+            }
+            for cut in [&source[..middle], &source[middle..]] {
                 if let Err(errors) = parse(cut) {
                     errors[0].render(&Sources::one(name, cut));
                 }
