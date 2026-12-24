@@ -93,7 +93,7 @@ impl Builder<'_> {
         let after = self.block();
         let nothing = self.block();
         let other = self.block();
-        let error = self.rescued(nothing, |b| {
+        let error = self.rescued(nothing, span, |b| {
             // A `try` before the check itself does not apply to the code in the block.
             let tries = std::mem::take(&mut b.f.tries);
             b.f.loops.push(Loop {

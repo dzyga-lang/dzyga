@@ -20,7 +20,7 @@ impl Builder<'_> {
     pub fn begin(&mut self, begin: &Begin, result: Option<VarId>, hint: &Hint, span: Span) {
         match &begin.finally {
             None => self.rescues(begin, result, hint, span),
-            Some(body) => self.finally(body, |b| b.rescues(begin, result, hint, span)),
+            Some(body) => self.finally(body, span, |b| b.rescues(begin, result, hint, span)),
         }
     }
 
@@ -30,7 +30,7 @@ impl Builder<'_> {
             return self.branch_body(&begin.body, result, hint, span);
         }
         let after = self.block();
-        let error = self.rescued(after, |b| {
+        let error = self.rescued(after, span, |b| {
             b.branch_body(&begin.body, result, hint, span);
         });
         for part in &begin.rescues {
@@ -140,15 +140,16 @@ impl Builder<'_> {
 
     /// `code`, and after it `body`, however `code` ends. The IR has one `finally` body: the call
     /// remembers where to go after it.
-    fn finally(&mut self, body: &Body, code: impl FnOnce(&mut Self)) {
+    fn finally(&mut self, body: &Body, span: Span, code: impl FnOnce(&mut Self)) {
         let after = self.block();
         let outer = self.f.region;
-        let finally_region = self.region(RegionKind::FinallyBody);
+        let finally_region = self.region(RegionKind::FinallyBody, span);
         self.f.region = Some(finally_region);
         let finally_body = self.block();
         self.f.region = outer;
 
-        self.f.region = Some(self.region(RegionKind::Finally { body: finally_body }));
+        let kind = RegionKind::Finally { body: finally_body };
+        self.f.region = Some(self.region(kind, span));
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;
@@ -164,10 +165,11 @@ impl Builder<'_> {
     }
 
     /// A new region inside the current one.
-    pub fn region(&mut self, kind: RegionKind) -> RegionId {
+    pub fn region(&mut self, kind: RegionKind, span: Span) -> RegionId {
         self.f.regions.push(Region {
             outer: self.f.region,
             kind,
+            span,
             walks: self.f.walks,
         });
         self.f.regions.len() - 1
@@ -212,7 +214,7 @@ impl Builder<'_> {
     ) -> VarId {
         let result = self.var(None);
         let after = self.block();
-        self.rescued(after, |b| {
+        self.rescued(after, span, |b| {
             let value = b.tried(|b| b.value_as(value, hint));
             b.emit_to(result, InstrKind::Move(value), span);
         });
@@ -225,11 +227,12 @@ impl Builder<'_> {
 
     /// The code whose errors are caught. Without an error it goes to `after`. Next we build the
     /// handler, the result is the variable with the caught error.
-    pub fn rescued(&mut self, after: BlockId, code: impl FnOnce(&mut Self)) -> VarId {
+    /// `span` is the place of all this code.
+    pub fn rescued(&mut self, after: BlockId, span: Span, code: impl FnOnce(&mut Self)) -> VarId {
         let error = self.var(None);
         let handler = self.block();
         let outer = self.f.region;
-        self.f.region = Some(self.region(RegionKind::Rescue { error, handler }));
+        self.f.region = Some(self.region(RegionKind::Rescue { error, handler }, span));
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;

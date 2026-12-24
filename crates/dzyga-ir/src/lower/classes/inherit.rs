@@ -842,6 +842,7 @@ fn without_bodies(class: &Class) -> Class {
     let methods = class.methods.iter().map(|method| Method {
         def: Def {
             name: method.def.name.clone(),
+            name_span: method.def.name_span,
             params: method.def.params.clone(),
             result: method.def.result.clone(),
             raises: method.def.raises.clone(),

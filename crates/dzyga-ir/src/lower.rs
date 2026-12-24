@@ -316,12 +316,12 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     }
     function.keep_params();
     function.check_signature(def);
-    let end = end_of(&def.body);
+    // The body can be empty, then the error is about the function itself.
+    let end = def.body.last().map_or(def.name_span, |last| last.span);
     let result = if def.result.is_some() {
         let hint = function.hint(def.result.as_ref());
         let result = function.tail(&def.body, &hint, end);
-        let place = def.body.last().map_or(end, |last| last.span);
-        function.expect_result(def, result, place);
+        function.expect_result(def, result, end);
         result
     } else {
         for statement in &def.body {
@@ -2322,7 +2322,7 @@ impl<'a> Builder<'a> {
         let values = args.iter().map(|arg| self.value(&arg.value)).collect();
         let block = self.method_block(name, block);
         let call = self.method_call(receiver, name, bang, values, args, block);
-        self.guarded(bang, |b| {
+        self.guarded(bang, span, |b| {
             let value = b.emit(call, span);
             if bang {
                 return b.not_nil(written_name, value, Some(receiver), span);
@@ -2629,7 +2629,7 @@ impl<'a> Builder<'a> {
         };
         let block = self.method_block("call", block);
         let call = self.method_call(receiver, "call", bang, args_ready, args, block);
-        self.guarded(bang, |b| {
+        self.guarded(bang, span, |b| {
             let value = b.emit_call(call, ty.as_deref(), span);
             if bang {
                 return b.not_nil("call!", value, Some(receiver), span);
@@ -2991,7 +2991,7 @@ impl<'a> Builder<'a> {
             };
             let block = self.passed_block(name, signature, block, span);
             let call = self.spread(call, given.written, args, block);
-            return self.guarded(bang, |b| b.emit(call, span));
+            return self.guarded(bang, span, |b| b.emit(call, span));
         }
         let mut rest = Some(given.rest);
         let mut ready: Vec<VarId> = object.into_iter().collect();
@@ -3009,7 +3009,7 @@ impl<'a> Builder<'a> {
                         block: None,
                     };
                     // This is already the call itself: inside `find!` such an argument is not seen.
-                    self.guarded(bang, |b| b.emit(call, span))
+                    self.guarded(bang, span, |b| b.emit(call, span))
                 }
                 // This has already been reported.
                 (None, None) => self.emit(InstrKind::Nil, span),
@@ -3021,7 +3021,7 @@ impl<'a> Builder<'a> {
             args: ready,
             block: self.passed_block(name, signature, block, span),
         };
-        self.guarded(bang, |b| b.emit(call, span))
+        self.guarded(bang, span, |b| b.emit(call, span))
     }
 
     /// Checks the arguments and matches them to parameters. After `*items` the place of an ordinary

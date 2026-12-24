@@ -397,6 +397,105 @@ fn errors_and_objects_are_not_supported() {
     );
 }
 
+/// The body has no place of its own, so the error is about the function.
+#[test]
+fn type_error_in_an_empty_body() {
+    let nil = |ty: &str| format!("expected `{ty}`, but this is `nil`");
+    check_errors(
+        "empty_function",
+        "puts 1\ndef e : Int\nend\nputs e()",
+        &[("2:5", &nil("Int"))],
+    );
+    let source = "struct P
+  x : Int
+  def size : Int
+    # nothing
+  end
+  def self.zero : Float
+  end
+  def initialize : Bool
+  end
+  def +(other : P) : P
+  end
+  def [](i : Int) : Int
+  end
+end
+p = P.new(x: 1)
+puts p.size, P.zero, p.initialize, p[0]
+q = p + p";
+    let expected = [
+        ("3:7", &*nil("Int")),
+        ("6:12", &nil("Float")),
+        ("8:7", &nil("Bool")),
+        ("10:7", &nil("P")),
+        ("12:7", &nil("Int")),
+    ];
+    check_errors("empty_methods", source, &expected);
+    let source = "module M\n  def k(n : Int) : Int\n  end\nend\nputs M.k(1)";
+    check_errors("empty_in_a_module", source, &[("2:7", &nil("Int"))]);
+    // Without a type there is nothing to compare with.
+    let output = same_done("empty_without_a_type", "def e\nend\ne\nputs 1");
+    assert_eq!(output, "1\n");
+}
+
+#[test]
+fn type_error_in_an_empty_body_in_a_project() {
+    let files: &[(&str, &[u8])] = &[
+        ("Spinfile", b""),
+        ("main.dzg", b"puts 1\nputs e()"),
+        ("lib/e.dzg", b"# e\ndef e : Int\nend"),
+    ];
+    let folder = save_project("empty_body_in_a_project", files);
+    let (code, output, errors) = dzyga(&folder, &["build", "main.dzg"]);
+    assert_eq!((code, &*output), (Some(1), ""));
+    let expected = "lib/e.dzg:2:5: expected `Int`, but this is `nil`";
+    assert!(errors.starts_with(expected), "{errors}");
+}
+
+#[test]
+fn new_of_a_class_is_one_error() {
+    let class = "class P\n  x : Int\n  y : Int = 2\nend\n";
+    let object = ("5:5", "an object of `P`");
+    check_errors("object", &format!("{class}p = P.new(x: 1)"), &[object]);
+    // A change after `new` is a separate one.
+    let source = format!("{class}p = P.new(x: 1)\np.x = 5");
+    let expected = [object, ("6:1", "changing a field")];
+    check_errors("object_and_a_change", &source, &expected);
+}
+
+/// The place is `begin`, even if there is no code in it.
+#[test]
+fn place_of_error_handling() {
+    for (i, (source, place)) in [
+        ("puts 1\nbegin\nrescue Error\nend", "2:1"),
+        ("puts 1\nbegin\nrescue Error\n  puts 2\nend", "2:1"),
+        ("puts 1\nbegin\nfinally\nend", "2:1"),
+        ("puts 1\nbegin\nfinally\n  puts 2\nend", "2:1"),
+        ("puts 1\nbegin\n  puts 2\nrescue Error\nend", "2:1"),
+        (
+            "puts 1\nif true\n  begin\n  rescue Error\n  end\nend",
+            "3:3",
+        ),
+        (
+            "puts 1\nbegin\n  begin\n  rescue Error\n  end\nfinally\nend",
+            "2:1",
+        ),
+        // The body of a function has no `begin`.
+        ("def f\nrescue Error\nend\nputs 1\nf", "2:1"),
+        ("def f\nfinally\n  puts 2\nend\nputs 1\nf", "2:1"),
+        (
+            "def f : Int raises Error\n  5\nend\nputs 1\nx = try f rescue 3",
+            "5:5",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expected = [(place, "handling errors here")];
+        check_errors(&format!("handling_{i}"), source, &expected);
+    }
+}
+
 #[test]
 fn several_places() {
     let expected = [("1:5", "a hash"), ("2:5", "symbol `:ok`")];
@@ -3205,4 +3304,70 @@ fn sanitizer_finds_memory_that_is_freed_twice() {
     let (code, _, errors) = program(&folder, "a");
     assert_ne!(code, Some(0));
     assert!(errors.contains("attempting double-free"), "{errors}");
+}
+
+// Variables that get a value only in code the program cannot get to
+
+#[test]
+fn value_after_a_panic() {
+    let point = "struct P\n  x : Int\nend\n";
+    for (i, code) in [
+        "x = panic(\"a\")\nx = true ? x : 5",
+        "x = panic(\"a\")\nx = x > 1 ? x : 3\nputs \"#{x} #{x + 1}\"",
+        "x = panic(\"a\")\nx = true ? x : 1.5\nputs(-x)",
+        "x = panic(\"a\")\nx = !(true ? x : false)\nputs x",
+        "x = panic(\"a\")\nwhile x < 3\n  y = x\n  x = y + 1\nend\nputs x",
+        "a = panic(\"a\")\na = true ? a : [1, 2]\nputs a",
+        "a = panic(\"a\")\nif true\n  b = a\nend\na = [1]\na << 2\nputs a[0], a",
+        "p = panic(\"a\")\np = true ? p : P.new(x: 1)\nq = p\np.x = 5\nputs q.x, p",
+        "p = panic(\"a\")\nif true\n  q = p\n  puts q\nend\np = P.new(x: 1)\nputs p",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("{point}{code}");
+        same_panic(&format!("after_a_panic_{i}"), &source, "4:5", "a");
+    }
+}
+
+#[test]
+fn value_after_every_branch_left() {
+    let source = "def ternary : Int
+  x = if true then return 1 else return 2 end
+  x = (x > 1 ? x : 3)
+  x
+end
+def loop_after(n : Int) : Int
+  x = if n > 0 then return 1 else return 2 end
+  while x < 5
+    y = x
+    x = y + 1
+  end
+  x
+end
+def array(n : Int) : Int
+  a = if n > 0 then return 1 else return 2 end
+  a = n > 5 ? a : [1, 2]
+  for i in a
+    puts i
+  end
+  a[0]
+end
+def inside(n : Int) : Int
+  for i in 1..5
+    x = if i > n then return i else next end
+    x = x > 1 ? x : 3
+    puts x
+  end
+  0
+end
+puts ternary, loop_after(1), loop_after(0), array(1), array(0), inside(2), inside(9)
+x = 1
+while true
+  y = if x > 2 then break else x end
+  x = y + 1
+end
+puts x";
+    let output = same_done("every_branch_left", source);
+    assert_eq!(output, "1\n1\n2\n1\n2\n3\n0\n3\n");
 }

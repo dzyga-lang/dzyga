@@ -1347,7 +1347,7 @@ impl Builder<'_> {
             && block.is_none()
             && let Some(kind) = common(name, object)
         {
-            let value = self.guarded(bang, |b| b.emit(kind, span));
+            let value = self.guarded(bang, span, |b| b.emit(kind, span));
             return self.banged(written_name, signature.bang, value, span);
         }
         // `Method` checks the same if there only seem to be arguments: `self.to_s(*[])`.
@@ -1382,7 +1382,7 @@ impl Builder<'_> {
             written.ints.clear();
             written.symbols.clear();
         }
-        self.guarded(bang, |b| b.emit(call, span))
+        self.guarded(bang, span, |b| b.emit(call, span))
     }
 
     /// `User.new(...)` or `User.guest`.
