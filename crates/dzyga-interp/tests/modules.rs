@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute};
+use common::{check, check_dynamic, check_panic, execute};
 
 const SHOP: &str = "module Shop
   CURRENCY = \"UAH\"
@@ -506,5 +506,169 @@ fn long_chain_through_paths() {
     check(
         &format!("class First < C999::X\nend\n{source}puts First.new"),
         "First(x: 1)\n",
+    );
+}
+
+// `::` before a name
+
+const TWO_HTTP: &str = "module Http
+  MAX = 5
+  error Timeout
+  end
+  error Refused
+  end
+  class Client
+    host : String
+  end
+  struct Point
+    x : Int
+  end
+  mixin Named
+    def name : String
+      \"top\"
+    end
+  end
+  def get : Int
+    1
+  end
+end
+LIMIT = 1
+class Item
+  def to_s : String
+    \"top item\"
+  end
+end
+";
+
+const SHOP_HTTP: &str = "module Shop
+  LIMIT = 2
+  class Item
+  end
+  module Http
+    MAX = 6
+    error Timeout
+    end
+    class Client
+    end
+    def get : Int
+      2
+    end
+  end
+";
+
+#[track_caller]
+fn two_http(code: &str, expected: &str) {
+    let source = format!("{TWO_HTTP}{SHOP_HTTP}{code}");
+    check(&source, expected);
+    check_dynamic(&source, expected);
+}
+
+#[test]
+fn own_module_hides_the_name() {
+    let code = "  def show
+    puts Http.get, ::Http.get, ::Http::MAX
+  end
+end
+Shop.show
+";
+    two_http(code, "2\n1\n5\n");
+}
+
+#[test]
+fn constant_class_and_type_from_the_top() {
+    let code = "  def make : ::Item
+    puts ::LIMIT
+    ::Item.new
+  end
+end
+puts Shop.make
+";
+    two_http(code, "1\ntop item\n");
+}
+
+#[test]
+fn parents_are_not_looked_at() {
+    let source = "LIMIT = 1
+class Base
+  LIMIT = 2
+end
+class Item < Base
+  def show
+    puts LIMIT, ::LIMIT
+  end
+end
+Item.new.show
+";
+    check(source, "2\n1\n");
+}
+
+#[test]
+fn parents_and_mixins_from_the_top() {
+    let code = "  class Mine < ::Http::Client
+    include ::Http::Named
+  end
+  error Slow < ::Http::Timeout
+  end
+  def ask
+    raise Slow.new
+  rescue e : ::Http::Timeout, ::Http::Refused
+    puts \"slow\"
+  end
+  def ask_again
+    raise ::Http::Timeout.new
+  rescue ::Http::Timeout
+    puts \"timeout\"
+  end
+end
+mine = Shop::Mine.new(host: \"h\")
+puts mine.host, mine.name
+Shop.ask
+Shop.ask_again
+";
+    two_http(code, "h\ntop\nslow\ntimeout\n");
+}
+
+#[test]
+fn branches_from_the_top() {
+    let code = "  def show(value : ::Http::Client?, point : ::Http::Point)
+    case value
+    in c : ::Http::Client then puts c.host
+    in nil then puts \"none\"
+    end
+    case point
+    in ::Http::Point(x:) then puts x
+    end
+  end
+end
+Shop.show(Http::Client.new(host: \"h\"), Http::Point.new(x: 3))
+";
+    two_http(code, "h\n3\n");
+}
+
+#[test]
+fn builtin_names_from_the_top() {
+    let source = "module Shop
+  module Log
+    def info(text : String)
+      puts \"own #{text}\"
+    end
+  end
+  def show raises JsonError
+    Log.info(\"b\")
+    ::Log.info(\"a\")
+    puts try ::JSON.parse(\"1\", ::Int)
+  end
+end
+try Shop.show
+";
+    let (mut out, mut errors) = (Vec::new(), Vec::new());
+    let stop = common::launch_in(source, &[], &mut std::io::empty(), &mut out, &mut errors);
+    assert!(stop.is_none(), "{stop:?}");
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    let (out, errors) = (text(out), text(errors));
+    assert!(out.contains("own b\n") && out.ends_with("1\n"), "{out}");
+    assert!(
+        format!("{out}{errors}").contains("[info] a"),
+        "{out}{errors}"
     );
 }

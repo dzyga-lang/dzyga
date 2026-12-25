@@ -932,9 +932,20 @@ pub struct Extend {
 /// A type name outside a signature: the parent of a class or a type in an `in` branch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypePath {
-    /// `Http::Client` is two names.
+    /// `Http::Client` is two names. `::Http::Client` has an empty name before them: it is looked up
+    /// from the top.
     pub path: Vec<String>,
     pub span: Span,
+}
+
+impl TypePath {
+    /// The same for a place where names are always looked up from the top.
+    pub fn in_file(mut self) -> Self {
+        if self.path[0].is_empty() {
+            self.path.remove(0);
+        }
+        self
+    }
 }
 
 /// `include Enumerable(Song)`
@@ -1109,7 +1120,7 @@ pub struct Type {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypeKind {
     Nil,
-    /// `Int`, `Array(T)`, `Http::Url`
+    /// `Int`, `Array(T)`, `Http::Url`. See `TypePath` about `::Http::Url`.
     Named {
         path: Vec<String>,
         args: Vec<Type>,

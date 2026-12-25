@@ -74,7 +74,7 @@ impl Parser<'_> {
                 let is_pool = name == "pool";
                 self.pos += 1;
                 let small = "the name of an actor starts with a capital letter: `child Metrics`";
-                let name = self.declared_path("the name of an actor", small)?;
+                let name = self.declared_path("the name of an actor", small)?.in_file();
                 let size = if is_pool {
                     Some(self.pool_size(name.span)?)
                 } else {

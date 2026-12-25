@@ -152,3 +152,27 @@ fn constant_of_another_file() {
     let expected = "main.dzg:1:6: not supported yet: constant `Shop::MAX`";
     assert!(errors.contains(expected), "{errors}");
 }
+
+#[test]
+fn name_from_the_top() {
+    let source = "\
+module Http
+  MAX = 5
+  def get : Int
+    1
+  end
+end
+module Shop
+  module Http
+    MAX = 6
+    def get : Int
+      2
+    end
+  end
+  def show
+    puts Http.get, ::Http.get, ::Http::MAX
+  end
+end
+Shop.show";
+    assert_eq!(same("top_names", source), done("2\n1\n5\n"));
+}

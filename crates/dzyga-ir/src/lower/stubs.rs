@@ -134,9 +134,10 @@ impl Builder<'_> {
                     None => {
                         let known = module.functions.keys();
                         let known = similar(name, known);
-                        let advice = known.map_or(String::new(), |known| {
-                            format!(", maybe you meant `{known}`")
-                        });
+                        let known = known.map(|known| format!(", maybe you meant `{known}`"));
+                        let near = Named::Module(scope);
+                        let advice = known.or_else(|| self.cx.function_from_top(near, &path, name));
+                        let advice = advice.unwrap_or_default();
                         format!("module `{}` has no function `{name}`{advice}", module.name)
                     }
                 }
@@ -168,7 +169,11 @@ impl Builder<'_> {
                     None if class.knows_on_object(name) => {
                         "not supported yet: `stub` of an object method".into()
                     }
-                    None => format!("{} has no method `self.{name}`", class.title()),
+                    None => {
+                        let advice = self.cx.function_from_top(Named::Class(id), &path, name);
+                        let advice = advice.unwrap_or_default();
+                        format!("{} has no method `self.{name}`{advice}", class.title())
+                    }
                 }
             }
             Ok(Named::Enum(_)) => format!("`{owner}` is an `enum`, it has no functions to replace"),

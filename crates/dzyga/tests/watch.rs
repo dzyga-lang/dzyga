@@ -1167,3 +1167,24 @@ fn no_files_are_left() {
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
     kill_group("KILL", child.0.id());
 }
+
+#[cfg(unix)]
+#[test]
+fn name_from_the_top_after_a_swap() {
+    let lib = |call: &str| {
+        format!(
+            "module Http\n  def word : String\n    \"new\"\n  end\nend\n\
+             module Shop\n  module Http\n    def word : String\n      \"old\"\n    end\n  end\n  \
+             def name : String\n    {call}\n  end\nend\n\
+             def greeting(name : String) : String\n  \"#{{Shop.name}} #{{name}}\"\nend\n"
+        )
+    };
+    let mut watch = Watch::greeter("swap_top", "", &lib("Http.word"));
+    let program = watch.program();
+    watch.save("lib/a.dzg", &lib("::Http.word"));
+    watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+    watch.say("b");
+    watch.out.expect(&["2 new b"]);
+    assert_eq!(watch.program(), program);
+    watch.stop();
+}

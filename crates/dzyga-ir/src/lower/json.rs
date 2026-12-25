@@ -8,7 +8,6 @@ use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, ExprKind, Type, TypeKind
 
 use super::library::is_library;
 use super::raises::Fault;
-use super::scopes::Missing;
 use super::{Builder, Context, split_bang};
 use crate::json::Json;
 use crate::{Access, ClassId, InstrKind, Ty, VarId};
@@ -60,11 +59,7 @@ impl Context {
 impl Builder<'_> {
     /// Whether this is the built-in `JSON`.
     pub fn is_json(&self, receiver: &Expr) -> bool {
-        matches!(&receiver.kind, ExprKind::Const(name) if name == JSON)
-            && matches!(
-                self.cx.find_path(self.scope, &[JSON]),
-                Err(Missing::Error(_))
-            )
+        self.cx.is_builtin(self.scope, receiver, JSON)
     }
 
     pub fn json(
