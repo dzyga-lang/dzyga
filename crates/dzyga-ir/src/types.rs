@@ -860,6 +860,7 @@ impl Known<'_> {
             } => self.call_block(*level, args, written, None)?,
             InstrKind::Seed { .. } => Ty::Dynamic,
             InstrKind::New(id)
+            | InstrKind::Single(id)
             | InstrKind::Build { class: id, .. }
             | InstrKind::Spawn { class: id, .. } => {
                 match self.classes.get(*id) {

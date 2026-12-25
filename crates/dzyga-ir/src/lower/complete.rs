@@ -55,6 +55,8 @@ impl Console {
         let class = owner.and_then(|owner| owner.class);
         let names: Vec<String> = match cx.find_path(scope, path) {
             Ok(Named::Const(_)) if !is_path => return None,
+            // It is a value, so `members` knows its names.
+            Ok(Named::Class(id)) if !is_path && cx.classes[id].single.is_some() => return None,
             Ok(Named::Table(_)) if !is_path => METHODS.map(String::from).to_vec(),
             Ok(Named::Class(id)) if is_path => cx.inside(cx.classes[id].scope).collect(),
             Ok(Named::Module(id)) if is_path => cx.inside(id).collect(),

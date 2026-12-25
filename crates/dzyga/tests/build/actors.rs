@@ -10,4 +10,10 @@ fn an_actor_is_not_supported_yet() {
         source,
         &[("5:1", "not supported yet: actor `Account`")],
     );
+    // The language starts it even when nobody calls it.
+    check_errors(
+        "single_actor",
+        "single actor Metrics\nend\nputs 1\n",
+        &[("1:14", "not supported yet: actor `Metrics`")],
+    );
 }

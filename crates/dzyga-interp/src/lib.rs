@@ -28,6 +28,7 @@ mod range;
 mod ready;
 mod run;
 mod settings;
+mod singles;
 mod sort;
 mod spread;
 mod steps;
