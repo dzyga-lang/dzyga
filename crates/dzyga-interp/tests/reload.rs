@@ -17,6 +17,20 @@ use dzyga_syntax::{Sources, check_together, parse_one};
 /// Names and texts, the first file is the one being run.
 type Files<'a> = &'a [(&'a str, &'a str)];
 
+/// `None` if the program has errors.
+fn try_compile(files: Files) -> Option<Version> {
+    let mut sources = Sources::default();
+    for (name, text) in files {
+        sources.add(*name, *text);
+    }
+    let trees = sources.files().iter();
+    let trees = trees.map(|file| parse_one(&file.text, file.start).ok());
+    let trees: Vec<_> = trees.collect::<Option<_>>()?;
+    check_together(&trees).ok()?;
+    let program = lower_files(&trees, 0, &sources).checked().ok()?;
+    Some(Version::new(Rc::new(program), Rc::new(sources)))
+}
+
 fn compile(files: Files) -> Version {
     let mut sources = Sources::default();
     for (name, text) in files {
@@ -141,6 +155,16 @@ struct Ran {
 }
 
 fn run<'a>(files: Files, steps: Vec<Step<'a>>, on_print: Option<Files<'a>>) -> Ran {
+    run_from(files, steps, on_print, None)
+}
+
+/// The version `at_start` is there before the first command.
+fn run_from<'a>(
+    files: Files,
+    steps: Vec<Step<'a>>,
+    on_print: Option<Files<'a>>,
+    at_start: Option<Files>,
+) -> Ran {
     let first = compile(files);
     let (program, sources) = (first.program.clone(), first.sources.clone());
     let desk = Rc::new(Desk {
@@ -150,6 +174,9 @@ fn run<'a>(files: Files, steps: Vec<Step<'a>>, on_print: Option<Files<'a>>) -> R
         answers: RefCell::default(),
         time: Cell::default(),
     });
+    if let Some(files) = at_start {
+        desk.edit(files);
+    }
     let mut out = Screen {
         desk: desk.clone(),
         text: Vec::new(),
@@ -1056,4 +1083,49 @@ end
         &[old, &second, &third],
         "child\nchild\nChild has stopped\nchild\nChild has stopped\nchild\n",
     );
+}
+
+/// Every method of an example gets another body that does the same, and the output stays the same.
+#[test]
+fn examples_with_new_bodies() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    let mut done = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|end| end != "dzg") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let old = [(name, text.as_str())];
+        let Some(first) = try_compile(&old) else {
+            continue;
+        };
+        let same = first.reload(&compile(&old)).expect(name);
+        assert!(same.moved.is_empty(), "{name}");
+        assert!(same.actors.is_empty(), "{name}");
+        // The first command of each method.
+        let mut new = String::from("# One more line.\n");
+        for line in text.lines() {
+            new += &format!("{line}\n");
+            if line.trim_start().starts_with("def ") && !line.contains(" = ") {
+                new += "swapped_here = 0\n";
+            }
+        }
+        let new = [(name, new.as_str())];
+        let is_possible = |new| first.reload(&new).is_some();
+        if !try_compile(&new).is_some_and(is_possible) {
+            continue;
+        }
+        let expected = run(&old, Vec::new(), None);
+        for steps in [vec![], vec![Edit(&new)]] {
+            let has_input = !steps.is_empty();
+            let ran = run_from(&old, steps, None, (!has_input).then_some(&new[..]));
+            assert_eq!(ran.out, expected.out, "{name}");
+            assert_eq!(ran.stop.is_some(), expected.stop.is_some(), "{name}");
+            done += ran.answers.len();
+        }
+    }
+    println!("{done}");
+    assert!(done > 20, "{done}");
 }
