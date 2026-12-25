@@ -484,6 +484,88 @@ end"##;
     same_with_gc("strings_changed_before", source);
 }
 
+/// A string that only a block has, and a string that leaves the block.
+#[test]
+fn strings_in_blocks() {
+    let source = r##"struct Named
+  name : String
+
+  def each_letter(&block : String -> Bool) : Int
+    count = 0
+    for letter in name.chars
+      count += 1 if try block.call("#{letter}#{count}")
+    end
+    count
+  end
+
+  def to_s : String
+    "<#{name}>"
+  end
+end
+
+def found(items : borrow Array(String), n : Int) : String
+  items.each do |item|
+    text = "#{item}-#{n}"
+    return text if text.size > n
+  end
+  "none #{n}"
+end
+
+def with(n : Int, &block : String -> T) : T forall T
+  try block.call("n#{n}")
+end
+
+def many(items : borrow Array(String)) : String?
+  items.find { |item| "#{item}!" == "a3!" }
+end
+
+names = (0...5).map { |i| "a#{i}" }
+puts names.map { |name| "#{name}#{name}" }.map { |name| name.upcase }
+sizes = 0
+names.each do |name|
+  inside = "#{name} only here"
+  for i in 0...20
+    inside = "#{inside[0..5]}#{i}"
+  end
+  sizes += inside.size
+end
+puts sizes
+x = loop { break "#{names[2]} stop" }
+puts x
+y = loop do
+  z = "z#{sizes}"
+  sizes += 1
+  next if sizes % 7 != 0
+  break z.ljust(9, "*")
+end
+puts y
+puts found(names, 3), found(names, 40)
+puts with(4) { |text| "#{text}#{text}" }, with(5) { |text| text.size }
+puts many(names), many(["q"])
+puts Named.new(name: "abc").each_letter { |letter| letter != "b1" }
+puts names.select { |name| "#{name}" > "a1" }.reject { |name| name == "a3" }
+puts names.reduce("") { |all, name| "#{all}#{name}" }
+puts names.flat_map { |name| [name, "#{name}+"] }
+puts names.flat_map { |name| name.chars }.join
+puts names.sort_by { |name| "#{9 - (name[1].to_i ?? 0)}" }
+puts names.max_by { |name| "#{name}x" }, names.min_by { |name| name.size }
+puts names.map { |name| Named.new(name: "#{name}n") }
+puts names.map { |name| (name, "#{name}t") }
+names.each_with_index { |name, i| puts "#{i}#{name}" }
+names.each_slice(2) { |part| puts part.join("+") }
+puts names.any? { |name| "#{name}" == "a4" }, names.count { |name| name.include?("a") }
+total = ""
+names.each do |name|
+  names.each do |other|
+    break if "#{other}" == "a2"
+    total = "#{total}#{name}#{other}"
+  end
+end
+puts total
+puts names"##;
+    same_with_gc("strings_blocks", source);
+}
+
 #[test]
 fn methods_of_any_text() {
     let texts = [
