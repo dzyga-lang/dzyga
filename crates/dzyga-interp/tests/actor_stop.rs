@@ -431,6 +431,22 @@ fn signal_to_an_endless_actor() {
     assert!(log.contains(words), "{log}");
 }
 
+/// Messages of other actors are still taken, so only the limit ends this.
+#[test]
+fn signal_to_actors_that_never_end() {
+    let b = "actor B\n  n : Int = 0\n  def go(other : B)\n    self.n += 1\n    puts \"now\" if n == 3\n    \
+             other.async.back(other)\n  end\n  def back(me : B)\n    self.n += 1\n    c!.async.go(me)\n  \
+             end\n  c : B? = nil\n  def know(c : B)\n    self.c = c\n  end\n  def on_stop\n    puts \
+             \"stop B\"\n  end\nend\n";
+    let log = check(
+        &format!("{b}b = B.spawn\nc = B.spawn\nc.know(b)\nb.async.go(c)"),
+        &["now"],
+        1,
+    );
+    let late = "actor not stopped name=\"B\" error=\"30 seconds to stop are over\"";
+    assert_eq!(log.matches(late).count(), 2, "{log}");
+}
+
 #[test]
 fn exit_after_a_signal() {
     let b = "actor B\n  def go\n    puts \"now\"\n    (1..3).each { |i| puts \"go\" if i > 5 }\n    exit 5\n  end\nend\n";

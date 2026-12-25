@@ -2120,3 +2120,15 @@ fn fall_of_an_actor_goes_through_the_boundary() {
         "7\n",
     );
 }
+
+/// Its own code cannot change the key even in a dynamic file.
+#[test]
+fn key_of_a_dynamic_actor() {
+    let lib = "# dynamic\nactor Wallet\n  key id : Int\n  def go\n    self.id = 6\n  end\nend\n";
+    check_error(
+        lib,
+        "Wallet.at(5).go",
+        "self.id",
+        &["`key`", "cannot be changed"],
+    );
+}
