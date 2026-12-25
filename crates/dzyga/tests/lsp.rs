@@ -433,6 +433,19 @@ fn a_warning() {
     );
 }
 
+#[test]
+fn full_name_of_a_builtin_function() {
+    let (mut editor, path) = one("lsp_kernel", "x = Kernel.dbg(5)\nputs x\n");
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(editor.code(&path, "§x ="), "x : Int");
+    let text = "Kernel.put \"a\"\n";
+    let (mut editor, path) = one("lsp_kernel_typo", text);
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let advice = "maybe you meant `Kernel.puts`";
+    assert!(problems[0].contains(advice), "{problems:?}");
+}
+
 /// The first line of each error and warning of `dzyga check`.
 fn check(path: &Path) -> Vec<String> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));

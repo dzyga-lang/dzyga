@@ -227,6 +227,7 @@ fn wrong_spin_name() {
     for (name, module) in [
         ("string", "String"),
         ("log", "Log"),
+        ("kernel", "Kernel"),
         ("actor_down", "ActorDown"),
     ] {
         let code = format!("{name:?}");

@@ -16,6 +16,7 @@ const TAKEN: &[&str] = &[
     "Events",
     "File",
     "Dzyga",
+    "Kernel",
     "Root",
     "Error",
     "Comparable",
