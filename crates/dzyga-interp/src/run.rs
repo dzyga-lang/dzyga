@@ -3,12 +3,13 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     Bang, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind, Program,
-    RegionKind, Spread, SpreadCall, VarId, Written,
+    RegionKind, Spread, SpreadCall, Ty, VarId, Written,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, Sources, Span};
 
 use crate::assert::{Failed, no_error};
+use crate::boundary;
 use crate::branches;
 use crate::equal;
 use crate::hash;
@@ -66,6 +67,10 @@ pub struct Passed {
     code: PassedCode,
     /// The result is replaced with `nil`: the type of the one who passed it says so.
     discard: bool,
+    /// The type that ordinary code knows for it, if there is dynamic code on the other side.
+    wants: Option<Ty>,
+    /// Dynamic code has passed it to an ordinary function: nobody has compared its type.
+    is_crossed: bool,
 }
 
 #[derive(Clone)]
@@ -114,6 +119,12 @@ pub struct Frame {
     home: Option<usize>,
     /// The calling function gets `nil` instead of the result.
     discard: bool,
+    /// Whether the code is in a dynamic file. Built-in functions and service calls take it from the
+    /// call.
+    is_dynamic: bool,
+    /// For a call of a block or a lambda, see `Passed`.
+    wants: Option<Ty>,
+    is_crossed: bool,
     /// The collections that this call is iterating now.
     walks: Vec<Walk>,
     /// The exits that wait for the end of their `finally`. The last one waits for the innermost.
@@ -135,6 +146,9 @@ impl Frame {
             passed: None,
             home: None,
             discard: false,
+            is_dynamic: program.functions[func].is_dynamic,
+            wants: None,
+            is_crossed: false,
             walks: Vec::new(),
             waiting: Vec::new(),
             pending: None,
@@ -162,10 +176,45 @@ impl Frame {
             passed: None,
             home: None,
             discard: false,
+            is_dynamic: false,
+            wants: None,
+            is_crossed: false,
             walks: Vec::new(),
             waiting: Vec::new(),
             pending: None,
         }
+    }
+
+    /// Whether it is a function from a file, not a built-in one and not a service call.
+    fn is_own_code(&self) -> bool {
+        self.steps.is_none() && !Program::is_builtin(self.func)
+    }
+
+    /// Whether the value or the error it gives to this caller has to be checked.
+    fn is_foreign_to(&self, caller: &Self) -> bool {
+        !caller.is_dynamic && (self.is_dynamic || self.is_crossed)
+    }
+
+    /// The type that ordinary code expects from this call.
+    fn wanted_by(&self, program: &Program, caller: &Self) -> Ty {
+        if let Some(wants) = self.wants {
+            let wants = program.types.lambda(wants);
+            return wants.expect("this is a type of a lambda").result;
+        }
+        if caller.is_own_code() {
+            program.functions[caller.func].vars[self.target].ty
+        } else {
+            // A service call checks the results itself.
+            Ty::Dynamic
+        }
+    }
+
+    /// Whether the instruction that is running now can give this error.
+    fn may_raise(&self, program: &Program, error: &Raised) -> bool {
+        let function = &program.functions[self.func];
+        let target = function.blocks[self.block].instrs[self.next - 1].target;
+        let mut raises = function.raises.iter();
+        raises.any(|(var, raises)| *var == target && boundary::is_among(raises, error))
     }
 
     /// A call of a lambda. The number of arguments is already checked.
@@ -360,6 +409,10 @@ pub fn execute(
                 }
                 End::Return(value) => {
                     let (target, value) = (frame.target, frame.result(*value));
+                    if program.has_boundary && top > 0 {
+                        give_back(program, &mut frames, value)?;
+                        continue;
+                    }
                     let pending = frame.pending.take();
                     frames.pop();
                     let Some(caller) = frames.last_mut() else {
@@ -443,6 +496,7 @@ pub fn execute(
                 let (func, cells) = (*func, frame.all(cells));
                 Ok(Value::Lambda(Rc::new(Lambda { func, cells })))
             }
+            InstrKind::Cast { value, ty } => boundary::cast(program, *ty, &vars[*value]),
             InstrKind::Snapshot(value) => {
                 vars[*value].copy().map(|copy| copy.at(Some(Lock::Lambda)))
             }
@@ -527,7 +581,13 @@ pub fn execute(
                 Ok(Value::Nil)
             }
             InstrKind::Variant { of, variant, data } => {
-                Ok(Variant::value(program, *of, *variant, frame.all(data)))
+                let data = frame.all(data);
+                let checked = if program.has_boundary && frame.is_dynamic {
+                    boundary::check_data(program, *of, *variant, &data)
+                } else {
+                    Ok(())
+                };
+                checked.map(|()| Variant::value(program, *of, *variant, data))
             }
             InstrKind::IsLiteral { value, literal } => {
                 branches::is_literal(program, &vars[*value], &vars[*literal])
@@ -614,20 +674,25 @@ pub fn execute(
             } => {
                 let value = vars[*value].clone();
                 let (place, object) = (&vars[*object], vars[*object].as_object());
-                match place.lock() {
+                let checked = match place.lock() {
                     Some(lock) => Err(lock.message(program, object.class, *field)),
-                    None => {
-                        object.set(*field, value.clone());
-                        Ok(value)
+                    None if program.has_boundary && frame.is_dynamic => {
+                        let class = &program.classes[object.class];
+                        boundary::check_field(program, class, &class.fields[*field], &value)
                     }
-                }
+                    None => Ok(()),
+                };
+                checked.map(|()| {
+                    object.set(*field, value.clone());
+                    value
+                })
             }
             InstrKind::NotNil {
                 value,
                 name,
                 receiver,
             } => match (&vars[*value], receiver) {
-                (Value::Nil, Some(object)) if keeps_nil(program, &vars[*object], name) => {
+                (Value::Nil, Some(object)) if keeps_nil(program, frame, &vars[*object], name) => {
                     Ok(Value::Nil)
                 }
                 (Value::Nil, _) => Err(format!("`{name}` got `nil` instead of a value")),
@@ -715,6 +780,9 @@ pub fn execute(
             | InstrKind::Member { .. }
             | InstrKind::Spread(_)
             | InstrKind::Method { .. } => match call(program, &frames, kind, place) {
+                Ok(Called::Value(value)) if program.has_boundary => {
+                    check_message(program, frame, kind, value)
+                }
                 Ok(Called::Value(value)) => Ok(value),
                 Ok(Called::Frame(mut called)) => {
                     called.target = instr.target;
@@ -725,7 +793,9 @@ pub fn execute(
             },
             InstrKind::Call { func, args, block } => {
                 let mut called = Frame::new(program, *func, frame.all(args), instr.target);
-                let block = block.as_ref().map(|block| passed(&frames, top, block));
+                let block = block
+                    .as_ref()
+                    .map(|block| passed(program, &frames, top, block));
                 match block.transpose().and_then(|b| accept(program, *func, b)) {
                     Ok(block) => {
                         called.passed = block;
@@ -796,7 +866,19 @@ fn broken_assert(program: &Program, failed: &Failed, exit: &Exit) -> Exit {
 /// Removes calls one by one until the exit reaches its place or a region catches it.
 /// After that the program goes on from the top call. `Err` is the end of the program.
 fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(), Stop> {
+    // The function from a dynamic file that has given the error to ordinary code.
+    let mut foreign = None;
     while let Some(frame) = frames.last_mut() {
+        if let Exit::Raise(Value::Error(error)) = &exit
+            && let Some(func) = foreign
+            && frame.is_own_code()
+        {
+            foreign = None;
+            if !frame.may_raise(program, error) {
+                exit = unexpected(program, frames, func, error);
+                continue;
+            }
+        }
         let Some(further) = frame.catch(program, exit) else {
             return Ok(());
         };
@@ -806,17 +888,50 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
             }
             (further, _) => further,
         };
-        let (target, discard) = (frame.target, frame.discard);
         // The call's iterations, key lookup and `lazy` computation end together with it.
-        frames.pop();
+        let frame = frames.pop().expect("it is the one that was interrupted");
+        if let Exit::Raise(Value::Error(error)) = &exit
+            && program.has_boundary
+            && let Some(caller) = frames.last()
+            && frame.is_foreign_to(caller)
+        {
+            match frame.wants {
+                // Errors of a language block are not in the signature, they must go through.
+                _ if frame.home.is_some() => {}
+                Some(ty) => {
+                    let ty = program
+                        .types
+                        .lambda(ty)
+                        .expect("this is a type of a lambda");
+                    if !boundary::is_among(&ty.raises, error) {
+                        exit = unexpected(program, frames, frame.func, error);
+                    }
+                }
+                None => foreign = Some(frame.func),
+            }
+        }
         if let Exit::Result { last, value } = &exit
             && *last == frames.len()
         {
             let caller = frames.last_mut();
             let caller = caller.expect("the block is written inside a call that somebody called");
-            let value = if discard { Value::Nil } else { value.clone() };
-            caller.write(program, target, value);
-            return Ok(());
+            let value = if frame.discard {
+                Value::Nil
+            } else {
+                value.clone()
+            };
+            let value = if program.has_boundary && frame.is_foreign_to(caller) {
+                accept_result(program, &frame, caller, value)
+            } else {
+                Ok(value)
+            };
+            match value {
+                Ok(value) => {
+                    caller.write(program, frame.target, value);
+                    return Ok(());
+                }
+                Err(reason) => exit = panic(program, frames, reason),
+            }
         }
     }
     Err(match exit {
@@ -830,6 +945,82 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
         Exit::Result { .. } => unreachable!("the call being interrupted is on the stack"),
         Exit::Jump(_) | Exit::Resume => unreachable!("they do not leave their own call"),
     })
+}
+
+/// The end of a call in a program that has dynamic files: the result can go from one to an ordinary
+/// file.
+#[inline(never)]
+fn give_back(program: &Program, frames: &mut Vec<Frame>, value: Value) -> Result<(), Stop> {
+    let mut called = frames.pop().expect("it is running now");
+    let caller = frames.last_mut().expect("somebody has called it");
+    let result = if let Some(pending) = called.pending.take() {
+        let reason = called.is_dynamic.then(|| pending.misfit(program, &value));
+        match reason.flatten() {
+            Some(reason) => Err(reason),
+            None => {
+                pending.store(value);
+                // The value is already there: repeat the same read.
+                caller.next -= 1;
+                Ok(())
+            }
+        }
+    } else if called.is_foreign_to(caller) {
+        accept_result(program, &called, caller, value)
+            .map(|value| caller.write(program, called.target, value))
+    } else {
+        caller.write(program, called.target, value);
+        Ok(())
+    };
+    result.or_else(|reason| {
+        let exit = panic(program, frames, reason);
+        leave(program, frames, exit)
+    })
+}
+
+/// What ordinary code gets from a call of dynamic code.
+fn accept_result(
+    program: &Program,
+    called: &Frame,
+    caller: &Frame,
+    value: Value,
+) -> Result<Value, String> {
+    match called.wanted_by(program, caller) {
+        Ty::Nil => Ok(Value::Nil),
+        want => match boundary::misfit(program, want, &value) {
+            None => Ok(value),
+            Some(reason) => {
+                let what = boundary::title(program, called.func);
+                Err(format!("the result of {what}: {reason}"))
+            }
+        },
+    }
+}
+
+/// An error from dynamic code that ordinary code does not know about.
+#[cold]
+fn unexpected(program: &Program, frames: &[Frame], func: FuncId, error: &Raised) -> Exit {
+    let (what, error) = (boundary::title(program, func), error.title(program));
+    let reason = format!("{what} raised error `{error}`, but by its type it cannot");
+    panic(program, frames, reason)
+}
+
+/// Any error has `message : String`, but a dynamic file can put anything there.
+fn check_message(program: &Program, frame: &Frame, kind: &InstrKind, value: Value) -> ops::Outcome {
+    if let InstrKind::Method { receiver, name, .. }
+    | InstrKind::Member {
+        object: receiver,
+        name,
+        ..
+    } = kind
+        && !frame.is_dynamic
+        && &**name == "message"
+        && let Value::Error(error) = frame.vars[*receiver].inner()
+        && let Some(reason) = boundary::misfit(program, Ty::Text, &value)
+    {
+        let class = program.classes[error.object.class].title();
+        return Err(format!("field `message` of {class}: {reason}"));
+    }
+    Ok(value)
 }
 
 /// The call that will give the constant a value, or a `panic` text.
@@ -923,7 +1114,8 @@ fn call(
             written,
         } => set_index(program, &frame.vars[*target], frame.all(args), written),
         InstrKind::Member { object, name, path } => {
-            member(program, &frame.vars[*object], name, path, class)
+            let from = (class, frame.is_dynamic);
+            member(program, &frame.vars[*object], name, path, from)
         }
         InstrKind::SetName {
             object,
@@ -932,7 +1124,8 @@ fn call(
             literal,
         } => {
             let value = &frame.vars[*value];
-            set_name(program, &frame.vars[*object], name, value, *literal, class)
+            let from = (class, frame.is_dynamic);
+            set_name(program, &frame.vars[*object], name, value, *literal, from)
         }
         InstrKind::Method {
             receiver,
@@ -942,11 +1135,14 @@ fn call(
             written,
             block,
         } => {
-            let block = block.as_ref().map(|block| passed(frames, top, block));
+            let block = block
+                .as_ref()
+                .map(|block| passed(program, frames, top, block));
             let method = MethodCall {
                 receiver: &frame.vars[*receiver],
                 name,
                 bang: *bang,
+                is_dynamic: frame.is_dynamic,
                 args: frame.all(args),
                 written,
                 block: block.transpose()?,
@@ -982,6 +1178,8 @@ fn call_block(
         PassedCode::Lambda(lambda) => Frame::lambda(program, lambda, args, written, 0)?,
     };
     called.discard = passed.discard;
+    called.wants = passed.wants;
+    called.is_crossed = passed.is_crossed;
     Ok(called)
 }
 
@@ -991,7 +1189,8 @@ fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<C
     let frame = &frames[top];
     let (args, written) = spread::unfold(&frame.vars, spread)?;
     let block = spread.block.as_ref();
-    let block = block.map(|block| passed(frames, top, block)).transpose()?;
+    let block = block.map(|block| passed(program, frames, top, block));
+    let block = block.transpose()?;
     match &spread.call {
         SpreadCall::Function {
             func,
@@ -1018,6 +1217,7 @@ fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<C
                 receiver: &frame.vars[*receiver],
                 name,
                 bang: *bang,
+                is_dynamic: frame.is_dynamic,
                 args,
                 written: &written,
                 block,
@@ -1040,6 +1240,8 @@ pub struct MethodCall<'a> {
     pub name: &'a str,
     /// Whether there is `!` after the name.
     pub bang: bool,
+    /// Whether the call is in a dynamic file.
+    pub is_dynamic: bool,
     pub args: Vec<Value>,
     pub written: &'a Written,
     pub block: Option<Passed>,
@@ -1135,8 +1337,10 @@ impl MethodCall<'_> {
     }
 
     /// `bang` is what `!` can do for the method or field that was found.
-    pub fn check_bang(&self, bang: Bang) -> Result<(), String> {
-        if self.bang {
+    /// Calls in an ordinary file are already checked, and a subclass from a dynamic file may have
+    /// another signature.
+    pub fn check_bang(&self, bang: Bang, program: &Program) -> Result<(), String> {
+        if self.bang && (self.is_dynamic || !program.has_boundary) {
             bang.check(self.name)?;
         }
         Ok(())
@@ -1190,7 +1394,7 @@ fn is_builtin(receiver: &Value, name: &str) -> bool {
 }
 
 /// Whether a method of an object, called as `written`, can return `nil` even with `!`.
-fn keeps_nil(program: &Program, receiver: &Value, written: &str) -> bool {
+fn keeps_nil(program: &Program, frame: &Frame, receiver: &Value, written: &str) -> bool {
     let Some(object) = receiver.object() else {
         return false;
     };
@@ -1198,7 +1402,11 @@ fn keeps_nil(program: &Program, receiver: &Value, written: &str) -> bool {
         .strip_suffix('!')
         .expect("only calls with `!` are here");
     let method = program.classes[object.class].method(name);
-    method.is_some_and(|method| method.bang.keeps_nil())
+    method.is_some_and(|method| {
+        // An ordinary file knows nothing about what this method can give.
+        let is_foreign = !frame.is_dynamic && program.functions[method.func].is_dynamic;
+        method.bang.keeps_nil() && !is_foreign
+    })
 }
 
 fn no_args(name: &str) -> String {
@@ -1214,18 +1422,30 @@ pub fn no_block(name: &str) -> String {
 }
 
 /// The block or the lambda that is passed from the call `top`.
-fn passed(frames: &[Frame], top: usize, block: &BlockSource) -> Result<Passed, String> {
+fn passed(
+    program: &Program,
+    frames: &[Frame],
+    top: usize,
+    block: &BlockSource,
+) -> Result<Passed, String> {
     match block {
         BlockSource::Code(func) => {
             let (func, home) = (*func, top);
             let code = PassedCode::Block { func, home };
             let discard = false;
-            Ok(Passed { code, discard })
+            Ok(Passed {
+                code,
+                discard,
+                wants: None,
+                is_crossed: false,
+            })
         }
         BlockSource::Value { value, discard } => match &frames[top].vars[*value] {
             Value::Lambda(lambda) => Ok(Passed {
                 code: PassedCode::Lambda(lambda.clone()),
                 discard: *discard,
+                wants: known_type(program, &frames[top], *value),
+                is_crossed: false,
             }),
             other => {
                 let ty = other.type_name();
@@ -1241,6 +1461,15 @@ fn passed(frames: &[Frame], top: usize, block: &BlockSource) -> Result<Passed, S
             Ok(own)
         }
     }
+}
+
+/// The type of the lambda in this variable, if ordinary code knows it.
+fn known_type(program: &Program, frame: &Frame, value: VarId) -> Option<Ty> {
+    if !program.has_boundary || frame.is_dynamic {
+        return None;
+    }
+    let ty = program.functions[frame.func].vars[value].ty;
+    program.types.lambda(ty).map(|_| ty)
 }
 
 /// Whether the block fits the function `func` by the number of parameters.
@@ -1334,13 +1563,39 @@ fn home(frames: &[Frame], from: usize, level: usize) -> usize {
 }
 
 /// Starts a call. If there is no room for it, this is a `panic`.
-fn push(program: &Program, frames: &mut Vec<Frame>, called: Frame) -> Result<(), Stop> {
+fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
         let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
     }
+    if program.has_boundary {
+        let caller = frames.last().expect("somebody calls it");
+        if let Err(reason) = enter(program, caller, &mut called) {
+            let exit = panic(program, frames, reason);
+            return leave(program, frames, exit);
+        }
+    }
     frames.push(called);
     Ok(())
+}
+
+/// Checks what comes to an ordinary function from dynamic code.
+#[inline(never)]
+fn enter(program: &Program, caller: &Frame, called: &mut Frame) -> Result<(), String> {
+    if !called.is_own_code() {
+        called.is_dynamic = caller.is_dynamic;
+        return Ok(());
+    }
+    if called.is_dynamic || !caller.is_dynamic && !called.is_crossed {
+        return Ok(());
+    }
+    if let Some(passed) = &mut called.passed
+        && caller.is_dynamic
+    {
+        passed.wants = program.functions[called.func].block;
+        passed.is_crossed = true;
+    }
+    boundary::check_args(program, called.func, &called.vars)
 }
 
 /// The place is the instruction that is running now. Built-in functions have no place in a file,

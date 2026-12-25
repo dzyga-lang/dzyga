@@ -8,7 +8,7 @@ use super::flow::{Flow, Key};
 use super::scopes::Named;
 use super::{Builder, LocalKind};
 use crate::names::SELF;
-use crate::types::told;
+use crate::types::{needs_as, told};
 use crate::{Bang, BlockId, End, InstrKind, RegionKind, Ty, VarId};
 
 /// The chain with `?.` that is being lowered now.
@@ -72,6 +72,7 @@ impl Builder<'_> {
         if !safe || matches!(receiver.kind, ExprKind::SelfRef) {
             return object;
         }
+        self.needs_type(object, receiver.span);
         let chain = self.f.chains.last();
         let chain = chain.expect("there is always a chain around `?.`");
         let (result, after) = (chain.result, chain.after);
@@ -119,6 +120,7 @@ impl Builder<'_> {
         var: Option<Key>,
         other: impl FnOnce(&mut Self) -> VarId,
     ) -> VarId {
+        self.needs_type(old, place);
         let result = self.var(None);
         self.emit_to(result, InstrKind::Move(old), place);
         let old_ty = self.f.vars[result].ty;
@@ -136,8 +138,9 @@ impl Builder<'_> {
         self.f.maybe_nil.remove(&result);
         let whole = self.cx.optional(old_ty);
         if old_ty != Ty::Nil && !self.cx.accepts(whole, self.f.vars[value].ty) {
-            // It has already been told.
-            self.f.vars[result].ty = told();
+            // It has already been told, or the code never runs.
+            let never_runs = old_ty == Ty::Never;
+            self.f.vars[result].ty = if never_runs { Ty::Never } else { told() };
         }
         self.emit_to(result, InstrKind::Move(value), place);
         self.f.maybe_nil.remove(&result);
@@ -177,6 +180,19 @@ impl Builder<'_> {
             }
             value
         })
+    }
+
+    /// The error if this value is `Dynamic`: nobody can work with it before `.as`.
+    pub fn needs_type(&mut self, value: VarId, span: Span) -> bool {
+        let is_wrong = self.f.vars[value].ty == Ty::Dynamic && self.is_reachable();
+        if is_wrong {
+            let message = needs_as(self.f.sources.get(&value));
+            self.type_error(span, message);
+            if self.f.vars[value].name.is_none() {
+                self.f.vars[value].ty = told();
+            }
+        }
+        is_wrong
     }
 
     /// What is known about the type of the value to the left of `??`: it is written for a variable,

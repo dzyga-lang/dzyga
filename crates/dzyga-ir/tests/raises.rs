@@ -739,8 +739,8 @@ fn extra_words_are_allowed_in_a_dynamic_file() {
 /// What we do not know from a dynamic file can be caught, but this is not required.
 #[test]
 fn calls_into_a_dynamic_file() {
-    let main = "error Bad\nend\nbegin\n  risky(1)\nrescue Bad\n  puts 1\nend\nrisky(2)\n\
-                x = try risky(3)\nputs Thing.new.go\ny = Thing.new.go rescue nil\n\
+    let main = "error Bad\nend\nbegin\n  try risky(1)\nrescue Bad\n  puts 1\nend\nrisky(2)\n\
+                x = try risky(3)\nputs try Thing.new.go\ny = Thing.new.go rescue nil\n\
                 def f\n  try risky(1)\nend";
     let other = "# dynamic\ndef risky(x : Int) : Int\n  raise Bad if x > 1\n  1\nend\n\
                  class Thing\n  def go : Int\n    raise Bad\n  end\nend";
@@ -753,5 +753,18 @@ fn calls_into_a_dynamic_file() {
     }
     let lowered = lower_files(&trees, 0, &sources);
     assert!(lowered.program.is_ok(), "{:?}", lowered.program.err());
-    assert_eq!(lowered.type_errors, []);
+    let found = lowered.type_errors.iter();
+    let found: Vec<_> = found.map(|e| (sources.text(e.span), &*e.message)).collect();
+    let undeclared = "`risky` can raise `Error`, but `f` does not say so. Catch the error with \
+                      `rescue` or add it to the first line: `raises Error`";
+    assert_eq!(
+        found,
+        [
+            (
+                "risky(2)",
+                "`risky` can raise `Error`: write `try` before the call or `rescue` after it"
+            ),
+            ("risky(1)", undeclared),
+        ]
+    );
 }

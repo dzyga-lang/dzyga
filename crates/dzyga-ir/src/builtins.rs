@@ -5,9 +5,8 @@ use std::rc::Rc;
 
 use dzyga_syntax::Span;
 
-use crate::types::later;
 use crate::{
-    BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Kept, Var, VarId, Written,
+    BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Kept, Ty, Var, VarId, Written,
 };
 
 /// In the order of their numbers: `LOOP`, `EACH`, `MAP`, `SELECT`, `EACH_PAIR`.
@@ -111,8 +110,13 @@ impl Code {
                 kept: Kept::Always,
                 // Array methods pass an element to the block, `loop` passes nothing.
                 block_params: Some(params),
+                block: None,
+                rest: None,
+                lambda: None,
+                is_dynamic: false,
+                raises: Vec::new(),
                 outer: None,
-                result: later(NOWHERE),
+                result: Ty::Unknown,
                 vars: Vec::new(),
                 regions: Vec::new(),
                 blocks: Vec::new(),
@@ -187,7 +191,7 @@ impl Code {
     }
 
     fn var(&mut self) -> VarId {
-        let ty = later(NOWHERE);
+        let ty = Ty::Unknown;
         self.function.vars.push(Var { name: None, ty });
         self.function.vars.len() - 1
     }

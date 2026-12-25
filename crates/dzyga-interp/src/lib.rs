@@ -1,6 +1,7 @@
 //! Runs the IR.
 
 mod assert;
+mod boundary;
 mod branches;
 mod console;
 mod equal;

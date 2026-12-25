@@ -314,7 +314,7 @@ impl Builder<'_> {
             }
         }
         if elements.is_empty() || self.is_complete(place) {
-            return if place == Ty::Unknown {
+            return if place == Ty::Unknown || !self.is_dynamic && !self.is_complete(place) {
                 Ty::Never
             } else {
                 place
@@ -323,7 +323,7 @@ impl Builder<'_> {
         let types: Vec<Ty> = elements.iter().map(|one| self.type_of(one)).collect();
         if types.iter().all(|ty| *ty == Ty::Nil) {
             if what.nil_is_known {
-                return told();
+                return Ty::Nil;
             }
             let Elements { name, example, .. } = what;
             let message =

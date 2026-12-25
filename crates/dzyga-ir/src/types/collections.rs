@@ -288,6 +288,7 @@ pub fn join(classes: &Classes, types: &Types, a: Ty, b: Ty) -> Option<Ty> {
         .any(|ty| matches!(ty, Ty::Nil | Ty::Optional(_)));
     let (a, b) = (types.without_nil(a), types.without_nil(b));
     let joined = match (a, b) {
+        (Ty::Dynamic, _) | (_, Ty::Dynamic) => return Some(Ty::Dynamic),
         (Ty::Tuple(x), Ty::Tuple(y)) if a != b => {
             let (x, y) = (types.parts(x), types.parts(y));
             if x.len() != y.len() {
@@ -383,6 +384,8 @@ pub fn compared_place(types: &Types, ty: Ty) -> Ty {
 fn comparable(classes: &Classes, types: &Types, a: Ty, b: Ty) -> bool {
     let inside = |a, b| comparable(classes, types, a, b);
     match (types.without_nil(a), types.without_nil(b)) {
+        (Ty::Dynamic, _) | (_, Ty::Dynamic) => false,
+        (Ty::Nil, _) | (_, Ty::Nil) => true,
         (a, b) if a.is_number() && b.is_number() => true,
         (Ty::Array(a), Ty::Array(b)) | (Ty::Set(a), Ty::Set(b)) => {
             a == b || inside(types.item(a), types.item(b))
@@ -420,7 +423,7 @@ pub fn key_problem(
         }
         let mut inside = Vec::new();
         match ty {
-            Ty::Array(_) | Ty::Hash(_) | Ty::Set(_) | Ty::Function(_) => {
+            Ty::Array(_) | Ty::Hash(_) | Ty::Set(_) | Ty::Function(_) | Ty::Dynamic => {
                 let ty = type_name(classes, enums, types, ty);
                 return Some(format!(
                     "`{ty}` cannot be a key of `Hash` or a value of `Set`{place}"
@@ -751,7 +754,7 @@ impl Known<'_> {
         let parts = parts.get(before..end).unwrap_or_default();
         match self.common_type(parts) {
             // `a, *rest = (1, 2)` can take nothing, and then nobody knows the elements.
-            Ok(Ty::Never) => Ok(self.array_of(Ty::Unknown)),
+            Ok(Ty::Never) => Ok(Ty::EMPTY),
             Ok(item) => Ok(self.array_of(item)),
             Err((first, second)) => {
                 let (first, second) = (self.name(parts[first]), self.name(parts[second]));
@@ -793,7 +796,7 @@ impl Known<'_> {
                 self.call_block(*level, &spread.args, &spread.written, Some(spread))
             }
             // For `puts`, and it takes anything.
-            SpreadCall::Array => Ok(self.array_of(Ty::Unknown)),
+            SpreadCall::Array => Ok(self.array_of(Ty::Dynamic)),
         }
     }
 
@@ -952,11 +955,7 @@ impl Known<'_> {
         let mut rows = rows(receiver).iter();
         let row = rows.find(|(known, ..)| *known == name);
         let (_, takes, gives) = row.expect("the name is already checked");
-        let (item, value) = match receiver {
-            Ty::Array(id) | Ty::Set(id) => (self.item(id), Ty::Never),
-            Ty::Hash(id) => self.types.pair(id),
-            _ => (Ty::Int, Ty::Never),
-        };
+        let (item, value) = self.item_and_value(receiver);
         match (takes, args) {
             (Takes::Nothing | Takes::MaybeText | Takes::Block(_), []) => {}
             (Takes::MaybeText, [text]) => {
@@ -988,8 +987,35 @@ impl Known<'_> {
         if let Ty::Array(_) = receiver {
             self.check_items(name, item)?;
         }
-        Ok(match gives {
-            Gives::Type(ty) => *ty,
+        Ok(self.row_result(receiver, (item, value), *gives))
+    }
+
+    /// How many arguments such a method needs, their types and the result.
+    pub fn row_takes(&self, receiver: Ty, name: &str) -> (usize, Vec<Ty>, Ty) {
+        let mut rows = rows(receiver).iter();
+        let row = rows.find(|(known, ..)| *known == name);
+        let (_, takes, gives) = row.expect("the name is already checked");
+        let pair = self.item_and_value(receiver);
+        let result = self.row_result(receiver, pair, *gives);
+        match takes {
+            Takes::Nothing | Takes::Block(_) => (0, Vec::new(), result),
+            Takes::MaybeText => (0, vec![Ty::Text], result),
+            Takes::Item => (1, vec![pair.0], result),
+        }
+    }
+
+    /// An element, or a key and a value.
+    fn item_and_value(&self, receiver: Ty) -> (Ty, Ty) {
+        match receiver {
+            Ty::Array(id) | Ty::Set(id) => (self.item(id), Ty::Never),
+            Ty::Hash(id) => self.types.pair(id),
+            _ => (Ty::Int, Ty::Never),
+        }
+    }
+
+    fn row_result(&self, receiver: Ty, (item, value): (Ty, Ty), gives: Gives) -> Ty {
+        match gives {
+            Gives::Type(ty) => ty,
             Gives::Same => receiver,
             Gives::Item => item,
             Gives::MaybeItem => self.optional(item),
@@ -998,7 +1024,7 @@ impl Known<'_> {
             Gives::Values => self.array_of(value),
             Gives::Ints => self.array_of(Ty::Int),
             Gives::Mapped => self.array_of(self.block),
-        })
+        }
     }
 
     /// `sum` and `sort` do not work with every type.

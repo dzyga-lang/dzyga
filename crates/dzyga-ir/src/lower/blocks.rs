@@ -28,6 +28,8 @@ pub struct BlockPlace {
     pub written: bool,
     /// Errors in the type of the block. If there are none there, the block can raise any.
     pub raises: Vec<Option<ClassId>>,
+    /// Whether the block goes to a function from a dynamic file: any lambda fits there.
+    pub is_loose: bool,
 }
 
 impl BlockPlace {
@@ -37,7 +39,25 @@ impl BlockPlace {
             wants: Wants::of(ty.result),
             written: true,
             raises: ty.raises.clone(),
+            is_loose: false,
         }
+    }
+
+    pub fn loose(self, is_loose: bool) -> Self {
+        if !is_loose {
+            return self;
+        }
+        Self {
+            wants: Wants::Type(Ty::Dynamic),
+            raises: Vec::new(),
+            is_loose,
+            ..self
+        }
+    }
+
+    /// The type of a parameter that is not in `params`.
+    fn other_param(&self) -> Ty {
+        if self.is_loose { Ty::Dynamic } else { told() }
     }
 
     /// The type of the call depends on what the block gives, `any` is what the place suggests.
@@ -114,7 +134,7 @@ impl Builder<'_> {
             params: Some(Vec::new()),
             wants: Wants::Nothing,
             written: true,
-            raises: Vec::new(),
+            ..BlockPlace::default()
         };
         let source = block.and_then(|block| self.block_arg("loop", block, &nothing));
         if let (Some(block), Some(BlockSource::Value { .. })) = (block, &source) {
@@ -435,6 +455,9 @@ impl Builder<'_> {
             self.type_error(span, message);
             return;
         }
+        if place.is_loose {
+            return;
+        }
         let mut pairs = params.iter().zip(&ty.params);
         if let Some((want, got)) = pairs.find(|(want, got)| !self.cx.same(**want, **got)) {
             let (want, got) = (self.cx.type_name(*want), self.cx.type_name(*got));
@@ -498,8 +521,7 @@ impl Builder<'_> {
         BlockPlace {
             params: Some(params),
             wants,
-            written: false,
-            raises: Vec::new(),
+            ..BlockPlace::default()
         }
     }
 
@@ -620,15 +642,18 @@ impl Builder<'_> {
             self.class,
             params.len(),
             None,
+            self.is_dynamic,
         );
         function.cells = cells.len();
         function.wanted_params = wanted;
-        self.cx.blocks[index] = Some(function);
-        let ty = if self.cx.is_dynamic(span) {
+        let ty = if self.is_dynamic {
             told()
         } else {
-            self.cx.types.function(types, result, raises)
+            let ty = self.cx.types.function(types, result, raises);
+            function.lambda = Some(ty);
+            ty
         };
+        self.cx.blocks[index] = Some(function);
         self.emit_typed(InstrKind::Lambda { func, cells }, ty, span)
     }
 
@@ -640,6 +665,7 @@ impl Builder<'_> {
             let ty = match (&param.ty, from_place) {
                 (Some(_), _) => self.cx.param_var_type(self.scope, param),
                 (None, Some(ty)) => ty.map_or_else(told, |ty| self.param_place(*ty, param.span)),
+                (None, None) if place.is_loose => Ty::Dynamic,
                 (None, None) => {
                     self.no_param_type(param);
                     told()
@@ -703,7 +729,7 @@ impl Builder<'_> {
         let types = place.params.iter().flatten().copied();
         let types = types.map(|ty| self.param_place(ty, block.span));
         let types: Vec<Ty> = types
-            .chain(std::iter::repeat(told()))
+            .chain(std::iter::repeat(place.other_param()))
             .take(names.len())
             .collect();
         self.params((params.zip(types)).map(|(name, ty)| (name, ty, block.span)));
@@ -738,6 +764,7 @@ impl Builder<'_> {
             self.class,
             block.params.len(),
             Some(self.f.id),
+            self.is_dynamic,
         );
         if !matches!(place.wants, Wants::Any(_) | Wants::Type(_)) {
             function.kept = Kept::Never;
@@ -772,14 +799,14 @@ impl Builder<'_> {
         match self.code(level).wants {
             Wants::Unknown => self.give_away(value, span),
             Wants::Nothing => {
-                self.f.mixed.remove(&value);
+                self.take_branches(value, span);
                 self.empty_goes_away(value, span);
             }
             Wants::Type(ty) => self.expect(ty, value, span),
             Wants::Condition => self.check_condition(expr, value, span),
             Wants::Any(_) => {
                 let one = (self.f.vars[value].ty, span);
-                let branches = self.f.mixed.remove(&value).unwrap_or(vec![one]);
+                let branches = self.take_branches(value, span).unwrap_or(vec![one]);
                 // `return` from a block inside the lambda: the variable is not in its code.
                 if level > 0 {
                     self.empty_goes_away(value, span);
@@ -811,8 +838,6 @@ impl Builder<'_> {
             self.cx.common(&types)
         };
         match common {
-            // It never gets to the end.
-            Ok(Ty::Never) => told(),
             Ok(ty) => {
                 for value in given.iter().filter_map(|given| given.value) {
                     let var = &self.f.vars[value];
@@ -842,7 +867,7 @@ impl Builder<'_> {
         }
         let place = self.f.places.get(&value).copied().unwrap_or(span);
         let one = (self.f.vars[value].ty, place);
-        let branches = self.f.mixed.remove(&value).unwrap_or(vec![one]);
+        let branches = self.take_branches(value, span).unwrap_or(vec![one]);
         self.f.breaks.extend(branches);
         self.empty_goes_away(value, span);
     }
@@ -937,6 +962,7 @@ impl Builder<'_> {
             self.check_lambda_params(lambda, ty, value.span);
         }
         let place = ty.map(BlockPlace::of).unwrap_or_default().with_result(any);
+        let place = place.loose(signature.is_loose);
         let source = self.block_arg(name, block, &place);
         if signature.block.is_none() {
             self.no_block(name, block);

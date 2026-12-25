@@ -136,6 +136,10 @@ impl Console {
         if checked.is_ok() {
             cx.check_changes(program, first);
             checked = cx.check_types();
+            #[cfg(debug_assertions)]
+            if checked.is_ok() {
+                cx.no_unknown_types(&program.functions[first..], first);
+            }
         }
         if let Err(errors) = checked {
             program.functions.truncate(first);

@@ -84,6 +84,7 @@ pub fn lower_group<'a>(
         id,
         kind: ClassKind::Class,
         group: true,
+        is_dynamic: false,
         name,
         scope: Scope::FILE,
         parent: around.groups.last().copied(),
@@ -224,6 +225,7 @@ impl Context {
             bang: ty.map_or(Bang::Optional, |ty| bang(Some(ty))),
             default: Some(func),
             lazy: true,
+            is_dynamic: false,
             owner: class,
             own: true,
         };

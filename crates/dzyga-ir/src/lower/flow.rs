@@ -405,6 +405,9 @@ impl Builder<'_> {
         if !self.is_reachable() || got == Ty::Bool || !inner.is_known() && got != Ty::Nil {
             return;
         }
+        if self.needs_type(value, span) {
+            return;
+        }
         let name = self.cx.type_name(got);
         let message = match got {
             Ty::Optional(_) if inner == Ty::Bool => {

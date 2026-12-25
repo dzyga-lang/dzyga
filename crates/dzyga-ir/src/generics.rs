@@ -181,6 +181,7 @@ impl Generic for Enum {
             name: self.name.clone(),
             params: self.params.clone(),
             variants: variants.collect(),
+            is_dynamic: self.is_dynamic,
         }
     }
 }

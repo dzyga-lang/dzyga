@@ -232,9 +232,10 @@ impl Context {
         self.check_type_name(&declared.name, declared.name_span, "the `enum`");
         let id = self.enums.len();
         let name = self.scopes[scope].full_name(&declared.name);
+        let is_dynamic = self.is_dynamic(declared.name_span);
         self.enums
             .own_mut()
-            .push(Rc::new(EnumInfo::new(declared, name, scope)));
+            .push(Rc::new(EnumInfo::new(declared, name, scope, is_dynamic)));
         let params = self.declare_params(Ty::Enum(id), &declared.params);
         self.enum_mut(id).about.params = params;
         items.push(Item::Enum(id, declared));

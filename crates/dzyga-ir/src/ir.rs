@@ -40,6 +40,9 @@ pub struct Program {
     pub tests: Vec<Test>,
     /// Whether types are checked in every file of the program.
     pub is_checked: bool,
+    /// Whether ordinary files are correct and there are dynamic ones too: then a value that comes
+    /// from there is checked while the program runs.
+    pub has_boundary: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +143,8 @@ pub struct Class {
     pub kind: ClassKind,
     /// The hidden class of a test group: its name is the group name, its fields are the `let`s.
     pub group: bool,
+    /// Whether it is declared in a dynamic file.
+    pub is_dynamic: bool,
     /// Full name: `Shop::Item`.
     pub name: Rc<str>,
     pub parent: Option<ClassId>,
@@ -203,6 +208,8 @@ pub struct Enum {
     /// `T` in `enum Option(T)`.
     pub params: Params,
     pub variants: Vec<Variant>,
+    /// Whether it is declared in a dynamic file: then any data fits.
+    pub is_dynamic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -326,7 +333,7 @@ pub struct Field {
     pub owner: ClassId,
     /// Set if the written type is `Float` or an `enum`.
     pub wanted: Option<Wanted>,
-    /// The type of a struct field, `Unknown` if we do not know it yet.
+    /// The type, `Unknown` if there is an error about it.
     pub ty: Ty,
     /// How this type is written and where.
     pub written: (Rc<str>, Span),
@@ -334,6 +341,8 @@ pub struct Field {
     /// The function with the `lazy` expression, its parameter is `self`. A subclass may have its
     /// own.
     pub lazy: Option<FuncId>,
+    /// Whether it is declared in a dynamic file: then any value can be there.
+    pub is_dynamic: bool,
 }
 
 impl Field {
@@ -424,6 +433,18 @@ pub struct Function {
     /// How many parameters the block passed here must have. `None` if there is no block or its type
     /// is not written.
     pub block_params: Option<usize>,
+    /// The type of that block.
+    pub block: Option<Ty>,
+    /// `*parts`
+    pub rest: Option<VarId>,
+    /// The whole type of a lambda from an ordinary file.
+    pub lambda: Option<Ty>,
+    /// Whether it is written in a dynamic file.
+    pub is_dynamic: bool,
+    /// Errors that calls in this code can give, by the variable of the result. `None` is any error,
+    /// and a call that is not here gives none. Only in an ordinary file of a program that has
+    /// dynamic ones.
+    pub raises: Vec<(VarId, Vec<Option<ClassId>>)>,
     /// Set for the body of a language block: the function in whose text it is written.
     pub outer: Option<FuncId>,
     /// The type of the result. Types of parameters are in `vars`.
@@ -459,6 +480,9 @@ pub enum Ty {
     /// We do not know it: there is an error about it already, or the file is dynamic.
     #[default]
     Unknown,
+    /// A value from a dynamic file, or `Dynamic` is written. It can be carried around, and
+    /// everything else needs `.as`.
+    Dynamic,
     Int,
     Float,
     Bool,
@@ -569,7 +593,7 @@ impl Types {
 
     /// We do not check a type that is too big.
     fn make(&self, inner: Inner, ty: fn(TypeId) -> Ty) -> Ty {
-        self.number(inner).map_or(Ty::Unknown, ty)
+        self.number(inner).map_or(Ty::Dynamic, ty)
     }
 
     fn number(&self, inner: Inner) -> Option<TypeId> {
@@ -602,7 +626,7 @@ impl Types {
     pub fn optional(&self, ty: Ty) -> Ty {
         match ty {
             Ty::Never | Ty::Nil => Ty::Nil,
-            Ty::Unknown | Ty::Optional(_) => ty,
+            Ty::Unknown | Ty::Dynamic | Ty::Optional(_) => ty,
             ty => self.make(Inner::One(ty), Ty::Optional),
         }
     }
@@ -656,6 +680,11 @@ impl Types {
             Inner::Function(ty) => ty.clone(),
             _ => unreachable!("this is not a type of a lambda"),
         }
+    }
+
+    /// The number of a type that is already here.
+    pub fn function_of(&self, ty: &FunctionType) -> Ty {
+        self.function(ty.params.clone(), ty.result, ty.raises.clone())
     }
 
     /// The type of the lambda, if this is a lambda or a lambda with `?`.
@@ -716,7 +745,7 @@ impl Types {
             return base;
         }
         let Some(number) = self.number(Inner::Made(base, args.into())) else {
-            return Ty::Unknown;
+            return Ty::Dynamic;
         };
         match base {
             Ty::Struct(_) => Ty::Struct(made_id(number)),
@@ -1017,6 +1046,11 @@ pub enum InstrKind {
         name: Rc<str>,
         /// How `x.name` is written in the code, for the text of `panic`.
         path: Rc<str>,
+    },
+    /// `x.as(Int)`: the same value, or a `panic` if it has another type.
+    Cast {
+        value: VarId,
+        ty: Ty,
     },
     /// A copy of `self` of a struct for a lambda. It cannot be changed.
     Snapshot(VarId),
@@ -1376,6 +1410,7 @@ impl InstrKind {
             Self::Lambda { cells, .. } => cells.clone(),
             Self::Copy(value)
             | Self::Move(value)
+            | Self::Cast { value, .. }
             | Self::Snapshot(value)
             | Self::SetOuter(_, value)
             | Self::NewCell(value)

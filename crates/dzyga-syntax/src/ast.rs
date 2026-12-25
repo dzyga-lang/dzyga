@@ -38,6 +38,9 @@ pub enum ExprKind {
     },
     /// `Stack(Int)` before a dot: the type is always `Named` with arguments.
     Applied(Box<Type>),
+    /// The type in `x.as(Int?)`. A name alone, as in `x.as(Int)`, stays `Const` or `Path`: it may be
+    /// a constant.
+    Type(Box<Type>),
     Call {
         receiver: Option<Box<Expr>>,
         /// `x?.y`
@@ -559,6 +562,8 @@ pub struct Param {
     pub rest: bool,
     /// `borrow` before the type, the type is then always `Array(T)`.
     pub borrow: Option<Borrow>,
+    /// Where this word is. Without it the place means nothing.
+    pub borrow_span: Span,
     /// Required in `strict`, this is checked together with the types.
     pub ty: Option<Type>,
     pub default: Option<Expr>,

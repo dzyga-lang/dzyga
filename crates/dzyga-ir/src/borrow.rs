@@ -350,6 +350,7 @@ impl<'a> View<'a> {
             InstrKind::Copy(from)
             | InstrKind::Move(from)
             | InstrKind::Snapshot(from)
+            | InstrKind::Cast { value: from, .. }
             | InstrKind::Load(from)
             | InstrKind::NotNil { value: from, .. }
             | InstrKind::SetOuter(_, from)
@@ -506,6 +507,7 @@ impl<'a> View<'a> {
             | InstrKind::NewCell(_)
             | InstrKind::Lambda { .. }
             | InstrKind::NotNil { .. }
+            | InstrKind::Cast { .. }
             | InstrKind::Unary(..)
             | InstrKind::Binary { .. }
             | InstrKind::Text(_)

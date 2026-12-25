@@ -167,6 +167,7 @@ impl Context {
             id,
             kind: own.kind,
             group: false,
+            is_dynamic: own.is_dynamic,
             name: own.name.clone(),
             scope: own.scope,
             parent: parent_id,
@@ -795,7 +796,7 @@ impl Builder<'_> {
             parent.class_method(name)
         };
         if let Some(method) = method {
-            let signature = &method.signature;
+            let signature = &self.seen(&method.name, &method.signature);
             let object = self.object.then(|| self.object(span));
             if let Some(args) = args {
                 self.f.call_place = Ty::Unknown;
@@ -850,7 +851,10 @@ impl Builder<'_> {
             }
         };
         let hint = match usual {
-            Usual::Write(field) => parent.fields[field].ty,
+            Usual::Write(field) => {
+                let field = &parent.fields[field];
+                self.seen_type(field.ty, field.is_dynamic)
+            }
             _ => Ty::Unknown,
         };
         // `==` and a setter have one parameter, `to_s`, `hash` and a getter have none.

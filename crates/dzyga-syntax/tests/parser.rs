@@ -43,6 +43,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Local(name) => format!("${name}"),
         ExprKind::Name(name) | ExprKind::Const(name) => name.clone(),
         ExprKind::Applied(applied) => ty(applied),
+        ExprKind::Type(written) => format!("type({})", ty(written)),
         ExprKind::Path { scope, name } => format!("{}::{name}", expr(scope)),
         ExprKind::Call {
             receiver,
@@ -687,6 +688,52 @@ fn calls() {
     assert!(error("f(a: 1, 2)").contains("after a named one is not allowed"));
     assert!(error("f(a: 1, a: 2)").contains("is given twice"));
     assert!(error("f(1,)").contains("unexpected `)`"));
+}
+
+#[test]
+fn types_in_as_and_to() {
+    for (source, expected) in [
+        ("x.as(Int?)", "type(Int?)"),
+        ("x.as(Array(Int))", "type(Array(Int))"),
+        ("x.to(Hash(String, Int))", "type(Hash(String, Int))"),
+        ("x.as((Int, String))", "type(tuple(Int, String))"),
+        ("x.as(Int -> Int)", "type(fn(Int) -> [Int])"),
+        (
+            "x.as(Int -> Int raises Shop::Lost)",
+            "type(fn(Int) -> [Int raises Shop::Lost])",
+        ),
+        ("x.as(\n  Int?\n)", "type(Int?)"),
+        // A name alone can be a constant too.
+        ("x.as(Int)", "Int"),
+        ("x.as(Shop::Item)", "Shop::Item"),
+        ("x.as(nil)", "nil"),
+    ] {
+        let call = if source.contains(".to") { "to" } else { "as" };
+        check(
+            &format!("x = 1\n{source}"),
+            &format!("x = 1; $x.{call}({expected})"),
+        );
+    }
+}
+
+#[test]
+fn ordinary_arguments_of_as_and_to() {
+    check("m().to(\"a\")", "m().to(<\"a\">)");
+    for args in [
+        "LIMIT",
+        "User.new()",
+        "a(), b()",
+        "[1]",
+        "f(1), 2",
+        "Stack(Int).new()",
+    ] {
+        check(&format!("m().to({args})"), &format!("m().to({args})"));
+    }
+    check("m().to(LIMIT ? 1 : 2)", "m().to((LIMIT ? 1 : 2))");
+    check("m().to(size: 1)", "m().to(size: 1)");
+    check("m().size(LIMIT)", "m().size(LIMIT)");
+    error("m().to(Int?, 1)");
+    error("m().size(Int?)");
 }
 
 #[test]
@@ -3241,7 +3288,7 @@ fn size_of_nodes() {
     assert_eq!(size_of::<Expr>(), 112);
     assert_eq!(size_of::<Pattern>(), 128);
     assert_eq!(size_of::<Arg>(), 136);
-    assert_eq!(size_of::<Param>(), 232);
+    assert_eq!(size_of::<Param>(), 248);
     assert_eq!(size_of::<BlockArg>(), 32);
 }
 

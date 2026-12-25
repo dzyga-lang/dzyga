@@ -19,7 +19,7 @@ pub struct EnumInfo {
 
 impl EnumInfo {
     /// `name` is the full name.
-    pub fn new(declared: &Enum, name: String, scope: ScopeId) -> Self {
+    pub fn new(declared: &Enum, name: String, scope: ScopeId, is_dynamic: bool) -> Self {
         let variants = declared.variants.iter().map(|variant| Variant {
             name: variant.name.as_str().into(),
             data: variant
@@ -45,6 +45,8 @@ impl EnumInfo {
                 forall: Params::default(),
                 bang: Bang::Useless,
                 block: None,
+                is_dynamic,
+                is_loose: false,
             }
         });
         Self {
@@ -53,6 +55,7 @@ impl EnumInfo {
                 name: name.into(),
                 params: Params::default(),
                 variants: variants.collect(),
+                is_dynamic,
             },
             data: data.collect(),
         }
@@ -135,7 +138,8 @@ impl Builder<'_> {
         }
         let problem = match info.about.variant(name) {
             Ok(variant) if args.is_empty() || !info.data[variant].params.is_empty() => {
-                let values = self.arguments(&full_name, &info.data[variant], args, None, span);
+                let data = self.seen_data(&info, variant);
+                let values = self.arguments(&full_name, &data, args, None, span);
                 if let Some(block) = block {
                     self.method_block(name, Some(block));
                     self.no_block(&full_name, block);

@@ -512,11 +512,21 @@ fn arguments_after_a_star() {
 }
 
 #[test]
-fn a_dynamic_file_is_not_checked() {
-    let source = "# dynamic\ndef copy(a : borrow Array(Int), b : borrow mut Array(Int))\nend\nx = [1]\ncopy(x, x)";
-    let tree = parse_one(source, 0).unwrap();
-    let lowered = lower_files(&[tree], 0, &Sources::one("a.dzg", source));
-    assert_eq!(lowered.type_errors, []);
+fn borrow_in_a_dynamic_file() {
+    let message = "`borrow` is only allowed in a file with types: a dynamic file cannot check it";
+    for signature in [
+        "def add(items : borrow Array(Int))\nend",
+        "def add(items : borrow mut Array(Int))\nend",
+        "class A\n  def add(n : Int, items : borrow Array(Int))\n  end\nend",
+    ] {
+        let source = format!("# dynamic\n{signature}");
+        let tree = parse_one(&source, 0).unwrap();
+        let lowered = lower_files(&[tree], 0, &Sources::one("a.dzg", &*source));
+        let errors = lowered.program.expect_err("nobody can check it");
+        assert_eq!(errors.len(), 1, "{signature}");
+        assert_eq!(errors[0].message, message);
+        assert_eq!(&source[errors[0].span.start..errors[0].span.end], "borrow");
+    }
 }
 
 #[test]

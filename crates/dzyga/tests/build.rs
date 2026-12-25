@@ -559,8 +559,47 @@ fn dynamic_file() {
     check_errors(
         "dynamic",
         source,
-        &[("1:1", "not supported yet: dynamic files")],
+        &[("2:1", "not supported yet: dynamic files")],
     );
+}
+
+/// The program is built if it never gets to the dynamic file.
+#[test]
+fn dynamic_file_of_a_project() {
+    let lib = "# dynamic\ndef add(a, b) : Int\n  a + b\nend\nstruct Pair\n  a : Int\nend\n\
+               enum Color\n  red\nend\nclass User\n  def self.make : User\n    User.new\n  end\nend";
+    let build = |name: &str, lib: &str, main: &str| {
+        let files = [
+            ("Spinfile", &b"dzyga \"0.1\"\n"[..]),
+            ("lib/a.dzg", lib.as_bytes()),
+            ("main.dzg", main.as_bytes()),
+        ];
+        let folder = save_project(&format!("build_mixed_{name}"), &files);
+        dzyga(&folder, &["build", "main.dzg"])
+    };
+    let unused = "def f raises Error\n  puts try add(1, 2)\nend\nputs 1";
+    assert_eq!(build("unused", lib, unused), done(""));
+    for (i, (main, place)) in [
+        ("puts 1\nputs try add(1, 2)", "2:10"),
+        ("def f raises Error\n  try add(1, 2)\nend\ntry f", "2:7"),
+        ("p = try Pair.new(a: 1)", "1:9"),
+        ("c = Color.red", "1:5"),
+        ("u = try User.new", "1:9"),
+        ("u = try User.make", "1:9"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (code, _, errors) = build(&format!("used_{i}"), lib, main);
+        let expected = format!("main.dzg:{place}: not supported yet: code from a dynamic file");
+        assert_eq!(code, Some(1), "{main}");
+        assert!(errors.contains(&expected), "{main}: {errors}");
+    }
+    // Constants of all files get their values at the start.
+    let (code, _, errors) = build("constant", "# dynamic\nLIMIT = 5", "puts 1");
+    let expected = "lib/a.dzg:2:1: not supported yet: code from a dynamic file";
+    assert_eq!(code, Some(1));
+    assert!(errors.contains(expected), "{errors}");
 }
 
 #[test]

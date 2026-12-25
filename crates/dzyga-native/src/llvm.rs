@@ -271,6 +271,7 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         Ty::Never | Ty::Nil => "void",
         Ty::Array(_) => "ptr",
         Ty::Unknown
+        | Ty::Dynamic
         | Ty::Text
         | Ty::Symbol
         | Ty::Range

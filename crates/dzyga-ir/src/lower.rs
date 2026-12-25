@@ -4,6 +4,7 @@ mod assert;
 mod assert_raises;
 mod blocks;
 mod branches;
+mod cast;
 mod classes;
 mod collections;
 mod console;
@@ -12,11 +13,14 @@ mod enums;
 mod flow;
 mod generic;
 mod nil;
+mod outside;
 mod raises;
 mod rescue;
 mod scopes;
 mod spread;
 mod typing;
+#[cfg(debug_assertions)]
+mod unknown;
 mod unpack;
 
 use std::collections::{HashMap, HashSet};
@@ -33,7 +37,7 @@ use crate::builtins::builtins;
 use crate::changes;
 use crate::names::{SELF, SUPER, names_in_lambdas};
 use crate::purity;
-use crate::types::{Mixed, Source, Unsupported, Wants, later};
+use crate::types::{Mixed, Source, Unsupported, Wants, text, told};
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
     FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Literal, OuterVar,
@@ -182,6 +186,8 @@ fn lower_in(
     let mut tests = Vec::new();
     lower_items(cx, items, &mut functions, &mut tests);
     cx.check()?;
+    #[cfg(debug_assertions)]
+    cx.no_unknown_types(&functions, 0);
     let program = Program {
         functions,
         classes: cx.program_classes(),
@@ -190,6 +196,7 @@ fn lower_in(
         types: cx.types.clone(),
         tests,
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
+        has_boundary: !cx.dynamic.is_empty() && cx.type_errors.is_empty(),
     };
     cx.check_changes(&program, 0);
     Ok(program)
@@ -378,7 +385,10 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     function.borrows = borrows(&params, own);
     let block = def.params.iter().find(|p| p.block);
     let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
-    function.block_params = block_type.map(|ty| ty.params.len());
+    function.block_params = block_type.as_ref().map(|ty| ty.params.len());
+    function.block = block_type.map(|ty| cx.types.function_of(&ty));
+    function.rest = params.iter().position(|p| p.rest).map(|rest| own + rest);
+    function.is_dynamic = cx.is_dynamic(def.name_span);
     function.result = cx.result_type(owner.scope, def);
     if def.result.is_none() {
         function.kept = Kept::Never;
@@ -461,6 +471,9 @@ struct Context {
     /// The same as it will be in the program: types of structs are looked up here.
     described: Rc<Classes>,
     described_enums: Rc<Enums>,
+    /// The same as ordinary files see it: what comes from a dynamic file is `Dynamic`.
+    outside: Rc<Classes>,
+    outside_enums: Rc<Enums>,
     enums: Table<Rc<EnumInfo>>,
     constants: Vec<Constant>,
     /// Types of arrays seen so far.
@@ -520,6 +533,10 @@ pub struct Signature {
     bang: Bang,
     /// Set for a function with `&block`.
     block: Option<Option<Rc<FunctionType>>>,
+    /// Whether it is written in a dynamic file.
+    is_dynamic: bool,
+    /// Whether it is what an ordinary file sees of such a function: any argument fits.
+    is_loose: bool,
 }
 
 #[derive(Clone)]
@@ -558,6 +575,8 @@ impl Signature {
             forall: self.forall.clone(),
             bang: self.bang,
             block,
+            is_dynamic: self.is_dynamic,
+            is_loose: self.is_loose,
         }
     }
 }
@@ -618,6 +637,7 @@ impl Context {
         self.check_nested_structs(items);
         self.described = Rc::new(self.program_classes());
         self.described_enums = Rc::new(self.program_enums());
+        self.describe_outside();
         self.first_block = next_id;
     }
 
@@ -741,6 +761,13 @@ impl Context {
                 }
                 continue;
             }
+            if param.borrow.is_some() && self.is_dynamic(param.span) {
+                let span = param.borrow_span;
+                self.error(
+                    span,
+                    "`borrow` is only allowed in a file with types: a dynamic file cannot check it",
+                );
+            }
             params.push(ParamInfo {
                 name: param.name.clone(),
                 ty: Ty::Never,
@@ -762,6 +789,8 @@ impl Context {
                 result => bang(result.as_ref()),
             },
             block,
+            is_dynamic: self.is_dynamic(def.name_span),
+            is_loose: false,
         }
     }
 
@@ -807,6 +836,9 @@ impl Context {
                 known.ty = self.param_type(scope, param);
                 if let Some(default) = known.default {
                     self.results.insert(default, known.ty);
+                    if signature.is_dynamic {
+                        self.note_dynamic_default(&def.name, default);
+                    }
                 }
             }
         }
@@ -900,6 +932,8 @@ struct Builder<'a> {
     class: Option<ClassId>,
     /// Whether the code has an object. `def self.` and a constant value have a class but no object.
     object: bool,
+    /// Whether the code is in a dynamic file.
+    is_dynamic: bool,
     /// The function or method around, also around a lambda.
     def: Option<&'a Def>,
     /// Whether it is the default value of a parameter.
@@ -966,6 +1000,12 @@ struct Code {
     rescues: usize,
     /// Errors that can leave this code from the places that are already built.
     thrown: Vec<Thrown>,
+    /// See `Function::raises`.
+    raises_of: Vec<(VarId, Vec<Option<ClassId>>)>,
+    /// Whether `new` of a class with dynamic code is being lowered now.
+    is_making: bool,
+    /// What stands to the left of `+=` and how it is written.
+    compound_target: Option<(Span, String)>,
     /// Set where a call stands in a place `try` cannot be written before: why it is so.
     no_try: Option<String>,
     /// The same text for the parts of the compound assignment that is being built.
@@ -1032,6 +1072,9 @@ impl Code {
             only_nil: None,
             rescues: 0,
             thrown: Vec::new(),
+            raises_of: Vec::new(),
+            is_making: false,
+            compound_target: None,
             no_try: None,
             compound: None,
             try_with_rescue: None,
@@ -1062,13 +1105,18 @@ impl Code {
     }
 
     fn finish(
-        self,
+        mut self,
         types: &Types,
         name: String,
         class: Option<ClassId>,
         params: usize,
         outer: Option<FuncId>,
+        is_dynamic: bool,
     ) -> Function {
+        // Nobody has asked for the common type of these branches.
+        for id in self.mixed.into_keys() {
+            self.vars[id].ty = if is_dynamic { told() } else { Ty::Dynamic };
+        }
         let blocks = self.blocks.into_iter().map(|block| Block {
             region: block.region,
             instrs: block
@@ -1091,6 +1139,11 @@ impl Code {
             borrows: Vec::new(),
             kept: Kept::Always,
             block_params: None,
+            block: None,
+            rest: None,
+            lambda: None,
+            is_dynamic,
+            raises: self.raises_of,
             outer,
             // Set by the builder if the type is written.
             result: Ty::Never,
@@ -1106,7 +1159,9 @@ impl<'a> Builder<'a> {
     fn new(cx: &'a mut Context, place: Place<'a>, owner: Owner, id: FuncId, body: &[Expr]) -> Self {
         let in_lambdas = cx.for_cells(body, owner.class);
         let changes = Changes::of(body);
+        let is_dynamic = body.first().is_some_and(|first| cx.is_dynamic(first.span));
         Self {
+            is_dynamic,
             cx,
             place,
             scope: owner.scope,
@@ -1155,7 +1210,8 @@ impl<'a> Builder<'a> {
         self.settle_empty();
         self.settle_mixed();
         let types = self.cx.types.clone();
-        self.f.finish(&types, name, self.class, params, None)
+        self.f
+            .finish(&types, name, self.class, params, None, self.is_dynamic)
     }
 
     // Blocks and instructions
@@ -1191,7 +1247,7 @@ impl<'a> Builder<'a> {
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
         if self.f.blocks[self.f.current].end.is_none() {
             self.set_type(target, &kind, span);
-            self.note_faults(&kind, span);
+            self.note_faults(target, &kind, span);
             self.add_breaks(target, &kind);
             let block = &mut self.f.blocks[self.f.current];
             let stops = matches!(
@@ -1262,7 +1318,7 @@ impl<'a> Builder<'a> {
             let id = self.local_var(name, cell, hint);
             self.f.vars[id].ty = match self.class {
                 Some(class) if name == SELF => self.self_type(class, span),
-                _ if hint == Ty::Unknown || self.cx.is_dynamic(span) => later(span),
+                _ if self.cx.is_dynamic(span) => told(),
                 _ => hint,
             };
             if cell {
@@ -1402,7 +1458,7 @@ impl<'a> Builder<'a> {
                 let value = self.value(expr);
                 if is_call(expr) {
                     // Nobody needs the value: `items.each { |n| break n if n > 5 }`.
-                    self.f.mixed.remove(&value);
+                    self.take_branches(value, expr.span);
                 }
             }
         }
@@ -1450,6 +1506,9 @@ impl<'a> Builder<'a> {
     fn skipped_file(&mut self, body: &[Expr]) {
         self.f.in_lambdas = self.cx.for_cells(body, None);
         self.changes = Changes::of(body);
+        self.is_dynamic = body
+            .first()
+            .is_some_and(|first| self.cx.is_dynamic(first.span));
         for statement in body {
             match &statement.kind {
                 ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Const(_)) => {
@@ -1811,7 +1870,9 @@ impl<'a> Builder<'a> {
             format!("and `try` has no place in `{target} {op} {value}`: write `{target} = {whole}`")
         });
         let around = std::mem::replace(&mut self.f.compound, why);
+        let outer = self.f.compound_target.replace((target.span, path(target)));
         let result = self.assign_place(target, ty, op, value, span);
+        self.f.compound_target = outer;
         self.f.compound = around;
         result
     }
@@ -2019,7 +2080,11 @@ impl<'a> Builder<'a> {
         if op == Op::CoalesceAssign {
             // In a dynamic file the value stays as it is.
             let is_dynamic = self.cx.is_dynamic(span);
-            let item = if is_dynamic { Ty::Unknown } else { item };
+            let item = match self.cx.without_nil(self.f.vars[target].ty).class() {
+                _ if is_dynamic => Ty::Unknown,
+                Some(class) if item == Ty::Unknown => self.written_by_index(class, value),
+                _ => item,
+            };
             return self.or_else(old, place, None, |b| {
                 let new = b.value_as(value, item);
                 write(b, new, literal)
@@ -2031,6 +2096,16 @@ impl<'a> Builder<'a> {
 
     /// The new value for `+=` and other compound assignments.
     fn combine(&mut self, op: Op, left: VarId, value: &Expr, span: Span) -> VarId {
+        if let Some((place, text)) = self.f.compound_target.clone() {
+            if !text.contains("...") {
+                let is_var = false;
+                self.f
+                    .sources
+                    .entry(left)
+                    .or_insert(Source { text, is_var });
+            }
+            self.needs_type(left, place);
+        }
         let literal = self.literal(value);
         let op = compound(op);
         let hint = if op == BinaryOp::Push {
@@ -2116,6 +2191,14 @@ impl<'a> Builder<'a> {
             ExprKind::Const(_) | ExprKind::Path { .. } => self.constant(expr),
             // The parser lets it only before a dot.
             ExprKind::Applied(_) => InstrKind::Nil,
+            ExprKind::Type(ty) => {
+                let message = format!("`{}` is a type, not a value", text(ty));
+                // The argument of an unknown method can be read twice.
+                if self.cx.errors.iter().all(|error| error.span != span) {
+                    self.cx.error(span, message);
+                }
+                InstrKind::Nil
+            }
             ExprKind::Unary { op, value } => match (op, &value.kind) {
                 (Op::Minus, ExprKind::Int(value)) => self.int(*value, true, hint, span),
                 (Op::Minus, ExprKind::Float(value)) => InstrKind::Float(-value),
@@ -2561,6 +2644,7 @@ impl<'a> Builder<'a> {
             };
             return self.call_value(&call, block, span);
         }
+        let object = receiver;
         let receiver = self.before_dot(receiver, safe);
         if name == "with"
             && let Some(splat) = args.iter().find(|arg| arg.is_splat())
@@ -2569,7 +2653,15 @@ impl<'a> Builder<'a> {
         }
         let class = self.typed_class(receiver, span);
         let class = class.map(|id| self.cx.classes[id].clone());
-        let mut signature = class.as_ref().and_then(|class| class.signature(name));
+        let signature = class.as_ref().and_then(|class| class.signature(name));
+        let mut signature = signature.map(|signature| self.seen(name, &signature));
+        if name == "as"
+            && signature.is_none()
+            && let Some(ty) = self.cast_type(args, block)
+        {
+            let value = self.cast(object, receiver, &ty, span);
+            return self.banged(written_name, Bang::Useless, value, span);
+        }
         let whole = signature.clone();
         let mut infer = whole.as_ref().and_then(|whole| Infer::new(whole));
         let values = match (&signature, &class) {
@@ -2586,8 +2678,9 @@ impl<'a> Builder<'a> {
                 self.hinted(args, hints)
             }
             (None, Some(class)) if name == "with" => {
-                let label = |arg: &Arg| class.written_to(&arg.name.as_ref()?.name);
-                self.hinted(args, args.iter().map(label))
+                let label = |arg: &Arg| self.written_to(class, &arg.name.as_ref()?.name);
+                let hints: Vec<_> = args.iter().map(label).collect();
+                self.hinted(args, hints.into_iter())
             }
             _ => {
                 let place = self.wanted_place(receiver, name, span);
@@ -2595,6 +2688,9 @@ impl<'a> Builder<'a> {
                 args.map(|arg| self.value_as(&arg.value, place)).collect()
             }
         };
+        let is_loose = signature
+            .as_ref()
+            .is_some_and(|signature| signature.is_loose);
         let block_type = signature.and_then(|signature| signature.block.clone()?);
         let any = infer.as_ref().zip(whole.as_ref());
         let any = any.and_then(|(infer, whole)| self.block_result(infer, whole, hint));
@@ -2606,7 +2702,10 @@ impl<'a> Builder<'a> {
                     ..BlockPlace::of(&ty)
                 };
                 let place = place.with_result(any);
-                self.block_arg(name, block, &place)
+                self.block_arg(name, block, &place.loose(is_loose))
+            }
+            (None, Some(block)) if is_loose => {
+                self.block_arg(name, block, &BlockPlace::default().loose(true))
             }
             (_, Some(block)) => {
                 let place = self.builtin_place(receiver, name, block, hint, span);
@@ -2723,6 +2822,7 @@ impl<'a> Builder<'a> {
             None => {}
         }
         if let Some(signature) = self.cx.function(self.scope, name) {
+            let signature = self.seen(name, &signature);
             let value = self.call_function(written, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);
         }
@@ -2851,6 +2951,7 @@ impl<'a> Builder<'a> {
         let module = &self.cx.scopes[scope];
         let full_name = format!("{}.{written}", module.name);
         if let Some(signature) = module.functions.get(name).cloned() {
+            let signature = self.seen(name, &signature);
             let value = self.call_function(&full_name, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);
         }
@@ -2923,7 +3024,12 @@ impl<'a> Builder<'a> {
                     };
                     // This is already the call itself: inside `find!` such an argument is not seen.
                     self.guarded(bang, span, |b| {
-                        b.emit_typed_call(call, Some(param.ty), None, span)
+                        let ty = if whole.is_loose {
+                            Ty::Dynamic
+                        } else {
+                            param.ty
+                        };
+                        b.emit_typed_call(call, Some(ty), None, span)
                     })
                 }
                 // This has already been reported.
@@ -2982,7 +3088,11 @@ impl<'a> Builder<'a> {
                     .as_ref()
                     .map(|ready| self.explain_found(ready.whole.params[index].ty, ready.infer));
                 let what = what.unwrap_or_default();
-                self.expect_in(&what, param.ty, value, arg.value.span);
+                if signature.is_loose {
+                    self.give_away(value, arg.value.span);
+                } else {
+                    self.expect_in(&what, param.ty, value, arg.value.span);
+                }
             }
             given.written.push(value);
             if to_rest && arg.name.is_none() {

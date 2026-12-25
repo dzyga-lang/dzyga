@@ -8,6 +8,7 @@ use dzyga_ir::{ConstId, FieldId, Program};
 use dzyga_runtime::no_constant;
 use dzyga_syntax::{Error, Sources, Span};
 
+use crate::boundary;
 use crate::run::Frame;
 use crate::value::{Object, Raised, Value};
 
@@ -23,6 +24,14 @@ impl Pending {
         match self {
             Self::Field(lazy) => lazy.store(value),
             Self::Constant(_) => {}
+        }
+    }
+
+    /// Why the value that dynamic code has computed does not fit the field.
+    pub fn misfit(&self, program: &Program, value: &Value) -> Option<String> {
+        match self {
+            Self::Field(lazy) => boundary::check_lazy(program, &lazy.object, lazy.field, value),
+            Self::Constant(_) => None,
         }
     }
 

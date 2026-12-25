@@ -20,7 +20,7 @@ use super::{
 use crate::generics::Generic;
 use crate::ir::title;
 use crate::names::SELF;
-use crate::types::{self, later};
+use crate::types::{self, told};
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
     InstrKind, Literal, Params, Ty, Types, VarId, Written,
@@ -30,13 +30,13 @@ pub use inherit::no_text;
 
 /// Types the language has by itself.
 pub const BUILTIN_TYPES: &[&str] = &[
-    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error",
+    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error", "Dynamic",
 ];
 
 /// The field every error has.
 const MESSAGE: &str = "message";
 
-fn is_operator(name: &str) -> bool {
+pub fn is_operator(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
 
@@ -46,6 +46,8 @@ pub struct ClassInfo {
     pub kind: ClassKind,
     /// The hidden class of a test group, its name is the name of the group.
     group: bool,
+    /// Whether it is written in a dynamic file.
+    is_dynamic: bool,
     /// Full name: `Shop::Item`.
     pub name: Rc<str>,
     /// The body of this class.
@@ -76,6 +78,8 @@ struct FieldInfo {
     /// The default value or the `lazy` expression.
     default: Option<FuncId>,
     lazy: bool,
+    /// Whether it is first declared in a dynamic file.
+    is_dynamic: bool,
     /// The class where the field is first declared.
     owner: ClassId,
     /// Whether the field is written in the text of this class: only such a field is written by its
@@ -107,6 +111,11 @@ impl ClassInfo {
     /// Whether it is the hidden class of a test group.
     pub fn is_group(&self) -> bool {
         self.group
+    }
+
+    /// Signatures of the methods of an object, in the same order as in `describe`.
+    pub fn signatures(&self) -> impl Iterator<Item = &Rc<Signature>> {
+        self.methods.iter().map(|method| &method.signature)
     }
 
     pub fn has_field(&self, field: FieldId) -> bool {
@@ -188,19 +197,36 @@ impl ClassInfo {
     }
 
     /// What is known about the value `x.name`, where `name` is a field and the code is written in
-    /// the text of the class `from`. If there is a getter, we read through it.
-    pub fn readable(&self, name: &str, from: Option<ClassId>) -> Result<Ty, String> {
+    /// the text of the class `from`. If there is a getter, we read through it. `is_outside` is set
+    /// for an ordinary file.
+    pub fn readable(
+        &self,
+        name: &str,
+        from: Option<ClassId>,
+        is_outside: bool,
+    ) -> Result<Ty, String> {
         let title = self.title();
         let field = self.field(name);
         let field = &self.fields[field.ok_or_else(|| format!("{title} has no field `{name}`"))?];
         let (private, owner, hint, what) = match self.method(name) {
+            Some(getter) if is_outside && getter.signature.is_dynamic => (
+                getter.private,
+                getter.owner,
+                Ty::Dynamic,
+                "`private` getter",
+            ),
             Some(getter) => {
                 let hint = getter.signature.result;
                 (getter.private, getter.owner, hint, "`private` getter")
             }
             None => {
                 let private = field.access == Access::Private;
-                (private, field.owner, field.ty, "`private` field")
+                let ty = if is_outside && field.is_dynamic {
+                    Ty::Dynamic
+                } else {
+                    field.ty
+                };
+                (private, field.owner, ty, "`private` field")
             }
         };
         if private && from != Some(owner) {
@@ -217,13 +243,13 @@ impl ClassInfo {
     }
 
     /// What is known about the value in `x.name = ...`: from the setter, if there is one, or from
-    /// the field.
-    pub fn written_to(&self, name: &str) -> Option<Ty> {
+    /// the field. And whether it is declared in a dynamic file.
+    fn written_to(&self, name: &str) -> Option<(Ty, bool)> {
         if let Some(setter) = self.setter(name) {
-            return Some(setter.params.first()?.ty);
+            return Some((setter.params.first()?.ty, setter.is_dynamic));
         }
         let field = &self.fields[self.field(name)?];
-        Some(field.ty)
+        Some((field.ty, field.is_dynamic))
     }
 
     fn setter(&self, field: &str) -> Option<&Rc<Signature>> {
@@ -241,6 +267,8 @@ impl ClassInfo {
             written: field.written.clone(),
             bang: field.bang,
             lazy: field.default.filter(|_| field.lazy),
+            // `message` is always a `String` for the reader, but nobody checks what is written.
+            is_dynamic: field.is_dynamic || field.own && self.is_dynamic,
         });
         let methods = self.methods.iter().map(|method| crate::Method {
             name: method.name.clone(),
@@ -261,6 +289,7 @@ impl ClassInfo {
         crate::Class {
             kind: self.kind,
             group: self.group,
+            is_dynamic: self.is_dynamic,
             name: self.name.clone(),
             parent: self.parent,
             params: self.params.clone(),
@@ -290,6 +319,7 @@ impl Generic for Rc<ClassInfo> {
             id: self.id,
             kind: self.kind,
             group: self.group,
+            is_dynamic: self.is_dynamic,
             name: self.name.clone(),
             scope: self.scope,
             parent: self.parent,
@@ -355,11 +385,12 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
             function.default_of = function.cx.classes[id].field(&field.name);
         }
         function.params(std::iter::once((SELF, Ty::Unknown, default.span)));
-        let written = function.cx.classes[id].written_to(&field.name);
+        let class = function.cx.classes[id].clone();
+        let written = function.written_to(&class, &field.name);
         let hint = written.unwrap_or_default();
         let value = function.value_as(default, hint);
         let result = function.cx.results.get(&function.f.id).copied();
-        let result = result.unwrap_or_else(|| later(default.span));
+        let result = result.unwrap_or_else(told);
         function.expect(result, value, default.span);
         function.end(End::Return(value));
         function.check_no_errors(if field.lazy {
@@ -437,6 +468,7 @@ impl Context {
         }
         self.warn_open_class_methods(class);
         let id = self.classes.len();
+        let is_dynamic = self.is_dynamic(class.name_span);
         let mut take_id = || {
             *next_id += 1;
             *next_id - 1
@@ -454,6 +486,7 @@ impl Context {
             bang: bang(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
             lazy: field.lazy,
+            is_dynamic,
             owner: id,
             own: true,
         });
@@ -467,6 +500,7 @@ impl Context {
                 bang: Bang::Useless,
                 default: Some(take_id()),
                 lazy: false,
+                is_dynamic: false,
                 owner: id,
                 own: true,
             });
@@ -475,6 +509,7 @@ impl Context {
             id,
             kind: class.kind,
             group: false,
+            is_dynamic,
             name,
             scope,
             parent: None,
@@ -530,11 +565,7 @@ impl Context {
         let mut methods = std::mem::take(&mut info.methods);
         let mut class_methods = std::mem::take(&mut info.class_methods);
         for (known, field) in fields.iter_mut().zip(&class.fields) {
-            known.ty = match self.written(scope, &field.ty) {
-                // `nil` takes no place, and there is nothing to read from it.
-                Ty::Nil if class.kind == ClassKind::Struct => later(field.ty.span),
-                ty => ty,
-            };
+            known.ty = self.written(scope, &field.ty);
         }
         let (mut on_object, mut on_class) = (methods.iter_mut(), class_methods.iter_mut());
         for method in &class.methods {
@@ -551,11 +582,16 @@ impl Context {
         info.fields = fields;
         info.methods = methods;
         info.class_methods = class_methods;
-        let info = &self.classes[id];
+        let info = self.classes[id].clone();
         for field in &info.fields {
             // The setter gets the default value too.
-            if let (Some(default), Some(ty)) = (field.default, info.written_to(&field.name)) {
+            if let (Some(default), Some((ty, _))) = (field.default, info.written_to(&field.name)) {
                 self.results.insert(default, ty);
+            }
+            if let Some(default) = field.default.filter(|_| field.is_dynamic && !field.lazy)
+                && info.kind != ClassKind::Error
+            {
+                self.note_dynamic_default("new", default);
             }
         }
     }
@@ -938,6 +974,12 @@ impl Builder<'_> {
         self.class_field(name).filter(|_| self.object)
     }
 
+    /// The type of the place for the value in `x.name = ...`.
+    pub fn written_to(&self, class: &ClassInfo, name: &str) -> Option<Ty> {
+        let (ty, is_dynamic) = class.written_to(name)?;
+        Some(self.seen_type(ty, is_dynamic))
+    }
+
     /// A visible field of the class, even if there is no object here.
     pub fn class_field(&self, name: &str) -> Option<OwnField> {
         let class = self.class?;
@@ -949,14 +991,14 @@ impl Builder<'_> {
             name: field.name.clone(),
             class,
             id,
-            hint: field.ty,
+            hint: self.seen_type(field.ty, field.is_dynamic),
             bang: field.bang,
         })
     }
 
     pub fn own_method(&self, name: &str) -> Option<Rc<Signature>> {
         let method = self.cx.classes[self.class?].visible_method(name)?;
-        self.object.then(|| method.signature.clone())
+        self.object.then(|| self.seen(name, &method.signature))
     }
 
     /// The rules of the class for a bare name. Fields and methods of the object of this code have
@@ -1257,7 +1299,7 @@ impl Builder<'_> {
             value
         };
         let class = self.typed_class(object, span);
-        let hint = class.and_then(|id| self.cx.classes[id].written_to(name));
+        let hint = class.and_then(|id| self.written_to(&self.cx.classes[id], name));
         // Such an integer stays as it is, and then its type is wrong.
         let hint = hint.filter(|_| !is_inexact(value)).unwrap_or_default();
         if op == Op::Assign {
@@ -1440,7 +1482,8 @@ impl Builder<'_> {
         for arg in args {
             let label = arg.name.as_ref().map(|label| &*label.name);
             let field = label.and_then(|name| class.field(name));
-            let hint = field.map(|id| class.fields[id].ty);
+            let hint = field.map(|id| &class.fields[id]);
+            let hint = hint.map(|field| self.seen_type(field.ty, field.is_dynamic));
             values.push(self.value_as(&arg.value, hint.unwrap_or_default()));
             let problem = match (label, field) {
                 (None, _) => "`with` needs the name of a field: `name: value`".into(),
@@ -1575,7 +1618,7 @@ impl Builder<'_> {
             let message = match class.class_method(name) {
                 Some(method) if !method.private || self.class == Some(method.owner) => {
                     let name = format!("{}.{written}", class.name);
-                    let signature = &method.signature;
+                    let signature = &self.seen(&method.name, &method.signature);
                     let value = self.call_function(&name, signature, None, args, block, span);
                     return self.banged(written, signature.bang, value, span);
                 }
@@ -1610,9 +1653,13 @@ impl Builder<'_> {
         for arg in args {
             let label = arg.name.as_ref().map(|label| &*label.name);
             let field = label.and_then(|name| class.field(name));
-            let written = label.and_then(|name| class.written_to(name));
+            let written = label.and_then(|name| self.written_to(&class, name));
+            let is_loose = label.and_then(|name| class.written_to(name));
+            let is_loose = is_loose.is_some_and(|(_, is_dynamic)| is_dynamic) && !self.is_dynamic;
             let value = self.value_as(&arg.value, written.unwrap_or_default());
-            if let (Some(name), Some(ty)) = (label, written) {
+            if is_loose {
+                self.give_away(value, arg.value.span);
+            } else if let (Some(name), Some(ty)) = (label, written) {
                 self.expect_in(&format!("field `{name}`: "), ty, value, arg.value.span);
             }
             let problem = match (label, field) {
@@ -1639,6 +1686,34 @@ impl Builder<'_> {
             self.no_block(&new, block);
         }
 
+        // Any code from a dynamic file can raise an error, so `!` has a sense here.
+        let is_foreign =
+            !self.is_dynamic && class.kind != ClassKind::Error && self.cx.has_dynamic_code(id);
+        let is_bang = is_foreign && split_bang(written).1;
+        let ready = self.guarded(is_bang, span, |b| {
+            b.f.is_making = is_foreign;
+            let ready = b.create(id, &class, values, wrong_args, span);
+            b.f.is_making = false;
+            ready
+        });
+        let bang = if is_foreign {
+            Bang::Raises { optional: false }
+        } else {
+            Bang::Useless
+        };
+        self.banged(written, bang, ready, span)
+    }
+
+    /// The object itself. `values` are what the call gives for its fields.
+    fn create(
+        &mut self,
+        id: ClassId,
+        class: &ClassInfo,
+        values: Vec<Option<VarId>>,
+        wrong_args: bool,
+        span: Span,
+    ) -> VarId {
+        let new = format!("{}.new", class.name);
         let object = self.emit(InstrKind::New(id), span);
         for (field, value) in values.into_iter().enumerate() {
             let info = &class.fields[field];
@@ -1660,7 +1735,12 @@ impl Builder<'_> {
                         args: vec![object],
                         block: None,
                     };
-                    self.emit_typed_call(call, Some(info.ty), None, span)
+                    let ty = if info.is_dynamic && !self.is_dynamic {
+                        Ty::Dynamic
+                    } else {
+                        info.ty
+                    };
+                    self.emit_typed_call(call, Some(ty), None, span)
                 }
                 // Most likely the field is there, but its name is misspelled or missing.
                 (None, None) if wrong_args => continue,
@@ -1682,7 +1762,6 @@ impl Builder<'_> {
                 self.emit(write, span);
             }
         }
-        let ready = self.emit(InstrKind::Ready(object), span);
-        self.banged(written, Bang::Useless, ready, span)
+        self.emit(InstrKind::Ready(object), span)
     }
 }

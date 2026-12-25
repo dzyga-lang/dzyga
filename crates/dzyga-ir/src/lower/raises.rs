@@ -7,6 +7,7 @@ use dzyga_syntax::ast::{ClassKind, Def, Type, TypeKind};
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
+use super::outside::is_silent;
 use super::rescue::Caught;
 use super::scopes::{Missing, Named, ScopeId};
 use super::{Builder, Context};
@@ -52,6 +53,8 @@ pub struct Thrown {
 pub struct Raises {
     name: Rc<str>,
     faults: Rc<[Fault]>,
+    /// Whether the code is in a dynamic file: for ordinary code any error can come from there.
+    is_dynamic: bool,
 }
 
 /// What is known about an error in a variable besides its type.
@@ -157,12 +160,26 @@ impl Context {
 
     pub fn note_raises(&mut self, scope: ScopeId, def: &Def, func: FuncId) {
         let mut faults = self.declared(scope, &def.raises);
-        if self.is_dynamic(def.name_span) {
+        let is_dynamic = self.is_dynamic(def.name_span);
+        if is_dynamic {
             faults.push(Fault::Unknown);
         }
-        let name = def.name.as_str().into();
-        let faults = faults.into();
-        self.raises.insert(func, Raises { name, faults });
+        let raises = Raises {
+            name: def.name.as_str().into(),
+            faults: faults.into(),
+            is_dynamic,
+        };
+        self.raises.insert(func, raises);
+    }
+
+    /// Default values of parameters and fields from a dynamic file. `name` is what is called.
+    pub fn note_dynamic_default(&mut self, name: &str, func: FuncId) {
+        let raises = Raises {
+            name: name.into(),
+            faults: [Fault::Unknown].into(),
+            is_dynamic: true,
+        };
+        self.raises.insert(func, raises);
     }
 
     /// The first error of `raises` that the parent method does not have, and where it is written.
@@ -238,14 +255,7 @@ impl Builder<'_> {
             },
             InstrKind::Binary { op, left, .. } => self.operator_faults(*op, ty(left)),
             InstrKind::CallBlock { level, .. } => ("call".into(), self.own_block_faults(*level)),
-            InstrKind::New(class)
-                if self
-                    .cx
-                    .dynamic_classes
-                    .contains(&self.cx.types.base(*class)) =>
-            {
-                ("new".into(), vec![Fault::Unknown])
-            }
+            InstrKind::New(class) => ("new".into(), self.new_faults(*class)),
             InstrKind::Spread(spread) => match &spread.call {
                 SpreadCall::Function { func, .. } => {
                     self.function_faults(*func).unwrap_or_else(nothing)
@@ -260,7 +270,26 @@ impl Builder<'_> {
 
     fn function_faults(&self, func: FuncId) -> Option<(Rc<str>, Vec<Fault>)> {
         let raises = self.cx.raises.get(&func)?;
-        Some((raises.name.clone(), raises.faults.to_vec()))
+        let faults = if !raises.is_dynamic || self.is_dynamic {
+            raises.faults.to_vec()
+        } else if is_silent(&raises.name) {
+            // There is no place for `try`: an error becomes a `panic`.
+            Vec::new()
+        } else {
+            vec![Fault::Any]
+        };
+        Some((raises.name.clone(), faults))
+    }
+
+    fn new_faults(&self, class: ClassId) -> Vec<Fault> {
+        let is_error = self.cx.classes[class].kind == ClassKind::Error;
+        if !self.cx.has_dynamic_code(class) || is_error && !self.is_dynamic {
+            Vec::new()
+        } else if self.is_dynamic {
+            vec![Fault::Unknown]
+        } else {
+            vec![Fault::Any]
+        }
     }
 
     fn method_faults(&self, receiver: Ty, name: &str) -> (Rc<str>, Vec<Fault>) {
@@ -314,8 +343,20 @@ impl Builder<'_> {
 
     /// The call is about to get into the IR: remembers what it can raise and checks that there is a
     /// `try`.
-    pub fn note_faults(&mut self, kind: &InstrKind, span: Span) {
+    pub fn note_faults(&mut self, target: VarId, kind: &InstrKind, span: Span) {
         let (name, faults) = self.faults_of(kind);
+        if self.f.is_making {
+            // A setter inside `new` of a dynamic class: the error goes through `new`.
+            self.f.raises_of.push((target, vec![None]));
+        } else if !self.is_dynamic && !self.cx.dynamic.is_empty() && !faults.is_empty() {
+            let raises = faults.iter().map(|fault| match fault {
+                Fault::Only(id) => Some(*id),
+                Fault::Any | Fault::Block | Fault::Unknown => None,
+            });
+            self.f
+                .raises_of
+                .push((target, error_list(raises.collect())));
+        }
         let mut inside = Vec::new();
         // There is no place for `try` before a call with `&`.
         let mut is_free = true;

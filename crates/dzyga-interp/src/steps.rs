@@ -9,6 +9,7 @@ use dzyga_ir::{
 };
 
 use crate::assert::Failed;
+use crate::boundary;
 use crate::equal::{Search, equal};
 use crate::hash::Mixer;
 use crate::keys::{self, Action, Keys};
@@ -228,7 +229,7 @@ pub fn call_method(
     let name = call.name;
     if let Some(method) = class.method(name) {
         check_method(program, method, call.class)?;
-        call.check_bang(method.bang)?;
+        call.check_bang(method.bang, program)?;
         if name == "to_s" {
             return call.into_text(program);
         }
@@ -254,7 +255,7 @@ pub fn call_method(
     }
     if let Some(id) = class.field(name) {
         check_read(program, &class.fields[id], call.class)?;
-        call.check_bang(class.fields[id].bang)?;
+        call.check_bang(class.fields[id].bang, program)?;
         if !call.args.is_empty() || call.block.is_some() {
             let class = class.title();
             return Err(format!(
@@ -267,15 +268,15 @@ pub fn call_method(
         };
     }
     if name == "to_s" {
-        call.check_bang(Bang::Useless)?;
+        call.check_bang(Bang::Useless, program)?;
         return call.into_text(program);
     }
     if name == "hash" {
-        call.check_bang(Bang::Useless)?;
+        call.check_bang(Bang::Useless, program)?;
         return call.into_hash(program);
     }
     if name == "with" && class.is_struct() {
-        call.check_bang(Bang::Useless)?;
+        call.check_bang(Bang::Useless, program)?;
         return with(program, call, class);
     }
     let hint = class
@@ -325,7 +326,11 @@ fn with(program: &Program, call: MethodCall, class: &Class) -> Result<Called, St
             ));
         }
         let literal = call.written.literal(i);
-        values[id] = Some(ops::typed(program, field.wanted, value, literal)?);
+        let value = ops::typed(program, field.wanted, value, literal)?;
+        if program.has_boundary && call.is_dynamic && class.setter(name).is_none() {
+            boundary::check_field(program, class, field, &value)?;
+        }
+        values[id] = Some(value);
     }
     let Value::Struct(copy) = call.receiver.copy()? else {
         unreachable!("only a struct has `with`");
@@ -344,7 +349,7 @@ pub fn member(
     target: &Value,
     name: &str,
     path: &Rc<str>,
-    from: Option<ClassId>,
+    (from, is_dynamic): (Option<ClassId>, bool),
 ) -> Result<Called, String> {
     if let Some(object) = target.object() {
         let class = &program.classes[object.class];
@@ -372,6 +377,7 @@ pub fn member(
         receiver: target,
         name,
         bang: false,
+        is_dynamic,
         args: Vec::new(),
         written: &Written::default(),
         block: None,
@@ -590,7 +596,7 @@ pub fn set_name(
     name: &str,
     value: &Value,
     literal: Literal,
-    from: Option<ClassId>,
+    (from, is_dynamic): (Option<ClassId>, bool),
 ) -> Result<Called, String> {
     let Some(object) = target.object() else {
         let ty = target.type_name();
@@ -628,6 +634,9 @@ pub fn set_name(
         return Err(lock.message(program, object.class, id));
     }
     let value = ops::typed(program, field.wanted, value.clone(), literal)?;
+    if program.has_boundary && is_dynamic {
+        boundary::check_field(program, class, field, &value)?;
+    }
     object.set(id, value.clone());
     Ok(Called::Value(value))
 }

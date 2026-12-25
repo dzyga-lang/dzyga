@@ -185,15 +185,23 @@ stack.push("a")
            ^^^
 ```
 
-A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types:
+A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types. In a project with a `Spinfile` ordinary files can use such a file, for example `lib/math.dzg`:
 
 ```ruby
 # dynamic
-def double(x)
-  puts x * 2
+def add(a, b) : Dynamic
+  a + b
 end
-double(2)
 ```
+
+Everything that comes from there has the type `Dynamic`, and a call needs `try`: nobody knows which errors it can raise. `Dynamic` can be printed, compared with `nil` and passed further. For anything else say its type with `.as`:
+
+```ruby
+sum = (try add(1, 2)).as(Int)
+puts sum + 1    # 4
+```
+
+If the value has another type, `.as` is a `panic`: `expected Int, got String "a"`. When a dynamic file calls a function from an ordinary one, the arguments are checked in the same way, so a wrong value never gets into checked code. What is inside arrays, `Hash` and `Set` is not checked.
 
 ## Compiling a program
 
@@ -246,7 +254,7 @@ An array belongs to one variable, and its memory is freed when the function ends
 
 Structs lie on the stack. A function that calls itself can have 48 KB of variables, all the others 16 MB together, for more there is an error before the build.
 
-The rest gives the error `not supported yet`.
+The rest gives the error `not supported yet`, and so does code from a dynamic file if the program gets to it.
 
 ## A project with several files
 

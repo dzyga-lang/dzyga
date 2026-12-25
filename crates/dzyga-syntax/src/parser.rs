@@ -3255,7 +3255,9 @@ impl Parser<'_> {
                 let span = self.span_from(start);
                 return fail(span, format!("parameter `{name}` already exists"));
             }
-            let (borrow, ty) = if !self.eat_op(Op::Colon) {
+            let colon = self.eat_op(Op::Colon);
+            let borrow_span = self.span();
+            let (borrow, ty) = if !colon {
                 (None, None)
             } else if block || rest || !self.at_name("borrow") {
                 (None, Some(self.ty()?))
@@ -3281,6 +3283,7 @@ impl Parser<'_> {
                 block,
                 rest,
                 borrow,
+                borrow_span,
                 ty,
                 default,
                 span: self.span_from(start),
@@ -3989,6 +3992,9 @@ impl Parser<'_> {
             return fail(self.span(), message);
         }
         let name = self.name("a name is needed after the dot")?;
+        if let Some(ty) = self.type_arg(&name) {
+            return Ok(self.with_type(start, receiver, safe, name, ty));
+        }
         let args = self.call_args()?.unwrap_or_default();
         let kind = ExprKind::Call {
             receiver: Some(Box::new(receiver)),
@@ -3998,6 +4004,56 @@ impl Parser<'_> {
             block: args.block,
         };
         Ok(self.expr(start, kind))
+    }
+
+    /// The type in `x.as(Int?)` and `x.to(Array(Int))`, we are at the parenthesis. If it is not one
+    /// type or if it is just a name, nothing is read: these are ordinary arguments.
+    fn type_arg(&mut self, name: &str) -> Option<Box<Type>> {
+        if !matches!(name, "as" | "to") || !self.at_op(Op::LParen) || self.space_before() {
+            return None;
+        }
+        let (pos, depth, ran_out) = (self.pos, self.depth, self.ran_out.get());
+        let raises = std::mem::replace(&mut self.lambda_raises, true);
+        self.pos += 1;
+        self.skip_newlines();
+        let ty = self.ty().ok();
+        self.skip_newlines();
+        let is_whole = self.eat_op(Op::RParen);
+        self.lambda_raises = raises;
+        let is_name = |ty: &Type| match &ty.kind {
+            TypeKind::Named { args, .. } => args.is_empty(),
+            kind => *kind == TypeKind::Nil,
+        };
+        let ty = ty.filter(|ty| is_whole && !is_name(ty));
+        if ty.is_none() {
+            self.pos = pos;
+            self.depth = depth;
+            self.ran_out.set(ran_out);
+        }
+        ty.map(Box::new)
+    }
+
+    /// `x.as(Int?)`
+    fn with_type(
+        &self,
+        start: usize,
+        receiver: Expr,
+        safe: bool,
+        name: String,
+        ty: Box<Type>,
+    ) -> Expr {
+        let value = Expr {
+            span: ty.span,
+            kind: ExprKind::Type(ty),
+        };
+        let kind = ExprKind::Call {
+            receiver: Some(Box::new(receiver)),
+            safe,
+            name,
+            args: vec![Arg { name: None, value }],
+            block: None,
+        };
+        self.expr(start, kind)
     }
 
     /// `Stack(Int)`, we are at the parenthesis. A dot must follow.
@@ -4348,6 +4404,7 @@ impl Parser<'_> {
                 block: false,
                 rest: false,
                 borrow: None,
+                borrow_span: self.span_from(start),
                 ty,
                 default: None,
                 span: self.span_from(start),

@@ -12,7 +12,7 @@ use super::generic::find_param;
 use super::scopes::Missing;
 use super::{Builder, Context, LocalKind, Named, Owner, Place, ScopeId, path};
 use crate::names::similar;
-use crate::types::{self, Known, Source, Unsupported, later, told};
+use crate::types::{self, Known, Mixed, Source, Unsupported, told};
 use crate::{ClassId, ConstId, FieldId, Instr, InstrKind, OuterVar, ParamId, Program, Ty, VarId};
 use std::rc::Rc;
 
@@ -61,6 +61,15 @@ impl Context {
         file > 0 && self.dynamic.contains(&self.files[file - 1])
     }
 
+    /// The type of a value that nobody asks about.
+    pub fn any_value(&self, span: Span) -> Ty {
+        if self.is_dynamic(span) {
+            told()
+        } else {
+            Ty::Dynamic
+        }
+    }
+
     /// The written type. `scope` is the body it is written in. `check_type` tells about names that
     /// do not exist.
     pub fn written(&self, scope: ScopeId, ty: &Type) -> Ty {
@@ -70,7 +79,9 @@ impl Context {
     /// The same if these names from `class Box(T)` and `forall T` are visible.
     pub fn written_with(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
         if let Some(known) = types::written(ty) {
-            return known;
+            // Inside a dynamic file nothing is checked anyway.
+            let is_unknown = known == Ty::Dynamic && self.is_dynamic(ty.span);
+            return if is_unknown { told() } else { known };
         }
         let inner = |ty: &Type| self.written_with(scope, ty, visible);
         let (path, args) = match &ty.kind {
@@ -403,7 +414,7 @@ impl Context {
         // The code is lowered again in its own place, and everything is reported there.
         if self.errors.len() > errors {
             // The value uses variables of the file, nobody knows them here.
-            ty = later(code.value.span);
+            ty = told();
         }
         self.errors.truncate(errors);
         self.warnings.truncate(warnings);
@@ -647,7 +658,8 @@ impl Builder<'_> {
 
     /// Remembers how a value that can be `nil` is written.
     pub fn note_source(&mut self, expr: &Expr, value: VarId) {
-        if !matches!(self.f.vars[value].ty, Ty::Optional(_) | Ty::Function(_)) {
+        let ty = self.f.vars[value].ty;
+        if !matches!(ty, Ty::Optional(_) | Ty::Function(_) | Ty::Dynamic) {
             return;
         }
         let text = path(expr);
@@ -665,7 +677,7 @@ impl Builder<'_> {
     /// The same, `what` is the place for the error: "field `age`: ".
     pub fn expect_in(&mut self, what: &str, want: Ty, value: VarId, span: Span) {
         if want.is_known()
-            && let Some(branches) = self.f.mixed.remove(&value)
+            && let Some(branches) = self.take_branches(value, span)
         {
             let wrong = branches
                 .iter()
@@ -677,7 +689,13 @@ impl Builder<'_> {
         }
         let got = self.f.vars[value].ty;
         let place = self.cx.without_nil(want);
-        if self.cx.has_empty(got) && self.cx.accepts(want, got) {
+        // An incomplete place comes from `==`, the type will come from the other value.
+        // After an error it does not matter.
+        let is_complete = self.is_dynamic
+            || !self.cx.errors.is_empty()
+            || !self.cx.type_errors.is_empty()
+            || types::is_complete(&self.cx.types, place);
+        if is_complete && self.cx.has_empty(got) && self.cx.accepts(want, got) {
             self.f.vars[value].ty = place;
         }
         if !self.cx.accepts(want, got)
@@ -710,7 +728,8 @@ impl Builder<'_> {
     pub fn self_type(&self, class: ClassId, span: Span) -> Ty {
         match self.cx.described.get(class) {
             Some(about) => Ty::of_class(about.kind, class),
-            None => later(span),
+            None if self.cx.is_dynamic(span) => told(),
+            None => Ty::Nil,
         }
     }
 
@@ -811,16 +830,22 @@ impl Builder<'_> {
     /// A value for a place whose type is not known or where any type is allowed.
     pub fn give_away(&mut self, value: VarId, span: Span) {
         // Maybe nobody needs the value: `each { |n| if n > 0 then n else "no" end }`.
-        if self.f.mixed.remove(&value).is_some() {
-            self.f.vars[value].ty = later(span);
-        }
+        self.take_branches(value, span);
         self.empty_goes_away(value, span);
     }
 
     pub fn empty_goes_away(&mut self, value: VarId, span: Span) {
         if self.cx.has_empty(self.f.vars[value].ty) && self.f.vars[value].name.is_none() {
-            self.f.vars[value].ty = later(span);
+            self.f.vars[value].ty = self.cx.any_value(span);
         }
+    }
+
+    /// Types of branches of this value if they have no common type. From now on it goes to a place
+    /// that takes anything.
+    pub fn take_branches(&mut self, value: VarId, span: Span) -> Option<Mixed> {
+        let branches = self.f.mixed.remove(&value)?;
+        self.f.vars[value].ty = self.cx.any_value(span);
+        Some(branches)
     }
 
     /// Whether this command stands above the place where the constant gets its value: such a read
@@ -858,11 +883,10 @@ impl Builder<'_> {
         let results = &self.cx.results;
         let constants = &self.cx.constants;
         let known = Known {
-            span,
             outer: &|OuterVar { level, var }| self.outer[self.outer.len() - level].vars[var].ty,
             maybe_nil: &self.f.maybe_nil,
-            classes: &self.cx.described,
-            enums: &self.cx.described_enums,
+            classes: self.classes(),
+            enums: self.enums(),
             types: &self.cx.types,
             mixed: &self.f.mixed,
             settled: &settled,
@@ -871,7 +895,11 @@ impl Builder<'_> {
             from: self.class,
             call: &|func| {
                 let known = self.f.gives.or_else(|| results.get(&func).copied());
-                known.unwrap_or_else(|| later(span))
+                match func {
+                    // It ends only with `break`, see `add_breaks`.
+                    Program::LOOP => Ty::Never,
+                    _ => known.unwrap_or_else(told),
+                }
             },
             found: self
                 .f
@@ -881,6 +909,8 @@ impl Builder<'_> {
             constant: &|id: ConstId| {
                 if self.is_early(id, span) {
                     Ty::Never
+                } else if !self.is_dynamic && self.cx.is_dynamic_constant(id) {
+                    Ty::Dynamic
                 } else {
                     constants[id].ty
                 }
@@ -937,7 +967,7 @@ impl Builder<'_> {
             self.f.errors.insert(target, classes);
         }
         for id in settled.into_inner() {
-            self.f.mixed.remove(&id);
+            self.take_branches(id, span);
         }
         for (id, ty) in empty.into_inner() {
             let var = &self.f.vars[id];
@@ -1061,7 +1091,7 @@ impl Builder<'_> {
         let var = &self.code(level).vars[id];
         // Branches are checked one by one if we know where they go.
         let is_open = var.name.is_none() || var.ty.is_known();
-        if is_open && let Some(branches) = self.f.mixed.remove(&value) {
+        if is_open && let Some(branches) = self.take_branches(value, span) {
             for (ty, place) in branches {
                 self.put_type(level, id, ty, place, place);
             }

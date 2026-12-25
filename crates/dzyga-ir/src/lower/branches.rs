@@ -11,6 +11,7 @@ use super::flow::Flow;
 use super::scopes::{Missing, Named};
 use super::{Builder, LocalKind, Place};
 use crate::cover::{Cover, MAX_STEPS, Shape, Stop};
+use crate::types::told;
 use crate::{BlockId, ClassId, End, InstrKind, Ty, VarId, Written};
 
 /// The number of the value whose `nil` always goes to this branch.
@@ -72,12 +73,17 @@ impl Builder<'_> {
         hint: Ty,
         span: Span,
     ) {
+        let mut broken = false;
         let (values, def, place) = match value {
             Some(value) => {
                 let known = self.known(value);
                 let end = span.start + "case".len();
                 let place = Span { end, ..span };
-                (vec![(self.value(value), known)], None, place)
+                let id = self.value(value);
+                if self.needs_type(id, value.span) {
+                    broken = true;
+                }
+                (vec![(id, known)], None, place)
             }
             None => {
                 let Place::Def(def) = self.place else {
@@ -86,10 +92,15 @@ impl Builder<'_> {
                 (self.params_now(span), Some(def.name.as_str().into()), span)
             }
         };
+        let columns = values.iter().map(|(id, _)| match self.f.vars[*id].ty {
+            // It has already been told.
+            Ty::Dynamic if broken => told(),
+            ty => ty,
+        });
         let mut table = Table {
-            columns: values.iter().map(|(id, _)| self.f.vars[*id].ty).collect(),
+            columns: columns.collect(),
             rows: Vec::new(),
-            broken: false,
+            broken,
             steps: MAX_STEPS,
         };
         let after = self.block();
@@ -482,7 +493,7 @@ impl Builder<'_> {
 
     /// Checks that this field is visible here. The result is what is known from its type.
     fn branch_field(&mut self, class: ClassId, field: &FieldPattern) -> Option<Ty> {
-        match self.cx.classes[class].readable(&field.name, self.class) {
+        match self.cx.classes[class].readable(&field.name, self.class, !self.is_dynamic) {
             Ok(hint) => Some(hint),
             Err(problem) => {
                 self.cx.error(field.name_span, problem);
@@ -550,8 +561,8 @@ impl Builder<'_> {
         let rows = table.rows.iter().filter(is_near);
         let rows: Vec<Vec<&Shape>> = rows.map(|row| row.iter().collect()).collect();
         let mut cover = Cover {
-            classes: &self.cx.described,
-            enums: &self.cx.described_enums,
+            classes: self.classes(),
+            enums: self.enums(),
             types: &self.cx.types,
             steps: &mut table.steps,
         };
@@ -603,7 +614,7 @@ impl Builder<'_> {
         let Ty::Enum(id) = self.cx.without_nil(self.f.vars[value].ty) else {
             return None;
         };
-        let about = &self.cx.described_enums[id];
+        let about = &self.enums()[id];
         let variant = about.variant(name).ok()?;
         about.variants[variant].types.get(index).copied()
     }
@@ -684,7 +695,7 @@ impl Builder<'_> {
                 None
             }
             (PatternKind::Variant { name, data }, Ty::Enum(id)) => {
-                let about = self.cx.described_enums[id].clone();
+                let about = self.enums()[id].clone();
                 match about.matched(name, data.len()) {
                     Ok(variant) => {
                         let types = &about.variants[variant].types;
@@ -723,7 +734,9 @@ impl Builder<'_> {
                 let mut shapes = Vec::new();
                 for part in fields {
                     let about = self.cx.classes[class].clone();
-                    let ty = about.readable(&part.name, self.class).ok()?;
+                    let ty = about
+                        .readable(&part.name, self.class, !self.is_dynamic)
+                        .ok()?;
                     let id = about.field(&part.name)?;
                     shapes.push((id, ty, self.shape(&part.pattern, ty, names)));
                 }
@@ -756,8 +769,13 @@ impl Builder<'_> {
     }
 
     fn wrong_pattern(&mut self, what: &str, ty: Ty, span: Span) {
+        let advice = if ty == Ty::Dynamic {
+            ", tell its type first: `.as(Int)`"
+        } else {
+            ""
+        };
         let ty = self.cx.type_name(ty);
-        let message = format!("the branch has {what}, but the value here is `{ty}`");
+        let message = format!("the branch has {what}, but the value here is `{ty}`{advice}");
         self.type_error(span, message);
     }
 

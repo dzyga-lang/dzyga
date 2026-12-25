@@ -65,12 +65,16 @@ pub fn build(request: &Request) -> Result<u8, ()> {
         eprintln!("dzyga: {problem}");
         return Err(());
     }
-    let dynamic = dynamic_files(&project);
-    if !dynamic.is_empty() {
-        project.show(dynamic);
+    let trees = project.parse().map_err(|errors| project.show(errors))?;
+    if let Some(dynamic) = project.code()[main].dynamic {
+        let first = trees[main].body.first();
+        let error = Error {
+            span: first.map_or(dynamic, |first| first.span),
+            message: "not supported yet: dynamic files".into(),
+        };
+        project.show(vec![error]);
         return Err(());
     }
-    let trees = project.parse().map_err(|errors| project.show(errors))?;
     let lowered = lower_files(&trees, main, &project.sources);
     project.show(as_warnings(lowered.warnings));
     let program = lowered.program.map_err(|errors| project.show(errors))?;
@@ -96,15 +100,4 @@ fn busy(project: &Project, file: &Path, output: &Path) -> Option<String> {
     let mut sources = sources.map(|source| Path::new(&source.name)).chain([file]);
     let own = sources.any(|source| fs::canonicalize(source).is_ok_and(|source| source == real));
     own.then(|| format!("cannot put the program at `{shown}`: it is a file with its code"))
-}
-
-/// Files that start with `# dynamic`.
-fn dynamic_files(project: &Project) -> Vec<Error> {
-    let files = project.code().iter().filter_map(|file| {
-        Some(Error {
-            span: file.dynamic?,
-            message: "not supported yet: dynamic files".into(),
-        })
-    });
-    files.collect()
 }

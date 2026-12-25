@@ -752,13 +752,22 @@ impl Builder<'_> {
         let ty = self.cx.without_nil(self.f.vars[object].ty);
         self.cx.types.args(ty)?;
         let class = self.typed_class(object, value.span)?;
-        let class = self.cx.described.get(class)?;
+        let class = self.classes().get(class)?;
         let method = match op {
             Some(op) => types::own_operator(class, op),
             None => class.method(name),
         };
         let param = method?.params.get(index)?;
         Some(param.ty).filter(|_| !is_inexact(value))
+    }
+
+    /// The type of the last parameter of the own `[]=`.
+    pub fn written_by_index(&self, class: ClassId, value: &Expr) -> Ty {
+        let class = self.classes().get(class);
+        let method = class.and_then(|class| class.method("[]="));
+        let param = method.and_then(|method| method.params.last());
+        let ty = param.map(|param| param.ty).filter(|_| !is_inexact(value));
+        ty.unwrap_or_default()
     }
 
     /// `super` without arguments passes the parameters of the method.

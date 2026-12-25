@@ -12,16 +12,21 @@ const DEPTH: usize = 3;
 
 /// Stops the test if a value of another kind gets into the variable.
 pub fn check(program: &Program, func: FuncId, var: VarId, value: &Value) {
-    if !program.is_checked {
+    // In a program with dynamic files only the kinds of values are checked, and only in the others.
+    let depth = if program.is_checked {
+        DEPTH
+    } else if program.has_boundary && !program.functions[func].is_dynamic {
+        1
+    } else {
         return;
-    }
+    };
     let var_of = &program.functions[func].vars[var];
     let ty = var_of.ty;
     // `x?.name` reads `x` first, and the type says what is there after the check for `nil`.
     if matches!(value.inner(), Value::Nil) && var_of.name.is_none() {
         return;
     }
-    if !fits(program, ty, value, DEPTH) {
+    if !fits(program, ty, value, depth) {
         let function = &program.functions[func];
         let ty = type_name(&program.classes, &program.enums, &program.types, ty);
         panic!(
@@ -41,7 +46,8 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
     match (ty, value) {
         (ty, Value::Place(_)) => fits(program, ty, value.inner(), depth),
         // A write to a field gives the value here, but nobody reads it.
-        (Ty::Never | Ty::Unknown | Ty::Nil | Ty::Param(_), _) | (_, Value::Cell(_)) => true,
+        (Ty::Never | Ty::Unknown | Ty::Dynamic | Ty::Nil | Ty::Param(_), _)
+        | (_, Value::Cell(_)) => true,
         // A type of a lambda does not say yet whether there can be `nil`.
         (Ty::Optional(_) | Ty::Function(_), Value::Nil) => true,
         (Ty::Optional(id), value) => fits(program, types.item(id), value, depth),

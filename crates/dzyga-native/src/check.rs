@@ -35,6 +35,7 @@ pub fn check(
         let own = unsupported.iter().filter(|found| found.func == id);
         errors.extend(own.map(|found| found.error.clone()));
         let function = &program.functions[id];
+        errors.extend(first_dynamic(program, function));
         check_function(program, function, &mut errors);
         check_structs(program, function, &mut sizes, &mut errors);
         errors.extend(changes::check(program, id, &changing));
@@ -44,6 +45,8 @@ pub fn check(
             for func in structs::calls(program, function, &instr.kind) {
                 if is_generic(program, func) {
                     skipped.push(self::unsupported(instr.span, "types in parentheses here"));
+                } else if program.functions[func].is_dynamic {
+                    // `first_dynamic` has told about it.
                 } else if found.insert(func) {
                     queue.push(func);
                 }
@@ -139,6 +142,30 @@ pub fn is_item(ty: Ty) -> bool {
     )
 }
 
+/// Places where an ordinary function gets to the code of a dynamic file.
+fn first_dynamic(program: &Program, function: &Function) -> Vec<Error> {
+    let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let found = instrs.filter(|instr| {
+        let kind = structs::inner(&instr.kind);
+        let is_code = |func: FuncId| program.functions[func].is_dynamic;
+        match kind {
+            InstrKind::New(class) => program.classes[*class].is_dynamic,
+            InstrKind::Variant { of, .. } => program.enums[*of].is_dynamic,
+            InstrKind::Const(id) => program.constants[*id].func.is_some_and(is_code),
+            kind => structs::calls(program, function, kind)
+                .into_iter()
+                .any(is_code),
+        }
+    });
+    let mut places: Vec<Span> = found.map(|instr| instr.span).collect();
+    places.dedup();
+    let message = "code from a dynamic file";
+    places
+        .iter()
+        .map(|span| unsupported(*span, message))
+        .collect()
+}
+
 /// Values of these types cannot appear in a compiled program. Who creates them tells about it.
 fn is_unknown(ty: Ty) -> bool {
     let is_object = matches!(
@@ -153,7 +180,7 @@ fn is_unknown(ty: Ty) -> bool {
             | Ty::Function(_)
             | Ty::Param(_)
     );
-    ty == Ty::Unknown || is_object
+    matches!(ty, Ty::Unknown | Ty::Dynamic) || is_object
 }
 
 pub fn unsupported(span: Span, what: &str) -> Error {
@@ -211,7 +238,11 @@ fn check_structs(
         }
         let mut known = true;
         structs::visit(program, id, |class| {
-            for field in class.fields.iter().filter(|field| !is_field(field.ty)) {
+            for field in class
+                .fields
+                .iter()
+                .filter(|field| !is_field(field.ty) || field.ty == Ty::Nil)
+            {
                 let (ty, span) = &field.written;
                 errors.push(unsupported(*span, &format!("type `{ty}`")));
                 known = false;

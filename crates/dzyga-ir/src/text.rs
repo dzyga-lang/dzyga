@@ -76,6 +76,12 @@ impl Program {
                 InstrKind::Member { object, name, .. } => {
                     write!(f, "place {}.{name}", var(object))
                 }
+                InstrKind::Cast { value, ty } => write!(
+                    f,
+                    "{} as {}",
+                    var(value),
+                    crate::type_name(&self.classes, &self.enums, &self.types, *ty)
+                ),
                 InstrKind::Snapshot(value) => write!(f, "snapshot {}", var(value)),
                 InstrKind::Nil => write!(f, "nil"),
                 InstrKind::Bool(value) => write!(f, "{value}"),

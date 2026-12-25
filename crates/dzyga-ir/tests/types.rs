@@ -788,6 +788,21 @@ fn build_without_values_that_can_be_nil() {
     assert!(!unsupported(source).is_empty());
 }
 
+/// The type of an empty collection comes from the other value of `==`. A debug build stops if it
+/// stays unknown.
+#[test]
+fn empty_collection_deep_in_a_comparison() {
+    for code in [
+        "puts Set[(1, \"Z\")] != Set[]",
+        "puts({(1, \"Z\") => [1]} == {})",
+        "x : Array((Int, Array(Int))) = [(1, [])]\nputs x == [(1, [])]",
+        "puts [(1, \"a\")] == [(1, nil)]",
+        "x : Hash(String, Int?) = {}\nputs x == {\"a\" => nil}",
+    ] {
+        assert_eq!(errors(code), [], "{code}");
+    }
+}
+
 // `T?`
 
 const SHOP: &str = "\
