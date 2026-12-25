@@ -3,7 +3,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use dzyga_runtime::range;
+use dzyga_runtime::range::{self, Owner};
 
 use crate::ops::{self, Outcome, int_with_float};
 use crate::value::Value;
@@ -25,30 +25,6 @@ impl fmt::Display for Range {
     }
 }
 
-/// What a slice is taken from.
-#[derive(Clone, Copy)]
-pub enum Owner {
-    Array,
-    String,
-}
-
-impl Owner {
-    fn word(self) -> &'static str {
-        match self {
-            Self::Array => "array",
-            Self::String => "string",
-        }
-    }
-
-    /// The name of a variable for the advice in an error.
-    fn example(self) -> &'static str {
-        match self {
-            Self::Array => "items",
-            Self::String => "text",
-        }
-    }
-}
-
 impl Range {
     /// `Bound` has already checked the bounds.
     pub fn value(start: Option<&Value>, end: Option<&Value>, exclusive: bool) -> Value {
@@ -64,7 +40,7 @@ impl Range {
     }
 
     /// The same range as compiled programs have it.
-    fn plain(&self) -> range::Range {
+    pub fn plain(&self) -> range::Range {
         range::Range {
             start: self.start,
             end: self.end,
@@ -99,55 +75,9 @@ impl Range {
         item.ok_or_else(range::no_next)
     }
 
-    /// The numbers of the elements that get into a slice of an array or a string of this size.
-    pub fn slice(&self, size: usize, owner: Owner) -> Result<std::ops::Range<usize>, String> {
-        let word = owner.word();
-        if let Some(advice) = self.positive_form(owner) {
-            return Err(format!(
-                "slice `{self}` has a negative bound, but there is no counting from the end, \
-                 the {word} size is {size}. Write `{advice}`"
-            ));
-        }
-        let first = self.start.unwrap_or(0);
-        let start = usize::try_from(first).ok();
-        let Some(start) = start.filter(|start| *start <= size) else {
-            return Err(format!(
-                "slice `{self}` starts after the end of the {word}, the {word} size is {size}"
-            ));
-        };
-        let edges = self.end.map(|end| self.edges(first, end));
-        let end = match edges {
-            None => size,
-            Some(None) => start,
-            Some(Some((_, last))) => {
-                usize::try_from(last).map_or(size, |last| last.saturating_add(1).min(size))
-            }
-        };
-        // The start can be right after the last element, but the end cannot be further.
-        Ok(start..end.max(start))
-    }
-
-    /// How to write the slice if a bound is negative.
-    fn positive_form(&self, owner: Owner) -> Option<String> {
-        let name = owner.example();
-        let place = |bound: i64| match bound {
-            0.. => bound.to_string(),
-            _ => format!("{name}.size - {}", bound.unsigned_abs()),
-        };
-        let negative = self.start.is_some_and(|start| start < 0);
-        let start = self.start.map_or(String::new(), place);
-        match self.end {
-            Some(-1) if !self.exclusive => {
-                let start = if start.is_empty() { "0" } else { &start };
-                Some(format!("{name}[{start}..]"))
-            }
-            Some(end) if end < 0 || negative => {
-                let dots = if self.exclusive { "..." } else { ".." };
-                Some(format!("{name}[{start}{dots}{}]", place(end)))
-            }
-            None if negative => Some(format!("{name}[{start}..]")),
-            _ => None,
-        }
+    /// The numbers of the elements that get into a slice of an array of this size.
+    pub fn slice(&self, size: usize) -> Result<std::ops::Range<usize>, String> {
+        self.plain().slice(size, Owner::Array)
     }
 
     /// A method without a block. The name and the number of arguments are already checked.

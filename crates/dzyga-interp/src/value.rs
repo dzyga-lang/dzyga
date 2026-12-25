@@ -7,6 +7,7 @@ use std::rc::Rc;
 use dzyga_ir::{
     Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Known, Program, SlotId, Ty,
 };
+use dzyga_runtime::strings;
 use dzyga_syntax::Span;
 
 use crate::actors::State;
@@ -423,7 +424,7 @@ impl<'a> Writer<'a> {
                 out.push(':');
                 out.push_str(name);
             }
-            Value::Str(text) => write_quoted(text, out),
+            Value::Str(text) => out.push_str(&strings::quoted(text)),
             Value::Array(array) => {
                 check_nesting(depth, "arrays")?;
                 self.list("[", &array.items.borrow(), "]", depth)?;
@@ -613,24 +614,8 @@ pub fn check_nesting(depth: usize, what: &str) -> Result<(), String> {
 
 /// How this text looks inside quotes.
 pub fn quoted(text: &str) -> String {
-    let mut out = String::new();
-    write_quoted(text, &mut out);
-    out[1..out.len() - 1].to_string()
-}
-
-fn write_quoted(text: &str, out: &mut String) {
-    out.push('"');
-    for (i, c) in text.char_indices() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '#' if text[i..].starts_with("#{") => out.push_str("\\#"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    let text = strings::quoted(text);
+    text[1..text.len() - 1].to_string()
 }
 
 #[derive(Debug)]
