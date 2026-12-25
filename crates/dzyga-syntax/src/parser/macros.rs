@@ -533,6 +533,7 @@ impl Parser<'_> {
             | ExprKind::Use(_)
             | ExprKind::Macro(_)
             | ExprKind::Assert(_)
+            | ExprKind::Expect(_)
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
             | ExprKind::Group(_)

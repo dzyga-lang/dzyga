@@ -197,6 +197,7 @@ impl Names<'_> {
             | ExprKind::Assert(value)
             | ExprKind::Splat(value)
             | ExprKind::Chain(value) => self.expr(value),
+            ExprKind::Expect(expect) => self.expr(&expect.command),
             ExprKind::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);

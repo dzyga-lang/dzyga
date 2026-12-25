@@ -56,6 +56,12 @@ report too:
 cargo run -- test examples/factories.dzg
 ```
 
+`doc_examples` shows code in comments above methods: `dzyga test` runs it. Its `.out` is a report:
+
+```bash
+cargo run -- test examples/doc_examples.dzg
+```
+
 `project` is a project with several files:
 
 | Files | What is in them |

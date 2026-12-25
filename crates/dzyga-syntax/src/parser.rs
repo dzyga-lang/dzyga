@@ -1,13 +1,15 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::iter::Peekable;
 
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Decorated, Decorator,
-    Def, Enum, Expr, ExprKind, Extend, Field, FieldPattern, Group, GroupItemKind, GroupName, Hook,
-    Include, Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern, PatternKind,
-    RescuePart, Slot, SlotKind, StrPiece, Stub, StubTypes, Test, TestOptions, TestSetup, Type,
-    TypeKind, TypeParam, TypePath, Variant, VariantData,
+    Def, Enum, Example, Expect, Expected, Expr, ExprKind, Extend, Field, FieldPattern, Group,
+    GroupItemKind, GroupName, Hook, Include, Label, Lambda, Let, Mark, Method, MethodName, Module,
+    Param, Pattern, PatternKind, RescuePart, Slot, SlotKind, StrPiece, Stub, StubTypes, Test,
+    TestOptions, TestSetup, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
 };
+use crate::docs::Written;
 use crate::lexer::lex_as;
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
 
@@ -93,6 +95,7 @@ const IN_SETUP: &str = "directly in `test_setup` there can only be `timeout`, `b
                         `before`, `after`, `around` and `include`";
 const TIMEOUT: &str = "`timeout` is a number of seconds more than zero, written right here";
 /// The name from `rescue e : NotFound`.
+const RAISES: &str = "a command with `# => raises`";
 const RESCUED: &str = "`rescue`";
 
 /// Parses a file. If the text has no errors but parsing does, returns only the first one.
@@ -171,6 +174,8 @@ pub struct Part<'a> {
     pub macros: Macros<'a>,
     /// Whether the text came from macros: it can have names that a program cannot.
     pub is_expanded: bool,
+    /// Whether it is an example from a comment. The tree is then one test without a name.
+    pub is_example: bool,
 }
 
 /// What was read from a text.
@@ -188,6 +193,7 @@ impl<'a> Part<'a> {
             locals: &[],
             macros: Macros::None,
             is_expanded: false,
+            is_example: false,
         }
     }
 
@@ -203,6 +209,7 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         locals,
         macros,
         is_expanded,
+        is_example,
     } = part;
     let lexed = lex_as(source, base, is_expanded);
     if !lexed.errors.is_empty() {
@@ -247,7 +254,12 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         top: 1,
         macros: state,
     };
-    let tree = parser.program().and_then(|tree| {
+    let program = if is_example {
+        parser.example(is_expanded)
+    } else {
+        parser.program()
+    };
+    let tree = program.and_then(|tree| {
         parser.no_lost_holes()?;
         Ok(tree)
     });
@@ -1952,6 +1964,7 @@ impl Parser<'_> {
             name_span,
             options,
             body,
+            example: None,
         })
     }
 
@@ -2048,6 +2061,122 @@ impl Parser<'_> {
         self.locals = outer;
         self.gone = outer_gone;
         Ok(body)
+    }
+
+    /// The whole text is the body of a test.
+    fn example(&mut self, is_expanded: bool) -> Parsed<Tree> {
+        self.enter()?;
+        let mut written = crate::docs::written(self.source, self.base)
+            .into_iter()
+            .peekable();
+        let body = self.stubbed(true, |p| {
+            p.with_do(true, |p| p.example_body(&mut written, is_expanded))
+        })?;
+        let body = self.guarded(body, 0, "the example")?;
+        if self.at_keyword(Keyword::In) {
+            return self.lost_branch();
+        }
+        if self.at_handler() {
+            return self.lost_handler();
+        }
+        if self.peek().is_some() {
+            return self.unexpected();
+        }
+        if let Some(lost) = written.next() {
+            return Self::lost_result(&lost);
+        }
+        self.depth -= 1;
+        let (start, end) = (self.base, self.end);
+        let span = Span { start, end };
+        let test = Test {
+            name: String::new(),
+            name_span: span,
+            options: TestOptions::default(),
+            stubs: std::mem::take(&mut self.stubs),
+            body,
+            example: Some(Example { errors: Vec::new() }),
+        };
+        let kind = ExprKind::Test(Box::new(test));
+        Ok(Tree {
+            start,
+            body: vec![Expr { kind, span }],
+            locals: Vec::new(),
+            gone_reads: std::mem::take(&mut self.gone_reads),
+        })
+    }
+
+    /// Commands of an example, each one with its `# =>`.
+    fn example_body(
+        &mut self,
+        written: &mut Peekable<impl Iterator<Item = Written>>,
+        is_expanded: bool,
+    ) -> Parsed<Body> {
+        let mut body = Vec::new();
+        self.skip_newlines();
+        while self.peek().is_some() && !self.at_body_end() {
+            let start = self.start();
+            let visible = self.locals.len();
+            let command = self.statement()?;
+            let end = self.span_from(start).end;
+            if let Some(lost) = written.next_if(|written| written.span.start < end) {
+                return Self::lost_result(&lost);
+            }
+            let mut rest = self.tokens[self.pos..].iter();
+            let next = rest.find(|token| token.kind != TokenKind::Newline);
+            let next = next.map_or(usize::MAX, |token| token.span.start);
+            let is_here = |written: &Written| {
+                let between = end - self.base..written.span.start - self.base;
+                // The result of a macro ends with a new line, and the comment comes after it.
+                !self.source[between].contains('\n') || is_expanded && written.span.start < next
+            };
+            let command = match written.next_if(is_here) {
+                None => command,
+                Some(written) => self.expect(command, written, visible)?,
+            };
+            body.push(command);
+            if self.at_body_end() {
+                break;
+            }
+            self.end_of_line()?;
+            self.skip_newlines();
+        }
+        Ok(body)
+    }
+
+    /// `visible` is how many variables there were before the command.
+    fn expect(&mut self, command: Expr, written: Written, visible: usize) -> Parsed<Expr> {
+        let Written { span, text, start } = written;
+        let after = text.strip_prefix("raises");
+        let after = after.filter(|after| after.is_empty() || after.starts_with([' ', '\t']));
+        let result = match after {
+            None if text.is_empty() => {
+                return fail(span, "write the value after `# =>`: `1 + 1  # => 2`");
+            }
+            None => Expected::Value(text),
+            Some(after) => {
+                let name = after.trim_start();
+                let start = start + (text.len() - name.len());
+                let end = start + name.len();
+                let path = crate::docs::error_path(name, start)?;
+                let span = Span { start, end };
+                // The command did not end, so they have no values.
+                self.forget_locals(visible, RAISES);
+                Expected::Error(TypePath { path, span })
+            }
+        };
+        let place = command.span;
+        let expect = Expect {
+            command,
+            result,
+            span,
+        };
+        let kind = ExprKind::Expect(Box::new(expect));
+        Ok(Expr { kind, span: place })
+    }
+
+    fn lost_result<T>(written: &Written) -> Parsed<T> {
+        let message = "`# =>` is written at the end of the last line of a command: `1 + 1  # => 2`";
+        fail(written.span, message)
     }
 
     /// Reads code where `stub` is allowed or not.
@@ -6020,6 +6149,7 @@ impl Parser<'_> {
         let hint = match *word {
             "`if`" => format!("Write `{name} = if ...` or create it before `if`"),
             GUARDED => "Put the code in `begin` and create it before that".to_string(),
+            RAISES => "After the error it has no value".to_string(),
             RESCUED => "The error is only visible in this `rescue`".to_string(),
             word => format!("Create it before {word}"),
         };

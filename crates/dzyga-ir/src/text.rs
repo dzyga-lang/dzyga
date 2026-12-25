@@ -320,9 +320,9 @@ impl Program {
                     compared: Checked::Match,
                 } => write!(f, "match {}", var(value)),
                 InstrKind::Assert { value, .. } => write!(f, "assert {}", var(value)),
-                InstrKind::NoError { expected, raised } => {
-                    let raised = raised.as_ref().map_or("nothing".into(), var);
-                    write!(f, "no error {expected}: {raised}")
+                InstrKind::Unexpected { expected, got, .. } => {
+                    let got = got.as_ref().map_or("nothing".into(), var);
+                    write!(f, "unexpected {expected}: {got}")
                 }
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),

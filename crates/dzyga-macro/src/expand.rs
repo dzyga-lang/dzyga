@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dzyga_interp::{Asked, Code, MacroEnv, Stop, TextParts, Value, run_macro};
 use dzyga_ir::{MacroProgram, lower_macros};
-use dzyga_syntax::ast::{ExprKind, Quote, StrPiece};
+use dzyga_syntax::ast::{ExprKind, Macro, Quote, StrPiece};
 use dzyga_syntax::{
     Broken, CallPlace, Error, Expanded, Expansion, Known, Layer, MARK, MacroCall, Macros, Part,
     Sources, Span, Tree, macro_names,
@@ -39,6 +39,14 @@ pub struct Expander {
     number: Cell<usize>,
 }
 
+/// What to expand.
+struct Place<'a> {
+    text: &'a str,
+    /// Where it is among the files.
+    start: usize,
+    is_example: bool,
+}
+
 /// The text of a file at one of the steps.
 struct Text<'a> {
     text: &'a str,
@@ -66,6 +74,11 @@ impl Text<'_> {
 }
 
 impl Expander {
+    /// All macros in the order they were declared.
+    pub fn macros(&self) -> &[Macro] {
+        &self.declared.macros
+    }
+
     /// Adds what these files declare. `vars` are variables that already exist. After an error
     /// nothing is added.
     pub fn declare(&mut self, trees: &[Tree], vars: &[String]) -> Result<(), Vec<Error>> {
@@ -152,12 +165,49 @@ impl Expander {
         is_shown: bool,
     ) -> Result<(String, Expansion, Tree), Vec<Error>> {
         let file = &sources.files()[file];
-        let start = file.start;
+        let place = Place {
+            text: &file.text,
+            start: file.start,
+            is_example: false,
+        };
+        self.text_of(sources, place, locals, env, is_shown)
+    }
+
+    /// Expands macros in the example from a comment that `example_code` gave and parses it: the
+    /// tree is one test.
+    pub fn example(
+        &self,
+        sources: &mut Sources,
+        text: &str,
+        start: usize,
+        env: &mut Env,
+    ) -> Result<Tree, Vec<Error>> {
+        let place = Place {
+            text,
+            start,
+            is_example: true,
+        };
+        let (text, expansion, tree) = self.text_of(sources, place, &[], env, false)?;
+        if !expansion.layers.is_empty() {
+            sources.add_expanded(text, expansion);
+        }
+        Ok(tree)
+    }
+
+    fn text_of(
+        &self,
+        sources: &Sources,
+        written: Place,
+        locals: &[String],
+        env: &mut Env,
+        is_shown: bool,
+    ) -> Result<(String, Expansion, Tree), Vec<Error>> {
+        let start = written.start;
         let mut expansion = Expansion {
             origin: start,
             layers: Vec::new(),
         };
-        let mut text = file.text.clone();
+        let mut text = written.text.to_string();
         let mut base = start;
         let mut total = 0;
         let max_text = text.len() + MAX_TEXT;
@@ -171,9 +221,10 @@ impl Expander {
             };
             let mut part = Part::new(&text, base);
             part.locals = locals;
-            let known = self.known_after(&expansion.layers, start, file.text.len(), base);
+            let known = self.known_after(&expansion.layers, start, written.text.len(), base);
             part.macros = Macros::Known(&known);
             part.is_expanded = step > 0;
+            part.is_example = written.is_example;
             let read = part.read().map_err(|broken| {
                 let errors = broken.errors.into_iter();
                 errors

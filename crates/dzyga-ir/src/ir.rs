@@ -99,6 +99,8 @@ pub struct Test {
     /// The `before` parts in the order they run.
     pub before: Vec<FuncId>,
     pub func: FuncId,
+    /// Set for an example from a comment that could not be compiled: ready errors.
+    pub errors: Vec<dzyga_syntax::Error>,
     /// The `after` parts in the order they run.
     pub after: Vec<FuncId>,
 }
@@ -1652,13 +1654,14 @@ pub enum InstrKind {
         value: VarId,
         compared: Checked,
     },
-    /// Stops the program: the `assert_raises` block did not raise what was expected. The place of
-    /// the instruction is the whole call.
-    NoError {
-        /// Type names separated by commas.
+    /// Stops the program: the `assert_raises` block or a command of an example did not give what
+    /// was expected. The place of the instruction is the whole call or the comment.
+    Unexpected {
+        /// `assert_raises` or `example`, for the text.
+        what: &'static str,
         expected: Rc<str>,
-        /// The error it raised instead.
-        raised: Option<VarId>,
+        /// The error or the ready text of the value we got. `None` if there was no error.
+        got: Option<VarId>,
     },
     /// Stops the program with this ready string.
     Panic(VarId),
@@ -1911,7 +1914,7 @@ impl InstrKind {
             Self::NotNil {
                 value, receiver, ..
             } => std::iter::once(value).chain(receiver).copied().collect(),
-            Self::Puts(value) | Self::NoError { raised: value, .. } => {
+            Self::Puts(value) | Self::Unexpected { got: value, .. } => {
                 value.iter().copied().collect()
             }
             Self::Assert { value, compared } => {

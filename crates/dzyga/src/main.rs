@@ -254,14 +254,23 @@ fn compile(
         }
     };
     let trees = parsed.map_err(print)?;
-    let mut lowered = lower(project, &trees);
+    let program = finish(project, lower(project, &trees), show)?;
+    Ok((trees, program))
+}
+
+/// Shows errors and warnings.
+fn finish(project: &Project, mut lowered: Lowered, show: Show) -> Result<Program, ()> {
+    let print = |errors| {
+        if show != Show::Nothing {
+            project.show(errors);
+        }
+    };
     let warnings = as_warnings(std::mem::take(&mut lowered.warnings));
     let checked = lowered.checked();
     if show != Show::IfBroken || checked.is_err() {
         print(warnings);
     }
-    let program = checked.map_err(print)?;
-    Ok((trees, program))
+    checked.map_err(print)
 }
 
 /// Warnings the way they are shown.

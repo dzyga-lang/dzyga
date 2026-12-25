@@ -1,0 +1,6 @@
+✓ doc Http.join
+✓ doc Account.withdraw
+✓ doc Account.withdraw 2
+✓ joins
+
+Tests: 4, all passed

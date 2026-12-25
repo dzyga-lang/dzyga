@@ -112,6 +112,9 @@ impl Example<'_> {
 /// scratch. `Err` if the output could not be written.
 pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> {
     let test = &program.tests[test];
+    if !test.errors.is_empty() {
+        return test.errors.iter().cloned().try_for_each(env.failed);
+    }
     let nothing = &mut io::empty();
     let mut input = Input::new(nothing);
     let object = test.object.as_ref();

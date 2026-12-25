@@ -9,7 +9,7 @@ use dzyga_ir::{
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
 
-use crate::assert::{Failed, Sides, no_error};
+use crate::assert::{Failed, Sides, wrong_result};
 use crate::boundary;
 use crate::branches;
 use crate::by_name;
@@ -911,9 +911,14 @@ pub fn execute(
                 frames.push(Frame::steps(Steps::Assert(failed)));
                 continue;
             }
-            InstrKind::NoError { expected, raised } => {
-                let raised = raised.map(|error| &vars[error]);
-                let message = no_error(program, output.sources, instr.span, expected, raised);
+            InstrKind::Unexpected {
+                what,
+                expected,
+                got,
+            } => {
+                let got = got.map(|got| &vars[got]);
+                let message =
+                    wrong_result(program, output.sources, instr.span, (what, expected), got);
                 let span = instr.span;
                 leave(program, &mut frames, Exit::Panic(Error { span, message }))?;
                 continue;

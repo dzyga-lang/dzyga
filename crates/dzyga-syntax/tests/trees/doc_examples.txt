@@ -1,0 +1,11 @@
+error NotEnoughMoney
+  need : Int
+end
+module Http
+  def join(base : String, path : String) : String { <#{$base} "/" #{$path}> }
+end
+class Account
+  balance : Int = 0
+  def withdraw(sum : Int) : Int raises NotEnoughMoney { if ($sum > balance) { raise NotEnoughMoney.new(need: ($sum - balance)) }; balance -= $sum }
+end
+test "joins" { assert (Http.join(<"x">, <"y">) == <"x/y">) }

@@ -2,7 +2,7 @@
 //! `rescue`.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Body, TypePath};
+use dzyga_syntax::ast::{Arg, BlockArg, TypePath};
 
 use super::flow::place_of;
 use super::rescue::Caught;
@@ -77,25 +77,42 @@ impl Builder<'_> {
                 return self.emit(InstrKind::Nil, span);
             }
         };
-        self.expect_error(&caught, body, span)
+        let expected = self.error_names(&caught);
+        let failed = |b: &mut Self, got| {
+            let unexpected = InstrKind::Unexpected {
+                what: NAME,
+                expected: expected.as_str().into(),
+                got,
+            };
+            b.emit(unexpected, span);
+        };
+        let code = |b: &mut Self| b.body(body);
+        self.expect_error(&caught, code, failed, (place_of(body), span))
     }
 
-    fn expect_error(&mut self, caught: &[Caught], body: &Body, span: Span) -> VarId {
+    /// `Error` or the names of these errors.
+    pub fn error_names(&self, caught: &[Caught]) -> String {
         let names = caught.iter().map(|caught| match caught {
             Caught::Any => "Error",
             Caught::Only(class) => &self.cx.classes[*class].name,
         });
-        let expected = names.collect::<Vec<_>>().join(", ");
-        let failed = |raised| InstrKind::NoError {
-            expected: expected.as_str().into(),
-            raised,
-        };
+        names.collect::<Vec<_>>().join(", ")
+    }
 
+    /// `failed` stops the program: it gets the error that came instead or `None` if there was no
+    /// error. `place` is the code itself, `span` is the whole check.
+    pub fn expect_error(
+        &mut self,
+        caught: &[Caught],
+        code: impl FnOnce(&mut Self),
+        failed: impl Fn(&mut Self, Option<VarId>),
+        (place, span): (Span, Span),
+    ) -> VarId {
         let result = self.var(None);
         let after = self.block();
         let nothing = self.block();
         let other = self.block();
-        let (error, _, _) = self.rescued(nothing, place_of(body), span, |b| {
+        let (error, _, _) = self.rescued(nothing, place, span, |b| {
             // A `try` before the check itself does not apply to the code in the block.
             let tries = std::mem::take(&mut b.f.tries);
             b.f.loops.push(Loop {
@@ -104,7 +121,7 @@ impl Builder<'_> {
                 asserts: true,
                 breaks: Vec::new(),
             });
-            b.body(body);
+            code(b);
             b.f.loops.pop();
             b.f.tries = tries;
         });
@@ -128,7 +145,7 @@ impl Builder<'_> {
         self.end(End::Jump(after));
         for (block, raised) in [(nothing, None), (other, Some(error))] {
             self.f.current = block;
-            self.emit(failed(raised), span);
+            failed(self, raised);
             self.end(End::Jump(after));
         }
         self.f.current = after;

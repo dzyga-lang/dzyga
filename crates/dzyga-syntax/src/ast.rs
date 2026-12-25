@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{Op, Span};
+use crate::{Error, Op, Span};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
@@ -162,6 +162,8 @@ pub enum ExprKind {
     Lambda(Box<Lambda>),
     /// `assert a == b`, the condition is inside. Always a separate statement.
     Assert(Box<Expr>),
+    /// `1 + 1  # => 2`, only directly in an example from a comment.
+    Expect(Box<Expect>),
     /// `test "name" do ... end`, only allowed directly in a file.
     Test(Box<Test>),
     TestSetup(Box<TestSetup>),
@@ -256,6 +258,32 @@ pub struct Test {
     /// Types for each `stub` in the body.
     pub stubs: Vec<StubTypes>,
     pub body: Body,
+    /// An example from a comment.
+    pub example: Option<Example>,
+}
+
+/// What an example has and an ordinary test does not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Example {
+    /// Errors in it, ready to be shown. With them the body is empty and the example has failed.
+    pub errors: Vec<Error>,
+}
+
+/// A command of an example with `# => ...` at the end of its last line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expect {
+    pub command: Expr,
+    pub result: Expected,
+    /// The comment.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expected {
+    /// `# => 20`: the value looks like this in `dbg`.
+    Value(String),
+    /// `# => raises NotFound`
+    Error(TypePath),
 }
 
 /// What stands after the name of a test or a group: `tags: [:db], timeout: 60, serial: true`.

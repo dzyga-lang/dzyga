@@ -1,0 +1,36 @@
+# Run: dzyga test examples/doc_examples.dzg
+
+error NotEnoughMoney
+  need : Int
+end
+
+module Http
+  # Joins two parts of an address.
+  #
+  #   Http.join("a", "b")  # => "a/b"
+  def join(base : String, path : String) : String
+    "#{base}/#{path}"
+  end
+end
+
+class Account
+  balance : Int = 0
+
+  # Takes money from the account.
+  #
+  #   acc = Account.new(balance: 100)
+  #   try acc.withdraw(80)   # => 20
+  #   try acc.withdraw(500)  # => raises NotEnoughMoney
+  #
+  # The rest stays there:
+  #
+  #   Account.new(balance: 5).balance  # => 5
+  def withdraw(sum : Int) : Int raises NotEnoughMoney
+    raise NotEnoughMoney.new(need: sum - balance) if sum > balance
+    balance -= sum
+  end
+end
+
+test "joins" do
+  assert Http.join("x", "y") == "x/y"
+end

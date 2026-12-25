@@ -755,7 +755,7 @@ impl Known<'_> {
             | InstrKind::Concat(_) => Ty::Text,
             InstrKind::Symbol(_) => Ty::Symbol,
             InstrKind::Range { .. } => Ty::Range,
-            InstrKind::Panic(_) | InstrKind::NoBranch { .. } | InstrKind::NoError { .. } => {
+            InstrKind::Panic(_) | InstrKind::NoBranch { .. } | InstrKind::Unexpected { .. } => {
                 Ty::Never
             }
             InstrKind::Exit(code) => match ty(code) {

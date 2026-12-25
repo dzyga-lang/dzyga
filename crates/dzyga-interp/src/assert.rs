@@ -13,18 +13,20 @@ use crate::steps::shown;
 use crate::table::Table;
 use crate::value::{Object, Value};
 
-/// The text of a failed `assert_raises`. `span` is its place, `raised` is the error that came
-/// instead of the expected one.
-pub fn no_error(
+/// The text of a failed `assert_raises` or an example. `span` is its place, `got` is the error that
+/// came or the ready text of the value.
+pub fn wrong_result(
     program: &Program,
     sources: &Sources,
     span: Span,
-    expected: &str,
-    raised: Option<&Value>,
+    (what, expected): (&str, &str),
+    got: Option<&Value>,
 ) -> String {
-    let mut message = format!("assert_raises failed\n  expected: {expected}\n  got:      ");
-    let Some(Value::Error(error)) = raised else {
-        return message + "no error";
+    let mut message = format!("{what} failed\n  expected: {expected}\n  got:      ");
+    let error = match got {
+        Some(Value::Error(error)) => error,
+        Some(value) => return message + value.as_str(),
+        None => return message + "no error",
     };
     message += &error.title(program);
     let place = error.place.expect("`raise` has recorded the place");

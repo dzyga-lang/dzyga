@@ -1,6 +1,7 @@
 //! Parsing the text of Dzyga programs: the lexer and the parser.
 
 pub mod ast;
+pub mod docs;
 mod error;
 mod lexer;
 mod parser;

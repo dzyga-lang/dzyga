@@ -167,6 +167,8 @@ fn expr(e: &Expr) -> String {
             format!("->({params}) {{ {} }}", show(&lambda.body))
         }
         ExprKind::Assert(condition) => format!("assert {}", expr(condition)),
+        // `parse` does not read examples from comments.
+        ExprKind::Expect(expect) => unreachable!("{expect:?}"),
         ExprKind::Test(test) => show_test("test", test),
         ExprKind::TestSetup(setup) => show_setup(setup),
         ExprKind::Group(group) => show_group(group),
@@ -3772,7 +3774,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 38] = [
+const EXAMPLES: [&str; 39] = [
     "hello",
     "variables",
     "functions",
@@ -3801,6 +3803,7 @@ const EXAMPLES: [&str; 38] = [
     "stub",
     "test_helpers",
     "factories",
+    "doc_examples",
     "generics",
     "mixins",
     "comparable",

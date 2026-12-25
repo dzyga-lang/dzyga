@@ -8,9 +8,9 @@ use std::{process, thread};
 
 use dzyga_interp::{Sequences, TestEnv, run_before_worker, run_test};
 
-use super::lower;
+use super::examples;
 use super::messages::{self, Message};
-use crate::{Show, compile};
+use crate::Show;
 
 /// How many lines of one test we show.
 const MAX_LINES: usize = 1000;
@@ -35,7 +35,7 @@ pub fn serve() -> Result<u8, ()> {
     thread::Builder::new().spawn(watch).map_err(quiet)?;
 
     // The command has already reported errors and warnings.
-    let (_, program) = compile(&mut project, lower, Show::Nothing)?;
+    let program = examples::compile(&mut project, Show::Nothing)?;
     let project = &project;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;

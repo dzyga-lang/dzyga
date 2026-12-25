@@ -725,6 +725,7 @@ impl Context {
                         options: TestOptions::default(),
                         body: Vec::new(),
                         stubs: Vec::new(),
+                        example: None,
                     };
                     tests.extend(self.describe_test(first + place, &test, item.span, &inner));
                 }
@@ -779,6 +780,10 @@ impl Context {
             around: wraps,
             before: funcs(before),
             func,
+            errors: test
+                .example
+                .as_ref()
+                .map_or(Vec::new(), |one| one.errors.clone()),
             after: funcs(after),
             tags,
         })

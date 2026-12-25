@@ -39,7 +39,9 @@ impl<'a> Report<'a> {
     /// The line of a test, above it a new file and new groups, below it its output.
     pub fn test(&mut self, id: usize, outcome: Outcome, out: &mut dyn Write) -> io::Result<()> {
         let test = &self.program.tests[id];
-        let file = self.sources.file(test.place().start);
+        // Examples are in the file itself, and other tests can be in its text after macros.
+        let (place, _) = self.sources.place(test.place());
+        let file = self.sources.file(place.start);
         if self.with_files && self.file.replace(file.start) != Some(file.start) {
             writeln!(out, "{}", file.name)?;
         }

@@ -11,6 +11,7 @@ mod console;
 mod dbg;
 mod decorators;
 mod enums;
+mod examples;
 mod extensions;
 mod flow;
 mod generic;
@@ -175,6 +176,7 @@ fn with_library(
         cx.outside_text.clone_from(&merged.outside);
         if let Some((sources, _)) = project {
             cx.files = sources.files().iter().map(|file| file.start).collect();
+            cx.note_expanded(sources);
         }
         cx.note_shared(&shared);
         let program = lower_in(&mut cx, files, &texts, main, project, only_constants);
@@ -640,6 +642,8 @@ struct Context {
     copies: Vec<ClassId>,
     /// Starts of the program files. Empty if there is only one.
     files: Vec<usize>,
+    /// Numbers of texts that are the same file as another one.
+    same_files: HashMap<usize, usize>,
     /// The texts of the library that are already here, and the ones the program needs too.
     library: Vec<TextId>,
     wanted: RefCell<Vec<TextId>>,
@@ -895,12 +899,27 @@ impl Context {
         errors
     }
 
+    /// The text after macros is the same file, and so is an example from its comment.
+    fn note_expanded(&mut self, sources: &Sources) {
+        for (number, file) in sources.files().iter().enumerate() {
+            if let Some(expansion) = &file.expansion {
+                let origin = Span {
+                    start: expansion.origin,
+                    end: expansion.origin,
+                };
+                let origin = self.file(origin);
+                self.same_files.insert(number + 1, origin);
+            }
+        }
+    }
+
     /// The number of the file this place is in.
     fn file(&self, span: Span) -> usize {
         if is_library(span) {
             return usize::MAX;
         }
-        self.files.partition_point(|start| *start <= span.start)
+        let file = self.files.partition_point(|start| *start <= span.start);
+        self.same_files.get(&file).copied().unwrap_or(file)
     }
 
     fn same_file(&self, a: Span, b: Span) -> bool {
@@ -1515,7 +1534,7 @@ impl<'a> Builder<'a> {
                 InstrKind::Panic(_)
                     | InstrKind::Exit(_)
                     | InstrKind::NoBranch { .. }
-                    | InstrKind::NoError { .. }
+                    | InstrKind::Unexpected { .. }
             );
             block.instrs.push(Instr { target, kind, span });
             if stops {
@@ -1748,6 +1767,7 @@ impl<'a> Builder<'a> {
                 self.assign(target, ty.as_ref(), *op, value, expr.span);
             }
             ExprKind::Assert(condition) => self.assert(condition),
+            ExprKind::Expect(expect) => self.command_result(expect),
             _ => {
                 let value = self.value(expr);
                 if is_call(expr) {
@@ -2591,6 +2611,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Decorator(_)
             | ExprKind::Macro(_)
             | ExprKind::Assert(_)
+            | ExprKind::Expect(_)
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
             | ExprKind::Shared(_)

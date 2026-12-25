@@ -1,5 +1,6 @@
 //! The `dzyga test` command: gives tests to processes and prints the report.
 
+mod examples;
 mod messages;
 pub mod process;
 mod report;
@@ -19,7 +20,7 @@ use dzyga_ir::{Lowered, Program, Test, lower_file_tests, lower_project_tests};
 use dzyga_syntax::{Error, Span, Tree};
 
 use crate::project::Project;
-use crate::{Show, compile, wrong_output};
+use crate::{Show, wrong_output};
 use messages::Message;
 use report::Report;
 
@@ -129,7 +130,7 @@ pub fn test_all(root: &Path, choice: &Choice) -> Result<u8, ()> {
 
 /// `only` is the number of the file if only its tests are needed.
 fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Result<u8, ()> {
-    let (_, program) = compile(&mut project, lower, Show::All)?;
+    let program = examples::compile(&mut project, Show::All)?;
     choice.check(&program)?;
     let project = &project;
     let only = only.and_then(|file| project.code().nth(file));
