@@ -202,10 +202,16 @@ mod unix {
     }
 
     impl Link {
+        /// The path of a socket has about a hundred bytes, and the usual temporary folder can be
+        /// deeper than that.
         pub fn new() -> io::Result<Self> {
+            Self::new_in(&env::temp_dir()).or_else(|_| Self::new_in(Path::new("/tmp")))
+        }
+
+        pub fn new_in(temp: &Path) -> io::Result<Self> {
             static COUNT: AtomicU64 = AtomicU64::new(0);
             let number = COUNT.fetch_add(1, Ordering::Relaxed);
-            let folder = env::temp_dir().join(format!("dzyga-{}-{number}", process::id()));
+            let folder = temp.join(format!("dzyga-{}-{number}", process::id()));
             // A folder of another process with the same number could have stayed.
             let _ = fs::remove_dir_all(&folder);
             DirBuilder::new().mode(0o700).create(&folder)?;
@@ -289,9 +295,8 @@ mod unix {
 
     impl Drop for Link {
         fn drop(&mut self) {
-            if self.listener.is_some() {
-                let _ = fs::remove_dir_all(&self.folder);
-            }
+            // If the program has come, the folder is already gone.
+            let _ = fs::remove_dir_all(&self.folder);
         }
     }
 
