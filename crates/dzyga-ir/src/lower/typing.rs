@@ -12,6 +12,7 @@ use super::generic::find_param;
 use super::lent::can_borrow;
 use super::library::is_library;
 use super::scopes::Missing;
+use super::tables::UPDATE;
 use super::{Builder, Context, LocalKind, Named, Owner, Place, ScopeId, path};
 use crate::names::similar;
 use crate::types::{self, Known, Mixed, Source, Unsupported, told};
@@ -1069,7 +1070,13 @@ impl Builder<'_> {
             own_block: &|level| self.own_block(level),
             errors: &|var| self.f.errors.get(&var).cloned(),
         };
-        let new = match known.result(kind) {
+        // Nobody but the lowering knows that this `Hash` is a shared table.
+        let is_update = matches!(kind, InstrKind::Method { name, .. } if &**name == UPDATE);
+        let result = match self.f.gives.filter(|_| is_update) {
+            Some(ty) => Ok(ty),
+            None => known.result(kind),
+        };
+        let new = match result {
             Ok(new) => new,
             Err(problem) => {
                 let place = problem.place.and_then(|var| self.f.places.get(&var));

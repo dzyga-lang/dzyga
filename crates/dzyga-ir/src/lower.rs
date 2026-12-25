@@ -89,6 +89,7 @@ use nil::Chain;
 pub use nil::split_bang;
 use raises::{Note, Raises, Thrown};
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
+pub use tables::UPDATE;
 use tables::{no_assignment, not_a_value};
 use typing::{ConstCode, Late, LetCode};
 use unpack::{is_group, slot_text, slot_texts};
@@ -1072,6 +1073,9 @@ impl Context {
             self.type_error(error.span, error.message);
         }
         for error in purity::check(program, first, &self.conditions, &self.getters) {
+            self.type_error(error.span, error.message);
+        }
+        for error in purity::check_updates(program, first) {
             self.type_error(error.span, error.message);
         }
     }

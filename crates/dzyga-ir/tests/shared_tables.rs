@@ -174,7 +174,7 @@ fn compound_assignment() {
         let words = &[
             &*format!("`{op}`"),
             "a read and a write",
-            "`old = Hits[key]`",
+            "`Hits.update(key) { |old| ... }`",
         ];
         if parse(&code).is_ok() {
             check_error(&code, "Hits[\"a\"]", words);
@@ -233,7 +233,7 @@ fn other_method() {
     ];
     for (name, code) in cases {
         let name = format!("`{name}`");
-        let words = &["`Hits`", &*name, "`size`", "`keys`", "`delete`"];
+        let words = &["`Hits`", &*name, "`size`", "`keys`", "`delete`", "`update`"];
         check_error(code, code, words);
         check_dynamic_error(code, code, words);
     }
@@ -284,4 +284,189 @@ fn delete_in_a_contract() {
     let place = "Hits.delete(\"a\")";
     let code = format!("def f(n : Int) : Int\n  requires {place} == nil\n  n\nend");
     check_error(&code, place, &["`requires` must change nothing"]);
+}
+
+// `update`
+
+/// More for the blocks of `update`: another table, an actor, an event and functions.
+const MORE: &str = "shared Names : Table(String, String)
+struct Paid
+  id : Int
+end
+error Missing
+end
+actor Counter
+  count : Int = 0
+  def add : Int
+    self.count += 1
+  end
+end
+def find(id : Int) : Int raises Missing
+  raise Missing if id == 0
+  id
+end
+def save(n : Int) : Int
+  store(n)
+end
+def store(n : Int) : Int
+  Names[\"a\"] = \"x\"
+  n
+end
+counter = Counter.spawn
+waiting = counter.async.add
+";
+
+/// One error at the last `place` in `Hits.update("a") { |old| ... }` with this in the block.
+#[track_caller]
+fn check_block_error(inside: &str, place: &str, words: &[&str]) {
+    let code = format!("{MORE}Hits.update(\"a\") {{ |old|\n  {inside}\n  1\n}}");
+    check_error(&code, place, &[&["`update`"], words].concat());
+}
+
+#[test]
+fn old_value_can_be_nil() {
+    let code = "Hits.update(\"a\") { |old| old + 1 }";
+    check_program(&format!("{TABLES}{code}"), "old", &["`Int?`", "`nil`"]);
+    check_ok(&format!(
+        "{TABLES}n : Int = Hits.update(\"a\") {{ |old| (old ?? 0) + 1 }}\nputs n + 1"
+    ));
+}
+
+#[test]
+fn wrong_types_in_update() {
+    check_error("Hits.update(5) { |old| 1 }", "5", &["`String`", "`Int`"]);
+    check_error(
+        "Hits.update(\"a\") { |old| \"x\" }",
+        "\"x\"",
+        &["`Int`", "`String`"],
+    );
+    check_error(
+        "Hits.update(\"a\") { |old| old }",
+        "old",
+        &["`Int`", "`Int?`"],
+    );
+}
+
+#[test]
+fn wrong_call_of_update() {
+    let cases = [
+        "Hits.update(\"a\")",
+        "Hits.update { |old| 1 }",
+        "Hits.update(\"a\", 1) { |old| 1 }",
+        "Hits.update(key: \"a\") { |old| 1 }",
+        "Hits.update(*keys) { |old| 1 }",
+    ];
+    for code in cases {
+        let source = format!("keys = [\"a\"]\n{code}");
+        check_error(&source, code, &["`update`"]);
+        check_dynamic_error(&source, code, &["`update`"]);
+    }
+    let code = "Hits.update(\"a\") { 1 }";
+    check_error(code, "{ 1 }", &["`update`"]);
+    let code = "Hits.update!(\"a\") { |old| 1 }";
+    check_error(code, code, &["`update`"]);
+}
+
+#[test]
+fn usual_hash_has_no_update() {
+    let code = "h = {\"a\" => 1}\nh.update(\"a\") { |old| 1 }";
+    check_error(code, "h.update(\"a\") { |old| 1 }", &["`update`", "Hash"]);
+}
+
+#[test]
+fn error_in_update_needs_a_mark() {
+    let block = "|x| try find(x ?? 0) }";
+    let find = "error Missing\nend\ndef find(id : Int) : Int raises Missing\n  \
+                raise Missing if id == 0\n  id\nend\n";
+    let message = |code: &str| {
+        let source = format!("{TABLES}{find}{code}\n");
+        let lowered = lower(&parse(&source).unwrap());
+        let errors = lowered.program.err().unwrap_or(lowered.type_errors);
+        let [error] = &errors[..] else {
+            panic!("{code}\n{errors:?}");
+        };
+        assert_eq!(&source[error.span.start..error.span.end], code);
+        error.message.clone()
+    };
+    let of_map = message(&format!("[1].map {{ {block}"));
+    let of_update = message(&format!("Hits.update(\"a\") {{ {block}"));
+    assert_eq!(of_update, of_map.replace("`map`", "`update`"));
+    for code in ["try Hits.update(\"a\") { ", "Hits.update!(\"a\") { "] {
+        check_ok(&format!(
+            "{TABLES}{find}def go : Int raises Missing\n  {code}{block}\nend"
+        ));
+    }
+    check_ok(&format!(
+        "{TABLES}{find}n = Hits.update(\"a\") {{ {block} rescue 0"
+    ));
+}
+
+#[test]
+fn table_in_the_block_of_update() {
+    for code in [
+        "puts Hits[\"b\"]",
+        "Hits[\"b\"] = 1",
+        "puts Hits.size",
+        "Hits.update(\"b\") { |n| 2 }",
+    ] {
+        check_block_error(code, "Hits", &["shared table `Hits`"]);
+    }
+    check_block_error("puts Names[\"a\"]", "Names", &["shared table `Names`"]);
+}
+
+#[test]
+fn actor_in_the_block_of_update() {
+    let actor = "actor `Counter`";
+    check_block_error("counter.add", "counter.add", &["calls", actor]);
+    check_block_error("Counter.spawn", "Counter.spawn", &["starts", actor]);
+    check_block_error("counter.async.add", "counter.async.add", &["calls", actor]);
+    let within = "counter.within(1.seconds).add";
+    check_block_error(within, within, &["calls", actor]);
+    check_block_error("waiting.await", "waiting.await", &["waits for an actor"]);
+    let publish = "Events.publish(Paid.new(id: 1))";
+    check_block_error(publish, publish, &["publishes an event"]);
+}
+
+#[test]
+fn input_in_the_block_of_update() {
+    check_block_error("gets rescue nil", "gets", &["`gets`"]);
+}
+
+#[test]
+fn function_in_the_block_of_update() {
+    let words = &["`save` calls `store`", "shared table `Names`"];
+    check_block_error("save(1)", "save(1)", words);
+    check_block_error(
+        "store(1)",
+        "store(1)",
+        &["`store` uses shared table `Names`"],
+    );
+}
+
+#[test]
+fn block_in_the_block_of_update() {
+    let code = "[1].each { |n| puts Names[\"a\"] }";
+    check_block_error(code, "Names", &["it uses shared table `Names`"]);
+}
+
+#[test]
+fn lambda_right_in_update() {
+    let code = "Hits.update(\"a\", &->(old : Int?) { Hits.size })";
+    check_error(code, "Hits", &["`update`", "shared table `Hits`"]);
+}
+
+#[test]
+fn own_actor_in_the_block_of_update() {
+    check_ok(&format!(
+        "{TABLES}actor Shop\n  count : Int = 0\n  def add(n : Int) : Int\n    self.count += n\n  \
+         end\n  def go : Int\n    Hits.update(\"a\") {{ |old| add(count) + self.add(1) }}\n  end\n\
+         end"
+    ));
+}
+
+#[test]
+fn update_in_a_contract() {
+    let place = "Hits.update(\"a\") { |old| 1 }";
+    let code = format!("def f(n : Int) : Int\n  requires {place} == 1\n  n\nend");
+    check_error(&code, place, &["`requires` must change nothing", "`Hits`"]);
 }

@@ -837,6 +837,17 @@ fn shared_table() {
     check(&format!("{start}{table}Hits.size\n"), "=> 1\n=> 1\n=> 0\n");
 }
 
+#[test]
+fn update_of_a_shared_table() {
+    let (out, errors, _) = run("shared Hits : Table(String, Int)
+Hits.update(\"a\") { |old| 1 / (old ?? 0) }
+Hits.update(\"a\") { |old| (old ?? 0) + 1 }
+Hits[\"a\"]
+");
+    assert_eq!(out, "=> 1\n=> 1\n", "{errors}");
+    assert!(errors.contains("division by zero"), "{errors}");
+}
+
 // Actors
 
 const LOUD: &str = "actor Calc\n  def on_start\n    puts \"start\"\n  end\n  \

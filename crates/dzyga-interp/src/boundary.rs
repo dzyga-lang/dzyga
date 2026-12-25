@@ -149,6 +149,29 @@ fn convert(program: &Program, want: Ty, value: &Value) -> Result<Value, Misfit> 
     }
 }
 
+fn collection_name(program: &Program, target: &Value) -> String {
+    let ty = tags::remembered(program, target).unwrap_or_default();
+    let name = name(program, ty);
+    match target.inner() {
+        Value::Hash(table) if table.kind == Kind::Table => name.replacen("Hash", "Table", 1),
+        _ => name,
+    }
+}
+
+/// Dynamic code writes by this key.
+pub fn check_key(program: &Program, target: &Value, key: &Value) -> Result<(), String> {
+    let Some((want, _)) = tags::inside(program, target) else {
+        return Ok(());
+    };
+    match misfit(program, want, key) {
+        None => Ok(()),
+        Some(reason) => {
+            let name = collection_name(program, target);
+            Err(format!("a key of `{name}`: {reason}"))
+        }
+    }
+}
+
 /// Dynamic code puts `value` into a collection: `key` is present for `[]=`.
 pub fn check_write(
     program: &Program,
@@ -159,18 +182,9 @@ pub fn check_write(
     let Some((first, second)) = tags::inside(program, target) else {
         return Ok(());
     };
-    let of = || {
-        let ty = tags::remembered(program, target).unwrap_or_default();
-        let name = name(program, ty);
-        match target.inner() {
-            Value::Hash(table) if table.kind == Kind::Table => name.replacen("Hash", "Table", 1),
-            _ => name,
-        }
-    };
+    let of = || collection_name(program, target);
     if let (Value::Hash(_), Some(key)) = (target.inner(), key) {
-        if let Some(reason) = misfit(program, first, key) {
-            return Err(format!("a key of `{}`: {reason}", of()));
-        }
+        check_key(program, target, key)?;
         return match misfit(program, second, value) {
             None => Ok(()),
             Some(reason) => Err(format!("a value of `{}`: {reason}", of())),

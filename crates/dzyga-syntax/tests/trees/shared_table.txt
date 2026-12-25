@@ -28,3 +28,17 @@ puts(Sessions.size(), Sessions.key?(<"k1">), Sessions.empty?())
 Shop::Stock[<"tea">] = 3
 Shop::Stock[<"tea">] = ((Shop::Stock[<"tea">] ?? 0) - 1)
 puts(Shop::Stock[<"tea">])
+actor Till
+  def sell(name : String) : Int { Shop::Stock.update($name) {|old| (($old ?? 0) - 1) } }
+end
+Shop::Stock[<"cups">] = 100
+tills = (1..4).map() {|i| Till.spawn() }
+sales = (1..10).flat_map() {|i| $tills.map() {|till| $till.async().sell(<"cups">) } }
+$sales.each() {|sale| $sale.await() }
+puts(Shop::Stock[<"cups">])
+error SoldOut
+end
+def take(name : String) : Int raises SoldOut { (try Shop::Stock.update($name) {|old| left = ($old ?? 0); if ($left == 0) { raise SoldOut }; ($left - 1) }) }
+puts((take(<"tea">) rescue 0))
+puts((take(<"sugar">) rescue 0))
+puts(Shop::Stock.key?(<"sugar">))
