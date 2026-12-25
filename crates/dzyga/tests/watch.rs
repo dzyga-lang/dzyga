@@ -205,6 +205,10 @@ fn changed(names: &str) -> String {
     format!("dzyga: changed {names}, restarting")
 }
 
+fn reloaded(names: &str) -> String {
+    format!("dzyga: changed {names}, reloaded")
+}
+
 // Running with `--watch`
 
 #[test]
@@ -857,4 +861,249 @@ fn file_for_a_macro_appeared() {
     watch.save("countries.txt", "ua\npl\n");
     watch.expect_run("countries.txt", "2");
     watch.end();
+}
+
+// The program takes the change while it works
+
+/// Reads lines and prints each one after `greeting` from another file.
+const GREETER: &str = "n = 0
+puts \"ready\"
+loop do
+  line = gets
+  break if !line
+  n += 1
+  puts \"#{n} #{greeting(line)}\"
+end
+";
+
+fn greeting(word: &str) -> String {
+    format!("def greeting(name : String) : String\n  \"{word} #{{name}}\"\nend\n")
+}
+
+impl Watch {
+    fn say(&mut self, line: &str) {
+        let input = self.input.as_mut().unwrap();
+        input.write_all(format!("{line}\n").as_bytes()).unwrap();
+    }
+
+    /// The program that waits for lines, and `lib/a.dzg` with its function.
+    fn greeter(name: &str, spinfile: &str, lib: &str) -> Self {
+        let files = [
+            ("Spinfile", spinfile),
+            ("main.dzg", GREETER),
+            ("lib/a.dzg", lib),
+        ];
+        let mut watch = Self::start(name, &files, &["main.dzg"]);
+        watch.out.expect(&["ready"]);
+        watch.say("a");
+        watch.out.expect(&["1 old a"]);
+        watch
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn swap_in_a_running_program() {
+    let mut watch = Watch::greeter("swap", "", &greeting("old"));
+    let program = watch.program();
+    for (n, word) in [(2, "new"), (3, "newest")] {
+        watch.save("lib/a.dzg", &greeting(word));
+        watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+        watch.say("b");
+        watch.out.expect(&[&format!("{n} {word} b")]);
+    }
+    assert_eq!(watch.program(), program);
+    drop(watch.input.take());
+    watch.errors.expect(&[DONE]);
+    // The next change starts the program that has ended.
+    watch.save("lib/a.dzg", &greeting("last"));
+    watch.errors.expect(&[&changed("lib/a.dzg"), DONE]);
+    watch.out.expect(&["ready"]);
+    watch.end();
+}
+
+#[cfg(unix)]
+#[test]
+fn swap_in_an_endless_loop() {
+    let step = |word: &str, end: &str| format!("def step\n  puts \"{word}\"\n{end}end\n");
+    let old = step("old", "");
+    let files = [
+        ("Spinfile", ""),
+        ("main.dzg", "loop { step }"),
+        ("a.dzg", old.as_str()),
+    ];
+    let watch = Watch::start("swap_loop", &files, &["main.dzg"]);
+    watch.out.expect(&["old"]);
+    watch.save("a.dzg", &step("new", "  exit 3\n"));
+    assert!(watch.out.until("new").iter().all(|line| line == "old"));
+    let code = "dzyga: exit code 3, waiting for changes. Stop: Ctrl+C";
+    watch.errors.expect(&[&reloaded("a.dzg"), code]);
+    watch.end();
+}
+
+/// The error is in the new text, and the line is from there too.
+#[cfg(unix)]
+#[test]
+fn error_after_a_swap() {
+    let mut watch = Watch::greeter("error_after_a_swap", "", &greeting("old"));
+    let new = "# One more line.\ndef greeting(name : String) : String\n  panic(name)\nend\n";
+    watch.save("lib/a.dzg", new);
+    watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+    watch.say("oops");
+    let code = "dzyga: exit code 1, waiting for changes. Stop: Ctrl+C";
+    let lines = watch.errors.until(code);
+    assert_eq!(lines[0], "lib/a.dzg:3:3: panic: oops");
+    assert_eq!(lines[1].trim(), "panic(name)");
+    watch.end();
+}
+
+#[cfg(unix)]
+#[test]
+fn warning_after_a_swap() {
+    let mut watch = Watch::greeter("warning_after_a_swap", "", &greeting("old"));
+    let body = "  n = 1\n  for n in 1..2\n  end\n  \"new #{name}\"\n";
+    let new = format!("def greeting(name : String) : String\n{body}end\n");
+    watch.save("lib/a.dzg", &new);
+    watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+    watch.say("b");
+    watch.out.expect(&["2 new b"]);
+    watch.save("lib/a.dzg", &greeting("last"));
+    let lines = watch.errors.until(&reloaded("lib/a.dzg"));
+    let warnings = lines.iter().filter(|line| line.contains("warning"));
+    assert_eq!(warnings.count(), 1, "{lines:#?}");
+    watch.end();
+}
+
+#[cfg(unix)]
+#[test]
+fn error_between_two_swaps() {
+    let mut watch = Watch::greeter("error_between", "", &greeting("old"));
+    watch.save("lib/a.dzg", &greeting("new"));
+    watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+    watch.save(
+        "lib/a.dzg",
+        "def greeting(name : String) : String\n  nmae\nend\n",
+    );
+    let error = watch.errors.until(OLD_WORKS);
+    assert!(error[0].starts_with("lib/a.dzg:2:3: "), "{error:?}");
+    // The version before the error is there, even if the program had not taken it yet.
+    watch.say("b");
+    watch.out.expect(&["2 new b"]);
+    watch.save("lib/a.dzg", &greeting("last"));
+    watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+    watch.say("c");
+    watch.out.expect(&["3 last c"]);
+    watch.end();
+}
+
+/// The same text, another signature, `Spinfile`, `.env`, a macro and `debugger`.
+#[test]
+fn changes_that_start_the_program_again() {
+    let start = |watch: &mut Watch, name: &str, word: &str| {
+        watch.errors.expect(&[&changed(name)]);
+        watch.out.expect(&["ready"]);
+        watch.say("a");
+        watch.out.expect(&[&format!("1 {word} a")]);
+    };
+    let config = "config App\n  word : String = env(\"WATCH_WORD\", default: \"x\")\nend\n";
+    let lib = config.to_string() + &greeting("old");
+    let mut watch = Watch::greeter("starts_again", "", &lib);
+    watch.touch("lib/a.dzg");
+    start(&mut watch, "lib/a.dzg", "old");
+    let new = lib.replace("name : String)", "name : String, tail : String = \"\")");
+    watch.save("lib/a.dzg", &new);
+    start(&mut watch, "lib/a.dzg", "old");
+    watch.save("Spinfile", "# Text.");
+    start(&mut watch, "Spinfile", "old");
+    watch.save(".env", "WATCH_WORD=y\n");
+    start(&mut watch, ".env", "old");
+    let one = |n: i32| format!("macro one\n  quote\n    {n}\n  end\nend\n");
+    watch.save("lib/m.dzg", &one(1));
+    start(&mut watch, "lib/m.dzg", "old");
+    watch.save("lib/m.dzg", &one(2));
+    start(&mut watch, "lib/m.dzg", "old");
+    watch.end();
+}
+
+/// A stop at `debugger` knows only the program that it was made from.
+#[test]
+fn debugger_starts_the_program_again() {
+    let mut watch = Watch::greeter("debugger_again", "", &greeting("old"));
+    let stop = "def other\n  debugger\nend\n";
+    for text in [
+        greeting("old") + stop,
+        greeting("new") + stop,
+        greeting("new"),
+    ] {
+        watch.save("lib/a.dzg", &text);
+        watch.errors.until(&changed("lib/a.dzg"));
+        watch.out.expect(&["ready"]);
+    }
+    watch.stop();
+}
+
+const BUSY: &str = "actor Shop
+  size : Int = 1
+  def spin
+    puts \"busy\"
+    loop { }
+  end
+end
+";
+
+/// The actor has a new field, but it never ends its message.
+#[cfg(unix)]
+#[test]
+fn swap_that_did_not_work() {
+    let files = [
+        ("Spinfile", ""),
+        ("main.dzg", "Shop.spawn.spin"),
+        ("lib/a.dzg", BUSY),
+    ];
+    let watch = Watch::start("did_not_work", &files, &["main.dzg"]);
+    watch.out.expect(&["busy"]);
+    let program = watch.program();
+    let new = BUSY.replace("size : Int = 1", "size : Int = 1\n  limit : Int = 5");
+    watch.save("lib/a.dzg", &new);
+    watch
+        .errors
+        .expect(&[&reloaded("lib/a.dzg"), &changed("lib/a.dzg")]);
+    watch.out.expect(&["busy"]);
+    assert_ne!(watch.program(), program);
+    watch.end();
+}
+
+/// The program has got the version, but has ended without a look at it.
+#[cfg(unix)]
+#[test]
+fn program_ended_before_the_swap() {
+    let mut watch = Watch::greeter("ended_before", "", &greeting("old"));
+    watch.save("lib/a.dzg", &greeting("new"));
+    watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+    kill("KILL", watch.program());
+    watch.errors.expect(&[&changed("lib/a.dzg")]);
+    watch.out.expect(&["ready"]);
+    watch.say("b");
+    watch.out.expect(&["1 new b"]);
+    watch.end();
+}
+
+/// Nothing stays in the temporary folder.
+#[cfg(unix)]
+#[test]
+fn no_files_are_left() {
+    let folder = save_files("no_files", &[("a.dzg", "puts 1\ngets\n")]);
+    let temp = folder.join("temp");
+    fs::create_dir(&temp).unwrap();
+    let mut command = command(&folder, &["a.dzg"]);
+    command.env("TMPDIR", &temp).stdin(Stdio::piped());
+    let mut child = Running(command.spawn().unwrap());
+    let input = child.0.stdin.take();
+    let out = Lines::new(child.0.stdout.take().unwrap());
+    let errors = Lines::new(child.0.stderr.take().unwrap());
+    out.expect(&["1"]);
+    drop(input);
+    errors.expect(&[DONE]);
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    kill_group("KILL", child.0.id());
 }

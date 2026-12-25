@@ -7,6 +7,7 @@ use crate::debugger::Debugger;
 use crate::falls::Clock;
 use crate::futures::Mail;
 use crate::json;
+use crate::renew::{Held, Renewer};
 use crate::settings::{HIDDEN, Settings};
 use crate::test::{Example, Sequences};
 use crate::value::{Object, Value};
@@ -18,7 +19,7 @@ pub struct Output<'a> {
     /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
     pub settings: &'a Settings,
-    /// The same and what was typed at a `debugger`.
+    /// The same and what was typed at a `debugger`, or the files of the new version.
     pub newer: Option<Rc<Sources>>,
     /// How a macro reads a file: the text or why there is none. A program has no `File` yet.
     pub files: Option<ReadFile<'a>>,
@@ -28,6 +29,10 @@ pub struct Output<'a> {
     pub sequences: Option<&'a mut Sequences>,
     /// Who talks when the program stops at a `debugger`.
     pub debugger: Option<&'a mut dyn Debugger>,
+    /// Who gives new versions of the program while it runs.
+    pub renewer: Option<&'a mut dyn Renewer>,
+    /// A new version that cannot be taken yet.
+    pub held: Option<Held>,
     /// When actors fall.
     pub clock: Clock<'a>,
     /// Only the console has it: the actors that fell in this input and will start again after it.

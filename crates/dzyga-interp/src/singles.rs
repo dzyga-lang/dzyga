@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{ClassId, Program, Single, Ty};
 
+use crate::renew;
 use crate::value::{Object, Value};
 
 fn about(program: &Program, class: ClassId) -> Single {
@@ -25,7 +26,7 @@ pub fn add(
     constants: &mut [Option<Value>],
 ) -> (Rc<Object>, Vec<Option<Value>>) {
     let single = about(program, class);
-    let actor = Rc::new(Object::new(program, class, Ty::Class(class)));
+    let actor = renew::note(Object::new(program, class, Ty::Class(class)));
     // The owner is the program and not the actor that was the first to call it: then the fall of
     // that one stops nothing. A supervisor will be the owner here.
     let owner = None;

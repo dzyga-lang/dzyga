@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use dzyga_ir::{ON_START, Program};
+use dzyga_ir::{FieldId, ON_START, Program};
 use dzyga_syntax::{Error, Span};
 
 use crate::actors::{Serving, State};
@@ -100,7 +100,7 @@ impl Object {
         self.stop_owned();
     }
 
-    fn stop_owned(&self) {
+    pub fn stop_owned(&self) {
         let mut left = self.as_actor().owned.take();
         while let Some(owned) = left.pop() {
             if let Some(owned) = owned.upgrade() {
@@ -132,6 +132,16 @@ impl Object {
         actor.given.replace(copies(values));
     }
 
+    /// The class has other fields now. For each new one it is the number of the old one whose value
+    /// from `spawn` fits.
+    pub fn change_fields(&self, from: &[Option<FieldId>]) {
+        self.clear_to(from.len());
+        let actor = self.as_actor();
+        let old = actor.given.take();
+        let given = from.iter().map(|from| old.get((*from)?).cloned().flatten());
+        actor.given.replace(given.collect());
+    }
+
     /// The fields become empty again. Gives new values for some of them.
     fn start_again(&self) -> Vec<Option<Value>> {
         self.clear();
@@ -143,7 +153,9 @@ fn copies(values: &[Option<Value>]) -> Vec<Option<Value>> {
     let given = values.iter().flatten().cloned().collect();
     let given = crate::actors::copy_all(given).expect("`spawn` has already copied it once");
     let mut given = given.into_iter();
-    let copies = values.iter().map(|value| value.as_ref().and(given.next()));
+    let copies = values
+        .iter()
+        .map(|value| value.as_ref().and_then(|_| given.next()));
     copies.collect()
 }
 

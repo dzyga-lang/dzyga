@@ -35,6 +35,7 @@ use crate::output::Output;
 use crate::parallel::Isolated;
 use crate::range::Range;
 use crate::ready;
+use crate::renew::{self, Moved, Noting, Renewer};
 use crate::settings::Settings;
 use crate::singles;
 use crate::sort;
@@ -253,6 +254,23 @@ impl Frame {
             env: self.env.clone(),
             reply: Some(reply),
             ..Self::steps(Steps::Finish(None))
+        }
+    }
+
+    /// The functions have new bodies, and this call goes on with the old one.
+    pub fn stay_in_old(&mut self, moved: &Moved) {
+        if self.steps.is_none()
+            && let Some(old) = moved.get(&self.func)
+        {
+            self.func = *old;
+        }
+    }
+
+    /// While the call was waiting to start, its function could have got another body.
+    fn fit(&mut self, program: &Program) {
+        if self.steps.is_none() {
+            let count = program.functions[self.func].vars.len();
+            self.vars.resize(count, Value::Nil);
         }
     }
 
@@ -607,6 +625,27 @@ pub fn run_at<'a>(
     debugger: Option<&'a mut dyn Debugger>,
     clock: Clock<'a>,
 ) -> Result<(), Stop> {
+    run_all(program, env, debugger, clock, None)
+}
+
+/// The same, and `renewer` can change the code while the program runs.
+pub fn run_renewed<'a>(
+    program: &Program,
+    env: Env<'a>,
+    clock: Clock<'a>,
+    renewer: &'a mut dyn Renewer,
+) -> Result<(), Stop> {
+    let _noting = Noting::start();
+    run_all(program, env, None, clock, Some(renewer))
+}
+
+fn run_all<'a>(
+    program: &Program,
+    env: Env<'a>,
+    debugger: Option<&'a mut dyn Debugger>,
+    clock: Clock<'a>,
+    renewer: Option<&'a mut dyn Renewer>,
+) -> Result<(), Stop> {
     let mut input = Input::new(env.input);
     let mut output = Output {
         out: env.out,
@@ -618,6 +657,8 @@ pub fn run_at<'a>(
         example: None,
         sequences: None,
         debugger,
+        renewer,
+        held: None,
         clock,
         fallen: None,
         mail: Mail::default(),
@@ -719,7 +760,8 @@ fn go_to_end(
     input: &mut Input,
     output: &mut Output,
 ) -> Result<Value, Stop> {
-    // Code typed at a `debugger` adds functions, and values with them can stay in the program.
+    // A new version of the code can come. Code typed at a `debugger` adds functions, and values with
+    // them can stay in the program.
     let mut newer: Option<Rc<Program>> = None;
     loop {
         let program = newer.as_deref().unwrap_or(program);
@@ -738,6 +780,10 @@ fn go_to_end(
                 let added = debugger::ask(program, frames, input, output)?;
                 newer = added.or(newer);
             }
+            Halt::Renews => {
+                let version = renew::renew(frames, output);
+                newer = version.or(newer);
+            }
         }
     }
 }
@@ -748,6 +794,8 @@ enum Halt {
     Done(Value),
     /// On the top there is `Steps::Debug`: the next thing to run comes from a person.
     Asks,
+    /// There is a new version of the code.
+    Renews,
 }
 
 fn go_on(
@@ -758,6 +806,8 @@ fn go_on(
     output: &mut Output,
 ) -> Result<Halt, Stop> {
     let stop = input.stop_flag();
+    let renews = output.renewer.as_ref().map(|renewer| renewer.flag());
+    let renews = || (renews.as_ref()).is_some_and(|flag| flag.load(Ordering::Relaxed));
     loop {
         let top = frames.len() - 1;
         let frame = &mut frames[top];
@@ -789,6 +839,10 @@ fn go_on(
             if let Steps::Serve(serving) = &mut **steps {
                 let answer = serving.answer(result);
                 answer_message(program, frames, answer)?;
+                // The version could have been waiting for this very actor.
+                if renews() {
+                    return Ok(Halt::Renews);
+                }
                 continue;
             }
             if let Steps::Guard(guard) = &mut **steps {
@@ -847,6 +901,11 @@ fn go_on(
                 leave(program, frames, exit)?;
                 continue;
             }
+            if !is_branch && renews() && !std::mem::take(&mut frames.has_asked) {
+                frames.has_asked = true;
+                return Ok(Halt::Renews);
+            }
+            let frame = &mut frames[top];
             match &block.end {
                 End::Jump(to) => frame.go(*to),
                 End::Branch { condition, yes, no } => {
@@ -1085,7 +1144,7 @@ fn go_on(
                 let function = &program.functions[frame.func];
                 let env = frame.env.as_deref();
                 let ty = tags::of_new(program, function, instr.target, *class, env);
-                let object = Rc::new(Object::new(program, *class, ty));
+                let object = renew::note(Object::new(program, *class, ty));
                 Ok(match program.classes[*class].kind {
                     // Until `new` has finished, the struct is changed in place, also by setters.
                     ClassKind::Struct => Value::Struct(object).at(None),
@@ -1308,6 +1367,11 @@ fn go_on(
                         let exit = panic_on_stop(program, frames);
                         leave(program, frames, exit)?;
                         continue;
+                    }
+                    // The next command already sees the new version.
+                    Ok(line) if renews() => {
+                        frames[top].write(program, instr.target, line);
+                        return Ok(Halt::Renews);
                     }
                     line => line,
                 }
@@ -1590,6 +1654,8 @@ pub struct Stack<'a> {
     /// The actors that have fallen together with the first call.
     fallen: Vec<Rc<Object>>,
     pub mail: Mail,
+    /// The end of this block has already asked for a new version.
+    has_asked: bool,
 }
 
 impl Deref for Stack<'_> {
@@ -1615,6 +1681,7 @@ impl<'a> Stack<'a> {
             records: Vec::new(),
             fallen: Vec::new(),
             mail: std::mem::take(&mut output.mail),
+            has_asked: false,
         }
     }
 
@@ -2921,6 +2988,7 @@ fn push_now(program: &Program, frames: &mut Stack, mut called: Frame) -> Result<
         let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
     }
+    called.fit(program);
     let (receiver, guard) = match called.below(program) {
         Ok(below) => below,
         Err(Closed::Busy(reason)) => {

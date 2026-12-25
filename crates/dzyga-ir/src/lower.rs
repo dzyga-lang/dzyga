@@ -625,6 +625,7 @@ fn sign(cx: &Context, def: &Def, owner: Owner, first: FuncId, function: &mut Fun
     function.forall = cx.forall.get(&first).cloned().unwrap_or_default();
     function.result = cx.result_type(owner.scope, def);
     function.passes_down = cx.def_lets_down(owner.scope, def);
+    function.leaves = cx.lambda_raises(owner.scope, &def.raises);
     if def.result.is_none() {
         function.kept = Kept::Never;
     }
@@ -1577,6 +1578,7 @@ impl Code {
             lambda: None,
             is_dynamic,
             raises: self.raises_of,
+            leaves: Vec::new(),
             forall: Rc::default(),
             given: self.given_types,
             made: self.made,

@@ -810,3 +810,23 @@ fn deep_recursion_in_an_actor() {
                   end\nend\na = A.spawn\nputs (a.go(0) rescue 0)\nputs a.one";
     check(source, "0\n1\n");
 }
+
+/// `owner` has a value from `spawn`, and the field before it does not.
+#[test]
+fn values_from_spawn_after_a_default() {
+    let source = "actor Account
+  limit : Int = 5
+  owner : String = \"nobody\"
+  def div(n : Int) : Int
+    limit / n
+  end
+  def about : String
+    \"#{owner} #{limit}\"
+  end
+end
+a = Account.spawn(owner: \"Anya\")
+puts a.div(0) rescue -1
+puts a.about
+";
+    check(source, "-1\nAnya 5\n");
+}

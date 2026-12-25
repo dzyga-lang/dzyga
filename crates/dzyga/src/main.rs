@@ -21,11 +21,14 @@ use std::rc::Rc;
 use std::thread;
 
 use debugger::Talker;
-use dzyga_interp::{Env, Stop, run_with};
+use dzyga_interp::{Env, Stop, run_renewed, run_with};
+use dzyga_ir::reload::Version;
 use dzyga_ir::{Lowered, Program, lower_files};
 use dzyga_syntax::{Error, Tree};
 use editor::Keyboard;
 use project::Project;
+use watch::Desk;
+use watch::version::Renewal;
 
 const HELP: &str = "\
 Dzyga, a programming language
@@ -45,7 +48,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga [OPTION]
 
   run FILE.dzg     run a program, it gets the arguments after the file in ARGS
-      --watch      run the program again after every change, goes before the file name
+      --watch      swap the changed code while the program runs, goes before the file name
   build FILE.dzg   compile the program into an executable file, `clang` 15 or newer is needed.
                    For now only numbers, structs, functions, conditions and loops
       -o PATH      where to put it, by default the name of the program in the current folder
@@ -187,12 +190,13 @@ fn main() -> ExitCode {
             };
             return wrong_usage(&problem);
         }
-        [watch::PROCESS, command, _, ..] => {
+        [watch::PROCESS, command, _, _, ..] => {
             let Ok(command) = command.parse() else {
                 return wrong_usage(&format!("cannot read number `{command}`"));
             };
-            let run = |path: &Path, args| watch::process(command, path, args);
-            return with_args(run, Path::new(&args[2]), &args[3..]);
+            let link = Path::new(&args[2]);
+            let run = |path: &Path, args| watch::process(command, link, path, args);
+            return with_args(run, Path::new(&args[3]), &args[4..]);
         }
         [test::PROCESS] => return in_thread(test::process::serve),
         _ => return wrong_usage(&format!("unknown command `{}`", words.join(" "))),
@@ -357,24 +361,25 @@ fn as_warnings(warnings: Vec<Error>) -> Vec<Error> {
     warnings.collect()
 }
 
-/// Checks the program whose main file has this number. Reports a problem itself.
-fn check_program(project: &mut Project, main: usize, show: Show) -> Result<Program, ()> {
-    let lower = |project: &Project, trees: &[Tree]| lower_files(trees, main, &project.sources);
-    Ok(compile(project, lower, show)?.1)
-}
-
 fn wrong_output(error: io::Error) {
     eprintln!("{}", dzyga_runtime::wrong_output(&error));
 }
 
 /// Runs the program and returns its exit code. Reports a problem itself.
 fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
-    run_to(&mut BufWriter::new(io::stdout().lock()), path, args, true)
+    let out = &mut BufWriter::new(io::stdout().lock());
+    run_to(out, path, args, true, None)
 }
 
 /// The same, but the output of the program goes to `out`. `has_editor`: a person can type at a
-/// `debugger` in the editor.
-fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>, has_editor: bool) -> Result<u8, ()> {
+/// `debugger` in the editor. New versions of the program come to `desk`.
+fn run_to(
+    out: &mut dyn Write,
+    path: &Path,
+    args: Vec<String>,
+    has_editor: bool,
+    desk: Option<Desk>,
+) -> Result<u8, ()> {
     let (mut project, main) = Project::read(path)?;
     let opened = project.open(&mut io::stderr());
     let (mut trees, macros) = opened.map_err(|errors| project.show(errors))?;
@@ -404,7 +409,19 @@ fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>, has_editor: bool)
         out,
         errors: &mut io::stderr(),
     };
-    let result = run_with(&program, env, talker.as_mut().map(|talker| talker as _));
+    // A stop at a `debugger` knows only the program that it was made from.
+    let desk = desk.filter(|_| talker.is_none());
+    let result = match desk {
+        Some(desk) => {
+            let program = Rc::new(program);
+            let version = Version::new(program.clone(), Rc::new(project.sources.clone()));
+            let mut renewal = Renewal::new(desk, version);
+            let result = run_renewed(&program, env, None, &mut renewal);
+            project.sources = renewal.sources().clone();
+            result
+        }
+        None => run_with(&program, env, talker.as_mut().map(|talker| talker as _)),
+    };
     if let Some(talker) = talker {
         project.sources = Rc::unwrap_or_clone(talker.sources);
     }
