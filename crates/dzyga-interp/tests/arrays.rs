@@ -651,8 +651,8 @@ fn borrowed_array_is_the_same_array() {
         "def show(items : borrow Array(Float))\n  puts items\nend\nshow([1, 2])",
         "[1.0, 2.0]\n",
     );
-    // Only `dzyga build` checks that nothing is changed through `borrow`.
-    check(
+    // Nothing checks a dynamic file.
+    check_dynamic(
         "def add(items : borrow Array(Int))\n  items << 5\nend\n\
          items = [1]\nadd(items)\nputs items",
         "[1, 5]\n",

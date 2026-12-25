@@ -2850,18 +2850,42 @@ fn reading_through_borrow() {
     array_ok(&in_function("items : borrow mut Array(Int)", further));
 }
 
+/// Every command shows the same error before the start.
 #[test]
-fn writing_through_borrow_is_only_a_build_error() {
-    let source = "def add(items : borrow Array(Int))\n  items << 5\nend\nitems = [1]\nadd(items)\n\
-                  puts items";
-    check_errors(
-        "write_through_borrow",
-        source,
-        &[("2:3", "`items` is borrowed")],
-    );
-    let folder = save("run_through_borrow", source);
-    let (code, output, _) = dzyga(&folder, &["run", "a.dzg"]);
-    assert_eq!((code, &*output), (Some(0), "[1, 5]\n"));
+fn rules_of_borrow_are_the_same_everywhere() {
+    let start = "def add(items : borrow Array(Int))\n  items << 5\nend\n\
+                 def copy(from : borrow Array(Int), to : borrow mut Array(Int))\nend\nitems = [1]\n";
+    for (i, (code, place, words)) in [
+        ("add(items)", "2:3", "`items` is borrowed"),
+        ("copy(items, items)", "7:1", "uses `items` twice"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let folder = save(&format!("borrow_{i}"), &format!("{start}{code}"));
+        let mut seen = Vec::new();
+        for command in ["run", "test", "check", "build"] {
+            let (status, output, errors) = dzyga(&folder, &[command, "a.dzg"]);
+            assert_eq!(status, Some(1), "{command}: {output}");
+            seen.push(format!("{output}{errors}"));
+        }
+        let of_start = seen[0].matches("a.dzg:").count();
+        assert_eq!(of_start, if i == 0 { 1 } else { 2 }, "{seen:?}");
+        assert!(seen[0].contains(&format!("a.dzg:{place}: ")), "{seen:?}");
+        assert!(seen[0].contains(words), "{seen:?}");
+        assert!(seen.iter().all(|text| *text == seen[0]), "{seen:?}");
+    }
+}
+
+#[test]
+fn borrowed_strings_only_run() {
+    let code = "def f(names : borrow Array(String))\n  puts names.size\nend\nf([\"a\"])";
+    let folder = save("borrow_strings", code);
+    let (status, output, _) = dzyga(&folder, &["run", "a.dzg"]);
+    assert_eq!((status, &*output), (Some(0), "1\n"));
+    let (status, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
+    assert_eq!(status, Some(1));
+    assert!(errors.contains("a.dzg:1:22: not supported yet"), "{errors}");
 }
 
 #[test]

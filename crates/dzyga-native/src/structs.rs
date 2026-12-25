@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 
-pub use dzyga_ir::changes::{
-    Origins, calls, change, changing, class, has_self, inner, method, visit,
-};
+pub use dzyga_ir::changes::{Origins, calls, changing, class, has_self, inner, method, visit};
 use dzyga_ir::{ClassId, Program, Ty};
 
 /// How much place a struct takes.

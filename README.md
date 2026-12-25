@@ -226,7 +226,21 @@ def fill(items : borrow mut Array(Int), count : Int)
 end
 ```
 
-`dzyga build` checks that a function does not change an array it only reads, does not keep it, and does not get the same array twice if it changes it. `dzyga run` does not check this yet.
+A function cannot change an array it only reads, keep it, or get the same array twice if it changes it. `dzyga run`, `test`, `check` and `build` all check this before the start:
+
+```ruby
+def add(items : borrow Array(Int))
+  items << 5
+end
+```
+
+```
+add.dzg:2:3: `items` is borrowed only for reading, it cannot be changed here. To change it, write `items : borrow mut Array(Int)`
+  items << 5
+  ^^^^^^^^^^
+```
+
+In `run` one array can have two names, and `b = a`, then `copy(a, b)` is not an error.
 
 An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. So a second name (`b = a`), an array as a result of a function, in a field, in a constant or in another array is not supported yet. Neither are the other methods (`map`, `sum`, `first`), `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
 

@@ -1,6 +1,7 @@
 //! Intermediate code of Dzyga: functions made of blocks with jumps.
 //! The interpreter runs it, and later the same code will go to LLVM.
 
+pub mod borrow;
 mod builtins;
 pub mod changes;
 mod cover;

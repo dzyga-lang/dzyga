@@ -419,6 +419,8 @@ pub struct Function {
     pub wanted_params: Vec<(usize, Wanted)>,
     /// Parameters with `borrow` and `borrow mut`.
     pub borrows: Vec<(VarId, Borrow)>,
+    /// Whether somebody can still have the result after the call.
+    pub kept: Kept,
     /// How many parameters the block passed here must have. `None` if there is no block or its type
     /// is not written.
     pub block_params: Option<usize>,
@@ -431,6 +433,16 @@ pub struct Function {
     pub regions: Vec<Region>,
     /// Execution starts from the first block.
     pub blocks: Vec<Block>,
+}
+
+/// What happens to the result of a function: an array from `borrow` cannot be there if it is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Always,
+    /// Nobody needs the result.
+    Never,
+    /// It is the default value of a parameter with `borrow`.
+    Borrowed(Borrow),
 }
 
 #[derive(Clone, Debug, PartialEq)]

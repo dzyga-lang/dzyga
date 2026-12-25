@@ -38,7 +38,7 @@ pub fn check(
         check_function(program, function, &mut errors);
         check_structs(program, function, &mut sizes, &mut errors);
         errors.extend(changes::check(program, id, &changing));
-        arrays::check(program, id, &changing, &mut errors, &mut rest);
+        arrays::check(program, id, type_errors, &mut errors, &mut rest);
         let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
         for instr in instrs {
             for func in structs::calls(program, function, &instr.kind) {

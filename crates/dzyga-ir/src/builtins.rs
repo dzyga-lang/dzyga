@@ -6,7 +6,9 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 
 use crate::types::later;
-use crate::{BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Var, VarId, Written};
+use crate::{
+    BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Kept, Var, VarId, Written,
+};
 
 /// In the order of their numbers: `LOOP`, `EACH`, `MAP`, `SELECT`, `EACH_PAIR`.
 pub fn builtins() -> Vec<Function> {
@@ -106,6 +108,7 @@ impl Code {
                 is_default: false,
                 wanted_params: Vec::new(),
                 borrows: Vec::new(),
+                kept: Kept::Always,
                 // Array methods pass an element to the block, `loop` passes nothing.
                 block_params: Some(params),
                 outer: None,

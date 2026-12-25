@@ -28,6 +28,7 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
+use crate::borrow;
 use crate::builtins::builtins;
 use crate::changes;
 use crate::names::{SELF, SUPER, names_in_lambdas};
@@ -35,7 +36,7 @@ use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, later};
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
-    FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Literal, OuterVar,
+    FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Literal, OuterVar,
     ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types, UnaryOp, Var, VarId,
     missing_argument, rest_by_name,
 };
@@ -379,6 +380,9 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
     function.block_params = block_type.map(|ty| ty.params.len());
     function.result = cx.result_type(owner.scope, def);
+    if def.result.is_none() {
+        function.kept = Kept::Never;
+    }
     functions.push(function);
 
     // A default value is a separate function of the previous parameters.
@@ -403,6 +407,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         let mut function = function.finish(format!("{full_name}.{}", param.name), own + i);
         function.result = ty;
         function.is_default = true;
+        function.kept = param.borrow.map_or(Kept::Always, Kept::Borrowed);
         function.borrows = borrows(&params[..i], own);
         functions.push(function);
     }
@@ -650,6 +655,9 @@ impl Context {
             for error in changes::check(program, id, &changing) {
                 self.type_error(error.span, error.message);
             }
+        }
+        for error in borrow::check(program, first, &changing) {
+            self.type_error(error.span, error.message);
         }
         for error in purity::check(program, first, &self.conditions, &self.getters) {
             self.type_error(error.span, error.message);
@@ -1081,6 +1089,7 @@ impl Code {
             is_default: false,
             wanted_params: Vec::new(),
             borrows: Vec::new(),
+            kept: Kept::Always,
             block_params: None,
             outer,
             // Set by the builder if the type is written.

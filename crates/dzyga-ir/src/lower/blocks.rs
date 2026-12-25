@@ -12,8 +12,8 @@ use super::{Builder, Code, Local, LocalKind, Place, Signature, super_params};
 use crate::names::{SELF, SUPER, names};
 use crate::types::{self, Mixed, Wants, told};
 use crate::{
-    Bang, BlockSource, ClassId, End, FuncId, FunctionType, InstrKind, Program, SpreadCall, Ty, Var,
-    VarId,
+    Bang, BlockSource, ClassId, End, FuncId, FunctionType, InstrKind, Kept, Program, SpreadCall,
+    Ty, Var, VarId,
 };
 use std::rc::Rc;
 
@@ -732,13 +732,16 @@ impl Builder<'_> {
         let id = code.id;
         self.f.raising_block = code.raises.then_some(block.span);
         let name = format!("<block{}>", index + 1);
-        let function = code.finish(
+        let mut function = code.finish(
             &self.cx.types,
             name,
             self.class,
             block.params.len(),
             Some(self.f.id),
         );
+        if !matches!(place.wants, Wants::Any(_) | Wants::Type(_)) {
+            function.kept = Kept::Never;
+        }
         self.cx.blocks[index] = Some(function);
         self.f.ready = Some(Ready {
             source: BlockSource::Code(id),

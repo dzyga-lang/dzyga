@@ -1,5 +1,5 @@
-//! What arrays add to the checks: who owns each array, and what a function does with an array it
-//! only borrowed.
+//! What arrays add to the checks: who owns each array. What a function does with an array it only
+//! borrowed is checked for `run` too, in `dzyga_ir::borrow`.
 //!
 //! An array has one owner, a variable of the program or an intermediate value. The other values of
 //! this type are views: they lead to the same array and are only read, changed in place or passed
@@ -8,9 +8,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use dzyga_ir::borrow::passed;
 use dzyga_ir::{
-    BinaryOp, BlockId, Borrow, End, FuncId, Function, Instr, InstrKind, MethodParam, Program, Ty,
-    Use, VarId, Written, arrange, own_operator, type_name,
+    BinaryOp, BlockId, End, FuncId, Function, Instr, InstrKind, Program, Ty, Use, VarId, type_name,
 };
 use dzyga_syntax::{Error, Span};
 
@@ -33,13 +33,6 @@ struct Roots {
     unknown: bool,
 }
 
-/// What a call gets.
-struct Passed {
-    /// The struct before the dot.
-    object: Option<VarId>,
-    args: Vec<(VarId, Option<Borrow>)>,
-}
-
 struct Arrays<'a> {
     program: &'a Program,
     function: &'a Function,
@@ -55,7 +48,7 @@ struct Arrays<'a> {
 pub fn check(
     program: &Program,
     id: FuncId,
-    changing: &HashSet<FuncId>,
+    type_errors: &[Error],
     errors: &mut Vec<Error>,
     rest: &mut Vec<Error>,
 ) {
@@ -64,12 +57,13 @@ pub fn check(
     for (place, instr) in instrs(function) {
         arrays.check_elements(instr, errors);
         arrays.check_owner(place, instr, errors);
-        arrays.check_branch(instr, errors);
-        arrays.check_changes(instr, changing, errors);
-        arrays.check_call(instr, changing, errors);
+        // `other = ready ? items : [1]` with a borrowed `items` is wrong already.
+        let mut found = Vec::new();
+        arrays.check_branch(instr, &mut found);
+        found.retain(|error| type_errors.iter().all(|told| told.span != error.span));
+        errors.append(&mut found);
         arrays.check_known(instr, rest);
     }
-    arrays.check_results(errors);
     arrays.check_assignments(errors);
 }
 
@@ -79,10 +73,6 @@ fn instrs(function: &Function) -> impl Iterator<Item = (Place, &Instr)> {
         let instrs = block.instrs.iter().enumerate();
         instrs.map(move |(i, instr)| ((id, i), instr))
     })
-}
-
-fn saved(name: &str) -> String {
-    format!("`{name}` is borrowed, it cannot be saved: the array belongs to the caller")
 }
 
 impl<'a> Arrays<'a> {
@@ -123,11 +113,9 @@ impl<'a> Arrays<'a> {
         self.function.vars[id].name.as_deref().unwrap_or("[ ]")
     }
 
-    fn borrow(&self, id: VarId) -> Option<Borrow> {
+    fn has_borrow(&self, id: VarId) -> bool {
         let mut borrows = self.function.borrows.iter();
-        borrows
-            .find(|(param, _)| *param == id)
-            .map(|(_, kind)| *kind)
+        borrows.any(|(param, _)| *param == id)
     }
 
     /// The instructions that write this value and really give something.
@@ -244,15 +232,10 @@ impl<'a> Arrays<'a> {
         owners
     }
 
-    /// The borrowed parameter among the owners. `only_read` skips `borrow mut`.
-    fn borrowed(&self, owners: &BTreeSet<VarId>, only_read: bool) -> Option<&str> {
-        let mut owners = owners.iter();
-        let found = owners.find(|owner| match self.borrow(**owner) {
-            Some(Borrow::Read) => true,
-            Some(Borrow::Mut) => !only_read,
-            None => false,
-        });
-        found.map(|owner| self.name(*owner))
+    /// Whether one of the owners is a parameter with `borrow`: `dzyga_ir::borrow` has told about
+    /// everything that is wrong with it.
+    fn is_borrowed(&self, owners: &BTreeSet<VarId>) -> bool {
+        owners.iter().any(|owner| self.has_borrow(*owner))
     }
 
     // Checks
@@ -268,13 +251,8 @@ impl<'a> Arrays<'a> {
                 Ty::Symbol => unsupported(self.span(*item, instr), "a symbol in an array"),
                 Ty::Range => unsupported(self.span(*item, instr), "a range in an array"),
                 Ty::Nil => unsupported(self.span(*item, instr), "`nil` in an array"),
-                Ty::Array(_) => match self.borrowed(&self.roots(*item).owners, false) {
-                    Some(name) => Error {
-                        span: self.span(*item, instr),
-                        message: saved(name),
-                    },
-                    None => unsupported(instr.span, "an array inside an array"),
-                },
+                Ty::Array(_) if self.is_borrowed(&self.roots(*item).owners) => return,
+                Ty::Array(_) => unsupported(instr.span, "an array inside an array"),
                 _ => continue,
             };
             errors.push(error);
@@ -295,32 +273,12 @@ impl<'a> Arrays<'a> {
     fn check_owner(&self, place: Place, instr: &Instr, errors: &mut Vec<Error>) {
         let value = match &instr.kind {
             InstrKind::Copy(from) | InstrKind::Move(from) if self.has_name(instr.target) => *from,
-            // What takes the value away for good. A field and a constant with an array are not
-            // supported yet, there is an error about it already.
-            InstrKind::SetField { value, .. }
-            | InstrKind::SetName { value, .. }
-            | InstrKind::SetConst(_, value) => {
-                if self.is_array(*value)
-                    && let Some(name) = self.borrowed(&self.roots(*value).owners, false)
-                {
-                    errors.push(Error {
-                        span: self.span(*value, instr),
-                        message: saved(name),
-                    });
-                }
-                return;
-            }
             _ => return,
         };
         if !self.is_array(value) {
             return;
         }
-        if self.borrow(instr.target).is_some() {
-            let name = self.name(instr.target);
-            errors.push(Error {
-                span: instr.span,
-                message: format!("`{name}` is borrowed, another array cannot be assigned to it"),
-            });
+        if self.has_borrow(instr.target) {
             return;
         }
         let made = self.made_from(value);
@@ -334,10 +292,7 @@ impl<'a> Arrays<'a> {
             self.roots(value).owners
         };
         let span = self.span(value, instr);
-        if let Some(name) = self.borrowed(&owners, false) {
-            let message = saved(name);
-            errors.push(Error { span, message });
-        } else {
+        if !self.is_borrowed(&owners) {
             errors.push(self.second_owner(&owners, span));
         }
     }
@@ -370,192 +325,6 @@ impl<'a> Arrays<'a> {
         }
     }
 
-    /// The array that `return` gives or that is the last line of a function with a result.
-    fn check_results(&self, errors: &mut Vec<Error>) {
-        for block in &self.function.blocks {
-            let End::Return(value) = block.end else {
-                continue;
-            };
-            if !self.is_array(value) || self.function.is_default {
-                continue;
-            }
-            // Others are not supported at all: the signature tells about it.
-            if let Some(name) = self.borrowed(&self.roots(value).owners, false)
-                && let Some(made) = self.makers(value).last()
-            {
-                errors.push(Error {
-                    span: made.span,
-                    message: saved(name),
-                });
-            }
-        }
-    }
-
-    /// Changes through `borrow` without `mut`.
-    fn check_changes(&self, instr: &Instr, changing: &HashSet<FuncId>, errors: &mut Vec<Error>) {
-        let mut owners = BTreeSet::new();
-        match structs::inner(&instr.kind) {
-            InstrKind::Binary {
-                op: BinaryOp::Push,
-                left: array,
-                ..
-            }
-            | InstrKind::SetIndex { target: array, .. }
-                if self.is_array(*array) =>
-            {
-                owners.extend(self.roots(*array).owners);
-            }
-            _ => {}
-        }
-        let change = structs::change(self.program, self.function, &instr.kind, changing);
-        if let Some(change) = change {
-            owners.extend(self.element_of(change.object));
-        }
-        if let Some(passed) = self.passed(&instr.kind) {
-            for (arg, kind) in passed.args {
-                if kind == Some(Borrow::Mut) && self.is_array(arg) {
-                    owners.extend(self.roots(arg).owners);
-                }
-            }
-        }
-        let Some(name) = self.borrowed(&owners, true) else {
-            return;
-        };
-        let owner = owners.iter().find(|owner| self.name(**owner) == name);
-        let ty = owner.map_or(Ty::EMPTY, |owner| self.ty(*owner));
-        let program = self.program;
-        let ty = type_name(&program.classes, &program.enums, &program.types, ty);
-        errors.push(Error {
-            span: instr.span,
-            message: format!(
-                "`{name}` is borrowed only for reading, it cannot be changed here. To change it, \
-                 write `{name} : borrow mut {ty}`"
-            ),
-        });
-    }
-
-    /// What a function of the program gets in this instruction.
-    fn passed(&self, kind: &InstrKind) -> Option<Passed> {
-        let zip = |params: &[MethodParam], args: &[VarId]| {
-            let kinds = params.iter().map(|param| param.borrow);
-            args.iter().copied().zip(kinds).collect()
-        };
-        let kind = structs::inner(kind);
-        let class = |id: VarId| structs::class(self.program, self.ty(id));
-        Some(match kind {
-            InstrKind::Call { func, args, .. } if !Program::is_builtin(*func) => {
-                let called = &self.program.functions[*func];
-                let kind = |id| {
-                    let mut borrows = called.borrows.iter();
-                    borrows
-                        .find(|(param, _)| *param == id)
-                        .map(|(_, kind)| *kind)
-                };
-                Passed {
-                    object: args.first().copied().filter(|_| structs::has_self(called)),
-                    args: args
-                        .iter()
-                        .enumerate()
-                        .map(|(i, arg)| (*arg, kind(i)))
-                        .collect(),
-                }
-            }
-            InstrKind::Method {
-                receiver,
-                args,
-                written,
-                ..
-            } => {
-                let found = structs::method(self.program, self.function, kind)?;
-                let (_, class, Use::Method(method)) = found else {
-                    return None;
-                };
-                Passed {
-                    object: Some(*receiver),
-                    args: self.arranged(&class.methods[method].params, args, written),
-                }
-            }
-            InstrKind::Binary {
-                op, left, right, ..
-            } => {
-                let (_, class) = class(*left)?;
-                let method = own_operator(class, *op)?;
-                Passed {
-                    object: Some(*left),
-                    args: zip(&method.params, &[*right]),
-                }
-            }
-            InstrKind::Index { target, args, .. } => {
-                let (_, class) = class(*target)?;
-                Passed {
-                    object: Some(*target),
-                    args: zip(&class.method("[]")?.params, args),
-                }
-            }
-            InstrKind::SetIndex { target, args, .. } => {
-                let (_, class) = class(*target)?;
-                Passed {
-                    object: Some(*target),
-                    args: zip(&class.method("[]=")?.params, args),
-                }
-            }
-            _ => return None,
-        })
-    }
-
-    fn arranged(
-        &self,
-        params: &[MethodParam],
-        args: &[VarId],
-        written: &Written,
-    ) -> Vec<(VarId, Option<Borrow>)> {
-        // If the arguments are wrong, there is an error about it already.
-        let places = arrange(params, "", args.len(), written).unwrap_or_default();
-        let given = params.iter().zip(places);
-        let given = given.filter_map(|(param, arg)| Some((args[arg?], param.borrow)));
-        given.collect()
-    }
-
-    /// One call cannot get an array twice if it changes it at least once. A method of an element
-    /// uses the whole array.
-    fn check_call(&self, instr: &Instr, changing: &HashSet<FuncId>, errors: &mut Vec<Error>) {
-        let Some(passed) = self.passed(&instr.kind) else {
-            return;
-        };
-        let mut used: Vec<(BTreeSet<VarId>, bool)> = Vec::new();
-        if let Some(object) = passed.object {
-            let change = structs::change(self.program, self.function, &instr.kind, changing);
-            used.push((self.element_of(object), change.is_some()));
-        }
-        for (arg, kind) in passed.args {
-            if self.is_array(arg) {
-                used.push((self.roots(arg).owners, kind == Some(Borrow::Mut)));
-            }
-        }
-        // The first use of each array and whether any of them changes it.
-        let mut seen: HashMap<VarId, bool> = HashMap::new();
-        for (owners, changes) in used {
-            for owner in owners {
-                let Some(before) = seen.get_mut(&owner) else {
-                    seen.insert(owner, changes);
-                    continue;
-                };
-                *before |= changes;
-                if *before {
-                    let name = self.name(owner);
-                    errors.push(Error {
-                        span: instr.span,
-                        message: format!(
-                            "this call uses `{name}` twice and changes it: an array that is \
-                             being changed cannot be used in another way at the same time"
-                        ),
-                    });
-                    return;
-                }
-            }
-        }
-    }
-
     /// Uses of arrays that nobody has thought about.
     fn check_known(&self, instr: &Instr, rest: &mut Vec<Error>) {
         let kind = structs::inner(&instr.kind);
@@ -583,7 +352,7 @@ impl<'a> Arrays<'a> {
                 1
             }
             _ => {
-                let args = self.passed(kind).map(|passed| passed.args);
+                let args = passed(self.program, self.function, kind).map(|passed| passed.args);
                 let args = args.unwrap_or_default().into_iter();
                 args.filter(|(arg, kind)| kind.is_some() && self.is_array(*arg))
                     .count()
@@ -654,7 +423,7 @@ impl<'a> Arrays<'a> {
         matches!(instr.kind, InstrKind::Copy(_) | InstrKind::Move(_))
             && self.has_name(instr.target)
             && self.is_array(instr.target)
-            && self.borrow(instr.target).is_none()
+            && !self.has_borrow(instr.target)
     }
 
     /// Owners of the array if this is not a value of its own but a way to the array or to its
