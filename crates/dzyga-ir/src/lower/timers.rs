@@ -2,11 +2,11 @@
 //! only has this method, and an own declaration with this name hides it.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Def, Expr, ExprKind, Timer, TimerCode};
+use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Def, Expr, Timer, TimerCode};
 use dzyga_syntax::is_hidden;
 
 use super::library::DURATION;
-use super::scopes::{Missing, ScopeId};
+use super::scopes::ScopeId;
 use super::{Builder, Context, split_bang};
 use crate::names::EVENTS;
 use crate::{Bang, InstrKind, TimerSource, Ty, VarId};
@@ -89,11 +89,7 @@ impl Builder<'_> {
 
     /// Whether this is the built-in `Events`.
     pub fn is_events(&self, receiver: &Expr) -> bool {
-        matches!(&receiver.kind, ExprKind::Const(name) if name == EVENTS)
-            && matches!(
-                self.cx.find_path(self.scope, &[EVENTS]),
-                Err(Missing::Error(_))
-            )
+        self.cx.is_builtin(self.scope, receiver, EVENTS)
     }
 
     pub fn events(

@@ -140,9 +140,19 @@ impl Helper<'_> {
     }
 }
 
-/// `Shop::Cart`
+/// `Shop::Cart`. In `::Http` the first name is empty.
 fn path(tokens: &[Token]) -> Option<Vec<&str>> {
     let mut path = Vec::new();
+    let is_root = |token: &Token| token.kind == TokenKind::Op(Op::ColonColon);
+    let tokens = match tokens {
+        // Right after `::` with nothing before it.
+        [] => return Some(vec![""]),
+        [first, rest @ ..] if is_root(first) => {
+            path.push("");
+            rest
+        }
+        _ => tokens,
+    };
     for (at, token) in tokens.iter().enumerate() {
         match &token.kind {
             TokenKind::Const(name) if at % 2 == 0 => path.push(name.as_str()),

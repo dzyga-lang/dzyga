@@ -9,7 +9,7 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Span, not_literal};
 
 use super::classes::show_type;
-use super::scopes::{Missing, Named, Scope, ScopeId};
+use super::scopes::{Named, Scope, ScopeId};
 use super::{Builder, Context, Item, split_bang};
 use crate::{ClassId, ConstId, Constant, FuncId, InstrKind, OnSetting, Setting, SettingValue, Ty};
 
@@ -418,11 +418,7 @@ impl Builder<'_> {
     }
 
     fn is_builtin_name(&self, expr: &Expr, name: &str) -> bool {
-        matches!(&expr.kind, ExprKind::Const(found) if found == name)
-            && matches!(
-                self.cx.find_path(self.scope, &[name]),
-                Err(Missing::Error(_))
-            )
+        self.cx.is_builtin(self.scope, expr, name)
     }
 
     /// Whether this is the built-in `ENV`.
