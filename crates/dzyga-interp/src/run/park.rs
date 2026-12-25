@@ -137,6 +137,8 @@ impl Frame {
                 | Steps::Stopping(_),
             ) => false,
             Some(Steps::Guard(guard)) => !guard.holds_exit(),
+            // Whoever waits would see the table before the write, and then lose its own one.
+            Some(Steps::Keys(keys)) => !keys.is_updating(),
             _ => true,
         };
         is_free
