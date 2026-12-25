@@ -1,12 +1,15 @@
 //! The `dzyga console` command: reads code line by line, runs it and prints the answer.
 
+use std::collections::HashMap;
 use std::io::{self, BufWriter, IsTerminal, Read, Write};
 
 use dzyga_interp::{Input, Session, Stop, Streams};
 use dzyga_ir::Added;
 use dzyga_macro::{Env, Expander, Files};
-use dzyga_syntax::{Error, Sources, Tree, check_last};
+use dzyga_syntax::docs::Comment;
+use dzyga_syntax::{Error, Sources, Span, Tree, check_last};
 
+use crate::docs::{Docs, Inputs};
 use crate::project::{self, Project};
 use crate::{as_warnings, wrong_output};
 
@@ -75,6 +78,9 @@ fn talk(
         }
     };
     let console = Console {
+        first_input: project.sources.next_start(),
+        comment: String::new(),
+        comments: HashMap::new(),
         sources: project.sources,
         files: project.files,
         trees,
@@ -108,6 +114,12 @@ struct Console<'a> {
     macros: Expander,
     ir: dzyga_ir::Console,
     session: Session,
+    /// Where the first input starts.
+    first_input: usize,
+    /// Lines of a comment right before the input that is being read.
+    comment: String,
+    /// Comments before inputs, by the start of the input.
+    comments: HashMap<usize, Comment>,
     /// Number of the input that is being read now.
     number: usize,
     input: Input<'a>,
@@ -167,6 +179,16 @@ impl Console<'_> {
     /// this code.
     fn read(&mut self, pending: &mut Pending) -> Result<Option<u8>, ()> {
         let (start, vars) = (self.sources.next_start(), self.ir.vars());
+        if let Some((at, name)) = doc_command(&pending.text)
+            && !vars.iter().any(|var| var == "doc")
+            && !self.docs().has_own_doc()
+        {
+            let name = name.to_string();
+            self.comment.clear();
+            self.name_input(std::mem::take(&mut pending.text));
+            self.show_doc(&name, start + at)?;
+            return Ok(None);
+        }
         let tree = match self.macros.parse_input(&pending.text, start, &vars) {
             Err(broken) if broken.unfinished => {
                 pending.errors = broken.errors;
@@ -174,15 +196,28 @@ impl Console<'_> {
             }
             Err(broken) => {
                 let text = std::mem::take(&mut pending.text);
+                self.comment.clear();
                 self.refuse(text, broken.errors)?;
                 return Ok(None);
             }
             Ok(tree) => tree,
         };
         let text = std::mem::take(&mut pending.text);
-        // Empty lines and comments.
         if tree.body.is_empty() {
+            if text.trim().is_empty() {
+                self.comment.clear();
+            } else {
+                self.comment += &text;
+            }
             return Ok(None);
+        }
+        let mut comment = std::mem::take(&mut self.comment);
+        if !comment.is_empty() {
+            let end = comment.len();
+            comment += &text;
+            let comment = Comment::above(&Sources::one("", comment), end);
+            self.comments
+                .extend(comment.map(|comment| (start, comment)));
         }
         self.name_input(text);
         let old = self.macros.clone();
@@ -216,6 +251,26 @@ impl Console<'_> {
                 self.macros = old;
                 self.show(errors)?;
                 Ok(None)
+            }
+        }
+    }
+
+    fn docs(&self) -> Docs<'_> {
+        let inputs = Inputs {
+            start: self.first_input,
+            comments: &self.comments,
+        };
+        Docs::new(&self.sources, &self.trees, &self.macros, Some(inputs))
+    }
+
+    /// Shows the description of a name. `start` is where the name is.
+    fn show_doc(&mut self, name: &str, start: usize) -> Result<(), ()> {
+        match self.docs().describe(name) {
+            Ok(text) => write!(self.out, "{text}").map_err(wrong_output),
+            Err(message) => {
+                let end = start + name.len();
+                let span = Span { start, end };
+                self.show(vec![Error { span, message }])
             }
         }
     }
@@ -278,6 +333,16 @@ impl Console<'_> {
         explain(self.errors, &self.sources, errors);
         Ok(())
     }
+}
+
+/// The name in `doc Account.deposit` and where it is. Nothing else can be in the input.
+fn doc_command(text: &str) -> Option<(usize, &str)> {
+    let rest = text.trim_start().strip_prefix("doc")?;
+    let name = rest.trim();
+    let is_name = rest.starts_with([' ', '\t'])
+        && name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && !name.contains(|c: char| c.is_whitespace() || "()'\"#,".contains(c));
+    is_name.then(|| (text.len() - rest.trim_start().len(), name))
 }
 
 fn flush(out: &mut dyn Write) -> Result<(), ()> {

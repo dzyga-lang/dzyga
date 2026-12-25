@@ -81,3 +81,44 @@ pub fn open_files(
     check_together(&trees)?;
     Ok((trees, expander))
 }
+
+/// The same for a command that only reads: a file with an error does not hide the others. If macros
+/// cannot be expanded in a file, its tree has only what is written there. Errors are shown apart.
+pub fn open_good(
+    sources: &mut Sources,
+    first: usize,
+    env: &mut Env,
+) -> (Vec<Tree>, Expander, Vec<Error>) {
+    let last = sources.files().len();
+    let texts = sources.files()[first..].iter();
+    let names: HashSet<String> = texts.flat_map(|file| macro_names(&file.text)).collect();
+    let mut errors = Vec::new();
+    let mut files = Vec::new();
+    let mut trees = Vec::new();
+    for number in first..last {
+        let file = &sources.files()[number];
+        let mut part = Part::new(&file.text, file.start);
+        part.macros = Macros::Any(&names);
+        match part.read() {
+            Ok(read) => {
+                files.push(number);
+                trees.push(read.tree);
+            }
+            Err(broken) => errors.extend(broken.errors),
+        }
+    }
+    let mut expander = Expander::default();
+    if let Err(found) = expander.declare(&trees, &[]) {
+        errors.extend(found);
+        return (trees, expander, errors);
+    }
+    if !names.is_empty() {
+        for (tree, file) in trees.iter_mut().zip(files) {
+            match expander.expand(sources, file, &[], env) {
+                Ok(expanded) => *tree = expanded,
+                Err(found) => errors.extend(found),
+            }
+        }
+    }
+    (trees, expander, errors)
+}

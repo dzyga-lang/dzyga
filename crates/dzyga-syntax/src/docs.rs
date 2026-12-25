@@ -1,7 +1,9 @@
 //! Comments right above declarations: which one belongs to what and which lines in it are code.
 
-use crate::ast::{Body, Class, Def, Enum, Expr, ExprKind, Macro, Method, Module};
-use crate::{Error, Sources, Span, TokenKind, lex_at};
+use crate::ast::{
+    Body, Class, Decorator, Def, Enum, Expr, ExprKind, Field, Macro, Mark, Method, Module, Variant,
+};
+use crate::{Error, Sources, Span, TokenKind, Tree, lex_at};
 
 /// Something that can have a description.
 pub struct Declared<'a> {
@@ -10,6 +12,12 @@ pub struct Declared<'a> {
     pub kind: DeclaredKind<'a>,
     /// Where the declaration starts, together with `@name` above it.
     pub start: usize,
+    /// Where the declaration itself starts: `def`, `class` or a name.
+    pub at: usize,
+    /// The type or the module around, empty directly in a file.
+    pub outer: String,
+    /// Whether `internal` stands before it or before something around it.
+    pub is_internal: bool,
     /// The number of the expression in the file that has it.
     pub top: usize,
 }
@@ -21,7 +29,9 @@ pub enum DeclaredKind<'a> {
     Class(&'a Class),
     Enum(&'a Enum),
     Module(&'a Module),
-    Decorator,
+    Decorator(&'a Decorator),
+    Field(&'a Field),
+    Variant(&'a Variant),
     Macro(&'a Macro),
     /// The assignment.
     Const(&'a Expr),
@@ -29,78 +39,137 @@ pub enum DeclaredKind<'a> {
 
 impl DeclaredKind<'_> {
     pub fn is_private(&self) -> bool {
-        matches!(self, Self::Method(method) if method.private.is_some())
+        match self {
+            Self::Method(method) => method.private.is_some(),
+            Self::Field(field) => matches!(field.mark, Some((Mark::Private, _))),
+            _ => false,
+        }
     }
 }
 
 /// Everything the file declares, in the order of the text. What is declared in groups of tests is
 /// not here.
-pub fn declarations(body: &[Expr]) -> Vec<Declared<'_>> {
-    let mut found = Vec::new();
-    for (top, expr) in body.iter().enumerate() {
-        add(expr, "", top, &mut found);
+pub fn declarations(tree: &Tree) -> Vec<Declared<'_>> {
+    let mut finder = Finder {
+        internals: &tree.internals,
+        top: 0,
+        found: Vec::new(),
+    };
+    for (top, expr) in tree.body.iter().enumerate() {
+        finder.top = top;
+        finder.expr(expr, "", false);
     }
-    found
+    finder.found
 }
 
-/// `outer` is the path of the type or the module around.
-fn add<'a>(expr: &'a Expr, outer: &str, top: usize, found: &mut Vec<Declared<'a>>) {
-    let inside = |name: &str, dot: &str| match outer {
-        "" => name.to_string(),
-        outer => format!("{outer}{dot}{name}"),
-    };
-    let mut start = expr.span.start;
-    let (name, kind) = match &expr.kind {
-        ExprKind::Def(def) => {
-            start = start_of(def, start);
-            (inside(&def.name, "."), DeclaredKind::Function(def))
-        }
-        ExprKind::Class(class) => (inside(&class.name, "::"), DeclaredKind::Class(class)),
-        ExprKind::Enum(one) => (inside(&one.name, "::"), DeclaredKind::Enum(one)),
-        ExprKind::Module(module) => (inside(&module.name, "::"), DeclaredKind::Module(module)),
-        // It adds to a type that is declared somewhere else.
-        ExprKind::Extend(extend) => {
-            let path = extend.ty.path.join("::");
-            return add_members(&extend.class, &path, top, found);
-        }
-        ExprKind::Decorator(one) => (inside(&one.name, "."), DeclaredKind::Decorator),
-        ExprKind::Macro(one) => (inside(&one.name, "."), DeclaredKind::Macro(one)),
-        ExprKind::Assign { target, .. } => match &target.kind {
-            ExprKind::Const(name) => (inside(name, "::"), DeclaredKind::Const(expr)),
+struct Finder<'a> {
+    internals: &'a [usize],
+    top: usize,
+    found: Vec<Declared<'a>>,
+}
+
+impl<'a> Finder<'a> {
+    /// `outer` is the path of the type or the module around, `hidden` is whether it is `internal`.
+    fn expr(&mut self, expr: &'a Expr, outer: &str, hidden: bool) {
+        let at = expr.span.start;
+        let (name, kind) = match &expr.kind {
+            ExprKind::Def(def) => {
+                let start = start_of(def, at);
+                return self.add(
+                    (outer, ".", &def.name),
+                    DeclaredKind::Function(def),
+                    (start, at),
+                    hidden,
+                );
+            }
+            ExprKind::Class(class) => (&class.name, DeclaredKind::Class(class)),
+            ExprKind::Enum(one) => (&one.name, DeclaredKind::Enum(one)),
+            ExprKind::Module(module) => (&module.name, DeclaredKind::Module(module)),
+            // It adds to a type that is declared somewhere else.
+            ExprKind::Extend(extend) => {
+                let path = extend.ty.path.join("::");
+                return self.members(&extend.class, &path, hidden);
+            }
+            ExprKind::Decorator(one) => {
+                let kind = DeclaredKind::Decorator(one);
+                return self.add((outer, ".", &one.name), kind, (at, at), hidden);
+            }
+            ExprKind::Macro(one) => {
+                return self.add(
+                    (outer, ".", &one.name),
+                    DeclaredKind::Macro(one),
+                    (at, at),
+                    hidden,
+                );
+            }
+            ExprKind::Assign { target, .. } => match &target.kind {
+                ExprKind::Const(name) => (name, DeclaredKind::Const(expr)),
+                _ => return,
+            },
             _ => return,
-        },
-        _ => return,
-    };
-    let path = name.clone();
-    found.push(Declared {
-        name,
-        kind,
-        start,
-        top,
-    });
-    match kind {
-        DeclaredKind::Module(module) => add_all(&module.body, &path, top, found),
-        DeclaredKind::Class(class) => add_members(class, &path, top, found),
-        _ => {}
+        };
+        self.add((outer, "::", name), kind, (at, at), hidden);
+        let last = self.found.last().expect("it was just added");
+        let (path, hidden) = (last.name.clone(), last.is_internal);
+        match kind {
+            DeclaredKind::Module(module) => self.body(&module.body, &path, hidden),
+            DeclaredKind::Class(class) => self.members(class, &path, hidden),
+            DeclaredKind::Enum(one) => {
+                for variant in &one.variants {
+                    let at = variant.span.start;
+                    let kind = DeclaredKind::Variant(variant);
+                    self.add((&path, ".", &variant.name), kind, (at, at), hidden);
+                }
+            }
+            _ => {}
+        }
     }
-}
 
-fn add_all<'a>(body: &'a Body, outer: &str, top: usize, found: &mut Vec<Declared<'a>>) {
-    for expr in body {
-        add(expr, outer, top, found);
+    fn body(&mut self, body: &'a Body, outer: &str, hidden: bool) {
+        for expr in body {
+            self.expr(expr, outer, hidden);
+        }
     }
-}
 
-fn add_members<'a>(class: &'a Class, path: &str, top: usize, found: &mut Vec<Declared<'a>>) {
-    let first = found.len();
-    found.extend(class.methods.iter().map(|method| Declared {
-        name: format!("{path}.{}", method.def.name),
-        kind: DeclaredKind::Method(method),
-        start: start_of(&method.def, method.span.start),
-        top,
-    }));
-    add_all(&class.items, path, top, found);
-    found[first..].sort_by_key(|declared| declared.start);
+    fn members(&mut self, class: &'a Class, path: &str, hidden: bool) {
+        let first = self.found.len();
+        for field in &class.fields {
+            let at = field.span.start;
+            let kind = DeclaredKind::Field(field);
+            self.add((path, ".", &field.name), kind, (at, at), hidden);
+        }
+        for method in &class.methods {
+            let at = method.span.start;
+            let start = start_of(&method.def, at);
+            let kind = DeclaredKind::Method(method);
+            self.add((path, ".", &method.def.name), kind, (start, at), hidden);
+        }
+        self.body(&class.items, path, hidden);
+        self.found[first..].sort_by_key(|declared| declared.start);
+    }
+
+    /// `at` is the declaration itself, `start` is it with everything above.
+    fn add(
+        &mut self,
+        (outer, dot, name): (&str, &str, &str),
+        kind: DeclaredKind<'a>,
+        (start, at): (usize, usize),
+        hidden: bool,
+    ) {
+        let name = match outer {
+            "" => name.to_string(),
+            outer => format!("{outer}{dot}{name}"),
+        };
+        self.found.push(Declared {
+            name,
+            kind,
+            start,
+            at,
+            outer: outer.to_string(),
+            is_internal: hidden || self.internals.contains(&at),
+            top: self.top,
+        });
+    }
 }
 
 /// `start` is where the `def` itself starts.

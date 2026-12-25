@@ -1679,10 +1679,7 @@ fn names_what_it_cannot_do_yet() {
             "types in parentheses after the name of a mixin",
         ),
         ("module A\n  actor Account\n  end\nend", "`actor`"),
-        (
-            "module A\n  internal class Parser\n  end\nend",
-            "`internal`",
-        ),
+        ("module A\n  patch Http::Url\n  end\nend", "`patch`"),
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
         (
@@ -1705,7 +1702,6 @@ fn names_what_it_cannot_do_yet() {
         ("puts mut a", "`mut`"),
         ("class A\n  invariant 1 > 0\nend", "`invariant`"),
         ("struct A\n  invariant (a > 0)\nend", "`invariant`"),
-        ("internal class A\nend", "`internal`"),
     ];
     for (source, what) in cases {
         let message = error(source);
@@ -5692,4 +5688,65 @@ fn wrong_factories() {
     ] {
         check_error(source, place, &[words]);
     }
+}
+
+/// Names of declarations with `internal`.
+#[track_caller]
+fn check_internal(source: &str, expected: &[&str]) {
+    let tree =
+        dzyga_syntax::parse_one(source, 0).unwrap_or_else(|errors| panic!("{source}\n{errors:?}"));
+    let declared = dzyga_syntax::docs::declarations(&tree);
+    let names = declared.iter().filter(|one| one.is_internal);
+    let names: Vec<&str> = names.map(|one| &*one.name).collect();
+    assert_eq!(names, expected, "{source}");
+}
+
+#[test]
+fn internal() {
+    // Everything inside is closed too.
+    check_internal(
+        "module Http\n  internal class Parser\n    x : Int\n    def f\n    end\n  end\n  \
+         internal def go\n  end\n  def open\n  end\nend",
+        &[
+            "Http::Parser",
+            "Http::Parser.x",
+            "Http::Parser.f",
+            "Http.go",
+        ],
+    );
+    let file = "internal struct A\nend\ninternal enum B\n  ok\nend\ninternal mixin C\nend\n\
+                internal module D\n  X = 5\nend\ninternal def e\nend\ndef f\nend";
+    check_internal(file, &["A", "B", "B.ok", "C", "D", "D::X", "e"]);
+    let body = "class A\n  @memoized\n  internal def a : Int\n    5\n  end\n  internal def self.b\n  \
+                end\n  internal class C\n  end\n  def d\n  end\nend";
+    check_internal(body, &["A.a", "A.b", "A::C"]);
+    check_internal("extend Int\n  internal def a\n  end\nend", &["Int.a"]);
+
+    let only = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum` and \
+                `def`, directly in a file, a module or a type and never with `private`";
+    for (source, place) in [
+        ("class A\n  internal private def a\n  end\nend", "2:3"),
+        ("class A\n  private internal def a\n  end\nend", "2:11"),
+        ("class A\n  private\n  internal def a\n  end\nend", "3:3"),
+        ("class A\n  private\n  internal class B\n  end\nend", "3:3"),
+        ("internal error Lost\nend", "1:1"),
+        ("internal x = 5", "1:1"),
+        ("module A\n  internal X = 5\nend", "2:3"),
+        ("class A\n  internal x : Int\nend", "2:3"),
+        ("mixin A\n  internal abstract def a\nend", "2:3"),
+        ("internal extend Int\nend", "1:1"),
+        ("def f\n  internal class A\n  end\nend", "2:3"),
+    ] {
+        check_error(source, place, &[only]);
+    }
+
+    // An ordinary name.
+    check(
+        "internal = 5\nputs internal",
+        "internal = 5; puts($internal)",
+    );
+    check(
+        "class A\n  internal : Int\nend",
+        "class A\n  internal : Int\nend",
+    );
 }

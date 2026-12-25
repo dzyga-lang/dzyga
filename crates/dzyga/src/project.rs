@@ -142,6 +142,15 @@ impl Project {
         dzyga_macro::open_files(&mut self.sources, self.code, env)
     }
 
+    /// The same for a command that only reads: files with errors do not hide the others.
+    pub fn open_good(&mut self) -> (Vec<Tree>, Expander, Vec<Error>) {
+        let env = &mut dzyga_macro::Env {
+            log: &mut io::stderr(),
+            files: &self.files,
+        };
+        dzyga_macro::open_good(&mut self.sources, self.code, env)
+    }
+
     /// Shows errors found before the start of the program.
     pub fn show(&self, errors: Vec<Error>) {
         let errors = errors.into_iter();

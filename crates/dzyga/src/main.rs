@@ -1,6 +1,7 @@
 mod build;
 mod check;
 mod console;
+mod docs;
 mod expand;
 mod project;
 mod test;
@@ -24,6 +25,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga build [-o PATH] FILE.dzg
        dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]
        dzyga check [FILE.dzg]
+       dzyga check --docs [FILE.dzg]
+       dzyga doc NAME
        dzyga expand FILE.dzg
        dzyga console
        dzyga [OPTION]
@@ -37,6 +40,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
       --tag NAME   only tests with this tag, for several options one of the tags is enough
       --skip NAME  no tests with this tag. Options go before the file name
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
+      --docs       list declarations without a description and broken links in descriptions
+  doc NAME         show the description of a name from the project: Account, Account.deposit
   expand FILE.dzg  show the code of a file after macros. It is for reading: variables of a macro have
                    the names from its text, though they never mix with yours
   console          type code line by line and see the answer at once. Project names are visible,
@@ -89,6 +94,30 @@ fn main() -> ExitCode {
                 None => test::test_all(root, &choice),
             };
             return in_project("test", &rest[count..], &args[1 + count..], run);
+        }
+        ["check", "--docs", ref rest @ ..] => {
+            let run = |file: Option<&Path>, root: &Path| match file {
+                Some(file) => docs::check::check(file),
+                None => docs::check::check_all(root),
+            };
+            return in_project("check --docs", rest, &args[2..], run);
+        }
+        ["doc", ref rest @ ..] => {
+            if let Some(option) = rest.iter().find(|word| word.starts_with('-')) {
+                return wrong_usage(&format!("unknown option `{option}`"));
+            }
+            let name = match rest {
+                [] => return wrong_usage("no name given, for example `dzyga doc Account.deposit`"),
+                [name] => *name,
+                [_, extra, ..] => {
+                    let problem = format!("`dzyga doc` takes one name, `{extra}` is extra");
+                    return wrong_usage(&problem);
+                }
+            };
+            return match project::current_root() {
+                Some(root) => in_thread(|| docs::doc(&root, name)),
+                None => wrong_usage("there is no `Spinfile` here or above"),
+            };
         }
         ["check", ref rest @ ..] => {
             let run = |file: Option<&Path>, root: &Path| match file {
@@ -159,7 +188,12 @@ fn in_project(
 ) -> ExitCode {
     // The option comes first: `dzyga test --native a.dzg`.
     if let Some(option) = words.iter().find(|word| word.starts_with('-')) {
-        let problem = if command == "test" && ["--tag", "--skip"].contains(option) {
+        let options: &[&str] = match command {
+            "test" => &["--tag", "--skip"],
+            "check" => &["--docs"],
+            _ => &[],
+        };
+        let problem = if options.contains(option) {
             format!("`{option}` goes before the file name")
         } else {
             format!("unknown option `{option}`")

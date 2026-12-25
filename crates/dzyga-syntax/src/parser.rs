@@ -65,6 +65,8 @@ const TEST_WORDS: &[&str] = &[
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
 
+const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum` \
+                        and `def`, directly in a file, a module or a type and never with `private`";
 const ONLY_IN_MIXIN: &str = "`abstract def` is only allowed in a `mixin`";
 const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct`, `mixin`, `extend`, a group \
                           of tests and `test_setup`";
@@ -124,6 +126,8 @@ pub struct Tree {
     pub body: Body,
     /// Variables visible after the last line, together with those known in advance.
     pub locals: Vec<String>,
+    /// Where declarations with `internal` before them start, in the order of the file.
+    pub internals: Vec<usize>,
     /// Reads of closed variables and `assert(...)` calls for which the file itself has no function
     /// or method.
     gone_reads: Vec<GoneRead>,
@@ -251,6 +255,7 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         lets: Vec::new(),
         tests: HashSet::new(),
         decorators: Vec::new(),
+        internals: Vec::new(),
         top: 1,
         macros: state,
     };
@@ -437,6 +442,7 @@ struct Parser<'a> {
     /// Test names already seen in this group or directly in the file.
     tests: HashSet<String>,
     /// `@name` above the `def` that comes next.
+    internals: Vec<usize>,
     decorators: Vec<Decorated>,
     /// The depth of what can be a test. Any code in a macro can.
     top: usize,
@@ -503,6 +509,7 @@ impl Parser<'_> {
             start: self.base,
             body,
             locals: std::mem::take(&mut self.locals),
+            internals: std::mem::take(&mut self.internals),
             gone_reads: std::mem::take(&mut self.gone_reads),
         })
     }
@@ -607,6 +614,9 @@ impl Parser<'_> {
         self.no_when()?;
         if self.at_op(Op::At) && !self.in_def && self.depth <= self.level {
             self.decorated()?;
+        }
+        if !self.in_def {
+            self.internal(false)?;
         }
         let mut statement = match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
@@ -1603,6 +1613,39 @@ impl Parser<'_> {
         ))
     }
 
+    /// Reads `internal` before a declaration if it is there. `is_private`: there is a line with
+    /// `private` above.
+    fn internal(&mut self, is_private: bool) -> Parsed<()> {
+        if !matches!(self.peek(), Some(TokenKind::Name(word)) if word == "internal") {
+            return Ok(());
+        }
+        let next = self.tokens.get(self.pos + 1);
+        let Some(next) = next.filter(|next| {
+            let kind = &next.kind;
+            next.space_before
+                && matches!(
+                    kind,
+                    TokenKind::Keyword(
+                        Keyword::Def
+                            | Keyword::Class
+                            | Keyword::Struct
+                            | Keyword::Enum
+                            | Keyword::Module
+                            | Keyword::Mixin
+                    )
+                )
+        }) else {
+            // Another declaration is refused below, and everything else is an ordinary name.
+            return Ok(());
+        };
+        if is_private {
+            return fail(self.span(), INTERNAL);
+        }
+        self.internals.push(next.span.start);
+        self.pos += 1;
+        Ok(())
+    }
+
     /// Without this `actor Account` would be read as the call `actor(Account)`.
     fn reject_declaration(&self) -> Parsed<()> {
         let Some(TokenKind::Name(word)) = self.peek() else {
@@ -1640,6 +1683,9 @@ impl Parser<'_> {
             && next.is_some_and(|t| t.space_before && starts_expression(&t.kind));
         if declares && word == "abstract" && self.at_abstract() {
             return fail(self.span(), ONLY_IN_MIXIN);
+        }
+        if declares && word == "internal" {
+            return fail(self.span(), INTERNAL);
         }
         if declares && word == "lazy" {
             return fail(self.span(), "`lazy` is only allowed on a class field");
@@ -2101,6 +2147,7 @@ impl Parser<'_> {
             start,
             body: vec![Expr { kind, span }],
             locals: Vec::new(),
+            internals: Vec::new(),
             gone_reads: std::mem::take(&mut self.gone_reads),
         })
     }
@@ -2770,6 +2817,7 @@ impl Parser<'_> {
 
     fn module_member(&mut self) -> Parsed<Expr> {
         self.decorated()?;
+        self.internal(false)?;
         match self.mark() {
             Some((Mark::Private, span)) => {
                 return fail(span, "`private` is only allowed in a class or a struct");
@@ -2941,6 +2989,7 @@ impl Parser<'_> {
     fn extension_member(&mut self, class: &mut Class) -> Parsed<()> {
         self.decorated()?;
         self.no_public()?;
+        self.internal(!class.privates.is_empty())?;
         let start = self.span();
         let mark = match self.mark() {
             Some((Mark::Writable, _)) => return fail(start, IN_EXTENSION),
@@ -3047,7 +3096,7 @@ impl Parser<'_> {
             let token = self.tokens.get(at).map(|token| &token.kind);
             token == Some(&TokenKind::Keyword(Keyword::Def))
         };
-        let is_private = matches!(self.peek(), Some(TokenKind::Name(word)) if word == "private");
+        let is_private = matches!(self.peek(), Some(TokenKind::Name(word)) if word == "private" || word == "internal");
         if self.decorators.is_empty() || is_def(self.pos) || is_private && is_def(self.pos + 1) {
             return Ok(());
         }
@@ -3485,7 +3534,7 @@ impl Parser<'_> {
         self.pos += 1;
         let mut data: Vec<VariantData> = Vec::new();
         if !opens {
-            return Ok(Variant { name, data });
+            return Ok(Variant { name, data, span });
         }
         self.pos += 1;
         self.skip_newlines();
@@ -3515,7 +3564,8 @@ impl Parser<'_> {
             let message = format!("write a variant without data without parentheses: `{name}`");
             return fail(self.span_from(span.start), message);
         }
-        Ok(Variant { name, data })
+        let span = self.span_from(span.start);
+        Ok(Variant { name, data, span })
     }
 
     // `in` branches
@@ -4022,6 +4072,7 @@ impl Parser<'_> {
         }
         self.decorated()?;
         self.no_public()?;
+        self.internal(!class.privates.is_empty())?;
         let mark = self.mark();
         if let Some((kind, first)) = mark {
             if self.mark().is_some() {

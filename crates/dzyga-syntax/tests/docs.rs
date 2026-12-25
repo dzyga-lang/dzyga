@@ -10,7 +10,7 @@ fn check(source: &str, expected: &[(&str, &[&str])]) {
     let sources = Sources::one("a.dzg", source);
     let tree = parse_one(source, 0).unwrap_or_else(|errors| panic!("{source}\n{errors:?}"));
     let mut found = Vec::new();
-    for declared in declarations(&tree.body) {
+    for declared in declarations(&tree) {
         let Some(comment) = Comment::above(&sources, declared.start) else {
             continue;
         };

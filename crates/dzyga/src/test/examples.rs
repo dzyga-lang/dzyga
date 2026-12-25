@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use dzyga_ir::{Lowered, Program};
 use dzyga_macro::{Env, Expander};
 use dzyga_syntax::ast::{Example, Expr, ExprKind, Test, TestOptions};
-use dzyga_syntax::docs::{Comment, CommentPart, declarations, example_code};
+use dzyga_syntax::docs::{Comment, CommentPart, DeclaredKind, declarations, example_code};
 use dzyga_syntax::{Error, Span, Tree, check_last};
 
 use super::lower;
@@ -82,9 +82,13 @@ fn find(project: &Project, tree: &Tree, file: usize, macros: &Expander) -> Vec<F
         made.is_none().then_some(place.start)
     };
     // The full name, where the declaration is in the file itself and what the test stands before.
-    let mut all: Vec<(String, usize, usize)> = declarations(&tree.body)
+    let mut all: Vec<(String, usize, usize)> = declarations(tree)
         .into_iter()
-        .filter(|declared| !declared.kind.is_private())
+        .filter(|declared| {
+            let kind = &declared.kind;
+            let is_part = matches!(kind, DeclaredKind::Field(_) | DeclaredKind::Variant(_));
+            !is_part && !kind.is_private()
+        })
         .filter_map(|declared| Some((declared.name, written(declared.start)?, declared.top)))
         .collect();
     // Macros themselves are not in the text any more.

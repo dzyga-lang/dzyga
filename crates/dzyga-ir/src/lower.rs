@@ -131,6 +131,13 @@ pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
     lower_as(&bodies(trees), None, Some((sources, None)), true)
 }
 
+/// Whether the language itself has a type or a module with this name.
+pub fn is_builtin(name: &str) -> bool {
+    classes::BUILTIN_TYPES.contains(&name)
+        || library::find(name).is_some()
+        || ["Log", "JSON", "File", "ARGS"].contains(&name)
+}
+
 fn bodies(trees: &[Tree]) -> Vec<&[Expr]> {
     trees.iter().map(|tree| &*tree.body).collect()
 }

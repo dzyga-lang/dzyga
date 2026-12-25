@@ -695,6 +695,7 @@ pub struct Enum {
 pub struct Variant {
     pub name: String,
     pub data: Vec<VariantData>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
