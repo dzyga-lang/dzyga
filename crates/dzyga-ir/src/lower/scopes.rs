@@ -95,6 +95,11 @@ impl Scope {
         }
     }
 
+    /// Capitalized names of this body.
+    pub fn own_names(&self) -> impl Iterator<Item = &str> {
+        self.names.keys().map(String::as_str)
+    }
+
     pub fn own(&self, name: &str) -> Option<Named> {
         self.names.get(name).map(|(named, _)| *named)
     }

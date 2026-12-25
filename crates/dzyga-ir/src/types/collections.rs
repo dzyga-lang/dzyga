@@ -264,6 +264,27 @@ fn names(receiver: Ty, wanted: fn(&Takes) -> bool) -> Vec<&'static str> {
     rows.map(|(name, ..)| *name).collect()
 }
 
+/// The names of all methods that a value of this type has by itself. Objects and structs have only
+/// `to_s` and `hash`.
+pub fn ready_names(receiver: Ty) -> Vec<&'static str> {
+    let common = ["to_s", "hash"].into_iter();
+    let json = super::is_to_json(receiver, super::TO_JSON).then_some(super::TO_JSON);
+    let special = match receiver {
+        Ty::Function(_) => Some("call"),
+        Ty::Error(None) => Some("message"),
+        _ => None,
+    };
+    // The table does not know which classes include `Enumerable`.
+    let is_ready = receiver.class().is_none();
+    let own = builtin_methods(receiver).into_iter();
+    own.chain(block_methods(receiver))
+        .filter(|_| is_ready)
+        .chain(common)
+        .chain(json)
+        .chain(special)
+        .collect()
+}
+
 /// An element, or a key and a value.
 fn item_and_value(classes: &Classes, types: &Types, receiver: Ty) -> (Ty, Ty) {
     match receiver {

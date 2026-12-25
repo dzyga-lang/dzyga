@@ -7,6 +7,7 @@ mod branches;
 mod cast;
 mod classes;
 mod collections;
+mod complete;
 mod console;
 mod contracts;
 mod dbg;

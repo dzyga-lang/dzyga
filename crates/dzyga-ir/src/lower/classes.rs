@@ -308,6 +308,14 @@ impl ClassInfo {
             .filter(|method| self.knows(name) && self.sees_method(method))
     }
 
+    /// Fields and methods that code of this class can name without a dot.
+    pub fn bare_names(&self) -> impl Iterator<Item = &str> {
+        let methods = self.methods.iter().map(|method| &*method.name);
+        let methods = methods.filter(|name| self.visible_method(name).is_some());
+        let fields = self.fields.iter().map(|field| &*field.name);
+        methods.chain(fields.filter(|name| self.visible_field(name).is_some()))
+    }
+
     fn sees_method(&self, method: &MethodInfo) -> bool {
         !method.private || method.owner == self.home()
     }

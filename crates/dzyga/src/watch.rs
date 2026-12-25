@@ -205,7 +205,9 @@ impl Drop for Running {
 pub fn process(command: u32, path: &Path, args: Vec<String>) -> Result<u8, ()> {
     end_with(command).map_err(|error| eprintln!("dzyga: could not start: {error}"))?;
     // This output passes on every line at once: the program may be stopped.
-    run_to(&mut io::stdout().lock(), path, args)
+    // The program can be killed at any moment, and nobody would give the terminal back after the
+    // editor.
+    run_to(&mut io::stdout().lock(), path, args, false)
 }
 
 /// Ends this process when the command is gone: the program may be endless.

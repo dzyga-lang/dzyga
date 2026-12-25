@@ -1,10 +1,11 @@
 use std::io::{self, Read, Write};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use dzyga_ir::{
     Bang, BinaryOp, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
-    InstrKind, Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written, is_library,
-    library_method,
+    Function, InstrKind, Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written,
+    is_library, library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
@@ -19,7 +20,7 @@ use crate::debugger::{self, Debugger};
 use crate::equal;
 use crate::extensions;
 use crate::hash;
-use crate::input::Input;
+use crate::input::{Input, STOPPED};
 use crate::json;
 use crate::keys;
 use crate::lazy::{self, Pending};
@@ -567,6 +568,7 @@ fn go_on(
     input: &mut Input,
     output: &mut Output,
 ) -> Result<Halt, Stop> {
+    let stop = input.stop_flag();
     loop {
         let top = frames.len() - 1;
         let frame = &mut frames[top];
@@ -628,6 +630,15 @@ fn go_on(
         }
         let block = &program.functions[frame.func].blocks[frame.block];
         let Some(instr) = block.instrs.get(frame.next) else {
+            // Code cannot run for long without coming to the end of some block. A branch goes only
+            // forward, and a loop needs the check once.
+            let is_branch = matches!(block.end, End::Branch { .. });
+            if !is_branch && stop.load(Ordering::Relaxed) {
+                stop.store(false, Ordering::Relaxed);
+                let exit = panic_on_stop(program, frames);
+                leave(program, frames, exit)?;
+                continue;
+            }
             match &block.end {
                 End::Jump(to) => frame.go(*to),
                 End::Branch { condition, yes, no } => {
@@ -2294,23 +2305,41 @@ fn enter(
     Ok(())
 }
 
+#[cold]
+fn panic_on_stop(program: &Program, frames: &[Frame]) -> Exit {
+    panic(program, frames, STOPPED.into())
+}
+
+/// The place of a block without instructions, like the body of `loop { }`: the closest code before
+/// it, or after it if there is none.
+#[cold]
+fn near(function: &Function, block: BlockId) -> Option<Span> {
+    let (before, after) = function.blocks.split_at(block);
+    let blocks = before.iter().rev().chain(after);
+    let mut spans = blocks.filter_map(|block| block.instrs.last());
+    spans.next().map(|instr| instr.span)
+}
+
 /// The place is the instruction that is running now. Built-in functions have no place in a file,
 /// so for them we take the place of the call. The same for service calls.
 pub fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
     let mut place = frames.len() - 1;
     let span = |place: usize| {
         let frame = &frames[place];
-        let block = &program.functions[frame.func].blocks[frame.block];
-        block.instrs[frame.next - 1].span
+        let function = &program.functions[frame.func];
+        match frame.next.checked_sub(1) {
+            Some(last) => Some(function.blocks[frame.block].instrs[last].span),
+            None => near(function, frame.block),
+        }
     };
-    while !frames[place].is_own_code() || is_library(span(place)) {
+    while !frames[place].is_own_code() || span(place).is_none_or(is_library) {
         // A block of the library can be called from another `each`, and the place of its method is
         // what the program knows about.
         let home = frames[place].home.filter(|_| frames[place].steps.is_none());
         let below = home.unwrap_or(place).checked_sub(1);
         place = below.expect("the first call is code from a file");
     }
-    let span = span(place);
+    let span = span(place).expect("this is checked");
     let message = format!("panic: {reason}");
     Exit::Panic(Error { span, message })
 }

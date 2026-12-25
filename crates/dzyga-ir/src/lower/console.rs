@@ -15,6 +15,9 @@ use super::{
 };
 use crate::{ConstId, End, FuncId, InstrKind, PointId, Program, Ty};
 
+/// Gets the program with an input and the number of its function.
+pub(super) type Look<'l> = &'l mut dyn FnMut(&Context, &Program, FuncId);
+
 pub struct Console {
     cx: Context,
     /// Whoever runs an earlier input can still hold the program as it was then.
@@ -90,7 +93,17 @@ impl Console {
 
     /// Appends an input. If it has errors, everything stays as it was.
     pub fn add(&mut self, tree: &Tree) -> Added {
-        self.add_at(tree, None)
+        self.add_at(tree, None, None)
+    }
+
+    /// Shows what the program would be with this input, if the input has no errors. Everything
+    /// stays as it was.
+    pub(super) fn look(&mut self, tree: &Tree, stopped: Option<&mut Stopped>, look: Look) {
+        self.add_at(tree, stopped, Some(look));
+    }
+
+    pub(super) fn context(&self) -> &Context {
+        &self.cx
     }
 
     /// Whether the program has a `debugger`.
@@ -105,13 +118,19 @@ impl Console {
 
     /// The same as `add`, but as if the input stood at the `debugger`.
     pub fn add_stopped(&mut self, tree: &Tree, stopped: &mut Stopped) -> Added {
-        self.add_at(tree, Some(stopped))
+        self.add_at(tree, Some(stopped), None)
     }
 
-    fn add_at(&mut self, tree: &Tree, mut stopped: Option<&mut Stopped>) -> Added {
+    fn add_at(
+        &mut self,
+        tree: &Tree,
+        mut stopped: Option<&mut Stopped>,
+        mut look: Option<Look>,
+    ) -> Added {
         let mut library = Vec::new();
         loop {
-            match self.add_with(tree, &library, stopped.as_deref_mut()) {
+            let look = look.as_mut().map(|look| &mut **look as Look);
+            match self.add_with(tree, &library, stopped.as_deref_mut(), look) {
                 Ok(added) => return added,
                 Err(wanted) => library.extend(wanted),
             }
@@ -124,6 +143,7 @@ impl Console {
         tree: &Tree,
         library: &[TextId],
         stopped: Option<&mut Stopped>,
+        look: Option<Look>,
     ) -> Result<Added, Vec<TextId>> {
         let mut cx = self.cx.for_input(tree.start);
         if let Some(stopped) = &stopped {
@@ -199,6 +219,10 @@ impl Console {
         }
         let wanted = cx.wanted.take();
         if !wanted.is_empty() {
+            checked = Err(Vec::new());
+        }
+        if let (Ok(()), Some(look)) = (&checked, look) {
+            look(&cx, program, first);
             checked = Err(Vec::new());
         }
         if let Err(errors) = checked {

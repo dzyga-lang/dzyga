@@ -3,13 +3,18 @@
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use dzyga_interp::{Debugger, Talk, Typed};
+use dzyga_interp::{Debugger, NOT_TEXT, Talk, Typed};
 use dzyga_ir::{Added, Console, PointId, Stopped};
 use dzyga_macro::{Around, Env, Expander, Files};
 use dzyga_syntax::{Error, Sources, Span, Tree, check_last};
 
 use crate::as_warnings;
 use crate::console::{Pending, explain, show};
+use crate::editor::{Edited, Editor, Keyboard};
+use crate::helper::Helper;
+
+/// Lets the program go on.
+const CONTINUE: &str = "continue";
 
 /// What the program was made from: inputs are added to it.
 pub struct Talker<'a> {
@@ -22,6 +27,7 @@ pub struct Talker<'a> {
     /// Number of the next input. It goes on in the next stop.
     pub number: &'a mut usize,
     pub is_terminal: bool,
+    pub keyboard: &'a mut Keyboard,
     /// An input can call a function that stops too, the last one is the closest.
     pub stopped: Vec<Stopped>,
 }
@@ -62,7 +68,67 @@ impl Debugger for Talker<'_> {
 }
 
 impl Talker<'_> {
+    /// The next input from the editor.
+    fn next_edited(&mut self, talk: Talk, editor: &Editor) -> io::Result<Option<Typed>> {
+        let Talk { input, out, errors } = talk;
+        loop {
+            out.flush()?;
+            // Ctrl+D ends only one stop.
+            input.reopen();
+            let stopped = self.stopped.last_mut().expect("the program is stopped");
+            let mut helper = Helper {
+                vars: stopped.names(),
+                ir: self.ir,
+                macros: self.macros,
+                stopped: Some(stopped),
+                start: self.sources.next_start(),
+                command: Some(CONTINUE),
+                docs: None,
+            };
+            let prompt = format!("debug {}> ", self.number);
+            let typed = editor.code(&prompt, &mut |question| helper.answer(question));
+            input.forget_stop();
+            editor.report(errors);
+            let text = match typed {
+                Ok(Edited::Text(text)) if text.trim() == CONTINUE => return Ok(None),
+                Ok(Edited::Text(text)) => text,
+                Ok(Edited::Cancelled) => continue,
+                Ok(Edited::End) => return Ok(None),
+                Ok(Edited::NotText) => {
+                    *self.number += 1;
+                    let _ = writeln!(errors, "dzyga: {NOT_TEXT}");
+                    continue;
+                }
+                Err(reason) => {
+                    let _ = writeln!(errors, "dzyga: could not read the input: {reason}");
+                    return Ok(None);
+                }
+            };
+            let mut pending = Pending {
+                text: text + "\n",
+                errors: Vec::new(),
+            };
+            let typed = self.read(&mut pending, errors);
+            if typed.is_some() {
+                out.flush()?;
+                return Ok(typed);
+            }
+            self.refuse(pending, errors);
+        }
+    }
+
+    /// An input that has not got its end.
+    fn refuse(&mut self, pending: Pending, errors: &mut dyn Write) {
+        if !pending.text.is_empty() {
+            self.name_input(pending.text);
+            explain(errors, &self.sources, pending.errors);
+        }
+    }
+
     fn next_input(&mut self, talk: Talk) -> io::Result<Option<Typed>> {
+        if let Some(editor) = self.keyboard.editor(talk.input, talk.errors) {
+            return self.next_edited(talk, &editor);
+        }
         let Talk { input, out, errors } = talk;
         let mut pending = Pending::default();
         loop {
@@ -88,12 +154,7 @@ impl Talker<'_> {
                     if is_new {
                         return Ok(None);
                     }
-                    let Pending {
-                        text,
-                        errors: found,
-                    } = std::mem::take(&mut pending);
-                    self.name_input(text);
-                    explain(errors, &self.sources, found);
+                    self.refuse(std::mem::take(&mut pending), errors);
                 }
                 Ok(Some(Err(problem))) => {
                     pending = Pending::default();
@@ -101,7 +162,7 @@ impl Talker<'_> {
                     let _ = writeln!(errors, "dzyga: {problem}");
                 }
                 Ok(Some(Ok(line))) => {
-                    if is_new && line.trim() == "continue" {
+                    if is_new && line.trim() == CONTINUE {
                         return Ok(None);
                     }
                     pending.text += &line;
