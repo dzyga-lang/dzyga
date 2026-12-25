@@ -8,7 +8,7 @@ use crate::structs;
 pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     let Around { program, function } = around;
     match kind {
-        InstrKind::Text(value) => match around.ty(*value) {
+        InstrKind::Text(value) => match program.types.without_nil(around.ty(*value)) {
             Ty::Struct(id) => own_to_s(program, id),
             _ => None,
         },

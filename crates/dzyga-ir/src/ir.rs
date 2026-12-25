@@ -1029,6 +1029,16 @@ impl Types {
         }
     }
 
+    /// Whether `dzyga build` can keep `ty?`: a number, a `Bool` or a struct without types in
+    /// parentheses.
+    pub fn is_plain(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Int | Ty::Float | Ty::Bool => true,
+            Ty::Struct(_) => self.args(ty).is_none(),
+            _ => false,
+        }
+    }
+
     /// The types right inside this one. A lambda has no values of its types.
     pub fn inside(&self, ty: Ty) -> Vec<Ty> {
         match ty {

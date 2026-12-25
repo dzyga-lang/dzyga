@@ -109,10 +109,10 @@ fn signature_without_types() {
 
 #[test]
 fn types_in_a_signature_that_are_not_supported() {
-    let source = "def f(name : String) : Int?\n  5\nend\nf(\"a\")";
+    let source = "def f(name : String) : String?\n  nil\nend\nf(\"a\")";
     let expected = [
         ("String", "not supported yet: type `String`".to_string()),
-        ("Int?", "not supported yet: type `Int?`".to_string()),
+        ("String?", "not supported yet: type `String?`".to_string()),
     ];
     assert_eq!(unsupported(source), expected);
     let source = "x : Hash(String, Array(Int)) = {}";
@@ -201,7 +201,7 @@ fn several_errors() {
 /// The build needs to know if the program can reach the place.
 #[test]
 fn unsupported_place_knows_its_function() {
-    let source = "def bad(x : Int?)\nend\ny : Int? = 5";
+    let source = "def bad(x : String?)\nend\ny : String? = nil";
     let lowered = lower(&parse(source).unwrap());
     let program = lowered.program.unwrap();
     let names = lowered.unsupported.iter();
@@ -825,10 +825,12 @@ fn constant_below() {
 
 /// `run` runs values that can be `nil`, the build cannot do it yet.
 #[test]
-fn build_without_values_that_can_be_nil() {
+fn build_with_values_that_can_be_nil() {
     let source = "ready = true\nx = if ready then 1 end\nputs x if x";
-    assert!(!unsupported(source).is_empty());
+    assert_eq!(unsupported(source), []);
     let source = "x : Int? = nil\nx = 5\nputs x";
+    assert_eq!(unsupported(source), []);
+    let source = "x : String? = nil\nx = \"a\"";
     assert!(!unsupported(source).is_empty());
 }
 

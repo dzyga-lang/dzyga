@@ -4,13 +4,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_ir::changes;
 use dzyga_ir::{
-    ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, RegionId, RegionKind, Ty,
-    Unsupported, VarId,
+    ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, RegionKind, Ty, Types,
+    Unsupported, VarId, type_name,
 };
 use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
 
 use crate::arrays;
+use crate::optional;
 use crate::problems::problem;
 use crate::structs::{self, Size};
 
@@ -30,6 +31,7 @@ pub fn check(
     // A type error in a function that nobody calls is an error too, as in `dzyga run`.
     let mut errors = type_errors.to_vec();
     let changing = structs::changing(program);
+    let mut clearing = None;
     let mut sizes = HashMap::new();
     let mut rest = Vec::new();
     let mut skipped = Vec::new();
@@ -42,6 +44,7 @@ pub fn check(
         check_structs(program, function, &mut sizes, &mut errors);
         errors.extend(changes::check(program, id, &changing));
         arrays::check(program, id, type_errors, &mut errors, &mut rest);
+        optional::check(program, id, &changing, &mut clearing, &mut errors);
         let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
         for instr in instrs {
             for func in structs::calls(program, function, &instr.kind) {
@@ -140,21 +143,22 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
     found
 }
 
-fn is_compiled(ty: Ty) -> bool {
-    !is_unknown(ty) && !matches!(ty, Ty::Text | Ty::Symbol | Ty::Range)
+pub fn is_compiled(types: &Types, ty: Ty) -> bool {
+    !is_unknown(types, ty) && !matches!(ty, Ty::Text | Ty::Symbol | Ty::Range)
 }
 
 /// Whether a field can have this type. An array in a struct needs an owner, we cannot do it yet.
-pub fn is_field(ty: Ty) -> bool {
-    is_compiled(ty) && !matches!(ty, Ty::Array(_))
+pub fn is_field(types: &Types, ty: Ty) -> bool {
+    is_compiled(types, ty) && !matches!(ty, Ty::Array(_))
 }
 
 /// Whether elements of an array can have this type.
-pub fn is_item(ty: Ty) -> bool {
-    matches!(
-        ty,
-        Ty::Never | Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_)
-    )
+pub fn is_item(types: &Types, ty: Ty) -> bool {
+    match ty {
+        Ty::Never | Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_) => true,
+        Ty::Optional(id) => types.is_plain(types.item(id)),
+        _ => false,
+    }
 }
 
 /// Places where an ordinary function gets to the code of a dynamic file.
@@ -185,14 +189,16 @@ fn first_dynamic(program: &Program, function: &Function) -> Vec<Error> {
 }
 
 /// Values of these types cannot appear in a compiled program. Who creates them tells about it.
-pub fn is_unknown(ty: Ty) -> bool {
+pub fn is_unknown(types: &Types, ty: Ty) -> bool {
+    if let Ty::Optional(id) = ty {
+        return !types.is_plain(types.item(id));
+    }
     let is_object = matches!(
         ty,
         Ty::Class(_)
             | Ty::Mixin(_)
             | Ty::Enum(_)
             | Ty::Error(_)
-            | Ty::Optional(_)
             | Ty::Hash(_)
             | Ty::Set(_)
             | Ty::Tuple(_)
@@ -224,10 +230,16 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
         for instr in &block.instrs {
             let target = &function.vars[instr.target];
             let what = match &instr.kind {
+                // The value is fine by itself, but not together with `nil`.
                 InstrKind::Copy(from) | InstrKind::Move(from)
-                    if target.name.is_some() && function.vars[*from].ty == Ty::Nil =>
+                    if matches!(target.ty, Ty::Optional(_))
+                        && is_unknown(&program.types, target.ty)
+                        && is_compiled(&program.types, function.vars[*from].ty)
+                        && function.vars[*from].ty != Ty::Nil =>
                 {
-                    Some("`nil`".to_string())
+                    let (classes, enums) = (&program.classes, &program.enums);
+                    let ty = type_name(classes, enums, &program.types, target.ty);
+                    Some(format!("type `{ty}`"))
                 }
                 // `new` gives the fields their values, and `New` has already told about it.
                 InstrKind::SetField { object, .. } if new.contains(object) => None,
@@ -241,30 +253,11 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
         }
     }
     // One error for a function is enough.
-    let guards = guards(function);
-    let mut regions = function.regions.iter().enumerate();
-    let region = regions.find(|(id, _)| !guards.contains(id));
-    errors.extend(region.map(|(_, region)| unsupported(region.span, "handling errors here")));
-}
-
-/// The regions around the conditions of contracts. They are for errors from code without types, and
-/// types let no error out of a condition. The code of a condition can have its own regions inside,
-/// and `old(...)` in it is computed separately, so the region we need is the biggest one.
-fn guards(function: &Function) -> HashSet<RegionId> {
-    let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-    let contracts = instrs.filter(|instr| matches!(instr.kind, InstrKind::Broken(_)));
-    let guard = |contract: Span| {
-        let regions = function.regions.iter().enumerate();
-        let own = regions.filter(|(_, region)| {
-            region.kind == RegionKind::Bang
-                && region.outer.is_none()
-                && contract.start <= region.span.start
-                && region.span.end <= contract.end
-        });
-        own.max_by_key(|(_, region)| region.span.end - region.span.start)
-    };
-    let found = contracts.filter_map(|instr| guard(instr.span));
-    found.map(|(id, _)| id).collect()
+    // A region around the condition of a contract or a call with `!` is for errors. Types let no
+    // error out of a condition, and the call itself tells if it has `raises`.
+    let mut regions = function.regions.iter();
+    let region = regions.find(|region| region.kind != RegionKind::Bang);
+    errors.extend(region.map(|region| unsupported(region.span, "handling errors here")));
 }
 
 /// Structs of this function: types of their fields and their size.
@@ -279,12 +272,13 @@ fn check_structs(
     let made = instrs.map(|instr| (function.vars[instr.target].ty, Some(instr.span)));
     // A parameter needs no place of its own for the error: the caller has made the struct.
     let params = function.vars[..function.params].iter();
+    let types = &program.types;
     for (ty, span) in made.chain(params.map(|var| (var.ty, None))) {
         let ty = match ty {
-            Ty::Array(id) => program.types.item(id),
+            Ty::Array(id) => types.item(id),
             ty => ty,
         };
-        let Ty::Struct(id) = ty else {
+        let Ty::Struct(id) = types.without_nil(ty) else {
             continue;
         };
         if !seen.insert(id) {
@@ -299,7 +293,7 @@ fn check_structs(
             for field in class
                 .fields
                 .iter()
-                .filter(|field| !is_field(field.ty) || field.ty == Ty::Nil)
+                .filter(|field| !is_field(types, field.ty) || field.ty == Ty::Nil)
             {
                 let (ty, span) = &field.written;
                 errors.push(unsupported(*span, &format!("type `{ty}`")));
@@ -336,8 +330,8 @@ fn first_unknown(program: &Program, function: &Function) -> Option<Error> {
         };
         let unknown = |instr: &Instr| match function.vars[instr.target].ty {
             Ty::Text => !printed(&instr.kind),
-            Ty::Array(id) => !is_item(program.types.item(id)),
-            ty => !is_compiled(ty),
+            Ty::Array(id) => !is_item(&program.types, program.types.item(id)),
+            ty => !is_compiled(&program.types, ty),
         };
         let instr = block.instrs.iter().find(|instr| unknown(instr));
         let instr = instr.or_else(|| block.instrs.last().filter(|_| strange(&block.end)));

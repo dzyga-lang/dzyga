@@ -3,6 +3,7 @@
 use dzyga_ir::{ConstId, InstrKind, Program, Ty};
 
 use super::Around;
+use crate::check::is_unknown;
 
 pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     let constants = &around.program.constants;
@@ -23,7 +24,12 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
             (!is_own).then(|| named(*id))
         }
         InstrKind::SetConst(id, _) => {
-            let is_kept = !matches!(constants[*id].ty, Ty::Text | Ty::Array(_));
+            let ty = constants[*id].ty;
+            let is_kept = match ty {
+                Ty::Text | Ty::Array(_) => false,
+                Ty::Optional(_) => !is_unknown(&around.program.types, ty),
+                _ => true,
+            };
             (!is_kept).then(|| named(*id))
         }
         _ => None,

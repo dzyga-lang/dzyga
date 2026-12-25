@@ -245,11 +245,17 @@ impl<'a> Arrays<'a> {
         let InstrKind::Array(items) = &instr.kind else {
             return;
         };
+        let types = &self.program.types;
+        let wanted = match self.ty(instr.target) {
+            Ty::Array(id) => types.item(id),
+            _ => return,
+        };
         for item in items {
             let error = match self.ty(*item) {
                 Ty::Text => unsupported(self.span(*item, instr), "a string in an array"),
                 Ty::Symbol => unsupported(self.span(*item, instr), "a symbol in an array"),
                 Ty::Range => unsupported(self.span(*item, instr), "a range in an array"),
+                Ty::Nil if matches!(wanted, Ty::Optional(_)) => continue,
                 Ty::Nil => unsupported(self.span(*item, instr), "`nil` in an array"),
                 Ty::Array(_) if self.is_borrowed(&self.roots(*item).owners) => return,
                 Ty::Array(_) => unsupported(instr.span, "an array inside an array"),
@@ -258,14 +264,12 @@ impl<'a> Arrays<'a> {
             errors.push(error);
             return;
         }
-        if let (true, Ty::Array(id)) = (items.is_empty(), self.ty(instr.target)) {
-            let item = self.program.types.item(id);
-            if !is_item(item) {
-                let program = self.program;
-                let ty = type_name(&program.classes, &program.enums, &program.types, item);
-                let what = format!("elements of type `{ty}` in an array");
-                errors.push(unsupported(instr.span, &what));
-            }
+        // Elements of other types have told about themselves.
+        if items.iter().all(|item| self.ty(*item) == Ty::Nil) && !is_item(types, wanted) {
+            let program = self.program;
+            let ty = type_name(&program.classes, &program.enums, types, wanted);
+            let what = format!("elements of type `{ty}` in an array");
+            errors.push(unsupported(instr.span, &what));
         }
     }
 

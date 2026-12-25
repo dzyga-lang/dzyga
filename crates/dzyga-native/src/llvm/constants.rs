@@ -6,19 +6,25 @@ use dzyga_ir::{ConstId, InstrKind, Ty, VarId};
 use dzyga_runtime::no_constant;
 use dzyga_syntax::Span;
 
+use super::nil::in_memory;
 use super::{Code, Module, is_stored, llvm};
+use crate::check::is_compiled;
 
 impl Module<'_> {
     /// Places for constants of the program, and for some of them a mark that the value is there.
     pub fn globals(&mut self) {
         for (id, constant) in self.program.constants.iter().enumerate() {
-            if is_stored(constant.ty) || matches!(constant.ty, Ty::Struct(_)) {
+            let global = "internal global";
+            if is_stored(constant.ty)
+                || in_memory(constant.ty) && is_compiled(&self.program.types, constant.ty)
+            {
                 let ty = llvm(constant.ty);
-                let global = "internal global";
                 writeln!(self.constants, "@c{id} = {global} {ty} zeroinitializer").unwrap();
-                if self.is_marked(id) {
-                    writeln!(self.constants, "@ready{id} = {global} i1 false").unwrap();
-                }
+            } else if constant.ty != Ty::Nil {
+                continue;
+            }
+            if self.is_marked(id) {
+                writeln!(self.constants, "@ready{id} = {global} i1 false").unwrap();
             }
         }
     }
@@ -47,7 +53,8 @@ impl Code<'_, '_> {
                     let reason = self.no_constant(*id, span);
                     self.panic_if(&empty, "dzyga_panic_ready", &reason, span);
                 }
-                self.read(target, &format!("@c{id}"));
+                let ty = self.module.program.constants[*id].ty;
+                self.read(target, ty, &format!("@c{id}"));
             }
             InstrKind::SetConst(id, from) => {
                 let ty = self.module.program.constants[*id].ty;

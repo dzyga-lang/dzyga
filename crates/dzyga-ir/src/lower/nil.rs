@@ -278,6 +278,9 @@ impl Builder<'_> {
         let (name, true) = split_bang(written) else {
             return value;
         };
+        if let Bang::Raises { .. } = bang {
+            self.cannot_build(span, "handling errors here");
+        }
         match bang.check(name) {
             Ok(()) if bang.keeps_nil() => value,
             Ok(()) => self.not_nil(written, value, None, span),

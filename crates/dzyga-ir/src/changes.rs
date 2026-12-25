@@ -130,12 +130,13 @@ pub fn calls(program: &Program, function: &Function, kind: &InstrKind) -> Vec<Fu
                 .collect()
         }
         InstrKind::Binary { op, left, .. } => {
-            let Some((id, class)) = class(program, ty(left)) else {
+            if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+                let class = class(program, program.types.without_nil(ty(left)));
+                return class.map_or(Vec::new(), |(id, _)| equalities(program, id));
+            }
+            let Some((_, class)) = class(program, ty(left)) else {
                 return Vec::new();
             };
-            if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
-                return equalities(program, id);
-            }
             own_operator(class, *op)
                 .map(|method| method.func)
                 .into_iter()
@@ -176,7 +177,7 @@ pub fn visit<'a>(program: &'a Program, id: ClassId, mut see: impl FnMut(&'a Clas
             continue;
         }
         for field in &class.fields {
-            if let Ty::Struct(inner) = field.ty
+            if let Ty::Struct(inner) = program.types.without_nil(field.ty)
                 && seen.insert(inner)
             {
                 queue.push(inner);
@@ -365,7 +366,7 @@ pub fn changing(program: &Program) -> HashSet<FuncId> {
 }
 
 /// The write to a field in this instruction.
-fn field_change(
+pub fn field_change(
     program: &Program,
     function: &Function,
     kind: &InstrKind,
@@ -391,7 +392,7 @@ fn field_change(
 
 /// The struct this instruction calls a method on, the functions that get it as `self` and the name
 /// of the method. Operators that work with a copy are not here.
-fn calls_on<'a>(
+pub fn calls_on<'a>(
     program: &'a Program,
     function: &Function,
     kind: &'a InstrKind,

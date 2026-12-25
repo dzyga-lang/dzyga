@@ -16,6 +16,7 @@ use dzyga_ir::{
 use dzyga_runtime::PUSH_IN_WALK;
 use dzyga_syntax::Span;
 
+use super::nil::in_memory;
 use super::structs::add_value;
 use super::{Code, Module, llvm};
 use crate::structs::{Origins, inner, method};
@@ -221,6 +222,7 @@ impl Module<'_> {
     fn show_array(&mut self, item: Ty) -> String {
         let name = match item {
             Ty::Struct(id) => format!("@showall_s{id}"),
+            Ty::Optional(id) => format!("@showall_o{id}"),
             ty => format!("@showall_{}", llvm(ty)),
         };
         if !self.shown_arrays.insert(name.clone()) {
@@ -230,6 +232,7 @@ impl Module<'_> {
         let ty = stored(item);
         let show = match item {
             Ty::Struct(id) => format!("  call void {}(ptr %p)\n", self.show(id)),
+            Ty::Optional(id) => format!("  call void {}(ptr %p)\n", self.show_optional(id)),
             Ty::Bool => format!(
                 "  %b = load i8, ptr %p\n  %x = trunc i8 %b to i1\n  {}\n",
                 add_value(item, "%x")
@@ -389,14 +392,14 @@ impl Code<'_, '_> {
         }
         match self.function.result {
             Ty::Nil => {}
-            Ty::Struct(id) => {
-                let to = if self.module.is_big(Ty::Struct(id)) {
+            ty if in_memory(ty) => {
+                let to = if self.module.is_big(ty) {
                     "%r"
                 } else {
                     "%result"
                 };
-                let from = self.pointer(value);
-                self.copy_struct(id, &from, to);
+                let from = self.given(value, ty).code;
+                self.copy_memory(ty, &from, to);
             }
             ty => {
                 let value = self.load(value);
@@ -424,9 +427,10 @@ impl Code<'_, '_> {
         let ty = llvm(result);
         writeln!(self.rooms, "  %result = alloca {ty}").unwrap();
         self.count(result);
-        let value = match result {
-            Ty::Struct(id) => self.small_value(id, "%result"),
-            _ => self.value(&format!("load {ty}, ptr %result")),
+        let value = if in_memory(result) {
+            self.small_value(result, "%result")
+        } else {
+            self.value(&format!("load {ty}, ptr %result"))
         };
         self.line(&format!("ret {ty} {value}"));
     }
@@ -518,7 +522,7 @@ impl Code<'_, '_> {
             let value = self.value(&format!("trunc i8 {byte} to i1"));
             return self.store(target, item, &value);
         }
-        self.read(target, place);
+        self.read(target, item, place);
     }
 
     fn write_item(&mut self, item: Ty, value: VarId, place: &str) {

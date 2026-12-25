@@ -9,7 +9,7 @@ use dzyga_ir::{
     Function, InstrKind, Known, OuterVar, Program, RegionKind, Spread, SpreadCall, Ty, VarId,
     Written, is_library, library_method,
 };
-use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
+use dzyga_runtime::{MAX_CALLS, TOO_DEEP, got_nil};
 use dzyga_syntax::{Error, MARK, Sources, Span};
 
 use crate::actors::{self, Closed, Serving};
@@ -1164,7 +1164,7 @@ fn go_on(
                 (Value::Nil, Some(object)) if keeps_nil(program, frame, &vars[*object], name) => {
                     Ok(Value::Nil)
                 }
-                (Value::Nil, _) => Err(format!("`{name}` got `nil` instead of a value")),
+                (Value::Nil, _) => Err(got_nil(name)),
                 (value, _) => Ok(value.clone()),
             },
             InstrKind::Puts(text) => {
