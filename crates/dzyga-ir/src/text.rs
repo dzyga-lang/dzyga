@@ -164,6 +164,9 @@ impl Program {
                     let literal = literal_note(*literal);
                     write!(f, "{} {} {}{literal}", var(left), op.text(), var(right))
                 }
+                InstrKind::WithInt { op, left, right } => {
+                    write!(f, "{} {} {right}", var(left), op.text())
+                }
                 InstrKind::Text(value) => write!(f, "text {}", var(value)),
                 InstrKind::Shown(value) => write!(f, "shown {}", var(value)),
                 InstrKind::Plain(value) => write!(f, "plain text {}", var(value)),
