@@ -20,6 +20,7 @@ mod factories;
 mod helpers;
 mod macros;
 mod singles;
+mod supervisors;
 mod tables;
 
 pub use config::not_literal;
@@ -31,7 +32,7 @@ const MAX_DEPTH: usize = 128;
 const MAX_CHAIN: usize = 1000;
 
 /// Words that start a declaration if a name comes next.
-const DECLARATIONS: &[&str] = &["supervisor", "decorator", "extend", "patch", "use"];
+const DECLARATIONS: &[&str] = &["decorator", "extend", "patch", "use"];
 /// Words before a field, a `def` or a declaration.
 const MODIFIERS: &[&str] = &[
     "private", "internal", "writable", "lazy", "abstract", "secret", "key",
@@ -654,6 +655,7 @@ impl Parser<'_> {
             _ if self.at_type_declaration() => self.type_declaration()?,
             _ if self.at_config() => self.config()?,
             _ if self.at_shared() => self.shared_table()?,
+            _ if self.at_supervisor() => self.supervisor()?,
             Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
             Some(TokenKind::Keyword(Keyword::Macro)) if self.is_macro_place() => {
                 self.macro_line()?
@@ -678,6 +680,7 @@ impl Parser<'_> {
                 | ExprKind::Factory(_)
                 | ExprKind::Config(_)
                 | ExprKind::Table(_)
+                | ExprKind::Supervisor(_)
         );
         if self.in_stop {
             self.no_declaration(&statement, declaration)?;
@@ -1749,7 +1752,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Without this `supervisor App` would be read as the call `supervisor(App)`.
+    /// Without this `patch App` would be read as the call `patch(App)`.
     fn reject_declaration(&self) -> Parsed<()> {
         let Some(TokenKind::Name(word)) = self.peek() else {
             return Ok(());
@@ -1765,6 +1768,9 @@ impl Parser<'_> {
         }
         if self.at_shared() {
             return fail(self.span(), tables::ONLY_IN_FILE);
+        }
+        if self.at_supervisor() {
+            return fail(self.span(), supervisors::ONLY_IN_FILE);
         }
         if word == "actor"
             && !self.locals.iter().any(|name| name == word)

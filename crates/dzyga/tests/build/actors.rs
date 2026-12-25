@@ -16,4 +16,11 @@ fn an_actor_is_not_supported_yet() {
         "single actor Metrics\nend\nputs 1\n",
         &[("1:14", "not supported yet: actor `Metrics`")],
     );
+    // The supervisor starts it even when nobody calls it.
+    let pool = "actor Mailer\nend\nsupervisor Root\n  pool Mailer, size: 2\nend\nputs 1\n";
+    check_errors(
+        "pool",
+        pool,
+        &[("3:12", "not supported yet: actor `Mailer`")],
+    );
 }

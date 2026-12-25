@@ -238,6 +238,7 @@ impl Context {
             }
             Ok(Named::Const(_)) => Some(format!("`{full}` is a constant, not a type")),
             Ok(Named::Table(_)) => Some(format!("`{full}` is a shared table, not a type")),
+            Ok(Named::Root) => Some(format!("`{full}` is a supervisor, not a type")),
             Err(Missing::Told | Missing::Parent(_)) => None,
             Err(Missing::Error(_)) if SIZED.contains(&full.as_str()) => {
                 Some(format!("not supported yet: type `{full}`"))

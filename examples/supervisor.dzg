@@ -1,0 +1,79 @@
+# `supervisor Root` says which actors the program needs and what to do when they fall. The program
+# starts them on this line, one by one, and `pool` keeps several equal ones.
+
+single actor Prices
+  usd : Int = 40
+
+  def on_start
+    puts "prices are ready"
+  end
+
+  def usd : Int
+    usd
+  end
+
+  def usd=(value : Int)
+    usd = value
+  end
+end
+
+single actor Shop
+  sold : Int = 0
+
+  def on_start
+    puts "the shop is open"
+  end
+
+  def sell(count : Int) : Int
+    self.sold += count
+    sold * Prices.usd
+  end
+
+  def average(people : Int) : Int
+    sold / people
+  end
+end
+
+actor Mailer
+  sent : Int = 0
+
+  def on_start
+    puts "a mailer is ready"
+  end
+
+  def send : Int
+    self.sent += 1
+  end
+end
+
+actor Account
+  balance : Int
+
+  def balance : Int
+    balance
+  end
+end
+
+supervisor Root
+  # When one falls, those below it start again too.
+  restart :rest
+  limit 3, within: 5.seconds
+
+  child Prices
+  child Shop
+  pool Mailer, size: 2
+end
+
+# `Shop` falls. It starts again with an empty state and so do the mailers, but not `Prices`.
+Prices.usd = 50
+puts Shop.sell(2)
+puts (Shop.average(0) rescue 0)
+puts Shop.sell(1)
+
+# A free actor of the pool answers. The messages in the queue are shared between them.
+letters = (1..4).map { |i| Mailer.async.send }
+puts letters.map { |letter| letter.await }
+
+# `Root` is the owner of this actor, so it lives until the end of the program.
+account = Root.spawn(Account, balance: 100)
+puts account.balance

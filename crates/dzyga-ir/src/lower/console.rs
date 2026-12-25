@@ -211,6 +211,7 @@ impl Console {
         program.constants.extend_from_slice(constants);
         program.misses = cx.miss_classes();
         program.duration = cx.known_library_class(super::library::DURATION);
+        let root = std::mem::replace(&mut program.root, cx.root());
         if checked.is_ok() {
             cx.check_changes(program, first);
             checked = cx.check_types();
@@ -235,6 +236,7 @@ impl Console {
             program.enums.set_types(types.clone());
             program.types = types;
             program.constants.truncate(known.2);
+            program.root = root;
             if !wanted.is_empty() {
                 return Err(wanted);
             }
@@ -291,6 +293,7 @@ impl Context {
             classes,
             enums,
             constants: self.constants.clone(),
+            root: self.root.clone(),
             key_params: self.key_params.clone(),
             results: self.results.clone(),
             raises: self.raises.clone(),

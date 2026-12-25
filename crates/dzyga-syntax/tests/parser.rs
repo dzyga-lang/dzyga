@@ -5,7 +5,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Config, Contract, Decorated, Decorator, Def,
     Enum, Expr, ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook,
     Include, Let, Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
-    Test, TestOptions, TestSetup, Type, TypeKind, TypeParam,
+    Supervisor, Test, TestOptions, TestSetup, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
@@ -155,6 +155,7 @@ fn expr(e: &Expr) -> String {
             let (key, value) = (ty(&table.key), ty(&table.value));
             format!("shared({} {key} {value})", table.name)
         }
+        ExprKind::Supervisor(supervisor) => show_supervisor(supervisor),
         ExprKind::Class(class) => show_class(class),
         ExprKind::Enum(declared) => show_enum(declared),
         ExprKind::Module(module) => {
@@ -508,6 +509,24 @@ fn show_config(config: &Config) -> String {
         text += "  end\n";
     }
     text + "end"
+}
+
+fn show_supervisor(supervisor: &Supervisor) -> String {
+    let mut lines = Vec::new();
+    if let Some(restart) = supervisor.restart {
+        lines.push(format!("restart({restart:?})"));
+    }
+    if let Some(limit) = supervisor.limit {
+        lines.push(format!("limit({} {}s)", limit.restarts, limit.seconds));
+    }
+    for line in &supervisor.lines {
+        let name = line.name.path.join("::");
+        lines.push(match line.size {
+            Some(size) => format!("pool({name} {size})"),
+            None => format!("child({name})"),
+        });
+    }
+    format!("supervisor(Root {})", lines.join(" "))
 }
 
 fn show_class(class: &Class) -> String {
@@ -3819,7 +3838,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 50] = [
+const EXAMPLES: [&str; 51] = [
     "actors",
     "hello",
     "variables",
@@ -3868,6 +3887,7 @@ const EXAMPLES: [&str; 50] = [
     "config",
     "parallel_map",
     "shared_table",
+    "supervisor",
     "futures",
     "actor_timeouts",
 ];
@@ -6144,4 +6164,70 @@ fn wrong_shared_table() {
         let message = "2:3 `shared` is only allowed directly in a file or a module";
         assert!(found.starts_with(message), "{around}\n{found}");
     }
+}
+
+// `supervisor`
+
+#[test]
+fn supervisor() {
+    let source = "supervisor Root\n  restart :rest\n  limit 3, within: 5.seconds\n\n  \
+                  # Goes first.\n  child Shop::Metrics\n  pool Mailer, size: 4\nend\nputs 1";
+    let tree = "supervisor(Root restart(Rest) limit(3 5s) child(Shop::Metrics) pool(Mailer 4)); \
+                puts(1)";
+    check(source, tree);
+    check("supervisor Root\nend", "supervisor(Root )");
+}
+
+#[test]
+fn supervisor_words_are_ordinary_names() {
+    check(
+        "child = 1\npool 5\nrestart(2)\nlimit = 3\nsupervisor = 4\nputs supervisor, child",
+        "child = 1; pool(5); restart(2); limit = 3; supervisor = 4; puts($supervisor, $child)",
+    );
+}
+
+#[test]
+fn wrong_line_in_a_supervisor() {
+    let limit = "`limit 3, within: 5.seconds`";
+    let pool = "`pool Mailer, size: 4`";
+    let cases = [
+        ("restart :two", "2:11", "`restart :one`"),
+        ("restart", "2:3", "`restart :one`"),
+        ("limit 3", "2:9", limit),
+        ("limit 3, within: 5", "2:20", limit),
+        ("limit 3, within: 0.seconds", "2:20", limit),
+        ("limit n, within: 5.seconds", "2:9", limit),
+        ("pool Mailer", "2:8", pool),
+        ("pool Mailer, size: 0", "2:22", pool),
+        ("child metrics", "2:9", "`child Metrics`"),
+        ("puts 1", "2:3", "`child Metrics`"),
+    ];
+    for (line, place, words) in cases {
+        check_error(&format!("supervisor Root\n  {line}\nend"), place, &[words]);
+    }
+}
+
+#[test]
+fn repeated_line_in_a_supervisor() {
+    for (line, word) in [
+        ("restart :all", "`restart`"),
+        ("limit 3, within: 5.seconds", "`limit`"),
+    ] {
+        let source = format!("supervisor Root\n  {line}\n  {line}\nend");
+        check_error(&source, "3:3", &[word, "already"]);
+    }
+}
+
+#[test]
+fn supervisor_is_only_in_a_file() {
+    for start in ["module A", "def f", "if true", "class A"] {
+        let source = format!("{start}\n  supervisor Root\n  end\nend");
+        check_error(&source, "2:3", &["directly in a file"]);
+    }
+}
+
+#[test]
+fn supervisor_with_another_name() {
+    let source = "supervisor Payments\nend";
+    check_error(source, "1:12", &["not supported yet"]);
 }

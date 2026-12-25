@@ -34,6 +34,7 @@ mod scopes;
 mod shared;
 mod spread;
 mod stubs;
+mod supervisors;
 mod tables;
 mod typing;
 #[cfg(debug_assertions)]
@@ -46,7 +47,7 @@ use std::rc::Rc;
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
-    Matcher, Param, SharedTable, Slot, StrPiece, Test, TestSetup, Type, TypeKind,
+    Matcher, Param, SharedTable, Slot, StrPiece, Supervisor, Test, TestSetup, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Sources, Span, Spinfile, Tree, ruby_hint};
 
@@ -284,13 +285,16 @@ fn lower_in(
     // Reading a constant without a value calls its function by itself.
     for constant in others {
         if let Some(id) = constant.single {
-            if !only_constants {
+            if !only_constants && !main.cx.is_child(id) {
                 main.start_single(id, constant.span);
             }
             continue;
         }
         let read = InstrKind::Const(constant.id);
         main.emit(InstrKind::Place(Box::new(read)), constant.span);
+    }
+    if !only_constants && main.cx.has_root_outside() {
+        main.start_root();
     }
     for statement in body {
         if only_constants {
@@ -323,6 +327,7 @@ fn lower_in(
         types: cx.types.clone(),
         tests,
         before_worker: cx.before_worker(),
+        root: cx.root(),
         misses: cx.miss_classes(),
         duration: cx.known_library_class(library::DURATION),
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
@@ -394,7 +399,7 @@ fn lower_items(
             Item::Test(func, test, _) => lower_test(cx, func, test, None, functions),
             Item::Setup(setup) => lower_setup(cx, setup, functions),
             Item::Group(id, group) => lower_group(cx, id, group, functions),
-            Item::OwnClass(_) | Item::Table(..) => {}
+            Item::OwnClass(_) | Item::Table(..) | Item::Supervisor(..) => {}
         }
     }
     cx.check_let_needs();
@@ -479,6 +484,8 @@ enum Item<'a> {
     Setup(&'a TestSetup),
     /// A shared table has no code, only types.
     Table(ScopeId, ConstId, &'a SharedTable),
+    /// Whether it is in the file being run.
+    Supervisor(&'a Supervisor, bool),
 }
 
 /// Where the code is written.
@@ -722,6 +729,8 @@ struct Context {
     outside_enums: Rc<Enums>,
     enums: Table<Rc<EnumInfo>>,
     constants: Vec<Constant>,
+    /// `supervisor Root`, if it is declared.
+    root: Option<supervisors::Declared>,
     configs: Vec<config::ConfigInfo>,
     /// Names for `on` in `config`.
     environments: Vec<String>,
@@ -934,6 +943,7 @@ impl Context {
         self.described_enums = Rc::new(self.program_enums());
         self.describe_outside();
         self.find_table_types(items);
+        self.find_supervised(items);
         self.want_misses();
         self.first_block = next_id;
     }
@@ -1175,6 +1185,7 @@ impl Context {
                 Item::Group(id, group) => self.fill_class(*id, &group.class),
                 Item::Const(..)
                 | Item::Table(..)
+                | Item::Supervisor(..)
                 | Item::Test(..)
                 | Item::OwnClass(_)
                 | Item::Setup(_) => {}
@@ -1408,6 +1419,8 @@ struct Code {
     caught_misses: Vec<Misses>,
     /// Where `acc.async` or `acc.within(...)` stands before the dot of a call.
     async_at: Option<Span>,
+    /// The next `spawn` is `Root.spawn`.
+    under_root: bool,
     /// What `acc.within(...)` has given.
     limited: HashSet<VarId>,
     /// What `acc.async` has given.
@@ -1502,6 +1515,7 @@ impl Code {
             caught_misses: Vec::new(),
             limited: HashSet::new(),
             async_at: None,
+            under_root: false,
             sent: HashSet::new(),
             passes: Misses::default(),
             thrown: Vec::new(),
@@ -1974,6 +1988,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Config(_)
             | ExprKind::Table(_)
             | ExprKind::Group(_) => {}
+            ExprKind::Supervisor(_) => self.start_root(),
             ExprKind::Class(_) | ExprKind::Module(_) => self.body_constants(expr, true),
             ExprKind::Assign {
                 target,
@@ -2002,7 +2017,7 @@ impl<'a> Builder<'a> {
         let constants = self.cx.constants_at.remove(&declared.span.start);
         for constant in constants.unwrap_or_default() {
             if let Some(id) = constant.single {
-                if starts {
+                if starts && !self.cx.is_child(id) {
                     self.start_single(id, constant.span);
                 }
                 continue;
@@ -2905,6 +2920,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Factory(_)
             | ExprKind::Config(_)
             | ExprKind::Table(_)
+            | ExprKind::Supervisor(_)
             | ExprKind::Group(_) => {
                 self.statement(expr);
                 InstrKind::Nil
@@ -2986,6 +3002,13 @@ impl<'a> Builder<'a> {
             Ok(Named::Class(id)) if self.cx.classes[id].single.is_some() => {
                 return InstrKind::Single(id);
             }
+            Ok(Named::Class(id)) if self.cx.pool(id).is_some() => {
+                let name = &self.cx.classes[id].name;
+                format!(
+                    "`{name}` is a `pool` of actors, not one of them. Call a method, a free actor \
+                     will answer: `{name}.name(...)`"
+                )
+            }
             Ok(Named::Class(id)) => self.cx.classes[id].not_a_value(),
             Ok(Named::Enum(id)) => self.cx.enums[id].not_a_value(),
             Ok(Named::Module(scope)) => {
@@ -2995,6 +3018,7 @@ impl<'a> Builder<'a> {
                 )
             }
             Ok(Named::Table(id)) => not_a_value(&self.cx.constants[id].name),
+            Ok(Named::Root) => supervisors::NOT_A_VALUE.into(),
             Err(Missing::Error(message)) => message,
             Err(Missing::Told | Missing::Parent(_)) => return InstrKind::Nil,
         };
@@ -3052,7 +3076,10 @@ impl<'a> Builder<'a> {
             },
             ExprKind::Const(_) | ExprKind::Path { .. } => match self.named(expr) {
                 Some(Named::Const(id)) => self.read_constant(id, span),
-                _ => return self.value_as(expr, hint),
+                named => match self.pool_of(named) {
+                    Some(id) => return self.emit(InstrKind::Pool(id), span),
+                    None => return self.value_as(expr, hint),
+                },
             },
             ExprKind::Name(name) => match self.own_field(name) {
                 Some(field) if field.parent.is_some() => return self.parent_place(&field, span),
@@ -3135,7 +3162,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Const(_) | ExprKind::Path { .. } | ExprKind::Applied(_) => {
                 let named = self.named(receiver);
-                matches!(named, Some(Named::Const(_))) || self.is_single(named)
+                matches!(named, Some(Named::Const(_))) || self.calls_own_actor(named, name)
             }
             _ => name != "call",
         }
@@ -3216,9 +3243,15 @@ impl<'a> Builder<'a> {
             self.check_table_copy(left, place, span);
             (place, self.pushed_place(place, Some(left), span))
         } else {
-            let value = self.value(left);
-            let ty = self.cx.without_nil(self.f.vars[value].ty);
             let is_equal = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
+            // An operator is a message too, and what `==` compares is a reference.
+            let is_message = !is_equal && self.pool_of(self.named(left)).is_some();
+            let value = if is_message {
+                self.place(left)
+            } else {
+                self.value(left)
+            };
+            let ty = self.cx.without_nil(self.f.vars[value].ty);
             if is_equal && ty.is_collection() && !self.cx.is_dynamic(span) {
                 (value, self.compared_place(ty))
             } else {
@@ -3317,6 +3350,9 @@ impl<'a> Builder<'a> {
         if self.is_json(receiver) {
             return self.json(written_name, args, block, span);
         }
+        if self.is_root(receiver) {
+            return self.root_call(written_name, args, block, span);
+        }
         let (name, bang) = split_bang(written_name);
         if self.is_around_call(receiver) {
             return self.around_call(receiver, safe, (written_name, args, block), span);
@@ -3351,7 +3387,7 @@ impl<'a> Builder<'a> {
             return self.emit(InstrKind::Nil, span);
         }
         match named {
-            _ if self.is_single(named) && !self.starts_single(named, name) => {}
+            _ if self.calls_own_actor(named, name) => {}
             Some(Named::Class(id)) => return self.class_call(id, written_name, args, block, span),
             Some(Named::Enum(id)) => return self.variant_call(id, written_name, args, block, span),
             Some(Named::Module(scope)) => {
@@ -3361,7 +3397,7 @@ impl<'a> Builder<'a> {
                 let call = (written_name, args, block);
                 return self.table_call(id, receiver, call, hint, span);
             }
-            Some(Named::Const(_)) | None => {}
+            Some(Named::Const(_) | Named::Root) | None => {}
         }
         if name == "call" {
             let call = CallValue {
@@ -4137,6 +4173,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Factory(_)
         | ExprKind::Config(_)
         | ExprKind::Table(_)
+        | ExprKind::Supervisor(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),
         _ => false,

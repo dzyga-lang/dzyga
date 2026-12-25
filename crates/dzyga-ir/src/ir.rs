@@ -7,6 +7,7 @@ use dzyga_syntax::{Sources, Span};
 
 use crate::generics::{Classes, Enums, Params, made_id, made_number};
 use crate::methods::{self, SUPER_LIBRARY, library_method};
+use crate::root::Root;
 
 /// Number of a variable inside a function.
 pub type VarId = usize;
@@ -46,6 +47,8 @@ pub struct Program {
     /// `before_worker` parts of `test_setup` and the places of these words. They may have the number
     /// of the process as a parameter.
     pub before_worker: Vec<(FuncId, Span)>,
+    /// `supervisor Root`, or the default one.
+    pub root: Root,
     /// `ActorDown` and `ActorTimeout` of the language, if the program has actors.
     pub misses: [Option<ClassId>; 2],
     /// `Duration` of the language, if the program uses it.
@@ -1817,9 +1820,16 @@ pub enum InstrKind {
     Spawn {
         class: ClassId,
         values: Vec<(FieldId, VarId)>,
+        /// `Root.spawn`: its owner is the supervisor and not the actor whose code this is.
+        under_root: bool,
     },
     /// The reference to this `single actor`. If it has not started yet, starts it.
     Single(ClassId),
+    /// A reference to a free actor from this `pool`. If there is none, starts one more while the
+    /// pool is not full.
+    Pool(ClassId),
+    /// Starts all actors of this `pool` that have not started yet.
+    StartPool(ClassId),
     /// What a subclass tells the own `new` of an ancestor: its class and values of the fields it
     /// adds. It is an object that is never seen by the program. `from` is set in an own `new`: its
     /// hidden parameter, it can come from a subclass of this one.
@@ -2058,6 +2068,8 @@ impl InstrKind {
             | Self::EndWalk
             | Self::New(_)
             | Self::Single(_)
+            | Self::Pool(_)
+            | Self::StartPool(_)
             | Self::RunExample(_)
             | Self::Sequence(_)
             | Self::Broken(_)

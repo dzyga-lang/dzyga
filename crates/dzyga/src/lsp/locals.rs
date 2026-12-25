@@ -299,6 +299,7 @@ impl<'a> Finder<'a> {
             | ExprKind::Config(_)
             | ExprKind::Use(_)
             | ExprKind::Table(_)
+            | ExprKind::Supervisor(_)
             | ExprKind::Debugger(_) => Step::Continue(()),
             ExprKind::Str(pieces) => self.all(pieces.iter().filter_map(|piece| match piece {
                 StrPiece::Value(value) => Some(value),

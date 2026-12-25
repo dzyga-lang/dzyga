@@ -28,6 +28,7 @@ impl Context {
             | Item::Enum(..)
             | Item::Const(..)
             | Item::Table(..)
+            | Item::Supervisor(..)
             | Item::Test(..)
             | Item::Setup(_) => None,
         });

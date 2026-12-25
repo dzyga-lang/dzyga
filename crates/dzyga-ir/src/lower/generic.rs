@@ -216,7 +216,7 @@ impl Context {
         match named {
             Named::Class(id) => Some(Ty::of_class(self.classes[id].kind, id)),
             Named::Enum(id) => Some(Ty::Enum(id)),
-            Named::Const(_) | Named::Module(_) | Named::Table(_) => None,
+            Named::Const(_) | Named::Module(_) | Named::Table(_) | Named::Root => None,
         }
     }
 

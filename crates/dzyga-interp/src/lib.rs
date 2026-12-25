@@ -35,6 +35,7 @@ mod sort;
 mod spread;
 mod steps;
 mod strings;
+mod supervisors;
 mod table;
 mod tags;
 mod test;

@@ -203,6 +203,7 @@ fn runs_examples() {
         "actors",
         "actor_restarts",
         "single_actors",
+        "supervisor",
         "parallel_map",
         "shared_table",
         "futures",
