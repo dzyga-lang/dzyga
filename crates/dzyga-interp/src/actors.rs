@@ -113,6 +113,11 @@ impl Serving {
         } else {
             State::Idle
         });
+        if matches!(exit, Exit::Quit { .. })
+            && let Some(actor) = self.actor.actor()
+        {
+            actor.is_cut.set(true);
+        }
         if self.is_new && !self.has_fallen {
             // Nobody will get it from `spawn`.
             self.actor.stop_actor();

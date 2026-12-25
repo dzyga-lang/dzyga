@@ -10,8 +10,9 @@ use dzyga_syntax::{Error, Sources};
 use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
-use crate::run::{Stop, execute, no_constants};
+use crate::run::{Stop, execute, no_constants, stop_actors};
 use crate::settings::Settings;
+use crate::stopping::Living;
 use crate::supervisors::Team;
 use crate::tags;
 use crate::value::{Lambda, Object, Value};
@@ -50,6 +51,7 @@ pub struct Example<'a> {
     /// For each `around`, whether it has already run the rest of the test.
     done: Vec<bool>,
     failed: &'a mut dyn FnMut(Error) -> io::Result<()>,
+    has_failed: bool,
     /// What runs instead of these functions.
     stubs: HashMap<FuncId, Stub>,
 }
@@ -136,6 +138,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
             object,
             done: vec![false; test.around.len()],
             failed: env.failed,
+            has_failed: false,
             stubs: HashMap::new(),
         }),
         sequences: Some(env.sequences),
@@ -144,6 +147,8 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         fallen: None,
         mail: Mail::default(),
         team: Team::default(),
+        living: Living::default(),
+        stops_actors: false,
     };
     let mut constants = no_constants(program, Vec::new(), env.settings);
     let mut run = Run {
@@ -154,6 +159,9 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
     };
     if run.passes(Program::MAIN)? {
         run.rest(0)?;
+    }
+    if !run.example().has_failed {
+        run.stop_actors()?;
     }
     for record in output.mail.unanswered(program) {
         record.print(program, &mut output)?;
@@ -179,6 +187,8 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         fallen: None,
         mail: Mail::default(),
         team: Team::default(),
+        living: Living::default(),
+        stops_actors: false,
     };
     let mut constants = no_constants(program, Vec::new(), env.settings);
     let workers = program.before_worker.iter().map(|(func, _)| *func);
@@ -187,8 +197,12 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         let result = execute(program, func, args, &mut constants, &mut input, &mut output);
         if let Err(stop) = result {
             (env.failed)(failure(stop, "before_worker")?)?;
-            break;
+            return output.out.flush();
         }
+    }
+    match stop_actors(program, &mut constants, &mut input, &mut output) {
+        Ok(()) | Err(Stop::Exit { .. }) => {}
+        Err(stop) => (env.failed)(failure(stop, "before_worker")?)?,
     }
     output.out.flush()
 }
@@ -277,8 +291,21 @@ impl<'e> Run<'_, '_, '_, '_, 'e> {
         }
     }
 
+    /// A fall in `on_stop` is only in the log, but a stop of the whole program fails the test.
+    fn stop_actors(&mut self) -> io::Result<()> {
+        match stop_actors(self.program, self.constants, self.input, self.output) {
+            Ok(()) | Err(Stop::Exit { .. }) => Ok(()),
+            Err(stop) => {
+                let error = failure(stop, "test")?;
+                self.fail(error)
+            }
+        }
+    }
+
     fn fail(&mut self, error: Error) -> io::Result<()> {
-        (self.example().failed)(error)
+        let example = self.example();
+        example.has_failed = true;
+        (example.failed)(error)
     }
 }
 

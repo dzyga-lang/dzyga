@@ -340,6 +340,27 @@ impl Mail {
         self.failed.push(future);
     }
 
+    /// `exit` has ended the program: nobody will take the messages that wait in queues.
+    pub fn forget(&mut self, program: &Program) {
+        self.sent.retain(|sent| {
+            let Some(future) = sent.upgrade().filter(|future| !future.is_ready()) else {
+                return false;
+            };
+            if future.actor.is_parked() {
+                return true;
+            }
+            while queue(&future.actor).take().is_some() {}
+            let name = &program.classes[future.actor.class].name;
+            let text = format!("{name} takes no messages after `exit`");
+            let error = Error {
+                span: future.span,
+                message: format!("panic: {text}"),
+            };
+            future.set(Answer::Miss(Miss::Down, error, text));
+            false
+        });
+    }
+
     /// Records about the messages that did not end before the program. The actors have not answered in
     /// time, so nobody waits for them.
     pub fn unanswered(&mut self, program: &Program) -> Vec<Record> {

@@ -2032,7 +2032,7 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        if let Some(message) = self.closed_start(name) {
+        if let Some(message) = self.closed_hook(name) {
             self.check_rest(name, args, block);
             if self.is_dynamic {
                 let text = self.emit(InstrKind::Str(message.into()), span);

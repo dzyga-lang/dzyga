@@ -66,7 +66,7 @@ impl Stack<'_> {
 
     /// Whether it is time to look at the clock.
     pub(super) fn looks_at_clock(&mut self) -> bool {
-        if self.limits.is_empty() {
+        if self.limits.is_empty() && self.stop_until.is_none() {
             return false;
         }
         self.passes = self.passes.wrapping_add(1);
@@ -118,7 +118,13 @@ impl Frame {
     fn can_park(&self) -> bool {
         let is_constant = matches!(self.pending.as_deref(), Some(Pending::Constant(_)));
         let is_free = match self.as_steps() {
-            Some(Steps::Start(_) | Steps::Restart(_) | Steps::Debug(_) | Steps::Finish(_)) => false,
+            Some(
+                Steps::Start(_)
+                | Steps::Restart(_)
+                | Steps::Debug(_)
+                | Steps::Finish(_)
+                | Steps::Stopping(_),
+            ) => false,
             Some(Steps::Guard(guard)) => !guard.holds_exit(),
             _ => true,
         };

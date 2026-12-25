@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     ASYNC, Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method,
-    MethodParam, ON_START, Program, WITHIN, Written, closed_start, missing_argument, rest_by_name,
+    MethodParam, Program, WITHIN, Written, closed_hook, is_hook, missing_argument, rest_by_name,
 };
 
 use crate::actors::Serving;
@@ -26,6 +26,7 @@ use crate::ops;
 use crate::ready;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
 use crate::sort::Sorting;
+use crate::stopping::Stopping;
 use crate::strings;
 use crate::timeouts::{self, Address, Limit};
 use crate::value::{Array, Lock, Object, Piece, Printing, Value};
@@ -105,6 +106,8 @@ pub enum Steps {
     Turn(Turn),
     /// Waits until all actors have taken all messages. Has the value of the code that has ended.
     Finish(Option<Value>),
+    /// Stops the actors.
+    Stopping(Stopping),
     /// Creates what `JSON.parse` has read.
     Json {
         /// The first call, until it is made.
@@ -128,6 +131,7 @@ impl Steps {
             Self::Serve(_) => unreachable!("`go_on` sends the answer itself"),
             Self::Guard(_) => unreachable!("`go_on` starts the checks itself"),
             Self::Restart(_) => unreachable!("`go_on` starts the actors itself"),
+            Self::Stopping(_) => unreachable!("`go_on` stops the actors itself"),
             Self::Post(_) | Self::Wait(_) | Self::Limited(_) | Self::Turn(_) | Self::Finish(_) => {
                 unreachable!("`go_on` looks at the queues itself")
             }
@@ -320,8 +324,8 @@ pub fn call_method(
         return timeouts::within(program, object, &call).map(Called::Value);
     }
     if let Some(method) = class.method(name) {
-        if class.is_actor() && name == ON_START {
-            return Err(closed_start(&class.name));
+        if class.is_actor() && is_hook(name) {
+            return Err(closed_hook(&class.name, name));
         }
         check_method(program, method, call.class)?;
         call.check_bang(method.bang, program)?;
@@ -797,7 +801,7 @@ pub fn find_name(
     let class = &program.classes[object.class];
     if let Some(method) = class.method(name) {
         let is_open =
-            check_method(program, method, from).is_ok() && !(class.is_actor() && name == ON_START);
+            check_method(program, method, from).is_ok() && !(class.is_actor() && is_hook(name));
         return is_open.then_some(method.bang);
     }
     if let Some(id) = class.field(name) {

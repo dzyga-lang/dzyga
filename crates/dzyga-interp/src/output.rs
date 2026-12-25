@@ -8,6 +8,7 @@ use crate::falls::Clock;
 use crate::futures::Mail;
 use crate::json;
 use crate::settings::{HIDDEN, Settings};
+use crate::stopping::Living;
 use crate::supervisors::Team;
 use crate::test::{Example, Sequences};
 use crate::value::{Object, Value};
@@ -37,6 +38,9 @@ pub struct Output<'a> {
     pub mail: Mail,
     /// Whom `supervisor Root` looks after.
     pub team: Team,
+    pub living: Living,
+    /// The end of the code is the end of the program: actors have to stop.
+    pub stops_actors: bool,
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;

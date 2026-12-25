@@ -11,14 +11,20 @@ pub const SELF: &str = "self";
 /// Instead of this name a lambda takes all parameters of the method: `super` without parentheses
 /// passes them to the parent.
 pub const SUPER: &str = "super";
-/// The language itself calls this method of an actor.
+/// The language itself calls these methods of an actor.
 pub const ON_START: &str = "on_start";
+pub const ON_STOP: &str = "on_stop";
 /// `acc.async.name(...)` sends a message and does not wait for the answer.
 pub const ASYNC: &str = "async";
 /// `acc.within(30.seconds).name(...)` waits for the answer for so long.
 pub const WITHIN: &str = "within";
 /// `f.await` waits for the answer.
 pub const AWAIT: &str = "await";
+
+/// Whether only the language calls this method of an actor.
+pub fn is_hook(name: &str) -> bool {
+    matches!(name, ON_START | ON_STOP)
+}
 
 /// Names inside the lambdas written in this code. An extra name does no harm: the variable will
 /// just have a cell. `is_own` says whether it is a field or a method of the same class: such a name

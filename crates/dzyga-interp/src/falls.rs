@@ -40,6 +40,8 @@ pub struct Actor {
     pub state: Cell<State>,
     /// It will never start again.
     is_stopped: Cell<bool>,
+    /// `exit` has interrupted its message.
+    pub is_cut: Cell<bool>,
     /// The actor whose code has called `spawn`. `None` for the program itself.
     owner: RefCell<Option<Rc<Object>>>,
     owned: RefCell<Vec<Weak<Object>>>,
@@ -63,6 +65,7 @@ impl Actor {
         Self {
             state: State::Down.into(),
             is_stopped: false.into(),
+            is_cut: false.into(),
             owner: RefCell::default(),
             owned: RefCell::default(),
             charge: Cell::default(),
@@ -114,6 +117,20 @@ impl Object {
 
     pub fn is_stopped(&self) -> bool {
         self.actor().is_some_and(|actor| actor.is_stopped.get())
+    }
+
+    pub fn is_cut(&self) -> bool {
+        self.actor().is_some_and(|actor| actor.is_cut.get())
+    }
+
+    /// The call of `spawn`.
+    pub fn place(&self) -> Option<Span> {
+        self.actor()?.place.get()
+    }
+
+    /// It takes no more messages, but the actors that it owns do.
+    pub fn close(&self) {
+        self.as_actor().is_stopped.set(true);
     }
 
     /// It will not answer any more, and neither will the actors that it owns.
@@ -169,7 +186,10 @@ impl Object {
         about.reason.replace(reason);
         drop_parked(program, self, mail);
         about.state.set(State::Down);
-        self.stop_owned();
+        // If it has fallen in `on_stop`, the others still stop in their turn.
+        if !self.is_stopped() {
+            self.stop_owned();
+        }
     }
 
     /// The fields become empty again. Gives new values for some of them.

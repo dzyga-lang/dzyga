@@ -9,8 +9,9 @@ use crate::debugger::Debugger;
 use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
-use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again};
+use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again, stop_actors};
 use crate::settings::Settings;
+use crate::stopping::Living;
 use crate::supervisors::Team;
 use crate::value::Value;
 
@@ -32,6 +33,7 @@ pub struct Session {
     /// The cells of the console variables in order.
     cells: Vec<Value>,
     team: Team,
+    living: Living,
 }
 
 impl Session {
@@ -41,6 +43,7 @@ impl Session {
             constants: no_constants(program, Vec::new(), streams.settings),
             cells: Vec::new(),
             team: Team::default(),
+            living: Living::default(),
         };
         session.execute(program, Program::MAIN, input, streams)?;
         Ok(session)
@@ -83,14 +86,19 @@ impl Session {
         self.constants[id].is_some()
     }
 
-    fn execute(
+    /// Stops the actors at the end of the console. An `exit` in `on_stop` is an `Err`.
+    pub fn stop(
         &mut self,
         program: &Program,
-        func: FuncId,
         input: &mut Input,
         streams: Streams,
-    ) -> Result<Value, Stop> {
-        let mut output = Output {
+    ) -> Result<(), Stop> {
+        let mut output = self.output(streams);
+        stop_actors(program, &mut self.constants, input, &mut output)
+    }
+
+    fn output<'a>(&self, streams: Streams<'a>) -> Output<'a> {
+        Output {
             out: streams.out,
             errors: streams.errors,
             sources: streams.sources,
@@ -104,10 +112,25 @@ impl Session {
             fallen: Some(Vec::new()),
             mail: Mail::default(),
             team: self.team.clone(),
-        };
+            living: self.living.clone(),
+            stops_actors: false,
+        }
+    }
+
+    fn execute(
+        &mut self,
+        program: &Program,
+        func: FuncId,
+        input: &mut Input,
+        streams: Streams,
+    ) -> Result<Value, Stop> {
+        let mut output = self.output(streams);
         let cells = self.cells.clone();
         let constants = &mut self.constants;
         let result = execute(program, func, cells, constants, input, &mut output);
+        if matches!(result, Err(Stop::Exit { .. })) {
+            output.mail.forget(program);
+        }
         // The next input will see them alive.
         let fallen = output.fallen.take().unwrap_or_default();
         start_again(program, fallen, constants, input, &mut output)?;

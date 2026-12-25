@@ -166,43 +166,47 @@ fn not_supported_yet() {
 
 // Methods that the language calls
 
+/// Both methods that the language calls itself.
+const HOOKS: [&str; 2] = ["on_start", "on_stop"];
+
 #[test]
-fn first_line_of_on_start() {
-    for (line, place) in [
-        ("on_start(n : Int)", "n : Int"),
-        ("on_start : Int", "Int"),
-        ("on_start raises NotEnoughMoney", "NotEnoughMoney"),
-    ] {
-        let code = format!("actor A\n  def {line}\n    1\n  end\nend");
-        check_error(&code, place, &["`on_start`"]);
+fn first_line_of_a_hook() {
+    for name in HOOKS {
+        let own = &*format!("`{name}`");
+        for (line, place) in [
+            ("(n : Int)", "n : Int"),
+            (" : Int", "Int"),
+            (" raises NotEnoughMoney", "NotEnoughMoney"),
+        ] {
+            let code = format!("actor A\n  def {name}{line}\n    1\n  end\nend");
+            check_error(&code, place, &[own]);
+        }
     }
 }
 
 #[test]
-fn call_of_on_start() {
-    let words = &["`on_start`", "`A`", "the language calls it"];
-    let start = "actor A\n  def on_start\n  end\n";
-    check_error(
-        &format!("{start}end\na = A.spawn\na.on_start"),
-        "a.on_start",
-        words,
-    );
-    for call in ["on_start", "self.on_start"] {
+fn call_of_a_hook() {
+    for name in HOOKS {
+        let own = &*format!("`{name}`");
+        let words = &[own, "`A`", "the language calls it"];
+        let start = format!("actor A\n  def {name}\n  end\n");
         check_error(
-            &format!("{start}  def go\n    {call}\n  end\nend"),
-            call,
+            &format!("{start}end\na = A.spawn\na.{name}"),
+            &format!("a.{name}"),
             words,
         );
+        for call in [name, &format!("self.{name}")] {
+            check_error(
+                &format!("{start}  def go\n    {call}\n  end\nend"),
+                call,
+                words,
+            );
+        }
     }
 }
 
 #[test]
-fn on_stop() {
-    check_error(
-        "actor A\n  def on_stop\n  end\nend",
-        "on_stop",
-        &["not supported yet", "`on_stop`"],
-    );
+fn hooks_of_a_class() {
     check_ok(
         "class A\n  def on_stop(n : Int)\n  end\n  def on_start(n : Int) : Int\n    n\n  end\nend",
     );
