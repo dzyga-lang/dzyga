@@ -608,15 +608,25 @@ fn gets_takes_nothing() {
 #[test]
 fn gets_in_ir() {
     check(
-        "gets\ngets!",
+        "try gets\ngets!",
         r#"
 fn <main>()
+r0 = bang
 b0:
   %0 = gets()
+  jump b1
+b1 in r0:
   %1 = gets()
+  jump b2
+b2:
   %2 = not nil %1
   %3 = nil
   return %3
+
+fn InputError.@message(self.0)
+b0:
+  %1 = "InputError"
+  return %1
 "#,
     );
 }

@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use dzyga_interp::{Input, Lines, NOT_TEXT, STOPPED};
+use dzyga_interp::{Input, Lines, NOT_TEXT, NoLine};
 use rustyline::completion::Completer;
 use rustyline::config::Behavior;
 use rustyline::error::ReadlineError;
@@ -225,7 +225,7 @@ impl Drop for Editor {
 }
 
 impl Lines for Editor {
-    fn line(&self) -> Result<Option<String>, String> {
+    fn line(&self) -> Result<Option<String>, NoLine> {
         let mut rest = self.rest.borrow_mut();
         if !rest.is_empty() {
             return Ok(Some(rest.remove(0)));
@@ -241,14 +241,17 @@ impl Lines for Editor {
                 Ok(Some(rest.remove(0)))
             }
             Ok(Edited::End) => Ok(None),
-            Ok(Edited::NotText) => Err(NOT_TEXT.into()),
+            Ok(Edited::NotText) => Err(NoLine::Failed(NOT_TEXT.into())),
             Ok(Edited::Cancelled) => {
                 if self.is_program {
                     let _ = signal_hook::low_level::emulate_default_handler(SIGINT);
                 }
-                Err(STOPPED.into())
+                Err(NoLine::Stopped)
             }
-            Err(reason) => Err(format!("could not read the input: {reason}")),
+            Err(reason) => {
+                let message = format!("could not read the input: {reason}");
+                Err(NoLine::Failed(message))
+            }
         }
     }
 }

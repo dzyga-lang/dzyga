@@ -259,7 +259,7 @@ fn idle() {
 fn idle_before_gets_and_at() {
     let start = "Wallet.at(5).add\nputs \"wait 600\"\n";
     check_silent(
-        &format!("{start}gets\nputs \"end\""),
+        &format!("{start}try gets\nputs \"end\""),
         &["start 5", "stop 5 1", "end"],
     );
     check_silent(

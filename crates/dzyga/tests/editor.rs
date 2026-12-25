@@ -191,7 +191,7 @@ fn gets_typed_ahead() {
     let mut terminal = open("editor_gets_ahead");
     check(
         &mut terminal,
-        "gets\rAnya\r1\r",
+        "try gets\rAnya\r1\r",
         "=> \"Anya\"\ndzyga 2> 1\n=> 1\ndzyga 3>",
     );
     close(terminal);
@@ -200,7 +200,7 @@ fn gets_typed_ahead() {
 #[test]
 fn ctrl_d_in_gets() {
     let mut terminal = open("editor_gets_end");
-    check(&mut terminal, "gets\r", "dzyga 1> gets\n");
+    check(&mut terminal, "try gets\r", "dzyga 1> try gets\n");
     check(&mut terminal, CTRL_D, "=> nil\ndzyga 2>");
     check(&mut terminal, "1\r", "=> 1\ndzyga 3>");
     close(terminal);
@@ -209,12 +209,12 @@ fn ctrl_d_in_gets() {
 #[test]
 fn editing_in_gets() {
     let mut terminal = open("editor_gets_edit");
-    check(&mut terminal, "1\rgets\r", "dzyga 2> gets\n");
+    check(&mut terminal, "1\rtry gets\r", "dzyga 2> try gets\n");
     // No history, no Tab, no colors, and `end` stays where it is.
     let keys = format!("{UP}nya{HOME}A\x05\tputs  end\r");
     check(&mut terminal, &keys, "=> \"Anya\\tputs  end\"\ndzyga 3>");
     // Two pasted lines are two answers.
-    let keys = "[gets, gets]\r\x1b[200~one\ntwo\x1b[201~\r";
+    let keys = "[try gets, try gets]\r\x1b[200~one\ntwo\x1b[201~\r";
     check(&mut terminal, keys, "=> [\"one\", \"two\"]\ndzyga 4>");
     close(terminal);
 }
@@ -263,11 +263,15 @@ fn search_in_history() {
 fn what_history_does_not_have() {
     let folder = folder("editor_history_without");
     let mut terminal = open_in(&folder);
-    check(&mut terminal, "gets\rsecret\r", "=> \"secret\"\ndzyga 2>");
+    check(
+        &mut terminal,
+        "try gets\rsecret\r",
+        "=> \"secret\"\ndzyga 2>",
+    );
     check(&mut terminal, "abc", "dzyga 2> abc");
     check(&mut terminal, CTRL_C, "dzyga 2> abc\ndzyga 2>");
     check(&mut terminal, "\r", "dzyga 2> abc\ndzyga 2>\ndzyga 2>");
-    check(&mut terminal, UP, "dzyga 2> gets");
+    check(&mut terminal, UP, "dzyga 2> try gets");
     let text = history(&folder);
     assert!(!text.contains("secret") && !text.contains("abc"));
 }
@@ -540,7 +544,7 @@ fn ctrl_c_in_an_actor() {
 #[test]
 fn ctrl_c_in_gets() {
     let mut terminal = open("editor_gets_stop");
-    check(&mut terminal, "name = gets\r", "name = gets\n");
+    check(&mut terminal, "name = try gets\r", "name = try gets\n");
     // The editor opens the second time.
     terminal.next(PASTE_ON);
     terminal.next(PASTE_ON);
@@ -548,7 +552,7 @@ fn ctrl_c_in_gets() {
     assert!(
         terminal
             .screen()
-            .contains("(console 1):1:8: panic: stopped by Ctrl+C")
+            .contains("(console 1):1:12: panic: stopped by Ctrl+C")
     );
     check(&mut terminal, "1\r", "=> 1\ndzyga 3>");
     close(terminal);
@@ -637,7 +641,7 @@ fn history_at_a_stop() {
 
 #[test]
 fn gets_after_a_stop() {
-    let text = "debugger\nname = gets\nputs \"hi #{name}\"\n";
+    let text = "debugger\nname = try gets\nputs \"hi #{name}\"\n";
     let mut terminal = run("editor_debug_gets", text, RUN);
     terminal.ends("debug 1>");
     terminal.press("continue\rAnya\r");
@@ -704,7 +708,7 @@ fn ctrl_c_at_a_stop() {
 /// The program ends as without `debugger`, and the terminal is as before.
 #[test]
 fn ctrl_c_in_gets_after_a_stop() {
-    let text = "debugger\nputs \"name?\"\ngets\n";
+    let text = "debugger\nputs \"name?\"\ntry gets\n";
     let folder = save_project("editor_debug_gets_stop", &[("a.dzg", text.as_bytes())]);
     let script = format!(
         "s() {{ stty -a | sed s/-*pendin//; }}; trap : INT; s > 1; {} run a.dzg; echo code $?; s > 2; echo over",

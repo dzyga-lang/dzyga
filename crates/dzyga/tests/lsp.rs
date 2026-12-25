@@ -1018,6 +1018,34 @@ end
 }
 
 #[test]
+fn input() {
+    let text = "\
+def ask : String? raises InputError
+  try gets
+end
+begin
+  line = try ask
+  puts line
+rescue e : InputError
+  puts e.message
+end
+";
+    let (mut editor, path) = one("lsp_input", text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    for (part, want) in [
+        ("puts §line", "line : String?"),
+        ("puts §e.message", "e : InputError"),
+        ("e.§message", "message : String"),
+    ] {
+        assert_eq!(editor.code(&path, part), want, "{part}");
+    }
+    let (mut editor, path) = one("lsp_input_without_try", "line = gets\nputs line\n");
+    let problems = editor.problems(&path);
+    assert!(problems[0].contains("`try gets`"), "{problems:?}");
+    assert_eq!(editor.code(&path, "puts §line"), "line : String?");
+}
+
+#[test]
 fn a_comment_on_hover() {
     let text = "\
 error Closed

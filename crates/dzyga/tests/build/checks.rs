@@ -32,7 +32,7 @@ fn not_supported_yet() {
         ("puts \"a\" * 2", "1:6", "an operation with a string"),
         ("puts 5.to_s", "1:6", "method `to_s`"),
         ("puts (1, 2)", "1:6", "a tuple"),
-        ("puts gets()", "1:6", "`gets`"),
+        ("puts try gets()", "1:10", "`gets`"),
         ("puts dbg(1)", "1:6", "`dbg`"),
         ("Log.info(\"a\")", "1:1", "`Log`"),
         ("puts JSON.parse!(\"1\", Int)", "1:6", "`JSON`"),

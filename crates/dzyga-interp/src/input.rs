@@ -5,7 +5,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::ops::Outcome;
 use crate::value::Value;
 
 pub const NOT_TEXT: &str = "the input line is not UTF-8 text";
@@ -13,12 +12,19 @@ pub const NOT_TEXT: &str = "the input line is not UTF-8 text";
 /// The text of the `panic` after Ctrl+C.
 pub const STOPPED: &str = "stopped by Ctrl+C";
 
+/// Why `gets` has no line.
+pub enum NoLine {
+    /// Ctrl+C stops the code.
+    Stopped,
+    /// The message of `InputError`.
+    Failed(String),
+}
+
 /// Gives lines for `gets` instead of the stream: the one who edits text in the terminal can
 /// already hold what is typed ahead.
 pub trait Lines {
-    /// The next line without the line break at the end. `None` if the input has ended. The error
-    /// is a text for `panic`.
-    fn line(&self) -> Result<Option<String>, String>;
+    /// The next line without the line break at the end. `None` if the input has ended.
+    fn line(&self) -> Result<Option<String>, NoLine>;
 }
 
 /// Input that is read line by line.
@@ -88,28 +94,31 @@ impl<'a> Input<'a> {
         !self.ended && (self.lines.is_some() || !self.from.buffer().contains(&b'\n'))
     }
 
-    /// The next line without the line break at the end, or `nil`. The error is a text for `panic`.
-    pub fn line(&mut self) -> Outcome {
+    /// The next line without the line break at the end, or `nil`. A line that is not text is
+    /// read too: the next call gives the line after it.
+    pub fn line(&mut self) -> Result<Value, NoLine> {
         if let Some(lines) = &self.lines {
             if self.ended {
                 return Ok(Value::Nil);
             }
             // It could have come right before this `gets`.
             if self.stop.swap(false, Ordering::Relaxed) {
-                return Err(STOPPED.into());
+                return Err(NoLine::Stopped);
             }
             let line = lines.line()?;
             self.ended = line.is_none();
             return Ok(line.map_or(Value::Nil, |line| Value::Str(line.into())));
         }
         let line = self.bytes();
-        let line = line.map_err(|error| format!("could not read the input: {}", reason(&error)))?;
+        let line = line.map_err(|error| {
+            NoLine::Failed(format!("could not read the input: {}", reason(&error)))
+        })?;
         let Some(line) = line else {
             return Ok(Value::Nil);
         };
         match String::from_utf8(line) {
             Ok(line) => Ok(Value::Str(line.into())),
-            Err(_) => Err(NOT_TEXT.into()),
+            Err(_) => Err(NoLine::Failed(NOT_TEXT.into())),
         }
     }
 

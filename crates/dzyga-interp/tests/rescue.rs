@@ -941,7 +941,7 @@ puts items"
 /// The default value is computed again for every error.
 #[test]
 fn raise_without_new_makes_a_new_error() {
-    let source = "error Late\n  at : String? = gets\nend
+    let source = "error Late\n  at : String? = gets rescue nil\nend
 for _ in 1..2
   begin
     raise Late

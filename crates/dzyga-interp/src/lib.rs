@@ -49,7 +49,7 @@ mod value;
 pub use console::{Session, Streams};
 pub use debugger::{Debugger, Talk, Typed};
 pub use falls::Clock;
-pub use input::{Input, Lines, NOT_TEXT, STOPPED};
+pub use input::{Input, Lines, NOT_TEXT, NoLine, STOPPED};
 pub use macros::{MacroEnv, run_macro};
 pub use renew::{Next, Renewer};
 pub use run::{Env, Stop, run, run_at, run_renewed, run_until, run_with};
