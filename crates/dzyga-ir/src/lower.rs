@@ -639,6 +639,7 @@ fn lower_method(
 fn sign(cx: &Context, def: &Def, owner: Owner, first: FuncId, function: &mut Function) {
     let own = owner.hidden_params(cx, def);
     let params: Vec<_> = def.params.iter().filter(|p| !p.block).collect();
+    function.place = Some(def.name_span);
     function.borrows = borrows(&params, own);
     let block = def.params.iter().find(|p| p.block);
     let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
@@ -1613,6 +1614,7 @@ impl Code {
         });
         Function {
             name,
+            place: None,
             class,
             wraps: None,
             file,
