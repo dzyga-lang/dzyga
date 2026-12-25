@@ -598,7 +598,7 @@ fn single_actor() {
 /// Timers and `on` are not methods that somebody can call.
 #[test]
 fn timers() {
-    let text = "class Changed\nend\nactor A\n  every 5.seconds do\n  end\n  on Changed do\n  end\n  \
+    let text = "class Changed\nend\nactor A\n  every 1.minutes do\n  end\n  on Changed do\n  end\n  \
                 def go\n  end\nend\n";
     let folder = save("docs_timers", &[("lib/a.dzg", text)]);
     check_doc(&folder, "A", "actor A\n\ngo\n\nFile:     lib/a.dzg:3\n");

@@ -18,10 +18,10 @@ fn actor(body: &str) -> String {
 #[test]
 fn wrong_form() {
     let wrong = [
-        ("every do\nend", "every", "every 60.seconds do"),
+        ("every do\nend", "every", "every 1.minutes do"),
         ("every 5.seconds", "every", "do ... end"),
         ("every 5.seconds { 1 }", "every", "do ... end"),
-        ("every 5.seconds do |x|\nend", "|", "every 60.seconds do"),
+        ("every 5.seconds do |x|\nend", "|", "every 1.minutes do"),
         ("private every 5.seconds do\nend", "private", "`every`"),
         ("after do\nend", "after", "after 5.seconds do"),
         ("after 5.seconds", "after", "do ... end"),

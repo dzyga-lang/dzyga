@@ -40,7 +40,7 @@ impl TimerWord {
 
     fn form(self) -> &'static str {
         match self {
-            Self::Every => "write it like this: `every 60.seconds do`",
+            Self::Every => "write it like this: `every 1.minutes do`",
             Self::After => "write it like this: `after 5.seconds do`",
         }
     }

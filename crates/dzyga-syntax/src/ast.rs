@@ -573,7 +573,7 @@ pub struct MethodName {
     pub span: Span,
 }
 
-/// `every 60.seconds do ... end` or `after 5.seconds do ... end` in an actor.
+/// `every 1.minutes do ... end` or `after 5.seconds do ... end` in an actor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timer {
     pub word: TimerWord,

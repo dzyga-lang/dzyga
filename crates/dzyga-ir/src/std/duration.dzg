@@ -12,4 +12,8 @@ extend Int
   def seconds : Duration
     Duration.new(seconds: self)
   end
+
+  def minutes : Duration
+    Duration.new(seconds: self * 60)
+  end
 end
