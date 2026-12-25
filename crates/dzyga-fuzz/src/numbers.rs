@@ -593,7 +593,7 @@ impl Gen {
     }
 
     /// A value of type `ty` that comes from branches or parts.
-    fn from_shape(&mut self, ty: Ty, depth: usize) -> String {
+    fn part_of_shape(&mut self, ty: Ty, depth: usize) -> String {
         match ty {
             Ty::Int => format!("shape_i({})", self.shape(depth)),
             Ty::Float if self.rng.percent(15) => "shape_f(nil)".into(),
@@ -1264,7 +1264,7 @@ impl Gen {
             }
         }
         if self.branches && self.rng.percent(12) {
-            return self.from_shape(ty, deeper);
+            return self.part_of_shape(ty, deeper);
         }
         if self.generics && self.rng.percent(12) {
             return self.generic(ty, deeper);
