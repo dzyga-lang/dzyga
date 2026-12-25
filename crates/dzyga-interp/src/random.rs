@@ -88,8 +88,10 @@ pub enum Verdict {
 pub struct Watch {
     /// How many steps are left.
     left: usize,
-    /// The last broken contract and whether the method itself is to blame.
-    broken: Option<(Span, bool)>,
+    /// The first contract that is broken by a method itself, even if `rescue` has caught that.
+    broken: Option<Error>,
+    /// The last contract that is broken by the one who called.
+    refused: Option<Error>,
 }
 
 impl Watch {
@@ -103,9 +105,18 @@ impl Watch {
         self.left = self.left.saturating_sub(steps);
     }
 
-    /// The contract at `span` is broken.
-    pub fn note(&mut self, span: Span, is_of_method: bool) {
-        self.broken = Some((span, is_of_method));
+    /// Whether the program has stopped because of a broken contract.
+    fn is_contract(&self, error: &Error) -> bool {
+        [&self.broken, &self.refused].contains(&&Some(error.clone()))
+    }
+
+    /// A contract is broken.
+    pub fn note(&mut self, error: Error, is_of_method: bool) {
+        if is_of_method {
+            self.broken.get_or_insert(error);
+        } else {
+            self.refused = Some(error);
+        }
     }
 }
 
@@ -654,6 +665,7 @@ impl Runner<'_> {
             output.watch = Some(Watch {
                 left: limit,
                 broken: None,
+                refused: None,
             });
             let args_now = std::mem::take(&mut args);
             let result = execute(
@@ -673,18 +685,16 @@ impl Runner<'_> {
                 own -= spent;
             }
             let is_last = func > first;
+            if is_last && let Some(error) = watch.broken {
+                return Outcome::Broken(error);
+            }
             match result {
                 Ok(Value::Array(items)) if func == first => args = items.items.take(),
                 Ok(_) => {}
-                Err(Stop::Panic(error) | Stop::Raised(error))
-                    if is_last && watch.broken == Some((error.span, true)) =>
-                {
-                    return Outcome::Broken(error);
-                }
                 Err(_) if watch.left == 0 => return Outcome::Slow,
                 // The error is in its `raises`.
                 Err(Stop::Raised(_)) if is_last => return Outcome::Fine,
-                Err(_) if watch.broken.is_some() => return Outcome::Refused,
+                Err(Stop::Panic(error)) if watch.is_contract(&error) => return Outcome::Refused,
                 Err(_) => return Outcome::Failed,
             }
         }

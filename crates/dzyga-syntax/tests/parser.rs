@@ -3971,7 +3971,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 57] = [
+const EXAMPLES: [&str; 58] = [
     "actors",
     "hello",
     "variables",
@@ -4007,6 +4007,7 @@ const EXAMPLES: [&str; 57] = [
     "factories",
     "doc_examples",
     "generics",
+    "type_arguments",
     "mixins",
     "comparable",
     "enumerable",

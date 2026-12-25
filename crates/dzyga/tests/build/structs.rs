@@ -67,7 +67,7 @@ fn run_panics_when_a_copy_is_changed() {
             );
             let (status, output, errors) = dzyga(&folder, &["run", "a.dzg"]);
             assert_eq!((status, &*output), (Some(1), ""), "{code}: {errors}");
-            assert_eq!(errors.contains(": panic: "), is_panic, "{code}: {errors}");
+            assert_eq!(errors.contains("Error: "), is_panic, "{code}: {errors}");
         }
     }
 }
@@ -112,8 +112,8 @@ fn operator_cannot_change_its_struct() {
 #[test]
 fn structs_that_are_not_supported() {
     for (i, (ty, value)) in [
-        ("String", "\"a\""),
-        ("String?", "nil"),
+        ("Hash(Int, Int)", "{1 => 2}"),
+        ("Array(Int)?", "nil"),
         ("Array(Int)", "[1]"),
         ("nil", "nil"),
     ]
@@ -129,18 +129,6 @@ fn structs_that_are_not_supported() {
         assert!(errors.contains(&expected), "{errors}");
     }
 
-    let own = "struct Point\n  x : Int = 0\n  def to_s : String\n    \"p\"\n  end\nend\n\
-               struct Box\n  point : Point\nend\np = Point.new\n";
-    check_errors(
-        "own_to_s",
-        &format!("{own}puts p"),
-        &[("11:1", "own `to_s` of struct `Point`")],
-    );
-    check_errors(
-        "own_to_s_inside",
-        &format!("{own}box = Box.new(point: p)\nputs \"#{{box}}\""),
-        &[("12:6", "own `to_s` of struct `Point`")],
-    );
     let setter = "struct Point\n  x : Int = 0\n  def x=(value : Int)\n    x = value\n  end\nend\n";
     check_errors(
         "own_setter",
@@ -155,11 +143,6 @@ fn structs_that_are_not_supported() {
         "struct_hash",
         &format!("{plain}puts p.hash"),
         &[("5:6", "method `hash`")],
-    );
-    check_errors(
-        "struct_to_s",
-        &format!("{plain}puts p.to_s"),
-        &[("5:6", "method `to_s`")],
     );
 }
 

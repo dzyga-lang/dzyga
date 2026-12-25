@@ -4,7 +4,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dzyga_ir::{Bang, Program, WITHIN};
+use dzyga_runtime::error_kind::ErrorKind;
 
+use crate::fault::Fault;
 use crate::run::{MethodCall, no_block};
 use crate::value::{Object, Value};
 
@@ -51,7 +53,7 @@ pub struct Address {
 }
 
 /// How many seconds are in this `Duration`. `None` if it is something else.
-pub fn seconds(program: &Program, time: &Value) -> Result<Option<i64>, String> {
+pub fn seconds(program: &Program, time: &Value) -> Result<Option<i64>, Fault> {
     let time = match time.inner() {
         Value::Struct(time) if Some(time.class) == program.duration => time.get(0, program)?,
         _ => return Ok(None),
@@ -63,18 +65,25 @@ pub fn seconds(program: &Program, time: &Value) -> Result<Option<i64>, String> {
 }
 
 /// `acc.within(30.seconds)`
-pub fn within(program: &Program, actor: &Rc<Object>, call: &MethodCall) -> Result<Value, String> {
+pub fn within(program: &Program, actor: &Rc<Object>, call: &MethodCall) -> Result<Value, Fault> {
     call.check_bang(Bang::Useless, program)?;
     if call.block.is_some() {
-        return Err(no_block(WITHIN));
+        return Err(Fault::new(ErrorKind::Call, no_block(WITHIN)));
     }
     let time = match &call.args[..] {
         [time] if call.written.labels.is_empty() => time.inner(),
-        _ => return Err("`within` takes the time: `acc.within(30.seconds).name(...)`".into()),
+        _ => {
+            return Err(Fault::new(
+                ErrorKind::Call,
+                "`within` takes the time: `acc.within(30.seconds).name(...)`",
+            ));
+        }
     };
     let seconds = seconds(program, time)?.ok_or_else(|| {
         let ty = time.type_name();
-        format!("`within` takes `Duration`, found `{ty}`: `acc.within(30.seconds).name(...)`")
+        let text =
+            format!("`within` takes `Duration`, found `{ty}`: `acc.within(30.seconds).name(...)`");
+        Fault::new(ErrorKind::Type, text)
     })?;
     match u64::try_from(seconds) {
         Ok(seconds) if seconds > 0 => Ok(Value::Post(Rc::new(Address {
@@ -82,8 +91,9 @@ pub fn within(program: &Program, actor: &Rc<Object>, call: &MethodCall) -> Resul
             limit: Limit::new(Duration::from_secs(seconds)),
             is_async: false,
         }))),
-        _ => Err(format!(
-            "the time in `within` must be more than 0, found {seconds} seconds"
+        _ => Err(Fault::new(
+            ErrorKind::Call,
+            format!("the time in `within` must be more than 0, found {seconds} seconds"),
         )),
     }
 }

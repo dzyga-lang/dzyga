@@ -9,7 +9,6 @@ use super::rescue::Caught;
 use super::scopes::path_names;
 use super::{Builder, Context, Loop};
 use crate::{Bang, ClassId, End, InstrKind, Ty, VarId};
-use std::rc::Rc;
 
 const NAME: &str = "assert_raises";
 
@@ -112,11 +111,12 @@ impl Builder<'_> {
         let after = self.block();
         let nothing = self.block();
         let other = self.block();
-        let misses = self.cx.misses_in(caught.iter().map(|caught| match caught {
+        let classes = caught.iter().map(|caught| match caught {
             Caught::Any => None,
             Caught::Only(id) => Some(*id),
-        }));
-        let (error, _, _) = self.rescued(nothing, misses, place, span, |b| {
+        });
+        let classes: Option<Vec<ClassId>> = classes.collect();
+        let (error, _, _) = self.rescued(nothing, classes.clone(), place, span, |b| {
             // A `try` before the check itself does not apply to the code in the block.
             let tries = std::mem::take(&mut b.f.tries);
             b.f.loops.push(Loop {
@@ -131,17 +131,12 @@ impl Builder<'_> {
         });
         let known = self.flow_now();
         self.check_error(error, caught.iter().copied(), span, other);
-        let classes = caught.iter().map(|caught| match caught {
-            Caught::Any => None,
-            Caught::Only(id) => Some(*id),
-        });
-        let classes: Option<Rc<[ClassId]>> = classes.collect();
         match classes.as_deref() {
             Some([id]) => self.f.vars[error].ty = Ty::Error(Some(*id)),
             _ => {
                 self.f
                     .errors
-                    .extend(classes.map(|classes| (result, classes)));
+                    .extend(classes.map(|classes| (result, classes.into())));
             }
         }
         self.emit_to(result, InstrKind::Move(error), span);

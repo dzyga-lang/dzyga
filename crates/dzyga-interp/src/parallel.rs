@@ -5,8 +5,10 @@ use std::rc::Rc;
 
 use dzyga_ir::parallel::{self, LIMIT, NEEDS_LIMIT, PARALLEL_MAP, Suspect};
 use dzyga_ir::{FuncId, OuterVar, Program};
+use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::actors::{self, State};
+use crate::fault::Fault;
 use crate::run::{MethodCall, needs_block};
 use crate::value::{Lambda, Object, Value};
 
@@ -27,7 +29,7 @@ impl Isolated {
         given: &mut [Value],
         seen: Vec<(OuterVar, Value)>,
         actor: Option<Rc<Object>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Fault> {
         let (vars, values): (Vec<_>, Vec<_>) = seen.into_iter().unzip();
         let all = given.iter().cloned().chain(values).collect();
         let mut copies = actors::copy_with(all, |lambda| check_lambda(program, lambda))?;
@@ -41,7 +43,7 @@ impl Isolated {
                 && let Some((_, value)) = seen.iter().find(|(known, _)| *known == var)
                 && is_changed(value, suspect)
             {
-                return Err(fault.message);
+                return Err(Fault::new(ErrorKind::Call, fault.message));
             }
         }
         // Until the block ends, the actor takes no messages.
@@ -79,38 +81,40 @@ fn is_changed(value: &Value, suspect: Suspect) -> bool {
 }
 
 /// The first thing this code cannot do.
-fn check_code(program: &Program, func: FuncId) -> Result<(), String> {
+fn check_code(program: &Program, func: FuncId) -> Result<(), Fault> {
     let mut faults = parallel::faults(program, func, None).into_iter();
     match faults.find(|fault| fault.only_if.is_none()) {
-        Some(fault) => Err(fault.message),
+        Some(fault) => Err(Fault::new(ErrorKind::Call, fault.message)),
         None => Ok(()),
     }
 }
 
-fn check_lambda(program: &Program, lambda: &Lambda) -> Result<(), String> {
+fn check_lambda(program: &Program, lambda: &Lambda) -> Result<(), Fault> {
     check_code(program, lambda.func)
 }
 
 /// The arguments and the block. In an ordinary file only `&f` and `&block` can be wrong here.
-pub fn check_call(program: &Program, call: &MethodCall) -> Result<(), String> {
+pub fn check_call(program: &Program, call: &MethodCall) -> Result<(), Fault> {
     let Some(block) = &call.block else {
-        return Err(needs_block(PARALLEL_MAP));
+        return Err(Fault::new(ErrorKind::Call, needs_block(PARALLEL_MAP)));
     };
     let limit = match (&call.args[..], &call.written.labels[..]) {
         ([limit], [label]) if **label == *LIMIT => limit.inner(),
-        _ => return Err(NEEDS_LIMIT.into()),
+        _ => return Err(Fault::new(ErrorKind::Call, NEEDS_LIMIT)),
     };
     match limit {
         Value::Int(limit) if *limit < 1 => {
-            return Err(format!(
-                "`parallel_map(limit: {limit})`: the limit must be at least 1"
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("`parallel_map(limit: {limit})`: the limit must be at least 1"),
             ));
         }
         Value::Int(_) => {}
         other => {
             let ty = other.type_name();
-            return Err(format!(
-                "`limit` of `parallel_map` must be `Int`, not `{ty}`"
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!("`limit` of `parallel_map` must be `Int`, not `{ty}`"),
             ));
         }
     }

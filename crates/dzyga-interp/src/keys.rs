@@ -4,10 +4,12 @@
 use std::rc::Rc;
 
 use dzyga_ir::Program;
+use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::actors;
 use crate::boundary;
 use crate::equal::same_key;
+use crate::fault::Fault;
 use crate::hash::hash;
 use crate::run::{Called, Frame, Step, read};
 use crate::steps::Steps;
@@ -74,7 +76,7 @@ pub fn start(
     table: &Rc<Table>,
     key: Value,
     action: Action,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     let mut keys = Keys {
         table: table.clone(),
         key,
@@ -102,7 +104,7 @@ fn write(
     key: &mut Value,
     (hash, found): (i64, Option<EntryId>),
     value: Value,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     if let Some(id) = found {
         // Drop the old value when the table is already free.
         drop(table.replace(hash, id, value));
@@ -118,7 +120,7 @@ fn write(
 }
 
 /// `Hits.update(key) { |old| ... }`: the frame of this service call has the block.
-pub fn update(program: &Program, table: &Rc<Table>, key: Value) -> Result<Keys, String> {
+pub fn update(program: &Program, table: &Rc<Table>, key: Value) -> Result<Keys, Fault> {
     if program.has_boundary {
         boundary::check_key(program, &table.clone().value(), &key)?;
     }
@@ -138,7 +140,7 @@ pub fn find_now(
     program: &Program,
     table: &Table,
     key: &Value,
-) -> Result<Option<Option<Value>>, String> {
+) -> Result<Option<Option<Value>>, Fault> {
     let Called::Value(Value::Int(hash)) = hash(program, key)? else {
         return Ok(None);
     };
@@ -157,7 +159,7 @@ pub fn build(
     program: &Program,
     kind: Kind,
     mut pairs: Vec<(Value, Value)>,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     let table = Table::new(kind);
     let result = table.clone().value();
     pairs.reverse();
@@ -189,7 +191,7 @@ impl Keys {
     }
 
     /// `result` is the result of the previous call.
-    pub fn next(&mut self, program: &Program, mut result: Value) -> Result<Step, String> {
+    pub fn next(&mut self, program: &Program, mut result: Value) -> Result<Step, Fault> {
         if let Some(first) = self.first.take() {
             return Ok(Step::Call(first));
         }
@@ -247,7 +249,7 @@ impl Keys {
 
     /// Most lookups are not for `update`, so its code is apart.
     #[cold]
-    fn ask_block(&mut self, hash: i64, found: Option<EntryId>) -> Result<Step, String> {
+    fn ask_block(&mut self, hash: i64, found: Option<EntryId>) -> Result<Step, Fault> {
         let old = match found {
             Some(id) => actors::copy(&self.table.get(hash, id))?,
             None => Value::Nil,
@@ -263,7 +265,7 @@ impl Keys {
         program: &Program,
         place: (i64, Option<EntryId>),
         new: Value,
-    ) -> Result<Step, String> {
+    ) -> Result<Step, Fault> {
         if program.has_boundary {
             let table = self.table.clone().value();
             boundary::check_write(program, &table, Some(&self.key), &new)?;
@@ -273,7 +275,7 @@ impl Keys {
     }
 
     /// `None` if the next key must be looked up.
-    fn finish(&mut self, hash: i64, found: Option<EntryId>) -> Result<Option<Value>, String> {
+    fn finish(&mut self, hash: i64, found: Option<EntryId>) -> Result<Option<Value>, Fault> {
         let table = &self.table;
         let value = match &mut self.action {
             Action::Get { place, lock } => match found {
@@ -315,19 +317,22 @@ impl Keys {
 }
 
 /// Whether the size can be changed now. `what` is what changes it.
-fn check_size(table: &Table, what: &str) -> Result<(), String> {
+fn check_size(table: &Table, what: &str) -> Result<(), Fault> {
     match table.busy() {
         None => Ok(()),
         Some(reason) => {
             let kind = table.kind.name();
-            Err(format!("{what} changes the size of `{kind}`, but {reason}"))
+            Err(Fault::new(
+                ErrorKind::ChangedWhileRead,
+                format!("{what} changes the size of `{kind}`, but {reason}"),
+            ))
         }
     }
 }
 
 /// Whether the key can be compared with those already there. We check against the first one that
 /// is not `nil`.
-pub fn check_type(program: &Program, table: &Table, key: &Value) -> Result<(), String> {
+pub fn check_type(program: &Program, table: &Table, key: &Value) -> Result<(), Fault> {
     match table.sample() {
         Some(sample) => same_type(program, table.kind, &sample, key, false),
         None => Ok(()),
@@ -341,7 +346,7 @@ pub fn same_type(
     sample: &Value,
     key: &Value,
     inside: bool,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let same = match (sample.inner(), key.inner()) {
         (Value::Nil, _) | (_, Value::Nil) => true,
         (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_))
@@ -352,7 +357,9 @@ pub fn same_type(
         (Value::Variant(a), Value::Variant(b)) => a.of == b.of,
         (Value::Variant(variant), Value::Symbol(name))
         | (Value::Symbol(name), Value::Variant(variant)) => {
-            program.enums[variant.of].compared(name)?;
+            program.enums[variant.of]
+                .compared(name)
+                .map_err(Fault::of(ErrorKind::Type))?;
             true
         }
         (Value::Object(a) | Value::Struct(a), Value::Object(b) | Value::Struct(b)) => {
@@ -364,8 +371,11 @@ pub fn same_type(
             let (a, b) = (&a.parts, &b.parts);
             if a.len() != b.len() {
                 let (kind, a, b) = (kind.name(), a.len(), b.len());
-                return Err(format!(
-                    "the key does not fit: tuples in `{kind}` have parts: {a}, this one has: {b}"
+                return Err(Fault::new(
+                    ErrorKind::Type,
+                    format!(
+                        "the key does not fit: tuples in `{kind}` have parts: {a}, this one has: {b}"
+                    ),
                 ));
             }
             for (a, b) in a.iter().zip(b) {
@@ -380,7 +390,8 @@ pub fn same_type(
     }
     let (kind, sample, key) = (kind.name(), sample.type_name(), key.type_name());
     let place = if inside { " in a tuple part" } else { "" };
-    Err(format!(
-        "the key does not fit: `{kind}` has `{sample}`{place}, found `{key}`"
+    Err(Fault::new(
+        ErrorKind::Type,
+        format!("the key does not fit: `{kind}` has `{sample}`{place}, found `{key}`"),
     ))
 }

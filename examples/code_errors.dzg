@@ -1,0 +1,105 @@
+# Errors of the language itself have names too, and `rescue` catches them. Nobody has to write them in
+# `raises`.
+class Account
+  balance : Int = 0
+
+  invariant balance >= 0
+
+  def withdraw(sum : Int)
+    requires sum > 0
+    balance -= sum
+  end
+end
+
+# An own error of this kind. A function that raises it needs no `raises`.
+error BadPage < CodeError
+  number : Int
+end
+
+actor Report
+  def average(sum : Int, count : Int) : Int
+    sum / count
+  end
+end
+
+def page(items : Array(Int), number : Int) : Int
+  raise BadPage.new(number: number) if number < 1
+  items[number - 1]
+end
+
+def average(report : Report) : Int
+  report.average(10, 0)
+end
+
+def depth(n : Int) : Int
+  depth(n + 1)
+end
+
+pages = [10, 20, 30]
+
+# One name
+begin
+  puts page(pages, 7)
+rescue e : IndexError
+  puts e.message
+end
+
+# A family: `ZeroDivisionError` and `OverflowError` are heirs of `MathError`
+for divisor in [0, -1]
+  begin
+    puts (-9223372036854775807 - 1) / divisor
+  rescue e : MathError
+    puts e
+  end
+end
+
+# The own one
+begin
+  puts page(pages, 0)
+rescue e : BadPage
+  puts "there is no page #{e.number}"
+end
+
+# At the end of a line: any error
+puts (pages[9] rescue 0)
+puts ("12a".to_i! rescue -1)
+
+# Contracts. What the method has already done stays
+account = Account.new(balance: 100)
+begin
+  account.withdraw(-5)
+rescue e : RequiresError
+  puts e.message
+end
+begin
+  account.withdraw(500)
+rescue e : ContractError
+  puts "#{account.balance}: #{e.message}"
+end
+
+# `finally` runs before `rescue` of the caller
+begin
+  begin
+    panic "no way"
+  finally
+    puts "closed"
+  end
+rescue e : PanicError
+  puts e.message
+end
+
+# Too deep recursion does not end the program
+begin
+  depth(0)
+rescue e : RecursionError
+  puts e.message
+end
+
+# The one who waits for a fallen actor gets `ActorDown`, also far from the call
+begin
+  puts average(Report.spawn)
+rescue e : ActorError
+  puts e.message
+end
+
+# Without `rescue` an error stops the program: `IndexError: there is no element with index 3, ...`

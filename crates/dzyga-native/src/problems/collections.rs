@@ -1,20 +1,19 @@
 //! `Hash`, `Set` and tuples.
 
-use dzyga_ir::{InstrKind, Ty};
+use dzyga_ir::{InstrKind, Ty, VarId};
 
 use super::Around;
-use crate::check::is_heap;
 
 pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     let what = match kind {
         InstrKind::NewHash(_) => "a hash",
         InstrKind::NewSet(_) | InstrKind::SetFrom(_) => "a set",
         InstrKind::Tuple(parts) => {
-            let part = parts.iter().find(|part| is_heap(around.ty(**part)))?;
-            match around.ty(*part) {
-                Ty::Text => "a string in a tuple",
-                _ => "an array in a tuple",
-            }
+            let is_array = |part: &VarId| matches!(around.ty(*part), Ty::Array(_));
+            parts
+                .iter()
+                .any(is_array)
+                .then_some("an array in a tuple")?
         }
         InstrKind::Hash(value) => return around.quiet(*value, "method `hash`"),
         InstrKind::CheckTuple { value, .. } | InstrKind::CheckParts { value, .. }

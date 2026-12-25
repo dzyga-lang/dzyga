@@ -4,7 +4,9 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use dzyga_ir::{ClassId, Program};
+use dzyga_runtime::error_kind::ErrorKind;
 
+use crate::fault::Fault;
 use crate::run::{Called, Frame, Step};
 use crate::steps::Steps;
 use crate::value::{DEEP_STRUCTS, Lock, MAX_NESTING, Object, Value, check_nesting};
@@ -28,7 +30,7 @@ pub struct Mixer {
 
 /// The `hash` of a value, the result is always `Int`. An error if it cannot be a key: we find that
 /// out before program code starts running.
-pub fn hash(program: &Program, value: &Value) -> Result<Called, String> {
+pub fn hash(program: &Program, value: &Value) -> Result<Called, Fault> {
     let mut parts = Parts {
         program,
         found: Vec::new(),
@@ -38,7 +40,7 @@ pub fn hash(program: &Program, value: &Value) -> Result<Called, String> {
 }
 
 /// The built-in `hash` of an object or a struct, even if it has its own.
-pub fn plain(program: &Program, value: &Value) -> Result<Called, String> {
+pub fn plain(program: &Program, value: &Value) -> Result<Called, Fault> {
     let mut parts = Parts {
         program,
         found: Vec::new(),
@@ -79,11 +81,14 @@ fn mix(parts: Vec<Part>) -> Called {
 
 impl Mixer {
     /// `value` is the result of the previous call.
-    pub fn next(&mut self, program: &Program, value: &Value) -> Result<Step, String> {
+    pub fn next(&mut self, program: &Program, value: &Value) -> Result<Step, Fault> {
         if let Some(class) = self.waits.take() {
             let Value::Int(own) = value else {
                 let (class, ty) = (program.classes[class].title(), value.type_name());
-                return Err(format!("`hash` of {class} returned `{ty}`, expected `Int`"));
+                return Err(Fault::new(
+                    ErrorKind::Type,
+                    format!("`hash` of {class} returned `{ty}`, expected `Int`"),
+                ));
             };
             if self.alone {
                 return Ok(Step::Done(value.clone()));
@@ -123,7 +128,7 @@ struct Parts<'a> {
 impl Parts<'_> {
     /// Values that are equal by `==` must give the same result here. `depth` is how many
     /// tuples, structs and variants are already around.
-    fn add(&mut self, value: &Value, depth: usize) -> Result<(), String> {
+    fn add(&mut self, value: &Value, depth: usize) -> Result<(), Fault> {
         match value.inner() {
             Value::Nil => self.ready(0, ()),
             Value::Bool(value) => self.ready(1, value),
@@ -160,7 +165,7 @@ impl Parts<'_> {
                     return Ok(());
                 }
                 if depth >= MAX_NESTING {
-                    return Err(DEEP_STRUCTS.into());
+                    return Err(Fault::new(ErrorKind::Recursion, DEEP_STRUCTS));
                 }
                 self.ready(6, object.class);
                 self.fields(object, depth)?;
@@ -177,10 +182,14 @@ impl Parts<'_> {
             | Value::Lambda(_)
             | Value::Future(_)
             | Value::Post(_)
+            | Value::Type(_)
             | Value::Code(_) => {
                 let ty = value.type_name();
-                return Err(format!(
-                    "`{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`"
+                return Err(Fault::new(
+                    ErrorKind::Type,
+                    format!(
+                        "`{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`"
+                    ),
                 ));
             }
             Value::Place(_) | Value::Cell(_) => unreachable!("values never contain this"),
@@ -188,14 +197,14 @@ impl Parts<'_> {
         Ok(())
     }
 
-    fn fields(&mut self, object: &Object, depth: usize) -> Result<(), String> {
+    fn fields(&mut self, object: &Object, depth: usize) -> Result<(), Fault> {
         for field in 0..self.program.classes[object.class].fields.len() {
             self.add(&object.get(field, self.program)?, depth + 1)?;
         }
         Ok(())
     }
 
-    fn all(&mut self, values: &[Value], depth: usize) -> Result<(), String> {
+    fn all(&mut self, values: &[Value], depth: usize) -> Result<(), Fault> {
         values
             .iter()
             .try_for_each(|value| self.add(value, depth + 1))

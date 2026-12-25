@@ -26,7 +26,7 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         InstrKind::SetConst(id, _) => {
             let ty = constants[*id].ty;
             let is_kept = match ty {
-                Ty::Text | Ty::Array(_) => false,
+                Ty::Array(_) => false,
                 Ty::Optional(_) => !is_unknown(&around.program.types, ty),
                 _ => true,
             };

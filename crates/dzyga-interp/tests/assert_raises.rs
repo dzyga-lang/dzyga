@@ -225,8 +225,16 @@ fn nested_checks() {
 
 #[test]
 fn panic_goes_through() {
-    let source = "assert_raises(Error) { 1 / 0 }";
-    check_panic(source, "1 / 0", "division by zero");
+    let source = "assert_raises(IndexError) { 1 / 0 }";
+    check_panic(source, "1 / 0", "ZeroDivisionError: division by zero");
+}
+
+#[test]
+fn error_in_the_code() {
+    for name in ["Error", "MathError", "ZeroDivisionError"] {
+        let source = format!("e = assert_raises({name}) {{ 1 / 0 }}\nputs e.message");
+        check_with_errors(&source, "division by zero\n");
+    }
 }
 
 #[test]

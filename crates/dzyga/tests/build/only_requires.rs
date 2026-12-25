@@ -36,7 +36,7 @@ fn broken_requires_stops_the_program() {
     let compiled = only_requires(&folder);
     assert_eq!(compiled, dzyga(&folder, &["run", "a.dzg"]));
     assert_eq!((compiled.0, &*compiled.1), (Some(1), "start\n"));
-    let start = "a.dzg:8:6: panic: contract of `add` is broken: `requires n > 0`";
+    let start = "a.dzg:8:6: RequiresError: contract of `add` is broken: `requires n > 0`";
     assert!(compiled.2.starts_with(start), "{}", compiled.2);
 }
 
@@ -151,7 +151,7 @@ fn other_files_too() {
     );
     let (exit, output, errors) = only_requires(&folder);
     assert_eq!((exit, &*output), (Some(1), "1\n"));
-    assert!(errors.starts_with("a.dzg:2:6: panic: "), "{errors}");
+    assert!(errors.starts_with("a.dzg:2:6: RequiresError: "), "{errors}");
     assert!(errors.contains("`requires n > 0`"), "{errors}");
     broken_without_it(&folder, "`ensures result > n`");
 }
@@ -277,7 +277,7 @@ fn function_with_a_block() {
     let folder = save("only_requires_block", source);
     let (code, output, errors) = only_requires(&folder);
     assert_eq!((code, &*output), (Some(1), "1\n"), "{errors}");
-    let start = "a.dzg:7:6: panic: contract of `half` is broken: `requires n > 0`";
+    let start = "a.dzg:7:6: RequiresError: contract of `half` is broken: `requires n > 0`";
     assert!(errors.starts_with(start), "{errors}");
     broken_without_it(
         &folder,

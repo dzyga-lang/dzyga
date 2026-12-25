@@ -1,6 +1,8 @@
 //! Errors: `begin`, `rescue`, `finally` and `try`. `begin` with `rescue` is an IR region: an error
 //! from it goes to its handler, and the handler chooses a `rescue` with ordinary branches.
 
+use std::rc::Rc;
+
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Begin, BlockArg, Body, ClassKind, Expr, ExprKind, TypePath};
 
@@ -40,10 +42,9 @@ impl Builder<'_> {
         let told = self.told_now();
         let was_reachable = self.is_reachable();
         let types = begin.rescues.iter().flat_map(|part| &part.types);
-        let misses = self
-            .cx
-            .misses_in(types.filter_map(|path| self.named_error(path)));
-        let (error, end, mut left) = self.rescued(after, misses, place, span, |b| {
+        let types = types.filter_map(|path| self.named_error(path));
+        let catches: Option<Vec<ClassId>> = types.collect();
+        let (error, end, mut left) = self.rescued(after, catches, place, span, |b| {
             b.branch_body(&begin.body, result, hint, span);
         });
         // After an error in the body or in dead code we do not know what it raises.
@@ -236,7 +237,7 @@ impl Builder<'_> {
             kind,
             span,
             walks: self.f.walks,
-            catches: Misses::default(),
+            catches: Some([].into()),
         });
         self.f.regions.len() - 1
     }
@@ -274,18 +275,12 @@ impl Builder<'_> {
     pub fn rescue_in_line(&mut self, value: &Expr, fallback: &Expr, hint: Ty, span: Span) -> VarId {
         let result = self.var(None);
         let after = self.block();
-        let told = self.told_now();
-        let was_reachable = self.is_reachable();
         let around = self.f.try_with_rescue.replace(value.span);
-        let (_, end, left) = self.rescued(after, Misses::ALL, value.span, span, |b| {
+        let (_, end, _) = self.rescued(after, None, value.span, span, |b| {
             let value = b.tried(|b| b.value_as(value, hint));
             b.emit_to(result, InstrKind::Move(value), span);
         });
         self.f.try_with_rescue = around;
-        if left.is_empty() && was_reachable && self.told_now() == told {
-            let message = "nothing to the left can raise an error, `rescue` is not needed";
-            self.type_error(span, message.into());
-        }
         let hint = match self.f.vars[result].ty {
             ty if hint == Ty::Unknown && !self.cx.is_dynamic(span) && ty != Ty::Never => {
                 self.cx.without_nil(ty)
@@ -307,23 +302,33 @@ impl Builder<'_> {
 
     /// The code whose errors are caught. Without an error it goes to `after`. Next we build the
     /// handler, the result is the variable with the caught error, what is known if there was no
-    /// error, and the errors that come here. `misses` are the errors about actors that are caught.
+    /// error, and the errors that come here. `catches` are the errors that are caught, `None` is any.
     /// `place` is the code itself, `span` is the whole construct.
     pub fn rescued(
         &mut self,
         after: BlockId,
-        misses: Misses,
+        catches: Option<Vec<ClassId>>,
         place: Span,
         span: Span,
         code: impl FnOnce(&mut Self),
     ) -> (VarId, Flow, Vec<Thrown>) {
+        if catches.is_none() {
+            self.cx.want_code_errors();
+        }
+        let misses = match &catches {
+            None => Misses::ALL,
+            Some(classes) => {
+                let classes: Vec<_> = classes.iter().copied().map(Some).collect();
+                self.cx.misses_in(&classes)
+            }
+        };
         let error = self.var(None);
         self.f.vars[error].ty = Ty::Error(None);
         let thrown = self.thrown_now();
         let handler = self.block();
         let outer = self.f.region;
         let region = self.region(RegionKind::Rescue { error, handler }, span);
-        self.f.regions[region].catches = misses;
+        self.f.regions[region].catches = catches.map(Rc::from);
         self.f.region = Some(region);
         let inside = self.block();
         self.end(End::Jump(inside));

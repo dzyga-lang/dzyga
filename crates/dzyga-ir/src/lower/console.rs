@@ -210,6 +210,7 @@ impl Console {
         let constants = &cx.constants[program.constants.len()..];
         program.constants.extend_from_slice(constants);
         program.misses = cx.miss_classes();
+        program.code_errors = cx.code_errors();
         program.duration = cx.known_library_class(super::library::DURATION);
         let root = std::mem::replace(&mut program.root, cx.root());
         if checked.is_ok() {
@@ -295,6 +296,8 @@ impl Context {
             constants: self.constants.clone(),
             root: self.root.clone(),
             key_params: self.key_params.clone(),
+            typed_params: self.typed_params.clone(),
+            json_params: self.json_params.clone(),
             results: self.results.clone(),
             raises: self.raises.clone(),
             dynamic_classes: self.dynamic_classes.clone(),

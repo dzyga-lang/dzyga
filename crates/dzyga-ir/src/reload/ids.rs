@@ -116,6 +116,11 @@ pub fn function(ids: &mut dyn Ids, function: &mut Function) {
     }
     for region in &mut function.regions {
         ids.span(&mut region.span);
+        if let Some(catches) = &mut region.catches {
+            let mut classes = catches.to_vec();
+            classes.iter_mut().for_each(|class| ids.class(class));
+            *catches = classes.into();
+        }
     }
     for block in &mut function.blocks {
         for instr in &mut block.instrs {
@@ -128,7 +133,7 @@ pub fn function(ids: &mut dyn Ids, function: &mut Function) {
 fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
     match kind {
         InstrKind::Place(read) => instr(ids, read),
-        InstrKind::Cast { ty, .. } => ids.ty(ty),
+        InstrKind::Cast { ty, .. } | InstrKind::Type(ty) => ids.ty(ty),
         InstrKind::ParseJson { ty, error, .. } => {
             ids.ty(ty);
             ids.class(error);
@@ -255,6 +260,7 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         | InstrKind::Raised(_)
         | InstrKind::Unexpected { .. }
         | InstrKind::Panic(_)
+        | InstrKind::Wrong(..)
         | InstrKind::Broken(_)
         | InstrKind::Accept
         | InstrKind::Inline(_)

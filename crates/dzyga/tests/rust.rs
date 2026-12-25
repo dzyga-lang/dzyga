@@ -303,6 +303,24 @@ fn end_of_the_process() {
     check_stops("exit", "Calc.leave\n", "", "a.dzg:1:1: ", &words);
 }
 
+/// Both are ordinary errors with a name, and the crate works after them.
+#[test]
+fn rescue_of_a_fall() {
+    let code = "begin
+  puts Calc.first([])
+rescue error : PanicError
+  puts error.message.start_with?(\"`first` in Rust: empty list\")
+end
+begin
+  Calc.stop
+rescue error : CodeError
+  puts error.message.start_with?(\"`stop` in Rust\")
+end
+puts Calc.next
+";
+    check("rescue", code, "true\ntrue\n1\n");
+}
+
 const WORKER: &str = "actor Worker
   def next : Int
     Calc.next

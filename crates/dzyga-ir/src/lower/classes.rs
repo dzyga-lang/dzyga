@@ -335,6 +335,13 @@ impl ClassInfo {
         self.methods.iter().map(|method| &method.signature)
     }
 
+    /// Methods with `forall`: the name, the signature and the place.
+    pub fn generic_methods(&self) -> impl Iterator<Item = (&str, &Signature, Span)> {
+        let methods = self.methods.iter();
+        let methods = methods.filter(|method| !method.signature.forall.is_empty());
+        methods.map(|method| (&*method.name, &*method.signature, method.place))
+    }
+
     pub fn has_field(&self, field: FieldId) -> bool {
         field < self.fields.len()
     }
@@ -2132,7 +2139,7 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             if self.is_dynamic {
                 let text = self.emit(InstrKind::Str(message.into()), span);
-                return self.emit(InstrKind::Panic(text), span);
+                return self.emit(InstrKind::Wrong(text, crate::Wrong::Method), span);
             }
             self.cx.error(span, message);
             return self.emit(InstrKind::Nil, span);

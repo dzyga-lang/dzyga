@@ -2,8 +2,10 @@
 //! type, and only this type is checked: the price must not depend on the size.
 
 use dzyga_ir::{ClassId, EnumId, FieldId, FuncId, Known, Program, Ty, accepts, type_name};
+use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::extensions;
+use crate::fault::Fault;
 use crate::lent;
 use crate::ops::Outcome;
 use crate::table::Kind;
@@ -64,12 +66,13 @@ pub fn cast(program: &Program, want: Ty, value: &Value, copy: bool) -> Outcome {
                 .collect::<Vec<_>>()
                 .join(", ");
             let colon = if place.is_empty() { "" } else { ": " };
-            format!("{place}{colon}{}", misfit.reason)
+            let text = format!("{place}{colon}{}", misfit.reason);
+            Fault::new(misfit.kind, text)
         });
     }
     match misfit(program, want, value) {
         None => Ok(value.clone()),
-        Some(reason) => Err(reason),
+        Some(reason) => Err(Fault::new(ErrorKind::Type, reason)),
     }
 }
 
@@ -77,6 +80,7 @@ pub fn cast(program: &Program, want: Ty, value: &Value, copy: bool) -> Outcome {
 struct Misfit {
     /// Where the element is, from the inside out.
     place: Vec<String>,
+    kind: ErrorKind,
     reason: String,
 }
 
@@ -94,6 +98,7 @@ fn convert(program: &Program, want: Ty, value: &Value) -> Result<Value, Misfit> 
     let convert = |want, value: &Value| convert(program, want, value);
     let fail = |reason| Misfit {
         place: Vec::new(),
+        kind: ErrorKind::Type,
         reason,
     };
     match (want, value.inner()) {
@@ -143,7 +148,10 @@ fn convert(program: &Program, want: Ty, value: &Value) -> Result<Value, Misfit> 
         }
         (_, value) => match misfit(program, want, value) {
             // A struct in two places is two structs.
-            None => value.copy().map_err(fail),
+            None => value.copy().map_err(|fault| Misfit {
+                kind: ErrorKind::Recursion,
+                ..fail(fault.to_string())
+            }),
             Some(reason) => Err(fail(reason)),
         },
     }
@@ -159,7 +167,7 @@ fn collection_name(program: &Program, target: &Value) -> String {
 }
 
 /// Dynamic code writes by this key.
-pub fn check_key(program: &Program, target: &Value, key: &Value) -> Result<(), String> {
+pub fn check_key(program: &Program, target: &Value, key: &Value) -> Result<(), Fault> {
     let Some((want, _)) = tags::inside(program, target) else {
         return Ok(());
     };
@@ -167,7 +175,10 @@ pub fn check_key(program: &Program, target: &Value, key: &Value) -> Result<(), S
         None => Ok(()),
         Some(reason) => {
             let name = collection_name(program, target);
-            Err(format!("a key of `{name}`: {reason}"))
+            Err(Fault::new(
+                ErrorKind::Type,
+                format!("a key of `{name}`: {reason}"),
+            ))
         }
     }
 }
@@ -178,7 +189,7 @@ pub fn check_write(
     target: &Value,
     key: Option<&Value>,
     value: &Value,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let Some((first, second)) = tags::inside(program, target) else {
         return Ok(());
     };
@@ -187,12 +198,18 @@ pub fn check_write(
         check_key(program, target, key)?;
         return match misfit(program, second, value) {
             None => Ok(()),
-            Some(reason) => Err(format!("a value of `{}`: {reason}", of())),
+            Some(reason) => Err(Fault::new(
+                ErrorKind::Type,
+                format!("a value of `{}`: {reason}", of()),
+            )),
         };
     }
     match misfit(program, first, value) {
         None => Ok(()),
-        Some(reason) => Err(format!("an element of `{}`: {reason}", of())),
+        Some(reason) => Err(Fault::new(
+            ErrorKind::Type,
+            format!("an element of `{}`: {reason}", of()),
+        )),
     }
 }
 
@@ -242,6 +259,8 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
         }
         // `await` checks the answer itself.
         (Ty::Future(_), Value::Future(_)) => true,
+        // `T` was found by this type.
+        (Ty::Type(_), Value::Type(_)) => true,
         (Ty::Function(_), Value::Lambda(lambda)) => lambda_fits(program, want, lambda),
         _ => false,
     }
@@ -298,7 +317,7 @@ pub fn check_args(
     func: FuncId,
     vars: &[Value],
     env: Option<&Known>,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let function = &program.functions[func];
     let params = function.cells..function.cells + function.params;
     for (id, value) in params.clone().zip(&vars[params]) {
@@ -314,9 +333,9 @@ pub fn check_args(
         };
         if let Some(reason) = reason {
             let name = var.name.as_deref().unwrap_or("_");
-            return Err(format!(
-                "argument `{name}` of {}: {reason}",
-                title(program, func)
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!("argument `{name}` of {}: {reason}", title(program, func)),
             ));
         }
     }
@@ -341,7 +360,7 @@ pub fn check_field(
     object: &Object,
     field: FieldId,
     value: &Value,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     // Here the types of the fields are ready: `Int` and not `T`.
     let class = &program.classes[object.ty.class().unwrap_or(object.class)];
     let field = &class.fields[field];
@@ -350,11 +369,13 @@ pub fn check_field(
     }
     match misfit(program, field.ty, value) {
         None => Ok(()),
-        Some(reason) if field.is_let => Err(format!("`let {}`: {reason}", field.name)),
-        Some(reason) => Err(format!(
-            "field `{}` of {}: {reason}",
-            field.name,
-            class.title()
+        Some(reason) if field.is_let => Err(Fault::new(
+            ErrorKind::Type,
+            format!("`let {}`: {reason}", field.name),
+        )),
+        Some(reason) => Err(Fault::new(
+            ErrorKind::Type,
+            format!("field `{}` of {}: {reason}", field.name, class.title()),
         )),
     }
 }
@@ -365,7 +386,7 @@ pub fn check_data(
     (of, ty): (EnumId, Ty),
     variant: usize,
     data: &[Value],
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let about = match ty {
         Ty::Enum(id) => &program.enums[id],
         _ => &program.enums[of],
@@ -377,14 +398,17 @@ pub fn check_data(
     for ((ty, name), value) in variant.types.iter().zip(&variant.data).zip(data) {
         if let Some(reason) = misfit(program, *ty, value) {
             let (of, variant) = (&about.name, &variant.name);
-            return Err(format!("argument `{name}` of `{of}.{variant}`: {reason}"));
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!("argument `{name}` of `{of}.{variant}`: {reason}"),
+            ));
         }
     }
     Ok(())
 }
 
 /// The value of a `lazy` field that dynamic code has computed.
-pub fn check_lazy(program: &Program, object: &Object, id: usize, value: &Value) -> Option<String> {
+pub fn check_lazy(program: &Program, object: &Object, id: usize, value: &Value) -> Option<Fault> {
     check_field(program, object, id, value).err()
 }
 

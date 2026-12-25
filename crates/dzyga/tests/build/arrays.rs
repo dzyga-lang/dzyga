@@ -93,7 +93,7 @@ pub fn array_ok(code: &str) -> Outcome {
 pub fn array_panic(code: &str, output: &str, reason: &str) {
     let (code_, printed, errors) = array_ok(code);
     assert_eq!((code_, &*printed), (Some(1), output), "{code}\n{errors}");
-    assert!(errors.contains(&format!("panic: {reason}")), "{errors}");
+    assert!(errors.contains(&format!("Error: {reason}")), "{errors}");
 }
 
 /// Exactly one error with this place and these words.
@@ -169,13 +169,11 @@ fn second_owner_of_an_array() {
 fn array_methods_that_are_not_supported() {
     for (code, place) in [
         ("puts a.last", "a.last"),
-        ("puts a.join(\"\")", "a.join(\"\")"),
         ("x = a.partition { |n| n > 1 }", "a.partition { |n| n > 1 }"),
         ("x = a[1..]", "a[1..]"),
         ("r = 0..1\nx = a[r]", "a[r]"),
         ("puts a == b", "a == b"),
         ("puts a.hash", "a.hash"),
-        ("puts a.to_s", "a.to_s"),
         ("x = [0, *a]", "[0, *a]"),
         ("for (x, y) in a\nend", "(x, y)"),
         ("for x, y in a\nend", "a"),
@@ -192,24 +190,17 @@ fn array_methods_that_are_not_supported() {
 
 #[test]
 fn elements_that_are_not_supported() {
-    let found = array_errors("def f(names : borrow Array(String))\nend\nf([])");
-    let places: Vec<&str> = found.iter().map(|(place, _)| &**place).collect();
-    assert_eq!(places, ["Array(String)", "[]"], "{found:?}");
-    let yet = |(_, text): &(String, String)| text.contains("not supported yet");
-    assert!(found.iter().all(yet), "{found:?}");
     array_error(
         "class Car\nend\ncars = [Car.new]",
         "Car.new",
         &["not supported yet", "`Car`"],
     );
-    let found = array_errors("x : Array(String?) = [nil]");
-    assert!(found.iter().any(|(place, _)| place == "[nil]"), "{found:?}");
-    assert!(found.iter().all(yet), "{found:?}");
-    let named = "struct Name\n  x : Int = 0\n  def to_s : String\n    \"a\"\n  end\nend\n";
-    let code = format!("{named}names = [Name.new]\nputs names");
-    array_error(&code, "puts names", &["not supported yet", "`to_s`"]);
-    let field = "struct Name\n  name : String\nend\nx : Array(Name) = []";
-    array_error(field, "String", &["not supported yet", "`String`"]);
+    let field = "struct Name\n  names : Array(String)\nend\nx : Array(Name) = []";
+    array_error(
+        field,
+        "Array(String)",
+        &["not supported yet", "`Array(String)`"],
+    );
 }
 
 #[test]

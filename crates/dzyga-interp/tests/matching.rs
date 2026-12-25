@@ -400,7 +400,7 @@ fn conditions() {
     check_panic(
         "case 0\n  in n if 100 / n > 5 then \"few\"\n  in _ then \"many\"\nend",
         "100 / n",
-        "division by zero",
+        "ZeroDivisionError: division by zero",
     );
 }
 

@@ -230,34 +230,37 @@ end
 user = User.new
 ";
     let cases = [
-        ("user.run", "`User` has no method `run`"),
+        ("user.run", "NoMethodError: `User` has no method `run`"),
         (
             "user.increment(step: 4)",
-            "`increment` of class `User` has no parameter `step`",
+            "CallError: `increment` of class `User` has no parameter `step`",
         ),
         (
             "user.increment(1, by: 4)",
-            "argument `by` is given twice in the call to `increment` of class `User`",
+            "CallError: argument `by` is given twice in the call to `increment` of class `User`",
         ),
         (
             "user.increment(1, 2)",
-            "extra argument: `increment` of class `User` expects arguments: 1, got: 2",
+            "CallError: extra argument: `increment` of class `User` expects arguments: 1, got: 2",
         ),
         (
             "user.rename",
-            "missing argument `name` in the call to `rename` of class `User`",
+            "CallError: missing argument `name` in the call to `rename` of class `User`",
         ),
-        ("user.each", "method `User.each` needs a block"),
-        ("user.any", "method `User.any` needs a block"),
+        ("user.each", "CallError: method `User.each` needs a block"),
+        ("user.any", "CallError: method `User.any` needs a block"),
         (
             "user.increment { 1 }",
-            "method `User.increment` does not take a block",
+            "CallError: method `User.increment` does not take a block",
         ),
         (
             "user.each { |a, b| puts a }",
-            "the block for `User.each` must have one parameter, got: 2",
+            "CallError: the block for `User.each` must have one parameter, got: 2",
         ),
-        ("user.to_s(1)", "method `to_s` takes no arguments"),
+        (
+            "user.to_s(1)",
+            "CallError: method `to_s` takes no arguments",
+        ),
     ];
     for (code, message) in cases {
         check_panic(&format!("{class}{code}"), code, message);
@@ -327,8 +330,7 @@ user = User.new
 fn private_methods() {
     check(&format!("{SECRET}puts user.both(User.new)"), "10\n");
     check(&format!("{SECRET}puts user.in_block(User.new)"), "25\n");
-    let message =
-        "`secret` is a `private` method of class `User`, it cannot be called from outside";
+    let message = "NoMethodError: `secret` is a `private` method of class `User`, it cannot be called from outside";
     check_panic(&format!("{SECRET}user.secret"), "user.secret", message);
     check_panic(
         &format!(
@@ -363,7 +365,8 @@ a = A.new\nchange(a)\nputs a.x",
 #[test]
 fn object_in_a_constant() {
     let user = "class User\n  name : String\nend\n";
-    let message = |name: &str| format!("constant `{name}` cannot hold an object of class `User`");
+    let message =
+        |name: &str| format!("TypeError: constant `{name}` cannot hold an object of class `User`");
     for (name, value) in [
         ("ADMIN", "User.new(name: \"Anya\")"),
         ("USERS", "[User.new(name: \"Anya\")]"),
@@ -406,7 +409,7 @@ user = User.new
         check_panic(
             &format!("{types}{code}"),
             &code,
-            "constant `USERS` cannot hold an object of class `User`",
+            "TypeError: constant `USERS` cannot hold an object of class `User`",
         );
     }
 }
@@ -467,7 +470,7 @@ fn types_of_a_method() {
     check_panic(
         &format!("{CALC}calc.apply(->(a, b) {{ a }})"),
         "change.call(1)",
-        "the lambda expects arguments: 2, got: 1",
+        "CallError: the lambda expects arguments: 2, got: 1",
     );
 }
 
@@ -475,7 +478,7 @@ fn types_of_a_method() {
 
 #[test]
 fn endless_recursion() {
-    let deep = "recursion is too deep";
+    let deep = "RecursionError: recursion is too deep";
     let to_s = "class A\n  def to_s : String\n    \"#{self}\"\n  end\nend\n";
     check_panic(&format!("{to_s}puts A.new"), "\"#{self}\"", deep);
     check_panic(
@@ -531,7 +534,7 @@ a = User.new(name: \"Anya\")\nb = User.new(name: \"Anya\")\nc = a\n";
     check_panic(
         &format!("{user}a == Order.new"),
         "a == Order.new",
-        "`==` does not work with `User` and `Order`",
+        "TypeError: `==` does not work with `User` and `Order`",
     );
 }
 
@@ -583,7 +586,11 @@ fn own_to_s() {
         &format!("{CLICKS}puts c.show"),
         "Clicks: 5|Clicks: 5|Clicks: 5\n",
     );
-    check_panic(&format!("{CLICKS}panic c"), "panic c", "Clicks: 5");
+    check_panic(
+        &format!("{CLICKS}panic c"),
+        "panic c",
+        "PanicError: Clicks: 5",
+    );
     check(
         &format!("{CLICKS}class Box\n  item : Counter\nend\nputs Box.new(item: c)"),
         "Box(item: Clicks: 5)\n",
@@ -619,7 +626,7 @@ puts a.items.size",
 #[test]
 fn to_s_returns_not_a_string() {
     let class = "class A\n  def to_s : String\n    5\n  end\nend\n";
-    let message = "`to_s` of class `A` returned `Int`, expected `String`";
+    let message = "TypeError: `to_s` of class `A` returned `Int`, expected `String`";
     for code in ["puts A.new", "puts [A.new]", "A.new.to_s"] {
         check_panic(&format!("{class}{code}"), code, message);
     }
@@ -630,7 +637,7 @@ fn puts_prints_before_the_next_text() {
     let source = "class A\n  def to_s : String\n    panic \"no\"\n  end\nend\nputs 1, A.new";
     let (out, panic) = execute(source);
     assert_eq!(out, "1\n");
-    assert_eq!(panic, Some(("panic \"no\"", "panic: no".to_string())));
+    assert_eq!(panic, Some(("panic \"no\"", "PanicError: no".to_string())));
 }
 
 #[test]
@@ -717,7 +724,7 @@ node = Node.new(prev: nil)\nfor _ in 1..1000\n  node = Node.new(prev: node)\nend
     check_panic(
         &format!("{chain}puts node"),
         "puts node",
-        "objects nested too deep",
+        "RecursionError: objects nested too deep",
     );
 }
 
@@ -752,7 +759,10 @@ user = User.new(token: \"x\")
         let (_, stop) = execute(&source);
         let (place, text) = stop.unwrap();
         assert_eq!(place, code);
-        assert!(text.starts_with(&format!("panic: {message}")), "{text}");
+        assert!(
+            text.starts_with(&format!("NoMethodError: {message}")),
+            "{text}"
+        );
     }
 }
 

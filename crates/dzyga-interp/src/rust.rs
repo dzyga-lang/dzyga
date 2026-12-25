@@ -16,7 +16,9 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use dzyga_ir::{Program, RustFunction, Ty};
+use dzyga_runtime::error_kind::ErrorKind;
 
+use crate::fault::Fault;
 use crate::value::Value;
 use process::{Process, Step};
 
@@ -110,24 +112,30 @@ impl Ticket {
         crates: &RustCrates,
         function: &RustFunction,
         args: &[&Value],
-    ) -> Result<Rc<Self>, String> {
+    ) -> Result<Rc<Self>, Fault> {
         let name = &function.name;
         let Some((of, number)) = crates.find(function) else {
-            return Err(format!("the Rust crate with `{name}` is not built"));
+            return Err(broken(format!("the Rust crate with `{name}` is not built")));
         };
         let mut call = number.to_le_bytes().to_vec();
         for ((param, ty), value) in function.params.iter().zip(args) {
             values::write(ty, value, &mut call).map_err(|found| {
                 let want = values::shown(ty);
-                format!("`{param}` of `{name}` in Rust is `{want}`, but there is `{found}`")
+                let text =
+                    format!("`{param}` of `{name}` in Rust is `{want}`, but there is `{found}`");
+                Fault::new(ErrorKind::Type, text)
             })?;
             if call.len() > MAX_SIZE {
-                return Err(too_big(&format!("the arguments of `{name}`")));
+                return Err(broken(too_big(&format!("the arguments of `{name}`"))));
             }
         }
         let state = RefCell::new(State::New(call));
         Ok(Rc::new(Self { of, state }))
     }
+}
+
+fn broken(text: String) -> Fault {
+    Fault::new(ErrorKind::Panic, text)
 }
 
 fn too_big(what: &str) -> String {
@@ -211,7 +219,7 @@ impl Running {
         }
     }
 
-    /// Reads an answer of the function. `Err` is the text of a `panic`.
+    /// Reads an answer of the function.
     pub fn read(
         &self,
         program: &Program,
@@ -219,11 +227,11 @@ impl Running {
         function: &RustFunction,
         ty: Ty,
         answer: Answer,
-    ) -> Result<Given, String> {
+    ) -> Result<Given, Fault> {
         let name = &function.name;
         let answer = match answer {
             Answer::Given(answer) => answer,
-            Answer::Failed(reason) => return Err(format!("`{name}` in Rust: {reason}")),
+            Answer::Failed(reason) => return Err(broken(format!("`{name}` in Rust: {reason}"))),
         };
         let given = match answer.split_first() {
             Some((0, rest)) => values::read(program, ty, rest).map(Given::Value),
@@ -232,14 +240,16 @@ impl Running {
                 .map(|text| Given::Error(text.into())),
             Some((2, rest)) => {
                 let text = String::from_utf8_lossy(rest);
-                return Err(format!("`{name}` in Rust: {text}"));
+                return Err(broken(format!("`{name}` in Rust: {text}")));
             }
             _ => None,
         };
         given.ok_or_else(|| {
             // Something else has written to the socket, so nothing there can be trusted.
             self.0.borrow_mut().remove(&ticket.of);
-            format!("`{name}` in Rust has given an answer that makes no sense")
+            broken(format!(
+                "`{name}` in Rust has given an answer that makes no sense"
+            ))
         })
     }
 }

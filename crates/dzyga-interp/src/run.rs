@@ -9,10 +9,11 @@ use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
     Bang, BinaryOp, Block, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
     Function, Instr, InstrKind, Known, Miss, OuterVar, Program, Region, RegionKind, Spread,
-    SpreadCall, TimerSource, Ty, UPDATE, VarId, Written, in_update, is_library, library_method,
-    uses_table,
+    SpreadCall, TimerSource, Ty, UPDATE, VarId, Written, Wrong, in_update, is_library,
+    library_method, uses_table,
 };
-use dzyga_runtime::{MAX_CALLS, TOO_DEEP, got_nil};
+use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
 
 use crate::actors::{self, Closed, Serving, State};
@@ -25,6 +26,7 @@ use crate::debugger::{self, Debugger};
 use crate::equal;
 use crate::extensions;
 use crate::falls::{self, Clock, Fall, Record, Restart, Start};
+use crate::fault::{Broken, Fault};
 use crate::futures::{self, Answer, Future, Mail, Message, Turn};
 use crate::hash;
 use crate::input::{Input, NoLine, STOPPED};
@@ -112,7 +114,7 @@ fn stubbed(
     func: FuncId,
     args: &[Value],
     target: VarId,
-) -> Option<Result<Frame, String>> {
+) -> Option<Result<Frame, Fault>> {
     let code = output.example.as_mut()?.called(program, func, args)?;
     let called = code.map(|code| {
         let args = args[..program.functions[func].params].iter().cloned();
@@ -383,7 +385,7 @@ impl Frame {
         match actors::receiver(program, func, args) {
             Ok(receiver) => receiver,
             // The message wakes it.
-            Err(Closed::Down(actor, _)) if actor.is_asleep() => Some(actor),
+            Err(Closed::Down(actor)) if actor.is_asleep() => Some(actor),
             Err(_) => None,
         }
     }
@@ -509,7 +511,7 @@ impl Frame {
     }
 
     /// Everything except `self` is replaced with copies.
-    fn copy_args(&mut self) -> Result<(), String> {
+    fn copy_args(&mut self) -> Result<(), Fault> {
         let mut args: Vec<&mut Value> = match self.steps.as_deref_mut() {
             Some(Steps::Method { ready, rest, .. }) => {
                 let given = rest.iter_mut().filter_map(|param| match param {
@@ -566,7 +568,7 @@ impl Frame {
         mut args: Vec<Value>,
         written: &Written,
         target: VarId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Fault> {
         for (i, wanted) in &program.functions[lambda.func].wanted_params {
             let value = std::mem::replace(&mut args[*i], Value::Nil);
             args[*i] = ops::typed(program, Some(*wanted), value, written.literal(*i))?;
@@ -681,8 +683,22 @@ impl Frame {
                 (RegionKind::Bang, Exit::Raise(Value::Error(error), fall)) => {
                     // The region has only the call itself, and it is running now.
                     let span = function.blocks[self.block].instrs[self.next - 1].span;
-                    let message = format!("panic: {}", error.title(program));
-                    exit = Exit::Panic(Error { span, message }, fall);
+                    let fault = Fault::new(ErrorKind::Panic, error.title(program));
+                    exit = Exit::Panic(fault.at(span), fall);
+                }
+                (RegionKind::Rescue { error, handler }, Exit::Panic(broken, fall)) => {
+                    let caught_by = region.catches.as_deref();
+                    let value = broken.caught(program, caught_by);
+                    match value.filter(|_| !fall.is_held()) {
+                        Some(value) => {
+                            caught.extend(fall.into_actors());
+                            self.vars[error] = value;
+                            self.walks.truncate(region.walks);
+                            self.go(handler);
+                            return None;
+                        }
+                        None => exit = Exit::Panic(broken, fall),
+                    }
                 }
                 (RegionKind::Rescue { .. } | RegionKind::Bang, other) => exit = other,
                 (RegionKind::Finally { body }, exit) => {
@@ -696,7 +712,15 @@ impl Frame {
                     let mut old = old.expect("`finally` is entered only with an exit");
                     let mut fall = old.take_fall();
                     fall.add(new.take_fall());
+                    if let (Exit::Panic(..), Exit::Quit { .. })
+                    | (Exit::Quit { .. }, Exit::Panic(..)) = (&old, &new)
+                    {
+                        // `exit` wants the program to stop, no `rescue` can change that.
+                        fall.add(Fall::of_program());
+                    }
                     exit = match (&old, &new) {
+                        // A failed check is not lost behind an error that somebody can catch.
+                        (Exit::Panic(..), _) if new.is_final() && !old.is_final() => new,
                         (Exit::Panic(..), _) | (_, Exit::Resume) => old,
                         (Exit::Quit { .. }, Exit::Panic(..) | Exit::Quit { .. }) => new,
                         (Exit::Quit { .. }, _) => old,
@@ -1124,7 +1148,7 @@ fn call_rust(
         Ok(Given::Error(message)) => {
             let class = error.expect("only a function with `raises` gives an error");
             let object = json::error(program, class, message);
-            let place = panic_error(program, frames, String::new()).span;
+            let place = place(program, frames);
             FromRust::Exit(Exit::raise(Raised::value(object, Some(place))))
         }
         Err(reason) => FromRust::Exit(panic(program, frames, reason)),
@@ -1279,7 +1303,7 @@ fn go_on(
                 }
                 Ok(Step::Fail(error)) => {
                     frames.pop();
-                    leave(program, frames, Exit::panic(error))?;
+                    leave(program, frames, Exit::panic(Broken::last(error)))?;
                 }
                 Err(reason) => {
                     let exit = panic(program, frames, reason);
@@ -1370,7 +1394,8 @@ fn go_on(
                     leave(program, frames, Exit::Result { last, value })?;
                 }
                 End::Raise(error) => {
-                    let exit = Exit::raise(frame.vars[*error].clone());
+                    let error = frame.vars[*error].clone();
+                    let exit = Exit::raised(program, frames, error);
                     leave(program, frames, exit)?;
                 }
             }
@@ -1464,8 +1489,9 @@ fn go_on(
                 }
                 Some(class) => {
                     let name = &program.constants[*id].name;
-                    Err(format!(
-                        "constant `{name}` cannot hold an object of class `{class}`"
+                    Err(Fault::new(
+                        ErrorKind::Type,
+                        format!("constant `{name}` cannot hold an object of class `{class}`"),
                     ))
                 }
             },
@@ -1497,9 +1523,10 @@ fn go_on(
             InstrKind::Elements(value) => spread::elements(&vars[*value]),
             InstrKind::Join(arrays) => spread::join(vars, arrays),
             InstrKind::CheckWith(value) => match vars[*value].inner() {
-                Value::Struct(_) => {
-                    Err("`with` cannot have `*`, write the fields: `name: value`".into())
-                }
+                Value::Struct(_) => Err(Fault::new(
+                    ErrorKind::Call,
+                    "`with` cannot have `*`, write the fields: `name: value`",
+                )),
                 _ => Ok(Value::Nil),
             },
             InstrKind::CheckTuple {
@@ -1704,6 +1731,10 @@ fn go_on(
                 }
                 Err(reason) => Err(reason),
             },
+            InstrKind::Type(ty) => {
+                let ty = tags::resolve(program, *ty, frame.env.as_deref());
+                Ok(Value::Type(ty))
+            }
             InstrKind::ToJson(value) => json::write(program, &vars[*value]),
             InstrKind::Rust { .. } => match call_rust(program, frames, input, output, instr)? {
                 FromRust::Value(value) => Ok(value),
@@ -1719,17 +1750,21 @@ fn go_on(
             },
             InstrKind::ParseJson { text, ty, error } => {
                 let built = match vars[*text].inner() {
-                    Value::Str(text) => match json::run(program, text, *ty, *error, instr.span) {
-                        Ok(building) => building.start(program),
-                        Err(error) => {
-                            leave(program, frames, Exit::raise(error))?;
-                            continue;
+                    Value::Str(text) => {
+                        let ty = tags::resolve(program, *ty, frame.env.as_deref());
+                        match json::run(program, text, ty, *error, instr.span) {
+                            Ok(building) => building.start(program),
+                            Err(error) => {
+                                leave(program, frames, Exit::raise(error))?;
+                                continue;
+                            }
                         }
-                    },
+                    }
                     other => {
                         let ty = other.type_name();
-                        Err(format!(
-                            "expected `String` as the text of `JSON.parse`, found `{ty}`"
+                        Err(Fault::new(
+                            ErrorKind::Type,
+                            format!("expected `String` as the text of `JSON.parse`, found `{ty}`"),
                         ))
                     }
                 };
@@ -1783,7 +1818,10 @@ fn go_on(
                 let value = vars[*value].clone();
                 let (place, object) = (&vars[*object], vars[*object].as_object());
                 let checked = match place.lock() {
-                    Some(lock) => Err(lock.message(program, object.class, *field)),
+                    Some(lock) => Err(Fault::new(
+                        ErrorKind::ReadOnly,
+                        lock.message(program, object.class, *field),
+                    )),
                     None if program.has_boundary && frame.is_dynamic => {
                         boundary::check_field(program, object, *field, &value)
                     }
@@ -1807,13 +1845,19 @@ fn go_on(
                     if future.bang.keeps_nil() {
                         Ok(Value::Nil)
                     } else {
-                        Err(format!("`{}!` got `nil` instead of a value", future.name))
+                        Err(Fault::new(
+                            ErrorKind::Panic,
+                            format!("`{}!` got `nil` instead of a value", future.name),
+                        ))
                     }
                 }
                 (Value::Nil, Some(object)) if keeps_nil(program, frame, &vars[*object], name) => {
                     Ok(Value::Nil)
                 }
-                (Value::Nil, _) => Err(got_nil(name)),
+                (Value::Nil, receiver) => {
+                    let name = name.strip_suffix('!').unwrap_or(name);
+                    Err(Fault::got_nil(name, receiver.is_some()))
+                }
                 (value, _) => Ok(value.clone()),
             },
             InstrKind::Puts(text) => {
@@ -1831,7 +1875,7 @@ fn go_on(
                         frames.push(Frame::steps(Steps::Debug(asking)));
                         continue;
                     }
-                    None => Err(debugger::NOT_HERE.into()),
+                    None => Err(Fault::new(ErrorKind::Call, debugger::NOT_HERE)),
                 }
             }
             InstrKind::Log {
@@ -1850,8 +1894,9 @@ fn go_on(
                 }
                 other => {
                     let (level, ty) = (level.name(), other.type_name());
-                    Err(format!(
-                        "the text of `Log.{level}` must be `String`, not `{ty}`"
+                    Err(Fault::new(
+                        ErrorKind::Type,
+                        format!("the text of `Log.{level}` must be `String`, not `{ty}`"),
                     ))
                 }
             },
@@ -1955,11 +2000,15 @@ fn go_on(
                 }
             }
             InstrKind::EnvVar(name) => match vars[*name].inner() {
-                Value::Str(name) => output.settings.variable(name),
+                Value::Str(name) => {
+                    let value = output.settings.variable(name);
+                    value.map_err(Fault::of(ErrorKind::Parse))
+                }
                 other => {
                     let ty = other.type_name();
-                    Err(format!(
-                        "the name in `ENV[...]` must be `String`, not `{ty}`"
+                    Err(Fault::new(
+                        ErrorKind::Type,
+                        format!("the name in `ENV[...]` must be `String`, not `{ty}`"),
                     ))
                 }
             },
@@ -1987,11 +2036,14 @@ fn go_on(
                 Value::Str(path) => {
                     let read = output.files.expect("only a macro reads files");
                     let text = read(path).map(|text| Value::Str(text.into()));
-                    text.map_err(|reason| format!("{MARK}{reason}"))
+                    text.map_err(|reason| Fault::last(format!("{MARK}{reason}")))
                 }
                 path => {
                     let ty = path.type_name();
-                    Err(format!("the path of a file must be `String`, not `{ty}`"))
+                    Err(Fault::new(
+                        ErrorKind::Type,
+                        format!("the path of a file must be `String`, not `{ty}`"),
+                    ))
                 }
             },
             InstrKind::Raised(value) => match vars[*value].inner() {
@@ -2001,7 +2053,10 @@ fn go_on(
                 Value::Error(error) => Ok(Value::Error(error.clone())),
                 other => {
                     let ty = other.type_name();
-                    Err(format!("expected an error after `raise`, found `{ty}`"))
+                    Err(Fault::new(
+                        ErrorKind::Type,
+                        format!("expected an error after `raise`, found `{ty}`"),
+                    ))
                 }
             },
             InstrKind::Assert {
@@ -2011,8 +2066,9 @@ fn go_on(
                 Value::Bool(_) => Ok(Value::Nil),
                 other => {
                     let ty = other.type_name();
-                    Err(format!(
-                        "the last line of `match` must give `Bool`, and this is `{ty}`"
+                    Err(Fault::new(
+                        ErrorKind::Type,
+                        format!("the last line of `match` must give `Bool`, and this is `{ty}`"),
                     ))
                 }
             },
@@ -2037,14 +2093,18 @@ fn go_on(
                 let message =
                     wrong_result(program, output.sources(), instr.span, (what, expected), got);
                 let span = instr.span;
-                leave(program, frames, Exit::panic(Error { span, message }))?;
+                let broken = Broken::last(Error { span, message });
+                leave(program, frames, Exit::panic(broken))?;
                 continue;
             }
             InstrKind::Broken(kind) => {
                 let sources = output.sources();
                 let exit = contracts::broken(program, frames, *kind, instr.span, sources);
-                if let Some(watch) = &mut output.watch {
-                    watch.note(instr.span, contracts::is_of_method(frames, *kind));
+                if let Some(watch) = &mut output.watch
+                    && let Exit::Panic(broken, _) = &exit
+                {
+                    let is_of_method = contracts::is_of_method(frames, *kind);
+                    watch.note(broken.error(program), is_of_method);
                 }
                 leave(program, frames, exit)?;
                 continue;
@@ -2059,7 +2119,19 @@ fn go_on(
                 Ok(Value::Nil)
             }
             InstrKind::Old(value) => contracts::old(&vars[*value]),
-            InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
+            InstrKind::Wrong(text, wrong) => {
+                let kind = match wrong {
+                    Wrong::Call => ErrorKind::Call,
+                    Wrong::Method => ErrorKind::NoMethod,
+                    Wrong::Type => ErrorKind::Type,
+                };
+                Err(Fault::new(kind, vars[*text].as_str()))
+            }
+            InstrKind::Panic(text) => Err(match vars[*text].as_str() {
+                // See `compile_error`.
+                text if text.starts_with(MARK) => Fault::last(text),
+                text => Fault::new(ErrorKind::Panic, text),
+            }),
             InstrKind::Exit(code) => match vars[*code].inner() {
                 Value::Int(code) => {
                     // The system keeps only the lower 8 bits.
@@ -2072,8 +2144,9 @@ fn go_on(
                 }
                 other => {
                     let ty = other.type_name();
-                    Err(format!(
-                        "expected `Int` as the code in `exit`, found `{ty}`"
+                    Err(Fault::new(
+                        ErrorKind::Type,
+                        format!("expected `Int` as the code in `exit`, found `{ty}`"),
                     ))
                 }
             },
@@ -2163,7 +2236,7 @@ fn go_on(
 }
 
 /// Checks what dynamic code puts into a collection.
-fn written(program: &Program, frame: &Frame, kind: &InstrKind) -> Result<(), String> {
+fn written(program: &Program, frame: &Frame, kind: &InstrKind) -> Result<(), Fault> {
     if !frame.is_dynamic {
         return Ok(());
     }
@@ -2193,27 +2266,42 @@ pub enum Exit {
     Resume,
     /// `break` and `return` from a language block, `return` through `finally`: `value` becomes
     /// the result of the call with the number `last`, which is interrupted last.
-    Result {
-        last: usize,
-        value: Value,
-    },
+    Result { last: usize, value: Value },
     /// An error of the program.
     Raise(Value, Fall),
-    Panic(Error, Fall),
+    /// An error in the code: nobody has to name it.
+    Panic(Broken, Fall),
     /// `exit` with this code.
-    Quit {
-        code: u8,
-        span: Span,
-    },
+    Quit { code: u8, span: Span },
 }
 
 impl Exit {
-    pub fn panic(error: Error) -> Self {
-        Self::Panic(error, Fall::default())
+    pub fn panic(broken: Broken) -> Self {
+        Self::Panic(broken, Fall::default())
     }
 
     fn raise(error: Value) -> Self {
         Self::Raise(error, Fall::default())
+    }
+
+    /// `raise` of the program. An error about an actor can be raised again where `raises` says nothing
+    /// about it: then it goes up like the first time.
+    fn raised(program: &Program, frames: &Stack, error: Value) -> Self {
+        let class = error.as_object().class;
+        let is_unnamed = || {
+            let miss = program.miss_of(class);
+            miss.is_some_and(|miss| !frames.takes_here(program, class, miss, frames.len()))
+        };
+        if program.is_code_error(class) || is_unnamed() {
+            Self::panic(Broken::raised(program, error))
+        } else {
+            Self::raise(error)
+        }
+    }
+
+    /// See `Broken::is_final`.
+    fn is_final(&self) -> bool {
+        matches!(self, Self::Panic(broken, _) if broken.is_final())
     }
 
     pub fn take_fall(&mut self) -> Fall {
@@ -2298,7 +2386,7 @@ impl<'a> Stack<'a> {
         self.spare.pop().unwrap_or_default()
     }
 
-    /// Whether one more call fits. If it does not, this is a `panic`.
+    /// Whether one more call fits. If it does not, this is a `RecursionError`.
     pub fn has_room(&self) -> bool {
         self.frames.len() <= MAX_CALLS
     }
@@ -2383,9 +2471,9 @@ impl<'a> Stack<'a> {
     /// Whether the code that has called this actor gets an error if there is no answer: it has a
     /// `rescue` for that or `raises`.
     pub fn takes(&self, program: &Program, actor: &Rc<Object>, miss: Miss) -> bool {
-        if program.miss_class(miss).is_none() {
+        let Some(class) = program.miss_class(miss) else {
             return false;
-        }
+        };
         // `"#{calc}"`, `a == b` and others call the method from a service call.
         let through = self.iter().rev().take_while(|frame| {
             matches!(
@@ -2400,13 +2488,18 @@ impl<'a> Stack<'a> {
             )
         });
         let through = through.count();
-        let mut place = self.len() - through;
+        let place = self.len() - through;
         if through > 0 {
             let caller = place.checked_sub(1).map(|caller| &self[caller]);
             if !caller.is_some_and(|caller| caller.is_about(program, actor)) {
                 return false;
             }
         }
+        self.takes_here(program, class, miss, place)
+    }
+
+    /// The same for the code of the call before `place`.
+    fn takes_here(&self, program: &Program, class: ClassId, miss: Miss, mut place: usize) -> bool {
         // Where the block that we are in is written.
         let mut home = None;
         while place > 0 {
@@ -2431,9 +2524,10 @@ impl<'a> Stack<'a> {
             let mut next = function.blocks[frame.block].region;
             while let Some(id) = next {
                 let region = &function.regions[id];
+                let caught = region.catches.as_deref();
                 match region.kind {
                     RegionKind::Bang => return false,
-                    RegionKind::Rescue { .. } if region.catches.has(miss) => return true,
+                    RegionKind::Rescue { .. } if program.catches(caught, class) => return true,
                     _ => next = region.outer,
                 }
             }
@@ -2453,20 +2547,20 @@ fn lets_go(program: &Program, region: &Region, error: &Value) -> bool {
         return false;
     };
     let miss = program.miss_of(error.object.class);
-    miss.is_some_and(|miss| !region.catches.has(miss))
+    miss.is_some() && !program.catches(region.catches.as_deref(), error.object.class)
 }
 
 /// Program code interrupted showing the values: the check has failed anyway.
 fn broken_assert(program: &Program, failed: &Failed, exit: &Exit) -> Exit {
     let reason = match exit {
-        Exit::Panic(error, _) => error.message.clone(),
+        Exit::Panic(broken, _) => broken.title(program),
         Exit::Quit { code, .. } => format!("`exit {code}` was called"),
         Exit::Raise(Value::Error(error), _) => error.title(program),
         Exit::Raise(..) | Exit::Result { .. } | Exit::Jump(_) | Exit::Resume => {
             unreachable!("only `panic`, `exit` and an error leave their own call")
         }
     };
-    Exit::panic(failed.broken(&reason))
+    Exit::panic(Broken::last(failed.broken(&reason)))
 }
 
 /// Removes calls one by one until the exit reaches its place or a region catches it.
@@ -2506,8 +2600,8 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
             return Ok(());
         };
         exit = match (further, frame.pending()) {
-            (Exit::Raise(Value::Error(error), fall), Some(pending)) => {
-                Exit::Panic(pending.escaped(program, &error), fall)
+            (Exit::Raise(error, fall), Some(pending)) => {
+                Exit::Panic(pending.escaped(program, error), fall)
             }
             (further, _) => further,
         };
@@ -2537,7 +2631,9 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
                 }
                 (exit, idle) = falls::fell(program, frames, serving, error.clone(), fall);
                 let text = falls::why_down(program, &future.actor);
-                future.set(Answer::Miss(Miss::Down, error, text));
+                let broken =
+                    Broken::miss(Miss::Down, error.span, text, Some(error.reason().into()));
+                future.set(Answer::Miss(Miss::Down, broken));
                 let mut fall = exit.take_fall();
                 if !is_awaited && !fall.is_held() {
                     // Nobody waits for it, so it is like a fall that somebody has caught.
@@ -2608,7 +2704,7 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
     caught.extend(exit.take_fall().into_actors());
     frames.fallen = caught;
     Err(match exit {
-        Exit::Panic(error, _) => Stop::Panic(error),
+        Exit::Panic(broken, _) => Stop::Panic(broken.error(program)),
         Exit::Quit { code, span } => Stop::Exit { code, span },
         Exit::Raise(Value::Error(error), _) => Stop::Raised(Error {
             span: error.place.expect("`raise` has recorded the place"),
@@ -2662,7 +2758,7 @@ fn give_back(program: &Program, frames: &mut Stack, value: Value) -> Result<(), 
 fn answer_message(
     program: &Program,
     frames: &mut Stack,
-    answer: Result<Value, String>,
+    answer: Result<Value, Fault>,
 ) -> Result<(), Stop> {
     let sender = frames.len().checked_sub(2).map(|sender| &frames[sender]);
     if let Some(future) = sender.and_then(|sender| sender.reply().cloned()) {
@@ -2688,7 +2784,7 @@ fn reply(
     program: &Program,
     frames: &mut Stack,
     future: &Future,
-    answer: Result<Value, String>,
+    answer: Result<Value, Fault>,
 ) -> Result<(), Stop> {
     let served = frames.pop().expect("it is running now");
     let sender = frames.last().expect("the sender is under its message");
@@ -2730,7 +2826,7 @@ fn reply_with(
         return Some(exit);
     }
     let fall = exit.take_fall();
-    if fall.is_held() {
+    if fall.is_held() || exit.is_final() {
         exit.add_fall(fall);
         return Some(exit);
     }
@@ -2796,11 +2892,10 @@ fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Sto
             }
             let exit = if actor.state() == Some(State::Down) {
                 frames.pop();
-                let text = falls::why_down(program, actor);
-                let error = panic_error(program, frames, text);
-                falls::closed(program, frames, actor, error)
+                falls::closed(program, frames, actor, place(program, frames))
             } else {
-                panic(program, frames, actors::busy(program, actor))
+                let busy = actors::busy(program, actor);
+                panic(program, frames, Fault::new(ErrorKind::Deadlock, busy))
             };
             leave(program, frames, exit)?;
         }
@@ -2847,7 +2942,7 @@ fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Sto
 }
 
 /// Whether one more message can be put into the queue of this actor. If not, it takes the first one,
-/// or this is a `panic`.
+/// or this is an error.
 fn has_room(program: &Program, frames: &mut Stack, actor: &Rc<Object>) -> Result<bool, Stop> {
     if !futures::queue(actor).is_full() || actor.is_stopped() {
         return Ok(true);
@@ -2864,7 +2959,7 @@ fn has_room(program: &Program, frames: &mut Stack, actor: &Rc<Object>) -> Result
                 program.classes[actor.class].title(),
                 futures::LIMIT
             );
-            let exit = panic(program, frames, reason);
+            let exit = panic(program, frames, Fault::new(ErrorKind::Deadlock, reason));
             leave(program, frames, exit).map(|()| false)
         }
         // It will start again and take them.
@@ -2918,8 +3013,7 @@ fn send_later(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
         let exit = panic(program, frames, reason);
         return leave(program, frames, exit);
     }
-    let place = panic_error(program, frames, String::new());
-    let future = Future::new(post, place.span);
+    let future = Future::new(post, place(program, frames));
     let caller = frames.last_mut().expect("somebody sends the message");
     let message = Message {
         called: *called,
@@ -2967,7 +3061,7 @@ fn receive(
                 }
                 Some(reason) => {
                     let reason = format!("the result of `{}`: {reason}", future.name);
-                    panic(program, frames, reason)
+                    panic(program, frames, Fault::new(ErrorKind::Type, reason))
                 }
             }
         }
@@ -2975,10 +3069,8 @@ fn receive(
             let error = actors::copy(&error).expect("the actor has already copied it once");
             Exit::raise(error)
         }
-        Answer::Panic(error) => Exit::panic(error),
-        Answer::Miss(kind, error, text) => {
-            miss(program, frames, &future.actor, kind, (error, text))
-        }
+        Answer::Panic(broken) => Exit::panic(broken.copied()),
+        Answer::Miss(kind, broken) => miss(program, frames, &future.actor, kind, broken),
     };
     leave(program, frames, exit)
 }
@@ -2989,10 +3081,10 @@ fn accept_result(
     called: &Frame,
     caller: &Frame,
     value: Value,
-) -> Result<Value, String> {
-    let title = |reason| {
+) -> Result<Value, Fault> {
+    let title = |fault: Fault| {
         let what = boundary::title(program, called.func);
-        format!("the result of {what}: {reason}")
+        fault.told(|text| format!("the result of {what}: {text}"))
     };
     let want = called.wanted_by(program, caller);
     if called.steps.is_none()
@@ -3004,7 +3096,7 @@ fn accept_result(
         Ty::Nil => Ok(Value::Nil),
         want => match boundary::misfit(program, want, &value) {
             None => Ok(value),
-            Some(reason) => Err(title(reason)),
+            Some(reason) => Err(title(Fault::new(ErrorKind::Type, reason))),
         },
     }
 }
@@ -3014,7 +3106,7 @@ fn accept_result(
 fn unexpected(program: &Program, frames: &[Frame], func: FuncId, error: &Raised) -> Exit {
     let (what, error) = (boundary::title(program, func), error.title(program));
     let reason = format!("{what} raised error `{error}`, but by its type it cannot");
-    panic(program, frames, reason)
+    panic(program, frames, Fault::new(ErrorKind::Type, reason))
 }
 
 /// Any error has `message : String`, but a dynamic file can put anything there.
@@ -3031,12 +3123,13 @@ fn check_message(program: &Program, frame: &Frame, kind: &InstrKind, value: Valu
         && let Some(reason) = boundary::misfit(program, Ty::Text, &value)
     {
         let class = program.classes[error.object.class].title();
-        return Err(format!("field `message` of {class}: {reason}"));
+        let text = format!("field `message` of {class}: {reason}");
+        return Err(Fault::new(ErrorKind::Type, text));
     }
     Ok(value)
 }
 
-/// The call that will give the constant a value, or a `panic` text.
+/// The call that will give the constant a value, or an error.
 #[cold]
 fn start_constant(
     program: &Program,
@@ -3044,7 +3137,7 @@ fn start_constant(
     sources: &Sources,
     id: ConstId,
     span: Span,
-) -> Result<Frame, String> {
+) -> Result<Frame, Fault> {
     let computing = frames.iter().filter_map(|frame| match frame.pending() {
         Some(pending) => match *pending {
             Pending::Constant(id) => Some(id),
@@ -3083,7 +3176,7 @@ fn call(
     frames: &[Frame],
     kind: &InstrKind,
     place: bool,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     let top = frames.len() - 1;
     let frame = &frames[top];
     let class = program.functions[frame.func].class;
@@ -3213,24 +3306,24 @@ fn call(
 
 /// The error about something that the block of `update` has come to. `does` is "calls `gets`".
 #[cold]
-fn not_in_update(does: &str) -> String {
-    in_update(&format!("it {does}"))
+fn not_in_update(does: &str) -> Fault {
+    Fault::new(ErrorKind::Call, in_update(&format!("it {does}")))
 }
 
 /// Stops the block of `update`: it has come to something that it cannot do.
 #[cold]
-fn ban(program: &Program, frames: &mut Stack, reason: String) -> Result<(), Stop> {
+fn ban(program: &Program, frames: &mut Stack, reason: Fault) -> Result<(), Stop> {
     let exit = panic(program, frames, reason);
     leave(program, frames, exit)
 }
 
 #[cold]
-fn no_table(program: &Program, table: ConstId) -> String {
+fn no_table(program: &Program, table: ConstId) -> Fault {
     not_in_update(&uses_table(&program.constants[table].name))
 }
 
 #[cold]
-fn no_actor(program: &Program, does: &str, class: ClassId) -> String {
+fn no_actor(program: &Program, does: &str, class: ClassId) -> Fault {
     not_in_update(&format!("{does} {}", program.classes[class].title()))
 }
 
@@ -3254,12 +3347,13 @@ fn call_block(
     level: usize,
     args: Vec<Value>,
     written: &Written,
-) -> Result<Frame, String> {
+) -> Result<Frame, Fault> {
     let owner = home(frames, frames.len() - 1, level);
     let passed = frames[owner].passed.as_ref();
     let passed = passed.expect("the block was passed: this is checked");
     if let Err(reason) = check_count(program, passed.func(), passed.what(), args.len()) {
-        return Err(reason + &unpack_hint(program, passed, &args));
+        let hint = unpack_hint(program, passed, &args);
+        return Err(reason.told(|text| format!("{text}{hint}")));
     }
     let mut called = match &passed.code {
         PassedCode::Block { func, home } => {
@@ -3284,7 +3378,7 @@ fn call_block(
 
 /// The call of the block of `parallel_map` gets copies of everything it can see.
 #[inline(never)]
-fn isolate(program: &Program, frames: &[Frame], called: &mut Frame) -> Result<(), String> {
+fn isolate(program: &Program, frames: &[Frame], called: &mut Frame) -> Result<(), Fault> {
     let function = &program.functions[called.func];
     let given = &mut called.vars[..function.cells + function.params];
     let seen = called.home.map_or(Vec::new(), |home| {
@@ -3311,7 +3405,7 @@ fn isolate(program: &Program, frames: &[Frame], called: &mut Frame) -> Result<()
 }
 
 /// A call that has `*items`.
-fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<Called, String> {
+fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<Called, Fault> {
     let top = frames.len() - 1;
     let frame = &frames[top];
     let (args, written) = spread::unfold(&frame.vars, spread)?;
@@ -3402,22 +3496,26 @@ pub enum Step {
 
 impl MethodCall<'_> {
     /// `acc.async` takes nothing.
-    pub fn check_async(&self, program: &Program) -> Result<(), String> {
+    pub fn check_async(&self, program: &Program) -> Result<(), Fault> {
         self.check_bang(Bang::Useless, program)?;
         if !self.args.is_empty() || self.block.is_some() {
-            return Err("`async` takes nothing: `acc.async.name(...)`".into());
+            return Err(Fault::new(
+                ErrorKind::Call,
+                "`async` takes nothing: `acc.async.name(...)`",
+            ));
         }
         Ok(())
     }
 
     /// `Hits.update(key) { |old| ... }`: the code before the run has checked that there is one key.
-    fn update(self, program: &Program, table: &Rc<Table>) -> Result<Called, String> {
+    fn update(self, program: &Program, table: &Rc<Table>) -> Result<Called, Fault> {
         let [key] = <[Value; 1]>::try_from(self.args).expect("this is checked");
         let block = self.block.expect("this is checked");
         let given = program.functions[block.func()].params;
         if given != 1 {
-            return Err(format!(
-                "the block for `{UPDATE}` must have parameters: 1, got: {given}"
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("the block for `{UPDATE}` must have parameters: 1, got: {given}"),
             ));
         }
         let steps = Steps::Keys(keys::update(program, table, key)?);
@@ -3425,7 +3523,7 @@ impl MethodCall<'_> {
         Ok(Called::Frame(Box::new(called)))
     }
 
-    pub fn call(self, program: &Program) -> Result<Called, String> {
+    pub fn call(self, program: &Program) -> Result<Called, Fault> {
         let name = self.name;
         match self.receiver.inner() {
             Value::Post(address) => return futures::post(program, &address.clone(), self),
@@ -3447,10 +3545,13 @@ impl MethodCall<'_> {
         }
         if let (Value::Lambda(lambda), "call") = (receiver, name) {
             if !self.written.labels.is_empty() {
-                return Err("`call` cannot have named arguments".into());
+                return Err(Fault::new(
+                    ErrorKind::Call,
+                    "`call` cannot have named arguments",
+                ));
             }
             if self.block.is_some() {
-                return Err(no_block(name));
+                return Err(Fault::new(ErrorKind::Call, no_block(name)));
             }
             check_count(program, lambda.func, "the lambda", self.args.len())?;
             let called = Frame::lambda(program, lambda, self.args, self.written, 0)?;
@@ -3465,17 +3566,21 @@ impl MethodCall<'_> {
             return called;
         }
         if !self.written.labels.is_empty() && is_builtin(receiver, name) && name != PARALLEL_MAP {
-            return Err(format!("`{name}` cannot have named arguments"));
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("`{name}` cannot have named arguments"),
+            ));
         }
         if let Some(func) = block_function(receiver, name) {
             if !self.args.is_empty() {
-                return Err(no_args(name));
+                return Err(Fault::new(ErrorKind::Call, no_args(name)));
             }
             let Some(block) = self.block else {
-                return Err(needs_block(name));
+                return Err(Fault::new(ErrorKind::Call, needs_block(name)));
             };
             let hint = items_hint(program, &block, receiver);
-            let block = accept(program, func, Some(block)).map_err(|reason| reason + &hint)?;
+            let block = accept(program, func, Some(block))
+                .map_err(|fault| fault.told(|text| format!("{text}{hint}")))?;
             let called = Frame::new(program, func, vec![receiver.clone()], 0).with_block(block);
             return Ok(Called::Frame(Box::new(called)));
         }
@@ -3491,7 +3596,7 @@ impl MethodCall<'_> {
         }
         if let (Value::Array(array), "include?", [wanted]) = (receiver, name, &self.args[..]) {
             if self.block.is_some() {
-                return Err(no_block(name));
+                return Err(Fault::new(ErrorKind::Call, no_block(name)));
             }
             return equal::include(program, array, wanted);
         }
@@ -3503,7 +3608,7 @@ impl MethodCall<'_> {
         }
         if let (Value::Array(array), "join") = (receiver, name) {
             if self.block.is_some() {
-                return Err(no_block(name));
+                return Err(Fault::new(ErrorKind::Call, no_block(name)));
             }
             return join(program, array, &self.args);
         }
@@ -3511,7 +3616,7 @@ impl MethodCall<'_> {
             && let Some(action) = keys::method(table.kind, name)
         {
             if self.block.is_some() {
-                return Err(no_block(name));
+                return Err(Fault::new(ErrorKind::Call, no_block(name)));
             }
             return keys::start(program, table, key.clone(), action);
         }
@@ -3526,12 +3631,12 @@ impl MethodCall<'_> {
                 return extensions::call(program, method, self);
             }
             if let Some(reason) = extensions::closed(program, &self) {
-                return Err(reason);
+                return Err(Fault::new(ErrorKind::NoMethod, reason));
             }
         }
         let value = ops::method(receiver, name, &self.args)?;
         if self.block.is_some() {
-            return Err(no_block(name));
+            return Err(Fault::new(ErrorKind::Call, no_block(name)));
         }
         Ok(Called::Value(value))
     }
@@ -3544,42 +3649,43 @@ impl MethodCall<'_> {
     /// `bang` is what `!` can do for the method or field that was found.
     /// Calls in an ordinary file are already checked, and a subclass from a dynamic file may have
     /// another signature.
-    pub fn check_bang(&self, bang: Bang, program: &Program) -> Result<(), String> {
+    pub fn check_bang(&self, bang: Bang, program: &Program) -> Result<(), Fault> {
         if self.bang && (self.is_dynamic || !program.has_boundary) {
-            bang.check(self.name)?;
+            bang.check(self.name).map_err(Fault::of(ErrorKind::Call))?;
         }
         Ok(())
     }
 
-    pub fn into_text(self, program: &Program) -> Result<Called, String> {
+    pub fn into_text(self, program: &Program) -> Result<Called, Fault> {
         self.check_empty()?;
         text(program, self.receiver)
     }
 
-    pub fn into_hash(self, program: &Program) -> Result<Called, String> {
+    pub fn into_hash(self, program: &Program) -> Result<Called, Fault> {
         self.check_empty()?;
         hash::hash(program, self.receiver)
     }
 
     /// The method has neither arguments nor a block.
-    fn check_empty(&self) -> Result<(), String> {
+    fn check_empty(&self) -> Result<(), Fault> {
         if !self.args.is_empty() {
-            return Err(no_args(self.name));
+            return Err(Fault::new(ErrorKind::Call, no_args(self.name)));
         }
         if self.block.is_some() {
-            return Err(no_block(self.name));
+            return Err(Fault::new(ErrorKind::Call, no_block(self.name)));
         }
         Ok(())
     }
 }
 
 /// Whether `!` changes anything for a built-in method. The call itself reports a missing method.
-fn check_bang(receiver: &Value, name: &str, args: usize) -> Result<(), String> {
+fn check_bang(receiver: &Value, name: &str, args: usize) -> Result<(), Fault> {
     if let (Value::Lambda(_), "call") = (receiver, name) {
-        return Err(Bang::after_call("f.call(...)"));
+        return Err(Fault::new(ErrorKind::Call, Bang::after_call("f.call(...)")));
     }
     if is_builtin(receiver, name) {
-        usual_bang(receiver, name, args).check(name)
+        let bang = usual_bang(receiver, name, args);
+        bang.check(name).map_err(Fault::of(ErrorKind::Call))
     } else {
         Ok(())
     }
@@ -3648,7 +3754,7 @@ fn passed(
     frames: &[Frame],
     top: usize,
     block: &BlockSource,
-) -> Result<Passed, String> {
+) -> Result<Passed, Fault> {
     match block {
         BlockSource::Code(func) => {
             let (func, home) = (*func, top);
@@ -3670,7 +3776,10 @@ fn passed(
             }),
             other => {
                 let ty = other.type_name();
-                Err(format!("expected a lambda after `&`, found `{ty}`"))
+                Err(Fault::new(
+                    ErrorKind::Type,
+                    format!("expected a lambda after `&`, found `{ty}`"),
+                ))
             }
         },
         // The place where the block is written does not change, so `break` interrupts the first
@@ -3699,7 +3808,7 @@ pub fn accept(
     program: &Program,
     func: FuncId,
     block: Option<Passed>,
-) -> Result<Option<Passed>, String> {
+) -> Result<Option<Passed>, Fault> {
     let function = &program.functions[func];
     if let (Some(block), Some(need)) = (&block, function.block_params) {
         let given = program.functions[block.func()].params;
@@ -3710,19 +3819,25 @@ pub fn accept(
                 1 => "must have one parameter".into(),
                 _ => format!("must have parameters: {need}"),
             };
-            return Err(format!("{what} for `{name}` {need}, got: {given}"));
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("{what} for `{name}` {need}, got: {given}"),
+            ));
         }
     }
     Ok(block)
 }
 
 /// Checks the number of arguments in a call of a block or a lambda.
-fn check_count(program: &Program, func: FuncId, what: &str, given: usize) -> Result<(), String> {
+fn check_count(program: &Program, func: FuncId, what: &str, given: usize) -> Result<(), Fault> {
     let need = program.functions[func].params;
     if need == given {
         return Ok(());
     }
-    Err(format!("{what} expects arguments: {need}, got: {given}"))
+    Err(Fault::new(
+        ErrorKind::Call,
+        format!("{what} expects arguments: {need}, got: {given}"),
+    ))
 }
 
 /// The advice when a block got one tuple and has as many parameters as the tuple has parts.
@@ -3759,7 +3874,7 @@ pub fn items_hint(program: &Program, passed: &Passed, items: &Value) -> String {
     })
 }
 
-fn new_set(program: &Program, items: Vec<Value>) -> Result<Called, String> {
+fn new_set(program: &Program, items: Vec<Value>) -> Result<Called, Fault> {
     let pairs = items.into_iter().map(|item| (item, Value::Nil));
     keys::build(program, Kind::Set, pairs.collect())
 }
@@ -3842,19 +3957,18 @@ fn push_now(
     limit: Limit,
 ) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
-        let exit = panic(program, frames, TOO_DEEP.into());
+        let exit = panic(program, frames, Fault::new(ErrorKind::Recursion, TOO_DEEP));
         return leave(program, frames, exit);
     }
     called.fit(program);
     let (receiver, guard) = match called.below(program) {
         Ok(below) => below,
         Err(Closed::Busy(reason)) => {
-            let exit = panic(program, frames, reason);
+            let exit = panic(program, frames, Fault::new(ErrorKind::Deadlock, reason));
             return leave(program, frames, exit);
         }
-        Err(Closed::Down(actor, reason)) => {
-            let error = panic_error(program, frames, reason);
-            let exit = falls::closed(program, frames, &actor, error);
+        Err(Closed::Down(actor)) => {
+            let exit = falls::closed(program, frames, &actor, place(program, frames));
             return leave(program, frames, exit);
         }
     };
@@ -3934,7 +4048,7 @@ fn send(
     actor: Rc<Object>,
     called: &mut Frame,
     limit: Limit,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let is_direct = frames.last().is_none_or(|sender| sender.reply().is_none());
     if is_direct {
         called.copy_args()?;
@@ -4007,7 +4121,7 @@ fn enter(
     caller: &Frame,
     called: &mut Frame,
     is_dynamic: bool,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let caller_env = caller.env.as_ref();
     let is_code = caller.steps.is_none();
     let call = Call {
@@ -4068,8 +4182,11 @@ fn enter(
 /// Ctrl+C is for the whole program, so no `rescue` around an actor catches it.
 #[cold]
 fn panic_on_stop(program: &Program, frames: &[Frame]) -> Exit {
-    let error = panic_error(program, frames, STOPPED.into());
-    Exit::Panic(error, Fall::of_program())
+    let error = Error {
+        span: place(program, frames),
+        message: STOPPED.into(),
+    };
+    Exit::Panic(Broken::last(error), Fall::of_program())
 }
 
 /// The place of a block without instructions, like the body of `loop { }`: the closest code before
@@ -4082,14 +4199,15 @@ fn near(function: &Function, block: BlockId) -> Option<Span> {
     spans.next().map(|instr| instr.span)
 }
 
-/// The place is the instruction that is running now. Built-in functions have no place in a file,
-/// so for them we take the place of the call. The same for service calls.
-pub fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
-    Exit::panic(panic_error(program, frames, reason))
+/// The place of the error is the instruction that is running now. Built-in functions have no place
+/// in a file, so for them we take the place of the call. The same for service calls.
+#[cold]
+pub fn panic(program: &Program, frames: &[Frame], fault: Fault) -> Exit {
+    Exit::panic(fault.at(place(program, frames)))
 }
 
-fn panic_error(program: &Program, frames: &[Frame], reason: String) -> Error {
-    let message = format!("panic: {reason}");
+/// Where the instruction that is running now is written.
+fn place(program: &Program, frames: &[Frame]) -> Span {
     let mut place = frames.len() - 1;
     let span = |place: usize| {
         let frame = &frames[place];
@@ -4113,8 +4231,7 @@ fn panic_error(program: &Program, frames: &[Frame], reason: String) -> Error {
             }),
         ) = frames[place].as_steps()
         {
-            let span = *span;
-            return Error { span, message };
+            return *span;
         }
         // A block of the library can be called from another `each`, and the place of its method is
         // what the program knows about.
@@ -4122,6 +4239,5 @@ fn panic_error(program: &Program, frames: &[Frame], reason: String) -> Error {
         let below = home.unwrap_or(place).checked_sub(1);
         place = below.expect("the first call is code from a file");
     }
-    let span = span(place).expect("this is checked");
-    Error { span, message }
+    span(place).expect("this is checked")
 }

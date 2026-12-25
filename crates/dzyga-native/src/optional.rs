@@ -109,6 +109,16 @@ fn given(program: &Program, function: &Function, kind: &InstrKind, stored: &[Ty]
             }
             own_operator(&program.classes[id], *op).map(|method| method.result)
         }
+        InstrKind::Method { receiver, name, .. }
+        | InstrKind::Member {
+            object: receiver,
+            name,
+            ..
+        } if ty(receiver) == Ty::Text => match &**name {
+            "to_i" | "index" => Some(program.types.optional(Ty::Int)),
+            "to_f" => Some(program.types.optional(Ty::Float)),
+            _ => None,
+        },
         kind @ (InstrKind::Method { .. } | InstrKind::Member { .. }) => {
             let (_, class, found) = method(program, function, kind)?;
             match found {

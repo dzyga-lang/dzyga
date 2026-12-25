@@ -5,8 +5,10 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use dzyga_ir::{ClassId, FuncId, Program, Test, Ty};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::{Error, Sources};
 
+use crate::fault::Fault;
 use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
@@ -91,7 +93,7 @@ impl Example<'_> {
         program: &Program,
         func: FuncId,
         args: &[Value],
-    ) -> Option<Result<Rc<Lambda>, String>> {
+    ) -> Option<Result<Rc<Lambda>, Fault>> {
         let stub = self.stubs.get(&func)?;
         let call = Object::new(program, stub.class, Ty::Class(stub.class));
         // The wrapper of a decorator does not have the names.
@@ -226,7 +228,7 @@ pub fn run_example(
     constants: &mut [Option<Value>],
     input: &mut Input,
     output: &mut Output,
-) -> io::Result<Result<Value, String>> {
+) -> io::Result<Result<Value, Fault>> {
     let mut run = Run {
         program,
         constants,
@@ -238,9 +240,8 @@ pub fn run_example(
     let level = wraps.position(|(func, _)| *func == around);
     let level = level.expect("only the `around` of this test is running");
     if std::mem::replace(&mut example.done[level], true) {
-        return Ok(Err("the test has already run: `example.run` is allowed \
-                       only once in one `around`"
-            .into()));
+        let text = "the test has already run: `example.run` is allowed only once in one `around`";
+        return Ok(Err(Fault::new(ErrorKind::Call, text)));
     }
     run.rest(level + 1)?;
     Ok(Ok(Value::Nil))

@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{BinaryOp, Literal, Program};
 
+use crate::fault::Fault;
 use crate::ops;
 use crate::run::{Called, Frame, Step};
 use crate::steps::{self, Steps};
@@ -53,7 +54,7 @@ struct Merge {
 }
 
 /// Calls one of `METHODS`.
-pub fn start(program: &Program, array: &Rc<Array>, name: &str) -> Result<Called, String> {
+pub fn start(program: &Program, array: &Rc<Array>, name: &str) -> Result<Called, Fault> {
     let items = array.items.borrow();
     let is_sort = matches!(name, "sort" | "sort_in_place");
     let is_own = |first| steps::own_operator(program, first, "<=>").is_some();
@@ -96,7 +97,7 @@ pub fn start(program: &Program, array: &Rc<Array>, name: &str) -> Result<Called,
     run(program, sorting)
 }
 
-fn run(program: &Program, mut sorting: Sorting) -> Result<Called, String> {
+fn run(program: &Program, mut sorting: Sorting) -> Result<Called, Fault> {
     Ok(match sorting.next(program, &Value::Nil)? {
         Step::Done(value) => Called::Value(value),
         Step::Call(first) => {
@@ -113,7 +114,7 @@ fn run(program: &Program, mut sorting: Sorting) -> Result<Called, String> {
 }
 
 /// The elements of `array` in the order of the keys that stand at the same places in `keys`.
-pub fn by_keys(program: &Program, array: &Array, keys: &Array) -> Result<Called, String> {
+pub fn by_keys(program: &Program, array: &Array, keys: &Array) -> Result<Called, Fault> {
     let (items, keys) = (array.items.borrow(), keys.items.borrow());
     let is_own = |first| steps::own_operator(program, first, "<=>").is_some();
     if !keys.first().is_some_and(is_own) {
@@ -157,7 +158,7 @@ fn finish(items: Vec<Value>, place: Option<&Rc<Array>>) -> Value {
 
 /// Sorting in Rust can crash if the order is inconsistent, so values without an order are found in
 /// advance. After it there are only numbers, only strings or one value.
-fn check(items: &[Value]) -> Result<(), String> {
+fn check(items: &[Value]) -> Result<(), Fault> {
     if let Some((first, rest)) = items.split_first() {
         for item in rest {
             ops::binary(BinaryOp::Less, first, item)?;
@@ -196,7 +197,7 @@ fn order(left: &Value, right: &Value) -> Ordering {
 
 impl Sorting {
     /// `value` is the result of the previous call.
-    pub fn next(&mut self, program: &Program, value: &Value) -> Result<Step, String> {
+    pub fn next(&mut self, program: &Program, value: &Value) -> Result<Step, Fault> {
         if std::mem::take(&mut self.waits) {
             self.answer(value);
         }

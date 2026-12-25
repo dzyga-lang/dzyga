@@ -751,9 +751,14 @@ impl Context {
         };
         let named = self.follow(found, &path[1..], parent);
         let what = match named.map_err(|missing| self.advised(missing, outer, found, &written))? {
-            Named::Class(id) if kind == ClassKind::Error && self.is_miss(id) => {
+            Named::Class(id)
+                if kind == ClassKind::Error
+                    && self.is_miss(id)
+                    && Some(outer) != self.scopes[Scope::FILE].outer =>
+            {
+                let name = path.join("::");
                 return error(format!(
-                    "`{first}` is raised by the program itself when an actor does not answer, it \
+                    "`{name}` is raised by the language itself when an actor does not answer, it \
                      cannot be inherited from"
                 ));
             }

@@ -6,9 +6,11 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 use dzyga_ir::{ClassId, ClassKind, Program, Ty, type_name};
+use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_runtime::strings;
 
 use crate::contracts::Guard;
-use crate::ops;
+use crate::fault::Fault;
 use crate::renew;
 use crate::run::{Called, Frame, Step};
 use crate::steps::Steps;
@@ -36,11 +38,11 @@ pub fn has_method(value: &Value) -> bool {
     )
 }
 
-pub fn write(program: &Program, value: &Value) -> Result<Value, String> {
+pub fn write(program: &Program, value: &Value) -> Result<Value, Fault> {
     let mut out = String::new();
     match write_value(program, value, 0, &mut out) {
         Ok(()) => Ok(Value::Str(out.into())),
-        Err(reason) => Err(format!("`to_json`: {reason}")),
+        Err(fault) => Err(fault.told(|text| format!("`to_json`: {text}"))),
     }
 }
 
@@ -51,7 +53,7 @@ fn write_value(
     value: &Value,
     depth: usize,
     out: &mut String,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     match value.inner() {
         Value::Array(array) => write_array(program, array, depth, out),
         Value::Hash(table) => write_hash(program, table, depth, out),
@@ -63,7 +65,7 @@ fn write_value(
 }
 
 #[inline(never)]
-fn write_plain(program: &Program, value: &Value, out: &mut String) -> Result<(), String> {
+fn write_plain(program: &Program, value: &Value, out: &mut String) -> Result<(), Fault> {
     match value {
         Value::Nil => out.push_str("null"),
         Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
@@ -71,7 +73,10 @@ fn write_plain(program: &Program, value: &Value, out: &mut String) -> Result<(),
         Value::Float(value) => {
             let text = dzyga_runtime::float_text(*value);
             if !value.is_finite() {
-                return Err(format!("there is no JSON for the number `{text}`"));
+                return Err(Fault::new(
+                    ErrorKind::Type,
+                    format!("there is no JSON for the number `{text}`"),
+                ));
             }
             out.push_str(&text);
         }
@@ -81,19 +86,26 @@ fn write_plain(program: &Program, value: &Value, out: &mut String) -> Result<(),
             let name = &about.variants[variant.variant].name;
             if !variant.data.is_empty() {
                 let of = &about.name;
-                return Err(format!(
-                    "there is no JSON for `{of}`: its variant `{name}` has data"
+                return Err(Fault::new(
+                    ErrorKind::Type,
+                    format!("there is no JSON for `{of}`: its variant `{name}` has data"),
                 ));
             }
             write_text(name, out);
         }
         Value::Object(_) | Value::Struct(_) => {
             let ty = value.type_name();
-            return Err(format!("`{ty}` has no JSON, add `include Json` to it"));
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!("`{ty}` has no JSON, add `include Json` to it"),
+            ));
         }
         other => {
             let ty = other.type_name();
-            return Err(format!("there is no JSON for `{ty}`"));
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!("there is no JSON for `{ty}`"),
+            ));
         }
     }
     Ok(())
@@ -104,7 +116,7 @@ fn write_array(
     array: &Array,
     depth: usize,
     out: &mut String,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     check_depth(depth)?;
     let mut before = "[";
     for item in array.items.borrow().iter() {
@@ -116,12 +128,13 @@ fn write_array(
 }
 
 #[inline(never)]
-fn check_depth(depth: usize) -> Result<(), String> {
+fn check_depth(depth: usize) -> Result<(), Fault> {
     if depth < MAX_DEPTH {
         return Ok(());
     }
-    Err(format!(
-        "values are nested deeper than {MAX_DEPTH}, maybe one of them contains itself"
+    Err(Fault::new(
+        ErrorKind::Recursion,
+        format!("values are nested deeper than {MAX_DEPTH}, maybe one of them contains itself"),
     ))
 }
 
@@ -130,13 +143,16 @@ fn write_hash(
     table: &Table,
     depth: usize,
     out: &mut String,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     check_depth(depth)?;
     let mut before = "{";
     table.each(|key, value| {
         let Value::Str(key) = key.inner() else {
             let ty = key.type_name();
-            return Err(format!("keys in JSON are strings, and here is `{ty}`"));
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!("keys in JSON are strings, and here is `{ty}`"),
+            ));
         };
         out.push_str(std::mem::replace(&mut before, ","));
         write_text(key, out);
@@ -152,7 +168,7 @@ fn write_object(
     object: &Object,
     depth: usize,
     out: &mut String,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     check_depth(depth)?;
     let mut before = "{";
     let fields = program.classes[object.class].fields.iter().enumerate();
@@ -501,7 +517,7 @@ impl Plan<'_> {
                 }
                 Err(_) => return self.unexpected(want, "a number that is too big"),
             },
-            (Ty::Float, Tree::Number(text)) => match ops::parse_float(text) {
+            (Ty::Float, Tree::Number(text)) => match strings::parse_float(text) {
                 Some(number) => Value::Float(number),
                 None => return self.unexpected(want, "a number that is too big"),
             },
@@ -638,7 +654,7 @@ impl Building {
         }
     }
 
-    pub fn start(mut self, program: &Program) -> Result<Called, String> {
+    pub fn start(mut self, program: &Program) -> Result<Called, Fault> {
         // Most often there is nothing to call.
         match self.next(program, Value::Nil)? {
             Step::Done(value) => Ok(Called::Value(value)),
@@ -656,7 +672,7 @@ impl Building {
     }
 
     /// `result` is what the previous call gave.
-    pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, String> {
+    pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, Fault> {
         let mut result = Some(result);
         loop {
             if let Some(unfinished) = &mut self.object {
@@ -745,7 +761,7 @@ impl Unfinished {
     }
 
     /// The next call: a default value or a setter. `None` when the object is ready.
-    fn next(&mut self, program: &Program, result: Value) -> Result<Option<Box<Frame>>, String> {
+    fn next(&mut self, program: &Program, result: Value) -> Result<Option<Box<Frame>>, Fault> {
         let object = self.object.as_object().clone();
         let class = &program.classes[object.class];
         let mut computed = self.waits.take().map(|field| (field, Some(result)));

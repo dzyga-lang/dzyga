@@ -1,20 +1,22 @@
-//! Operations and methods of simple values. An error is a text for `panic`.
+//! Operations and methods of simple values. An error has no place yet.
 
 use std::cmp::Ordering;
 use std::rc::Rc;
 
 use dzyga_ir::{BinaryOp, ItemPart, Literal, Program, Ty, UnaryOp, Wanted};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::{
     PUSH_IN_WALK, ZERO_DIVISION, abs_overflow, float_overflow, int_out_of_range, int_overflow,
     neg_overflow, negative_shift, no_element, shift_overflow,
 };
 
-use crate::range::{Owner, Range};
+use crate::fault::Fault;
+use crate::range::Range;
 use crate::strings;
 use crate::table::Table;
 use crate::value::{Array, Value, Variant, Walk};
 
-pub type Outcome = Result<Value, String>;
+pub type Outcome = Result<Value, Fault>;
 
 /// The advice for taking a part of a tuple.
 const UNPACK: &str = ", get the parts of a tuple like this: `a, b = t`";
@@ -26,12 +28,21 @@ pub fn unary(op: UnaryOp, value: &Value) -> Outcome {
         (UnaryOp::Neg, Value::Int(n)) => n
             .checked_neg()
             .map(Value::Int)
-            .ok_or_else(|| neg_overflow(*n)),
+            .ok_or_else(|| Fault::new(ErrorKind::Overflow, neg_overflow(*n))),
         (UnaryOp::Neg, Value::Float(n)) => Ok(Value::Float(-n)),
         (UnaryOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
-        (UnaryOp::BitNot, Value::Bool(_)) => Err("`~` does not work with `Bool`, write `!`".into()),
-        (UnaryOp::BitNot, _) => Err(format!("`~` does not work with `{}`", value.type_name())),
-        (UnaryOp::Neg, _) => Err(format!("`-` does not work with `{}`", value.type_name())),
+        (UnaryOp::BitNot, Value::Bool(_)) => Err(Fault::new(
+            ErrorKind::Type,
+            "`~` does not work with `Bool`, write `!`",
+        )),
+        (UnaryOp::BitNot, _) => Err(Fault::new(
+            ErrorKind::Type,
+            format!("`~` does not work with `{}`", value.type_name()),
+        )),
+        (UnaryOp::Neg, _) => Err(Fault::new(
+            ErrorKind::Type,
+            format!("`-` does not work with `{}`", value.type_name()),
+        )),
     }
 }
 
@@ -44,15 +55,21 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
         (Value::Int(a), Value::Float(b)) => floats(op, *a as f64, *b, left, right),
         (Value::Float(a), Value::Int(b)) => floats(op, *a, *b as f64, left, right),
         (Value::Float(a), Value::Float(b)) => floats(op, *a, *b, left, right),
-        (Value::Str(_), Value::Str(_)) if op == BinaryOp::Add => {
-            Err("`+` does not join `String` and `String`, write `\"#{a}#{b}\"`".into())
-        }
+        (Value::Str(_), Value::Str(_)) if op == BinaryOp::Add => Err(Fault::new(
+            ErrorKind::Type,
+            "`+` does not join `String` and `String`, write `\"#{a}#{b}\"`",
+        )),
         (Value::Str(text), Value::Int(count)) if op == BinaryOp::Mul => {
-            strings::repeat(text, *count)
+            let text = dzyga_runtime::strings::repeat(text, *count);
+            let text = text.map_err(Fault::of(ErrorKind::Call))?;
+            Ok(Value::Str(text.into()))
         }
-        (Value::Int(count), Value::Str(_)) if op == BinaryOp::Mul => Err(format!(
-            "{}, write the string first: `\"...\" * {count}`",
-            mismatch(op, left, right)
+        (Value::Int(count), Value::Str(_)) if op == BinaryOp::Mul => Err(Fault::new(
+            ErrorKind::Type,
+            format!(
+                "{}, write the string first: `\"...\" * {count}`",
+                mismatch(op, left, right)
+            ),
         )),
         // The order of UTF-8 bytes is the same as the order of character codes.
         (Value::Str(a), Value::Str(b)) if op.is_order() => {
@@ -66,9 +83,12 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
                 BinaryOp::BitXor => ", write `!=`",
                 _ => "",
             };
-            Err(mismatch(op, left, right) + advice)
+            Err(Fault::new(
+                ErrorKind::Type,
+                mismatch(op, left, right) + advice,
+            ))
         }
-        _ => Err(mismatch(op, left, right)),
+        _ => Err(Fault::new(ErrorKind::Type, mismatch(op, left, right))),
     }
 }
 
@@ -79,7 +99,7 @@ pub fn mismatch(op: BinaryOp, left: &Value, right: &Value) -> String {
 
 fn push(array: &Rc<Array>, right: &Value) -> Outcome {
     if array.is_walked() {
-        return Err(PUSH_IN_WALK.into());
+        return Err(Fault::new(ErrorKind::ChangedWhileRead, PUSH_IN_WALK));
     }
     array.items.borrow_mut().push(right.clone());
     Ok(Value::Array(array.clone()))
@@ -94,7 +114,7 @@ fn is_bits(op: BinaryOp) -> bool {
 fn shift(op: BinaryOp, a: i64, n: i64) -> Outcome {
     let text = op.text();
     let Ok(places) = u64::try_from(n) else {
-        return Err(negative_shift(text, n));
+        return Err(Fault::new(ErrorKind::Math, negative_shift(text, n)));
     };
     let last = i64::BITS - 1;
     let places = u32::try_from(places).unwrap_or(u32::MAX);
@@ -107,13 +127,13 @@ fn shift(op: BinaryOp, a: i64, n: i64) -> Outcome {
     if fits {
         return Ok(Value::Int(moved));
     }
-    Err(shift_overflow(a, n))
+    Err(Fault::new(ErrorKind::Overflow, shift_overflow(a, n)))
 }
 
 fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
     let zero = b == 0 && matches!(op, BinaryOp::Div | BinaryOp::Rem);
     if zero {
-        return Err(ZERO_DIVISION.into());
+        return Err(Fault::new(ErrorKind::ZeroDivision, ZERO_DIVISION));
     }
     let result = match op {
         BinaryOp::Add => a.checked_add(b),
@@ -135,7 +155,7 @@ fn ints(op: BinaryOp, a: i64, b: i64) -> Outcome {
     };
     result
         .map(Value::Int)
-        .ok_or_else(|| int_overflow(a, op.text(), b))
+        .ok_or_else(|| Fault::new(ErrorKind::Overflow, int_overflow(a, op.text(), b)))
 }
 
 /// The remainder with the sign of the divisor.
@@ -151,10 +171,10 @@ fn floor_rem(a: i64, b: i64) -> i64 {
 
 fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome {
     if is_bits(op) {
-        return Err(mismatch(op, left, right));
+        return Err(Fault::new(ErrorKind::Type, mismatch(op, left, right)));
     }
     if b == 0.0 && matches!(op, BinaryOp::Div | BinaryOp::Rem) {
-        return Err(ZERO_DIVISION.into());
+        return Err(Fault::new(ErrorKind::ZeroDivision, ZERO_DIVISION));
     }
     let result = match op {
         BinaryOp::Add => a + b,
@@ -170,7 +190,7 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
             }
         }
         BinaryOp::WrappingAdd | BinaryOp::WrappingSub | BinaryOp::WrappingMul => {
-            return Err(mismatch(op, left, right));
+            return Err(Fault::new(ErrorKind::Type, mismatch(op, left, right)));
         }
         BinaryOp::Compare => {
             // A program cannot get `NaN`.
@@ -181,7 +201,10 @@ fn floats(op: BinaryOp, a: f64, b: f64, left: &Value, right: &Value) -> Outcome 
     if result.is_finite() {
         Ok(Value::Float(result))
     } else {
-        Err(float_overflow(a, op.text(), b))
+        Err(Fault::new(
+            ErrorKind::Overflow,
+            float_overflow(a, op.text(), b),
+        ))
     }
 }
 
@@ -206,7 +229,10 @@ pub fn bound(value: &Value) -> Outcome {
         Value::Int(_) => Ok(value.clone()),
         _ => {
             let ty = value.type_name();
-            Err(format!("the bound of a range is `{ty}`, expected `Int`"))
+            Err(Fault::new(
+                ErrorKind::Type,
+                format!("the bound of a range is `{ty}`, expected `Int`"),
+            ))
         }
     }
 }
@@ -246,7 +272,10 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
             Value::Tuple(_) => UNPACK,
             _ => "",
         };
-        return Err(format!("`{ty}` has no method `{name}`{hint}"));
+        return Err(Fault::new(
+            ErrorKind::NoMethod,
+            format!("`{ty}` has no method `{name}`{hint}"),
+        ));
     }
     if let Value::Str(text) = receiver {
         return strings::method(text, name, args);
@@ -266,7 +295,7 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         (Value::Int(n), "abs") => n
             .checked_abs()
             .map(Value::Int)
-            .ok_or_else(|| abs_overflow(*n))?,
+            .ok_or_else(|| Fault::new(ErrorKind::Overflow, abs_overflow(*n)))?,
         (Value::Float(n), "abs") => Value::Float(n.abs()),
         (Value::Float(n), "to_i") => to_int(n.trunc(), *n, name)?,
         (Value::Float(n), "floor") => to_int(n.floor(), *n, name)?,
@@ -276,7 +305,10 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
     if args.is_empty() {
         Ok(result)
     } else {
-        Err(format!("method `{name}` takes no arguments"))
+        Err(Fault::new(
+            ErrorKind::Call,
+            format!("method `{name}` takes no arguments"),
+        ))
     }
 }
 
@@ -291,7 +323,7 @@ fn table_method(table: &Table, name: &str, args: &[Value]) -> Outcome {
             let mut items = Vec::with_capacity(table.size());
             table.each(|key, value| {
                 items.push(if name == "keys" { key } else { value }.copy()?);
-                Ok::<(), String>(())
+                Ok::<(), Fault>(())
             })?;
             Ok(Value::array(items))
         }
@@ -299,7 +331,7 @@ fn table_method(table: &Table, name: &str, args: &[Value]) -> Outcome {
     }
 }
 
-fn check_args(name: &str, args: &[Value], needed: usize) -> Result<(), String> {
+fn check_args(name: &str, args: &[Value], needed: usize) -> Result<(), Fault> {
     if args.len() == needed {
         return Ok(());
     }
@@ -308,7 +340,10 @@ fn check_args(name: &str, args: &[Value], needed: usize) -> Result<(), String> {
     } else {
         "takes one argument"
     };
-    Err(format!("method `{name}` {count}"))
+    Err(Fault::new(
+        ErrorKind::Call,
+        format!("method `{name}` {count}"),
+    ))
 }
 
 /// The methods of an array without a block. The name is already checked.
@@ -338,7 +373,8 @@ pub fn float_sum(array: &Value) -> Outcome {
 
 fn sum(start: Value, items: &[Value]) -> Outcome {
     items.iter().try_fold(start, |sum, item| {
-        binary(BinaryOp::Add, &sum, item).map_err(|reason| format!("`sum`: {reason}"))
+        binary(BinaryOp::Add, &sum, item)
+            .map_err(|fault| fault.told(|text| format!("`sum`: {text}")))
     })
 }
 
@@ -359,7 +395,7 @@ use dzyga_runtime::range::MAX_ITEMS;
 pub use dzyga_runtime::range::int_with_float;
 
 /// Starts iterating with `for`. `pair` is two places if they are written without parentheses.
-pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
+pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, Fault> {
     if let Value::Range(range) = value {
         range.check_walk()?;
     }
@@ -367,23 +403,32 @@ pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
         (Value::Array(array), None) => Ok(Walk::array(array)),
         (Value::Set(table), None) | (Value::Hash(table), Some(_)) => Ok(Walk::table(table)),
         (Value::Range(range), None) => Ok(Walk::Range(range.clone())),
-        (Value::Range(_), Some(_)) => {
-            Err("a range gives one number at a time, the second name in `for` is extra".into())
-        }
-        (Value::Hash(_), None) => {
-            Err("`Hash` gives a key and a value together, write `for key, value in`".into())
-        }
-        (Value::Set(_), Some(pair)) => Err(format!(
-            "`Set` gives one value at a time, unpack a tuple in parentheses: `for ({pair}) in`"
+        (Value::Range(_), Some(_)) => Err(Fault::new(
+            ErrorKind::Type,
+            "a range gives one number at a time, the second name in `for` is extra",
         )),
-        (Value::Array(_), Some(pair)) => Err(format!(
-            "an array gives one element at a time, unpack a tuple in parentheses: \
+        (Value::Hash(_), None) => Err(Fault::new(
+            ErrorKind::Type,
+            "`Hash` gives a key and a value together, write `for key, value in`",
+        )),
+        (Value::Set(_), Some(pair)) => Err(Fault::new(
+            ErrorKind::Type,
+            format!(
+                "`Set` gives one value at a time, unpack a tuple in parentheses: `for ({pair}) in`"
+            ),
+        )),
+        (Value::Array(_), Some(pair)) => Err(Fault::new(
+            ErrorKind::Type,
+            format!(
+                "an array gives one element at a time, unpack a tuple in parentheses: \
              `for ({pair}) in`"
+            ),
         )),
         _ => {
             let ty = value.type_name();
-            Err(format!(
-                "`for` iterates over a range, an array, `Hash` or `Set`, found `{ty}`"
+            Err(Fault::new(
+                ErrorKind::Type,
+                format!("`for` iterates over a range, an array, `Hash` or `Set`, found `{ty}`"),
             ))
         }
     }
@@ -416,7 +461,10 @@ pub fn only_key(args: Vec<Value>) -> Outcome {
     let given = args.len();
     match <[Value; 1]>::try_from(args) {
         Ok([key]) => Ok(key),
-        Err(_) => Err(format!("`Hash` takes one key in `[]`, got: {given}")),
+        Err(_) => Err(Fault::new(
+            ErrorKind::Call,
+            format!("`Hash` takes one key in `[]`, got: {given}"),
+        )),
     }
 }
 
@@ -432,13 +480,11 @@ pub fn index(target: &Value, args: &[Value]) -> Outcome {
 /// A new array of the elements whose numbers are in the range.
 pub fn slice(array: &Array, part: &Range) -> Outcome {
     let items = array.items.borrow();
-    let items = items[part.slice(items.len(), Owner::Array)?]
-        .iter()
-        .map(Value::copy);
+    let items = items[part.slice(items.len())?].iter().map(Value::copy);
     items.collect::<Result<_, _>>().map(Value::array)
 }
 
-pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), String> {
+pub fn set_index(target: &Value, args: &[Value], value: &Value) -> Result<(), Fault> {
     let (array, position) = element(target, args, "[]=")?;
     let value = array.items.borrow()[position].replaced(value.clone());
     // Drop the old value when the array is already free.
@@ -460,33 +506,46 @@ pub fn check_tuple(value: &Value, count: usize, places: Option<&str>) -> Outcome
         }
         _ => String::new(),
     };
-    Err(format!(
-        "expected a tuple with parts: {count}, {problem}{advice}"
+    Err(Fault::new(
+        ErrorKind::Type,
+        format!("expected a tuple with parts: {count}, {problem}{advice}"),
     ))
 }
 
 /// The array and the number of an element that it certainly has. `op` is `[]` or `[]=`.
-fn element<'a>(target: &'a Value, args: &[Value], op: &str) -> Result<(&'a Array, usize), String> {
+fn element<'a>(target: &'a Value, args: &[Value], op: &str) -> Result<(&'a Array, usize), Fault> {
     let Value::Array(array) = target.inner() else {
         let ty = target.type_name();
         let hint = match target.inner() {
             Value::Tuple(_) => UNPACK,
             _ => "",
         };
-        return Err(format!("`{op}` does not work with `{ty}`{hint}"));
+        return Err(Fault::new(
+            ErrorKind::Type,
+            format!("`{op}` does not work with `{ty}`{hint}"),
+        ));
     };
     let [index] = args else {
         let given = args.len();
-        return Err(format!("an array takes one index, got: {given}"));
+        return Err(Fault::new(
+            ErrorKind::Call,
+            format!("an array takes one index, got: {given}"),
+        ));
     };
     let Value::Int(index) = index else {
         let ty = index.type_name();
-        return Err(format!("the array index is `{ty}`, expected `Int`"));
+        return Err(Fault::new(
+            ErrorKind::Type,
+            format!("the array index is `{ty}`, expected `Int`"),
+        ));
     };
     let size = array.items.borrow().len();
     match usize::try_from(*index) {
         Ok(position) if position < size => Ok((array, position)),
-        _ => Err(no_element(*index, i64::try_from(size).unwrap_or(i64::MAX))),
+        _ => Err(Fault::new(
+            ErrorKind::Index,
+            no_element(*index, i64::try_from(size).unwrap_or(i64::MAX)),
+        )),
     }
 }
 
@@ -496,7 +555,9 @@ pub fn typed(program: &Program, wanted: Option<Wanted>, value: Value, literal: L
     match (wanted, literal, &value) {
         (Some(Wanted::Float), Literal::Int, _) => Ok(exact_float(&value)),
         (Some(Wanted::Enum(id)), Literal::Symbol, Value::Symbol(name)) => {
-            let variant = program.enums[id].by_symbol(name)?;
+            let variant = program.enums[id]
+                .by_symbol(name)
+                .map_err(Fault::of(ErrorKind::Type))?;
             Ok(Variant::value(
                 program,
                 (id, Ty::Never),
@@ -522,28 +583,11 @@ fn to_int(whole: f64, source: f64, name: &str) -> Outcome {
     if whole >= -limit && whole < limit {
         Ok(Value::Int(whole as i64))
     } else {
-        Err(int_out_of_range(name, source))
+        Err(Fault::new(
+            ErrorKind::Overflow,
+            int_out_of_range(name, source),
+        ))
     }
-}
-
-/// Only digits, there can be a sign before them.
-pub fn parse_int(text: &str) -> Option<i64> {
-    text.parse().ok()
-}
-
-/// The number is written as in a program: `42`, `1.5`, `1e5`. There can be a sign before it.
-pub fn parse_float(text: &str) -> Option<f64> {
-    let number = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let (number, power) = match number.split_once(['e', 'E']) {
-        Some((number, power)) => (number, power.strip_prefix(['+', '-']).unwrap_or(power)),
-        None => (number, "0"),
-    };
-    let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    if !(digits(whole) && digits(fraction) && digits(power)) {
-        return None;
-    }
-    text.parse().ok().filter(|value: &f64| value.is_finite())
 }
 
 #[cfg(test)]

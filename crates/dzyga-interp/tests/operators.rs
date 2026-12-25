@@ -74,7 +74,7 @@ fn number_on_a_side() {
     check_panic(
         &format!("{vec}2 * v"),
         "2 * v",
-        "`*` does not work with `Int` and `Vec`",
+        "TypeError: `*` does not work with `Int` and `Vec`",
     );
 }
 
@@ -89,11 +89,23 @@ fn compound_assignment() {
 #[test]
 fn no_operator() {
     for (code, message) in [
-        ("p - q", "`-` does not work with `Point` and `Point`"),
-        ("p < q", "`<` does not work with `Point` and `Point`"),
-        ("p <=> q", "`<=>` does not work with `Point` and `Point`"),
-        ("p << q", "`<<` does not work with `Point` and `Point`"),
-        ("p[0]", "`[]` does not work with `Point`"),
+        (
+            "p - q",
+            "TypeError: `-` does not work with `Point` and `Point`",
+        ),
+        (
+            "p < q",
+            "TypeError: `<` does not work with `Point` and `Point`",
+        ),
+        (
+            "p <=> q",
+            "TypeError: `<=>` does not work with `Point` and `Point`",
+        ),
+        (
+            "p << q",
+            "TypeError: `<<` does not work with `Point` and `Point`",
+        ),
+        ("p[0]", "TypeError: `[]` does not work with `Point`"),
     ] {
         check_panic(&format!("{POINT}{code}"), code, message);
     }
@@ -104,13 +116,13 @@ fn unary_minus() {
     check_panic(
         "struct Point\n  def -(other : Point) : Point\n    self\n  end\nend\np = Point.new\n-p",
         "-p",
-        "`-` does not work with `Point`",
+        "TypeError: `-` does not work with `Point`",
     );
 }
 
 #[test]
 fn operator_calls_itself() {
-    let deep = "recursion is too deep";
+    let deep = "RecursionError: recursion is too deep";
     check_panic(
         "struct Point\n  def +(other : Point) : Point\n    self + other\n  end\nend
 Point.new + Point.new",
@@ -173,12 +185,12 @@ fn own_equality() {
     check_panic(
         &format!("{USER}a == 5"),
         "a == 5",
-        "`==` does not work with `User` and `Int`",
+        "TypeError: `==` does not work with `User` and `Int`",
     );
     check_panic(
         &format!("{USER}[a, 1] == [b, \"x\"]"),
         "[a, 1] == [b, \"x\"]",
-        "`==` does not work with `Int` and `String`",
+        "TypeError: `==` does not work with `Int` and `String`",
     );
 }
 
@@ -229,7 +241,7 @@ fn equality_returns_not_a_bool() {
     check_panic(
         "class User\n  def ==(other : User) : Bool\n    5\n  end\n  def hash : Int\n    1\n  end\nend\na = User.new\na == User.new",
         "a == User.new",
-        "`==` of class `User` returned `Int`, expected `Bool`",
+        "TypeError: `==` of class `User` returned `Int`, expected `Bool`",
     );
 }
 
@@ -261,7 +273,7 @@ fn own_order() {
         check_panic(
             &format!("{wrong}{code}"),
             code,
-            "`<=>` of class `A` returned `String`, expected `Int`",
+            "TypeError: `<=>` of class `A` returned `String`, expected `Int`",
         );
     }
 }
@@ -304,12 +316,12 @@ fn own_indexes() {
     check_panic(
         &format!("{GRID}grid[0]"),
         "grid[0]",
-        "`[]` of class `Grid` expects indexes: 2, got: 1",
+        "CallError: `[]` of class `Grid` expects indexes: 2, got: 1",
     );
     check_panic(
         &format!("{GRID}grid[0] = 1"),
         "grid[0]",
-        "`[]=` of class `Grid` expects indexes: 2, got: 1",
+        "CallError: `[]=` of class `Grid` expects indexes: 2, got: 1",
     );
     check(
         "class A\n  def [](k : Float) : Float\n    k\n  end\n  def []=(k : Int, v : Float)\n    puts v
@@ -343,12 +355,12 @@ fn indexes_and_the_fields_of_a_struct() {
     check_panic(
         &format!("{BOARD}board[0].x = 5"),
         "board[0].x",
-        "field `x` of struct `Cell` cannot be changed: it is a copy, the change would be lost",
+        "ReadOnlyError: field `x` of struct `Cell` cannot be changed: it is a copy, the change would be lost",
     );
     check_panic(
         &format!("{BOARD}BOARD = Board.new\nBOARD[0] = 5"),
         "last = value",
-        "field `last` of struct `Board` cannot be changed: the struct is in constant `BOARD`",
+        "ReadOnlyError: field `last` of struct `Board` cannot be changed: the struct is in constant `BOARD`",
     );
 }
 
@@ -388,7 +400,9 @@ p = Point.new(x: 1)\n",
         check_panic(
             &format!("{}{code}", source(def)),
             "x += 1",
-            &format!("field `x` of struct `Point` cannot be changed: `{name}` works with a copy"),
+            &format!(
+                "ReadOnlyError: field `x` of struct `Point` cannot be changed: `{name}` works with a copy"
+            ),
         );
     }
     let (out, _) = execute(&format!(
@@ -411,7 +425,11 @@ fn order_of_simple_values() {
         ("nil <=> nil", "`nil` and `nil`"),
         ("[1] <=> [1]", "`Array` and `Array`"),
     ] {
-        check_panic(code, code, &format!("`<=>` does not work with {types}"));
+        check_panic(
+            code,
+            code,
+            &format!("TypeError: `<=>` does not work with {types}"),
+        );
     }
 }
 
@@ -466,5 +484,5 @@ puts total.sum, old.sum, list[0].sum",
 fn assignment_by_index_without_its_operator() {
     let source = "class A\n  def [](k : Int) : Int\n    k\n  end\nend\na = A.new\na[0] = 1";
     let message = execute(source).1.unwrap().1;
-    assert_eq!(message, "panic: `[]=` does not work with `A`");
+    assert_eq!(message, "TypeError: `[]=` does not work with `A`");
 }
