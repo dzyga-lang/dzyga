@@ -1225,8 +1225,10 @@ impl Gen {
                 self.line("else");
             }
             self.inside(2);
-            // If both branches leave, code below does not run, and `T` is not known there.
-            let value = if self.rng.percent(20) && !((self.generics || self.blocks) && exits) {
+            // If both branches leave, code below does not run, and types are not known there.
+            let value = if self.rng.percent(20)
+                && !((self.nils || self.generics || self.blocks) && exits)
+            {
                 exits = true;
                 self.exit()
             } else {
