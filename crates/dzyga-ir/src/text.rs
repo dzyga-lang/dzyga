@@ -81,7 +81,7 @@ impl Program {
                     "{} {} {}",
                     var(value),
                     if *copy { "to" } else { "as" },
-                    crate::type_name(&self.classes, &self.enums, &self.types, *ty)
+                    crate::types::type_name(&self.classes, &self.enums, &self.types, *ty)
                 ),
                 InstrKind::Snapshot(value) => write!(f, "snapshot {}", var(value)),
                 InstrKind::Nil => write!(f, "nil"),
@@ -330,6 +330,13 @@ impl Program {
                         .try_for_each(|(name, value)| write!(f, ", {name}: {}", var(value)))
                 }
                 InstrKind::Gets => write!(f, "gets()"),
+                InstrKind::ToJson(value) => write!(f, "json of {}", var(value)),
+                InstrKind::ParseJson { text, ty, .. } => write!(
+                    f,
+                    "parse json {} as {}",
+                    var(text),
+                    crate::types::type_name(&self.classes, &self.enums, &self.types, *ty)
+                ),
                 InstrKind::ReadFile(path) => write!(f, "read {}", var(path)),
                 InstrKind::Method {
                     receiver,

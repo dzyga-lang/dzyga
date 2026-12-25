@@ -299,6 +299,17 @@ impl<'a> Purity<'a> {
             InstrKind::Puts(_) | InstrKind::Dbg { .. } => step.does = Some("prints".into()),
             InstrKind::Log { .. } => step.does = Some("writes to the log".into()),
             InstrKind::Gets => step.does = Some("reads input".into()),
+            // Fields get their values as in `new`.
+            InstrKind::ParseJson { ty, .. } => {
+                let (classes, types) = (&self.program.classes, &self.program.types);
+                for id in classes.read_from_json(types, *ty) {
+                    let class = &classes[id];
+                    let setters = class.fields.iter().filter_map(|f| class.setter(&f.name));
+                    step.calls.extend(setters.map(|setter| (setter.func, true)));
+                    let defaults = class.fields.iter().filter_map(|field| field.default);
+                    step.calls.extend(defaults.map(|default| (default, true)));
+                }
+            }
             InstrKind::ReadFile(_) => step.does = Some("reads a file".into()),
             InstrKind::Exit(_) => step.does = Some("ends the program".into()),
             InstrKind::CallBlock { .. } => step.does = Some(calls_unknown("a block")),

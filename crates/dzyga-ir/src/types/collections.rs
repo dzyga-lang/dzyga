@@ -1109,7 +1109,8 @@ impl Known<'_> {
             return Some(true);
         }
         let plain = builtin_methods(receiver).contains(&name);
-        (plain || matches!(name, "to_s" | "hash")).then_some(false)
+        let is_common = matches!(name, "to_s" | "hash") || super::is_to_json(receiver, name);
+        (plain || is_common).then_some(false)
     }
 
     /// Whether the method can give `nil`: then `!` after it has a meaning.

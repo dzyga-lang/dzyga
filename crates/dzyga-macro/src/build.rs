@@ -285,6 +285,7 @@ fn is_whole(expr: &Expr) -> bool {
             | ExprKind::Const(_)
             | ExprKind::Path { .. }
             | ExprKind::Applied(_)
+            | ExprKind::Type(_)
             | ExprKind::Call { .. }
             | ExprKind::Index { .. }
             | ExprKind::Array(_)

@@ -9,6 +9,7 @@ mod equal;
 mod extensions;
 mod hash;
 mod input;
+mod json;
 mod keys;
 #[cfg(debug_assertions)]
 mod kinds;

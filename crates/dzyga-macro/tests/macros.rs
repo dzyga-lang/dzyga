@@ -661,3 +661,28 @@ fn array_of_pieces() {
     let source = source.replace("puts $name", "def f\n      end");
     check_error(&source, "m [1, 2]", &["macro `m`"]);
 }
+
+#[test]
+fn type_as_an_argument() {
+    check(
+        "macro field_of(name, type)\n  quote\n    $(name.value) : $type = []\n  end\nend\n\
+         class A\n  field_of :tags, Array(String)\n  field_of(:ids, type: Array(Int?))\nend\n\
+         a = A.new\na.tags << \"x\"\na.ids << nil\nputs a",
+        "A(tags: [\"x\"], ids: [nil])\n",
+    );
+}
+
+/// Names from the library of the language are visible in the code of a macro too.
+#[test]
+fn json_in_a_macro() {
+    check(
+        "macro known\n  names = JSON.parse!(\"[\\\"a\\\", \\\"b\\\"]\", Array(String))\n  \
+         text = names.to_json\n  size = names.size\n  quote\n    puts $size, $text\n  end\nend\nknown\n",
+        "2\n[\"a\",\"b\"]\n",
+    );
+    check_error(
+        "macro known\n  x = JSON.parse!(\"[\", Int)\n  quote\n    puts $x\n  end\nend\nknown\n",
+        "JSON.parse!(\"[\", Int)",
+        &["JsonError"],
+    );
+}

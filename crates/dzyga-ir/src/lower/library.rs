@@ -18,22 +18,35 @@ const STEP: usize = 1 << 20;
 
 struct Text {
     name: &'static str,
-    kind: Library,
+    /// Set for a mixin that the compiler knows.
+    kind: Option<Library>,
     code: &'static str,
     body: OnceLock<Vec<Expr>>,
 }
 
-static TEXTS: [Text; 2] = [
+static TEXTS: [Text; 4] = [
     Text {
         name: "Comparable",
-        kind: Library::Comparable,
+        kind: Some(Library::Comparable),
         code: include_str!("../std/comparable.dzg"),
         body: OnceLock::new(),
     },
     Text {
         name: "Enumerable",
-        kind: Library::Enumerable,
+        kind: Some(Library::Enumerable),
         code: include_str!("../std/enumerable.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        name: "Json",
+        kind: Some(Library::Json),
+        code: include_str!("../std/json.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        name: "JsonError",
+        kind: None,
+        code: include_str!("../std/json_error.dzg"),
         body: OnceLock::new(),
     },
 ];
@@ -72,9 +85,9 @@ impl Context {
             self.collect_body(scope, body(*id), items, next_id);
             let kind = TEXTS[*id].kind;
             let class = self.class_mut(first);
-            class.library = Some(kind);
+            class.library = kind;
             // Any collection fits, so nothing is known about its elements.
-            class.items = (kind == Library::Enumerable).then_some(Ty::Dynamic);
+            class.items = (kind == Some(Library::Enumerable)).then_some(Ty::Dynamic);
             self.library.push(*id);
         }
     }

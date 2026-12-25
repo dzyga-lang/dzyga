@@ -14,7 +14,8 @@ use super::scopes::{Named, Scope, ScopeId};
 use super::{Builder, Context, FuncId, Infer, Item, Signature, split_bang, told};
 use crate::types::{block_methods, builtin_methods};
 use crate::{
-    ClassId, Extension, InstrKind, Params, Target, Ty, VarId, closed_extension, extension_method,
+    ClassId, Extension, InstrKind, Library, Params, Target, Ty, VarId, closed_extension,
+    extension_method,
 };
 
 /// What the program knows about an `extend`.
@@ -395,7 +396,7 @@ impl Context {
         self.check_pairs();
     }
 
-    fn is_told(&self, span: Span) -> bool {
+    pub fn is_told(&self, span: Span) -> bool {
         self.errors.iter().any(|error| error.span == span)
     }
 
@@ -450,6 +451,7 @@ impl Context {
             Target::Class(id) => id,
             Target::Builtin(ty) => {
                 let has = is_common
+                    || crate::types::is_to_json(about.ty, name)
                     || builtin_methods(about.ty).contains(&name)
                     || block_methods(about.ty).contains(&name);
                 return has.then(|| format!("`{ty}`"));
@@ -508,6 +510,10 @@ impl Context {
             if is_library && self.classes[id].extension.is_some() {
                 let what = format!("`{}` for a built-in type or an `enum`", mixin.name);
                 self.unsupported(link.place, &what);
+                continue;
+            }
+            if mixin.library == Some(Library::Json) {
+                self.unsupported(link.place, "`include Json` in an `extend`");
                 continue;
             }
             let problem = mixin.text_names().into_iter().find_map(|(name, what)| {
@@ -731,6 +737,7 @@ impl Builder<'_> {
             builtin_methods(ty).contains(&name)
                 || block_methods(ty).contains(&name)
                 || matches!(name, "to_s" | "hash")
+                || crate::types::is_to_json(ty, name)
         };
         (ty.is_some_and(has) || self.sees_extension(name)).then(|| {
             format!("there is no function `{name}`, the method is called with `self.{name}`")

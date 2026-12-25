@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     Bang, BinaryOp, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind,
-    Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written, library_method,
+    Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written, is_library, library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
@@ -16,6 +16,7 @@ use crate::equal;
 use crate::extensions;
 use crate::hash;
 use crate::input::Input;
+use crate::json;
 use crate::keys;
 use crate::lazy::{self, Pending};
 use crate::memo;
@@ -686,17 +687,34 @@ pub fn execute(
             }
             InstrKind::Ready(object) => {
                 let value = vars[*object].inner();
-                let object = value.as_object();
-                match object.missing(program) {
-                    None => Ok(value.clone()),
-                    Some(field) => {
-                        let class = &program.classes[object.class];
-                        let (name, class) = (&class.fields[field].name, &class.name);
+                let ready = value.as_object().check_ready(program);
+                ready.map(|()| value.clone())
+            }
+            InstrKind::ToJson(value) => json::write(program, &vars[*value]),
+            InstrKind::ParseJson { text, ty, error } => {
+                let built = match vars[*text].inner() {
+                    Value::Str(text) => match json::run(program, text, *ty, *error, instr.span) {
+                        Ok(building) => building.start(program),
+                        Err(error) => {
+                            leave(program, &mut frames, Exit::Raise(error))?;
+                            continue;
+                        }
+                    },
+                    other => {
+                        let ty = other.type_name();
                         Err(format!(
-                            "field `{name}` has no value after `{class}.new`: the setter did not \
-                             write it"
+                            "expected `String` as the text of `JSON.parse`, found `{ty}`"
                         ))
                     }
+                };
+                match built {
+                    Ok(Called::Value(value)) => Ok(value),
+                    Ok(Called::Frame(mut called)) => {
+                        called.target = instr.target;
+                        push(program, &mut frames, *called)?;
+                        continue;
+                    }
+                    Err(reason) => Err(reason),
                 }
             }
             InstrKind::Field { object, field, .. } => {
@@ -1473,6 +1491,10 @@ impl MethodCall<'_> {
         if name == "hash" {
             return self.into_hash(program);
         }
+        if name == "to_json" && json::has_method(receiver) {
+            self.check_empty()?;
+            return json::write(program, receiver).map(Called::Value);
+        }
         if let (Value::Array(array), "include?", [wanted]) = (receiver, name, &self.args[..]) {
             if self.block.is_some() {
                 return Err(no_block(name));
@@ -1583,6 +1605,7 @@ pub fn usual_bang(receiver: &Value, name: &str, args: usize) -> Bang {
 /// Whether the value has a built-in method with this name.
 pub fn is_builtin(receiver: &Value, name: &str) -> bool {
     matches!(name, "to_s" | "hash")
+        || name == "to_json" && json::has_method(receiver)
         || block_function(receiver, name).is_some()
         || ops::methods(receiver).contains(&name)
         || ready::has_methods(receiver) && library_method(name, 0).is_some()
@@ -1856,16 +1879,19 @@ fn enter(
 /// so for them we take the place of the call. The same for service calls.
 fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
     let mut place = frames.len() - 1;
-    while !frames[place].is_own_code() {
+    let span = |place: usize| {
+        let frame = &frames[place];
+        let block = &program.functions[frame.func].blocks[frame.block];
+        block.instrs[frame.next - 1].span
+    };
+    while !frames[place].is_own_code() || is_library(span(place)) {
         // A block of the library can be called from another `each`, and the place of its method is
         // what the program knows about.
         let home = frames[place].home.filter(|_| frames[place].steps.is_none());
         let below = home.unwrap_or(place).checked_sub(1);
         place = below.expect("the first call is code from a file");
     }
-    let frame = &frames[place];
-    let block = &program.functions[frame.func].blocks[frame.block];
-    let span = block.instrs[frame.next - 1].span;
+    let span = span(place);
     let message = format!("panic: {reason}");
     Exit::Panic(Error { span, message })
 }

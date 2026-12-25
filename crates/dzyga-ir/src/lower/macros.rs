@@ -6,6 +6,7 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{Arg, BlockArg, Def, Expr, ExprKind, Macro, Param, Quote, Type, TypeKind};
 use dzyga_syntax::{Error, MARK, Span};
 
+use super::library::TextId;
 use super::{Builder, Context, Lowered, Owner, Place, builtins, end_of, lower_items};
 use crate::{End, FuncId, InstrKind, Program, Ty, VarId};
 
@@ -25,20 +26,39 @@ pub fn lower_macros(macros: &[Macro]) -> Result<MacroProgram, Vec<Error>> {
         .zip(&names)
         .map(|(declared, name)| as_def(declared, name))
         .collect();
-    let mut cx = Context::new(Rc::default());
+    let mut library = Vec::new();
+    let program = loop {
+        let mut cx = Context::new(Rc::default());
+        let program = lower_in(&mut cx, &body, &library);
+        let wanted = cx.wanted.take();
+        if wanted.is_empty() {
+            break program?;
+        }
+        library.extend(wanted);
+    };
+    let find = |name: &String| {
+        let found = program.functions.iter().position(|f| f.name == *name);
+        found.expect("every macro is a function")
+    };
+    let functions = names.iter().map(find).collect();
+    Ok(MacroProgram { program, functions })
+}
+
+/// `library` is the numbers of its texts.
+fn lower_in(cx: &mut Context, body: &[Expr], library: &[TextId]) -> Result<Program, Vec<Error>> {
     cx.files = vec![0];
     cx.dynamic = HashSet::from([0]);
     cx.in_macro = true;
-    let items = cx.collect(&[&body], &[], None, Program::FIRST_OWN);
+    let items = cx.collect(&[body], library, None, Program::FIRST_OWN);
     // Nobody runs this one, it only holds its place.
-    let mut main = Builder::new(&mut cx, Place::File, Owner::FILE, Program::MAIN, &[]);
-    let nil = main.emit(InstrKind::Nil, end_of(&body));
+    let mut main = Builder::new(cx, Place::File, Owner::FILE, Program::MAIN, &[]);
+    let nil = main.emit(InstrKind::Nil, end_of(body));
     main.end(End::Return(nil));
     let mut main = main.finish("<main>".into(), 0);
     main.result = Ty::Nil;
     let mut functions = vec![main];
     functions.extend(builtins());
-    lower_items(&mut cx, items, &mut functions, &mut Vec::new());
+    lower_items(cx, items, &mut functions, &mut Vec::new());
     cx.check()?;
     let program = Program {
         functions,
@@ -56,13 +76,7 @@ pub fn lower_macros(macros: &[Macro]) -> Result<MacroProgram, Vec<Error>> {
         unsupported: Vec::new(),
         program: Ok(program),
     };
-    let program = lowered.checked()?;
-    let find = |name: &String| {
-        let found = program.functions.iter().position(|f| f.name == *name);
-        found.expect("every macro is a function")
-    };
-    let functions = names.iter().map(find).collect();
-    Ok(MacroProgram { program, functions })
+    lowered.checked()
 }
 
 fn as_def(declared: &Macro, name: &str) -> Expr {

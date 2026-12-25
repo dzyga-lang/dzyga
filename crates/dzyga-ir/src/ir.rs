@@ -125,7 +125,7 @@ impl Program {
 }
 
 /// The class, its parent, the parent of its parent and so on.
-fn line(classes: &Classes, class: ClassId) -> impl Iterator<Item = ClassId> {
+pub(crate) fn line(classes: &Classes, class: ClassId) -> impl Iterator<Item = ClassId> {
     std::iter::successors(Some(classes.types().base(class)), |id| classes[*id].parent)
 }
 
@@ -334,6 +334,7 @@ pub struct Class {
 pub enum Library {
     Comparable,
     Enumerable,
+    Json,
 }
 
 impl Class {
@@ -556,6 +557,8 @@ pub struct Field {
     /// The function with the `lazy` expression, its parameter is `self`. A subclass may have its
     /// own.
     pub lazy: Option<FuncId>,
+    /// The function with the default value, its parameter is `self` too.
+    pub default: Option<FuncId>,
     /// Whether it is declared in a dynamic file: then any value can be there.
     pub is_dynamic: bool,
 }
@@ -1646,6 +1649,15 @@ pub enum InstrKind {
     Gets,
     /// `File.read!(path)` in a macro: the text of the file.
     ReadFile(VarId),
+    /// The JSON of a value.
+    ToJson(VarId),
+    /// `JSON.parse(text, type)`
+    ParseJson {
+        text: VarId,
+        ty: Ty,
+        /// `JsonError`
+        error: ClassId,
+    },
     /// The method is looked up at run time by the type of the value. Reading a field through a dot
     /// is here too.
     Method {
@@ -1793,6 +1805,8 @@ impl InstrKind {
             | Self::Raised(value)
             | Self::Panic(value)
             | Self::ReadFile(value)
+            | Self::ToJson(value)
+            | Self::ParseJson { text: value, .. }
             | Self::Exit(value)
             | Self::Dbg { text: value, .. }
             | Self::Member { object: value, .. }

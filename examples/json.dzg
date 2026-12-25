@@ -1,0 +1,37 @@
+enum Status
+  draft
+  paid
+end
+
+struct Item
+  include Json
+  name : String
+  price : Float
+end
+
+class Order
+  include Json
+  id : Int
+  status : Status = :draft
+  items : Array(Item) = []
+  note : String? = nil
+  private secret : String = "hidden"
+end
+
+order = Order.new(id: 1, items: [Item.new(name: "tea", price: 2.5)])
+puts order.to_json
+puts [1, 2].to_json
+
+text = "[{\"id\": 2, \"status\": \"paid\"}, {\"id\": 3, \"note\": \"call\"}]"
+orders = JSON.parse!(text, Array(Order))
+orders.each { |o| puts "#{o.id} #{o.status} #{o.note ?? "no note"}" }
+
+def read(text : String) : Order raises JsonError
+  try JSON.parse(text, Order)
+end
+
+begin
+  try read("{\"id\": \"x\"}")
+rescue e : JsonError
+  puts e.message
+end

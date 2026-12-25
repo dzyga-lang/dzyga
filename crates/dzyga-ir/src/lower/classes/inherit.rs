@@ -97,6 +97,7 @@ impl Context {
                 self.wrong_mixins.insert(id);
             }
         }
+        self.check_json(&classes, first_new);
         self.check_extensions(items);
         if self.in_console {
             let new = classes[first_new..].iter();

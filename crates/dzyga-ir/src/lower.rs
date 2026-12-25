@@ -14,7 +14,8 @@ mod enums;
 mod extensions;
 mod flow;
 mod generic;
-mod library;
+mod json;
+pub mod library;
 mod log;
 mod macros;
 mod nil;
@@ -2873,6 +2874,9 @@ impl<'a> Builder<'a> {
         }
         if self.is_log(receiver) {
             return self.log(written_name, args, block, span);
+        }
+        if self.is_json(receiver) {
+            return self.json(written_name, args, block, span);
         }
         let (name, bang) = split_bang(written_name);
         if self.is_around_call(receiver) {

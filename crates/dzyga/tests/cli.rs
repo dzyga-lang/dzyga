@@ -197,6 +197,7 @@ fn runs_examples() {
         "memoized",
         "macros",
         "auditable",
+        "json",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

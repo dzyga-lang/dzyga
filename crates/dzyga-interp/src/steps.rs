@@ -14,6 +14,7 @@ use crate::by_name;
 use crate::equal::{Search, equal};
 use crate::extensions;
 use crate::hash::Mixer;
+use crate::json::Building;
 use crate::keys::{self, Action, Keys};
 use crate::lazy;
 use crate::ops;
@@ -78,6 +79,12 @@ pub enum Steps {
     },
     /// Builds the text of a failed `assert`.
     Assert(Failed),
+    /// Creates what `JSON.parse` has read.
+    Json {
+        /// The first call, until it is made.
+        first: Option<Box<Frame>>,
+        building: Box<Building>,
+    },
 }
 
 /// Where to take the value of a parameter from.
@@ -184,6 +191,10 @@ impl Steps {
                 (None, value) => Ok(Step::Done(value)),
             },
             Self::Assert(failed) => failed.next(program, result),
+            Self::Json { first, building } => match first.take() {
+                Some(call) => Ok(Step::Call(call)),
+                None => building.next(program, result),
+            },
         }
     }
 }

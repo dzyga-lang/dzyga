@@ -1,0 +1,6 @@
+mixin Json
+  # The compiler writes the fields itself.
+  def to_json : String
+    JSON.write(self)
+  end
+end

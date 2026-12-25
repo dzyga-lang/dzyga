@@ -1,0 +1,3 @@
+# What `JSON.parse` raises.
+error JsonError
+end

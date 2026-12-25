@@ -798,8 +798,43 @@ fn ordinary_arguments_of_as_and_to() {
     check("m().to(LIMIT ? 1 : 2)", "m().to((LIMIT ? 1 : 2))");
     check("m().to(size: 1)", "m().to(size: 1)");
     check("m().size(LIMIT)", "m().size(LIMIT)");
-    error("m().to(Int?, 1)");
-    error("m().size(Int?)");
+    check("m().to(Int?, 1)", "m().to(type(Int?), 1)");
+}
+
+#[test]
+fn types_as_arguments() {
+    for (source, expected) in [
+        ("f(a, Array(Order))", "f(a, type(Array(Order)))"),
+        (
+            "f(a, Hash(String, Array(Int?)))",
+            "f(a, type(Hash(String, Array(Int?))))",
+        ),
+        ("f(Http::Url?)", "f(type(Http::Url?))"),
+        ("f(a: Int?, b: 1)", "f(a: type(Int?), b: 1)"),
+        ("f a, Array(Int)", "f(a, type(Array(Int)))"),
+        ("f a: Array(Int?)", "f(a: type(Array(Int?)))"),
+        (
+            "f(\n  Array(Int),\n  Int?\n)",
+            "f(type(Array(Int)), type(Int?))",
+        ),
+        ("x.f(Int?)", "x.f(type(Int?))"),
+        // A name alone can be a constant too.
+        ("f(Int, Http::Url)", "f(Int, Http::Url)"),
+        ("f(READY ? 1 : 2)", "f((READY ? 1 : 2))"),
+        ("f(Stack(Int).new)", "f(Stack(Int).new())"),
+        ("f(Option(Int?).none, 1)", "f(Option(Int?).none(), 1)"),
+    ] {
+        check(source, expected);
+    }
+    for (source, place) in [
+        ("x = Array(Int)", "1:5"),
+        ("[Array(Int)]", "1:2"),
+        ("f(Array(Int) + 1)", "1:3"),
+        ("f(*Array(Int))", "1:4"),
+        ("f(Array(1))", "1:8"),
+    ] {
+        assert!(error(source).starts_with(place), "{}", error(source));
+    }
 }
 
 #[test]
@@ -3627,7 +3662,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 33] = [
+const EXAMPLES: [&str; 34] = [
     "hello",
     "variables",
     "functions",
@@ -3661,6 +3696,7 @@ const EXAMPLES: [&str; 33] = [
     "memoized",
     "macros",
     "auditable",
+    "json",
 ];
 
 fn example(name: &str) -> String {

@@ -457,6 +457,8 @@ impl Context {
                     .into()
             } else if rest.is_empty() && *first == "Log" {
                 NOT_A_VALUE.into()
+            } else if rest.is_empty() && *first == "JSON" {
+                super::json::NOT_A_VALUE.into()
             } else if *first == "File" {
                 if self.in_macro {
                     NO_FILE.into()

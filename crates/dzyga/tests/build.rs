@@ -365,6 +365,7 @@ fn not_supported_yet() {
         ("puts gets()", "1:6", "`gets`"),
         ("puts dbg(1)", "1:6", "`dbg`"),
         ("Log.info(\"a\")", "1:1", "`Log`"),
+        ("puts JSON.parse!(\"1\", Int)", "1:6", "`JSON`"),
         ("a, b = nil", "1:1", "unpacking"),
         ("x = 5 ?? 2", "1:5", "a check for `nil`"),
         ("x = 1\nx.name = 2", "2:1", "changing a field"),

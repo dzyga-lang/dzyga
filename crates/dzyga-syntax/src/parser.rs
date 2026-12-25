@@ -4715,7 +4715,7 @@ impl Parser<'_> {
         if !matches!(name, "as" | "to") || !self.at_op(Op::LParen) || self.space_before() {
             return None;
         }
-        let (pos, depth, ran_out) = (self.pos, self.depth, self.ran_out.get());
+        let before = self.position();
         let raises = std::mem::replace(&mut self.lambda_raises, true);
         self.pos += 1;
         self.skip_newlines();
@@ -4729,9 +4729,7 @@ impl Parser<'_> {
         };
         let ty = ty.filter(|ty| is_whole && !is_name(ty));
         if ty.is_none() {
-            self.pos = pos;
-            self.depth = depth;
-            self.ran_out.set(ran_out);
+            self.go_back(before);
         }
         ty.map(Box::new)
     }
@@ -5200,7 +5198,10 @@ impl Parser<'_> {
             return self.named_arg(name, &mut args.list);
         }
         let star = self.star()?;
-        let value = self.arg_value()?;
+        let value = match star {
+            Some(_) => self.arg_value()?,
+            None => self.type_or_value()?,
+        };
         self.plain_arg(star, value, &mut args.list)
     }
 
@@ -5245,6 +5246,78 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// The value of an argument. `Array(Int)` and `Int?` are types here.
+    fn type_or_value(&mut self) -> Parsed<Expr> {
+        if !self.at_whole_type() {
+            return self.arg_value();
+        }
+        let before = self.position();
+        let raises = std::mem::replace(&mut self.lambda_raises, true);
+        let ty = self.ty().ok();
+        self.lambda_raises = raises;
+        match ty.filter(|_| self.at_arg_end()) {
+            Some(ty) => Ok(Expr {
+                span: ty.span,
+                kind: ExprKind::Type(Box::new(ty)),
+            }),
+            None => {
+                self.go_back(before);
+                self.arg_value()
+            }
+        }
+    }
+
+    /// Whether a name with a capital letter comes next with `(` or `?` right after it.
+    fn at_whole_type(&self) -> bool {
+        let mut at = self.pos;
+        let op = |at: usize| match self.tokens.get(at) {
+            Some(Token {
+                kind: TokenKind::Op(op),
+                space_before: false,
+                ..
+            }) => Some(*op),
+            _ => None,
+        };
+        loop {
+            if !matches!(
+                self.tokens.get(at).map(|token| &token.kind),
+                Some(TokenKind::Const(_))
+            ) {
+                return false;
+            }
+            match op(at + 1) {
+                Some(Op::ColonColon) => at += 2,
+                Some(Op::LParen | Op::Question) => return true,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether the value of an argument can end here.
+    fn at_arg_end(&self) -> bool {
+        matches!(
+            self.peek(),
+            None | Some(
+                TokenKind::Newline
+                    | TokenKind::Op(Op::Comma | Op::RParen | Op::RBrace | Op::RBracket)
+                    | TokenKind::Keyword(
+                        Keyword::Do | Keyword::End | Keyword::If | Keyword::Rescue
+                    )
+            )
+        )
+    }
+
+    /// Where the parser is, to try to read the same another way.
+    fn position(&self) -> (usize, usize, bool) {
+        (self.pos, self.depth, self.ran_out.get())
+    }
+
+    fn go_back(&mut self, (pos, depth, ran_out): (usize, usize, bool)) {
+        self.pos = pos;
+        self.depth = depth;
+        self.ran_out.set(ran_out);
+    }
+
     /// Reads `*` before an argument, if it is there, and returns its place.
     fn star(&mut self) -> Parsed<Option<usize>> {
         if !self.at_op(Op::Star) {
@@ -5287,7 +5360,7 @@ impl Parser<'_> {
         } else {
             self.pos += 2;
             self.no_passing_word()?;
-            self.arg_value()?
+            self.type_or_value()?
         };
         let name = name.into();
         let name = Some(Label { name, start });

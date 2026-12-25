@@ -4,6 +4,7 @@
 mod enumerable;
 mod groups;
 mod inherit;
+mod json;
 mod mixins;
 
 use std::collections::{HashMap, HashSet};
@@ -405,6 +406,7 @@ impl ClassInfo {
             written: field.written.clone(),
             bang: field.bang,
             lazy: field.default.filter(|_| field.lazy),
+            default: field.default.filter(|_| !field.lazy),
             // `message` is always a `String` for the reader, but nobody checks what is written.
             is_dynamic: field.is_dynamic || field.own && self.is_dynamic,
         });

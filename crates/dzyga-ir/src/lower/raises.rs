@@ -254,6 +254,7 @@ impl Builder<'_> {
             },
             InstrKind::Binary { op, left, .. } => self.operator_faults(*op, ty(left)),
             InstrKind::CallBlock { level, .. } => ("call".into(), self.own_block_faults(*level)),
+            InstrKind::ParseJson { ty, error, .. } => self.json_faults(*ty, *error),
             InstrKind::New(class) => ("new".into(), self.new_faults(*class)),
             InstrKind::Spread(spread) => match &spread.call {
                 SpreadCall::Function { func, .. } => {
@@ -280,7 +281,7 @@ impl Builder<'_> {
         Some((raises.name.clone(), faults))
     }
 
-    fn new_faults(&self, class: ClassId) -> Vec<Fault> {
+    pub fn new_faults(&self, class: ClassId) -> Vec<Fault> {
         let is_error = self.cx.classes[class].kind == ClassKind::Error;
         if !self.cx.has_dynamic_code(class) || is_error && !self.is_dynamic {
             Vec::new()

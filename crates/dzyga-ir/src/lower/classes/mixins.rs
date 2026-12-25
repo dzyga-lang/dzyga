@@ -171,7 +171,7 @@ impl Context {
     }
 
     /// Mixins in the line of ancestors, the closest first.
-    fn mixins_of(&self, class: Option<ClassId>) -> Vec<ClassId> {
+    pub fn mixins_of(&self, class: Option<ClassId>) -> Vec<ClassId> {
         let next = |id: &ClassId| self.classes[*id].parent;
         let line = std::iter::successors(class, next);
         line.filter_map(|id| Some(self.classes[id].link.as_ref()?.mixin))
@@ -365,7 +365,7 @@ impl Context {
                 return format!("`def <=>(other : {name}) : Int`");
             }
             Some(Library::Enumerable) => return self.right_each(id),
-            None => {}
+            Some(Library::Json) | None => {}
         }
         format!("`{}`", show_signature(need))
     }

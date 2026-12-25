@@ -7,6 +7,7 @@ pub mod changes;
 mod cover;
 mod generics;
 mod ir;
+mod json;
 mod lower;
 mod methods;
 mod names;
@@ -17,6 +18,7 @@ mod types;
 
 pub use generics::{Classes, Enums, Params, Table};
 pub use ir::*;
+pub use lower::library::is_library;
 pub use lower::{
     Added, Console, Lowered, MacroProgram, Opened, lower, lower_file_tests, lower_files,
     lower_macros, lower_project_tests, lower_tests, split_bang,

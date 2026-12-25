@@ -17,6 +17,7 @@ pub use self::collections::{
 };
 use crate::generics::as_ancestor;
 use crate::ir::{Target, have_common, inherits, is_extended, related};
+use crate::json::Json;
 use crate::methods::{SUPER_LIBRARY, without_super};
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
@@ -70,6 +71,25 @@ const TEXT_METHODS: &[&str] = &[
     "ljust",
     "rjust",
 ];
+
+pub const TO_JSON: &str = "to_json";
+
+/// Whether this is `to_json` of a value that is not an object. Whether everything inside has JSON
+/// too, is a separate question.
+pub fn is_to_json(receiver: Ty, name: &str) -> bool {
+    let has_json = matches!(
+        receiver,
+        Ty::Int
+            | Ty::Float
+            | Ty::Bool
+            | Ty::Nil
+            | Ty::Text
+            | Ty::Enum(_)
+            | Ty::Array(_)
+            | Ty::Hash(_)
+    );
+    name == TO_JSON && has_json
+}
 
 /// How many arguments the method of a string needs at least, their types and the result.
 fn text_method(name: &str) -> Option<(usize, &'static [Ty], Gives)> {
@@ -848,6 +868,19 @@ impl Known<'_> {
             },
             InstrKind::Gets => self.optional(Ty::Text),
             InstrKind::ReadFile(_) => Ty::Dynamic,
+            InstrKind::ToJson(_) => Ty::Text,
+            InstrKind::ParseJson {
+                text, ty: wanted, ..
+            } => match ty(text) {
+                got if Ty::Text.accepts(got) => *wanted,
+                got => {
+                    self.not_nil(*text, "`JSON.parse`")?;
+                    let got = self.name(got);
+                    let message =
+                        format!("expected `String` as the text of `JSON.parse`, found `{got}`");
+                    return Err(self.wrong_place(*text, message));
+                }
+            },
             InstrKind::SetField {
                 class,
                 field,
@@ -1038,6 +1071,8 @@ impl Known<'_> {
             InstrKind::Bound(value)
             | InstrKind::Exit(value)
             | InstrKind::Log { text: value, .. }
+            | InstrKind::ToJson(value)
+            | InstrKind::ParseJson { text: value, .. }
             | InstrKind::Raised(value)
             | InstrKind::Splat(value)
             | InstrKind::Elements(value)
@@ -1355,7 +1390,7 @@ impl Known<'_> {
     /// `x.name(...)` where `x` is a variant or any error.
     fn special(&self, receiver: Ty, call: &Dotted) -> Outcome {
         let name = call.name;
-        if matches!(name, "to_s" | "hash") {
+        if matches!(name, "to_s" | "hash") || is_to_json(receiver, name) {
             return self.common(call);
         }
         let hint = match receiver {
@@ -1666,6 +1701,10 @@ impl Known<'_> {
                 let (min, types, result) = match (receiver, name) {
                     (_, "to_s") => (0, Vec::new(), Ty::Text),
                     (_, "hash") => (0, Vec::new(), Ty::Int),
+                    (_, TO_JSON) => {
+                        self.check_json(receiver)?;
+                        (0, Vec::new(), Ty::Text)
+                    }
                     (Ty::Text, _) => {
                         let (min, types, gives) = text_method(name).expect("there is one");
                         (min, types.to_vec(), self.text_result(name, &gives))
@@ -1675,6 +1714,19 @@ impl Known<'_> {
                 self.spread_row(name, min, &types, spread)?;
                 Ok(result)
             }
+        }
+    }
+
+    fn check_json(&self, receiver: Ty) -> Result<(), Problem> {
+        let json = Json {
+            types: self.types,
+            has_json: &|id| self.classes.has_json(id),
+            data: &|_| None,
+            name: &|ty| self.name(ty),
+        };
+        match json.problem(receiver, false) {
+            Some(reason) => Err(format!("`{TO_JSON}`: {reason}").into()),
+            None => Ok(()),
         }
     }
 
@@ -1714,6 +1766,10 @@ impl Known<'_> {
         let result = match (receiver, name) {
             (_, "to_s") => Ty::Text,
             (_, "hash") => Ty::Int,
+            (_, TO_JSON) => {
+                self.check_json(receiver)?;
+                Ty::Text
+            }
             (Ty::Text, _) => return self.text_call(name, args),
             _ => return self.row_method(receiver, name, args),
         };

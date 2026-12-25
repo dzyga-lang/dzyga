@@ -1140,7 +1140,7 @@ impl Parser<'_> {
             }
         };
         let start = self.start();
-        let value = self.arg_value()?;
+        let value = self.type_or_value()?;
         let span = self.span_from(start);
         if name.is_none() && args.last().is_some_and(|arg| arg.name.is_some()) {
             let message = "a positional argument after a named one is not allowed";

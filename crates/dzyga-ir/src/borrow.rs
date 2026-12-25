@@ -553,6 +553,8 @@ impl<'a> View<'a> {
             | InstrKind::Assert { .. }
             | InstrKind::Dbg { .. }
             | InstrKind::Log { .. }
+            | InstrKind::ToJson(_)
+            | InstrKind::ParseJson { .. }
             | InstrKind::Call { .. }
             | InstrKind::Method { .. }
             | InstrKind::Member { .. }

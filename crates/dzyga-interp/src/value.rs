@@ -874,10 +874,22 @@ impl Object {
     }
 
     /// The first field without a value, except `lazy`.
-    pub fn missing(&self, program: &Program) -> Option<FieldId> {
+    fn missing(&self, program: &Program) -> Option<FieldId> {
         let fields = self.fields.borrow();
         let mut empty = (0..fields.len()).filter(|id| fields[*id].value().is_none());
         empty.find(|id| program.classes[self.class].fields[*id].lazy.is_none())
+    }
+
+    /// Whether `new` can give the object away.
+    pub fn check_ready(&self, program: &Program) -> Result<(), String> {
+        let Some(field) = self.missing(program) else {
+            return Ok(());
+        };
+        let class = &program.classes[self.class];
+        let (name, class) = (&class.fields[field].name, &class.name);
+        Err(format!(
+            "field `{name}` has no value after `{class}.new`: the setter did not write it"
+        ))
     }
 }
 
