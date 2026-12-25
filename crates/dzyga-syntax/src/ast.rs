@@ -184,6 +184,7 @@ pub enum ExprKind {
     Table(Box<SharedTable>),
     /// `supervisor Root ... end`, only allowed directly in a file.
     Supervisor(Box<Supervisor>),
+    Timer(Box<Timer>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -570,6 +571,29 @@ pub struct MethodName {
     pub name: String,
     /// Together with `&`.
     pub span: Span,
+}
+
+/// `every 1.minutes do ... end` or `after 5.seconds do ... end` in an actor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timer {
+    pub word: TimerWord,
+    pub word_span: Span,
+    pub time: Expr,
+    pub code: TimerCode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimerWord {
+    Every,
+    After,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimerCode {
+    /// The timer is in the body of the actor, this is the name of its hidden method.
+    Method(String),
+    /// The timer is in a method.
+    Lambda(Expr),
 }
 
 /// `->(a : Int, b) { ... }` or the same with `do ... end`.

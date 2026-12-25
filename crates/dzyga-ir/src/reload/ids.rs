@@ -251,6 +251,8 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         | InstrKind::Exit(_)
         | InstrKind::Debugger { .. }
         | InstrKind::Log { .. }
+        | InstrKind::Timer { .. }
+        | InstrKind::Publish(_)
         | InstrKind::Gets
         | InstrKind::EnvVar(_)
         | InstrKind::Environment

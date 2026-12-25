@@ -137,6 +137,7 @@ fn apply(reload: Reload, frames: &mut Stack, actors: Vec<Rc<Object>>) {
     for frame in frames.iter_mut() {
         frame.stay_in_old(&reload.moved);
     }
+    frames.timers.stay_in_old(&reload.moved);
     let ancestors: HashSet<_> = reload.classes.iter().copied().collect();
     let mut is_touched: HashMap<usize, bool> = HashMap::new();
     for object in objects() {

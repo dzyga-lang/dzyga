@@ -21,6 +21,16 @@ fn value() {
 }
 
 #[test]
+fn minutes() {
+    check(
+        "puts 1.minutes, 10.minutes == 600.seconds",
+        "Duration(seconds: 60)\ntrue\n",
+    );
+    let own = "extend Int as TimeUnits\n  def minutes : Int\n    self * 1000\n  end\nend\n";
+    check(&format!("{own}puts 5.minutes"), "5000\n");
+}
+
+#[test]
 fn comparison() {
     let code = "puts 5.seconds < 30.seconds, 5.seconds > 30.seconds\n\
                 puts [3.seconds, 1.seconds].max!.seconds";
@@ -62,6 +72,8 @@ fn only_use_in_a_dynamic_file() {
     for (code, expected) in [
         ("puts 5.seconds", "Duration(seconds: 5)\n"),
         ("puts 5.seconds.seconds", "5\n"),
+        ("puts 5.minutes", "Duration(seconds: 300)\n"),
+        ("puts [5].map(&:minutes)", "[Duration(seconds: 300)]\n"),
         ("puts 5.seconds.to_s", "Duration(seconds: 5)\n"),
         ("puts 5.seconds.hash == 1", "false\n"),
         ("puts 5.send(:seconds)", "Duration(seconds: 5)\n"),

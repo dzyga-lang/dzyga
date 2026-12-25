@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Class, Contract, Def, Expr, ExprKind, Factory, Group, GroupItemKind, Hook, Let,
-    Param, Pattern, PatternKind, Slot, StrPiece, Test, Type,
+    Param, Pattern, PatternKind, Slot, StrPiece, Test, TimerCode, Type,
 };
 use dzyga_syntax::{Span, Tree};
 
@@ -404,6 +404,13 @@ impl<'a> Finder<'a> {
                     })?;
                 }
                 self.body(begin.finally.as_deref().unwrap_or_default())
+            }
+            ExprKind::Timer(timer) => {
+                self.expr(&timer.time)?;
+                match &timer.code {
+                    TimerCode::Lambda(code) => self.expr(code),
+                    TimerCode::Method(_) => Step::Continue(()),
+                }
             }
             ExprKind::Lambda(lambda) => self.scope(|finder| {
                 finder.params(&lambda.params)?;
