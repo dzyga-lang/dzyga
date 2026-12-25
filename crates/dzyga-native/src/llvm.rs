@@ -130,6 +130,7 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         program,
         sources,
         constants: String::new(),
+        declared: HashSet::new(),
         texts: HashMap::new(),
         sites: HashMap::new(),
         slow: String::new(),
@@ -191,6 +192,8 @@ struct Module<'a> {
     program: &'a Program,
     sources: &'a Sources,
     constants: String,
+    /// Constants of the program that are already in `constants`.
+    declared: HashSet<usize>,
     /// Texts that are already in `constants`.
     texts: HashMap<Rc<str>, usize>,
     sites: HashMap<(usize, usize, Option<&'static str>), usize>,

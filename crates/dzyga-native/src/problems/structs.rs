@@ -10,7 +10,11 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     match kind {
         InstrKind::Method { name, .. } | InstrKind::Member { name, .. } => {
             let (_, class, found) = structs::method(program, function, kind)?;
-            let common = matches!(found, Use::Common) || &**name == "hash";
+            let common = match found {
+                Use::Common => true,
+                Use::Method(_) => &**name == "hash",
+                Use::Field(_) | Use::With => false,
+            };
             (common && &**name != "to_s").then(|| format!("method `{name}` of {}", class.title()))
         }
         InstrKind::New(id) if program.types.params_of(Ty::Struct(*id)).is_some() => {

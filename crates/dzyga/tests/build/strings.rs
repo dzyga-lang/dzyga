@@ -744,3 +744,19 @@ fn gc_every_time_finds_a_lost_string() {
     let (code, output, _) = program(&folder, "a");
     assert_ne!((code, &*output), (Some(0), "a1\nb2\n"));
 }
+
+/// The text of the program can look like the code that the build makes.
+#[test]
+fn text_like_the_code_of_the_build() {
+    let source = r##"puts "@c0 = #{1}".size
+puts "@c0 = internal global ptr null"
+text = "call void @text_symbol(i64 #{2})"
+puts text
+puts "@symbols %heap = \"#{text}\" }\n!0 = !{}""##;
+    same_with_gc("strings_like_code", source);
+    // A constant with a string next to such a text is still known to the GC.
+    let source = r##"NAME = "a" * 3
+puts "@c0 = #{NAME}"
+puts "@c1 = #{NAME.size}""##;
+    same_with_gc("strings_like_code_constant", source);
+}

@@ -216,3 +216,49 @@ fn depth_of_own_to_s() {
         }
     }
 }
+
+/// A field with the name of a method that every value has is still a field.
+#[test]
+fn fields_with_names_of_methods() {
+    let source = r##"struct S
+  to_s : String
+  hash : Int
+  size : Int
+  join : String
+end
+
+struct N
+  to_s : Int
+end
+
+struct Box(T)
+  to_s : T
+end
+
+def quiet(n : N) : Int
+  n.to_s * 2
+end
+
+s = S.new(to_s: "field", hash: 5, size: 6, join: "j")
+puts s.to_s
+puts s.hash + s.size
+puts s.join
+puts s
+puts "#{s.to_s} of #{s}"
+text = "#{s}"
+puts text.size
+maybe : S? = s
+puts maybe?.to_s
+puts [s].map { |one| one.to_s }
+puts [s].to_s
+n = N.new(to_s: 5)
+n.to_s += 1
+puts n.to_s + 1
+puts quiet(n)
+puts n
+puts Box(Float).new(to_s: 1.5).to_s
+puts Box(String).new(to_s: "in a box").to_s.size"##;
+    let output = "field\n11\nj\nS(to_s: \"field\", hash: 5, size: 6, join: \"j\")\n";
+    let printed = same_with_gc("to_s_fields", source);
+    assert!(printed.starts_with(output), "{printed}");
+}

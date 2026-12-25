@@ -78,7 +78,7 @@ pub fn allocating(
                     | "to_f"
                     | "to_s"
             ),
-            kind => shown(function, kind).is_some_and(|value| {
+            kind => shown(program, function, kind).is_some_and(|value| {
                 !lazy[id].contains(&instr.target) && !matches!(ty(&value), Ty::Text | Ty::Nil)
             }),
         });
@@ -178,7 +178,7 @@ impl Module<'_> {
         }
         let mut body = String::new();
         for (id, constant) in self.program.constants.iter().enumerate() {
-            if self.constants.contains(&format!("@c{id} = ")) && self.has_references(constant.ty) {
+            if self.declared.contains(&id) && self.has_references(constant.ty) {
                 body += &self.mark_part(constant.ty, &format!("@c{id}"), &format!("%v{id}"));
             }
         }

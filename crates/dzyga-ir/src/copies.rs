@@ -181,7 +181,7 @@ impl<'a> Copies<'a> {
     }
 
     fn look_at(&mut self, caller: &Caller, kind: &mut InstrKind) {
-        if let Some(value) = shown(caller.function, kind) {
+        if let Some(value) = shown(self.program, caller.function, kind) {
             let ty = match caller.function.vars[value].ty {
                 Ty::Array(id) => self.types().item(id),
                 ty => ty,

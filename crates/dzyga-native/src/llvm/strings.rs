@@ -9,7 +9,7 @@ use dzyga_syntax::Span;
 
 use super::structs::Passing;
 use super::{Code, EQUAL_FRAME, Module, llvm};
-use crate::structs::{class, equalities, texts};
+use crate::structs::{class, equalities, shown, texts};
 
 impl Module<'_> {
     /// A string that lies in the file of the program.
@@ -219,7 +219,9 @@ impl Code<'_, '_> {
                     _ => unreachable!("see above"),
                 };
                 match (self.ty(object), name) {
-                    (_, "to_s") => self.string_of(target, object, span),
+                    (_, "to_s") if shown(self.module.program, self.function, kind).is_some() => {
+                        self.string_of(target, object, span)
+                    }
                     (Ty::Array(_), "join") => {
                         self.join(target, object, args.first().copied(), span)
                     }

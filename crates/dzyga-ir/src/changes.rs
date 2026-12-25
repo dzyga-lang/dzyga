@@ -111,7 +111,7 @@ fn defaults<'a>(
 pub fn calls(program: &Program, function: &Function, kind: &InstrKind) -> Vec<FuncId> {
     let ty = |id: &VarId| function.vars[*id].ty;
     let kind = inner(kind);
-    if let Some(value) = shown(function, kind) {
+    if let Some(value) = shown(program, function, kind) {
         return texts(program, function.vars[value].ty);
     }
     match kind {
@@ -157,8 +157,9 @@ fn operator(program: &Program, ty: Ty, name: &str) -> Vec<FuncId> {
     method.map(|method| method.func).into_iter().collect()
 }
 
-/// The value whose text the instruction makes: for `#{}`, `to_s` and `join`.
-pub fn shown(function: &Function, kind: &InstrKind) -> Option<VarId> {
+/// The value whose text the instruction makes: for `#{}`, `to_s` and `join`. A struct can have a
+/// field with the name `to_s`, that is only a read.
+pub fn shown(program: &Program, function: &Function, kind: &InstrKind) -> Option<VarId> {
     match kind {
         InstrKind::Text(value) => Some(*value),
         InstrKind::Method {
@@ -172,7 +173,10 @@ pub fn shown(function: &Function, kind: &InstrKind) -> Option<VarId> {
             ..
         } => {
             let is_array = matches!(function.vars[*value].ty, Ty::Array(_));
-            (&**name == "to_s" || &**name == "join" && is_array).then_some(*value)
+            let is_field =
+                || matches!(method(program, function, kind), Some((_, _, Use::Field(_))));
+            let is_text = &**name == "to_s" && !is_field() || &**name == "join" && is_array;
+            is_text.then_some(*value)
         }
         _ => None,
     }
