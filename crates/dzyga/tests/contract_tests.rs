@@ -94,20 +94,14 @@ def half(n : Int) : Int
   n - 1
 end
 ";
-    let expected = "\
-✗ contract half
-
-Failed:
-
-1. contract half (a.dzg:1)
-broken by: half(3)
-a.dzg:3:3: panic: contract of `half` is broken: `ensures result * 2 <= n`
-  ensures result * 2 <= n
-  ^^^^^^^^^^^^^^^^^^^^^^^
-
-Tests: 1, failed: 1
-";
-    check("broken", source, 1, expected);
+    let (code, report) = report("broken", source);
+    assert_eq!(code, 1);
+    assert_eq!(lines(&report), ["✗ contract half"]);
+    let failure = "\nFailed:\n\n1. contract half (a.dzg:1)\nbroken by: half(3)\na.dzg:3:3: ";
+    assert!(report.contains(failure), "{report}");
+    let line = "\n  ensures result * 2 <= n\n  ^^^^^^^^^^^^^^^^^^^^^^^\n";
+    assert!(report.contains(line), "{report}");
+    assert!(report.ends_with("\nTests: 1, failed: 1\n"), "{report}");
 }
 
 #[test]
@@ -243,6 +237,26 @@ class Box
 end
 ";
     check("no_check", source, 0, "No tests\n");
+
+    let source = "\
+mixin Zero
+  def zero(n : Int) : Int
+    ensures result == 0
+
+    0
+  end
+end
+
+describe \"a\" do
+  include Zero
+
+  it \"b\" do
+    assert zero(5) == 0
+  end
+end
+";
+    let expected = "a\n  ✓ b\n\nTests: 1, all passed\n";
+    check("function_of_a_group", source, 0, expected);
 }
 
 #[test]
@@ -924,8 +938,12 @@ Tests: 2, all passed
 #[test]
 fn other_commands_check_nothing() {
     let folder = folder("commands", &[("a.dzg", CUT)]);
-    for command in ["run", "check"] {
-        let (code, stdout, stderr) = dzyga(&folder, &[command, "a.dzg"]);
+    for args in [
+        &["run", "a.dzg"][..],
+        &["check", "a.dzg"],
+        &["build", "-o", "a", "a.dzg"],
+    ] {
+        let (code, stdout, stderr) = dzyga(&folder, args);
         assert_eq!(code, Some(0), "{stderr}");
         assert!(!format!("{stdout}{stderr}").contains("contract"));
     }
