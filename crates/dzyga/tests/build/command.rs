@@ -104,6 +104,10 @@ fn wrong_options() {
         (&["build", "-o"], "no path after `-o`"),
         (&["build", "--fast", "a.dzg"], "unknown option `--fast`"),
         (&["build", "a.dzg", "b.dzg"], "`b.dzg` is extra"),
+        (
+            &["build", "a.dzg", "--only-requires"],
+            "`--only-requires` goes before the file name",
+        ),
         (&["build", "prog"], "`-o PATH`"),
     ] {
         let (code, output, errors) = dzyga(&folder, args);
@@ -114,7 +118,7 @@ fn wrong_options() {
             "{errors}"
         );
         assert!(
-            errors.contains("dzyga build [-o PATH] FILE.dzg"),
+            errors.contains("dzyga build [--only-requires] [-o PATH] FILE.dzg"),
             "{errors}"
         );
         assert_eq!(files(&folder), ["a.dzg", "prog"], "{args:?}");
