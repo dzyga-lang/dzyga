@@ -253,6 +253,15 @@ fn borrowed_array_is_not_saved() {
     fine(&inside(WRITE, "[1].each { |n| list << n }"));
     fine(&inside(WRITE, "twice { list << 1 }"));
     fine(&inside(READ, "[1].each { |n| list }"));
+    let method = inside(WRITE, "list << 5").replace('\n', "\n  ");
+    for kind in ["class", "struct"] {
+        fine(&format!("{kind} Last\n  {method}\nend"));
+        let own = method.replace("def f", "def self.f");
+        fine(&format!("{kind} Last\n  {own}\nend"));
+    }
+    let own_block = "def f(list : borrow Array(Int), &block : (Array(Int)) -> nil)\n  \
+                     try block.call(list)\nend";
+    wrong(own_block, "list", &["`list`", "cannot be saved"]);
 }
 
 #[test]

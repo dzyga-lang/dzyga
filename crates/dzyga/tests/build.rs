@@ -2858,6 +2858,16 @@ fn rules_of_borrow_are_the_same_everywhere() {
     for (i, (code, place, words)) in [
         ("add(items)", "2:3", "`items` is borrowed"),
         ("copy(items, items)", "7:1", "uses `items` twice"),
+        (
+            "def save(list : borrow Array(Int))\n  x = list\nend",
+            "8:7",
+            "`list` is borrowed, it cannot be saved",
+        ),
+        (
+            "def set(list : borrow mut Array(Int))\n  list = [1]\nend",
+            "8:3",
+            "another array cannot be assigned",
+        ),
     ]
     .into_iter()
     .enumerate()
