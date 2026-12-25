@@ -54,15 +54,15 @@ use crate::borrow;
 use crate::builtins::{self, builtins};
 use crate::changes;
 use crate::methods::without_super;
-use crate::names::{ASYNC, SELF, SUPER, has_debugger, names_in_lambdas};
+use crate::names::{SELF, SUPER, has_debugger, names_in_lambdas};
 use crate::parallel::{self, no_leaving};
 use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told, type_name};
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
     FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Known, Literal,
-    OuterVar, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types, UnaryOp,
-    Var, VarId, missing_argument, rest_by_name,
+    Misses, OuterVar, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types,
+    UnaryOp, Var, VarId, missing_argument, rest_by_name,
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{
@@ -323,7 +323,8 @@ fn lower_in(
         types: cx.types.clone(),
         tests,
         before_worker: cx.before_worker(),
-        actor_down: cx.actor_down(),
+        misses: cx.miss_classes(),
+        duration: cx.known_library_class(library::DURATION),
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
         has_boundary: !cx.dynamic.is_empty() && cx.type_errors.is_empty(),
     };
@@ -553,7 +554,7 @@ fn lower_method(
         function.f.locals.push(Local { name, kind });
     }
     function.keep_params();
-    function.f.passes_down = function.cx.def_lets_down(owner.scope, def);
+    function.f.passes = function.cx.def_misses(owner.scope, def);
     function.check_signature(def);
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);
@@ -625,7 +626,7 @@ fn sign(cx: &Context, def: &Def, owner: Owner, first: FuncId, function: &mut Fun
     function.rest = params.iter().position(|p| p.rest).map(|rest| own + rest);
     function.forall = cx.forall.get(&first).cloned().unwrap_or_default();
     function.result = cx.result_type(owner.scope, def);
-    function.passes_down = cx.def_lets_down(owner.scope, def);
+    function.passes = cx.def_misses(owner.scope, def);
     if def.result.is_none() {
         function.kept = Kept::Never;
     }
@@ -933,7 +934,7 @@ impl Context {
         self.described_enums = Rc::new(self.program_enums());
         self.describe_outside();
         self.find_table_types(items);
-        self.want_actor_down();
+        self.want_misses();
         self.first_block = next_id;
     }
 
@@ -1403,14 +1404,16 @@ struct Code {
     tries: usize,
     /// How many `rescue` catch errors in this place.
     rescues: usize,
-    /// How many of them catch `ActorDown` of the language.
-    down_rescues: usize,
-    /// Where `acc.async` stands before the dot of a call.
+    /// Which errors about actors each of them catches.
+    caught_misses: Vec<Misses>,
+    /// Where `acc.async` or `acc.within(...)` stands before the dot of a call.
     async_at: Option<Span>,
+    /// What `acc.within(...)` has given.
+    limited: HashSet<VarId>,
     /// What `acc.async` has given.
     sent: HashSet<VarId>,
-    /// See `Function::passes_down`.
-    passes_down: bool,
+    /// See `Function::passes`.
+    passes: Misses,
     /// Errors that can leave this code from the places that are already built.
     thrown: Vec<Thrown>,
     /// See `Function::raises`.
@@ -1496,10 +1499,11 @@ impl Code {
             not_nil: HashSet::new(),
             only_nil: None,
             rescues: 0,
-            down_rescues: 0,
+            caught_misses: Vec::new(),
+            limited: HashSet::new(),
             async_at: None,
             sent: HashSet::new(),
-            passes_down: false,
+            passes: Misses::default(),
             thrown: Vec::new(),
             raises_of: Vec::new(),
             given_types: Vec::new(),
@@ -1573,7 +1577,7 @@ impl Code {
             params,
             is_default: false,
             refuses: false,
-            passes_down: self.passes_down,
+            passes: self.passes,
             wanted_params: Vec::new(),
             borrows: Vec::new(),
             kept: Kept::Always,
@@ -3080,7 +3084,7 @@ impl<'a> Builder<'a> {
             {
                 let object = self.before_call(receiver, *safe);
                 if !self.is_dynamic {
-                    if let Some(sent) = self.async_of(object, (name, args, None), span) {
+                    if let Some(sent) = self.beginning(object, (name, args, None), span) {
                         return sent;
                     }
                     self.check_sent(object, name, span);
@@ -3323,11 +3327,11 @@ impl<'a> Builder<'a> {
             && self.own_field(name).is_none()
             && self.hidden(name).is_none();
         if matches!(receiver.kind, ExprKind::SelfRef) && self.has_self() && !is_by_name {
-            if split_bang(written_name).0 == ASYNC && !self.is_dynamic {
+            if futures::is_beginning(written_name) && !self.is_dynamic {
                 let expected = self.f.async_at.take();
                 let object = self.self_value(receiver.span);
                 self.f.async_at = expected;
-                if let Some(sent) = self.async_of(object, (written_name, args, block), span) {
+                if let Some(sent) = self.beginning(object, (written_name, args, block), span) {
                     return sent;
                 }
             }
@@ -3391,7 +3395,7 @@ impl<'a> Builder<'a> {
     ) -> VarId {
         let (name, bang) = split_bang(written_name);
         if !self.is_dynamic {
-            if let Some(sent) = self.async_of(receiver, (written_name, args, block), span) {
+            if let Some(sent) = self.beginning(receiver, (written_name, args, block), span) {
                 return sent;
             }
             self.check_sent(receiver, written_name, span);

@@ -46,8 +46,10 @@ pub struct Program {
     /// `before_worker` parts of `test_setup` and the places of these words. They may have the number
     /// of the process as a parameter.
     pub before_worker: Vec<(FuncId, Span)>,
-    /// `ActorDown` of the language, if the program has actors.
-    pub actor_down: Option<ClassId>,
+    /// `ActorDown` and `ActorTimeout` of the language, if the program has actors.
+    pub misses: [Option<ClassId>; 2],
+    /// `Duration` of the language, if the program uses it.
+    pub duration: Option<ClassId>,
     /// Whether types are checked in every file of the program.
     pub is_checked: bool,
     /// Whether ordinary files are correct and there are dynamic ones too: then a value that comes
@@ -303,11 +305,13 @@ pub struct Extension {
     pub files: Vec<usize>,
     /// Whether every file sees them: the `extend` has a mixin.
     pub is_global: bool,
+    /// From the standard library: every file sees it, but own extensions are more important.
+    pub is_library: bool,
 }
 
 impl Extension {
     pub fn is_visible(&self, file: usize) -> bool {
-        self.is_global || self.files.contains(&file)
+        self.is_global || self.is_library || self.files.contains(&file)
     }
 
     /// Whether a value of type `target` has these methods.
@@ -328,6 +332,9 @@ pub fn extension_method<'a>(
     file: usize,
 ) -> Option<(ClassId, &'a Method)> {
     let all = classes.iter().enumerate().rev();
+    let own = all.clone().filter(|(_, class)| !class.is_from_library());
+    let ready = all.filter(|(_, class)| class.is_from_library());
+    let all = own.chain(ready);
     let mut found = all.filter_map(|(id, class)| {
         let extension = class.extension.as_ref()?;
         if !extension.is_visible(file) || !extension.fits(classes, target) {
@@ -453,7 +460,71 @@ pub enum Library {
     Json,
 }
 
+/// Why a call of an actor gives no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Miss {
+    /// The actor has fallen or has stopped: `ActorDown`.
+    Down,
+    /// It has not answered in time: `ActorTimeout`.
+    Late,
+}
+
+impl Miss {
+    pub const ALL: [Self; 2] = [Self::Down, Self::Late];
+}
+
+/// Some of the reasons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Misses {
+    down: bool,
+    late: bool,
+}
+
+impl Misses {
+    pub const ALL: Self = Self {
+        down: true,
+        late: true,
+    };
+
+    /// The reasons for which this is true.
+    pub fn of(mut fits: impl FnMut(Miss) -> bool) -> Self {
+        Self {
+            down: fits(Miss::Down),
+            late: fits(Miss::Late),
+        }
+    }
+
+    pub fn has(self, miss: Miss) -> bool {
+        match miss {
+            Miss::Down => self.down,
+            Miss::Late => self.late,
+        }
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Miss> {
+        Miss::ALL.into_iter().filter(move |miss| self.has(*miss))
+    }
+}
+
+impl Program {
+    /// The error for this reason. `None` if there are no actors.
+    pub fn miss_class(&self, miss: Miss) -> Option<ClassId> {
+        self.misses[miss as usize]
+    }
+
+    /// The reason that an error of this class tells about.
+    pub fn miss_of(&self, class: ClassId) -> Option<Miss> {
+        let mut all = Miss::ALL.into_iter();
+        all.find(|miss| self.miss_class(*miss) == Some(class))
+    }
+}
+
 impl Class {
+    fn is_from_library(&self) -> bool {
+        let extension = self.extension.as_ref();
+        extension.is_some_and(|extension| extension.is_library)
+    }
+
     /// Whether numbers and strings have this mixin.
     pub fn is_comparable(&self) -> bool {
         self.library == Some(Library::Comparable)
@@ -782,9 +853,9 @@ pub struct Function {
     pub is_default: bool,
     /// It checks `requires` before `Accept`: a `panic` until then is not the fault of the method.
     pub refuses: bool,
-    /// Whether `ActorDown` of the language can leave it by its `raises`: without a `rescue` the fall
-    /// of an actor that is called here goes on as an error.
-    pub passes_down: bool,
+    /// Which errors about actors of the language can leave it by its `raises`: without a `rescue` the
+    /// one who waits gets them as such errors and does not fall.
+    pub passes: Misses,
     /// Numbers of the lambda parameters that have `Float` or an `enum` written.
     pub wanted_params: Vec<(usize, Wanted)>,
     /// Parameters with `borrow` and `borrow mut`.
@@ -1314,9 +1385,9 @@ pub struct Region {
     /// How many iterations of this call were started before the region. The rest are ended on the
     /// jump.
     pub walks: usize,
-    /// Whether this `rescue` catches `ActorDown` of the language: then the fall of an actor that is
-    /// called here comes as an error.
-    pub catches_down: bool,
+    /// Which errors about actors of the language this `rescue` catches. Then the fall of an actor
+    /// that is called here, or its silence, does not stop the one who waits.
+    pub catches: Misses,
 }
 
 /// What the region catches and which block to go to after that.

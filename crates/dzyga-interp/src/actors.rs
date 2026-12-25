@@ -10,6 +10,7 @@ use dzyga_syntax::Error;
 
 use crate::run::Exit;
 use crate::table::Table;
+use crate::timeouts::Limit;
 use crate::value::{Lambda, Object, Raised, Value};
 
 const NO_LAMBDA: &str =
@@ -26,6 +27,8 @@ pub enum State {
     Running,
     /// Its code waits for an answer of another actor.
     Waiting,
+    /// It has not answered in time, and nobody waits for it now. See `Parked`.
+    Parked,
     /// It has fallen and has not started again.
     Down,
 }
@@ -38,6 +41,8 @@ pub struct Serving {
     /// What the sender was doing: while blocks of its `parallel_map` run, it waits anyway.
     before: State,
     is_over: bool,
+    /// How long the sender waits. `None` if it is not right under this call or this is `spawn`.
+    pub limit: Option<Limit>,
     /// The arguments do not fit, so the code of the actor has not started.
     pub is_refused: bool,
     /// This is `spawn`.
@@ -48,20 +53,19 @@ pub struct Serving {
 
 impl Serving {
     pub fn new(actor: Rc<Object>, sender: Option<Rc<Object>>, is_new: bool) -> Self {
-        let before = sender.as_ref().and_then(|sender| sender.state());
-        if let Some(sender) = &sender {
-            sender.set_state(State::Waiting);
-        }
         actor.set_state(State::Running);
-        Self {
+        let mut serving = Self {
             actor,
-            sender,
-            before: before.unwrap_or(State::Running),
+            sender: None,
+            before: State::Running,
             is_over: false,
+            limit: None,
             is_refused: false,
             is_new,
             has_fallen: false,
-        }
+        };
+        serving.attach(sender);
+        serving
     }
 
     pub fn actor(&self) -> &Rc<Object> {
@@ -71,11 +75,25 @@ impl Serving {
     fn end(&mut self, state: State) {
         self.is_over = true;
         self.actor.set_state(state);
-        if let Some(sender) = &self.sender
+        self.detach();
+    }
+
+    /// The sender does not wait for this message any more.
+    pub fn detach(&mut self) {
+        if let Some(sender) = self.sender.take()
             && sender.state() == Some(State::Waiting)
         {
             sender.set_state(self.before);
         }
+    }
+
+    /// This actor waits for the message now.
+    pub fn attach(&mut self, sender: Option<Rc<Object>>) {
+        if let Some(sender) = &sender {
+            self.before = sender.state().unwrap_or(State::Running);
+            sender.set_state(State::Waiting);
+        }
+        self.sender = sender;
     }
 
     /// The method has given this result.
@@ -154,9 +172,9 @@ pub fn receiver(
     }
     match state {
         State::Running => Ok(None),
-        State::Idle if !object.is_stopped() => Ok(Some(object.clone())),
+        State::Idle | State::Parked if !object.is_stopped() => Ok(Some(object.clone())),
         State::Waiting => Err(Closed::Busy(busy(program, object))),
-        State::Down | State::Idle => {
+        State::Down | State::Idle | State::Parked => {
             let title = program.classes[object.class].title();
             let message = format!("{title} is down: it has stopped with a `panic`");
             Err(Closed::Down(object.clone(), message))

@@ -153,6 +153,9 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
     if run.passes(Program::MAIN)? {
         run.rest(0)?;
     }
+    for record in output.mail.unanswered(program) {
+        record.print(program, &mut output)?;
+    }
     output.out.flush()
 }
 

@@ -8,13 +8,14 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use dzyga_ir::{ASYNC, AWAIT, Bang, Program};
+use dzyga_ir::{ASYNC, AWAIT, Bang, Miss, Program, WITHIN};
 use dzyga_syntax::{Error, Span};
 
-use crate::actors::State;
+use crate::actors::{self, State};
 use crate::falls::Record;
 use crate::run::{Called, Exit, Frame, MethodCall, no_args, no_block};
 use crate::steps::Steps;
+use crate::timeouts::{Address, Limit};
 use crate::value::{Object, Value};
 
 /// How many messages can wait in one queue.
@@ -28,8 +29,8 @@ pub enum Answer {
     Raise(Value),
     /// The message was wrong: the actor has not fallen.
     Panic(Error),
-    /// The actor has fallen or has stopped. The text is for `ActorDown`.
-    Down(Error, String),
+    /// There is no answer. The text is for `ActorDown` or `ActorTimeout`.
+    Miss(Miss, Error, String),
 }
 
 /// `Future(T)`
@@ -39,6 +40,8 @@ pub struct Future {
     pub name: Rc<str>,
     /// What `!` can do for the method.
     pub bang: Bang,
+    /// How long `await` waits.
+    pub limit: Limit,
     /// The call with `async`.
     pub span: Span,
     answer: RefCell<Option<Answer>>,
@@ -75,7 +78,7 @@ impl Future {
     pub fn into_value(self) -> Option<Value> {
         match self.answer.into_inner()? {
             Answer::Value(value) | Answer::Raise(value) => Some(value),
-            Answer::Panic(_) | Answer::Down(..) => None,
+            Answer::Panic(_) | Answer::Miss(..) => None,
         }
     }
 
@@ -86,11 +89,15 @@ impl Future {
                 span: error.place.expect("`raise` has recorded the place"),
                 message: error.title(program),
             },
-            Some(Answer::Panic(error) | Answer::Down(error, _)) => error.clone(),
+            Some(Answer::Panic(error) | Answer::Miss(_, error, _)) => error.clone(),
             _ => return None,
         };
-        let name = format!("{}.{}", program.classes[self.actor.class].name, self.name);
-        Some(Record::new("async failed", name.into(), error))
+        Some(Record::new("async failed", self.title(program), error))
+    }
+
+    /// `Account.withdraw`
+    fn title(&self, program: &Program) -> Rc<str> {
+        format!("{}.{}", program.classes[self.actor.class].name, self.name).into()
     }
 }
 
@@ -146,22 +153,35 @@ pub struct Turn {
     pub actor: Rc<Object>,
     after: u64,
     pub called: Option<Box<Frame>>,
+    pub limit: Limit,
+}
+
+/// `await`
+pub struct Wait {
+    pub future: Rc<Future>,
+    pub limit: Limit,
+}
+
+/// An ordinary call after `acc.within(...)`.
+pub struct Limited {
+    pub called: Option<Box<Frame>>,
+    pub limit: Limit,
 }
 
 impl Turn {
-    pub fn new(actor: Rc<Object>, called: Frame) -> Self {
+    pub fn new(actor: Rc<Object>, called: Frame, limit: Limit) -> Self {
         Self {
             after: queue(&actor).last(),
             actor,
             called: Some(Box::new(called)),
+            limit,
         }
     }
 
     /// Whether some of those messages are still in the queue and the actor can take them.
     pub fn waits(&self) -> bool {
-        self.actor.state() == Some(State::Idle)
-            && !self.actor.is_stopped()
-            && queue(&self.actor).taken.get() < self.after
+        self.actor.is_free()
+            && (self.actor.is_parked() || queue(&self.actor).taken.get() < self.after)
     }
 }
 
@@ -175,17 +195,57 @@ pub struct Post {
     pub name: Rc<str>,
     pub bang: Bang,
     pub called: Option<Box<Frame>>,
+    pub limit: Limit,
 }
 
-/// A call of a method of `acc.async`.
-pub fn post(program: &Program, actor: &Rc<Object>, call: MethodCall) -> Result<Called, String> {
+/// A call of a method of `acc.within(...)`.
+fn limited(program: &Program, address: &Address, call: MethodCall) -> Result<Called, String> {
+    let actor = &address.actor;
+    if call.name == WITHIN {
+        return Err("there is already a `within` before it".into());
+    }
+    if call.name == ASYNC {
+        let address = Address {
+            actor: actor.clone(),
+            limit: address.limit,
+            is_async: true,
+        };
+        call.check_async(program)?;
+        return Ok(Called::Value(Value::Post(Rc::new(address))));
+    }
+    if actor.state() == Some(State::Running) {
+        return Err(actors::busy(program, actor));
+    }
+    let receiver = Value::Object(actor.clone());
+    let call = MethodCall {
+        receiver: &receiver,
+        ..call
+    };
+    Ok(match call.call(program)? {
+        Called::Frame(called) => {
+            let limited = Limited {
+                called: Some(called),
+                limit: address.limit,
+            };
+            Called::Frame(Box::new(Frame::steps(Steps::Limited(limited))))
+        }
+        value => value,
+    })
+}
+
+/// A call of a method of `acc.async` or `acc.within(...)`.
+pub fn post(program: &Program, address: &Address, call: MethodCall) -> Result<Called, String> {
+    if !address.is_async {
+        return limited(program, address, call);
+    }
+    let actor = &address.actor;
     let name: Rc<str> = call.name.into();
     if call.bang {
         return Err(format!(
             "there is no answer yet, `!` goes after `await`: `acc.async.{name}(...).await!`"
         ));
     }
-    if &*name == ASYNC {
+    if matches!(&*name, ASYNC | WITHIN) {
         return Err("there must be a method after `async`: `acc.async.name(...)`".into());
     }
     let receiver = Value::Object(actor.clone());
@@ -202,6 +262,7 @@ pub fn post(program: &Program, actor: &Rc<Object>, call: MethodCall) -> Result<C
                 name,
                 bang,
                 called: Some(called),
+                limit: address.limit,
             };
             Ok(Called::Frame(Box::new(Frame::steps(Steps::Post(post)))))
         }
@@ -224,7 +285,10 @@ pub fn on_future(
             if call.block.is_some() {
                 return Err(no_block(AWAIT));
             }
-            let wait = Steps::Wait(future.clone());
+            let wait = Steps::Wait(Wait {
+                future: future.clone(),
+                limit: future.limit,
+            });
             Ok(Called::Frame(Box::new(Frame::steps(wait))))
         }
         "to_s" => call.into_text(program),
@@ -272,6 +336,22 @@ impl Mail {
         self.failed.push(future);
     }
 
+    /// Records about the messages that did not end before the program. The actors have not answered in
+    /// time, so nobody waits for them.
+    pub fn unanswered(&mut self, program: &Program) -> Vec<Record> {
+        let sent = self.sent.drain(..).filter_map(|sent| sent.upgrade());
+        let left = sent.filter(|future| !future.is_ready());
+        let error = |span| Error {
+            span,
+            message: "the program has ended before the answer".into(),
+        };
+        let records = left.map(|future| {
+            let name = future.title(program);
+            Record::new("async failed", name, error(future.span))
+        });
+        records.collect()
+    }
+
     /// Records about the errors that nobody will ask for. `all` is for the end of the program.
     pub fn records(&mut self, program: &Program, all: bool) -> Vec<Record> {
         let mut records = Vec::new();
@@ -297,15 +377,21 @@ pub fn stopped(program: &Program, future: &Future) -> Answer {
         span: future.span,
         message: format!("panic: {text}"),
     };
-    Answer::Down(error, text)
+    Answer::Miss(Miss::Down, error, text)
 }
 
 impl Future {
     pub fn new(post: &Post, span: Span) -> Rc<Self> {
+        let (actor, name) = (post.actor.clone(), post.name.clone());
+        Self::of(actor, name, post.bang, Limit::new(post.limit.time), span)
+    }
+
+    pub fn of(actor: Rc<Object>, name: Rc<str>, bang: Bang, limit: Limit, span: Span) -> Rc<Self> {
         Rc::new(Self {
-            actor: post.actor.clone(),
-            name: post.name.clone(),
-            bang: post.bang,
+            actor,
+            name,
+            bang,
+            limit,
             span,
             answer: RefCell::default(),
             is_seen: Cell::default(),
