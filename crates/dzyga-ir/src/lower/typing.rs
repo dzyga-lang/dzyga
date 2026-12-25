@@ -598,9 +598,9 @@ impl Builder<'_> {
             self.cx.check_raises(self.scope, &def.raises);
         }
         self.check_question(def);
+        let has_block = def.params.iter().any(|param| param.block);
         for param in &def.params {
             if param.block {
-                self.cannot_build(param.span, &format!("block parameter `&{}`", param.name));
                 if param.ty.is_none() {
                     let name = &param.name;
                     let message = format!(
@@ -643,7 +643,7 @@ impl Builder<'_> {
                     } else if !self.is_compiled(known) {
                         self.unknown_type(ty);
                     } else if let Ty::Array(_) = known {
-                        self.check_array_param(param, ty);
+                        self.check_array_param(param, ty, has_block);
                     }
                 }
             }
@@ -651,7 +651,10 @@ impl Builder<'_> {
         if let Some(ty) = &def.result {
             let known = self.cx.written(self.scope, ty);
             let is_nil = known == Ty::Nil;
-            if !is_nil && (!self.is_compiled(known) || matches!(known, Ty::Array(_))) {
+            // The code of a function with a block stands in the place of the call, so the array
+            // does not leave the function there.
+            let is_lost = matches!(known, Ty::Array(_)) && !has_block;
+            if !is_nil && (!self.is_compiled(known) || is_lost) {
                 self.unknown_type(ty);
             }
         }
@@ -703,9 +706,10 @@ impl Builder<'_> {
         }
     }
 
-    /// An array belongs to one function, so for now it can only be borrowed.
-    fn check_array_param(&mut self, param: &Param, ty: &Type) {
-        if param.borrow.is_none() {
+    /// An array belongs to one function, so for now it can only be borrowed. With a block the code
+    /// of the function stands in the place of the call, together with the array.
+    fn check_array_param(&mut self, param: &Param, ty: &Type, has_block: bool) {
+        if param.borrow.is_none() && !has_block {
             let ty_text = types::text(ty);
             let what =
                 format!("parameter of type `{ty_text}` without `borrow`, write `borrow {ty_text}`");

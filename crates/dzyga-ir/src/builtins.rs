@@ -113,6 +113,7 @@ impl Code {
         let mut code = Self {
             function: Function {
                 name: name.into(),
+                place: None,
                 class: None,
                 wraps: None,
                 file: usize::MAX,
@@ -141,6 +142,7 @@ impl Code {
                 vars: Vec::new(),
                 regions: Vec::new(),
                 blocks: Vec::new(),
+                inlined: Vec::new(),
             },
         };
         for _ in 0..params {

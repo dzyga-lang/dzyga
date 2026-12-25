@@ -1,0 +1,18 @@
+# The cost of blocks: `each` inside `each`, and a chain of methods with new arrays.
+
+def twist(items : borrow Array(Int), &block : Int -> Int) : Int
+  total = 0
+  try items.each do |item|
+    next if item % 3 == 0
+    total += try block.call(item)
+  end
+  total
+end
+
+items = (0...1000).map { |i| i * 7919 % 10007 }
+total = 0
+(1..100_000).each do |pass|
+  total += twist(items) { |item| item ^ pass }
+  total += items.select { |item| item % 5 != 0 }.map { |item| item & pass }.sum
+end
+puts total

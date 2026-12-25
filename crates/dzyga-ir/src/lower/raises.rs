@@ -571,6 +571,9 @@ impl Builder<'_> {
             if !is_block {
                 let names = self.cx.fault_names(&faults);
                 let advice = match kind {
+                    InstrKind::Gets { .. } if self.f.by_full_name => {
+                        "`try Kernel.gets` or `rescue` after it"
+                    }
                     InstrKind::Gets { .. } => "`try gets` or `rescue` after it",
                     _ => "`try` before the call or `rescue` after it",
                 };

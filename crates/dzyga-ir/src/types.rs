@@ -769,6 +769,7 @@ impl Known<'_> {
         Ok(match kind {
             InstrKind::Nil
             | InstrKind::Accept
+            | InstrKind::Inline(_)
             | InstrKind::Puts(_)
             | InstrKind::Dbg { .. }
             | InstrKind::Debugger { .. }

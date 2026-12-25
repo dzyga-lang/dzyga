@@ -241,6 +241,31 @@ impl Editor {
         code.split_once("\n```").unwrap().0.to_string()
     }
 
+    /// The new text of the document. `None` if the server changes nothing.
+    fn formatted(&mut self, path: &Path) -> Option<String> {
+        let document = object([("uri", uri(path).into())]);
+        let options = object([("tabSize", 2.into()), ("insertSpaces", true.into())]);
+        let params = object([("textDocument", document), ("options", options)]);
+        let answer = self.request("textDocument/formatting", params);
+        let Json::List(edits) = answer.get("result") else {
+            panic!("{answer}");
+        };
+        let [edit] = &edits[..] else {
+            assert!(edits.is_empty(), "{answer}");
+            return None;
+        };
+        // One edit for the whole text.
+        let text = &self.texts[&uri(path)];
+        let last = text.rsplit('\n').next().unwrap();
+        let place = |line: usize, character: usize| {
+            object([("line", line.into()), ("character", character.into())])
+        };
+        let (range, line) = (edit.get("range"), text.matches('\n').count());
+        assert_eq!(*range.get("start"), place(0, 0));
+        assert_eq!(*range.get("end"), place(line, last.encode_utf16().count()));
+        edit.get("newText").text().map(String::from)
+    }
+
     fn finish(mut self) -> Option<i32> {
         drop(self.server.0.stdin.take());
         self.server.0.wait().unwrap().code()
@@ -277,6 +302,8 @@ fn start_and_end() {
     let abilities = answer.get("result").get("capabilities");
     assert_eq!(*abilities.get("definitionProvider"), Json::Bool(true));
     assert_eq!(*abilities.get("hoverProvider"), Json::Bool(true));
+    let formatting = abilities.get("documentFormattingProvider");
+    assert_eq!(*formatting, Json::Bool(true));
     let sync = abilities.get("textDocumentSync");
     assert_eq!(sync.get("change").index(), Some(1));
     editor.notify("initialized", object([]));
@@ -404,6 +431,19 @@ fn a_warning() {
         problems[0].starts_with("warning 1:0-13 `n` already exists"),
         "{problems:?}"
     );
+}
+
+#[test]
+fn full_name_of_a_builtin_function() {
+    let (mut editor, path) = one("lsp_kernel", "x = Kernel.dbg(5)\nputs x\n");
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(editor.code(&path, "§x ="), "x : Int");
+    let text = "Kernel.put \"a\"\n";
+    let (mut editor, path) = one("lsp_kernel_typo", text);
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let advice = "maybe you meant `Kernel.puts`";
+    assert!(problems[0].contains(advice), "{problems:?}");
 }
 
 /// The first line of each error and warning of `dzyga check`.
@@ -1431,6 +1471,63 @@ end
         ("puts Http.§get", "8:8-11"),
     ];
     check_places("lsp_top", text, &pairs);
+}
+
+// Formatting
+
+#[test]
+fn formats_an_unsaved_file() {
+    let root = project("lsp_format", &[("a.dzg", "y = 2\n")]);
+    let path = root.join("a.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, "x=1\nputs \"γ\"+x.to_s  # γ");
+    let expected = "x = 1\nputs \"γ\" + x.to_s  # γ\n";
+    assert_eq!(editor.formatted(&path).as_deref(), Some(expected));
+    assert_eq!(read(&path), "y = 2\n");
+}
+
+#[test]
+fn formats_in_the_style_of_the_project() {
+    let root = project(
+        "lsp_format_style",
+        &[
+            ("a.dzg", ""),
+            ("m.dzg", "macro twice(x)\n  quote\n    1\n  end\nend\n"),
+        ],
+    );
+    let path = root.join("a.dzg");
+    fs::write(root.join("Spinfile"), "format do\n  indent 4\nend\n").unwrap();
+    let mut editor = Editor::new();
+    editor.open(&path, "def f\n  twice  :a\nend\n");
+    let new = editor.formatted(&path);
+    assert_eq!(new.as_deref(), Some("def f\n    twice :a\nend\n"));
+    // The style can be in the editor too.
+    let spinfile = root.join("Spinfile");
+    editor.open(&spinfile, "format do\nindent   3\nend\n");
+    let new = editor.formatted(&path);
+    assert_eq!(new.as_deref(), Some("def f\n   twice :a\nend\n"));
+    let new = editor.formatted(&spinfile);
+    assert_eq!(new.as_deref(), Some("format do\n   indent 3\nend\n"));
+}
+
+#[test]
+fn nothing_to_format() {
+    let root = project("lsp_format_nothing", &[]);
+    let path = root.join("a.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, "x = 1\n");
+    assert_eq!(editor.formatted(&path), None);
+    editor.open(&path, "x=1\ndef f\n");
+    assert_eq!(editor.formatted(&path), None);
+    editor.open(&path, "x=1\n");
+    assert!(editor.formatted(&path).is_some());
+    editor.open(&root.join("Spinfile"), "format do\nindent 100\nend\n");
+    assert_eq!(editor.formatted(&path), None);
+    // The server has never heard of this one.
+    let document = object([("uri", uri(&root.join("b.dzg")).into())]);
+    let params = object([("textDocument", document)]);
+    let answer = editor.request("textDocument/formatting", params);
+    assert_eq!(*answer.get("result"), Json::List(Vec::new()));
 }
 
 // Spins

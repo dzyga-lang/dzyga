@@ -150,6 +150,16 @@ fn has_invariants(program: &Program, object: &Object) -> bool {
     !program.classes[object.class].invariants.is_empty()
 }
 
+/// Whether the method itself is to blame for this broken contract, and not the one who called it.
+pub fn is_of_method(frames: &[Frame], kind: ContractKind) -> bool {
+    let guard = || frames.iter().rev().nth(1).and_then(Frame::guard);
+    match kind {
+        ContractKind::Requires => false,
+        ContractKind::Ensures => true,
+        ContractKind::Invariant => guard().is_some_and(|guard| guard.method.is_some()),
+    }
+}
+
 /// The contract at `span` is broken, its function is on the top. The place is the one who is to
 /// blame.
 #[cold]

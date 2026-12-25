@@ -10,6 +10,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Extend, TypeParam};
 
 use super::classes::{BUILTIN_TYPES, ClassInfo, is_operator};
+use super::kernel::KERNEL;
 use super::library::{self, is_library};
 use super::scopes::{Named, Scope, ScopeId};
 use super::{Builder, Context, FuncId, Infer, Item, Signature, split_bang, told};
@@ -250,6 +251,11 @@ impl Context {
                 if BUILTIN_TYPES.contains(&names[0]) {
                     return Err(format!("`{path}` cannot be extended: {only}"));
                 }
+                if names[0] == KERNEL {
+                    let message = "`Kernel` cannot be extended: its functions are built into the \
+                                   language";
+                    return Err(message.into());
+                }
                 let top = self.top_at(class.name_span);
                 if let Some(message) = self.closed_in_path(top, &names) {
                     return Err(message);
@@ -299,7 +305,8 @@ impl Context {
             self.error(*span, message);
             return;
         }
-        if BUILTIN_TYPES.contains(&name.as_str()) || name == super::ARGS {
+        if BUILTIN_TYPES.contains(&name.as_str()) || [super::ARGS, KERNEL].contains(&name.as_str())
+        {
             let message = format!("`{name}` is a built-in name, choose another one");
             self.error(*span, message);
             return;

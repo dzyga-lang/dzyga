@@ -9,16 +9,15 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_ir::borrow::passed;
+use dzyga_ir::changes::{Place, ended_walks};
 use dzyga_ir::{
-    BinaryOp, BlockId, End, FuncId, Function, Instr, InstrKind, Program, Ty, Use, VarId, type_name,
+    BinaryOp, BlockId, End, FuncId, Function, Inline, Instr, InstrKind, Program, Ty, Use, VarId,
+    type_name,
 };
 use dzyga_syntax::{Error, Span};
 
 use crate::check::{is_item, unsupported};
 use crate::structs;
-
-/// A block and an instruction in it.
-type Place = (BlockId, usize);
 
 /// Where the arrays that can lie in a value come from.
 #[derive(Clone, Default)]
@@ -160,7 +159,7 @@ impl<'a> Arrays<'a> {
         roots.unknown = makers.peek().is_none();
         for instr in makers {
             let from = match structs::inner(&instr.kind) {
-                InstrKind::Array(_) => {
+                InstrKind::Array(_) | InstrKind::Inline(Inline::Take(_)) => {
                     roots.owners.insert(id);
                     continue;
                 }
@@ -336,6 +335,9 @@ impl<'a> Arrays<'a> {
             InstrKind::Copy(_)
             | InstrKind::Move(_)
             | InstrKind::Text(_)
+            | InstrKind::Inline(_)
+            // `items.find! { ... }`: only the error of a wrong call needs the array itself.
+            | InstrKind::NotNil { .. }
             | InstrKind::Walk { .. }
             | InstrKind::Item { .. } => used.len(),
             InstrKind::Binary {
@@ -401,6 +403,7 @@ impl<'a> Arrays<'a> {
                 see((id, block.instrs.len()), value);
             }
         }
+        let ended = ended_walks(self.function);
         for (place, instr) in instrs(self.function) {
             if let InstrKind::Walk { items, .. } = &instr.kind
                 && self.is_array(*items)
@@ -408,7 +411,7 @@ impl<'a> Arrays<'a> {
                 let mut owners = self.roots(*items).owners;
                 owners.retain(|owner| assigned.contains(owner));
                 if !owners.is_empty() {
-                    self.look_in_loop(place, &owners, &mut wrong);
+                    self.look_in_loop(place, &ended, &owners, &mut wrong);
                 }
             }
         }
@@ -507,19 +510,18 @@ impl<'a> Arrays<'a> {
     /// The same for the whole loop that starts at this `Walk`.
     fn look_in_loop(
         &self,
-        (block, start): Place,
+        walk: Place,
+        ends: &HashMap<Place, Place>,
         owners: &BTreeSet<VarId>,
         wrong: &mut BTreeSet<Place>,
     ) {
-        // `Walk` and `EndWalk` of one loop have the same place in the code.
-        let span = self.function.blocks[block].instrs[start].span;
         let mut seen = HashSet::new();
-        let mut queue = vec![(block, start + 1)];
+        let mut queue = vec![(walk.0, walk.1 + 1)];
         while let Some((block, start)) = queue.pop() {
             let mut ended = false;
             let instrs = self.function.blocks[block].instrs.iter().enumerate();
             for (i, instr) in instrs.skip(start) {
-                if matches!(instr.kind, InstrKind::EndWalk) && instr.span == span {
+                if ends.get(&(block, i)) == Some(&walk) {
                     ended = true;
                     break;
                 }

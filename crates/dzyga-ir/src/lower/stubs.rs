@@ -6,6 +6,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Def, GroupItemKind, Hook, Param, Stub, StubTypes};
 
 use super::classes::BUILTIN_TYPES;
+use super::kernel::KERNEL;
 use super::raises::Fault;
 use super::scopes::{Missing, Named, Scope};
 use super::{Builder, Context, Item, Local, LocalKind, Signature, borrows};
@@ -15,7 +16,7 @@ use crate::{Borrow, End, FuncId, InstrKind, Kept, Ty, VarId};
 use std::rc::Rc;
 
 /// They look like modules, but their functions are built into the language.
-const BUILTIN_MODULES: &[&str] = &["Log", "Events", "JSON", "File"];
+const BUILTIN_MODULES: &[&str] = &["Log", "Events", "JSON", "File", KERNEL];
 
 impl Context {
     pub fn collect_stubs<'a>(

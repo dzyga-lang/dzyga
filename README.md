@@ -281,9 +281,11 @@ cargo run -- build examples/numbers.dzg
 ./numbers
 ```
 
-`dzyga build [-o PATH] FILE.dzg` makes an executable file, by default in the current folder. It does not need `dzyga` or the source to run. The build itself needs `clang` 15 or newer: `xcode-select --install` on macOS, the package `clang` on Linux. To use another one, write its path in `DZYGA_CLANG`. The tests of this repository need it too.
+`dzyga build [--only-requires] [-o PATH] FILE.dzg` makes an executable file, by default in the current folder. It does not need `dzyga` or the source to run. The build itself needs `clang` 15 or newer: `xcode-select --install` on macOS, the package `clang` on Linux. To use another one, write its path in `DZYGA_CLANG`. The tests of this repository need it too.
 
 The compiled program works the same as in `dzyga run`: the same output, the same `panic`, the same limit of recursion. Speed next to Rust is in [bench](bench/README.md).
+
+With `--only-requires` the program checks `requires`, but not `ensures` and `invariant`: this is for code where these checks cost too much. A mistake in a condition is still an error of the build.
 
 For now it compiles:
 
@@ -295,6 +297,10 @@ For now it compiles:
 - `struct` with fields of these types and of other such structs: `new`, default values, methods, `def self.`, `with`, operators, `==` and printing. It has no own `to_s`, `hash` or setters yet
 - constants with these values, only in the file you run
 - arrays of these values: `[1, 2]`, `[]`, reading and writing by index, `<<`, `size`, `empty?`, `for` and printing. Parameters with an array need `borrow` or `borrow mut`
+- blocks: own functions and methods of a `struct` with `&block`, `loop`, `break`, `next` and `return` from a block
+- methods of arrays and ranges: `each`, `map`, `select`, `reject`, `find`, `any?`, `all?`, `none?`, `count`, `include?`, `first`, `to_a`, `flat_map`, `reduce`, `sum`, `each_with_index`, `each_slice`, `sort`, `sort_by`, `max`, `min`, `max_by`, `min_by`
+
+`dzyga build` puts the code of a block in the place of the call, so `each` is as fast as `for`. A function that calls itself with a block has no end this way, and for now it is not supported.
 
 `borrow Array(Int)` lets a function read an array of the caller, `borrow mut Array(Int)` lets it change the array too:
 
@@ -324,7 +330,7 @@ In `run` one array can have two names, and `b = a`, then `copy(a, b)` is not an 
 
 A `struct`, a `Hash` and a `Set` can be borrowed too, by the same rules. A borrowed struct is not a copy: `borrow mut Point` changes the struct in the variable, the field or the array of the caller. It must be a place that can change, so the result of a function or a constant cannot be passed there. See [examples/borrow.dzg](examples/borrow.dzg). For now `dzyga build` compiles `borrow` only with an array, for other types it answers `not supported yet`.
 
-An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. So a second name (`b = a`), an array as a result of a function, in a field, in a constant or in another array is not supported yet. Neither are the other methods (`map`, `sum`, `first`), `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
+An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. A new array from `map` or `select` belongs to the variable that got it or to the next call in a chain. So a second name (`b = a`), an array as a result of a function without a block, in a field, in a constant or in another array is not supported yet. Neither are `partition`, `group_by`, `parallel_map`, `last`, `join`, `sort_in_place`, `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
 
 Structs lie on the stack. A function that calls itself can have 48 KB of variables, all the others 16 MB together, for more there is an error before the build.
 
@@ -336,7 +342,7 @@ The rest gives the error `not supported yet`, and so does code from a dynamic fi
 cargo run -- run examples/project/main.dzg
 ```
 
-The project root is the directory with a `Spinfile`, with the language version, `dzyga "0.1"`, the list of `environments` and the spins the project needs. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
+The project root is the directory with a `Spinfile`, with the language version, `dzyga "0.1"`, the list of `environments`, the spins the project needs and the style of the code, `format`. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
 
 Commands are executed only from the file you run, the others can contain declarations, constants and tests. Without a `Spinfile` a file works on its own.
 
@@ -373,6 +379,8 @@ cargo run -- test examples/tests.dzg
 
 `dzyga test file.dzg` runs the tests from the file and prints a report. `dzyga test` without a file runs the tests of the whole project and can be started from any of its directories. The exit code is 0 if all tests passed, 1 if at least one failed or the program has an error.
 
+It also calls functions with `ensures` and methods of classes with `invariant` with random arguments and shows the simplest ones that break a contract: `broken by: cut(42)`. The arguments are the same every time, `dzyga test --seed 7` takes others.
+
 ## Console
 
 ```bash
@@ -407,9 +415,25 @@ In a simple terminal (`TERM=dumb`) and with input from a file the console works 
 
 A function, class or constant can be declared again, the new declaration works for the following inputs. In a project directory all project names are visible, and the commands in its files are not executed.
 
+## Formatting
+
+`dzyga fmt` writes all files of the project again in one style and names the ones that changed, `dzyga fmt file.dzg lib` only these files and folders. `dzyga fmt --check` changes nothing and exits with code 1 if something would change. Line breaks and comments stay where they are, and the code means the same: if it could change, the file is left as it was. The style is in `Spinfile`:
+
+```ruby
+format do
+  indent 2              # from 1 to 8
+  indent_branches true  # `in` is deeper than `case`
+  max_blank_lines 1     # from 1 to 8
+  hash_spaces false     # `{"a" => 1}`, with `true` it is `{ "a" => 1 }`
+  align_columns true    # columns that you aligned with spaces stay aligned
+end
+```
+
+These are the usual values, write only what differs.
+
 ## Editors
 
-`dzyga lsp` is a language server: an editor starts it and talks to it through stdin and stdout. It shows errors and warnings of `dzyga check` for the text in the editor, also before it is saved, goes to the definition by types, and shows types and comments on hover. In a project all its files are checked. The program does not run, except its macros, and a macro that works for more than 5 seconds is stopped.
+`dzyga lsp` is a language server: an editor starts it and talks to it through stdin and stdout. It shows errors and warnings of `dzyga check` for the text in the editor, also before it is saved, goes to the definition by types, shows types and comments on hover, and formats files. In a project all its files are checked. The program does not run, except its macros, and a macro that works for more than 5 seconds is stopped.
 
 [dzyga-vscode](https://github.com/dzyga-lang/dzyga-vscode) starts it by itself. In another editor set the command `dzyga lsp` for `.dzg` files and `Spinfile`.
 
@@ -418,6 +442,7 @@ A function, class or constant can be declared again, the new declaration works f
 - `crates/dzyga`: the `dzyga` command
 - `crates/dzyga-syntax`: parsing of program text: the lexer and parser of stage 1a
 - `crates/dzyga-ir`: intermediate code (IR), checks of names and arguments
+- `crates/dzyga-fmt`: the formatter
 - `crates/dzyga-macro`: runs macros and puts the code they give into the program
 - `crates/dzyga-interp`: the interpreter, runs the IR
 - `crates/dzyga-native`: compiles IR through LLVM and `clang`

@@ -1,0 +1,26 @@
+# The same as blocks.dzg, with `for` in the place of blocks.
+
+items = (0...1000).map { |i| i * 7919 % 10007 }
+total = 0
+for pass in 1..100_000
+  twisted = 0
+  for item in items
+    next if item % 3 == 0
+    twisted += item ^ pass
+  end
+  total += twisted
+  left : Array(Int) = []
+  for item in items
+    left << item if item % 5 != 0
+  end
+  changed : Array(Int) = []
+  for item in left
+    changed << (item & pass)
+  end
+  sum = 0
+  for item in changed
+    sum += item
+  end
+  total += sum
+end
+puts total

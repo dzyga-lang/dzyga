@@ -170,6 +170,34 @@ def maybe(b : Bool, x : T) : T? forall T
   b ? x : nil
 end";
 
+/// Functions and a method with blocks. They print nothing by themselves.
+const BLOCKS: &str = "\
+def run(n : Int, &block : Int -> T) : T forall T
+  try block.call(n)
+end
+def twice(n : Int, &block : Int -> nil) : nil
+  try block.call(n)
+  try block.call(n +% 1)
+end
+def over(items : borrow Array(Int), &block : Int -> nil) : nil
+  try items.each(&block)
+  nil
+end
+def pick_first(items : borrow Array(Int), &block : Int -> Bool) : Int
+  try items.each { |item| return item if try block.call(item) }
+  -7
+end
+struct Step
+  at : Int = 0
+
+  def go(&block : (Int, Float) -> Int) : Int
+    at = at +% 1
+    found = try block.call(at, 0.5)
+    at = found % 100
+    at
+  end
+end";
+
 #[derive(Clone)]
 struct Var {
     name: String,
@@ -209,6 +237,12 @@ struct Gen {
     boxes: Vec<(String, Ty)>,
     /// Whether the program has `GENERICS`.
     generics: bool,
+    /// Variables with `Array(Int)`.
+    arrays: Vec<String>,
+    /// Arrays that `over` reads now: its block cannot change them.
+    read: Vec<String>,
+    /// Whether the program has `BLOCKS`.
+    blocks: bool,
     funcs: Vec<Func>,
     names: usize,
     /// Any numbers at all: such a program soon ends with a `panic`.
@@ -235,6 +269,9 @@ pub fn generate(rng: Rng) -> String {
         branches: false,
         boxes: Vec::new(),
         generics: false,
+        arrays: Vec::new(),
+        read: Vec::new(),
+        blocks: false,
         funcs: Vec::new(),
         names: 0,
         wild: false,
@@ -271,6 +308,10 @@ impl Gen {
         if self.generics {
             self.line(GENERICS);
         }
+        self.blocks = self.rng.percent(60);
+        if self.blocks {
+            self.line(BLOCKS);
+        }
         for _ in 0..self.rng.below(6) {
             self.function();
         }
@@ -306,6 +347,26 @@ impl Gen {
         }
         for (name, _) in self.boxes.clone() {
             self.line(&format!("puts {name}, {name}.get"));
+        }
+        for array in self.arrays.clone() {
+            self.line(&format!("puts {array}, {array}.sort.first(3)"));
+        }
+        if self.blocks && self.rng.percent(10) {
+            let deep = *self
+                .rng
+                .pick(&["1999", "2499", "2500", "3332", "3333", "3334"]);
+            let call = *self.rng.pick(&[
+                "[n - 1].map { |x| 1 + sink(x) }.first ?? 0",
+                "run(n - 1) { |x| 1 + sink(x) }",
+                "[n - 1].reduce(1) { |sum, x| sum + sink(x) }",
+                "[n - 1].count { |x| sink(x) >= 0 }",
+                "[n - 1].sort_by { |x| sink(x) }.size",
+            ]);
+            self.line("def sink(n : Int) : Int");
+            self.line("  return 0 if n <= 0");
+            self.line(&format!("  {call}"));
+            self.line("end");
+            self.line(&format!("puts sink({deep})"));
         }
         if self.rng.percent(10) {
             let deep = *self
@@ -360,6 +421,7 @@ impl Gen {
         let pairs = std::mem::take(&mut self.pairs);
         let shapes = std::mem::take(&mut self.shapes);
         let boxes = std::mem::take(&mut self.boxes);
+        let arrays = std::mem::take(&mut self.arrays);
         let mut optional = false;
         if recursive {
             texts.push(format!("{} : Int", params[0].0));
@@ -446,6 +508,7 @@ impl Gen {
         self.pairs = pairs;
         self.shapes = shapes;
         self.boxes = boxes;
+        self.arrays = arrays;
         (self.cost, self.times, self.budget) = (0, 1, MAIN_BUDGET);
     }
 
@@ -491,6 +554,7 @@ impl Gen {
         let (visible, pairs) = (self.vars.len(), self.pairs.len());
         let shapes = self.shapes.len();
         let boxes = self.boxes.len();
+        let arrays = self.arrays.len();
         self.indent += 1;
         self.block(count);
         self.indent -= 1;
@@ -498,6 +562,7 @@ impl Gen {
         self.pairs.truncate(pairs);
         self.shapes.truncate(shapes);
         self.boxes.truncate(boxes);
+        self.arrays.truncate(arrays);
     }
 
     fn statement(&mut self) {
@@ -511,6 +576,9 @@ impl Gen {
         }
         if self.generics && self.rng.percent(15) {
             return self.with_box();
+        }
+        if self.blocks && self.rng.percent(20) {
+            return self.with_block(nested);
         }
         match self.rng.below(if nested { 9 } else { 16 }) {
             0..=2 => self.new_variable(),
@@ -899,6 +967,237 @@ impl Gen {
         }
     }
 
+    /// A new array of `Int`, or something to call a method on.
+    fn items(&mut self, depth: usize) -> String {
+        if !self.arrays.is_empty() && self.rng.percent(50) {
+            return self.rng.pick(&self.arrays).clone();
+        }
+        match self.rng.below(4) {
+            0 => {
+                let start = self.rng.below(9) as i64 - 4;
+                let end = start + self.rng.below(5) as i64 - 1;
+                format!("({start}..{end})")
+            }
+            _ => {
+                let count = 1 + self.rng.below(4);
+                let items: Vec<String> = (0..count).map(|_| self.small(Ty::Int, depth)).collect();
+                format!("[{}]", items.join(", "))
+            }
+        }
+    }
+
+    /// `{ |x| value }` where the value of this type is computed at most `times` times.
+    fn block_of(&mut self, params: &[(&str, Ty)], times: usize, ty: Ty, depth: usize) -> String {
+        let visible = self.vars.len();
+        let mut names = Vec::new();
+        for (start, ty) in params {
+            let name = self.name(start);
+            names.push(name.clone());
+            self.vars.push(Var {
+                name,
+                ty: *ty,
+                fixed: false,
+            });
+        }
+        self.times *= times;
+        let value = self.small(ty, depth);
+        let value = match self.rng.below(12) {
+            0 => {
+                let (condition, other) = (self.expr(Ty::Bool, 1), self.small(ty, 1));
+                format!("(if {condition} then next {other} else {value} end)")
+            }
+            _ => value,
+        };
+        self.times /= times;
+        self.vars.truncate(visible);
+        format!("{{ |{}| {value} }}", names.join(", "))
+    }
+
+    /// An array of `Int` that nobody has yet.
+    fn new_array(&mut self, depth: usize) -> String {
+        let items = self.items(depth);
+        let one = [("x", Ty::Int)];
+        match self.rng.below(9) {
+            0 | 1 => format!("{items}.map {}", self.block_of(&one, 20, Ty::Int, depth)),
+            2 => format!(
+                "{items}.select {}",
+                self.block_of(&one, 20, Ty::Bool, depth)
+            ),
+            3 => format!(
+                "{items}.reject {}",
+                self.block_of(&one, 20, Ty::Bool, depth)
+            ),
+            4 => {
+                let ty = *self.rng.pick(&[Ty::Int, Ty::Float]);
+                format!("{items}.sort_by {}", self.block_of(&one, 20, ty, depth))
+            }
+            5 => format!("{items}.sort"),
+            6 => format!("{items}.first({})", self.rng.below(5)),
+            7 => format!("{items}.flat_map {{ |z| [z, z % 3] }}.first(6)"),
+            _ => format!("{items}.to_a"),
+        }
+    }
+
+    /// A value of this type from a method with a block.
+    fn with_method(&mut self, ty: Ty, depth: usize) -> String {
+        let one = [("x", Ty::Int)];
+        if self.rng.percent(20) {
+            let n = self.expr(Ty::Int, depth);
+            return format!("run({n}) {}", self.block_of(&one, 1, ty, depth));
+        }
+        let items = if self.rng.percent(30) {
+            self.new_array(depth)
+        } else {
+            self.items(depth)
+        };
+        match (ty, self.rng.below(5)) {
+            (Ty::Int, 0) => {
+                let block = self.block_of(&one, 20, Ty::Bool, depth);
+                format!("{items}.count {block}")
+            }
+            (Ty::Int, 1) => {
+                let block = self.block_of(&one, 20, Ty::Bool, depth);
+                format!("({items}.find {block} ?? -5)")
+            }
+            (Ty::Int, 2) => {
+                let way = *self.rng.pick(&["max_by", "min_by"]);
+                let block = self.block_of(&one, 20, Ty::Float, depth);
+                format!("({items}.{way} {block} ?? -6)")
+            }
+            (Ty::Int, 3) => {
+                let way = *self.rng.pick(&["max", "min", "first"]);
+                format!("({items}.{way} ?? -8)")
+            }
+            (Ty::Int, _) if self.rng.percent(50) => {
+                let block = self.block_of(&one, 20, Ty::Bool, depth);
+                format!("pick_first({items}.to_a) {block}")
+            }
+            (Ty::Int, _) => format!("{items}.sum"),
+            (Ty::Float, 0 | 1) => {
+                let block = self.block_of(&one, 20, Ty::Float, depth);
+                format!("{items}.map {block}.sum")
+            }
+            (Ty::Float, _) => {
+                let params = [("sum", Ty::Float), ("x", Ty::Int)];
+                let start = self.expr(Ty::Float, 0);
+                let block = self.block_of(&params, 20, Ty::Float, depth);
+                format!("{items}.reduce({start}) {block}")
+            }
+            (Ty::Bool, 0) => {
+                let n = self.expr(Ty::Int, depth);
+                format!("{items}.include?({n})")
+            }
+            (Ty::Bool, way) => {
+                let way = ["any?", "all?", "none?", "any?"][way - 1];
+                let block = self.block_of(&one, 20, Ty::Bool, depth);
+                format!("{items}.{way} {block}")
+            }
+        }
+    }
+
+    /// Statements with arrays and blocks of several lines.
+    fn with_block(&mut self, nested: bool) {
+        match self.rng.below(if nested { 4 } else { 9 }) {
+            0 | 1 => {
+                let (name, value) = (self.name("a"), self.new_array(1));
+                self.line(&format!("{name} = {value}"));
+                self.arrays.push(name);
+            }
+            2 => {
+                let arrays = self.arrays.iter();
+                let free = arrays.filter(|name| !self.read.contains(name));
+                let free: Vec<String> = free.cloned().collect();
+                if free.is_empty() {
+                    return self.puts();
+                }
+                let name = self.rng.pick(&free).clone();
+                let value = self.small(Ty::Int, 1);
+                self.line(&format!("{name} << {value} if {name}.size < 20"));
+            }
+            3 => {
+                let ty = self.ty();
+                let value = self.with_method(ty, 1);
+                self.line(&format!("puts({value})"));
+            }
+            4 => {
+                let name = self.name("w");
+                self.line(&format!("{name} = 0"));
+                self.vars.push(Var {
+                    name: name.clone(),
+                    ty: Ty::Int,
+                    fixed: true,
+                });
+                self.line("loop do");
+                let times = self.rng.below(5);
+                let first = format!(
+                    "{name} += 1\n{}break if {name} > {times}",
+                    "  ".repeat(self.indent + 1)
+                );
+                self.body(times + 1, None, Some(first));
+            }
+            5 => {
+                let (step, a, b) = (self.name("t"), self.name("x"), self.name("y"));
+                let start = self.small(Ty::Int, 1);
+                self.line(&format!("{step} = Step.new(at: {start})"));
+                self.line(&format!("{step}.go do |{a}, {b}|"));
+                self.vars.push(Var {
+                    name: b,
+                    ty: Ty::Float,
+                    fixed: false,
+                });
+                let var = Var {
+                    name: a.clone(),
+                    ty: Ty::Int,
+                    fixed: false,
+                };
+                // There `next` would need a value.
+                let loops = std::mem::take(&mut self.loops);
+                let visible = self.vars.len();
+                self.vars.push(var);
+                self.inside(2);
+                self.vars.truncate(visible - 1);
+                self.loops = loops;
+                self.line(&format!("  {a}"));
+                self.line("end");
+                self.line(&format!("puts {step}"));
+            }
+            way => {
+                let items = self.items(1);
+                let x = self.name("x");
+                let (head, times) = match way {
+                    6 => (format!("{items}.each do |{x}|"), 20),
+                    7 => {
+                        let n = self.small(Ty::Int, 1);
+                        (format!("twice({n}) do |{x}|"), 2)
+                    }
+                    _ if items.starts_with('(') => (format!("{items}.each do |{x}|"), 6),
+                    _ => (format!("over({items}) do |{x}|"), 20),
+                };
+                self.line(&head);
+                let read = self.read.len();
+                if head.starts_with("over") {
+                    self.read.push(items);
+                }
+                let var = Var {
+                    name: x,
+                    ty: Ty::Int,
+                    fixed: false,
+                };
+                let visible = self.vars.len();
+                self.vars.push(var);
+                self.times *= times;
+                self.loops += 1;
+                self.inside(3);
+                self.loops -= 1;
+                self.times /= times;
+                self.vars.truncate(visible);
+                self.read.truncate(read);
+                self.line("  nil");
+                self.line("end");
+            }
+        }
+    }
+
     fn new_variable(&mut self) {
         let (name, ty) = (self.name("v"), self.ty());
         let value = self.small(ty, 3);
@@ -926,8 +1225,10 @@ impl Gen {
                 self.line("else");
             }
             self.inside(2);
-            // If both branches leave, code below does not run, and `T` is not known there.
-            let value = if self.rng.percent(20) && !(self.generics && exits) {
+            // If both branches leave, code below does not run, and types are not known there.
+            let value = if self.rng.percent(20)
+                && !((self.nils || self.generics || self.blocks) && exits)
+            {
                 exits = true;
                 self.exit()
             } else {
@@ -1268,6 +1569,9 @@ impl Gen {
         }
         if self.generics && self.rng.percent(12) {
             return self.generic(ty, deeper);
+        }
+        if self.blocks && !self.in_contract && self.rng.percent(12) {
+            return self.with_method(ty, deeper);
         }
         // What works for every type.
         match self.rng.below(20) {

@@ -911,6 +911,8 @@ pub struct MethodParam {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
+    /// Where the name after `def` is. Only a function with a `def` has it.
+    pub place: Option<Span>,
     /// The class in whose text this code is written.
     pub class: Option<ClassId>,
     /// Set for a decorator: the class of its method. The code of the decorator is outside it.
@@ -969,6 +971,93 @@ pub struct Function {
     pub regions: Vec<Region>,
     /// Execution starts from the first block.
     pub blocks: Vec<Block>,
+    /// Only for `dzyga build`: where the code of each block is from, if calls with blocks have been
+    /// replaced with the code of what they call. Otherwise it is empty.
+    pub inlined: Vec<Inlined>,
+}
+
+impl Function {
+    /// The class whose `private` names the code sees when it asks for `name` of the class `id`. With
+    /// code of other functions inside there is no such class, but types have checked it already.
+    pub fn sees(&self, classes: &Classes, id: ClassId, name: &str) -> Option<ClassId> {
+        if self.inlined.is_empty() {
+            return self.class;
+        }
+        let class = &classes[id];
+        let field = class.field(name).map(|field| class.fields[field].owner);
+        let setter = format!("{name}=");
+        let method = class.method(name).or_else(|| class.method(&setter));
+        method.map(|method| method.owner).or(field).or(self.class)
+    }
+}
+
+/// Where the code of a block is from, see `Function::inlined`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inlined {
+    /// How many calls `dzyga run` would make to get here from the function itself.
+    pub depth: usize,
+    /// The function with this code.
+    pub func: FuncId,
+    /// The call that a broken `requires` blames. `None` if the function itself was really called.
+    pub blames: Option<Span>,
+    /// The call in the text of the function itself that led here.
+    pub start: Option<Span>,
+    /// The method of the library that is named in an error here: `` `sum`: ... ``.
+    pub method: Option<&'static str>,
+}
+
+impl Function {
+    /// Code without branches that gives the value of the last instruction. The first `params` of
+    /// `vars` are its parameters.
+    pub fn straight(name: &str, params: usize, vars: Vec<Var>, instrs: Vec<Instr>) -> Self {
+        let last = instrs.last().expect("there is something to do").target;
+        Self {
+            name: name.into(),
+            place: None,
+            class: None,
+            wraps: None,
+            file: 0,
+            package: Package::default(),
+            cells: 0,
+            params,
+            is_default: false,
+            refuses: false,
+            passes: Misses::default(),
+            wanted_params: Vec::new(),
+            borrows: Vec::new(),
+            kept: Kept::Always,
+            block_params: None,
+            block: None,
+            rest: None,
+            lambda: None,
+            is_dynamic: false,
+            raises: Vec::new(),
+            leaves: Vec::new(),
+            forall: Rc::default(),
+            given: Vec::new(),
+            made: Vec::new(),
+            outer: None,
+            result: vars[last].ty,
+            vars,
+            regions: Vec::new(),
+            blocks: vec![Block {
+                region: None,
+                instrs,
+                end: End::Return(last),
+            }],
+            inlined: Vec::new(),
+        }
+    }
+
+    pub fn instrs(&self) -> impl Iterator<Item = &Instr> {
+        self.blocks.iter().flat_map(|block| &block.instrs)
+    }
+
+    /// Whether it checks an `ensures`. Then it stands around the method.
+    pub fn has_ensures(&self) -> bool {
+        let is_ensures = |instr: &Instr| instr.kind == InstrKind::Broken(ContractKind::Ensures);
+        self.refuses && self.instrs().any(is_ensures)
+    }
 }
 
 /// What stands for the parameters of types in the code that is running, or what a call gives to the
@@ -2019,6 +2108,8 @@ pub enum InstrKind {
     Broken(ContractKind),
     /// All `requires` are fine, the method starts now.
     Accept,
+    /// Only for `dzyga build`: what is left of a call after its code has been put in its place.
+    Inline(Inline),
     /// The value for `old(...)`. It is a `panic` if the method can change it.
     Old(VarId),
     /// `quote` in a macro: the values of `$` in the quote that starts at this place.
@@ -2101,6 +2192,36 @@ pub enum InstrKind {
         written: Written,
         block: Option<BlockSource>,
     },
+}
+
+/// See `InstrKind::Inline`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Inline {
+    /// The code of a call starts: it needs room for one more call, and its own depth counts it
+    /// already.
+    Enter,
+    /// Takes the array out of a variable that is not needed any more.
+    Take(VarId),
+    /// Checks the collection and the number that a method of the library got before it starts.
+    Check {
+        name: Rc<str>,
+        items: VarId,
+        count: Option<VarId>,
+    },
+    /// Sorts numbers in an array right where they lie.
+    Sort(VarId),
+    /// The last number of a range that is not empty and has an end.
+    Last(VarId),
+}
+
+impl Inline {
+    fn uses(&self) -> Vec<VarId> {
+        match self {
+            Self::Enter => Vec::new(),
+            Self::Take(value) | Self::Sort(value) | Self::Last(value) => vec![*value],
+            Self::Check { items, count, .. } => std::iter::once(*items).chain(*count).collect(),
+        }
+    }
 }
 
 /// `sum: 100` in a call of `Log`.
@@ -2206,6 +2327,7 @@ impl InstrKind {
             | Self::Accept
             | Self::Environment
             | Self::Gets { .. } => Vec::new(),
+            Self::Inline(inline) => inline.uses(),
             Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],
             Self::Build { seed, values, .. } => {
@@ -2357,6 +2479,223 @@ impl InstrKind {
                 };
                 let args = object.into_iter().chain(spread.args.iter().copied());
                 args.chain(block(&spread.block)).collect()
+            }
+        }
+    }
+
+    /// Goes over the same variables as `uses` and can put others in their places. It does not look
+    /// inside `Outer` and `SetOuter`: their variables belong to another function.
+    pub(crate) fn each_var(&mut self, see: &mut dyn FnMut(&mut VarId)) {
+        let block = |block: &mut Option<BlockSource>, see: &mut dyn FnMut(&mut VarId)| {
+            if let Some(BlockSource::Value { value, .. }) = block {
+                see(value);
+            }
+        };
+        match self {
+            Self::Nil
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::Float(_)
+            | Self::Symbol(_)
+            | Self::Str(_)
+            | Self::Outer(_)
+            | Self::Const(_)
+            | Self::EndWalk
+            | Self::New(_)
+            | Self::Single(_)
+            | Self::Pool(_)
+            | Self::StartPool(_)
+            | Self::RunExample(_)
+            | Self::Sequence(_)
+            | Self::Broken(_)
+            | Self::Accept
+            | Self::Environment
+            | Self::Gets { .. } => {}
+            Self::Inline(inline) => match inline {
+                Inline::Enter => {}
+                Inline::Take(value) | Inline::Sort(value) | Inline::Last(value) => see(value),
+                Inline::Check { items, count, .. } => {
+                    see(items);
+                    count.iter_mut().for_each(see);
+                }
+            },
+            Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => {
+                cells.iter_mut().for_each(see);
+            }
+            Self::SetSlot { object, cell, .. } => {
+                see(object);
+                see(cell);
+            }
+            Self::Build { seed, values, .. } => {
+                see(seed);
+                values.iter_mut().for_each(|(_, value)| see(value));
+            }
+            Self::Spawn { values, .. } => values.iter_mut().for_each(|(_, value)| see(value)),
+            Self::Seed { from, values, .. } => {
+                from.iter_mut().for_each(&mut *see);
+                values.iter_mut().for_each(|(_, value)| see(value));
+            }
+            Self::Recall(recall) => {
+                see(&mut recall.object);
+                recall.args.iter_mut().for_each(see);
+            }
+            Self::Remember {
+                object,
+                args,
+                value,
+                ..
+            } => {
+                see(object);
+                see(value);
+                args.iter_mut().for_each(see);
+            }
+            Self::Copy(value)
+            | Self::Old(value)
+            | Self::Move(value)
+            | Self::Cast { value, .. }
+            | Self::Snapshot(value)
+            | Self::Message(value)
+            | Self::SetOuter(_, value)
+            | Self::NewCell(value)
+            | Self::Load(value)
+            | Self::SetConst(_, value)
+            | Self::Unary(_, value)
+            | Self::Text(value)
+            | Self::Shown(value)
+            | Self::Plain(value)
+            | Self::Hash(value)
+            | Self::PlainHash(value)
+            | Self::Bound(value)
+            | Self::SetFrom(value)
+            | Self::Sum(value)
+            | Self::HasSlot { object: value, .. }
+            | Self::Slot { object: value, .. }
+            | Self::CheckTuple { value, .. }
+            | Self::CheckParts { value, .. }
+            | Self::Part { value, .. }
+            | Self::Rest { value, .. }
+            | Self::Walk { items: value, .. }
+            | Self::Splat(value)
+            | Self::Stub { code: value, .. }
+            | Self::Elements(value)
+            | Self::CheckWith(value)
+            | Self::IsVariant { value, .. }
+            | Self::IsClass { value, .. }
+            | Self::IsError { value, .. }
+            | Self::Data { value, .. }
+            | Self::Ready(value)
+            | Self::Raised(value)
+            | Self::Panic(value)
+            | Self::ReadFile(value)
+            | Self::EnvVar(value)
+            | Self::ToJson(value)
+            | Self::ParseJson { text: value, .. }
+            | Self::Exit(value)
+            | Self::Publish(value)
+            | Self::Dbg { text: value, .. }
+            | Self::Member { object: value, .. }
+            | Self::Field { object: value, .. }
+            | Self::ParentPlace { object: value, .. } => see(value),
+            Self::Log { text, values, .. } => {
+                see(text);
+                for one in values {
+                    see(&mut one.value);
+                    see(&mut one.shown);
+                }
+            }
+            Self::Timer {
+                actor, time, code, ..
+            } => {
+                see(actor);
+                see(time);
+                if let TimerSource::Lambda(code) = code {
+                    see(code);
+                }
+            }
+            Self::Place(read) => read.each_var(see),
+            Self::Store { cell: a, value: b }
+            | Self::Same(a, b)
+            | Self::Binary {
+                left: a, right: b, ..
+            }
+            | Self::Item {
+                items: a, index: b, ..
+            }
+            | Self::IsLiteral {
+                value: a,
+                literal: b,
+            }
+            | Self::InRange { value: a, range: b }
+            | Self::SetField {
+                object: a,
+                value: b,
+                ..
+            }
+            | Self::SetName {
+                object: a,
+                value: b,
+                ..
+            } => {
+                see(a);
+                see(b);
+            }
+            Self::Concat(values)
+            | Self::Array(values)
+            | Self::NewSet(values)
+            | Self::Join(values)
+            | Self::Tuple(values)
+            | Self::Quote { values, .. }
+            | Self::CallBlock { args: values, .. }
+            | Self::Variant { data: values, .. }
+            | Self::NoBranch { values, .. } => values.iter_mut().for_each(see),
+            Self::NewHash(pairs) => {
+                for (key, value) in pairs {
+                    see(key);
+                    see(value);
+                }
+            }
+            Self::Range { start, end, .. } => start.iter_mut().chain(end).for_each(see),
+            Self::Index { target, args, .. } | Self::SetIndex { target, args, .. } => {
+                std::iter::once(target).chain(args).for_each(see);
+            }
+            Self::NotNil {
+                value, receiver, ..
+            } => std::iter::once(value).chain(receiver).for_each(see),
+            Self::Puts(value) | Self::Unexpected { got: value, .. } => {
+                value.iter_mut().for_each(see);
+            }
+            Self::Assert { value, compared } => {
+                see(value);
+                match compared {
+                    Checked::One | Checked::Match => {}
+                    Checked::Sides(_, left, right) => {
+                        see(left);
+                        see(right);
+                    }
+                    Checked::Subject(subject) => see(subject),
+                }
+            }
+            Self::Call { args, block: b, .. } => {
+                args.iter_mut().for_each(&mut *see);
+                block(b, see);
+            }
+            Self::Method {
+                receiver,
+                args,
+                block: b,
+                ..
+            } => {
+                std::iter::once(receiver).chain(args).for_each(&mut *see);
+                block(b, see);
+            }
+            Self::Spread(spread) => {
+                match &mut spread.call {
+                    SpreadCall::Function { object, .. } => object.iter_mut().for_each(&mut *see),
+                    SpreadCall::Method { receiver, .. } => see(receiver),
+                    SpreadCall::Block { .. } | SpreadCall::Array => {}
+                }
+                spread.args.iter_mut().for_each(&mut *see);
+                block(&mut spread.block, see);
             }
         }
     }
