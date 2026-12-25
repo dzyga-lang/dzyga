@@ -3784,7 +3784,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 43] = [
+const EXAMPLES: [&str; 44] = [
     "actors",
     "hello",
     "variables",
@@ -3828,6 +3828,7 @@ const EXAMPLES: [&str; 43] = [
     "macros",
     "auditable",
     "json",
+    "parallel_map",
 ];
 
 fn example(name: &str) -> String {

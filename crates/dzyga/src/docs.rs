@@ -5,6 +5,7 @@ pub mod check;
 pub mod export;
 mod html;
 mod json;
+pub mod look;
 mod show;
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +24,7 @@ use crate::wrong_output;
 /// Prints the description of `name` from the project with this root.
 pub fn doc(root: &Path, name: &str) -> Result<u8, ()> {
     let mut project = Project::read_all(root)?;
-    let (trees, macros, errors) = project.open_good();
+    let (trees, macros, errors) = project.open_good(&mut io::stderr());
     project.show(errors);
     let docs = Docs::new(&project.sources, &trees, &macros, None);
     let text = docs.describe(name).map_err(|problem| {

@@ -7,6 +7,7 @@ use std::cell::OnceCell;
 use dzyga_syntax::{Span, parse_one};
 
 use crate::lower::lower_library;
+use crate::parallel::PARALLEL_MAP;
 use crate::{FuncId, Function, InstrKind, Kept, Program, Ty};
 
 const TEXT: &str = include_str!("std/methods.dzg");
@@ -19,7 +20,7 @@ const NATIVE: &str = "native_";
 
 /// The name, how many arguments it takes and whether it needs a block. In the order of the text.
 /// Each function has one language block inside.
-pub(crate) const METHODS: [(&str, usize, bool); 25] = [
+pub(crate) const METHODS: [(&str, usize, bool); 26] = [
     ("map", 0, true),
     ("select", 0, true),
     ("reject", 0, true),
@@ -45,6 +46,7 @@ pub(crate) const METHODS: [(&str, usize, bool); 25] = [
     ("min", 0, false),
     ("max_by", 0, true),
     ("min_by", 0, true),
+    (PARALLEL_MAP, 1, true),
 ];
 
 /// `super` in the own method of a type calls the ready one. A program cannot write such a name.

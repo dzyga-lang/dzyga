@@ -1,0 +1,55 @@
+# Downloads a list of pages, no more than ten at once. Here the pages are in a `Hash`.
+
+error NotFound
+  url : String
+end
+
+PAGES = {"/" => "Welcome", "/about" => "About us", "/news" => "News of the day"}
+
+def download(url : String) : String raises NotFound
+  PAGES[url] ?? raise NotFound.new(url: url)
+end
+
+# The results stand in the order of the elements.
+def download_all(urls : Array(String)) : Array(String) raises NotFound
+  try urls.parallel_map(limit: 10) { |url| try download(url) }
+end
+
+urls = ["/news", "/", "/about"]
+puts download_all!(urls)
+
+# The first error stops everything.
+begin
+  puts try download_all(["/", "/shop", "/about"])
+rescue e : NotFound
+  puts "no page #{e.url}"
+end
+
+# Or the block handles the error itself.
+puts ["/", "/shop"].parallel_map(limit: 10) { |url| download(url) rescue "none" }
+
+# Each call of the block works with its own copies, outside nothing changes.
+rows = [[3, 1], [2]]
+sizes = rows.parallel_map(limit: 2) do |row|
+  row << 0
+  row.size
+end
+puts sizes, rows
+
+# So the block gives a result instead of changing a variable outside.
+total = urls.parallel_map(limit: 10, &:size).sum
+puts total
+
+# An actor is the same for all calls, and it takes messages one by one.
+actor Counter
+  count : Int = 0
+
+  def add : Int
+    count += 1
+    count
+  end
+end
+
+counter = Counter.spawn
+urls.parallel_map(limit: 10) { |url| counter.add }
+puts counter.add

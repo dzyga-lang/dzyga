@@ -11,6 +11,7 @@ use super::unpack::{is_group, slot_text};
 use super::{Builder, Code, Context, Local, LocalKind, Place, Signature, super_params};
 use crate::methods::without_super;
 use crate::names::{SELF, SUPER, names};
+use crate::parallel::PARALLEL_MAP;
 use crate::types::{self, Mixed, Wants, told};
 use crate::{
     Bang, BlockSource, ClassId, End, FuncId, Function, FunctionType, InstrKind, Kept, Program,
@@ -32,6 +33,8 @@ pub struct BlockPlace {
     pub raises: Vec<Option<ClassId>>,
     /// Whether the block goes to a function from a dynamic file: any lambda fits there.
     pub is_loose: bool,
+    /// Whether this is the block of `parallel_map`.
+    pub is_parallel: bool,
 }
 
 impl Context {
@@ -49,6 +52,7 @@ impl BlockPlace {
             written: true,
             raises: ty.raises.clone(),
             is_loose: false,
+            is_parallel: false,
         }
     }
 
@@ -230,14 +234,16 @@ impl<'a> Builder<'a> {
     ) -> (FuncId, Vec<VarId>, Function) {
         self.settle_empty();
         self.settle_mixed();
-        let code = std::mem::replace(&mut self.f, opened.around);
+        let mut code = std::mem::replace(&mut self.f, opened.around);
         self.outer = opened.outer;
         self.place = opened.place;
         self.leave_lambda(span, opened.outside);
         let func = code.id;
         let text = (self.text_class(), self.file);
+        let seen = std::mem::take(&mut code.seen);
         let types = &self.cx.types;
         let mut function = code.finish(types, name, text, params, None, self.is_dynamic);
+        self.cx.see(seen, &function.vars);
         function.cells = opened.cells.len();
         (func, opened.cells, function)
     }
@@ -658,7 +664,7 @@ impl Builder<'_> {
         self.check_block_params(name, params.len(), block);
         let wants = match wants {
             Wants::Any(_) => Wants::Any(match name {
-                "map" => self.item_place(hint),
+                "map" | PARALLEL_MAP => self.item_place(hint),
                 "flat_map" => hint,
                 "group_by" => self.pair_place(hint).0,
                 _ => Ty::Unknown,
@@ -668,6 +674,7 @@ impl Builder<'_> {
         BlockPlace {
             params: Some(params),
             wants,
+            is_parallel: name == PARALLEL_MAP,
             ..BlockPlace::default()
         }
     }
@@ -795,6 +802,7 @@ impl Builder<'_> {
         let mut code = Code::new(self.cx.first_block + index, names);
         code.wants = place.wants;
         code.tries = usize::from(is_free);
+        code.is_parallel = place.is_parallel;
         let around = self.enter_repeated(place_of(&block.body));
         let known = self.flow_now();
         self.outer.push(std::mem::replace(&mut self.f, code));
@@ -810,7 +818,9 @@ impl Builder<'_> {
             .chain(std::iter::repeat(place.other_param()))
             .take(names.len())
             .collect();
-        self.params((params.zip(types)).map(|(name, ty)| (name, ty, block.span)));
+        let places = block.params.iter().map(|slot| slot.span);
+        let params = params.zip(types).zip(places);
+        self.params(params.map(|((name, ty), place)| (name, ty, place)));
         for (param, slot) in block.params.iter().enumerate() {
             if is_group(slot) {
                 self.declare_parts(slot, param);
@@ -837,6 +847,7 @@ impl Builder<'_> {
         self.f.raising_block = code.raises.then_some(block.span);
         let name = format!("<block{}>", index + 1);
         let text = (self.text_class(), self.file);
+        let seen = std::mem::take(&mut code.seen);
         let mut function = code.finish(
             &self.cx.types,
             name,
@@ -848,6 +859,7 @@ impl Builder<'_> {
         if !matches!(place.wants, Wants::Any(_) | Wants::Type(_)) {
             function.kept = Kept::Never;
         }
+        self.cx.see(seen, &function.vars);
         self.cx.blocks[index] = Some(function);
         self.f.ready = Some(Ready {
             source: BlockSource::Code(id),

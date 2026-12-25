@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use dzyga_syntax::docs::{CommentLine, CommentPart};
+use dzyga_syntax::docs::{Comment, CommentLine, CommentPart};
 use dzyga_syntax::{Op, TokenKind, lex_at};
 use pulldown_cmark::{BrokenLink, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag};
 use pulldown_cmark::{TagEnd, html};
@@ -165,7 +165,7 @@ impl<'s, 'd, 'a> Site<'s, 'd, 'a> {
         let word = ty.parts.first().map_or("extend", |first| first.kind);
         let (file, shown) = (address(&ty.file), escape(name));
         let mut text = format!("<li><code>{word} <a href=\"{file}\">{shown}</a></code>\n");
-        let mut texts = ty.parts.iter().flat_map(|part| &part.parts);
+        let mut texts = ty.parts.iter().flat_map(|part| parts_of(part));
         let first = texts.find_map(|part| match part {
             CommentPart::Text(lines) => Some(lines),
             CommentPart::Code(_) => None,
@@ -221,11 +221,11 @@ impl<'s, 'd, 'a> Site<'s, 'd, 'a> {
 
     /// Everything after the signature. `near` is where names are looked for.
     fn add_about(&self, body: &mut String, item: &Item, near: &str) {
-        for part in &item.parts {
+        for part in parts_of(item) {
             *body += &match part {
-                CommentPart::Text(lines) => self.markdown(lines, near),
+                CommentPart::Text(lines) => self.markdown(&lines, near),
                 CommentPart::Code(lines) => {
-                    format!("<pre><code>{}</code></pre>\n", escape(&flat(lines)))
+                    format!("<pre><code>{}</code></pre>\n", escape(&flat(&lines)))
                 }
             };
         }
@@ -413,6 +413,11 @@ fn lower(level: HeadingLevel) -> HeadingLevel {
         HeadingLevel::H2 => HeadingLevel::H5,
         _ => HeadingLevel::H6,
     }
+}
+
+/// Text and examples of the description.
+fn parts_of(item: &Item) -> Vec<CommentPart> {
+    item.comment.as_ref().map_or(Vec::new(), Comment::parts)
 }
 
 /// `total`, `self.find`

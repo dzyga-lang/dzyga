@@ -14,15 +14,9 @@ impl<'a> Docs<'a> {
     pub(super) fn member_text(&self, entry: &Entry<'a>) -> String {
         let comment = self.comment(entry);
         let mut parts = vec![self.signature(entry, &entry.full_name())];
-        parts.extend(comment.as_ref().and_then(|one| text_of(&one.parts())));
+        parts.extend(comment.as_ref().and_then(text_of));
         let mut labels = String::new();
-        let def = match entry.declared.kind {
-            DeclaredKind::Function(def) => Some(def),
-            DeclaredKind::Method(method) => Some(&method.def),
-            _ => None,
-        };
-        let raises = def.map_or(&[][..], |def| &def.raises);
-        let raises: Vec<String> = raises.iter().map(|ty| self.code(ty.span)).collect();
+        let raises = self.raises(entry);
         if !raises.is_empty() {
             add_label(&mut labels, "Errors:", &raises.join(", "));
         }
@@ -31,16 +25,21 @@ impl<'a> Docs<'a> {
         finish(parts, labels)
     }
 
+    /// Errors that are written after `raises`.
+    pub(super) fn raises(&self, entry: &Entry) -> Vec<String> {
+        let def = match entry.declared.kind {
+            DeclaredKind::Function(def) => def,
+            DeclaredKind::Method(method) => &method.def,
+            _ => return Vec::new(),
+        };
+        def.raises.iter().map(|ty| self.code(ty.span)).collect()
+    }
+
     /// `parts` are the parts of one module or the only declaration of a type.
     pub(super) fn type_text(&self, parts: &[&Entry<'a>]) -> String {
         let mut texts = vec![self.title(parts[0])];
         let comments: Vec<Option<Comment>> = parts.iter().map(|one| self.comment(one)).collect();
-        texts.extend(
-            comments
-                .iter()
-                .flatten()
-                .filter_map(|one| text_of(&one.parts())),
-        );
+        texts.extend(comments.iter().flatten().filter_map(text_of));
         let name = &parts[0].declared.name;
         let members = self.entries.iter().filter(|entry| {
             entry.declared.outer == *name && !entry.is_closed() && self.is_inside(entry, parts)
@@ -102,7 +101,7 @@ impl<'a> Docs<'a> {
             };
             self.signature(entry, &name)
         };
-        let description = self.comment(entry).and_then(|one| text_of(&one.parts()));
+        let description = self.comment(entry).as_ref().and_then(text_of);
         if let Some(line) = description.as_ref().and_then(|text| text.lines().next()) {
             text += &format!("\n  {line}");
         }
@@ -278,16 +277,15 @@ fn add_label(labels: &mut String, label: &str, text: &str) {
 }
 
 fn add_examples(labels: &mut String, comment: Option<&Comment>) {
-    let parts = comment.map(Comment::parts).unwrap_or_default();
-    for example in examples_of(&parts) {
+    for example in comment.map(examples_of).unwrap_or_default() {
         add_label(labels, "Example:", &example);
     }
 }
 
 /// The code of each example.
-pub(super) fn examples_of(parts: &[CommentPart]) -> Vec<String> {
-    let examples = parts.iter().filter_map(|part| match part {
-        CommentPart::Code(lines) => Some(flat(lines)),
+pub(super) fn examples_of(comment: &Comment) -> Vec<String> {
+    let examples = comment.parts().into_iter().filter_map(|part| match part {
+        CommentPart::Code(lines) => Some(flat(&lines)),
         CommentPart::Text(_) => None,
     });
     examples.collect()
@@ -305,8 +303,8 @@ pub(super) fn flat(lines: &[CommentLine]) -> String {
 }
 
 /// The description without examples.
-pub(super) fn text_of(parts: &[CommentPart]) -> Option<String> {
-    let parts = parts.iter().filter_map(|part| match part {
+pub(super) fn text_of(comment: &Comment) -> Option<String> {
+    let parts = comment.parts().into_iter().filter_map(|part| match part {
         CommentPart::Text(lines) => {
             let lines: Vec<&str> = lines.iter().map(|line| &*line.text).collect();
             Some(lines.join("\n"))

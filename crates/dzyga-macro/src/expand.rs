@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dzyga_interp::{Asked, Code, MacroEnv, Stop, TextParts, Value, run_macro};
+use dzyga_interp::{Asked, Code, MacroEnv, STOPPED, Stop, TextParts, Value, run_macro};
 use dzyga_ir::{MacroProgram, lower_macros};
 use dzyga_syntax::ast::{self, ExprKind, Macro, Quote, StrPiece};
 use dzyga_syntax::{
@@ -401,6 +401,7 @@ impl Expander {
             sources,
             errors: env.log,
             files: &|path| files.read(path),
+            stop: files.stop.clone(),
         };
         let result = run_macro(
             &program.program,
@@ -667,10 +668,15 @@ fn stopped(
             return now.error(call.head, format!("macro `{name}` has stopped"));
         }
     };
-    if let Some(text) = error.message.strip_prefix("panic: ")
-        && let Some(text) = text.strip_prefix(MARK)
-    {
-        return now.error(call.head, text);
+    if let Some(text) = error.message.strip_prefix("panic: ") {
+        if let Some(text) = text.strip_prefix(MARK) {
+            return now.error(call.head, text);
+        }
+        // See `Files::stop_with`.
+        if text == STOPPED {
+            let text = format!("macro `{name}` was stopped: it works for too long");
+            return now.error(call.head, text);
+        }
     }
     if let Some((id, needs)) = asked(args) {
         let needs = match needs {

@@ -311,7 +311,7 @@ fn json_of_each_kind() {
 fn json_with_special_characters() {
     let source = "# A \"b\" \\ c\td, привіт \u{1}.\n#\n#   x = 1\n#   x\ndef f\nend\n";
     let folder = save("characters", &[("a.dzg", source)]);
-    let text = "\"text\":\"A \\\"b\\\" \\\\ c\\td, привіт \\u0001.\"";
+    let text = "\"text\":\"A \\\"b\\\" \\\\ c\\u0009d, привіт \\u0001.\"";
     let example = "\"examples\":[\"x = 1\\nx\"]";
     check_has(line(&json(&folder), "f"), &[text, example]);
 }

@@ -10,7 +10,7 @@ use dzyga_syntax::Error;
 
 use crate::run::Exit;
 use crate::table::Table;
-use crate::value::{Object, Raised, Value};
+use crate::value::{Lambda, Object, Raised, Value};
 
 const NO_LAMBDA: &str = "not supported yet: a lambda in a message to an actor or in its answer";
 
@@ -31,6 +31,8 @@ pub struct Serving {
     actor: Rc<Object>,
     /// The actor whose code has sent the message.
     sender: Option<Rc<Object>>,
+    /// What the sender was doing: while blocks of its `parallel_map` run, it waits anyway.
+    before: State,
     is_over: bool,
     /// The arguments do not fit, so the code of the actor has not started.
     pub is_refused: bool,
@@ -42,6 +44,7 @@ pub struct Serving {
 
 impl Serving {
     pub fn new(actor: Rc<Object>, sender: Option<Rc<Object>>, is_new: bool) -> Self {
+        let before = sender.as_ref().and_then(|sender| sender.state());
         if let Some(sender) = &sender {
             sender.set_state(State::Waiting);
         }
@@ -49,6 +52,7 @@ impl Serving {
         Self {
             actor,
             sender,
+            before: before.unwrap_or(State::Running),
             is_over: false,
             is_refused: false,
             is_new,
@@ -66,7 +70,7 @@ impl Serving {
         if let Some(sender) = &self.sender
             && sender.state() == Some(State::Waiting)
         {
-            sender.set_state(State::Running);
+            sender.set_state(self.before);
         }
     }
 
@@ -175,6 +179,14 @@ enum Task {
 /// Copies of the values with everything inside. What was shared between them stays shared. We go
 /// without recursion: data can be of any depth.
 pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, String> {
+    copy_with(values, |_| Err(NO_LAMBDA.into()))
+}
+
+/// The same, and `check` tells whether a lambda can be copied together with what it sees.
+pub fn copy_with(
+    values: Vec<Value>,
+    check: impl Fn(&Lambda) -> Result<(), String>,
+) -> Result<Vec<Value>, String> {
     let mut known: HashMap<*const (), Value> = HashMap::new();
     let mut ready: Vec<Value> = Vec::with_capacity(values.len());
     let mut tasks: Vec<Task> = values.into_iter().rev().map(Task::Copy).collect();
@@ -213,8 +225,15 @@ pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, String> {
                 tasks.push(Task::Copy(value.inner().clone()));
                 continue;
             }
-            Value::Lambda(_) => return Err(NO_LAMBDA.into()),
-            Value::Code(_) => unreachable!("a macro has no actors"),
+            Value::Lambda(lambda) => {
+                check(lambda)?;
+                lambda.cells.clone()
+            }
+            // Code never changes.
+            Value::Code(_) => {
+                ready.push(value);
+                continue;
+            }
             Value::Array(array) => array.items.borrow().clone(),
             Value::Hash(table) | Value::Set(table) => {
                 let entries = table.entries().into_iter();
@@ -247,6 +266,7 @@ fn place(value: &Value) -> Option<*const ()> {
         Value::Variant(variant) => Rc::as_ptr(variant).cast(),
         Value::Tuple(tuple) => Rc::as_ptr(tuple).cast(),
         Value::Cell(cell) => Rc::as_ptr(cell).cast(),
+        Value::Lambda(lambda) => Rc::as_ptr(lambda).cast(),
         _ => return None,
     })
 }
@@ -277,6 +297,13 @@ fn empty(value: &Value) -> Option<Value> {
 fn join(value: &Value, parts: Vec<Value>, copy: Option<&Value>) -> Option<Value> {
     match (value, copy) {
         (Value::Tuple(_), _) => return Some(Value::tuple(parts)),
+        (Value::Lambda(lambda), _) => {
+            return Some(Value::Lambda(Rc::new(Lambda {
+                func: lambda.func,
+                cells: parts,
+                env: lambda.env.clone(),
+            })));
+        }
         (Value::Variant(variant), _) => return Some(variant.with_data(parts)),
         (Value::Error(error), _) => {
             let object = error.object.without_parts();

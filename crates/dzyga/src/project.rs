@@ -1,6 +1,6 @@
 //! The file given to the command and the project it belongs to.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
@@ -29,6 +29,14 @@ pub struct Project {
 /// themselves without what macros have added after them.
 fn is_written(file: &&SourceFile) -> bool {
     file.expansion.is_none()
+}
+
+/// Why the project of an editor cannot be checked.
+#[derive(Debug)]
+pub enum Wrong {
+    /// The file or the folder could not be read.
+    File(PathBuf, String),
+    Spinfile(Vec<Error>),
 }
 
 /// The file given to the command. It has already been read.
@@ -112,6 +120,66 @@ impl Project {
         Ok((project, main))
     }
 
+    /// The same for an editor: files from `open` are taken from there and not from the disk, and
+    /// new ones are added. Without a root the first of them is the whole program. Files are named by
+    /// their full paths. Nothing is printed: the second value is what is wrong with files that could
+    /// not be read and with `Spinfile`.
+    pub fn read_open(root: Option<&Path>, open: &BTreeMap<PathBuf, String>) -> (Self, Vec<Wrong>) {
+        let mut sources = Sources::default();
+        let mut wrong = Vec::new();
+        let Some(root) = root else {
+            let (path, text) = open.first_key_value().expect("there is an open file");
+            sources.add(path.display().to_string(), text.as_str());
+            let project = Self {
+                sources,
+                code: 0,
+                files: path.parent().map(Files::new).unwrap_or_default(),
+            };
+            return (project, wrong);
+        };
+        let mut read = |path: &Path, wrong: &mut Vec<Wrong>| {
+            let is_link = fs::symlink_metadata(path).is_ok_and(|data| data.is_symlink());
+            let real = is_link.then(|| fs::canonicalize(path).ok()).flatten();
+            let text = match open.get(real.as_deref().unwrap_or(path)) {
+                Some(text) => Ok(text.clone()),
+                None => fs::read_to_string(path),
+            };
+            match text {
+                Ok(text) => sources.add(path.display().to_string(), text),
+                Err(error) => {
+                    // Its place among the files stays: `Spinfile` is always the first one.
+                    sources.add(path.display().to_string(), "");
+                    wrong.push(Wrong::File(path.to_path_buf(), reason(&error)));
+                }
+            }
+        };
+        let spinfile = root.join(SPINFILE);
+        read(&spinfile, &mut wrong);
+        let (mut files, problems) = find_files(root, None);
+        for (path, error) in &problems {
+            wrong.push(Wrong::File(path.clone(), reason(error)));
+        }
+        let new = open.keys().filter(|path| **path != spinfile);
+        let known = files.iter().cloned();
+        let known: HashSet<PathBuf> = known
+            .map(|path| fs::canonicalize(&path).unwrap_or(path))
+            .collect();
+        files.extend(new.filter(|path| !known.contains(*path)).cloned());
+        files.sort();
+        for path in &files {
+            read(path, &mut wrong);
+        }
+        if let Err(errors) = parse_spinfile(&sources.files()[0].text) {
+            wrong.push(Wrong::Spinfile(errors));
+        }
+        let project = Self {
+            sources,
+            code: 1,
+            files: Files::new(root),
+        };
+        (project, wrong)
+    }
+
     /// Code files in order.
     pub fn code(&self) -> impl Iterator<Item = &SourceFile> {
         self.sources.files()[self.code..].iter().filter(is_written)
@@ -143,9 +211,9 @@ impl Project {
     }
 
     /// The same for a command that only reads: files with errors do not hide the others.
-    pub fn open_good(&mut self) -> (Vec<Tree>, Expander, Vec<Error>) {
+    pub fn open_good(&mut self, log: &mut dyn Write) -> (Vec<Tree>, Expander, Vec<Error>) {
         let env = &mut dzyga_macro::Env {
-            log: &mut io::stderr(),
+            log,
             files: &self.files,
         };
         dzyga_macro::open_good(&mut self.sources, self.code, env)
@@ -211,14 +279,17 @@ pub fn check_can_reread(path: &Path) -> Result<(), ()> {
 }
 
 fn cannot_read(name: &str, error: &io::Error) {
-    let reason = match error.kind() {
+    eprintln!("dzyga: could not read `{name}`: {}", reason(error));
+}
+
+fn reason(error: &io::Error) -> String {
+    match error.kind() {
         ErrorKind::NotFound => "no such file".to_string(),
         ErrorKind::PermissionDenied => "access denied".to_string(),
         ErrorKind::IsADirectory => "it is a directory".to_string(),
         ErrorKind::InvalidData => "it is not UTF-8 text".to_string(),
         _ => error.to_string(),
-    };
-    eprintln!("dzyga: could not read `{name}`: {reason}");
+    }
 }
 
 /// The directory from which project files are named. `None` if the file was given by a full path.

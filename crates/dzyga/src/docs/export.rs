@@ -6,7 +6,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
 use dzyga_syntax::ast::{Contract, ContractKind};
-use dzyga_syntax::docs::{CommentPart, DeclaredKind};
+use dzyga_syntax::docs::{Comment, DeclaredKind};
 
 use super::show::word_of;
 use super::{Docs, Entry, html, json};
@@ -73,7 +73,7 @@ pub fn run(root: &Path, request: &Request) -> Result<u8, ()> {
         Request::Html(output) => Some(output),
     };
     let mut project = Project::read_all(root)?;
-    let (trees, macros, errors) = project.open_good();
+    let (trees, macros, errors) = project.open_good(&mut io::stderr());
     let is_whole = errors.is_empty();
     project.show(errors);
     let docs = Docs::new(&project.sources, &trees, &macros, None);
@@ -177,7 +177,7 @@ pub struct Item<'d, 'a> {
     pub outer: Option<&'d str>,
     /// The first line of `dzyga doc`.
     pub signature: String,
-    pub parts: Vec<CommentPart>,
+    pub comment: Option<Comment>,
     pub raises: Vec<String>,
     pub requires: Vec<String>,
     pub ensures: Vec<String>,
@@ -214,7 +214,6 @@ impl<'a> Docs<'a> {
             DeclaredKind::Class(class) => Some(class),
             _ => None,
         };
-        let raises = def.map_or(&[][..], |def| &def.raises);
         let contracts = def.map_or(&[][..], |def| &def.contracts);
         let conditions = |contracts: &[Contract], kind| {
             let right = contracts.iter().filter(|one| one.kind == kind);
@@ -243,8 +242,8 @@ impl<'a> Docs<'a> {
             } else {
                 self.signature(entry, &entry.full_name())
             },
-            parts: self.comment(entry).map_or(Vec::new(), |one| one.parts()),
-            raises: raises.iter().map(|ty| self.code(ty.span)).collect(),
+            comment: self.comment(entry),
+            raises: self.raises(entry),
             requires: conditions(contracts, ContractKind::Requires),
             ensures: conditions(contracts, ContractKind::Ensures),
             invariants: conditions(

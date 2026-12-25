@@ -1,65 +1,49 @@
 //! `dzyga doc --json`. The format is described in the spec `export-docs`: a program reads it, so a
 //! field that changes its meaning needs a new number in `format`.
 
-use std::fmt::Write;
-
 use super::export::Item;
 use super::show::{examples_of, text_of};
+use crate::lsp::json::{Json, object};
 
 /// Each declaration is on its own line.
 pub fn text(items: &[Item]) -> String {
-    let items: Vec<String> = items.iter().map(object).collect();
+    let items: Vec<String> = items
+        .iter()
+        .map(|item| declaration(item).to_string())
+        .collect();
     let before = if items.is_empty() { "" } else { "\n" };
     let items = items.join(",\n");
     format!("{{\"format\":1,\"declarations\":[{before}{items}{before}]}}\n")
 }
 
-fn object(item: &Item) -> String {
-    let fields = [
-        ("name", string(&item.name)),
-        ("kind", string(item.kind)),
+fn declaration(item: &Item) -> Json {
+    let comment = item.comment.as_ref();
+    let text = comment.and_then(text_of).unwrap_or_default();
+    let examples = comment.map(examples_of).unwrap_or_default();
+    object([
+        ("name", item.name.as_str().into()),
+        ("kind", item.kind.into()),
         ("in", or_null(item.outer)),
-        ("signature", string(&item.signature)),
-        ("text", string(&text_of(&item.parts).unwrap_or_default())),
-        ("examples", array(&examples_of(&item.parts))),
-        ("raises", array(&item.raises)),
-        ("requires", array(&item.requires)),
-        ("ensures", array(&item.ensures)),
-        ("invariant", array(&item.invariants)),
-        ("includes", array(&item.includes)),
-        ("abstract", item.is_abstract.to_string()),
+        ("signature", item.signature.as_str().into()),
+        ("text", text.into()),
+        ("examples", list(&examples)),
+        ("raises", list(&item.raises)),
+        ("requires", list(&item.requires)),
+        ("ensures", list(&item.ensures)),
+        ("invariant", list(&item.invariants)),
+        ("includes", list(&item.includes)),
+        ("abstract", item.is_abstract.into()),
         ("use", or_null(item.needs)),
-        ("file", string(&item.file)),
-        ("line", item.line.to_string()),
-    ];
-    let fields = fields.map(|(name, value)| format!("\"{name}\":{value}"));
-    format!("{{{}}}", fields.join(","))
+        ("file", item.file.as_str().into()),
+        ("line", item.line.into()),
+    ])
 }
 
-fn or_null(text: Option<&str>) -> String {
-    text.map_or("null".into(), string)
+fn or_null(text: Option<&str>) -> Json {
+    text.map_or(Json::Null, Json::from)
 }
 
-fn array(texts: &[String]) -> String {
-    let texts: Vec<String> = texts.iter().map(|text| string(text)).collect();
-    format!("[{}]", texts.join(","))
-}
-
-fn string(text: &str) -> String {
-    let mut out = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c < ' ' => {
-                write!(out, "\\u{:04x}", u32::from(c)).expect("writing to a string works");
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+fn list(texts: &[String]) -> Json {
+    let texts = texts.iter().map(|text| Json::from(text.as_str()));
+    texts.collect::<Vec<_>>().into()
 }
