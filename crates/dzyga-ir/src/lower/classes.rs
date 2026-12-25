@@ -21,6 +21,7 @@ use dzyga_syntax::{Error, Op, Span};
 
 use super::debugger::Point;
 use super::extensions::{ExtensionInfo, TextName};
+use super::futures::taken;
 use super::generic::{Found, Infer};
 use super::{
     Builder, Context, Item, LocalKind, Named, Owner, Place, ReadyArgs, ScopeId, Signature, bang,
@@ -29,7 +30,7 @@ use super::{
 use crate::generics::Generic;
 use crate::ir::{maker, title};
 use crate::methods::library_method;
-use crate::names::{ASYNC, SELF};
+use crate::names::SELF;
 use crate::structs::closed_field;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
@@ -380,6 +381,17 @@ impl ClassInfo {
     }
 
     /// The error when the name of a class is written as a value.
+    /// The first field that `spawn` has to give a value to.
+    pub fn field_without_value(&self) -> Option<&str> {
+        let field = self.fields.iter().find(|field| field.default.is_none());
+        field.map(|field| &*field.name)
+    }
+
+    /// The first `def self.`.
+    pub fn first_class_method(&self) -> Option<&str> {
+        self.class_methods.first().map(|method| &*method.name)
+    }
+
     pub fn not_a_value(&self) -> String {
         let (what, create) = match self.kind {
             ClassKind::Struct => ("a struct", "a new one"),
@@ -750,9 +762,12 @@ impl Context {
                 self.error(field.ty.span, message);
             }
         }
-        let own = class.fields.iter().find(|field| field.name == ASYNC);
-        if let Some(own) = own.filter(|_| class.kind == ClassKind::Actor) {
-            self.error(own.span, super::futures::OWN_ASYNC);
+        if class.kind == ClassKind::Actor {
+            for field in &class.fields {
+                if let Some(message) = taken(&field.name) {
+                    self.error(field.span, message);
+                }
+            }
         }
         self.warn_open_class_methods(class);
         let id = self.classes.len();

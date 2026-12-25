@@ -1430,8 +1430,7 @@ puts same(a: 4)
 S.new.m
 S.new(v: nil).m
 S.new.m(8, p: P.new(x: 5))";
-    let expected = "\
- 3 true
+    let expected = " 3 true
 1 1 false
  9 true
  true 

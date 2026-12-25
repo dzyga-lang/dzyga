@@ -4,9 +4,9 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{ClassKind, Def};
 
 use super::{ClassInfo, constructors::given};
-use crate::lower::futures::OWN_ASYNC;
+use crate::lower::futures::taken;
 use crate::lower::{Builder, Context};
-use crate::names::{ASYNC, ON_START};
+use crate::names::ON_START;
 use crate::structs::closed_start;
 use crate::{ClassId, InstrKind, VarId};
 
@@ -25,8 +25,8 @@ impl Context {
             let message = "not supported yet: `on_stop` of an actor";
             return self.error(def.name_span, message);
         }
-        if def.name == ASYNC {
-            return self.error(def.name_span, OWN_ASYNC);
+        if let Some(message) = taken(&def.name) {
+            return self.error(def.name_span, message);
         }
         if def.name != ON_START {
             return;
@@ -80,6 +80,7 @@ impl Builder<'_> {
         let spawn = InstrKind::Spawn {
             class: id,
             values: given(values),
+            under_root: std::mem::take(&mut self.f.under_root),
         };
         self.emit(spawn, span)
     }

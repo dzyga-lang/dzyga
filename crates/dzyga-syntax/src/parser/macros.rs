@@ -543,7 +543,8 @@ impl Parser<'_> {
             | ExprKind::Matcher(_)
             | ExprKind::Factory(_)
             | ExprKind::Config(_)
-            | ExprKind::Table(_) => false,
+            | ExprKind::Table(_)
+            | ExprKind::Supervisor(_) => false,
             _ => true,
         }
     }

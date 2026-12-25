@@ -1,0 +1,16 @@
+shared(Trays String Int)
+actor Printer
+  printed : Int = 0
+  def print(pages : Int) : Int { while ((Trays[<"paper">] ?? 0) < $pages) {  }; self.printed() += $pages; puts(<"printed " #{$pages}>); printed }
+  def printed() : Int { printed }
+end
+printer = Printer.spawn()
+Trays[<"paper">] = 10
+puts($printer.print(3))
+begin { $printer.within(1.seconds()).print(50) } rescue $e : ActorTimeout { puts($e.message()) }
+puts(($printer.within(1.seconds()).printed() rescue (-1)))
+Trays[<"paper">] = 100
+puts($printer.printed())
+answer = $printer.within(30.seconds()).async().print(7)
+puts($answer.await())
+puts((90.seconds() > 1.seconds()))

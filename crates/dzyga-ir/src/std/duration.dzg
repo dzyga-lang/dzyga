@@ -1,0 +1,15 @@
+struct Duration
+  include Comparable
+
+  seconds : Int
+
+  def <=>(other : Duration) : Int
+    seconds <=> other.seconds
+  end
+end
+
+extend Int
+  def seconds : Duration
+    Duration.new(seconds: self)
+  end
+end

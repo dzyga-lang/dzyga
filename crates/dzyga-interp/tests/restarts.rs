@@ -52,12 +52,21 @@ struct Ran {
 }
 
 fn run_program(program: &Program, source: &str, clock: &dyn Fn() -> Duration) -> Ran {
+    run_with_input(program, source, clock, &mut io::empty())
+}
+
+fn run_with_input(
+    program: &Program,
+    source: &str,
+    clock: &dyn Fn() -> Duration,
+    input: &mut dyn io::Read,
+) -> Ran {
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let env = Env {
         settings: &dzyga_interp::Settings::default(),
         sources: &Sources::one("a.dzg", source),
         args: Vec::new(),
-        input: &mut io::empty(),
+        input,
         out: &mut out,
         errors: &mut errors,
     };
@@ -611,25 +620,36 @@ fn owner_is_the_program() {
     check_stops(&calc(code), "0\n0\n0\n", DIVISION, words);
 }
 
+/// Each `gets` takes this time.
+struct Pause<'a> {
+    now: &'a Cell<Duration>,
+    time: Duration,
+}
+
+impl io::Read for Pause<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.now.set(self.now.get() + self.time);
+        buffer[0] = b'\n';
+        Ok(1)
+    }
+}
+
 #[test]
 fn falls_far_from_each_other() {
-    let source = calc("(1..5).each { |i| puts (calc.div(0) rescue 0) }");
-    let program = lower(&parse(&source).unwrap()).checked().unwrap();
-    let count = Cell::new(0);
     // Three falls at once, then the rest after a pause.
-    let clock = || {
-        count.set(count.get() + 1);
-        Duration::from_millis(if count.get() <= 3 { 0 } else { 5001 })
+    let source = calc("(1..5).each { |i|\n  gets if i == 4\n  puts (calc.div(0) rescue 0)\n}");
+    let program = lower(&parse(&source).unwrap()).checked().unwrap();
+    let after = |millis| {
+        let now = Cell::new(Duration::ZERO);
+        let mut input = Pause {
+            now: &now,
+            time: Duration::from_millis(millis),
+        };
+        run_with_input(&program, &source, &|| now.get(), &mut input)
     };
-    let ran = run_program(&program, &source, &clock);
+    let ran = after(5001);
     assert_eq!((ran.out.as_str(), ran.stop), ("0\n0\n0\n0\n0\n", None));
-    let count = Cell::new(0);
-    let clock = || {
-        count.set(count.get() + 1);
-        Duration::from_millis(if count.get() <= 3 { 0 } else { 5000 })
-    };
-    let ran = run_program(&program, &source, &clock);
-    assert_eq!(ran.out, "0\n0\n0\n");
+    assert_eq!(after(5000).out, "0\n0\n0\n");
 }
 
 #[test]

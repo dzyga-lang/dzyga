@@ -856,6 +856,37 @@ fn single_actor_lives_until_the_end() {
 }
 
 #[test]
+fn supervisor_in_the_console() {
+    let root = "supervisor Root\n  limit 0, within: 5.seconds\n  child Metrics\nend\n";
+    let input = format!("{METRICS}Metrics.add\n{root}Metrics.add\nMetrics.fail\nMetrics.add\n");
+    let (out, errors, code) = run(&input);
+    assert_eq!((&*out, code), ("=> 1\n=> 2\n", 0), "{errors}");
+    let lines = first_lines(&errors);
+    assert!(lines[0].contains("1 time in 5 seconds"), "{errors}");
+    assert!(lines[1].contains("Metrics has stopped"), "{errors}");
+}
+
+#[test]
+fn repeated_supervisor_in_the_console() {
+    let mailer = METRICS
+        .replace("single actor Metrics", "actor Mailer")
+        .replace(
+            "def add",
+            "def on_start\n    puts \"start\"\n  end\n  def add",
+        );
+    let root = |size: usize| format!("supervisor Root\n  pool Mailer, size: {size}\nend\n");
+    let input = format!(
+        "{mailer}{}Mailer.add\n{}Mailer.add\nsupervisor Root\n  child Nobody\nend\nMailer.add\n",
+        root(1),
+        root(2)
+    );
+    let (out, errors, code) = run(&input);
+    let expected = "start\n=> 1\nstart\n=> 2\n=> 3\n";
+    assert_eq!((&*out, code), (expected, 0), "{errors}");
+    assert!(errors.contains("no actor `Nobody`"), "{errors}");
+}
+
+#[test]
 fn second_main_actor_in_the_console() {
     let input = "main actor Ui\nend\nmain actor Ui\nend\nmain actor Menu\nend\nputs Ui\n";
     let (out, errors, code) = run(input);
@@ -908,4 +939,29 @@ fn messages_after_a_failed_input() {
     assert_eq!(out, "=> A\n1\n5\n=> nil\n", "{errors}");
     let (out, errors, _) = run(&format!("{LIST}f = a.async.say(0)\nf.await rescue 7\n"));
     assert_eq!(out, "=> A\n0\n=> <future>\n=> 7\n", "{errors}");
+}
+
+/// A message that has not answered in time goes on when its actor is needed in a later input.
+#[test]
+fn messages_put_aside() {
+    let (out, errors, _) = run("shared Flags : Table(String, Bool)
+actor Calc
+  done : Int = 0
+  def wait : Int
+    while !(Flags[\"go\"] ?? false)
+    end
+    self.done += 1
+  end
+  def done : Int
+    done
+  end
+end
+calc = Calc.spawn
+calc.within(1.seconds).wait rescue -1
+5
+Flags[\"go\"] = true
+calc.done
+");
+    assert_eq!(out, "=> Calc\n=> -1\n=> 5\n=> true\n=> 1\n", "{errors}");
+    assert_eq!(errors, "");
 }

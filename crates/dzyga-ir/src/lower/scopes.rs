@@ -54,6 +54,8 @@ pub enum Named {
     Module(ScopeId),
     /// `shared Sessions : Table(String, User)`
     Table(ConstId),
+    /// `supervisor Root`
+    Root,
 }
 
 /// Why a name was not found.
@@ -232,6 +234,7 @@ impl Context {
                     self.factories.texts.push(Rc::new((**factory).clone()))
                 }
                 ExprKind::Table(table) => self.collect_table(scope, table, items),
+                ExprKind::Supervisor(supervisor) => self.collect_supervisor(supervisor, items),
                 _ => {}
             }
         }
@@ -350,6 +353,7 @@ impl Context {
             (Named::Enum(_), _) => (span, format!("`enum` `{name}` already exists")),
             (Named::Module(_), _) => (span, format!("module `{name}` already exists")),
             (Named::Table(_), _) => (span, format!("shared table `{name}` already exists")),
+            (Named::Root, _) => (span, format!("supervisor `{name}` already exists")),
         };
         let other = if at == span { known_span } else { span };
         self.repeated(at, message, other);
@@ -371,6 +375,7 @@ impl Context {
             Named::Enum(_) => "the `enum`",
             Named::Module(_) => "the module",
             Named::Table(_) => "the shared table",
+            Named::Root => "the supervisor",
         }
     }
 
@@ -447,6 +452,10 @@ impl Context {
                         format!("`{name}` is a shared table, it cannot have `::` after it");
                     return Err(Missing::Error(message));
                 }
+                Named::Root => {
+                    let message = "`Root` is a supervisor, it cannot have `::` after it";
+                    return Err(Missing::Error(message.into()));
+                }
                 Named::Enum(id) => {
                     let name = &self.enums[id].about.name;
                     let message = format!("`{name}` is an `enum`, it cannot have `::` after it");
@@ -493,6 +502,8 @@ impl Context {
                     .into()
             } else if rest.is_empty() && *first == "Log" {
                 NOT_A_VALUE.into()
+            } else if rest.is_empty() && *first == "Root" {
+                super::supervisors::NOT_A_VALUE.into()
             } else if *first == ENV {
                 if self.in_macro {
                     NOT_IN_MACRO.into()
@@ -627,6 +638,7 @@ impl Context {
             Named::Const(id) if self.is_config(id) => "a `config`",
             Named::Const(_) => "a constant",
             Named::Table(_) => "a shared table",
+            Named::Root => "a supervisor",
         }
     }
 

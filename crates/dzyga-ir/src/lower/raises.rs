@@ -9,15 +9,17 @@ use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
 use super::outside::is_silent;
 use super::rescue::Caught;
-use super::scopes::{Missing, Named, Scope, ScopeId, with_article};
+use super::scopes::{Missing, Named, ScopeId, with_article};
 use super::{Builder, Code, Context};
 use crate::names::{AWAIT, SELF, SUPER};
 use crate::types::own_operator;
 use crate::{
-    BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Program, SpreadCall, Ty, VarId,
+    BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Miss, Misses, Program,
+    SpreadCall, Ty, VarId,
 };
 
-const ACTOR_DOWN: &str = "ActorDown";
+/// The names of the errors for `Miss::ALL`.
+const MISSES: [&str; 2] = ["ActorDown", "ActorTimeout"];
 
 /// An error that can leave some code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,15 +32,15 @@ pub enum Fault {
     /// Maybe there is an error, but we know nothing about it: the code is in a dynamic file or its
     /// types are not known. It can be caught, but this is not required.
     Unknown,
-    /// The actor that is called here can fall. A `rescue` around gets `ActorDown`, and without it
-    /// the one who waits falls too, so this is not an error that has to be named.
-    Down,
+    /// The actor that is called here can fall or be late with its answer. A `rescue` around gets an
+    /// error, and without it the one who waits falls too, so nobody has to name this error.
+    Miss(Miss),
 }
 
 impl Fault {
     /// Whether we know that there can be an error.
     pub fn is_sure(self) -> bool {
-        !matches!(self, Self::Unknown | Self::Down)
+        !matches!(self, Self::Unknown | Self::Miss(_))
     }
 }
 
@@ -125,6 +127,7 @@ impl Context {
                 Ok(Named::Module(_)) => "a module",
                 Ok(Named::Const(_)) => "a constant",
                 Ok(Named::Table(_)) => "a shared table",
+                Ok(Named::Root) => "a supervisor",
                 Err(Missing::Error(_)) if names.len() == 1 => {
                     return Err(Some(format!("there is no error `{name}`")));
                 }
@@ -217,7 +220,7 @@ impl Context {
             let name = match fault {
                 Fault::Any => "`Error`".to_string(),
                 Fault::Only(id) => format!("`{}`", self.classes[*id].name),
-                Fault::Block | Fault::Unknown | Fault::Down => continue,
+                Fault::Block | Fault::Unknown | Fault::Miss(_) => continue,
             };
             if !names.contains(&name) {
                 names.push(name);
@@ -228,30 +231,35 @@ impl Context {
 }
 
 impl Context {
-    /// `ActorDown` of the language, if the program has actors.
-    pub fn actor_down(&self) -> Option<ClassId> {
-        let library = self.scopes[Scope::FILE].outer?;
-        match self.scopes[library].own(ACTOR_DOWN) {
-            Some(Named::Class(id)) => Some(id),
-            _ => None,
-        }
+    /// The error of the language about a call of an actor without an answer, if there are actors.
+    pub fn miss_class(&self, miss: Miss) -> Option<ClassId> {
+        self.known_library_class(MISSES[miss as usize])
     }
 
-    /// A fall of an actor gives `ActorDown` of the language even if nobody names it.
-    pub fn want_actor_down(&self) {
+    pub fn miss_classes(&self) -> [Option<ClassId>; 2] {
+        Miss::ALL.map(|miss| self.miss_class(miss))
+    }
+
+    /// The program gets these errors even if it does not name them.
+    pub fn want_misses(&self) {
         if self.classes.iter().any(|class| class.is_actor()) {
-            self.library_error(ACTOR_DOWN);
+            for name in MISSES {
+                self.library_class(name);
+            }
         }
     }
 
-    /// Whether the fall of an actor can go on as an error from the code with this `raises`.
-    pub fn lets_down(&self, raises: &[Option<ClassId>]) -> bool {
-        let down = self.actor_down();
-        down.is_some() && raises.iter().any(|one| one.is_none() || *one == down)
+    /// Which errors about actors are among these. `None` is `Error`.
+    pub fn misses_in(&self, classes: impl IntoIterator<Item = Option<ClassId>>) -> Misses {
+        let classes: Vec<_> = classes.into_iter().collect();
+        Misses::of(|miss| {
+            let class = self.miss_class(miss);
+            class.is_some() && classes.iter().any(|one| one.is_none() || *one == class)
+        })
     }
 
-    pub fn def_lets_down(&self, scope: ScopeId, def: &Def) -> bool {
-        self.lets_down(&self.lambda_raises(scope, &def.raises))
+    pub fn def_misses(&self, scope: ScopeId, def: &Def) -> Misses {
+        self.misses_in(self.lambda_raises(scope, &def.raises))
     }
 }
 
@@ -374,16 +382,16 @@ impl Builder<'_> {
         })
     }
 
-    /// Whether a `rescue` around this place catches `ActorDown`. A block is a part of the function
-    /// it is written in.
-    fn catches_down(&self) -> bool {
-        let codes = self.outer.iter().chain([&self.f]);
-        codes.into_iter().any(|code| code.down_rescues > 0)
+    /// Whether a `rescue` around this place catches this. A block is a part of the function it is
+    /// written in.
+    fn catches(&self, miss: Miss) -> bool {
+        let mut codes = self.outer.iter().chain([&self.f]);
+        codes.any(|code| code.caught_misses.iter().any(|caught| caught.has(miss)))
     }
 
-    /// Whether `ActorDown` is in `raises` of the function around this place.
-    fn passes_down(&self) -> bool {
-        self.outer.first().unwrap_or(&self.f).passes_down
+    /// Whether this error is in `raises` of the function around this place.
+    fn passes(&self, miss: Miss) -> bool {
+        self.outer.first().unwrap_or(&self.f).passes.has(miss)
     }
 
     fn function_faults(&self, func: FuncId) -> Option<(Rc<str>, Vec<Fault>)> {
@@ -464,12 +472,16 @@ impl Builder<'_> {
     pub fn note_faults(&mut self, target: VarId, kind: &InstrKind, span: Span) {
         let (mut name, mut faults) = self.faults_of(kind);
         if let Some(called) = self.message_of(kind) {
-            let leaves = self.passes_down() && !self.catches_down() && !is_silent(&called);
+            // Nobody waits for the end of `spawn` with a clock.
+            let is_spawn = matches!(kind, InstrKind::Spawn { .. });
+            for miss in Misses::of(|miss| miss == Miss::Down || !is_spawn).iter() {
+                let leaves = self.passes(miss) && !self.catches(miss) && !is_silent(&called);
+                faults.push(match self.cx.miss_class(miss).filter(|_| leaves) {
+                    Some(class) => Fault::Only(class),
+                    None => Fault::Miss(miss),
+                });
+            }
             name = called;
-            faults.push(match self.cx.actor_down().filter(|_| leaves) {
-                Some(down) => Fault::Only(down),
-                None => Fault::Down,
-            });
         }
         if self.f.is_making {
             // A setter inside `new` of a dynamic class: the error goes through `new`.
@@ -477,7 +489,7 @@ impl Builder<'_> {
         } else if !self.is_dynamic && !self.cx.dynamic.is_empty() && !faults.is_empty() {
             let raises = faults.iter().map(|fault| match fault {
                 Fault::Only(id) => Some(*id),
-                Fault::Down => self.cx.actor_down(),
+                Fault::Miss(miss) => self.cx.miss_class(*miss),
                 Fault::Any | Fault::Block | Fault::Unknown => None,
             });
             self.f
@@ -628,7 +640,7 @@ impl Builder<'_> {
         is_known: bool,
     ) -> Vec<Thrown> {
         let mut found = Vec::new();
-        let down = self.cx.actor_down();
+        let misses = self.cx.miss_classes();
         let any = types
             .iter()
             .any(|(caught, _)| matches!(caught, Caught::Any));
@@ -657,7 +669,7 @@ impl Builder<'_> {
             } else {
                 let fits = |one: &Thrown| match (one.fault, id) {
                     (Fault::Only(got), Some(id)) => got == id,
-                    (Fault::Down, Some(id)) => Some(id) == down,
+                    (Fault::Miss(miss), Some(id)) => Some(id) == misses[miss as usize],
                     _ => true,
                 };
                 (!left.iter().any(fits))
@@ -677,12 +689,15 @@ impl Builder<'_> {
             above.classes.push(id);
             let mut caught = false;
             left.retain(|one| {
-                let fits =
-                    one.fault == Fault::Only(id) || one.fault == Fault::Down && Some(id) == down;
+                let fits = match one.fault {
+                    Fault::Only(got) => got == id,
+                    Fault::Miss(miss) => Some(id) == misses[miss as usize],
+                    _ => false,
+                };
                 if fits {
                     found.push(one.clone());
                 }
-                caught |= fits || !matches!(one.fault, Fault::Only(_) | Fault::Down);
+                caught |= fits || !matches!(one.fault, Fault::Only(_) | Fault::Miss(_));
                 !fits
             });
             // Any error may be this one too.
@@ -696,8 +711,10 @@ impl Builder<'_> {
             }
         }
         // `raise e` will raise it as any other error.
-        for one in found.iter_mut().filter(|one| one.fault == Fault::Down) {
-            one.fault = down.map_or(Fault::Unknown, Fault::Only);
+        for one in &mut found {
+            if let Fault::Miss(miss) = one.fault {
+                one.fault = misses[miss as usize].map_or(Fault::Unknown, Fault::Only);
+            }
         }
         found
     }
@@ -729,9 +746,11 @@ impl Builder<'_> {
     /// Whether there is nothing to the right of `try` that could raise an error.
     pub fn check_useless_try(&mut self, start: usize, told: usize, word: Span) {
         // Without a `rescue` or `raises` the fall of an actor goes past any `try`.
-        let is_caught = self.catches_down();
         let mut thrown = self.f.thrown[start..].iter();
-        let is_needed = thrown.any(|one| one.fault != Fault::Down || is_caught);
+        let is_needed = thrown.any(|one| match one.fault {
+            Fault::Miss(miss) => self.catches(miss),
+            _ => true,
+        });
         if !is_needed && self.told_now() == told && self.is_reachable() {
             let message = "nothing here can raise an error, `try` is not needed";
             self.type_error(word, message.into());
@@ -804,7 +823,7 @@ impl Builder<'_> {
     fn tell_thrown(&mut self, allowed: &[Fault], why: impl Fn(&Context, &[Fault]) -> String) {
         let mut places: Vec<(Span, Option<Rc<str>>, Vec<Fault>)> = Vec::new();
         for one in &mut self.f.thrown {
-            let is_fine = matches!(one.fault, Fault::Block | Fault::Unknown | Fault::Down);
+            let is_fine = matches!(one.fault, Fault::Block | Fault::Unknown | Fault::Miss(_));
             if one.told || is_fine || allowed.contains(&one.fault) {
                 continue;
             }
@@ -831,7 +850,7 @@ impl Builder<'_> {
         let raises = self.f.thrown.iter().filter_map(|one| match one.fault {
             Fault::Any => Some(None),
             Fault::Only(id) => Some(Some(id)),
-            Fault::Block | Fault::Unknown | Fault::Down => None,
+            Fault::Block | Fault::Unknown | Fault::Miss(_) => None,
         });
         error_list(raises.collect())
     }
@@ -839,7 +858,7 @@ impl Builder<'_> {
     /// An error in the condition of an `in` branch: where it comes from and the text about it.
     pub fn thrown_in_condition(&self, start: usize) -> Option<(Span, String)> {
         let mut thrown = self.f.thrown[start..].iter();
-        let one = thrown.find(|one| !one.told && one.fault != Fault::Down)?;
+        let one = thrown.find(|one| !one.told && !matches!(one.fault, Fault::Miss(_)))?;
         let what = match (one.fault, &one.name) {
             (Fault::Only(_) | Fault::Any, Some(name)) => {
                 format!("`{name}` can raise {}", self.cx.fault_names(&[one.fault]))
