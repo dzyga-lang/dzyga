@@ -2,6 +2,7 @@
 //! of a timer comes, its code becomes an ordinary message in the queue of its actor, see `run/due.rs`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -17,25 +18,25 @@ pub type TimerId = u64;
 
 /// Something that has to be done later, once or again and again.
 struct Entry<T> {
-    id: TimerId,
-    due: Duration,
     /// The time between two turns and the moment from which they are counted.
     every: Option<(Duration, Duration)>,
-    /// The turn has come and is not over yet.
-    is_busy: bool,
     what: T,
 }
 
 /// What has to be done and when. Only the one who asks knows what time it is now.
 pub struct Schedule<T> {
-    entries: Vec<Entry<T>>,
+    /// The first one here is the next one.
+    waiting: BTreeMap<(Duration, TimerId), Entry<T>>,
+    /// The turn has come and is not over yet. The time is when it had to be.
+    busy: BTreeMap<TimerId, (Duration, Entry<T>)>,
     next: TimerId,
 }
 
 impl<T> Default for Schedule<T> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
+            waiting: BTreeMap::new(),
+            busy: BTreeMap::new(),
             next: 0,
         }
     }
@@ -43,7 +44,11 @@ impl<T> Default for Schedule<T> {
 
 impl<T> Schedule<T> {
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
+    }
+
+    fn len(&self) -> usize {
+        self.waiting.len() + self.busy.len()
     }
 
     /// Once, after this time.
@@ -58,19 +63,14 @@ impl<T> Schedule<T> {
 
     fn add(&mut self, due: Duration, every: Option<(Duration, Duration)>, what: T) -> TimerId {
         self.next += 1;
-        self.entries.push(Entry {
-            id: self.next,
-            due,
-            every,
-            is_busy: false,
-            what,
-        });
+        self.waiting.insert((due, self.next), Entry { every, what });
         self.next
     }
 
     /// Forgets those that are not needed any more.
     pub fn retain(&mut self, is_needed: impl Fn(&T) -> bool) {
-        self.entries.retain(|entry| is_needed(&entry.what));
+        self.waiting.retain(|_, entry| is_needed(&entry.what));
+        self.busy.retain(|_, (_, entry)| is_needed(&entry.what));
     }
 
     /// The next one whose time has come. If its turn is repeated, `done` has to be called after it.
@@ -78,44 +78,46 @@ impl<T> Schedule<T> {
     where
         T: Clone,
     {
-        let waiting = self.entries.iter().enumerate();
-        let waiting = waiting.filter(|(_, entry)| !entry.is_busy && entry.due <= now);
-        let (at, _) = waiting.min_by_key(|(_, entry)| (entry.due, entry.id))?;
-        if self.entries[at].every.is_none() {
-            let entry = self.entries.remove(at);
-            return Some((entry.id, entry.what));
+        let first = self.waiting.first_entry()?;
+        let (due, id) = *first.key();
+        if due > now {
+            return None;
         }
-        let entry = &mut self.entries[at];
-        entry.is_busy = true;
-        Some((entry.id, entry.what.clone()))
+        let entry = first.remove();
+        if entry.every.is_none() {
+            return Some((id, entry.what));
+        }
+        let what = entry.what.clone();
+        self.busy.insert(id, (due, entry));
+        Some((id, what))
     }
 
     /// The turn is over. Those that have been missed because of it are skipped.
     pub fn done(&mut self, id: TimerId, now: Duration) {
-        let mut entries = self.entries.iter_mut();
-        let Some(entry) = entries.find(|entry| entry.id == id) else {
+        let Some((due, entry)) = self.busy.remove(&id) else {
             return;
         };
         let Some((time, start)) = entry.every else {
             return;
         };
-        entry.is_busy = false;
         let turns = now.saturating_sub(start).as_nanos() / time.as_nanos() + 1;
         let next = u64::try_from(turns.saturating_mul(time.as_nanos()));
         let next = next.map_or(Duration::MAX, Duration::from_nanos);
-        entry.due = entry.due.max(start.saturating_add(next));
+        let due = due.max(start.saturating_add(next));
+        self.waiting.insert((due, id), entry);
     }
 
     /// When the first of these will have its turn.
     pub fn next_due(&self, counts: impl Fn(&T) -> bool) -> Option<(Duration, &T)> {
-        let waiting = self.entries.iter().filter(|entry| !entry.is_busy);
-        let waiting = waiting.filter(|entry| counts(&entry.what));
-        let first = waiting.min_by_key(|entry| (entry.due, entry.id));
-        first.map(|entry| (entry.due, &entry.what))
+        let mut waiting = self.waiting.iter();
+        let first = waiting.find(|(_, entry)| counts(&entry.what));
+        first.map(|((due, _), entry)| (*due, &entry.what))
     }
 
     fn all(&mut self) -> impl Iterator<Item = &mut T> {
-        self.entries.iter_mut().map(|entry| &mut entry.what)
+        let busy = self.busy.values_mut().map(|(_, entry)| entry);
+        let entries = self.waiting.values_mut().chain(busy);
+        entries.map(|entry| &mut entry.what)
     }
 }
 
@@ -166,6 +168,8 @@ pub struct Timers(Rc<All>);
 #[derive(Default)]
 struct All {
     schedule: RefCell<Schedule<Rc<RefCell<Timer>>>>,
+    /// The size of `schedule` at which timers of actors that are down are looked for again.
+    enough: Cell<usize>,
     /// In the order they have started.
     listeners: RefCell<Vec<Alive>>,
     /// How long the program stood at a `debugger`.
@@ -198,8 +202,19 @@ impl Timers {
     /// The next timer whose time has come.
     pub fn take(&self, now: Duration) -> Option<(TimerId, Rc<RefCell<Timer>>)> {
         let mut schedule = self.0.schedule.borrow_mut();
-        schedule.retain(|timer| timer.borrow().of.is_alive());
-        schedule.take(now)
+        let is_alive = |timer: &Rc<RefCell<Timer>>| timer.borrow().of.is_alive();
+        // Not at every look: there can be a lot of timers.
+        if schedule.len() > self.0.enough.get() {
+            schedule.retain(is_alive);
+            self.0.enough.set(schedule.len().saturating_mul(2).max(16));
+        }
+        while let Some((id, timer)) = schedule.take(now) {
+            if is_alive(&timer) {
+                return Some((id, timer));
+            }
+            schedule.busy.remove(&id);
+        }
+        None
     }
 
     pub fn done(&self, id: TimerId, now: Duration) {

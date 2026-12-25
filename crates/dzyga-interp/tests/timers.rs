@@ -437,3 +437,25 @@ fn test_does_not_wait() {
     run_test(&program, 0, env).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), "now\n");
 }
+
+/// A server can have a lot of timers, and a call does not look through all of them.
+#[test]
+fn many_timers() {
+    let source = "actor A
+  n : Int = 0
+  def later
+    after 100.seconds do
+      self.n += 1
+    end
+  end
+  after 200.seconds do
+    puts n
+  end
+end
+a = A.spawn
+for i in 1..20000
+  a.later
+end
+";
+    check(source, "", "200 20000");
+}

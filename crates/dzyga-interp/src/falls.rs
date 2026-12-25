@@ -55,7 +55,8 @@ pub struct Actor {
     /// How many times it has fallen: timers live only until a fall.
     life: Cell<u64>,
     /// The actor whose code has called `spawn`. `None` for the program itself.
-    owner: RefCell<Option<Rc<Object>>>,
+    /// Weak, because the owner usually has this actor in a field.
+    owner: RefCell<Option<Weak<Object>>>,
     owned: RefCell<Vec<Weak<Object>>>,
     /// Set if the owner is `Root`, then there is no other one.
     charge: Cell<Option<Charge>>,
@@ -98,9 +99,8 @@ impl Actor {
 
     /// Everything the actor keeps besides its fields.
     pub fn take(&mut self) -> impl Iterator<Item = Value> {
-        let owner = self.owner.take().map(Value::Object);
         let given = std::mem::take(self.given.get_mut());
-        owner.into_iter().chain(given.into_iter().flatten())
+        given.into_iter().flatten()
     }
 
     /// Whether it may start again after the fall at this moment.
@@ -259,7 +259,7 @@ impl Object {
             }
             owned.push(Rc::downgrade(self));
         }
-        actor.owner.replace(owner);
+        actor.owner.replace(owner.as_ref().map(Rc::downgrade));
         actor.place.set(Some(place));
         actor.given.replace(copies(values));
     }
@@ -470,16 +470,18 @@ pub fn fell(
             break;
         }
         let owner = actor.as_actor().owner.borrow().clone();
+        let owner = owner.map(|owner| owner.upgrade());
         let place = match &owner {
             None => Some(0),
-            Some(owner) => stack.server_of(owner),
+            // Nobody has the owner any more, so there is nobody to fall.
+            Some(owner) => owner.as_ref().and_then(|owner| stack.server_of(owner)),
         };
         if place.is_some() {
             fall.hold(place);
             limit = Some(last);
             break;
         }
-        match owner.filter(|owner| owner.is_free()) {
+        match owner.flatten().filter(|owner| owner.is_free()) {
             Some(owner) => actor = owner,
             None => break,
         }
