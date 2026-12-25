@@ -336,6 +336,7 @@ impl Builder<'_> {
         let value = match self.local(name)?.1 {
             LocalKind::Var { .. } => name.to_string(),
             LocalKind::Block { .. } => format!("{name}.call(...)"),
+            LocalKind::Call { .. } => format!("{name}.run"),
         };
         Some(format!(
             "`!` is only allowed in a call, write `{value} ?? panic(\"...\")`"

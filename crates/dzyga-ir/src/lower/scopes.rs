@@ -201,6 +201,9 @@ impl Context {
                     self.collect_extend(extend, statement.span, items, next_id);
                 }
                 ExprKind::Use(name) => self.collect_use(name),
+                ExprKind::Decorator(decorator) => {
+                    self.collect_decorator(decorator, statement.span);
+                }
                 ExprKind::Group(group) => {
                     items.push(Item::Group(group));
                     *next_id += count_functions(group);
@@ -323,7 +326,7 @@ impl Context {
     }
 
     /// The error about a repeated name. If the other declaration is in another file, names it too.
-    fn repeated(&mut self, span: Span, message: String, other: Span) {
+    pub fn repeated(&mut self, span: Span, message: String, other: Span) {
         if !self.same_file(span, other) {
             self.other_places.push((self.errors.len(), other));
         }

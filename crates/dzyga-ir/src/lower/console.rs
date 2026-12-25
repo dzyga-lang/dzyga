@@ -229,6 +229,7 @@ impl Context {
             old_classes: self.old_classes.clone(),
             mixins: self.mixins.clone(),
             library: self.library.clone(),
+            decorators: self.decorators.clone(),
             extensions: self.extensions.clone(),
             extends_at: self.extends_at.clone(),
             uses: self.uses.clone(),

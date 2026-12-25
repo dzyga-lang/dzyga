@@ -402,6 +402,9 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::NewSet(_) | InstrKind::SetFrom(_) => Some("a set".into()),
         InstrKind::Tuple(_) => Some("a tuple".into()),
         InstrKind::Lambda { .. } => Some("a lambda".into()),
+        InstrKind::HasSlot { .. } | InstrKind::Slot { .. } | InstrKind::SetSlot { .. } => {
+            Some("a field of a decorator".into())
+        }
         InstrKind::NewCell(_) => Some("a variable that a lambda uses".into()),
         InstrKind::Variant { .. } => Some("an `enum` value".into()),
         InstrKind::New(id) if program.types.params_of(Ty::Struct(*id)).is_some() => {

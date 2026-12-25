@@ -33,9 +33,9 @@ pub struct Include {
 /// How many errors there were at some moment.
 #[derive(Clone, Copy)]
 pub struct Before {
-    errors: usize,
-    type_errors: usize,
-    warnings: usize,
+    pub errors: usize,
+    pub type_errors: usize,
+    pub warnings: usize,
 }
 
 /// The code of mixins for each type that has them.

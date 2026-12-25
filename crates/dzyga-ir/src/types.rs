@@ -754,6 +754,10 @@ impl Known<'_> {
             | InstrKind::NewCell(from)
             | InstrKind::Load(from) => ty(from),
             InstrKind::Cast { ty, .. } => *ty,
+            InstrKind::HasSlot { .. } => Ty::Bool,
+            // The variable of the field has its type from the start.
+            InstrKind::Slot { .. } => Ty::Never,
+            InstrKind::SetSlot { cell, .. } => ty(cell),
             InstrKind::Outer(var) => (self.outer)(*var),
             InstrKind::IsLiteral { .. }
             | InstrKind::InRange { .. }

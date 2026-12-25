@@ -1076,6 +1076,7 @@ fn without_bodies(class: &Class) -> Class {
             result: method.def.result.clone(),
             raises: method.def.raises.clone(),
             forall: method.def.forall.clone(),
+            decorators: Vec::new(),
             body: Vec::new(),
         },
         ..*method

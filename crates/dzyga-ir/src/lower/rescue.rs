@@ -350,8 +350,9 @@ impl Builder<'_> {
     ) -> T {
         let with_rescue = self.f.try_with_rescue.take() == Some(span);
         let (thrown, told) = (self.thrown_now(), self.told_now());
+        let runs = self.runs;
         let result = self.tried(code);
-        if !with_rescue {
+        if !with_rescue && self.runs == runs {
             self.check_useless_try(thrown, told, word);
         }
         result

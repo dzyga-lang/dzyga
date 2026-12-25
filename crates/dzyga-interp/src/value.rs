@@ -4,7 +4,9 @@ use std::convert::Infallible;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use dzyga_ir::{Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Known, Program, Ty};
+use dzyga_ir::{
+    Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Known, Program, SlotId, Ty,
+};
 use dzyga_syntax::Span;
 
 use crate::ops;
@@ -672,6 +674,8 @@ pub struct Object {
     fields: RefCell<Vec<Slot>>,
     /// How many running `to_s` calls this object is waiting for, see `Printing`.
     printing: std::cell::Cell<u32>,
+    /// Fields of decorators, each value is a cell.
+    slots: RefCell<Vec<(SlotId, Value)>>,
 }
 
 /// The place of a field in an object.
@@ -709,12 +713,24 @@ impl Object {
             class_name: info.name.clone(),
             fields: RefCell::new(vec![Slot::Empty; info.fields.len()]),
             printing: std::cell::Cell::new(0),
+            slots: RefCell::default(),
         }
     }
 
     pub fn get(&self, field: FieldId, program: &Program) -> Result<Value, String> {
         self.value(field)
             .ok_or_else(|| self.no_value(field, program))
+    }
+
+    /// The cell of a field of a decorator, if it is already there.
+    pub fn slot(&self, slot: SlotId) -> Option<Value> {
+        let slots = self.slots.borrow();
+        let found = slots.iter().find(|(known, _)| *known == slot);
+        found.map(|(_, cell)| cell.clone())
+    }
+
+    pub fn set_slot(&self, slot: SlotId, cell: Value) {
+        self.slots.borrow_mut().push((slot, cell));
     }
 
     /// The value of the field, if there is one already.
@@ -769,6 +785,7 @@ impl Object {
             class_name: self.class_name.clone(),
             fields: RefCell::new(copies.collect::<Result<_, String>>()?),
             printing: std::cell::Cell::new(0),
+            slots: RefCell::default(),
         })
     }
 
@@ -815,7 +832,10 @@ impl Object {
 impl Drop for Object {
     fn drop(&mut self) {
         let fields = std::mem::take(self.fields.get_mut());
-        release(fields.into_iter().filter_map(Slot::into_value).collect());
+        let slots = std::mem::take(self.slots.get_mut());
+        let slots = slots.into_iter().map(|(_, value)| value);
+        let fields = fields.into_iter().filter_map(Slot::into_value);
+        release(fields.chain(slots).collect());
     }
 }
 

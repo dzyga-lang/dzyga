@@ -717,3 +717,21 @@ fn mixin_from_an_extension() {
     assert_eq!(first_lines(&errors).len(), 1, "{errors}");
     assert!(errors.contains("not supported yet"), "{errors}");
 }
+
+#[test]
+fn decorators() {
+    let logged = |text: &str| {
+        format!("decorator logged\naround do |call|\nputs \"{text}\"\ntry call.run\nend\nend\n")
+    };
+    let function = |name: &str| format!("@logged\ndef {name} : Int\n5\nend\n");
+    check(
+        &format!(
+            "{}{}one\n{}{}two\none\nclass A\n@logged\ndef go : Int\n6\nend\nend\nA.new.go\n",
+            logged("a"),
+            function("one"),
+            logged("b"),
+            function("two")
+        ),
+        "a\n=> 5\nb\n=> 5\na\n=> 5\nb\n=> 6\n",
+    );
+}

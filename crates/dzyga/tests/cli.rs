@@ -193,6 +193,7 @@ fn runs_examples() {
         "comparable",
         "enumerable",
         "extensions",
+        "decorators",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

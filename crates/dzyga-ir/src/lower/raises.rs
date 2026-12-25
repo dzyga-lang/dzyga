@@ -453,6 +453,16 @@ impl Builder<'_> {
         result
     }
 
+    /// `call.run` of a decorator that is checked without a method: it can raise anything.
+    pub fn note_any_fault(&mut self, name: &str, span: Span) {
+        self.f.thrown.push(Thrown {
+            fault: Fault::Any,
+            span,
+            name: Some(name.into()),
+            told: false,
+        });
+    }
+
     // `raise`
 
     /// `raise` of this value. `note` is what is known about the variable it is read from.
@@ -604,6 +614,10 @@ impl Builder<'_> {
 
     /// Errors of `def` must be in its `raises`.
     pub fn check_declared(&mut self, def: &Def) {
+        // An error of a dynamic function can be any.
+        if self.cx.is_dynamic(def.name_span) {
+            return;
+        }
         let declared = self.cx.declared(self.scope, &def.raises);
         if declared.contains(&Fault::Any) || declared.contains(&Fault::Unknown) {
             return;

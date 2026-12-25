@@ -61,6 +61,11 @@ pub fn made(
     Some(ready(program, function, *ty, env))
 }
 
+/// The class whose `T` the code uses.
+fn text_class(function: &Function) -> Option<ClassId> {
+    function.wraps.or(function.class)
+}
+
 /// The call that an environment is needed for.
 pub struct Call<'a> {
     pub func: &'a Function,
@@ -101,7 +106,7 @@ impl Call<'_> {
 
     /// What stands for the parameters of the function and of its class. `None` if there are none.
     pub fn env(&self, program: &Program) -> Option<Rc<Known>> {
-        let class = self.func.class.filter(|class| {
+        let class = text_class(self.func).filter(|class| {
             let class = program.classes.get(*class);
             class.is_some_and(|class| !class.params.is_empty())
         });
@@ -156,7 +161,7 @@ impl Call<'_> {
             return as_class(object.ty.class()?);
         }
         // One method of the class itself calls another one.
-        let ty = as_class(self.caller?.class?)?;
+        let ty = as_class(text_class(self.caller?)?)?;
         Some(resolve(program, ty, self.caller_env.map(|env| &**env)))
     }
 

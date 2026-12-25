@@ -9,6 +9,7 @@ mod classes;
 mod collections;
 mod console;
 mod dbg;
+mod decorators;
 mod enums;
 mod extensions;
 mod flow;
@@ -51,6 +52,7 @@ use crate::{
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_copies, lower_group, lower_test};
 pub use console::{Added, Console, Opened};
+use decorators::{DecoratorInfo, Wrapped, only_calls};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
 use generic::{Found, Infer, give_types, named_by};
@@ -257,6 +259,7 @@ fn lower_items(
     functions: &mut Vec<Function>,
     tests: &mut Vec<crate::Test>,
 ) {
+    cx.check_decorators();
     for item in items {
         match item {
             Item::Def(scope, def) => {
@@ -422,6 +425,10 @@ fn lower_method(
     let forall = cx.forall.get(&functions.len()).cloned();
     cx.visible
         .extend(forall.iter().flat_map(|params| params.iter()));
+    let first = functions.len();
+    for number in 0..def.decorators.len() {
+        decorators::lower_wrapper(cx, def, number, owner, first, &full_name, functions);
+    }
     let mut function = Builder::with_params(cx, def, owner, functions.len(), &params, &def.body);
     if let Some(block) = def.params.iter().find(|p| p.block) {
         let kind = LocalKind::Block {
@@ -455,18 +462,8 @@ fn lower_method(
         function.check_declared(def);
     }
     let mut function = function.finish(full_name.clone(), own + params.len());
-    function.borrows = borrows(&params, own);
-    let block = def.params.iter().find(|p| p.block);
-    let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
-    function.block_params = block_type.as_ref().map(|ty| ty.params.len());
-    function.block = block_type.map(|ty| cx.types.function_of(&ty));
-    function.rest = params.iter().position(|p| p.rest).map(|rest| own + rest);
     function.is_dynamic = cx.is_dynamic(def.name_span);
-    function.forall = forall.clone().unwrap_or_default();
-    function.result = cx.result_type(owner.scope, def);
-    if def.result.is_none() {
-        function.kept = Kept::Never;
-    }
+    sign(cx, def, owner, first, &mut function);
     functions.push(function);
 
     // A default value is a separate function of the previous parameters.
@@ -497,6 +494,24 @@ fn lower_method(
         functions.push(function);
     }
     cx.visible.truncate(around);
+}
+
+/// What the function takes and gives by the first line of `def`. `first` is the number by which the
+/// method is called.
+fn sign(cx: &Context, def: &Def, owner: Owner, first: FuncId, function: &mut Function) {
+    let own = usize::from(owner.object);
+    let params: Vec<_> = def.params.iter().filter(|p| !p.block).collect();
+    function.borrows = borrows(&params, own);
+    let block = def.params.iter().find(|p| p.block);
+    let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
+    function.block_params = block_type.as_ref().map(|ty| ty.params.len());
+    function.block = block_type.map(|ty| cx.types.function_of(&ty));
+    function.rest = params.iter().position(|p| p.rest).map(|rest| own + rest);
+    function.forall = cx.forall.get(&first).cloned().unwrap_or_default();
+    function.result = cx.result_type(owner.scope, def);
+    if def.result.is_none() {
+        function.kept = Kept::Never;
+    }
 }
 
 /// `first` is the variable of the first of these parameters.
@@ -571,6 +586,10 @@ struct Context {
     /// The texts of the library that are already here, and the ones the program needs too.
     library: Vec<TextId>,
     wanted: RefCell<Vec<TextId>>,
+    /// Decorators by their names.
+    decorators: HashMap<String, Rc<DecoratorInfo>>,
+    /// How many decorators the method has and its signature, by the number of the outer wrapper.
+    decorated: HashMap<FuncId, (usize, Signature)>,
     /// The hidden classes of all `extend`s.
     extensions: Vec<ClassId>,
     /// The same by the place of the word `extend`.
@@ -853,6 +872,9 @@ impl Context {
             *next_id - 1
         };
         let id = take_id();
+        for _ in &def.decorators {
+            take_id();
+        }
         let mut params = Vec::new();
         let mut block = None;
         for param in &def.params {
@@ -952,6 +974,7 @@ impl Context {
         }
         self.check_forall(def, signature);
         self.visible.truncate(around);
+        self.note_wrappers(def, signature);
     }
 
     // What is known from the type. `scope` is the body where the type is written.
@@ -1007,6 +1030,8 @@ enum LocalKind {
         /// A lambda sees the block but must not touch it: the block may live shorter.
         in_lambda: bool,
     },
+    /// `call` in `around` of a decorator.
+    Call { in_lambda: bool },
 }
 
 /// Where `break` and `next` lead.
@@ -1025,6 +1050,8 @@ enum Place<'a> {
     File,
     Test,
     Def(&'a Def),
+    /// `around` of a decorator before this method. `None` when the decorator is checked by itself.
+    Around(Option<&'a Def>),
     /// The value of a field default or of a constant from a body.
     Value,
     Lambda,
@@ -1061,6 +1088,10 @@ struct Builder<'a> {
     /// What is known about variables in this place.
     flow: Flow,
     changes: Changes,
+    /// What `call` in `around` runs.
+    wrapped: Option<Rc<Wrapped>>,
+    /// How many `call.run` there were.
+    runs: usize,
 }
 
 /// An IR block that is still being built.
@@ -1251,6 +1282,7 @@ impl Code {
         Function {
             name,
             class,
+            wraps: None,
             file,
             cells: 0,
             params,
@@ -1301,6 +1333,8 @@ impl<'a> Builder<'a> {
             outer: Vec::new(),
             flow: Flow::default(),
             changes,
+            wrapped: None,
+            runs: 0,
         }
     }
 
@@ -1591,6 +1625,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Enum(_)
             | ExprKind::Extend(_)
             | ExprKind::Use(_)
+            | ExprKind::Decorator(_)
             | ExprKind::Test(_)
             | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
@@ -1988,6 +2023,7 @@ impl<'a> Builder<'a> {
                 };
                 (self.hint(def.result.as_ref()), problem)
             }
+            Place::Around(_) => (Ty::Unknown, None),
         };
         if let Some(message) = problem {
             self.cx.error(span, message);
@@ -1998,6 +2034,12 @@ impl<'a> Builder<'a> {
         if let (Place::Def(def), Some(value)) = (&self.place, value) {
             self.expect_result(def, result, value.span);
         }
+        let result = match self.place {
+            Place::Around(def) => {
+                self.around_result(def, result, value.map_or(span, |value| value.span))
+            }
+            _ => result,
+        };
         if let Place::Lambda = self.place {
             self.gives(self.outer.len(), result, value, span);
         } else {
@@ -2135,6 +2177,10 @@ impl<'a> Builder<'a> {
                 Some((_, LocalKind::Block { .. })) => {
                     let message = format!("block `{name}` cannot be replaced");
                     self.cx.error(target.span, message);
+                    return self.value(value);
+                }
+                Some((_, LocalKind::Call { .. })) => {
+                    self.cx.error(target.span, only_calls(name));
                     return self.value(value);
                 }
                 None => None,
@@ -2350,6 +2396,10 @@ impl<'a> Builder<'a> {
                     self.cx.error(span, message);
                     InstrKind::Nil
                 }
+                Some((_, LocalKind::Call { .. })) => {
+                    self.cx.error(span, only_calls(name));
+                    InstrKind::Nil
+                }
                 None => self.unknown_name(name, span),
             },
             ExprKind::Name(name) => {
@@ -2434,6 +2484,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Module(_)
             | ExprKind::Extend(_)
             | ExprKind::Use(_)
+            | ExprKind::Decorator(_)
             | ExprKind::Assert(_)
             | ExprKind::Test(_)
             | ExprKind::Group(_) => {
@@ -2587,7 +2638,10 @@ impl<'a> Builder<'a> {
                 name,
                 args,
                 block: None,
-            } if args.is_empty() && self.may_be_field(receiver, name) => {
+            } if args.is_empty()
+                && !self.is_around_call(receiver)
+                && self.may_be_field(receiver, name) =>
+            {
                 let object = self.before_dot(receiver, *safe);
                 if self.calls_extension(object, name) {
                     let hint = Ty::Unknown;
@@ -2803,6 +2857,9 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let (name, bang) = split_bang(written_name);
+        if self.is_around_call(receiver) {
+            return self.around_call(receiver, safe, (written_name, args, block), span);
+        }
         let is_by_name = self.cx.is_dynamic(span)
             && is_by_name(name)
             && self.own_method(name).is_none()
@@ -3561,6 +3618,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Module(_)
         | ExprKind::Extend(_)
         | ExprKind::Use(_)
+        | ExprKind::Decorator(_)
         | ExprKind::Test(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),

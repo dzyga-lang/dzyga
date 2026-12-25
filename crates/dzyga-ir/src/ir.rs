@@ -633,6 +633,8 @@ pub struct Function {
     pub name: String,
     /// The class in whose text this code is written.
     pub class: Option<ClassId>,
+    /// Set for a decorator: the class of its method. The code of the decorator is outside it.
+    pub wraps: Option<ClassId>,
     /// The number of the file where it is written: it tells which extensions the code sees. All
     /// inputs of the console are one file.
     pub file: usize,
@@ -1269,6 +1271,14 @@ pub struct Instr {
     pub span: Span,
 }
 
+/// A field of a decorator in an object. Each `@name` of each method has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotId {
+    /// The function of the decorator.
+    pub func: FuncId,
+    pub index: usize,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstrKind {
     Nil,
@@ -1306,6 +1316,22 @@ pub enum InstrKind {
     SetOuter(OuterVar, VarId),
     /// A new cell in the heap with this value. Both the function and the lambdas see it.
     NewCell(VarId),
+    /// Whether the object already has this field of a decorator.
+    HasSlot {
+        object: VarId,
+        slot: SlotId,
+    },
+    /// The cell with a field of a decorator.
+    Slot {
+        object: VarId,
+        slot: SlotId,
+    },
+    /// Leaves this cell in the object for the next calls.
+    SetSlot {
+        object: VarId,
+        slot: SlotId,
+        cell: VarId,
+    },
     /// The value from a cell.
     Load(VarId),
     /// Changes the value in a cell, the result is the new value.
@@ -1656,6 +1682,7 @@ impl InstrKind {
             | Self::New(_)
             | Self::Gets => Vec::new(),
             Self::Lambda { cells, .. } => cells.clone(),
+            Self::SetSlot { object, cell, .. } => vec![*object, *cell],
             Self::Copy(value)
             | Self::Move(value)
             | Self::Cast { value, .. }
@@ -1673,6 +1700,8 @@ impl InstrKind {
             | Self::Bound(value)
             | Self::SetFrom(value)
             | Self::Sum(value)
+            | Self::HasSlot { object: value, .. }
+            | Self::Slot { object: value, .. }
             | Self::CheckTuple { value, .. }
             | Self::CheckParts { value, .. }
             | Self::Part { value, .. }

@@ -314,6 +314,11 @@ impl<'a> Purity<'a> {
             InstrKind::SetName { name, .. } => {
                 step.does = Some(format!("changes field `{name}`"));
             }
+            // The next call will see this field of a decorator.
+            InstrKind::SetSlot { cell, .. } => {
+                let name = function.vars[*cell].name.as_deref().unwrap_or_default();
+                step.does = Some(format!("changes field `{name}`"));
+            }
             InstrKind::Store { cell, .. } => {
                 let (func, var) = self.cell(id, *cell);
                 let owner = &self.program.functions[func];

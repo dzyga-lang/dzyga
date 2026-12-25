@@ -2,10 +2,11 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr,
-    ExprKind, Extend, Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Include,
-    Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart,
-    Slot, SlotKind, StrPiece, Test, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
+    Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Decorated, Decorator,
+    Def, Enum, Expr, ExprKind, Extend, Field, FieldPattern, Group, GroupItem, GroupItemKind,
+    GroupName, Include, Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern,
+    PatternKind, RescuePart, Slot, SlotKind, StrPiece, Test, Type, TypeKind, TypeParam, TypePath,
+    Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
 
@@ -58,6 +59,10 @@ const IN_MIXIN: &str = "directly in a mixin there can only be fields, `lazy`, `d
                         `abstract def`, `include` and a `private` line";
 const IN_EXTENSION: &str = "an extension only adds methods: inside there can only be `def`, `include` and a \
                             `private` line";
+const IN_DECORATOR: &str =
+    "directly in a decorator there can only be fields and one `around do |call| ... end`";
+const NEEDS_AROUND: &str = "a decorator needs one `around do |call| ... end`";
+const NO_LEAVING: &str = "in `around` use `return` to leave the method";
 const IN_GROUP: &str = "directly in `describe` and `context` there can only be `it`, `let`, \
                         `before`, `after`, `describe` and `context`";
 /// The name from `rescue e : NotFound`.
@@ -138,6 +143,7 @@ pub fn parse_part(source: &str, base: usize, locals: &[String]) -> Result<Tree, 
         lambda_raises: true,
         lets: Vec::new(),
         tests: HashSet::new(),
+        decorators: Vec::new(),
     };
     parser.program().map_err(|error| Broken {
         // An error at the very end of the code means that something else was expected next.
@@ -262,6 +268,8 @@ struct Parser<'a> {
     lets: Vec<String>,
     /// Test names already seen in this group or directly in the file.
     tests: HashSet<String>,
+    /// `@name` above the `def` that comes next.
+    decorators: Vec<Decorated>,
 }
 
 /// A read of a variable that is no longer here, or `assert(...)`.
@@ -285,6 +293,8 @@ enum Around {
     Block,
     /// Directly in a lambda they do not work.
     Lambda,
+    /// Neither do they in `around` of a decorator.
+    Decorator,
 }
 
 /// Whose slots we are reading: this decides which names can be taken.
@@ -423,6 +433,9 @@ impl Parser<'_> {
         let visible = self.locals.len();
         self.no_dots_first()?;
         self.no_when()?;
+        if self.at_op(Op::At) && !self.in_def && self.depth <= self.level {
+            self.decorated()?;
+        }
         let mut statement = match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 let (def, span) = self.def()?;
@@ -447,6 +460,7 @@ impl Parser<'_> {
                 | ExprKind::Module(_)
                 | ExprKind::Extend(_)
                 | ExprKind::Use(_)
+                | ExprKind::Decorator(_)
                 | ExprKind::Test(_)
                 | ExprKind::Group(_)
         );
@@ -951,6 +965,9 @@ impl Parser<'_> {
                 format!("`{}` outside a loop or a block", self.text(word)),
             );
         };
+        if around == Around::Decorator {
+            return fail(word, NO_LEAVING);
+        }
         if around == Around::Lambda {
             let word_text = self.text(word);
             let message =
@@ -1437,9 +1454,9 @@ impl Parser<'_> {
         if taken && word == "test" {
             return fail(self.span(), "`test` is only allowed directly in a file");
         }
-        if declares && matches!(word, "extend" | "use") {
-            if word == "extend" && self.in_module && !self.in_def {
-                return self.unsupported("`extend` inside a module");
+        if declares && matches!(word, "extend" | "use" | "decorator") {
+            if word != "use" && self.in_module && !self.in_def {
+                return self.unsupported(&format!("`{word}` inside a module"));
             }
             let message = format!("`{word}` is only allowed directly in a file");
             return fail(self.span(), message);
@@ -1875,6 +1892,7 @@ impl Parser<'_> {
 
     /// The same and whether there was `self.` after `def`. `abstract def` ends with the first line.
     fn method(&mut self, is_abstract: bool) -> Parsed<(bool, Def, Span)> {
+        let decorators = std::mem::take(&mut self.decorators);
         let word = self.bump_span();
         if self.in_def || self.depth > self.level {
             return fail(word, "`def` inside other code is not allowed");
@@ -1946,6 +1964,7 @@ impl Parser<'_> {
                 result,
                 raises,
                 forall,
+                decorators,
                 body: Vec::new(),
             };
             return Ok((on_class, def, self.span_from(word.start)));
@@ -1981,6 +2000,7 @@ impl Parser<'_> {
             result,
             raises,
             forall,
+            decorators,
             body,
         };
         Ok((on_class, def, self.span_from(word.start)))
@@ -2113,6 +2133,7 @@ impl Parser<'_> {
     }
 
     fn module_member(&mut self) -> Parsed<Expr> {
+        self.decorated()?;
         match self.mark() {
             Some((Mark::Private, span)) => {
                 return fail(span, "`private` is only allowed in a class or a struct");
@@ -2132,7 +2153,6 @@ impl Parser<'_> {
             _ if self.at_type_declaration() => self.type_declaration(),
             Some(TokenKind::Keyword(Keyword::Include)) => fail(self.span(), NO_INCLUDE),
             Some(TokenKind::Keyword(Keyword::Macro)) => self.unsupported("`macro` inside a module"),
-            Some(TokenKind::Op(Op::At)) => self.unsupported("`@`"),
             _ if self.at_constant() => self.assignment(),
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
@@ -2172,7 +2192,7 @@ impl Parser<'_> {
     /// names.
     fn at_extension(&self, word: &str) -> bool {
         let next = self.tokens.get(self.pos + 1);
-        matches!(word, "extend" | "use")
+        matches!(word, "extend" | "use" | "decorator")
             && next.is_some_and(|t| {
                 t.space_before && matches!(t.kind, TokenKind::Const(_) | TokenKind::Name(_))
             })
@@ -2192,6 +2212,9 @@ impl Parser<'_> {
                 return fail(self.span(), message);
             }
             return Ok(self.expr(word.start, ExprKind::Use(name)));
+        }
+        if self.text(word) == "decorator" {
+            return self.decorator(word);
         }
         let small = "the name of a type starts with a capital letter: `extend Int`";
         let ty = self.declared_path("type name", small)?;
@@ -2275,6 +2298,7 @@ impl Parser<'_> {
     }
 
     fn extension_member(&mut self, class: &mut Class) -> Parsed<()> {
+        self.decorated()?;
         self.no_public()?;
         let start = self.span();
         let mark = match self.mark() {
@@ -2322,6 +2346,214 @@ impl Parser<'_> {
             }
             _ => fail(start, IN_EXTENSION),
         }
+    }
+
+    // Decorators
+
+    /// The lines with `@name` above a `def`. The `def` itself takes them.
+    fn decorated(&mut self) -> Parsed<()> {
+        let mut last = self.span();
+        while self.at_op(Op::At) {
+            let start = self.start();
+            let at = self.bump_span();
+            let name_span = self.span();
+            let name = match self.peek() {
+                Some(TokenKind::Name(name)) if !self.space_before() => name.clone(),
+                Some(TokenKind::Const(name)) if !self.space_before() => {
+                    let message = format!(
+                        "the name of a decorator starts with a small letter and has no path, found \
+                         `@{name}`"
+                    );
+                    return fail(name_span, message);
+                }
+                _ => {
+                    let message = "the name of a decorator comes right after `@`: `@logged`";
+                    return fail(at, message);
+                }
+            };
+            if name.ends_with(['?', '!']) {
+                return fail(name_span, "a decorator name cannot have `?` or `!`");
+            }
+            self.pos += 1;
+            // `@count += 1`
+            if matches!(self.peek(), Some(TokenKind::Op(_))) && !self.at_op(Op::LParen) {
+                return fail(at, field_with_at(&name));
+            }
+            let args = self.call_args()?.unwrap_or_default();
+            if let Some(block) = &args.block {
+                return fail(block.span(), "a block cannot be given to a decorator");
+            }
+            for arg in &args.list {
+                if !is_plain(&arg.value) {
+                    let message = "an argument of a decorator can only be a literal, a constant or \
+                                   a collection of them";
+                    return fail(arg.value.span, message);
+                }
+            }
+            last = self.span_from(start);
+            self.decorators.push(Decorated {
+                name,
+                name_span,
+                args: args.list,
+                span: last,
+            });
+            if self.peek().is_some() && !self.at_newline() {
+                return self.expected("new line");
+            }
+            self.skip_newlines();
+        }
+        let is_def = |at: usize| {
+            let token = self.tokens.get(at).map(|token| &token.kind);
+            token == Some(&TokenKind::Keyword(Keyword::Def))
+        };
+        let is_private = matches!(self.peek(), Some(TokenKind::Name(word)) if word == "private");
+        if self.decorators.is_empty() || is_def(self.pos) || is_private && is_def(self.pos + 1) {
+            return Ok(());
+        }
+        // The `def` can still come in the next line.
+        self.note_end();
+        fail(last, "a decorator is only allowed before `def`")
+    }
+
+    fn decorator(&mut self, word: Span) -> Parsed<Expr> {
+        let name_span = self.span();
+        let Some(TokenKind::Name(name)) = self.peek().cloned() else {
+            let message = "the name of a decorator starts with a small letter: `decorator logged`";
+            return fail(name_span, message);
+        };
+        if name.ends_with(['?', '!']) {
+            return fail(name_span, "a decorator name cannot have `?` or `!`");
+        }
+        self.pos += 1;
+        let outer = std::mem::take(&mut self.locals);
+        let outer_gone = std::mem::take(&mut self.gone);
+        let params = if self.at_op(Op::LParen) && !self.space_before() {
+            self.params()?
+        } else {
+            Vec::new()
+        };
+        for param in &params {
+            if param.block || param.rest || param.borrow.is_some() {
+                let message = "a decorator cannot have `&block`, `*rest` and `borrow`";
+                return fail(param.span, message);
+            }
+            if param.ty.is_none() {
+                let name = &param.name;
+                let message = format!("a parameter of a decorator needs a type: `{name} : Int`");
+                return fail(param.span, message);
+            }
+        }
+        self.newline_after_header()?;
+        self.skip_newlines();
+        let all_fields = self.find_fields();
+        let mut fields: Vec<Field> = Vec::new();
+        let mut around = None;
+        while self.peek().is_some() && !self.at_keyword(Keyword::End) {
+            let start = self.span();
+            let at_around = matches!(self.peek(), Some(TokenKind::Name(word)) if word == "around");
+            if at_around && !self.next_is(Op::Colon) {
+                if around.is_some() {
+                    return fail(start, NEEDS_AROUND);
+                }
+                around = Some(self.around(&all_fields)?);
+            } else {
+                let field = self.decorator_field(&params)?;
+                if fields.iter().any(|known| known.name == field.name) {
+                    let message = format!("field `{}` already exists", field.name);
+                    return fail(field.span, message);
+                }
+                self.locals.push(field.name.clone());
+                fields.push(field);
+            }
+            self.end_of_line()?;
+            self.skip_newlines();
+        }
+        self.close(word)?;
+        self.locals = outer;
+        self.gone = outer_gone;
+        let Some((call, call_span, body)) = around else {
+            return fail(name_span, NEEDS_AROUND);
+        };
+        let decorator = Decorator {
+            name,
+            name_span,
+            params,
+            fields,
+            call,
+            call_span,
+            body,
+        };
+        Ok(self.expr(word.start, ExprKind::Decorator(Box::new(decorator))))
+    }
+
+    /// `around do |call| ... end`: the name of the call, its place and the body. It sees all fields of
+    /// the decorator as variables, also the ones below.
+    fn around(&mut self, fields: &[String]) -> Parsed<(String, Span, Body)> {
+        let word = self.bump_span();
+        if !self.at_keyword(Keyword::Do) {
+            let place = if self.at_op(Op::LBrace) {
+                self.span()
+            } else {
+                word
+            };
+            return fail(
+                place,
+                "`around` is written like this: `around do |call| ... end`",
+            );
+        }
+        let open = self.bump_span();
+        let visible = self.locals.len();
+        for field in fields {
+            if !self.locals.contains(field) {
+                self.locals.push(field.clone());
+            }
+        }
+        if !self.eat_op(Op::Pipe) {
+            let message = "`around` needs a parameter for the call: `around do |call|`";
+            return fail(word, message);
+        }
+        let call_span = self.span();
+        let call = self.new_param("block")?;
+        if !self.eat_op(Op::Pipe) {
+            let message = "`around` has only one parameter: `around do |call|`";
+            return fail(self.span(), message);
+        }
+        self.in_def = true;
+        let body = self.closed_body(open, false, Around::Decorator)?;
+        self.in_def = false;
+        self.forget_locals(visible, "the block");
+        Ok((call, call_span, body))
+    }
+
+    fn decorator_field(&mut self, params: &[Param]) -> Parsed<Field> {
+        let start = self.span();
+        let is_marked = self.mark().is_some()
+            || matches!(self.peek(), Some(TokenKind::Name(word)) if word == "lazy")
+                && matches!(
+                    self.tokens.get(self.pos + 1).map(|token| &token.kind),
+                    Some(TokenKind::Name(_))
+                );
+        if is_marked {
+            let message = "a field of a decorator has no modifiers, only its `around` sees it: \
+                           `count : Int = 0`";
+            return fail(start, message);
+        }
+        if !matches!(self.peek(), Some(TokenKind::Name(_)))
+            || !(self.next_is(Op::Colon) || self.next_is(Op::Assign))
+        {
+            return fail(start, IN_DECORATOR);
+        }
+        let field = self.field(None, false, ClassKind::Class)?;
+        if field.default.is_none() {
+            let name = &field.name;
+            let message = format!("a field of a decorator needs a value: `{name} : Int = 0`");
+            return fail(field.span, message);
+        }
+        if params.iter().any(|param| param.name == field.name) {
+            let message = format!("`{}` is already a parameter of the decorator", field.name);
+            return fail(start, message);
+        }
+        Ok(field)
     }
 
     /// Reads of closed names in a body that has just ended: a method of this body can have such a
@@ -3135,6 +3367,7 @@ impl Parser<'_> {
         if class.kind == ClassKind::Error {
             return self.error_member(class);
         }
+        self.decorated()?;
         self.no_public()?;
         let mark = self.mark();
         if let Some((kind, first)) = mark {
@@ -3228,7 +3461,6 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(Keyword::Macro)) => {
                 self.unsupported(&format!("`macro` {inside}"))
             }
-            Some(TokenKind::Op(Op::At)) => self.unsupported("`@`"),
             Some(TokenKind::Name(word))
                 if word == "invariant" && self.value_follows(self.pos + 1) =>
             {
@@ -5065,9 +5297,7 @@ impl Parser<'_> {
             }
             TokenKind::Op(Op::LBrace) => return self.hash(),
             TokenKind::Op(Op::Arrow) => return self.lambda(),
-            TokenKind::Op(op @ (Op::At | Op::Dollar)) => {
-                return self.unsupported(&format!("`{}`", op.text()));
-            }
+            TokenKind::Op(Op::Dollar) => return self.unsupported("`$`"),
             TokenKind::Keyword(
                 Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module | Keyword::Mixin,
             ) => {
@@ -5542,6 +5772,17 @@ impl Parser<'_> {
     }
 
     fn unexpected<T>(&self) -> Parsed<T> {
+        if self.at_op(Op::At) {
+            let name = match self.tokens.get(self.pos + 1) {
+                Some(Token {
+                    kind: TokenKind::Name(name),
+                    space_before: false,
+                    ..
+                }) => name,
+                _ => return fail(self.span(), "unexpected `@`"),
+            };
+            return fail(self.span(), field_with_at(name));
+        }
         self.no_word_after_value()?;
         if self.at_op(Op::Question) {
             let message = "put `?` on the same line as the condition: `a ? b : c`";
@@ -5592,6 +5833,37 @@ fn chained(expr: Expr, safe: bool) -> Expr {
     let span = expr.span;
     let kind = ExprKind::Chain(Box::new(expr));
     Expr { kind, span }
+}
+
+/// `@name` in an expression: people write fields like this in Ruby.
+fn field_with_at(name: &str) -> String {
+    format!("a field is written without `@`: `{name}`")
+}
+
+/// Whether it is a literal, a constant or a collection of them.
+fn is_plain(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Symbol(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Nil
+        | ExprKind::Const(_) => true,
+        ExprKind::Unary { value, .. } => {
+            matches!(value.kind, ExprKind::Int(_) | ExprKind::Float(_))
+        }
+        ExprKind::Path { scope, .. } => is_plain(scope),
+        ExprKind::Str(pieces) => pieces
+            .iter()
+            .all(|piece| matches!(piece, StrPiece::Text(_))),
+        ExprKind::Array(items) | ExprKind::Set(items) | ExprKind::Tuple(items) => {
+            items.iter().all(is_plain)
+        }
+        ExprKind::Hash(pairs) => pairs
+            .iter()
+            .all(|(key, value)| is_plain(key) && is_plain(value)),
+        _ => false,
+    }
 }
 
 /// `5` or `-5`.

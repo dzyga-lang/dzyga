@@ -96,6 +96,16 @@ impl Program {
                     write!(f, "{} = {}", self.outer_var(function, *to), var(value))
                 }
                 InstrKind::NewCell(value) => write!(f, "cell {}", var(value)),
+                InstrKind::HasSlot { object, slot } => {
+                    write!(f, "has {}.@{}.{}", var(object), slot.func, slot.index)
+                }
+                InstrKind::Slot { object, slot } => {
+                    write!(f, "{}.@{}.{}", var(object), slot.func, slot.index)
+                }
+                InstrKind::SetSlot { object, slot, cell } => {
+                    let (object, cell) = (var(object), var(cell));
+                    write!(f, "{object}.@{}.{} = {cell}", slot.func, slot.index)
+                }
                 InstrKind::Load(cell) => write!(f, "*{}", var(cell)),
                 InstrKind::Store { cell, value } => write!(f, "*{} = {}", var(cell), var(value)),
                 InstrKind::Lambda { func, cells } => {

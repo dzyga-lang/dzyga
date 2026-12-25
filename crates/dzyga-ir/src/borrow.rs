@@ -514,6 +514,9 @@ impl<'a> View<'a> {
             | InstrKind::Move(_)
             | InstrKind::Load(_)
             | InstrKind::NewCell(_)
+            | InstrKind::HasSlot { .. }
+            | InstrKind::Slot { .. }
+            | InstrKind::SetSlot { .. }
             | InstrKind::Lambda { .. }
             | InstrKind::NotNil { .. }
             | InstrKind::Cast { .. }

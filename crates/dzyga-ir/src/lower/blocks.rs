@@ -203,7 +203,7 @@ impl Builder<'_> {
                     let hint = *hint;
                     ty = self.cx.types.lambda(hint);
                 }
-                None => {}
+                Some((_, LocalKind::Call { .. })) | None => {}
             }
         }
         if let ExprKind::Name(name) = &receiver.kind
@@ -381,7 +381,7 @@ impl Builder<'_> {
                     let hint = *hint;
                     discard = self.gives_nothing(hint);
                 }
-                None => {}
+                Some((_, LocalKind::Call { .. })) | None => {}
             }
         }
         if let ExprKind::Name(name) = &value.kind
@@ -607,6 +607,7 @@ impl Builder<'_> {
                     ty: ty.clone(),
                     in_lambda: true,
                 },
+                LocalKind::Call { .. } => LocalKind::Call { in_lambda: true },
             };
             code.locals.push(Local { name, kind });
         }

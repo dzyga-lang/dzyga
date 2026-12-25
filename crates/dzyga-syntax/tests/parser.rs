@@ -2,9 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Extend, Group,
-    GroupItemKind, GroupName, Include, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind,
-    StrPiece, Type, TypeKind, TypeParam,
+    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Decorated, Decorator, Def, Enum, Expr,
+    ExprKind, Extend, Group, GroupItemKind, GroupName, Include, Let, Mark, Param, Pattern,
+    PatternKind, Slot, SlotKind, StrPiece, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Sources, lex, parse};
 
@@ -155,6 +155,7 @@ fn expr(e: &Expr) -> String {
         }
         ExprKind::Extend(extend) => show_extend(extend),
         ExprKind::Use(name) => format!("use {}", name.name),
+        ExprKind::Decorator(decorator) => show_decorator(decorator),
         ExprKind::Lambda(lambda) => {
             let params = list(&lambda.params, param);
             format!("->({params}) {{ {} }}", show(&lambda.body))
@@ -297,7 +298,8 @@ fn param(p: &Param) -> String {
 
 fn show_def(def: &Def) -> String {
     let params = list(&def.params, param);
-    let mut head = format!("def {}({params})", def.name);
+    let decorators: String = def.decorators.iter().map(show_decorated).collect();
+    let mut head = format!("{decorators}def {}({params})", def.name);
     if let Some(result) = &def.result {
         head += &format!(" : {}", ty(result));
     }
@@ -308,6 +310,31 @@ fn show_def(def: &Def) -> String {
         head += &format!(" forall {}", type_params(&def.forall));
     }
     format!("{head} {{ {} }}", show(&def.body))
+}
+
+fn show_decorator(decorator: &Decorator) -> String {
+    let mut text = format!(
+        "decorator {}({})\n",
+        decorator.name,
+        list(&decorator.params, param)
+    );
+    for field in &decorator.fields {
+        let value = expr(field.default.as_ref().unwrap());
+        text += &format!("  {} : {} = {value}\n", field.name, ty(&field.ty));
+    }
+    let body = show(&decorator.body);
+    text + &format!("  around |{}| {{ {body} }}\nend", decorator.call)
+}
+
+/// `@name` before a `def`.
+fn show_decorated(decorated: &Decorated) -> String {
+    let args = list(&decorated.args, arg);
+    let args = if args.is_empty() {
+        args
+    } else {
+        format!("({args})")
+    };
+    format!("@{}{args} ", decorated.name)
 }
 
 fn show_extend(extend: &Extend) -> String {
@@ -1514,10 +1541,6 @@ fn names_what_it_cannot_do_yet() {
         ("f(move [1])", "`move`"),
         ("f(1, x: mut a)", "`mut`"),
         ("puts mut a", "`mut`"),
-        ("@memoized\ndef f\nend", "`@`"),
-        ("class A\n  @memoized\n  def f\n  end\nend", "`@`"),
-        ("struct A\n  @memoized\n  def f\n  end\nend", "`@`"),
-        ("module A\n  @memoized\n  def f\n  end\nend", "`@`"),
         ("class A\n  invariant 1 > 0\nend", "`invariant`"),
         ("struct A\n  invariant (a > 0)\nend", "`invariant`"),
         ("internal class A\nend", "`internal`"),
@@ -3589,7 +3612,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 29] = [
+const EXAMPLES: [&str; 30] = [
     "hello",
     "variables",
     "functions",
@@ -3619,6 +3642,7 @@ const EXAMPLES: [&str; 29] = [
     "comparable",
     "enumerable",
     "extensions",
+    "decorators",
 ];
 
 fn example(name: &str) -> String {
@@ -4775,4 +4799,154 @@ fn extend_and_use_are_ordinary_names() {
     );
     check("extend(5)\nuse 1", "extend(5); use(1)");
     check("a.extend\na.use 1", "a.extend(); a.use(1)");
+}
+
+#[test]
+fn decorated_methods() {
+    check(
+        "class A\n  @logged\n  @retry(times: 3)\n  def f\n  end\nend",
+        "class A\n  @logged @retry(times: 3) def f() {  }\nend",
+    );
+    check("@logged\n\n# text\n\ndef f\nend", "@logged def f() {  }");
+    check(
+        "module A\n  @a(1)\n  def f\n  end\nend",
+        "module A\n  @a(1) def f() {  }\nend",
+    );
+    check(
+        "extend Int\n  @a\n  def f\n  end\nend",
+        "extend Int\n  @a def f() {  }\nend",
+    );
+    check(
+        "class A\n  @logged\n  private def f : Int\n    1\n  end\nend",
+        "class A\n  private @logged def f() : Int { 1 }\nend",
+    );
+}
+
+#[test]
+fn decorators_only_before_def() {
+    let words = ["only allowed before `def`"];
+    for (source, place) in [
+        ("class A\n  @logged\n  x : Int\nend", "2:3"),
+        ("@logged\nclass User\nend", "1:1"),
+        ("mixin A\n  @logged\n  abstract def f\nend", "2:3"),
+        ("@logged\nputs 1", "1:1"),
+        ("class A\n  def f\n  end\n  @logged\nend", "4:3"),
+        ("@logged(1)", "1:1"),
+        ("module A\n  @logged\n  B = 1\nend", "2:3"),
+        ("extend Int\n  @logged\n  include B\nend", "2:3"),
+    ] {
+        check_error(source, place, &words);
+    }
+}
+
+#[test]
+fn fields_with_at() {
+    for (source, place, name) in [
+        ("def f\n  puts @name\nend", "2:8", "`name`"),
+        ("def f\n  @count += 1\nend", "2:3", "`count`"),
+        ("def f\n  @name\nend", "2:3", "`name`"),
+        ("[1].map { |n| @name }", "1:15", "`name`"),
+        ("->() { @name }", "1:8", "`name`"),
+        ("@name = 5", "1:1", "`name`"),
+    ] {
+        check_error(source, place, &["a field is written without `@`", name]);
+    }
+    check_error("x = @", "1:5", &["unexpected `@`"]);
+}
+
+#[test]
+fn wrong_names_of_decorators() {
+    check_error("@ logged\ndef f\nend", "1:1", &["right after `@`"]);
+    check_error("@Logged\ndef f\nend", "1:2", &["small letter"]);
+    check_error("@Http.cached\ndef f\nend", "1:2", &["small letter"]);
+    check_error("@logged!\ndef f\nend", "1:2", &["`?` or `!`"]);
+    check_error("@logged def f\nend", "1:9", &["expected new line"]);
+}
+
+#[test]
+fn arguments_after_at() {
+    check(
+        "@a(1, -2, 1.5, \"a\", :b, nil, true, A::B, [1], {1 => 2}, Set[1], (1, 2))\ndef f\nend",
+        "@a(1, (-2), 1.5, <\"a\">, :b, nil, true, A::B, [1], hash{1 => 2}, set[1], tuple(1, 2)) def f() {  }",
+    );
+    let words = ["a literal, a constant or a collection"];
+    check_error("@retry(times: count())\ndef f\nend", "1:15", &words);
+    check_error("@retry(times: 1 + 2)\ndef f\nend", "1:15", &words);
+    check_error("@retry([x])\ndef f\nend", "1:8", &words);
+    check_error("@retry(\"#{1}\")\ndef f\nend", "1:8", &words);
+    check_error(
+        "@retry(&:a)\ndef f\nend",
+        "1:8",
+        &["a block cannot be given"],
+    );
+}
+
+#[test]
+fn declared_decorators() {
+    check(
+        "decorator a(n : Int = 1)\n  x : Int = n\n  around do |call|\n    y = x\n    call.run\n  end\nend",
+        "decorator a(n : Int = 1)\n  x : Int = $n\n  around |call| { y = $x; $call.run() }\nend",
+    );
+    // A field below is seen too.
+    check(
+        "decorator a\n  around do |c|\n    x += 1\n  end\n  x : Int = 0\nend\ndecorator = 5\nputs decorator",
+        "decorator a()\n  x : Int = 0\n  around |c| { $x += 1 }\nend; decorator = 5; puts($decorator)",
+    );
+}
+
+#[test]
+fn wrong_decorators() {
+    let around = "around do |call|";
+    for (body, place, word) in [
+        ("", "1:11", around),
+        ("x : Int = 1", "1:11", around),
+        (
+            "around do |call|\nend\naround do |call|\nend",
+            "4:1",
+            around,
+        ),
+        ("around do\nend", "2:1", around),
+        ("around do |a, b|\nend", "2:13", around),
+        ("around { |call| 1 }", "2:8", around),
+        ("around", "2:1", around),
+        ("def helper\nend", "2:1", "fields and one `around"),
+        ("puts 1", "2:1", "fields and one `around"),
+        ("count : Int", "2:1", "`count : Int = 0`"),
+        ("private count : Int = 0", "2:1", "no modifiers"),
+        ("lazy count : Int = 0", "2:1", "no modifiers"),
+        ("n : Int = 0", "2:1", "already a parameter"),
+        ("x : Int = 0\nx : Int = 0", "3:1", "already exists"),
+        ("around do |n|\nend", "2:12", "already exists"),
+        ("around do |call|\nnext 5\nend", "3:1", "`return`"),
+        ("around do |call|\nbreak\nend", "3:1", "`return`"),
+    ] {
+        let source = format!("decorator a(n : Int)\n{body}\nend");
+        check_error(&source, place, &[word]);
+    }
+    check_error("decorator A\nend", "1:11", &["small letter"]);
+    check_error("decorator a(x)\nend", "1:13", &["needs a type"]);
+    for param in ["&x : Int -> Int", "*x : Int", "x : borrow Array(Int)"] {
+        check_error(
+            &format!("decorator a({param})\nend"),
+            "1:13",
+            &["cannot have"],
+        );
+    }
+}
+
+#[test]
+fn decorators_only_directly_in_a_file() {
+    let declared = "decorator logged\nend\nend";
+    check_error(
+        &format!("module A\n{declared}"),
+        "2:1",
+        &["not supported yet", "`decorator`"],
+    );
+    for place in ["class A", "def f", "if true"] {
+        check_error(
+            &format!("{place}\n{declared}"),
+            "2:1",
+            &["only allowed directly in a file"],
+        );
+    }
 }

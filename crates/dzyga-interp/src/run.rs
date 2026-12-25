@@ -519,6 +519,18 @@ pub fn execute(
                 Ok(value)
             }
             InstrKind::NewCell(value) => Ok(Value::cell(vars[*value].clone())),
+            InstrKind::HasSlot { object, slot } => {
+                Ok(Value::Bool(vars[*object].as_object().slot(*slot).is_some()))
+            }
+            InstrKind::Slot { object, slot } => {
+                let cell = vars[*object].as_object().slot(*slot);
+                Ok(cell.expect("`HasSlot` has checked it"))
+            }
+            InstrKind::SetSlot { object, slot, cell } => {
+                let cell = vars[*cell].clone();
+                vars[*object].as_object().set_slot(*slot, cell);
+                Ok(Value::Nil)
+            }
             InstrKind::Load(cell) => read(vars[*cell].as_cell().get(), place, None),
             InstrKind::Store { cell, value } => {
                 let value = vars[*value].clone();

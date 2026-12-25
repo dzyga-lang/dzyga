@@ -31,7 +31,7 @@ fn examples() -> Vec<(String, String)> {
     let files = fs::read_dir(folder).unwrap().map(|file| file.unwrap());
     let files = files.filter(|file| {
         let path = file.path();
-        path.extension().is_some_and(|end| end == "dzg") && !path.ends_with("decorators.dzg")
+        path.extension().is_some_and(|end| end == "dzg")
     });
     let files = files.map(|file| {
         let name = file.file_name().into_string().unwrap();

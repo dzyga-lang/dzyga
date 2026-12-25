@@ -359,12 +359,12 @@ impl Context {
         for signature in signatures {
             let signature = Rc::get_mut(signature).expect("nobody has the signature yet");
             signature.on = Some(ty);
-            if params.is_empty() {
-                continue;
+            if !params.is_empty() {
+                let all = params.iter().chain(signature.forall.iter()).copied();
+                signature.forall = all.collect();
+                self.forall.insert(signature.id, signature.forall.clone());
             }
-            let all = params.iter().chain(signature.forall.iter()).copied();
-            signature.forall = all.collect();
-            self.forall.insert(signature.id, signature.forall.clone());
+            self.sign_wrappers_again(signature);
         }
     }
 

@@ -146,6 +146,8 @@ pub enum ExprKind {
     Class(Box<Class>),
     Enum(Box<Enum>),
     Module(Box<Module>),
+    /// `decorator logged ... end`
+    Decorator(Box<Decorator>),
     Extend(Box<Extend>),
     /// `use TimeUnits`
     Use(TypeParam),
@@ -576,6 +578,35 @@ pub struct Def {
     pub result: Option<Type>,
     pub raises: Vec<Type>,
     pub forall: Vec<TypeParam>,
+    /// `@name` in the lines above, from top to bottom.
+    pub decorators: Vec<Decorated>,
+    pub body: Body,
+}
+
+/// `@retry(times: 3)` above a `def`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decorated {
+    pub name: String,
+    pub name_span: Span,
+    /// Only literals, constants and collections of them.
+    pub args: Vec<Arg>,
+    /// Together with `@` and the arguments.
+    pub span: Span,
+}
+
+/// `decorator retry(times : Int)`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decorator {
+    pub name: String,
+    pub name_span: Span,
+    /// All with types, without `&block`, `*rest` and `borrow`.
+    pub params: Vec<Param>,
+    /// All with values and without modifiers.
+    pub fields: Vec<Field>,
+    /// `call` in `around do |call|`
+    pub call: String,
+    pub call_span: Span,
+    /// The body of `around`.
     pub body: Body,
 }
 

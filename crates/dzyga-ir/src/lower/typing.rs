@@ -663,6 +663,14 @@ impl Builder<'_> {
         if !matches!(ty, Ty::Optional(_) | Ty::Function(_) | Ty::Dynamic) {
             return;
         }
+        // A field of a decorator is never known to be not `nil`.
+        if matches!(self.place, Place::Around(_))
+            && let ExprKind::Local(name) = &expr.kind
+            && let Some(key) = self.key(name)
+            && self.changes.loose.contains(&key)
+        {
+            return;
+        }
         let text = path(expr);
         if !text.contains("...") {
             let is_var = matches!(expr.kind, ExprKind::Local(_));
@@ -1084,7 +1092,7 @@ impl Builder<'_> {
         let mut locals = code.locals.iter().rev();
         locals.find_map(|local| match &local.kind {
             LocalKind::Block { ty, .. } => ty.clone(),
-            LocalKind::Var { .. } => None,
+            LocalKind::Var { .. } | LocalKind::Call { .. } => None,
         })
     }
 

@@ -62,6 +62,8 @@ impl Builder<'_> {
         } else if let Some((_, LocalKind::Block { .. })) = self.local(name) {
             self.cx
                 .error(span, format!("block `{name}` cannot be replaced"));
+        } else if let Some((_, LocalKind::Call { .. })) = self.local(name) {
+            self.cx.error(span, super::only_calls(name));
         } else {
             self.check_name(name, span, "the variable");
         }

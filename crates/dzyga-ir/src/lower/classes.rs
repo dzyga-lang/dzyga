@@ -31,7 +31,7 @@ use crate::{
 };
 pub use groups::{Around, count_functions, lower_group, lower_test};
 pub use inherit::no_text;
-pub use mixins::{Link, lower_copies};
+pub use mixins::{Before, Link, lower_copies};
 
 /// Types the language has by itself.
 pub const BUILTIN_TYPES: &[&str] = &[

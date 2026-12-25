@@ -217,8 +217,7 @@ fn examples_become_ir() {
     let mut wrong = Vec::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_none_or(|ending| ending != "dzg") || path.ends_with("decorators.dzg")
-        {
+        if path.extension().is_none_or(|ending| ending != "dzg") {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
