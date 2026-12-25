@@ -1135,6 +1135,8 @@ pub enum Ty {
     Future(TypeId),
     /// `T?`, a value of this type or `nil`.
     Optional(TypeId),
+    /// `Type(T)`: the parameter takes a type and not a value.
+    Type(TypeId),
     /// `T` inside the declaration it belongs to.
     Param(ParamId),
 }
@@ -1206,6 +1208,11 @@ impl Types {
 
     pub fn set(&self, item: Ty) -> Ty {
         self.make(Inner::One(item), Ty::Set)
+    }
+
+    /// `Type(T)`
+    pub fn type_of(&self, ty: Ty) -> Ty {
+        self.make(Inner::One(ty), Ty::Type)
     }
 
     pub fn tuple(&self, parts: Vec<Ty>) -> Ty {
@@ -1280,11 +1287,11 @@ impl Types {
         }
     }
 
-    /// Whether `dzyga build` can keep `ty?`: a value that needs no heap. In a struct and an `enum`
-    /// every type in parentheses must be like this too.
+    /// Whether `dzyga build` can keep `ty?`. In a struct and an `enum` every type in parentheses must
+    /// be like this too.
     pub fn is_plain(&self, ty: Ty) -> bool {
         match ty {
-            Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Range => true,
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::Symbol | Ty::Range => true,
             Ty::Struct(_) | Ty::Enum(_) => {
                 let args = self.args(ty).unwrap_or_default();
                 args.iter().all(|arg| self.is_argument(*arg))
@@ -1310,7 +1317,7 @@ impl Types {
     /// The types right inside this one. A lambda has no values of its types.
     pub fn inside(&self, ty: Ty) -> Vec<Ty> {
         match ty {
-            Ty::Array(id) | Ty::Set(id) | Ty::Optional(id) => vec![self.item(id)],
+            Ty::Array(id) | Ty::Set(id) | Ty::Optional(id) | Ty::Type(id) => vec![self.item(id)],
             Ty::Hash(id) => <[Ty; 2]>::from(self.pair(id)).to_vec(),
             Ty::Tuple(id) => self.parts(id).to_vec(),
             _ => Vec::new(),
@@ -1486,6 +1493,10 @@ impl Types {
             Ty::Set(id) => {
                 let item = change(self.item(id));
                 self.set(item)
+            }
+            Ty::Type(id) => {
+                let item = change(self.item(id));
+                self.type_of(item)
             }
             Ty::Optional(id) => {
                 let item = change(self.item(id));
@@ -2180,6 +2191,8 @@ pub enum InstrKind {
         call: ClassId,
         result: ClassId,
     },
+    /// A type in the place of `Type(T)`.
+    Type(Ty),
     /// The JSON of a value.
     ToJson(VarId),
     /// `JSON.parse(text, type)`
@@ -2335,6 +2348,7 @@ impl InstrKind {
             | Self::Broken(_)
             | Self::Accept
             | Self::Environment
+            | Self::Type(_)
             | Self::Gets { .. } => Vec::new(),
             Self::Inline(inline) => inline.uses(),
             Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => cells.clone(),
@@ -2520,6 +2534,7 @@ impl InstrKind {
             | Self::Broken(_)
             | Self::Accept
             | Self::Environment
+            | Self::Type(_)
             | Self::Gets { .. } => {}
             Self::Inline(inline) => match inline {
                 Inline::Enter => {}

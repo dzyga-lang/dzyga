@@ -1160,6 +1160,9 @@ impl Builder<'_> {
 
     /// The current value of a method parameter.
     fn super_param(&mut self, local: &str, is_lent: bool, span: Span) -> VarId {
+        if let Some(ty) = self.type_local(local) {
+            return self.emit(InstrKind::Type(ty), span);
+        }
         let (level, id, cell) = match self.local(local) {
             Some((level, LocalKind::Var { id, cell, .. })) => (level, *id, *cell),
             _ => unreachable!("the parameters of a method are visible everywhere inside it"),

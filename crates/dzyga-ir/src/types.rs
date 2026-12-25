@@ -214,6 +214,7 @@ impl Ty {
             Self::Tuple(_) => "Tuple",
             Self::Function(_) => "Function",
             Self::Future(_) => "Future",
+            Self::Type(_) => "Type",
             Self::Optional(_) => "nil",
             Self::Param(_) => "T",
         }
@@ -257,6 +258,7 @@ impl Ty {
             | Self::Tuple(id)
             | Self::Function(id)
             | Self::Future(id)
+            | Self::Type(id)
             | Self::Optional(id) => Some(id),
             _ => None,
         }
@@ -334,6 +336,7 @@ pub fn same(types: &Types, a: Ty, b: Ty) -> bool {
     match (a, b) {
         (Ty::Array(a), Ty::Array(b))
         | (Ty::Set(a), Ty::Set(b))
+        | (Ty::Type(a), Ty::Type(b))
         | (Ty::Optional(a), Ty::Optional(b)) => same(types, types.item(a), types.item(b)),
         (Ty::Hash(a), Ty::Hash(b)) => {
             let ((a, x), (b, y)) = (types.pair(a), types.pair(b));
@@ -387,6 +390,7 @@ pub fn type_name(classes: &Classes, enums: &Enums, types: &Types, ty: Ty) -> Str
         ty if ty.is_empty() => ty.name().into(),
         Ty::Array(id) => format!("Array({})", name(types.item(id))),
         Ty::Set(id) => format!("Set({})", name(types.item(id))),
+        Ty::Type(id) => format!("Type({})", name(types.item(id))),
         Ty::Hash(id) => {
             let (key, value) = types.pair(id);
             format!("Hash({}, {})", name(key), name(value))
@@ -944,6 +948,7 @@ impl Known<'_> {
             InstrKind::ReadFile(_) => Ty::Dynamic,
             InstrKind::RunExample(_) => Ty::Nil,
             InstrKind::Stub { result, .. } => Ty::Class(*result),
+            InstrKind::Type(of) => self.types.type_of(*of),
             InstrKind::ToJson(_) => Ty::Text,
             InstrKind::ParseJson {
                 text, ty: wanted, ..
@@ -1847,6 +1852,7 @@ impl Known<'_> {
         let json = Json {
             types: self.types,
             has_json: &|id| self.classes.has_json(id),
+            has_type: &|_| false,
             data: &|_| None,
             name: &|ty| self.name(ty),
         };

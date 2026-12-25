@@ -267,33 +267,16 @@ puts Box.new"##;
 
 #[test]
 fn data_that_is_not_supported() {
-    let source = "enum Name\n  none\n  named(name : String)\n  many(all : Array(Int))\nend\n\
+    let source = "enum Name\n  none\n  named(name : Hash(Int, Int))\n  many(all : Array(Int))\nend\n\
                   puts Name.none";
     let expected = [
-        ("3:16", "not supported yet: type `String`"),
+        ("3:16", "not supported yet: type `Hash(Int, Int)`"),
         ("4:14", "not supported yet: type `Array(Int)`"),
     ];
     check_errors("enum_data", source, &expected);
-    let source = "enum Status\n  ok\nend\ns = Status.ok\nputs s.to_s\nputs s.hash";
-    let expected = [
-        ("5:6", "not supported yet: method `to_s`"),
-        ("6:6", "not supported yet: method `hash`"),
-    ];
+    let source = "enum Status\n  ok\nend\ns = Status.ok\nputs s.hash";
+    let expected = [("5:6", "not supported yet: method `hash`")];
     check_errors("enum_methods", source, &expected);
-    let source = r##"struct P
-  x : Int
-  def to_s : String
-    "p"
-  end
-end
-enum E
-  a(p : P)
-end
-e = E.a(P.new(x: 1))
-puts e
-puts (P.new(x: 1), 2)"##;
-    let own = "not supported yet: own `to_s` of struct `P`";
-    check_errors("enum_own_to_s", source, &[("11:1", own), ("12:1", own)]);
 }
 
 /// 60 levels, each one holds the previous one twice.
@@ -519,7 +502,7 @@ end
 a = Option(String).some("x")
 b = Option(Array(Int)).none
 c = Tree(Int).leaf
-def f(o : Option(String)?)
+def f(o : Option(Array(String))?)
 end
 f(nil)"##;
     let expected = [
@@ -527,9 +510,8 @@ f(nil)"##;
             "7:26",
             "not supported yet: type `Tree(T)`: `enum Tree` contains itself",
         ),
-        ("9:5", "not supported yet: `T` is `String` here"),
         ("10:5", "not supported yet: `T` is `Array(Int)` here"),
-        ("12:11", "not supported yet: type `Option(String)?`"),
+        ("12:11", "not supported yet: type `Option(Array(String))?`"),
     ];
     check_errors("generic_enum_types", source, &expected);
     // The type inside has no end.

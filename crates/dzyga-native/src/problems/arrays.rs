@@ -17,7 +17,7 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
             name,
             ..
         } => {
-            let known = matches!(&**name, "size" | "empty?");
+            let known = matches!(&**name, "size" | "empty?" | "to_s" | "join");
             let is_array = matches!(ty(*receiver), Ty::Array(_));
             (is_array && !known).then(|| format!("method `{name}` of an array"))
         }
@@ -47,6 +47,7 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         {
             Some("a slice of an array".into())
         }
+        InstrKind::Index { target, .. } if ty(*target) == Ty::Text => None,
         InstrKind::Index { target, .. } | InstrKind::SetIndex { target, .. } => match ty(*target) {
             Ty::Struct(_) | Ty::Array(_) => None,
             _ => around.quiet(*target, "`[ ]` here"),

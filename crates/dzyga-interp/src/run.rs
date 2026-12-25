@@ -1606,16 +1606,23 @@ fn go_on(
                 }
                 Err(reason) => Err(reason),
             },
+            InstrKind::Type(ty) => {
+                let ty = tags::resolve(program, *ty, frame.env.as_deref());
+                Ok(Value::Type(ty))
+            }
             InstrKind::ToJson(value) => json::write(program, &vars[*value]),
             InstrKind::ParseJson { text, ty, error } => {
                 let built = match vars[*text].inner() {
-                    Value::Str(text) => match json::run(program, text, *ty, *error, instr.span) {
-                        Ok(building) => building.start(program),
-                        Err(error) => {
-                            leave(program, frames, Exit::raise(error))?;
-                            continue;
+                    Value::Str(text) => {
+                        let ty = tags::resolve(program, *ty, frame.env.as_deref());
+                        match json::run(program, text, ty, *error, instr.span) {
+                            Ok(building) => building.start(program),
+                            Err(error) => {
+                                leave(program, frames, Exit::raise(error))?;
+                                continue;
+                            }
                         }
-                    },
+                    }
                     other => {
                         let ty = other.type_name();
                         Err(format!(

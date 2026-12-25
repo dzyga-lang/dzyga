@@ -745,3 +745,85 @@ fn own_names() {
         &["cannot come from here"],
     );
 }
+
+/// Functions that take a type: `Type(T)`.
+const TYPED: &str = "\
+class User
+  include Json
+  id : Int
+end
+def load(text : String, type : Type(T)) : T raises JsonError forall T
+  try JSON.parse(text, type)
+end
+def through(text : String, type : Type(T)) : T raises JsonError forall T
+  try load(text, type)
+end
+def load_all(text : String, type : Type(T)) : Array(T) raises JsonError forall T
+  try JSON.parse(text, Array(T))
+end
+def pick(type : Type(T), a : T) : T forall T
+  a
+end
+";
+
+/// Scenarios "Свой разбор" and "Массив из `T`"
+#[test]
+fn own_parse_takes_a_type() {
+    let main = format!(
+        "{TYPED}puts load!(\"{{\\\"id\\\": 5}}\", User).id, load!(\"[1, 2]\", Array(Int))\n\
+         puts through!(\"[1, 2]\", Array(Float))\n\
+         users : Array(User) = load_all!(\"[{{\\\"id\\\": 1}}]\", User)\n\
+         puts users.size, users.map {{ |user| user.id }}\nputs pick(Float, 1)"
+    );
+    check(&main, "5\n[1, 2]\n[1.0, 2.0]\n1\n[1]\n1.0\n");
+}
+
+/// Blocks and lambdas know `T` of the function around them.
+#[test]
+fn type_argument_in_blocks_and_lambdas() {
+    let main = format!(
+        "{TYPED}def many(text : String, type : Type(T)) : Array(T) raises JsonError forall T\n  \
+         result : Array(T) = []\n  try [1, 2].each {{ |x| result << (try JSON.parse(text, type)) }}\n  \
+         read = ->() {{ try JSON.parse(text, T) }}\n  result << (try read.call)\n  result\nend\n\
+         puts many!(\"7\", Int), many!(\"1\", Float)"
+    );
+    check(&main, "[7, 7, 7]\n[1.0, 1.0, 1.0]\n");
+}
+
+/// `super` gives the type to the method of the parent.
+#[test]
+fn super_passes_the_type() {
+    let read = "def read(text : String, type : Type(T)) : T raises JsonError forall T\n    try";
+    let main = format!(
+        "class A\n  {read} JSON.parse(text, type)\n  end\nend\n\
+         class B < A\n  {read} super\n  end\nend\n\
+         class C < A\n  {read} super(text, type)\n  end\nend\n\
+         puts B.new.read!(\"[1]\", Array(Float)), C.new.read!(\"2\", Int)"
+    );
+    check(&main, "[1.0]\n2\n");
+}
+
+/// Scenario "Текст не подошёл"
+#[test]
+fn wrong_text_for_a_type_argument() {
+    let main = format!(
+        "{TYPED}begin\n  try load(\"{{\\\"id\\\": \\\"x\\\"}}\", User)\n\
+         rescue e : JsonError\n  puts e.message\nend"
+    );
+    check(&main, "id: expected Int, got a string\n");
+}
+
+/// Scenario "Вызов из динамического файла"
+#[test]
+fn type_argument_from_a_dynamic_file() {
+    let main = "# dynamic\nputs pick(Int, 5), pick(Float, 1), load!(\"{\\\"id\\\": 3}\", User).id\n\
+                puts load_all!(\"[1]\", Int)\npick(Int, \"a\")";
+    let End::Output(out, Some((_, message))) = launch(&[TYPED], main) else {
+        panic!("there is no panic");
+    };
+    assert_eq!(out, "5\n1.0\n3\n[1]\n");
+    assert!(
+        message.contains("Int") && message.contains("String"),
+        "{message}"
+    );
+}

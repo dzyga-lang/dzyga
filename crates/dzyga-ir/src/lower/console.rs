@@ -299,6 +299,8 @@ impl Context {
             constants: self.constants.clone(),
             root: self.root.clone(),
             key_params: self.key_params.clone(),
+            typed_params: self.typed_params.clone(),
+            json_params: self.json_params.clone(),
             results: self.results.clone(),
             raises: self.raises.clone(),
             dynamic_classes: self.dynamic_classes.clone(),

@@ -6,9 +6,9 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 use dzyga_ir::{ClassId, ClassKind, Program, Ty, type_name};
+use dzyga_runtime::strings;
 
 use crate::contracts::Guard;
-use crate::ops;
 use crate::renew;
 use crate::run::{Called, Frame, Step};
 use crate::steps::Steps;
@@ -501,7 +501,7 @@ impl Plan<'_> {
                 }
                 Err(_) => return self.unexpected(want, "a number that is too big"),
             },
-            (Ty::Float, Tree::Number(text)) => match ops::parse_float(text) {
+            (Ty::Float, Tree::Number(text)) => match strings::parse_float(text) {
                 Some(number) => Value::Float(number),
                 None => return self.unexpected(want, "a number that is too big"),
             },

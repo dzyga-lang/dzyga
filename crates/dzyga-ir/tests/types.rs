@@ -110,9 +110,17 @@ fn signature_without_types() {
 #[test]
 fn types_in_a_signature_that_are_not_supported() {
     let source = "def f(name : String) : String?\n  nil\nend\nf(\"a\")";
+    assert_eq!(unsupported(source), []);
+    let source = "def f(ages : Hash(Int, Int)) : Set(Int)?\n  nil\nend\nf({})";
     let expected = [
-        ("String", "not supported yet: type `String`".to_string()),
-        ("String?", "not supported yet: type `String?`".to_string()),
+        (
+            "Hash(Int, Int)",
+            "not supported yet: type `Hash(Int, Int)`".to_string(),
+        ),
+        (
+            "Set(Int)?",
+            "not supported yet: type `Set(Int)?`".to_string(),
+        ),
     ];
     assert_eq!(unsupported(source), expected);
     let source = "x : Hash(String, Array(Int)) = {}";
@@ -201,7 +209,7 @@ fn several_errors() {
 /// The build needs to know if the program can reach the place.
 #[test]
 fn unsupported_place_knows_its_function() {
-    let source = "def bad(x : String?)\nend\ny : String? = nil";
+    let source = "def bad(x : Set(Int)?)\nend\ny : Set(Int)? = nil";
     let lowered = lower(&parse(source).unwrap());
     let program = lowered.program.unwrap();
     let names = lowered.unsupported.iter();
@@ -613,8 +621,10 @@ fn arrays_in_a_signature() {
     ];
     assert_eq!(unsupported(source), expected);
     let source = "def f(items : borrow Array(String))\nend\nf([])";
-    let message = "not supported yet: type `Array(String)`";
-    let expected = [("Array(String)", message.to_string())];
+    assert_eq!(unsupported(source), []);
+    let source = "def f(items : borrow Array(Array(Int)))\nend\nf([])";
+    let message = "not supported yet: type `Array(Array(Int))`";
+    let expected = [("Array(Array(Int))", message.to_string())];
     assert_eq!(unsupported(source), expected);
 }
 
@@ -831,6 +841,8 @@ fn build_with_values_that_can_be_nil() {
     let source = "x : Int? = nil\nx = 5\nputs x";
     assert_eq!(unsupported(source), []);
     let source = "x : String? = nil\nx = \"a\"";
+    assert_eq!(unsupported(source), []);
+    let source = "x : Set(Int)? = nil";
     assert!(!unsupported(source).is_empty());
 }
 

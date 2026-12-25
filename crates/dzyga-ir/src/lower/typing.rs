@@ -13,6 +13,7 @@ use super::lent::can_borrow;
 use super::library::is_library;
 use super::scopes::Missing;
 use super::tables::UPDATE;
+use super::type_args::NO_TYPE_HERE;
 use super::{Builder, Context, LocalKind, Named, Owner, Place, ScopeId, path};
 use crate::names::similar;
 use crate::types::{self, Known, Mixed, Source, Unsupported, told};
@@ -113,6 +114,11 @@ impl Context {
             ([name], [item]) if name == "Array" => {
                 let item = inner(item);
                 return self.types.array(item);
+            }
+            // Everywhere but in a parameter `check_type` tells about it.
+            ([name], [item]) if name == "Type" => {
+                let item = inner(item);
+                return self.types.type_of(item);
             }
             ([name], [item]) if name == "Set" => {
                 let item = inner(item);
@@ -215,6 +221,7 @@ impl Context {
             let (need, example) = match name.as_str() {
                 "Array" => (1, "Array(Int)"),
                 "Set" => (1, "Set(Int)"),
+                "Type" => (1, ""),
                 "Future" => (1, "Future(Int)"),
                 "Hash" => (2, "Hash(String, Int)"),
                 _ if count > 0 => {
@@ -222,6 +229,9 @@ impl Context {
                 }
                 _ => return None,
             };
+            if name == "Type" {
+                return Some(NO_TYPE_HERE.into());
+            }
             return (count != need).then(|| {
                 let what = match name.as_str() {
                     "Future" => "the type of the answer",
@@ -588,8 +598,12 @@ impl Builder<'_> {
 
     /// Sets types of parameters and tells what is wrong with the signature.
     pub fn check_signature(&mut self, def: &Def) {
-        for ty in def.params.iter().filter_map(|param| param.ty.as_ref()) {
-            self.cx.check_type(self.scope, ty);
+        for param in &def.params {
+            if let Some(ty) = &param.ty
+                && !self.takes_type(def, param, ty)
+            {
+                self.cx.check_type(self.scope, ty);
+            }
         }
         if let Some(ty) = &def.result {
             self.cx.check_type(self.scope, ty);
@@ -694,6 +708,8 @@ impl Builder<'_> {
         let types = &self.cx.types;
         // `T` is checked in the call that gives the type.
         let simple = |ty| match ty {
+            // The call has an error about the type itself.
+            Ty::Type(_) => true,
             Ty::Optional(id) => could_be_plain(types, types.item(id)),
             // Their fields and data are checked where the program uses them, and types in
             // parentheses where it makes the value.
@@ -941,7 +957,10 @@ impl Builder<'_> {
     pub fn expect_result(&mut self, def: &Def, value: VarId, span: Span) {
         if def.result.is_some() {
             let result = self.cx.result_type(self.scope, def);
-            self.expect(result, value, span);
+            // `: Type(T)` has an error of its own.
+            if !matches!(result, Ty::Type(_)) {
+                self.expect(result, value, span);
+            }
         }
     }
 
