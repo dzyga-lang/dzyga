@@ -37,6 +37,7 @@ mod strings;
 mod table;
 mod tags;
 mod test;
+mod timeouts;
 mod value;
 
 pub use console::{Session, Streams};

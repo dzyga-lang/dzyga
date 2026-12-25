@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     ASYNC, Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method,
-    MethodParam, ON_START, Program, Written, closed_start, missing_argument, rest_by_name,
+    MethodParam, ON_START, Program, WITHIN, Written, closed_start, missing_argument, rest_by_name,
 };
 
 use crate::actors::Serving;
@@ -17,7 +17,7 @@ use crate::debugger::Asking;
 use crate::equal::{Search, equal};
 use crate::extensions;
 use crate::falls::{Restart, Start};
-use crate::futures::{Future, Post, Turn};
+use crate::futures::{Limited, Post, Turn, Wait};
 use crate::hash::Mixer;
 use crate::json::Building;
 use crate::keys::{self, Action, Keys};
@@ -27,6 +27,7 @@ use crate::ready;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
 use crate::sort::Sorting;
 use crate::strings;
+use crate::timeouts::{self, Address, Limit};
 use crate::value::{Array, Lock, Object, Piece, Printing, Value};
 
 /// A service call: what is ready and what is left.
@@ -97,7 +98,9 @@ pub enum Steps {
     /// Sends a message that nobody waits for yet.
     Post(Post),
     /// Waits for the answer: `await`.
-    Wait(Rc<Future>),
+    Wait(Wait),
+    /// Calls a method with its own time to wait.
+    Limited(Limited),
     /// Waits until an actor has taken its earlier messages.
     Turn(Turn),
     /// Waits until all actors have taken all messages. Has the value of the code that has ended.
@@ -125,7 +128,7 @@ impl Steps {
             Self::Serve(_) => unreachable!("`go_on` sends the answer itself"),
             Self::Guard(_) => unreachable!("`go_on` starts the checks itself"),
             Self::Restart(_) => unreachable!("`go_on` starts the actors itself"),
-            Self::Post(_) | Self::Wait(_) | Self::Turn(_) | Self::Finish(_) => {
+            Self::Post(_) | Self::Wait(_) | Self::Limited(_) | Self::Turn(_) | Self::Finish(_) => {
                 unreachable!("`go_on` looks at the queues itself")
             }
             Self::Start(start) => start.next(program, result),
@@ -305,11 +308,16 @@ pub fn call_method(
         return ready::call(program, &ready, call);
     }
     if class.is_actor() && name == ASYNC {
-        call.check_bang(Bang::Useless, program)?;
-        if !call.args.is_empty() || call.block.is_some() {
-            return Err("`async` takes nothing: `acc.async.name(...)`".into());
-        }
-        return Ok(Called::Value(Value::Post(object.clone())));
+        call.check_async(program)?;
+        let address = Address {
+            actor: object.clone(),
+            limit: Limit::default(),
+            is_async: true,
+        };
+        return Ok(Called::Value(Value::Post(Rc::new(address))));
+    }
+    if class.is_actor() && name == WITHIN {
+        return timeouts::within(program, object, &call).map(Called::Value);
     }
     if let Some(method) = class.method(name) {
         if class.is_actor() && name == ON_START {
