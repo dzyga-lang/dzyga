@@ -296,6 +296,7 @@ impl<'a> Finder<'a> {
             | ExprKind::Applied(_)
             | ExprKind::Type(_)
             | ExprKind::Enum(_)
+            | ExprKind::Config(_)
             | ExprKind::Use(_)
             | ExprKind::Table(_)
             | ExprKind::Debugger(_) => Step::Continue(()),

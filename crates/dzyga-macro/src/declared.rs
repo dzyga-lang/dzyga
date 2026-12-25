@@ -46,7 +46,7 @@ const TAKEN: &[&str] = &[
     "decorator",
 ];
 /// A macro runs before the program, so it has nobody to talk to.
-const ONLY_IN_PROGRAM: &[&str] = &["puts", "gets", "exit", "ARGS", "Log"];
+const ONLY_IN_PROGRAM: &[&str] = &["puts", "gets", "exit", "ARGS", "Log", "ENV", "Dzyga"];
 
 /// Everything that the files declare.
 #[derive(Clone, Default)]
@@ -152,6 +152,7 @@ impl Declared {
                     continue;
                 }
                 ExprKind::Enum(declared) => &declared.name,
+                ExprKind::Config(config) => &config.class.name,
                 ExprKind::Table(table) => &table.name,
                 ExprKind::Assign { target, .. } => match &target.kind {
                     ExprKind::Const(name) => name,

@@ -74,6 +74,7 @@ fn save_files(name: &str, files: &[(&str, &str)]) -> PathBuf {
 
 fn command(folder: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));
+    command.env_remove("DZYGA_ENV");
     command
         .args(["run", "--watch"])
         .args(args)

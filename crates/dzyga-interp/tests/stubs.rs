@@ -21,6 +21,7 @@ fn launch(source: &str, test: usize) -> (String, Vec<(&str, String)>) {
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
+        settings: &dzyga_interp::Settings::default(),
         out: &mut out,
         errors: &mut io::sink(),
         failed: &mut |error| {
@@ -48,6 +49,7 @@ fn failure(lib: &str, test: &str) -> (String, String) {
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &sources,
+        settings: &dzyga_interp::Settings::default(),
         out: &mut io::sink(),
         errors: &mut io::sink(),
         failed: &mut |error| {
@@ -348,6 +350,7 @@ fn an_ordinary_run_does_not_replace() {
     let mut out = Vec::new();
     let env = Env {
         sources: &Sources::one("a.dzg", &source),
+        settings: &dzyga_interp::Settings::default(),
         args: Vec::new(),
         input: &mut io::empty(),
         out: &mut out,

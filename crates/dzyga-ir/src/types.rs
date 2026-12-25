@@ -879,6 +879,17 @@ impl Known<'_> {
                 ty => self.without_nil(ty),
             },
             InstrKind::Gets => self.optional(Ty::Text),
+            InstrKind::EnvVar(name) => match ty(name) {
+                got if Ty::Text.accepts(got) => self.optional(Ty::Text),
+                got => {
+                    self.not_nil(*name, "`ENV`")?;
+                    let got = self.name(got);
+                    let message =
+                        format!("expected `String` as the name in `ENV[...]`, found `{got}`");
+                    return Err(self.wrong_place(*name, message));
+                }
+            },
+            InstrKind::Environment => Ty::Symbol,
             InstrKind::Sequence(_) => Ty::Int,
             InstrKind::ReadFile(_) => Ty::Dynamic,
             InstrKind::RunExample(_) => Ty::Nil,
@@ -1086,6 +1097,7 @@ impl Known<'_> {
             InstrKind::Bound(value)
             | InstrKind::Exit(value)
             | InstrKind::Log { text: value, .. }
+            | InstrKind::EnvVar(value)
             | InstrKind::ToJson(value)
             | InstrKind::ParseJson { text: value, .. }
             | InstrKind::Raised(value)

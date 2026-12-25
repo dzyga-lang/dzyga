@@ -10,6 +10,7 @@ use common::*;
 
 fn dzyga(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .args(args)
         .output()
         .unwrap()
@@ -18,6 +19,7 @@ fn dzyga(args: &[&str]) -> Output {
 /// Exit code, output and errors of the command in this folder.
 fn dzyga_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));
+    command.env_remove("DZYGA_ENV");
     let out = command.args(args).current_dir(folder).output().unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (out.status.code(), text(out.stdout), text(out.stderr))

@@ -9,12 +9,14 @@ use crate::debugger::Debugger;
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again};
+use crate::settings::Settings;
 use crate::value::Value;
 
 /// Where a console input writes.
 pub struct Streams<'a> {
     /// The project and all inputs: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
+    pub settings: &'a Settings,
     pub out: &'a mut dyn Write,
     /// The error stream for `dbg`.
     pub errors: &'a mut dyn Write,
@@ -33,7 +35,7 @@ impl Session {
     /// Computes the constants of the project. `ARGS` is empty.
     pub fn start(program: &Program, input: &mut Input, streams: Streams) -> Result<Self, Stop> {
         let mut session = Self {
-            constants: no_constants(program, Vec::new()),
+            constants: no_constants(program, Vec::new(), streams.settings),
             cells: Vec::new(),
         };
         session.execute(program, Program::MAIN, input, streams)?;
@@ -88,6 +90,7 @@ impl Session {
             out: streams.out,
             errors: streams.errors,
             sources: streams.sources,
+            settings: streams.settings,
             newer: None,
             files: None,
             example: None,

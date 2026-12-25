@@ -25,6 +25,7 @@ fn launch(source: &str) -> (String, String) {
     let mut errors = Vec::new();
     let env = Env {
         sources: &sources,
+        settings: &dzyga_interp::Settings::default(),
         args: Vec::new(),
         input: &mut io::empty(),
         out: &mut io::sink(),
@@ -101,6 +102,7 @@ fn test_from_another_start() {
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &sources,
+        settings: &dzyga_interp::Settings::default(),
         out: &mut io::sink(),
         errors: &mut errors,
         failed: &mut |error| {

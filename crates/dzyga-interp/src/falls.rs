@@ -190,14 +190,23 @@ pub struct Record {
 
 impl Record {
     pub fn print(&self, program: &Program, output: &mut Output) -> io::Result<()> {
-        let shown = |text: &str| Value::Str(text.into()).shown(program);
+        let text = |text: &str| {
+            let value = Value::Str(text.into());
+            let shown = value.shown(program);
+            (value, shown)
+        };
         let sources = output.sources();
         let start = self.error.span.start;
         let (line, col) = sources.line_col(start);
-        let at = shown(&format!("{}:{line}:{col}", sources.file(start).name));
-        let (name, error) = (shown(&self.actor), shown(plain(&self.error)));
-        let values = [("name", &*name), ("error", &*error), ("at", &*at)];
-        output.log("error", "actor down", values.into_iter())
+        let at = text(&format!("{}:{line}:{col}", sources.file(start).name));
+        let values = [
+            ("name", text(&self.actor)),
+            ("error", text(plain(&self.error))),
+            ("at", at),
+        ];
+        let values = values.iter();
+        let values = values.map(|(name, (value, shown))| (*name, value, &**shown));
+        output.log("error", "actor down", values)
     }
 }
 

@@ -1,5 +1,6 @@
 mod build;
 mod check;
+mod config;
 mod console;
 mod debugger;
 mod docs;
@@ -8,6 +9,7 @@ mod expand;
 mod helper;
 mod lsp;
 mod project;
+mod settings;
 mod test;
 mod watch;
 
@@ -33,6 +35,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]
        dzyga check [FILE.dzg]
        dzyga check --docs [FILE.dzg]
+       dzyga config [--env NAME] [FILE.dzg]
        dzyga doc NAME
        dzyga doc --html [-o PATH]
        dzyga doc --json
@@ -51,6 +54,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
       --skip NAME  no tests with this tag. Options go before the file name
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
       --docs       list declarations without a description and broken links in descriptions
+  config [FILE.dzg]
+                   show the settings of a program and where their values are from
+      --env NAME   in this environment, by default it is `development`
   doc NAME         show the description of a name from the project: Account, Account.deposit
       --html       make a site about everything the project declares, it opens without a server
       -o PATH      where to put the site, by default the folder `doc` in the project root
@@ -66,7 +72,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   -h, --help       show this help
 
 The project root is the directory with a Spinfile. The .dzg files in it and in nested directories
-see each other.";
+see each other. The environment is `test` for `dzyga test` and `development` for the others, the
+variable DZYGA_ENV changes it. Variables that the system does not have are taken from .env.<environment>
+and .env in the project root.";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -116,6 +124,21 @@ fn main() -> ExitCode {
                 None => docs::check::check_all(root),
             };
             return in_project("check --docs", rest, &args[2..], run);
+        }
+        ["config", ref rest @ ..] => {
+            let (asked, count) = match rest {
+                ["--env"] => return wrong_usage("no environment given after `--env`"),
+                ["--env", name, ..] if name.starts_with('-') => {
+                    return wrong_usage("no environment given after `--env`");
+                }
+                ["--env", name, ..] => (Some(*name), 2),
+                _ => (None, 0),
+            };
+            let run = |file: Option<&Path>, root: &Path| match file {
+                Some(file) => config::config(file, asked),
+                None => config::config_all(root, asked),
+            };
+            return in_project("config", &rest[count..], &args[1 + count..], run);
         }
         ["doc", ..] => {
             let request = match docs::export::request(&args[1..]) {
@@ -208,6 +231,7 @@ fn in_project(
         let options: &[&str] = match command {
             "test" => &["--tag", "--skip"],
             "check" => &["--docs"],
+            "config" => &["--env"],
             _ => &[],
         };
         let problem = if options.contains(option) {
@@ -371,8 +395,10 @@ fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>, has_editor: bool)
         keyboard: &mut keyboard,
         stopped: Vec::new(),
     });
+    let settings = project.settings(&program, settings::DEVELOPMENT)?;
     let env = Env {
         sources: &project.sources,
+        settings: &settings,
         args,
         input: &mut io::stdin().lock(),
         out,

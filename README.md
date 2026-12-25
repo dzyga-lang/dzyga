@@ -321,9 +321,25 @@ The rest gives the error `not supported yet`, and so does code from a dynamic fi
 cargo run -- run examples/project/main.dzg
 ```
 
-The project root is the directory with a `Spinfile`, which for now can only contain the language version: `dzyga "0.1"`. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
+The project root is the directory with a `Spinfile`, which for now can only contain the language version, `dzyga "0.1"`, and the list of `environments`. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
 
 Commands are executed only from the file you run, the others can contain declarations, constants and tests. Without a `Spinfile` a file works on its own.
+
+## Settings
+
+```ruby
+config App
+  url : String = env("DATABASE_URL")
+  page_size : Int = env("PAGE_SIZE", default: 20)
+  secret api_key : String = env("API_KEY")
+
+  on :test
+    page_size = 5
+  end
+end
+```
+
+Values come from variables of the system, then from `.env.<environment>` and `.env`, then from `on`, then from `default:`. If something is missing or has a wrong type, the program does not start. `DZYGA_ENV=production` chooses the environment. `dzyga config` shows all values and where they are from, secrets are hidden.
 
 ## Tests in a program
 

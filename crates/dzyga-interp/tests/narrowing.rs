@@ -459,6 +459,7 @@ fn checked_program_never_stops_because_of_nil() {
         let source = lines.join("\n");
         let env = Env {
             sources: &Sources::one("a.dzg", &source),
+            settings: &dzyga_interp::Settings::default(),
             args: Vec::new(),
             input: &mut io::empty(),
             out: &mut io::sink(),

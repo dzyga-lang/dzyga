@@ -12,6 +12,7 @@ use common::*;
 
 fn dzyga(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .args(args)
         .output()
         .unwrap()
@@ -198,6 +199,7 @@ fn runs_examples() {
         "macros",
         "auditable",
         "json",
+        "config",
         "actors",
         "actor_restarts",
         "parallel_map",
@@ -207,6 +209,7 @@ fn runs_examples() {
     ] {
         // The log can have the name of the file as it was in the command.
         let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+            .env_remove("DZYGA_ENV")
             .args(["run", &format!("{name}.dzg")])
             .current_dir(&examples)
             .output()
@@ -231,6 +234,7 @@ fn runs_examples() {
 fn runs_script_example() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("run")
         .arg(examples.join("script.dzg"))
         .arg("100")
@@ -295,6 +299,7 @@ fn argument_that_is_not_utf8() {
 
     let path = save("args_bytes", "puts 1");
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("run")
         .arg(path)
         .args([OsStr::new("a"), OsStr::from_bytes(b"\xFF")])
@@ -316,6 +321,7 @@ fn question_is_seen_before_the_answer() {
         "puts \"Name?\"\nname = gets\nputs \"Hello, #{name}\"",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("run")
         .arg(path)
         .stdin(Stdio::piped())
@@ -347,6 +353,7 @@ fn question_is_seen_before_the_answer() {
 fn folder_instead_of_input() {
     let path = save("folder_input", "puts 1\nputs gets");
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("run")
         .arg(path)
         .stdin(fs::File::open(env!("CARGO_TARGET_TMPDIR")).unwrap())
@@ -375,6 +382,7 @@ fn dbg_keeps_the_order_in_one_file() {
     let both = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dbg_order.txt");
     let file = fs::File::create(&both).unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("run")
         .arg(&path)
         .stdout(file.try_clone().unwrap())
@@ -404,6 +412,7 @@ fn log_keeps_the_order_in_one_file() {
     let both = Path::new(env!("CARGO_TARGET_TMPDIR")).join("log_order.txt");
     let file = fs::File::create(&both).unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("run")
         .arg(&path)
         .stdout(file.try_clone().unwrap())
@@ -445,6 +454,7 @@ fn closed_output_is_an_error_not_a_crash() {
         "for n in 1..200_000\n  puts n\nend\nexit 0",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("run")
         .arg(path)
         .stdin(Stdio::null())
@@ -882,6 +892,7 @@ fn run_skips_the_tests_of_the_example() {
 /// Runs the command from this directory.
 fn dzyga_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .args(args)
         .current_dir(folder)
         .output()
@@ -1265,6 +1276,7 @@ fn arguments_and_no_file_in_a_project() {
 #[test]
 fn program_from_the_input() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .args(["run", "/dev/stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1281,6 +1293,7 @@ fn program_from_the_input() {
 
 fn dzyga_in_repo(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .args(args)
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .output()
@@ -1709,6 +1722,7 @@ fn tests_do_not_read_the_input() {
         "test \"a\" do\n  assert gets == nil && ARGS.empty?\nend",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("test")
         .arg(path)
         .stdin(Stdio::piped())
@@ -2018,6 +2032,7 @@ fn another_file_changes_during_the_tests() {
     ];
     let folder = save_project("changed_project", &files);
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("test")
         .current_dir(&folder)
         .stdout(Stdio::piped())
@@ -2244,6 +2259,7 @@ fn failure_in_another_file() {
 #[cfg(unix)]
 fn start_tests(path: &Path) -> Running {
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("test")
         .arg(path)
         .stdin(Stdio::null())
@@ -2353,6 +2369,7 @@ fn file_changes_during_the_tests() {
     let source = format!("{SLOW}test \"start\" do\nend\n{tests}");
     let path = save("test_changed", &source.replace("500_000", "50_000"));
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("test")
         .arg(&path)
         .stdout(Stdio::piped())
@@ -2382,6 +2399,7 @@ fn process_that_cannot_be_started() {
     let made = Command::new("mkfifo").arg(&file).status().unwrap();
     assert!(made.success());
     let child = Command::new(&program)
+        .env_remove("DZYGA_ENV")
         .arg("test")
         .arg(&file)
         .stdout(Stdio::piped())

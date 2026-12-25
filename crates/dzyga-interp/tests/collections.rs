@@ -239,6 +239,7 @@ fn value_of_another_type_is_found() {
     let run = |program: &Program| {
         let env = dzyga_interp::Env {
             sources: &dzyga_syntax::Sources::one("a.dzg", source),
+            settings: &dzyga_interp::Settings::default(),
             args: Vec::new(),
             input: &mut std::io::empty(),
             out: &mut std::io::sink(),

@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 use std::{fs, panic, thread};
 
-use dzyga_interp::{Env, Input, Session, Stop, Streams};
+use dzyga_interp::{Env, Input, Session, Settings, Stop, Streams, System};
 use dzyga_ir::{Console, Lowered, lower_files, lower_project_tests};
 use dzyga_macro::{Around, Expander, Files, parse_files};
 use dzyga_syntax::{Error, Sources, Span, Tree, check_last, lex};
@@ -243,6 +243,8 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
     let Ok(mut ir) = Console::open(&[], &sources).console else {
         return Err(Problem::new("the empty console did not open", ""));
     };
+    // A `config` cannot be typed in the console.
+    let settings = Settings::default();
     let mut nothing = io::empty();
     let mut input = Input::new(&mut nothing);
     let mut errors = io::sink();
@@ -250,6 +252,7 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
         Some(out) => {
             let streams = Streams {
                 sources: &sources,
+                settings: &settings,
                 out: *out,
                 errors: &mut errors,
                 debugger: None,
@@ -319,6 +322,7 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
         };
         let streams = Streams {
             sources: &sources,
+            settings: &settings,
             out: *out,
             errors: &mut errors,
             debugger: None,
@@ -377,9 +381,14 @@ fn interpret(source: &str) -> Result<(String, Option<String>), Problem> {
         Ok(program) => program,
         Err(errors) => return rejected(errors),
     };
+    let settings = match Settings::gather(&program, System::default()) {
+        Ok(settings) => settings,
+        Err(errors) => return rejected(errors),
+    };
     let mut out = Limited(Vec::new());
     let env = Env {
         sources: &sources,
+        settings: &settings,
         args: vec!["7".into(), "é".into()],
         input: &mut &b"12\nabc\n\n"[..],
         out: &mut out,
