@@ -111,6 +111,22 @@ fn errors_and_objects_are_not_supported() {
     );
 }
 
+#[test]
+fn errors_with_a_parent_are_not_supported() {
+    let errors = "error Failed\n  id : Int\nend\nerror Lost < Failed\n  message : String = \"no #{id}\"\nend\n";
+    let folder = save(
+        "raise_heir",
+        &format!("{errors}begin\n  raise Lost.new(id: 1)\nrescue e : Failed\n  puts e.id\nend"),
+    );
+    let (code, _, text) = dzyga(&folder, &["build", "a.dzg"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("a.dzg:8:9: not supported yet: an object of `Lost`"),
+        "{text}"
+    );
+    assert!(!text.contains("panicked"), "{text}");
+}
+
 /// The body has no place of its own, so the error is about the function.
 #[test]
 fn type_error_in_an_empty_body() {

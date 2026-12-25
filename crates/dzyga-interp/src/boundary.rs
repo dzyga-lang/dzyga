@@ -220,7 +220,7 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
             true
         }
         (Ty::Mixin(id), _) => extensions::has_mixin(program, value, id),
-        (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
+        (Ty::Error(Some(id)), Value::Error(error)) => program.inherits(error.object.class, id),
         (Ty::Tuple(id), Value::Tuple(tuple)) => {
             let known = types.parts(id);
             let mut parts = known.iter().zip(&tuple.parts);
@@ -375,6 +375,7 @@ pub fn check_lazy(program: &Program, object: &Object, id: usize, value: &Value) 
 }
 
 /// Whether the error is in this list from a type or a signature. `None` is any error.
-pub fn is_among(raises: &[Option<ClassId>], error: &Raised) -> bool {
-    raises.contains(&None) || raises.contains(&Some(error.object.class))
+pub fn is_among(program: &Program, raises: &[Option<ClassId>], error: &Raised) -> bool {
+    let is_it = |id: &ClassId| program.inherits(error.object.class, *id);
+    raises.iter().any(|id| id.as_ref().is_none_or(is_it))
 }

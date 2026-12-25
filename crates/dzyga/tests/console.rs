@@ -330,6 +330,28 @@ fn child_declared_later() {
 }
 
 #[test]
+fn error_with_a_parent_from_another_input() {
+    let parent = "error Failed\n  id : Int\n  message : String = \"no #{id}\"\nend\n";
+    check(
+        &format!(
+            "{parent}error Lost < Failed\nend\n\
+             error Slow < Lost\n  message : String = \"#{{id}} in #{{n}}\"\n  n : Int = 2\nend\n\
+             begin\n  raise Lost.new(id: 1)\nrescue e : Failed\n  puts e\nend\n\
+             begin\n  raise Slow.new(id: 1)\nrescue e : Failed\n  puts e\nend\n"
+        ),
+        "no 1\n=> nil\n1 in 2\n=> nil\n",
+    );
+    check_errors(
+        "error Failed\n  message : String = \"no\"\n  text : String = message\nend\n\
+         error Lost < Failed\n  message : String = \"lost\"\nend\n",
+        "",
+        &[
+            "(console 2):2:3: `message` of an error with a parent gets its value last, but field `text` reads it",
+        ],
+    );
+}
+
+#[test]
 fn constant_and_module_again() {
     check("X = 1\nX = 2\nX\n", "=> 1\n=> 2\n=> 2\n");
     check(
@@ -539,11 +561,11 @@ fn broken_project() {
 /// Words from Ruby give a hint at once and do not wait for `end`.
 #[test]
 fn words_of_ruby() {
-    let (out, errors, code) = run("unless true\nuntil x\ncase 5\nwhen 1\n1 + 1\nensure\n");
+    let (out, errors, code) = run("x = not true\nuntil x\ncase 5\nwhen 1\n1 + 1\nensure\n");
     assert_eq!((out.as_str(), code), ("=> 2\n", 0), "{errors}");
     let lines = first_lines(&errors);
     let starts = [
-        ("(console 1):1:1:", "`if !(...)`"),
+        ("(console 1):1:5:", "`!`"),
         ("(console 2):1:1:", "`while !(...)`"),
         ("(console 3):2:1:", "`in 1`"),
         ("(console 5):1:1:", "`finally`"),
@@ -552,6 +574,13 @@ fn words_of_ruby() {
     for (line, (start, advice)) in lines.iter().zip(starts) {
         assert!(line.starts_with(start) && line.contains(advice), "{line}");
     }
+}
+
+/// `unless` waits for `end`, and at the end of a line it does not.
+#[test]
+fn unless_waits_for_its_end() {
+    let (out, errors, code) = run("unless false\n1\nelse\n2\nend\nputs 3 unless false\n4\n");
+    assert_eq!((&*out, &*errors, code), ("=> 1\n3\n=> nil\n=> 4\n", "", 0));
 }
 
 // Types

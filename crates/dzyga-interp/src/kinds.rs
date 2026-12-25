@@ -72,7 +72,7 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
             fits_mark(program, ty, value)
         }
         (Ty::Mixin(_), value) => boundary::misfit(program, ty, value).is_none(),
-        (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
+        (Ty::Error(Some(id)), Value::Error(error)) => program.inherits(error.object.class, id),
         (Ty::Array(_), Value::Array(_))
         | (Ty::Hash(_), Value::Hash(_))
         | (Ty::Set(_), Value::Set(_))

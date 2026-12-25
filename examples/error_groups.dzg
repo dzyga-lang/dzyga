@@ -1,0 +1,54 @@
+# A group of errors: the parent is written after `<`, like the parent of a class. Any error inherits
+# from `Error`, so `error HttpError < Error` would be the same.
+module Http
+  error Failed
+    url : String
+    message : String = "no answer from #{url}"
+  end
+
+  # An heir has the fields of its parent. `end` is needed even without its own fields.
+  error BadCertificate < Failed
+  end
+
+  # `message` can be written again: it gets its value last, so it sees all the fields.
+  error Timeout < Failed
+    message : String = "#{url}: no answer in #{seconds} seconds"
+    seconds : Int
+  end
+end
+
+# `raises` with a parent allows its heirs too.
+def load(url : String) : String raises Http::Failed
+  raise Http::Timeout.new(url: url, seconds: 5) if url == "/slow"
+  raise Http::BadCertificate.new(url: url) if url == "/old"
+  raise Http::Failed.new(url: url) if url == "/none"
+  "page #{url}"
+end
+
+# An heir goes above its parent: the first `rescue` that fits runs.
+def show(url : String)
+  puts try load(url)
+rescue e : Http::Timeout
+  puts "waited #{e.seconds} seconds for #{e.url}"
+rescue e : Http::Failed
+  puts "failed: #{e.message}"
+end
+
+show("/home")
+show("/slow")
+show("/old")
+show("/none")
+
+# One name catches the whole group.
+begin
+  puts try load("/slow")
+rescue e : Http::Failed
+  puts e
+end
+
+# An heir fits where its parent is written.
+def report(e : Http::Failed)
+  puts "report: #{e.url}"
+end
+
+report(Http::BadCertificate.new(url: "/old"))

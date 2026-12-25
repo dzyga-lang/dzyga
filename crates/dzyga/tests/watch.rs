@@ -1023,6 +1023,12 @@ fn changes_that_start_the_program_again() {
     let new = lib.replace("name : String)", "name : String, tail : String = \"\")");
     watch.save("lib/a.dzg", &new);
     start(&mut watch, "lib/a.dzg", "old");
+    // A new parent of an error.
+    let errors = |parent: &str| format!("error Failed\nend\nerror Lost{parent}\nend\n");
+    watch.save("lib/errors.dzg", &errors(""));
+    watch.errors.expect(&[&reloaded("lib/errors.dzg")]);
+    watch.save("lib/errors.dzg", &errors(" < Failed"));
+    start(&mut watch, "lib/errors.dzg", "old");
     watch.save("Spinfile", "# Text.");
     start(&mut watch, "Spinfile", "old");
     watch.save(".env", "WATCH_WORD=y\n");

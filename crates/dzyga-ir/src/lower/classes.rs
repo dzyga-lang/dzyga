@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Method, Type, TypeKind,
+    self, Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Method, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Span, is_hidden};
 
@@ -31,7 +31,7 @@ use super::{
 use crate::generics::Generic;
 use crate::ir::{maker, title};
 use crate::methods::library_method;
-use crate::names::SELF;
+use crate::names::{SELF, names};
 use crate::structs::closed_field;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
@@ -127,6 +127,52 @@ struct FieldInfo {
     /// Whether the field is written in the text of this class: only such a field is written by its
     /// bare name.
     own: bool,
+    turn: Turn,
+    /// Whether its value reads `message` of the same error.
+    reads_message: bool,
+}
+
+/// When a field gets its default value. Only `message` of an error does not take turns.
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    /// After the fields above.
+    Usual,
+    /// `message` that is not written anywhere: it stands after all other fields, those of heirs
+    /// too.
+    Unwritten,
+    /// An heir has written it. It still stands last.
+    Last,
+    /// An heir has repeated the `message` of its ancestor: the place is the same, but the value
+    /// comes after all others and sees them.
+    Late,
+}
+
+impl Turn {
+    fn stands_last(self) -> bool {
+        matches!(self, Self::Unwritten | Self::Last)
+    }
+
+    /// Whether the value sees all other fields.
+    fn is_late(self) -> bool {
+        matches!(self, Self::Last | Self::Late)
+    }
+}
+
+impl FieldInfo {
+    /// The same field in an heir of the error. `turn` is for `message` that is written there.
+    fn repeat(&mut self, new: Self, turn: Turn) {
+        match (new.turn, self.turn) {
+            (Turn::Unwritten, Turn::Unwritten) => *self = new,
+            // The text of the ancestor stays.
+            (Turn::Unwritten, _) => {}
+            _ => {
+                self.default = new.default.or(self.default);
+                self.reads_message = new.reads_message;
+                self.own = true;
+                self.turn = turn;
+            }
+        }
+    }
 }
 
 /// The type after the name of `let` and where it is written.
@@ -298,6 +344,12 @@ impl ClassInfo {
     /// A field of the object, even if it is `private` in an ancestor.
     pub fn field_types(&self) -> Vec<Ty> {
         self.fields.iter().map(|field| field.ty).collect()
+    }
+
+    /// `message` if the text of this error repeats it.
+    fn repeated_message(&self) -> Option<&FieldInfo> {
+        let mut fields = self.fields.iter();
+        fields.find(|field| field.own && field.turn.is_late())
     }
 
     pub fn field_names(&self) -> Vec<Rc<str>> {
@@ -726,6 +778,14 @@ fn has_message(class: &Class) -> bool {
     class.fields.iter().any(|field| field.name == MESSAGE)
 }
 
+/// Whether the value of this field reads `message`.
+fn reads_message(field: &ast::Field) -> bool {
+    field.default.as_ref().is_some_and(|value| {
+        let names = names(std::slice::from_ref(value), &|name| name == MESSAGE);
+        names.iter().any(|name| name == SELF)
+    })
+}
+
 // Declaration
 
 impl Context {
@@ -842,6 +902,8 @@ impl Context {
             is_dynamic,
             owner: id,
             own: true,
+            turn: Turn::Usual,
+            reads_message: class.kind == ClassKind::Error && reads_message(field),
         });
         let mut fields: Vec<FieldInfo> = fields.collect();
         if class.kind == ClassKind::Error && !has_message(class) {
@@ -859,6 +921,8 @@ impl Context {
                 is_dynamic: false,
                 owner: id,
                 own: true,
+                turn: Turn::Unwritten,
+                reads_message: false,
             });
         }
         fields.extend(class.lets.iter().map(|value| {
@@ -880,6 +944,8 @@ impl Context {
                 is_dynamic: false,
                 owner: id,
                 own: true,
+                turn: Turn::Usual,
+                reads_message: false,
             }
         }));
         let has_invariants = !class.invariants.is_empty();
@@ -1636,6 +1702,20 @@ impl Builder<'_> {
             self.cx.error(span, message);
             return;
         }
+        let is_same = field.id == current;
+        let wanted = &class.fields[field.id];
+        if class.fields[current].turn.is_late() && !is_same {
+            return;
+        }
+        if wanted.turn.is_late() && !is_same {
+            // `check_message` has told about it at `message` itself.
+            if !wanted.own {
+                let message = "field `message` has no value here yet: an error that repeats it \
+                               gives it the value last";
+                self.cx.error(span, message);
+            }
+            return;
+        }
         if field.id < current {
             return;
         }
@@ -2346,7 +2426,10 @@ impl Builder<'_> {
         }
         let new = format!("{}.{}", class.name, class.maker());
         let object = self.emit(InstrKind::New(id), span);
-        for (field, value) in values.into_iter().enumerate() {
+        let is_late = |field: &FieldId| class.fields[*field].turn.is_late();
+        let mut fields: Vec<_> = values.into_iter().enumerate().collect();
+        fields.sort_by_key(|(field, _)| is_late(field));
+        for (field, value) in fields {
             let info = &class.fields[field];
             if info.lazy {
                 continue;

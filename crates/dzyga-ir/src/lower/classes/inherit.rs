@@ -10,7 +10,7 @@ use dzyga_syntax::ast::{
     TypeKind,
 };
 
-use super::{ClassInfo, FieldInfo, Hidden, MethodInfo, is_operator, setter_name};
+use super::{ClassInfo, FieldInfo, Hidden, MESSAGE, MethodInfo, Turn, is_operator, setter_name};
 use crate::lower::generic::give_types;
 use crate::lower::scopes::{Missing, ScopeId};
 use crate::lower::{Builder, Context, Item, LocalKind, ParamInfo, Ty, super_params};
@@ -125,7 +125,11 @@ impl Context {
     fn circle(&mut self, class: &Class, ancestor: ClassId) {
         let span = class.parent.as_ref().expect("there is a parent here").span;
         let name = &self.classes[ancestor].name;
-        let message = format!("class `{name}` inherits from itself");
+        let word = match class.kind {
+            ClassKind::Error => "error",
+            _ => "class",
+        };
+        let message = format!("{word} `{name}` inherits from itself");
         self.error(span, message);
     }
 
@@ -164,7 +168,10 @@ impl Context {
                     State::Done(Err(())) => Err(Missing::Told),
                     State::New | State::Searching => Err(Missing::Parent(class)),
                 };
+                // `error Timeout < Error` is the same as without a parent.
+                let is_error = classes[id].kind == ClassKind::Error;
                 let parent = classes[id].parent.as_ref();
+                let parent = parent.filter(|parent| !is_error || parent.path != ["Error"]);
                 let found = parent.map(|parent| self.find_parent(id, &parent.path, &known));
                 let result = match found.transpose() {
                     Ok(parent) => Ok(parent),
@@ -248,6 +255,7 @@ impl Context {
         }
         info.invariants.extend(own_invariants);
 
+        let mut last = info.fields.pop_if(|field| field.turn.stands_last());
         // A `message` that is not in the text of the `error` will have no pair.
         let mut written = class.fields.iter();
         for field in own_fields {
@@ -268,7 +276,22 @@ impl Context {
             if let (Some(parent), Some(written)) = (&parent, written) {
                 self.check_field_name(parent, info.scope, written, classes);
             }
+            if let Some(known) = &mut last
+                && known.name == field.name
+            {
+                known.repeat(field, Turn::Last);
+                continue;
+            }
             match info.field(&field.name) {
+                Some(known) if info.kind == ClassKind::Error => {
+                    let is_message = &*field.name == MESSAGE;
+                    let turn = if is_message {
+                        Turn::Late
+                    } else {
+                        info.fields[known].turn
+                    };
+                    info.fields[known].repeat(field, turn);
+                }
                 Some(known) if info.fields[known].access != Access::Private => {
                     let known = &mut info.fields[known];
                     known.default = field.default.or(known.default);
@@ -278,6 +301,9 @@ impl Context {
                 None => info.fields.push(field),
             }
         }
+
+        info.fields.extend(last);
+        self.check_message(&info, class);
 
         let names: Vec<Rc<str>> = own_methods.iter().map(|m| m.name.clone()).collect();
         let (on_class, on_object): (Vec<&Method>, Vec<&Method>) =
@@ -355,6 +381,26 @@ impl Context {
         }
     }
 
+    /// A repeated `message` gets its value after all other fields, so they cannot read it.
+    fn check_message(&mut self, info: &ClassInfo, class: &Class) {
+        let mut written = class.fields.iter();
+        let (Some(message), Some(written)) = (
+            info.repeated_message(),
+            written.find(|field| field.name == MESSAGE),
+        ) else {
+            return;
+        };
+        let mut others = info.fields.iter();
+        if let Some(other) = others.find(|field| field.reads_message && field.name != message.name)
+        {
+            let text = format!(
+                "`message` of an error with a parent gets its value last, but field `{}` reads it",
+                other.name
+            );
+            self.error(written.span, text);
+        }
+    }
+
     /// Where fields and methods of the class come from: its last mixin or the parent with its types.
     pub fn above(&self, id: ClassId) -> Option<ClassId> {
         let class = &self.classes[id];
@@ -405,7 +451,17 @@ impl Context {
             }
             let mut fields = classes[known.owner].fields.iter();
             let first = fields.find(|field| field.name == *name);
-            let first = first.expect("the field is declared in this class");
+            let Some(first) = first else {
+                // Nobody has written `message`, its value is the name of the error.
+                if field.default.is_none() {
+                    let message = format!(
+                        "{owner} already has field `{name}`. Repeat it only to give another value: \
+                         `{name} : String = ...`"
+                    );
+                    self.error(field.span, message);
+                }
+                return;
+            };
             let mark = |field: &Field| field.mark.map(|(mark, _)| mark);
             let ty = show_type(&first.ty);
             let own = self.scopes[scope].class;

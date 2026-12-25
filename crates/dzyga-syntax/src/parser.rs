@@ -690,7 +690,8 @@ impl Parser<'_> {
         if self.in_stop {
             self.no_declaration(&statement, declaration)?;
         }
-        if !declaration && self.eat_keyword(Keyword::If) {
+        if !declaration && let Some(word) = self.condition_word() {
+            self.pos += 1;
             if let ExprKind::Assign {
                 target,
                 op: Op::Assign,
@@ -702,8 +703,9 @@ impl Parser<'_> {
                 return fail(
                     target.span,
                     format!(
-                        "`{name}` is not visible anywhere else, write `{name} = if ... then ... \
-                         end`"
+                        "`{name}` is not visible anywhere else, write `{name} = {} ... then ... \
+                         end`",
+                        word.text()
                     ),
                 );
             }
@@ -715,7 +717,7 @@ impl Parser<'_> {
                     return fail(span, message);
                 }
             }
-            let condition = self.value()?;
+            let condition = self.condition_after(word)?;
             statement = Expr {
                 kind: ExprKind::If {
                     branches: vec![(condition, vec![statement])],
@@ -748,7 +750,8 @@ impl Parser<'_> {
             Some(TokenKind::Op(op)) if is_assign(*op) || matches!(op, Op::Colon | Op::Comma) => {
                 return fail(word, taken("the variable"));
             }
-            None | Some(TokenKind::Newline | TokenKind::Keyword(Keyword::If)) => {}
+            None | Some(TokenKind::Newline | TokenKind::Keyword(Keyword::If | Keyword::Unless)) => {
+            }
             _ if self.at_body_end() => {}
             _ => return fail(word, DEBUGGER),
         }
@@ -864,11 +867,22 @@ impl Parser<'_> {
             || self.depth > self.level
             || !matches!(kind(self.pos), Some(TokenKind::Name(word)) if word == "error")
             || !matches!(kind(self.pos + 1), Some(TokenKind::Name(_)))
-            || kind(self.pos + 2) != newline
         {
             return false;
         }
         let mut at = self.pos + 2;
+        if kind(at) == Some(&TokenKind::Op(Op::Less)) {
+            at += 1;
+            while matches!(
+                kind(at),
+                Some(TokenKind::Const(_) | TokenKind::Op(Op::ColonColon))
+            ) {
+                at += 1;
+            }
+        }
+        if kind(at) != newline {
+            return false;
+        }
         loop {
             while kind(at) == newline {
                 at += 1;
@@ -1364,6 +1378,7 @@ impl Parser<'_> {
                 }
                 TokenKind::Keyword(
                     Keyword::If
+                    | Keyword::Unless
                     | Keyword::Do
                     | Keyword::Then
                     | Keyword::In
@@ -1854,8 +1869,9 @@ impl Parser<'_> {
             "test" => starts_expression(&next.kind) && !is_local(),
             "stub" => self.at_stub(self.pos),
             "assert" => {
-                let condition = next.kind != TokenKind::Keyword(Keyword::If);
-                condition && starts_expression(&next.kind) && !is_local()
+                let guarded =
+                    matches!(next.kind, TokenKind::Keyword(Keyword::If | Keyword::Unless));
+                !guarded && starts_expression(&next.kind) && !is_local()
             }
             "describe" => titled && (self.depth == self.top && self.at_group() || is_free()),
             "it" | "context" => titled && is_free(),
@@ -3446,15 +3462,9 @@ impl Parser<'_> {
         if kind == ClassKind::Struct && self.at_op(Op::Less) {
             return fail(self.span(), "`struct` has no inheritance");
         }
-        if kind == ClassKind::Error {
-            if self.at_op(Op::Less) {
-                return fail(self.span(), "`error` cannot have a parent");
-            }
-            if self.at_op(Op::LParen) {
-                let message =
-                    "`error` cannot have parameters, write the fields inside on a new line";
-                return fail(self.span(), message);
-            }
+        if kind == ClassKind::Error && self.at_op(Op::LParen) {
+            let message = "`error` cannot have parameters, write the fields inside on a new line";
+            return fail(self.span(), message);
         }
         if kind == ClassKind::Mixin {
             if self.at_op(Op::Less) {
@@ -3475,7 +3485,7 @@ impl Parser<'_> {
         }
         let params = self.type_params(&name)?;
         let (parent, parent_args) = if self.eat_op(Op::Less) {
-            let (parent, args) = self.parent()?;
+            let (parent, args) = self.parent(kind)?;
             (Some(parent), args)
         } else {
             (None, Vec::new())
@@ -3588,17 +3598,32 @@ impl Parser<'_> {
     }
 
     /// The name after `<` and the types in its parentheses.
-    fn parent(&mut self) -> Parsed<(TypePath, Vec<Type>)> {
+    fn parent(&mut self, kind: ClassKind) -> Parsed<(TypePath, Vec<Type>)> {
         let start = self.start();
-        let small = "the name of a parent starts with a capital letter: `class Dog < Animal`";
+        let is_error = kind == ClassKind::Error;
+        let small = if is_error {
+            "the name of a parent starts with a capital letter: `error Timeout < HttpError`"
+        } else {
+            "the name of a parent starts with a capital letter: `class Dog < Animal`"
+        };
         let TypePath { path, .. } = self.declared_path("parent name", small)?;
+        if is_error && self.at_op(Op::LParen) {
+            return fail(self.span(), "an error has no types in parentheses");
+        }
         let args = if self.at_op(Op::LParen) {
             self.type_list()?
         } else {
             Vec::new()
         };
         if self.at_op(Op::Comma) {
-            return fail(self.span(), "a class can only have one parent");
+            return fail(
+                self.span(),
+                if is_error {
+                    "an error can only have one parent"
+                } else {
+                    "a class can only have one parent"
+                },
+            );
         }
         let span = self.span_from(start);
         Ok((TypePath { path, span }, args))
@@ -3811,10 +3836,12 @@ impl Parser<'_> {
         }
         let visible = self.locals.len();
         self.locals.extend(names);
-        let condition = if self.eat_keyword(Keyword::If) {
-            Some(self.with_do(true, Self::value)?)
-        } else {
-            None
+        let condition = match self.condition_word() {
+            Some(word) => {
+                self.pos += 1;
+                Some(self.with_do(true, |parser| parser.condition_after(word))?)
+            }
+            None => None,
         };
         if !self.eat_keyword(Keyword::Then) && !self.at_newline() {
             return self.expected("`then` or new line");
@@ -4175,7 +4202,8 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether this word needs its own `end`. `if` at the end of a statement does not.
+    /// Whether this word needs its own `end`. `if` and `unless` at the end of a statement do
+    /// not.
     fn opens_body(&self, at: usize, word: Keyword) -> bool {
         match word {
             // `abstract def` has no body.
@@ -4194,7 +4222,7 @@ impl Parser<'_> {
             | Keyword::Case
             | Keyword::Do
             | Keyword::Begin => true,
-            Keyword::If => match self.tokens[at - 1].kind {
+            Keyword::If | Keyword::Unless => match self.tokens[at - 1].kind {
                 TokenKind::Newline => true,
                 TokenKind::Op(op) => !matches!(
                     op,
@@ -5449,9 +5477,9 @@ impl Parser<'_> {
 
     /// A call without parentheses where it is not allowed. We are at the first argument.
     fn no_parens(&self, callee: Span) -> Parsed<Expr> {
-        // `puts x.abs unless x > 3`
+        // `puts x.abs until x > 3`
         if let Some(TokenKind::Name(name)) = self.peek()
-            && matches!(name.as_str(), "unless" | "until")
+            && name == "until"
             && !self.locals.contains(name)
             && self.value_follows(self.pos + 1)
         {
@@ -5636,13 +5664,10 @@ impl Parser<'_> {
         )
     }
 
-    /// `unless x` and `until x`, the word itself is already read. Looking for the name later is too
-    /// late: the extra `end` would be found first.
-    fn no_unless(&self, name: &str) -> Parsed<()> {
-        if matches!(name, "unless" | "until")
-            && !self.is_field(name)
-            && self.value_follows(self.pos)
-        {
+    /// `until x`, the word itself is already read. Looking for the name later is too late: the extra
+    /// `end` would be found first.
+    fn no_until(&self, name: &str) -> Parsed<()> {
+        if name == "until" && !self.is_field(name) && self.value_follows(self.pos) {
             return self.ruby_call(self.tokens[self.pos - 1].span);
         }
         Ok(())
@@ -5676,9 +5701,7 @@ impl Parser<'_> {
     /// A word from Ruby after a finished expression: an ordinary name cannot be here.
     fn no_word_after_value(&self) -> Parsed<()> {
         match self.peek() {
-            Some(TokenKind::Name(name))
-                if matches!(name.as_str(), "unless" | "until" | "and" | "or") =>
-            {
+            Some(TokenKind::Name(name)) if matches!(name.as_str(), "until" | "and" | "or") => {
                 self.ruby_word(self.span())
             }
             _ => Ok(()),
@@ -6037,7 +6060,7 @@ impl Parser<'_> {
         let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
         // `f(move and x)` is about `and`.
         let ruby = matches!(next, Some(TokenKind::Name(name))
-            if matches!(name.as_str(), "and" | "or" | "unless" | "until"));
+            if matches!(name.as_str(), "and" | "or" | "until"));
         if ["borrow", "mut", "move"].contains(&word.as_str())
             && !self.locals.contains(word)
             && !ruby
@@ -6106,7 +6129,11 @@ impl Parser<'_> {
                 TokenKind::Newline
                     | TokenKind::Op(Op::Comma | Op::RParen | Op::RBrace | Op::RBracket)
                     | TokenKind::Keyword(
-                        Keyword::Do | Keyword::End | Keyword::If | Keyword::Rescue
+                        Keyword::Do
+                            | Keyword::End
+                            | Keyword::If
+                            | Keyword::Unless
+                            | Keyword::Rescue
                     )
             )
         )
@@ -6299,6 +6326,7 @@ impl Parser<'_> {
             TokenKind::Keyword(Keyword::False) => ExprKind::Bool(false),
             TokenKind::Keyword(Keyword::SelfKw) => ExprKind::SelfRef,
             TokenKind::Keyword(Keyword::If) => return self.if_value(),
+            TokenKind::Keyword(Keyword::Unless) => return self.unless_value(),
             TokenKind::Keyword(Keyword::Case) => return self.case(),
             TokenKind::Keyword(Keyword::Begin) => return self.begin(),
             TokenKind::Str { tag: None, parts } => ExprKind::Str(self.string(&parts)?),
@@ -6403,7 +6431,7 @@ impl Parser<'_> {
         } else {
             self.note_outside(&name, self.tokens[self.pos - 1].span);
             self.inside_expression(&name)?;
-            self.no_unless(&name)?;
+            self.no_until(&name)?;
             self.note_gone(&name, start);
             self.note_result(&name, start);
             ExprKind::Name(name)
@@ -6432,6 +6460,7 @@ impl Parser<'_> {
         };
         let hint = match *word {
             "`if`" => format!("Write `{name} = if ...` or create it before `if`"),
+            "`unless`" => format!("Write `{name} = unless ...` or create it before `unless`"),
             GUARDED => "Put the code in `begin` and create it before that".to_string(),
             RAISES => "After the error it has no value".to_string(),
             RESCUED => "The error is only visible in this `rescue`".to_string(),
@@ -6631,6 +6660,53 @@ impl Parser<'_> {
         Ok(self.expr(word.start, kind))
     }
 
+    /// `unless c` is `if !(c)`.
+    fn unless_value(&mut self) -> Parsed<Expr> {
+        let word = self.bump_span();
+        let condition = self.condition_after(Keyword::Unless)?;
+        if !self.eat_keyword(Keyword::Then) && !self.at_newline() {
+            return self.expected("`then` or new line");
+        }
+        let branches = vec![(condition, self.body("`unless`")?)];
+        if self.at_keyword(Keyword::Elsif) {
+            return fail(self.span(), "`unless` has no `elsif`, write `if !(...)`");
+        }
+        let otherwise = if self.eat_keyword(Keyword::Else) {
+            Some(self.body("`unless`")?)
+        } else {
+            None
+        };
+        self.close(word)?;
+        let kind = ExprKind::If {
+            branches,
+            otherwise,
+        };
+        Ok(self.expr(word.start, kind))
+    }
+
+    /// `if` or `unless` if we are at it.
+    fn condition_word(&self) -> Option<Keyword> {
+        match self.peek() {
+            Some(TokenKind::Keyword(word @ (Keyword::If | Keyword::Unless))) => Some(*word),
+            _ => None,
+        }
+    }
+
+    /// The condition after `if` or `unless`, the word itself is already read. `!` of `unless` has
+    /// the place of the condition: that is what the user has written.
+    fn condition_after(&mut self, word: Keyword) -> Parsed<Expr> {
+        let value = self.value()?;
+        if word != Keyword::Unless {
+            return Ok(value);
+        }
+        let span = value.span;
+        let kind = ExprKind::Unary {
+            op: Op::Bang,
+            value: Box::new(value),
+        };
+        Ok(Expr { kind, span })
+    }
+
     fn string(&mut self, parts: &[StrPart]) -> Parsed<Vec<StrPiece>> {
         let string = self.span();
         let mut pieces = Vec::new();
@@ -6765,10 +6841,10 @@ impl Parser<'_> {
             .is_none_or(|t| t.space_before || t.kind == TokenKind::Newline)
     }
 
-    /// Whether an expression comes next. `if` does not count: it is a condition at the end of a
-    /// line.
+    /// Whether an expression comes next. `if` and `unless` do not count: they are a condition at the
+    /// end of a line.
     fn starts_operand(&self) -> bool {
-        !self.at_keyword(Keyword::If) && self.peek().is_some_and(starts_expression)
+        self.condition_word().is_none() && self.peek().is_some_and(starts_expression)
     }
 
     // Places and errors
@@ -7122,6 +7198,7 @@ fn starts_expression(kind: &TokenKind) -> bool {
                 | Keyword::SelfKw
                 | Keyword::Super
                 | Keyword::If
+                | Keyword::Unless
                 | Keyword::Case
                 | Keyword::Begin
                 | Keyword::Raise
@@ -7148,7 +7225,7 @@ fn starts_argument(kind: &TokenKind) -> bool {
     // `foo - 1` is a subtraction, `foo if x` is a condition, `foo { }` is a block.
     let other = matches!(
         kind,
-        TokenKind::Op(Op::Minus | Op::LBrace) | TokenKind::Keyword(Keyword::If)
+        TokenKind::Op(Op::Minus | Op::LBrace) | TokenKind::Keyword(Keyword::If | Keyword::Unless)
     );
     // `&double` is a lambda in place of a block, `arg` reads it.
     starts_expression(kind) && !other || *kind == TokenKind::Op(Op::Amp)

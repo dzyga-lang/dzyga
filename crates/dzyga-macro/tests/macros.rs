@@ -392,6 +392,10 @@ fn result_in_an_expression() {
 fn result_with_a_condition() {
     let log = "macro log(x)\n  quote\n    puts $x\n    puts $x\n  end\nend\n";
     check(&with(log, "log 1 if false\nlog 2 if true"), "2\n2\n");
+    check(
+        &with(log, "log 1 unless true\nlog 2 unless false"),
+        "2\n2\n",
+    );
     check("macro log(x)\nend\nlog 1 if true\nputs 3", "3\n");
 }
 

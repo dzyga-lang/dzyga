@@ -510,12 +510,14 @@ impl Parser<'_> {
     /// Whether this can be put in parentheses.
     fn is_single(&self, only: &Expr, first: usize) -> bool {
         match &only.kind {
-            // `x if y`
+            // `x if y` and `x unless y`
             ExprKind::If { .. } => {
                 let token = self.tokens[first..]
                     .iter()
                     .find(|t| t.kind != TokenKind::Newline);
-                token.is_some_and(|t| t.kind == TokenKind::Keyword(Keyword::If))
+                token.is_some_and(|t| {
+                    matches!(t.kind, TokenKind::Keyword(Keyword::If | Keyword::Unless))
+                })
             }
             ExprKind::Assign { .. }
             | ExprKind::Unpack { .. }
@@ -1175,7 +1177,7 @@ impl Parser<'_> {
             return CallPlace::Value;
         }
         match self.peek() {
-            Some(TokenKind::Keyword(Keyword::If)) => CallPlace::Guarded,
+            Some(TokenKind::Keyword(Keyword::If | Keyword::Unless)) => CallPlace::Guarded,
             None | Some(TokenKind::Newline) => CallPlace::Line,
             _ if self.at_body_end() => CallPlace::Line,
             _ => CallPlace::Value,

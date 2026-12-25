@@ -239,6 +239,16 @@ pub(crate) fn inherits(classes: &Classes, class: ClassId, ancestor: ClassId) -> 
     line(classes, class).any(|id| id == ancestor || classes[id].mixin == Some(ancestor))
 }
 
+/// Whether whoever expects these errors is ready for `got` too: an error fits instead of its
+/// ancestor. `None` is any error.
+pub(crate) fn covers(classes: &Classes, want: &[Option<ClassId>], got: Option<ClassId>) -> bool {
+    want.iter().any(|want| match (want, got) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(want), Some(got)) => inherits(classes, got, *want),
+    })
+}
+
 /// Whether one value can be of both classes, for a class and a mixin or for two mixins. Without a
 /// mixin the line of ancestors is enough, see `inherits`.
 pub(crate) fn have_common(classes: &Classes, a: ClassId, b: ClassId) -> bool {
