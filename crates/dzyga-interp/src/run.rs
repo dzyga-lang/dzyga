@@ -11,6 +11,7 @@ use dzyga_syntax::{Error, Sources, Span};
 use crate::assert::{Failed, no_error};
 use crate::boundary;
 use crate::branches;
+use crate::by_name;
 use crate::equal;
 use crate::hash;
 use crate::input::Input;
@@ -895,7 +896,7 @@ fn written(program: &Program, frame: &Frame, kind: &InstrKind) -> Result<(), Str
 }
 
 /// An exit that interrupts calls or goes through `finally`.
-enum Exit {
+pub enum Exit {
     /// A jump to a block of the same call.
     Jump(BlockId),
     /// The end of the `finally` body: the exit that was waiting goes on.
@@ -956,6 +957,11 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
         };
         // The call's iterations, key lookup and `lazy` computation end together with it.
         let frame = frames.pop().expect("it is the one that was interrupted");
+        if let Some(steps) = &frame.steps
+            && let Some(reason) = by_name::stopped(program, steps, &exit, frames.len())
+        {
+            exit = panic(program, frames, reason);
+        }
         if let Exit::Raise(Value::Error(error)) = &exit
             && program.has_boundary
             && let Some(caller) = frames.last()
@@ -1337,6 +1343,9 @@ pub enum Step {
 impl MethodCall<'_> {
     pub fn call(self, program: &Program) -> Result<Called, String> {
         let name = self.name;
+        if self.is_dynamic && by_name::is_call(program, self.receiver, name) {
+            return by_name::call(program, self);
+        }
         if let Some(object) = self.receiver.object() {
             return call_method(program, object, self);
         }
@@ -1440,21 +1449,25 @@ fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
     if let (Value::Lambda(_), "call") = (receiver, name) {
         return Err(Bang::after_call("f.call(...)"));
     }
-    let bang = match (receiver, name) {
-        (Value::Array(_), "first" | "last")
-        | (Value::Str(_), "to_i" | "to_f" | "index")
-        | (Value::Hash(_), "delete") => Bang::Optional,
-        _ => Bang::Useless,
-    };
     if is_builtin(receiver, name) {
-        bang.check(name)
+        usual_bang(receiver, name).check(name)
     } else {
         Ok(())
     }
 }
 
+/// What `!` does after a built-in method.
+pub fn usual_bang(receiver: &Value, name: &str) -> Bang {
+    match (receiver, name) {
+        (Value::Array(_), "first" | "last")
+        | (Value::Str(_), "to_i" | "to_f" | "index")
+        | (Value::Hash(_), "delete") => Bang::Optional,
+        _ => Bang::Useless,
+    }
+}
+
 /// Whether the value has a built-in method with this name.
-fn is_builtin(receiver: &Value, name: &str) -> bool {
+pub fn is_builtin(receiver: &Value, name: &str) -> bool {
     matches!(name, "to_s" | "hash")
         || block_function(receiver, name).is_some()
         || ops::methods(receiver).contains(&name)

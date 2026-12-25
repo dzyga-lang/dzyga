@@ -10,6 +10,7 @@ use dzyga_ir::{
 
 use crate::assert::Failed;
 use crate::boundary;
+use crate::by_name;
 use crate::equal::{Search, equal};
 use crate::hash::Mixer;
 use crate::keys::{self, Action, Keys};
@@ -57,6 +58,14 @@ pub enum Steps {
         copy: Rc<Object>,
         /// In reverse order.
         rest: Vec<(FieldId, Value)>,
+    },
+    /// Calls a method with `!` whose name is known only now.
+    Bang {
+        /// `None` when it has already been called.
+        call: Option<Box<Frame>>,
+        name: String,
+        /// Whether `nil` is allowed.
+        keeps_nil: bool,
     },
     /// Builds the text of a failed `assert`.
     Assert(Failed),
@@ -152,6 +161,15 @@ impl Steps {
                 }
                 Ok(Step::Done(Value::Struct(copy.clone())))
             }
+            Self::Bang {
+                call,
+                name,
+                keeps_nil,
+            } => match (call.take(), result) {
+                (Some(call), _) => Ok(Step::Call(call)),
+                (None, Value::Nil) if !*keeps_nil => Err(by_name::got_nil(name)),
+                (None, value) => Ok(Step::Done(value)),
+            },
             Self::Assert(failed) => failed.next(program, result),
         }
     }
@@ -654,6 +672,28 @@ fn check_method(program: &Program, method: &Method, from: Option<ClassId>) -> Re
     Err(format!(
         "`{name}` is a `private` method of {class}, it cannot be called from outside"
     ))
+}
+
+/// What `!` does after `object.name`, if there is such a method or a field for the class `from`.
+pub fn find_name(
+    program: &Program,
+    object: &Object,
+    name: &str,
+    from: Option<ClassId>,
+) -> Option<Bang> {
+    let class = &program.classes[object.class];
+    if let Some(method) = class.method(name) {
+        let is_open = check_method(program, method, from).is_ok();
+        return is_open.then_some(method.bang);
+    }
+    if let Some(id) = class.field(name) {
+        let field = &class.fields[id];
+        return check_read(program, field, from)
+            .is_ok()
+            .then_some(field.bang);
+    }
+    let is_common = matches!(name, "to_s" | "hash") || name == "with" && class.is_struct();
+    is_common.then_some(Bang::Useless)
 }
 
 /// A `private` field is visible only in the text of its class.

@@ -219,6 +219,17 @@ puts numbers.sum    # 6
 
 If something does not fit, the text of the `panic` tells where it is: `element 1: expected Int, got String "a"`.
 
+In a dynamic file a method can be called by a name from a variable, and `respond_to?` tells whether there is such a method:
+
+```ruby
+# dynamic
+for name in [:upcase, :size, :nope]
+  puts "dzyga".send(name) if "dzyga".respond_to?(name)
+end
+```
+
+It prints `DZYGA` and `5`. `send` works as a call through a dot: a `private` method stays closed, and a wrong name is a `panic`. There is no `send` in ordinary files.
+
 ## Compiling a program
 
 ```bash

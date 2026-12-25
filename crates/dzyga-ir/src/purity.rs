@@ -7,8 +7,9 @@ use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
 
 use crate::changes::inner;
+use crate::lower::split_bang;
 use crate::names::SELF;
-use crate::types::own_operator;
+use crate::types::{SEND, own_operator};
 use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, Function, Instr, InstrKind, OuterVar, Program,
     SpreadCall, Ty, VarId, inherits,
@@ -378,7 +379,10 @@ impl<'a> Purity<'a> {
                 name,
                 args,
                 ..
-            } => self.dotted(&mut step, id, *receiver, name, args.first().map(ty)),
+            } => {
+                self.by_name(&mut step, id, *receiver, name, args);
+                self.dotted(&mut step, id, *receiver, name, args.first().map(ty));
+            }
             InstrKind::Member { object, name, .. } => {
                 self.dotted(&mut step, id, *object, name, None);
             }
@@ -389,6 +393,7 @@ impl<'a> Purity<'a> {
                     step.calls.extend(defaults.map(|func| (func, false)));
                 }
                 SpreadCall::Method { receiver, name, .. } => {
+                    self.by_name(&mut step, id, *receiver, name, &[]);
                     let arg = spread.args.first().map(ty);
                     self.dotted(&mut step, id, *receiver, name, arg);
                 }
@@ -428,6 +433,25 @@ impl<'a> Purity<'a> {
     }
 
     /// `x.name(...)`, `arg` is the type of the first argument.
+    /// `x.send(:name, ...)` in a dynamic file.
+    fn by_name(&self, step: &mut Step, id: FuncId, value: VarId, name: &str, args: &[VarId]) {
+        let function = &self.program.functions[id];
+        let mut classes = self.classes(function.vars[value].ty).into_iter();
+        let is_own = function.vars[value].ty.is_known()
+            && classes.any(|id| self.program.classes[id].method(name).is_some());
+        if name != SEND || !function.is_dynamic || is_own {
+            return;
+        }
+        let first = args.first().and_then(|first| self.maker(id, *first));
+        match first.map(inner) {
+            Some(InstrKind::Symbol(name)) if &**name != SEND => {
+                let arg = args.get(1).map(|arg| function.vars[*arg].ty);
+                self.dotted(step, id, value, split_bang(name).0, arg);
+            }
+            _ => step.does = Some("calls a method whose name is not known in advance".into()),
+        }
+    }
+
     fn dotted(&self, step: &mut Step, id: FuncId, value: VarId, name: &str, arg: Option<Ty>) {
         let ty = self.program.functions[id].vars[value].ty;
         let ty = self.program.types.without_nil(ty);

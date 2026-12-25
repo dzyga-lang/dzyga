@@ -1035,6 +1035,47 @@ fn every_method_gives_a_marked_collection() {
 }
 
 #[test]
+fn call_by_name_checks_the_types_too() {
+    let lib = "class Calc\n  def half(x : Float) : Float\n    x / 2\n  end\nend";
+    let main = "# dynamic\nputs Calc.new.send(:half, 3)\nCalc.new.send(:half, \"a\")";
+    let place = "Calc.new.send(:half, \"a\")";
+    check_panic(
+        lib,
+        main,
+        "1.5\n",
+        place,
+        &["`x`", "expected Float, got String \"a\""],
+    );
+}
+
+#[test]
+fn call_by_name_in_a_condition() {
+    let lib = "# dynamic\ndef loud(x) : Bool\n  x.send(:push_it)\nend\n\
+               def any(x) : Bool\n  x.send(\"si\" + \"ze\")\nend\n\
+               def quiet(x) : Bool\n  x.send(:include?, 1)\nend";
+    let main = |name: &str| {
+        format!(
+            "class A\n  def push_it : Bool\n    puts 1\n    true\n  end\nend\n\
+             x = case 5\nin _ if (try {name}([1]) rescue false).as(Bool) then 1\nin _ then 2\nend\n\
+             puts x"
+        )
+    };
+    check_error(
+        lib,
+        &main("loud"),
+        "loud([1])",
+        &["`loud` calls `A.push_it`", "prints"],
+    );
+    check_error(
+        lib,
+        &main("any"),
+        "any([1])",
+        &["name is not known in advance"],
+    );
+    check(lib, &main("quiet"), "1\n");
+}
+
+#[test]
 fn own_array_of_a_dynamic_file() {
     check(
         "",

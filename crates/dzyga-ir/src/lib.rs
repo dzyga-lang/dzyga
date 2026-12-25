@@ -18,10 +18,10 @@ pub use generics::{Classes, Enums, Params, Table};
 pub use ir::*;
 pub use lower::{
     Added, Console, Lowered, Opened, lower, lower_file_tests, lower_files, lower_project_tests,
-    lower_tests,
+    lower_tests, split_bang,
 };
 pub use structs::{Misfit, Use, arrange, is_exact};
 pub use types::{
-    Unsupported, accepts, block_methods, builtin_methods, is_complete, own_operator, same,
-    type_name,
+    SEND, Unsupported, accepts, block_methods, builtin_methods, is_by_name, is_complete,
+    own_operator, same, type_name,
 };

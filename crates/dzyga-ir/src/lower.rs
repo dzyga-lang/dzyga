@@ -37,7 +37,7 @@ use crate::builtins::builtins;
 use crate::changes;
 use crate::names::{SELF, SUPER, names_in_lambdas};
 use crate::purity;
-use crate::types::{Mixed, Source, Unsupported, Wants, text, told};
+use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told};
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
     FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Known, Literal,
@@ -2649,7 +2649,12 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let (name, bang) = split_bang(written_name);
-        if matches!(receiver.kind, ExprKind::SelfRef) && self.has_self() {
+        let is_by_name = self.cx.is_dynamic(span)
+            && is_by_name(name)
+            && self.own_method(name).is_none()
+            && self.own_field(name).is_none()
+            && self.hidden(name).is_none();
+        if matches!(receiver.kind, ExprKind::SelfRef) && self.has_self() && !is_by_name {
             return self.self_call(written_name, args, block, span);
         }
         if safe && self.safe_after_type(receiver, name, span) {
@@ -2892,8 +2897,13 @@ impl<'a> Builder<'a> {
         } else if let Some(message) = self.hidden(name) {
             self.cx.error(span, message);
         } else {
-            let message =
-                ruby_hint(name).unwrap_or_else(|| format!("there is no function `{name}`"));
+            let message = match ruby_hint(name) {
+                Some(message) => message,
+                None if is_by_name(name) && self.has_self() && self.cx.is_dynamic(span) => {
+                    format!("there is no function `{name}`, write `self.{name}(...)`")
+                }
+                None => format!("there is no function `{name}`"),
+            };
             self.cx.error(span, message);
         }
         if name == "loop" {

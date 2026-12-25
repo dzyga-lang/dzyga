@@ -8,6 +8,7 @@ use dzyga_ir::{
     Class, ClassId, Function, InstrKind, Known, ParamId, Program, Ty, TypeId, Types, same,
 };
 
+use crate::by_name;
 use crate::value::{Object, Value};
 
 /// Whether values from ordinary files need marks. If there are no dynamic files nobody looks at
@@ -318,14 +319,18 @@ pub fn mark_part(program: &Program, kind: &InstrKind, vars: &[Value], value: &Va
         return;
     };
     let from = match kind {
-        InstrKind::Method { receiver, name, .. } => match (vars[*receiver].inner(), &**name) {
+        InstrKind::Method {
+            receiver,
+            name,
+            args,
+            ..
+        } => match (vars[*receiver].inner(), by_name::real(name, args, vars)) {
             (Value::Array(from), "select" | "sort") => from.ty.get(),
             (Value::Hash(table), "keys" | "values") => match table.ty.get() {
                 Ty::Hash(id) => {
                     let (key, value) = program.types.pair(id);
-                    program
-                        .types
-                        .array(if &**name == "keys" { key } else { value })
+                    let is_keys = by_name::real(name, args, vars) == "keys";
+                    program.types.array(if is_keys { key } else { value })
                 }
                 _ => return,
             },

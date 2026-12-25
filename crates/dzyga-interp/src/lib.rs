@@ -3,6 +3,7 @@
 mod assert;
 mod boundary;
 mod branches;
+mod by_name;
 mod console;
 mod equal;
 mod hash;

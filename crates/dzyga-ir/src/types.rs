@@ -685,6 +685,7 @@ impl Known<'_> {
     /// The type of the result.
     pub fn result(&self, kind: &InstrKind) -> Outcome {
         let ty = |id: &VarId| self.ty(*id);
+        self.no_by_name(kind)?;
         self.no_dynamic(kind)?;
         Ok(match kind {
             InstrKind::Nil
@@ -941,6 +942,32 @@ impl Known<'_> {
             InstrKind::Spread(spread) => self.spread(spread)?,
             _ => told(),
         })
+    }
+
+    /// `send` and `respond_to?` need a dynamic file, unless they are written in the class itself.
+    fn no_by_name(&self, kind: &InstrKind) -> Result<(), Problem> {
+        let (object, name) = match kind {
+            InstrKind::Method { receiver, name, .. } => (*receiver, name),
+            InstrKind::Member { object, name, .. } => (*object, name),
+            InstrKind::Spread(spread) => match &spread.call {
+                SpreadCall::Method { receiver, name, .. } => (*receiver, name),
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        if !is_by_name(name) {
+            return Ok(());
+        }
+        let ty = self.without_nil(self.ty(object));
+        let is_own = match self.class(ty) {
+            Some(class) => class.method(name).is_some() || class.field(name).is_some(),
+            // Several errors can have the same field.
+            None => matches!(ty, Ty::Error(_)) || !self.ty(object).is_known(),
+        };
+        if is_own {
+            return Ok(());
+        }
+        Err(only_dynamic(name).into())
     }
 
     /// Nothing can be done with `Dynamic` except carrying it around. Arguments are not looked at
@@ -1279,6 +1306,9 @@ impl Known<'_> {
             }
             _ => "",
         };
+        if is_by_name(name) {
+            return Err(only_dynamic(name).into());
+        }
         let receiver = self.name(receiver);
         Err(format!("`{receiver}` has no method `{name}`{hint}").into())
     }
@@ -1677,6 +1707,19 @@ pub fn own_operator(class: &Class, op: BinaryOp) -> Option<&Method> {
         op => op.text(),
     };
     class.method(name)
+}
+
+/// The methods that call and look for others by name. Only dynamic files have them.
+pub const SEND: &str = "send";
+const RESPOND_TO: &str = "respond_to?";
+
+pub fn is_by_name(name: &str) -> bool {
+    matches!(name, SEND | RESPOND_TO)
+}
+
+/// The error about `send` and `respond_to?` in an ordinary file.
+pub fn only_dynamic(name: &str) -> String {
+    format!("`{name}` is only allowed in a file that starts with `# dynamic`")
 }
 
 /// The error about an operation with a value of type `Dynamic`.

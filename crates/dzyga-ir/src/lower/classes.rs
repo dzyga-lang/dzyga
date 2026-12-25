@@ -20,7 +20,7 @@ use super::{
 use crate::generics::Generic;
 use crate::ir::title;
 use crate::names::SELF;
-use crate::types::{self, told};
+use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
     InstrKind, Literal, Params, Ty, Types, VarId, Written,
@@ -1465,6 +1465,8 @@ impl Builder<'_> {
             let class = self.own_class().expect("`self` is only allowed in a class");
             if let Some(method) = class.visible_class_method(name) {
                 self.through_class(method)
+            } else if is_by_name(name) {
+                only_dynamic(name)
             } else {
                 format!("{} has no field or method `{name}`", class.title())
             }
