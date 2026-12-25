@@ -1,0 +1,49 @@
+# `every` and `after` do something later, and `on` waits for an event from any place of the program.
+# All of it comes to the actor as ordinary messages, one at a time.
+
+struct RateChanged
+  rate : Int
+end
+
+actor Exchange
+  rate : Int = 40
+  ticks : Int = 0
+
+  # Again and again, for the first time in a second.
+  every 1.seconds do
+    self.ticks += 1
+    self.rate += 1
+    puts "tick #{ticks}"
+    Events.publish(RateChanged.new(rate: rate))
+    # Without this the program would never end: it works while there are timers.
+    exit if ticks == 2
+  end
+end
+
+actor Wallet
+  owner : String
+  money : Int
+
+  on RateChanged do |event|
+    puts "#{owner} has #{money * event.rate}"
+  end
+
+  # Once. The code sees the variables of the method.
+  def remind(text : String)
+    after 0.seconds do
+      puts "#{owner}, #{text}"
+    end
+    puts "will remind"
+  end
+end
+
+anna = Wallet.spawn(owner: "Anna", money: 10)
+Wallet.spawn(owner: "Ivan", money: 5)
+anna.remind("buy bread")
+
+Events.publish(RateChanged.new(rate: 40))
+puts "sent"
+
+# The program waits for its timers here.
+Exchange.spawn
+puts "end of the code"

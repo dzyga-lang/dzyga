@@ -1077,6 +1077,22 @@ fn supervisor() {
     assert_eq!(editor.definition(&path, "Mailer.§send"), ["a.dzg:4:6-10"]);
 }
 
+#[test]
+fn timers_and_events() {
+    let text = "struct Changed\n  rate : Int\nend\nactor A\n  every 5.seconds do\n    go(1)\n  end\n  \
+                on Changed do |event|\n    go(event.rate)\n  end\n  def go(sum : Int)\n    after \
+                5.seconds do\n      puts sum\n    end\n  end\nend\n\
+                Events.publish(Changed.new(rate: 1))\n";
+    let (mut editor, path) = one("lsp_timers", text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    let changed = ["a.dzg:1:7-14"];
+    assert_eq!(editor.definition(&path, "on §Changed"), changed);
+    assert_eq!(editor.definition(&path, "publish(§Changed"), changed);
+    assert_eq!(editor.definition(&path, "§go(1)"), ["a.dzg:11:6-8"]);
+    assert_eq!(editor.definition(&path, "§event.rate"), ["a.dzg:8:17-22"]);
+    assert_eq!(editor.definition(&path, "puts §sum"), ["a.dzg:11:9-12"]);
+}
+
 // While the text has an error in the syntax
 
 #[test]

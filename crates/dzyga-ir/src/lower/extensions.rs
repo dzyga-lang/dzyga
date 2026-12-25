@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// The method of `Int` that gives a `Duration`.
-const SECONDS: &str = "seconds";
+const TIMES: [&str; 2] = ["seconds", "minutes"];
 
 /// What the program knows about an `extend`.
 pub struct ExtensionInfo {
@@ -791,7 +791,7 @@ impl Builder<'_> {
 
     /// The library has methods for `Int` that only programs with these names need.
     pub fn want_ready_extension(&self, ty: Ty, name: &str) {
-        if name == SECONDS && (ty == Ty::Int || self.is_dynamic) {
+        if TIMES.contains(&name) && (ty == Ty::Int || self.is_dynamic) {
             self.cx.want_from_library(library::DURATION);
         }
     }

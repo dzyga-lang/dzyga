@@ -5,7 +5,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Config, Contract, Decorated, Decorator, Def,
     Enum, Expr, ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook,
     Include, Let, Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
-    Supervisor, Test, TestOptions, TestSetup, Type, TypeKind, TypeParam,
+    Supervisor, Test, TestOptions, TestSetup, TimerCode, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
@@ -168,6 +168,13 @@ fn expr(e: &Expr) -> String {
             let def = show_def(&stub.def);
             let def = def.strip_prefix("def ").unwrap();
             format!("stub {}.{def}", stub.path.join("::"))
+        }
+        ExprKind::Timer(timer) => {
+            let code = match &timer.code {
+                TimerCode::Method(name) => name.clone(),
+                TimerCode::Lambda(code) => expr(code),
+            };
+            format!("{} {} {code}", timer.word.text(), expr(&timer.time))
         }
         ExprKind::Lambda(lambda) => {
             let params = list(&lambda.params, param);
@@ -3838,7 +3845,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 51] = [
+const EXAMPLES: [&str; 52] = [
     "actors",
     "hello",
     "variables",
@@ -3890,6 +3897,7 @@ const EXAMPLES: [&str; 51] = [
     "supervisor",
     "futures",
     "actor_timeouts",
+    "timers",
 ];
 
 fn example(name: &str) -> String {

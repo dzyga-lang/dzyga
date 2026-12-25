@@ -8,7 +8,7 @@ use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
     Bang, BinaryOp, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
     Function, InstrKind, Known, Miss, OuterVar, Program, Region, RegionKind, Spread, SpreadCall,
-    Ty, VarId, Written, is_library, library_method,
+    TimerSource, Ty, VarId, Written, is_library, library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
@@ -51,10 +51,14 @@ use crate::table::{Kind, Table};
 use crate::tags::{self, Call};
 use crate::test::run_example;
 use crate::timeouts::Limit;
+use crate::timers::{self, Alive, Code as TimerCode, Timer, Timers};
 use crate::value::{Code, Lambda, Lock, Object, Raised, Value, Variant, Walk};
 
+mod due;
 mod park;
 
+pub use due::Publish;
+use due::Woken;
 pub use park::{Parked, drop_parked, miss};
 use park::{go_on_with, time_out};
 
@@ -254,6 +258,14 @@ impl Frame {
     /// What stands under a message that this code sends: the place and the types come from it.
     fn sender(&self, reply: Rc<Future>) -> Self {
         Self {
+            reply: Some(reply),
+            ..self.sender_place()
+        }
+    }
+
+    /// The same without the place for the answer.
+    fn sender_place(&self) -> Self {
+        Self {
             steps: None,
             func: self.func,
             vars: Vec::new(),
@@ -261,7 +273,6 @@ impl Frame {
             next: self.next,
             is_dynamic: self.is_dynamic,
             env: self.env.clone(),
-            reply: Some(reply),
             ..Self::steps(Steps::Finish(None))
         }
     }
@@ -281,6 +292,16 @@ impl Frame {
             let count = program.functions[self.func].vars.len();
             self.vars.resize(count, Value::Nil);
         }
+    }
+
+    /// Whether this is a call of an actor that can take messages now.
+    fn is_message(&self) -> bool {
+        let first = match self.steps.as_deref() {
+            None => self.vars.first(),
+            Some(Steps::Method { ready, .. }) => ready.first(),
+            Some(_) => None,
+        };
+        matches!(first, Some(Value::Object(object)) if object.is_free())
     }
 
     /// The actor whose earlier messages have to go before this call.
@@ -537,7 +558,12 @@ impl Frame {
                 }
                 Steps::Start(start) => Some(start.catch(program, exit)),
                 Steps::Restart(restart) => restart.catch(exit),
-                Steps::Serve(serving) => Some(serving.catch(exit)),
+                Steps::Serve(serving) => {
+                    if serving.is_hook {
+                        exit = due::no_errors(program, serving.actor(), self.func, exit);
+                    }
+                    Some(serving.catch(exit))
+                }
                 Steps::Guard(guard) => guard.catch(exit),
                 _ => Some(exit),
             };
@@ -680,6 +706,8 @@ fn run_all<'a>(
         fallen: None,
         mail: Mail::default(),
         team: Team::default(),
+        timers: Timers::default(),
+        is_whole: true,
     };
     let mut constants = no_constants(program, env.args, env.settings);
     let main = Program::MAIN;
@@ -797,12 +825,30 @@ fn go_to_end(
             }
         }
         match halt? {
-            Halt::Done(value) if frames.mail.is_over() => return Ok(value),
-            Halt::Done(value) => frames.push(Frame::steps(Steps::Finish(Some(value)))),
+            Halt::Done(value) => {
+                if output.is_whole || !std::mem::replace(&mut frames.has_ended, true) {
+                    frames.note_due(program);
+                }
+                let mut woken = Woken::Due;
+                if frames.mail.is_over() {
+                    if !output.is_whole {
+                        return Ok(value);
+                    }
+                    woken = due::wait(program, frames, input, output)?;
+                }
+                if matches!(woken, Woken::Never) {
+                    return Ok(value);
+                }
+                frames.push(Frame::steps(Steps::Finish(Some(value))));
+                if matches!(woken, Woken::Renews) {
+                    let version = renew::renew(frames, output);
+                    newer = version.or(newer);
+                }
+            }
             Halt::Asks => {
                 let start = frames.now();
                 let added = debugger::ask(program, frames, input, output)?;
-                frames.paused += frames.now().saturating_sub(start);
+                frames.timers.pause(frames.now().saturating_sub(start));
                 newer = added.or(newer);
             }
             Halt::Renews => {
@@ -851,6 +897,7 @@ fn go_on(
             if matches!(
                 **steps,
                 Steps::Post(_)
+                    | Steps::Publish(_)
                     | Steps::Wait(_)
                     | Steps::Limited(_)
                     | Steps::Turn(_)
@@ -913,7 +960,12 @@ fn go_on(
                     push(program, frames, *called)?;
                 }
                 Ok(Step::Done(value)) => {
-                    frames.pop();
+                    let ended = frames.pop().expect("it is running now");
+                    if let (Some(Steps::Start(_)), Value::Object(actor)) =
+                        (ended.as_steps(), &value)
+                    {
+                        frames.listen(program, actor);
+                    }
                     let caller = frames
                         .last_mut()
                         .expect("a service call is not the first one");
@@ -1425,9 +1477,47 @@ fn go_on(
                 let sequences = sequences.expect("`sequence` is only in tests");
                 Ok(Value::Int(sequences.next(*func)))
             }
+            InstrKind::Timer {
+                actor,
+                word,
+                time,
+                code,
+            } => timers::time(program, *word, &vars[*time]).map(|time| {
+                let code = match code {
+                    TimerSource::Method(name) => TimerCode::Method(name.clone()),
+                    TimerSource::Lambda(code) => match vars[*code].inner() {
+                        Value::Lambda(lambda) => TimerCode::Lambda(lambda.clone()),
+                        _ => unreachable!("the code of a timer is always a lambda"),
+                    },
+                };
+                let timer = Timer {
+                    of: Alive::new(vars[*actor].as_object()),
+                    word: *word,
+                    code,
+                    holds: true,
+                    setter: frame.sender_place(),
+                    target: instr.target,
+                };
+                frames.timers.set(frames.now(), time, timer);
+                Value::Nil
+            }),
+            InstrKind::Publish(event) => {
+                let event = vars[*event].clone();
+                frames.note_due(program);
+                match due::publish(program, frames, &event, instr.target) {
+                    Ok(Some(())) => continue,
+                    sent => sent.map(|_| Value::Nil),
+                }
+            }
             InstrKind::Gets => {
                 // The messages that are already sent go before the question.
-                if frames.server().is_none() && frames.mail.next().is_some() {
+                let is_outside = frames.server().is_none();
+                // Their code can set new timers again and again, so this happens once.
+                if is_outside && !std::mem::take(&mut frames.has_looked) {
+                    frames.note_due(program);
+                }
+                if is_outside && frames.mail.next().is_some() {
+                    frames.has_looked = true;
                     // The same instruction will run again after them.
                     frames[top].next -= 1;
                     frames.push(Frame::steps(Steps::Finish(None)));
@@ -1732,14 +1822,17 @@ pub struct Stack<'a> {
     pub mail: Mail,
     /// The end of this block has already asked for a new version.
     has_asked: bool,
+    /// The code has ended, and the timers whose time had come are already in the queues.
+    has_ended: bool,
+    /// The same before the `gets` that is running now.
+    has_looked: bool,
     pub team: Team,
+    pub timers: Timers,
     /// The calls that wait not longer than to this moment, from the lowest one. Some of them can
     /// already be over.
     limits: Vec<(usize, Duration)>,
     /// How many times we could have looked at the clock.
     passes: u32,
-    /// How long the program stood at a `debugger`.
-    paused: Duration,
 }
 
 impl Deref for Stack<'_> {
@@ -1766,10 +1859,12 @@ impl<'a> Stack<'a> {
             fallen: Vec::new(),
             mail: std::mem::take(&mut output.mail),
             has_asked: false,
+            has_ended: false,
+            has_looked: false,
             team: output.team.clone(),
+            timers: output.timers.clone(),
             limits: Vec::new(),
             passes: 0,
-            paused: Duration::ZERO,
         }
     }
 
@@ -2132,6 +2227,7 @@ fn reply(
         Ok(value) => {
             frames.pop();
             future.set(Answer::Value(value));
+            frames.end_hook(future);
             Ok(())
         }
         Err(reason) => {
@@ -2174,7 +2270,16 @@ fn reply_with(
 fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Stop> {
     let waits = match frames.last().and_then(Frame::as_steps) {
         Some(Steps::Wait(wait)) => !wait.future.is_ready(),
-        Some(Steps::Post(post)) => futures::queue(&post.actor).is_full(),
+        Some(Steps::Post(post)) => {
+            let is_full = futures::queue(&post.actor).is_full();
+            // They go before this message.
+            frames.note_due(program);
+            is_full
+        }
+        Some(Steps::Publish(publish)) => {
+            let next = publish.next();
+            next.is_some_and(|actor| futures::queue(actor).is_full())
+        }
         Some(Steps::Turn(turn)) => turn.waits(),
         _ => false,
     };
@@ -2189,26 +2294,19 @@ fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Sto
     match frame.steps.as_deref_mut() {
         Some(Steps::Post(post)) => {
             let actor = post.actor.clone();
-            if futures::queue(&actor).is_full() && !actor.is_stopped() {
-                match actor.state() {
-                    Some(State::Idle | State::Parked) => {
-                        return take_message(program, frames, &actor);
-                    }
-                    Some(State::Running | State::Waiting) => {
-                        let reason = format!(
-                            "the queue of {} is full, there are {} messages in it, and it waits \
-                             for this very call",
-                            program.classes[actor.class].title(),
-                            futures::LIMIT
-                        );
-                        let exit = panic(program, frames, reason);
-                        return leave(program, frames, exit).map(|()| None);
-                    }
-                    // It will start again and take them.
-                    Some(State::Down) | None => {}
-                }
+            if has_room(program, frames, &actor)? {
+                send_later(program, frames)?;
             }
-            send_later(program, frames)?;
+        }
+        Some(Steps::Publish(publish)) => {
+            let actor = publish.next().cloned();
+            let is_ready = match actor {
+                Some(actor) => has_room(program, frames, &actor)?,
+                None => true,
+            };
+            if is_ready {
+                due::publish_next(program, frames);
+            }
         }
         Some(Steps::Wait(wait)) => {
             let future = wait.future.clone();
@@ -2273,6 +2371,32 @@ fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Sto
     Ok(None)
 }
 
+/// Whether one more message can be put into the queue of this actor. If not, it takes the first one,
+/// or this is a `panic`.
+fn has_room(program: &Program, frames: &mut Stack, actor: &Rc<Object>) -> Result<bool, Stop> {
+    if !futures::queue(actor).is_full() || actor.is_stopped() {
+        return Ok(true);
+    }
+    match actor.state() {
+        Some(State::Idle | State::Parked) => {
+            take_message(program, frames, actor)?;
+            Ok(false)
+        }
+        Some(State::Running | State::Waiting) => {
+            let reason = format!(
+                "the queue of {} is full, there are {} messages in it, and it waits for this very \
+                 call",
+                program.classes[actor.class].title(),
+                futures::LIMIT
+            );
+            let exit = panic(program, frames, reason);
+            leave(program, frames, exit).map(|()| false)
+        }
+        // It will start again and take them.
+        Some(State::Down) | None => Ok(true),
+    }
+}
+
 /// The actor starts to process the first message of its queue.
 fn take_message(
     program: &Program,
@@ -2285,6 +2409,11 @@ fn take_message(
     let Some(Message { called, sender }) = futures::queue(actor).take() else {
         return Ok(None);
     };
+    let future = sender.reply.as_ref();
+    if future.is_some_and(|future| future.is_outdated()) {
+        future.expect("it is there").set(Answer::Value(Value::Nil));
+        return Ok(None);
+    }
     if actor.is_stopped() {
         let future = sender.reply.expect("it has the place for the answer");
         future.set(futures::stopped(program, &future));
@@ -2292,6 +2421,9 @@ fn take_message(
         return Ok(None);
     }
     frames.push(sender);
+    if called.steps.is_none() && program.functions[called.func].lambda.is_some() {
+        return due::push_code(program, frames, actor, called).map(|()| None);
+    }
     push_now(program, frames, called, Limit::default())?;
     Ok(None)
 }
@@ -3136,6 +3268,9 @@ fn push_limited(
     called: Frame,
     limit: Limit,
 ) -> Result<(), Stop> {
+    if !frames.timers.is_empty() && called.is_message() {
+        frames.note_due(program);
+    }
     if let Some(actor) = called.is_after(program) {
         frames.push(Frame::steps(Steps::Turn(Turn::new(actor, called, limit))));
         return Ok(());
@@ -3250,6 +3385,8 @@ fn send(
     }
     let mut serving = Serving::new(actor, frames.server(), false);
     serving.limit = is_direct.then_some(limit);
+    let reply = frames.last().and_then(|sender| sender.reply.as_ref());
+    serving.is_hook = reply.is_some_and(|reply| reply.hook.is_some());
     let mut serving = Frame::steps(Steps::Serve(serving));
     serving.target = std::mem::replace(&mut called.target, 0);
     serving.func = called.func;

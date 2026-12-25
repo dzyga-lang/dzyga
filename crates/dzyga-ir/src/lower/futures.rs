@@ -8,7 +8,7 @@ use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind};
 use super::library::DURATION;
 use super::raises::{Fault, error_list};
 use super::{Builder, split_bang};
-use crate::names::{ASYNC, WITHIN};
+use crate::names::{AFTER, ASYNC, WITHIN};
 use crate::{InstrKind, SpreadCall, Ty, VarId};
 
 const OWN_ASYNC: &str =
@@ -17,6 +17,9 @@ const OWN_ASYNC: &str =
 const OWN_WITHIN: &str =
     "an actor already has `within`: `acc.within(30.seconds).name(...)` says how long to wait";
 
+const OWN_AFTER: &str =
+    "an actor already has `after`: `after 5.seconds do ... end` runs the code later";
+
 const WITHIN_FORM: &str = "`within` takes the time, and after it there must be a call: `acc.within(30.seconds).name(...)`";
 
 /// The text about an own name of an actor that the language already has.
@@ -24,6 +27,7 @@ pub fn taken(name: &str) -> Option<&'static str> {
     match name {
         ASYNC => Some(OWN_ASYNC),
         WITHIN => Some(OWN_WITHIN),
+        AFTER => Some(OWN_AFTER),
         _ => None,
     }
 }

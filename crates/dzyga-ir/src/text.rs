@@ -16,7 +16,8 @@ use std::fmt::{self, Display, Formatter};
 
 use crate::{
     Block, BlockSource, Checked, ClassId, End, FieldId, Function, InstrKind, ItemPart, Literal,
-    OuterVar, Program, RegionId, RegionKind, Spread, SpreadCall, UnaryOp, VarId, Written,
+    OuterVar, Program, RegionId, RegionKind, Spread, SpreadCall, TimerSource, UnaryOp, VarId,
+    Written,
 };
 
 impl Display for Program {
@@ -392,6 +393,19 @@ impl Program {
                 InstrKind::Debugger { cells, .. } => {
                     write!(f, "debugger[{}]", list(function, cells))
                 }
+                InstrKind::Timer {
+                    actor,
+                    word,
+                    time,
+                    code,
+                } => {
+                    write!(f, "{} {} of {}: ", word.text(), var(time), var(actor))?;
+                    match code {
+                        TimerSource::Method(name) => write!(f, "{name}"),
+                        TimerSource::Lambda(code) => write!(f, "{}", var(code)),
+                    }
+                }
+                InstrKind::Publish(event) => write!(f, "publish {}", var(event)),
                 InstrKind::Gets => write!(f, "gets()"),
                 InstrKind::EnvVar(name) => write!(f, "env {}", var(name)),
                 InstrKind::Environment => write!(f, "environment"),

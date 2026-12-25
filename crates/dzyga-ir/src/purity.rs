@@ -298,6 +298,10 @@ impl<'a> Purity<'a> {
             InstrKind::Puts(_) | InstrKind::Dbg { .. } => step.does = Some("prints".into()),
             InstrKind::Log { .. } => step.does = Some("writes to the log".into()),
             InstrKind::Debugger { .. } => step.does = Some("stops the program".into()),
+            InstrKind::Timer { word, .. } => {
+                step.does = Some(format!("starts `{}`", word.text()));
+            }
+            InstrKind::Publish(_) => step.does = Some("publishes an event".into()),
             InstrKind::Gets => step.does = Some("reads input".into()),
             InstrKind::Sequence(_) => {
                 step.does = Some("takes the next number of `sequence`".into())
