@@ -42,6 +42,7 @@ dependencies = [
 name = "dzyga"
 version = "0.2.0"
 dependencies = [
+ "dzyga-fmt",
  "dzyga-fuzz",
  "dzyga-interp",
  "dzyga-ir",
@@ -54,6 +55,13 @@ dependencies = [
  "pulldown-cmark",
  "rustyline",
  "signal-hook",
+]
+
+[[package]]
+name = "dzyga-fmt"
+version = "0.2.0"
+dependencies = [
+ "dzyga-syntax",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 //! Scenarios of the `spinfile` spec about the text of the file.
 
 use dzyga_syntax::{
-    Error, Origin, Sources, Version, Wanted, is_same_address, module_of, parse_spinfile,
+    Error, Origin, Sources, Style, Version, Wanted, is_same_address, module_of, parse_spinfile,
     parse_spinspec_at,
 };
 
@@ -233,6 +233,7 @@ fn wrong_spin_name() {
     for (name, module) in [
         ("string", "String"),
         ("log", "Log"),
+        ("kernel", "Kernel"),
         ("actor_down", "ActorDown"),
     ] {
         let code = format!("{name:?}");
@@ -662,4 +663,98 @@ fn strange_spinfile() {
     }
     assert!(!errors(&"\"#{".repeat(10_000)).is_empty());
     assert!(!errors(&"dzyga ".repeat(10_000)).is_empty());
+}
+
+// The style
+
+#[test]
+fn own_style() {
+    let style = |source: &str| parse_spinfile(source).expect(source).format;
+    assert_eq!(style("dzyga \"0.1\""), Style::default());
+    assert_eq!(style("format do\nend"), Style::default());
+    let found =
+        style("format do # ours\n\n  indent 4\n  # why\n  hash_spaces true\nend\ndzyga \"0.1\"");
+    let expected = Style {
+        indent: 4,
+        hash_spaces: true,
+        ..Style::default()
+    };
+    assert_eq!(found, expected);
+    let all = "format do\r\nindent 1\r\nindent_branches false\r\nmax_blank_lines 8\r\n\
+               hash_spaces false\r\nalign_columns false\r\nend\r\n";
+    let expected = Style {
+        indent: 1,
+        indent_branches: false,
+        max_blank_lines: 8,
+        hash_spaces: false,
+        align_columns: false,
+    };
+    assert_eq!(style(all), expected);
+}
+
+#[test]
+fn typo_in_a_setting() {
+    let source = "format do\n  indnt 4\nend";
+    check_error(source, (2, 3), "indnt", &["maybe you meant `indent`"]);
+}
+
+#[test]
+fn unknown_setting() {
+    let source = "format do\n  quotes :double\nend";
+    let all = [
+        "`quotes`",
+        "`indent`",
+        "`indent_branches`",
+        "`max_blank_lines`",
+        "`hash_spaces`",
+        "`align_columns`",
+    ];
+    check_error(source, (2, 3), "quotes", &all);
+}
+
+#[test]
+fn wrong_value_of_a_setting() {
+    for (line, column, code, part) in [
+        ("indent 0", 8, "0", "from 1 to 8"),
+        ("indent 9", 8, "9", "from 1 to 8"),
+        ("indent \"2\"", 8, "\"2\"", "from 1 to 8"),
+        ("indent -1", 8, "-1", "from 1 to 8"),
+        ("indent", 1, "indent", "from 1 to 8"),
+        ("indent 2, 3", 11, "3", "from 1 to 8"),
+        ("indent 2,", 8, "2,", "from 1 to 8"),
+        ("indent = 2", 8, "= 2", "from 1 to 8"),
+        ("max_blank_lines true", 17, "true", "from 1 to 8"),
+        ("hash_spaces 1", 13, "1", "`true` or `false`"),
+        ("align_columns nil", 15, "nil", "`true` or `false`"),
+    ] {
+        // `indent 2,` would go on to the next line.
+        let end = if line.ends_with(',') { "" } else { "\nend" };
+        check_error(
+            &format!("format do\n{line}{end}"),
+            (2, column),
+            code,
+            &[part],
+        );
+    }
+}
+
+#[test]
+fn setting_twice() {
+    let source = "format do\n  indent 2\n  indent 4\nend";
+    check_error(source, (3, 3), "indent 4", &["already exists"]);
+    let source = "format do\nend\nformat do\nend";
+    check_error(source, (3, 1), "format do", &["already exists"]);
+}
+
+#[test]
+fn wrong_format_block() {
+    let right = "`format do`";
+    check_error("format", (1, 1), "format", &[right]);
+    check_error("format indent: 4", (1, 8), "indent: 4", &[right]);
+    check_error("format do indent 4 end", (1, 11), "indent 4 end", &[right]);
+    check_error("format do\n4\nend", (2, 1), "4", &[right]);
+    check_error("format do\nend 1", (2, 5), "1", &["after `end`"]);
+    for source in ["format do", "format do\n  indent 4\n"] {
+        check_error(source, (1, 1), "format", &["has no `end`"]);
+    }
 }

@@ -82,7 +82,7 @@ impl Code<'_, '_> {
         })
     }
 
-    fn range_args(&mut self, id: VarId) -> String {
+    pub fn range_args(&mut self, id: VarId) -> String {
         let [start, end, kind] = self.range(id);
         format!("i64 {start}, i64 {end}, i64 {kind}")
     }

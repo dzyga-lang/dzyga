@@ -1,0 +1,161 @@
+# The methods from `methods.dzg` that `dzyga run` finishes in Rust. `dzyga build` needs their whole
+# code with types, so here they are written once more. The calls inside must be the same: they count
+# in the limit of nested calls.
+#
+# `native_` methods are instructions of the build itself. `<` and `+` for `T` are errors in a program,
+# here they are fine: the types have been checked at the call.
+
+def flat_map(items : Array(T), &block : T -> Array(U)) : Array(U) forall T, U
+  result : Array(U) = []
+  try items.each do |item|
+    for one in try block.call(item)
+      result << one
+    end
+  end
+  result
+end
+
+# `start` is `0` or `0.0`.
+def sum(items : Array(T), start : T) : T forall T
+  total = start
+  for item in items
+    total += item
+  end
+  total
+end
+
+# Numbers.
+def sort(items : Array(T)) : Array(T) forall T
+  result : Array(T) = []
+  for item in items
+    result << item
+  end
+  result.native_sort
+  result
+end
+
+# Structs with their own `<=>`.
+def sort_own(items : Array(T)) : Array(T) forall T
+  all : Array(T) = []
+  for item in items
+    all << item
+  end
+  all.sort_like(all)
+end
+
+def sort_by(items : Array(T), &block : T -> U) : Array(T) forall T, U
+  all : Array(T) = []
+  keys : Array(U) = []
+  try items.each do |item|
+    key = try block.call(item)
+    all << item
+    keys << key
+  end
+  all.sort_like(keys)
+end
+
+# The elements in the order of the keys. It is a merge sort from pairs up, and it compares the same
+# keys in the same order as `sort.rs` in `dzyga-interp`: an own `<=>` can print something.
+def sort_like(items : Array(T), keys : Array(U)) : Array(T) forall T, U
+  size = items.size
+  places : Array(Int) = []
+  for i in 0...size
+    places << i
+  end
+  width = 1
+  while width < size
+    merged : Array(Int) = []
+    start = 0
+    while start < size
+      left = start
+      middle = start + width
+      middle = size if middle > size
+      right = middle
+      last = middle + width
+      last = size if last > size
+      while left < middle && right < last
+        if keys[places[right]] < keys[places[left]]
+          merged << places[right]
+          right += 1
+        else
+          merged << places[left]
+          left += 1
+        end
+      end
+      while left < middle
+        merged << places[left]
+        left += 1
+      end
+      while right < last
+        merged << places[right]
+        right += 1
+      end
+      start = last
+    end
+    for i in 0...size
+      places[i] = merged[i]
+    end
+    width *= 2
+  end
+  result : Array(T) = []
+  for place in places
+    result << items[place]
+  end
+  result
+end
+
+def max(items : Array(T)) : T? forall T
+  return nil if items.empty?
+  best = items[0]
+  for i in 1...items.size
+    item = items[i]
+    best = item if item > best
+  end
+  best
+end
+
+def min(items : Array(T)) : T? forall T
+  return nil if items.empty?
+  best = items[0]
+  for i in 1...items.size
+    item = items[i]
+    best = item if item < best
+  end
+  best
+end
+
+def max_by(items : Array(T), &block : T -> U) : T? forall T, U
+  best : T? = nil
+  best_key : U? = nil
+  try items.each do |item|
+    key = try block.call(item)
+    if best_key == nil || key > best_key
+      best = item
+      best_key = key
+    end
+  end
+  best
+end
+
+def min_by(items : Array(T), &block : T -> U) : T? forall T, U
+  best : T? = nil
+  best_key : U? = nil
+  try items.each do |item|
+    key = try block.call(item)
+    if best_key == nil || key < best_key
+      best = item
+      best_key = key
+    end
+  end
+  best
+end
+
+def range_max(items : Array(Int)) : Int?
+  try items.each { |_| return items.native_last }
+  nil
+end
+
+def range_min(items : Array(Int)) : Int?
+  try items.each { |item| return item }
+  nil
+end

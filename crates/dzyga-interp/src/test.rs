@@ -152,6 +152,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         team: Team::default(),
         living: Living::default(),
         timers: Timers::default(),
+        watch: None,
         is_whole: false,
     };
     let mut constants = no_constants(program, Vec::new(), env.settings);
@@ -195,6 +196,7 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         team: Team::default(),
         living: Living::default(),
         timers: Timers::default(),
+        watch: None,
         is_whole: false,
     };
     let mut constants = no_constants(program, Vec::new(), env.settings);

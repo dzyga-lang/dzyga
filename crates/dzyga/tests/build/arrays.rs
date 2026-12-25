@@ -168,12 +168,9 @@ fn second_owner_of_an_array() {
 #[test]
 fn array_methods_that_are_not_supported() {
     for (code, place) in [
-        ("a.map { |n| n * 2 }", "a.map { |n| n * 2 }"),
-        ("a.each { |n| puts n }", "a.each { |n| puts n }"),
-        ("puts a.sum", "a.sum"),
-        ("x = a.sort", "a.sort"),
-        ("puts a.first", "a.first"),
-        ("puts a.include?(1)", "a.include?(1)"),
+        ("puts a.last", "a.last"),
+        ("puts a.join(\"\")", "a.join(\"\")"),
+        ("x = a.partition { |n| n > 1 }", "a.partition { |n| n > 1 }"),
         ("x = a[1..]", "a[1..]"),
         ("r = 0..1\nx = a[r]", "a[r]"),
         ("puts a == b", "a == b"),

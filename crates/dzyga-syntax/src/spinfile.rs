@@ -1,4 +1,4 @@
-use crate::{BUILTIN_TYPES, Error, Op, Span, StrPart, Token, TokenKind, lex_at};
+use crate::{BUILTIN_TYPES, Error, Op, Span, StrPart, Style, Token, TokenKind, lex_at};
 
 mod dynamic;
 mod needed;
@@ -21,6 +21,7 @@ const TAKEN: &[&str] = &[
     "Events",
     "File",
     "Dzyga",
+    "Kernel",
     "Root",
     "Error",
     "Comparable",
@@ -35,6 +36,8 @@ const TAKEN: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spinfile {
     pub environments: Vec<String>,
+    /// How `dzyga fmt` writes the code.
+    pub format: Style,
     pub spins: Vec<Needed>,
     /// Set by `allow_dynamic false`: spins that can be dynamic anyway and their places.
     pub no_dynamic: Option<Vec<(String, Span)>>,
@@ -54,6 +57,7 @@ impl Default for Spinfile {
     fn default() -> Self {
         Self {
             environments: ENVIRONMENTS.map(String::from).to_vec(),
+            format: Style::default(),
             spins: Vec::new(),
             no_dynamic: None,
         }
@@ -78,6 +82,7 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
     let mut rest = &lexed.tokens[..];
     let mut has_version = false;
     let mut environments = None;
+    let mut format = None;
     let mut spins: Vec<Needed> = Vec::new();
     let mut no_dynamic = None;
     while let Some(line) = next_line(&mut rest) {
@@ -88,6 +93,12 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
             }
             TokenKind::Name(name) if name == "environments" => {
                 read_environments(word, args).map(|names| environments = Some(names))
+            }
+            TokenKind::Name(name) if name == "format" && format.is_some() => {
+                fail(whole(line), "`format` in `Spinfile` already exists")
+            }
+            TokenKind::Name(name) if name == "format" => {
+                Style::read(line, &mut rest).map(|style| format = Some(style))
             }
             TokenKind::Name(name) if name == "spin" => needed::read(line, &spins).map(|spin| {
                 spins.push(spin);
@@ -105,13 +116,14 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
     let default = Spinfile::default();
     Ok(Spinfile {
         environments: environments.unwrap_or(default.environments),
+        format: format.unwrap_or(default.format),
         spins,
         no_dynamic: no_dynamic.flatten(),
     })
 }
 
 /// Takes a command from the start. After a comma it goes on on the next line.
-fn next_line<'a>(rest: &mut &'a [Token]) -> Option<&'a [Token]> {
+pub(crate) fn next_line<'a>(rest: &mut &'a [Token]) -> Option<&'a [Token]> {
     let start = rest.iter().position(|t| t.kind != TokenKind::Newline)?;
     let tokens = &rest[start..];
     let mut after_comma = false;
@@ -203,7 +215,7 @@ fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     if name != "dzyga" {
         let message = format!(
             "`Spinfile` can only have the language version, `dzyga \"{VERSION}\"`, \
-             `environments`, `spin` and `allow_dynamic`"
+             `environments`, `spin`, `format` and `allow_dynamic`"
         );
         return fail(whole(line), message);
     }
@@ -267,14 +279,14 @@ fn is_version(text: &str) -> bool {
 }
 
 /// From the first token to the last.
-fn whole(tokens: &[Token]) -> Span {
+pub(crate) fn whole(tokens: &[Token]) -> Span {
     Span {
         start: tokens[0].span.start,
         end: tokens[tokens.len() - 1].span.end,
     }
 }
 
-fn fail<T>(span: Span, message: impl Into<String>) -> Result<T, Error> {
+pub(crate) fn fail<T>(span: Span, message: impl Into<String>) -> Result<T, Error> {
     let message = message.into();
     Err(Error { span, message })
 }

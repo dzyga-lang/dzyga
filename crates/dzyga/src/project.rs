@@ -277,7 +277,7 @@ pub fn find_good_spins(
     Ok(found)
 }
 
-fn show(sources: &Sources, errors: Vec<Error>) {
+pub fn show(sources: &Sources, errors: Vec<Error>) {
     for error in errors {
         eprintln!("{}", error.render(sources));
     }

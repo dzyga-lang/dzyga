@@ -7,8 +7,10 @@ mod error;
 mod lexer;
 mod parser;
 mod ruby;
+mod similar;
 mod sources;
 mod spinfile;
+mod style;
 mod token;
 mod version;
 
@@ -22,10 +24,12 @@ pub use parser::{
     parse_one, parse_part,
 };
 pub use ruby::ruby_hint;
+pub use similar::similar;
 pub use sources::{Copied, Expanded, Expansion, Layer, SourceFile, Sources, Spin, without_marks};
 pub use spinfile::{
     Needed, Origin, Spinfile, Spinspec, module_of, parse_spinfile, parse_spinfile_at,
     parse_spinspec_at, wrong_name,
 };
+pub use style::Style;
 pub use token::{Keyword, Op, Span, StrPart, Token, TokenKind};
 pub use version::{Version, Wanted};

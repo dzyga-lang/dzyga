@@ -15,8 +15,10 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
 
+use dzyga_fmt::Formatted;
 use dzyga_syntax::Span;
 
+use crate::fmt::Around;
 use crate::project::find_root;
 use json::{Json, object};
 use program::{Answer, Problem, Program};
@@ -226,6 +228,10 @@ impl<W: Write> Server<W> {
                 });
                 self.send(vec![("id", id), ("result", hover.unwrap_or(Json::Null))])?;
             }
+            (Stage::Works, "textDocument/formatting") => {
+                let edits = self.format(params).unwrap_or_default();
+                self.send(vec![("id", id), ("result", Json::List(edits))])?;
+            }
             _ => {
                 let text = format!("the server does not know `{method}`");
                 self.fail(id, METHOD_NOT_FOUND, &text)?;
@@ -413,6 +419,35 @@ impl<W: Write> Server<W> {
             text: answer.text,
         })
     }
+
+    /// Changes that put the document in the style of its project. The size of the indent that the
+    /// editor asks for means nothing: `dzyga fmt` does not know it. `None` if nothing can be done,
+    /// the errors are shown already.
+    fn format(&self, params: &Json) -> Option<Vec<Json>> {
+        let uri = params.get("textDocument").get("uri").text()?;
+        let document = self.documents.get(uri)?;
+        let around = match document.key() {
+            Key::File(_) => Around::default(),
+            Key::Project(root) => {
+                let mut read = |path: &Path| {
+                    let mut open = self.documents.values();
+                    match open.find(|one| one.path == path) {
+                        Some(one) => Ok(one.text.clone()),
+                        None => fs::read_to_string(path),
+                    }
+                };
+                Around::new(&root, &mut read).ok()?
+            }
+        };
+        let text = &document.text;
+        match around.format(&document.path, text) {
+            Ok(Formatted::Text(new)) if new != *text => {
+                let range = place::range(text, 0, text.len());
+                Some(vec![object([("range", range), ("newText", new.into())])])
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Json {
@@ -469,6 +504,7 @@ fn abilities() -> Json {
         ("textDocumentSync", sync),
         ("definitionProvider", true.into()),
         ("hoverProvider", true.into()),
+        ("documentFormattingProvider", true.into()),
     ]);
     let info = object([
         ("name", "dzyga".into()),

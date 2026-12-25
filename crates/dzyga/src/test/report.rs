@@ -3,9 +3,9 @@
 use std::io::{self, Write};
 
 use dzyga_ir::{ClassId, Program};
-use dzyga_syntax::Sources;
+use dzyga_syntax::{Sources, Span};
 
-use super::Outcome;
+use super::{Job, Outcome};
 
 pub struct Report<'a> {
     program: &'a Program,
@@ -16,8 +16,12 @@ pub struct Report<'a> {
     file: Option<usize>,
     /// Groups whose names are already printed, from the outside in.
     open: Vec<ClassId>,
-    /// Numbers of failed tests and their failures.
-    failed: Vec<(usize, Vec<String>)>,
+    /// Titles of failed tests and their failures.
+    failed: Vec<(String, Vec<String>)>,
+    /// How many tests there were.
+    count: usize,
+    /// Whether there are functions that could not be checked.
+    has_skipped: bool,
 }
 
 impl<'a> Report<'a> {
@@ -29,6 +33,8 @@ impl<'a> Report<'a> {
             file: None,
             open: Vec::new(),
             failed: Vec::new(),
+            count: 0,
+            has_skipped: false,
         }
     }
 
@@ -37,28 +43,41 @@ impl<'a> Report<'a> {
     }
 
     /// The line of a test, above it a new file and new groups, below it its output.
-    pub fn test(&mut self, id: usize, outcome: Outcome, out: &mut dyn Write) -> io::Result<()> {
-        let test = &self.program.tests[id];
+    pub fn add(&mut self, job: &Job, outcome: Outcome, out: &mut dyn Write) -> io::Result<()> {
+        if let Job::Check(_, check) = job
+            && !check.is_ensured
+            && outcome.skipped.is_some()
+        {
+            return Ok(());
+        }
+        let (groups, name) = match job {
+            Job::Test(_, test) => (&test.groups[..], &test.name),
+            Job::Check(_, check) => (&[][..], &check.name),
+        };
         // Examples are in the file itself, and other tests can be in its text after macros.
-        let (place, _) = self.sources.place(test.place());
-        let file = self.sources.file(place.start);
+        let file = self.sources.file(job.place(self.sources).start);
         if self.with_files && self.file.replace(file.start) != Some(file.start) {
             writeln!(out, "{}", file.name)?;
         }
         let outside = usize::from(self.with_files);
         // Groups from different files are different classes, even with the same name.
-        let same = self.open.iter().zip(&test.groups);
+        let same = self.open.iter().zip(groups);
         let same = same.take_while(|(open, group)| open == group).count();
-        for (depth, group) in test.groups.iter().enumerate().skip(same) {
+        for (depth, group) in groups.iter().enumerate().skip(same) {
             let name = &self.program.classes[*group].name;
             writeln!(out, "{}{name}", "  ".repeat(outside + depth))?;
         }
-        self.open.clone_from(&test.groups);
+        self.open = groups.to_vec();
 
-        let indent = "  ".repeat(outside + test.groups.len());
+        let indent = "  ".repeat(outside + groups.len());
+        if let Some(reason) = outcome.skipped {
+            self.has_skipped = true;
+            return writeln!(out, "{indent}- {name}: not checked, {reason}");
+        }
+        self.count += 1;
         let passed = outcome.failures.is_empty();
         let mark = if passed { '✓' } else { '✗' };
-        writeln!(out, "{indent}{mark} {}", test.name)?;
+        writeln!(out, "{indent}{mark} {name}")?;
         let output = String::from_utf8_lossy(&outcome.output);
         let output = output.strip_suffix('\n').unwrap_or(&output);
         if !outcome.output.is_empty() {
@@ -70,33 +89,50 @@ impl<'a> Report<'a> {
             writeln!(out, "{indent}  | ... the rest is not shown")?;
         }
         if !passed {
-            self.failed.push((id, outcome.failures));
+            self.failed.push((self.title(job), outcome.failures));
         }
         Ok(())
     }
 
-    /// The section about failed tests and the number of tests, `count` is how many there were.
-    pub fn end(&self, count: usize, out: &mut dyn Write) -> io::Result<()> {
+    /// The name with the place, and below it the places that brought the test here.
+    fn title(&self, job: &Job) -> String {
+        let place = |place: Span| {
+            let file = &self.sources.file(place.start).name;
+            let (line, _) = self.sources.line_col(place.start);
+            format!("{file}:{line}")
+        };
+        match job {
+            Job::Test(_, test) => {
+                let name = self.program.full_name(test);
+                let mut title = format!("{name} ({})", place(test.span));
+                for included in test.included.iter().rev() {
+                    title.push_str(&format!("\nincluded at {}", place(*included)));
+                }
+                title
+            }
+            Job::Check(_, check) => {
+                format!("{} ({})", check.name, place(job.place(self.sources)))
+            }
+        }
+    }
+
+    /// The section about failed tests and the number of tests.
+    pub fn end(&self, out: &mut dyn Write) -> io::Result<()> {
         if self.has_failed() {
             writeln!(out, "\nFailed:")?;
         }
-        for (i, (id, failures)) in self.failed.iter().enumerate() {
-            let test = &self.program.tests[*id];
-            let name = self.program.full_name(test);
-            let file = &self.sources.file(test.span.start).name;
-            let (line, _) = self.sources.line_col(test.span.start);
-            writeln!(out, "\n{}. {name} ({file}:{line})", i + 1)?;
-            for place in test.included.iter().rev() {
-                let file = &self.sources.file(place.start).name;
-                let (line, _) = self.sources.line_col(place.start);
-                writeln!(out, "included at {file}:{line}")?;
-            }
+        for (i, (title, failures)) in self.failed.iter().enumerate() {
+            writeln!(out, "\n{}. {title}", i + 1)?;
             for failure in failures {
                 writeln!(out, "{failure}")?;
             }
         }
+        let count = self.count;
         if self.has_failed() {
             writeln!(out, "\nTests: {count}, failed: {}", self.failed.len())?;
+        } else if count == 0 {
+            let line = if self.has_skipped { "\n" } else { "" };
+            writeln!(out, "{line}No tests")?;
         } else {
             writeln!(out, "\nTests: {count}, all passed")?;
         }

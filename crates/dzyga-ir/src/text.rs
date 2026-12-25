@@ -376,6 +376,7 @@ impl Program {
                 }
                 InstrKind::Broken(kind) => write!(f, "broken {}", kind.word()),
                 InstrKind::Accept => write!(f, "accept"),
+                InstrKind::Inline(inline) => write!(f, "{inline:?}"),
                 InstrKind::Old(value) => write!(f, "old {}", var(value)),
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
