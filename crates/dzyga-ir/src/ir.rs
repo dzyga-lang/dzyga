@@ -1804,6 +1804,13 @@ pub enum InstrKind {
     /// Writes a constant, the result is its value.
     SetConst(ConstId, VarId),
     Unary(UnaryOp, VarId),
+    /// An operator between an `Int` and a number from the code. Only `shorten` makes it, right before
+    /// the run.
+    WithInt {
+        op: BinaryOp,
+        left: VarId,
+        right: i64,
+    },
     Binary {
         op: BinaryOp,
         left: VarId,
@@ -2320,6 +2327,7 @@ impl InstrKind {
             | Self::Load(value)
             | Self::SetConst(_, value)
             | Self::Unary(_, value)
+            | Self::WithInt { left: value, .. }
             | Self::Text(value)
             | Self::Shown(value)
             | Self::Plain(value)
@@ -2517,6 +2525,7 @@ impl InstrKind {
             | Self::Load(value)
             | Self::SetConst(_, value)
             | Self::Unary(_, value)
+            | Self::WithInt { left: value, .. }
             | Self::Text(value)
             | Self::Shown(value)
             | Self::Plain(value)
