@@ -256,6 +256,19 @@ fn idle() {
 }
 
 #[test]
+fn idle_before_gets_and_at() {
+    let start = "Wallet.at(5).add\nputs \"wait 600\"\n";
+    check_silent(
+        &format!("{start}gets\nputs \"end\""),
+        &["start 5", "stop 5 1", "end"],
+    );
+    check_silent(
+        &format!("{start}Wallet.at(6)"),
+        &["start 5", "stop 5 1", "start 6", "stop 6 0"],
+    );
+}
+
+#[test]
 fn called_from_an_actor() {
     let shop = "actor Shop\n  def by_key : Int\n    Wallet.at(5).add\n  end\n  def by_name(w : Wallet) : \
                 Int\n    w.add\n  end\nend\nshop = Shop.spawn\n";
