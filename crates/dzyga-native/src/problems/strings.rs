@@ -16,7 +16,10 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         }
         InstrKind::Binary { left, right, .. } => {
             let sides = [ty(*left), ty(*right)];
-            let is_text = sides.contains(&Ty::Text) && !sides.into_iter().any(is_unknown);
+            let is_text = sides.contains(&Ty::Text)
+                && !sides
+                    .iter()
+                    .any(|ty| is_unknown(&around.program.types, *ty));
             is_text.then(|| "an operation with a string".into())
         }
         InstrKind::Method { receiver, name, .. }

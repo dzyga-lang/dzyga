@@ -107,7 +107,7 @@ pub fn stopped(program: &Program, steps: &Steps, exit: &Exit, call: usize) -> Op
 
 /// The error of `name!` that has given `nil`.
 pub fn got_nil(name: &str) -> String {
-    format!("`{name}!` got `nil` instead of a value")
+    dzyga_runtime::got_nil(&format!("{name}!"))
 }
 
 /// The text of the first argument.

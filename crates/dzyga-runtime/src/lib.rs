@@ -49,6 +49,11 @@ pub fn no_element(index: i64, size: i64) -> String {
     format!("there is no element with index {index}, the array size is {size}")
 }
 
+/// `name` is the name of the call together with `!`.
+pub fn got_nil(name: &str) -> String {
+    format!("`{name}` got `nil` instead of a value")
+}
+
 /// `room` is how many elements the array wanted to have a place for.
 pub fn no_memory(room: i64) -> String {
     format!("not enough memory for an array: it needs a place for {room} elements")

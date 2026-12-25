@@ -1,6 +1,6 @@
 //! `enum` and `case`.
 
-use dzyga_ir::InstrKind;
+use dzyga_ir::{InstrKind, Ty};
 
 use super::Around;
 
@@ -8,7 +8,8 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     match kind {
         InstrKind::Variant { .. } => Some("an `enum` value".into()),
         InstrKind::NoBranch { .. } => Some("branches with `in`".into()),
-        // `nil` has told about a check for `nil`.
+        // This is `??` and `?.` too.
+        InstrKind::IsLiteral { literal, .. } if around.ty(*literal) == Ty::Nil => None,
         InstrKind::IsLiteral { value, .. }
         | InstrKind::InRange { value, .. }
         | InstrKind::IsVariant { value, .. }
