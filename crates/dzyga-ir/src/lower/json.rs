@@ -112,7 +112,7 @@ impl Builder<'_> {
         let Some(ty) = self.parsed_type(&args[1]) else {
             return self.emit(InstrKind::Nil, span);
         };
-        let Some(error) = self.cx.library_error(ERROR) else {
+        let Some(error) = self.cx.library_class(ERROR) else {
             // Everything is done once more together with `JsonError`.
             return self.emit(InstrKind::Nil, span);
         };

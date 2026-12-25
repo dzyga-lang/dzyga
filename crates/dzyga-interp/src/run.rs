@@ -2,12 +2,13 @@ use std::io::{self, Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
     Bang, BinaryOp, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
-    Function, InstrKind, Known, OuterVar, Program, RegionKind, Spread, SpreadCall, Ty, VarId,
-    Written, is_library, library_method,
+    Function, InstrKind, Known, Miss, OuterVar, Program, Region, RegionKind, Spread, SpreadCall,
+    Ty, VarId, Written, is_library, library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
@@ -47,7 +48,13 @@ use crate::supervisors::{self, Charge, Picked, Team};
 use crate::table::{Kind, Table};
 use crate::tags::{self, Call};
 use crate::test::run_example;
+use crate::timeouts::Limit;
 use crate::value::{Code, Lambda, Lock, Object, Raised, Value, Variant, Walk};
+
+mod park;
+
+pub use park::{Parked, drop_parked, miss};
+use park::{go_on_with, time_out};
 
 /// What the program gets from outside and where it writes.
 pub struct Env<'a> {
@@ -268,7 +275,7 @@ impl Frame {
             return None;
         };
         let has_mail = object.actor().is_some_and(|actor| !actor.queue.is_empty());
-        if !has_mail {
+        if !has_mail && !object.is_parked() {
             return None;
         }
         let args = match self.steps.as_deref() {
@@ -305,6 +312,14 @@ impl Frame {
         let function = &program.functions[self.func];
         let instr = &function.blocks[self.block].instrs[self.next - 1];
         self.write(program, instr.target, Value::Nil);
+    }
+
+    /// The name of the method without its class.
+    fn func_name(&self, program: &Program) -> Rc<str> {
+        let name = &program.functions[self.func].name;
+        name.rsplit_once('.')
+            .map_or(&**name, |(_, name)| name)
+            .into()
     }
 
     /// Whether it is a function from a file, not a built-in one and not a service call.
@@ -523,7 +538,7 @@ impl Frame {
             let region = &function.regions[id];
             match (region.kind, exit) {
                 (RegionKind::Rescue { error, handler }, Exit::Raise(value, fall))
-                    if region.catches_down || !is_down(program, &value) =>
+                    if !lets_go(program, region, &value) =>
                 {
                     caught.extend(fall.into_actors());
                     self.vars[error] = value;
@@ -635,6 +650,11 @@ pub fn run_at<'a>(
         &mut output,
     )
     .map(|_| ());
+    if result.is_ok() {
+        for record in output.mail.unanswered(program) {
+            record.print(program, &mut output)?;
+        }
+    }
     let flushed = output.out.flush();
     // `panic` and an error are more important, and `exit 0` must not hide that the output is lost.
     if matches!(result, Ok(()) | Err(Stop::Exit { .. })) {
@@ -737,7 +757,9 @@ fn go_to_end(
             Halt::Done(value) if frames.mail.is_over() => return Ok(value),
             Halt::Done(value) => frames.push(Frame::steps(Steps::Finish(Some(value)))),
             Halt::Asks => {
+                let start = frames.now();
                 let added = debugger::ask(program, frames, input, output)?;
+                frames.paused += frames.now().saturating_sub(start);
                 newer = added.or(newer);
             }
         }
@@ -777,7 +799,11 @@ fn go_on(
             }
             if matches!(
                 **steps,
-                Steps::Post(_) | Steps::Wait(_) | Steps::Turn(_) | Steps::Finish(_)
+                Steps::Post(_)
+                    | Steps::Wait(_)
+                    | Steps::Limited(_)
+                    | Steps::Turn(_)
+                    | Steps::Finish(_)
             ) {
                 frames.note_lost(program, false);
                 frames.print_records(program, output)?;
@@ -786,6 +812,17 @@ fn go_on(
                     None => continue,
                 }
             }
+            if matches!(**steps, Steps::Serve(_))
+                && frames.has_limits()
+                && let Some(call) = frames.expired()
+            {
+                time_out(program, frames, call)?;
+                continue;
+            }
+            let frame = &mut frames[top];
+            let Some(steps) = &mut frame.steps else {
+                unreachable!("this is a service call");
+            };
             let result = std::mem::replace(&mut frame.vars[0], Value::Nil);
             let target = frame.target;
             if let Steps::Serve(serving) = &mut **steps {
@@ -849,6 +886,14 @@ fn go_on(
                 leave(program, frames, exit)?;
                 continue;
             }
+            if !is_branch
+                && frames.looks_at_clock()
+                && let Some(call) = frames.expired()
+            {
+                time_out(program, frames, call)?;
+                continue;
+            }
+            let frame = &mut frames[top];
             match &block.end {
                 End::Jump(to) => frame.go(*to),
                 End::Branch { condition, yes, no } => {
@@ -1622,6 +1667,13 @@ pub struct Stack<'a> {
     fallen: Vec<Rc<Object>>,
     pub mail: Mail,
     pub team: Team,
+    /// The calls that wait not longer than to this moment, from the lowest one. Some of them can
+    /// already be over.
+    limits: Vec<(usize, Duration)>,
+    /// How many times we could have looked at the clock.
+    passes: u32,
+    /// How long the program stood at a `debugger`.
+    paused: Duration,
 }
 
 impl Deref for Stack<'_> {
@@ -1648,6 +1700,9 @@ impl<'a> Stack<'a> {
             fallen: Vec::new(),
             mail: std::mem::take(&mut output.mail),
             team: output.team.clone(),
+            limits: Vec::new(),
+            passes: 0,
+            paused: Duration::ZERO,
         }
     }
 
@@ -1666,7 +1721,7 @@ impl<'a> Stack<'a> {
     /// Whether `await` of this very answer is on the top.
     fn awaits(&self, future: &Rc<Future>) -> bool {
         let steps = self.last().and_then(Frame::as_steps);
-        matches!(steps, Some(Steps::Wait(wanted)) if Rc::ptr_eq(wanted, future))
+        matches!(steps, Some(Steps::Wait(wait)) if Rc::ptr_eq(&wait.future, future))
     }
 
     /// The exit is over. Before the next command the log gets the falls, and the actors start again.
@@ -1691,10 +1746,10 @@ impl<'a> Stack<'a> {
         })
     }
 
-    /// Whether the code that has called this actor gets its fall as an error: it has a `rescue` for
-    /// that or `raises`.
-    pub fn takes_down(&self, program: &Program, actor: &Rc<Object>) -> bool {
-        if program.actor_down.is_none() {
+    /// Whether the code that has called this actor gets an error if there is no answer: it has a
+    /// `rescue` for that or `raises`.
+    pub fn takes(&self, program: &Program, actor: &Rc<Object>, miss: Miss) -> bool {
+        if program.miss_class(miss).is_none() {
             return false;
         }
         // `"#{calc}"`, `a == b` and others call the method from a service call.
@@ -1744,23 +1799,27 @@ impl<'a> Stack<'a> {
                 let region = &function.regions[id];
                 match region.kind {
                     RegionKind::Bang => return false,
-                    RegionKind::Rescue { .. } if region.catches_down => return true,
+                    RegionKind::Rescue { .. } if region.catches.has(miss) => return true,
                     _ => next = region.outer,
                 }
             }
             // An error from a block goes through the function that has called it.
             home = frame.home.or(home.filter(|home| *home < place));
             if home.is_none() {
-                return function.passes_down;
+                return function.passes.has(miss);
             }
         }
         false
     }
 }
 
-/// Whether this is `ActorDown` of the language.
-fn is_down(program: &Program, error: &Value) -> bool {
-    matches!(error, Value::Error(error) if Some(error.object.class) == program.actor_down)
+/// Whether this `rescue` lets this error go: it does not catch errors about actors, and this is one.
+fn lets_go(program: &Program, region: &Region, error: &Value) -> bool {
+    let Value::Error(error) = error else {
+        return false;
+    };
+    let miss = program.miss_of(error.object.class);
+    miss.is_some_and(|miss| !region.catches.has(miss))
 }
 
 /// Program code interrupted showing the values: the check has failed anyway.
@@ -1841,7 +1900,7 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
                 }
                 (exit, idle) = falls::fell(program, frames, serving, error.clone(), fall);
                 let text = falls::why_down(program, &future.actor);
-                future.set(Answer::Down(error, text));
+                future.set(Answer::Miss(Miss::Down, error, text));
                 let mut fall = exit.take_fall();
                 if !is_awaited && !fall.is_held() {
                     // Nobody waits for it, so it is like a fall that somebody has caught.
@@ -2046,6 +2105,18 @@ fn reply_with(
 /// ended.
 #[inline(never)]
 fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Stop> {
+    let waits = match frames.last().and_then(Frame::as_steps) {
+        Some(Steps::Wait(wait)) => !wait.future.is_ready(),
+        Some(Steps::Post(post)) => futures::queue(&post.actor).is_full(),
+        Some(Steps::Turn(turn)) => turn.waits(),
+        _ => false,
+    };
+    if waits {
+        frames.start_waiting();
+        if let Some(call) = frames.expired() {
+            return time_out(program, frames, call).map(|()| None);
+        }
+    }
     let frame = frames.last_mut().expect("it is running now");
     let target = frame.target;
     match frame.steps.as_deref_mut() {
@@ -2053,7 +2124,9 @@ fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Sto
             let actor = post.actor.clone();
             if futures::queue(&actor).is_full() && !actor.is_stopped() {
                 match actor.state() {
-                    Some(State::Idle) => return take_message(program, frames, &actor),
+                    Some(State::Idle | State::Parked) => {
+                        return take_message(program, frames, &actor);
+                    }
                     Some(State::Running | State::Waiting) => {
                         let reason = format!(
                             "the queue of {} is full, there are {} messages in it, and it waits \
@@ -2070,15 +2143,15 @@ fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Sto
             }
             send_later(program, frames)?;
         }
-        Some(Steps::Wait(future)) => {
-            let future = future.clone();
+        Some(Steps::Wait(wait)) => {
+            let future = wait.future.clone();
             if let Some(answer) = future.see() {
                 frames.pop();
                 receive(program, frames, (&future, target), answer)?;
                 return Ok(None);
             }
             let actor = &future.actor;
-            if actor.is_stopped() || actor.state() == Some(State::Idle) {
+            if actor.is_stopped() || actor.is_free() {
                 return take_message(program, frames, actor);
             }
             let exit = if actor.state() == Some(State::Down) {
@@ -2097,8 +2170,16 @@ fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Sto
         }
         Some(Steps::Turn(turn)) => {
             let called = turn.called.take().expect("it is called once");
+            let limit = turn.limit;
             frames.pop();
-            push_now(program, frames, *called)?;
+            push_now(program, frames, *called, limit)?;
+        }
+        Some(Steps::Limited(limited)) => {
+            let mut called = limited.called.take().expect("it is called once");
+            let limit = limited.limit;
+            called.target = target;
+            frames.pop();
+            push_limited(program, frames, *called, limit)?;
         }
         Some(Steps::Finish(value)) => {
             let value = value.take();
@@ -2131,6 +2212,9 @@ fn take_message(
     frames: &mut Stack,
     actor: &Rc<Object>,
 ) -> Result<Option<Value>, Stop> {
+    if go_on_with(program, frames, actor)? {
+        return Ok(None);
+    }
     let Some(Message { called, sender }) = futures::queue(actor).take() else {
         return Ok(None);
     };
@@ -2141,7 +2225,7 @@ fn take_message(
         return Ok(None);
     }
     frames.push(sender);
-    push_now(program, frames, called)?;
+    push_now(program, frames, called, Limit::default())?;
     Ok(None)
 }
 
@@ -2205,10 +2289,9 @@ fn receive(
             Exit::raise(error)
         }
         Answer::Panic(error) => Exit::panic(error),
-        Answer::Down(error, text) if frames.takes_down(program, &future.actor) => {
-            Exit::raise(falls::error(program, text, error.span))
+        Answer::Miss(kind, error, text) => {
+            miss(program, frames, &future.actor, kind, (error, text))
         }
-        Answer::Down(error, _) => Exit::panic(error),
     };
     leave(program, frames, exit)
 }
@@ -2563,10 +2646,19 @@ pub enum Step {
 }
 
 impl MethodCall<'_> {
+    /// `acc.async` takes nothing.
+    pub fn check_async(&self, program: &Program) -> Result<(), String> {
+        self.check_bang(Bang::Useless, program)?;
+        if !self.args.is_empty() || self.block.is_some() {
+            return Err("`async` takes nothing: `acc.async.name(...)`".into());
+        }
+        Ok(())
+    }
+
     pub fn call(self, program: &Program) -> Result<Called, String> {
         let name = self.name;
         match self.receiver.inner() {
-            Value::Post(actor) => return futures::post(program, &actor.clone(), self),
+            Value::Post(address) => return futures::post(program, &address.clone(), self),
             Value::Future(future) => return futures::on_future(program, &future.clone(), self),
             _ => {}
         }
@@ -2941,15 +3033,30 @@ fn home(frames: &[Frame], from: usize, level: usize) -> usize {
 
 /// Starts a call. A message to an actor goes after those that are already in its queue.
 fn push(program: &Program, frames: &mut Stack, called: Frame) -> Result<(), Stop> {
+    push_limited(program, frames, called, Limit::default())
+}
+
+/// The same, and an answer of an actor has to come in this time.
+fn push_limited(
+    program: &Program,
+    frames: &mut Stack,
+    called: Frame,
+    limit: Limit,
+) -> Result<(), Stop> {
     if let Some(actor) = called.is_after(program) {
-        frames.push(Frame::steps(Steps::Turn(Turn::new(actor, called))));
+        frames.push(Frame::steps(Steps::Turn(Turn::new(actor, called, limit))));
         return Ok(());
     }
-    push_now(program, frames, called)
+    push_now(program, frames, called, limit)
 }
 
 /// Starts a call. If there is no room for it, this is a `panic`.
-fn push_now(program: &Program, frames: &mut Stack, mut called: Frame) -> Result<(), Stop> {
+fn push_now(
+    program: &Program,
+    frames: &mut Stack,
+    mut called: Frame,
+    limit: Limit,
+) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
         let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
@@ -2999,7 +3106,7 @@ fn push_now(program: &Program, frames: &mut Stack, mut called: Frame) -> Result<
         }
     }
     if let Some(actor) = receiver
-        && let Err(reason) = send(frames, actor, &mut called)
+        && let Err(reason) = send(frames, actor, &mut called, limit)
     {
         let exit = panic(program, frames, reason);
         return leave(program, frames, exit);
@@ -3037,16 +3144,26 @@ fn refuse(frames: &mut [Frame]) {
 
 /// Puts a message under the call of a method of this actor.
 #[inline(never)]
-fn send(frames: &mut Stack, actor: Rc<Object>, called: &mut Frame) -> Result<(), String> {
-    if frames.last().is_none_or(|sender| sender.reply.is_none()) {
+fn send(
+    frames: &mut Stack,
+    actor: Rc<Object>,
+    called: &mut Frame,
+    limit: Limit,
+) -> Result<(), String> {
+    let is_direct = frames.last().is_none_or(|sender| sender.reply.is_none());
+    if is_direct {
         called.copy_args()?;
     }
-    let serving = Serving::new(actor, frames.server(), false);
+    let mut serving = Serving::new(actor, frames.server(), false);
+    serving.limit = is_direct.then_some(limit);
     let mut serving = Frame::steps(Steps::Serve(serving));
     serving.target = std::mem::replace(&mut called.target, 0);
     serving.func = called.func;
     serving.is_dynamic = called.is_dynamic;
     frames.push(serving);
+    if is_direct {
+        frames.start_waiting();
+    }
     Ok(())
 }
 

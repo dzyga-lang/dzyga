@@ -9,7 +9,7 @@ use super::flow::{Flow, place_of};
 use super::raises::{CaughtAbove, Thrown};
 use super::scopes::{Named, path_names, with_article};
 use super::{Builder, path, split_bang};
-use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, Ty, VarId};
+use crate::{BlockId, ClassId, End, InstrKind, Misses, Region, RegionId, RegionKind, Ty, VarId};
 
 /// What `rescue` catches.
 #[derive(Clone, Copy)]
@@ -39,9 +39,11 @@ impl Builder<'_> {
         let place = place_of(&begin.body);
         let told = self.told_now();
         let was_reachable = self.is_reachable();
-        let mut types = begin.rescues.iter().flat_map(|part| &part.types);
-        let down = types.any(|path| self.takes_down(path));
-        let (error, end, mut left) = self.rescued(after, down, place, span, |b| {
+        let types = begin.rescues.iter().flat_map(|part| &part.types);
+        let misses = self
+            .cx
+            .misses_in(types.filter_map(|path| self.named_error(path)));
+        let (error, end, mut left) = self.rescued(after, misses, place, span, |b| {
             b.branch_body(&begin.body, result, hint, span);
         });
         // After an error in the body or in dead code we do not know what it raises.
@@ -234,7 +236,7 @@ impl Builder<'_> {
             kind,
             span,
             walks: self.f.walks,
-            catches_down: false,
+            catches: Misses::default(),
         });
         self.f.regions.len() - 1
     }
@@ -275,7 +277,7 @@ impl Builder<'_> {
         let told = self.told_now();
         let was_reachable = self.is_reachable();
         let around = self.f.try_with_rescue.replace(value.span);
-        let (_, end, left) = self.rescued(after, true, value.span, span, |b| {
+        let (_, end, left) = self.rescued(after, Misses::ALL, value.span, span, |b| {
             let value = b.tried(|b| b.value_as(value, hint));
             b.emit_to(result, InstrKind::Move(value), span);
         });
@@ -305,12 +307,12 @@ impl Builder<'_> {
 
     /// The code whose errors are caught. Without an error it goes to `after`. Next we build the
     /// handler, the result is the variable with the caught error, what is known if there was no
-    /// error, and the errors that come here. `down` is whether `ActorDown` is among what is caught.
+    /// error, and the errors that come here. `misses` are the errors about actors that are caught.
     /// `place` is the code itself, `span` is the whole construct.
     pub fn rescued(
         &mut self,
         after: BlockId,
-        down: bool,
+        misses: Misses,
         place: Span,
         span: Span,
         code: impl FnOnce(&mut Self),
@@ -321,17 +323,17 @@ impl Builder<'_> {
         let handler = self.block();
         let outer = self.f.region;
         let region = self.region(RegionKind::Rescue { error, handler }, span);
-        self.f.regions[region].catches_down = down;
+        self.f.regions[region].catches = misses;
         self.f.region = Some(region);
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;
         self.f.rescues += 1;
-        self.f.down_rescues += usize::from(down);
+        self.f.caught_misses.push(misses);
         let known = self.flow_now();
         code(self);
         self.f.rescues -= 1;
-        self.f.down_rescues -= usize::from(down);
+        self.f.caught_misses.pop();
         let end = self.flow_now();
         self.end(End::Jump(after));
         self.f.region = outer;
@@ -414,14 +416,16 @@ impl Builder<'_> {
         self.cx.error(call.span, message);
     }
 
-    /// Whether this name after `rescue` is for `ActorDown` of the language too.
-    fn takes_down(&self, path: &TypePath) -> bool {
+    /// The class with this name after `rescue`. `Some(None)` is `Error`, and `None` is a wrong name.
+    fn named_error(&self, path: &TypePath) -> Option<Option<ClassId>> {
         let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
-        names == ["Error"]
-            || matches!(
-                self.cx.find_path(self.scope, &names),
-                Ok(Named::Class(id)) if Some(id) == self.cx.actor_down()
-            )
+        if names == ["Error"] {
+            return Some(None);
+        }
+        match self.cx.find_path(self.scope, &names) {
+            Ok(Named::Class(id)) => Some(Some(id)),
+            _ => None,
+        }
     }
 
     /// The name after `rescue`. Reports a wrong one itself.

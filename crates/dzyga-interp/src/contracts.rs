@@ -99,6 +99,11 @@ impl Guard {
         self.outcome.is_none()
     }
 
+    /// Whether an exit waits for the checks.
+    pub fn holds_exit(&self) -> bool {
+        matches!(self.outcome, Some(Outcome::Exit(_)))
+    }
+
     /// `result` is what the method has given.
     pub fn next(&mut self, program: &Program, result: Value) -> Next {
         let outcome = self.outcome.take().unwrap_or(Outcome::Value(result));

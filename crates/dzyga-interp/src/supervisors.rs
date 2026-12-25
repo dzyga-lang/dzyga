@@ -43,7 +43,7 @@ pub fn line(program: &Program, actor: &Object) -> Option<usize> {
 /// Gives them, and the number of the lowest call that serves one of them: it has to fall too.
 pub fn take_along(
     program: &Program,
-    stack: &Stack,
+    stack: &mut Stack,
     fallen: &Rc<Object>,
 ) -> (Vec<Rc<Object>>, Option<usize>) {
     let (mut stopped, mut lowest) = (Vec::new(), None);
@@ -56,7 +56,8 @@ pub fn take_along(
         Restart::All => true,
         Restart::Rest => line > own,
     };
-    for actor in stack.team.0.borrow().iter().filter_map(Weak::upgrade) {
+    let team: Vec<_> = stack.team.0.borrow().iter().cloned().collect();
+    for actor in team.iter().filter_map(Weak::upgrade) {
         if Rc::ptr_eq(&actor, fallen)
             || actor.is_stopped()
             || actor.state() == Some(State::Down)
@@ -68,7 +69,8 @@ pub fn take_along(
             lowest = lowest.into_iter().chain([call]).min();
             continue;
         }
-        actor.put_down(format!("it starts again together with `{name}`").into());
+        let reason = format!("it starts again together with `{name}`");
+        actor.put_down(program, reason.into(), &mut stack.mail);
         stopped.push(actor);
     }
     (stopped, lowest)
@@ -106,13 +108,21 @@ pub fn pick(
 ) -> Result<Picked, String> {
     let pool = about(program, class);
     let mut actors = actors(constants, pool);
-    let is_free = |actor: &&Rc<Object>| !actor.is_stopped() && actor.state() == Some(State::Idle);
-    let free = actors.iter().filter(is_free);
-    if let Some(actor) = free.min_by_key(|actor| queue(actor).len()) {
-        return Ok(Picked::Actor(Value::Object(actor.clone())));
+    let with_shortest = |state: State| {
+        let there = |actor: &&Rc<Object>| !actor.is_stopped() && actor.state() == Some(state);
+        let shortest = actors.iter().filter(there);
+        let shortest = shortest.min_by_key(|actor| queue(actor).len());
+        shortest.map(|actor| Picked::Actor(Value::Object(actor.clone())))
+    };
+    if let Some(free) = with_shortest(State::Idle) {
+        return Ok(free);
     }
     if actors.len() < pool.size {
         return Ok(add(program, class, constants, team, span));
+    }
+    // It has not ended an earlier message yet, but it will.
+    if let Some(late) = with_shortest(State::Parked) {
+        return Ok(late);
     }
     // The call of such an actor says what is wrong.
     let is_down = |actor: &Rc<Object>| actor.is_stopped() || actor.state() == Some(State::Down);

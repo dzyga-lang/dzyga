@@ -1,0 +1,45 @@
+# A call of an actor waits for the answer for 5 seconds. `within` says another time. If the answer is
+# late, the one who waits gets `ActorTimeout`, and the actor goes on later.
+
+shared Trays : Table(String, Int)
+
+actor Printer
+  printed : Int = 0
+
+  # Waits until there is paper.
+  def print(pages : Int) : Int
+    while (Trays["paper"] ?? 0) < pages
+    end
+    self.printed += pages
+    puts "printed #{pages}"
+    printed
+  end
+
+  def printed : Int
+    printed
+  end
+end
+
+printer = Printer.spawn
+Trays["paper"] = 10
+puts printer.print(3)
+
+# There is no paper for this. The program stops waiting after a second and goes on.
+begin
+  printer.within(1.seconds).print(50)
+rescue e : ActorTimeout
+  puts e.message
+end
+
+# The message is still there, and the actor is busy with it.
+puts (printer.within(1.seconds).printed rescue -1)
+
+# With paper it ends, and only then the next message gets its turn.
+Trays["paper"] = 100
+puts printer.printed
+
+# With `async` the time goes from `await`.
+answer = printer.within(30.seconds).async.print(7)
+puts answer.await
+
+puts 90.seconds > 1.seconds

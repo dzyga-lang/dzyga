@@ -3,20 +3,21 @@
 //! waits falls too. Who is waiting to be started again goes up the stack together with the exit.
 
 use std::cell::{Cell, RefCell};
+use std::fmt;
 use std::io;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use dzyga_ir::{ON_START, Program};
+use dzyga_ir::{Miss, ON_START, Program};
 use dzyga_syntax::{Error, Span};
 
 use crate::actors::{Serving, State};
 use crate::contracts::Guard;
-use crate::futures::Queue;
+use crate::futures::{Mail, Queue};
 use crate::json::{self, Building, Unfinished};
 use crate::output::Output;
-use crate::run::{Exit, Frame, Stack, Step};
+use crate::run::{Exit, Frame, Parked, Stack, Step, drop_parked, miss};
 use crate::supervisors::{self, Charge};
 use crate::value::{Object, Raised, Value};
 
@@ -35,7 +36,6 @@ pub fn now(clock: Clock) -> Duration {
 }
 
 /// What an actor has besides an ordinary object.
-#[derive(Debug)]
 pub struct Actor {
     pub state: Cell<State>,
     /// It will never start again.
@@ -54,6 +54,8 @@ pub struct Actor {
     /// The `panic` of the last fall.
     reason: RefCell<Rc<str>>,
     pub queue: Queue,
+    /// The message that has not answered in time.
+    pub parked: RefCell<Option<Box<Parked>>>,
 }
 
 impl Actor {
@@ -69,6 +71,7 @@ impl Actor {
             falls: RefCell::default(),
             reason: RefCell::new("".into()),
             queue: Queue::default(),
+            parked: RefCell::default(),
         }
     }
 
@@ -89,9 +92,24 @@ impl Actor {
     }
 }
 
+impl fmt::Debug for Actor {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Actor({:?})", self.state.get())
+    }
+}
+
 impl Object {
     fn as_actor(&self) -> &Actor {
         self.actor().expect("only actors fall and start")
+    }
+
+    pub fn is_parked(&self) -> bool {
+        self.state() == Some(State::Parked)
+    }
+
+    /// Whether it can take a message now or go on with the one that was put aside.
+    pub fn is_free(&self) -> bool {
+        matches!(self.state(), Some(State::Idle | State::Parked)) && !self.is_stopped()
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -146,10 +164,11 @@ impl Object {
     }
 
     /// The actor and those that it owns do not answer. This one can start again.
-    pub fn put_down(&self, reason: Rc<str>) {
+    pub fn put_down(&self, program: &Program, reason: Rc<str>, mail: &mut Mail) {
         let about = self.as_actor();
-        about.state.set(State::Down);
         about.reason.replace(reason);
+        drop_parked(program, self, mail);
+        about.state.set(State::Down);
         self.stop_owned();
     }
 
@@ -271,7 +290,7 @@ pub fn fell(
     loop {
         let record = Record::new("actor down", name(&actor), last.clone());
         stack.records.push(record);
-        actor.put_down(plain(&last).into());
+        actor.put_down(program, plain(&last).into(), &mut stack.mail);
         let is_first = Rc::ptr_eq(&actor, first);
         if is_first && serving.is_new {
             actor.stop_actor();
@@ -314,7 +333,7 @@ pub fn fell(
         };
         if actor.charge() == Some(Charge::Spawned) {
             // The program goes on, so only this fall can tell that there will be no other start.
-            actor.put_down(plain(&last).into());
+            actor.put_down(program, plain(&last).into(), &mut stack.mail);
             let record = stack.records.last_mut();
             record.expect("it was just added").error = last.clone();
             limit = Some(last);
@@ -330,14 +349,15 @@ pub fn fell(
             limit = Some(last);
             break;
         }
-        match owner.filter(|owner| owner.state() == Some(State::Idle) && !owner.is_stopped()) {
+        match owner.filter(|owner| owner.is_free()) {
             Some(owner) => actor = owner,
             None => break,
         }
     }
     let error = limit.unwrap_or(error);
-    let exit = if !fall.is_held() && stack.takes_down(program, first) {
-        Exit::Raise(down(program, first, error.span), fall)
+    let exit = if !fall.is_held() && stack.takes(program, first, Miss::Down) {
+        let text = why_down(program, first);
+        Exit::Raise(self::error(program, Miss::Down, text, error.span), fall)
     } else {
         Exit::Panic(error, fall)
     };
@@ -353,13 +373,9 @@ pub fn why_down(program: &Program, actor: &Object) -> String {
     format!("{name} is down: {}", actor.as_actor().reason.borrow())
 }
 
-/// `ActorDown` about this actor.
-fn down(program: &Program, actor: &Object, place: Span) -> Value {
-    error(program, why_down(program, actor), place)
-}
-
-pub fn error(program: &Program, message: String, place: Span) -> Value {
-    let class = program.actor_down.expect("the program has actors");
+/// `ActorDown` or `ActorTimeout` with this text.
+pub fn error(program: &Program, miss: Miss, message: String, place: Span) -> Value {
+    let class = program.miss_class(miss).expect("the program has actors");
     Raised::value(json::error(program, class, message), Some(place))
 }
 
@@ -372,11 +388,7 @@ pub fn closed(program: &Program, stack: &Stack, actor: &Rc<Object>, mut panic: E
     } else {
         why_down(program, actor)
     };
-    if stack.takes_down(program, actor) {
-        Exit::Raise(error(program, text, panic.span), Fall::default())
-    } else {
-        Exit::Panic(panic, Fall::default())
-    }
+    miss(program, stack, actor, Miss::Down, (panic, text))
 }
 
 /// Gives a new actor its values and runs `on_start`.

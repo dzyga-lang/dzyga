@@ -1,7 +1,7 @@
 //! `supervisor Root`: who starts, who answers in a `pool`, and what happens after a fall.
 
 use std::cell::{Cell, RefCell};
-use std::io;
+use std::io::{self, Read};
 use std::time::Duration;
 
 use dzyga_interp::{Env, Sequences, Settings, Stop, TestEnv, run_at, run_before_worker, run_test};
@@ -29,25 +29,35 @@ fn compile(files: &[(&str, &str)]) -> (Sources, Result<Program, Vec<Error>>) {
     (sources, program)
 }
 
-/// Each look at the clock moves it by this many seconds.
-fn ran_files(files: &[(&str, &str)], step: u64) -> Ran {
+/// The time goes only here: each `gets` lasts this many seconds.
+struct Slow<'a> {
+    now: &'a Cell<Duration>,
+    seconds: u64,
+}
+
+impl Read for Slow<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.now
+            .set(self.now.get() + Duration::from_secs(self.seconds));
+        buffer[0] = b'\n';
+        Ok(1)
+    }
+}
+
+fn ran_files(files: &[(&str, &str)], seconds: u64) -> Ran {
     let (sources, program) = compile(files);
     let program = program.unwrap_or_else(|e| panic!("{}", e[0].render(&sources)));
     let (mut out, mut errors) = (Vec::new(), Vec::new());
+    let now = Cell::new(Duration::ZERO);
     let env = Env {
         sources: &sources,
         settings: &Settings::default(),
         args: Vec::new(),
-        input: &mut io::empty(),
+        input: &mut Slow { now: &now, seconds },
         out: &mut out,
         errors: &mut errors,
     };
-    let time = Cell::new(0);
-    let clock = || {
-        time.set(time.get() + step);
-        Duration::from_secs(time.get())
-    };
-    let stop = run_at(&program, env, None, Some(&clock)).err();
+    let stop = run_at(&program, env, None, Some(&|| now.get())).err();
     let stop = stop.map(|stop| match stop {
         Stop::Panic(e) | Stop::Raised(e) => (sources.text(e.span).into(), e.message),
         stop => panic!("{stop:?}"),
@@ -306,6 +316,30 @@ fn queue_of_a_pool() {
     check(&source, "[1, 1, 2, 2]\n");
 }
 
+/// `slow` lasts for 10 seconds, so its answer is late.
+fn slow(kind: &str, name: &str) -> String {
+    quiet(kind, name).replace(
+        "  def fail",
+        "  def slow : Int\n    self.n += 10\n    gets\n    n\n  end\n  def fail",
+    )
+}
+
+#[test]
+fn late_one_is_not_free() {
+    let start = slow("actor", "Mailer");
+    let code = "puts (Mailer.slow rescue -1)\nputs Mailer.add\nputs Mailer.within(9.seconds).add";
+    let two = format!("{start}{}{code}", root("pool Mailer, size: 2"));
+    let ran = |source: &str| {
+        let (out, _, stop) = ran_files(&[("main.dzg", source)], 10);
+        assert_eq!(stop, None, "{source}");
+        out
+    };
+    assert_eq!(ran(&two), "-1\n1\n2\n");
+    // There is nobody else, so it ends the old message first.
+    let one = format!("{start}{}{code}", root("pool Mailer, size: 1"));
+    assert_eq!(ran(&one), "-1\n11\n12\n");
+}
+
 // The start
 
 #[test]
@@ -357,7 +391,7 @@ fn broken_start_stops_the_program() {
 fn two_falls(limit: &str, seconds: u64) -> Ran {
     let source = quiet("single actor", "Metrics")
         + &root(&format!("limit {limit}.seconds; child Metrics"))
-        + "puts (Metrics.fail rescue 0)\nputs (Metrics.fail rescue 0)\nputs Metrics.add";
+        + "puts (Metrics.fail rescue 0)\ngets\nputs (Metrics.fail rescue 0)\nputs Metrics.add";
     ran_files(&[("main.dzg", &source)], seconds)
 }
 
@@ -537,6 +571,17 @@ fn queue_of_a_neighbour_stays() {
         + &root("restart :all; child A; child B")
         + "A.add\nanswer = A.async.add\nputs (B.fail rescue 0)\nputs answer.await";
     check(&source, "0\n1\n");
+}
+
+#[test]
+fn late_message_of_a_neighbour_is_lost() {
+    let source = slow("single actor", "A")
+        + &quiet("single actor", "B")
+        + &root("restart :all; child A; child B")
+        + "late = A.async.slow\nputs (late.await rescue -1)\nputs (B.fail rescue 0)\n\
+           begin\n  puts late.await\nrescue e : ActorDown\n  puts \"down\"\nend\nputs A.add";
+    let (out, log, stop) = ran_files(&[("main.dzg", &source)], 10);
+    assert_eq!((&*out, stop), ("-1\n0\ndown\n1\n", None), "{log}");
 }
 
 #[test]

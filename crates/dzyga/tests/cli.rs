@@ -207,6 +207,7 @@ fn runs_examples() {
         "parallel_map",
         "shared_table",
         "futures",
+        "actor_timeouts",
         "contracts",
         "constructors",
     ] {

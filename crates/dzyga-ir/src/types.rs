@@ -20,7 +20,7 @@ use crate::generics::as_ancestor;
 use crate::ir::{Target, have_common, inherits, is_extended, related};
 use crate::json::Json;
 use crate::methods::{SUPER_LIBRARY, without_super};
-use crate::names::{ASYNC, AWAIT};
+use crate::names::{ASYNC, AWAIT, WITHIN};
 use crate::parallel::PARALLEL_MAP;
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
@@ -1178,7 +1178,9 @@ impl Known<'_> {
                 self.ready_method(receiver, &Dotted { name, ..*call })
             }
             // The call after it checks the rest.
-            (Some(id), _) if call.name == ASYNC && self.classes[id].is_actor() => Ok(receiver),
+            (Some(id), _) if matches!(call.name, ASYNC | WITHIN) && self.classes[id].is_actor() => {
+                Ok(receiver)
+            }
             (Some(id), _) => self.method(id, call),
             (None, Ty::Optional(_)) => Err(self.dot_after_nil(object, call)),
             (None, Ty::Error(None)) if (self.errors)(object).is_some() => {

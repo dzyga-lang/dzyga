@@ -11,8 +11,11 @@ use super::scopes::{Named, Scope, ScopeId};
 use super::{Context, Item};
 use crate::{ClassId, FuncId, Library, Ty};
 
+/// The type of time. The same text has `Int#seconds`.
+pub const DURATION: &str = "Duration";
+
 /// The places of the library are after any file.
-const START: usize = 1 << 40;
+pub const START: usize = 1 << 40;
 /// The room for one text.
 const STEP: usize = 1 << 20;
 
@@ -24,7 +27,7 @@ struct Text {
     body: OnceLock<Vec<Expr>>,
 }
 
-static TEXTS: [Text; 5] = [
+static TEXTS: [Text; 7] = [
     Text {
         name: "Comparable",
         kind: Some(Library::Comparable),
@@ -53,6 +56,18 @@ static TEXTS: [Text; 5] = [
         name: "ActorDown",
         kind: None,
         code: include_str!("../std/actor_down.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        name: "ActorTimeout",
+        kind: None,
+        code: include_str!("../std/actor_timeout.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        name: DURATION,
+        kind: None,
+        code: include_str!("../std/duration.dzg"),
         body: OnceLock::new(),
     },
 ];
@@ -102,7 +117,7 @@ impl Context {
         }
     }
 
-    fn library_scope(&mut self) -> ScopeId {
+    pub fn library_scope(&mut self) -> ScopeId {
         if let Some(scope) = self.scopes[Scope::FILE].outer {
             return scope;
         }
@@ -112,15 +127,21 @@ impl Context {
         scope
     }
 
-    /// The error of the language with this name, even if the program has its own.
-    pub fn library_error(&self, name: &str) -> Option<ClassId> {
-        let library = self.scopes[Scope::FILE].outer;
-        match library.and_then(|scope| self.scopes[scope].own(name)) {
+    /// The type of the language with this name, even if the program has its own.
+    pub fn library_class(&self, name: &str) -> Option<ClassId> {
+        let known = self.known_library_class(name);
+        if known.is_none() {
+            self.want_from_library(name);
+        }
+        known
+    }
+
+    /// The same, but the program may not have it.
+    pub fn known_library_class(&self, name: &str) -> Option<ClassId> {
+        let library = self.scopes[Scope::FILE].outer?;
+        match self.scopes[library].own(name) {
             Some(Named::Class(id)) => Some(id),
-            _ => {
-                self.want_from_library(name);
-                None
-            }
+            _ => None,
         }
     }
 

@@ -940,3 +940,28 @@ fn messages_after_a_failed_input() {
     let (out, errors, _) = run(&format!("{LIST}f = a.async.say(0)\nf.await rescue 7\n"));
     assert_eq!(out, "=> A\n0\n=> <future>\n=> 7\n", "{errors}");
 }
+
+/// A message that has not answered in time goes on when its actor is needed in a later input.
+#[test]
+fn messages_put_aside() {
+    let (out, errors, _) = run("shared Flags : Table(String, Bool)
+actor Calc
+  done : Int = 0
+  def wait : Int
+    while !(Flags[\"go\"] ?? false)
+    end
+    self.done += 1
+  end
+  def done : Int
+    done
+  end
+end
+calc = Calc.spawn
+calc.within(1.seconds).wait rescue -1
+5
+Flags[\"go\"] = true
+calc.done
+");
+    assert_eq!(out, "=> Calc\n=> -1\n=> 5\n=> true\n=> 1\n", "{errors}");
+    assert_eq!(errors, "");
+}

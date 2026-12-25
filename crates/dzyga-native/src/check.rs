@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use dzyga_ir::changes;
 use dzyga_ir::{
     ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, RegionId, RegionKind, Ty,
-    Unsupported, VarId,
+    Unsupported, VarId, is_library,
 };
 use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
@@ -27,6 +27,8 @@ pub fn check(
 ) -> Result<Vec<FuncId>, Vec<Error>> {
     let mut found = BTreeSet::from([Program::MAIN]);
     let mut queue = vec![Program::MAIN];
+    // Where the code of the program calls each function of the library.
+    let mut places: HashMap<FuncId, Span> = HashMap::new();
     // A type error in a function that nobody calls is an error too, as in `dzyga run`.
     let mut errors = type_errors.to_vec();
     let changing = structs::changing(program);
@@ -34,6 +36,8 @@ pub fn check(
     let mut rest = Vec::new();
     let mut skipped = Vec::new();
     while let Some(id) = queue.pop() {
+        let place = places.get(&id).copied();
+        let told = [errors.len(), skipped.len(), rest.len()];
         let own = unsupported.iter().filter(|found| found.func == id);
         errors.extend(own.map(|found| found.error.clone()));
         let function = &program.functions[id];
@@ -58,7 +62,23 @@ pub fn check(
                     }
                 } else if found.insert(func) {
                     queue.push(func);
+                    if let Some(from) = place
+                        .or(Some(instr.span))
+                        .filter(|_| in_library(program, func))
+                    {
+                        places.insert(func, from);
+                    }
                 }
+            }
+        }
+        // Nobody can see the text of the library, so the place of the call is shown.
+        let lists = [&mut errors, &mut skipped, &mut rest];
+        for (list, told) in lists.into_iter().zip(told) {
+            for error in list[told..]
+                .iter_mut()
+                .filter(|error| is_library(error.span))
+            {
+                error.span = place.unwrap_or(error.span);
             }
         }
     }
@@ -79,6 +99,12 @@ pub fn check(
     errors.sort_by_key(|error| (error.span.start, error.span.end));
     errors.dedup();
     Err(errors)
+}
+
+/// Whether the code is written in the text of the library.
+fn in_library(program: &Program, id: FuncId) -> bool {
+    let mut blocks = program.functions[id].blocks.iter();
+    blocks.any(|block| block.instrs.iter().any(|instr| is_library(instr.span)))
 }
 
 /// Whether the code is written in the text of a mixin.
@@ -296,7 +322,11 @@ fn check_structs(
         let mut known = true;
         structs::visit(program, id, |class| {
             if let Some(include) = class.include {
-                errors.push(unsupported(include, "`include`"));
+                if !is_library(include) {
+                    errors.push(unsupported(include, "`include`"));
+                } else if let Some(span) = span {
+                    errors.push(unsupported(span, &format!("`{}`", class.name)));
+                }
                 known = false;
             }
             for field in class
