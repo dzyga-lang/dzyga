@@ -25,7 +25,7 @@ puts users.map(&:greeting)
 puts users.select(&:email).size
 puts [" Yes ", "NO"].map(&:strip).map(&:downcase)
 
-# ! after the name works as usual: nil becomes a panic.
+# ! after the name works as usual: nil becomes an error in the code.
 puts ["1", "20"].map(&:to_i!).sum
 
 puts 1_000_000

@@ -245,6 +245,7 @@ impl Merge<'_> {
             before_worker: Vec::new(),
             root: old.root.clone(),
             misses: [0, 1].map(|id| self.library_class(new.misses[id], old.misses[id])),
+            code_errors: self.code_errors(),
             duration: self.library_class(new.duration, old.duration),
             is_checked: new.is_checked,
             has_boundary: new.has_boundary,
@@ -347,6 +348,15 @@ impl Merge<'_> {
     /// Values of a class that the new version does not use can still be there.
     fn library_class(&self, new: Option<ClassId>, old: Option<ClassId>) -> Option<ClassId> {
         new.map_or(old, |id| self.map.classes[id])
+    }
+
+    fn code_errors(&self) -> Vec<ClassId> {
+        let new = self.new.code_errors.iter();
+        let new: Option<Vec<ClassId>> = new.map(|id| self.map.classes[*id]).collect();
+        match new {
+            Some(new) if !new.is_empty() => new,
+            _ => self.old.code_errors.clone(),
+        }
     }
 
     fn match_enums(&mut self) -> Option<Vec<usize>> {

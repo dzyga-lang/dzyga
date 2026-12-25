@@ -98,8 +98,9 @@ fn object_without_its_own_hash() {
 
 #[test]
 fn not_a_key() {
-    let message =
-        |ty| format!("`{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`");
+    let message = |ty| {
+        format!("TypeError: `{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`")
+    };
     for (code, ty) in [
         ("[1].hash", "Array"),
         ("(1, [2]).hash", "Array"),
@@ -116,18 +117,18 @@ fn not_a_key() {
 
 #[test]
 fn extra_argument() {
-    let message = "method `hash` takes no arguments";
+    let message = "CallError: method `hash` takes no arguments";
     check_panic("5.hash(1)", "5.hash(1)", message);
     check_panic(&format!("{USER}a.hash(1)"), "a.hash(1)", message);
     check_panic(
         "5.hash { 1 }",
         "5.hash { 1 }",
-        "method `hash` does not take a block",
+        "CallError: method `hash` does not take a block",
     );
     check_panic(
         "5.hash!",
         "5.hash!",
-        "`!` after `hash` changes nothing: the type there is not `T?`. Write `hash`",
+        "CallError: `!` after `hash` changes nothing: the type there is not `T?`. Write `hash`",
     );
 }
 
@@ -270,7 +271,7 @@ fn hash_works_with_a_copy_of_a_struct() {
     check_panic(
         "struct A\n  x : Int\n  def hash : Int\n    x += 1\n    x\n  end\nend\nA.new(x: 1).hash",
         "x += 1",
-        "field `x` of struct `A` cannot be changed: `hash` works with a copy",
+        "ReadOnlyError: field `x` of struct `A` cannot be changed: `hash` works with a copy",
     );
 }
 
@@ -278,7 +279,7 @@ fn hash_works_with_a_copy_of_a_struct() {
 fn own_hash_returns_not_an_int() {
     let class =
         "class A\n  def hash : Int\n    \"a\"\n  end\n  def bare : Int\n    hash\n  end\nend\n";
-    let message = "`hash` of class `A` returned `String`, expected `Int`";
+    let message = "TypeError: `hash` of class `A` returned `String`, expected `Int`";
     for (code, place) in [
         ("A.new.hash", "A.new.hash"),
         ("(A.new, 1).hash", "(A.new, 1).hash"),
@@ -309,7 +310,7 @@ fn hash_calls_itself() {
     for body in ["self.hash", "(self, 1).hash"] {
         let source = format!("class A\n  def hash : Int\n    {body}\n  end\nend\nA.new.hash");
         let (_, message) = execute(&source).1.unwrap();
-        assert_eq!(message, "panic: recursion is too deep");
+        assert_eq!(message, "RecursionError: recursion is too deep");
     }
 }
 
@@ -319,6 +320,6 @@ fn deep_values() {
         "enum E\n  of(e : E?)\nend\ne = E.of(nil)\ni = 0\nwhile i < 1000\n  e = E.of(e)\n  i += 1\nend
 e.hash",
         "e.hash",
-        "variants nested too deep",
+        "RecursionError: variants nested too deep",
     );
 }

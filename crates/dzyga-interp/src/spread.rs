@@ -1,7 +1,9 @@
 //! `*items` in a call and in `[ ]`, and unpacking with `*`: `a, *rest = items`.
 
 use dzyga_ir::{Spread, VarId, Written};
+use dzyga_runtime::error_kind::ErrorKind;
 
+use crate::fault::Fault;
 use crate::ops::{self, Outcome};
 use crate::value::Value;
 
@@ -22,7 +24,7 @@ pub fn elements(value: &Value) -> Outcome {
 }
 
 /// How many elements `*` will give. An error if this value cannot be spread.
-fn size(value: &Value) -> Result<usize, String> {
+fn size(value: &Value) -> Result<usize, Fault> {
     Ok(match value.inner() {
         Value::Array(array) => array.items.borrow().len(),
         Value::Tuple(tuple) => tuple.parts.len(),
@@ -33,14 +35,16 @@ fn size(value: &Value) -> Result<usize, String> {
                 (_, None) => "end",
                 _ => return Ok(usize::try_from(range.passes()).unwrap_or(usize::MAX)),
             };
-            return Err(format!(
-                "range `{range}` has no {missing}, it cannot be spread with `*`"
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("range `{range}` has no {missing}, it cannot be spread with `*`"),
             ));
         }
         other => {
             let ty = other.type_name();
-            return Err(format!(
-                "expected an array, `Set`, a range or a tuple after `*`, found `{ty}`"
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!("expected an array, `Set`, a range or a tuple after `*`, found `{ty}`"),
             ));
         }
     })
@@ -54,7 +58,7 @@ fn collect(value: &Value, size: usize) -> Outcome {
         Value::Tuple(tuple) => copy_all(&tuple.parts, &mut items)?,
         Value::Set(table) => table.each(|key, _| {
             items.push(key.copy()?);
-            Ok::<(), String>(())
+            Ok::<(), Fault>(())
         })?,
         Value::Range(range) => {
             for index in 0..range.passes() {
@@ -66,7 +70,7 @@ fn collect(value: &Value, size: usize) -> Outcome {
     Ok(Value::array(items))
 }
 
-fn copy_all(from: &[Value], to: &mut Vec<Value>) -> Result<(), String> {
+fn copy_all(from: &[Value], to: &mut Vec<Value>) -> Result<(), Fault> {
     for item in from {
         to.push(item.copy()?);
     }
@@ -74,8 +78,11 @@ fn copy_all(from: &[Value], to: &mut Vec<Value>) -> Result<(), String> {
 }
 
 /// An empty list that already has room for this many elements.
-fn reserved(size: usize) -> Result<Vec<Value>, String> {
-    ops::list(size).ok_or_else(|| format!("not enough memory for an array, its size is {size}"))
+fn reserved(size: usize) -> Result<Vec<Value>, Fault> {
+    ops::list(size).ok_or_else(|| {
+        let text = format!("not enough memory for an array, its size is {size}");
+        Fault::last(text)
+    })
 }
 
 /// One array out of several. They were created only for this, so we take the elements without
@@ -102,14 +109,20 @@ pub fn check_parts(value: &Value, count: usize) -> Outcome {
         Value::Tuple(tuple) => ("tuple", tuple.parts.len()),
         _ => {
             let ty = value.type_name();
-            return Err(format!(
-                "expected an array or a tuple to unpack with `*` on the left of `=`, found `{ty}`"
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!(
+                    "expected an array or a tuple to unpack with `*` on the left of `=`, found `{ty}`"
+                ),
             ));
         }
     };
     if given < count {
-        return Err(format!(
-            "the left side of `=` needs at least this many values: {count}, the {what} has: {given}"
+        return Err(Fault::new(
+            ErrorKind::Type,
+            format!(
+                "the left side of `=` needs at least this many values: {count}, the {what} has: {given}"
+            ),
         ));
     }
     Ok(Value::Nil)
@@ -147,7 +160,7 @@ fn with_parts(value: &Value, read: impl FnOnce(&[Value]) -> Outcome) -> Outcome 
 
 /// The arguments of a call where each `*items` is replaced with its elements, and how they are
 /// written.
-pub fn unfold(vars: &[Value], spread: &Spread) -> Result<(Vec<Value>, Written), String> {
+pub fn unfold(vars: &[Value], spread: &Spread) -> Result<(Vec<Value>, Written), Fault> {
     let items = |id: VarId| match &vars[id] {
         Value::Array(array) => array.items.borrow(),
         _ => unreachable!("`Splat` always gives an array"),
@@ -171,11 +184,12 @@ pub fn unfold(vars: &[Value], spread: &Spread) -> Result<(Vec<Value>, Written), 
     Ok((args, written))
 }
 
-fn check_size(size: usize) -> Result<(), String> {
+fn check_size(size: usize) -> Result<(), Fault> {
     if size <= MAX_ARGS {
         return Ok(());
     }
-    Err(format!(
-        "too many arguments: {size}, a call with `*` can have at most {MAX_ARGS}"
+    Err(Fault::new(
+        ErrorKind::Call,
+        format!("too many arguments: {size}, a call with `*` can have at most {MAX_ARGS}"),
     ))
 }

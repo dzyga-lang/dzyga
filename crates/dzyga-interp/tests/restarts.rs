@@ -136,7 +136,7 @@ fn shop(code: &str) -> String {
 }
 
 const DIVISION: &str = "10 / n";
-const ZERO: &[&str] = &["panic: division by zero"];
+const DOWN: &[&str] = &["ActorDown: Calc is down: division by zero"];
 
 // `rescue` around the call
 
@@ -148,9 +148,9 @@ fn rescue_in_line() {
 #[test]
 fn rescue_by_name() {
     let code = "begin\n  calc.div(0)\nrescue e : ActorDown\n  puts e.message\nend\n\
+                begin\n  calc.div(0)\nrescue e : ActorError\n  puts e.message\nend\n\
                 begin\n  calc.div(0)\nrescue e : Error\n  puts e.message\nend";
-    let text = "Calc is down: division by zero\n";
-    check(&calc(code), &format!("{text}{text}"));
+    check(&calc(code), &"Calc is down: division by zero\n".repeat(3));
 }
 
 #[test]
@@ -158,7 +158,12 @@ fn rescue_of_another_error() {
     let source = "error NotFound\nend\nactor A\n  def get(n : Int) : Int raises NotFound\n    \
                   raise NotFound if n == 1\n    10 / n\n  end\nend\na = A.spawn\nbegin\n  \
                   try a.get(0)\nrescue NotFound\n  puts 1\nend";
-    check_stops(source, "", DIVISION, ZERO);
+    check_stops(
+        source,
+        "",
+        DIVISION,
+        &["ActorDown: A is down: division by zero"],
+    );
     // The other `rescue` that is farther gets it.
     let source = source.replace("begin", "begin\n begin") + "\nrescue ActorDown\n  puts 2\nend";
     check(&source, "2\n");
@@ -174,16 +179,19 @@ fn block_is_a_part_of_the_function() {
 }
 
 #[test]
-fn lambda_is_not() {
+fn call_inside_a_lambda() {
     let code = "f = ->() { calc.div(0) }\nbegin\n  puts f.call\nrescue Error\n  puts 1\nend";
-    check_dynamic_stops(&calc(code), "", DIVISION, ZERO);
+    check(&calc(code), "1\n");
 }
 
 #[test]
 fn call_inside_another_function() {
     let source = "def half(calc : Calc) : Int\n  calc.div(0)\nend\nbegin\n  puts half(calc)\n\
-                  rescue Error\n  puts 1\nend";
-    check_dynamic_stops(&calc(source), "", DIVISION, ZERO);
+                  rescue ActorDown\n  puts 1\nend";
+    check(&calc(source), "1\n");
+    // Without `rescue` it goes through both.
+    let source = "def half(calc : Calc) : Int\n  calc.div(0)\nend\nputs half(calc)";
+    check_stops(&calc(source), "", DIVISION, DOWN);
 }
 
 #[test]
@@ -201,7 +209,7 @@ fn implicit_call() {
                   a = A.spawn\ntext = \"#{a}\" rescue \"none\"\nputs text\n";
     check(source, "none\n");
     let source = format!("{source}text = \"#{{[a]}}\" rescue \"none\"\nputs text");
-    check_dynamic_stops(&source, "none\n", DIVISION, ZERO);
+    check(&source, "none\nnone\n");
 }
 
 #[test]
@@ -217,40 +225,51 @@ fn own_operators() {
 
 #[test]
 fn argument() {
-    check_stops(&calc("calc.div(1 / 0) rescue 0"), "", "1 / 0", ZERO);
+    let code = "begin\n  calc.div(1 / 0)\nrescue ActorDown\n  puts 1\n\
+                rescue ZeroDivisionError\n  puts 2\nend";
+    let ran = ran(&calc(code));
+    assert_eq!((ran.out.as_str(), ran.log.as_str()), ("2\n", ""));
 }
 
 #[test]
 fn requires_of_the_message() {
     let source = "actor Account\n  def withdraw(sum : Int) : Int\n    requires sum > 0\n    sum\n  \
-                  end\nend\nacc = Account.spawn\nacc.withdraw(-1) rescue 0";
-    check_stops(source, "", "acc.withdraw(-1)", &["sum > 0"]);
+                  end\nend\nacc = Account.spawn\nbegin\n  acc.withdraw(-1)\nrescue ActorDown\n  puts 1\n\
+                  rescue RequiresError\n  puts 2\nend";
+    let ran = ran(source);
+    assert_eq!((ran.out.as_str(), ran.log.as_str()), ("2\n", ""));
 }
 
 #[test]
 fn own_method() {
     let source = "actor A\n  def div(n : Int) : Int\n    10 / n\n  end\n  def go : Int\n    \
                   me = self\n    me.div(0) rescue 0\n  end\nend\nputs A.spawn.go";
-    check_dynamic_stops(source, "", DIVISION, ZERO);
+    let ran = ran(source);
+    assert_eq!((ran.out.as_str(), ran.log.as_str()), ("0\n", ""));
 }
 
 #[test]
 fn lambda_in_a_message() {
     let source = "actor A\n  def go(f)\n    1\n  end\nend\nputs (A.spawn.go(->() { 1 }) rescue 0)";
     let ran = ran_dynamic(source);
-    assert!(ran.stop.unwrap().1.starts_with("panic: "));
-    assert_eq!((ran.out.as_str(), ran.log.as_str()), ("", ""));
+    assert_eq!((ran.out.as_str(), ran.log.as_str()), ("0\n", ""));
+    let ran = ran_dynamic(&source.replace("rescue 0", ""));
+    let (_, message) = ran.stop.unwrap();
+    assert!(message.starts_with("TypeError: "), "{message}");
 }
 
 #[test]
 fn circle() {
     let source = "actor A\n  writer : Int = 0\n  def one : Int\n    1\n  end\n  \
                   def go(b : B) : Int\n    b.go(self) rescue 0\n  end\nend\n\
-                  actor B\n  def go(a : A) : Int\n    a.one rescue 1\n  end\nend\n\
+                  actor B\n  def go(a : A) : Int\n    a.one\n  rescue ActorDown\n    1\n  end\nend\n\
                   puts A.spawn.go(B.spawn)";
-    let ran = ran(source);
-    assert_eq!((ran.out.as_str(), ran.stop), ("0\n", None));
-    assert!(ran.log.contains("name=\"B\"") && !ran.log.contains("name=\"A\""));
+    let gone = ran(source);
+    assert_eq!((gone.out.as_str(), gone.stop), ("0\n", None));
+    assert!(gone.log.contains("name=\"B\"") && !gone.log.contains("name=\"A\""));
+    // It has its own name, so `B` does not have to fall.
+    let ran = ran(&source.replace("rescue ActorDown", "rescue DeadlockError"));
+    assert_eq!((ran.out.as_str(), ran.log.as_str()), ("1\n", ""));
 }
 
 // `raises`
@@ -408,7 +427,7 @@ fn call_of_a_fallen_actor_is_its_first_panic() {
     let code = "begin\n  calc.div(0)\nfinally\n  begin\n    calc.total\n  \
                 rescue e : ActorDown\n    puts e.message\n  end\nend";
     let source = calc(code);
-    check_stops(&source, "Calc is down: division by zero\n", DIVISION, ZERO);
+    check_stops(&source, "Calc is down: division by zero\n", DIVISION, DOWN);
 }
 
 // `on_start`
@@ -436,7 +455,7 @@ fn error_in_on_start() {
                   end\nend\nA.spawn";
     let ran = ran(source);
     let (_, message) = ran.stop.unwrap();
-    assert!(message.starts_with("panic: "), "{message}");
+    assert!(message.starts_with("ActorDown: A is down: "), "{message}");
     assert!(message.contains("NotFound"), "{message}");
 }
 
@@ -488,7 +507,12 @@ fn failed_start_is_caught() {
 
 #[test]
 fn failed_start_is_not_caught() {
-    check_stops(&format!("{BAD}Bad.spawn"), "start\n", "1 / 0", ZERO);
+    check_stops(
+        &format!("{BAD}Bad.spawn"),
+        "start\n",
+        "1 / 0",
+        &["ActorDown: Bad is down: "],
+    );
 }
 
 #[test]
@@ -561,7 +585,7 @@ fn owner_has_fallen() {
         &cart(code),
         "start\nstart\nfalse\n1\nCart has stopped\n",
         "old.n",
-        &["panic: Cart has stopped"],
+        &["ActorDown: Cart has stopped"],
     );
 }
 
@@ -818,7 +842,7 @@ fn assert_raises_gets_the_fall() {
         panic!("{found:?}");
     };
     assert!(
-        failed.len() == 1 && failed[0].contains("panic: division by zero"),
+        failed.len() == 1 && failed[0].contains("ActorDown: A is down: division by zero"),
         "{failed:?}"
     );
 }

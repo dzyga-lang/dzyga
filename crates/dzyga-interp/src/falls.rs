@@ -14,6 +14,7 @@ use dzyga_syntax::{Error, START_TIMERS, Span};
 
 use crate::actors::{Serving, State};
 use crate::contracts::Guard;
+use crate::fault::{Broken, Fault, What};
 use crate::futures::{Mail, Queue};
 use crate::json::{self, Building, Unfinished};
 use crate::output::Output;
@@ -66,7 +67,7 @@ pub struct Actor {
     place: Cell<Option<Span>>,
     /// The times of the last falls.
     falls: RefCell<Vec<Duration>>,
-    /// The `panic` of the last fall.
+    /// Why it has fallen the last time.
     reason: RefCell<Rc<str>>,
     pub queue: Queue,
     /// The message that has not answered in time.
@@ -383,7 +384,7 @@ impl Record {
         let at = text(&format!("{}:{line}:{col}", sources.file(start).name));
         let values = [
             ("name", text(&self.name)),
-            ("error", text(plain(&self.error))),
+            ("error", text(&self.error.message)),
             ("at", at),
         ];
         let values = values.iter();
@@ -392,31 +393,32 @@ impl Record {
     }
 }
 
-/// The text of a `panic` without this word.
-fn plain(error: &Error) -> &str {
-    let text = &error.message;
-    text.strip_prefix("panic: ").unwrap_or(text)
-}
-
 /// The message of this actor has ended with a `panic`, and its call is no longer on the stack.
 /// Gives what its sender gets, and the actors that have fallen too, though nobody waited for them.
 pub fn fell(
     program: &Program,
     stack: &mut Stack,
     serving: &Serving,
-    error: Error,
+    error: Broken,
     mut fall: Fall,
 ) -> (Exit, Vec<Rc<Object>>) {
     fall.reach(stack.len());
+    // A failed check fails the test wherever it is, so nobody gets `ActorDown` instead of it.
+    let is_final = error.is_final();
+    if is_final {
+        fall.hold(Some(0));
+    }
     let name = |actor: &Object| program.classes[actor.class].name.clone();
     let first = serving.actor();
     let (mut actor, mut last) = (first.clone(), error.clone());
     let mut idle = Vec::new();
     let mut limit = None;
     loop {
-        let record = Record::new("actor down", name(&actor), last.clone());
-        stack.records.push(record);
-        actor.put_down(program, plain(&last).into(), &mut stack.mail);
+        if !is_final {
+            let record = Record::new("actor down", name(&actor), record_of(&last));
+            stack.records.push(record);
+        }
+        actor.put_down(program, last.reason().into(), &mut stack.mail);
         let is_first = Rc::ptr_eq(&actor, first);
         if is_first && serving.is_new {
             actor.stop_actor();
@@ -446,26 +448,27 @@ pub fn fell(
             break;
         }
         actor.stop_actor();
+        if is_final {
+            break;
+        }
         let (limit_of, seconds) = rules;
         let times = if limit_of == 0 { "time" } else { "times" };
         let until = match actor.charge() {
             Some(Charge::Keyed) => format!(" until the next `{}.at`", name(&actor)),
             _ => String::new(),
         };
-        last = Error {
-            span: last.span,
-            message: format!(
-                "panic: `{}` has fallen {} {times} in {seconds} seconds and will not start again{until}: {}",
-                name(&actor),
-                limit_of.saturating_add(1),
-                plain(&last)
-            ),
-        };
+        let text = format!(
+            "`{}` has fallen {} {times} in {seconds} seconds and will not start again{until}: {}",
+            name(&actor),
+            limit_of.saturating_add(1),
+            last.reason()
+        );
+        last = Broken::new(What::Actor, last.span, text);
         if matches!(actor.charge(), Some(Charge::Spawned | Charge::Keyed)) {
             // The program goes on, so only this fall can tell that there will be no other start.
-            actor.put_down(program, plain(&last).into(), &mut stack.mail);
+            actor.put_down(program, last.reason().into(), &mut stack.mail);
             let record = stack.records.last_mut();
-            record.expect("it was just added").error = last.clone();
+            record.expect("it was just added").error = record_of(&last);
             limit = Some(last);
             break;
         }
@@ -487,13 +490,26 @@ pub fn fell(
         }
     }
     let error = limit.unwrap_or(error);
-    let exit = if !fall.is_held() && stack.takes(program, first, Miss::Down) {
-        let text = why_down(program, first);
-        Exit::Raise(self::error(program, Miss::Down, text, error.span), fall)
-    } else {
+    let exit = if fall.is_held() {
         Exit::Panic(error, fall)
+    } else {
+        let text = why_down(program, first);
+        if stack.takes(program, first, Miss::Down) {
+            Exit::Raise(self::error(program, Miss::Down, text, error.span), fall)
+        } else {
+            let cause = Some(error.reason().into());
+            Exit::Panic(Broken::miss(Miss::Down, error.span, text, cause), fall)
+        }
     };
     (exit, idle)
+}
+
+/// What the log tells about this.
+fn record_of(broken: &Broken) -> Error {
+    Error {
+        span: broken.span,
+        message: broken.reason().into(),
+    }
 }
 
 /// The text about an actor that does not answer.
@@ -511,16 +527,15 @@ pub fn error(program: &Program, miss: Miss, message: String, place: Span) -> Val
     Raised::value(json::error(program, class, message), Some(place))
 }
 
-/// What a call of an actor that is down or has stopped gives. `error` is its `panic`.
-pub fn closed(program: &Program, stack: &Stack, actor: &Rc<Object>, mut panic: Error) -> Exit {
+/// What a call of an actor that is down or has stopped gives. `span` is the call.
+pub fn closed(program: &Program, stack: &Stack, actor: &Rc<Object>, span: Span) -> Exit {
     let text = if actor.is_stopped() {
-        let text = format!("{} has stopped", program.classes[actor.class].name);
-        panic.message = format!("panic: {text}");
-        text
+        format!("{} has stopped", program.classes[actor.class].name)
     } else {
         why_down(program, actor)
     };
-    miss(program, stack, actor, Miss::Down, (panic, text))
+    let broken = Broken::miss(Miss::Down, span, text, None);
+    miss(program, stack, actor, Miss::Down, broken)
 }
 
 /// Gives a new actor its values and runs `on_start`.
@@ -556,7 +571,7 @@ impl Start {
         }
     }
 
-    pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, String> {
+    pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, Fault> {
         let object = Value::Object(self.actor.clone());
         if self.stage == Stage::Fields {
             match self.building.next(program, result)? {
@@ -604,11 +619,11 @@ impl Start {
             {
                 let name = &program.classes[self.actor.class].name;
                 let message = format!(
-                    "panic: `{name}` could not start because of error `{}`",
+                    "`{name}` could not start because of error `{}`",
                     error.title(program)
                 );
                 let span = error.place.expect("`raise` has recorded the place");
-                Exit::Panic(Error { span, message }, fall)
+                Exit::Panic(Broken::new(What::Actor, span, message), fall)
             }
             exit => exit,
         }

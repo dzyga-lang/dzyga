@@ -89,5 +89,5 @@ rescue NotFound
 end
 puts users
 
-# With ! the error would become a panic, so try is not needed.
+# With ! the error would become a PanicError, so try is not needed.
 puts find!(1)

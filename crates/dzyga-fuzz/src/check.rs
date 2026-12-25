@@ -628,11 +628,10 @@ impl Checker {
             "errors"
         };
         let reason = |ended: &Ended| {
-            let line = ended
-                .err
-                .lines()
-                .find_map(|line| line.split_once(" panic: "));
-            plain(line.map_or("the end", |(_, reason)| reason))
+            let line = ended.err.lines().find(|line| line.contains("Error: "));
+            // The file, the line and the column go before the name of the error.
+            let reason = line.and_then(|line| line.splitn(4, ':').nth(3));
+            plain(reason.unwrap_or("the end").trim_start())
         };
         let (a, b) = (reason(&interpreted), reason(&compiled));
         Err(Problem::new(

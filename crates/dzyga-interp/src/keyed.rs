@@ -7,10 +7,12 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use dzyga_ir::{ClassId, Program};
+use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::actors::State;
 use crate::boundary::misfit;
 use crate::falls::Restart;
+use crate::fault::Fault;
 use crate::futures::queue;
 use crate::run::{Frame, Stack};
 use crate::steps::Steps;
@@ -80,7 +82,7 @@ impl ByKey {
         program: &Program,
         new: Rc<Object>,
         values: Vec<Option<Value>>,
-    ) -> Result<At, String> {
+    ) -> Result<At, Fault> {
         let keyed = program.classes[new.class].keyed;
         let place = keyed.expect("only an actor with a `key` has `at`").key;
         let key = values[place].as_ref().expect("`at` always gives it");
@@ -89,7 +91,8 @@ impl ByKey {
         // Nothing has checked the types if the actor itself is in a dynamic file.
         if let Some(reason) = misfit(program, field.ty, key) {
             let title = class.title();
-            return Err(format!("key `{}` of {title}: {reason}", field.name));
+            let text = format!("key `{}` of {title}: {reason}", field.name);
+            return Err(Fault::new(ErrorKind::Type, text));
         }
         let mut actors = self.actors.borrow_mut();
         if actors.len() == actors.capacity() {

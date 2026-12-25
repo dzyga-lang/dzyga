@@ -153,7 +153,7 @@ fn write_into_a_struct_of_the_parent() {
 
 #[test]
 fn write_into_a_struct_with_a_setter() {
-    let message = "field `x` of struct `Point` cannot be changed: `self.p` has its own setter, \
+    let message = "ReadOnlyError: field `x` of struct `Point` cannot be changed: `self.p` has its own setter, \
                    write `self.p = self.p.with(x: ...)`";
     let setter = "  def p=(value : Point)\n    super(value)\n  end";
     let own = "  def p=(value : Point)\n    p = value\n  end";
@@ -200,7 +200,7 @@ admin = Admin.new(token: \"x\")
     check_panic(
         &format!("{user}admin.secret"),
         "admin.secret",
-        "`secret` is a `private` method of class `User`, it cannot be called from outside",
+        "NoMethodError: `secret` is a `private` method of class `User`, it cannot be called from outside",
     );
 }
 
@@ -216,12 +216,12 @@ fn private_of_another_object_in_an_heir() {
     check_panic(
         &source("puts other.token"),
         "other.token",
-        "`token` is a `private` field of class `A`, it is not visible from outside",
+        "NoMethodError: `token` is a `private` field of class `A`, it is not visible from outside",
     );
     check_panic(
         &source("other.secret"),
         "other.secret",
-        "`secret` is a `private` method of class `A`, it cannot be called from outside",
+        "NoMethodError: `secret` is a `private` method of class `A`, it cannot be called from outside",
     );
 }
 
@@ -256,7 +256,7 @@ fn write_to_another_object() {
             "A.new.f(B.new)",
         ),
         "other.level",
-        "field `level` of class `B` cannot be changed from outside: it is not `writable`",
+        "NoMethodError: field `level` of class `B` cannot be changed from outside: it is not `writable`",
     );
 }
 
@@ -275,7 +275,7 @@ fn write_into_a_struct_of_another_object() {
     check_panic(
         &format!("{point}{}", pair(write, field, "A.new.f(B.new)")),
         "other.p.x",
-        "field `x` of struct `Point` cannot be changed: the struct is in field `p` of class `B`, \
+        "ReadOnlyError: field `x` of struct `Point` cannot be changed: the struct is in field `p` of class `B`, \
          and the field is not `writable`",
     );
 }
@@ -460,8 +460,7 @@ fn setter_opens_a_field() {
         "  def name=(value : String)\n    super\n  end",
         "b = B.new\nb.name = \"Olya\"\nputs b.name\na = A.new\na.name = \"Olya\"",
     );
-    let message =
-        "panic: field `name` of class `A` cannot be changed from outside: it is not `writable`";
+    let message = "NoMethodError: field `name` of class `A` cannot be changed from outside: it is not `writable`";
     let expected = ("Olya\n".to_string(), Some(("a.name", message.to_string())));
     assert_eq!(execute(&source), expected);
 }
@@ -696,7 +695,7 @@ fn super_calls_itself_forever() {
         "B.new.f",
     );
     let (_, message) = execute(&source).1.unwrap();
-    assert_eq!(message, "panic: recursion is too deep");
+    assert_eq!(message, "RecursionError: recursion is too deep");
 }
 
 // Comparing
@@ -726,7 +725,7 @@ fn objects_with_a_common_ancestor() {
     check_panic(
         &format!("{FAMILY}class Order\nend\ndog == Order.new"),
         "dog == Order.new",
-        "`==` does not work with `Dog` and `Order`",
+        "TypeError: `==` does not work with `Dog` and `Order`",
     );
 }
 

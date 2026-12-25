@@ -295,7 +295,7 @@ fn lists() {
         &with_body("build_list(User, -1)"),
         "",
         "build_list(User, -1)",
-        &["panic", "build_list"],
+        &["CallError: ", "build_list"],
     );
 }
 

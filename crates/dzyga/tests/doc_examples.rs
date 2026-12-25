@@ -95,6 +95,7 @@ fn good_examples() {
         "e = assert_raises(Bad) { try load(6) }\ne.code  # => 6",
         "try load(6)\nrescue Bad\nputs 5  # a comment",
         "raise Bad.new(code: 1)  # => raises Bad\ntry load(6)  # => raises Error",
+        "1 / 0  # => raises ZeroDivisionError\n[1][5]  # => raises CodeError",
         "text = \"\"\"\n  a\n\n    b\n  \"\"\"\ntext  # => \"a\\n\\n  b\\n\"",
         "Bad.new(code: 5).code  # => 5\n\nputs \"# => 6\"",
         "f = ->(x : Int) { x + 1 }\nf.call(1)  # => 2",
@@ -127,7 +128,11 @@ fn wrong_examples() {
             &["raises Bad", "got:      1"],
         ),
         ("error_name()  # => raises Bad", "9:5", &["error_name"]),
-        ("1 / 0  # => raises Bad", "9:5", &["panic", "zero"]),
+        (
+            "1 / 0  # => raises Bad",
+            "9:5",
+            &["ZeroDivisionError", "zero"],
+        ),
         ("load(6)  # => raises Bad", "9:5", &["write `try` before"]),
         ("try load(6)  # => raises Nope", "9:30", &["Nope"]),
         (

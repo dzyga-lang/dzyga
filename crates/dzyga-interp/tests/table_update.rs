@@ -32,7 +32,7 @@ fn check_both(source: &str, output: &str) {
     check_dynamic(source, output);
 }
 
-/// The program prints this and stops with a `panic`, its text has these words.
+/// The program prints this and stops with an error, its text has these words.
 #[track_caller]
 fn check_stops(source: &str, output: &str, words: &[&str]) {
     let (out, stop) = execute(source);
@@ -256,7 +256,10 @@ const CASES: [(&str, &str); 7] = [
     ("counter.async.add(\"b\")\n  1", "calls actor `Counter`"),
     ("Counter.spawn\n  1", "starts actor `Counter`"),
     ("Events.publish(Paid.new(id: 1))\n  1", "publishes an event"),
-    ("gets rescue nil\n  1", "calls `gets`"),
+    (
+        "begin\n    gets\n  rescue InputError\n    nil\n  end\n  1",
+        "calls `gets`",
+    ),
 ];
 
 const START: &str = "struct Paid\n  id : Int\nend\ncounter = Counter.spawn\nHits[\"a\"] = 1\n";
@@ -269,7 +272,7 @@ fn banned_in_a_lambda() {
             "{HITS}{COUNTER}{START}run = ->() do\n  {code}\nend\nbegin\n  \
              Hits.update(\"a\") {{ |old| run.call }}\n{SHOW}"
         );
-        check_stops(&source, "1\n1\n", &["panic: ", "`update`", word]);
+        check_stops(&source, "1\n1\n", &["CallError: ", "`update`", word]);
     }
 }
 
@@ -355,6 +358,21 @@ puts counter.add(\"a\"), Hits.size"
     );
 }
 
+/// A ban is an ordinary error of the code: `rescue` catches it inside the block and outside.
+#[test]
+fn ban_can_be_caught() {
+    check_both(
+        &format!(
+            "{HITS}size = ->() {{ Hits.size }}\n\
+             puts Hits.update(\"a\") {{ |old| size.call rescue 5 }}, Hits[\"a\"]\n\
+             begin\n  Hits.update(\"a\") {{ |old| size.call }}\nrescue e : CallError\n  \
+             puts \"caught\", Hits[\"a\"]\nend\n\
+             puts Hits.update(\"a\") {{ |old| (old ?? 0) + 1 }}"
+        ),
+        "5\n5\ncaught\n5\n6\n",
+    );
+}
+
 /// `within`, a block in the lambda and a lambda in the lambda.
 #[test]
 fn other_kinds_of_calls() {
@@ -373,7 +391,7 @@ fn other_kinds_of_calls() {
             "{HITS}{COUNTER}{START}run = ->() do\n  {code}\nend\nbegin\n  \
              Hits.update(\"a\") {{ |old| run.call }}\n{SHOW}"
         );
-        check_stops(&source, "1\n1\n", &["panic: ", "`update`", word]);
+        check_stops(&source, "1\n1\n", &["CallError: ", "`update`", word]);
     }
 }
 

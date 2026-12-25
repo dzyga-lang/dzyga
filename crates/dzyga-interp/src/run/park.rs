@@ -6,13 +6,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dzyga_ir::{Bang, Miss, Program};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
-use dzyga_syntax::Error;
 
 use super::due;
-use super::{Exit, Frame, Passed, PassedCode, Stack, Stop, leave, panic, panic_error};
+use super::{Exit, Frame, Passed, PassedCode, Stack, Stop, leave, panic, place};
 use crate::actors::State;
 use crate::falls;
+use crate::fault::{Broken, Fault};
 use crate::futures::{self, Answer, Future, Message};
 use crate::lazy::Pending;
 use crate::renew::Moved;
@@ -205,9 +206,10 @@ pub(super) fn time_out(program: &Program, frames: &mut Stack, call: usize) -> Re
         Some(Steps::Post(post)) => {
             // The message is not sent, and `await` tells about it.
             let text = limit.text(program, &post.actor);
-            let error = panic_error(program, frames, text.clone());
-            let future = Future::new(post, error.span);
-            future.set(Answer::Miss(Miss::Late, error, text));
+            let span = place(program, frames);
+            let future = Future::new(post, span);
+            let broken = Broken::miss(Miss::Late, span, text, None);
+            future.set(Answer::Miss(Miss::Late, broken));
             frames.mail.note_failed(future.clone());
             let caller = frames.last_mut().expect("somebody sends the message");
             caller.write(program, target, Value::Future(future));
@@ -226,24 +228,24 @@ fn give_up(
     limit: Limit,
 ) -> Result<(), Stop> {
     let text = limit.text(program, actor);
-    let error = panic_error(program, frames, text.clone());
-    let exit = miss(program, frames, actor, Miss::Late, (error, text));
+    let broken = Broken::miss(Miss::Late, place(program, frames), text, None);
+    let exit = miss(program, frames, actor, Miss::Late, broken);
     leave(program, frames, exit)
 }
 
-/// What the code on the top gets if there is no answer: an error if it catches this, otherwise it
-/// stops with the same `panic`.
+/// What the code on the top gets if there is no answer. If it says that it can have this error, the
+/// error goes on like any that was raised.
 pub fn miss(
     program: &Program,
     frames: &Stack,
     actor: &Rc<Object>,
     miss: Miss,
-    (panic, text): (Error, String),
+    broken: Broken,
 ) -> Exit {
     if frames.takes(program, actor, miss) {
-        Exit::raise(falls::error(program, miss, text, panic.span))
+        Exit::raise(falls::error(program, miss, broken.text, broken.span))
     } else {
-        Exit::panic(panic)
+        Exit::panic(broken)
     }
 }
 
@@ -254,14 +256,8 @@ fn stand_in(
     actor: &Rc<Object>,
     name: Rc<str>,
 ) -> (Frame, Rc<Future>) {
-    let place = panic_error(program, frames, String::new());
-    let future = Future::of(
-        actor.clone(),
-        name,
-        Bang::Useless,
-        Limit::default(),
-        place.span,
-    );
+    let span = place(program, frames);
+    let future = Future::of(actor.clone(), name, Bang::Useless, Limit::default(), span);
     frames.mail.add(&future);
     let top = frames.len() - 1;
     let place = frames.iter().rposition(Frame::is_own_code).unwrap_or(top);
@@ -338,10 +334,8 @@ fn park(program: &Program, frames: &mut Stack, above: Vec<Frame>) {
                     future.set(Answer::Value(value));
                     frames.end_hook(&future);
                 }
-                Err(reason) => {
-                    let message = format!("panic: {reason}");
-                    let span = future.span;
-                    future.set(Answer::Panic(Error { span, message }));
+                Err(fault) => {
+                    future.set(Answer::Panic(fault.at(future.span)));
                     frames.mail.note_failed(future);
                 }
             }
@@ -379,7 +373,7 @@ pub(super) fn go_on_with(
         .as_ref()
         .map_or(0, |parked| parked.frames.len());
     if frames.len() + count > MAX_CALLS {
-        let exit = panic(program, frames, TOO_DEEP.into());
+        let exit = panic(program, frames, Fault::new(ErrorKind::Recursion, TOO_DEEP));
         return leave(program, frames, exit).map(|()| true);
     }
     let parked = about.parked.take().expect("it is there");
@@ -416,11 +410,7 @@ pub fn drop_parked(program: &Program, actor: &Object, mail: &mut futures::Mail) 
         return;
     }
     let text = falls::why_down(program, actor);
-    let error = Error {
-        span: future.span,
-        message: format!("panic: {text}"),
-    };
-    future.set(Answer::Miss(Miss::Down, error, text));
+    future.set(futures::missed(&future, text));
     if actor.is_stopped() {
         mail.note_failed(future);
     }

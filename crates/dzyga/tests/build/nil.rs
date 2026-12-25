@@ -360,7 +360,7 @@ true
 "
         )
     );
-    let expected = "a.dzg:59:11: panic: empty";
+    let expected = "a.dzg:59:11: PanicError: empty";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -466,7 +466,7 @@ P(x: 2)
 "
         )
     );
-    let expected = "a.dzg:32:8: panic: no";
+    let expected = "a.dzg:32:8: PanicError: no";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -788,7 +788,7 @@ false
 "
         )
     );
-    let expected = "a.dzg:67:8: panic: `Int` overflow: 9223372036854775807 + 1";
+    let expected = "a.dzg:67:8: OverflowError: `Int` overflow: 9223372036854775807 + 1";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -834,7 +834,8 @@ A(prev: 5)
 "
         )
     );
-    let expected = "a.dzg:5:5: panic: contract of `A.set` is broken: `ensures old(prev) != 5`";
+    let expected =
+        "a.dzg:5:5: EnsuresError: contract of `A.set` is broken: `ensures old(prev) != 5`";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -880,7 +881,8 @@ A(prev: 5)
 "
         )
     );
-    let expected = "a.dzg:24:6: panic: contract of `A.set` is broken: `requires n == nil || n > 0`";
+    let expected =
+        "a.dzg:24:6: RequiresError: contract of `A.set` is broken: `requires n == nil || n > 0`";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -911,7 +913,7 @@ puts forever(nil)";
 "
         )
     );
-    let expected = "a.dzg:11:7: panic: recursion is too deep";
+    let expected = "a.dzg:11:7: RecursionError: recursion is too deep";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -1113,7 +1115,7 @@ items[at(2)] ??= at(7)";
     let (code, output, errors) = same("nil_after_the_end", source);
     let expected = "at 0\nat 5\nat 1\n[5, 2]\nat 2\n";
     assert_eq!((code, &*output), (Some(1), expected));
-    assert!(errors.starts_with("a.dzg:9:1: panic: "), "{errors}");
+    assert!(errors.starts_with("a.dzg:9:1: IndexError: "), "{errors}");
 }
 
 #[test]

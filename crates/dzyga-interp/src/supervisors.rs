@@ -6,9 +6,11 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use dzyga_ir::{ClassId, Pool, Program, Restart, Ty};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Span;
 
 use crate::actors::State;
+use crate::fault::Fault;
 use crate::futures::queue;
 use crate::renew;
 use crate::run::Stack;
@@ -108,7 +110,7 @@ pub fn pick(
     constants: &mut [Option<Value>],
     team: &Team,
     span: Span,
-) -> Result<Picked, String> {
+) -> Result<Picked, Fault> {
     let pool = about(program, class);
     let mut actors = actors(constants, pool);
     let with_shortest = |state: State| {
@@ -131,9 +133,12 @@ pub fn pick(
     let is_down = |actor: &Rc<Object>| actor.is_stopped() || actor.state() == Some(State::Down);
     match actors.iter().position(is_down) {
         Some(down) => Ok(Picked::Actor(Value::Object(actors.swap_remove(down)))),
-        None => Err(format!(
-            "`pool {}` is busy: all its actors ({}) wait for the answer to this very call",
-            program.classes[class].name, pool.size
+        None => Err(Fault::new(
+            ErrorKind::Deadlock,
+            format!(
+                "`pool {}` is busy: all its actors ({}) wait for the answer to this very call",
+                program.classes[class].name, pool.size
+            ),
         )),
     }
 }

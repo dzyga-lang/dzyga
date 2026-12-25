@@ -174,12 +174,11 @@ p = Point.new(x: 1)";
 
 #[test]
 fn raise_needs_an_error() {
-    let message = "expected an error after `raise`, found `Int`";
+    let message = "TypeError: expected an error after `raise`, found `Int`";
     panics("x = 5\nraise x", "raise x", message);
-    panics(
+    shows(
         "x = 5\nbegin\n  raise x\nrescue Error\n  puts 1\nend",
-        "raise x",
-        message,
+        "1\n",
     );
 }
 
@@ -539,23 +538,15 @@ fn rescue_after_a_block() {
     );
 }
 
-// `panic` is not caught
+// Errors in the code itself, the rest is in `code_errors.rs`
 
 #[test]
-fn panic_is_not_caught() {
-    let begin = |code: &str| format!("begin\n  {code}\nrescue Error\n  puts 1\nend");
-    panics(&begin("1 / 0"), "1 / 0", "division by zero");
-    panics(&begin("panic \"stop\""), "panic \"stop\"", "stop");
-    let (out, stop) = execute("x = [1][5] rescue 0\nputs x");
-    assert_eq!(out, "");
-    let (place, message) = stop.unwrap();
-    assert_eq!(place, "[1][5]");
-    assert!(message.starts_with("panic: "), "{message}");
-    // Deep recursion is not caught either.
-    panics(
-        "def f\n  f\nrescue Error\n  puts 1\nend\nbegin\n  f\nrescue Error\n  puts 2\nend",
-        "f",
-        "recursion is too deep",
+fn deep_recursion_is_caught() {
+    // Each call can catch it, so the last one does.
+    shows(
+        "def f(n : Int) : Int\n  f(n + 1)\nrescue Error\n  n\nend\nputs f(1)\n\
+         def g\n  g\nend\nbegin\n  g\nrescue Error\n  puts 2\nend",
+        "10000\n2\n",
     );
 }
 
@@ -688,7 +679,7 @@ puts items"
     let (_, stop) = execute(&source);
     let (place, message) = stop.unwrap();
     assert_eq!(place, "rows << 5");
-    assert!(message.starts_with("panic: "), "{message}");
+    assert!(message.starts_with("ChangedWhileReadError: "), "{message}");
 }
 
 /// The key lookup was interrupted: the collection is as before, and it can be changed again.
@@ -905,7 +896,9 @@ fn field_of_one_of_the_errors() {
     let (place, message) = stop.unwrap();
     assert_eq!(place, "e.id");
     assert!(
-        message.starts_with("panic: ") && message.contains("`id`") && message.contains("Timeout"),
+        message.starts_with("NoMethodError: ")
+            && message.contains("`id`")
+            && message.contains("Timeout"),
         "{message}"
     );
 }

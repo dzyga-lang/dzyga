@@ -6,11 +6,18 @@ use common::{check, check_panic};
 
 /// The `panic` text when there is `nil` instead of a value.
 fn got_nil(name: &str) -> String {
-    format!("`{name}` got `nil` instead of a value")
+    let error = match name {
+        "first!" | "last!" => "EmptyError",
+        "to_i!" | "to_f!" => "ParseError",
+        _ => "PanicError",
+    };
+    format!("{error}: `{name}` got `nil` instead of a value")
 }
 
 fn useless(name: &str) -> String {
-    format!("`!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`")
+    format!(
+        "CallError: `!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`"
+    )
 }
 
 const FIND: &str = "class User
@@ -206,7 +213,7 @@ b = User.new(city: nil)
     check_panic(
         &format!("{user}a.token!"),
         "a.token!",
-        "`token` is a `private` field of class `User`, it is not visible from outside",
+        "NoMethodError: `token` is a `private` field of class `User`, it is not visible from outside",
     );
 }
 
@@ -227,10 +234,7 @@ User.new(city: \"Kyiv\").show";
     let (out, panic) = common::execute(source);
     assert_eq!(out, "Kyiv\n");
     let panic = panic.unwrap();
-    assert_eq!(
-        panic,
-        ("self.city!", format!("panic: {}", got_nil("city!")))
-    );
+    assert_eq!(panic, ("self.city!", got_nil("city!")));
 }
 
 // A struct.
@@ -335,7 +339,7 @@ fn lambda_without_a_type() {
     check_panic(
         source,
         "handlers[0].call!(1)",
-        "`call` cannot have `!`, write `f.call(...) ?? panic(\"...\")`",
+        "CallError: `call` cannot have `!`, write `f.call(...) ?? panic(\"...\")`",
     );
 }
 
@@ -366,7 +370,7 @@ end
 #[track_caller]
 fn check_raised(code: &str, call: &str) {
     let source = format!("{RAISES}{code}");
-    check_panic(&source, call, "NotFound: no user 5");
+    check_panic(&source, call, "PanicError: NotFound: no user 5");
 }
 
 #[test]
@@ -376,12 +380,17 @@ fn error_becomes_a_panic() {
     // An error.
     check_raised("find!(5)", "find!(5)");
     check_raised("def run\n  find!(5)\nend\nrun", "find!(5)");
-    // It cannot be caught.
-    check_raised("x = find!(5) rescue \"guest\"", "find!(5)");
-    check_raised("begin\n  find!(5)\nrescue Error\n  puts 1\nend", "find!(5)");
+    // It is another error now.
+    check(
+        &format!("{RAISES}puts (find!(5) rescue \"guest\")"),
+        "guest\n",
+    );
+    let begin = |name: &str| format!("begin\n  find!(5)\nrescue {name}\n  puts 1\nend");
+    check(&format!("{RAISES}{}", begin("PanicError")), "1\n");
+    check_raised(&begin("MathError"), "find!(5)");
     // A name instead of a text.
     let source = "error Empty\nend\ndef f raises Empty\n  raise Empty.new\nend\nf!";
-    check_panic(source, "f!", "Empty");
+    check_panic(source, "f!", "PanicError: Empty");
 }
 
 // An error and `nil`, without a result.
@@ -416,7 +425,7 @@ repo = Repo.new
         ("repo.find!(1)", "repo.find!(5)", "find!"),
     ] {
         check_panic(&source(one), one, &got_nil(name));
-        check_panic(&source(five), five, "NotFound: no user 5");
+        check_panic(&source(five), five, "PanicError: NotFound: no user 5");
     }
     check(
         &source(
@@ -606,17 +615,17 @@ finally
 end
 begin
   load!
-rescue Error
+rescue MathError
   puts \"not here\"
 finally
   puts \"outside\"
 end"
     );
     assert_eq!(common::execute(&source).0, "closed\noutside\n");
-    check_panic(&source, "load!", "NotFound: no user 5");
+    check_panic(&source, "load!", "PanicError: NotFound: no user 5");
 }
 
-/// After a `panic` the iterations and the loop around affect nothing, and without an error the loop
+/// After this error the iterations and the loop around affect nothing, and without an error the loop
 /// goes on.
 #[test]
 fn bang_in_a_loop() {
@@ -632,18 +641,26 @@ fn bang_in_a_loop() {
 #[test]
 fn wrong_call() {
     // There is no such method.
-    check_panic("[1].frst!", "[1].frst!", "`Array` has no method `frst`");
-    check_panic("nil.first!", "nil.first!", "`nil` has no method `first`");
+    check_panic(
+        "[1].frst!",
+        "[1].frst!",
+        "NoMethodError: `Array` has no method `frst`",
+    );
+    check_panic(
+        "nil.first!",
+        "nil.first!",
+        "NoMethodError: `nil` has no method `first`",
+    );
     // A `private` method.
     let repo = "class Repo\n  private def find : Int?\n    1\n  end\n  def get(n : Int) : Int?\n    n\n  end\nend\nrepo = Repo.new\n";
     check_panic(
         &format!("{repo}repo.find!"),
         "repo.find!",
-        "`find` is a `private` method of class `Repo`, it cannot be called from outside",
+        "NoMethodError: `find` is a `private` method of class `Repo`, it cannot be called from outside",
     );
     check_panic(
         &format!("{repo}repo.get!"),
         "repo.get!",
-        "missing argument `n` in the call to `get` of class `Repo`",
+        "CallError: missing argument `n` in the call to `get` of class `Repo`",
     );
 }

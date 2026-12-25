@@ -3,8 +3,10 @@
 use std::fmt;
 use std::rc::Rc;
 
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::range::{self, Owner};
 
+use crate::fault::Fault;
 use crate::ops::{self, Outcome, int_with_float};
 use crate::value::Value;
 
@@ -59,8 +61,9 @@ impl Range {
     }
 
     /// An error if a loop cannot go over the range.
-    pub fn check_walk(&self) -> Result<(), String> {
-        self.plain().passes().map(drop)
+    pub fn check_walk(&self) -> Result<(), Fault> {
+        let passes = self.plain().passes();
+        passes.map(drop).map_err(Fault::of(ErrorKind::Call))
     }
 
     /// How many times the loop will run. A number that does not fit in `Int` cannot be reached.
@@ -72,12 +75,13 @@ impl Range {
     /// The number at this position in the iteration. Without an end they can run out.
     pub fn item(&self, index: i64) -> Outcome {
         let item = self.first().checked_add(index).map(Value::Int);
-        item.ok_or_else(range::no_next)
+        item.ok_or_else(|| Fault::new(ErrorKind::Overflow, range::no_next()))
     }
 
     /// The numbers of the elements that get into a slice of an array of this size.
-    pub fn slice(&self, size: usize) -> Result<std::ops::Range<usize>, String> {
-        self.plain().slice(size, Owner::Array)
+    pub fn slice(&self, size: usize) -> Result<std::ops::Range<usize>, Fault> {
+        let part = self.plain().slice(size, Owner::Array);
+        part.map_err(Fault::of(ErrorKind::Index))
     }
 
     /// A method without a block. The name and the number of arguments are already checked.
@@ -86,12 +90,18 @@ impl Range {
             return self.include(wanted);
         }
         match name {
-            "size" | "sum" => self.plain().number(name).map(Value::Int),
+            "size" | "sum" => {
+                self.edges_for(name)?;
+                let number = self.plain().number(name);
+                number
+                    .map(Value::Int)
+                    .map_err(Fault::of(ErrorKind::Overflow))
+            }
             "to_a" => {
-                let edges = self.plain().both_edges(name)?;
+                let edges = self.edges_for(name)?;
                 let size = usize::try_from(range::count(edges)).ok();
                 let Some(mut items) = size.and_then(ops::list) else {
-                    return Err(self.plain().no_room());
+                    return Err(Fault::last(self.plain().no_room()));
                 };
                 if let Some((first, last)) = edges {
                     items.extend((first..=last).map(Value::Int));
@@ -102,19 +112,31 @@ impl Range {
         }
     }
 
+    /// The first and the last number for a method that needs both bounds.
+    fn edges_for(&self, name: &str) -> Result<Option<(i64, i64)>, Fault> {
+        let edges = self.plain().both_edges(name);
+        edges.map_err(Fault::of(ErrorKind::Call))
+    }
+
     /// An error if there is nothing to begin with.
-    pub fn check_start(&self, name: &str) -> Result<(), String> {
+    pub fn check_start(&self, name: &str) -> Result<(), Fault> {
         match self.start {
             Some(_) => Ok(()),
-            None => Err(format!("`{name}`: range `{self}` has no start")),
+            None => Err(Fault::new(
+                ErrorKind::Call,
+                format!("`{name}`: range `{self}` has no start"),
+            )),
         }
     }
 
     /// An error if the iteration never ends.
-    pub fn check_end(&self, name: &str) -> Result<(), String> {
+    pub fn check_end(&self, name: &str) -> Result<(), Fault> {
         match self.end {
             Some(_) => Ok(()),
-            None => Err(format!("`{name}`: range `{self}` has no end")),
+            None => Err(Fault::new(
+                ErrorKind::Call,
+                format!("`{name}`: range `{self}` has no end"),
+            )),
         }
     }
 
@@ -122,7 +144,10 @@ impl Range {
     pub fn best(&self, name: &str) -> Outcome {
         self.check_start(name)?;
         let Some(end) = self.end else {
-            return Err(format!("`{name}`: range `{self}` has no end"));
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("`{name}`: range `{self}` has no end"),
+            ));
         };
         let edges = self.edges(self.first(), end);
         Ok(match (name, edges) {
@@ -145,8 +170,9 @@ impl Range {
             Value::Nil => return Ok(Value::Bool(false)),
             _ => {
                 let ty = wanted.type_name();
-                return Err(format!(
-                    "`include?` looks for a number in `Range`, found `{ty}`"
+                return Err(Fault::new(
+                    ErrorKind::Type,
+                    format!("`include?` looks for a number in `Range`, found `{ty}`"),
                 ));
             }
         }

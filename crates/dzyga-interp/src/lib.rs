@@ -11,6 +11,7 @@ mod debugger;
 mod equal;
 mod extensions;
 mod falls;
+mod fault;
 mod futures;
 mod hash;
 mod input;
