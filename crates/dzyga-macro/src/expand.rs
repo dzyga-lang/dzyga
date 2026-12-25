@@ -2,20 +2,21 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::io::Write;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dzyga_interp::{Code, MacroEnv, Stop, Value, run_macro};
+use dzyga_interp::{Asked, Code, MacroEnv, Stop, TextParts, Value, run_macro};
 use dzyga_ir::{MacroProgram, lower_macros};
-use dzyga_syntax::ast::Quote;
+use dzyga_syntax::ast::{ExprKind, Quote, StrPiece};
 use dzyga_syntax::{
     Broken, CallPlace, Error, Expanded, Expansion, Known, Layer, MARK, MacroCall, Macros, Part,
     Sources, Span, Tree, macro_names,
 };
 
-use crate::build::{Builder, Built, literal};
+use crate::Env;
+use crate::build::{Builder, Built, Piece, literal};
 use crate::declared::Declared;
+use crate::shown;
 
 /// How deep the code of one macro can call another one.
 const MAX_STEPS: usize = 100;
@@ -112,7 +113,7 @@ impl Expander {
         sources: &mut Sources,
         tree: Tree,
         vars: &[String],
-        log: &mut dyn Write,
+        env: &mut Env,
     ) -> Result<Tree, Vec<Error>> {
         let trees = [tree];
         self.declare(&trees, vars)?;
@@ -120,7 +121,7 @@ impl Expander {
             let [tree] = trees;
             return Ok(tree);
         }
-        self.expand(sources, sources.files().len() - 1, vars, log)
+        self.expand(sources, sources.files().len() - 1, vars, env)
     }
 
     /// Expands macros in the file with this number and parses the result. If there is nothing to
@@ -130,8 +131,25 @@ impl Expander {
         sources: &mut Sources,
         file: usize,
         locals: &[String],
-        log: &mut dyn Write,
+        env: &mut Env,
     ) -> Result<Tree, Vec<Error>> {
+        let (text, expansion, tree) = self.text(sources, file, locals, env, false)?;
+        if !expansion.layers.is_empty() {
+            sources.add_expanded(text, expansion);
+        }
+        Ok(tree)
+    }
+
+    /// The text of the file after macros, the way it was made and the tree. `is_shown`: the text
+    /// is for a person, its layers mean nothing.
+    pub fn text(
+        &self,
+        sources: &Sources,
+        file: usize,
+        locals: &[String],
+        env: &mut Env,
+        is_shown: bool,
+    ) -> Result<(String, Expansion, Tree), Vec<Error>> {
         let file = &sources.files()[file];
         let start = file.start;
         let mut expansion = Expansion {
@@ -162,10 +180,7 @@ impl Expander {
             })?;
             let declared = self.declarations(step, start, text.len());
             if read.calls.is_empty() && declared.is_empty() {
-                if step > 0 {
-                    sources.add_expanded(text, expansion);
-                }
-                return Ok(read.tree);
+                return Ok((text, expansion, read.tree));
             }
             if step > 0 {
                 total += read.calls.len();
@@ -180,7 +195,7 @@ impl Expander {
                 );
                 return Err(vec![now.error(first.head, message)]);
             }
-            let (new, layer) = self.step(&now, &read.calls, &declared, sources, log)?;
+            let (new, layer) = self.step(&now, &read.calls, &declared, (sources, is_shown), env)?;
             text = new;
             expansion.layers.push(layer);
             base = new_base;
@@ -210,8 +225,8 @@ impl Expander {
         now: &Text,
         calls: &[MacroCall],
         declared: &[Span],
-        sources: &Sources,
-        log: &mut dyn Write,
+        (sources, is_shown): (&Sources, bool),
+        env: &mut Env,
     ) -> Result<(String, Layer), Vec<Error>> {
         let mut built = Built::default();
         let mut expanded = Vec::new();
@@ -225,6 +240,9 @@ impl Expander {
                 let start = span.start - now.base;
                 built.copy(&now.text[done..start], done);
                 done = span.end - now.base;
+                if is_shown {
+                    done += shown::drop_declaration(&mut built.text, &now.text[done..]);
+                }
             }
             let Some(call) = call else {
                 break;
@@ -233,7 +251,15 @@ impl Expander {
             let end = call.whole.end - now.base;
             built.copy(&now.text[done..start], done);
             done = end;
-            match self.call(now, call, sources, log) {
+            match self.call(now, call, (sources, is_shown), env) {
+                Ok(result) if is_shown => {
+                    if result.text.is_empty() {
+                        done += shown::drop_line(&mut built.text, &now.text[done..]);
+                    } else {
+                        shown::insert(&mut built.text, &result.text);
+                    }
+                    // Only the number of steps matters.
+                }
                 Ok(result) => {
                     let start = built.text.len();
                     built.append(result);
@@ -273,14 +299,16 @@ impl Expander {
         &self,
         now: &Text,
         call: &MacroCall,
-        sources: &Sources,
-        log: &mut dyn Write,
+        (sources, is_shown): (&Sources, bool),
+        env: &mut Env,
     ) -> Result<Built, Error> {
-        let args = self.args(now, call)?;
+        let (args, pieces) = self.args(now, call)?;
         let program = self.program.as_ref().expect("there is a macro");
+        let files = env.files;
         let env = MacroEnv {
             sources,
-            errors: log,
+            errors: env.log,
+            files: &|path| files.read(path),
         };
         let result = run_macro(
             &program.program,
@@ -288,7 +316,7 @@ impl Expander {
             args.clone(),
             env,
         );
-        let result = result.map_err(|stop| stopped(now, call, &args, sources, stop))?;
+        let result = result.map_err(|stop| stopped(now, call, (&args, &pieces), sources, stop))?;
         let name = &call.name;
         let quotes = quotes_of(&result).ok_or_else(|| {
             let found = result.type_name();
@@ -304,13 +332,18 @@ impl Expander {
         })?;
         let builder = Builder {
             quotes: &self.quotes,
-            call,
+            pieces: &pieces,
+            block: call.block,
             text: now.text,
             base: now.base,
             number: &self.number,
+            is_shown,
         };
         let failed = |reason: String| now.error(call.head, format!("{reason} (macro `{name}`)"));
         let mut built = Built::default();
+        if is_shown {
+            return self.shown(now, call, &builder, &quotes).map_err(failed);
+        }
         if call.place == CallPlace::Line {
             for (id, values) in &quotes {
                 let part = builder.quote(*id, values, call.in_type).map_err(failed)?;
@@ -351,8 +384,40 @@ impl Expander {
         }
     }
 
-    /// The arguments of the call in the order of the parameters, the block comes last.
-    fn args(&self, now: &Text, call: &MacroCall) -> Result<Vec<Value>, Error> {
+    /// The result of the call for a person, without its indentation.
+    fn shown(
+        &self,
+        now: &Text,
+        call: &MacroCall,
+        builder: &Builder,
+        quotes: &[(usize, Vec<Value>)],
+    ) -> Result<Built, String> {
+        let is_line = call.place == CallPlace::Line;
+        let mut parts = Vec::new();
+        for (id, values) in quotes {
+            let in_type = is_line && call.in_type;
+            let part = builder.quote(*id, values, in_type)?;
+            parts.push(shown::flat(&part.text));
+        }
+        parts.retain(|part| !part.is_empty());
+        let text = match (is_line, quotes) {
+            (true, _) => parts.join("\n"),
+            (false, [(id, _)]) if builder.quote_text(*id).is_value => {
+                let (start, end) = (call.whole.start - now.base, call.whole.end - now.base);
+                let is_alone = shown::is_alone(&now.text[..start], &now.text[end..]);
+                shown::value(&parts.concat(), is_alone)
+            }
+            _ => shown::block(&parts.join("\n")),
+        };
+        Ok(Built {
+            text,
+            copies: Vec::new(),
+        })
+    }
+
+    /// The arguments of the call in the order of the parameters, the block comes last. And all
+    /// pieces of code that the macro can insert.
+    fn args(&self, now: &Text, call: &MacroCall) -> Result<(Vec<Value>, Vec<Piece>), Error> {
         let declared = &self.declared.macros[call.id];
         let (name, params) = (&call.name, &declared.params);
         let mut found: Vec<Option<usize>> = vec![None; params.len()];
@@ -379,17 +444,16 @@ impl Expander {
                 return Err(now.error(arg.span, message));
             }
         }
+        let given = call.args.iter();
+        let given = given.map(|arg| (arg.value.clone(), arg.span));
+        let mut pieces: Vec<Piece> = given.collect();
         let mut values = Vec::new();
         for (param, id) in params.iter().zip(found) {
             let Some(id) = id else {
                 let message = format!("macro `{name}` needs argument `{}`", param.name);
                 return Err(now.error(call.head, message));
             };
-            values.push(Value::Code(Rc::new(Code::Arg {
-                id,
-                value: literal(&call.args[id].value),
-                is_asked: Cell::new(false),
-            })));
+            values.push(piece(id, &mut pieces));
         }
         match (&declared.block, call.block) {
             (Some(_), Some(_)) => values.push(Value::Code(Rc::new(Code::Block))),
@@ -403,8 +467,65 @@ impl Expander {
                 return Err(now.error(call.head, message));
             }
         }
-        Ok(values)
+        Ok((values, pieces))
     }
+}
+
+/// The value for the macro. The code in `#{}` of a string becomes new pieces.
+fn piece(id: usize, pieces: &mut Vec<Piece>) -> Value {
+    let expr = &pieces[id].0;
+    let value = literal(expr);
+    let text = match &expr.kind {
+        ExprKind::Str(found) => {
+            let mut parts = vec![String::new()];
+            let mut values = Vec::new();
+            for piece in found.clone() {
+                match piece {
+                    StrPiece::Text(text) => {
+                        let last = parts.last_mut().expect("there is always one part");
+                        last.push_str(&text);
+                    }
+                    StrPiece::Value(value) => {
+                        let span = value.span;
+                        pieces.push((value, span));
+                        values.push(self::piece(pieces.len() - 1, pieces));
+                        parts.push(String::new());
+                    }
+                }
+            }
+            let parts = parts.into_iter().map(|part| Value::Str(part.into()));
+            Some(TextParts {
+                parts: parts.collect(),
+                values,
+            })
+        }
+        _ => None,
+    };
+    Value::Code(Rc::new(Code::Arg {
+        id,
+        value,
+        text,
+        asked: Cell::default(),
+    }))
+}
+
+/// The argument that the macro could not use and what it needed.
+fn asked(args: &[Value]) -> Option<(usize, Asked)> {
+    args.iter().find_map(|arg| {
+        let Value::Code(code) = arg else {
+            return None;
+        };
+        let Code::Arg {
+            id, asked, text, ..
+        } = &**code
+        else {
+            return None;
+        };
+        if asked.get() != Asked::Nothing {
+            return Some((*id, asked.get()));
+        }
+        self::asked(&text.as_ref()?.values)
+    })
 }
 
 /// An error of the parser in the new text.
@@ -440,7 +561,13 @@ fn quotes_of(result: &Value) -> Option<Vec<(usize, Vec<Value>)>> {
 }
 
 /// Why the code of the macro stopped.
-fn stopped(now: &Text, call: &MacroCall, args: &[Value], sources: &Sources, stop: Stop) -> Error {
+fn stopped(
+    now: &Text,
+    call: &MacroCall,
+    (args, pieces): (&[Value], &[Piece]),
+    sources: &Sources,
+    stop: Stop,
+) -> Error {
     let name = &call.name;
     let error = match stop {
         Stop::Panic(error) | Stop::Raised(error) => error,
@@ -453,19 +580,15 @@ fn stopped(now: &Text, call: &MacroCall, args: &[Value], sources: &Sources, stop
     {
         return now.error(call.head, text);
     }
-    let asked = args.iter().find_map(|arg| match arg {
-        Value::Code(code) => match &**code {
-            Code::Arg { id, is_asked, .. } if is_asked.get() => Some(*id),
-            _ => None,
-        },
-        _ => None,
-    });
-    if let Some(id) = asked {
-        let message = format!(
-            "macro `{name}` needs a literal here: a number, a string without `#{{}}`, a symbol, \
-             `true`, `false`, `nil` or an array of them"
-        );
-        return now.error(call.args[id].span, message);
+    if let Some((id, needs)) = asked(args) {
+        let needs = match needs {
+            Asked::Text => "a string here",
+            _ => {
+                "a literal here: a number, a string without `#{}`, a symbol, `true`, `false`, \
+                 `nil` or an array of them"
+            }
+        };
+        return now.error(pieces[id].1, format!("macro `{name}` needs {needs}"));
     }
     let at = now.place(call.head).start;
     let (line, _) = sources.line_col(at);

@@ -320,6 +320,7 @@ impl Program {
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
                 InstrKind::Dbg { text, .. } => write!(f, "dbg({})", var(text)),
                 InstrKind::Gets => write!(f, "gets()"),
+                InstrKind::ReadFile(path) => write!(f, "read {}", var(path)),
                 InstrKind::Method {
                     receiver,
                     name,

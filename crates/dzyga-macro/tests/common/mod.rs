@@ -1,6 +1,9 @@
+// Each test file takes only a part of this.
+#![allow(dead_code)]
+
 use dzyga_interp::{Env, Stop};
 use dzyga_ir::{lower_files, lower_project_tests};
-use dzyga_macro::parse_files;
+use dzyga_macro::{Env as MacroEnv, Files, parse_files};
 use dzyga_syntax::{Error, Sources};
 
 /// What the program printed and why it stopped, the last file is the main one. Files are pairs of
@@ -16,6 +19,11 @@ pub struct Outcome {
 }
 
 pub fn launch(files: &[(&str, &str)]) -> Outcome {
+    launch_with(files, &Files::default())
+}
+
+/// The same, and macros can read these files.
+pub fn launch_with(files: &[(&str, &str)], for_macros: &Files) -> Outcome {
     let mut sources = Sources::default();
     for (name, text) in files {
         sources.add(*name, *text);
@@ -24,7 +32,15 @@ pub fn launch(files: &[(&str, &str)]) -> Outcome {
     let mut output = Vec::new();
     let mut errors = Vec::new();
     let mut stop = None;
-    let program = parse_files(&mut sources, 0, &mut log).and_then(|trees| {
+    let parsed = parse_files(
+        &mut sources,
+        0,
+        &mut MacroEnv {
+            log: &mut log,
+            files: for_macros,
+        },
+    );
+    let program = parsed.and_then(|trees| {
         lower_project_tests(&trees, &sources).checked().map(drop)?;
         lower_files(&trees, trees.len() - 1, &sources).checked()
     });

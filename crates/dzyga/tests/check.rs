@@ -576,3 +576,23 @@ fn bangs_in_a_file_with_macros() {
     assert_eq!((code, &*errors), (Some(0), ""), "{output}");
     assert_eq!(output, "a.dzg:15:10: g!\n");
 }
+
+#[test]
+fn files_for_macros_in_tests() {
+    let source = "macro names(path)\n  list = File.read!(path.value).lines\n  quote\n    $list\n  end\nend\n\
+                  test \"list\" do\n  assert names(\"list.txt\") == [\"a\", \"b\"]\nend\n";
+    let folder = save_project(
+        "check_files_for_macros",
+        &[
+            ("Spinfile", b""),
+            ("lib/a.dzg", source.as_bytes()),
+            ("list.txt", b"a\nb\n"),
+        ],
+    );
+    // The path goes from the root, not from the current folder.
+    for (from, args) in [("lib", &["test", "a.dzg"][..]), ("lib", &["test"])] {
+        let (code, output, errors) = dzyga_in(&folder.join(from), args);
+        assert_eq!((code, &*errors), (Some(0), ""), "{output}");
+        assert!(output.contains("✓ list"), "{output}");
+    }
+}

@@ -9,6 +9,7 @@ use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
 use super::classes::{BUILTIN_TYPES, count_functions};
 use super::enums::EnumInfo;
+use super::macros::NO_FILE;
 use super::typing::ConstCode;
 use super::{BUILTINS, Context, Item, Signature};
 use crate::{ClassId, ConstId, Constant, EnumId, FuncId, Program, Ty};
@@ -453,6 +454,12 @@ impl Context {
                 "`Error` is any error, it cannot be created. Declare your own, for example \
                  `error NotFound`, and create `NotFound.new(...)`"
                     .into()
+            } else if *first == "File" {
+                if self.in_macro {
+                    NO_FILE.into()
+                } else {
+                    "not supported yet: `File`, only macros can read files".into()
+                }
             } else if rest.is_empty() {
                 format!("there is no constant `{first}`")
             } else {

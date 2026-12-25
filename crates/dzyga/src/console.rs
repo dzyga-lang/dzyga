@@ -4,7 +4,7 @@ use std::io::{self, BufWriter, IsTerminal, Read, Write};
 
 use dzyga_interp::{Input, Session, Stop, Streams};
 use dzyga_ir::Added;
-use dzyga_macro::{Expander, open_files};
+use dzyga_macro::{Env, Expander, Files};
 use dzyga_syntax::{Error, Sources, Tree, check_last};
 
 use crate::project::{self, Project};
@@ -20,6 +20,7 @@ pub fn console() -> Result<u8, ()> {
         None => Project {
             sources: Sources::default(),
             code: 0,
+            files: project::current().map_or_else(Files::default, |here| Files::new(&here)),
         },
     };
     let stdin = io::stdin();
@@ -42,7 +43,7 @@ fn talk(
     out: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> Result<u8, ()> {
-    let opened = open_files(&mut project.sources, project.code, errors);
+    let opened = project.open(errors);
     let (trees, macros) = opened.map_err(|found| explain(errors, &project.sources, found))?;
     let opened = dzyga_ir::Console::open(&trees, &project.sources);
     explain(errors, &project.sources, as_warnings(opened.warnings));
@@ -75,6 +76,7 @@ fn talk(
     };
     let console = Console {
         sources: project.sources,
+        files: project.files,
         trees,
         macros,
         ir,
@@ -101,6 +103,8 @@ struct Console<'a> {
     /// Files of the project and inputs that have already been run or refused.
     sources: Sources,
     trees: Vec<Tree>,
+    /// Files for macros.
+    files: Files,
     macros: Expander,
     ir: dzyga_ir::Console,
     session: Session,
@@ -182,9 +186,13 @@ impl Console<'_> {
         }
         self.name_input(text);
         let old = self.macros.clone();
+        let mut env = Env {
+            log: self.errors,
+            files: &self.files,
+        };
         let result = match self
             .macros
-            .add_input(&mut self.sources, tree, &vars, self.errors)
+            .add_input(&mut self.sources, tree, &vars, &mut env)
         {
             // There are only macros in it.
             Ok(tree) if tree.body.is_empty() => return Ok(None),

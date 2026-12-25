@@ -749,6 +749,11 @@ fn macro_in_the_console() {
     let mixin = "mixin A\n  macro acc(n)\n    quote\n      $(n) : Int = 3\n    end\n  end\nend\n\
                  class B\n  include A\n  acc :hey\nend\nB.new.hey\n";
     check(mixin, "=> 3\n");
+    let shout = "macro shout(text)\n  quote\n    \"#{$text}!\"\n  end\nend\n";
+    check(
+        &format!("{shout}x = 5\nshout\"a #{{x}}\"\n"),
+        "=> 5\n=> \"a 5!\"\n",
+    );
 }
 
 #[test]

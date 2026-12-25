@@ -1,6 +1,7 @@
 mod build;
 mod check;
 mod console;
+mod expand;
 mod project;
 mod test;
 mod watch;
@@ -23,6 +24,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga build [-o PATH] FILE.dzg
        dzyga test [FILE.dzg]
        dzyga check [FILE.dzg]
+       dzyga expand FILE.dzg
        dzyga console
        dzyga [OPTION]
 
@@ -33,6 +35,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
       -o PATH      where to put it, by default the name of the program in the current folder
   test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
+  expand FILE.dzg  show the code of a file after macros. It is for reading: variables of a macro have
+                   the names from its text, though they never mix with yours
   console          type code line by line and see the answer at once. Project names are visible,
                    to leave: exit, Ctrl+D or Ctrl+C
 
@@ -97,6 +101,18 @@ fn main() -> ExitCode {
                 None => format!("`dzyga {command}` takes one file, `{}` is extra", rest[1]),
             };
             return wrong_usage(&problem);
+        }
+        ["expand"] => return wrong_usage("no file given"),
+        ["expand", ref rest @ ..] => {
+            if let Some(option) = rest.iter().find(|word| word.starts_with('-')) {
+                return wrong_usage(&format!("unknown option `{option}`"));
+            }
+            if let [_, extra, ..] = rest {
+                return wrong_usage(&format!(
+                    "`dzyga expand` takes one file, `{extra}` is extra"
+                ));
+            }
+            return in_thread(|| expand::expand(Path::new(&args[1])));
         }
         ["console"] => return in_thread(console::console),
         ["console", extra, ..] => {
@@ -217,9 +233,14 @@ fn as_warnings(warnings: Vec<Error>) -> Vec<Error> {
 /// Reads and checks the program. Reports a problem itself.
 fn prepare(path: &Path, show: Show) -> Result<(Project, Program), ()> {
     let (mut project, main) = Project::read(path)?;
-    let lower = |project: &Project, trees: &[Tree]| lower_files(trees, main, &project.sources);
-    let (_, program) = compile(&mut project, lower, show)?;
+    let program = check_program(&mut project, main, show)?;
     Ok((project, program))
+}
+
+/// Checks the program whose main file has this number. Reports a problem itself.
+fn check_program(project: &mut Project, main: usize, show: Show) -> Result<Program, ()> {
+    let lower = |project: &Project, trees: &[Tree]| lower_files(trees, main, &project.sources);
+    Ok(compile(project, lower, show)?.1)
 }
 
 fn wrong_output(error: io::Error) {

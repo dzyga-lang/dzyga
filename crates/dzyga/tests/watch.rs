@@ -820,3 +820,40 @@ fn type_error_in_a_change() {
     watch.expect_run("a.dzg", "3");
     watch.end();
 }
+
+// Files for macros
+
+const COUNTRIES: &str = "macro countries(path)\n  list = File.read!(path.value).lines\n  quote\n    $list\n  \
+                         end\nend\nputs countries(\"countries.txt\").size\n";
+
+#[test]
+fn file_for_a_macro() {
+    for files in [&["Spinfile"][..], &[]] {
+        let mut all = vec![("a.dzg", COUNTRIES), ("countries.txt", "ua\n")];
+        all.extend(files.iter().map(|name| (*name, "")));
+        let watch = Watch::start(&format!("macro_file_{}", files.len()), &all, &["a.dzg"]);
+        watch.out.expect(&["1"]);
+        watch.errors.expect(&[DONE]);
+        watch.save("countries.txt", "ua\npl\n");
+        watch.expect_run("countries.txt", "2");
+        watch.save("countries.txt", "ua\npl\nde");
+        watch.expect_run("countries.txt", "3");
+        // Now nobody reads it.
+        watch.save("a.dzg", "puts \"none\"");
+        watch.expect_run("a.dzg", "none");
+        watch.save("countries.txt", "ua");
+        watch.save("a.dzg", "puts \"last\"");
+        watch.expect_run("a.dzg", "last");
+        watch.end();
+    }
+}
+
+#[test]
+fn file_for_a_macro_appeared() {
+    let watch = Watch::start("macro_file_appeared", &[("a.dzg", COUNTRIES)], &["a.dzg"]);
+    let error = watch.errors.until(BROKEN);
+    assert!(error[0].contains("countries.txt"), "{error:?}");
+    watch.save("countries.txt", "ua\npl\n");
+    watch.expect_run("countries.txt", "2");
+    watch.end();
+}

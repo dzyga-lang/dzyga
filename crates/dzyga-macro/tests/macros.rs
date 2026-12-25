@@ -651,6 +651,13 @@ fn array_of_pieces() {
     let source = "macro m(names)\n  parts = names.value.map do |name|\n    quote\n      puts $name\n    end\n  end\n  \
                   quote\n    puts \"start\"\n    PLACE\n    puts \"end\"\n  end\nend\nm [1, 2]";
     check(&source.replace("PLACE", "$parts"), "start\n1\n2\nend\n");
-    let source = source.replace("PLACE", "x = $parts");
-    check_error(&source, "m [1, 2]", &["as a separate line", "macro `m`"]);
+    // In an expression it is an array.
+    let source = source.replace("PLACE", "x = $parts\n    dbg x.size");
+    let values = source.replace("puts $name", "$name + 1");
+    check(
+        &values.replace("dbg x.size", "puts x"),
+        "start\n[2, 3]\nend\n",
+    );
+    let source = source.replace("puts $name", "def f\n      end");
+    check_error(&source, "m [1, 2]", &["macro `m`"]);
 }

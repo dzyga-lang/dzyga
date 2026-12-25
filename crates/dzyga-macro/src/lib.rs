@@ -6,6 +6,8 @@
 mod build;
 mod declared;
 mod expand;
+mod files;
+mod shown;
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -13,23 +15,31 @@ use std::io::Write;
 use dzyga_syntax::{Error, Macros, Part, Sources, Tree, check_together, macro_names, parse_one};
 
 pub use expand::Expander;
+pub use files::{Files, Text};
+pub use shown::expanded_text;
+
+/// What macros need from outside.
+pub struct Env<'a> {
+    /// `dbg` writes here.
+    pub log: &'a mut dyn Write,
+    pub files: &'a Files,
+}
 
 /// Parses all files of a program starting with the number `first` and expands macros in them. A
 /// file that has changed gets a new text after all files. Shows errors from all files at once.
-/// `dbg` in macros writes to `log`.
 pub fn parse_files(
     sources: &mut Sources,
     first: usize,
-    log: &mut dyn Write,
+    env: &mut Env,
 ) -> Result<Vec<Tree>, Vec<Error>> {
-    Ok(open_files(sources, first, log)?.0)
+    Ok(open_files(sources, first, env)?.0)
 }
 
 /// The same, and the macros of these files for the code that comes later.
 pub fn open_files(
     sources: &mut Sources,
     first: usize,
-    log: &mut dyn Write,
+    env: &mut Env,
 ) -> Result<(Vec<Tree>, Expander), Vec<Error>> {
     let last = sources.files().len();
     let texts = sources.files()[first..].iter();
@@ -59,7 +69,7 @@ pub fn open_files(
     if !names.is_empty() {
         trees.clear();
         for file in first..last {
-            match expander.expand(sources, file, &[], log) {
+            match expander.expand(sources, file, &[], env) {
                 Ok(tree) => trees.push(tree),
                 Err(found) => errors.extend(found),
             }

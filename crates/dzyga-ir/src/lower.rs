@@ -58,6 +58,7 @@ use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
 use generic::{Found, Infer, give_types, named_by};
 use library::{TextId, is_library};
+use macros::is_file;
 pub use macros::{MacroProgram, lower_macros};
 use nil::Chain;
 pub use nil::split_bang;
@@ -2866,6 +2867,9 @@ impl<'a> Builder<'a> {
         hint: Ty,
         span: Span,
     ) -> VarId {
+        if self.cx.in_macro && is_file(receiver) {
+            return self.read_file(written_name, args, block, span);
+        }
         let (name, bang) = split_bang(written_name);
         if self.is_around_call(receiver) {
             return self.around_call(receiver, safe, (written_name, args, block), span);

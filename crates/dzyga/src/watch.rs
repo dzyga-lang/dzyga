@@ -11,8 +11,10 @@ use std::process::{self, Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::project::check_can_reread;
-use crate::{Show, prepare, run_to};
+use dzyga_macro::Files;
+
+use crate::project::{Project, check_can_reread};
+use crate::{Show, check_program, run_to};
 use snapshot::{Changes, Snapshot, Watched};
 
 /// Hidden command: the process that runs the program. It is followed by the process number of
@@ -41,14 +43,16 @@ pub fn watch(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     // A snapshot always comes before the check: the next one will show a change made during it.
     let (first, mut pause) = look(&mut watched);
     let mut changes = Changes::new(first);
-    runner.update(None)?;
+    let read = runner.update(None)?;
+    changes.follow(watched.follow(&read));
     loop {
         thread::sleep(pause);
         runner.look()?;
         let (next, next_pause) = look(&mut watched);
         pause = next_pause;
         if let Some(changed) = changes.next(next) {
-            runner.update(Some(&watched.names(&changed)))?;
+            let read = runner.update(Some(&watched.names(&changed)))?;
+            changes.follow(watched.follow(&read));
         }
     }
 }
@@ -111,12 +115,23 @@ impl Runner<'_> {
     }
 
     /// Checks the new version and, if it is fine, starts it instead of the old one. `names` are
-    /// the changed files, there are none on the first start.
-    fn update(&mut self, names: Option<&[String]>) -> Result<(), ()> {
-        // The program itself will report warnings.
-        let is_good = check_can_reread(self.path)
-            .and_then(|()| prepare(self.path, Show::IfBroken))
-            .is_ok();
+    /// the changed files, there are none on the first start. The answer is the files that macros
+    /// have read.
+    fn update(&mut self, names: Option<&[String]>) -> Result<Files, ()> {
+        let project = check_can_reread(self.path).and_then(|()| Project::read(self.path));
+        let (is_good, files) = match project {
+            Err(()) => (false, Files::default()),
+            Ok((mut project, main)) => {
+                // The program itself will report warnings.
+                let checked = check_program(&mut project, main, Show::IfBroken);
+                (checked.is_ok(), project.files)
+            }
+        };
+        self.start(is_good, names)?;
+        Ok(files)
+    }
+
+    fn start(&mut self, is_good: bool, names: Option<&[String]>) -> Result<(), ()> {
         // The old one could have ended during the check.
         self.look()?;
         if !is_good {

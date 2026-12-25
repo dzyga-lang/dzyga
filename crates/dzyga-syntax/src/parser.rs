@@ -5424,9 +5424,10 @@ impl Parser<'_> {
             TokenKind::Keyword(Keyword::Case) => return self.case(),
             TokenKind::Keyword(Keyword::Begin) => return self.begin(),
             TokenKind::Str { tag: None, parts } => ExprKind::Str(self.string(&parts)?),
-            TokenKind::Str { tag: Some(tag), .. } => {
-                return self.unsupported(&format!("macro `{tag}\"...\"`"));
-            }
+            TokenKind::Str {
+                tag: Some(tag),
+                parts,
+            } => return self.tagged_string(&tag, &parts),
             TokenKind::Name(name) => return self.name_or_call(start, name),
             TokenKind::Keyword(Keyword::Super) => return self.super_call(start),
             // `-2` is one number: `-2.abs` gives 2.

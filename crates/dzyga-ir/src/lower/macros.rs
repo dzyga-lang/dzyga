@@ -101,7 +101,41 @@ fn as_def(declared: &Macro, name: &str) -> Expr {
     }
 }
 
+/// What a macro can do with `File`.
+pub(super) const NO_FILE: &str =
+    "a macro can only read a file, the path goes from the root of the project: `File.read!(path)`";
+
+/// `File` in the code of a macro.
+pub(super) fn is_file(receiver: &Expr) -> bool {
+    matches!(&receiver.kind, ExprKind::Const(name) if name == "File")
+}
+
 impl Builder<'_> {
+    /// `File.read!(path)`
+    pub(super) fn read_file(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        block: Option<&BlockArg>,
+        span: Span,
+    ) -> VarId {
+        match args {
+            [path]
+                if name == "read!"
+                    && block.is_none()
+                    && path.name.is_none()
+                    && !path.is_splat() =>
+            {
+                let path = self.value(&path.value);
+                self.emit(InstrKind::ReadFile(path), span)
+            }
+            _ => {
+                self.cx.error(span, NO_FILE);
+                self.emit(InstrKind::Nil, span)
+            }
+        }
+    }
+
     /// `quote ... end`: the values of all `$` in it.
     pub(super) fn quote(&mut self, quote: &Quote, span: Span) -> VarId {
         let holes = quote.holes.iter();

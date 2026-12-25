@@ -24,6 +24,7 @@ fn run(lines: &[&'static str]) -> (String, String, u8) {
     let project = Project {
         sources: Sources::default(),
         code: 0,
+        files: dzyga_macro::Files::default(),
     };
     let mut terminal = Terminal(lines.iter().copied().collect());
     let (mut out, mut errors) = (Vec::new(), Vec::new());

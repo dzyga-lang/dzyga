@@ -298,6 +298,7 @@ impl<'a> Purity<'a> {
         match kind {
             InstrKind::Puts(_) | InstrKind::Dbg { .. } => step.does = Some("prints".into()),
             InstrKind::Gets => step.does = Some("reads input".into()),
+            InstrKind::ReadFile(_) => step.does = Some("reads a file".into()),
             InstrKind::Exit(_) => step.does = Some("ends the program".into()),
             InstrKind::CallBlock { .. } => step.does = Some(calls_unknown("a block")),
             InstrKind::SetField {

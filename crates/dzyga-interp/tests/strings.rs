@@ -129,6 +129,19 @@ fn characters() {
 }
 
 #[test]
+fn lines_of_a_text() {
+    shows(&[
+        (r#""a\n\nb\n".lines"#, r#"["a", "", "b"]"#),
+        (r#""a".lines"#, r#"["a"]"#),
+        // The strings of a file with such line breaks.
+        ("\"\"\"\r\n  a\r\n  b\r\n  \"\"\".lines", r#"["a", "b"]"#),
+        (r#""".lines"#, "[]"),
+        (r#""\n".lines"#, r#"[""]"#),
+        (r#""é\n ї ".lines"#, r#"["é", " ї "]"#),
+    ]);
+}
+
+#[test]
 fn split() {
     shows(&[
         (r#""a,b,c".split(",")"#, r#"["a", "b", "c"]"#),
@@ -246,6 +259,7 @@ fn wrong_calls() {
             "method `ljust` expected `String`, got `Int`",
         ),
         (r#""a".chars(1)"#, "method `chars` takes no arguments"),
+        (r#""a".lines("b")"#, "method `lines` takes no arguments"),
         (r#""a".include?"#, "method `include?` takes one argument"),
         (r#""a".gsub("a")"#, "method `gsub` takes two arguments"),
         (

@@ -6,9 +6,9 @@ use dzyga_ir::{FuncId, Program};
 use dzyga_syntax::Sources;
 
 use crate::input::Input;
-use crate::output::Output;
+use crate::output::{Output, ReadFile};
 use crate::run::{Stop, execute, no_constants};
-use crate::value::{Code, Value};
+use crate::value::{Asked, Code, Value};
 
 /// What a macro needs from outside.
 pub struct MacroEnv<'a> {
@@ -16,6 +16,7 @@ pub struct MacroEnv<'a> {
     pub sources: &'a Sources,
     /// The error stream for `dbg`.
     pub errors: &'a mut dyn Write,
+    pub files: ReadFile<'a>,
 }
 
 /// Runs the macro with these arguments and gives its result.
@@ -33,28 +34,42 @@ pub fn run_macro(
         out: &mut std::io::sink(),
         errors: env.errors,
         sources: env.sources,
+        files: Some(env.files),
     };
     execute(program, func, args, &mut constants, &mut input, &mut output)
 }
 
 impl Code {
-    /// `name.value` and other methods of a piece of code.
+    /// `name.value`, `name.parts` and `name.values`.
     pub fn method(&self, name: &str, args: usize) -> Result<Value, String> {
-        if name != "value" || args > 0 {
+        if !matches!(name, "value" | "parts" | "values") || args > 0 {
             return Err(format!(
-                "a piece of code has no method `{name}`, only `value`: the value of a literal"
+                "a piece of code has no method `{name}`, only `value`: the value of a literal, \
+                 and `parts` and `values` of a string"
             ));
         }
         match self {
             Self::Arg {
-                value: Some(value), ..
-            } => Ok(value.fresh()),
-            Self::Arg { is_asked, .. } => {
-                is_asked.set(true);
-                Err("a literal is needed here".into())
+                value, text, asked, ..
+            } => {
+                let found = match (name, text) {
+                    ("value", _) => value.as_ref().map(Value::fresh),
+                    ("parts", Some(text)) => Some(Value::array(text.parts.clone())),
+                    (_, Some(text)) => Some(Value::array(text.values.clone())),
+                    (_, None) => None,
+                };
+                found.ok_or_else(|| {
+                    let needs = if name == "value" {
+                        Asked::Literal
+                    } else {
+                        Asked::Text
+                    };
+                    asked.set(needs);
+                    "another argument is needed here".into()
+                })
             }
-            Self::Block => Err("a block has no `value`, insert it with `$` in `quote`".into()),
-            Self::Quote { .. } => Err("a `quote` has no `value`, insert it with `$`".into()),
+            Self::Block => Err("a block has no value, insert it with `$` in `quote`".into()),
+            Self::Quote { .. } => Err("a `quote` has no value, insert it with `$`".into()),
         }
     }
 }

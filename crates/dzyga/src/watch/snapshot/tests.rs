@@ -15,6 +15,7 @@ fn watch(folder: &Folder, name: &str) -> Watched {
         path: folder.path(name),
         real: None,
         current: Some(folder.0.clone()),
+        read: Vec::new(),
     }
 }
 
@@ -111,6 +112,7 @@ fn names_of_files() {
         path: folder.path("shop/main.dzg"),
         real: None,
         current: Some(folder.path("shop/lib")),
+        read: Vec::new(),
     };
     let edit = || {
         for name in ["shop/main.dzg", "shop/lib/a.dzg", "shop/Spinfile"] {
@@ -299,6 +301,7 @@ fn snapshot(files: &[(&str, u64)]) -> Snapshot {
         real: Some("main".into()),
         root: Some("".into()),
         files: files.collect(),
+        read: BTreeMap::new(),
     }
 }
 
@@ -399,4 +402,65 @@ fn cost_of_a_snapshot() {
     times.sort();
     println!("best {:?}, median {:?}", times[0], times[25]);
     assert!(times[25] < Duration::from_millis(20));
+}
+
+// Files for macros
+
+/// Names of what changed since the last answer, there is nothing else to wait for.
+fn quiet(changes: &mut Changes, watched: &mut Watched) -> Vec<String> {
+    let first = changes.next(watched.look());
+    assert!(first.is_none());
+    let changed = changes.next(watched.look());
+    changed.map_or(Vec::new(), |changed| watched.names(&changed))
+}
+
+/// Files that macros have read: the root is the folder.
+fn read(folder: &Folder, names: &[&str]) -> Files {
+    let files = Files::new(&folder.0);
+    for name in names {
+        let _ = files.read(name);
+    }
+    files
+}
+
+#[test]
+fn files_that_macros_read() {
+    let folder = Folder::new(PROJECT);
+    write(&folder, "b.txt", "b");
+    let mut watched = watch(&folder, "main.dzg");
+    let mut changes = Changes::new(watched.look());
+    let files = read(&folder, &["b.txt", "a.txt", "lib/a.dzg"]);
+    changes.follow(watched.follow(&files));
+    assert_eq!(quiet(&mut changes, &mut watched), [""; 0]);
+    // The files of the project come first. The one that is code too is named once.
+    for name in ["b.txt", "a.txt", "lib/a.dzg", "lib/b.dzg"] {
+        write(&folder, name, "# 1");
+    }
+    let all = ["lib/a.dzg", "lib/b.dzg", "a.txt", "b.txt"];
+    assert_eq!(quiet(&mut changes, &mut watched), all);
+    // The same files again, and then only one of them.
+    for names in [&["b.txt", "a.txt"][..], &["a.txt"], &["b.txt", "a.txt"]] {
+        changes.follow(watched.follow(&read(&folder, names)));
+        assert_eq!(quiet(&mut changes, &mut watched), [""; 0], "{names:?}");
+    }
+    fs::remove_file(folder.path("a.txt")).unwrap();
+    assert_eq!(quiet(&mut changes, &mut watched), ["a.txt"]);
+}
+
+/// The file changed after a macro had read it, but before we began to watch it.
+#[test]
+fn file_for_a_macro_changed_during_the_check() {
+    let folder = Folder::new(PROJECT);
+    write(&folder, "a.txt", "a");
+    let mut watched = watch(&folder, "main.dzg");
+    let mut changes = Changes::new(watched.look());
+    let files = read(&folder, &["a.txt"]);
+    write(&folder, "a.txt", "b");
+    changes.follow(watched.follow(&files));
+    assert_eq!(quiet(&mut changes, &mut watched), ["a.txt"]);
+    // The next check has read the new text, but the file changed once more.
+    let files = read(&folder, &["a.txt"]);
+    write(&folder, "a.txt", "ccc");
+    changes.follow(watched.follow(&files));
+    assert_eq!(quiet(&mut changes, &mut watched), ["a.txt"]);
 }

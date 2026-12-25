@@ -9,7 +9,11 @@ pub struct Output<'a> {
     pub errors: &'a mut dyn Write,
     /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
+    /// How a macro reads a file: the text or why there is none. A program has no `File` yet.
+    pub files: Option<ReadFile<'a>>,
 }
+
+pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;
 
 impl Output<'_> {
     /// Prints the record of the `dbg` at `span`. `expr` is the expression inside it.

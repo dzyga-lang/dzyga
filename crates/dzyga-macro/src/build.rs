@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use dzyga_interp::{Code, Value};
 use dzyga_syntax::ast::{Expr, ExprKind, Hole, Quote, StrPiece};
-use dzyga_syntax::{Copied, Keyword, MARK, MacroCall, Op, Span};
+use dzyga_syntax::{Copied, Keyword, MARK, Op, Span};
+
+use crate::shown;
 
 /// A piece of the new text and what in it came from the old one.
 #[derive(Default)]
@@ -38,15 +40,22 @@ impl Built {
     }
 }
 
+/// The code of an argument or from `#{}` in it, and its place.
+pub type Piece = (Expr, Span);
+
 /// Puts together the result of one call.
 pub struct Builder<'a> {
     pub quotes: &'a HashMap<usize, Arc<Quote>>,
-    pub call: &'a MacroCall,
+    pub pieces: &'a [Piece],
+    /// The block of the call.
+    pub block: Option<Span>,
     /// The text with the call and where it starts.
     pub text: &'a str,
     pub base: usize,
     /// The number for variables of the next quote.
     pub number: &'a Cell<usize>,
+    /// The text is for a person: it has indentation and no extra parentheses.
+    pub is_shown: bool,
 }
 
 /// Why something cannot be inserted. It is shown at the call.
@@ -155,16 +164,18 @@ impl Builder<'_> {
         match value.inner() {
             Value::Code(piece) => match &**piece {
                 Code::Arg { id, .. } => {
-                    let arg = &self.call.args[*id];
-                    let raw = place.is_line || place.in_pattern || is_whole(&arg.value);
-                    self.wrapped(to, arg.span, if raw { ("", "") } else { ("(", ")") });
+                    let (expr, span) = &self.pieces[*id];
+                    let raw = place.is_line || place.in_pattern || is_whole(expr);
+                    self.wrapped(to, *span, if raw { ("", "") } else { ("(", ")") });
                 }
                 Code::Block => {
-                    let span = self
-                        .call
-                        .block
-                        .expect("the block is given: this is checked");
-                    let around = if place.is_line {
+                    let span = self.block.expect("the block is given: this is checked");
+                    let around = if self.is_shown && !place.is_line {
+                        let (start, end) = (span.start - self.base, span.end - self.base);
+                        let code = shown::block(&shown::part(self.text, start, end));
+                        shown::insert(&mut to.text, &code);
+                        return Ok(());
+                    } else if place.is_line {
                         ("", "")
                     } else {
                         ("(begin\n", "\nend)")
@@ -173,7 +184,17 @@ impl Builder<'_> {
                 }
                 Code::Quote { id, values } => {
                     let inside = self.quote(*id, values, in_type)?;
-                    if place.is_line {
+                    if self.is_shown {
+                        let mut code = shown::flat(&inside.text);
+                        if !place.is_line {
+                            code = if self.quote_text(*id).is_value {
+                                shown::value(&code, false)
+                            } else {
+                                shown::block(&code)
+                            };
+                        }
+                        shown::insert(&mut to.text, &code);
+                    } else if place.is_line {
                         to.append(inside);
                     } else {
                         self.value(to, *id, inside);
@@ -181,17 +202,26 @@ impl Builder<'_> {
                 }
             },
             Value::Array(_) if has_code(value) => {
-                if !place.is_line {
-                    return Err(
-                        "several pieces of code can only be inserted as a separate line".into(),
-                    );
-                }
+                // As a separate line these are statements, in an expression an array.
+                let (open, comma, close) = if place.is_line {
+                    ("", "\n", "")
+                } else {
+                    ("[", ", ", "]")
+                };
+                let indent = shown::indent(&to.text).to_string();
+                to.text.push_str(open);
                 for (i, item) in value.items().unwrap_or_default().iter().enumerate() {
                     if i > 0 {
-                        to.text.push('\n');
+                        if self.is_shown && place.is_line {
+                            to.text.push('\n');
+                            to.text.push_str(&indent);
+                        } else {
+                            to.text.push_str(comma);
+                        }
                     }
                     self.piece(to, hole, item, in_type)?;
                 }
+                to.text.push_str(close);
             }
             literal => {
                 let text = code(literal)?;
@@ -219,9 +249,13 @@ impl Builder<'_> {
     }
 
     fn wrapped(&self, to: &mut Built, span: Span, (open, close): (&str, &str)) {
-        let from = span.start - self.base;
+        let (from, end) = (span.start - self.base, span.end - self.base);
         to.text.push_str(open);
-        to.copy(&self.text[from..span.end - self.base], from);
+        if self.is_shown {
+            shown::insert(&mut to.text, &shown::part(self.text, from, end));
+        } else {
+            to.copy(&self.text[from..end], from);
+        }
         to.text.push_str(close);
     }
 }

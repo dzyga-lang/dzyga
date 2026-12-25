@@ -6,7 +6,7 @@ use dzyga_ir::{
     Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written, library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
-use dzyga_syntax::{Error, Sources, Span};
+use dzyga_syntax::{Error, MARK, Sources, Span};
 
 use crate::assert::{Failed, no_error};
 use crate::boundary;
@@ -359,6 +359,7 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
         out: env.out,
         errors: env.errors,
         sources: env.sources,
+        files: None,
     };
     let mut constants = no_constants(program, env.args);
     let main = Program::MAIN;
@@ -776,6 +777,17 @@ pub fn execute(
                 }
                 input.line()
             }
+            InstrKind::ReadFile(path) => match vars[*path].inner() {
+                Value::Str(path) => {
+                    let read = output.files.expect("only a macro reads files");
+                    let text = read(path).map(|text| Value::Str(text.into()));
+                    text.map_err(|reason| format!("{MARK}{reason}"))
+                }
+                path => {
+                    let ty = path.type_name();
+                    Err(format!("the path of a file must be `String`, not `{ty}`"))
+                }
+            },
             InstrKind::Raised(value) => match vars[*value].inner() {
                 Value::Error(error) if error.place.is_none() => {
                     Ok(Raised::value(error.object.clone(), Some(instr.span)))

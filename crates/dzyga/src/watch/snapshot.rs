@@ -8,17 +8,19 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use dzyga_macro::Files;
+
 use crate::project::{SPINFILE, current_folder, find_files, find_root, shown_path};
 
 #[cfg(test)]
 mod tests;
 
 /// State of a file or the reason why it cannot be looked at.
-type Mark = Result<State, ErrorKind>;
+pub type Mark = Result<State, ErrorKind>;
 
 /// Shows that the file was saved or replaced by another one. The text itself is not read.
-#[derive(Debug, PartialEq)]
-struct State {
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
     /// Some systems have no time.
     saved: Option<SystemTime>,
     size: u64,
@@ -46,7 +48,7 @@ fn mark(path: &Path) -> Mark {
 }
 
 /// All files that `dzyga run` would read at this moment.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     /// The file given to the command.
     given: Mark,
@@ -55,7 +57,11 @@ pub struct Snapshot {
     root: Option<PathBuf>,
     /// `Spinfile`, project files and directories that cannot be read. The paths are real.
     files: BTreeMap<PathBuf, Mark>,
+    /// Files that macros have read.
+    read: Marks,
 }
+
+pub type Marks = BTreeMap<PathBuf, Mark>;
 
 /// What the command watches.
 pub struct Watched {
@@ -64,6 +70,8 @@ pub struct Watched {
     /// The last known real path: it cannot be found out for a deleted file.
     real: Option<PathBuf>,
     current: Option<PathBuf>,
+    /// Files that macros read during the last check.
+    read: Vec<PathBuf>,
 }
 
 impl Watched {
@@ -72,6 +80,7 @@ impl Watched {
             path: path.to_path_buf(),
             real: None,
             current: current_folder(path),
+            read: Vec::new(),
         }
     }
 
@@ -103,7 +112,26 @@ impl Watched {
             real,
             root,
             files,
+            read: self
+                .read
+                .iter()
+                .map(|path| (path.clone(), mark(path)))
+                .collect(),
         }
+    }
+
+    /// From now on watches the files that macros have read. The answer is how they looked then.
+    pub fn follow(&mut self, files: &Files) -> Marks {
+        let places = files.places();
+        self.read = places.iter().map(|(place, _)| place.clone()).collect();
+        let marks = places.into_iter().map(|(place, path)| {
+            // The mark comes first: a later change will be seen in the next snapshot.
+            let mark = mark(&place);
+            let is_same = files.is_same(&path);
+            let changed = Err(ErrorKind::Interrupted);
+            (place, if is_same { mark } else { changed })
+        });
+        marks.collect()
     }
 
     /// Names of the changed files in order, `Spinfile` first.
@@ -129,6 +157,8 @@ impl Watched {
 enum Kind {
     Spinfile,
     Code,
+    /// It was read by a macro.
+    Data,
 }
 
 /// What has changed.
@@ -179,6 +209,13 @@ impl Changed {
             };
             self.files.insert((kind, path.clone()));
         }
+        for (path, after) in &new.read {
+            let is_code = new.files.contains_key(path) || new.real.as_ref() == Some(path);
+            let before = old.read.get(path);
+            if !is_code && before.is_some_and(|before| before != after) {
+                self.files.insert((Kind::Data, path.clone()));
+            }
+        }
     }
 }
 
@@ -198,6 +235,19 @@ impl Changes {
             checked: Rc::clone(&first),
             last: first,
             changed: Changed::default(),
+        }
+    }
+
+    /// After a check macros could have read other files. These are their marks at that moment.
+    pub fn follow(&mut self, mut marks: Marks) {
+        for (path, mark) in &mut marks {
+            // A change during the check must not be lost.
+            if let Some(known) = self.last.read.get(path) {
+                *mark = known.clone();
+            }
+        }
+        for snapshot in [&mut self.checked, &mut self.last] {
+            Rc::make_mut(snapshot).read = marks.clone();
         }
     }
 

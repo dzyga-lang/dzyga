@@ -1546,7 +1546,6 @@ fn names_what_it_cannot_do_yet() {
             "def f((a, b) : (Int, Int))\nend",
             "unpacking tuples in the parameters of `def` and a lambda",
         ),
-        ("sql\"x\"", "macro `sql\"...\"`"),
         ("def f(n : Int)\n  requires n > 0\nend", "`requires`"),
         (
             "def f(a : borrow Int)\nend",

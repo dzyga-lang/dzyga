@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
+use dzyga_macro::{Expander, Files};
 use dzyga_syntax::{Error, SourceFile, Sources, Tree, parse_spinfile};
 
 #[cfg(test)]
@@ -20,6 +21,8 @@ pub struct Project {
     pub sources: Sources,
     /// Number of the first code file. Zero if there is no project: `Spinfile` comes before code.
     pub code: usize,
+    /// Files for macros.
+    pub files: Files,
 }
 
 /// The number of the file whose tests and commands are needed, and more often the texts of files
@@ -52,8 +55,13 @@ impl Project {
             let given = Given { name, real, text };
             return Self::read_files(&root, current.as_deref(), Some(given));
         }
-        let sources = Sources::one(name, text);
-        Ok((Self { sources, code: 0 }, 0))
+        let folder = real.as_deref().and_then(Path::parent);
+        let project = Self {
+            sources: Sources::one(name, text),
+            code: 0,
+            files: folder.map(Files::new).unwrap_or_default(),
+        };
+        Ok((project, 0))
     }
 
     /// Reads the whole project with this root. Files are named by the path from the current
@@ -95,7 +103,13 @@ impl Project {
         if !all_read {
             return Err(());
         }
-        Ok((Self { sources, code }, main))
+        let files = Files::new(root);
+        let project = Self {
+            sources,
+            code,
+            files,
+        };
+        Ok((project, main))
     }
 
     /// Code files in order.
@@ -116,7 +130,16 @@ impl Project {
     /// Parses all code files and expands macros in them. Shows errors from all of them at once.
     /// Call it once: expanded files are added to `sources`. `dbg` in macros writes to `log`.
     pub fn parse(&mut self, log: &mut dyn Write) -> Result<Vec<Tree>, Vec<Error>> {
-        dzyga_macro::parse_files(&mut self.sources, self.code, log)
+        Ok(self.open(log)?.0)
+    }
+
+    /// The same, and the macros.
+    pub fn open(&mut self, log: &mut dyn Write) -> Result<(Vec<Tree>, Expander), Vec<Error>> {
+        let env = &mut dzyga_macro::Env {
+            log,
+            files: &self.files,
+        };
+        dzyga_macro::open_files(&mut self.sources, self.code, env)
     }
 
     /// Shows errors found before the start of the program.
@@ -194,6 +217,11 @@ pub fn current_folder(given: &Path) -> Option<PathBuf> {
     if given.is_absolute() {
         return None;
     }
+    fs::canonicalize(".").ok()
+}
+
+/// The real path of the current directory.
+pub fn current() -> Option<PathBuf> {
     fs::canonicalize(".").ok()
 }
 

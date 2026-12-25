@@ -1,8 +1,10 @@
 //! What the command and the test process say to each other. The command sends all files and the
 //! numbers of tests, `Message`s come back.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
+use dzyga_macro::Files;
 use dzyga_syntax::Sources;
 
 use crate::project::Project;
@@ -86,6 +88,7 @@ fn read_text(from: &mut dyn Read) -> io::Result<String> {
 }
 
 /// Names and texts of files, before them their count and the number of the first one with code.
+/// After them the files that macros have read: their code runs in the test process again.
 pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
     let files = project.written();
     write_number(to, files.len())?;
@@ -93,6 +96,13 @@ pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
     for file in files {
         write_text(to, &file.name)?;
         write_text(to, &file.text)?;
+    }
+    let read = project.files.texts();
+    write_number(to, read.len())?;
+    for (path, text) in read {
+        write_text(to, &path)?;
+        write_number(to, usize::from(text.is_ok()))?;
+        write_text(to, &text.unwrap_or_else(|reason| reason))?;
     }
     Ok(())
 }
@@ -108,7 +118,19 @@ pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
         let name = read_text(from)?;
         sources.add(name, read_text(from)?);
     }
-    Ok(Project { sources, code })
+    let mut read = BTreeMap::new();
+    for _ in 0..read_number(from)? {
+        let path = read_text(from)?;
+        let is_ok = read_number(from)? == 1;
+        let text = read_text(from)?;
+        read.insert(path, if is_ok { Ok(text) } else { Err(text) });
+    }
+    let files = Files::ready(read);
+    Ok(Project {
+        sources,
+        code,
+        files,
+    })
 }
 
 #[cfg(test)]
@@ -121,12 +143,21 @@ mod tests {
         sources.add("Spinfile", "");
         sources.add("lib/éé.dzg", "puts \"éé\"\r\n");
         sources.add("main.dzg", "x = 1\n");
-        let sent = Project { sources, code: 1 };
+        let read = [
+            ("list.txt".to_string(), Ok("a\nb".to_string())),
+            ("no".to_string(), Err("no such file".to_string())),
+        ];
+        let sent = Project {
+            sources,
+            code: 1,
+            files: Files::ready(read.into()),
+        };
         let mut bytes = Vec::new();
         write_project(&mut bytes, &sent).unwrap();
         let got = read_project(&mut &bytes[..]).unwrap();
         assert_eq!(got.sources, sent.sources);
         assert_eq!(got.code, sent.code);
+        assert_eq!(got.files.texts(), sent.files.texts());
         // The command stopped halfway.
         for end in 0..bytes.len() {
             assert!(read_project(&mut &bytes[..end]).is_err(), "{end}");

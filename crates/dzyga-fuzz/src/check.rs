@@ -12,7 +12,7 @@ use std::{fs, panic, thread};
 
 use dzyga_interp::{Env, Input, Session, Stop, Streams};
 use dzyga_ir::{Console, Lowered, lower_files, lower_project_tests};
-use dzyga_macro::{Expander, parse_files};
+use dzyga_macro::{Expander, Files, parse_files};
 use dzyga_syntax::{Error, Sources, Span, Tree, check_last, lex};
 
 use crate::{Case, Kind};
@@ -200,7 +200,11 @@ fn parse_all(sources: &mut Sources) -> Result<Vec<Tree>, Vec<Error>> {
         let span = Span { start: 0, end: 0 };
         return Err(vec![Error { span, message }]);
     }
-    parse_files(sources, 0, &mut io::sink())
+    let env = &mut dzyga_macro::Env {
+        log: &mut io::sink(),
+        files: &Files::default(),
+    };
+    parse_files(sources, 0, env)
 }
 
 /// Macros run while the program is only being read, and a spoiled loop there may have no end.
@@ -273,7 +277,11 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
             continue;
         }
         let old = macros.clone();
-        let tree = match macros.add_input(&mut sources, tree, &vars, &mut io::sink()) {
+        let env = &mut dzyga_macro::Env {
+            log: &mut io::sink(),
+            files: &Files::default(),
+        };
+        let tree = match macros.add_input(&mut sources, tree, &vars, env) {
             Ok(tree) if tree.body.is_empty() => continue,
             Ok(tree) => tree,
             Err(errors) => {

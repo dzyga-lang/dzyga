@@ -33,6 +33,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         out: env.out,
         errors: env.errors,
         sources: env.sources,
+        files: None,
     };
     let mut constants = no_constants(program, Vec::new());
     // The object of the group: all parts of the test share the `let` values.

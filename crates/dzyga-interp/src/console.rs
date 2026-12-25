@@ -83,6 +83,7 @@ impl Session {
             out: streams.out,
             errors: streams.errors,
             sources: streams.sources,
+            files: None,
         };
         let cells = self.cells.clone();
         execute(

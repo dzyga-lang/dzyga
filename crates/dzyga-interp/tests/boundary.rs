@@ -1137,6 +1137,7 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
         "Array(Dynamic)",
     ),
     ("\"a b\"", "chars", "Array(String)", "Array(Dynamic)"),
+    ("\"a b\"", "lines", "Array(String)", "Array(Dynamic)"),
     ("\"a b\"", "split", "Array(String)", "Array(Dynamic)"),
 ];
 

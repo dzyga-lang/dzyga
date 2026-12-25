@@ -168,7 +168,7 @@ impl Declared {
                 format!("`{plain}` is not allowed in a macro: its code runs before the program")
             } else if self.functions.contains(plain) {
                 format!("not supported yet: function `{plain}` of the program in the code of a macro")
-            } else if self.constants.contains(plain) {
+            } else if self.constants.contains(plain) && plain != "File" {
                 format!("not supported yet: `{plain}` of the program in the code of a macro")
             } else if self.macros.iter().any(|known| known.name == plain) {
                 format!("not supported yet: a call of macro `{plain}` in the code of a macro, write it in `quote`")

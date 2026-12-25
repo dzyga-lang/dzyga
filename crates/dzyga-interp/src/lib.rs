@@ -34,4 +34,4 @@ pub use input::Input;
 pub use macros::{MacroEnv, run_macro};
 pub use run::{Env, Stop, run};
 pub use test::{TestEnv, run_test};
-pub use value::{Code, Value};
+pub use value::{Asked, Code, TextParts, Value};

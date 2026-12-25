@@ -468,7 +468,8 @@ impl Parser<'_> {
         }
         // `interpolation` puts the place back, this only makes it clear.
         self.pos = after;
-        let has_line = holes.iter().any(|hole| hole.place.is_line);
+        let is_line = |hole: &ast::Hole| hole.place.is_line && hole.place.in_string.is_none();
+        let has_line = holes.iter().any(is_line);
         let quote = Quote {
             code: self.text(Span { start, end }).to_string(),
             start,
@@ -910,6 +911,9 @@ impl Parser<'_> {
 
     /// Whether a line of a type or a module starts here that calls a macro.
     pub(super) fn at_macro_line(&self) -> bool {
+        if matches!(self.peek(), Some(TokenKind::Str { tag: Some(_), .. })) {
+            return true;
+        }
         let Some(TokenKind::Name(name)) = self.peek() else {
             return false;
         };
@@ -964,6 +968,70 @@ impl Parser<'_> {
             return Ok(None);
         };
         self.whole_macro_call(id, name).map(Some)
+    }
+
+    /// `sql"id = #{id}"`: a call of a macro with one argument.
+    pub(super) fn tagged_string(&mut self, tag: &str, parts: &[StrPart]) -> Parsed<Expr> {
+        let whole = self.span();
+        let name_span = Span {
+            start: whole.start,
+            end: whole.start + tag.len(),
+        };
+        let string = Span {
+            start: name_span.end,
+            end: whole.end,
+        };
+        self.note_outside(tag, name_span);
+        let id = match self.macros.known {
+            Macros::Known(_) => self.visible_macro(tag),
+            // Which macro it is will be seen later.
+            Macros::Any(names) if names.contains(tag) => Some(0),
+            _ if self.macros.quote.is_some() => Some(0),
+            _ => None,
+        };
+        let Some(id) = id else {
+            return fail(
+                name_span,
+                format!(
+                    "there is no macro `{tag}`. If it is a function, a space is needed: \
+                     `{tag} \"...\"`"
+                ),
+            );
+        };
+        let is_statement = self.macros.statement_at == Some(self.pos);
+        let calls = self.macros.calls.len();
+        let pieces = self.string(parts)?;
+        self.pos += 1;
+        let value = Expr {
+            kind: ExprKind::Str(pieces),
+            span: string,
+        };
+        self.macros.calls.truncate(calls);
+        if matches!(self.macros.known, Macros::Known(_)) {
+            self.macros.calls.push(MacroCall {
+                id,
+                name: tag.to_string(),
+                name_span,
+                head: whole,
+                whole,
+                args: vec![MacroArg {
+                    name: None,
+                    value: value.clone(),
+                    span: string,
+                }],
+                block: None,
+                place: self.call_place(is_statement),
+                in_type: is_statement && !self.in_def && self.class_fields.is_some(),
+            });
+        }
+        let kind = ExprKind::Call {
+            receiver: None,
+            safe: false,
+            name: tag.to_string(),
+            args: vec![ast::Arg { name: None, value }],
+            block: None,
+        };
+        Ok(self.expr(whole.start, kind))
     }
 
     /// The name is already read.

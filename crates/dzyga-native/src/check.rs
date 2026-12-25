@@ -428,6 +428,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::Raised(_) => Some("`raise`".into()),
         InstrKind::Exit(_) => Some("`exit`".into()),
         InstrKind::Gets => Some("`gets`".into()),
+        InstrKind::ReadFile(_) => Some("`File`".into()),
         InstrKind::Dbg { .. } => Some("`dbg`".into()),
         InstrKind::Assert { .. } => Some("`assert`".into()),
         InstrKind::CallBlock { .. } => Some("a block".into()),

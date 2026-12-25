@@ -63,13 +63,33 @@ pub enum Code {
         id: usize,
         /// The value of a literal.
         value: Option<Value>,
-        /// Whether the value was needed and there was none.
-        is_asked: std::cell::Cell<bool>,
+        /// The parts of a string, for `sql"id = #{id}"` too.
+        text: Option<TextParts>,
+        /// What the macro needed and did not get.
+        asked: std::cell::Cell<Asked>,
     },
     /// The block of the call.
     Block,
     /// `quote`, its place and the values of `$` in it.
     Quote { id: usize, values: Vec<Value> },
+}
+
+/// A string in a call of a macro. There is one more part than values.
+#[derive(Debug)]
+pub struct TextParts {
+    /// The texts around `#{}`.
+    pub parts: Vec<Value>,
+    /// The code in `#{}`.
+    pub values: Vec<Value>,
+}
+
+/// What a macro needed from an argument.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Asked {
+    #[default]
+    Nothing,
+    Literal,
+    Text,
 }
 
 /// Why a piece of code cannot be printed or be a part of a string.

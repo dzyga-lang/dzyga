@@ -1612,6 +1612,8 @@ pub enum InstrKind {
     },
     /// The next line of input or `nil`.
     Gets,
+    /// `File.read!(path)` in a macro: the text of the file.
+    ReadFile(VarId),
     /// The method is looked up at run time by the type of the value. Reading a field through a dot
     /// is here too.
     Method {
@@ -1758,6 +1760,7 @@ impl InstrKind {
             | Self::Ready(value)
             | Self::Raised(value)
             | Self::Panic(value)
+            | Self::ReadFile(value)
             | Self::Exit(value)
             | Self::Dbg { text: value, .. }
             | Self::Member { object: value, .. }
