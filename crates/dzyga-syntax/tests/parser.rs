@@ -569,7 +569,12 @@ fn show_class(class: &Class) -> String {
             Some((Mark::Writable, _)) => "writable ",
             None => "",
         };
-        let lazy = if field.lazy { "lazy " } else { "" };
+        let is_key = class.key.as_ref().is_some_and(|key| key.name == field.name);
+        let lazy = match field.lazy {
+            true => "lazy ",
+            false if is_key => "key ",
+            false => "",
+        };
         let mut line = format!("  {mark}{lazy}{} : {}", field.name, ty(&field.ty));
         if let Some(value) = &field.default {
             line += &format!(" = {}", expr(value));
@@ -580,6 +585,10 @@ fn show_class(class: &Class) -> String {
             line += &format!(" = env({:?}{default})", env.name);
         }
         lines.push((field.span.start, line + "\n"));
+    }
+    if let Some(idle) = class.idle_stop {
+        let line = format!("  idle_stop {}.seconds\n", idle.seconds);
+        lines.push((idle.span.start, line));
     }
     for contract in &class.invariants {
         let line = format!("  invariant {}\n", expr(&contract.condition));
@@ -3845,7 +3854,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 52] = [
+const EXAMPLES: [&str; 54] = [
     "actors",
     "hello",
     "variables",
@@ -3897,6 +3906,8 @@ const EXAMPLES: [&str; 52] = [
     "supervisor",
     "futures",
     "actor_timeouts",
+    "actor_stop",
+    "keyed_actors",
     "timers",
 ];
 
@@ -6092,6 +6103,20 @@ fn single_and_main_are_ordinary_names_elsewhere() {
     check("single 5\nmain(5)", "single(5); main(5)");
     parse("class A\n  main : Int = 1\n  single : Int\nend").unwrap();
     parse("internal single actor Cache\nend\nmodule A\n  main actor Ui\n  end\nend").unwrap();
+}
+
+#[test]
+fn key_and_idle_stop() {
+    check(
+        "actor A\n  key id : Int\n  idle_stop 2.minutes\nend",
+        "actor A\n  key id : Int\n  idle_stop 120.seconds\nend",
+    );
+    // In other places these are ordinary names.
+    check(
+        "key = 1\nidle_stop = 2\nputs key + idle_stop",
+        "key = 1; idle_stop = 2; puts(($key + $idle_stop))",
+    );
+    parse("class A\n  key : Int = 1\n  idle_stop : Int\nend").unwrap();
 }
 
 #[test]

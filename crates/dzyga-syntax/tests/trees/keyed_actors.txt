@@ -1,0 +1,16 @@
+shared(Balances Int Int)
+actor Wallet
+  key user_id : Int
+  balance : Int = 0
+  idle_stop 600.seconds
+  def on_start() { self.balance() = (Balances[user_id] ?? 0); puts(<"wallet " #{user_id} " starts with " #{balance}>) }
+  def add(n : Int) : Int { self.balance() += $n }
+  def share(count : Int) : Int { (balance / $count) }
+  def on_stop() { Balances[user_id] = balance; puts(<"wallet " #{user_id} " saved " #{balance}>) }
+end
+Wallet.at(5).add(10)
+Wallet.at(6).add(1)
+puts(Wallet.at(5).add(20))
+puts((Wallet.at(5).share(0) rescue (-1)))
+puts(Wallet.at(5).add(1))
+puts(<"end">)

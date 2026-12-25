@@ -1893,6 +1893,19 @@ fn wrong_field_of_an_actor() {
 }
 
 #[test]
+fn key_of_an_actor() {
+    let lib = "actor Wallet\n  key user_id : Int\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  \
+               end\nend\n";
+    let main = "# dynamic\nWallet.at(5).add\nputs Wallet.at(5).add";
+    check(lib, main, "2\n");
+    let main = "# dynamic\nWallet.at(\"a\")";
+    let words = ["`user_id`", "Int", "String"];
+    check_panic(lib, main, "", "Wallet.at(\"a\")", &words);
+    let main = "# dynamic\nw = Wallet.at(5)\nw.user_id = 6";
+    check_panic(lib, main, "", "w.user_id", &["`user_id`"]);
+}
+
+#[test]
 fn ordinary_code_calls_a_dynamic_actor() {
     let lib = "# dynamic\nactor A\n  def good : Int\n    1\n  end\n  def bad : Int\n    \"x\"\n  \
                end\nend\n";
@@ -2105,5 +2118,17 @@ fn fall_of_an_actor_goes_through_the_boundary() {
         &format!("{CALC}{half}"),
         &format!("# dynamic\n{main}"),
         "7\n",
+    );
+}
+
+/// Its own code cannot change the key even in a dynamic file.
+#[test]
+fn key_of_a_dynamic_actor() {
+    let lib = "# dynamic\nactor Wallet\n  key id : Int\n  def go\n    self.id = 6\n  end\nend\n";
+    check_error(
+        lib,
+        "Wallet.at(5).go",
+        "self.id",
+        &["`key`", "cannot be changed"],
     );
 }

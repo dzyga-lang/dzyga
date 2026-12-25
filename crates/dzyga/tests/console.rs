@@ -835,6 +835,31 @@ fn limit_in_the_console() {
     assert!(lines[4].contains("Calc has stopped"), "{errors}");
 }
 
+#[test]
+fn actors_stop_at_the_end() {
+    let actor = "actor A\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  end\n  \
+                 def on_stop\n    puts \"stop #{n}\"\n  end\nend\na = A.spawn\na.add\n";
+    for (end, code) in [("", 0), ("exit 3\n", 3), ("a.async.add\nexit 3\n", 3)] {
+        let (out, errors, ended) = run(&format!("{actor}1 / 0\n{end}"));
+        let count = if end.contains("async") { 2 } else { 1 };
+        assert!(out.starts_with("=> A\n=> 1\n"), "{out}");
+        assert!(out.ends_with(&format!("stop {count}\n")), "{out}");
+        assert_eq!(out.matches("stop").count(), 1, "{out}");
+        assert_eq!(ended, code);
+        assert_eq!(first_lines(&errors).len(), 1, "{errors}");
+    }
+    let quits = actor.replace("puts \"stop #{n}\"", "exit 4");
+    assert_eq!(run(&quits).2, 4);
+}
+
+#[test]
+fn actor_with_a_key_lives_until_the_end() {
+    let actor =
+        "actor A\n  key id : Int\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  end\nend\n";
+    let (out, errors, code) = run(&format!("{actor}A.at(5).add\nA.at(5).add\nA.at(6).add\n"));
+    assert_eq!((&*out, &*errors, code), ("=> 1\n=> 2\n=> 1\n", "", 0));
+}
+
 const METRICS: &str = "single actor Metrics\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  \
                        end\n  def fail : Int\n    1 / 0\n  end\nend\n";
 
