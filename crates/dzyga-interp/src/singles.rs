@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{ClassId, Program, Single, Ty};
 
+use crate::renew;
 use crate::supervisors::{Charge, Team};
 use crate::value::{Object, Value};
 
@@ -27,7 +28,7 @@ pub fn add(
     team: &Team,
 ) -> (Rc<Object>, Vec<Option<Value>>) {
     let single = about(program, class);
-    let actor = Rc::new(Object::new(program, class, Ty::Class(class)));
+    let actor = renew::note(Object::new(program, class, Ty::Class(class)));
     let values = vec![None; program.classes[class].fields.len()];
     // The owner is `Root` and not the actor that was the first to call it: then the fall of that one
     // stops nothing.

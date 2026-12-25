@@ -6,6 +6,7 @@ use dzyga_ir::{ClassId, FieldId, Function, Known, Program, VarId};
 
 use crate::boundary;
 use crate::json::{Building, Unfinished};
+use crate::renew;
 use crate::run::Called;
 use crate::tags;
 use crate::value::{Object, Value};
@@ -34,7 +35,7 @@ impl Maker<'_> {
                 (class, ty)
             }
         };
-        (Rc::new(Object::new(self.program, class, ty)), seed)
+        (renew::note(Object::new(self.program, class, ty)), seed)
     }
 
     /// The values of fields, those from the code go first.
