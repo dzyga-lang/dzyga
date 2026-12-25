@@ -3186,7 +3186,7 @@ impl<'a> Builder<'a> {
                     }
                     self.check_sent(object, name, span);
                 }
-                if self.calls_extension(object, name) {
+                if self.calls_extension(object, name) || self.sums_floats(object, name, span) {
                     let hint = Ty::Unknown;
                     return self.object_call(
                         Some(receiver),
@@ -3195,10 +3195,6 @@ impl<'a> Builder<'a> {
                         hint,
                         span,
                     );
-                }
-                if name == "sum" && self.has_floats(object, name, span) {
-                    let sum = self.float_sum(object, span);
-                    return self.emit(sum, span);
                 }
                 let member = InstrKind::Member {
                     object,
@@ -3596,9 +3592,11 @@ impl<'a> Builder<'a> {
             }
             (_, None) => None,
         };
-        let is_sum = without_super(name) == "sum" && !bang && args.is_empty() && block.is_none();
-        let call = if is_sum && self.has_floats(receiver, name, span) {
-            self.float_sum(receiver, span)
+        let is_sum = block.is_none() && self.sums_floats(receiver, name, span);
+        let is_array = matches!(self.f.vars[receiver].ty, Ty::Array(_));
+        let is_ready = is_sum && is_array && !bang && args.is_empty();
+        let call = if is_ready {
+            InstrKind::Sum(receiver)
         } else {
             self.method_call(receiver, name, bang, values, args, block)
         };
@@ -3606,6 +3604,11 @@ impl<'a> Builder<'a> {
         let found = found.map(|(infer, whole)| self.finish_infer(infer, &whole, hint, span));
         self.guarded(bang, span, |b| {
             let value = b.emit_typed_call(call, None, found, span);
+            let value = if is_sum && !is_ready {
+                b.float_from_sum(value, span)
+            } else {
+                value
+            };
             if bang {
                 return b.not_nil(written_name, value, Some(receiver), span);
             }
@@ -3613,22 +3616,30 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Whether these are elements of type `Float` in a file with checked types.
-    fn has_floats(&self, items: VarId, name: &str, span: Span) -> bool {
+    /// Whether this is `sum` of elements of type `Float` in a file with checked types. The sum of
+    /// an empty collection is `0.0` then, and the collection itself does not know what could lie
+    /// in it.
+    fn sums_floats(&self, items: VarId, name: &str, span: Span) -> bool {
         let ty = self.f.vars[items].ty;
-        !self.cx.is_dynamic(span)
+        without_super(name) == "sum"
+            && !self.cx.is_dynamic(span)
             && self.has_ready(ty, name)
             && self.ready_items(ty) == Some(Ty::Float)
     }
 
-    /// The sum of an empty collection of `Float` is `0.0`, and the collection itself does not know
-    /// what could lie in it.
-    fn float_sum(&mut self, items: VarId, span: Span) -> InstrKind {
-        if matches!(self.f.vars[items].ty, Ty::Array(_)) {
-            return InstrKind::Sum(items);
-        }
-        let all = self.method_call(items, "to_a", false, Vec::new(), &[], None);
-        InstrKind::Sum(self.emit_typed_call(all, None, None, span))
+    /// `sum` that is found at run time gives the integer 0 if there are no elements. Minus `0.0`
+    /// makes `0.0` of it, and every `Float` stays the same, `-0.0` too.
+    fn float_from_sum(&mut self, sum: VarId, span: Span) -> VarId {
+        let zero = self.emit(InstrKind::Float(0.0), span);
+        let binary = InstrKind::Binary {
+            op: BinaryOp::Sub,
+            left: sum,
+            right: zero,
+            literal: Literal::Other,
+        };
+        let value = self.emit(binary, span);
+        self.f.vars[sum].ty = Ty::Dynamic;
+        value
     }
 
     /// What the block of `group_by` gives must fit as a key.

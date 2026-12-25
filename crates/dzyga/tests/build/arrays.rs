@@ -501,3 +501,14 @@ fn methods_with_borrow() {
                 box = Box.new\nputs box.put(a), box.put(a), box, a, Box.first(a)";
     assert_eq!(array_ok(code), done("2\n3\nBox(n: 3)\n[1, 1, 2]\n1\n"));
 }
+
+#[test]
+fn sum_of_no_floats() {
+    let source = "def f(n : Int) : Int
+  (4..3).map { |x| 0.75 }.sum.round
+end
+puts f(1)
+x : Array(Float) = []
+puts x.sum, x.sum.to_s, (4..3).map { |n| 0.75 }.sum.to_s";
+    assert_eq!(same_done("sum_of_no_floats", source), "0\n0.0\n0.0\n0.0\n");
+}

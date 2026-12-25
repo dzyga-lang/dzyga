@@ -108,6 +108,13 @@ fn sum_of_an_empty_array_of_floats() {
 }
 
 #[test]
+fn sum_of_no_floats_with_a_splat() {
+    let code = "x : Array(Float) = []\nputs x.sum(*[]), x.sum(*[]).to_s";
+    ordinary(code, "0.0\n0.0\n");
+    check_dynamic(code, "0\n0\n");
+}
+
+#[test]
 fn empty_collection_without_a_type() {
     only_dynamic("x = {}\nx[\"a\"] = 1\nputs x", "{\"a\" => 1}\n");
     only_dynamic("x = Set[]\nx << 1\nputs x", "Set[1]\n");
