@@ -825,7 +825,7 @@ fn values_from_spawn_after_a_default() {
   end
 end
 a = Account.spawn(owner: \"Anya\")
-puts a.div(0) rescue -1
+puts (a.div(0) rescue -1)
 puts a.about
 ";
     check(source, "-1\nAnya 5\n");

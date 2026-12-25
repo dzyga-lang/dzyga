@@ -48,7 +48,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga [OPTION]
 
   run FILE.dzg     run a program, it gets the arguments after the file in ARGS
-      --watch      swap the changed code while the program runs, goes before the file name
+      --watch      swap the code or run it again after every change, goes before the file name
   build FILE.dzg   compile the program into an executable file, `clang` 15 or newer is needed.
                    For now only numbers, structs, functions, conditions and loops
       -o PATH      where to put it, by default the name of the program in the current folder
