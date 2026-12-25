@@ -17,6 +17,7 @@ fn launch<'a>(program: &Program, test: usize, source: &'a str) -> Outcome<'a> {
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
+        settings: &dzyga_interp::Settings::default(),
         out: &mut out,
         errors: &mut io::sink(),
         failed: &mut |error| {
@@ -72,6 +73,7 @@ fn run_file(source: &str) -> String {
     let mut out = Vec::new();
     let env = Env {
         sources: &Sources::one("a.dzg", source),
+        settings: &dzyga_interp::Settings::default(),
         args: Vec::new(),
         input: &mut io::empty(),
         out: &mut out,
@@ -138,6 +140,7 @@ fn private_method_is_closed() {
         let program = lower(&parse(&source).unwrap()).program.unwrap();
         let env = Env {
             sources: &Sources::one("a.dzg", &source),
+            settings: &dzyga_interp::Settings::default(),
             args: Vec::new(),
             input: &mut io::empty(),
             out: &mut io::sink(),

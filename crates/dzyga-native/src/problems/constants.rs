@@ -8,6 +8,7 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     let constants = &around.program.constants;
     let named = |id: ConstId| match id {
         Program::ARGS => "`ARGS`".to_string(),
+        id if around.program.is_config(id) => format!("`config {}`", constants[id].name),
         id => format!("constant `{}`", constants[id].name),
     };
     match kind {
@@ -16,7 +17,9 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
             Some(format!("shared table `{}`", constants[*id].name))
         }
         InstrKind::Const(id) => {
-            let is_own = *id != Program::ARGS && constants[*id].func.is_none();
+            let is_own = *id != Program::ARGS
+                && constants[*id].func.is_none()
+                && !around.program.is_config(*id);
             (!is_own).then(|| named(*id))
         }
         InstrKind::SetConst(id, _) => {

@@ -1,0 +1,13 @@
+http://localhost:3000
+20
+3
+true
+no proxy
+100
+mail is off
+postgres://localhost/shop with 5 connections
+postgres://localhost/shop with 20 connections
+Shop(page_size: 20, log_level: info, url: "http://localhost:3000", proxy: nil, api_key: [hidden])
+development
+a person reads the log
+no city

@@ -1,4 +1,4 @@
-//! The library: `Log`, `JSON`, `File` and input.
+//! The library: `Log`, `JSON`, `File`, input and the environment.
 
 use dzyga_ir::InstrKind;
 
@@ -10,6 +10,8 @@ pub fn problem(_: Around, kind: &InstrKind) -> Option<String> {
         InstrKind::ToJson(_) => "`to_json`",
         InstrKind::ParseJson { .. } => "`JSON`",
         InstrKind::Gets => "`gets`",
+        InstrKind::EnvVar(_) => "`ENV`",
+        InstrKind::Environment => "`Dzyga.env`",
         InstrKind::ReadFile(_) => "`File`",
         InstrKind::Quote { .. } => "`quote`",
         _ => return None,

@@ -218,6 +218,10 @@ pub fn copy_with(
                 ready.push(value);
                 continue;
             }
+            Value::Object(object) if object.is_config => {
+                ready.push(value);
+                continue;
+            }
             Value::Object(object) if object.state().is_some() => {
                 ready.push(value);
                 continue;

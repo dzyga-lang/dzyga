@@ -31,6 +31,7 @@ mod memory;
 mod mixins;
 mod numbers;
 mod output;
+mod settings;
 mod shared_tables;
 mod stack;
 mod structs;
@@ -51,6 +52,7 @@ fn outcome(out: Output) -> Outcome {
 
 fn command(folder: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));
+    command.env_remove("DZYGA_ENV");
     command.args(args).current_dir(folder);
     command
 }

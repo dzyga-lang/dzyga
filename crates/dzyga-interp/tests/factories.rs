@@ -26,6 +26,7 @@ fn launch(files: &[(&str, &str)]) -> Vec<(String, Vec<(String, String)>)> {
         };
         let env = TestEnv {
             sources: &sources,
+            settings: &dzyga_interp::Settings::default(),
             out: &mut out,
             errors: &mut io::sink(),
             failed,

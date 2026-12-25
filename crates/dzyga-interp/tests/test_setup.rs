@@ -25,6 +25,7 @@ fn launch<'a>(
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
+        settings: &dzyga_interp::Settings::default(),
         out: &mut out,
         errors: &mut io::sink(),
         failed: &mut |error| {
@@ -330,6 +331,7 @@ fn setup_in_another_file() {
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &sources,
+        settings: &dzyga_interp::Settings::default(),
         out: &mut out,
         errors: &mut io::sink(),
         failed: &mut |error| panic!("{error:?}"),

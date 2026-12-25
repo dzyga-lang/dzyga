@@ -11,6 +11,7 @@ use std::time::SystemTime;
 use dzyga_macro::Files;
 
 use crate::project::{SPINFILE, current_folder, find_files, find_root, shown_path};
+use crate::settings;
 
 #[cfg(test)]
 mod tests;
@@ -55,7 +56,7 @@ pub struct Snapshot {
     /// Its real path. `None` if the file has never existed yet.
     real: Option<PathBuf>,
     root: Option<PathBuf>,
-    /// `Spinfile`, project files and directories that cannot be read. The paths are real.
+    /// `Spinfile`, `.env` files even if there are none, project files and directories that cannot be read. The paths are real.
     files: BTreeMap<PathBuf, Mark>,
     /// Files that macros have read.
     read: Marks,
@@ -70,6 +71,8 @@ pub struct Watched {
     /// The last known real path: it cannot be found out for a deleted file.
     real: Option<PathBuf>,
     current: Option<PathBuf>,
+    /// It chooses the `.env` file.
+    environment: String,
     /// Files that macros read during the last check.
     read: Vec<PathBuf>,
 }
@@ -80,6 +83,7 @@ impl Watched {
             path: path.to_path_buf(),
             real: None,
             current: current_folder(path),
+            environment: settings::asked(),
             read: Vec::new(),
         }
     }
@@ -106,6 +110,16 @@ impl Watched {
             for (path, error) in problems {
                 files.insert(path, Err(error.kind()));
             }
+        }
+        let folder = root.as_deref().or(real.as_deref().and_then(Path::parent));
+        let places = folder.map(|folder| settings::files_of(folder, &self.environment));
+        for path in places.into_iter().flatten() {
+            // The program does not read a directory with this name.
+            let mark = mark(&path).and_then(|state| {
+                let is_file = path.is_file();
+                is_file.then_some(state).ok_or(ErrorKind::NotFound)
+            });
+            files.insert(path, mark);
         }
         Snapshot {
             given: mark(&self.path),
