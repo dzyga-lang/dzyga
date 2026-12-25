@@ -1061,6 +1061,22 @@ fn single_actor() {
     assert_eq!(editor.definition(&path, "Metrics.§add"), ["a.dzg:3:6-9"]);
 }
 
+#[test]
+fn supervisor() {
+    let text = "single actor Metrics\nend\nactor Mailer\n  def send : Int\n    1\n  end\nend\n\
+                supervisor Root\n  child Metrics\n  pool Mailer, size: 2\nend\nMailer.send\n\
+                Root.spawn(Mailer)\n";
+    let (mut editor, path) = one("lsp_supervisor", text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    let metrics = editor.definition(&path, "child §Metrics");
+    assert_eq!(metrics, ["a.dzg:1:13-20"]);
+    let mailer = ["a.dzg:3:6-12"];
+    assert_eq!(editor.definition(&path, "pool §Mailer"), mailer);
+    assert_eq!(editor.definition(&path, "spawn(§Mailer"), mailer);
+    assert_eq!(editor.definition(&path, "§Mailer.send"), mailer);
+    assert_eq!(editor.definition(&path, "Mailer.§send"), ["a.dzg:4:6-10"]);
+}
+
 // While the text has an error in the syntax
 
 #[test]

@@ -112,6 +112,7 @@ fn colors() {
     check("\"a#{x + 1}b\"", "<32m\"a#{>x<32m >+<32m ><36m1><32m}b\">");
     check("actor A", "<35mactor> <33mA>");
     check("single actor A", "single <35mactor> <33mA>");
+    check("supervisor Root", "<35msupervisor> <33mRoot>");
     check("a.class", "a.class");
 }
 
@@ -137,6 +138,9 @@ fn indent_of_a_new_line() {
         ("actor A", 1),
         ("single actor A\n  def f", 2),
         ("internal main actor A", 1),
+        ("supervisor Root", 1),
+        ("supervisor Root\n  child A\nend", 0),
+        ("supervisor = 1", 0),
         ("main = 1", 0),
         ("error A", 1),
         ("extend Int", 1),

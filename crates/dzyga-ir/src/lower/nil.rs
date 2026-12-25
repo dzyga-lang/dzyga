@@ -96,6 +96,10 @@ impl Builder<'_> {
             Some(Named::Class(id)) if self.cx.classes[id].single.is_some() => {
                 ("a `single actor`", self.cx.classes[id].name.clone())
             }
+            Some(Named::Class(id)) if self.cx.pool(id).is_some() => {
+                ("a `pool` of actors", self.cx.classes[id].name.clone())
+            }
+            Some(Named::Root) => ("a supervisor", "Root".into()),
             Some(Named::Class(id)) => ("a type", self.cx.classes[id].name.clone()),
             Some(Named::Enum(id)) => ("a type", self.cx.enums[id].about.name.clone()),
             Some(Named::Module(id)) => ("a module", self.cx.scopes[id].name.clone()),

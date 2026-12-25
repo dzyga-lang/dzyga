@@ -8,7 +8,14 @@ use dzyga_syntax::{Keyword, Op, StrPart, Token, TokenKind, lex};
 pub const INDENT: &str = "  ";
 
 /// Words that start a type with its own `end`. The language has them only in this place.
-const DECLARATIONS: [&str; 5] = ["actor", "error", "extend", "decorator", "matcher"];
+const DECLARATIONS: [&str; 6] = [
+    "actor",
+    "error",
+    "extend",
+    "decorator",
+    "matcher",
+    "supervisor",
+];
 
 /// How many bodies and brackets are open at the end of this text.
 pub fn depth(text: &str) -> usize {

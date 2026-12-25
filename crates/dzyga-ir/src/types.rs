@@ -884,6 +884,8 @@ impl Known<'_> {
             InstrKind::Seed { .. } => Ty::Dynamic,
             InstrKind::New(id)
             | InstrKind::Single(id)
+            | InstrKind::Pool(id)
+            | InstrKind::StartPool(id)
             | InstrKind::Build { class: id, .. }
             | InstrKind::Spawn { class: id, .. } => {
                 match self.classes.get(*id) {

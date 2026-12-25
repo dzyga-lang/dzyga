@@ -596,6 +596,13 @@ fn single_actor() {
 }
 
 #[test]
+fn supervisor_in_a_project() {
+    let root = format!("{SINGLE}\nsupervisor Root\n  child Metrics\nend\n");
+    let folder = save("supervisor", &[("lib/a.dzg", &root)]);
+    check_console(&folder, "1\nMetrics.add\n", "=> 1\nstart\n=> 1\n");
+}
+
+#[test]
 fn shared_table() {
     let text = "# Visits by address.\nshared Hits : Table(String, Int)\n";
     let folder = save("shared_table", &[("hits.dzg", text)]);

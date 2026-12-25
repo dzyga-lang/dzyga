@@ -1,0 +1,30 @@
+single actor Prices
+  usd : Int = 40
+  def on_start() { puts(<"prices are ready">) }
+  def usd() : Int { usd }
+  def usd=(value : Int) { usd = $value }
+end
+single actor Shop
+  sold : Int = 0
+  def on_start() { puts(<"the shop is open">) }
+  def sell(count : Int) : Int { self.sold() += $count; (sold * Prices.usd()) }
+  def average(people : Int) : Int { (sold / $people) }
+end
+actor Mailer
+  sent : Int = 0
+  def on_start() { puts(<"a mailer is ready">) }
+  def send() : Int { self.sent() += 1 }
+end
+actor Account
+  balance : Int
+  def balance() : Int { balance }
+end
+supervisor(Root restart(Rest) limit(3 5s) child(Prices) child(Shop) pool(Mailer 2))
+Prices.usd() = 50
+puts(Shop.sell(2))
+puts((Shop.average(0) rescue 0))
+puts(Shop.sell(1))
+letters = (1..4).map() {|i| Mailer.async().send() }
+puts($letters.map() {|letter| $letter.await() })
+account = Root.spawn(Account, balance: 100)
+puts($account.balance())
