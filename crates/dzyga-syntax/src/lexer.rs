@@ -431,11 +431,12 @@ impl<'a> Lexer<'a> {
         }
         match self.bump() {
             Some('n') => text.push('\n'),
+            Some('r') => text.push('\r'),
             Some('t') => text.push('\t'),
             Some(c @ ('"' | '\\' | '#')) => text.push(c),
             Some(c) => self.error(
                 start,
-                format!("unknown `\\{c}`, there are `\\n`, `\\t`, `\\\"`, `\\\\` and `\\#`"),
+                format!("unknown `\\{c}`, there are `\\n`, `\\r`, `\\t`, `\\\"`, `\\\\` and `\\#`"),
             ),
             // `string` will notice the unclosed string.
             None => {}

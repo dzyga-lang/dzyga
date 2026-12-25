@@ -329,7 +329,7 @@ fn error_texts() {
     assert_eq!(errors("'x'")[0], "1:1 strings are written in double quotes");
     assert_eq!(
         errors(r#""\q""#),
-        [r#"1:2 unknown `\q`, there are `\n`, `\t`, `\"`, `\\` and `\#`"#]
+        [r#"1:2 unknown `\q`, there are `\n`, `\r`, `\t`, `\"`, `\\` and `\#`"#]
     );
 }
 
