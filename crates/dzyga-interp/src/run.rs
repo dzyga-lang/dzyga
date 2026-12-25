@@ -2043,9 +2043,7 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
         let home = called.home.filter(|_| !called.is_own_code());
         let is_dynamic = home.map_or(caller, |home| &frames[home]).is_dynamic;
         if let Err(reason) = enter(program, caller, &mut called, is_dynamic) {
-            if let Some(Steps::Serve(serving)) = frames.last_mut().unwrap().steps.as_deref_mut() {
-                serving.is_refused = is_served;
-            }
+            refuse(frames, is_served);
             let exit = panic(program, frames, reason);
             return leave(program, frames, exit);
         }
@@ -2063,6 +2061,20 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
     }
     frames.push(called);
     Ok(())
+}
+
+/// The arguments do not fit, so the actor stays as it was. The code of a default value sees them
+/// before the method itself.
+#[inline(never)]
+fn refuse(frames: &mut [Frame], is_served: bool) {
+    let place = match frames {
+        [.., served] if is_served => served,
+        [.., served, last] if matches!(last.steps.as_deref(), Some(Steps::Method { .. })) => served,
+        _ => return,
+    };
+    if let Some(Steps::Serve(serving)) = place.steps.as_deref_mut() {
+        serving.is_refused = true;
+    }
 }
 
 /// Puts a message under the call of a method of this actor.

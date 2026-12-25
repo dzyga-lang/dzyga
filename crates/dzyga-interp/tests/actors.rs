@@ -389,3 +389,29 @@ fn hidden_calls_are_messages() {
                   a = A.spawn\nlist = [1]\na.send(:put, list)\nlist << 2\nputs a";
     common::check_dynamic(source, "A[1]\n");
 }
+
+#[test]
+fn lambda_in_an_answer() {
+    let source = "actor A\n  def go : (Int -> Int)\n    ->(x : Int) { x + 1 }\n  end\nend\n\
+                  A.spawn.go";
+    let words = &["not supported yet", "lambda"];
+    check_stops(source, "", "A.spawn.go", words);
+}
+
+#[test]
+fn lambda_in_an_error() {
+    let source = "error Bad\n  f : Int -> Int\nend\nactor A\n  def go raises Bad\n    \
+                  raise Bad.new(f: ->(x : Int) { x + 1 })\n  end\nend\nbegin\n  try A.spawn.go\n\
+                  rescue e : Bad\n  puts 1\nend";
+    let words = &["not supported yet", "lambda"];
+    let place = "raise Bad.new(f: ->(x : Int) { x + 1 })";
+    check_stops(source, "", place, words);
+}
+
+/// A struct with the actor gives a reference to it, and a call through it is a message too.
+#[test]
+fn actor_in_a_field() {
+    let code = "struct Pair\n  box : Box\nend\nlist = [1]\npair = Pair.new(box: box)\n\
+                pair.box.put(list)\n[pair][0].box.put(list)\nlist << 2\nputs box.items";
+    check(&in_box(code), "[1]\n");
+}

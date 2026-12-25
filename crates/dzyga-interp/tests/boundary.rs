@@ -1682,3 +1682,17 @@ fn ordinary_code_calls_a_dynamic_actor() {
         &["Int", "String"],
     );
 }
+
+/// The code of a default value sees the arguments before the method does, or there is no such code.
+#[test]
+fn wrong_argument_next_to_a_default_value() {
+    let lib = "actor A\n  step : Int = 2\n  def add(n : Int, by : Int = step) : Int\n    n + by\n  \
+               end\nend\n";
+    let main = "# dynamic\na = A.spawn\nbegin\n  a.add(\"x\")\nfinally\n  puts a.add(1)\nend";
+    check_panic(lib, main, "3\n", "a.add(\"x\")", &["Int", "String"]);
+    // Here the default value is fine, and the method refuses the argument after it.
+    let lib = "actor A\n  step : Int = 2\n  def add(by : Int = step, n : Int = 1) : Int\n    n + by\n  \
+               end\nend\n";
+    let main = "# dynamic\na = A.spawn\nbegin\n  a.add(n: \"x\")\nfinally\n  puts a.add\nend";
+    check_panic(lib, main, "3\n", "a.add(n: \"x\")", &["Int", "String"]);
+}
