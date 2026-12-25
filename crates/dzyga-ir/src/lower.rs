@@ -387,8 +387,13 @@ fn lower_constant(
     let constant = &function.cx.constants[id];
     let name = constant.name.clone();
     if let (Some(_), Some(span)) = (constant.func, constant.span) {
+        // A type that is not written is known from the first read.
+        if ty.is_some() {
+            function.constant_type(id, ty, value, place);
+        } else {
+            function.check_constant(id, value, place);
+        }
         function.emit(InstrKind::SetConst(id, value), span);
-        function.check_constant(id, value, place);
     } else {
         function.constant_type(id, ty, value, place);
     }

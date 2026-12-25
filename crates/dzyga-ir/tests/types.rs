@@ -1,7 +1,7 @@
 //! Types of values and type errors.
 
-use dzyga_ir::{Program, lower, type_name};
-use dzyga_syntax::{Error, parse};
+use dzyga_ir::{Program, lower, lower_files, lower_project_tests, type_name};
+use dzyga_syntax::{Error, Sources, parse, parse_one};
 
 /// Type errors: the code each one points at and its text.
 fn errors(source: &str) -> Vec<(&str, String)> {
@@ -619,6 +619,44 @@ fn arrays_in_a_signature() {
 }
 
 // Names of types
+
+/// Constants of a file that is not run are computed in their own functions.
+#[test]
+fn written_type_of_a_constant_from_another_file() {
+    let none = Some(("Status", "there is no type `Status`"));
+    let wrong = Some(("\"x\"", "expected `Int`, but this is `String`"));
+    for (source, expected) in [
+        ("START : Status = :ok", none),
+        ("START : Status? = nil", none),
+        ("START : Array(Status) = []", none),
+        ("module A\n  START : Status = :ok\nend", none),
+        ("LIMIT : Int = \"x\"", wrong),
+        ("class A\n  LIMIT : Int = \"x\"\nend", wrong),
+        ("LIMIT : Int = 5", None),
+        ("LIMIT : Array(Int) = []", None),
+        ("enum Status\n  ok\nend\nSTART : Status = :ok", None),
+    ] {
+        let mut sources = Sources::default();
+        sources.add("main.dzg", "x = 1");
+        sources.add("other.dzg", source);
+        let files = sources.files().iter();
+        let trees = files.map(|file| parse_one(&file.text, file.start).unwrap());
+        let trees: Vec<_> = trees.collect();
+        for lowered in [
+            lower_files(&trees, 0, &sources),
+            lower_project_tests(&trees, &sources),
+        ] {
+            assert!(lowered.program.is_ok(), "{source}");
+            let errors = lowered.type_errors.iter();
+            let errors = errors.map(|error| (sources.text(error.span), &*error.message));
+            assert_eq!(
+                errors.collect::<Vec<_>>(),
+                Vec::from_iter(expected),
+                "{source}"
+            );
+        }
+    }
+}
 
 #[test]
 fn names_of_types() {
