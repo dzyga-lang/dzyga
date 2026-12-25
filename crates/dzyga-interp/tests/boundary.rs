@@ -847,6 +847,18 @@ fn one_array_twice() {
 const LENT: &str = "\
 struct Point
   x : Int = 0
+  def <<(point : borrow mut Point)
+    point.x += 1
+  end
+  def +(point : borrow mut Point) : Int
+    point.x += 10
+  end
+  def [](point : borrow mut Point) : Int
+    point.x += 100
+  end
+  def give(point : borrow mut Point)
+    point.x += 1000
+  end
 end
 struct Line
   from : Point = Point.new
@@ -968,6 +980,11 @@ fn a_dynamic_file_lends_a_struct_to_an_operator() {
             let main = format!("# dynamic\nmover = {start}\np = Point.new\n{code}\nputs p.x");
             check(LENT, &main, &format!("{x}\n"));
         }
+    }
+    let code = "q << p\nq + p\nq[p]\nq.give(p)\nputs p.x";
+    for start in ["Point.new", "Point.new.as(Dynamic)"] {
+        let main = format!("# dynamic\nq = {start}\np = Point.new\n{code}");
+        check(LENT, &main, "1111\n");
     }
 }
 

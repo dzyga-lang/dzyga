@@ -52,6 +52,28 @@ class User
   def last=(other : borrow mut Point)
     other.x = 50
   end
+  def -(other : borrow mut Point) : Int
+    other.x += 20
+  end
+  def []=(index : Int, other : borrow mut Point)
+    other.x += index
+  end
+  def set(other : borrow mut Point)
+    self.last = other
+  end
+end
+mixin Pushes
+  def shove(other : borrow mut Point)
+    other.x += 3
+  end
+end
+class Pusher
+  include Pushes
+end
+extend Int
+  def onto(point : borrow mut Point)
+    point.x += self
+  end
 end
 def move_right(point : borrow mut Point, by : Int)
   point.x += by
@@ -99,6 +121,17 @@ fn every_kind_of_call_gives_the_place() {
         ("q << p", "101"),
         ("puts q[p]", "1\n201"),
         ("User.new.last = p", "50"),
+        ("User.new.set(p)", "50"),
+        ("User.new - p", "21"),
+        ("user = User.new\nuser[7] = p", "8"),
+        ("Pusher.new.shove(p)", "4"),
+        ("5.onto(p)", "6"),
+        (
+            "def pass(x : Pushes, point : borrow mut Point)\n  x.shove(point)\nend\n\
+             pass(Pusher.new, p)",
+            "4",
+        ),
+        ("maybe : User? = User.new\nmaybe?.push(p)", "11"),
         ("[1, 2].each { |n| move_right(p, n) }", "4"),
         ("[1].each { |n| [2].each { |m| move_right(p, m) } }", "3"),
         ("further = q.push(p)", "6"),
@@ -185,4 +218,26 @@ fn a_hash_and_a_set() {
          puts prices, sizes\nend\nshow({\"a\" => 1}, Set[2])\nshow({}, Set[])",
         "{\"a\" => 1.0}\nSet[2.0]\n{}\nSet[]\n",
     );
+}
+
+/// The function can throw away the collection that the struct came from.
+#[test]
+fn the_place_outlives_the_collection() {
+    check_after(
+        "class Bag\n  writable points : Array(Point) = [Point.new]\nend\n\
+         def drop(point : borrow mut Point, bag : Bag)\n  bag.points = []\n  point.x = 1\n  \
+         puts bag.points, point\nend\nbag = Bag.new\ndrop(bag.points[0], bag)\nputs bag.points",
+        "[]\nPoint(x: 1)\n[]\n",
+    );
+}
+
+/// `item` is a variable with a copy, as in `item.x += 1`.
+#[test]
+fn a_variable_of_a_loop_is_a_copy() {
+    for change in ["item.x += 1", "move_right(item, 1)"] {
+        check_after(
+            &format!("items = [Point.new]\nfor item in items\n  {change}\nend\nputs items[0].x"),
+            "0\n",
+        );
+    }
 }
