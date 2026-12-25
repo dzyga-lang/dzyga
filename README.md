@@ -372,6 +372,15 @@ There are no arrow keys or history yet. The console gets them with `rlwrap` if i
 
 Raise `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and push a `v` tag with the same number. `.github/workflows/release.yml` makes the archives and the release.
 
+If GitHub gives no macOS machine for a long time, cancel the run and make the release on your Mac. The script takes the pushed tag, runs the checks and builds all four archives:
+
+```bash
+release/local.sh 0.2.0            # only the archives, in target/release-0.2.0
+release/local.sh 0.2.0 --publish  # and the release on GitHub
+```
+
+It needs `rustup` and `gh`. With Docker running it also starts the Linux builds.
+
 [homebrew-tap](https://github.com/dzyga-lang/homebrew-tap) updates the Homebrew formula once a day. To update it right after a release:
 
 ```bash
