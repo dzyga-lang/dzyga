@@ -27,6 +27,7 @@ const TAKEN: &[&str] = &[
     "ActorTimeout",
     "Duration",
     "InputError",
+    "RustError",
 ];
 
 /// What `Spinfile` says about the project.

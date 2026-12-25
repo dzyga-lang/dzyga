@@ -229,6 +229,7 @@ fn wrong_spin_name() {
         ("log", "Log"),
         ("kernel", "Kernel"),
         ("actor_down", "ActorDown"),
+        ("rust_error", "RustError"),
     ] {
         let code = format!("{name:?}");
         let source = format!("spin {code}, path: \"../http\"");
