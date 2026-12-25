@@ -110,6 +110,7 @@ impl Code {
         let mut code = Self {
             function: Function {
                 name: name.into(),
+                place: None,
                 class: None,
                 wraps: None,
                 file: usize::MAX,

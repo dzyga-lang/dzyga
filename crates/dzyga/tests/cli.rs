@@ -1520,7 +1520,7 @@ fn wrong_call_of_test() {
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains(problem), "{stderr}");
         assert!(
-            stderr.contains("dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]"),
+            stderr.contains("dzyga test [--tag NAME] [--skip NAME] [--seed N] [FILE.dzg]"),
             "{stderr}"
         );
     }
@@ -1530,7 +1530,7 @@ fn wrong_call_of_test() {
 fn help_names_test_but_not_the_hidden_command() {
     let help = String::from_utf8(dzyga(&["--help"]).stdout).unwrap();
     assert!(
-        help.contains("dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]"),
+        help.contains("dzyga test [--tag NAME] [--skip NAME] [--seed N] [FILE.dzg]"),
         "{help}"
     );
     assert!(help.contains("from the whole project"), "{help}");
@@ -2209,7 +2209,7 @@ fn wrong_call_of_test_in_a_project() {
         let (code, stdout, stderr) = test_in(&folder, args);
         assert_eq!((code, stdout.as_str()), (Some(2), ""), "{args:?}");
         assert!(
-            stderr.contains("dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]"),
+            stderr.contains("dzyga test [--tag NAME] [--skip NAME] [--seed N] [FILE.dzg]"),
             "{stderr}"
         );
     }

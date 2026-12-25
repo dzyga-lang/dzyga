@@ -870,6 +870,8 @@ pub struct MethodParam {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
+    /// Where the name after `def` is. Only a function with a `def` has it.
+    pub place: Option<Span>,
     /// The class in whose text this code is written.
     pub class: Option<ClassId>,
     /// Set for a decorator: the class of its method. The code of the decorator is outside it.
@@ -960,6 +962,58 @@ pub struct Inlined {
     pub start: Option<Span>,
     /// The method of the library that is named in an error here: `` `sum`: ... ``.
     pub method: Option<&'static str>,
+}
+
+impl Function {
+    /// Code without branches that gives the value of the last instruction. The first `params` of
+    /// `vars` are its parameters.
+    pub fn straight(name: &str, params: usize, vars: Vec<Var>, instrs: Vec<Instr>) -> Self {
+        let last = instrs.last().expect("there is something to do").target;
+        Self {
+            name: name.into(),
+            place: None,
+            class: None,
+            wraps: None,
+            file: 0,
+            cells: 0,
+            params,
+            is_default: false,
+            refuses: false,
+            passes: Misses::default(),
+            wanted_params: Vec::new(),
+            borrows: Vec::new(),
+            kept: Kept::Always,
+            block_params: None,
+            block: None,
+            rest: None,
+            lambda: None,
+            is_dynamic: false,
+            raises: Vec::new(),
+            leaves: Vec::new(),
+            forall: Rc::default(),
+            given: Vec::new(),
+            made: Vec::new(),
+            outer: None,
+            result: vars[last].ty,
+            vars,
+            regions: Vec::new(),
+            blocks: vec![Block {
+                region: None,
+                instrs,
+                end: End::Return(last),
+            }],
+        }
+    }
+
+    pub fn instrs(&self) -> impl Iterator<Item = &Instr> {
+        self.blocks.iter().flat_map(|block| &block.instrs)
+    }
+
+    /// Whether it checks an `ensures`. Then it stands around the method.
+    pub fn has_ensures(&self) -> bool {
+        let is_ensures = |instr: &Instr| instr.kind == InstrKind::Broken(ContractKind::Ensures);
+        self.refuses && self.instrs().any(is_ensures)
+    }
 }
 
 /// What stands for the parameters of types in the code that is running, or what a call gives to the

@@ -377,6 +377,8 @@ cargo run -- test examples/tests.dzg
 
 `dzyga test file.dzg` runs the tests from the file and prints a report. `dzyga test` without a file runs the tests of the whole project and can be started from any of its directories. The exit code is 0 if all tests passed, 1 if at least one failed or the program has an error.
 
+It also calls functions with `ensures` and methods of classes with `invariant` with random arguments and shows the simplest ones that break a contract: `broken by: cut(42)`. The arguments are the same every time, `dzyga test --seed 7` takes others.
+
 ## Console
 
 ```bash
