@@ -382,6 +382,19 @@ fn tab_with_several_names() {
 }
 
 #[test]
+fn tab_after_a_pool_and_root() {
+    let text = b"actor Mailer\n  def deliver : Int\n    1\n  end\nend\nsupervisor Root\n  \
+                 pool Mailer, size: 2\nend\n";
+    let files: &[(&str, &[u8])] = &[("Spinfile", b"dzyga \"0.1\"\n"), ("lib/a.dzg", text)];
+    let mut terminal = open_in(&save_project("editor_tab_pool", files));
+    check(&mut terminal, "Mailer.del\t", "dzyga 1> Mailer.deliver");
+    cancel(&mut terminal);
+    check(&mut terminal, "Root.\t", "dzyga 1> Root.spawn");
+    let mut terminal = open("editor_tab_root");
+    check(&mut terminal, "Root.\t", "dzyga 1> Root.spawn");
+}
+
+#[test]
 fn tab_runs_nothing() {
     let mut terminal = open("editor_tab_call");
     let code = "def load : String\n  puts \"loading\"\n  \"a\"\nend";
