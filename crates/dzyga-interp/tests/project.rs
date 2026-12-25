@@ -544,7 +544,7 @@ fn broken_constant_stops_the_program() {
         &[("lib/a.dzg", "A = 1 / 0"), ("main.dzg", "puts 1")],
         "lib/a.dzg:1",
         "1 / 0",
-        "panic: division by zero",
+        "ZeroDivisionError: division by zero",
     );
 }
 
@@ -611,7 +611,7 @@ fn object_in_a_constant_of_another_file() {
         ],
         "a.dzg:5",
         "ADMIN = User.new",
-        "panic: constant `Shop::ADMIN` cannot hold an object of class `User`",
+        "TypeError: constant `Shop::ADMIN` cannot hold an object of class `User`",
     );
 }
 
@@ -658,7 +658,7 @@ fn long_chain_of_constants() {
     assert_eq!(launch_chain(1000), ("1000\n".into(), None));
     let (out, stop) = launch_chain(12_000);
     assert_eq!(out, "");
-    assert_eq!(stop.unwrap().2, "panic: recursion is too deep");
+    assert_eq!(stop.unwrap().2, "RecursionError: recursion is too deep");
 }
 
 // Constants of the file being run
@@ -670,7 +670,7 @@ fn constant_of_the_main_file_is_not_ready() {
         &[("lib/a.dzg", a), ("main.dzg", "puts 1\nMAX = 5")],
         "lib/a.dzg:4",
         "MAX",
-        "panic: constant `MAX` has no value yet: it will get one when execution reaches \
+        "NoValueError: constant `MAX` has no value yet: it will get one when execution reaches \
          main.dzg:2",
     );
     let main = "module Shop\n  MAX = 5\nend";
@@ -685,7 +685,7 @@ fn text_in_one_file_does_not_name_it() {
         &[("lib/a.dzg", ""), ("main.dzg", "puts MAX\nMAX = 5")],
         "main.dzg:1",
         "MAX",
-        "panic: constant `MAX` has no value yet",
+        "NoValueError: constant `MAX` has no value yet",
     );
 }
 
@@ -710,7 +710,7 @@ fn circle_of_two_files() {
         ],
         "lib/b.dzg:1",
         "A",
-        "panic: the value of constant `A` depends on itself: `A` → `B` → `A`",
+        "NoValueError: the value of constant `A` depends on itself: `A` → `B` → `A`",
     );
 }
 
@@ -724,7 +724,7 @@ fn circle_through_a_function() {
         ],
         "lib/b.dzg:2",
         "A",
-        "panic: the value of constant `A` depends on itself: `A` → `A`",
+        "NoValueError: the value of constant `A` depends on itself: `A` → `A`",
     );
 }
 
@@ -734,7 +734,7 @@ fn constant_that_reads_itself() {
         &[("a.dzg", "A = A + 1"), ("main.dzg", "")],
         "a.dzg:1",
         "A",
-        "panic: the value of constant `A` depends on itself: `A` → `A`",
+        "NoValueError: the value of constant `A` depends on itself: `A` → `A`",
     );
 }
 
@@ -749,7 +749,7 @@ fn circle_through_a_module() {
         ],
         "b.dzg:2",
         "X",
-        "panic: the value of constant `Shop::X` depends on itself: \
+        "NoValueError: the value of constant `Shop::X` depends on itself: \
          `Shop::X` → `Shop::Y` → `Shop::X`",
     );
 }

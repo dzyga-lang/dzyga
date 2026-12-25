@@ -118,7 +118,7 @@ fn full_name_in_text() {
     check_panic(
         &format!("{SHOP}Shop::Item.new(price: 5).run"),
         "Shop::Item.new(price: 5).run",
-        "`Shop::Item` has no method `run`",
+        "NoMethodError: `Shop::Item` has no method `run`",
     );
 }
 
@@ -184,7 +184,7 @@ fn constant_is_read_too_early() {
     check_panic(
         &format!("puts Shop::CURRENCY\n{SHOP}"),
         "Shop::CURRENCY",
-        "constant `Shop::CURRENCY` has no value yet",
+        "NoValueError: constant `Shop::CURRENCY` has no value yet",
     );
 }
 
@@ -201,7 +201,7 @@ fn object_in_a_constant() {
     check_panic(
         "class User\n  name : String\nend\nmodule Shop\n  ADMIN = User.new(name: \"Anya\")\nend",
         "ADMIN = User.new(name: \"Anya\")",
-        "constant `Shop::ADMIN` cannot hold an object of class `User`",
+        "TypeError: constant `Shop::ADMIN` cannot hold an object of class `User`",
     );
 }
 
@@ -270,12 +270,12 @@ fn private_between_nested_classes() {
     check_panic(
         &format!("{ORDER}Order::Item.new(price: 1).outer(Order.new)"),
         "order.code",
-        "`code` is a `private` field of class `Order`, it is not visible from outside",
+        "NoMethodError: `code` is a `private` field of class `Order`, it is not visible from outside",
     );
     check_panic(
         &format!("{ORDER}Order.new.inner(Order::Item.new(price: 1))"),
         "item.code",
-        "`code` is a `private` field of class `Order::Item`, it is not visible from outside",
+        "NoMethodError: `code` is a `private` field of class `Order::Item`, it is not visible from outside",
     );
 }
 

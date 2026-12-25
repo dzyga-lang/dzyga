@@ -79,7 +79,11 @@ fn safe_call() {
     // `false`.
     check("x : Bool? = false\nputs [x?.to_s]", "[\"false\"]\n");
     // No method.
-    check_panic("x = 5\nx?.run", "x?.run", "`Int` has no method `run`");
+    check_panic(
+        "x = 5\nx?.run",
+        "x?.run",
+        "NoMethodError: `Int` has no method `run`",
+    );
 }
 
 // A lambda.
@@ -143,12 +147,16 @@ fn chain_after_nil() {
     check_panic(
         &user("user = User.new\nuser?.city.size"),
         "user?.city.size",
-        "`nil` has no method `size`",
+        "NoMethodError: `nil` has no method `size`",
     );
     // Two `?.`.
     check(&user("user = User.new\nputs [user?.city?.size]"), "[nil]\n");
     // Parentheses end the chain.
-    check_panic("a = nil\n(a?.b).c", "(a?.b).c", "`nil` has no method `c`");
+    check_panic(
+        "a = nil\n(a?.b).c",
+        "(a?.b).c",
+        "NoMethodError: `nil` has no method `c`",
+    );
     // An operator ends the chain.
     let (_, panic) = execute("a = nil\na?.count + 1");
     let (place, message) = panic.unwrap();
@@ -220,7 +228,7 @@ fn coalesce() {
     check_panic(
         "x = nil\nputs x ?? panic(\"empty\")",
         "panic(\"empty\")",
-        "empty",
+        "PanicError: empty",
     );
     // A struct.
     check(
@@ -439,7 +447,7 @@ fn assign_to_a_field() {
     check_panic(
         &user("user = User.new\nuser.city ??= \"Kyiv\""),
         "user.city",
-        "field `city` of class `User` cannot be changed from outside: it is not `writable`",
+        "NoMethodError: field `city` of class `User` cannot be changed from outside: it is not `writable`",
     );
     // A closed field with a value.
     check(
@@ -584,7 +592,7 @@ fn literals_in_assign() {
             "class Order\n  writable status : Status? = nil\nend\norder = Order.new\norder.status ??= :okk",
         ),
         "order.status",
-        "`enum Status` has no variant `okk`",
+        "TypeError: `enum Status` has no variant `okk`",
     );
 }
 

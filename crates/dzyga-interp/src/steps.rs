@@ -7,16 +7,17 @@ use dzyga_ir::{
     ASYNC, Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method,
     MethodParam, Program, WITHIN, Written, closed_hook, is_hook, missing_argument, rest_by_name,
 };
+use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::actors::Serving;
 use crate::assert::Failed;
 use crate::boundary;
-use crate::by_name;
 use crate::contracts::Guard;
 use crate::debugger::Asking;
 use crate::equal::{Search, equal};
 use crate::extensions;
 use crate::falls::{Restart, Start};
+use crate::fault::Fault;
 use crate::futures::{Limited, Post, Turn, Wait};
 use crate::hash::Mixer;
 use crate::json::Building;
@@ -128,7 +129,7 @@ pub enum Param {
 
 impl Steps {
     /// `result` is the result of the previous step.
-    pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, String> {
+    pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, Fault> {
         match self {
             Self::Debug(_) => unreachable!("`ask` drives it"),
             Self::Serve(_) => unreachable!("`go_on` sends the answer itself"),
@@ -171,8 +172,9 @@ impl Steps {
                 if let Some((class, _)) = waits.take() {
                     let Value::Str(part) = result else {
                         let (class, ty) = (program.classes[class].title(), result.type_name());
-                        return Err(format!(
-                            "`to_s` of {class} returned `{ty}`, expected `String`"
+                        return Err(Fault::new(
+                            ErrorKind::Type,
+                            format!("`to_s` of {class} returned `{ty}`, expected `String`"),
                         ));
                     };
                     text.push_str(&part);
@@ -202,7 +204,10 @@ impl Steps {
                 }
                 let Value::Int(order) = result else {
                     let (class, ty) = (program.classes[*class].title(), result.type_name());
-                    return Err(format!("`<=>` of {class} returned `{ty}`, expected `Int`"));
+                    return Err(Fault::new(
+                        ErrorKind::Type,
+                        format!("`<=>` of {class} returned `{ty}`, expected `Int`"),
+                    ));
                 };
                 Ok(Step::Done(if *op == BinaryOp::Compare {
                     result
@@ -233,7 +238,7 @@ impl Steps {
                 keeps_nil,
             } => match (call.take(), result) {
                 (Some(call), _) => Ok(Step::Call(call)),
-                (None, Value::Nil) if !*keeps_nil => Err(by_name::got_nil(name)),
+                (None, Value::Nil) if !*keeps_nil => Err(Fault::got_nil(name, true)),
                 (None, value) => Ok(Step::Done(value)),
             },
             Self::Assert(failed) => failed.next(program, result),
@@ -246,7 +251,7 @@ impl Steps {
 }
 
 /// The value as a string for output.
-pub fn text(program: &Program, value: &Value) -> Result<Called, String> {
+pub fn text(program: &Program, value: &Value) -> Result<Called, Fault> {
     if let Value::Str(_) = value {
         return Ok(Called::Value(value.clone()));
     }
@@ -254,18 +259,18 @@ pub fn text(program: &Program, value: &Value) -> Result<Called, String> {
 }
 
 /// The value as it looks inside an array.
-pub fn shown(program: &Program, value: &Value) -> Result<Called, String> {
+pub fn shown(program: &Program, value: &Value) -> Result<Called, Fault> {
     into_text(value.code_text(program)?)
 }
 
 /// The usual look of an object, even if it has its own `to_s`.
-pub fn plain(program: &Program, value: &Value) -> Result<Called, String> {
+pub fn plain(program: &Program, value: &Value) -> Result<Called, Fault> {
     into_text(value.plain_text(program)?)
 }
 
 /// `items.join(separator)`. The elements look as in `#{}`. All the pieces are ready before the
 /// first own `to_s` runs, so it can change the array.
-pub fn join(program: &Program, array: &Array, args: &[Value]) -> Result<Called, String> {
+pub fn join(program: &Program, array: &Array, args: &[Value]) -> Result<Called, Fault> {
     strings::check_count("join", args.len(), 0, 1)?;
     let separator = match args {
         [separator] => strings::string("join", separator)?,
@@ -273,7 +278,10 @@ pub fn join(program: &Program, array: &Array, args: &[Value]) -> Result<Called, 
     };
     let items = array.items.borrow();
     if items.iter().any(|item| matches!(item, Value::Array(_))) {
-        return Err("`join`: there is an `Array` inside the array, join it first".into());
+        return Err(Fault::new(
+            ErrorKind::Type,
+            "`join`: there is an `Array` inside the array, join it first",
+        ));
     }
     let mut pieces = Vec::new();
     let mut text = String::new();
@@ -295,7 +303,7 @@ pub fn join(program: &Program, array: &Array, args: &[Value]) -> Result<Called, 
     into_text(pieces)
 }
 
-fn into_text(mut pieces: Vec<Piece>) -> Result<Called, String> {
+fn into_text(mut pieces: Vec<Piece>) -> Result<Called, Fault> {
     if let [Piece::Text(text)] = pieces.as_mut_slice() {
         return Ok(Called::Value(Value::Str(std::mem::take(text).into())));
     }
@@ -312,7 +320,7 @@ pub fn call_method(
     program: &Program,
     object: &Rc<Object>,
     call: MethodCall,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     let class = &program.classes[object.class];
     let name = call.name;
     if let Some(ready) = ready::find(program, call.receiver, name, call.args.len()) {
@@ -333,7 +341,10 @@ pub fn call_method(
     }
     if let Some(method) = class.method(name) {
         if class.is_actor() && is_hook(name) {
-            return Err(closed_hook(&class.name, name));
+            return Err(Fault::new(
+                ErrorKind::NoMethod,
+                closed_hook(&class.name, name),
+            ));
         }
         check_method(program, method, call.class)?;
         call.check_bang(method.bang, program)?;
@@ -346,10 +357,16 @@ pub fn call_method(
         let title = format!("`{name}` of {}", class.title());
         let rest = arrange(program, &method.params, &title, call.args, call.written)?;
         if method.block && call.block.is_none() {
-            return Err(needs_block(&format!("{}.{name}", class.name)));
+            return Err(Fault::new(
+                ErrorKind::Call,
+                needs_block(&format!("{}.{name}", class.name)),
+            ));
         }
         if !method.block && call.block.is_some() {
-            return Err(no_block(&format!("{}.{name}", class.name)));
+            return Err(Fault::new(
+                ErrorKind::Call,
+                no_block(&format!("{}.{name}", class.name)),
+            ));
         }
         let steps = Steps::Method {
             func: method.func,
@@ -365,8 +382,9 @@ pub fn call_method(
         call.check_bang(class.fields[id].bang, program)?;
         if !call.args.is_empty() || call.block.is_some() {
             let class = class.title();
-            return Err(format!(
-                "`{name}` is a field of {class}, it takes no arguments and no block"
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("`{name}` is a field of {class}, it takes no arguments and no block"),
             ));
         }
         return match object.value(id) {
@@ -390,7 +408,7 @@ pub fn call_method(
         return extensions::call(program, method, call);
     }
     if let Some(reason) = extensions::closed(program, &call) {
-        return Err(reason);
+        return Err(Fault::new(ErrorKind::NoMethod, reason));
     }
     let hint = class
         .class_methods
@@ -404,11 +422,14 @@ pub fn call_method(
                 class.name
             )
         });
-    Err(format!("`{}` has no method `{name}`{hint}", class.name))
+    Err(Fault::new(
+        ErrorKind::NoMethod,
+        format!("`{}` has no method `{name}`{hint}", class.name),
+    ))
 }
 
 /// The call that will compute `lazy`. Then the read will be repeated.
-fn compute(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<Called, String> {
+fn compute(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<Called, Fault> {
     let called = lazy::start(program, object, field)?;
     Ok(Called::Frame(Box::new(called)))
 }
@@ -419,23 +440,30 @@ pub fn as_self(receiver: &Value) -> Value {
 }
 
 /// `point.with(x: 5)`: a copy where the named fields have new values.
-fn with(program: &Program, call: MethodCall, class: &Class) -> Result<Called, String> {
+fn with(program: &Program, call: MethodCall, class: &Class) -> Result<Called, Fault> {
     if call.block.is_some() {
-        return Err(no_block("with"));
+        return Err(Fault::new(ErrorKind::Call, no_block("with")));
     }
     if call.args.len() > call.written.labels.len() {
-        return Err("`with` needs the name of a field: `name: value`".into());
+        return Err(Fault::new(
+            ErrorKind::Call,
+            "`with` needs the name of a field: `name: value`",
+        ));
     }
     let mut values: Vec<Option<Value>> = vec![None; class.fields.len()];
     for (i, (name, value)) in call.written.labels.iter().zip(call.args).enumerate() {
         let Some(id) = class.field(name) else {
-            return Err(format!("{} has no field `{name}`", class.title()));
+            return Err(Fault::new(
+                ErrorKind::NoMethod,
+                format!("{} has no field `{name}`", class.title()),
+            ));
         };
         let field = &class.fields[id];
         check_read(program, field, call.class)?;
         if values[id].is_some() {
-            return Err(format!(
-                "field `{name}` is given twice in the call to `with`"
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("field `{name}` is given twice in the call to `with`"),
             ));
         }
         let literal = call.written.literal(i);
@@ -464,7 +492,7 @@ pub fn member(
     name: &str,
     path: &Rc<str>,
     (from, file, is_dynamic): (Option<ClassId>, usize, bool),
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     if let Some(object) = target.object() {
         let class = &program.classes[object.class];
         let field = class.field(name).filter(|_| class.method(name).is_none());
@@ -515,7 +543,7 @@ pub fn binary(
     left: &Value,
     right: &Value,
     literal: Literal,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
         return equal(program, op, left, right);
     }
@@ -559,7 +587,7 @@ fn check_other(
     method: &Method,
     left: &Value,
     right: &Value,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let ty = |value: &Value| value.object().map(|object| object.ty);
     if ty(left) == ty(right) || program.functions[method.func].is_dynamic {
         return Ok(());
@@ -570,9 +598,9 @@ fn check_other(
     match boundary::misfit(program, param.ty, right) {
         Some(reason) => {
             let class = program.classes[left.as_object().class].title();
-            Err(format!(
-                "argument `{}` of `<=>` of {class}: {reason}",
-                param.name
+            Err(Fault::new(
+                ErrorKind::Type,
+                format!("argument `{}` of `<=>` of {class}: {reason}", param.name),
             ))
         }
         None => Ok(()),
@@ -587,7 +615,7 @@ pub fn index(
     args: Vec<Value>,
     written: &Written,
     place: bool,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     if let Some(method) = own_operator(program, target, "[]") {
         check_indexes(program, target, method, method.params.len(), args.len())?;
         return call_index(program, target, method, args, written);
@@ -610,7 +638,7 @@ pub fn set_index(
     target: &Value,
     mut args: Vec<Value>,
     written: &Written,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     if let Some(method) = own_operator(program, target, "[]=") {
         let (need, given) = (method.params.len() - 1, args.len() - 1);
         check_indexes(program, target, method, need, given)?;
@@ -635,14 +663,15 @@ fn check_indexes(
     method: &Method,
     need: usize,
     given: usize,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     if need == given {
         return Ok(());
     }
     let class = program.classes[target.as_object().class].title();
     let name = &method.name;
-    Err(format!(
-        "`{name}` of {class} expects indexes: {need}, got: {given}"
+    Err(Fault::new(
+        ErrorKind::Call,
+        format!("`{name}` of {class} expects indexes: {need}, got: {given}"),
     ))
 }
 
@@ -652,14 +681,14 @@ fn call_index(
     method: &Method,
     args: Vec<Value>,
     written: &Written,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     let params = method.params.iter().zip(args).enumerate();
     let args = params.map(|(i, (param, value))| {
         let literal = written.literal(i);
         for_param(program, param, value, literal)
     });
     let args = std::iter::once(Ok(as_self(target))).chain(args);
-    let args = args.collect::<Result<_, String>>()?;
+    let args = args.collect::<Result<_, Fault>>()?;
     let called = Frame::new(program, method.func, args, 0);
     Ok(Called::Frame(Box::new(called)))
 }
@@ -671,7 +700,7 @@ pub fn arrange(
     title: &str,
     args: Vec<Value>,
     written: &Written,
-) -> Result<Vec<Param>, String> {
+) -> Result<Vec<Param>, Fault> {
     let rest = params.iter().position(|param| param.rest);
     // This many parameters are filled in order, the other arguments go to `*parts`.
     let places = rest.unwrap_or(params.len());
@@ -687,24 +716,32 @@ pub fn arrange(
             }
             if i >= places {
                 let (need, given) = (params.len(), unnamed);
-                return Err(format!(
-                    "extra argument: {title} expects arguments: {need}, got: {given}"
+                return Err(Fault::new(
+                    ErrorKind::Call,
+                    format!("extra argument: {title} expects arguments: {need}, got: {given}"),
                 ));
             }
             i
         } else {
             let label = &written.labels[i - unnamed];
             let found = params.iter().position(|param| param.name == *label);
-            found.ok_or_else(|| format!("{title} has no parameter `{label}`"))?
+            found.ok_or_else(|| {
+                let text = format!("{title} has no parameter `{label}`");
+                Fault::new(ErrorKind::Call, text)
+            })?
         };
         if params[index].rest {
             let reason = rest_by_name(&params[index].name);
-            return Err(format!("in the call to {title}: {reason}"));
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("in the call to {title}: {reason}"),
+            ));
         }
         if values[index].is_some() {
             let name = &params[index].name;
-            return Err(format!(
-                "argument `{name}` is given twice in the call to {title}"
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("argument `{name}` is given twice in the call to {title}"),
             ));
         }
         let literal = written.literal(i);
@@ -717,9 +754,12 @@ pub fn arrange(
     let ready = ready.map(|(i, (param, value))| {
         let default = param.default.map(Param::Default);
         let ready = value.map(Param::Given).or(default);
-        ready.ok_or_else(|| missing_argument(title, &param.name, i > places))
+        ready.ok_or_else(|| {
+            let text = missing_argument(title, &param.name, i > places);
+            Fault::new(ErrorKind::Call, text)
+        })
     });
-    let mut ready = ready.collect::<Result<Vec<Param>, String>>()?;
+    let mut ready = ready.collect::<Result<Vec<Param>, Fault>>()?;
     ready.reverse();
     Ok(ready)
 }
@@ -741,15 +781,18 @@ pub fn set_name(
     value: &Value,
     literal: Literal,
     (from, is_dynamic): (Option<ClassId>, bool),
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     let Some(object) = target.object() else {
         let ty = target.type_name();
-        return Err(match target.inner() {
-            Value::Variant(_) => {
-                format!("`{ty}` has no field `{name}`: it is an `enum`, it cannot be changed")
-            }
-            _ => format!("`{ty}` has no field `{name}`"),
-        });
+        return Err(Fault::new(
+            ErrorKind::NoMethod,
+            match target.inner() {
+                Value::Variant(_) => {
+                    format!("`{ty}` has no field `{name}`: it is an `enum`, it cannot be changed")
+                }
+                _ => format!("`{ty}` has no field `{name}`"),
+            },
+        ));
     };
     let class = &program.classes[object.class];
     if let Some(setter) = class.setter(name) {
@@ -761,21 +804,33 @@ pub fn set_name(
     }
     let Some(id) = class.field(name) else {
         let class = &class.name;
-        return Err(format!("`{class}` has no field or setter `{name}`"));
+        return Err(Fault::new(
+            ErrorKind::NoMethod,
+            format!("`{class}` has no field or setter `{name}`"),
+        ));
     };
     if let Value::Error(_) = target.inner() {
-        return Err(Lock::Error.message(program, object.class, id));
+        return Err(Fault::new(
+            ErrorKind::ReadOnly,
+            Lock::Error.message(program, object.class, id),
+        ));
     }
     let field = &class.fields[id];
     check_read(program, field, from)?;
     if field.access == Access::Read && !in_family(program, field, from) {
         let (class, why) = (&class.name, field.closed());
-        return Err(format!(
-            "field `{name}` of class `{class}` cannot be changed from outside: it is {why}"
+        return Err(Fault::new(
+            ErrorKind::NoMethod,
+            format!(
+                "field `{name}` of class `{class}` cannot be changed from outside: it is {why}"
+            ),
         ));
     }
     if let Some(lock) = target.lock() {
-        return Err(lock.message(program, object.class, id));
+        return Err(Fault::new(
+            ErrorKind::ReadOnly,
+            lock.message(program, object.class, id),
+        ));
     }
     let value = ops::typed(program, field.wanted, value.clone(), literal)?;
     if program.has_boundary && is_dynamic {
@@ -793,13 +848,14 @@ pub fn check_method(
     program: &Program,
     method: &Method,
     from: Option<ClassId>,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     if !method.private || from == Some(method.owner) {
         return Ok(());
     }
     let (name, class) = (&method.name, program.classes[method.owner].title());
-    Err(format!(
-        "`{name}` is a `private` method of {class}, it cannot be called from outside"
+    Err(Fault::new(
+        ErrorKind::NoMethod,
+        format!("`{name}` is a `private` method of {class}, it cannot be called from outside"),
     ))
 }
 
@@ -830,17 +886,18 @@ pub fn find_name(
 }
 
 /// A `private` field is visible only in the text of its class.
-fn check_read(program: &Program, field: &Field, from: Option<ClassId>) -> Result<(), String> {
+fn check_read(program: &Program, field: &Field, from: Option<ClassId>) -> Result<(), Fault> {
     // The code of the actor itself reads its fields without a name after a dot.
     if let Some(message) = program.classes[field.owner].closed_field(&field.name) {
-        return Err(message);
+        return Err(Fault::new(ErrorKind::NoMethod, message));
     }
     if field.access != Access::Private || from == Some(field.owner) {
         return Ok(());
     }
     let (name, class) = (&field.name, program.classes[field.owner].title());
-    Err(format!(
-        "`{name}` is a `private` field of {class}, it is not visible from outside"
+    Err(Fault::new(
+        ErrorKind::NoMethod,
+        format!("`{name}` is a `private` field of {class}, it is not visible from outside"),
     ))
 }
 

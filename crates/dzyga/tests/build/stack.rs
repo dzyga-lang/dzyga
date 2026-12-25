@@ -17,7 +17,10 @@ fn deepest_recursion() {
                   puts down(9999)\nputs down(10000)";
     let (code, output, errors) = same("deepest", source);
     assert_eq!((code, &*output), (Some(1), "9999\n"));
-    assert!(errors.starts_with("a.dzg:2:20: panic: "), "{errors}");
+    assert!(
+        errors.starts_with("a.dzg:2:20: RecursionError: "),
+        "{errors}"
+    );
 }
 
 #[test]

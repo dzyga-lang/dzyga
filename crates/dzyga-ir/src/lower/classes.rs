@@ -2139,7 +2139,7 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             if self.is_dynamic {
                 let text = self.emit(InstrKind::Str(message.into()), span);
-                return self.emit(InstrKind::Panic(text), span);
+                return self.emit(InstrKind::Wrong(text, crate::Wrong::Method), span);
             }
             self.cx.error(span, message);
             return self.emit(InstrKind::Nil, span);

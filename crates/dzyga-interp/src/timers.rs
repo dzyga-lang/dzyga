@@ -6,8 +6,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dzyga_ir::{Program, TimerWord, VarId};
+use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::actors::State;
+use crate::fault::Fault;
 use crate::renew::Moved;
 use crate::run::Frame;
 use crate::value::{Lambda, Object, Value};
@@ -253,22 +255,26 @@ pub struct Hook {
 }
 
 /// The time of a timer from the value of the program.
-pub fn time(program: &Program, word: TimerWord, value: &Value) -> Result<Duration, String> {
+pub fn time(program: &Program, word: TimerWord, value: &Value) -> Result<Duration, Fault> {
     let text = word.text();
     let seconds = crate::timeouts::seconds(program, value)?.ok_or_else(|| {
         let ty = value.inner().type_name();
-        format!("`{text}` takes `Duration`, found `{ty}`: `{text} 5.seconds do`")
+        let text = format!("`{text}` takes `Duration`, found `{ty}`: `{text} 5.seconds do`");
+        Fault::new(ErrorKind::Type, text)
     })?;
     match (u64::try_from(seconds), word) {
-        (Ok(0), TimerWord::Every) => {
-            Err("the time in `every` must be more than 0, found 0 seconds".into())
-        }
-        (Ok(seconds), _) => Ok(Duration::from_secs(seconds)),
-        (Err(_), TimerWord::Every) => Err(format!(
-            "the time in `every` must be more than 0, found {seconds} seconds"
+        (Ok(0), TimerWord::Every) => Err(Fault::new(
+            ErrorKind::Call,
+            "the time in `every` must be more than 0, found 0 seconds",
         )),
-        (Err(_), TimerWord::After) => Err(format!(
-            "the time in `after` cannot be less than 0, found {seconds} seconds"
+        (Ok(seconds), _) => Ok(Duration::from_secs(seconds)),
+        (Err(_), TimerWord::Every) => Err(Fault::new(
+            ErrorKind::Call,
+            format!("the time in `every` must be more than 0, found {seconds} seconds"),
+        )),
+        (Err(_), TimerWord::After) => Err(Fault::new(
+            ErrorKind::Call,
+            format!("the time in `after` cannot be less than 0, found {seconds} seconds"),
         )),
     }
 }

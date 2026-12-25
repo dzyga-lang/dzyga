@@ -367,7 +367,7 @@ fn before_worker() {
     assert_eq!(outcome, ("[1, 5]\nb\n".into(), Vec::new()));
     check(source, &["[1]\n"]);
     for (code, message) in [
-        ("panic \"no database\"", "panic: no database"),
+        ("panic \"no database\"", "PanicError: no database"),
         ("exit 0", "before_worker called exit 0"),
     ] {
         let source = source.replacen("puts LIST", code, 1);

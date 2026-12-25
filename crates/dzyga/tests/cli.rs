@@ -96,7 +96,7 @@ fn text_of_the_program_is_kept() {
     let source = "panic \"τέλος\"";
     let (code, stdout, stderr) = run_by_name("latin_panic", source);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
-    assert!(stderr.contains("panic: τέλος\n"), "{stderr}");
+    assert!(stderr.contains("PanicError: τέλος\n"), "{stderr}");
     assert!(stderr.contains(&format!("\n{source}\n")), "{stderr}");
     let own = stderr.replacen(&format!("\n{source}\n"), "\n", 1);
     check_latin(&own.replacen("τέλος", "", 1));
@@ -217,6 +217,7 @@ fn runs_examples() {
         "timers",
         "contracts",
         "constructors",
+        "code_errors",
     ] {
         // The log can have the name of the file as it was in the command.
         let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
@@ -411,7 +412,7 @@ fn dbg_with_a_panic_prints_nothing() {
     let (code, stdout, stderr) = run_source("dbg_panic", "dbg(1 / 0)");
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(
-        stderr.contains(":1:5: panic: division by zero\ndbg(1 / 0)\n"),
+        stderr.contains(":1:5: ZeroDivisionError: division by zero\ndbg(1 / 0)\n"),
         "{stderr}"
     );
     assert_eq!(stderr.lines().count(), 3, "{stderr}");
@@ -442,12 +443,12 @@ fn log_with_a_panic_prints_nothing() {
         (
             "log_panic",
             "Log.info(\"a\", x: 1 / 0)".to_string(),
-            ":1:18: panic: division by zero",
+            ":1:18: ZeroDivisionError: division by zero",
         ),
         (
             "log_to_s",
             format!("{to_s}Log.info(\"a\", x: A.new)"),
-            ":3:5: panic: no",
+            ":3:5: PanicError: no",
         ),
     ] {
         let (code, stdout, stderr) = run_source(name, &source);
@@ -578,7 +579,7 @@ fn exit_and_panic() {
         let source = format!("# dynamic\nputs \"a\"\nbegin\n  {first}\nfinally\n  {last}\nend");
         let (code, stdout, stderr) = run_source(name, &source);
         assert_eq!((code, stdout.as_str()), (Some(1), "a\n"), "{name}");
-        assert!(stderr.contains("panic: "), "{stderr}");
+        assert!(stderr.contains("Error: "), "{stderr}");
     }
 }
 
@@ -661,7 +662,10 @@ fn panic_keeps_output_and_shows_place() {
     let (code, stdout, stderr) = run_source("panic", "puts \"a\"\nputs 1 / 0");
     assert_eq!(code, Some(1));
     assert_eq!(stdout, "a\n");
-    assert!(stderr.contains(":2:6: panic: division by zero"), "{stderr}");
+    assert!(
+        stderr.contains(":2:6: ZeroDivisionError: division by zero"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -675,7 +679,7 @@ fn finally_runs_before_the_program_stops() {
         (
             "finally_panic",
             "1 / 0",
-            ":10:3: panic: division by zero\n  1 / 0",
+            ":10:3: ZeroDivisionError: division by zero\n  1 / 0",
         ),
     ] {
         let source = format!("{FIND}begin\n  {code}\nfinally\n  puts \"closed\"\nend\nputs 1");
@@ -722,7 +726,7 @@ f(Counter.new)";
     let (code, stdout, stderr) = run_source("finally_recursion", source);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(
-        stderr.contains(":5:3: panic: recursion is too deep"),
+        stderr.contains(":5:3: RecursionError: recursion is too deep"),
         "{stderr}"
     );
 }
@@ -732,7 +736,7 @@ fn endless_recursion_is_a_panic() {
     let (code, _, stderr) = run_source("recursion", "def f\n  f\nend\nf");
     assert_eq!(code, Some(1));
     assert!(
-        stderr.contains(":2:3: panic: recursion is too deep"),
+        stderr.contains(":2:3: RecursionError: recursion is too deep"),
         "{stderr}"
     );
 }
@@ -742,7 +746,10 @@ fn endless_recursion_through_blocks_is_a_panic() {
     let source = "def f\n  [1].each { |n| f }\nend\nf";
     let (code, _, stderr) = run_source("block_recursion", source);
     assert_eq!(code, Some(1));
-    assert!(stderr.contains("panic: recursion is too deep"), "{stderr}");
+    assert!(
+        stderr.contains("RecursionError: recursion is too deep"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -751,7 +758,7 @@ fn endless_recursion_through_a_lambda_is_a_panic() {
     let (code, _, stderr) = run_source("lambda_recursion", source);
     assert_eq!(code, Some(1));
     assert!(
-        stderr.contains(":2:12: panic: recursion is too deep"),
+        stderr.contains(":2:12: RecursionError: recursion is too deep"),
         "{stderr}"
     );
 }
@@ -770,7 +777,7 @@ puts node.depth";
     let (code, stdout, stderr) = run_source("lazy_recursion", source);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(
-        stderr.contains(":3:23: panic: recursion is too deep"),
+        stderr.contains(":3:23: RecursionError: recursion is too deep"),
         "{stderr}"
     );
 }
@@ -1223,7 +1230,8 @@ fn panic_names_its_file() {
     ] {
         let (code, stdout, stderr) = run_in(&folder, from, file);
         assert_eq!((code, stdout.as_str()), (Some(1), ""));
-        let expected = format!("{name}:7:3: panic: division by zero\n  10 / x\n  ^^^^^^\n");
+        let expected =
+            format!("{name}:7:3: ZeroDivisionError: division by zero\n  10 / x\n  ^^^^^^\n");
         assert_eq!(stderr, expected);
     }
 }
@@ -1622,7 +1630,7 @@ fn failed_tests_are_explained_at_the_end() {
         "account\n  ✗ withdraws\n    | check\n✓ correct\n✗ exit\n\nFailed:\n\n\
          1. account withdraws (FILE:10)\n\
          FILE:3:10: assert failed\n  left:  -1\n  right: 0\n  assert n > 0\n         ^^^^^\n\
-         FILE:7:5: panic: stop\n    panic \"stop\"\n    ^^^^^^^^^^^^\n\n\
+         FILE:7:5: PanicError: stop\n    panic \"stop\"\n    ^^^^^^^^^^^^\n\n\
          2. exit (FILE:16)\n\
          FILE:17:3: test called exit 0\n  exit 0\n  ^^^^^^\n\n\
          Tests: 3, failed: 2\n",
@@ -1681,6 +1689,74 @@ fn fall_of_an_actor_goes_to_the_report() {
 }
 
 #[test]
+fn variable_with_wrong_text_can_be_caught() {
+    use std::os::unix::ffi::OsStrExt;
+    let source = "begin\n  puts ENV[\"NAME\"]\nrescue ParseError\n  puts \"caught\"\nend";
+    let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
+        .env("NAME", std::ffi::OsStr::from_bytes(b"\xFF"))
+        .arg("run")
+        .arg(save("env_parse_error", source))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "caught\n");
+    assert_eq!(out.status.code(), Some(0));
+}
+
+/// `dzyga run` makes the code shorter and calls the short way. A caught error looks the same there:
+/// the variable keeps its old value.
+#[test]
+fn caught_errors_in_shortened_code() {
+    let source = r##"class Point
+  x : Int
+  def half(by : Int) : Int
+    x / by
+  end
+end
+
+def deep(n : Int) : Int
+  deep(n + 1) + 1
+end
+
+n = 9223372036854775807
+begin
+  n = n + 1
+rescue e : OverflowError
+  puts "#{n} #{e.message}"
+end
+items = [1, 2]
+i = 5
+sum = 7
+begin
+  sum = sum + items[i - 1]
+rescue e : IndexError
+  puts sum
+end
+point = Point.new(x: 8)
+total = 0
+for by in -1..1
+  begin
+    total = total + point.half(by)
+  rescue e : ZeroDivisionError
+    total = total + 100
+  end
+end
+puts total
+begin
+  puts deep(0)
+rescue e : RecursionError
+  puts "deep"
+end
+puts point.half(2)"##;
+    let out = dzyga(&["run", save("short_errors", source).to_str().unwrap()]);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "9223372036854775807 `Int` overflow: 9223372036854775807 + 1\n7\n100\ndeep\n4\n"
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
 fn fall_that_nobody_caught() {
     let source = "actor A\n  def go(n : Int) : Int\n    10 / n\n  end\nend\nA.spawn.go(0)";
     let out = dzyga(&["run", save("actor_fall", source).to_str().unwrap()]);
@@ -1698,7 +1774,7 @@ fn fall_that_nobody_caught() {
         lines
             .next()
             .unwrap()
-            .ends_with(":3:5: panic: division by zero"),
+            .ends_with(":3:5: ActorDown: A is down: division by zero"),
         "{errors}"
     );
 }
@@ -1776,7 +1852,7 @@ fn recursion_in_a_test() {
     assert_eq!((code, stderr.as_str()), (Some(1), ""));
     assert!(stdout.starts_with("✗ a\n✓ b\n"), "{stdout}");
     assert!(
-        stdout.contains(":2:3: panic: recursion is too deep"),
+        stdout.contains(":2:3: RecursionError: recursion is too deep"),
         "{stdout}"
     );
 }
@@ -1938,7 +2014,7 @@ fn broken_before_worker() {
     let setup = "test_setup do\n  before_worker do\n    panic \"no database\"\n  end\nend\n";
     let (code, stdout, stderr) = test_source("broken_worker", &(setup.to_string() + &tests));
     let failure =
-        "FILE:3:5: panic: no database\n    panic \"no database\"\n    ^^^^^^^^^^^^^^^^^^^\n";
+        "FILE:3:5: PanicError: no database\n    panic \"no database\"\n    ^^^^^^^^^^^^^^^^^^^\n";
     assert_eq!((code, stderr.as_str()), (Some(1), failure));
     assert!(!stdout.contains("Tests:"), "{stdout}");
 }
@@ -2165,7 +2241,7 @@ fn broken_constant_in_a_project_fails_every_test() {
     let (code, stdout, stderr) = test_in(&folder, &[]);
     assert_eq!((code, stderr.as_str()), (Some(1), ""));
     assert_eq!(
-        stdout.matches("lib/a.dzg:2:9: panic").count(),
+        stdout.matches("lib/a.dzg:2:9: ZeroDivisionError: ").count(),
         2,
         "{stdout}"
     );

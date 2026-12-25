@@ -2,6 +2,7 @@
 //! `dzyga-runtime/src/native.rs`.
 
 use dzyga_ir::{InstrKind, Ty, VarId};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::range::no_next;
 use dzyga_syntax::Span;
 
@@ -34,7 +35,7 @@ impl Code<'_, '_> {
                 ));
                 let item = self.value(&format!("extractvalue {{ i64, i1 }} {both}, 0"));
                 let overflow = self.value(&format!("extractvalue {{ i64, i1 }} {both}, 1"));
-                let reason = self.module.text(&no_next());
+                let reason = self.module.text(&ErrorKind::Overflow.title(&no_next()));
                 self.panic_if(&overflow, "dzyga_panic_ready", &reason, span);
                 self.store(target, Ty::Int, &item);
             }

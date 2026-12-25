@@ -510,7 +510,7 @@ impl Builder<'_> {
         self.f.current = wrong;
         let text = "`build_list` cannot make a negative number of objects";
         let text = self.emit(InstrKind::Str(text.into()), span);
-        self.emit(InstrKind::Panic(text), span);
+        self.emit(InstrKind::Wrong(text, crate::Wrong::Call), span);
         self.end(End::Jump(right));
 
         self.f.current = right;

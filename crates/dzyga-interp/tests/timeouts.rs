@@ -253,9 +253,9 @@ fn through_raises() {
     let start = "def ask(calc : Calc) : Int raises ActorTimeout\n  try calc.CALL\nend\n\
                  puts (ask(calc) rescue 7)";
     check(&start.replace("CALL", "spin"), "", "7\n");
-    // A fall is another error.
+    // A fall is another error, nobody has to name it.
     let code = start.replace("CALL", "div(0)");
-    check_stops(&code, "0", "", "10 / n", &["division by zero"]);
+    check(&code, "0", "7\n");
 }
 
 #[test]

@@ -10,6 +10,7 @@ use std::process::exit;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use crate::error_kind::ErrorKind;
 use crate::range::{Range, check_count, int_with_float};
 use crate::{
     STACK_SIZE, TOO_DEEP, ZERO_DIVISION, abs_overflow, float_overflow, float_text,
@@ -41,6 +42,8 @@ impl Text {
 #[repr(C)]
 pub struct Site {
     before: Text,
+    /// The reason starts with this: the method of the library, or nothing.
+    method: Text,
     after: Text,
 }
 
@@ -74,12 +77,19 @@ fn stop_if_failed(result: io::Result<()>) {
     }
 }
 
-fn panic(site: &Site, reason: &str) -> ! {
+fn panic(site: &Site, kind: ErrorKind, reason: &str) -> ! {
+    stop(site, Some(kind.name()), reason);
+}
+
+/// `name` is the name of the error if it has one.
+fn stop(site: &Site, name: Option<&str>, reason: &str) -> ! {
     // The panic matters more than output that could not be written.
     let _ = write_ready(&mut output());
-    // SAFETY: the compiler writes both texts into the program.
-    let (before, after) = unsafe { (site.before.get(), site.after.get()) };
-    eprintln!("{before}{reason}{after}");
+    // SAFETY: the compiler writes these texts into the program.
+    let (before, method, after) =
+        unsafe { (site.before.get(), site.method.get(), site.after.get()) };
+    let (name, colon) = name.map_or(("", ""), |name| (name, ": "));
+    eprintln!("{before}{name}{colon}{method}{reason}{after}");
     exit(1);
 }
 
@@ -131,7 +141,7 @@ pub extern "C" fn dzyga_text_range(start: i64, end: i64, kind: i64) {
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_range_passes(site: &Site, start: i64, end: i64, kind: i64) -> i64 {
     let passes = range(start, end, kind).passes();
-    passes.unwrap_or_else(|reason| panic(site, &reason))
+    passes.unwrap_or_else(|reason| panic(site, ErrorKind::Call, &reason))
 }
 
 /// The methods `size` and `sum`.
@@ -149,8 +159,15 @@ pub unsafe extern "C" fn dzyga_range_number(
 ) -> i64 {
     // SAFETY: the caller promises this.
     let name = unsafe { Text { start: name, len }.get() };
-    let number = range(start, end, kind).number(name);
-    number.unwrap_or_else(|reason| panic(site, &reason))
+    let range = range(start, end, kind);
+    let number = range.number(name);
+    number.unwrap_or_else(|reason| {
+        let kind = match range.both_edges(name) {
+            Ok(_) => ErrorKind::Overflow,
+            Err(_) => ErrorKind::Call,
+        };
+        panic(site, kind, &reason)
+    })
 }
 
 /// Checks a range before a method of the library goes over it.
@@ -168,8 +185,10 @@ pub unsafe extern "C" fn dzyga_check_items(
 ) {
     // SAFETY: the caller promises this.
     let name = unsafe { Text { start: name, len }.get() };
-    if let Err(reason) = range(start, end, kind).check(name) {
-        panic(site, &reason);
+    match range(start, end, kind).check(name) {
+        Ok(()) => {}
+        Err((Some(kind), reason)) => panic(site, kind, &reason),
+        Err((None, reason)) => stop(site, None, &reason),
     }
 }
 
@@ -182,7 +201,7 @@ pub unsafe extern "C" fn dzyga_check_count(site: &Site, name: *const u8, len: us
     // SAFETY: the caller promises this.
     let name = unsafe { Text { start: name, len }.get() };
     if let Err(reason) = check_count(name, count) {
-        panic(site, &reason);
+        panic(site, ErrorKind::Call, &reason);
     }
 }
 
@@ -284,13 +303,13 @@ pub unsafe extern "C" fn dzyga_grow(
     let place = bytes(room, item).map(|bytes| unsafe { realloc(data, bytes) });
     match place {
         Some(place) if !place.is_null() => place,
-        _ => panic(site, &no_memory(room)),
+        _ => stop(site, None, &no_memory(room)),
     }
 }
 
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_panic_index(site: &Site, index: i64, size: i64) -> ! {
-    panic(site, &no_element(index, size));
+    panic(site, ErrorKind::Index, &no_element(index, size));
 }
 
 /// Prints the line that is ready.
@@ -309,17 +328,24 @@ pub extern "C" fn dzyga_puts() {
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_panic(site: &Site) -> ! {
     let line = std::mem::take(&mut output().line);
-    panic(site, &String::from_utf8_lossy(&line));
+    panic(site, ErrorKind::Panic, &String::from_utf8_lossy(&line));
+}
+
+/// No branch has matched, the reason is the line that is ready.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_panic_match(site: &Site) -> ! {
+    let line = std::mem::take(&mut output().line);
+    panic(site, ErrorKind::Match, &String::from_utf8_lossy(&line));
 }
 
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_panic_zero(site: &Site) -> ! {
-    panic(site, ZERO_DIVISION);
+    panic(site, ErrorKind::ZeroDivision, ZERO_DIVISION);
 }
 
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_panic_deep(site: &Site) -> ! {
-    panic(site, TOO_DEEP);
+    panic(site, ErrorKind::Recursion, TOO_DEEP);
 }
 
 /// # Safety
@@ -334,7 +360,7 @@ pub unsafe extern "C" fn dzyga_panic_int(
 ) -> ! {
     // SAFETY: the caller promises this.
     let op = unsafe { Text { start: op, len }.get() };
-    panic(site, &int_overflow(a, op, b));
+    panic(site, ErrorKind::Overflow, &int_overflow(a, op, b));
 }
 
 /// # Safety
@@ -349,10 +375,10 @@ pub unsafe extern "C" fn dzyga_panic_float(
 ) -> ! {
     // SAFETY: the caller promises this.
     let op = unsafe { Text { start: op, len }.get() };
-    panic(site, &float_overflow(a, op, b));
+    panic(site, ErrorKind::Overflow, &float_overflow(a, op, b));
 }
 
-/// The whole reason is known when the program is built.
+/// The whole message with the name of the error is known when the program is built.
 ///
 /// # Safety
 /// See `dzyga_panic_int`.
@@ -360,22 +386,23 @@ pub unsafe extern "C" fn dzyga_panic_float(
 pub unsafe extern "C" fn dzyga_panic_ready(site: &Site, reason: *const u8, len: usize) -> ! {
     // SAFETY: the caller promises this.
     let reason = unsafe { Text { start: reason, len }.get() };
-    panic(site, reason);
+    let (name, reason) = reason.split_once(": ").expect("the name is in the text");
+    stop(site, Some(name), reason);
 }
 
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_panic_neg(site: &Site, value: i64) -> ! {
-    panic(site, &neg_overflow(value));
+    panic(site, ErrorKind::Overflow, &neg_overflow(value));
 }
 
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_panic_abs(site: &Site, value: i64) -> ! {
-    panic(site, &abs_overflow(value));
+    panic(site, ErrorKind::Overflow, &abs_overflow(value));
 }
 
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_panic_shift(site: &Site, a: i64, places: i64) -> ! {
-    panic(site, &shift_overflow(a, places));
+    panic(site, ErrorKind::Overflow, &shift_overflow(a, places));
 }
 
 /// # Safety
@@ -389,7 +416,7 @@ pub unsafe extern "C" fn dzyga_panic_places(
 ) -> ! {
     // SAFETY: the caller promises this.
     let op = unsafe { Text { start: op, len }.get() };
-    panic(site, &negative_shift(op, places));
+    panic(site, ErrorKind::Math, &negative_shift(op, places));
 }
 
 /// # Safety
@@ -403,7 +430,7 @@ pub unsafe extern "C" fn dzyga_panic_to_int(
 ) -> ! {
     // SAFETY: the caller promises this.
     let name = unsafe { Text { start: name, len }.get() };
-    panic(site, &int_out_of_range(name, value));
+    panic(site, ErrorKind::Overflow, &int_out_of_range(name, value));
 }
 
 /// Runs the commands of the program on a big stack and writes the rest of its output.

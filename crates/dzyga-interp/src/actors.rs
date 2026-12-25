@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use dzyga_ir::{FuncId, Program};
-use dzyga_syntax::Error;
+use dzyga_runtime::error_kind::ErrorKind;
 
+use crate::fault::Fault;
 use crate::renew;
 use crate::run::Exit;
 use crate::table::Table;
@@ -104,7 +105,7 @@ impl Serving {
     }
 
     /// The method has given this result.
-    pub fn answer(&mut self, result: Value) -> Result<Value, String> {
+    pub fn answer(&mut self, result: Value) -> Result<Value, Fault> {
         self.end(State::Idle);
         copy(&result)
     }
@@ -132,17 +133,15 @@ impl Serving {
         match exit {
             Exit::Raise(error, fall) => match copy(&error) {
                 Ok(error) => Exit::Raise(error, fall),
-                Err(reason) => {
+                Err(fault) => {
                     let Value::Error(error) = error else {
                         unreachable!("only an error is raised: `Raised` has already checked");
                     };
-                    let error = Error {
-                        span: error.place.expect("`raise` has recorded the place"),
-                        message: format!("panic: {reason}"),
-                    };
-                    Exit::Panic(error, fall)
+                    let span = error.place.expect("`raise` has recorded the place");
+                    Exit::Panic(fault.at(span), fall)
                 }
             },
+            Exit::Panic(broken, fall) => Exit::Panic(broken.copied(), fall),
             exit => exit,
         }
     }
@@ -162,7 +161,7 @@ pub enum Closed {
     /// It waits for this very call.
     Busy(String),
     /// It is down or has stopped.
-    Down(Rc<Object>, String),
+    Down(Rc<Object>),
 }
 
 /// The actor that this call is for, if it is a method of an actor and not its own code calls it.
@@ -186,11 +185,7 @@ pub fn receiver(
         State::Running => Ok(None),
         State::Idle | State::Parked if !object.is_stopped() => Ok(Some(object.clone())),
         State::Waiting => Err(Closed::Busy(busy(program, object))),
-        State::Down | State::Idle | State::Parked => {
-            let title = program.classes[object.class].title();
-            let message = format!("{title} is down: it has stopped with a `panic`");
-            Err(Closed::Down(object.clone(), message))
-        }
+        State::Down | State::Idle | State::Parked => Err(Closed::Down(object.clone())),
     }
 }
 
@@ -203,7 +198,7 @@ pub fn busy(program: &Program, actor: &Object) -> String {
 }
 
 /// What gets to another actor instead of this value.
-pub fn copy(value: &Value) -> Result<Value, String> {
+pub fn copy(value: &Value) -> Result<Value, Fault> {
     let mut copies = copy_all(vec![value.clone()])?;
     Ok(copies.pop().expect("there is a copy of each value"))
 }
@@ -216,15 +211,15 @@ enum Task {
 
 /// Copies of the values with everything inside. What was shared between them stays shared. We go
 /// without recursion: data can be of any depth.
-pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, String> {
-    copy_with(values, |_| Err(NO_LAMBDA.into()))
+pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, Fault> {
+    copy_with(values, |_| Err(Fault::new(ErrorKind::Type, NO_LAMBDA)))
 }
 
 /// The same, and `check` tells whether a lambda can be copied together with what it sees.
 pub fn copy_with(
     values: Vec<Value>,
-    check: impl Fn(&Lambda) -> Result<(), String>,
-) -> Result<Vec<Value>, String> {
+    check: impl Fn(&Lambda) -> Result<(), Fault>,
+) -> Result<Vec<Value>, Fault> {
     let mut known: HashMap<*const (), Value> = HashMap::new();
     let mut ready: Vec<Value> = Vec::with_capacity(values.len());
     let mut tasks: Vec<Task> = values.into_iter().rev().map(Task::Copy).collect();
@@ -267,7 +262,9 @@ pub fn copy_with(
                 tasks.push(Task::Copy(value.inner().clone()));
                 continue;
             }
-            Value::Future(_) | Value::Post(_) => return Err(NO_FUTURE.into()),
+            Value::Future(_) | Value::Post(_) => {
+                return Err(Fault::new(ErrorKind::Type, NO_FUTURE));
+            }
             Value::Lambda(lambda) => {
                 check(lambda)?;
                 lambda.cells.clone()

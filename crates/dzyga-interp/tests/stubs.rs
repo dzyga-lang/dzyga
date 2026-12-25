@@ -439,13 +439,13 @@ fn stubs_and_dynamic_files() {
     assert_eq!(place, "Http.get(\"a\")");
     assert_eq!(
         message,
-        "panic: the result of `Http.get`: expected String, got Int 5"
+        "TypeError: the result of `Http.get`: expected String, got Int 5"
     );
     let error = result.replace("\n5\n", "\nraise Lost.new(message: \"\")\n");
     let (place, message) = failure(&lib, &error);
     assert_eq!(place, "Http.get(\"a\")");
     assert!(
-        message.starts_with("panic: `Http.get` raised error `Lost"),
+        message.starts_with("TypeError: `Http.get` raised error `Lost"),
         "{message}"
     );
 
@@ -455,7 +455,7 @@ fn stubs_and_dynamic_files() {
         "test \"a\" do\nstub Shop.price(id : Int) : Int\n2\nend\ntry Page.show(\"b\")\nend\n";
     let (place, message) = failure(lib, &format!("{shop}{test}"));
     assert_eq!(place, "Shop.price(x)");
-    let expected = "panic: argument `id` of `Shop.price`: expected Int, got String \"b\"";
+    let expected = "TypeError: argument `id` of `Shop.price`: expected Int, got String \"b\"";
     assert_eq!(message, expected);
 }
 

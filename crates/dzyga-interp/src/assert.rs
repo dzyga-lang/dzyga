@@ -7,6 +7,7 @@ use dzyga_ir::{Access, BinaryOp, Program};
 use dzyga_syntax::{Error, Sources, Span};
 
 use crate::equal::same_key;
+use crate::fault::Fault;
 use crate::keys::{self, Action, check_type};
 use crate::run::{Called, Step};
 use crate::steps::shown;
@@ -121,7 +122,7 @@ impl Failed {
     }
 
     /// `result` is the result of the previous call.
-    pub fn next(&mut self, program: &Program, mut result: Value) -> Result<Step, String> {
+    pub fn next(&mut self, program: &Program, mut result: Value) -> Result<Step, Fault> {
         loop {
             let called = match std::mem::replace(&mut self.state, State::Search) {
                 State::Sides => {
@@ -263,7 +264,6 @@ impl Failed {
     /// The values could not be shown: `reason` says why.
     pub fn broken(&self, reason: &str) -> Error {
         let reason = reason.lines().next().unwrap_or_default();
-        let reason = reason.strip_prefix("panic: ").unwrap_or(reason);
         let message = self.sides();
         self.error(format!("{message}\n  could not show the values: {reason}"))
     }

@@ -4,7 +4,8 @@ mod common;
 use common::{check, check_dynamic, check_panic, execute};
 
 const EMPTY: &str = "items : Array(Int) = []\n";
-const WALKED: &str = "`<<` changes the size of the array, but it is being iterated";
+const WALKED: &str =
+    "ChangedWhileReadError: `<<` changes the size of the array, but it is being iterated";
 
 #[test]
 fn new_array() {
@@ -34,18 +35,18 @@ fn reading_by_index() {
     for (code, message) in [
         (
             "items[3]",
-            "there is no element with index 3, the array size is 3",
+            "IndexError: there is no element with index 3, the array size is 3",
         ),
         (
             "items[-1]",
-            "there is no element with index -1, the array size is 3",
+            "IndexError: there is no element with index -1, the array size is 3",
         ),
         (
             "items[\"a\"]",
-            "the array index is `String`, expected `Int`",
+            "TypeError: the array index is `String`, expected `Int`",
         ),
-        ("items[0, 1]", "an array takes one index, got: 2"),
-        ("5[0]", "`[]` does not work with `Int`"),
+        ("items[0, 1]", "CallError: an array takes one index, got: 2"),
+        ("5[0]", "TypeError: `[]` does not work with `Int`"),
     ] {
         check_panic(&format!("{items}x = {code}"), code, message);
     }
@@ -55,7 +56,7 @@ fn reading_by_index() {
 fn writing_by_index() {
     check("items = [1, 2]\nitems[0] = 5\nputs items", "[5, 2]\n");
     check("items = [1, 2]\nitems[1] *= 5\nputs items", "[1, 10]\n");
-    let message = "there is no element with index 2, the array size is 2";
+    let message = "IndexError: there is no element with index 2, the array size is 2";
     check_panic("items = [1, 2]\nitems[2] = 1", "items[2]", message);
     check_panic("items = [1, 2]\nitems[2] += 1", "items[2]", message);
 }
@@ -82,13 +83,13 @@ fn adding_an_element() {
     check_panic(
         "nil << 1",
         "nil << 1",
-        "`<<` does not work with `nil` and `Int`",
+        "TypeError: `<<` does not work with `nil` and `Int`",
     );
     check("puts 1 << 2", "4\n");
     check_panic(
         "\"a\" << \"b\"",
         "\"a\" << \"b\"",
-        "`<<` does not work with `String` and `String`",
+        "TypeError: `<<` does not work with `String` and `String`",
     );
 }
 
@@ -239,7 +240,11 @@ fn sorting_what_has_no_order() {
     ] {
         for method in ["sort", "sort_in_place"] {
             let code = format!("{items}.{method}");
-            check_panic(&code, &code, &format!("`<` does not work with {types}"));
+            check_panic(
+                &code,
+                &code,
+                &format!("TypeError: `<` does not work with {types}"),
+            );
         }
     }
 }
@@ -253,7 +258,7 @@ fn sum() {
     check_panic(
         "[\"a\", \"b\"].sum",
         "[\"a\", \"b\"].sum",
-        "`sum`: `+` does not work with `Int` and `String`",
+        "TypeError: `sum`: `+` does not work with `Int` and `String`",
     );
     assert!(execute("[9223372036854775807, 1].sum").1.is_some());
 }
@@ -277,22 +282,40 @@ fn simple_methods() {
 #[test]
 fn wrong_call_of_a_method() {
     for (code, message) in [
-        ("[1].map", "method `map` needs a block"),
-        ("[1].size { |n| n }", "method `size` does not take a block"),
+        ("[1].map", "CallError: method `map` needs a block"),
+        (
+            "[1].size { |n| n }",
+            "CallError: method `size` does not take a block",
+        ),
         (
             "[1].each { puts \"x\" }",
-            "the block for `each` must have one parameter, got: 0",
+            "CallError: the block for `each` must have one parameter, got: 0",
         ),
         (
             "[1].each { |a, b| puts a }",
-            "the block for `each` must have one parameter, got: 2",
+            "CallError: the block for `each` must have one parameter, got: 2",
         ),
-        ("[1].sort_all", "`Array` has no method `sort_all`"),
-        ("[1].sort_all { 1 }", "`Array` has no method `sort_all`"),
-        ("5.each { |n| n }", "`Int` has no method `each`"),
-        ("[1].size(2)", "method `size` takes no arguments"),
-        ("[1].each(2) { |n| n }", "method `each` takes no arguments"),
-        ("[1].include?", "method `include?` takes one argument"),
+        (
+            "[1].sort_all",
+            "NoMethodError: `Array` has no method `sort_all`",
+        ),
+        (
+            "[1].sort_all { 1 }",
+            "NoMethodError: `Array` has no method `sort_all`",
+        ),
+        (
+            "5.each { |n| n }",
+            "NoMethodError: `Int` has no method `each`",
+        ),
+        ("[1].size(2)", "CallError: method `size` takes no arguments"),
+        (
+            "[1].each(2) { |n| n }",
+            "CallError: method `each` takes no arguments",
+        ),
+        (
+            "[1].include?",
+            "CallError: method `include?` takes one argument",
+        ),
     ] {
         check_panic(code, code, message);
     }
@@ -312,18 +335,18 @@ fn comparing_arrays() {
     check_panic(
         "[1] == [\"a\"]",
         "[1] == [\"a\"]",
-        "`==` does not work with `Int` and `String`",
+        "TypeError: `==` does not work with `Int` and `String`",
     );
     for op in ["<", "<=", ">", ">="] {
         let code = format!("[1] {op} [2]");
-        let message = format!("`{op}` does not work with `Array` and `Array`");
+        let message = format!("TypeError: `{op}` does not work with `Array` and `Array`");
         check_panic(&code, &code, &message);
     }
 }
 
 #[test]
 fn array_inside_itself() {
-    let message = "arrays nested too deep";
+    let message = "RecursionError: arrays nested too deep";
     for code in ["puts a", "a == a", "\"#{a}\"", "a.to_s", "panic a"] {
         check_panic(&format!("a = [1]\na << a\n{code}"), code, message);
     }
@@ -353,7 +376,7 @@ fn for_over_an_array() {
     check_panic(
         "x = 5\nfor n in x\nend",
         "x",
-        "`for` iterates over a range, an array, `Hash` or `Set`, found `Int`",
+        "TypeError: `for` iterates over a range, an array, `Hash` or `Set`, found `Int`",
     );
 }
 
@@ -448,8 +471,9 @@ fn slice_bounds() {
 fn slice_outside_of_an_array() {
     for part in ["4..", "5..0", "9223372036854775807.."] {
         let code = format!("[1, 2, 3][{part}]");
-        let message =
-            format!("slice `{part}` starts after the end of the array, the array size is 3");
+        let message = format!(
+            "IndexError: slice `{part}` starts after the end of the array, the array size is 3"
+        );
         check_panic(&code, &code, &message);
     }
     for (part, advice) in [
@@ -468,7 +492,7 @@ fn slice_outside_of_an_array() {
     ] {
         let code = format!("[1, 2, 3][{part}]");
         let message = format!(
-            "slice `{part}` has a negative bound, but there is no counting from the end, \
+            "IndexError: slice `{part}` has a negative bound, but there is no counting from the end, \
              the array size is 3. \
              Write `items[{advice}]`"
         );
@@ -479,7 +503,11 @@ fn slice_outside_of_an_array() {
 #[test]
 fn range_as_an_index_of_other_types() {
     for (code, ty) in [("Set[1][0..1]", "Set"), ("(1..3)[0..1]", "Range")] {
-        check_panic(code, code, &format!("`[]` does not work with `{ty}`"));
+        check_panic(
+            code,
+            code,
+            &format!("TypeError: `[]` does not work with `{ty}`"),
+        );
     }
     check("puts \"abc\"[0..1]", "ab\n");
     let (_, panic) = execute("t = (1, 2)\nt[0..1]");
@@ -503,13 +531,13 @@ fn range_as_an_index_of_other_types() {
 
 #[test]
 fn wrong_slices() {
-    let two = "an array takes one index, got: 2";
+    let two = "CallError: an array takes one index, got: 2";
     check_panic("[1, 2][0, 2]", "[1, 2][0, 2]", two);
     check_panic("[1, 2][0..1, 2]", "[1, 2][0..1, 2]", two);
     let source = "items = [1, 2]\nbegin\n  items[0..1] = [7, 8]\nfinally\n  puts items\nend";
     let (out, panic) = execute(source);
     assert_eq!(out, "[1, 2]\n");
-    let message = "panic: the array index is `Range`, expected `Int`";
+    let message = "TypeError: the array index is `Range`, expected `Int`";
     assert_eq!(panic.unwrap().1, message);
 }
 
@@ -538,7 +566,7 @@ fn slice_without_a_start() {
     ] {
         let code = format!("[1, 2, 3][{part}]");
         let message = format!(
-            "slice `{part}` has a negative bound, but there is no counting from the end, \
+            "IndexError: slice `{part}` has a negative bound, but there is no counting from the end, \
              the array size is 3. \
              Write `items[{advice}]`"
         );
@@ -590,17 +618,20 @@ fn wrong_join() {
     for (code, message) in [
         (
             "[1, [2, 3]].join(\", \")",
-            "`join`: there is an `Array` inside the array, join it first",
+            "TypeError: `join`: there is an `Array` inside the array, join it first",
         ),
         (
             "[1, 2].join(5)",
-            "method `join` expected `String`, got `Int`",
+            "TypeError: method `join` expected `String`, got `Int`",
         ),
         (
             "[1, 2].join(\",\", \" \")",
-            "method `join` takes at most one argument",
+            "CallError: method `join` takes at most one argument",
         ),
-        ("[1].join { |n| n }", "method `join` does not take a block"),
+        (
+            "[1].join { |n| n }",
+            "CallError: method `join` does not take a block",
+        ),
     ] {
         check_panic(code, code, message);
     }

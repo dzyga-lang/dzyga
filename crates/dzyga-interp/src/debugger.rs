@@ -60,7 +60,7 @@ impl Asking {
     /// An error in the input stays in the stop, and `exit` goes through it.
     pub fn catch(&mut self, program: &Program, exit: Exit) -> Option<Exit> {
         self.failed = Some(match exit {
-            Exit::Panic(error, _) => error,
+            Exit::Panic(broken, _) => broken.error(program),
             Exit::Raise(Value::Error(error), _) => Error {
                 span: error.place.expect("`raise` has recorded the place"),
                 message: error.title(program),

@@ -276,7 +276,7 @@ fn constant_with_its_own_variables() {
 #[test]
 fn broken_constant_fails_every_test() {
     let source = "LIMIT = 1 / 0\ntest \"a\" do\n  puts 1\nend\ntest \"b\" do\nend";
-    let failed = ("1 / 0", "panic: division by zero".to_string());
+    let failed = ("1 / 0", "ZeroDivisionError: division by zero".to_string());
     let failed = (String::new(), vec![failed]);
     assert_eq!(launch_all(source), [failed.clone(), failed]);
 }
@@ -310,11 +310,11 @@ fn other_tests_go_on() {
         )
     };
     for (code, place, message) in [
-        ("puts 1 / 0", "1 / 0", "panic: division by zero"),
+        ("puts 1 / 0", "1 / 0", "ZeroDivisionError: division by zero"),
         ("stop", "exit 0", "test called exit 0"),
         ("exit 3", "exit 3", "test called exit 3"),
         ("exit", "exit", "test called exit 0"),
-        ("puts deep", "deep", "panic: recursion is too deep"),
+        ("puts deep", "deep", "RecursionError: recursion is too deep"),
     ] {
         let source = source(code);
         check_failed(&source, "", place, message);
@@ -403,7 +403,7 @@ fn parts_of_a_test() {
         let message = format!("assert failed\n  left:  {size}\n  right: 9");
         ("LIST.size == 9", message)
     };
-    let stop = ("panic \"stop\"", "panic: stop".to_string());
+    let stop = ("panic \"stop\"", "PanicError: stop".to_string());
 
     // All the parts share the same constants.
     let (out, failures) = launch_around(source, &[1], &[1]);
@@ -594,7 +594,7 @@ fn let_with_a_bang() {
     let source = group(code);
     let outcomes = launch_all(&source);
     for (name, (_, failures)) in ["a", "b"].into_iter().zip(outcomes) {
-        let message = format!("panic: `{name}!` got `nil` instead of a value");
+        let message = format!("PanicError: `{name}!` got `nil` instead of a value");
         assert_eq!(failures, [(&*format!("{name}!"), message)]);
     }
 }
@@ -602,20 +602,21 @@ fn let_with_a_bang() {
 #[test]
 fn let_that_reads_itself() {
     let source = group("let a = b\nlet b = a\nit \"a\" do\n  puts a\nend");
-    let message = "panic: `let a` is still being computed, but its expression reads `a` again";
+    let message =
+        "NoValueError: `let a` is still being computed, but its expression reads `a` again";
     check_failed(&source, "", "a", message);
 }
 
 #[test]
 fn error_from_let_is_a_panic() {
-    let code = "let user = try find(9)\nit \"a\" do\n  puts user rescue nil\nend";
+    let code = "let user = try find(9)\nit \"a\" do\n  puts user\nend";
     let source = format!("{FIND}{}", group(code));
     check_failed(
         &source,
         "",
         "raise NotFound.new(id: id)",
-        "panic: `let user` raised error `NotFound: no user 9`. `rescue` around the read does not \
-         catch it, catch it in the expression itself",
+        "PanicError: `let user` raised error `NotFound: no user 9`. Catch it in the expression \
+         itself",
     );
     // `panic` and `exit` go through as they are, and its own `rescue` works.
     let code = "let a = 1 / 0\nlet b = exit 3\nlet c = try find(9) rescue 7\n\
@@ -625,7 +626,7 @@ fn error_from_let_is_a_panic() {
     assert_eq!(
         launch_all(&source),
         [
-            failed("1 / 0", "panic: division by zero"),
+            failed("1 / 0", "ZeroDivisionError: division by zero"),
             failed("exit 3", "test called exit 3"),
             ("7\n".into(), Vec::new()),
         ]
@@ -737,7 +738,7 @@ fn before_shares_let_with_the_test() {
 fn failure_in_before() {
     let code = "before do\n  1 / 0\nend\nbefore do\n  puts \"second\"\nend\n\
                 after do\n  puts \"cleaned up\"\nend\nit \"a\" do\n  puts \"test\"\nend";
-    let message = "panic: division by zero";
+    let message = "ZeroDivisionError: division by zero";
     check_failed(&group(code), "cleaned up\n", "1 / 0", message);
 }
 
@@ -752,8 +753,8 @@ fn failures_in_the_test_and_after() {
         failures,
         [
             ("false", "assert failed\n  got: false".to_string()),
-            ("panic \"stop\"", "panic: stop".to_string()),
-            ("panic \"last\"", "panic: last".to_string()),
+            ("panic \"stop\"", "PanicError: stop".to_string()),
+            ("panic \"last\"", "PanicError: last".to_string()),
         ]
     );
 }
@@ -762,7 +763,7 @@ fn failures_in_the_test_and_after() {
 fn broken_constant_skips_before_and_after() {
     let code = "before do\n  puts 1\nend\nafter do\n  puts 2\nend\nit \"a\" do\n  puts 3\nend";
     let source = format!("LIMIT = 1 / 0\n{}", group(code));
-    check_failed(&source, "", "1 / 0", "panic: division by zero");
+    check_failed(&source, "", "1 / 0", "ZeroDivisionError: division by zero");
 }
 
 /// Functions of the groups stand among the others, and all of them have the right numbers.
@@ -845,4 +846,123 @@ fn assert_raises_in_a_group() {
 fn raise_after_or_in_a_test() {
     let source = "error Bad\nend\ntest \"a\" do\n  begin\n    false || raise Bad\n  rescue Bad\n    puts \"caught\"\n  end\nend";
     check_passed(source, &["caught\n"]);
+}
+
+// A failed check cannot be hidden
+
+const CHECKER: &str = "actor Calc
+  def check(n : Int) : Int
+    assert n == 2
+    n
+  end
+end
+actor Outer
+  calc : Calc
+  def go : Int
+    calc.check(1) rescue 5
+  end
+end
+";
+
+/// The test stops at the check, whatever is around the call.
+#[track_caller]
+fn check_not_hidden(before: &str, body: &str) {
+    let source = format!("{before}test \"a\" do\n{body}\nend\ntest \"b\" do\n  puts 1\nend");
+    let place = if source.contains("assert n == 2") {
+        ("n == 2", "assert failed\n  left:  1\n  right: 2")
+    } else {
+        ("1 == 2", "assert failed\n  left:  1\n  right: 2")
+    };
+    let all = launch_all(&source);
+    let failed = vec![(place.0, place.1.to_string())];
+    assert_eq!(all[0], (String::new(), failed), "{source}");
+    assert_eq!(all[1], ("1\n".to_string(), Vec::new()), "{source}");
+}
+
+#[test]
+fn check_in_an_actor() {
+    for body in [
+        "  puts (Calc.spawn.check(1) rescue 0)",
+        "  begin\n    Calc.spawn.check(1)\n  rescue ActorDown\n    puts 0\n  end",
+        "  puts (Outer.spawn(calc: Calc.spawn).go rescue 0)",
+        "  sent = Calc.spawn.async.check(1)\n  puts (sent.await rescue 0)",
+        "  calc = Calc.spawn\n  calc.async.check(1)\n  puts (calc.check(2) rescue 0)",
+        "  calc = Calc.spawn\n  calc.async.check(1)\n  nil",
+    ] {
+        check_not_hidden(CHECKER, body);
+    }
+}
+
+#[test]
+fn check_in_the_life_of_an_actor() {
+    let start = "actor Calc\n  def on_start\n    assert 1 == 2\n  end\n  def go : Int\n    1\n  \
+                 end\nend\n";
+    check_not_hidden(start, "  puts (Calc.spawn.go rescue 0)");
+    let requires = "def ok : Bool\n  assert 1 == 2\n  true\nend\nactor Calc\n  def go : Int\n    \
+                    requires ok\n    1\n  end\nend\n";
+    check_not_hidden(requires, "  puts (Calc.spawn.go rescue 0)");
+    check_not_hidden(requires, "  puts (Calc.spawn.async.go.await rescue 0)");
+}
+
+#[test]
+fn check_after_the_limit_of_falls() {
+    let actor =
+        "actor Calc\n  def go(n : Int) : Int\n    assert n > 0\n    10 / (n - 1)\n  end\nend\n";
+    let source = format!(
+        "{actor}test \"a\" do\n  calc = Calc.spawn\n  (1..3).each {{ |i| calc.go(1) rescue 0 }}\n  \
+         puts (calc.go(0) rescue 0)\nend"
+    );
+    check_failed(
+        &source,
+        "",
+        "n > 0",
+        "assert failed\n  left:  0\n  right: 0",
+    );
+}
+
+#[test]
+fn check_in_a_timer() {
+    let timer = "actor Tick\n  def arm\n    after 0.seconds do\n      assert 1 == 2\n    end\n  end\n  \
+                 def go : Int\n    1\n  end\nend\n";
+    let body = "  tick = Tick.spawn\n  tick.arm\n  puts (tick.go rescue 0)";
+    check_not_hidden(timer, body);
+}
+
+#[test]
+fn check_in_other_code() {
+    for (before, body) in [
+        (
+            "",
+            "  puts ([1].parallel_map(limit: 2) { |n| assert 1 == 2 } rescue [])",
+        ),
+        (
+            "def count : Int\n  assert 1 == 2\n  1\nend\nclass Page\n  lazy size : Int = count\nend\n",
+            "  puts (Page.new.size rescue 0)",
+        ),
+        (
+            "shared Hits : Table(String, Int)\n",
+            "  puts (Hits.update(\"a\") { |old| assert 1 == 2\n 5 } rescue 0)",
+        ),
+    ] {
+        check_not_hidden(before, body);
+    }
+}
+
+/// The code has already failed with an error that somebody can catch.
+#[test]
+fn check_in_finally() {
+    for code in ["1 / 0", "panic \"a\"", "assert_raises(CodeError) { 1 }"] {
+        let body = format!(
+            "  begin\n    begin\n      {code}\n    finally\n      assert 1 == 2\n    end\n  \
+             rescue Error\n    puts \"ok\"\n  end"
+        );
+        if code.starts_with("assert_raises") {
+            // The first check stays the first.
+            let source = format!("test \"a\" do\n{body}\nend");
+            let all = launch_all(&source);
+            assert!(all[0].1[0].1.contains("CodeError"), "{all:?}");
+        } else {
+            check_not_hidden("", &body);
+        }
+    }
 }

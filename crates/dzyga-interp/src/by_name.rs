@@ -1,8 +1,10 @@
 //! `x.send(:name, ...)` and `x.respond_to?(:name)` in dynamic files.
 
 use dzyga_ir::{Bang, Program, SEND, VarId, is_by_name, split_bang};
+use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::extensions;
+use crate::fault::Fault;
 use crate::run::{Called, Exit, Frame, MethodCall, is_builtin, no_block, usual_bang};
 use crate::steps::{Steps, find_name};
 use crate::value::Value;
@@ -27,7 +29,7 @@ pub fn real<'a>(name: &'a str, args: &[VarId], vars: &'a [Value]) -> &'a str {
 }
 
 /// Runs a call for which `is_call` is true.
-pub fn call(program: &Program, call: MethodCall) -> Result<Called, String> {
+pub fn call(program: &Program, call: MethodCall) -> Result<Called, Fault> {
     let mut args = call.args.into_iter();
     let (mut written, mut taken) = (call.written.clone(), 0);
     let mut name = call.name.to_string();
@@ -41,7 +43,10 @@ pub fn call(program: &Program, call: MethodCall) -> Result<Called, String> {
         let (plain, has_bang) = split_bang(text);
         if !is_plain(plain) {
             let ty = call.receiver.type_name();
-            return Err(format!("`{ty}` has no method `{text}`"));
+            return Err(Fault::new(
+                ErrorKind::NoMethod,
+                format!("`{ty}` has no method `{text}`"),
+            ));
         }
         (name, bang) = (plain.into(), has_bang);
         is_guarded |= bang;
@@ -75,7 +80,7 @@ pub fn call(program: &Program, call: MethodCall) -> Result<Called, String> {
     let keeps_nil = method.is_some_and(|method| method.bang.keeps_nil());
     let called = match real.call(program)? {
         Called::Frame(called) => called,
-        Called::Value(Value::Nil) if !keeps_nil => return Err(got_nil(&name)),
+        Called::Value(Value::Nil) if !keeps_nil => return Err(Fault::got_nil(&name, true)),
         value => return Ok(value),
     };
     let steps = Steps::Bang {
@@ -86,8 +91,8 @@ pub fn call(program: &Program, call: MethodCall) -> Result<Called, String> {
     Ok(Called::Frame(Box::new(Frame::steps(steps))))
 }
 
-/// Why an exit from a call with `!` stops the program. `call` is the number of this call.
-pub fn stopped(program: &Program, steps: &Steps, exit: &Exit, call: usize) -> Option<String> {
+/// What an exit from a call with `!` becomes. `call` is the number of this call.
+pub fn stopped(program: &Program, steps: &Steps, exit: &Exit, call: usize) -> Option<Fault> {
     let Steps::Bang {
         name, keeps_nil, ..
     } = steps
@@ -95,29 +100,29 @@ pub fn stopped(program: &Program, steps: &Steps, exit: &Exit, call: usize) -> Op
         return None;
     };
     match exit {
-        Exit::Raise(Value::Error(error), _) => Some(error.title(program)),
+        Exit::Raise(Value::Error(error), _) => {
+            Some(Fault::new(ErrorKind::Panic, error.title(program)))
+        }
         // `break` from the block of this call.
         Exit::Result {
             last,
             value: Value::Nil,
-        } if *last == call && !keeps_nil => Some(got_nil(name)),
+        } if *last == call && !keeps_nil => Some(Fault::got_nil(name, true)),
         _ => None,
     }
 }
 
-/// The error of `name!` that has given `nil`.
-pub fn got_nil(name: &str) -> String {
-    dzyga_runtime::got_nil(&format!("{name}!"))
-}
-
 /// The text of the first argument.
-fn name_in(first: Option<&Value>) -> Result<&str, String> {
+fn name_in(first: Option<&Value>) -> Result<&str, Fault> {
     let need = "the first argument of `send` must be the name of a method: `x.send(:name)`";
     match first.map(Value::inner) {
         Some(Value::Symbol(name)) => Ok(name),
         Some(Value::Str(name)) => Ok(name),
-        Some(other) => Err(format!("{need}, found `{}`", other.type_name())),
-        None => Err(need.into()),
+        Some(other) => Err(Fault::new(
+            ErrorKind::Type,
+            format!("{need}, found `{}`", other.type_name()),
+        )),
+        None => Err(Fault::new(ErrorKind::Call, need)),
     }
 }
 
@@ -128,20 +133,23 @@ fn is_plain(name: &str) -> bool {
 }
 
 /// The result of `x.respond_to?(:name)`.
-fn responds(program: &Program, call: &MethodCall) -> Result<Value, String> {
+fn responds(program: &Program, call: &MethodCall) -> Result<Value, Fault> {
     let title = call.name;
     if call.bang {
-        Bang::Useless.check(title)?;
+        Bang::Useless
+            .check(title)
+            .map_err(Fault::of(ErrorKind::Call))?;
     }
     if call.block.is_some() {
-        return Err(no_block(title));
+        return Err(Fault::new(ErrorKind::Call, no_block(title)));
     }
     let name = match (&call.args[..], &call.written.labels[..]) {
         ([Value::Symbol(name)], []) => name,
         ([Value::Str(name)], []) => name,
         _ => {
-            return Err(format!(
-                "`{title}` needs one argument, the name of a method: `x.{title}(:name)`"
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("`{title}` needs one argument, the name of a method: `x.{title}(:name)`"),
             ));
         }
     };

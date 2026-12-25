@@ -209,10 +209,6 @@ fn errors_of_methods() {
         ("puts (1..).sort", "`sort`: range `1..` has no end"),
         ("puts (1..).max", "`max`: range `1..` has no end"),
         ("puts (..3).min", "`min`: range `..3` has no start"),
-        (
-            "puts (1..1_000_000_000_000).to_a",
-            "`to_a`: not enough memory",
-        ),
     ]
     .into_iter()
     .enumerate()
@@ -222,4 +218,9 @@ fn errors_of_methods() {
     let source = "puts (1..).first(3), (1..).find { |x| x > 100 }\n\
                   (9223372036854775806..).each { |x| puts x }";
     same_panic("methods_range_end", source, "2:1", "`Int` overflow");
+    // Without a name: no `rescue` catches this one.
+    let (code, _, errors) = same("methods_no_memory", "puts (1..1_000_000_000_000).to_a");
+    assert_eq!(code, Some(1));
+    let text = "a.dzg:1:6: `to_a`: not enough memory";
+    assert!(errors.starts_with(text), "{errors}");
 }

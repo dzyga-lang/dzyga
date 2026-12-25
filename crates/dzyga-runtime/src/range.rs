@@ -3,6 +3,8 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use crate::error_kind::ErrorKind;
+
 /// Ranges are equal when they are written the same way, not when they have the same numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Range {
@@ -81,16 +83,18 @@ impl Range {
     }
 
     /// Whether the method `name` of the library can go over the range. Some of them need the end.
-    pub fn check(&self, name: &str) -> Result<(), String> {
+    /// Without a name of an error nothing can catch it.
+    pub fn check(&self, name: &str) -> Result<(), (Option<ErrorKind>, String)> {
+        let wrong = |reason| (Some(ErrorKind::Call), reason);
         if self.start.is_none() {
-            return Err(format!("`{name}`: range `{self}` has no start"));
+            return Err(wrong(format!("`{name}`: range `{self}` has no start")));
         }
         if !matches!(name, "to_a" | "sort" | "max" | "min") {
             return Ok(());
         }
-        let count = count(self.both_edges(name)?);
+        let count = count(self.both_edges(name).map_err(wrong)?);
         if matches!(name, "to_a" | "sort") && count > MAX_ITEMS as i128 {
-            return Err(self.no_room());
+            return Err((None, self.no_room()));
         }
         Ok(())
     }

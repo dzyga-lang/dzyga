@@ -57,7 +57,8 @@ fn check_stops(source: &str, output: &str, place: &str, words: &[&str]) {
     let (out, stop) = execute(source);
     let (code, message) = stop.unwrap_or_else(|| panic!("{source}\n{out}"));
     assert_eq!((out.as_str(), code), (output, place), "{source}\n{message}");
-    assert!(message.starts_with("panic: "), "{message}");
+    let name = message.split(": ").next().unwrap();
+    assert!(name.ends_with("Error") || name == "ActorDown", "{message}");
     for word in words {
         assert!(message.contains(word), "{message}");
     }
@@ -280,15 +281,15 @@ fn deep_data() {
 fn circle() {
     let source = "actor A\n  def go(b : B)\n    b.back(self)\n  end\n  def ping\n  end\nend\nactor B\n  \
                   def back(a : A)\n    a.ping\n  end\nend\nA.spawn.go(B.spawn)";
-    check_stops(source, "", "a.ping", &["`A`", "waits"]);
+    check_stops(source, "", "a.ping", &["ActorDown: ", "`A`", "waits"]);
 }
 
 #[test]
 fn endless_chain() {
     let actors = "actor A\n  def go\n    A.spawn.go\n  end\nend\nA.spawn.go";
     let (_, actors) = execute(actors);
-    let (_, plain) = execute("def go\n  go\nend\ngo");
-    assert_eq!(actors.unwrap().1, plain.unwrap().1);
+    let message = "ActorDown: A is down: recursion is too deep";
+    assert_eq!(actors.unwrap().1, message);
 }
 
 // `panic` and `exit`
@@ -303,13 +304,23 @@ end
 #[test]
 fn panic_in_an_actor() {
     let source = format!("{DIVIDER}begin\n  A.spawn.div(0)\nfinally\n  puts \"finally\"\nend");
-    check_stops(&source, "finally\n", "10 / n", &["zero"]);
+    check_stops(
+        &source,
+        "finally\n",
+        "10 / n",
+        &["ActorDown: A is down: division by zero"],
+    );
 }
 
 #[test]
 fn call_to_an_actor_that_is_down() {
     let source = format!("{DIVIDER}a = A.spawn\nbegin\n  a.div(0)\nfinally\n  a.div(1)\nend");
-    check_stops(&source, "", "10 / n", &["zero"]);
+    check_stops(
+        &source,
+        "",
+        "10 / n",
+        &["ActorDown: A is down: division by zero"],
+    );
 }
 
 #[test]
@@ -336,7 +347,7 @@ fn test_after_the_actor_is_down() {
         panic!("{failures:?}");
     };
     assert!(first.contains("zero"), "{first}");
-    assert!(second.contains("actor `A` is down"), "{second}");
+    assert!(second.contains("ActorDown: A is down: "), "{second}");
 }
 
 #[test]

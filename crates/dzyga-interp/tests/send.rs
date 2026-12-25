@@ -108,7 +108,7 @@ fn name_with_a_bang() {
     prints("puts \"5\".send(:to_i!)", "5\n");
     stops("\"a\".send(:to_i!)", &["`to_i!` got `nil`"]);
     stops("calc.send(:none!)", &["`none!` got `nil`"]);
-    stops("calc.send(:bad!)", &["panic: Oops: x"]);
+    stops("calc.send(:bad!)", &["PanicError: Oops: x"]);
     stops(
         "calc.send(:twice!) { |n| break nil }",
         &["`twice!` got `nil`"],

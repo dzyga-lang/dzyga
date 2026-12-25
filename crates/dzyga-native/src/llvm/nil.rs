@@ -4,6 +4,7 @@
 use std::fmt::Write;
 
 use dzyga_ir::{BinaryOp, Ty, VarId};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::got_nil;
 use dzyga_syntax::Span;
 
@@ -112,11 +113,18 @@ impl Code<'_, '_> {
     }
 
     /// A call with `!`.
-    pub fn not_nil(&mut self, target: VarId, value: VarId, name: &str, span: Span) {
+    pub fn not_nil(
+        &mut self,
+        target: VarId,
+        value: VarId,
+        (name, is_method): (&str, bool),
+        span: Span,
+    ) {
         if let Ty::Optional(_) = self.stored[value] {
             let there = self.is_there(value);
             let empty = self.value(&format!("xor i1 {there}, true"));
-            let reason = self.module.text(&got_nil(name));
+            let kind = ErrorKind::of_nil(name.strip_suffix('!').unwrap_or(name), is_method);
+            let reason = self.module.text(&kind.title(&got_nil(name)));
             self.panic_if(&empty, "dzyga_panic_ready", &reason, span);
         }
         self.move_value(value, target);

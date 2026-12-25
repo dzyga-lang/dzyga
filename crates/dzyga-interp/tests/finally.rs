@@ -505,7 +505,7 @@ puts f",
 
 #[test]
 fn panic_runs_every_finally() {
-    stops(
+    shows(
         "def f : Int\n  1 / 0\nfinally\n  puts \"f\"\nend
 begin
   f
@@ -515,9 +515,7 @@ finally
   puts \"outside\"
 end
 puts \"next\"",
-        "f\noutside\n",
-        "1 / 0",
-        "panic: division by zero",
+        "f\ncaught\noutside\nnext\n",
     );
 }
 
@@ -530,14 +528,22 @@ fn panic_is_not_cancelled() {
         "[1].each { |n| return n }",
         "x = [1][5]",
     ] {
-        stops(
-            &format!(
+        let source = |rescue: &str| {
+            format!(
                 "def f : Int\n  panic \"first\"\n  1\nfinally\n  puts \"f\"\n  {exit}\nend
-begin\n  puts f\nrescue Error\n  puts \"caught\"\nfinally\n  puts \"outside\"\nend"
-            ),
+begin\n  puts f\nrescue {rescue}\nfinally\n  puts \"outside\"\nend"
+            )
+        };
+        // The second one is seen by nobody.
+        shows(
+            &source("e : Error\n  puts e.message"),
+            "f\nfirst\noutside\n",
+        );
+        stops(
+            &source("IndexError\n  puts 1"),
             "f\noutside\n",
             "panic \"first\"",
-            "panic: first",
+            "PanicError: first",
         );
     }
     for exit in ["break", "next"] {
@@ -547,7 +553,7 @@ begin\n  puts f\nrescue Error\n  puts \"caught\"\nfinally\n  puts \"outside\"\ne
             ),
             "1\n",
             "panic \"first\"",
-            "panic: first",
+            "PanicError: first",
         );
         stops(
             &format!(
@@ -555,7 +561,7 @@ begin\n  puts f\nrescue Error\n  puts \"caught\"\nfinally\n  puts \"outside\"\ne
             ),
             "1\n",
             "panic \"first\"",
-            "panic: first",
+            "PanicError: first",
         );
     }
 }
@@ -569,12 +575,12 @@ fn panic_replaces_an_error() {
   finally
     panic \"τέλος\"
   end
-rescue Error
+rescue NotFound
   puts \"caught\"
 end",
         "",
         "panic \"τέλος\"",
-        "panic: τέλος",
+        "PanicError: τέλος",
     );
 }
 
@@ -595,7 +601,7 @@ finally
 end",
         "10000\n",
         "f(counter)",
-        "panic: recursion is too deep",
+        "RecursionError: recursion is too deep",
     );
 }
 
@@ -680,12 +686,12 @@ puts \"started\"
         );
         stops(
             &format!(
-                "{}begin\n  {code}\nrescue Error\n  puts \"caught\"\nfinally\n  puts \"end\"\nend",
+                "{}begin\n  {code}\nrescue NotFound\n  puts \"caught\"\nfinally\n  puts \"end\"\nend",
                 class("panic \"τέλος\"")
             ),
             &format!("hash\nstarted\n{shown}end\n"),
             "panic \"τέλος\"",
-            "panic: τέλος",
+            "PanicError: τέλος",
         );
     }
     // An ordinary value gets through too.
@@ -777,7 +783,7 @@ for a in items
   end
 end",
         "items << 5",
-        "`<<` changes the size of the array, but it is being iterated",
+        "ChangedWhileReadError: `<<` changes the size of the array, but it is being iterated",
     );
 }
 
