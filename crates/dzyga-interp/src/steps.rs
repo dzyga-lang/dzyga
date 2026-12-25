@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use dzyga_ir::{
-    ASYNC, Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method,
-    MethodParam, Program, WITHIN, Written, closed_hook, is_hook, missing_argument, rest_by_name,
+    ASYNC, Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Function, Literal,
+    Method, MethodParam, Package, Program, WITHIN, Written, closed_hook, is_hook, missing_argument,
+    rest_by_name,
 };
 
 use crate::actors::Serving;
@@ -335,7 +336,7 @@ pub fn call_method(
         if class.is_actor() && is_hook(name) {
             return Err(closed_hook(&class.name, name));
         }
-        check_method(program, method, call.class)?;
+        check_method(program, method, (call.class, call.package))?;
         call.check_bang(method.bang, program)?;
         if name == "to_s" {
             return call.into_text(program);
@@ -463,8 +464,9 @@ pub fn member(
     target: &Value,
     name: &str,
     path: &Rc<str>,
-    (from, file, is_dynamic): (Option<ClassId>, usize, bool),
+    (code, is_dynamic): (&Function, bool),
 ) -> Result<Called, String> {
+    let from = code.class;
     if let Some(object) = target.object() {
         let class = &program.classes[object.class];
         let field = class.field(name).filter(|_| class.method(name).is_none());
@@ -496,7 +498,8 @@ pub fn member(
         written: &Written::default(),
         block: None,
         class: from,
-        file,
+        file: code.file,
+        package: &code.package,
     };
     call.call(program)
 }
@@ -740,7 +743,7 @@ pub fn set_name(
     name: &str,
     value: &Value,
     literal: Literal,
-    (from, is_dynamic): (Option<ClassId>, bool),
+    (from, package, is_dynamic): (Option<ClassId>, &Package, bool),
 ) -> Result<Called, String> {
     let Some(object) = target.object() else {
         let ty = target.type_name();
@@ -753,7 +756,7 @@ pub fn set_name(
     };
     let class = &program.classes[object.class];
     if let Some(setter) = class.setter(name) {
-        check_method(program, setter, from)?;
+        check_method(program, setter, (from, package))?;
         let value = for_param(program, &setter.params[0], value.clone(), literal)?;
         let args = vec![as_self(target), value];
         let called = Frame::new(program, setter.func, args, 0);
@@ -788,8 +791,16 @@ pub fn set_name(
 // Access. What matters is the class where the name is declared, not the class of the object. `from`
 // is the class whose text contains the code.
 
-/// A `private` method is called only from the text of its class.
-fn check_method(program: &Program, method: &Method, from: Option<ClassId>) -> Result<(), String> {
+/// A `private` method is called only from the text of its class, an `internal` one only from its
+/// package.
+fn check_method(
+    program: &Program,
+    method: &Method,
+    (from, package): (Option<ClassId>, &Package),
+) -> Result<(), String> {
+    if let Some(message) = method.closed(&program.classes, package) {
+        return Err(message);
+    }
     if !method.private || from == Some(method.owner) {
         return Ok(());
     }
@@ -804,12 +815,12 @@ pub fn find_name(
     program: &Program,
     object: &Object,
     name: &str,
-    from: Option<ClassId>,
+    (from, package): (Option<ClassId>, &Package),
 ) -> Option<Bang> {
     let class = &program.classes[object.class];
     if let Some(method) = class.method(name) {
-        let is_open =
-            check_method(program, method, from).is_ok() && !(class.is_actor() && is_hook(name));
+        let is_open = check_method(program, method, (from, package)).is_ok()
+            && !(class.is_actor() && is_hook(name));
         return is_open.then_some(method.bang);
     }
     if let Some(id) = class.field(name) {

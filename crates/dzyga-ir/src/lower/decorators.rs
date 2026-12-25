@@ -412,6 +412,7 @@ impl Context {
             block_name: None,
             is_dynamic: self.is_dynamic(text.name_span),
             is_loose: false,
+            internal: None,
         }
     }
 }

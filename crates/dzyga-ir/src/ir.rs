@@ -818,10 +818,34 @@ pub enum Access {
     Private,
 }
 
+/// Whose code it is. Only the code of the same package sees its `internal` names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Package {
+    /// The project itself, the console too.
+    #[default]
+    Project,
+    /// The spin with this name.
+    Spin(Rc<str>),
+    /// The standard library: it calls only names that cannot be `internal`.
+    Language,
+}
+
+impl Package {
+    /// The end of an error: "only the code of spin `http` can use it".
+    pub fn only(&self) -> String {
+        match self {
+            Self::Spin(name) => format!("only the code of spin `{name}` can use it"),
+            Self::Project | Self::Language => "only the code of the project can use it".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Method {
     pub name: Rc<str>,
     pub private: bool,
+    /// Set if `internal` stands before it: the package that sees it.
+    pub internal: Option<Package>,
     /// The class where a method with this name is first declared.
     pub owner: ClassId,
     /// The first parameter of this function is `self`, it is not in `params`.
@@ -837,6 +861,13 @@ pub struct Method {
 }
 
 impl Method {
+    /// The error for the code of the package `from` that does not see this `internal` method.
+    pub fn closed(&self, classes: &Classes, from: &Package) -> Option<String> {
+        let owner = self.internal.as_ref().filter(|owner| *owner != from)?;
+        let (name, class) = (&self.name, classes[self.owner].title());
+        Some(internal_method(name, &class, owner)).filter(|_| *from != Package::Language)
+    }
+
     /// The type of the parameter of a setter or an operator.
     pub(crate) fn takes(&self) -> Ty {
         // A wrong number of parameters has already been reported.
@@ -844,10 +875,20 @@ impl Method {
     }
 }
 
+/// `class` is the title of the class with the method.
+pub fn internal_method(name: &str, class: &str, owner: &Package) -> String {
+    format!(
+        "`{name}` is an `internal` method of {class}, {}",
+        owner.only()
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassMethod {
     pub name: Rc<str>,
     pub private: bool,
+    /// The same as for a method.
+    pub internal: Option<Package>,
     /// The class where a method with this name is first declared.
     pub owner: ClassId,
 }
@@ -877,6 +918,7 @@ pub struct Function {
     /// The number of the file where it is written: it tells which extensions the code sees. All
     /// inputs of the console are one file.
     pub file: usize,
+    pub package: Package,
     /// Set for a lambda: how many of the first variables are cells of what it sees outside.
     pub cells: usize,
     /// How many of the next variables are parameters.

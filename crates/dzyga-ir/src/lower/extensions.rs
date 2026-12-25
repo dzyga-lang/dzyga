@@ -250,7 +250,11 @@ impl Context {
                 if BUILTIN_TYPES.contains(&names[0]) {
                     return Err(format!("`{path}` cannot be extended: {only}"));
                 }
-                let found = self.find_path(self.top_at(class.name_span), &names);
+                let top = self.top_at(class.name_span);
+                if let Some(message) = self.closed_in_path(top, &names) {
+                    return Err(message);
+                }
+                let found = self.find_path(top, &names);
                 let Ok(named) = found else {
                     return Err(format!("there is no type `{path}`"));
                 };
@@ -780,6 +784,10 @@ impl Builder<'_> {
         let target = Target::of(&self.cx.types, ty)?;
         let classes = &self.cx.described;
         let found = extension_method(classes, target, name, self.file);
+        let closed = found.and_then(|(_, method)| method.closed(classes, &self.package()));
+        if let Some(message) = closed {
+            return Some(Err(message));
+        }
         if let Some((id, _)) =
             found.filter(|(id, method)| !method.private || self.class == Some(*id))
         {

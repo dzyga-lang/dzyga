@@ -11,7 +11,7 @@ use super::tables::METHODS;
 use super::{BUILTINS, Context, library};
 use crate::names::EVENTS;
 use crate::types::ready_names;
-use crate::{Access, ClassId, ClassKind, FuncId, InstrKind, Level, Program, Target, Ty};
+use crate::{Access, ClassId, ClassKind, FuncId, InstrKind, Level, Package, Program, Target, Ty};
 use crate::{ir::Class, library_names};
 
 impl Console {
@@ -24,7 +24,7 @@ impl Console {
         let mut names: Vec<String> = Vec::new();
         let next = |scope: &ScopeId| cx.scopes[*scope].outer;
         for scope in std::iter::successors(Some(scope), next) {
-            names.extend(cx.inside(scope));
+            names.extend(cx.inside(scope, scope));
             names.extend(cx.scopes[scope].functions.keys().cloned());
         }
         if let Some(class) = owner
@@ -54,13 +54,14 @@ impl Console {
         let owner = stopped.map(|stopped| stopped.point.owner());
         let scope = owner.as_ref().map_or(Scope::FILE, |owner| owner.scope);
         let class = owner.and_then(|owner| owner.class);
+        let package = &cx.package_in(scope);
         if path == [""] {
             // After `::` come the names that are directly in a file.
             let names = is_path.then(|| {
                 let ready = BUILTIN_TYPES.iter().copied();
                 let ready = ready.chain(["Log", EVENTS, "JSON", ENV, DZYGA]);
                 let ready = ready.map(String::from);
-                sorted(cx.inside(Scope::FILE).chain(ready).collect())
+                sorted(cx.inside(Scope::FILE, Scope::FILE).chain(ready).collect())
             });
             return names;
         }
@@ -71,15 +72,19 @@ impl Console {
             Ok(Named::Root) if !is_path => vec!["spawn".into()],
             Ok(Named::Class(id)) if !is_path && cx.pool(id).is_some() => {
                 let class = &self.program().classes[id];
-                let mut names = object_names(class, None);
-                names.extend(class_names(class, None));
+                let mut names = object_names(class, None, package);
+                names.extend(class_names(class, None, package));
                 names
             }
             Ok(Named::Table(_)) if !is_path => METHODS.map(String::from).to_vec(),
-            Ok(Named::Class(id)) if is_path => cx.inside(cx.classes[id].scope).collect(),
-            Ok(Named::Module(id)) if is_path => cx.inside(id).collect(),
-            Ok(Named::Class(id)) => class_names(&self.program().classes[id], class),
-            Ok(Named::Module(id)) => cx.scopes[id].functions.keys().cloned().collect(),
+            Ok(Named::Class(id)) if is_path => cx.inside(cx.classes[id].scope, scope).collect(),
+            Ok(Named::Module(id)) if is_path => cx.inside(id, scope).collect(),
+            Ok(Named::Class(id)) => class_names(&self.program().classes[id], class, package),
+            Ok(Named::Module(id)) => {
+                let functions = cx.scopes[id].functions.iter();
+                let functions = functions.filter(|(_, one)| is_open(&one.internal, package));
+                functions.map(|(name, _)| name.clone()).collect()
+            }
             Ok(Named::Enum(id)) if !is_path => {
                 let variants = cx.enums[id].about.variants.iter();
                 variants.map(|variant| variant.name.to_string()).collect()
@@ -117,14 +122,22 @@ impl Console {
 }
 
 impl Context {
-    /// Types, modules and constants from the text of this body and of the ancestors of its class.
-    fn inside(&self, scope: ScopeId) -> impl Iterator<Item = String> {
+    /// Types, modules and constants from the text of this body and of the ancestors of its class, that
+    /// code in the body `user` sees.
+    fn inside(&self, scope: ScopeId, user: ScopeId) -> impl Iterator<Item = String> {
         let class = self.scopes[scope].class;
         let parent = |id: &ClassId| self.classes[*id].parent;
         // A circle of ancestors is an error, and there are no errors in the program already.
         let above = std::iter::successors(class.and_then(|id| parent(&id)), parent);
         let scopes = std::iter::once(scope).chain(above.map(|id| self.classes[id].scope));
-        scopes.flat_map(|scope| self.scopes[scope].own_names().map(String::from))
+        scopes.flat_map(move |scope| {
+            let body = &self.scopes[scope];
+            let names = body.own_names().filter(move |name| {
+                let named = body.own(name).expect("it is its own name");
+                self.closed_name(user, named).is_none()
+            });
+            names.map(String::from)
+        })
     }
 }
 
@@ -147,7 +160,7 @@ fn members(program: &Program, func: FuncId, is_safe: bool, from: Option<ClassId>
     }
     let mut names: Vec<String> = ready_names(ty).into_iter().map(String::from).collect();
     if let Some(id) = ty.class() {
-        names.extend(object_names(&program.classes[id], from));
+        names.extend(object_names(&program.classes[id], from, &function.package));
     }
     if let Some(target) = Target::of(&program.types, ty) {
         for (id, class) in program.classes.iter().enumerate() {
@@ -157,17 +170,24 @@ fn members(program: &Program, func: FuncId, is_safe: bool, from: Option<ClassId>
             });
             let methods = class.methods.iter().filter(|_| is_here);
             let methods = methods.filter(|method| !method.private || from == Some(id));
+            let methods = methods.filter(|method| is_open(&method.internal, &function.package));
             names.extend(methods.map(|method| method.name.to_string()));
         }
     }
     names
 }
 
+/// Whether the package sees a name with this mark, see `Method::internal`.
+fn is_open(internal: &Option<Package>, package: &Package) -> bool {
+    internal.as_ref().is_none_or(|owner| owner == package)
+}
+
 /// What an object of this class has.
-fn object_names(class: &Class, from: Option<ClassId>) -> Vec<String> {
+fn object_names(class: &Class, from: Option<ClassId>, package: &Package) -> Vec<String> {
     let sees = |is_private: bool, owner: ClassId| !is_private || from == Some(owner);
     let methods = class.methods.iter();
     let methods = methods.filter(|method| sees(method.private, method.owner));
+    let methods = methods.filter(|method| is_open(&method.internal, package));
     let fields = class.fields.iter().filter(|_| !class.is_actor());
     let fields = fields.filter(|field| sees(field.access == Access::Private, field.owner));
     let library = library_names().map(|(name, _)| name);
@@ -183,9 +203,10 @@ fn object_names(class: &Class, from: Option<ClassId>) -> Vec<String> {
 }
 
 /// What the class itself has: `User.new`.
-fn class_names(class: &Class, from: Option<ClassId>) -> Vec<String> {
+fn class_names(class: &Class, from: Option<ClassId>, package: &Package) -> Vec<String> {
     let methods = class.class_methods.iter();
     let methods = methods.filter(|method| !method.private || from == Some(method.owner));
+    let methods = methods.filter(|method| is_open(&method.internal, package));
     let maker = (class.kind != ClassKind::Mixin).then(|| {
         let is_keyed = class.keyed.is_some();
         if is_keyed { "at" } else { class.maker() }

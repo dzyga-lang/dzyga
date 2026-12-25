@@ -58,6 +58,9 @@ pub fn closed(program: &Program, call: &MethodCall) -> Option<String> {
 
 /// Calls the method that `find` gave.
 pub fn call(program: &Program, method: &Method, call: MethodCall) -> Result<Called, String> {
+    if let Some(message) = method.closed(&program.classes, call.package) {
+        return Err(message);
+    }
     call.check_bang(method.bang, program)?;
     let title = format!("`{}` of `{}`", call.name, call.receiver.type_name());
     let rest = arrange(program, &method.params, &title, call.args, call.written)?;

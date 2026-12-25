@@ -8,8 +8,8 @@ use std::time::Duration;
 use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
     Bang, BinaryOp, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
-    Function, InstrKind, Known, Miss, OuterVar, Program, Region, RegionKind, Spread, SpreadCall,
-    TimerSource, Ty, VarId, Written, is_library, library_method,
+    Function, InstrKind, Known, Miss, OuterVar, Package, Program, Region, RegionKind, Spread,
+    SpreadCall, TimerSource, Ty, VarId, Written, is_library, library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP, got_nil};
 use dzyga_syntax::{Error, MARK, Sources, Span};
@@ -2862,8 +2862,7 @@ fn call(
             set_index(program, target, values, written)
         }
         InstrKind::Member { object, name, path } => {
-            let file = program.functions[frame.func].file;
-            let from = (class, file, frame.is_dynamic);
+            let from = (&program.functions[frame.func], frame.is_dynamic);
             member(program, &frame.vars[*object], name, path, from)
         }
         InstrKind::SetName {
@@ -2880,7 +2879,8 @@ fn call(
                 None
             };
             let value = lent.as_ref().unwrap_or(&frame.vars[*value]);
-            let from = (class, frame.is_dynamic);
+            let package = &program.functions[frame.func].package;
+            let from = (class, package, frame.is_dynamic);
             set_name(program, object, name, value, *literal, from)
         }
         InstrKind::Method {
@@ -2909,6 +2909,7 @@ fn call(
                 block: block.transpose()?,
                 class,
                 file: program.functions[frame.func].file,
+                package: &program.functions[frame.func].package,
             };
             method.call(program)
         }
@@ -3017,6 +3018,7 @@ fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<C
                 block,
                 class: program.functions[frame.func].class,
                 file: program.functions[frame.func].file,
+                package: &program.functions[frame.func].package,
             };
             method.call(program)
         }
@@ -3044,6 +3046,8 @@ pub struct MethodCall<'a> {
     pub class: Option<ClassId>,
     /// The file with the call, see `Function::file`.
     pub file: usize,
+    /// Whose code the call is.
+    pub package: &'a Package,
 }
 
 /// An instruction either gives a result at once or needs to run program code.

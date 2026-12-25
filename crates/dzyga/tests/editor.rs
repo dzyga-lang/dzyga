@@ -399,6 +399,32 @@ fn tab_with_spins() {
     check(&mut terminal, "doc Http.lo\t", "dzyga 1> doc Http.load");
 }
 
+/// Names with `internal` are offered only in their own spin.
+#[test]
+fn tab_and_internal() {
+    let http = b"module Http\n  internal class Parser\n  end\n  class Client\n    internal def drop : Int\n      \
+        1\n    end\n  end\n  internal def secret : Int\n    1\n  end\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"http\", path: \"../http\"\n"),
+        ("http/Spinfile", b""),
+        ("http/a.dzg", http),
+    ];
+    let folder = save_project("editor_tab_internal", files);
+    let mut terminal = open_in(&folder.join("app"));
+    for name in ["Http.sec", "Http::Par"] {
+        let end = format!("dzyga 1> {name}|");
+        check(&mut terminal, &format!("{name}\t|"), &end);
+        cancel(&mut terminal);
+    }
+    check(&mut terminal, "client = Http::Cli\t", "Http::Client");
+    check(&mut terminal, ".new\r", "dzyga 2>");
+    check(&mut terminal, "client.dro\t|", "dzyga 2> client.dro|");
+    let mut terminal = open_in(&folder.join("http"));
+    check(&mut terminal, "Http.sec\t", "dzyga 1> Http.secret");
+    cancel(&mut terminal);
+    check(&mut terminal, "Http::Par\t", "dzyga 1> Http::Parser");
+}
+
 #[test]
 fn tab_with_several_names() {
     let mut terminal = open("editor_tab_list");

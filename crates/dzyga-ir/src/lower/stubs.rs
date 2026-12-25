@@ -130,7 +130,10 @@ impl Builder<'_> {
             Ok(Named::Module(scope)) => {
                 let module = &self.cx.scopes[scope];
                 match module.functions.get(name) {
-                    Some(signature) => return self.plain(signature.clone(), span),
+                    Some(signature) => match self.closed_function(&module.name, name, signature) {
+                        Some(message) => message,
+                        None => return self.plain(signature.clone(), span),
+                    },
                     None => {
                         let known = module.functions.keys();
                         let known = similar(name, known);
@@ -152,6 +155,14 @@ impl Builder<'_> {
                         "`{owner}.new` cannot be replaced, `stub` is only for functions of modules \
                          and `def self.`"
                     ),
+                    Some((signature, false, from))
+                        if let Some(message) = {
+                            let owner = &self.cx.classes[from].name;
+                            self.closed_function(owner, name, &signature)
+                        } =>
+                    {
+                        message
+                    }
                     Some((_, true, _)) => format!(
                         "`{name}` is a `private` method of {}, `stub` cannot replace it",
                         class.title()

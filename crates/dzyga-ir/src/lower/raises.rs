@@ -142,7 +142,11 @@ impl Context {
     /// Reports wrong names after `raises`.
     pub fn check_raises(&mut self, scope: ScopeId, raises: &[Type]) {
         for ty in raises {
-            if let Err(Some(message)) = self.raised_type(scope, ty) {
+            if let TypeKind::Named { path, .. } = &ty.kind
+                && let Some(message) = self.closed_path(scope, path)
+            {
+                self.error(ty.span, message);
+            } else if let Err(Some(message)) = self.raised_type(scope, ty) {
                 self.type_error(ty.span, message);
             }
         }

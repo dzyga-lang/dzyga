@@ -168,6 +168,10 @@ impl Context {
                 self.check_raises(scope, raises);
             }
             TypeKind::Named { path, args } => {
+                if let Some(message) = self.closed_path(scope, path) {
+                    self.error(ty.span, message);
+                    return;
+                }
                 let count = args.len();
                 if let Some(message) = self.wrong_type(scope, path, count) {
                     self.type_error(ty.span, message);
@@ -1016,6 +1020,7 @@ impl Builder<'_> {
         let chained = chained.filter(|object| self.after_safe_dot(*object));
         let results = &self.cx.results;
         let constants = &self.cx.constants;
+        let package = self.package();
         let known = Known {
             outer: &|OuterVar { level, var }| self.outer[self.outer.len() - level].vars[var].ty,
             maybe_nil: &self.f.maybe_nil,
@@ -1027,6 +1032,7 @@ impl Builder<'_> {
             empty: &empty,
             vars: &self.f.vars,
             from: self.text_class(),
+            package: &package,
             call: &|func| {
                 let known = self.f.gives.or_else(|| results.get(&func).copied());
                 match func {

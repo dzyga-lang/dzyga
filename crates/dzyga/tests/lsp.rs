@@ -451,6 +451,24 @@ fn the_same_errors_as_check() {
 }
 
 #[test]
+fn internal_name_of_a_spin() {
+    let http = b"module Http\n  internal def secret : Int\n    1\n  end\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"http\", path: \"../http\"\n"),
+        ("app/main.dzg", b"puts Http.secret\n"),
+        ("http/Spinfile", b""),
+        ("http/http.dzg", http),
+    ];
+    let path = save_project("lsp_internal", files).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, &read(&path));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let start = "error 0:5-16 `Http.secret` is `internal`";
+    assert!(problems[0].starts_with(start), "{problems:?}");
+}
+
+#[test]
 fn columns_after_other_letters() {
     let (mut editor, path) = one("lsp_columns", "puts \"є😀\" + 1\r\nputs 2 + \"a\"\r\n");
     let problems = editor.problems(&path);

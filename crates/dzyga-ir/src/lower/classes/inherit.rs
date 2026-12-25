@@ -228,6 +228,7 @@ impl Context {
             is_config: own.is_config,
             code: own.code,
             is_dynamic: own.is_dynamic,
+            package: own.package.clone(),
             name: own.name.clone(),
             scope: own.scope,
             parent: parent_id,
@@ -516,6 +517,17 @@ impl Context {
             return;
         }
         let field = parent.field(base).map(|id| &parent.fields[id]);
+        if let Some(field) = field
+            && field.access != Access::Private
+            && self.is_narrowed(method.span, field.owner)
+        {
+            let owner = self.classes[field.owner].title();
+            let what = if name == base { "getter" } else { "setter" };
+            let message =
+                format!("`{base}` is a public field of {owner}, its {what} cannot be `internal`");
+            self.error(method.span, message);
+            return;
+        }
         if let Some(field) = field {
             let owner = self.classes[field.owner].title();
             if field.is_let {
@@ -639,6 +651,25 @@ impl Context {
             return;
         }
         let (owner, from_scope) = (from.title(), from.scope);
+        let package = self.package_at(method.span);
+        if known
+            .signature
+            .internal
+            .as_ref()
+            .is_some_and(|owner| *owner != package)
+        {
+            let message = format!(
+                "`{name}` is an `internal` method of {owner}, choose another name for the method"
+            );
+            self.error(method.span, message);
+            return;
+        }
+        if known.signature.internal.is_none() && self.is_narrowed(method.span, known.owner) {
+            let message =
+                format!("`{name}` is a public method of {owner}, `internal` is extra here");
+            self.error(method.span, message);
+            return;
+        }
         if method.private.is_some() {
             let message =
                 format!("`{name}` is a public method of {owner}, `private` is extra here");
