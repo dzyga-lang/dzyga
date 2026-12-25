@@ -598,13 +598,11 @@ pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> 
 
 /// Puts empty tables in place of the shared ones among the constants starting from `first`.
 pub fn add_shared_tables(program: &Program, constants: &mut [Option<Value>], first: usize) {
-    let marked = tags::are_needed(program);
     for (known, value) in program.constants.iter().zip(constants).skip(first) {
         if known.is_shared {
             let table = Table::new(Kind::Table);
-            if marked {
-                table.ty.set(known.ty);
-            }
+            // The type is always written, so nobody has to find out whether the mark is needed.
+            table.ty.set(known.ty);
             *value = Some(table.value());
         }
     }

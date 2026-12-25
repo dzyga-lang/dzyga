@@ -278,3 +278,10 @@ fn assignment_to_a_table() {
 fn table_cannot_be_nil() {
     check_error("Hits?.size", "Hits?.size", &["`Hits`", "cannot be `nil`"]);
 }
+
+#[test]
+fn delete_in_a_contract() {
+    let place = "Hits.delete(\"a\")";
+    let code = format!("def f(n : Int) : Int\n  requires {place} == nil\n  n\nend");
+    check_error(&code, place, &["`requires` must change nothing"]);
+}

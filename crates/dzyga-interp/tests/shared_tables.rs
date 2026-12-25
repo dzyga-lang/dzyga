@@ -75,7 +75,7 @@ fn above_the_declaration() {
 #[test]
 fn in_a_module() {
     check(
-        "module Shop\n  shared Carts : Table(String, Int)\n  def self.fill\n    Carts[\"a\"] = 5\n  \
+        "module Shop\n  shared Carts : Table(String, Int)\n  def fill\n    Carts[\"a\"] = 5\n  \
          end\nend\nShop.fill\nputs Shop::Carts[\"a\"]\nputs Shop::Carts.size",
         "5\n1\n",
     );
@@ -334,4 +334,16 @@ fn key_of_another_type_in_a_dynamic_file() {
     let source = format!("{HITS}Hits[\"a\"] = 1\nputs Hits[5]");
     check_dynamic_panic(&source, "Hits[5]", &["Table", "Int"]);
     check_dynamic(&format!("{HITS}puts Hits[5] ?? 0"), "0\n");
+}
+
+// Conditions that must change nothing
+
+#[test]
+fn reads_in_a_contract_and_a_branch() {
+    check_hits(
+        "def f(n : Int) : Int\n  requires (Hits[\"a\"] ?? 0) < 5\n  requires !Hits.key?(\"b\")\n  \
+         requires Hits.keys.size == 0\n  n\nend\nputs f(1)\ncase 1\nin 1 if Hits[\"a\"] == nil then \
+         puts \"x\"\nin _ then puts \"y\"\nend",
+        "1\nx\n",
+    );
 }
