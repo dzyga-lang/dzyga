@@ -7,9 +7,9 @@ use std::sync::OnceLock;
 use dzyga_syntax::ast::Expr;
 use dzyga_syntax::{Span, parse_one};
 
-use super::scopes::{Scope, ScopeId};
+use super::scopes::{Named, Scope, ScopeId};
 use super::{Context, Item};
-use crate::{FuncId, Library, Ty};
+use crate::{ClassId, FuncId, Library, Ty};
 
 /// The places of the library are after any file.
 const START: usize = 1 << 40;
@@ -24,7 +24,7 @@ struct Text {
     body: OnceLock<Vec<Expr>>,
 }
 
-static TEXTS: [Text; 4] = [
+static TEXTS: [Text; 5] = [
     Text {
         name: "Comparable",
         kind: Some(Library::Comparable),
@@ -47,6 +47,12 @@ static TEXTS: [Text; 4] = [
         name: "JsonError",
         kind: None,
         code: include_str!("../std/json_error.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        name: "ActorDown",
+        kind: None,
+        code: include_str!("../std/actor_down.dzg"),
         body: OnceLock::new(),
     },
 ];
@@ -100,6 +106,18 @@ impl Context {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
         self.scope_mut(Scope::FILE).outer = Some(scope);
         scope
+    }
+
+    /// The error of the language with this name, even if the program has its own.
+    pub fn library_error(&self, name: &str) -> Option<ClassId> {
+        let library = self.scopes[Scope::FILE].outer;
+        match library.and_then(|scope| self.scopes[scope].own(name)) {
+            Some(Named::Class(id)) => Some(id),
+            _ => {
+                self.want_from_library(name);
+                None
+            }
+        }
     }
 
     /// Nothing in the program has this name. If the library has it, the program is lowered once more

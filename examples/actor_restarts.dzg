@@ -1,0 +1,71 @@
+# When a method of an actor stops with a `panic`, the actor falls. The one who has called it can
+# catch that, and the actor starts again from its first state.
+
+actor Printer
+  name : String
+  pages : Int = 0
+
+  # Runs at `spawn` and each time the actor starts again.
+  def on_start
+    puts "#{name} is ready"
+  end
+
+  def print(sheets : Int, copies : Int) : Int
+    self.pages += sheets
+    sheets / copies
+  end
+
+  def pages : Int
+    pages
+  end
+end
+
+printer = Printer.spawn(name: "office")
+puts printer.print(10, 2), printer.pages
+
+# The call gives `ActorDown`, like any other error.
+puts (printer.print(3, 0) rescue -1)
+puts printer.pages
+
+begin
+  printer.print(3, 0)
+rescue e : ActorDown
+  puts e.message
+end
+
+# With `raises` the fall goes up as an error.
+def twice(printer : Printer) : Int raises ActorDown
+  try printer.print(1, 0) + printer.print(2, 0)
+end
+
+puts (twice(printer) rescue 0)
+
+# This actor creates another one, so it is its owner.
+actor Office
+  own : Printer? = nil
+
+  def on_start
+    self.own = Printer.spawn(name: "own")
+  end
+
+  def own : Printer
+    own!
+  end
+
+  # Without a `rescue` the one who waits falls too.
+  def work : Int
+    own!.print(1, 0)
+  end
+end
+
+office = Office.spawn
+old = office.own
+puts (office.work rescue 0)
+
+# The office has a new printer, and the old one has stopped together with the old office.
+puts office.own.print(6, 2)
+begin
+  old.pages
+rescue e : ActorDown
+  puts e.message
+end

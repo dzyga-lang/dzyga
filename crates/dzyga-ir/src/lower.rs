@@ -280,6 +280,7 @@ fn lower_in(
         types: cx.types.clone(),
         tests,
         before_worker: cx.before_worker(),
+        actor_down: cx.actor_down(),
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
         has_boundary: !cx.dynamic.is_empty() && cx.type_errors.is_empty(),
     };
@@ -507,6 +508,7 @@ fn lower_method(
         function.f.locals.push(Local { name, kind });
     }
     function.keep_params();
+    function.f.passes_down = function.cx.def_lets_down(owner.scope, def);
     function.check_signature(def);
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);
@@ -526,7 +528,8 @@ fn lower_method(
         function.emit(InstrKind::Nil, end)
     };
     function.end(End::Return(result));
-    if !is_abstract {
+    // An error that leaves `on_start` is a fall of the actor.
+    if !is_abstract && !function.is_on_start(def) {
         function.check_declared(def);
     }
     let mut function = function.finish(full_name.clone(), own + params.len());
@@ -577,6 +580,7 @@ fn sign(cx: &Context, def: &Def, owner: Owner, first: FuncId, function: &mut Fun
     function.rest = params.iter().position(|p| p.rest).map(|rest| own + rest);
     function.forall = cx.forall.get(&first).cloned().unwrap_or_default();
     function.result = cx.result_type(owner.scope, def);
+    function.passes_down = cx.def_lets_down(owner.scope, def);
     if def.result.is_none() {
         function.kept = Kept::Never;
     }
@@ -872,6 +876,7 @@ impl Context {
         self.described = Rc::new(self.program_classes());
         self.described_enums = Rc::new(self.program_enums());
         self.describe_outside();
+        self.want_actor_down();
         self.first_block = next_id;
     }
 
@@ -1314,6 +1319,10 @@ struct Code {
     tries: usize,
     /// How many `rescue` catch errors in this place.
     rescues: usize,
+    /// How many of them catch `ActorDown` of the language.
+    down_rescues: usize,
+    /// See `Function::passes_down`.
+    passes_down: bool,
     /// Errors that can leave this code from the places that are already built.
     thrown: Vec<Thrown>,
     /// See `Function::raises`.
@@ -1395,6 +1404,8 @@ impl Code {
             not_nil: HashSet::new(),
             only_nil: None,
             rescues: 0,
+            down_rescues: 0,
+            passes_down: false,
             thrown: Vec::new(),
             raises_of: Vec::new(),
             given_types: Vec::new(),
@@ -1466,6 +1477,7 @@ impl Code {
             params,
             is_default: false,
             refuses: false,
+            passes_down: self.passes_down,
             wanted_params: Vec::new(),
             borrows: Vec::new(),
             kept: Kept::Always,

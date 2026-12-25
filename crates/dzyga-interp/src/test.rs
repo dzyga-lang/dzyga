@@ -135,6 +135,8 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         }),
         sequences: Some(env.sequences),
         debugger: None,
+        clock: None,
+        fallen: None,
     };
     let mut constants = no_constants(program, Vec::new());
     let mut run = Run {
@@ -162,6 +164,8 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         example: None,
         sequences: Some(env.sequences),
         debugger: None,
+        clock: None,
+        fallen: None,
     };
     let mut constants = no_constants(program, Vec::new());
     let workers = program.before_worker.iter().map(|(func, _)| *func);
