@@ -504,6 +504,26 @@ fn ctrl_c_runs_finally() {
     close(terminal);
 }
 
+/// `rescue` around the call of an actor does not catch Ctrl+C.
+#[test]
+fn ctrl_c_in_an_actor() {
+    let mut terminal = open("editor_actor");
+    let code = "actor A\n  def spin : Int\n    Log.info(\"go\")\n    loop { }\n    1\n  end\n  \
+                def one : Int\n    1\n  end\nend\na = A.spawn";
+    check(
+        &mut terminal,
+        &format!("\x1b[200~{code}\x1b[201~\r"),
+        "dzyga 2>",
+    );
+    start(&mut terminal, "x = a.spin rescue 5\nputs \"caught\"");
+    terminal.press(CTRL_C);
+    terminal.next("panic: stopped by Ctrl+C");
+    // The actor has started again.
+    check(&mut terminal, "a.one\r", "=> 1\ndzyga 4>");
+    assert!(!terminal.screen().contains("\ncaught"));
+    close(terminal);
+}
+
 #[test]
 fn ctrl_c_in_gets() {
     let mut terminal = open("editor_gets_stop");

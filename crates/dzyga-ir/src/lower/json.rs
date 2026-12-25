@@ -8,7 +8,7 @@ use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, ExprKind, Type, TypeKind
 
 use super::library::is_library;
 use super::raises::Fault;
-use super::scopes::{Missing, Named, Scope};
+use super::scopes::Missing;
 use super::{Builder, Context, split_bang};
 use crate::json::Json;
 use crate::{Access, ClassId, InstrKind, Ty, VarId};
@@ -21,18 +21,6 @@ const USE: &str = "write it like this: `JSON.parse(text, Array(Int))`";
 pub const NOT_A_VALUE: &str = "`JSON` is not a value, it only has `JSON.parse(text, Type)`";
 
 impl Context {
-    /// `JsonError` of the language, even if the program has its own.
-    fn json_error(&self) -> Option<ClassId> {
-        let library = self.scopes[Scope::FILE].outer;
-        match library.and_then(|scope| self.scopes[scope].own(ERROR)) {
-            Some(Named::Class(id)) => Some(id),
-            _ => {
-                self.want_from_library(ERROR);
-                None
-            }
-        }
-    }
-
     /// Why `JSON.parse` cannot give this type.
     fn no_parse(&self, ty: Ty) -> Option<String> {
         let (classes, enums) = (&self.described, &self.described_enums);
@@ -124,7 +112,7 @@ impl Builder<'_> {
         let Some(ty) = self.parsed_type(&args[1]) else {
             return self.emit(InstrKind::Nil, span);
         };
-        let Some(error) = self.cx.json_error() else {
+        let Some(error) = self.cx.library_error(ERROR) else {
             // Everything is done once more together with `JsonError`.
             return self.emit(InstrKind::Nil, span);
         };

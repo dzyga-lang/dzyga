@@ -857,7 +857,9 @@ impl Known<'_> {
                 written,
             } => self.call_block(*level, args, written, None)?,
             InstrKind::Seed { .. } => Ty::Dynamic,
-            InstrKind::New(id) | InstrKind::Build { class: id, .. } => {
+            InstrKind::New(id)
+            | InstrKind::Build { class: id, .. }
+            | InstrKind::Spawn { class: id, .. } => {
                 match self.classes.get(*id) {
                     Some(class) => Ty::of_class(class.kind, *id),
                     // The hidden object of a test group: a program cannot reach it.

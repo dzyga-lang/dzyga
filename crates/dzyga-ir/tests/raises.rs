@@ -768,3 +768,145 @@ fn calls_into_a_dynamic_file() {
         ]
     );
 }
+
+// Calls of actors
+
+const ACTOR: &str = "\
+actor Account
+  n : Int = 1
+  def total : Int
+    n
+  end
+  def find(id : Int) : Int raises NotFound
+    raise NotFound if id > n
+    id
+  end
+  def to_s : String
+    \"a\"
+  end
+end
+acc = Account.spawn
+";
+
+fn with_actor(code: &str) -> String {
+    format!("{ACTOR}{code}")
+}
+
+#[test]
+fn rescue_around_a_call_of_an_actor() {
+    for call in [
+        "acc.total",
+        "try acc.total",
+        "Account.spawn",
+        "try Account.spawn",
+    ] {
+        for class in ["ActorDown", "Error", "e : ActorDown", "e : Error"] {
+            right(&with_actor(&format!(
+                "begin\n  {call}\nrescue {class}\n  puts 1\nend"
+            )));
+        }
+        let other = if call.contains("spawn") { "acc" } else { "0" };
+        right(&with_actor(&format!("{call} rescue {other}")));
+        wrong(
+            &with_actor(&format!(
+                "begin\n  {}\nrescue NotFound\n  puts 1\nend",
+                &call.replace("try ", "")
+            )),
+            "rescue NotFound",
+            &["NotFound"],
+        );
+    }
+    right(&with_actor("text = \"#{acc}\" rescue \"\""));
+    right(&with_actor(
+        "begin\n  [1].each { |n| acc.total }\nrescue ActorDown\n  puts 1\nend",
+    ));
+}
+
+#[test]
+fn try_where_the_fall_can_go_on() {
+    for class in ["ActorDown", "Error"] {
+        let start = format!("def sum(acc : Account) : Int raises {class}\n  ");
+        let words = &["`ActorDown`", "`try`"];
+        wrong(
+            &with_actor(&format!("{start}acc.total\nend")),
+            "acc.total",
+            words,
+        );
+        right(&with_actor(&format!("{start}try acc.total\nend")));
+        right(&with_actor(&format!("{start}acc.total rescue 0\nend")));
+        // Its own `rescue` is nearer.
+        let inside = "begin\n    acc.total\n  rescue ActorDown\n    0\n  end\nend";
+        right(&with_actor(&format!("{start}{inside}")));
+    }
+}
+
+#[test]
+fn try_where_it_cannot() {
+    for start in [
+        "",
+        "def sum(acc : Account) : Int\n",
+        "def sum(acc : Account) : Int raises NotFound\n",
+    ] {
+        let end = if start.is_empty() { "" } else { "\nend" };
+        right(&with_actor(&format!("{start}acc.total{end}")));
+        wrong(
+            &with_actor(&format!("{start}try acc.total{end}")),
+            "try",
+            &["not needed"],
+        );
+    }
+    // Only the errors of the method have to be named.
+    let start = "def get(acc : Account) : Int";
+    wrong(
+        &with_actor(&format!("{start}\n  try acc.find(1)\nend")),
+        "acc.find(1)",
+        &["raises NotFound"],
+    );
+    right(&with_actor(&format!(
+        "{start} raises NotFound\n  try acc.find(1)\nend"
+    )));
+}
+
+#[test]
+fn raise_after_rescue_of_a_fall() {
+    let code = "def get(acc : Account) : Int raises NotFound\n  begin\n    acc.total\n  \
+                rescue e : Error\n    raise e\n  end\nend";
+    wrong(&with_actor(code), "raise e", &["`ActorDown`"]);
+}
+
+#[test]
+fn own_method_of_an_actor() {
+    for call in [
+        "total",
+        "self.total",
+        "[1].map { |n| total rescue 0 }.size",
+        "[1].map { |n| self.total rescue 0 }.size",
+    ] {
+        let call = if call.contains("rescue") {
+            call.to_string()
+        } else {
+            format!("{call} rescue 0")
+        };
+        let code = format!(
+            "actor A\n  def total : Int\n    1\n  end\n  def go : Int\n    {call}\n  end\nend"
+        );
+        let source = format!("{START}{code}");
+        let [(_, message)] = &found(&source)[..] else {
+            panic!("{code}");
+        };
+        assert!(message.contains("nothing"), "{message}");
+    }
+}
+
+#[test]
+fn own_actor_down() {
+    let code = "error ActorDown\nend\nbegin\n  acc.total\nrescue ActorDown\n  puts 1\nend";
+    wrong(&with_actor(code), "rescue ActorDown", &["ActorDown"]);
+}
+
+#[test]
+fn on_start_catches_nothing_by_itself() {
+    let code = "actor A\n  def on_start\n    puts try find(1)\n  end\nend";
+    right(code);
+    wrong(&code.replace("try ", ""), "find(1)", &["`try`"]);
+}

@@ -163,3 +163,47 @@ fn not_supported_yet() {
     let source = "extend Account\n  def f\n  end\nend";
     check_error(source, "Account", &["not supported yet", "`Account`"]);
 }
+
+// Methods that the language calls
+
+#[test]
+fn first_line_of_on_start() {
+    for (line, place) in [
+        ("on_start(n : Int)", "n : Int"),
+        ("on_start : Int", "Int"),
+        ("on_start raises NotEnoughMoney", "NotEnoughMoney"),
+    ] {
+        let code = format!("actor A\n  def {line}\n    1\n  end\nend");
+        check_error(&code, place, &["`on_start`"]);
+    }
+}
+
+#[test]
+fn call_of_on_start() {
+    let words = &["`on_start`", "`A`", "the language calls it"];
+    let start = "actor A\n  def on_start\n  end\n";
+    check_error(
+        &format!("{start}end\na = A.spawn\na.on_start"),
+        "a.on_start",
+        words,
+    );
+    for call in ["on_start", "self.on_start"] {
+        check_error(
+            &format!("{start}  def go\n    {call}\n  end\nend"),
+            call,
+            words,
+        );
+    }
+}
+
+#[test]
+fn on_stop() {
+    check_error(
+        "actor A\n  def on_stop\n  end\nend",
+        "on_stop",
+        &["not supported yet", "`on_stop`"],
+    );
+    check_ok(
+        "class A\n  def on_stop(n : Int)\n  end\n  def on_start(n : Int) : Int\n    n\n  end\nend",
+    );
+}
