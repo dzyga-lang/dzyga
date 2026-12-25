@@ -26,6 +26,7 @@ impl Context {
             span: None,
             func: None,
             ty: Ty::Class(id),
+            is_shared: false,
         });
         self.body_constants.push(BodyConst {
             id: place,

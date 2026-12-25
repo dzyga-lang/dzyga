@@ -15,7 +15,7 @@ fn parse(text: &str) -> Tree {
         .tree
 }
 
-const VALUES: [&str; 17] = [
+const VALUES: [&str; 18] = [
     "1",
     "1.5",
     "true",
@@ -33,13 +33,15 @@ const VALUES: [&str; 17] = [
     "S.new(x: 1)",
     "C.new",
     "L.new",
+    "Metrics",
 ];
 
 #[test]
 fn all_methods_and_only_them() {
     let code = "enum E\n  one\nend\nstruct S\n  x : Int\nend\n\
                 class C\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    try block.call(1)\n  end\n  private def own : Int\n    1\n  end\nend\n\
-                error L\n  y : Int = 1\nend\nextend Int\n  def twice : Int\n    self * 2\n  end\nend\n";
+                error L\n  y : Int = 1\nend\n\
+                single actor Metrics\n  def add : Int\n    1\n  end\nend\nextend Int\n  def twice : Int\n    self * 2\n  end\nend\n";
     let mut console = Console::open(&[], &Sources::default()).console.unwrap();
     let added = console.add(&parse(code)).func;
     added.unwrap_or_else(|errors| panic!("{errors:?}"));

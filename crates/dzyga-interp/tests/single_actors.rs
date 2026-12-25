@@ -217,6 +217,8 @@ fn calls_by_the_name() {
     check(&metrics(code), "3\n6\n7\n0\n");
     let source = metrics("x = Metrics.find(\"a\")");
     check_error(&source, "Metrics.find(\"a\")", &["try"]);
+    let source = metrics("Metrics?.add");
+    check_error(&source, "Metrics?.add", &["`Metrics.add`"]);
 }
 
 #[test]
@@ -535,4 +537,13 @@ fn in_parallel_map() {
 fn in_a_contract() {
     let code = "def f(n : Int) : Int\n  requires Metrics.limit > n\n  n\nend\nputs f(0)";
     check(&metrics(code), "0\n");
+    check_error(
+        &metrics(&code.replace("limit", "add")),
+        "Metrics.add",
+        &["changes"],
+    );
+    // Its start is not a part of the contract.
+    let body = format!("{START}\n  def n : Int\n    n\n  end");
+    let code = "def f(x : Int) : Int\n  requires Metrics.n < x\n  x\nend\nputs f(1)";
+    check(&(loud("Metrics", &body) + code), "start\n1\n");
 }

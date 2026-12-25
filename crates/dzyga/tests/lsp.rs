@@ -1035,6 +1035,31 @@ puts user.name
     assert_eq!(editor.definition(&path, "puts §nope"), [""; 0]);
 }
 
+#[test]
+fn shared_table() {
+    let text = "# Visits by page.\nshared Hits : Table(String, Int)\nHits[\"a\"] = 1\n";
+    let (mut editor, path) = one("lsp_shared_table", text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(
+        editor.code(&path, "§Hits[\"a\"] = 1"),
+        "Hits : Table(String, Int)"
+    );
+    assert_eq!(
+        editor.definition(&path, "§Hits[\"a\"] = 1"),
+        ["a.dzg:2:7-11"]
+    );
+}
+
+#[test]
+fn single_actor() {
+    let text = "# Counts.\nsingle actor Metrics\n  def add : Int\n    1\n  end\nend\nMetrics.add\n";
+    let (mut editor, path) = one("lsp_single_actor", text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(editor.code(&path, "§Metrics.add"), "single actor Metrics");
+    assert_eq!(editor.definition(&path, "§Metrics.add"), ["a.dzg:2:13-20"]);
+    assert_eq!(editor.definition(&path, "Metrics.§add"), ["a.dzg:3:6-9"]);
+}
+
 // While the text has an error in the syntax
 
 #[test]

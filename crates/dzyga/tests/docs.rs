@@ -593,3 +593,13 @@ fn single_actor() {
     let started = "=> 1\nstart\n=> 1\n=> 2\n";
     check_console(&folder, "1\nMetrics.add\nMetrics.add\n", started);
 }
+
+#[test]
+fn shared_table() {
+    let text = "# Visits by address.\nshared Hits : Table(String, Int)\n";
+    let folder = save("shared_table", &[("hits.dzg", text)]);
+    let (code, out, errors) = dzyga(&folder, &["doc", "Hits"], "");
+    assert_eq!((code, &*errors), (Some(0), ""));
+    assert!(out.contains("Hits : Table(String, Int)"), "{out}");
+    assert!(out.contains("Visits by address."), "{out}");
+}

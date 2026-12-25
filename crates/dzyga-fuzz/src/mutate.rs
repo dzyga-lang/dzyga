@@ -58,6 +58,8 @@ const EXTRA: &[&str] = &[
     "actor",
     "single actor",
     "main actor",
+    "shared",
+    "Table(String, Int)",
     "requires",
     "ensures",
     "invariant",

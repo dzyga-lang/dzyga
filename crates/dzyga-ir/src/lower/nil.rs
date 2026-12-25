@@ -93,9 +93,13 @@ impl Builder<'_> {
     /// An error if the name of a type or a module stands before `?.`.
     pub fn safe_after_type(&mut self, receiver: &Expr, name: &str, span: Span) -> bool {
         let (what, owner) = match self.named(receiver) {
+            Some(Named::Class(id)) if self.cx.classes[id].single.is_some() => {
+                ("a `single actor`", self.cx.classes[id].name.clone())
+            }
             Some(Named::Class(id)) => ("a type", self.cx.classes[id].name.clone()),
             Some(Named::Enum(id)) => ("a type", self.cx.enums[id].about.name.clone()),
             Some(Named::Module(id)) => ("a module", self.cx.scopes[id].name.clone()),
+            Some(Named::Table(id)) => ("a shared table", self.cx.constants[id].name.clone().into()),
             Some(Named::Const(_)) | None => return false,
         };
         let message = format!(

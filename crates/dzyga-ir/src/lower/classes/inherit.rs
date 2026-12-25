@@ -24,9 +24,12 @@ impl Context {
         let classes = items.iter().filter_map(|item| match item {
             Item::Class(_, class) | Item::OwnClass(class) => Some(*class),
             Item::Group(_, group) => Some(&group.class),
-            Item::Def(..) | Item::Enum(..) | Item::Const(..) | Item::Test(..) | Item::Setup(_) => {
-                None
-            }
+            Item::Def(..)
+            | Item::Enum(..)
+            | Item::Const(..)
+            | Item::Table(..)
+            | Item::Test(..)
+            | Item::Setup(_) => None,
         });
         let old = self.old_classes.clone();
         let first_new = old.len();

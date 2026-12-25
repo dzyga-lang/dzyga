@@ -453,6 +453,9 @@ impl Builder<'_> {
                 Ok(Named::Const(_)) => {
                     format!("`{name}` is a constant, but a valid {what} name is needed here")
                 }
+                Ok(Named::Table(_)) => {
+                    format!("`{name}` is a shared table, but a valid {what} name is needed here")
+                }
                 Err(Missing::Error(_)) if names.len() == 1 => {
                     format!("there is no {what} `{name}`")
                 }

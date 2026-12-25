@@ -1,0 +1,30 @@
+class User
+  writable name : String
+  writable visits : Int = 0
+end
+shared(Sessions String User)
+module Shop
+  shared(Stock String Int)
+end
+actor Door
+  def enter(key : String, name : String) { Sessions[$key] = User.new(name: $name) }
+  def leave(key : String) : String { user = Sessions.delete($key); if $user { <"bye, " #{$user.name()}> } else { <"nobody is here"> } }
+end
+def visit(key : String) { user = Sessions[$key]; if ($user == nil) { return }; $user.visits() += 1; Sessions[$key] = $user }
+door = Door.spawn()
+$door.enter(<"k1">, <"Anna">)
+$door.enter(<"k2">, <"Boris">)
+visit(<"k1">)
+visit(<"k1">)
+puts(({Sessions[<"k1">]?.visits()} ?? 0))
+puts(({Sessions[<"k3">]?.visits()} ?? 0))
+copy = Sessions[<"k1">]
+if $copy { $copy.name() = <"Victor"> }
+puts({Sessions[<"k1">]?.name()})
+for key in Sessions.keys() { puts(<#{$key} ": " #{{Sessions[$key]?.name()}}>) }
+puts($door.leave(<"k2">))
+puts($door.leave(<"k2">))
+puts(Sessions.size(), Sessions.key?(<"k1">), Sessions.empty?())
+Shop::Stock[<"tea">] = 3
+Shop::Stock[<"tea">] = ((Shop::Stock[<"tea">] ?? 0) - 1)
+puts(Shop::Stock[<"tea">])

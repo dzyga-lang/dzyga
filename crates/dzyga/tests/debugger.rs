@@ -435,3 +435,18 @@ fn exit_and_debugger_in_the_console() {
     let start = "(console 1):1:1: ";
     assert!(done.errors.starts_with(start), "{}", done.errors);
 }
+
+#[test]
+fn single_actor() {
+    let actor = "single actor Metrics\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  end\nend";
+    // It has not started yet, the typed code starts it.
+    let text = format!("x = 1\ndebugger\nputs Metrics.add + x\n{actor}\n");
+    let errors = "a.dzg:2: debugger\n=> 1\n=> 2\n";
+    check(
+        "single_actor",
+        &text,
+        "Metrics.add\nMetrics.add\n",
+        "4\n",
+        errors,
+    );
+}

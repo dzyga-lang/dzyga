@@ -11,6 +11,7 @@ use super::classes::BUILTIN_TYPES;
 use super::enums::EnumInfo;
 use super::log::NOT_A_VALUE;
 use super::macros::NO_FILE;
+use super::tables::no_assignment;
 use super::typing::ConstCode;
 use super::{BUILTINS, Context, Item, Signature};
 use crate::{ClassId, ConstId, Constant, EnumId, FuncId, Program, Ty};
@@ -19,7 +20,7 @@ pub type ScopeId = usize;
 
 /// A constant with such a name would confuse: `Set[0]` creates a `Set`, `Range` is a type, and
 /// `Error` is any error.
-const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set", "Range", "Error"];
+pub const TAKEN_CONSTANTS: &[&str] = &["Hash", "Set", "Range", "Error"];
 
 /// The constant with the program arguments.
 pub const ARGS: &str = "ARGS";
@@ -50,6 +51,8 @@ pub enum Named {
     Class(ClassId),
     Enum(EnumId),
     Module(ScopeId),
+    /// `shared Sessions : Table(String, User)`
+    Table(ConstId),
 }
 
 /// Why a name was not found.
@@ -89,7 +92,7 @@ impl Scope {
     }
 
     /// The full name of what is declared in this body.
-    fn full_name(&self, name: &str) -> String {
+    pub fn full_name(&self, name: &str) -> String {
         if self.name.is_empty() {
             name.to_string()
         } else {
@@ -182,6 +185,7 @@ impl Context {
                         func: (!self.in_main).then_some(*next_id),
                         // The first read or the assignment itself will tell.
                         ty: Ty::Never,
+                        is_shared: false,
                     });
                     let code = ConstCode {
                         scope,
@@ -225,6 +229,7 @@ impl Context {
                 ExprKind::Factory(factory) => {
                     self.factories.texts.push(Rc::new((**factory).clone()))
                 }
+                ExprKind::Table(table) => self.collect_table(scope, table, items),
                 _ => {}
             }
         }
@@ -294,7 +299,7 @@ impl Context {
         scope
     }
 
-    fn check_type_name(&mut self, name: &str, span: Span, what: &str) {
+    pub fn check_type_name(&mut self, name: &str, span: Span, what: &str) {
         if BUILTIN_TYPES.contains(&name) {
             let message = format!("`{name}` is a built-in type, choose another name for {what}");
             self.error(span, message);
@@ -303,7 +308,7 @@ impl Context {
     }
 
     /// The name `ARGS` is taken in any body.
-    fn check_args(&mut self, name: &str, span: Span, what: &str) {
+    pub fn check_args(&mut self, name: &str, span: Span, what: &str) {
         if name == ARGS {
             let message =
                 format!("`ARGS` is the program arguments, choose another name for {what}");
@@ -326,6 +331,7 @@ impl Context {
                 let message = format!("constant `{name}` already exists, it cannot be changed");
                 (span, message)
             }
+            (Named::Table(_), Named::Const(_)) => (span, no_assignment(name)),
             // It is the type that gets another name, even if the constant is below.
             (_, Named::Const(_)) => (known_span, constant(self.accusative(known))),
             (Named::Const(_), _) => (span, constant(self.accusative(new))),
@@ -341,6 +347,7 @@ impl Context {
             }
             (Named::Enum(_), _) => (span, format!("`enum` `{name}` already exists")),
             (Named::Module(_), _) => (span, format!("module `{name}` already exists")),
+            (Named::Table(_), _) => (span, format!("shared table `{name}` already exists")),
         };
         let other = if at == span { known_span } else { span };
         self.repeated(at, message, other);
@@ -361,6 +368,7 @@ impl Context {
             Named::Class(id) => accusative(self.classes[id].kind),
             Named::Enum(_) => "the `enum`",
             Named::Module(_) => "the module",
+            Named::Table(_) => "the shared table",
         }
     }
 
@@ -429,6 +437,12 @@ impl Context {
                 Named::Const(id) => {
                     let name = &self.constants[id].name;
                     let message = format!("`{name}` is a constant, it cannot have `::` after it");
+                    return Err(Missing::Error(message));
+                }
+                Named::Table(id) => {
+                    let name = &self.constants[id].name;
+                    let message =
+                        format!("`{name}` is a shared table, it cannot have `::` after it");
                     return Err(Missing::Error(message));
                 }
                 Named::Enum(id) => {
@@ -597,6 +611,7 @@ impl Context {
             Named::Enum(_) => "an `enum`",
             Named::Module(_) => "a module",
             Named::Const(_) => "a constant",
+            Named::Table(_) => "a shared table",
         }
     }
 
