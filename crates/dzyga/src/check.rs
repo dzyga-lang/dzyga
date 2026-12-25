@@ -32,7 +32,11 @@ fn show_bangs(project: &Project, trees: &[Tree], out: &mut dyn Write) -> io::Res
         let is_test = |kind: &ExprKind| {
             matches!(
                 kind,
-                ExprKind::Test(_) | ExprKind::TestSetup(_) | ExprKind::Group(_)
+                ExprKind::Test(_)
+                    | ExprKind::TestSetup(_)
+                    | ExprKind::Group(_)
+                    | ExprKind::Shared(_)
+                    | ExprKind::Matcher(_)
             )
         };
         let tests = tree.body.iter().filter(|expr| is_test(&expr.kind));

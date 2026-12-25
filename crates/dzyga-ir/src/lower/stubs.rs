@@ -3,7 +3,7 @@
 //! run this one. What the program sees of the calls are two ordinary classes from the parser.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Def, GroupItem, GroupItemKind, Hook, Param, Stub, StubTypes};
+use dzyga_syntax::ast::{Def, GroupItemKind, Hook, Param, Stub, StubTypes};
 
 use super::classes::BUILTIN_TYPES;
 use super::raises::Fault;
@@ -43,18 +43,7 @@ impl Context {
         }
     }
 
-    /// The ones in `before`, `around` and tests of a group.
-    pub fn collect_group_stubs<'a>(
-        &mut self,
-        group: &'a [GroupItem],
-        items: &mut Vec<Item<'a>>,
-        next_id: &mut FuncId,
-    ) {
-        for item in group {
-            self.collect_item_stubs(&item.kind, items, next_id);
-        }
-    }
-
+    /// The ones in `before`, `around` or a test, but not inside a group.
     pub fn collect_item_stubs<'a>(
         &mut self,
         item: &'a GroupItemKind,
@@ -68,8 +57,7 @@ impl Context {
                 self.collect_stubs(stubs, items, next_id);
             }
             GroupItemKind::Test(test) => self.collect_stubs(&test.stubs, items, next_id),
-            GroupItemKind::Group(group) => self.collect_group_stubs(&group.items, items, next_id),
-            GroupItemKind::Let(_) => {}
+            GroupItemKind::Group(_) | GroupItemKind::Should(_) | GroupItemKind::Behaves(_) => {}
         }
     }
 

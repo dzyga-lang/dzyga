@@ -7,7 +7,7 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
-use super::classes::{BUILTIN_TYPES, count_functions, count_setup};
+use super::classes::BUILTIN_TYPES;
 use super::enums::EnumInfo;
 use super::log::NOT_A_VALUE;
 use super::macros::NO_FILE;
@@ -197,16 +197,11 @@ impl Context {
                 }
                 ExprKind::Test(test) => {
                     self.collect_stubs(&test.stubs, items, next_id);
-                    items.push(Item::Test(test, statement.span));
+                    items.push(Item::Test(*next_id, test, statement.span));
                     *next_id += 1;
                 }
                 ExprKind::TestSetup(setup) => {
-                    for hook in &setup.hooks {
-                        self.collect_item_stubs(hook, items, next_id);
-                    }
-                    self.collect_setup(setup, statement.span, *next_id);
-                    items.push(Item::Setup(setup));
-                    *next_id += count_setup(setup);
+                    self.collect_setup(setup, statement.span, items, next_id);
                 }
                 ExprKind::Extend(extend) => {
                     self.collect_extend(extend, statement.span, items, next_id);
@@ -216,10 +211,9 @@ impl Context {
                     self.collect_decorator(decorator, statement.span);
                 }
                 ExprKind::Group(group) => {
-                    self.collect_group_stubs(&group.items, items, next_id);
-                    items.push(Item::Group(group));
-                    *next_id += count_functions(group);
+                    self.collect_group(group, None, items, next_id);
                 }
+                ExprKind::Matcher(matcher) => self.collect_matcher(matcher),
                 _ => {}
             }
         }
@@ -554,7 +548,10 @@ impl Context {
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
         let first = path[0];
         let name = path.join("::");
-        let outer = self.scopes[self.classes[class].scope].outer;
+        let scope = self.classes[class].scope;
+        // Groups of tests are written right in the file.
+        let is_outside = is_outside || scope == Scope::FILE;
+        let outer = self.scopes[scope].outer;
         let outer = if is_outside { Some(Scope::FILE) } else { outer };
         let what = match self.find_around(outer, first) {
             Some(found) => {

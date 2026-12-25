@@ -32,7 +32,8 @@ pub struct ConstCode {
     pub value: Expr,
 }
 
-/// `let` of a test group. Groups inside can have their own value for it, but not another type.
+/// `let` of a test group or a mixin. Groups that see it can have their own value for it, but not
+/// another type.
 pub struct LetCode {
     pub name: String,
     pub span: Span,
@@ -45,7 +46,7 @@ pub struct LetCode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Late {
     Const(ConstId),
-    /// The group where it first appears and its number there.
+    /// The group or the mixin where it first appears and its number there.
     Let(ClassId, FieldId),
 }
 
@@ -290,22 +291,50 @@ impl Context {
         self.find_late_type(Late::Const(id));
     }
 
-    /// The type of `let` number `field` in this group.
+    /// The type of `let` number `field` in the group or the mixin where it first appears.
     pub fn let_type(&self, class: ClassId, field: FieldId) -> Ty {
         self.lets
             .get(&(class, field))
             .map_or_else(told, |one| one.ty)
     }
 
-    /// The group around this one, or this one itself, where this `let` first appears.
-    pub fn first_let(&self, class: ClassId, field: FieldId) -> ClassId {
-        let mut first = class;
-        while let Some(outer) = self.classes[first].parent
-            && self.classes[outer].has_field(field)
-        {
-            first = outer;
+    /// The group or the mixin where this `let` first appears and its number there.
+    pub fn first_let(&self, mut class: ClassId, mut field: FieldId) -> (ClassId, FieldId) {
+        loop {
+            while let Some(outer) = self.classes[class].parent
+                && self.classes[outer].has_field(field)
+            {
+                class = outer;
+            }
+            let Some(link) = &self.classes[class].link else {
+                return (class, field);
+            };
+            let name = self.classes[class].field_name(field);
+            let mixin = &self.classes[link.mixin];
+            field = mixin
+                .field(name)
+                .expect("the copy has only fields of the mixin");
+            class = link.mixin;
         }
-        first
+    }
+
+    /// The type of `let` as a file sees it.
+    fn seen_let(&self, class: ClassId, field: FieldId, is_dynamic: bool) -> Ty {
+        let first = self.first_let(class, field);
+        let Some(one) = self.lets.get(&first) else {
+            return told();
+        };
+        if !is_dynamic && self.is_dynamic(one.span) {
+            Ty::Dynamic
+        } else {
+            one.ty
+        }
+    }
+
+    /// Whether this `let`, where it first appears, is written in a dynamic file.
+    pub fn is_dynamic_let(&self, first: (ClassId, FieldId)) -> bool {
+        let one = self.lets.get(&first);
+        one.is_some_and(|one| self.is_dynamic(one.span))
     }
 
     fn late_type(&self, id: Late) -> Ty {
@@ -402,7 +431,7 @@ impl Context {
 
         let owner = match id {
             Late::Const(_) => Owner::scope(self, code.scope),
-            Late::Let(class, _) => Owner::group(class),
+            Late::Let(class, _) => Owner::of_object(self, class),
         };
         let body = std::slice::from_ref(&code.value);
         let mut value = Builder::new(self, Place::Value, owner, Program::MAIN, body);
@@ -876,6 +905,28 @@ impl Builder<'_> {
         in_command && place.is_some_and(|place| span.start < place.end)
     }
 
+    /// The class and the number of the `let` that the instruction reads.
+    fn read_let(&self, kind: &InstrKind) -> Option<(ClassId, FieldId)> {
+        let (class, field) = match kind {
+            InstrKind::Field { class, field, .. } | InstrKind::ParentPlace { class, field, .. } => {
+                (*class, *field)
+            }
+            InstrKind::Method { receiver, name, .. }
+            | InstrKind::Member {
+                object: receiver,
+                name,
+                ..
+            } => {
+                let class = self.f.vars[*receiver].ty.class()?;
+                (class, self.cx.classes[class].field(name)?)
+            }
+            _ => return None,
+        };
+        self.cx.classes[class]
+            .is_let(field)
+            .then_some((class, field))
+    }
+
     /// Finds the type of a new value and compares it with what is already in the variable.
     pub fn set_type(&mut self, target: VarId, kind: &InstrKind, span: Span) {
         let inner = match kind {
@@ -885,11 +936,9 @@ impl Builder<'_> {
         if let InstrKind::Const(id) = inner {
             self.cx.find_constant_type(*id);
         }
-        if let InstrKind::Field { class, field, .. } = inner
-            && self.cx.classes[*class].is_group()
-        {
-            let first = self.cx.first_let(*class, *field);
-            self.cx.find_late_type(Late::Let(first, *field));
+        if let Some((class, field)) = self.read_let(inner) {
+            let (first, field) = self.cx.first_let(class, field);
+            self.cx.find_late_type(Late::Let(first, field));
         }
         let (empty, settled) = (RefCell::default(), RefCell::default());
         // An object for the next dot of the chain comes from the chain itself.
@@ -934,7 +983,7 @@ impl Builder<'_> {
                     constants[id].ty
                 }
             },
-            let_type: &|class, field| self.cx.let_type(self.cx.first_let(class, field), field),
+            let_type: &|class, field| self.cx.seen_let(class, field, self.is_dynamic),
             int: &|var| self.int_from_code(var),
             symbol: &|var| self.symbol_from_code(var),
             star: &|var| self.f.stars.get(&var).copied().unwrap_or_else(told),

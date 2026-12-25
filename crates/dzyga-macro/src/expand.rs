@@ -1,5 +1,6 @@
 //! Finds calls of macros, runs them and puts the results into the text.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -170,7 +171,8 @@ impl Expander {
             };
             let mut part = Part::new(&text, base);
             part.locals = locals;
-            part.macros = Macros::Known(&self.known);
+            let known = self.known_after(&expansion.layers, start, file.text.len(), base);
+            part.macros = Macros::Known(&known);
             part.is_expanded = step > 0;
             let read = part.read().map_err(|broken| {
                 let errors = broken.errors.into_iter();
@@ -200,6 +202,35 @@ impl Expander {
             expansion.layers.push(layer);
             base = new_base;
         }
+    }
+
+    /// Who sees which macro in the text after these steps. Groups and tests that macros have made
+    /// see the same as the code around them.
+    fn known_after(
+        &self,
+        layers: &[Layer],
+        start: usize,
+        len: usize,
+        base: usize,
+    ) -> Cow<'_, Known> {
+        let all = &self.known.places;
+        if layers.is_empty() || all.is_empty() {
+            return Cow::Borrowed(&self.known);
+        }
+        let own = all
+            .iter()
+            .filter(|(at, _)| (start..=start + len).contains(*at));
+        let own = own.filter_map(|(at, seen)| {
+            let at = layers
+                .iter()
+                .try_fold(at - start, |at, layer| layer.new_place(at));
+            Some((base + at?, Rc::clone(seen)))
+        });
+        let places = own.collect();
+        Cow::Owned(Known {
+            places,
+            ..self.known.clone()
+        })
     }
 
     /// Where macros are declared in the file. They are not needed after the first step.

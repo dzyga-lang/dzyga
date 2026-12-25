@@ -39,7 +39,7 @@ impl<'a> Report<'a> {
     /// The line of a test, above it a new file and new groups, below it its output.
     pub fn test(&mut self, id: usize, outcome: Outcome, out: &mut dyn Write) -> io::Result<()> {
         let test = &self.program.tests[id];
-        let file = self.sources.file(test.span.start);
+        let file = self.sources.file(test.place().start);
         if self.with_files && self.file.replace(file.start) != Some(file.start) {
             writeln!(out, "{}", file.name)?;
         }
@@ -84,6 +84,11 @@ impl<'a> Report<'a> {
             let file = &self.sources.file(test.span.start).name;
             let (line, _) = self.sources.line_col(test.span.start);
             writeln!(out, "\n{}. {name} ({file}:{line})", i + 1)?;
+            for place in test.included.iter().rev() {
+                let file = &self.sources.file(place.start).name;
+                let (line, _) = self.sources.line_col(place.start);
+                writeln!(out, "included at {file}:{line}")?;
+            }
             for failure in failures {
                 writeln!(out, "{failure}")?;
             }

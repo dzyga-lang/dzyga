@@ -717,13 +717,13 @@ impl Known<'_> {
         Some(&self.classes[ty.class()?])
     }
 
-    /// The hidden classes of test groups are created later, they are not in the list.
     fn field(&self, id: ClassId, field: FieldId) -> Ty {
-        let class = self.classes.get(id);
-        class.map_or_else(
-            || (self.let_type)(id, field),
-            |class| class.fields[field].ty,
-        )
+        let known = &self.classes[id].fields[field];
+        if known.is_let {
+            (self.let_type)(id, field)
+        } else {
+            known.ty
+        }
     }
 
     fn wrong_place(&self, place: VarId, message: String) -> Problem {
@@ -1310,8 +1310,8 @@ impl Known<'_> {
         };
         let method = match Class::find(self.classes, id, name, self.from)? {
             Use::Method(method) => self.with_found(&class.methods[method]),
-            Use::Field(field) => {
-                let field = &class.fields[field];
+            Use::Field(id_there) => {
+                let field = &class.fields[id_there];
                 call.check_bang(field.bang)?;
                 if !args.is_empty() || call.block {
                     let class = class.title();
@@ -1320,7 +1320,7 @@ impl Known<'_> {
                     );
                     return Err(message.into());
                 }
-                return Ok(field.ty);
+                return Ok(self.field(id, id_there));
             }
             Use::With => {
                 call.check_bang(Bang::Useless)?;

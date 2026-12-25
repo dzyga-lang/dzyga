@@ -44,8 +44,7 @@ const NOTHING: &str = "nothing";
 pub struct Failed {
     /// The condition without `try`.
     span: Span,
-    /// Present for a comparison: then there are two sides.
-    op: Option<BinaryOp>,
+    sides: Sides,
     /// The sides or the single value we got.
     values: Vec<Value>,
     /// The ready text of the sides.
@@ -55,6 +54,16 @@ pub struct Failed {
     /// What else to compare, in reverse order. Empty until the search starts.
     pairs: Vec<Pair>,
     state: State,
+}
+
+/// What is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sides {
+    One,
+    /// A comparison.
+    Two(BinaryOp),
+    /// The `subject` of `should`.
+    Subject,
 }
 
 enum State {
@@ -97,10 +106,10 @@ enum Shown {
 }
 
 impl Failed {
-    pub fn new(span: Span, op: Option<BinaryOp>, values: Vec<Value>) -> Self {
+    pub fn new(span: Span, sides: Sides, values: Vec<Value>) -> Self {
         Self {
             span,
-            op,
+            sides,
             values,
             texts: Vec::new(),
             difference: None,
@@ -201,7 +210,7 @@ impl Failed {
 
     /// Prepares the search for the difference. `false` if there is nothing to search for.
     fn start_search(&mut self, program: &Program) -> bool {
-        if self.op != Some(BinaryOp::Eq) {
+        if self.sides != Sides::Two(BinaryOp::Eq) {
             return false;
         }
         if self.texts[0] == self.texts[1] {
@@ -259,11 +268,12 @@ impl Failed {
 
     /// The start of the text and the sides that are already ready.
     fn sides(&self) -> String {
-        let names: &[&str] = match self.op {
-            Some(_) => &["left:  ", "right: "],
-            None => &["got: "],
+        let (what, names): (_, &[&str]) = match self.sides {
+            Sides::Two(_) => ("assert", &["left:  ", "right: "]),
+            Sides::One => ("assert", &["got: "]),
+            Sides::Subject => ("should", &["subject: "]),
         };
-        let mut message = "assert failed".to_string();
+        let mut message = format!("{what} failed");
         for (name, text) in names.iter().zip(&self.texts) {
             message += &format!("\n  {name}{text}");
         }

@@ -4,7 +4,7 @@ use dzyga_syntax::Op;
 use dzyga_syntax::ast::{Expr, ExprKind};
 
 use super::Builder;
-use crate::{BinaryOp, InstrKind};
+use crate::{BinaryOp, Checked, InstrKind};
 
 impl Builder<'_> {
     /// The place does not include a `try` before the condition, and `a && b` is two checks in a
@@ -29,7 +29,7 @@ impl Builder<'_> {
             }
             _ => {
                 let value = self.value(condition);
-                let compared = None;
+                let compared = Checked::One;
                 self.emit(InstrKind::Assert { value, compared }, span);
                 return;
             }
@@ -44,7 +44,7 @@ impl Builder<'_> {
             literal,
         };
         let value = self.emit(binary, span);
-        let compared = Some((op, left, right));
+        let compared = Checked::Sides(op, left, right);
         self.emit(InstrKind::Assert { value, compared }, span);
     }
 }

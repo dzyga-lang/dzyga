@@ -1,6 +1,7 @@
 //! Macros: `macro`, `quote` with `$` in it, and calls of macros.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{
@@ -39,6 +40,8 @@ pub struct Known {
     pub files: HashMap<String, usize>,
     /// What a type or a mixin sees besides, by its full path.
     pub types: HashMap<Vec<String>, HashMap<String, usize>>,
+    /// The same for groups, tests and their hooks, by the place where they start.
+    pub places: HashMap<usize, Rc<HashMap<String, usize>>>,
     /// Where the declarations start and end: they are already read.
     pub declared: HashMap<usize, usize>,
 }
@@ -113,6 +116,8 @@ pub(super) struct State<'a> {
     pub calls: Vec<MacroCall>,
     /// Classes around, from outer to inner.
     pub types: Vec<String>,
+    /// The closest group, test or hook around from `Known::places`.
+    pub place: Option<usize>,
     /// The number of the token that starts the current statement.
     pub statement_at: Option<usize>,
     /// Parameters of the `def` around: in a quote they keep their names.
@@ -134,6 +139,19 @@ struct Outside {
     class_fields: Option<Vec<String>>,
     around: Vec<Around>,
     tests: HashSet<String>,
+}
+
+impl State<'_> {
+    /// We are in the body of a group, a test or a hook that starts here. Returns the place around.
+    pub fn enter_place(&mut self, start: usize) -> Option<usize> {
+        let outer = self.place;
+        if let Macros::Known(known) = self.known
+            && known.places.contains_key(&start)
+        {
+            self.place = Some(start);
+        }
+        outer
+    }
 }
 
 /// Puts a name in place of every `$name` and `$(...)`.
@@ -512,7 +530,9 @@ impl Parser<'_> {
             | ExprKind::Assert(_)
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
-            | ExprKind::Group(_) => false,
+            | ExprKind::Group(_)
+            | ExprKind::Shared(_)
+            | ExprKind::Matcher(_) => false,
             _ => true,
         }
     }
@@ -769,7 +789,24 @@ impl Parser<'_> {
         }
     }
 
+    /// Whether the whole line is `$name`.
+    pub(super) fn at_hole_line(&self) -> bool {
+        let next = self.tokens.get(self.pos + 1);
+        self.in_quote()
+            && matches!(self.peek(), Some(TokenKind::Name(name) | TokenKind::Const(name)) if is_hole(name))
+            && next.is_none_or(|t| t.kind == TokenKind::Newline)
+    }
+
+    /// Whether this is the code of a macro: any code is allowed there.
+    pub(super) fn is_loose(&self) -> bool {
+        self.macros.loose > 0
+    }
+
     fn loose_member(&mut self) -> Parsed<()> {
+        if self.at_keyword(Keyword::Include) {
+            // It can belong to `test_setup`.
+            return self.tagged_include().map(|_| ());
+        }
         let is_abstract = self.at_abstract()
             || matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind),
                 Some(TokenKind::Name(word)) if word == "abstract");
@@ -787,6 +824,7 @@ impl Parser<'_> {
             parent: None,
             parent_args: Vec::new(),
             includes: Vec::new(),
+            lets: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
             items: Vec::new(),
@@ -876,6 +914,10 @@ impl Parser<'_> {
                 return Some(*id);
             }
         }
+        let place = self.macros.place.and_then(|at| known.places.get(&at));
+        if let Some(id) = place.and_then(|own| own.get(name)) {
+            return Some(*id);
+        }
         known.files.get(name).copied()
     }
 
@@ -918,12 +960,17 @@ impl Parser<'_> {
         let Some(TokenKind::Name(name)) = self.peek() else {
             return false;
         };
-        let known = match self.macros.known {
+        (self.can_be_macro(name) || self.macros.loose > 0 && ruby_hint(name).is_none())
+            && self.is_call_shaped()
+    }
+
+    /// Whether a macro with this name is visible here, or can be if it is not known yet.
+    fn can_be_macro(&self, name: &str) -> bool {
+        match self.macros.known {
             Macros::None => false,
             Macros::Any(names) => names.contains(name),
             Macros::Known(_) => self.visible_macro(name).is_some(),
-        };
-        (known || self.macros.loose > 0 && ruby_hint(name).is_none()) && self.is_call_shaped()
+        }
     }
 
     fn is_call_shaped(&self) -> bool {
@@ -952,7 +999,7 @@ impl Parser<'_> {
         let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
         if let Some(TokenKind::Name(name)) = self.peek()
             && matches!(next, None | Some(TokenKind::Newline))
-            && self.visible_macro(name).is_some()
+            && self.can_be_macro(name)
         {
             let message = format!("write a call of a macro here with parentheses: `{name}()`");
             return fail(self.span(), message);

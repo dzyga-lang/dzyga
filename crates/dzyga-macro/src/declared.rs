@@ -1,8 +1,11 @@
 //! What is declared in the program: macros, who sees them and names they cannot have.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
-use dzyga_syntax::ast::{Class, ClassKind, Expr, ExprKind, Macro};
+use dzyga_syntax::ast::{
+    Class, ClassKind, Expr, ExprKind, Group, GroupItemKind, Hook, Include, Macro, SetupMixin,
+};
 use dzyga_syntax::{Error, Known, Tree};
 
 /// Names that mean something else in a program.
@@ -23,6 +26,13 @@ const TAKEN: &[&str] = &[
     "let",
     "before",
     "after",
+    "around",
+    "before_worker",
+    "test_setup",
+    "shared_examples",
+    "it_behaves_like",
+    "should",
+    "matcher",
     "stub",
     "error",
     "private",
@@ -47,6 +57,21 @@ pub struct Declared {
     functions: HashSet<String>,
     /// Constants, types and modules directly in files.
     constants: HashSet<String>,
+    /// Groups and tests, each one after the group around it.
+    tests: Vec<TestText>,
+    /// The mixins of `test_setup` and its hooks: where they start and the tag.
+    setup: Vec<SetupMixin>,
+    hooks: Vec<(usize, Option<String>)>,
+}
+
+/// What a group or a test has in its text.
+#[derive(Clone)]
+struct TestText {
+    start: usize,
+    /// The number of the group around.
+    outer: Option<usize>,
+    includes: Vec<Vec<String>>,
+    tags: Vec<String>,
 }
 
 /// What a class, a struct or a mixin has in its text.
@@ -109,6 +134,21 @@ impl Declared {
                     path.pop();
                     &module.name
                 }
+                ExprKind::Group(group) | ExprKind::Shared(group) => {
+                    self.add_group(group, expr.span.start, None);
+                    continue;
+                }
+                ExprKind::Test(test) => {
+                    self.add_test(expr.span.start, None, &[], &test.options.tags);
+                    continue;
+                }
+                ExprKind::TestSetup(setup) => {
+                    self.setup.extend(setup.mixins.iter().cloned());
+                    let hooks = setup.hooks.iter().filter_map(hook_of).chain(&setup.workers);
+                    let hooks = hooks.map(|hook| (hook.word.start, hook.tag.clone()));
+                    self.hooks.extend(hooks);
+                    continue;
+                }
                 ExprKind::Enum(declared) => &declared.name,
                 ExprKind::Assign { target, .. } => match &target.kind {
                     ExprKind::Const(name) => name,
@@ -124,9 +164,8 @@ impl Declared {
 
     fn add_class(&mut self, class: &Class, path: &mut Vec<String>, errors: &mut Vec<Error>) {
         path.push(class.name.clone());
-        let includes = class.includes.iter();
         let mut text = TypeText {
-            includes: includes.map(|include| include.mixin.path.clone()).collect(),
+            includes: paths(&class.includes),
             macros: HashMap::new(),
         };
         if class.kind == ClassKind::Mixin {
@@ -143,6 +182,35 @@ impl Declared {
         }
         self.types.insert(path.clone(), text);
         path.pop();
+    }
+
+    fn add_group(&mut self, group: &Group, start: usize, outer: Option<usize>) {
+        let id = self.tests.len();
+        self.add_test(start, outer, &group.class.includes, &group.options.tags);
+        for item in &group.items {
+            match &item.kind {
+                GroupItemKind::Group(inner) => self.add_group(inner, item.span.start, Some(id)),
+                GroupItemKind::Test(test) => {
+                    self.add_test(item.span.start, Some(id), &[], &test.options.tags);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn add_test(
+        &mut self,
+        start: usize,
+        outer: Option<usize>,
+        includes: &[Include],
+        tags: &[String],
+    ) {
+        self.tests.push(TestText {
+            start,
+            outer,
+            includes: paths(includes),
+            tags: tags.to_vec(),
+        });
     }
 
     fn add_macro(&mut self, declared: &Macro, errors: &mut Vec<Error>) -> Option<usize> {
@@ -194,10 +262,70 @@ impl Declared {
             }
         }
         Known {
+            places: self.places(),
             files: self.files.clone(),
             types,
             declared: HashMap::new(),
         }
+    }
+
+    /// What groups, tests and hooks see besides the macros of files. The ones that see the same as
+    /// the group around are not here.
+    fn places(&self) -> HashMap<usize, Rc<HashMap<String, usize>>> {
+        let mut places = HashMap::new();
+        let mut all: Vec<Rc<HashMap<String, usize>>> = Vec::with_capacity(self.tests.len());
+        for test in &self.tests {
+            let outer = test.outer.map(|outer| Rc::clone(&all[outer]));
+            let mut setup = match outer {
+                None => self.setup_macros(None),
+                Some(_) => HashMap::new(),
+            };
+            for tag in &test.tags {
+                setup.extend(self.setup_macros(Some(tag)));
+            }
+            let own = self.included(&test.includes);
+            if setup.is_empty() && own.is_empty() {
+                all.push(outer.unwrap_or_default());
+                continue;
+            }
+            // What is closer to the test is more important than `test_setup`.
+            let mut seen = setup;
+            if let Some(outer) = &outer {
+                seen.extend(outer.iter().map(|(name, id)| (name.clone(), *id)));
+            }
+            seen.extend(own);
+            let seen = Rc::new(seen);
+            places.insert(test.start, Rc::clone(&seen));
+            all.push(seen);
+        }
+        for (start, tag) in &self.hooks {
+            let mut seen = self.setup_macros(None);
+            seen.extend(self.setup_macros(tag.as_ref()));
+            if !seen.is_empty() {
+                places.insert(*start, Rc::new(seen));
+            }
+        }
+        places
+    }
+
+    /// The macros from `include` in `test_setup` for this tag.
+    fn setup_macros(&self, tag: Option<&String>) -> HashMap<String, usize> {
+        let mut mixins = self.setup.iter();
+        let mixin = mixins.find(|mixin| mixin.tag.as_ref() == tag);
+        mixin.map_or_else(HashMap::new, |mixin| {
+            self.included(&paths(&mixin.class.includes))
+        })
+    }
+
+    /// The macros of mixins that are included directly in a file.
+    fn included(&self, includes: &[Vec<String>]) -> HashMap<String, usize> {
+        let mut seen = HashMap::new();
+        for include in includes {
+            if let Some(mixin) = self.find(&[], include) {
+                self.see(mixin, &mut Vec::new(), &mut seen);
+            }
+        }
+        seen
     }
 
     /// The macros of this type and of everything it includes. A later `include` is more important,
@@ -232,6 +360,20 @@ impl Declared {
             let found = self.types.get_key_value(&path);
             found.map(|(path, _)| path.as_slice())
         })
+    }
+}
+
+fn paths(includes: &[Include]) -> Vec<Vec<String>> {
+    let paths = includes.iter().map(|include| include.mixin.path.clone());
+    paths.collect()
+}
+
+fn hook_of(item: &GroupItemKind) -> Option<&Hook> {
+    match item {
+        GroupItemKind::Before(hook) | GroupItemKind::After(hook) | GroupItemKind::Around(hook) => {
+            Some(hook)
+        }
+        _ => None,
     }
 }
 

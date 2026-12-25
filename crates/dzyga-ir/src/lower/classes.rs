@@ -30,8 +30,8 @@ use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
     InstrKind, Library, Literal, Params, Ty, Types, VarId, Written,
 };
-pub use groups::{SetupInfo, count_functions, count_setup, lower_group, lower_setup, lower_test};
-pub use inherit::no_text;
+pub use groups::{Hidden, LetNeed, SetupInfo, list_tests, lower_group, lower_setup, lower_test};
+pub use inherit::{no_text, show_type};
 pub use mixins::{Before, Link, lower_copies};
 
 /// Types the language has by itself.
@@ -51,8 +51,11 @@ pub fn is_operator(name: &str) -> bool {
 pub struct ClassInfo {
     id: ClassId,
     pub kind: ClassKind,
-    /// The hidden class of a test group, its name is the name of the group.
-    group: bool,
+    /// Set for classes that only tests have.
+    pub(super) hidden: Hidden,
+    /// The number of the first `before`, `it` and so on, if it is the class of a group or a copy of
+    /// `test_setup`.
+    code: FuncId,
     /// Whether it is written in a dynamic file.
     is_dynamic: bool,
     /// Full name: `Shop::Item`.
@@ -94,6 +97,10 @@ struct FieldInfo {
     /// The default value or the `lazy` expression.
     default: Option<FuncId>,
     lazy: bool,
+    /// Whether it is `let`: then `ty` is not known, see `LetCode`.
+    is_let: bool,
+    /// The type that is written for this `let` here or in the closest ancestor, see `join_let`.
+    let_type: Option<Rc<LetType>>,
     /// Whether it is first declared in a dynamic file.
     is_dynamic: bool,
     /// The class where the field is first declared.
@@ -101,6 +108,12 @@ struct FieldInfo {
     /// Whether the field is written in the text of this class: only such a field is written by its
     /// bare name.
     own: bool,
+}
+
+/// The type after the name of `let` and where it is written.
+struct LetType {
+    ty: Type,
+    scope: ScopeId,
 }
 
 #[derive(Clone)]
@@ -123,6 +136,12 @@ impl ClassInfo {
         let is_copy = self.link.is_some();
         if self.extension.is_some() {
             return format!("`{}`", self.name);
+        }
+        match self.hidden {
+            Hidden::No => {}
+            Hidden::Group => return format!("group `{}`", self.name),
+            Hidden::Test => return format!("test `{}`", self.name),
+            Hidden::Setup => return "`test_setup`".into(),
         }
         title(
             if is_copy { ClassKind::Mixin } else { self.kind },
@@ -159,9 +178,13 @@ impl ClassInfo {
         self.visible_field(name).is_some() || self.visible_method(name).is_some()
     }
 
-    /// Whether it is the hidden class of a test group.
-    pub fn is_group(&self) -> bool {
-        self.group
+    /// Whether the field with this number is `let`.
+    pub fn is_let(&self, field: FieldId) -> bool {
+        self.fields[field].is_let
+    }
+
+    pub fn field_name(&self, field: FieldId) -> &str {
+        &self.fields[field].name
     }
 
     // For checks of an `extend`
@@ -420,7 +443,9 @@ impl ClassInfo {
             lazy: field.default.filter(|_| field.lazy),
             default: field.default.filter(|_| !field.lazy),
             // `message` is always a `String` for the reader, but nobody checks what is written.
-            is_dynamic: field.is_dynamic || field.own && self.is_dynamic,
+            // The type of `let` from a dynamic file is found out separately, see `seen_let`.
+            is_dynamic: field.is_dynamic || field.own && !field.is_let && self.is_dynamic,
+            is_let: field.is_let,
         });
         let methods = self.methods.iter().map(|method| crate::Method {
             name: method.name.clone(),
@@ -440,7 +465,7 @@ impl ClassInfo {
         });
         crate::Class {
             kind: self.kind,
-            group: self.group,
+            group: self.hidden != Hidden::No,
             is_dynamic: self.is_dynamic,
             name: self.name.clone(),
             parent: self.parent,
@@ -475,7 +500,8 @@ impl Generic for Rc<ClassInfo> {
         Rc::new(ClassInfo {
             id: self.id,
             kind: self.kind,
-            group: self.group,
+            hidden: self.hidden,
+            code: self.code,
             is_dynamic: self.is_dynamic,
             name: self.name.clone(),
             scope: self.scope,
@@ -528,9 +554,11 @@ struct OwnParts {
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     class_methods: Vec<MethodInfo>,
+    code: FuncId,
 }
 
-/// First the default values of fields, then the methods: the numbers are given out in this order.
+/// First the default values of fields and `let`, then the methods and the hooks of `test_setup`: the
+/// numbers are given out in this order.
 pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut Vec<Function>) {
     let scope = cx.classes[id].scope;
     let is_copy = cx.classes[id].link.is_some();
@@ -591,6 +619,9 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         function.result = Ty::Text;
         functions.push(function);
     }
+    for value in &class.lets {
+        groups::lower_let(cx, id, value, functions);
+    }
     for method in &class.methods {
         if method.is_abstract && is_copy {
             continue;
@@ -605,6 +636,7 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         };
         lower_method(cx, &method.def, owner, method.is_abstract, functions);
     }
+    groups::lower_hooks(cx, id, functions);
     cx.visible.clear();
 }
 
@@ -662,7 +694,8 @@ impl Context {
         self.classes.own_mut().push(Rc::new(ClassInfo {
             id,
             kind: class.kind,
-            group: false,
+            hidden: Hidden::No,
+            code: own.code,
             is_dynamic,
             name,
             scope,
@@ -710,6 +743,8 @@ impl Context {
             bang: bang(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
             lazy: field.lazy,
+            is_let: false,
+            let_type: None,
             is_dynamic,
             owner: id,
             own: true,
@@ -724,15 +759,38 @@ impl Context {
                 bang: Bang::Useless,
                 default: Some(take_id()),
                 lazy: false,
+                is_let: false,
+                let_type: None,
                 is_dynamic: false,
                 owner: id,
                 own: true,
             });
         }
+        fields.extend(class.lets.iter().map(|value| {
+            FieldInfo {
+                name: value.name.as_str().into(),
+                access: Access::Read,
+                ty: Ty::Unknown,
+                written: ("".into(), value.name_span),
+                // Without a type it is unknown whether it can be `nil`, so `!` is allowed.
+                bang: value
+                    .ty
+                    .as_ref()
+                    .map_or(Bang::Optional, |ty| bang(Some(ty))),
+                default: Some(take_id()),
+                lazy: true,
+                is_let: true,
+                let_type: None,
+                is_dynamic: false,
+                owner: id,
+                own: true,
+            }
+        }));
         let mut own = OwnParts {
             fields,
             methods: Vec::new(),
             class_methods: Vec::new(),
+            code: 0,
         };
         for method in &class.methods {
             if method.is_abstract && is_copy {
@@ -762,6 +820,8 @@ impl Context {
                 place: method.def.name_span,
             });
         }
+        own.code = *next_id;
+        *next_id += self.hooks.get(&id).map_or(0, |hooks| hooks.len());
         own
     }
 
@@ -808,7 +868,7 @@ impl Context {
         info.methods = methods;
         info.class_methods = class_methods;
         let info = self.classes[id].clone();
-        for field in &info.fields {
+        for field in info.fields.iter().filter(|field| !field.is_let) {
             // The setter gets the default value too.
             if let (Some(default), Some((ty, _))) = (field.default, info.written_to(&field.name)) {
                 self.results.insert(default, ty);
@@ -1325,7 +1385,10 @@ impl Builder<'_> {
         {
             return true;
         }
-        self.cx.in_console && class.kind == ClassKind::Class && !class.group && class.is_open(name)
+        self.cx.in_console
+            && class.kind == ClassKind::Class
+            && class.hidden == Hidden::No
+            && class.is_open(name)
     }
 
     /// The error about a `private` method of an ancestor.

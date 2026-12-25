@@ -3,14 +3,15 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Decorated, Decorator,
-    Def, Enum, Expr, ExprKind, Extend, Field, FieldPattern, Group, GroupItem, GroupItemKind,
-    GroupName, Hook, Include, Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern,
-    PatternKind, RescuePart, Slot, SlotKind, StrPiece, Stub, StubTypes, Test, TestOptions,
-    TestSetup, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
+    Def, Enum, Expr, ExprKind, Extend, Field, FieldPattern, Group, GroupItemKind, GroupName, Hook,
+    Include, Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern, PatternKind,
+    RescuePart, Slot, SlotKind, StrPiece, Stub, StubTypes, Test, TestOptions, TestSetup, Type,
+    TypeKind, TypeParam, TypePath, Variant, VariantData,
 };
 use crate::lexer::lex_as;
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
 
+mod helpers;
 mod macros;
 
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
@@ -51,13 +52,18 @@ const TEST_WORDS: &[&str] = &[
     "before_worker",
     "test_setup",
     "stub",
+    "should",
+    "matcher",
+    "shared_examples",
+    "it_behaves_like",
 ];
 
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
 
 const ONLY_IN_MIXIN: &str = "`abstract def` is only allowed in a `mixin`";
-const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct`, `mixin` and `extend`";
+const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct`, `mixin`, `extend`, a group \
+                          of tests and `test_setup`";
 const ONLY_LOCALS: &str = "when there are several names to the left of `=`, they can only be variables, `_` and the same groups in parentheses";
 const INT_BOUND: &str = "range bounds in a branch are integers, compare the rest in a condition: \
                          `in n if n <= ...`";
@@ -70,8 +76,8 @@ const NEW_HASH: &str = "`Hash` is a built-in type, create it like this: `{\"a\" 
 const SHORT_TUPLE: &str = "a tuple has at least two values";
 /// What a part of the code with its own `rescue` or `finally` but no `begin` was for `gone`.
 const GUARDED: &str = "the body with `rescue` or `finally`";
-const IN_MIXIN: &str = "directly in a mixin there can only be fields, `lazy`, `def`, \
-                        `abstract def`, `include` and a `private` line";
+const IN_MIXIN: &str = "directly in a mixin there can only be fields, `lazy`, `let`, \
+                        `def`, `abstract def`, `include`, `macro` and a `private` line";
 const IN_EXTENSION: &str = "an extension only adds methods: inside there can only be `def`, `include` and a \
                             `private` line";
 const IN_DECORATOR: &str =
@@ -79,9 +85,10 @@ const IN_DECORATOR: &str =
 const NEEDS_AROUND: &str = "a decorator needs one `around do |call| ... end`";
 const NO_LEAVING: &str = "in `around` use `return` to leave the method";
 const IN_GROUP: &str = "directly in `describe` and `context` there can only be `it`, `let`, \
-                        `before`, `after`, `around`, `describe` and `context`";
+                        `before`, `after`, `around`, `describe`, `context`, `include`, \
+                        `it_behaves_like`, `should` and calls of macros";
 const IN_SETUP: &str = "directly in `test_setup` there can only be `timeout`, `before_worker`, \
-                        `before`, `after` and `around`";
+                        `before`, `after`, `around` and `include`";
 const TIMEOUT: &str = "`timeout` is a number of seconds more than zero, written right here";
 /// The name from `rescue e : NotFound`.
 const RESCUED: &str = "`rescue`";
@@ -619,6 +626,8 @@ impl Parser<'_> {
                 | ExprKind::Test(_)
                 | ExprKind::TestSetup(_)
                 | ExprKind::Group(_)
+                | ExprKind::Shared(_)
+                | ExprKind::Matcher(_)
         );
         if !declaration && self.eat_keyword(Keyword::If) {
             if let ExprKind::Assign {
@@ -1663,16 +1672,19 @@ impl Parser<'_> {
                 (opens || self.is_label(self.pos + 1, &["tag", "tags"])) && is_free()
             }
             "test_setup" => opens(&next.kind) && is_free(),
-            "let" => {
-                let after = self.tokens.get(self.pos + 2).map(|t| &t.kind);
-                let value = matches!(
-                    after,
-                    None | Some(TokenKind::Newline | TokenKind::Op(Op::Assign | Op::Colon))
-                );
-                matches!(next.kind, TokenKind::Name(_)) && value && is_free()
-            }
-            _ => false,
+            "let" => self.at_let() && is_free(),
+            _ => is_free() && self.at_helper(word),
         }
+    }
+
+    /// Whether a name and a value stand after the word `let`.
+    fn at_let(&self) -> bool {
+        let kind = |at: usize| self.tokens.get(self.pos + at).map(|t| &t.kind);
+        let value = matches!(
+            kind(2),
+            None | Some(TokenKind::Newline | TokenKind::Op(Op::Assign | Op::Colon))
+        );
+        matches!(kind(1), Some(TokenKind::Name(_))) && value
     }
 
     /// Whether one of these words with `:` stands here.
@@ -1710,7 +1722,9 @@ impl Parser<'_> {
         let kind = match word {
             "assert" => return self.assert(),
             "stub" => return self.stub(),
-            "test" | "describe" | "test_setup" if self.depth > self.top => {
+            "test" | "describe" | "test_setup" | "shared_examples" | "matcher"
+                if self.depth > self.top =>
+            {
                 return fail(
                     self.span(),
                     format!("`{word}` is only allowed directly in a file"),
@@ -1726,6 +1740,9 @@ impl Parser<'_> {
                 self.gone = outer_gone;
                 ExprKind::Group(Box::new(group))
             }
+            "shared_examples" => self.shared_examples()?,
+            "matcher" => self.matcher()?,
+            _ if self.is_loose() => return self.loose_group_line(),
             _ => {
                 let message = match word {
                     "before_worker" => "`before_worker` is only allowed in `test_setup`".into(),
@@ -1921,7 +1938,9 @@ impl Parser<'_> {
         }
         let options = self.test_options()?;
         self.open_body()?;
+        let place = self.macros.enter_place(word.start);
         let body = self.stubbed(true, |p| p.test_body(word, None))?;
+        self.macros.place = place;
         Ok(Test {
             stubs: std::mem::take(&mut self.stubs),
             name,
@@ -1936,7 +1955,9 @@ impl Parser<'_> {
         let span = self.span();
         let word = self.text(word);
         let Some(TokenKind::Str { tag: None, parts }) = self.peek() else {
-            let message = format!("a name in quotes is needed after `{word}`: `{word} \"...\" do`");
+            let end = if word == "it_behaves_like" { "" } else { " do" };
+            let message =
+                format!("a name in quotes is needed after `{word}`: `{word} \"...\"{end}`");
             return fail(span, message);
         };
         let mut name = String::new();
@@ -2049,36 +2070,17 @@ impl Parser<'_> {
         };
         let options = self.test_options()?;
         self.open_body()?;
-        let visible = self.lets.len();
-        self.lets.extend(self.find_lets());
-        let outer_tests = std::mem::take(&mut self.tests);
-        let mut lets = HashSet::new();
-        let mut items = Vec::new();
-        self.skip_newlines();
-        while self.peek().is_some() && !self.at_keyword(Keyword::End) {
-            let start = self.start();
-            let kind = self.group_item(&mut lets)?;
-            // Variables from the value of `let` are not visible further.
-            self.locals.clear();
-            self.gone.clear();
-            let span = self.span_from(start);
-            items.push(GroupItem { kind, span });
-            if self.at_keyword(Keyword::End) {
-                break;
-            }
-            self.end_of_line()?;
-            self.skip_newlines();
-        }
-        self.close(word)?;
-        self.lets.truncate(visible);
-        self.tests = outer_tests;
-        self.depth -= 1;
-        Ok(Group {
+        let mut group = Group {
             name,
             name_span,
             options,
-            items,
-        })
+            class: helpers::hidden_class(ClassKind::Class, "", name_span, Vec::new()),
+            included: None,
+            items: Vec::new(),
+        };
+        self.group_body(word, &mut group)?;
+        self.depth -= 1;
+        Ok(group)
     }
 
     /// `test_setup do ... end`, we are at the first word.
@@ -2087,12 +2089,19 @@ impl Parser<'_> {
         self.open_body()?;
         let mut setup = TestSetup {
             timeout: None,
+            mixins: Vec::new(),
+            test_class: helpers::hidden_class(ClassKind::Class, "", word, Vec::new()),
             workers: Vec::new(),
             hooks: Vec::new(),
         };
+        let mut includes = Vec::new();
         self.skip_newlines();
         while self.peek().is_some() && !self.at_keyword(Keyword::End) {
-            self.setup_item(&mut setup)?;
+            if self.at_keyword(Keyword::Include) {
+                includes.push(self.tagged_include()?);
+            } else {
+                self.setup_item(&mut setup)?;
+            }
             if self.at_keyword(Keyword::End) {
                 break;
             }
@@ -2100,6 +2109,7 @@ impl Parser<'_> {
             self.skip_newlines();
         }
         self.close(word)?;
+        setup.mixins = helpers::setup_mixins(includes, word);
         Ok(setup)
     }
 
@@ -2139,27 +2149,44 @@ impl Parser<'_> {
         })
     }
 
-    /// One part of a group. `lets` are the `let` names already seen in it.
-    fn group_item(&mut self, lets: &mut HashSet<String>) -> Parsed<GroupItemKind> {
+    /// One part of a group, but not `include` or `let`. A call of a macro gives nothing.
+    fn group_item(&mut self) -> Parsed<Option<GroupItemKind>> {
         let span = self.span();
         let word = match self.peek() {
             Some(TokenKind::Name(word)) => word.as_str(),
+            _ if self.at_macro_line() => {
+                self.macro_body_line()?;
+                return Ok(None);
+            }
             _ => return fail(span, IN_GROUP),
         };
+        if self.at_hole_line() {
+            self.pos += 1;
+            return Ok(None);
+        }
         let ordinary = self.is_ordinary();
-        match word {
+        let item = match word {
             "test" if !ordinary => {
                 let message = format!("{IN_GROUP}. Write a test here with `it`");
-                fail(span, message)
+                return fail(span, message);
             }
-            "it" if !ordinary => Ok(GroupItemKind::Test(self.test()?)),
-            "let" if !ordinary => Ok(GroupItemKind::Let(self.let_value(lets)?)),
-            "before" if !ordinary => Ok(GroupItemKind::Before(self.hook()?)),
-            "after" if !ordinary => Ok(GroupItemKind::After(self.hook()?)),
-            "around" if !ordinary => Ok(GroupItemKind::Around(self.hook()?)),
-            "describe" | "context" if !ordinary => Ok(GroupItemKind::Group(self.group()?)),
-            _ => fail(span, IN_GROUP),
-        }
+            "it" if !ordinary => GroupItemKind::Test(self.test()?),
+            "before" if !ordinary => GroupItemKind::Before(self.hook()?),
+            "after" if !ordinary => GroupItemKind::After(self.hook()?),
+            "around" if !ordinary => GroupItemKind::Around(self.hook()?),
+            "describe" | "context" if !ordinary => GroupItemKind::Group(Box::new(self.group()?)),
+            "should" if !ordinary => GroupItemKind::Should(self.should()?),
+            "it_behaves_like" if !ordinary => GroupItemKind::Behaves(self.behaves()?),
+            _ if self.at_macro_line() => {
+                self.macro_body_line()?;
+                return Ok(None);
+            }
+            _ => {
+                self.needs_parens()?;
+                return fail(span, IN_GROUP);
+            }
+        };
+        Ok(Some(item))
     }
 
     /// `before do ... end`, `after`, `around` or `before_worker`, we are at the first word.
@@ -2200,7 +2227,9 @@ impl Parser<'_> {
         };
         let own = param.as_ref().map(|(name, _)| name.as_str());
         let can_stub = matches!(&*name, "before" | "around");
+        let place = self.macros.enter_place(word.start);
         let body = self.stubbed(can_stub, |p| p.test_body(word, own))?;
+        self.macros.place = place;
         Ok(Hook {
             stubs: std::mem::take(&mut self.stubs),
             word,
@@ -2738,6 +2767,7 @@ impl Parser<'_> {
             parent: None,
             parent_args: Vec::new(),
             includes: Vec::new(),
+            lets: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
             items: Vec::new(),
@@ -3132,6 +3162,11 @@ impl Parser<'_> {
         let outer_gone = std::mem::take(&mut self.gone);
         let outer_reads = self.gone_reads.len();
         self.macros.types.push(name.clone());
+        let outer_place = self.macros.place.take();
+        let visible_lets = self.lets.len();
+        if kind == ClassKind::Mixin {
+            self.lets.extend(self.find_lets());
+        }
         let mut class = Class {
             kind,
             name,
@@ -3140,6 +3175,7 @@ impl Parser<'_> {
             parent,
             parent_args,
             includes: Vec::new(),
+            lets: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
             items: Vec::new(),
@@ -3157,6 +3193,8 @@ impl Parser<'_> {
         self.parent = outer_parent;
         self.level = outer_level;
         self.macros.types.pop();
+        self.macros.place = outer_place;
+        self.lets.truncate(visible_lets);
         // A name from a closed body can also be a method of this class.
         let methods = class.methods.iter().map(|method| &*method.def.name);
         let methods: Vec<&str> = methods.collect();
@@ -3879,6 +3917,15 @@ impl Parser<'_> {
         if class.kind == ClassKind::Mixin && self.at_abstract() {
             return self.abstract_method(mark, class);
         }
+        if class.kind == ClassKind::Mixin && self.at_name("let") && self.at_let() {
+            self.no_mark(mark, "`let`")?;
+            let mut known = class.lets.iter().map(|one| one.name.clone()).collect();
+            let value = self.let_value(&mut known)?;
+            self.locals.clear();
+            self.gone.clear();
+            class.lets.push(value);
+            return Ok(());
+        }
         if class.kind == ClassKind::Struct
             && matches!(self.peek(), Some(TokenKind::Name(word)) if word == "lazy")
             && self.reject_declaration().is_err()
@@ -4012,6 +4059,15 @@ impl Parser<'_> {
 
     /// `include Shop::Named`
     fn include(&mut self) -> Parsed<Include> {
+        let include = self.one_include()?;
+        if self.at_op(Op::Comma) {
+            let message = "one `include` takes one mixin, write the next one on its own line";
+            return fail(self.span(), message);
+        }
+        Ok(include)
+    }
+
+    fn one_include(&mut self) -> Parsed<Include> {
         self.pos += 1;
         let mixin = self.declared_path(
             "mixin name",
@@ -4022,10 +4078,6 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
-        if self.at_op(Op::Comma) {
-            let message = "one `include` takes one mixin, write the next one on its own line";
-            return fail(self.span(), message);
-        }
         Ok(Include { mixin, args })
     }
 
@@ -6694,6 +6746,7 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
         parent: None,
         parent_args: Vec::new(),
         includes: Vec::new(),
+        lets: Vec::new(),
         fields,
         methods,
         items: Vec::new(),

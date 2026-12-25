@@ -136,7 +136,7 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
     let only = only.map(|file| file.start);
     let is_chosen = |test: &usize| {
         let test = &program.tests[*test];
-        let (place, _) = project.sources.place(test.span);
+        let (place, _) = project.sources.place(test.place());
         let file = project.sources.file(place.start);
         only.is_none_or(|start| file.start == start) && choice.takes(test)
     };

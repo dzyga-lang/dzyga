@@ -1,0 +1,12 @@
+class Account
+  balance : Int = 0
+  def deposit(sum : Int) { balance += $sum }
+end
+mixin AccountHelpers
+  let acc = Account.new(balance: 100)
+  def pay_twice(sum : Int) { acc.deposit($sum); acc.deposit($sum) }
+  macro it_adds(sum) { quote { it "adds #{$sum}" do; acc.deposit($sum); assert acc.balance == 100 + $sum; end;  } }
+end
+matcher have_balance(amount : Int) |account| { ($account.balance() == $amount) }
+shared_examples "an account" { it "takes money" { before_deposit = subject.balance(); subject.deposit(1); assert (subject.balance() == ($before_deposit + 1)) } }
+group Account { include AccountHelpers; let subject = acc; should have_balance(100) "should have_balance(100)"; it "is paid twice" { pay_twice(10); assert (acc.balance() == 120) }; behaves "an account" {  }; behaves "an account" { let acc = Account.new() } }

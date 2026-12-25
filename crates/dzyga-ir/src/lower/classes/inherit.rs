@@ -10,7 +10,7 @@ use dzyga_syntax::ast::{
     TypeKind,
 };
 
-use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
+use super::{ClassInfo, FieldInfo, Hidden, MethodInfo, is_operator, setter_name};
 use crate::lower::generic::give_types;
 use crate::lower::scopes::{Missing, ScopeId};
 use crate::lower::{Builder, Context, Item, LocalKind, Ty, super_params};
@@ -22,13 +22,11 @@ impl Context {
     /// recursion: a chain of classes in a file may be of any length.
     pub fn inherit(&mut self, items: &[Item], next_id: &mut FuncId) {
         let classes = items.iter().filter_map(|item| match item {
-            Item::Class(_, class) => Some(*class),
-            Item::Def(..)
-            | Item::Enum(..)
-            | Item::Const(..)
-            | Item::Test(..)
-            | Item::Group(_)
-            | Item::Setup(_) => None,
+            Item::Class(_, class) | Item::OwnClass(class) => Some(*class),
+            Item::Group(_, group) => Some(&group.class),
+            Item::Def(..) | Item::Enum(..) | Item::Const(..) | Item::Test(..) | Item::Setup(_) => {
+                None
+            }
         });
         let old = self.old_classes.clone();
         let first_new = old.len();
@@ -89,9 +87,19 @@ impl Context {
         let is_type = |id: &ClassId| classes[*id].kind != ClassKind::Mixin;
         let types: Vec<ClassId> = order.into_iter().filter(is_type).collect();
         for id in mixins.into_iter().chain(types).filter(|id| !broken[*id]) {
+            let parent = parents[id];
             let before = self.before();
-            let (includes, parent) = (&includes[id], parents[id]);
-            let parent = self.add_mixins(id, parent, includes, &mut classes, &texts, next_id);
+            let includes = self.with_setup(id, &includes);
+            let is_wrong = parent.is_some_and(|parent| self.classes[parent].broken)
+                || includes.iter().any(|one| self.classes[one.mixin].broken)
+                || !self.fit_tests(id, &includes);
+            if is_wrong {
+                let class = self.class_mut(id);
+                class.broken = true;
+                class.parent = None;
+                continue;
+            }
+            let parent = self.add_mixins(id, parent, &includes, &mut classes, &texts, next_id);
             self.add_inherited(id, parent, &classes);
             self.check_enumerable(id, &classes);
             if classes[id].kind != ClassKind::Mixin {
@@ -130,10 +138,15 @@ impl Context {
             Searching,
             Done(Result<Option<ClassId>, ()>),
         }
-        let old = self.classes.iter().take(first_new);
-        let old = old.map(|class| State::Done(Ok(class.parent)));
-        let mut states: Vec<State> = old.collect();
-        states.resize(classes.len(), State::New);
+        // The group around a group is known too.
+        let known = self.classes.iter().enumerate().map(|(id, class)| {
+            if id < first_new || class.hidden != Hidden::No {
+                State::Done(Ok(class.parent))
+            } else {
+                State::New
+            }
+        });
+        let mut states: Vec<State> = known.collect();
         for first in 0..classes.len() {
             if !matches!(states[first], State::New) {
                 continue;
@@ -196,7 +209,8 @@ impl Context {
         let mut info = ClassInfo {
             id,
             kind: own.kind,
-            group: false,
+            hidden: own.hidden,
+            code: own.code,
             is_dynamic: own.is_dynamic,
             name: own.name.clone(),
             scope: own.scope,
@@ -225,6 +239,10 @@ impl Context {
         // A `message` that is not in the text of the `error` will have no pair.
         let mut written = class.fields.iter();
         for field in own_fields {
+            if field.is_let {
+                self.join_let(&mut info, field, link.as_deref(), class);
+                continue;
+            }
             if let (Some(link), Some(parent)) = (&link, &parent)
                 && self.is_field_twice(link, parent, &field.name)
             {
@@ -281,6 +299,9 @@ impl Context {
             let has_field = || parent.as_ref()?.field(field_name(&method.name));
             let is_ready = known.is_some_and(|known| !info.methods[known].is_abstract);
             if method.is_abstract && (is_ready || known.is_none() && has_field().is_some()) {
+                continue;
+            }
+            if is_ready && link.as_ref().is_some_and(|link| link.is_weak) {
                 continue;
             }
             add_method(&mut info.methods, known, method);
@@ -419,6 +440,12 @@ impl Context {
         let field = parent.field(base).map(|id| &parent.fields[id]);
         if let Some(field) = field {
             let owner = self.classes[field.owner].title();
+            if field.is_let {
+                let message =
+                    format!("`{base}` is a `let` of {owner}, choose another name for the method");
+                self.error(method.span, message);
+                return;
+            }
             if field.access == Access::Private {
                 let message = format!(
                     "`{base}` is a `private` field of {owner}, choose another name for the method"
@@ -558,11 +585,6 @@ impl Context {
     /// Whether these are the same types if each one is written in its own body.
     pub fn same_types(&self, left: ScopeId, a: &Type, right: ScopeId, b: &Type) -> bool {
         self.types(left, right).same(a, b)
-    }
-
-    /// Whether it is the same type if both are written in this body.
-    pub fn same_type(&self, scope: ScopeId, a: &Type, b: &Type) -> bool {
-        self.types(scope, scope).same(a, b)
     }
 
     /// Checks a method against the parent method. `raises` and the default values themselves are
@@ -1104,6 +1126,7 @@ pub fn no_text(kind: ClassKind) -> Class {
         parent: None,
         parent_args: Vec::new(),
         includes: Vec::new(),
+        lets: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
         items: Vec::new(),

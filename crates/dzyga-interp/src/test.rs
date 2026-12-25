@@ -100,7 +100,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
     let test = &program.tests[test];
     let nothing = &mut io::empty();
     let mut input = Input::new(nothing);
-    let object = test.groups.last();
+    let object = test.object.as_ref();
     let object =
         object.map(|group| Value::Object(Rc::new(Object::new(program, *group, Ty::Class(*group)))));
     let mut output = Output {

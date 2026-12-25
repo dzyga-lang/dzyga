@@ -90,6 +90,14 @@ impl Layer {
         (Span { start, end }, None)
     }
 
+    /// Where something outside calls is in the new text.
+    pub fn new_place(&self, at: usize) -> Option<usize> {
+        let is_there = |part: &&Copied| (part.from..part.from + part.len).contains(&at);
+        let mut parts = self.copies.iter().filter(is_there);
+        let part = parts.find(|part| self.call(part.start).is_none())?;
+        Some(part.start + (at - part.from))
+    }
+
     fn call(&self, at: usize) -> Option<&Expanded> {
         let after = self.calls.partition_point(|call| call.place.start <= at);
         let call = &self.calls[after.checked_sub(1)?];

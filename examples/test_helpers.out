@@ -1,0 +1,10 @@
+Account
+  ✓ should have_balance(100)
+  ✓ adds 50
+  ✓ is paid twice
+  behaves like an account
+    ✓ takes money
+  behaves like an account
+    ✓ takes money
+
+Tests: 5, all passed

@@ -2,13 +2,14 @@ use std::io::{self, Read, Write};
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Bang, BinaryOp, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind,
-    Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written, is_library, library_method,
+    Bang, BinaryOp, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
+    InstrKind, Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written, is_library,
+    library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
 
-use crate::assert::{Failed, no_error};
+use crate::assert::{Failed, Sides, no_error};
 use crate::boundary;
 use crate::branches;
 use crate::by_name;
@@ -880,13 +881,26 @@ pub fn execute(
                     Err(format!("expected an error after `raise`, found `{ty}`"))
                 }
             },
+            InstrKind::Assert {
+                value,
+                compared: Checked::Match,
+            } => match &vars[*value] {
+                Value::Bool(_) => Ok(Value::Nil),
+                other => {
+                    let ty = other.type_name();
+                    Err(format!(
+                        "the last line of `match` must give `Bool`, and this is `{ty}`"
+                    ))
+                }
+            },
             InstrKind::Assert { value, .. } if vars[*value].truth() => Ok(Value::Nil),
             InstrKind::Assert { value, compared } => {
-                let (op, values) = match *compared {
-                    Some((op, left, right)) => (Some(op), vec![left, right]),
-                    None => (None, vec![*value]),
+                let (sides, values) = match *compared {
+                    Checked::Sides(op, left, right) => (Sides::Two(op), vec![left, right]),
+                    Checked::Subject(subject) => (Sides::Subject, vec![subject]),
+                    Checked::One | Checked::Match => (Sides::One, vec![*value]),
                 };
-                let failed = Failed::new(instr.span, op, frame.all(&values));
+                let failed = Failed::new(instr.span, sides, frame.all(&values));
                 // There is always room for it: otherwise we would report recursion, not `assert`.
                 frames.push(Frame::steps(Steps::Assert(failed)));
                 continue;

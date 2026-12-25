@@ -1321,6 +1321,51 @@ fn example_with_stubs() {
     assert!(out.stdout == expected, "the output differs from .out");
 }
 
+#[test]
+fn example_with_test_helpers() {
+    let out = dzyga_in_repo(&["test", "examples/test_helpers.dzg"]);
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let expected = fs::read(examples.join("test_helpers.out")).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout == expected, "the output differs from .out");
+}
+
+/// A test from `shared_examples` stands where it was included, its own place is in `Failed:`.
+#[test]
+fn test_helpers_in_a_project() {
+    let set = "matcher be(n : Int)\n  match do |x|\n    x == n\n  end\nend\n\
+               shared_examples \"one\" do\n  let subject = size\n  should be(1)\nend\n\
+               shared_examples \"two\" do\n  it_behaves_like \"one\"\nend\n";
+    let tests = "describe \"a\" do\n  let size = 2\n  it_behaves_like \"one\" do\n    \
+                 let size = 1\n  end\n  it_behaves_like \"one\"\n  it_behaves_like \"two\"\nend\n";
+    let folder = save_project(
+        "test_helpers_in_a_project",
+        &[
+            ("Spinfile", b"dzyga \"0.1\"\n"),
+            ("main.dzg", b"puts \"main\"\n"),
+            ("tests/a.dzg", tests.as_bytes()),
+            ("tests/set.dzg", set.as_bytes()),
+        ],
+    );
+    let failed = "should failed\n  subject: 2\n  should be(1)\n  ^^^^^^^^^^^^";
+    let expected = format!(
+        "tests/a.dzg\n  a\n    behaves like one\n      ✓ should be(1)\n    behaves like one\n      \
+         ✗ should be(1)\n    behaves like two\n      behaves like one\n        ✗ should be(1)\n\n\
+         Failed:\n\n1. a behaves like one should be(1) (tests/set.dzg:8)\n\
+         included at tests/a.dzg:6\ntests/set.dzg:8:3: {failed}\n\n\
+         2. a behaves like two behaves like one should be(1) (tests/set.dzg:8)\n\
+         included at tests/set.dzg:11\nincluded at tests/a.dzg:7\ntests/set.dzg:8:3: {failed}\n\n\
+         Tests: 3, failed: 2\n"
+    );
+    check_tests(&folder, &[], 1, &expected);
+    // These are the tests of the file that included them.
+    let in_one = test_in(&folder, &["tests/a.dzg"]);
+    assert!(in_one.1.ends_with("Tests: 3, failed: 2\n"), "{in_one:?}");
+    check_tests(&folder, &["tests/set.dzg"], 0, "No tests\n");
+    let run = dzyga_in(&folder, &["run", "main.dzg"]);
+    assert_eq!(run, (Some(0), "main\n".into(), String::new()));
+}
+
 /// The real function has a decorator, and code of another file calls it.
 #[test]
 fn stub_in_a_project() {

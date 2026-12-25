@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Decorated, Decorator, Def, Enum, Expr,
-    ExprKind, Extend, Group, GroupItemKind, GroupName, Hook, Include, Let, Macro, Mark, Param,
-    Pattern, PatternKind, Slot, SlotKind, StrPiece, Test, TestOptions, TestSetup, Type, TypeKind,
-    TypeParam,
+    ExprKind, Extend, Group, GroupItemKind, GroupName, Hook, Include, Let, Macro, Mark, Matcher,
+    Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Test, TestOptions, TestSetup, Type,
+    TypeKind, TypeParam,
 };
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
@@ -170,12 +170,21 @@ fn expr(e: &Expr) -> String {
         ExprKind::Test(test) => show_test("test", test),
         ExprKind::TestSetup(setup) => show_setup(setup),
         ExprKind::Group(group) => show_group(group),
+        ExprKind::Shared(group) => show_group(group).replacen("group", "shared_examples", 1),
+        ExprKind::Matcher(matcher) => show_matcher(matcher),
         ExprKind::Macro(declared) => show_macro(declared),
         ExprKind::Quote(quote) => {
             let lines: Vec<&str> = quote.code.lines().map(str::trim).collect();
             format!("quote {{ {} }}", lines.join("; "))
         }
     }
+}
+
+fn show_matcher(matcher: &Matcher) -> String {
+    let (def, value) = (&matcher.def, &matcher.value.0);
+    let params = list(&def.params, param);
+    let body = show(&def.body);
+    format!("matcher {}({params}) |{value}| {{ {body} }}", def.name)
 }
 
 fn show_macro(declared: &Macro) -> String {
@@ -194,13 +203,30 @@ fn show_group(group: &Group) -> String {
         GroupName::Text(name) => format!("{name:?}"),
         GroupName::Path(path) => path.join("::"),
     };
-    let items = group.items.iter().map(|item| match &item.kind {
-        GroupItemKind::Let(value) => show_let(value),
-        GroupItemKind::Test(test) => show_test("it", test),
-        GroupItemKind::Group(group) => show_group(group),
-        hook => show_hook(hook),
+    let items = group.items.iter();
+    let items = items.map(|item| {
+        let text = match &item.kind {
+            GroupItemKind::Test(test) => show_test("it", test),
+            GroupItemKind::Group(group) => show_group(group),
+            GroupItemKind::Should(should) => {
+                let args = list(&should.args, |arg| expr(&arg.value));
+                format!("should {}({args}) {:?}", should.name, should.text)
+            }
+            GroupItemKind::Behaves(behaves) => {
+                let lets: Vec<String> = behaves.lets.iter().map(show_let).collect();
+                format!("behaves {:?} {{ {} }}", behaves.name, lets.join("; "))
+            }
+            hook => show_hook(hook),
+        };
+        (item.span.start, text)
     });
-    let items: Vec<String> = items.collect();
+    let mixins = group.class.includes.iter();
+    let mixins = mixins.map(|include| (0, format!("include {}", include.mixin.path.join("::"))));
+    let lets = group.class.lets.iter();
+    let lets = lets.map(|value| (value.name_span.start, show_let(value)));
+    let mut items: Vec<(usize, String)> = mixins.chain(lets).chain(items).collect();
+    items.sort_by_key(|(place, _)| *place);
+    let items: Vec<String> = items.into_iter().map(|(_, text)| text).collect();
     let options = show_options(&group.options);
     format!("group {name}{options} {{ {} }}", items.join("; "))
 }
@@ -244,9 +270,15 @@ fn show_hook_code(word: &str, hook: &Hook) -> String {
 
 fn show_setup(setup: &TestSetup) -> String {
     let timeout = setup.timeout.map(|timeout| format!("timeout {timeout}"));
+    let mixins = setup.mixins.iter().map(|one| {
+        let names = one.class.includes.iter();
+        let names: Vec<String> = names.map(|one| one.mixin.path.join("::")).collect();
+        let tag = one.tag.as_deref().unwrap_or("-");
+        format!("mixins {tag}: {}", names.join(" "))
+    });
     let workers = setup.workers.iter();
     let workers = workers.map(|hook| show_hook_code("before_worker", hook));
-    let parts = timeout.into_iter().chain(workers);
+    let parts = timeout.into_iter().chain(mixins).chain(workers);
     let parts: Vec<String> = parts.chain(setup.hooks.iter().map(show_hook)).collect();
     format!("test_setup {{ {} }}", parts.join("; "))
 }
@@ -463,6 +495,8 @@ fn show_class(class: &Class) -> String {
         (mixin.span.start, line)
     };
     lines.extend(class.includes.iter().map(include));
+    let lets = class.lets.iter();
+    lines.extend(lets.map(|one| (one.name_span.start, format!("  {}\n", show_let(one)))));
     for method in &class.methods {
         let private = match method.private {
             Some(span) if !above(span) => "private ",
@@ -1545,8 +1579,8 @@ fn abstract_methods() {
 
 #[test]
 fn wrong_mixins() {
-    let list = "directly in a mixin there can only be fields, `lazy`, `def`, `abstract def`, \
-                `include` and a `private` line";
+    let list = "directly in a mixin there can only be fields, `lazy`, `let`, `def`, \
+                `abstract def`, `include`, `macro` and a `private` line";
     for (line, place) in [
         ("MAX = 5", "2:3"),
         ("class Item\n  end", "2:3"),
@@ -1570,7 +1604,8 @@ fn wrong_mixins() {
 
 #[test]
 fn wrong_include() {
-    let only = "`include` is only allowed in `class`, `struct`, `mixin` and `extend`";
+    let only = "`include` is only allowed in `class`, `struct`, `mixin`, `extend`, a group of tests \
+                and `test_setup`";
     for (source, place) in [
         ("include Named", "1:1"),
         ("module A\n  include Named\nend", "2:3"),
@@ -3714,7 +3749,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 36] = [
+const EXAMPLES: [&str; 37] = [
     "hello",
     "variables",
     "functions",
@@ -3741,6 +3776,7 @@ const EXAMPLES: [&str; 36] = [
     "tests",
     "test_setup",
     "stub",
+    "test_helpers",
     "generics",
     "mixins",
     "comparable",
@@ -5427,5 +5463,154 @@ fn macro_calls_in_types() {
     check_known(
         "audited(audited(1))\nx = timestamps + 1\n[1].audited",
         Ok(2),
+    );
+}
+
+#[test]
+fn helpers_of_tests() {
+    check(
+        "describe A do\n  include Shop::B\n  let subject = 1\n  should be_ok\n  should have(5,\n    \
+         n: 2)\n  it_behaves_like \"list\"\n  it_behaves_like \"list\" do\n    let a = 1\n  end\nend",
+        "group A { include Shop::B; let subject = 1; should be_ok() \"should be_ok\"; \
+         should have(5, 2) \"should have(5, n: 2)\"; behaves \"list\" {  }; \
+         behaves \"list\" { let a = 1 } }",
+    );
+    check(
+        "shared_examples \"list\" do\n  it \"a\" do\n    assert items.empty?\n  end\nend",
+        "shared_examples \"list\" { it \"a\" { assert items.empty?() } }",
+    );
+    check(
+        "matcher have(n : Int)\n  match do |a|\n    a == n\n  end\nend",
+        "matcher have(n : Int) |a| { ($a == $n) }",
+    );
+    check(
+        "matcher be_ok\n  match do |a|\n    a\n  end\nend",
+        "matcher be_ok() |a| { $a }",
+    );
+    check(
+        "test_setup do\n  include A\n  include B, tag: :db\n  before do\n  end\nend",
+        "test_setup { mixins -: A; mixins db: A B; before {  } }",
+    );
+    check(
+        "mixin A\n  let a = 1\n  let b : Int = a\n  def f : Int\n    a\n  end\nend",
+        "mixin A\n  let a = 1\n  let b : Int = a\n  def f() : Int { a }\nend",
+    );
+}
+
+#[test]
+fn own_names_like_helpers() {
+    check(
+        "def matcher(x : Int) : Int\n  x\nend\nmatcher(5)\ndef should(x : Int) : Int\n  x\nend\n\
+         should(5)",
+        "def matcher(x : Int) : Int { $x }; matcher(5); def should(x : Int) : Int { $x }; should(5)",
+    );
+    check(
+        "shared_examples = 1\nit_behaves_like = 2\nputs shared_examples",
+        "shared_examples = 1; it_behaves_like = 2; puts($shared_examples)",
+    );
+}
+
+#[test]
+fn wrong_helpers() {
+    let group = |line: &str| format!("describe \"a\" do\n  {line}\nend");
+    let only = "directly in a file";
+    let one = "there can only be one `match do |value| ... end`";
+    for (source, place, words) in [
+        ("def f\n  shared_examples \"a\" do\n  end\nend", "2:3", only),
+        ("def f\n  matcher be_ok\n  end\nend", "2:3", only),
+        ("should be_ok(1)", "1:1", "inside `describe`"),
+        ("it_behaves_like \"a\"", "1:1", "inside `describe`"),
+        ("shared_examples \"\" do\nend", "1:17", "empty"),
+        ("shared_examples \"a#{1}\" do\nend", "1:17", "`#{}`"),
+        (
+            "matcher be_empty\nend",
+            "1:1",
+            "no `match do |value| ... end`",
+        ),
+        ("matcher a\n  puts 1\nend", "2:3", one),
+        (
+            "matcher a\n  match do |x|\n    x\n  end\n  match do |x|\n    x\n  end\nend",
+            "5:3",
+            one,
+        ),
+        (
+            "matcher a\n  match do\n    true\n  end\nend",
+            "2:3",
+            "`match do |value|`",
+        ),
+        ("matcher a(&f : Int -> Int)\nend", "1:11", "`&`"),
+        (
+            "mixin A\n  let a = 1\n  let a = 2\nend",
+            "3:7",
+            "already exists",
+        ),
+        ("mixin A\n  private let a = 1\nend", "2:3", "`private`"),
+        (
+            "mixin A\n  let a = 1\n  def f\n    a = 2\n  end\nend",
+            "4:5",
+            "is a `let`",
+        ),
+        ("class A\n  let a = 1\nend", "2:3", "directly in a class"),
+        ("test_setup do\n  include A, B\nend", "2:12", "one tag"),
+        ("test_setup do\n  include A, tag: 5\nend", "2:19", "one tag"),
+    ] {
+        check_error(source, place, &[words]);
+    }
+    for (line, place, words) in [
+        ("include A, B", "2:12", "one `include` takes one mixin"),
+        ("should be_ok 5", "2:16", "in parentheses"),
+        ("should be_ok\n  should be_ok", "3:3", "already exists"),
+        (
+            "it \"should be_ok\" do\n  end\n  should be_ok",
+            "4:3",
+            "already exists",
+        ),
+        ("it_behaves_like", "2:18", "`it_behaves_like \"...\"`"),
+        (
+            "it_behaves_like \"a\" do\n    it \"b\" do\n    end\n  end",
+            "3:5",
+            "only be `let`",
+        ),
+        ("have_balance 5", "2:3", "there can only be"),
+    ] {
+        check_error(&group(line), place, &[words]);
+    }
+}
+
+#[test]
+fn macro_calls_in_groups() {
+    let source = "describe \"a\" do\n  audited 5\n  context \"b\" do\n    timestamps()\n  end\nend";
+    check_known(source, Ok(2));
+    check_known("shared_examples \"a\" do\n  audited 5\nend", Ok(1));
+    check_known(
+        "describe \"a\" do\n  timestamps\nend",
+        Err(("2:3", &["`timestamps()`"])),
+    );
+    check_known(
+        "describe \"a\" do\n  audted 5\nend",
+        Err(("2:3", &["there can only be"])),
+    );
+}
+
+#[test]
+fn group_code_in_quotes() {
+    for code in [
+        "it \"a #{$x}\" do\n  assert $x\nend",
+        "let a = $x\nbefore tag: :db do\n  a = 1\nend",
+        "include Named, tag: :api",
+        "should be_ok($x)\nit_behaves_like \"a\"",
+        "describe \"a\" do\n  $x\n  it \"b\" do\n  end\nend",
+        "context \"a\", tags: [:db] do\n  around do |example|\n    example.run\n  end\nend",
+        "matcher ok\n  match do |a|\n    a == $x\n  end\nend",
+    ] {
+        let source = format!("macro m(x)\n  quote\n{code}\n  end\nend");
+        if let Err(errors) = parse(&source) {
+            panic!("{source}\n{}", errors[0].message);
+        }
+    }
+    check_error(
+        "macro m(x)\n  quote\n    it \"a\" do\n      1 + * 2\n    end\n  end\nend",
+        "4:11",
+        &[],
     );
 }

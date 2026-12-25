@@ -18,11 +18,13 @@ mod json;
 pub mod library;
 mod log;
 mod macros;
+mod matchers;
 mod nil;
 mod outside;
 mod raises;
 mod rescue;
 mod scopes;
+mod shared;
 mod spread;
 mod stubs;
 mod typing;
@@ -35,8 +37,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, Param, Slot,
-    StrPiece, Test, TestSetup, Type, TypeKind,
+    Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
+    Matcher, Param, Slot, StrPiece, Test, TestSetup, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
@@ -55,8 +57,8 @@ use crate::{
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{
-    ClassInfo, ClassRule, SetupInfo, lower_class, lower_copies, lower_group, lower_setup,
-    lower_test,
+    ClassInfo, ClassRule, LetNeed, SetupInfo, list_tests, lower_class, lower_copies, lower_group,
+    lower_setup, lower_test,
 };
 pub use console::{Added, Console, Opened};
 use decorators::{DecoratorInfo, Wrapped, only_calls};
@@ -158,12 +160,23 @@ fn with_library(
     only_constants: bool,
 ) -> (Context, Result<Program, Vec<Error>>) {
     let mut texts = Vec::new();
+    let shared = shared::unfold(files, project.map(|(sources, _)| sources));
+    let unfolded: Vec<&[Expr]> = shared.files.iter().map(Vec::as_slice).collect();
+    let files = if unfolded.is_empty() {
+        files
+    } else {
+        &unfolded
+    };
     let merged = extensions::merge(files).unwrap_or_default();
     let bodies: Vec<&[Expr]> = merged.files.iter().map(Vec::as_slice).collect();
     let files = if bodies.is_empty() { files } else { &bodies };
     loop {
         let mut cx = new();
         cx.outside_text.clone_from(&merged.outside);
+        if let Some((sources, _)) = project {
+            cx.files = sources.files().iter().map(|file| file.start).collect();
+        }
+        cx.note_shared(&shared);
         let program = lower_in(&mut cx, files, &texts, main, project, only_constants);
         let wanted = cx.wanted.take();
         if wanted.is_empty() {
@@ -183,7 +196,6 @@ fn lower_in(
     only_constants: bool,
 ) -> Result<Program, Vec<Error>> {
     if let Some((sources, main_name)) = project {
-        cx.files = sources.files().iter().map(|file| file.start).collect();
         let dynamic = sources.files().iter().filter(|file| file.dynamic.is_some());
         cx.dynamic = dynamic.map(|file| file.start).collect();
         if let Some(main_name) = main_name {
@@ -231,7 +243,7 @@ fn lower_in(
     cx.no_unknown_types(&functions, 0);
     let program = Program {
         functions,
-        classes: cx.program_classes(),
+        classes: cx.classes_with_lets(),
         enums: cx.program_enums(),
         constants: cx.constants.clone(),
         types: cx.types.clone(),
@@ -270,6 +282,8 @@ fn lower_items(
     tests: &mut Vec<crate::Test>,
 ) {
     cx.check_decorators();
+    cx.check_matchers();
+    *tests = list_tests(cx, &items);
     for item in items {
         match item {
             Item::Def(scope, def) => {
@@ -300,18 +314,15 @@ fn lower_items(
                     lower_constant(cx, owner, func, id, ty, value)
                 }));
             }
-            Item::Test(test, span) => {
-                let around = cx.around_tests();
-                lower_test(cx, test, span, &around, Owner::FILE, functions, tests);
-            }
+            Item::Test(func, test, _) => lower_test(cx, func, test, None, functions),
             Item::Setup(setup) => lower_setup(cx, setup, functions),
-            Item::Group(group) => {
-                let around = cx.around_tests();
-                lower_group(cx, group, &around, functions, tests);
-            }
+            Item::Group(id, group) => lower_group(cx, id, group, functions),
+            Item::OwnClass(_) => {}
         }
     }
+    cx.check_let_needs();
     lower_copies(cx, functions);
+    cx.type_errors.append(&mut cx.let_errors);
     cx.check_keys();
     // Without errors the numbers given out in advance match the places of functions in the list.
     debug_assert!(!cx.errors.is_empty() || functions.len() == cx.first_block);
@@ -377,10 +388,12 @@ enum Item<'a> {
     /// A constant with its own function: from the body of a module or a class, and any one from a
     /// file that was not run. Its type and value.
     Const(ScopeId, ConstId, Option<&'a Type>, &'a Expr),
-    /// `test` and the place from this word to `end`.
-    Test(&'a Test, Span),
-    /// `describe` right in the file.
-    Group(&'a Group),
+    /// `test`, the number of its function and the place from this word to `end`.
+    Test(FuncId, &'a Test, Span),
+    /// `describe` or `context`. The groups inside go after it.
+    Group(ClassId, &'a Group),
+    /// The hidden class of one test, see `collect_test_classes`.
+    OwnClass(&'a Class),
     Setup(&'a TestSetup),
 }
 
@@ -555,6 +568,31 @@ struct Context {
     deeper: Option<Late>,
     /// `let` of test groups, each one where it first appears.
     lets: HashMap<(ClassId, FieldId), LetCode>,
+    /// `let` that stand for `abstract def` of a mixin.
+    let_needs: Vec<LetNeed>,
+    /// Tests with a wrong one: mixins do not fit them.
+    wrong_lets: HashSet<ClassId>,
+    matchers: HashMap<String, Rc<Matcher>>,
+    /// The texts of `shared_examples`.
+    sets: Vec<Span>,
+    /// The group around each group and each test with its own class.
+    outer_groups: HashMap<ClassId, ClassId>,
+    /// The groups from `it_behaves_like` and the name after this word.
+    included: HashMap<ClassId, Span>,
+    /// See `Unfolded::places`.
+    places: HashMap<usize, String>,
+    /// Errors in code that is lowered several times.
+    told_once: HashSet<(usize, String)>,
+    /// Types from `abstract def` for `let` from dynamic files.
+    needed_lets: HashMap<(ClassId, FieldId), Ty>,
+    /// What is wrong with them, told after the copies of mixins are ready.
+    let_errors: Vec<Error>,
+    /// `before`, `after` and `around` of `test_setup` in its hidden mixins.
+    hooks: HashMap<ClassId, Rc<Vec<GroupItemKind>>>,
+    /// The tags that are written for a group or a test with a hidden class.
+    own_tags: HashMap<ClassId, Vec<String>>,
+    /// Hidden classes of single tests by the numbers of their functions.
+    test_classes: HashMap<FuncId, ClassId>,
     /// `T` and other names of types that are visible in the declaration we are in.
     visible: Vec<ParamId>,
     /// `forall T` of functions by their numbers.
@@ -756,6 +794,7 @@ impl Context {
             self.collect_main(body, &mut items, &mut next_id);
         }
         self.collect_library(library, &mut items, &mut next_id);
+        self.collect_test_classes(&mut items, &mut next_id);
         self.finish_collect(&items, next_id);
         items
     }
@@ -793,6 +832,19 @@ impl Context {
 
     fn program_classes(&self) -> Classes {
         Table::new(self.describe_classes(0).collect(), self.types.clone())
+    }
+
+    /// The same when types of `let` are known.
+    fn classes_with_lets(&self) -> Classes {
+        let mut classes: Vec<crate::Class> = self.describe_classes(0).collect();
+        for (id, class) in classes.iter_mut().enumerate() {
+            for (place, field) in class.fields.iter_mut().enumerate() {
+                if field.is_let {
+                    field.ty = self.final_let(id, place);
+                }
+            }
+        }
+        Table::new(classes, self.types.clone())
     }
 
     fn program_enums(&self) -> Enums {
@@ -968,7 +1020,8 @@ impl Context {
                 }
                 Item::Class(id, class) => self.fill_class(*id, class),
                 Item::Enum(id, declared) => self.fill_enum(*id, declared),
-                Item::Const(..) | Item::Test(..) | Item::Group(_) | Item::Setup(_) => {}
+                Item::Group(id, group) => self.fill_class(*id, &group.class),
+                Item::Const(..) | Item::Test(..) | Item::OwnClass(_) | Item::Setup(_) => {}
             }
         }
     }
@@ -1073,6 +1126,8 @@ struct Loop {
 enum Place<'a> {
     File,
     Test,
+    /// `match` of a `matcher`.
+    Match,
     Def(&'a Def),
     /// `around` of a decorator before this method. `None` when the decorator is checked by itself.
     Around(Option<&'a Def>),
@@ -1656,6 +1711,8 @@ impl<'a> Builder<'a> {
             | ExprKind::Macro(_)
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
+            | ExprKind::Shared(_)
+            | ExprKind::Matcher(_)
             | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
@@ -2036,6 +2093,10 @@ impl<'a> Builder<'a> {
             }
             Place::Test => {
                 let message = "`return` is not allowed in a test, it is not a function";
+                (Ty::Unknown, Some(message))
+            }
+            Place::Match => {
+                let message = "`return` is not allowed in `match`: its value is the last line";
                 (Ty::Unknown, Some(message))
             }
             Place::Lambda => (self.code(self.outer.len()).wants.place(), None),
@@ -2520,6 +2581,8 @@ impl<'a> Builder<'a> {
             | ExprKind::Assert(_)
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
+            | ExprKind::Shared(_)
+            | ExprKind::Matcher(_)
             | ExprKind::Group(_) => {
                 self.statement(expr);
                 InstrKind::Nil
@@ -3669,6 +3732,8 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Macro(_)
         | ExprKind::Test(_)
         | ExprKind::TestSetup(_)
+        | ExprKind::Shared(_)
+        | ExprKind::Matcher(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),
         _ => false,

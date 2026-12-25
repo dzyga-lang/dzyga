@@ -355,6 +355,7 @@ pub fn check_field(
     }
     match misfit(program, field.ty, value) {
         None => Ok(()),
+        Some(reason) if field.is_let => Err(format!("`let {}`: {reason}", field.name)),
         Some(reason) => Err(format!(
             "field `{}` of {}: {reason}",
             field.name,

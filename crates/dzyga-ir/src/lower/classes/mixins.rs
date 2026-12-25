@@ -9,7 +9,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, ClassKind, Method};
 
 use super::inherit::{field_name, show_signature, show_type};
-use super::{ClassInfo, FieldInfo, MethodInfo, OwnParts, lower_class};
+use super::{ClassInfo, FieldInfo, Hidden, MethodInfo, OwnParts, lower_class};
 use crate::lower::scopes::Missing;
 use crate::lower::{Builder, Context, Function, Signature};
 use crate::{Access, Bang, ClassId, FuncId, Library};
@@ -22,12 +22,15 @@ pub struct Link {
     pub place: Span,
     /// What the text of the mixin sees: its own names and names from the mixins it includes.
     pub names: HashSet<Rc<str>>,
+    /// Whether it comes from `test_setup`: then `let` and methods of the groups around stay.
+    pub is_weak: bool,
 }
 
 #[derive(Clone, Copy)]
 pub struct Include {
     pub(super) mixin: ClassId,
     pub(super) place: Span,
+    pub(super) is_weak: bool,
 }
 
 /// How many errors there were at some moment.
@@ -47,7 +50,7 @@ pub fn lower_copies(cx: &mut Context, functions: &mut Vec<Function>) {
         lower_class(cx, id, &text, functions);
         // The mixin has already been checked by itself.
         cx.warnings.truncate(before.warnings);
-        if cx.wrong_mixins.contains(&link.mixin) {
+        if cx.wrong_mixins.contains(&link.mixin) || cx.wrong_lets.contains(&link.host) {
             cx.errors.truncate(before.errors);
             cx.type_errors.truncate(before.type_errors);
         }
@@ -122,6 +125,7 @@ impl Context {
         first_new: usize,
         broken: &mut [bool],
     ) -> (Vec<Vec<Include>>, Vec<ClassId>) {
+        let before = self.before();
         let mut all: Vec<Vec<Include>> = vec![Vec::new(); classes.len()];
         for id in first_new..classes.len() {
             for include in &classes[id].includes {
@@ -135,6 +139,7 @@ impl Context {
                     Ok(mixin) => all[id].push(Include {
                         mixin,
                         place: path.span,
+                        is_weak: false,
                     }),
                     Err(problem) => {
                         broken[id] = true;
@@ -182,6 +187,8 @@ impl Context {
         for id in order.iter().copied().chain(types) {
             broken[id] |= all[id].iter().any(|include| broken[include.mixin]);
         }
+        // `test_setup` has a mixin for each tag, and they repeat the same `include`.
+        self.forget_repeated(before);
         (all, order)
     }
 
@@ -211,35 +218,48 @@ impl Context {
         let mut taken: HashSet<ClassId> = self.mixins_of(parent).into_iter().collect();
         let mut written = HashSet::new();
         let mut line = Vec::new();
-        for Include { mixin, place } in includes {
-            if !written.insert(*mixin) {
+        for Include {
+            mixin,
+            place,
+            is_weak,
+        } in includes
+        {
+            if !is_weak && !written.insert(*mixin) {
                 let (mixin, class) = (self.classes[*mixin].title(), self.classes[id].title());
                 self.error(*place, format!("{mixin} is already included in {class}"));
                 continue;
             }
             let inside = self.mixins_of(Some(*mixin)).into_iter().rev();
             let new = inside.chain([*mixin]).filter(|one| taken.insert(*one));
-            line.extend(new.map(|one| (one, *place)));
+            line.extend(new.map(|one| (one, *place, *is_weak)));
         }
-        for (mixin, place) in line {
+        for (mixin, place, is_weak) in line {
             let text = &*texts[&mixin];
-            parent = Some(self.add_link(id, parent, mixin, place, text, classes, next_id));
+            let include = Include {
+                mixin,
+                place,
+                is_weak,
+            };
+            parent = Some(self.add_link(id, parent, include, text, classes, next_id));
         }
         self.class_mut(id).include = includes.first().map(|include| include.place);
         parent
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn add_link<'a>(
         &mut self,
         host: ClassId,
         parent: Option<ClassId>,
-        mixin: ClassId,
-        place: Span,
+        include: Include,
         text: &'a Class,
         classes: &mut Vec<&'a Class>,
         next_id: &mut FuncId,
     ) -> ClassId {
+        let Include {
+            mixin,
+            place,
+            is_weak,
+        } = include;
         let id = self.classes.len();
         let (kind, kin) = (self.classes[host].kind, self.classes[host].kin);
         let info = self.classes[mixin].clone();
@@ -250,6 +270,7 @@ impl Context {
             host,
             place,
             names: names.collect(),
+            is_weak,
         });
         let before = self.before();
         if kind == ClassKind::Struct {
@@ -269,7 +290,8 @@ impl Context {
         self.classes.own_mut().push(Rc::new(ClassInfo {
             id,
             kind,
-            group: false,
+            hidden: info.hidden,
+            code: own.code,
             is_dynamic: info.is_dynamic,
             name: info.name.clone(),
             scope: info.scope,
@@ -368,6 +390,19 @@ impl Context {
                 },
                 missing.join(", ")
             );
+            let mut simple = text.methods.iter().filter(|need| {
+                let is_missing = missing.contains(&self.needed(id, link.mixin, need));
+                need.is_abstract && is_missing && need.def.params.is_empty()
+            });
+            let message = match simple.next() {
+                Some(need) if self.classes[id].hidden != Hidden::No => {
+                    format!(
+                        "{message}. For example, write `let {} = ...`",
+                        need.def.name
+                    )
+                }
+                _ => message,
+            };
             self.error(link.place, message);
         }
     }
@@ -436,6 +471,10 @@ impl Context {
             if !fits || need.def.params.len() != params {
                 return false;
             }
+            if field.is_let {
+                self.need_let(&info, link, need);
+                return true;
+            }
             let ty = match need.def.params.first() {
                 Some(param) => param.ty.as_ref(),
                 None => need.def.result.as_ref(),
@@ -493,7 +532,10 @@ impl Context {
 impl ClassInfo {
     /// What is written in the text of this mixin itself.
     fn own_text(&self) -> OwnParts {
-        let fields = self.fields.iter().filter(|field| field.own).cloned();
+        let fields = self.fields.iter();
+        let fields = fields
+            .filter(|field| field.own && (!field.is_let || field.owner == self.id))
+            .cloned();
         let methods = self.methods.iter().filter(|method| method.from == self.id);
         let methods = methods.map(|method| MethodInfo {
             signature: Rc::new((*method.signature).clone()),
@@ -503,6 +545,7 @@ impl ClassInfo {
             fields: fields.collect::<Vec<FieldInfo>>(),
             methods: methods.collect(),
             class_methods: Vec::new(),
+            code: 0,
         }
     }
 }
@@ -528,7 +571,7 @@ impl Builder<'_> {
 
     /// The advice for a name that a mixin does not have.
     pub fn no_abstract(&self, name: &str) -> Option<String> {
-        self.in_mixin().then(|| {
+        (self.in_mixin() && !self.in_group()).then(|| {
             format!(
                 ". If the types with this mixin have it, write `abstract def {name}` in the mixin"
             )

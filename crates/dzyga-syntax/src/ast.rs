@@ -167,6 +167,9 @@ pub enum ExprKind {
     TestSetup(Box<TestSetup>),
     /// `describe Account do ... end`, only allowed directly in a file.
     Group(Box<Group>),
+    /// `shared_examples "list" do ... end`: the body of a group that is not in any group yet.
+    Shared(Box<Group>),
+    Matcher(Box<Matcher>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -301,9 +304,21 @@ pub struct Hook {
 pub struct TestSetup {
     /// Seconds, more than zero.
     pub timeout: Option<f64>,
+    /// The mixins from the `include` lines. If there is at least one, the first of these has no
+    /// tag.
+    pub mixins: Vec<SetupMixin>,
+    /// An empty hidden class for a test that has mixins and no group of its own.
+    pub test_class: Class,
     pub workers: Vec<Hook>,
     /// Only `Before`, `After` and `Around`, in the order of the file.
     pub hooks: Vec<GroupItemKind>,
+}
+
+/// A hidden mixin with everything that a hook with this tag sees.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupMixin {
+    pub tag: Option<String>,
+    pub class: Class,
 }
 
 /// `describe` or `context`.
@@ -312,7 +327,12 @@ pub struct Group {
     pub name: GroupName,
     pub name_span: Span,
     pub options: TestOptions,
-    /// In the order of the file.
+    /// A hidden class with the `include` and `let` lines of the group.
+    pub class: Class,
+    /// The name after `it_behaves_like` if the group comes from `shared_examples`. The parser
+    /// never gives it.
+    pub included: Option<Span>,
+    /// Everything else, in the order of the file.
     pub items: Vec<GroupItem>,
 }
 
@@ -333,13 +353,44 @@ pub struct GroupItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GroupItemKind {
-    Let(Let),
     Before(Hook),
     After(Hook),
     /// Has a parameter.
     Around(Hook),
     Test(Test),
-    Group(Group),
+    Group(Box<Group>),
+    Should(Should),
+    Behaves(Behaves),
+}
+
+/// `it_behaves_like "list" do ... end`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Behaves {
+    pub name: String,
+    pub name_span: Span,
+    /// They replace the ones from `shared_examples`.
+    pub lets: Vec<Let>,
+}
+
+/// `should have_balance(50)`: a test in one line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Should {
+    /// The whole line, it is the name of the test.
+    pub text: String,
+    /// The name of the `matcher`.
+    pub name: String,
+    pub name_span: Span,
+    pub args: Vec<Arg>,
+    pub span: Span,
+}
+
+/// `matcher have_balance(amount : Int)`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Matcher {
+    /// The parameter of `match do |account|`.
+    pub value: (String, Span),
+    /// The name and the parameters of the matcher and the body of `match`.
+    pub def: Def,
 }
 
 /// `let balance : Int = 100`. A read of such a name in the tree is a `Name`.
@@ -620,6 +671,8 @@ pub struct Class {
     pub parent_args: Vec<Type>,
     /// The mixins from the `include` lines, in the order of the file.
     pub includes: Vec<Include>,
+    /// Only a mixin and the hidden class of a group have them.
+    pub lets: Vec<Let>,
     /// In the order of the file, names do not repeat.
     pub fields: Vec<Field>,
     /// Empty for `error`, and so is `items`.

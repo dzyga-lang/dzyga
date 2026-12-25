@@ -75,9 +75,14 @@ impl Constant {
 /// One test: what to run for it and in what order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Test {
-    /// The groups around it, from the outside in. All parts of the test get the same object of the
-    /// last group as the first parameter. Without groups they have no parameters.
+    /// The groups around it, from the outside in.
     pub groups: Vec<ClassId>,
+    /// If the test is from `shared_examples`: the names after `it_behaves_like` that brought it
+    /// here, from the outside in.
+    pub included: Vec<Span>,
+    /// The class of the hidden object that all parts of the test get as the first parameter: the
+    /// last group or a class of this one test. Without it they have no parameters.
+    pub object: Option<ClassId>,
     pub name: String,
     /// From the word `test` or `it` to `end`.
     pub span: Span,
@@ -89,13 +94,33 @@ pub struct Test {
     /// No other test runs together with it.
     pub serial: bool,
     /// The `around` parts from the outside in and the places of these words. Parts of `test_setup`
-    /// have no parameters in any case.
+    /// get the object only if it has mixins.
     pub around: Vec<(FuncId, Span)>,
     /// The `before` parts in the order they run.
     pub before: Vec<FuncId>,
     pub func: FuncId,
     /// The `after` parts in the order they run.
     pub after: Vec<FuncId>,
+}
+
+impl Test {
+    /// Where the test is in the report: its text can be in another file.
+    pub fn place(&self) -> Span {
+        self.included.first().copied().unwrap_or(self.span)
+    }
+}
+
+/// What `Assert` checks and shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Checked {
+    /// Any condition.
+    One,
+    /// A comparison: both sides are shown.
+    Sides(BinaryOp, VarId, VarId),
+    /// The result of `match`: it must be `Bool`, `false` is not an error yet.
+    Match,
+    /// `should` with this `subject`.
+    Subject(VarId),
 }
 
 impl Program {
@@ -573,6 +598,8 @@ pub struct Field {
     pub default: Option<FuncId>,
     /// Whether it is declared in a dynamic file: then any value can be there.
     pub is_dynamic: bool,
+    /// Whether it is `let` of tests: `ty` does not know its type.
+    pub is_let: bool,
 }
 
 impl Field {
@@ -1623,8 +1650,7 @@ pub enum InstrKind {
     /// condition. The result is `nil`.
     Assert {
         value: VarId,
-        /// Set if the condition is a comparison: both its sides, to show them.
-        compared: Option<(BinaryOp, VarId, VarId)>,
+        compared: Checked,
     },
     /// Stops the program: the `assert_raises` block did not raise what was expected. The place of
     /// the instruction is the whole call.
@@ -1886,7 +1912,11 @@ impl InstrKind {
                 value.iter().copied().collect()
             }
             Self::Assert { value, compared } => {
-                let compared = compared.iter().flat_map(|(_, left, right)| [*left, *right]);
+                let compared = match compared {
+                    Checked::One | Checked::Match => Vec::new(),
+                    Checked::Sides(_, left, right) => vec![*left, *right],
+                    Checked::Subject(subject) => vec![*subject],
+                };
                 std::iter::once(*value).chain(compared).collect()
             }
             Self::Call { args, block: b, .. } => args.iter().copied().chain(block(b)).collect(),

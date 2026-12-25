@@ -1,0 +1,60 @@
+# Run: dzyga test examples/test_helpers.dzg
+
+class Account
+  balance : Int = 0
+
+  def deposit(sum : Int)
+    balance += sum
+  end
+end
+
+mixin AccountHelpers
+  let acc = Account.new(balance: 100)
+
+  def pay_twice(sum : Int)
+    acc.deposit(sum)
+    acc.deposit(sum)
+  end
+
+  macro it_adds(sum)
+    quote
+      it "adds #{$sum}" do
+        acc.deposit($sum)
+        assert acc.balance == 100 + $sum
+      end
+    end
+  end
+end
+
+matcher have_balance(amount : Int)
+  match do |account|
+    account.balance == amount
+  end
+end
+
+shared_examples "an account" do
+  it "takes money" do
+    before_deposit = subject.balance
+    subject.deposit(1)
+    assert subject.balance == before_deposit + 1
+  end
+end
+
+describe Account do
+  include AccountHelpers
+  let subject = acc
+
+  should have_balance(100)
+  it_adds 50
+
+  it "is paid twice" do
+    pay_twice(10)
+    assert acc.balance == 120
+  end
+
+  it_behaves_like "an account"
+
+  it_behaves_like "an account" do
+    let acc = Account.new
+  end
+end

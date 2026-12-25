@@ -15,8 +15,8 @@
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
-    Block, BlockSource, End, Function, InstrKind, ItemPart, Literal, OuterVar, Program, RegionId,
-    RegionKind, Spread, SpreadCall, UnaryOp, VarId, Written,
+    Block, BlockSource, Checked, End, Function, InstrKind, ItemPart, Literal, OuterVar, Program,
+    RegionId, RegionKind, Spread, SpreadCall, UnaryOp, VarId, Written,
 };
 
 impl Display for Program {
@@ -309,8 +309,16 @@ impl Program {
                 InstrKind::Raised(value) => write!(f, "raised {}", var(value)),
                 InstrKind::Assert {
                     value,
-                    compared: Some((_, left, right)),
+                    compared: Checked::Sides(_, left, right),
                 } => write!(f, "assert {}: {}, {}", var(value), var(left), var(right)),
+                InstrKind::Assert {
+                    value,
+                    compared: Checked::Subject(subject),
+                } => write!(f, "should {}: {}", var(value), var(subject)),
+                InstrKind::Assert {
+                    value,
+                    compared: Checked::Match,
+                } => write!(f, "match {}", var(value)),
                 InstrKind::Assert { value, .. } => write!(f, "assert {}", var(value)),
                 InstrKind::NoError { expected, raised } => {
                     let raised = raised.as_ref().map_or("nothing".into(), var);

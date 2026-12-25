@@ -42,6 +42,13 @@ cargo run -- test examples/test_setup.dzg
 cargo run -- test examples/stub.dzg
 ```
 
+`test_helpers` shows what tests can share: mixins and macros in groups, `shared_examples` and
+`matcher`. Its `.out` is a report too:
+
+```bash
+cargo run -- test examples/test_helpers.dzg
+```
+
 `project` is a project with several files:
 
 | Files | What is in them |

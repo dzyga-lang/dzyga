@@ -14,6 +14,26 @@ pub fn program(source: &str) -> Program {
     if let (Ok(program), []) = (lowered.program, &lowered.type_errors[..]) {
         return program;
     }
+    if let Ok(path) = std::env::var("DZYGA_FALL") {
+        let all: Vec<_> = lowered
+            .type_errors
+            .iter()
+            .map(|e| (&source[e.span.start..e.span.end], &e.message))
+            .collect();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .unwrap();
+        file.write_all(
+            format!(
+                "=== {:?} {source:?}\n    {all:?}\n",
+                std::thread::current().name().unwrap_or("")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    }
     dynamic(source)
 }
 
