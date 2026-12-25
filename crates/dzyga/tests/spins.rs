@@ -571,6 +571,28 @@ fn tests_of_a_spin() {
 }
 
 #[test]
+fn contracts_of_a_spin() {
+    let http =
+        "module Http\n  def size(n : Int) : Int\n    ensures result == 0\n    n\n  end\nend\n";
+    let main = "def one(n : Int) : Int\n  ensures result == n\n  n\nend\n";
+    let files = [
+        USES_HTTP,
+        EMPTY,
+        ("http/http.dzg", http),
+        ("app/main.dzg", main),
+    ];
+    let folder = save("contracts", &files);
+    check(
+        &folder.join("app"),
+        &["test"],
+        "main.dzg\n  ✓ contract one\n\nTests: 1, all passed\n",
+    );
+    let (out, errors, code) = run(&folder.join("http"), &["test"]);
+    assert_eq!((&*errors, code), ("", 1), "{out}");
+    assert!(out.contains("broken by: Http.size("), "{out}");
+}
+
+#[test]
 fn stub_of_a_function_of_a_spin() {
     let test = "test \"stub\" do\n  stub Money.format(cents : Int) : String\n    \"x\"\n  end\n  \
                 assert Billing.bill(1) == \"bill x\"\n  assert Money.format(1) == \"x\"\nend\n";

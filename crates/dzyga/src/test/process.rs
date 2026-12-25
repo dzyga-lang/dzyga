@@ -1,12 +1,16 @@
 //! The process that runs tests. It does not read files: the command gives it their texts and the
-//! numbers of tests. If the program has `before_worker`, before them comes the number of the process.
+//! numbers of tests, functions with contracts go after all tests. If the program has `before_worker`,
+//! before them comes the number of the process, or 0 if there are only contracts.
 
 use std::cell::RefCell;
 use std::io::{self, LineWriter, StdoutLock, Write};
 use std::sync::mpsc;
 use std::{process, thread};
 
-use dzyga_interp::{Sequences, Settings, TestEnv, run_before_worker, run_test};
+use dzyga_interp::{
+    Sequences, Settings, TestEnv, Verdict, check_contract, contract_checks, run_before_worker,
+    run_test,
+};
 
 use super::examples;
 use super::messages::{self, Message};
@@ -22,6 +26,7 @@ pub fn serve() -> Result<u8, ()> {
     let quiet = |_: io::Error| ();
     let mut project = messages::read_project(&mut io::stdin()).map_err(quiet)?;
     let system = messages::read_system(&mut io::stdin()).map_err(quiet)?;
+    let seed = messages::read_seed(&mut io::stdin()).map_err(quiet)?;
 
     // The input closed, so the command is gone and we end at once: the test may be endless.
     let (send, numbers) = mpsc::channel();
@@ -36,16 +41,21 @@ pub fn serve() -> Result<u8, ()> {
     thread::Builder::new().spawn(watch).map_err(quiet)?;
 
     // The command has already reported errors and warnings.
-    let program = examples::compile(&mut project, Show::Nothing)?;
+    let mut program = examples::compile(&mut project, Show::Nothing)?;
     let settings = Settings::gather(&program, system).map_err(|_| ())?;
     let project = &project;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;
     let mut sequences = Sequences::default();
-    if !program.before_worker.is_empty() {
+    let number = if program.before_worker.is_empty() {
+        0
+    } else {
         let Ok(number) = numbers.recv() else {
             return Ok(0);
         };
+        number
+    };
+    if number > 0 {
         let env = TestEnv {
             sequences: &mut sequences,
             sources: &project.sources,
@@ -60,7 +70,25 @@ pub fn serve() -> Result<u8, ()> {
         run_before_worker(&program, number as i64, env).map_err(quiet)?;
         Message::Done.write(&mut out).map_err(quiet)?;
     }
+    let mut checks = None;
     for test in numbers {
+        if let Some(check) = test.checked_sub(program.tests.len()) {
+            let checks = checks.get_or_insert_with(|| contract_checks(&program));
+            let sources = &project.sources;
+            let verdict = check_contract(&mut program, &checks[check], seed, sources, &settings);
+            let message = match verdict {
+                Verdict::Passed => None,
+                Verdict::Broken { call, error } => {
+                    let text = format!("broken by: {call}\n{}", error.render(sources));
+                    Some(Message::Failed(shorten(text)))
+                }
+                Verdict::Skipped(reason) => Some(Message::Skipped(reason)),
+            };
+            for message in message.into_iter().chain([Message::Done]) {
+                message.write(&mut out).map_err(quiet)?;
+            }
+            continue;
+        }
         let printed = RefCell::new(Printed::new(&mut out));
         let env = TestEnv {
             sequences: &mut sequences,
