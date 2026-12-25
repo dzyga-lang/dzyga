@@ -565,7 +565,7 @@ fn lazy_is_computed_again() {
 }
 
 #[test]
-fn lazy_of_a_subclass_and_of_a_struct() {
+fn lazy_of_a_subclass() {
     let old = "class Base
   def price : Int
     1
@@ -1209,4 +1209,30 @@ fn supervisor() {
     ] {
         check_edit(TEAM, from, to, "again");
     }
+}
+
+/// `lazy` is also reset in a copy that has come from an actor.
+#[test]
+fn lazy_of_a_copy() {
+    let old = "class Note
+  lazy size : Int = count
+  def count : Int
+    10
+  end
+end
+actor Desk
+  def back(note : Note) : Note
+    note
+  end
+end
+";
+    let main = "note = Note.new
+note.size
+other = Desk.spawn.back(note)
+while gets
+  puts [note.size, other.size]
+end
+";
+    let new = old.replace("    10\n", "    20\n");
+    check(main, &[old, &new], "[10, 10]\n[20, 20]\n");
 }

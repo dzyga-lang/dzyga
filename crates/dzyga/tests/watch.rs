@@ -1025,6 +1025,19 @@ fn changes_that_start_the_program_again() {
     watch.end();
 }
 
+/// The file for a macro changes while the program waits.
+#[test]
+fn file_for_a_macro_while_the_program_works() {
+    let program = format!("{COUNTRIES}gets\n");
+    let files = [("a.dzg", program.as_str()), ("countries.txt", "ua\n")];
+    let watch = Watch::start("macro_file_works", &files, &["a.dzg"]);
+    watch.out.expect(&["1"]);
+    watch.save("countries.txt", "ua\npl\n");
+    watch.errors.expect(&[&changed("countries.txt")]);
+    watch.out.expect(&["2"]);
+    watch.end();
+}
+
 /// A stop at `debugger` knows only the program that it was made from.
 #[test]
 fn debugger_starts_the_program_again() {
