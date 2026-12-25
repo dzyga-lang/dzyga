@@ -62,6 +62,65 @@ def pick_b(b : Bool, x : Bool? = nil) : Bool?
   b ? x : nil
 end";
 
+/// Values of parts and branches with `in`. The functions print nothing, so contracts can use them.
+const SHAPES: &str = "\
+struct Spot
+  x : Int = 0
+  y : Float? = nil
+end
+enum Shape
+  empty
+  other
+  num(i : Int, f : Float?)
+  spot(at : Spot, b : Bool, tag : Symbol)
+  pair(of : (Int, Float?), r : Range, more : Spot?)
+end
+struct Holder
+  shape : Shape = :empty
+  last : Shape? = nil
+  of : (Shape, Int?) = (:other, nil)
+end
+def shape_i(s : Shape) : Int
+  in :empty then 0
+  in :num(0 | 1, nil) then 1
+  in :num(-9..9, f) if f != nil then 2
+  in :num(i, _) then i
+  in :spot(Spot(x: 1.., y: nil), _, _) then 3
+  in :spot(at, true, :a | :b) then at.x
+  in :pair(of, r, _) if r.include?(first(of)) then first(of)
+  in :pair(_, r, nil) if r == (1..3) then 5
+  in _ then 6
+end
+def shape_f(s : Shape?) : Float
+  in nil then -1.0
+  in :num(_, f) then f ?? 0.25
+  in :spot(at, _, _) then at.y ?? 0.75
+  in :pair(of, _, Spot(y: 0..5)) then swap(of) == (nil, 1) ? 1.25 : 1.5
+  in _ then 2.5
+end
+def shape_b(s : Shape, n : Int?) : Bool
+  in :spot(_, b, _), _ then b
+  in :other, nil then true
+  in _, 1...5 then true
+  in _, _ then false
+end
+def tag(b : Bool, n : Int) : Symbol
+  in true, _ then :a
+  in false, 0..3 then :b
+  in _, _ then :c
+end
+def first(p : (Int, Float?)) : Int
+  a, _ = p
+  a
+end
+def swap(p : (Int, Float?)) : (Float?, Int)
+  a, b = p
+  (b, a)
+end
+def flat(b : Bool) : Shape
+  b ? :empty : :other
+end";
+
 #[derive(Clone)]
 struct Var {
     name: String,
@@ -93,6 +152,10 @@ struct Gen {
     pairs: Vec<String>,
     /// Whether the program has `PRELUDE`.
     nils: bool,
+    /// Variables of type `Shape` from `SHAPES`.
+    shapes: Vec<String>,
+    /// Whether the program has `SHAPES`.
+    branches: bool,
     funcs: Vec<Func>,
     names: usize,
     /// Any numbers at all: such a program soon ends with a `panic`.
@@ -115,6 +178,8 @@ pub fn generate(rng: Rng) -> String {
         vars: Vec::new(),
         pairs: Vec::new(),
         nils: false,
+        shapes: Vec::new(),
+        branches: false,
         funcs: Vec::new(),
         names: 0,
         wild: false,
@@ -142,6 +207,10 @@ impl Gen {
         self.nils = self.rng.percent(60);
         if self.nils {
             self.line(PRELUDE);
+        }
+        self.branches = self.rng.percent(60);
+        if self.branches {
+            self.line(SHAPES);
         }
         for _ in 0..self.rng.below(6) {
             self.function();
@@ -172,6 +241,9 @@ impl Gen {
         }
         for pair in self.pairs.clone() {
             self.line(&format!("puts {pair}"));
+        }
+        for shape in self.shapes.clone() {
+            self.line(&format!("puts {shape}, [{shape}]"));
         }
         if self.rng.percent(10) {
             let deep = *self
@@ -224,6 +296,7 @@ impl Gen {
         let mut texts = Vec::new();
         let outside = std::mem::take(&mut self.vars);
         let pairs = std::mem::take(&mut self.pairs);
+        let shapes = std::mem::take(&mut self.shapes);
         let mut optional = false;
         if recursive {
             texts.push(format!("{} : Int", params[0].0));
@@ -257,6 +330,11 @@ impl Gen {
             let name = self.name("q");
             texts.push(format!("{name} : Pair = Pair.new"));
             self.pairs.push(name);
+        }
+        if self.branches && self.rng.percent(30) {
+            let (name, value) = (self.name("q"), self.shape(1));
+            texts.push(format!("{name} : Shape = {value}"));
+            self.shapes.push(name);
         }
         let head = match result {
             Some(ty) => format!("def {name}({}) : {}", texts.join(", "), ty.name()),
@@ -303,6 +381,7 @@ impl Gen {
         });
         self.vars = outside;
         self.pairs = pairs;
+        self.shapes = shapes;
         (self.cost, self.times, self.budget) = (0, 1, MAIN_BUDGET);
     }
 
@@ -346,11 +425,13 @@ impl Gen {
 
     fn inside(&mut self, count: usize) {
         let (visible, pairs) = (self.vars.len(), self.pairs.len());
+        let shapes = self.shapes.len();
         self.indent += 1;
         self.block(count);
         self.indent -= 1;
         self.vars.truncate(visible);
         self.pairs.truncate(pairs);
+        self.shapes.truncate(shapes);
     }
 
     fn statement(&mut self) {
@@ -358,6 +439,9 @@ impl Gen {
         let nested = self.indent > 4;
         if self.nils && self.rng.percent(20) {
             return self.with_nil();
+        }
+        if self.branches && self.rng.percent(25) {
+            return self.with_shape();
         }
         match self.rng.below(if nested { 9 } else { 16 }) {
             0..=2 => self.new_variable(),
@@ -370,6 +454,212 @@ impl Gen {
             14 => self.while_loop(),
             _ => self.long_value(),
         }
+    }
+
+    /// A value of type `Shape`.
+    fn shape(&mut self, depth: usize) -> String {
+        if !self.shapes.is_empty() && self.rng.percent(40) {
+            return self.rng.pick(&self.shapes).clone();
+        }
+        let ways = if depth == 0 { 2 } else { 6 };
+        let deeper = depth.saturating_sub(1);
+        match self.rng.below(ways) {
+            0 => "Shape.empty".into(),
+            1 => "Shape.other".into(),
+            2 => {
+                let (i, f) = (self.expr(Ty::Int, deeper), self.float_or_nil(deeper));
+                format!("Shape.num({i}, {f})")
+            }
+            3 => {
+                let (b, tag) = (self.expr(Ty::Bool, deeper), self.tag(deeper));
+                format!("Shape.spot({}, {b}, {tag})", self.spot(deeper))
+            }
+            4 => {
+                let (tuple, range) = (self.tuple(deeper), self.range(deeper));
+                let more = if self.rng.percent(50) {
+                    "nil".into()
+                } else {
+                    self.spot(deeper)
+                };
+                format!("Shape.pair({tuple}, {range}, {more})")
+            }
+            _ => format!("flat({})", self.expr(Ty::Bool, deeper)),
+        }
+    }
+
+    fn spot(&mut self, depth: usize) -> String {
+        let (x, y) = (self.expr(Ty::Int, depth), self.float_or_nil(depth));
+        format!("Spot.new(x: {x}, y: {y})")
+    }
+
+    fn float_or_nil(&mut self, depth: usize) -> String {
+        if self.rng.percent(40) {
+            return "nil".into();
+        }
+        self.expr(Ty::Float, depth)
+    }
+
+    /// A value of type `(Int, Float?)`.
+    fn tuple(&mut self, depth: usize) -> String {
+        let (i, f) = (self.expr(Ty::Int, depth), self.float_or_nil(depth));
+        format!("({i}, {f})")
+    }
+
+    fn tag(&mut self, depth: usize) -> String {
+        if self.rng.percent(50) {
+            return (*self.rng.pick(&[":a", ":b", ":c", ":empty"])).to_string();
+        }
+        let (b, n) = (self.expr(Ty::Bool, depth), self.expr(Ty::Int, depth));
+        format!("tag({b}, {n})")
+    }
+
+    fn range(&mut self, depth: usize) -> String {
+        let dots = *self.rng.pick(&["..", "..."]);
+        let (start, end) = (self.expr(Ty::Int, depth), self.expr(Ty::Int, depth));
+        match self.rng.below(5) {
+            0 => format!("(({start}){dots})"),
+            1 => format!("({dots}({end}))"),
+            _ => format!("(({start}){dots}({end}))"),
+        }
+    }
+
+    /// A value of type `ty` that comes from branches or parts.
+    fn from_shape(&mut self, ty: Ty, depth: usize) -> String {
+        match ty {
+            Ty::Int => format!("shape_i({})", self.shape(depth)),
+            Ty::Float if self.rng.percent(15) => "shape_f(nil)".into(),
+            Ty::Float => format!("shape_f({})", self.shape(depth)),
+            Ty::Bool => {
+                let op = *self.rng.pick(&["==", "!="]);
+                match self.rng.below(6) {
+                    0 => {
+                        let shape = self.shape(depth);
+                        let number = if self.rng.percent(30) {
+                            "nil".into()
+                        } else {
+                            self.expr(Ty::Int, depth)
+                        };
+                        format!("shape_b({shape}, {number})")
+                    }
+                    1 => format!("({} {op} {})", self.shape(depth), self.shape(depth)),
+                    2 => {
+                        let name = *self.rng.pick(&[":empty", ":other"]);
+                        format!("({} {op} {name})", self.shape(depth))
+                    }
+                    3 => format!("({} {op} {})", self.tuple(depth), self.tuple(depth)),
+                    4 => format!("({} {op} {})", self.tag(depth), self.tag(depth)),
+                    _ => {
+                        let (number, _) = self.number(depth);
+                        format!("{}.include?({number})", self.range(depth))
+                    }
+                }
+            }
+        }
+    }
+
+    /// A statement with values from `SHAPES`.
+    fn with_shape(&mut self) {
+        match self.rng.below(9) {
+            0 | 1 => {
+                let (name, value) = (self.name("e"), self.shape(2));
+                self.line(&format!("{name} : Shape = {value}"));
+                self.shapes.push(name);
+            }
+            2 if !self.shapes.is_empty() => {
+                let name = self.rng.pick(&self.shapes).clone();
+                let value = match self.rng.below(4) {
+                    0 => ":other".into(),
+                    _ => self.shape(2),
+                };
+                self.line(&format!("{name} = {value}"));
+            }
+            3 => {
+                let (tuple, tag) = (self.tuple(2), self.tag(1));
+                self.line(&format!("puts({tuple}, swap({tuple}), {tag}, [{tag}])"));
+            }
+            4 => {
+                let (a, b, tuple) = (self.name("v"), self.name("m"), self.tuple(2));
+                self.line(&format!("{a}, {b} = {tuple}"));
+                self.line(&format!("puts {b}, {b} == {a}"));
+                self.vars.push(Var {
+                    name: a,
+                    ty: Ty::Int,
+                    fixed: false,
+                });
+            }
+            5 => {
+                let (name, start) = (self.name("r"), self.simple(Ty::Int));
+                let start = if self.wild { start } else { "3".into() };
+                let (count, dots) = (self.rng.below(5), self.rng.pick(&["..", "..."]));
+                self.line(&format!("{name} = ({start}){dots}(({start}) +% {count})"));
+                let item = self.name("i");
+                self.line(&format!("puts {name}, {name}.size, {name}.sum"));
+                self.line(&format!("for {item} in {name}"));
+                let var = Var {
+                    name: item,
+                    ty: Ty::Int,
+                    fixed: true,
+                };
+                self.body(count + 1, Some(var), None);
+            }
+            6 => {
+                let (name, shape, last) = (self.name("h"), self.shape(1), self.shape(1));
+                let number = self.rng.below(9);
+                self.line(&format!(
+                    "{name} = Holder.new(shape: {shape}, of: ({last}, {number}))"
+                ));
+                self.line(&format!("puts {name}, {name} == Holder.new, {name}.last"));
+                self.line(&format!("{name}.last = {last}"));
+                self.line(&format!("{name}.shape = :empty"));
+                self.line(&format!("puts {name}, {name}.last == {name}.shape"));
+            }
+            _ => self.case(),
+        }
+    }
+
+    /// `v = case ... end` with random branches.
+    fn case(&mut self) {
+        let (name, ty) = (self.name("v"), self.ty());
+        let (value, of) = self.number(2);
+        let shape = self.rng.percent(50).then(|| self.shape(1));
+        let of_case = shape.as_ref().unwrap_or(&value);
+        self.line(&format!("{name} = case {of_case}"));
+        for _ in 0..self.rng.below(4) {
+            let number = match self.rng.below(5) {
+                1 => format!("{}..", self.literal(Ty::Int)),
+                2 => format!("..{}", self.literal(Ty::Int)),
+                3 => format!("{} | {}", self.literal(Ty::Int), self.literal(Ty::Int)),
+                _ if of == Ty::Float => self.literal(Ty::Float),
+                _ => self.literal(Ty::Int),
+            };
+            let pattern = *self.rng.pick(&[
+                ":empty",
+                ":empty | :other",
+                ":num(_, nil)",
+                ":num(-5..5, _)",
+                ":spot(Spot(x: 0), _, :a)",
+                ":pair(_, _, nil)",
+            ]);
+            let pattern = if shape.is_some() { pattern } else { &number };
+            // A condition here cannot print, the same as in contracts.
+            let was = std::mem::replace(&mut self.in_contract, true);
+            let guard = if self.rng.percent(30) {
+                format!(" if {}", self.expr(Ty::Bool, 1))
+            } else {
+                String::new()
+            };
+            self.in_contract = was;
+            let result = self.small(ty, 1);
+            self.line(&format!("in {pattern}{guard} then {result}"));
+        }
+        let result = self.small(ty, 1);
+        self.line(&format!("in _ then {result}"));
+        self.line("end");
+        self.vars.push(Var {
+            name,
+            ty,
+            fixed: false,
+        });
     }
 
     /// A statement with `T?`.
@@ -830,6 +1120,9 @@ impl Gen {
                 let other = self.expr(ty, deeper);
                 return format!("({maybe} ?? {other})");
             }
+        }
+        if self.branches && self.rng.percent(12) {
+            return self.from_shape(ty, deeper);
         }
         // What works for every type.
         match self.rng.below(20) {
