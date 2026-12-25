@@ -183,6 +183,7 @@ fn runs_examples() {
         "nil",
         "collections",
         "errors",
+        "error_groups",
         "short_forms",
         "ruby_syntax",
         "ruby_operators",

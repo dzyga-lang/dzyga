@@ -235,6 +235,15 @@ fn types() {
     let error = "error NotEnoughMoney\n\nFile:     account.dzg:1\n";
     check_doc(&folder, "NotEnoughMoney", error);
 
+    let errors =
+        "# Any.\nerror Failed\n  # Which one.\n  id : Int\nend\nerror Lost < Failed\nend\n";
+    let folder = save("error_parent", &[("a.dzg", errors)]);
+    check_doc(
+        &folder,
+        "Lost",
+        "error Lost < Failed\n\nFile:     a.dzg:6\n",
+    );
+
     let source = "enum Pay(T)
   # Done.
   paid(sum : Int, by : T)

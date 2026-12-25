@@ -3970,7 +3970,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 55] = [
+const EXAMPLES: [&str; 56] = [
     "actors",
     "hello",
     "variables",
@@ -3989,6 +3989,7 @@ const EXAMPLES: [&str; 55] = [
     "nil",
     "collections",
     "errors",
+    "error_groups",
     "short_forms",
     "ruby_syntax",
     "ruby_operators",
@@ -4112,7 +4113,6 @@ fn error_declarations() {
             "error A\n  error B\n  end\nend",
             "2:3 `error` can only have fields",
         ),
-        ("error Timeout < Failed\nend", "1:15 "),
         ("error Failed(T)\nend", "1:13 "),
         ("error Shop::Failed\nend", "1:11 "),
         ("def f\n  error Timeout\n  end\nend", "2:3 `error` inside"),
@@ -4120,6 +4120,35 @@ fn error_declarations() {
         ("while a\n  error Timeout\n  end\nend", "2:3 `error` inside"),
         ("a do\n  error Timeout\n  end\nend", "2:3 `error` inside"),
         ("puts 1\nerror A\n  id : Int\n", "2:1 missing `end`"),
+    ]);
+}
+
+#[test]
+fn parent_of_an_error() {
+    check(
+        "error Timeout < Http::Failed\n  seconds : Int\nend",
+        "error Timeout < Http::Failed\n  seconds : Int\nend",
+    );
+    // The first `end` is of the error, the second one is of the module.
+    check(
+        "module Http\n  error Timeout < Failed\n  end\nend\nputs 1",
+        "module Http\n  error Timeout < Failed\n  end\nend; puts(1)",
+    );
+    check_errors(&[
+        ("error Timeout <\nend", "1:16 "),
+        ("error Timeout <", "1:16 "),
+        (
+            "error Timeout < A, B\nend",
+            "1:18 an error can only have one parent",
+        ),
+        (
+            "error Timeout < A(Int)\nend",
+            "1:18 an error has no types in parentheses",
+        ),
+        ("error Timeout < failed\nend", "1:17 the name of a parent"),
+        ("error timeout < Failed\nend", "1:7 the name of an error"),
+        ("error Timeout < Failed\nputs 1", "2:1 `error` can only"),
+        ("error Timeout < Failed\n", "1:1 missing `end`"),
     ]);
 }
 
@@ -4132,6 +4161,7 @@ fn error_is_an_ordinary_name() {
         "log.error \"no\"",
         "error NotFound.new",
         "error X, 1",
+        "limit = 1\nerror limit < 2",
         "def error(text : String)\nend\nerror \"no\"",
         "class A\n  error : String\nend",
     ] {

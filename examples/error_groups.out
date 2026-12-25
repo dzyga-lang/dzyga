@@ -1,0 +1,6 @@
+page /home
+waited 5 seconds for /slow
+failed: no answer from /old
+failed: no answer from /none
+/slow: no answer in 5 seconds
+report: /old
