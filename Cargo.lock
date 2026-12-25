@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "dzyga"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dzyga-fuzz",
  "dzyga-interp",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "dzyga-fuzz"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dzyga-interp",
  "dzyga-ir",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "dzyga-interp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dzyga-ir",
  "dzyga-runtime",
@@ -38,14 +38,14 @@ dependencies = [
 
 [[package]]
 name = "dzyga-ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dzyga-syntax",
 ]
 
 [[package]]
 name = "dzyga-macro"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dzyga-interp",
  "dzyga-ir",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "dzyga-native"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dzyga-ir",
  "dzyga-runtime",
@@ -64,8 +64,8 @@ dependencies = [
 
 [[package]]
 name = "dzyga-runtime"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "dzyga-syntax"
-version = "0.1.0"
+version = "0.2.0"
