@@ -40,11 +40,12 @@ impl Drop for Temporary {
 }
 
 pub fn link(code: &str, output: &Path) -> Result<(), String> {
-    let folder = env::temp_dir().join(format!("dzyga-build-{}", process::id()));
     let cannot =
         |what: &Path, error: io::Error| format!("cannot write {}: {error}", what.display());
-    fs::create_dir(&folder).map_err(|error| cannot(&folder, error))?;
-    let folder = Temporary(folder);
+    let name = format!("dzyga-build-{}", process::id());
+    let folder = new_folder(&env::temp_dir(), &name)
+        .map(Temporary)
+        .map_err(|(folder, error)| cannot(&folder, error))?;
     let (program, runtime) = (folder.0.join("program.ll"), folder.0.join("runtime.a"));
     let write =
         |path: &Path, bytes: &[u8]| fs::write(path, bytes).map_err(|error| cannot(path, error));
@@ -99,6 +100,22 @@ pub fn link(code: &str, output: &Path) -> Result<(), String> {
     fs::rename(&ready.0, output).map_err(|error| cannot(output, error))
 }
 
+/// Makes a folder that was not there. A stopped build leaves its folder, and a later process can
+/// get the same number, so a taken name gets one more number.
+fn new_folder(parent: &Path, name: &str) -> Result<PathBuf, (PathBuf, io::Error)> {
+    let mut folder = parent.join(name);
+    for number in 1.. {
+        match fs::create_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && number < 1000 => {
+                folder = parent.join(format!("{name}-{number}"));
+            }
+            Err(error) => return Err((folder, error)),
+            Ok(()) => break,
+        }
+    }
+    Ok(folder)
+}
+
 fn no_clang(clang: &OsStr, error: &io::Error) -> String {
     let advice = if cfg!(target_os = "macos") {
         "Install it with `xcode-select --install`"
@@ -120,5 +137,22 @@ mod tests {
     fn runtime_is_inside() {
         assert!(RUNTIME.starts_with(b"!<arch>\n"));
         assert!(RUNTIME.len() > 100_000);
+    }
+
+    #[test]
+    fn folder_of_a_stopped_build_is_not_in_the_way() {
+        let parent = env::temp_dir().join(format!("dzyga-link-test-{}", process::id()));
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir(&parent).unwrap();
+        let parent = Temporary(parent);
+        let names = [(); 3].map(|()| new_folder(&parent.0, "build").unwrap());
+        assert_eq!(
+            names,
+            ["build", "build-1", "build-2"].map(|name| parent.0.join(name))
+        );
+        // Other errors are not hidden.
+        let (folder, error) = new_folder(&parent.0.join("none"), "build").unwrap_err();
+        assert_eq!(folder, parent.0.join("none").join("build"));
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 }
