@@ -18,6 +18,7 @@ mod enums;
 mod examples;
 mod extensions;
 mod flow;
+mod futures;
 mod generic;
 mod json;
 pub mod library;
@@ -52,7 +53,7 @@ use crate::borrow;
 use crate::builtins::{self, builtins};
 use crate::changes;
 use crate::methods::without_super;
-use crate::names::{SELF, SUPER, has_debugger, names_in_lambdas};
+use crate::names::{ASYNC, SELF, SUPER, has_debugger, names_in_lambdas};
 use crate::parallel::{self, no_leaving};
 use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told, type_name};
@@ -1398,6 +1399,10 @@ struct Code {
     rescues: usize,
     /// How many of them catch `ActorDown` of the language.
     down_rescues: usize,
+    /// Where `acc.async` stands before the dot of a call.
+    async_at: Option<Span>,
+    /// What `acc.async` has given.
+    sent: HashSet<VarId>,
     /// See `Function::passes_down`.
     passes_down: bool,
     /// Errors that can leave this code from the places that are already built.
@@ -1486,6 +1491,8 @@ impl Code {
             only_nil: None,
             rescues: 0,
             down_rescues: 0,
+            async_at: None,
+            sent: HashSet::new(),
             passes_down: false,
             thrown: Vec::new(),
             raises_of: Vec::new(),
@@ -1708,7 +1715,11 @@ impl<'a> Builder<'a> {
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
         if self.f.blocks[self.f.current].end.is_none() {
             self.set_type(target, &kind, span);
-            self.note_faults(target, &kind, span);
+            if self.is_sent(&kind) {
+                self.note_sent(target, &kind);
+            } else {
+                self.note_faults(target, &kind, span);
+            }
             self.add_breaks(target, &kind);
             self.note_types(target, &kind);
             let block = &mut self.f.blocks[self.f.current];
@@ -3055,7 +3066,13 @@ impl<'a> Builder<'a> {
                 && !self.is_around_call(receiver)
                 && self.may_be_field(receiver, name) =>
             {
-                let object = self.before_dot(receiver, *safe);
+                let object = self.before_call(receiver, *safe);
+                if !self.is_dynamic {
+                    if let Some(sent) = self.async_of(object, (name, args, None), span) {
+                        return sent;
+                    }
+                    self.check_sent(object, name, span);
+                }
                 if self.calls_extension(object, name) {
                     let hint = Ty::Unknown;
                     return self.object_call(
@@ -3293,6 +3310,14 @@ impl<'a> Builder<'a> {
             && self.own_field(name).is_none()
             && self.hidden(name).is_none();
         if matches!(receiver.kind, ExprKind::SelfRef) && self.has_self() && !is_by_name {
+            if split_bang(written_name).0 == ASYNC && !self.is_dynamic {
+                let expected = self.f.async_at.take();
+                let object = self.self_value(receiver.span);
+                self.f.async_at = expected;
+                if let Some(sent) = self.async_of(object, (written_name, args, block), span) {
+                    return sent;
+                }
+            }
             return self.self_call(written_name, args, block, span);
         }
         if safe && self.safe_after_type(receiver, name, span) {
@@ -3331,7 +3356,7 @@ impl<'a> Builder<'a> {
             return self.call_value(&call, block, span);
         }
         let object = receiver;
-        let receiver = self.before_dot(receiver, safe);
+        let receiver = self.before_call(receiver, safe);
         self.object_call(
             Some(object),
             receiver,
@@ -3352,6 +3377,12 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let (name, bang) = split_bang(written_name);
+        if !self.is_dynamic {
+            if let Some(sent) = self.async_of(receiver, (written_name, args, block), span) {
+                return sent;
+            }
+            self.check_sent(receiver, written_name, span);
+        }
         if name == "with"
             && let Some(splat) = args.iter().find(|arg| arg.is_splat())
         {

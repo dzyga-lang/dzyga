@@ -29,7 +29,7 @@ use super::{
 use crate::generics::Generic;
 use crate::ir::{maker, title};
 use crate::methods::library_method;
-use crate::names::SELF;
+use crate::names::{ASYNC, SELF};
 use crate::structs::closed_field;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
@@ -43,7 +43,8 @@ pub use mixins::{Before, Link, lower_copies};
 
 /// Types the language has by itself.
 pub const BUILTIN_TYPES: &[&str] = &[
-    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error", "Dynamic",
+    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error",
+    "Dynamic", "Future",
 ];
 
 /// The field every error has.
@@ -748,6 +749,10 @@ impl Context {
                 let message = "`message` is the text of the error, write `message : String`";
                 self.error(field.ty.span, message);
             }
+        }
+        let own = class.fields.iter().find(|field| field.name == ASYNC);
+        if let Some(own) = own.filter(|_| class.kind == ClassKind::Actor) {
+            self.error(own.span, super::futures::OWN_ASYNC);
         }
         self.warn_open_class_methods(class);
         let id = self.classes.len();

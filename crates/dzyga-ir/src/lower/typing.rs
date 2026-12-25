@@ -116,6 +116,10 @@ impl Context {
                 let item = inner(item);
                 return self.types.set(item);
             }
+            // The code does not say which errors `await` can give.
+            ([name], [answer]) if name == "Future" => {
+                return self.types.future(inner(answer), vec![None]);
+            }
             ([name], [key, value]) if name == "Hash" => {
                 let (key, value) = (inner(key), inner(value));
                 return self.types.hash(key, value);
@@ -205,6 +209,7 @@ impl Context {
             let (need, example) = match name.as_str() {
                 "Array" => (1, "Array(Int)"),
                 "Set" => (1, "Set(Int)"),
+                "Future" => (1, "Future(Int)"),
                 "Hash" => (2, "Hash(String, Int)"),
                 _ if count > 0 => {
                     return Some(format!("`{name}` has no types in parentheses"));
@@ -212,10 +217,10 @@ impl Context {
                 _ => return None,
             };
             return (count != need).then(|| {
-                let what = if need == 1 {
-                    "the type of its elements"
-                } else {
-                    "the types of its keys and values"
+                let what = match name.as_str() {
+                    "Future" => "the type of the answer",
+                    "Hash" => "the types of its keys and values",
+                    _ => "the type of its elements",
                 };
                 format!("`{name}` needs {what}, for example `{example}`")
             });

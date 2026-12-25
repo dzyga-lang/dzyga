@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::debugger::Debugger;
 use crate::falls::Clock;
+use crate::futures::Mail;
 use crate::json;
 use crate::settings::{HIDDEN, Settings};
 use crate::test::{Example, Sequences};
@@ -31,6 +32,8 @@ pub struct Output<'a> {
     pub clock: Clock<'a>,
     /// Only the console has it: the actors that fell in this input and will start again after it.
     pub fallen: Option<Vec<Rc<Object>>>,
+    /// Messages that a part of a test or an input of the console has left after a failure.
+    pub mail: Mail,
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;

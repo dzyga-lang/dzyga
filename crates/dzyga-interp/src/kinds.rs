@@ -60,6 +60,8 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
         | (Ty::Text, Value::Str(_))
         | (Ty::Range, Value::Range(_))
         | (Ty::Function(_), Value::Lambda(_))
+        | (Ty::Future(_), Value::Future(_))
+        | (Ty::Class(_), Value::Post(_))
         | (Ty::Error(None), Value::Error(_)) => true,
         (Ty::Enum(id), Value::Variant(variant)) => {
             let known = &program.enums[id].variants[variant.variant].types;

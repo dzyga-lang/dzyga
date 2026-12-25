@@ -12,7 +12,7 @@ use crate::changes::inner;
 use crate::ir::extended_types;
 use crate::lower::split_bang;
 use crate::methods::without_super;
-use crate::names::{ON_START, SELF};
+use crate::names::{AWAIT, ON_START, SELF};
 use crate::types::{SEND, own_operator};
 use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, Function, Instr, InstrKind, OuterVar, Program,
@@ -541,6 +541,9 @@ impl<'a> Purity<'a> {
         let ty = self.program.types.without_nil(ty);
         if name == "call" && matches!(ty, Ty::Function(_) | Ty::Unknown) {
             step.does = Some(calls_unknown("a lambda"));
+        }
+        if name == AWAIT && matches!(ty, Ty::Future(_) | Ty::Unknown) {
+            step.does = Some("waits for an actor".into());
         }
         self.method(step, ty, name);
         let name = without_super(name);

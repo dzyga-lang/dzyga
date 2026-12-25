@@ -11,6 +11,7 @@ use dzyga_syntax::Span;
 
 use crate::actors::State;
 use crate::falls::Actor;
+use crate::futures::Future;
 use crate::ops;
 use crate::range::Range;
 use crate::settings::HIDDEN;
@@ -39,6 +40,9 @@ pub enum Value {
     /// Behind `Rc`, so that the other values do not get bigger.
     Range(Rc<Range>),
     Lambda(Rc<Lambda>),
+    /// `acc.async`: a call of its method does not wait for the answer.
+    Post(Rc<Object>),
+    Future(Rc<Future>),
     Object(Rc<Object>),
     /// Every variable, field and array element has its own `Rc`, only a place and `Place`
     /// can share it. Cloning the value does not copy the struct, `copy` is for that.
@@ -119,6 +123,8 @@ impl Value {
             Self::Hash(table) | Self::Set(table) => table.kind.name(),
             Self::Range(_) => "Range",
             Self::Lambda(_) => "lambda",
+            Self::Post(_) => "async",
+            Self::Future(_) => "Future",
             Self::Object(object) | Self::Struct(object) => &object.class_name,
             Self::Error(error) => &error.object.class_name,
             Self::Variant(variant) => &variant.enum_name,
@@ -301,6 +307,7 @@ impl Value {
         while let Some(value) = values.pop() {
             match value {
                 Self::Object(object) => return Some(object.class_name.clone()),
+                Self::Future(_) | Self::Post(_) => return Some(value.type_name().into()),
                 Self::Array(array) if seen.insert(Rc::as_ptr(&array).cast()) => {
                     values.extend(array.items.borrow().iter().cloned());
                 }
@@ -422,6 +429,8 @@ impl<'a> Writer<'a> {
             }
             Value::Range(range) => write!(out, "{range}").expect("writing to a string works"),
             Value::Lambda(_) => out.push_str("<lambda>"),
+            Value::Post(_) => out.push_str("<async>"),
+            Value::Future(_) => out.push_str("<future>"),
             Value::Code(_) => return Err(NO_TEXT.into()),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
             Value::Error(error) => self.error(value, &error.object, depth)?,
@@ -1110,6 +1119,8 @@ impl Drop for Cell {
                 | Value::Hash(_)
                 | Value::Set(_)
                 | Value::Lambda(_)
+                | Value::Post(_)
+                | Value::Future(_)
                 | Value::Object(_)
                 | Value::Struct(_)
                 | Value::Error(_)
@@ -1143,7 +1154,11 @@ pub fn release(mut values: Vec<Value>) {
                     values.append(&mut lambda.cells);
                 }
             }
-            Value::Object(object) | Value::Struct(object) => {
+            Value::Future(future) => {
+                let future = Rc::into_inner(future);
+                values.extend(future.and_then(Future::into_value));
+            }
+            Value::Object(object) | Value::Struct(object) | Value::Post(object) => {
                 if let Some(mut object) = Rc::into_inner(object) {
                     let fields = object.fields.get_mut().drain(..);
                     values.extend(fields.filter_map(Slot::into_value));

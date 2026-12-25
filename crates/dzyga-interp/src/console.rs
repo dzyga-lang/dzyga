@@ -6,6 +6,7 @@ use dzyga_ir::{FuncId, Program};
 use dzyga_syntax::Sources;
 
 use crate::debugger::Debugger;
+use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again};
@@ -98,6 +99,7 @@ impl Session {
             debugger: streams.debugger,
             clock: None,
             fallen: Some(Vec::new()),
+            mail: Mail::default(),
         };
         let cells = self.cells.clone();
         let constants = &mut self.constants;

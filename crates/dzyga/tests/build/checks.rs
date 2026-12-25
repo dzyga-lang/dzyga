@@ -162,7 +162,7 @@ fn type_error_in_an_empty_body_in_a_project() {
 fn new_of_a_class_is_one_error() {
     let class = "class P\n  writable x : Int\n  y : Int = 2\nend\n";
     let object = ("5:5", "an object of `P`");
-    check_errors("object", &format!("{class}p = P.new(x: 1)"), &[object]);
+    check_errors("one_new", &format!("{class}p = P.new(x: 1)"), &[object]);
     // A change after `new` is a separate one.
     let source = format!("{class}p = P.new(x: 1)\np.x = 5");
     let expected = [object, ("6:1", "changing a field")];
