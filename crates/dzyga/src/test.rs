@@ -16,11 +16,12 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dzyga_interp::{Check, Settings, System, contract_checks};
+use dzyga_interp::{Check, RustCrate, Settings, System, contract_checks};
 use dzyga_ir::{Lowered, Program, Test, lower_file_tests, lower_project_tests};
 use dzyga_syntax::{Error, Sources, Span, Tree};
 
 use crate::project::Project;
+use crate::rust;
 use crate::settings;
 use crate::{Show, wrong_output};
 use messages::Message;
@@ -185,6 +186,7 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
     let system = system.map_err(|problem| project.tell(problem))?;
     let started = Settings::gather(&program, system.clone());
     started.map_err(|errors| project.show(errors))?;
+    let crates = rust::build(project, &program, false)?;
 
     let is_serial = |place: &usize| matches!(&jobs[*place], Job::Test(_, test) if test.serial);
     let ready = |place: &usize| jobs[*place].skipped().is_none();
@@ -194,6 +196,7 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
     let run = Run {
         project,
         system: &system,
+        crates: &crates,
         jobs: &jobs,
         tests: program.tests.len(),
         seed: choice.seed,
@@ -316,6 +319,8 @@ fn print(
 struct Run<'a> {
     project: &'a Project,
     system: &'a System,
+    /// Functions in Rust are ready before the first test.
+    crates: &'a [RustCrate],
     /// What to run, in the order of the report.
     jobs: &'a [Job],
     /// How many tests the program has.
@@ -490,6 +495,7 @@ impl Run<'_> {
         // If the process is already gone, its output will tell that.
         let _ = messages::write_project(&mut input, self.project)
             .and_then(|()| messages::write_system(&mut input, self.system))
+            .and_then(|()| messages::write_crates(&mut input, self.crates))
             .and_then(|()| messages::write_seed(&mut input, self.seed));
         process.input = Some(input);
         Ok(process)

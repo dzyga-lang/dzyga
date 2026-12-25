@@ -312,7 +312,7 @@ pub(super) fn is_hole_name(kind: &TokenKind) -> bool {
     matches!(kind, TokenKind::Name(name) | TokenKind::Const(name) if is_hole(name))
 }
 
-fn is_hole(name: &str) -> bool {
+pub(super) fn is_hole(name: &str) -> bool {
     name.starts_with('$')
 }
 
@@ -538,6 +538,7 @@ impl Parser<'_> {
             | ExprKind::Assert(_)
             | ExprKind::Expect(_)
             | ExprKind::Debugger(_)
+            | ExprKind::RustCode
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
             | ExprKind::Group(_)

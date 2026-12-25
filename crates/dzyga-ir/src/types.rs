@@ -944,6 +944,7 @@ impl Known<'_> {
             InstrKind::RunExample(_) => Ty::Nil,
             InstrKind::Stub { result, .. } => Ty::Class(*result),
             InstrKind::ToJson(_) => Ty::Text,
+            InstrKind::Rust { ty, .. } => *ty,
             InstrKind::ParseJson {
                 text, ty: wanted, ..
             } => match ty(text) {

@@ -244,6 +244,44 @@ fn spin_twice() {
     check_error(&source, (2, 1), second, &["already"]);
 }
 
+// The crate in Rust
+
+const CRATE: &str = "`rust \"rust\"`";
+
+#[test]
+fn crate_in_rust() {
+    assert_eq!(parse_spinfile("").unwrap().rust, None);
+    let source = "dzyga \"0.1\"\nrust \"native/my crate\" # ours\n";
+    let found = parse_spinfile(source).unwrap().rust.unwrap();
+    let place = Sources::one("Spinfile", source)
+        .text(found.span)
+        .to_string();
+    assert_eq!(
+        (&*found.path, &*place),
+        ("native/my crate", "\"native/my crate\"")
+    );
+}
+
+#[test]
+fn wrong_crate_command() {
+    for (source, column, code) in [
+        ("rust", 1, "rust"),
+        ("rust path: \"rust\"", 6, "path: \"rust\""),
+        ("rust \"#{x}\"", 6, "\"#{x}\""),
+        ("rust \"a\", \"b\"", 11, "\"b\""),
+        ("rust \"\"", 6, "\"\""),
+        ("rust 1", 6, "1"),
+    ] {
+        check_error(source, (1, column), code, &[CRATE]);
+    }
+}
+
+#[test]
+fn crate_twice() {
+    let source = "rust \"rust\"\nrust \"rust\"";
+    check_error(source, (2, 1), "rust \"rust\"", &["already"]);
+}
+
 // What `Spinfile` does not have yet
 
 #[test]

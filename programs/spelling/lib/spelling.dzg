@@ -1,0 +1,28 @@
+# Finds typos. The slow part is in `rust/src/lib.rs`.
+module Spelling
+  KNOWN = [
+    "a", "brown", "dog", "fox", "jumps", "lazy", "over", "quick", "the", "кіт"
+  ]
+
+  # Words of the text in small letters.
+  rust def words(text : String) : Array(String)
+
+  # Known words that look like this one, and how many letters are different.
+  internal rust def closest(
+    word : String, known : Array(String), limit : Int = 2
+  ) : Array((String, Int)) raises RustError
+
+  def suggest(word : String, limit : Int = 2) : Array(String)
+    requires limit >= 0
+    found : Array(String) = []
+    for (known, _) in closest!(word, KNOWN, limit)
+      found << known
+    end
+    found
+  end
+
+  # Words that are not known.
+  def typos(text : String) : Array(String)
+    words(text).reject { |word| KNOWN.include?(word) }
+  end
+end

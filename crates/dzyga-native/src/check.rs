@@ -54,6 +54,8 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
                     skipped.push(self::unsupported(instr.span, "types in parentheses here"));
                 } else if program.functions[func].is_dynamic {
                     // `first_dynamic` has told about it.
+                } else if is_rust(program, func) {
+                    errors.push(self::unsupported(instr.span, "`rust def`"));
                 } else if is_from_mixin(program, func) {
                     // `check_values` tells about a struct with a mixin. A built-in type gets it
                     // from an `extend`.
@@ -106,6 +108,13 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
 fn in_library(program: &Program, id: FuncId) -> bool {
     let mut blocks = program.functions[id].blocks.iter();
     blocks.any(|block| block.instrs.iter().any(|instr| is_library(instr.span)))
+}
+
+/// Whether the code of the function is in a Rust crate.
+fn is_rust(program: &Program, id: FuncId) -> bool {
+    let mut blocks = program.functions[id].blocks.iter();
+    let is_rust = |instr: &Instr| matches!(instr.kind, InstrKind::Rust { .. });
+    blocks.any(|block| block.instrs.iter().any(is_rust))
 }
 
 /// Whether the code is written in the text of a mixin.

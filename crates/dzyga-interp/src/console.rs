@@ -10,6 +10,7 @@ use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again, stop_actors};
+use crate::rust::Running;
 use crate::settings::Settings;
 use crate::stopping::Living;
 use crate::supervisors::Team;
@@ -35,6 +36,7 @@ pub struct Session {
     cells: Vec<Value>,
     team: Team,
     living: Living,
+    rust: Running,
     timers: Timers,
 }
 
@@ -46,6 +48,7 @@ impl Session {
             cells: Vec::new(),
             team: Team::default(),
             living: Living::default(),
+            rust: Running::default(),
             timers: Timers::default(),
         };
         session.execute(program, Program::MAIN, input, streams)?;
@@ -118,6 +121,7 @@ impl Session {
             mail: Mail::default(),
             team: self.team.clone(),
             living: self.living.clone(),
+            rust: self.rust.clone(),
             timers: self.timers.clone(),
             watch: None,
             is_whole: false,

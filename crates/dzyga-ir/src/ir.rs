@@ -8,6 +8,7 @@ use dzyga_syntax::{Sources, Span};
 use crate::generics::{Classes, Enums, Params, made_id, made_number};
 use crate::methods::{self, SUPER_LIBRARY, library_method};
 use crate::root::Root;
+use crate::rust::RustFunction;
 
 /// Number of a variable inside a function.
 pub type VarId = usize;
@@ -2144,6 +2145,15 @@ pub enum InstrKind {
         /// `JsonError`
         error: ClassId,
     },
+    /// The whole body of a `rust def`: a call of a function in Rust.
+    Rust {
+        function: Rc<RustFunction>,
+        args: Vec<VarId>,
+        /// The type of the result.
+        ty: Ty,
+        /// `RustError`, if the function can raise it.
+        error: Option<ClassId>,
+    },
     /// The method is looked up at run time by the type of the value. Reading a field through a dot
     /// is here too.
     Method {
@@ -2403,6 +2413,7 @@ impl InstrKind {
             | Self::NewSet(values)
             | Self::Join(values)
             | Self::Tuple(values)
+            | Self::Rust { args: values, .. }
             | Self::Quote { values, .. }
             | Self::CallBlock { args: values, .. }
             | Self::Variant { data: values, .. }
@@ -2610,6 +2621,7 @@ impl InstrKind {
             | Self::NewSet(values)
             | Self::Join(values)
             | Self::Tuple(values)
+            | Self::Rust { args: values, .. }
             | Self::Quote { values, .. }
             | Self::CallBlock { args: values, .. }
             | Self::Variant { data: values, .. }

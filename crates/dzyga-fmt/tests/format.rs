@@ -561,3 +561,11 @@ fn spinfile() {
         "# Shop\ndzyga \"0.1\"\n\nenvironments :development, :test,\n  :production\n"
     );
 }
+
+#[test]
+fn rust_def() {
+    check(
+        "module A\nrust def   f( a : Int ) : Int\n    internal rust def g\ndef h\n1\nend\nend\n",
+        "module A\n  rust def f(a : Int) : Int\n  internal rust def g\n  def h\n    1\n  end\nend\n",
+    );
+}

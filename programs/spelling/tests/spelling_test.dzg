@@ -1,0 +1,15 @@
+describe Spelling do
+  it "splits a text into words" do
+    assert Spelling.words("One, two: ТРИ!") == ["one", "two", "три"]
+    assert Spelling.words("?!").empty?
+  end
+
+  it "suggests the closest words first" do
+    assert Spelling.suggest("foxx") == ["fox"]
+    assert Spelling.suggest("dox") == ["dog", "fox"]
+  end
+
+  it "knows what is wrong" do
+    assert_raises(RustError) { try Spelling.closest("a", [], -1) }
+  end
+end

@@ -1,0 +1,17 @@
+text = "The quikc brown fox jumps ovr a lazy dgo. Кит!"
+
+for word in Spelling.typos(text)
+  puts "#{word}: #{Spelling.suggest(word).join(", ")}"
+end
+
+counts : Hash(String, Int) = {}
+for word in Spelling.words("The fox and the dog and the cat")
+  counts[word] = (counts[word] ?? 0) + 1
+end
+puts counts
+
+begin
+  puts try Spelling.closest("fox", Spelling::KNOWN, -1)
+rescue error : RustError
+  puts "Error: #{error.message}"
+end
