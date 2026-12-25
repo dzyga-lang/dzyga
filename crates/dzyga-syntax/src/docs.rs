@@ -3,7 +3,7 @@
 use crate::ast::{
     Body, Class, Decorator, Def, Enum, Expr, ExprKind, Field, Macro, Mark, Method, Module, Variant,
 };
-use crate::{Error, Sources, Span, TokenKind, Tree, lex_at};
+use crate::{Error, Sources, Span, TokenKind, Tree, is_hidden, lex_at};
 
 /// Something that can have a description.
 pub struct Declared<'a> {
@@ -139,7 +139,7 @@ impl<'a> Finder<'a> {
             let kind = DeclaredKind::Field(field);
             self.add((path, ".", &field.name), kind, (at, at), hidden);
         }
-        for method in &class.methods {
+        for method in class.methods.iter().filter(|one| !is_hidden(&one.def.name)) {
             let at = method.span.start;
             let start = start_of(&method.def, at);
             let kind = DeclaredKind::Method(method);

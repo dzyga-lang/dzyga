@@ -40,6 +40,7 @@ mod table;
 mod tags;
 mod test;
 mod timeouts;
+mod timers;
 mod value;
 
 pub use console::{Session, Streams};

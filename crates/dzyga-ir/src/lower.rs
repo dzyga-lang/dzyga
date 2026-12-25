@@ -35,6 +35,7 @@ mod spread;
 mod stubs;
 mod supervisors;
 mod tables;
+mod timers;
 mod typing;
 #[cfg(debug_assertions)]
 mod unknown;
@@ -48,7 +49,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     Matcher, Param, SharedTable, Slot, StrPiece, Supervisor, Test, TestSetup, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Sources, Span, Spinfile, Tree, ruby_hint};
+use dzyga_syntax::{Error, Op, Sources, Span, Spinfile, Tree, is_hidden, ruby_hint};
 
 use crate::borrow;
 use crate::builtins::{self, builtins};
@@ -166,7 +167,16 @@ pub fn lower_seeing(trees: &[Tree], is_project: bool, sources: &Sources) -> Lowe
 pub fn is_builtin(name: &str) -> bool {
     classes::BUILTIN_TYPES.contains(&name)
         || library::find(name).is_some()
-        || ["Log", "JSON", "File", "ARGS", config::ENV, config::DZYGA].contains(&name)
+        || [
+            "Log",
+            "Events",
+            "JSON",
+            "File",
+            "ARGS",
+            config::ENV,
+            config::DZYGA,
+        ]
+        .contains(&name)
 }
 
 fn bodies(trees: &[Tree]) -> Vec<&[Expr]> {
@@ -581,7 +591,7 @@ fn lower_method(
     };
     function.end(End::Return(result));
     // An error that leaves `on_start` is a fall of the actor.
-    if !is_abstract && !function.is_on_start(def) {
+    if !is_abstract && !function.is_on_start(def) && !is_hidden(&def.name) {
         function.check_declared(def);
     }
     let mut function = function.finish(full_name.clone(), own + params.len());
@@ -2956,6 +2966,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Quote(quote) => return self.quote(quote, span),
             ExprKind::Stub(stub) => return self.stub(stub, span),
+            ExprKind::Timer(timer) => return self.timer(timer, span),
             ExprKind::Lambda(lambda) => {
                 let ty = self.cx.types.lambda(hint);
                 if let Some(ty) = &ty {
@@ -3338,6 +3349,9 @@ impl<'a> Builder<'a> {
         }
         if self.is_log(receiver) {
             return self.log(written_name, args, block, span);
+        }
+        if self.is_events(receiver) {
+            return self.events(written_name, args, block, span);
         }
         if self.is_dzyga(receiver) {
             return self.dzyga(receiver, written_name, args, block, span);

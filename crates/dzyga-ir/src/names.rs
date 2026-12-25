@@ -2,7 +2,7 @@
 //! cell from the very start.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Slot, StrPiece};
+use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Slot, StrPiece, TimerCode};
 
 use crate::lower::{old_name, split_bang};
 
@@ -13,6 +13,10 @@ pub const SELF: &str = "self";
 pub const SUPER: &str = "super";
 /// The language itself calls this method of an actor.
 pub const ON_START: &str = "on_start";
+
+pub const AFTER: &str = "after";
+
+pub const EVENTS: &str = "Events";
 /// `acc.async.name(...)` sends a message and does not wait for the answer.
 pub const ASYNC: &str = "async";
 /// `acc.within(30.seconds).name(...)` waits for the answer for so long.
@@ -355,6 +359,13 @@ impl Names<'_> {
                 self.body(&stub.def.body);
                 self.in_lambda = outer;
                 self.lambda = around;
+            }
+            ExprKind::Timer(timer) => {
+                self.add(SELF);
+                self.expr(&timer.time);
+                if let TimerCode::Lambda(code) = &timer.code {
+                    self.expr(code);
+                }
             }
             ExprKind::Lambda(lambda) => {
                 let outer = std::mem::replace(&mut self.in_lambda, true);

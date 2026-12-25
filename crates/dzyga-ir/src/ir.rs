@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-pub use dzyga_syntax::ast::{Borrow, ClassKind, ContractKind};
+pub use dzyga_syntax::ast::{Borrow, ClassKind, ContractKind, TimerWord};
 use dzyga_syntax::{Sources, Span};
 
 use crate::generics::{Classes, Enums, Params, made_id, made_number};
@@ -590,6 +590,13 @@ impl Class {
 
     pub fn field(&self, name: &str) -> Option<FieldId> {
         self.fields.iter().position(|field| &*field.name == name)
+    }
+
+    /// The types after `on` with the names of the hidden methods, if this is an actor.
+    pub fn events(&self) -> impl Iterator<Item = (Rc<str>, ClassId)> {
+        let methods = self.methods.iter();
+        let methods = methods.filter(|method| method.name.starts_with("on#"));
+        methods.filter_map(|method| Some((method.name.clone(), method.takes().class()?)))
     }
 
     pub fn method(&self, name: &str) -> Option<&Method> {
@@ -1571,6 +1578,14 @@ impl Level {
     }
 }
 
+/// The code of a timer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimerSource {
+    /// The name of a hidden method of the actor.
+    Method(Rc<str>),
+    Lambda(VarId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstrKind {
     Nil,
@@ -1939,6 +1954,15 @@ pub enum InstrKind {
         text: VarId,
         values: Vec<LogValue>,
     },
+    /// `every` or `after`: this actor runs the code later. If `time` is not a `Duration`, a `panic`.
+    Timer {
+        actor: VarId,
+        word: TimerWord,
+        time: VarId,
+        code: TimerSource,
+    },
+    /// `Events.publish(event)`. If this is not an object of a class or a struct, a `panic`.
+    Publish(VarId),
     /// The next line of input or `nil`.
     Gets,
     /// `ENV["HOME"]`: the variable or `nil`. If the name is not a string, a `panic`.
@@ -2152,6 +2176,7 @@ impl InstrKind {
             | Self::ToJson(value)
             | Self::ParseJson { text: value, .. }
             | Self::Exit(value)
+            | Self::Publish(value)
             | Self::Dbg { text: value, .. }
             | Self::Member { object: value, .. }
             | Self::Field { object: value, .. }
@@ -2160,6 +2185,12 @@ impl InstrKind {
                 let values = values.iter().flat_map(|one| [one.value, one.shown]);
                 std::iter::once(*text).chain(values).collect()
             }
+            Self::Timer {
+                actor, time, code, ..
+            } => match code {
+                TimerSource::Method(_) => vec![*actor, *time],
+                TimerSource::Lambda(code) => vec![*actor, *time, *code],
+            },
             Self::Place(read) => read.uses(),
             Self::Store { cell: a, value: b }
             | Self::Same(a, b)

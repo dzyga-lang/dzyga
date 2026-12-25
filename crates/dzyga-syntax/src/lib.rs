@@ -12,6 +12,7 @@ mod token;
 
 pub use error::Error;
 pub use lexer::{Lexed, MARK, lex, lex_at};
+pub use parser::timers::{START_TIMERS, is_hidden, shown_method};
 pub use parser::{
     Broken, CallPlace, Known, MacroArg, MacroCall, Macros, Part, Read, Tree, check_last,
     check_together, macro_names, not_literal, parse, parse_at, parse_one, parse_part,

@@ -9,6 +9,7 @@ use dzyga_ir::{Bang, Miss, Program};
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::Error;
 
+use super::due;
 use super::{Exit, Frame, Passed, PassedCode, Stack, Stop, leave, panic, panic_error};
 use crate::actors::State;
 use crate::falls;
@@ -48,7 +49,7 @@ impl Parked {
 
 impl Stack<'_> {
     pub fn now(&self) -> Duration {
-        falls::now(self.clock).saturating_sub(self.paused)
+        falls::now(self.clock).saturating_sub(self.timers.paused())
     }
 
     /// The top call waits for an actor not longer than its limit says.
@@ -107,6 +108,7 @@ impl Frame {
             Steps::Turn(turn) => Some(&turn.limit),
             Steps::Wait(wait) => Some(&wait.limit),
             Steps::Post(post) => Some(&post.limit),
+            Steps::Publish(publish) => Some(&publish.limit),
             _ => None,
         }
     }
@@ -117,6 +119,7 @@ impl Frame {
             Steps::Turn(turn) => Some(&mut turn.limit),
             Steps::Wait(wait) => Some(&mut wait.limit),
             Steps::Post(post) => Some(&mut post.limit),
+            Steps::Publish(publish) => Some(&mut publish.limit),
             _ => None,
         }
     }
@@ -166,6 +169,10 @@ pub(super) fn time_out(program: &Program, frames: &mut Stack, call: usize) -> Re
     }
     let above = frames.split_off(call + 1);
     park(program, frames, above);
+    if matches!(frames[call].as_steps(), Some(Steps::Publish(_))) {
+        due::skip_late(program, frames);
+        return Ok(());
+    }
     let mut waiting = frames.pop().expect("it is the one that waits");
     let target = waiting.target;
     let actor = match waiting.steps.as_deref_mut() {
@@ -314,7 +321,10 @@ fn park(program: &Program, frames: &mut Stack, above: Vec<Frame>) {
             let answer = serving.answer(result);
             let future = part[0].reply.clone().expect("it stands for the sender");
             match answer {
-                Ok(value) => future.set(Answer::Value(value)),
+                Ok(value) => {
+                    future.set(Answer::Value(value));
+                    frames.end_hook(&future);
+                }
                 Err(reason) => {
                     let message = format!("panic: {reason}");
                     let span = future.span;

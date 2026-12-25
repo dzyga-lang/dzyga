@@ -595,6 +595,15 @@ fn single_actor() {
     check_console(&folder, "1\nMetrics.add\nMetrics.add\n", started);
 }
 
+/// Timers and `on` are not methods that somebody can call.
+#[test]
+fn timers() {
+    let text = "class Changed\nend\nactor A\n  every 5.seconds do\n  end\n  on Changed do\n  end\n  \
+                def go\n  end\nend\n";
+    let folder = save("docs_timers", &[("lib/a.dzg", text)]);
+    check_doc(&folder, "A", "actor A\n\ngo\n\nFile:     lib/a.dzg:3\n");
+}
+
 #[test]
 fn supervisor_in_a_project() {
     let root = format!("{SINGLE}\nsupervisor Root\n  child Metrics\nend\n");

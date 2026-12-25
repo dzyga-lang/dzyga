@@ -1,12 +1,12 @@
 //! What a broken contract says. Here, so that the interpreter and compiled programs say the same.
 
-use dzyga_syntax::{Sources, Span, without_marks};
+use dzyga_syntax::{Sources, Span, shown_method, without_marks};
 
 use crate::{FuncId, Program};
 
 /// The name of a function for messages: `Account.open` for `def self.open`.
 pub fn shown_name(program: &Program, func: FuncId) -> String {
-    program.functions[func].name.replace(".self.", ".")
+    shown_method(&program.functions[func].name.replace(".self.", "."))
 }
 
 /// The contract as it is written, only the first line of a long one.

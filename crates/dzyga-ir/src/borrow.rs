@@ -558,6 +558,7 @@ impl<'a> View<'a> {
             | InstrKind::Dbg { .. }
             | InstrKind::Debugger { .. }
             | InstrKind::Log { .. }
+            | InstrKind::Publish(_)
             | InstrKind::EnvVar(_)
             | InstrKind::ToJson(_)
             | InstrKind::ParseJson { .. }
