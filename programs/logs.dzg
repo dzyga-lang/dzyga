@@ -220,7 +220,7 @@ errors : Array(String) = []
 
 while true
   # workaround: no `while line = gets`
-  line = gets
+  line = try gets
   break if line == nil
   begin
     request = try parser.parse(line)

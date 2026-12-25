@@ -332,6 +332,7 @@ impl Builder<'_> {
             InstrKind::Binary { op, left, .. } => self.operator_faults(*op, ty(left)),
             InstrKind::CallBlock { level, .. } => ("call".into(), self.own_block_faults(*level)),
             InstrKind::RunExample(_) => ("run".into(), vec![Fault::Unknown]),
+            InstrKind::Gets { error } => ("gets".into(), vec![Fault::Only(*error)]),
             InstrKind::ParseJson { ty, error, .. } => self.json_faults(*ty, *error),
             InstrKind::New(class) => {
                 let maker = self.classes()[*class].maker();
@@ -565,9 +566,11 @@ impl Builder<'_> {
                     if matches!(spread.call, SpreadCall::Block { .. }));
             if !is_block {
                 let names = self.cx.fault_names(&faults);
-                let message = format!(
-                    "`{name}` can raise {names}: write `try` before the call or `rescue` after it"
-                );
+                let advice = match kind {
+                    InstrKind::Gets { .. } => "`try gets` or `rescue` after it",
+                    _ => "`try` before the call or `rescue` after it",
+                };
+                let message = format!("`{name}` can raise {names}: write {advice}");
                 self.type_error(span, message);
             }
         } else if self.f.tries == 0

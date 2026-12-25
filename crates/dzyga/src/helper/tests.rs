@@ -103,6 +103,7 @@ fn names() {
     typed.check("whi", &["while"]);
     typed.check("Strin", &["String"]);
     typed.check("Enumer", &["Enumerable"]);
+    typed.check("InputE", &["InputError"]);
     typed.check("\"a #{cust", &["customer"]);
     typed.check("puts \"a\"\ncust", &["customer"]);
     for nothing in [

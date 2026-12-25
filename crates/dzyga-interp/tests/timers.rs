@@ -148,7 +148,7 @@ fn busy_code() {
 
 #[test]
 fn before_gets() {
-    let source = format!("{TICK}gets\nputs \"a\"\ngets\nputs \"b\"\nexit");
+    let source = format!("{TICK}try gets\nputs \"a\"\ntry gets\nputs \"b\"\nexit");
     check(&source, "5\n0", "5 a, 5 tick, 5 b");
 }
 
@@ -156,7 +156,7 @@ fn before_gets() {
 #[test]
 fn before_gets_once() {
     let source = "actor A\n  def again\n    after 0.seconds do\n      again\n    end\n  end\nend\n\
-                  A.spawn.again\ngets\nputs \"b\"\nexit";
+                  A.spawn.again\ntry gets\nputs \"b\"\nexit";
     check(source, "1", "1 b");
 }
 

@@ -27,7 +27,7 @@ struct Text {
     body: OnceLock<Vec<Expr>>,
 }
 
-static TEXTS: [Text; 7] = [
+static TEXTS: [Text; 8] = [
     Text {
         name: "Comparable",
         kind: Some(Library::Comparable),
@@ -50,6 +50,12 @@ static TEXTS: [Text; 7] = [
         name: "JsonError",
         kind: None,
         code: include_str!("../std/json_error.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        name: "InputError",
+        kind: None,
+        code: include_str!("../std/input_error.dzg"),
         body: OnceLock::new(),
     },
     Text {

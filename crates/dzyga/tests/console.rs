@@ -483,8 +483,14 @@ fn closed_output() {
 
 #[test]
 fn gets_reads_the_next_line() {
-    check("name = gets\nAnya\nname\n", "=> \"Anya\"\n=> \"Anya\"\n");
-    check("gets\n", "=> nil\n");
+    check(
+        "name = try gets\nAnya\nname\n",
+        "=> \"Anya\"\n=> \"Anya\"\n",
+    );
+    check("try gets\n", "=> nil\n");
+    let (out, errors, _) = run("gets\n1\n");
+    assert_eq!(out, "=> 1\n");
+    assert!(errors.contains("`try gets`"), "{errors}");
 }
 
 // Project

@@ -320,7 +320,7 @@ fn queue_of_a_pool() {
 fn slow(kind: &str, name: &str) -> String {
     quiet(kind, name).replace(
         "  def fail",
-        "  def slow : Int\n    self.n += 10\n    gets\n    n\n  end\n  def fail",
+        "  def slow : Int\n    self.n += 10\n    gets rescue nil\n    n\n  end\n  def fail",
     )
 }
 
@@ -391,7 +391,7 @@ fn broken_start_stops_the_program() {
 fn two_falls(limit: &str, seconds: u64) -> Ran {
     let source = quiet("single actor", "Metrics")
         + &root(&format!("limit {limit}.seconds; child Metrics"))
-        + "puts (Metrics.fail rescue 0)\ngets\nputs (Metrics.fail rescue 0)\nputs Metrics.add";
+        + "puts (Metrics.fail rescue 0)\ntry gets\nputs (Metrics.fail rescue 0)\nputs Metrics.add";
     ran_files(&[("main.dzg", &source)], seconds)
 }
 

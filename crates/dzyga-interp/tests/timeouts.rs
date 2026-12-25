@@ -26,7 +26,7 @@ actor Calc
     1
   end
   def work : Int
-    gets
+    gets rescue nil
     self.count += 1
     count
   end
@@ -35,7 +35,7 @@ actor Calc
     count
   end
   def find(n : Int) : Int raises NotEnough
-    gets
+    gets rescue nil
     raise NotEnough if n > 0
     n
   end
@@ -43,7 +43,7 @@ actor Calc
     self.count += n
   end
   def div(n : Int) : Int
-    gets if n == 0
+    (gets rescue nil) if n == 0
     10 / n
   end
   def count : Int
@@ -213,7 +213,7 @@ fn time_in_the_queue_counts() {
 
 #[test]
 fn spawn_has_no_limit() {
-    let code = "actor Slow\n  def on_start\n    gets\n  end\n  def n : Int\n    5\n  end\nend\n\
+    let code = "actor Slow\n  def on_start\n    gets rescue nil\n  end\n  def n : Int\n    5\n  end\nend\n\
                 puts Slow.spawn.n";
     check(code, "6", "5\n");
 }
@@ -333,7 +333,7 @@ fn own_duration_is_another_type() {
 
 #[test]
 fn time_goes_from_await() {
-    let code = "f = calc.async.count\ngets\nputs f.await";
+    let code = "f = calc.async.count\ntry gets\nputs f.await";
     check(code, "10", "0\n");
     // The messages go before `gets`, so here nothing is sent before the pause.
     let code = "f = calc.async.work\n(1..9000).each { |i| calc }\nputs f.await";
@@ -503,7 +503,7 @@ fn many_times() {
 
 #[test]
 fn spawn_inside() {
-    let code = "actor Slow\n  def on_start\n    gets\n  end\n  def n : Int\n    5\n  end\nend\n\
+    let code = "actor Slow\n  def on_start\n    gets rescue nil\n  end\n  def n : Int\n    5\n  end\nend\n\
                 actor Maker\n  slow : Slow? = nil\n  def make : Int\n    self.slow = Slow.spawn\n    \
                 puts \"made\"\n    1\n  end\n  def slow : Slow?\n    slow\n  end\nend\n\
                 maker = Maker.spawn\nputs (maker.make rescue -1)\nputs maker.slow!.n";
@@ -512,7 +512,7 @@ fn spawn_inside() {
 
 #[test]
 fn finally_after_an_error() {
-    let code = "actor A\n  def go : Int\n    begin\n      1 / 0\n    finally\n      gets\n      \
+    let code = "actor A\n  def go : Int\n    begin\n      1 / 0\n    finally\n      gets rescue nil\n      \
                 puts \"finally\"\n    end\n  end\nend\nputs (A.spawn.go rescue -1)";
     let log = check(code, "6", "finally\n-1\n");
     assert_eq!(log.matches("actor down").count(), 1, "{log}");
@@ -570,7 +570,7 @@ fn end_of_the_program() {
 
 #[test]
 fn gets_does_not_wait_for_it() {
-    let code = "calc.spin rescue 0\ncalc.async.add(1)\nputs gets";
+    let code = "calc.spin rescue 0\ncalc.async.add(1)\nputs try gets";
     check(code, "7", "7\n");
 }
 

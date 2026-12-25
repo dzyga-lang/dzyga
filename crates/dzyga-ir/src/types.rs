@@ -926,7 +926,7 @@ impl Known<'_> {
                 }
                 Ty::Nil
             }
-            InstrKind::Gets => self.optional(Ty::Text),
+            InstrKind::Gets { .. } => self.optional(Ty::Text),
             InstrKind::EnvVar(name) => match ty(name) {
                 got if Ty::Text.accepts(got) => self.optional(Ty::Text),
                 got => {

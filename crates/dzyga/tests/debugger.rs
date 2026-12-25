@@ -338,7 +338,7 @@ fn empty_input() {
 
 #[test]
 fn gets_after_a_stop() {
-    let text = "debugger\nname = gets\nputs name\n";
+    let text = "debugger\nname = try gets\nputs name\n";
     let input = "continue\nAnya\n";
     check("gets", text, input, "Anya\n", "a.dzg:1: debugger\n");
 }

@@ -34,7 +34,7 @@ end
 list = TodoList.new(today: try Date.parse("2026-12-24"))
 while true
   # workaround: no `while line = gets`
-  line = gets
+  line = try gets
   break if line == nil
   next if line.strip == ""
   puts "> #{line}"

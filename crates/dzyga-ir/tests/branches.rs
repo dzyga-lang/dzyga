@@ -433,7 +433,7 @@ fn condition_prints() {
         "check(n)",
         &["`check`", "`log`", "prints"],
     );
-    changes("", "n : Int", "gets", "gets", &["reads input"]);
+    changes("", "n : Int", "gets rescue nil", "gets", &["reads input"]);
     let start = "def f1(n : Int) : Bool\n  exit(1) if n > 1\n  f2(n)\nend\n\
                  def f2(n : Int) : Bool\n  n > 5 ? f1(n) : f2(n + 1)\nend\n";
     changes(

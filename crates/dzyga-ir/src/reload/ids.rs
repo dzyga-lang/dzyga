@@ -130,6 +130,7 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
             ids.ty(ty);
             ids.class(error);
         }
+        InstrKind::Gets { error } => ids.class(error),
         InstrKind::HasSlot { slot, .. }
         | InstrKind::Slot { slot, .. }
         | InstrKind::SetSlot { slot, .. }
@@ -253,7 +254,6 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         | InstrKind::Log { .. }
         | InstrKind::Timer { .. }
         | InstrKind::Publish(_)
-        | InstrKind::Gets
         | InstrKind::EnvVar(_)
         | InstrKind::Environment
         | InstrKind::ReadFile(_)
