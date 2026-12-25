@@ -3848,71 +3848,83 @@ impl Parser<'_> {
         let start = self.start();
         let mut expr = self.primary()?;
         for _ in 0..MAX_CHAIN {
-            // The next line can start with a dot.
-            let next = self.after_newlines();
-            if matches!(
-                self.tokens.get(next).map(|t| &t.kind),
-                Some(TokenKind::Op(Op::Dot | Op::SafeDot))
-            ) {
-                self.pos = next;
-            }
-            // A name without parentheses can turn out to be a call with arguments.
-            let bare = match &expr.kind {
-                ExprKind::Name(_) | ExprKind::Call { .. } => {
-                    matches!(self.tokens[self.pos - 1].kind, TokenKind::Name(_))
-                }
-                ExprKind::Super { args: None, .. } => {
-                    self.tokens[self.pos - 1].kind == TokenKind::Keyword(Keyword::Super)
-                }
-                _ => false,
-            };
-            let spaced = self.space_before();
-            match self.peek() {
-                Some(TokenKind::Op(op @ (Op::Dot | Op::SafeDot))) => {
-                    let safe = *op == Op::SafeDot;
-                    safe_chain |= safe;
-                    expr = self.after_dot(start, expr, safe)?;
-                }
-                Some(TokenKind::Op(Op::ColonColon)) => expr = self.path(start, expr)?,
-                Some(TokenKind::Op(Op::LBracket)) if !(bare && spaced) => {
-                    expr = self.index(start, expr)?;
-                }
-                Some(TokenKind::Op(Op::LParen))
-                    if !spaced
-                        && matches!(expr.kind, ExprKind::Const(_) | ExprKind::Path { .. }) =>
-                {
-                    expr = self.applied(start, expr)?;
-                }
-                Some(TokenKind::Op(Op::LBrace)) if matches!(expr.kind, ExprKind::Local(_)) => {
-                    let name = self.text(expr.span);
-                    let message = format!("`{name}` is a variable, a block cannot be passed to it");
-                    return fail(self.span(), message);
-                }
-                Some(TokenKind::Op(Op::LBrace)) if takes_block(&expr.kind) => {
-                    expr = self.with_block(start, expr)?;
-                }
-                Some(TokenKind::Keyword(Keyword::Do)) if !self.no_do && takes_block(&expr.kind) => {
-                    expr = self.with_block(start, expr)?;
-                }
-                Some(TokenKind::Op(Op::Minus)) if bare && spaced && !self.space_after() => {
-                    return self.unclear_minus(expr.span);
-                }
-                // `foo & x` is an operator, and `foo &x` is a call with a lambda.
-                Some(TokenKind::Op(Op::Amp)) if self.space_after() => {
-                    return Ok(chained(expr, safe_chain));
-                }
-                Some(kind) if bare && spaced && starts_argument(kind) => {
-                    self.no_and()?;
-                    if self.command_at != Some(first) {
-                        return self.no_parens(expr.span);
-                    }
-                    let call = self.command(start, expr)?;
-                    return Ok(chained(call, safe_chain));
-                }
-                _ => return Ok(chained(expr, safe_chain)),
+            match self.link(first, start, expr, &mut safe_chain)? {
+                Link::More(longer) => expr = longer,
+                Link::Whole(whole) => return Ok(chained(whole, safe_chain)),
             }
         }
         fail(self.span(), "expression is too long")
+    }
+
+    /// The next part of a chain. Separate from `postfix`, so that nested expressions take less
+    /// stack. `first` is the number of the token where the chain starts.
+    fn link(
+        &mut self,
+        first: usize,
+        start: usize,
+        expr: Expr,
+        safe_chain: &mut bool,
+    ) -> Parsed<Link> {
+        use Link::{More, Whole};
+        // The next line can start with a dot.
+        let next = self.after_newlines();
+        if matches!(
+            self.tokens.get(next).map(|t| &t.kind),
+            Some(TokenKind::Op(Op::Dot | Op::SafeDot))
+        ) {
+            self.pos = next;
+        }
+        // A name without parentheses can turn out to be a call with arguments.
+        let bare = match &expr.kind {
+            ExprKind::Name(_) | ExprKind::Call { .. } => {
+                matches!(self.tokens[self.pos - 1].kind, TokenKind::Name(_))
+            }
+            ExprKind::Super { args: None, .. } => {
+                self.tokens[self.pos - 1].kind == TokenKind::Keyword(Keyword::Super)
+            }
+            _ => false,
+        };
+        let spaced = self.space_before();
+        match self.peek() {
+            Some(TokenKind::Op(op @ (Op::Dot | Op::SafeDot))) => {
+                let safe = *op == Op::SafeDot;
+                *safe_chain |= safe;
+                self.after_dot(start, expr, safe).map(More)
+            }
+            Some(TokenKind::Op(Op::ColonColon)) => self.path(start, expr).map(More),
+            Some(TokenKind::Op(Op::LBracket)) if !(bare && spaced) => {
+                self.index(start, expr).map(More)
+            }
+            Some(TokenKind::Op(Op::LParen))
+                if !spaced && matches!(expr.kind, ExprKind::Const(_) | ExprKind::Path { .. }) =>
+            {
+                self.applied(start, expr).map(More)
+            }
+            Some(TokenKind::Op(Op::LBrace)) if matches!(expr.kind, ExprKind::Local(_)) => {
+                let name = self.text(expr.span);
+                let message = format!("`{name}` is a variable, a block cannot be passed to it");
+                fail(self.span(), message)
+            }
+            Some(TokenKind::Op(Op::LBrace)) if takes_block(&expr.kind) => {
+                self.with_block(start, expr).map(More)
+            }
+            Some(TokenKind::Keyword(Keyword::Do)) if !self.no_do && takes_block(&expr.kind) => {
+                self.with_block(start, expr).map(More)
+            }
+            Some(TokenKind::Op(Op::Minus)) if bare && spaced && !self.space_after() => {
+                self.unclear_minus(expr.span).map(Whole)
+            }
+            // `foo & x` is an operator, and `foo &x` is a call with a lambda.
+            Some(TokenKind::Op(Op::Amp)) if self.space_after() => Ok(Whole(expr)),
+            Some(kind) if bare && spaced && starts_argument(kind) => {
+                self.no_and()?;
+                if self.command_at != Some(first) {
+                    return self.no_parens(expr.span).map(Whole);
+                }
+                self.command(start, expr).map(Whole)
+            }
+            _ => Ok(Whole(expr)),
+        }
     }
 
     /// `target[...]`, separate from `postfix` also because of the stack.
@@ -5172,6 +5184,13 @@ fn fail<T>(span: Span, message: impl Into<String>) -> Parsed<T> {
         span,
         message: message.into(),
     }))
+}
+
+/// A chain of dots, indexes and calls after one more step.
+enum Link {
+    More(Expr),
+    /// Nothing else belongs to it.
+    Whole(Expr),
 }
 
 /// A finished chain. `safe` says whether it has `?.`.
