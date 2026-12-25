@@ -192,9 +192,10 @@ pub struct Item<'d, 'a> {
 }
 
 impl<'a> Docs<'a> {
-    /// Everything open in the order of the files.
+    /// Everything open in the order of the files, without spins.
     fn items(&self, root: &Path) -> Vec<Item<'_, 'a>> {
         let open = self.entries.iter().filter(|entry| !entry.is_closed());
+        let open = open.filter(|entry| self.sources.spin(entry.place).is_none());
         // `extend` of a type that nobody sees.
         let open = open.filter(|entry| {
             let mut around = self.named(&entry.declared.outer);

@@ -376,6 +376,29 @@ fn tab_completes_names() {
     );
 }
 
+/// The project needs `http`, and only `http` needs `money`.
+#[test]
+fn tab_with_spins() {
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"http\", path: \"../http\"\n"),
+        ("http/Spinfile", b"spin \"money\", path: \"../money\"\n"),
+        (
+            "http/a.dzg",
+            b"module Http\n  def load : Int\n    1\n  end\nend\n",
+        ),
+        ("money/Spinfile", b""),
+        ("money/a.dzg", b"module Money\nend\n"),
+    ];
+    let folder = save_project("editor_tab_spins", files);
+    let mut terminal = open_in(&folder.join("app"));
+    check(&mut terminal, "Ht\t", "dzyga 1> Http");
+    check(&mut terminal, ".lo\t", "dzyga 1> Http.load");
+    cancel(&mut terminal);
+    check(&mut terminal, "Mon\t|", "dzyga 1> Mon|");
+    cancel(&mut terminal);
+    check(&mut terminal, "doc Http.lo\t", "dzyga 1> doc Http.load");
+}
+
 #[test]
 fn tab_with_several_names() {
     let mut terminal = open("editor_tab_list");

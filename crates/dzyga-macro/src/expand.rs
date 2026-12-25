@@ -397,10 +397,11 @@ impl Expander {
         let (args, pieces) = self.args(now, call)?;
         let program = self.program.as_ref().expect("there is a macro");
         let files = env.files;
+        let spin = sources.spin(now.expansion.origin);
         let env = MacroEnv {
             sources,
             errors: env.log,
-            files: &|path| files.read(path),
+            files: &|path| files.read(spin, path),
             stop: files.stop.clone(),
         };
         let result = run_macro(

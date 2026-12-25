@@ -10,6 +10,7 @@ use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 use super::classes::BUILTIN_TYPES;
 use super::config::{DZYGA, DZYGA_NOT_A_VALUE, ENV, ENV_NOT_A_VALUE, NOT_IN_MACRO};
 use super::enums::EnumInfo;
+use super::library::is_library;
 use super::log::NOT_A_VALUE;
 use super::macros::NO_FILE;
 use super::tables::no_assignment;
@@ -283,7 +284,8 @@ impl Context {
     /// A module with the same name from another file is the same module.
     fn collect_module(&mut self, outer: ScopeId, module: &Module) -> ScopeId {
         self.check_type_name(&module.name, module.name_span, "the module");
-        if let Some(Named::Module(known)) = self.scopes[outer].own(&module.name) {
+        let is_spin = self.is_name_of_spin(outer, &module.name);
+        if !is_spin && let Some(Named::Module(known)) = self.scopes[outer].own(&module.name) {
             let mut parts = self.scopes[known].parts.iter();
             if !parts.any(|part| self.same_file(*part, module.name_span)) {
                 self.scope_mut(known).parts.push(module.name_span);
@@ -324,6 +326,13 @@ impl Context {
 
     /// The first declaration of a name stays, the second one is reported as an error.
     pub fn declare(&mut self, scope: ScopeId, name: &str, new: Named, span: Span) {
+        if self.is_name_of_spin(scope, name) {
+            let spin = self.spins.iter().find(|spin| spin.module == name);
+            let spin = &spin.expect("it was just found").name;
+            let message = format!("`{name}` is the module of spin `{spin}`, choose another name");
+            self.error(span, message);
+            return;
+        }
         let known = self.scopes[scope].names.get(name).copied();
         let Some((known, known_span)) = known.filter(|(_, span)| !self.is_old(*span)) else {
             let names = &mut self.scope_mut(scope).names;
@@ -378,6 +387,84 @@ impl Context {
             Named::Table(_) => "the shared table",
             Named::Root => "the supervisor",
         }
+    }
+
+    // Spins
+
+    /// Bodies for the files of spins.
+    pub fn collect_spins(&mut self) {
+        for _ in 0..self.spins.len() {
+            self.spin_scopes.push(self.scopes.len());
+            self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
+        }
+    }
+
+    /// When all modules are known, the project and every spin see the ones they need.
+    pub fn link_spins(&mut self) {
+        let users = self.spins.iter().map(|spin| spin.uses.clone());
+        let users: Vec<Vec<usize>> = users.collect();
+        let mut users: Vec<(ScopeId, Vec<usize>)> =
+            self.spin_scopes.iter().copied().zip(users).collect();
+        users.push((Scope::FILE, self.spin_uses.clone()));
+        for (scope, uses) in users {
+            for spin in uses {
+                let name = self.spins[spin].module.clone();
+                let from = &self.scopes[self.spin_scopes[spin]].names;
+                // Without the module there is an error already.
+                if let Some(module) = from.get(&name).copied() {
+                    self.scope_mut(scope).names.insert(name, module);
+                }
+            }
+        }
+    }
+
+    /// Nothing in the project can be called like a module of a spin, even of a spin that only
+    /// another spin needs: two different types would have one name in errors.
+    fn is_name_of_spin(&self, scope: ScopeId, name: &str) -> bool {
+        scope == Scope::FILE && self.spins.iter().any(|spin| spin.module == name)
+    }
+
+    /// The spin of the code in this place.
+    pub fn spin_at(&self, span: Span) -> Option<usize> {
+        if self.spins.is_empty() || is_library(span) {
+            return None;
+        }
+        // Inputs of the console are not in the list, the last file is the one of the project.
+        let file = self.files.partition_point(|start| *start <= span.start);
+        *self.file_spins.get(file.checked_sub(1)?)?
+    }
+
+    /// The body with everything that code in this place can see without a module.
+    pub fn top_at(&self, span: Span) -> ScopeId {
+        self.spin_at(span)
+            .map_or(Scope::FILE, |spin| self.spin_scopes[spin])
+    }
+
+    /// The same for code in this body.
+    pub fn top(&self, scope: ScopeId) -> ScopeId {
+        let library = self.scopes[Scope::FILE].outer;
+        let mut top = scope;
+        while let Some(outer) = self.scopes[top]
+            .outer
+            .filter(|outer| Some(*outer) != library)
+        {
+            top = outer;
+        }
+        top
+    }
+
+    /// The error about a module that is in the program but not in the `Spinfile` of this code.
+    fn hidden_spin(&self, scope: ScopeId, name: &str) -> Option<String> {
+        let spin = self.spins.iter().find(|spin| spin.module == name)?;
+        let top = self.top(scope);
+        let user = self.spin_scopes.iter().position(|scope| *scope == top);
+        let place = user.map_or("`Spinfile`".to_string(), |user| {
+            format!("the `Spinfile` of `{}`", self.spins[user].name)
+        });
+        Some(format!(
+            "there is no `{name}` here: to use the spin `{0}`, add `spin \"{0}\"` to {place}",
+            spin.name
+        ))
     }
 
     // Lookup
@@ -486,20 +573,20 @@ impl Context {
 
     /// Where to look a path from code in this body up and its names. `::Http` has an empty name
     /// first.
-    fn start_of<'p, 'n>(scope: ScopeId, path: &'p [&'n str]) -> (ScopeId, &'p [&'n str]) {
+    fn start_of<'p, 'n>(&self, scope: ScopeId, path: &'p [&'n str]) -> (ScopeId, &'p [&'n str]) {
         match path {
-            ["", rest @ ..] => (Scope::FILE, rest),
+            ["", rest @ ..] => (self.top(scope), rest),
             _ => (scope, path),
         }
     }
 
     /// Adds `::Http::Client` to the error if it is what the code wanted: the closest `Http`, `near`,
     /// has no such name.
-    fn advised(&self, missing: Missing, near: Named, path: &[&str]) -> Missing {
+    fn advised(&self, missing: Missing, scope: ScopeId, near: Named, path: &[&str]) -> Missing {
         let Missing::Error(message) = missing else {
             return missing;
         };
-        let top = self.scopes[Scope::FILE].own(path[0]);
+        let top = self.scopes[self.top(scope)].own(path[0]);
         let is_there = top.is_some_and(|top| {
             let parent = |id: ClassId| Ok(self.classes[id].parent);
             top != near && self.follow(top, &path[1..], &parent).is_ok()
@@ -512,8 +599,14 @@ impl Context {
     }
 
     /// The same advice for a function: `::Http.get`. `path` is what stands before the dot.
-    pub fn function_from_top(&self, near: Named, path: &[&str], name: &str) -> Option<String> {
-        let top = self.find_path(Scope::FILE, path).ok()?;
+    pub fn function_from_top(
+        &self,
+        scope: ScopeId,
+        near: Named,
+        path: &[&str],
+        name: &str,
+    ) -> Option<String> {
+        let top = self.find_path(self.top(scope), path).ok()?;
         let is_there = match top {
             Named::Module(scope) => self.scopes[scope].functions.contains_key(name),
             Named::Class(id) => {
@@ -537,7 +630,7 @@ impl Context {
     /// A path from code written in this body.
     pub fn find_path(&self, scope: ScopeId, path: &[&str]) -> Result<Named, Missing> {
         let written = path;
-        let (scope, path) = Self::start_of(scope, written);
+        let (scope, path) = self.start_of(scope, written);
         let is_root = written.len() > path.len();
         let (first, rest) = path.split_first().expect("a path has at least one name");
         let Some(found) = self.find(scope, first) else {
@@ -580,6 +673,8 @@ impl Context {
                 } else {
                     "not supported yet: `File`, only macros can read files".into()
                 }
+            } else if let Some(advice) = self.hidden_spin(scope, first) {
+                advice
             } else if is_root {
                 format!("there is no name `{first}` at the top, directly in a file")
             } else if rest.is_empty() {
@@ -589,7 +684,7 @@ impl Context {
             }));
         };
         let named = self.follow(found, rest, &|id| Ok(self.classes[id].parent));
-        named.map_err(|missing| self.advised(missing, found, written))
+        named.map_err(|missing| self.advised(missing, scope, found, written))
     }
 
     /// The class, struct, `error` or `enum` that the type names.
@@ -623,7 +718,7 @@ impl Context {
         let written: Vec<&str> = path.iter().map(String::as_str).collect();
         let error = |message| Err(Missing::Error(message));
         let outer = self.scopes[self.classes[class].scope].outer;
-        let (outer, path) = Self::start_of(outer.unwrap_or(Scope::FILE), &written);
+        let (outer, path) = self.start_of(outer.unwrap_or(Scope::FILE), &written);
         let first = path[0];
         let kind = self.classes[class].kind;
         let (word, only) = match kind {
@@ -634,7 +729,9 @@ impl Context {
             return error(format!("`{first}` is a built-in type, {only}"));
         }
         let Some(found) = self.find_around(Some(outer), first) else {
-            return error(if written.len() > path.len() {
+            return error(if let Some(advice) = self.hidden_spin(outer, first) {
+                advice
+            } else if written.len() > path.len() {
                 format!("there is no name `{first}` at the top, directly in a file")
             } else if path.len() == 1 {
                 format!("there is no {word} `{first}`")
@@ -643,7 +740,7 @@ impl Context {
             });
         };
         let named = self.follow(found, &path[1..], parent);
-        let what = match named.map_err(|missing| self.advised(missing, found, &written))? {
+        let what = match named.map_err(|missing| self.advised(missing, outer, found, &written))? {
             Named::Class(id) if kind == ClassKind::Error && self.is_miss(id) => {
                 return error(format!(
                     "`{first}` is raised by the program itself when an actor does not answer, it \
@@ -662,40 +759,46 @@ impl Context {
         error(format!("`{name}` is {what}, {only}"))
     }
 
-    /// The mixin from `include` in a type. Looked up around the type, like a parent. `is_outside` is
-    /// set for an `include` from an `extend`: that one is always right in a file.
+    /// The mixin from `include` in a type. Looked up around the type, like a parent. `outside` is
+    /// set for an `include` from an `extend`: that one is always right in a file, and this is the
+    /// body of the file.
     pub fn find_mixin(
         &self,
         class: ClassId,
         path: &[String],
-        is_outside: bool,
+        outside: Option<ScopeId>,
     ) -> Result<ClassId, Missing> {
         let written: Vec<&str> = path.iter().map(String::as_str).collect();
         let name = written.join("::");
         let scope = self.classes[class].scope;
-        // Groups of tests are written right in the file.
-        let is_outside = is_outside || scope == Scope::FILE;
-        let outer = self.scopes[scope].outer;
-        let outer = if is_outside { None } else { outer };
-        let (outer, path) = Self::start_of(outer.unwrap_or(Scope::FILE), &written);
+        let outer = match self.scopes[scope].outer {
+            // Groups of tests are written right in the file.
+            _ if scope == Scope::FILE => None,
+            around => outside.or(around),
+        };
+        let (outer, path) = self.start_of(outer.unwrap_or(Scope::FILE), &written);
         let first = path[0];
         let what = match self.find_around(Some(outer), first) {
             Some(found) => {
                 let named = self.follow(found, &path[1..], &|id| Ok(self.classes[id].parent));
-                match named.map_err(|missing| self.advised(missing, found, &written))? {
+                match named.map_err(|missing| self.advised(missing, outer, found, &written))? {
                     Named::Class(id) if self.classes[id].kind == ClassKind::Mixin => return Ok(id),
                     named => self.with_article(named),
                 }
             }
             None if BUILTIN_TYPES.contains(&first) => "a built-in type",
             None => {
-                return Err(Missing::Error(if written.len() > path.len() {
-                    format!("there is no name `{first}` at the top, directly in a file")
-                } else if path.len() == 1 {
-                    format!("there is no mixin `{first}`")
-                } else {
-                    format!("there is no module `{first}`")
-                }));
+                return Err(Missing::Error(
+                    if let Some(advice) = self.hidden_spin(outer, first) {
+                        advice
+                    } else if written.len() > path.len() {
+                        format!("there is no name `{first}` at the top, directly in a file")
+                    } else if path.len() == 1 {
+                        format!("there is no mixin `{first}`")
+                    } else {
+                        format!("there is no module `{first}`")
+                    },
+                ));
             }
         };
         Err(Missing::Error(format!(

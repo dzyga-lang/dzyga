@@ -42,13 +42,14 @@ fn check_project(mut project: Project, only: Option<usize>) -> Result<u8, ()> {
 }
 
 impl Docs<'_> {
-    /// Lines in the order of the files. `only` is the start of the only file that is needed.
+    /// Lines in the order of the files, only about the project itself. `only` is the start of the only file that is needed.
     fn remarks(&self, only: Option<usize>) -> Vec<String> {
         let mut found: Vec<(usize, String)> = Vec::new();
         let mut modules = HashSet::new();
         for entry in &self.entries {
-            let file = self.sources.file(entry.place).start;
-            if entry.is_closed() || entry.from_macro || only.is_some_and(|only| only != file) {
+            let file = self.sources.file(entry.place);
+            let is_other = only.is_some_and(|only| only != file.start) || file.spin.is_some();
+            if entry.is_closed() || entry.from_macro || is_other {
                 continue;
             }
             let comment = self.comment(entry);

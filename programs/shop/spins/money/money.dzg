@@ -1,0 +1,36 @@
+# Amounts of money. Everything is counted in cents, so nothing is lost.
+module Money
+  # An amount of money.
+  struct Amount
+    cents : Int
+
+    # The sum of two amounts.
+    def +(other : Amount) : Amount
+      Amount.new(cents: cents + other.cents)
+    end
+
+    # The same amount several times.
+    def times(count : Int) : Amount
+      Amount.new(cents: cents * count)
+    end
+  end
+
+  # Nothing to pay.
+  def zero : Amount
+    Amount.new(cents: 0)
+  end
+
+  # An amount from whole units and cents.
+  #
+  #   Money.of(2, 50).cents  # => 250
+  def of(units : Int, cents : Int) : Amount
+    Amount.new(cents: units * 100 + cents)
+  end
+
+  # A part of the amount, rounded to a whole cent.
+  #
+  #   Money.percent(Money.of(1, 50), 5).cents  # => 8
+  def percent(amount : Amount, rate : Int) : Amount
+    Amount.new(cents: (amount.cents * rate + 50) / 100)
+  end
+end
