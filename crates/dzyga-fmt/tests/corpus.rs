@@ -148,3 +148,40 @@ fn lost_indents_come_back() {
     }
     assert!(changed.is_empty(), "{changed}");
 }
+
+#[test]
+fn lost_spaces_before_types_come_back() {
+    let mut changed = String::new();
+    for (path, source) in files() {
+        for glued in [": ", ":"] {
+            let tokens = lex(&source).tokens.into_iter();
+            let long = tokens.filter(|token| matches!(token.kind, TokenKind::Str { .. }));
+            let long: Vec<_> = long.map(|token| token.span).collect();
+            let mut at = 0;
+            let lines = source.split_inclusive('\n').map(|line| {
+                let start = at;
+                at += line.len();
+                // The text of a long string stays as it is.
+                if long.iter().any(|one| one.start < start && start < one.end) {
+                    return line.to_string();
+                }
+                // To the left of `->(` there can be a field, its space is required.
+                let words = ["def ", "->(", "stub ", "shared "];
+                let first = words.iter().filter_map(|word| line.find(word)).min();
+                match first {
+                    Some(at) if !line.contains(" ? ") => {
+                        let (left, right) = line.split_at(at);
+                        format!("{left}{}", right.replace(" : ", glued))
+                    }
+                    _ => line.to_string(),
+                }
+            });
+            let text: String = lines.collect();
+            if is_spinfile(&path) {
+                continue;
+            }
+            changed += &differences(&path, &source, &formatted(&path, &text, &Style::default()));
+        }
+    }
+    assert!(changed.is_empty(), "{changed}");
+}

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use dzyga_syntax::{Keyword, Style, Token, TokenKind, lex};
 
 use crate::align::{Cell, Row, align};
-use crate::nesting::{self, Nesting};
+use crate::nesting::{self, Nesting, Role};
 use crate::spaces::{self, Place};
 use crate::strings;
 
@@ -137,6 +137,10 @@ impl Writer<'_> {
         let (left, right) = (&tokens[at - 1], &tokens[at]);
         if matches!(right.kind, TokenKind::Comment(_)) {
             return COMMENT_GAP;
+        }
+        let is_near_type = [at - 1, at].map(|at| nesting.roles[at] == Role::BeforeType);
+        if self.care == Care::Usual && is_near_type.contains(&true) {
+            return 1;
         }
         if self.care == Care::KeepSpaces || nesting.quoted[at] {
             return usize::from(right.space_before);
