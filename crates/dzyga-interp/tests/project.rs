@@ -808,3 +808,24 @@ fn mixin_from_another_file() {
          mixin have it, write `abstract def sise` in the mixin",
     );
 }
+
+#[test]
+fn shared_table_from_another_file() {
+    let main = "note(\"a\")\nHits[\"b\"] = 5\nputs Hits[\"a\"] ?? 0, Hits[\"b\"] ?? 0";
+    let note = "def note(key : String)\n  Hits[key] = 1\nend";
+    let files = [
+        ("lib/hits.dzg", "shared Hits : Table(String, Int)"),
+        ("lib/note.dzg", note),
+        ("main.dzg", main),
+    ];
+    check(&files, "1\n5\n");
+}
+
+#[test]
+fn shared_table_from_a_dynamic_file() {
+    let files = [
+        ("hits.dzg", "# dynamic\nshared Hits : Table(String, Int)"),
+        ("main.dzg", "puts (Hits[\"a\"] ?? 0) + 1"),
+    ];
+    check(&files, "1\n");
+}

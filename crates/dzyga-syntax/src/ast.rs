@@ -180,6 +180,8 @@ pub enum ExprKind {
     /// `shared_examples "list" do ... end`: the body of a group that is not in any group yet.
     Shared(Box<Group>),
     Matcher(Box<Matcher>),
+    /// `shared Sessions : Table(String, User)`, only allowed directly in a file or a module.
+    Table(Box<SharedTable>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -731,8 +733,20 @@ pub struct VariantData {
 pub struct Module {
     pub name: String,
     pub name_span: Span,
-    /// Only functions, constants, classes, structs, actors, `enum`, `error` and modules.
+    /// Only functions, constants, classes, structs, actors, `enum`, `error`, shared tables and
+    /// modules.
     pub body: Body,
+}
+
+/// `shared Sessions : Table(String, User)`
+#[derive(Clone, Debug, PartialEq)]
+pub struct SharedTable {
+    pub name: String,
+    pub name_span: Span,
+    pub key: Type,
+    pub value: Type,
+    /// The type as it is written, with `Table`.
+    pub ty: Span,
 }
 
 /// A class, a struct, an `error`, a mixin or an actor.

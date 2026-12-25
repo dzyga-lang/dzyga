@@ -52,6 +52,7 @@ impl Context {
         self.class_mut(class).is_config = true;
         let constant = self.constants.len();
         self.constants.push(Constant {
+            is_shared: false,
             name: name.to_string(),
             span: None,
             func: None,

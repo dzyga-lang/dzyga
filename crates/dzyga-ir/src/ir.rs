@@ -66,6 +66,9 @@ pub struct Constant {
     pub func: Option<FuncId>,
     /// The written type or the type of the value. `Never` if the commands never give it a value.
     pub ty: Ty,
+    /// `shared Name : Table(K, V)`: it is a `Hash` that is there before the start. Only copies of
+    /// data go in and out.
+    pub is_shared: bool,
 }
 
 /// `config App ... end`

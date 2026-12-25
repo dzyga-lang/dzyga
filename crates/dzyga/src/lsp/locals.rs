@@ -298,6 +298,7 @@ impl<'a> Finder<'a> {
             | ExprKind::Enum(_)
             | ExprKind::Config(_)
             | ExprKind::Use(_)
+            | ExprKind::Table(_)
             | ExprKind::Debugger(_) => Step::Continue(()),
             ExprKind::Str(pieces) => self.all(pieces.iter().filter_map(|piece| match piece {
                 StrPiece::Value(value) => Some(value),

@@ -68,7 +68,7 @@ impl Builder<'_> {
         wrong_args: bool,
         span: Span,
     ) -> VarId {
-        let values = self.sent(values, span);
+        let values = self.sent_all(values, span);
         if !wrong_args {
             let new = format!("{}.{}", class.name, class.maker());
             self.check_missing(class, &new, 0, &values, span);

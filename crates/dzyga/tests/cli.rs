@@ -203,11 +203,13 @@ fn runs_examples() {
         "actors",
         "actor_restarts",
         "parallel_map",
+        "shared_table",
         "contracts",
         "constructors",
     ] {
         // The log can have the name of the file as it was in the command.
         let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+            .env_remove("DZYGA_ENV")
             .args(["run", &format!("{name}.dzg")])
             .current_dir(&examples)
             .output()

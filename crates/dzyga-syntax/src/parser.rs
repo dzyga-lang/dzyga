@@ -19,6 +19,7 @@ mod contracts;
 mod factories;
 mod helpers;
 mod macros;
+mod tables;
 
 pub use config::not_literal;
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
@@ -37,7 +38,6 @@ const DECLARATIONS: &[&str] = &[
     "extend",
     "patch",
     "use",
-    "shared",
 ];
 /// Words before a field, a `def` or a declaration.
 const MODIFIERS: &[&str] = &[
@@ -652,6 +652,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(word)) if self.at_test_word(word) => self.test_word()?,
             _ if self.at_type_declaration() => self.type_declaration()?,
             _ if self.at_config() => self.config()?,
+            _ if self.at_shared() => self.shared_table()?,
             Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
             Some(TokenKind::Keyword(Keyword::Macro)) if self.is_macro_place() => {
                 self.macro_line()?
@@ -675,6 +676,7 @@ impl Parser<'_> {
                 | ExprKind::Matcher(_)
                 | ExprKind::Factory(_)
                 | ExprKind::Config(_)
+                | ExprKind::Table(_)
         );
         if self.in_stop {
             self.no_declaration(&statement, declaration)?;
@@ -1754,6 +1756,9 @@ impl Parser<'_> {
                 span,
                 "the name of an error starts with a capital letter: `error NotFound`",
             );
+        }
+        if self.at_shared() {
+            return fail(self.span(), tables::ONLY_IN_FILE);
         }
         if word == "actor"
             && !self.locals.iter().any(|name| name == word)
@@ -2931,6 +2936,9 @@ impl Parser<'_> {
             }
             None => {}
         }
+        if self.at_shared() {
+            return self.shared_table();
+        }
         self.reject_declaration()?;
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
@@ -2951,7 +2959,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared` and modules",
             ),
         }
     }

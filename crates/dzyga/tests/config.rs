@@ -14,7 +14,16 @@ type Outcome = (Option<i32>, String, String);
 /// Runs the command in this directory. `input` is for the console.
 fn run_with(folder: &Path, args: &[&str], vars: &[(&str, &str)], input: &str) -> Outcome {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));
-    for name in ["DZYGA_ENV", "A", "B", "C", "URL", "API_KEY", "CITY"] {
+    for name in [
+        "DZYGA_ENV",
+        "A",
+        "B",
+        "C",
+        "URL",
+        "API_KEY",
+        "CITY",
+        "LEVEL",
+    ] {
         command.env_remove(name);
     }
     let mut process = command

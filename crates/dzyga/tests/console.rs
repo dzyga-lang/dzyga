@@ -794,6 +794,14 @@ fn log_in_the_console() {
     assert_eq!((&*out, &*errors, code), ("=> nil\n", "[info] a\n", 0));
 }
 
+#[test]
+fn shared_table() {
+    let table = "shared Hits : Table(String, Int)\n";
+    let start = format!("{table}Hits[\"a\"] = 1\nHits[\"a\"]\n");
+    check(&start, "=> 1\n=> 1\n");
+    check(&format!("{start}{table}Hits.size\n"), "=> 1\n=> 1\n=> 0\n");
+}
+
 // Actors
 
 const LOUD: &str = "actor Calc\n  def on_start\n    puts \"start\"\n  end\n  \
@@ -825,4 +833,25 @@ fn limit_in_the_console() {
     assert_eq!(lines.len(), 5, "{errors}");
     assert!(lines[3].contains("4 times in 5 seconds"), "{errors}");
     assert!(lines[4].contains("Calc has stopped"), "{errors}");
+}
+
+// Settings
+
+#[test]
+fn config_is_only_in_files() {
+    let (out, errors, code) = run("config App\n  size : Int = 1\nend\nputs 5\n");
+    assert_eq!((&*out, code), ("5\n=> nil\n", 0));
+    assert!(
+        errors.contains("`config`") && errors.contains("file"),
+        "{errors}"
+    );
+    let folder = save_project(
+        "console_config",
+        &[
+            ("Spinfile", b"dzyga \"0.1\"\n"),
+            ("app.dzg", b"config App\n  size : Int = 7\nend\n"),
+        ],
+    );
+    let (out, _, code) = run_in(&folder, "App.size\nDzyga.env\n");
+    assert_eq!((&*out, code), ("=> 7\n=> :development\n", 0));
 }

@@ -7,6 +7,7 @@ use super::config::{DZYGA, ENV};
 use super::console::Console;
 use super::debugger::Stopped;
 use super::scopes::{ARGS, Named, Scope, ScopeId};
+use super::tables::METHODS;
 use super::{BUILTINS, Context, library};
 use crate::types::ready_names;
 use crate::{Access, ClassId, ClassKind, FuncId, InstrKind, Level, Program, Target, Ty};
@@ -54,6 +55,7 @@ impl Console {
         let class = owner.and_then(|owner| owner.class);
         let names: Vec<String> = match cx.find_path(scope, path) {
             Ok(Named::Const(_)) if !is_path => return None,
+            Ok(Named::Table(_)) if !is_path => METHODS.map(String::from).to_vec(),
             Ok(Named::Class(id)) if is_path => cx.inside(cx.classes[id].scope).collect(),
             Ok(Named::Module(id)) if is_path => cx.inside(id).collect(),
             Ok(Named::Class(id)) => class_names(&self.program().classes[id], class),
