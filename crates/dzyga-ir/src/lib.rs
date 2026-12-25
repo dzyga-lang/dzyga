@@ -22,7 +22,7 @@ pub use lower::is_builtin;
 pub use lower::library::is_library;
 pub use lower::{
     Added, Console, Lowered, MacroProgram, Opened, Stopped, lower, lower_file_tests, lower_files,
-    lower_macros, lower_project_tests, lower_tests, split_bang,
+    lower_macros, lower_project_tests, lower_seeing, lower_tests, split_bang,
 };
 pub use methods::{LibraryMethod, SUPER_LIBRARY, library_method, library_names, without_super};
 pub use names::similar;
