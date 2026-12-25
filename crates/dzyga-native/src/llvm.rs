@@ -7,11 +7,13 @@ mod arrays;
 mod constants;
 mod contracts;
 mod floats;
+mod heap;
 mod inline;
 mod nil;
 mod numbers;
 mod parts;
 mod ranges;
+mod strings;
 mod structs;
 mod texts;
 
@@ -55,6 +57,34 @@ declare i64 @dzyga_range_last(i64, i64, i64)
 declare void @dzyga_sort_int(ptr, i64)
 declare void @dzyga_sort_float(ptr, i64)
 declare void @dzyga_puts()
+declare ptr @dzyga_heap(i1 zeroext)
+declare void @dzyga_mark(ptr, ptr)
+declare ptr @dzyga_text_done(ptr)
+declare void @dzyga_text_string(ptr)
+declare void @dzyga_text_quoted(ptr)
+declare zeroext i1 @dzyga_string_equal(ptr, ptr)
+declare i64 @dzyga_string_compare(ptr, ptr)
+declare i64 @dzyga_string_size(ptr)
+declare zeroext i1 @dzyga_string_empty(ptr)
+declare zeroext i1 @dzyga_string_include(ptr, ptr)
+declare zeroext i1 @dzyga_string_start_with(ptr, ptr)
+declare zeroext i1 @dzyga_string_end_with(ptr, ptr)
+declare i64 @dzyga_string_index(ptr, ptr)
+declare zeroext i1 @dzyga_string_to_i(ptr, ptr)
+declare zeroext i1 @dzyga_string_to_f(ptr, ptr)
+declare ptr @dzyga_string_strip(ptr, ptr)
+declare ptr @dzyga_string_downcase(ptr, ptr)
+declare ptr @dzyga_string_upcase(ptr, ptr)
+declare ptr @dzyga_string_sub(ptr, ptr, ptr, ptr)
+declare ptr @dzyga_string_gsub(ptr, ptr, ptr, ptr)
+declare ptr @dzyga_string_pad(ptr, ptr, ptr, i1 zeroext, i64, ptr)
+declare ptr @dzyga_string_repeat(ptr, ptr, ptr, i64)
+declare ptr @dzyga_string_at(ptr, ptr, ptr, i64)
+declare ptr @dzyga_string_slice(ptr, ptr, ptr, i64, i64, i64)
+declare void @dzyga_string_chars(ptr, ptr, ptr)
+declare void @dzyga_string_lines(ptr, ptr, ptr)
+declare void @dzyga_string_split(ptr, ptr, ptr, ptr)
+declare void @dzyga_sort_text(ptr, i64)
 declare ptr @dzyga_grow(ptr, ptr, i64, i64) #1
 declare void @free(ptr)
 declare void @dzyga_panic(ptr) #0
@@ -73,6 +103,7 @@ declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 declare i64 @llvm.umax.i64(i64, i64)
 declare double @llvm.fabs.f64(double)
 declare double @llvm.trunc.f64(double)
@@ -90,10 +121,16 @@ const EQUAL_FRAME: u64 = 80;
 /// The whole module: these functions of the program and `dzyga_main`, which runs its commands. An
 /// error if their variables do not fit on the stack.
 pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Result<String, Error> {
+    let lazy = functions.iter().map(|id| {
+        let function = &program.functions[*id];
+        (*id, texts::lazy(program, function))
+    });
+    let lazy = lazy.collect();
     let mut module = Module {
         program,
         sources,
         constants: String::new(),
+        declared: HashSet::new(),
         texts: HashMap::new(),
         sites: HashMap::new(),
         slow: String::new(),
@@ -109,6 +146,12 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         layouts: String::new(),
         symbols: Vec::new(),
         helpers: String::new(),
+        allocating: heap::allocating(program, functions, &lazy),
+        lazy,
+        strings: HashMap::new(),
+        references: HashMap::new(),
+        marked: HashSet::new(),
+        own_texts: HashMap::new(),
     };
     module.globals();
     let mut bodies = BTreeMap::new();
@@ -125,6 +168,13 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         writeln!(bodies, "{header} nounwind{inline} {{\n{text}}}\n").unwrap();
     }
     let main = Program::MAIN;
+    let mut heap = module.heap();
+    writeln!(
+        heap,
+        "  call void @f{main}({}i32 1)",
+        if heap.is_empty() { "" } else { "ptr %heap, " }
+    )
+    .unwrap();
     let code = [&module.helpers, &bodies, &module.slow];
     let prints_symbols = code.iter().any(|code| code.contains("_symbol(i64 "));
     let symbols = if prints_symbols {
@@ -133,7 +183,7 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         String::new()
     };
     Ok(format!(
-        "{DECLARED}\n{}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
+        "{DECLARED}\n{}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n{heap}  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
         module.layouts, module.constants, symbols, module.helpers, bodies, module.slow
     ))
 }
@@ -142,6 +192,8 @@ struct Module<'a> {
     program: &'a Program,
     sources: &'a Sources,
     constants: String,
+    /// Constants of the program that are already in `constants`.
+    declared: HashSet<usize>,
     /// Texts that are already in `constants`.
     texts: HashMap<Rc<str>, usize>,
     sites: HashMap<(usize, usize, Option<&'static str>), usize>,
@@ -167,6 +219,30 @@ struct Module<'a> {
     /// Names of the symbols, a symbol is its number here.
     symbols: Vec<Rc<str>>,
     helpers: String,
+    /// Texts of each function that never become strings, see `texts::lazy`.
+    lazy: HashMap<FuncId, HashSet<VarId>>,
+    /// Functions that get the heap, see `heap::allocating`.
+    allocating: HashSet<FuncId>,
+    /// Strings that are already in `constants`.
+    strings: HashMap<Rc<str>, usize>,
+    /// Whether there are references in values of these types.
+    references: HashMap<Ty, bool>,
+    /// Functions for the GC and for own `to_s` that are already in `helpers`.
+    marked: HashSet<String>,
+    /// Whether the text of such a value needs an own `to_s`.
+    own_texts: HashMap<Ty, bool>,
+}
+
+/// The text for a constant in quotes.
+fn escaped(text: &str) -> String {
+    let mut bytes = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b' '..=b'~' if byte != b'"' && byte != b'\\' => bytes.push(byte.into()),
+            _ => write!(bytes, "\\{byte:02X}").unwrap(),
+        }
+    }
+    bytes
 }
 
 impl Module<'_> {
@@ -175,14 +251,7 @@ impl Module<'_> {
         let next = self.texts.len();
         let id = *self.texts.entry(text.into()).or_insert(next);
         if id == next {
-            let mut bytes = String::new();
-            for byte in text.bytes() {
-                match byte {
-                    b' '..=b'~' if byte != b'"' && byte != b'\\' => bytes.push(byte.into()),
-                    _ => write!(bytes, "\\{byte:02X}").unwrap(),
-                }
-            }
-            let len = text.len();
+            let (len, bytes) = (text.len(), escaped(text));
             writeln!(
                 self.constants,
                 "@t{id} = private unnamed_addr constant [{len} x i8] c\"{bytes}\""
@@ -250,8 +319,13 @@ struct Code<'a, 'm> {
     rooms: String,
     frame: u64,
     slow_args: usize,
-    /// How much stack the biggest comparison of structs in this function takes.
+    /// How much stack the biggest comparison of structs in this function takes, or a text of a
+    /// value with an own `to_s`.
     compared_frame: u64,
+    /// Places that the GC looks at: their names and types.
+    references: Vec<(String, Ty)>,
+    /// Variables that are always the same string from the text of the program.
+    literals: HashMap<VarId, String>,
 }
 
 fn llvm(ty: Ty) -> Cow<'static, str> {
@@ -262,14 +336,13 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         Ty::Float => "double",
         Ty::Bool => "i1",
         Ty::Never | Ty::Nil => "void",
-        Ty::Array(_) => "ptr",
+        Ty::Array(_) | Ty::Text => "ptr",
         Ty::Optional(id) => return format!("%o{id}").into(),
         Ty::Enum(id) => return format!("%e{id}").into(),
         Ty::Tuple(id) => return format!("%t{id}").into(),
         Ty::Range => "%range",
         Ty::Unknown
         | Ty::Dynamic
-        | Ty::Text
         | Ty::Class(_)
         | Ty::Mixin(_)
         | Ty::Error(_)
@@ -285,9 +358,10 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
     name.into()
 }
 
-/// Whether it is a number, a `Bool` or a symbol: such values are not in memory.
+/// Whether it is a number, a `Bool`, a symbol or the address of a string: such values are not in
+/// memory.
 fn is_stored(ty: Ty) -> bool {
-    matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol)
+    matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Text)
 }
 
 /// Whether this line is an instruction that computes something. Reads, writes and jumps do not count:
@@ -309,7 +383,7 @@ fn is_work(line: &str) -> bool {
 impl<'a, 'm> Code<'a, 'm> {
     fn new(module: &'a mut Module<'m>, id: FuncId) -> Self {
         let function = &module.program.functions[id];
-        let arrays = Layout::new(module, function);
+        let arrays = Layout::new(module, id);
         let places = arrays::places(module, function, &arrays);
         let stored = optional::stored(module.program, function);
         stored.iter().for_each(|ty| module.use_type(*ty));
@@ -333,6 +407,8 @@ impl<'a, 'm> Code<'a, 'm> {
             frame: 0,
             slow_args: 0,
             compared_frame: 0,
+            references: Vec::new(),
+            literals: HashMap::new(),
         }
     }
 
@@ -366,17 +442,17 @@ impl<'a, 'm> Code<'a, 'm> {
         self.array_end();
 
         let vars = std::mem::take(&mut self.stored);
-        let mut rooms = std::mem::take(&mut self.rooms);
         for (id, ty) in vars.into_iter().enumerate() {
             let stored = match self.pieces.get(&id).map(Vec::as_slice) {
                 // The text of a value keeps the value.
                 Some([Piece::Value(own, ty)]) if *own == id => *ty,
+                _ if self.literals.contains_key(&id) || self.is_lazy(id) => continue,
                 _ => ty,
             };
             let is_whole =
                 in_memory(stored) && !self.places.contains(&id) && !self.borrowed.contains(&id);
             if is_stored(stored) || is_whole {
-                writeln!(rooms, "  %v{id} = alloca {}", llvm(stored)).unwrap();
+                self.place_for(&format!("%v{id}"), stored);
                 self.count(stored);
             }
         }
@@ -387,7 +463,9 @@ impl<'a, 'm> Code<'a, 'm> {
             llvm(result)
         };
         let header = format!("define internal {result} @f{}({params}i32 %calls)", self.id);
-        let code = format!("{start}  br label %b0\n{}{}", self.text, self.panics);
+        let mut code = format!("{start}  br label %b0\n{}{}", self.text, self.panics);
+        let frame = self.frame(&mut code);
+        let rooms = std::mem::take(&mut self.rooms) + &frame;
         let body = Body {
             instrs: code.lines().filter(|line| is_work(line)).count(),
             frame: self
@@ -407,8 +485,9 @@ impl<'a, 'm> Code<'a, 'm> {
     /// Descriptions of the parameters. Puts their values into variables.
     fn params(&mut self) -> String {
         let mut params = String::new();
-        if self.module.is_big(self.function.result) {
-            params.push_str("ptr noalias %r, ");
+        let result = self.function.result;
+        if self.module.is_big(result) {
+            params = format!("{} %r, ", self.own_pointer(result));
         }
         for id in 0..self.function.params {
             let ty = self.ty(id);
@@ -420,11 +499,11 @@ impl<'a, 'm> Code<'a, 'm> {
                 }
                 (ty, Passing::Copied) if in_memory(ty) => {
                     self.copy_memory(ty, &from, &to);
-                    "ptr noalias".into()
+                    self.own_pointer(ty).into()
                 }
                 (ty, Passing::Place) if in_memory(ty) => {
                     self.borrowed.insert(id);
-                    "ptr noalias".into()
+                    self.own_pointer(ty).into()
                 }
                 (Ty::Array(_), _) => self.borrowed_array(id).into(),
                 _ => {
@@ -436,6 +515,9 @@ impl<'a, 'm> Code<'a, 'm> {
         }
         if self.module.blaming.contains(&self.id) {
             params.push_str("ptr %site, ");
+        }
+        if self.is_allocating() {
+            params.push_str("ptr %heap, ");
         }
         params
     }
@@ -463,7 +545,8 @@ impl<'a, 'm> Code<'a, 'm> {
 
     /// The number in the variable. If it can be `nil`, only a check says whether it is there.
     fn load(&mut self, id: VarId) -> String {
-        if let Some(value) = self.known.get(&id) {
+        let literal = self.literals.get(&id);
+        if let Some(value) = literal.or_else(|| self.known.get(&id)) {
             return value.clone();
         }
         let ty = llvm(self.module.bare(self.ty(id)));
@@ -507,6 +590,9 @@ impl<'a, 'm> Code<'a, 'm> {
         let kind = inner(&instr.kind);
         if self.takes_never(kind) {
             return true;
+        }
+        if self.with_string(target, kind, span) {
+            return false;
         }
         match kind {
             InstrKind::Nil => {
@@ -731,6 +817,7 @@ impl<'a, 'm> Code<'a, 'm> {
             }
             End::Return(value) if self.function.result == Ty::Nil => {
                 if !self.return_through_end(*value) {
+                    self.leave_frame();
                     self.line("ret void");
                 }
             }
@@ -746,6 +833,7 @@ impl<'a, 'm> Code<'a, 'm> {
                     let from = self.given(*value, ty).code;
                     if self.module.is_big(ty) {
                         self.copy_memory(ty, &from, "%r");
+                        self.leave_frame();
                         return self.line("ret void");
                     }
                     self.small_value(ty, &from)
@@ -753,6 +841,7 @@ impl<'a, 'm> Code<'a, 'm> {
                     self.load(*value)
                 };
                 let ty = llvm(ty);
+                self.leave_frame();
                 self.line(&format!("ret {ty} {value}"));
             }
             _ => unreachable!("`check` does not let it through"),

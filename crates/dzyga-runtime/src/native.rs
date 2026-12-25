@@ -1,6 +1,8 @@
 //! The part of a compiled program that is written in Rust. The program calls these functions by
 //! name, so names and parameters here must match `dzyga-native/src/llvm.rs`.
 
+pub mod strings;
+
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::io::{self, Write};

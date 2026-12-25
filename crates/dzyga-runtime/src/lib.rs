@@ -1,8 +1,10 @@
 //! What the interpreter and compiled programs share. No dependencies: `dzyga-native` also builds
 //! this crate with plain `rustc` into the library that goes into every compiled program.
 
+pub mod heap;
 pub mod native;
 pub mod range;
+pub mod strings;
 
 /// How many calls can be inside each other.
 pub const MAX_CALLS: usize = 10_000;

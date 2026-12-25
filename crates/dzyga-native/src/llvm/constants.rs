@@ -20,6 +20,7 @@ impl Module<'_> {
             {
                 self.use_type(constant.ty);
                 let ty = llvm(constant.ty);
+                self.declared.insert(id);
                 writeln!(self.constants, "@c{id} = {global} {ty} zeroinitializer").unwrap();
             } else if constant.ty != Ty::Nil {
                 continue;
