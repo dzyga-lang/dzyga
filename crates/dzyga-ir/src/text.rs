@@ -378,12 +378,14 @@ impl Program {
                     write!(f, "log {} {}", level.name(), var(text))?;
                     values
                         .iter()
-                        .try_for_each(|(name, value)| write!(f, ", {name}: {}", var(value)))
+                        .try_for_each(|one| write!(f, ", {}: {}", one.name, var(&one.shown)))
                 }
                 InstrKind::Debugger { cells, .. } => {
                     write!(f, "debugger[{}]", list(function, cells))
                 }
                 InstrKind::Gets => write!(f, "gets()"),
+                InstrKind::EnvVar(name) => write!(f, "env {}", var(name)),
+                InstrKind::Environment => write!(f, "environment"),
                 InstrKind::Sequence(func) => write!(f, "sequence {func}"),
                 InstrKind::ToJson(value) => write!(f, "json of {}", var(value)),
                 InstrKind::ParseJson { text, ty, .. } => write!(

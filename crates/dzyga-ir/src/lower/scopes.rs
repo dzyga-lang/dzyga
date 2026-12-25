@@ -8,6 +8,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
 use super::classes::BUILTIN_TYPES;
+use super::config::{DZYGA, DZYGA_NOT_A_VALUE, ENV, ENV_NOT_A_VALUE, NOT_IN_MACRO};
 use super::enums::EnumInfo;
 use super::log::NOT_A_VALUE;
 use super::macros::NO_FILE;
@@ -226,6 +227,7 @@ impl Context {
                     self.collect_group(group, None, items, next_id);
                 }
                 ExprKind::Matcher(matcher) => self.collect_matcher(matcher),
+                ExprKind::Config(config) => self.collect_config(scope, config, items, next_id),
                 ExprKind::Factory(factory) => {
                     self.factories.texts.push(Rc::new((**factory).clone()))
                 }
@@ -491,6 +493,18 @@ impl Context {
                     .into()
             } else if rest.is_empty() && *first == "Log" {
                 NOT_A_VALUE.into()
+            } else if *first == ENV {
+                if self.in_macro {
+                    NOT_IN_MACRO.into()
+                } else {
+                    ENV_NOT_A_VALUE.into()
+                }
+            } else if *first == DZYGA {
+                if self.in_macro {
+                    NOT_IN_MACRO.into()
+                } else {
+                    DZYGA_NOT_A_VALUE.into()
+                }
             } else if rest.is_empty() && *first == "JSON" {
                 super::json::NOT_A_VALUE.into()
             } else if *first == "File" {
@@ -610,6 +624,7 @@ impl Context {
             Named::Class(id) => with_article(self.classes[id].kind),
             Named::Enum(_) => "an `enum`",
             Named::Module(_) => "a module",
+            Named::Const(id) if self.is_config(id) => "a `config`",
             Named::Const(_) => "a constant",
             Named::Table(_) => "a shared table",
         }

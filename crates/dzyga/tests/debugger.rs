@@ -18,6 +18,7 @@ fn folder(name: &str, text: &str) -> PathBuf {
 
 fn dzyga(name: &str, text: &str, args: &[&str], input: &str) -> Done {
     let mut process = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .args(args)
         .current_dir(folder(name, text))
         .stdin(Stdio::piped())

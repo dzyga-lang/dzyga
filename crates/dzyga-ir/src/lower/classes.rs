@@ -61,6 +61,8 @@ pub struct ClassInfo {
     pub single: Option<crate::Single>,
     /// Set for classes that only tests have.
     pub(super) hidden: Hidden,
+    /// The class of the only object of a `config`.
+    pub(super) is_config: bool,
     /// The number of the first `before`, `it` and so on, if it is the class of a group or a copy of
     /// `test_setup`.
     code: FuncId,
@@ -107,6 +109,8 @@ struct FieldInfo {
     /// The default value or the `lazy` expression.
     default: Option<FuncId>,
     lazy: bool,
+    /// `secret` in a `config`.
+    is_secret: bool,
     /// Whether it is `let`: then `ty` is not known, see `LetCode`.
     is_let: bool,
     /// The type that is written for this `let` here or in the closest ancestor, see `join_let`.
@@ -146,6 +150,9 @@ impl ClassInfo {
         let is_copy = self.link.is_some();
         if self.extension.is_some() {
             return format!("`{}`", self.name);
+        }
+        if self.is_config {
+            return format!("`config {}`", self.name);
         }
         match self.hidden {
             Hidden::No => {}
@@ -286,6 +293,10 @@ impl ClassInfo {
     /// A field of the object, even if it is `private` in an ancestor.
     pub fn field_types(&self) -> Vec<Ty> {
         self.fields.iter().map(|field| field.ty).collect()
+    }
+
+    pub fn field_names(&self) -> Vec<Rc<str>> {
+        self.fields.iter().map(|field| field.name.clone()).collect()
     }
 
     pub fn field(&self, name: &str) -> Option<FieldId> {
@@ -486,6 +497,7 @@ impl ClassInfo {
             // The type of `let` from a dynamic file is found out separately, see `seen_let`.
             is_dynamic: field.is_dynamic || field.own && !field.is_let && self.is_dynamic,
             is_let: field.is_let,
+            is_secret: field.is_secret,
         });
         let methods = self.methods.iter().map(|method| crate::Method {
             name: method.name.clone(),
@@ -507,6 +519,7 @@ impl ClassInfo {
             kind: self.kind,
             single: self.single,
             group: self.hidden != Hidden::No,
+            is_config: self.is_config,
             is_dynamic: self.is_dynamic,
             name: self.name.clone(),
             parent: self.parent,
@@ -544,6 +557,7 @@ impl Generic for Rc<ClassInfo> {
             kind: self.kind,
             single: self.single,
             hidden: self.hidden,
+            is_config: self.is_config,
             code: self.code,
             is_dynamic: self.is_dynamic,
             name: self.name.clone(),
@@ -745,6 +759,7 @@ impl Context {
             kind: class.kind,
             single: None,
             hidden: Hidden::No,
+            is_config: false,
             code: own.code,
             is_dynamic,
             name,
@@ -794,6 +809,7 @@ impl Context {
             bang: bang(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
             lazy: field.lazy,
+            is_secret: field.secret.is_some(),
             is_let: false,
             let_type: None,
             is_dynamic,
@@ -810,6 +826,7 @@ impl Context {
                 bang: Bang::Useless,
                 default: Some(take_id()),
                 lazy: false,
+                is_secret: false,
                 is_let: false,
                 let_type: None,
                 is_dynamic: false,
@@ -830,6 +847,7 @@ impl Context {
                     .map_or(Bang::Optional, |ty| bang(Some(ty))),
                 default: Some(take_id()),
                 lazy: true,
+                is_secret: false,
                 is_let: true,
                 let_type: None,
                 is_dynamic: false,

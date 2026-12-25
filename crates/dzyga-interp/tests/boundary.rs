@@ -35,6 +35,7 @@ fn launch(lib: &str, main: &str) -> End {
     let mut out = Vec::new();
     let env = Env {
         sources: &sources,
+        settings: &dzyga_interp::Settings::default(),
         args: Vec::new(),
         input: &mut io::empty(),
         out: &mut out,

@@ -6,7 +6,7 @@ use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind};
 
 use super::scopes::Missing;
 use super::{Builder, split_bang};
-use crate::{Bang, InstrKind, Level, VarId};
+use crate::{Bang, InstrKind, Level, LogValue, VarId};
 
 const USE: &str = "write it like this: `Log.info(\"text\", name: value)`";
 
@@ -55,7 +55,11 @@ impl Builder<'_> {
         for arg in args {
             let value = self.value(&arg.value);
             match &arg.name {
-                Some(label) => values.push(((&*label.name).into(), value)),
+                Some(label) => values.push(LogValue {
+                    name: (&*label.name).into(),
+                    value,
+                    shown: value,
+                }),
                 None => texts.push(value),
             }
         }
@@ -75,8 +79,8 @@ impl Builder<'_> {
             }
             return self.emit(InstrKind::Nil, span);
         };
-        for (_, value) in &mut values {
-            *value = self.emit(InstrKind::Shown(*value), span);
+        for one in &mut values {
+            one.shown = self.emit(InstrKind::Shown(one.value), span);
         }
         let kind = InstrKind::Log {
             level,

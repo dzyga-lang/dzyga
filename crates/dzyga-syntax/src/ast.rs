@@ -173,6 +173,8 @@ pub enum ExprKind {
     TestSetup(Box<TestSetup>),
     /// `factory User do ... end`
     Factory(Box<Factory>),
+    /// `config App ... end`, directly in a file or in a module.
+    Config(Box<Config>),
     /// `describe Account do ... end`, only allowed directly in a file.
     Group(Box<Group>),
     /// `shared_examples "list" do ... end`: the body of a group that is not in any group yet.
@@ -795,6 +797,45 @@ pub struct Class {
     pub privates: Vec<Span>,
 }
 
+/// `config App ... end`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    /// The hidden class of its only object. It has the name of the settings and only fields, each
+    /// with a literal in `default` or with `env`.
+    pub class: Class,
+    /// The start of the names of all its variables.
+    pub prefix: String,
+    /// In the order of the file.
+    pub on: Vec<On>,
+}
+
+/// `env("NAME", default: 5)`
+#[derive(Clone, Debug, PartialEq)]
+pub struct FromEnv {
+    /// Not empty.
+    pub name: String,
+    pub span: Span,
+    /// A literal.
+    pub default: Option<Expr>,
+}
+
+/// `on :development, :test ... end`
+#[derive(Clone, Debug, PartialEq)]
+pub struct On {
+    /// Environments, at least one. They can repeat, and so can the names of fields.
+    pub names: Vec<(String, Span)>,
+    pub values: Vec<OnValue>,
+}
+
+/// `page_size = 5`
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnValue {
+    pub name: String,
+    pub name_span: Span,
+    /// A literal.
+    pub value: Expr,
+}
+
 /// `extend Int as TimeUnits`: new methods for a type that is declared somewhere else.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Extend {
@@ -848,6 +889,10 @@ pub struct Field {
     pub lazy: bool,
     pub ty: Type,
     pub default: Option<Expr>,
+    /// `= env("NAME")` of a setting. Then there is no `default`.
+    pub env: Option<Box<FromEnv>>,
+    /// Where the word `secret` is. Such a field always has `env`.
+    pub secret: Option<Span>,
     /// Without a modifier.
     pub span: Span,
 }

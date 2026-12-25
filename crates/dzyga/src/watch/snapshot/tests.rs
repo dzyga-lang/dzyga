@@ -15,6 +15,7 @@ fn watch(folder: &Folder, name: &str) -> Watched {
         path: folder.path(name),
         real: None,
         current: Some(folder.0.clone()),
+        environment: "development".into(),
         read: Vec::new(),
     }
 }
@@ -112,6 +113,7 @@ fn names_of_files() {
         path: folder.path("shop/main.dzg"),
         real: None,
         current: Some(folder.path("shop/lib")),
+        environment: "development".into(),
         read: Vec::new(),
     };
     let edit = || {
@@ -155,6 +157,26 @@ fn file_without_a_project() {
     assert_eq!(names(&folder, &mut watched, edit), [""; 0]);
     let edit = || write(&folder, "a.dzg", "# 1");
     assert_eq!(names(&folder, &mut watched, edit), ["GIVEN"]);
+}
+
+#[test]
+fn env_files() {
+    let project = Folder::new(PROJECT);
+    let alone = Folder::new(&["main.dzg"]);
+    for folder in [project, alone] {
+        let mut watched = watch(&folder, "main.dzg");
+        for name in [".env", ".env.development"] {
+            // They are not there at first.
+            for text in ["A=1", "A=22"] {
+                let edit = || write(&folder, name, text);
+                assert_eq!(names(&folder, &mut watched, edit), [name]);
+            }
+            let edit = || fs::remove_file(folder.path(name)).unwrap();
+            assert_eq!(names(&folder, &mut watched, edit), [name]);
+        }
+        let edit = || write(&folder, ".env.test", "A=1");
+        assert_eq!(names(&folder, &mut watched, edit), [""; 0]);
+    }
 }
 
 /// Files around enter and leave the project, but only `Spinfile` is named.

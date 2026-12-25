@@ -54,6 +54,7 @@ struct Ran {
 fn run_program(program: &Program, source: &str, clock: &dyn Fn() -> Duration) -> Ran {
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let env = Env {
+        settings: &dzyga_interp::Settings::default(),
         sources: &Sources::one("a.dzg", source),
         args: Vec::new(),
         input: &mut io::empty(),
@@ -278,6 +279,7 @@ fn nobody_caught_it() {
     let source = calc(&format!("{HALF}puts try half(calc)"));
     let program = lower(&parse(&source).unwrap()).checked().unwrap();
     let env = Env {
+        settings: &dzyga_interp::Settings::default(),
         sources: &Sources::one("a.dzg", &source),
         args: Vec::new(),
         input: &mut io::empty(),
@@ -686,6 +688,7 @@ fn failures(source: &str) -> (Vec<Vec<String>>, String) {
     for test in 0..program.tests.len() {
         let failed = RefCell::new(Vec::new());
         let env = TestEnv {
+            settings: &dzyga_interp::Settings::default(),
             sources: &sources,
             out: &mut io::sink(),
             errors: &mut log,

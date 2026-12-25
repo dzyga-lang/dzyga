@@ -12,6 +12,7 @@ use common::{LIMIT, save_project};
 
 fn start(folder: &Path, input: &[u8]) -> Output {
     let mut process = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("console")
         .current_dir(folder)
         .stdin(Stdio::piped())
@@ -82,6 +83,7 @@ fn empty_input() {
 fn extra_argument() {
     for extra in ["a.dzg", "--all"] {
         let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+            .env_remove("DZYGA_ENV")
             .args(["console", extra])
             .output()
             .unwrap();
@@ -434,6 +436,7 @@ fn exit_ends_the_console() {
 #[test]
 fn closed_output() {
     let mut process = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("console")
         .current_dir(env!("CARGO_TARGET_TMPDIR"))
         .stdin(Stdio::piped())
@@ -862,4 +865,25 @@ fn second_main_actor_in_the_console() {
         lines.len() == 1 && lines[0].contains("`main actor Ui`"),
         "{errors}"
     );
+}
+
+// Settings
+
+#[test]
+fn config_is_only_in_files() {
+    let (out, errors, code) = run("config App\n  size : Int = 1\nend\nputs 5\n");
+    assert_eq!((&*out, code), ("5\n=> nil\n", 0));
+    assert!(
+        errors.contains("`config`") && errors.contains("file"),
+        "{errors}"
+    );
+    let folder = save_project(
+        "console_config",
+        &[
+            ("Spinfile", b"dzyga \"0.1\"\n"),
+            ("app.dzg", b"config App\n  size : Int = 7\nend\n"),
+        ],
+    );
+    let (out, _, code) = run_in(&folder, "App.size\nDzyga.env\n");
+    assert_eq!((&*out, code), ("=> 7\n=> :development\n", 0));
 }

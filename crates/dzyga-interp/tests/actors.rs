@@ -323,6 +323,7 @@ fn test_after_the_actor_is_down() {
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", &source),
+        settings: &dzyga_interp::Settings::default(),
         out: &mut Vec::new(),
         errors: &mut std::io::sink(),
         failed: &mut |error| {

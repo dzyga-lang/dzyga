@@ -542,6 +542,7 @@ impl Parser<'_> {
             | ExprKind::Shared(_)
             | ExprKind::Matcher(_)
             | ExprKind::Factory(_)
+            | ExprKind::Config(_)
             | ExprKind::Table(_) => false,
             _ => true,
         }

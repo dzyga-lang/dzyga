@@ -100,8 +100,38 @@ fn opens_body(tokens: &[Token], at: usize) -> bool {
             let next = tokens.get(at + 1).map(|token| &token.kind);
             starts && matches!(next, Some(TokenKind::Name(_) | TokenKind::Const(_)))
         }
+        TokenKind::Name(word) if word == "config" => {
+            let next = tokens.get(at + 1).map(|token| &token.kind);
+            is_first && matches!(next, Some(TokenKind::Const(_)))
+        }
+        TokenKind::Name(word) if word == "on" => {
+            let next = tokens.get(at + 1).map(|token| &token.kind);
+            is_first && matches!(next, Some(TokenKind::Symbol(_))) && is_in_config(&tokens[..at])
+        }
         _ => false,
     }
+}
+
+/// Whether the text after these tokens is right in the body of `config`. There are no words with
+/// their own `end` in it but `on`.
+fn is_in_config(before: &[Token]) -> bool {
+    let mut ends = 0;
+    for (at, token) in before.iter().enumerate().rev() {
+        match &token.kind {
+            TokenKind::Keyword(Keyword::End) => ends += 1,
+            TokenKind::Keyword(Keyword::True | Keyword::False | Keyword::Nil) => {}
+            TokenKind::Keyword(_) => return false,
+            TokenKind::Name(word) if word == "on" => {
+                let next = before.get(at + 1).map(|token| &token.kind);
+                ends -= i32::from(matches!(next, Some(TokenKind::Symbol(_))));
+            }
+            TokenKind::Name(word) if word == "config" && opens_body(before, at) => {
+                return ends == 0;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The indent of a new line after this text.
