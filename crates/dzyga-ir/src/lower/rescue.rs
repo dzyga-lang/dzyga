@@ -65,7 +65,7 @@ impl Builder<'_> {
                 if let Some((name, span)) = &part.name {
                     b.check_name(name, *span, "the variable");
                     b.f.vars[error].ty = Self::error_type(&types);
-                    b.declare(name, Ty::Dynamic, InstrKind::Move(error), *span);
+                    b.declare(name, Ty::Unknown, InstrKind::Move(error), *span);
                     b.f.vars[error].ty = Ty::Error(None);
                     let is_changed = b.is_changed_in(name, place_of(&part.body));
                     if let Some(key) = b.key(name).filter(|_| !is_changed) {
@@ -281,7 +281,7 @@ impl Builder<'_> {
             self.type_error(span, message.into());
         }
         let hint = match self.f.vars[result].ty {
-            ty if hint == Ty::Dynamic && !self.cx.is_dynamic(span) && ty != Ty::Never => {
+            ty if hint == Ty::Unknown && !self.cx.is_dynamic(span) && ty != Ty::Never => {
                 self.cx.without_nil(ty)
             }
             _ => hint,

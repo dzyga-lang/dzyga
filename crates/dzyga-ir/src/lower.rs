@@ -511,7 +511,7 @@ struct Context {
 pub struct Signature {
     id: FuncId,
     params: Vec<ParamInfo>,
-    /// What the written type says, `Dynamic` without it.
+    /// What the written type says, `Unknown` without it.
     result: Ty,
     /// The type of the call, `nil` without a written type.
     gives: Ty,
@@ -752,7 +752,7 @@ impl Context {
         Signature {
             id,
             params,
-            result: Ty::Dynamic,
+            result: Ty::Unknown,
             gives: Ty::Nil,
             forall: Params::default(),
             bang: match &def.result {
@@ -818,7 +818,7 @@ impl Context {
 
     fn hint(&self, scope: ScopeId, ty: Option<&Type>) -> Ty {
         let Some(ty) = ty else {
-            return Ty::Dynamic;
+            return Ty::Unknown;
         };
         self.written(scope, ty)
     }
@@ -1042,7 +1042,7 @@ impl Code {
             values: Vec::new(),
             breaks: Vec::new(),
             ready: None,
-            call_place: Ty::Dynamic,
+            call_place: Ty::Unknown,
             gives: None,
             found: None,
             maybe_nil: HashMap::new(),
@@ -1134,7 +1134,7 @@ impl<'a> Builder<'a> {
     ) -> Self {
         let mut builder = Self::new(cx, Place::Def(def), owner, id, body);
         builder.def = Some(def);
-        let own = owner.object.then(|| (SELF, Ty::Dynamic, end_of(body)));
+        let own = owner.object.then(|| (SELF, Ty::Unknown, end_of(body)));
         let params = builder.typed(params.iter().copied());
         builder.params(own.into_iter().chain(params));
         builder
@@ -1262,7 +1262,7 @@ impl<'a> Builder<'a> {
             let id = self.local_var(name, cell, hint);
             self.f.vars[id].ty = match self.class {
                 Some(class) if name == SELF => self.self_type(class, span),
-                _ if hint == Ty::Dynamic || self.cx.is_dynamic(span) => later(span),
+                _ if hint == Ty::Unknown || self.cx.is_dynamic(span) => later(span),
                 _ => hint,
             };
             if cell {
@@ -1325,9 +1325,9 @@ impl<'a> Builder<'a> {
             ExprKind::If {
                 branches,
                 otherwise,
-            } => self.if_else(branches, otherwise.as_ref(), None, Ty::Dynamic, expr.span),
+            } => self.if_else(branches, otherwise.as_ref(), None, Ty::Unknown, expr.span),
             ExprKind::Case { value, branches } => {
-                self.case(value.as_deref(), branches, None, Ty::Dynamic, expr.span);
+                self.case(value.as_deref(), branches, None, Ty::Unknown, expr.span);
             }
             ExprKind::While { condition, body } => self.while_loop(condition, body),
             ExprKind::For { slots, items, body } => {
@@ -1348,7 +1348,7 @@ impl<'a> Builder<'a> {
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.after),
                     None => {
-                        let value = self.optional(value.as_deref(), Ty::Dynamic, expr.span);
+                        let value = self.optional(value.as_deref(), Ty::Unknown, expr.span);
                         self.note_break_value(value, expr.span);
                         End::Break(value)
                     }
@@ -1373,7 +1373,7 @@ impl<'a> Builder<'a> {
                 self.end(end);
             }
             ExprKind::Raise(value) => self.raise(value, expr.span),
-            ExprKind::Begin(begin) => self.begin(begin, None, Ty::Dynamic, expr.span),
+            ExprKind::Begin(begin) => self.begin(begin, None, Ty::Unknown, expr.span),
             // Functions, types and tests are already collected, only constants are computed here.
             ExprKind::Def(_) | ExprKind::Enum(_) | ExprKind::Test(_) | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
@@ -1697,7 +1697,7 @@ impl<'a> Builder<'a> {
                 [slot] if !is_group(slot) => {
                     b.declare(
                         &slot_text(slot),
-                        Ty::Dynamic,
+                        Ty::Unknown,
                         item(ItemPart::Key),
                         items.span,
                     );
@@ -1748,11 +1748,11 @@ impl<'a> Builder<'a> {
     fn return_value(&mut self, value: Option<&Expr>, span: Span) {
         let (hint, problem) = match &self.place {
             Place::File | Place::Value => {
-                (Ty::Dynamic, Some("`return` outside a function or a lambda"))
+                (Ty::Unknown, Some("`return` outside a function or a lambda"))
             }
             Place::Test => {
                 let message = "`return` is not allowed in a test, it is not a function";
-                (Ty::Dynamic, Some(message))
+                (Ty::Unknown, Some(message))
             }
             Place::Lambda => (self.code(self.outer.len()).wants.place(), None),
             Place::Def(def) => {
@@ -2019,7 +2019,7 @@ impl<'a> Builder<'a> {
         if op == Op::CoalesceAssign {
             // In a dynamic file the value stays as it is.
             let is_dynamic = self.cx.is_dynamic(span);
-            let item = if is_dynamic { Ty::Dynamic } else { item };
+            let item = if is_dynamic { Ty::Unknown } else { item };
             return self.or_else(old, place, None, |b| {
                 let new = b.value_as(value, item);
                 write(b, new, literal)
@@ -2036,7 +2036,7 @@ impl<'a> Builder<'a> {
         let hint = if op == BinaryOp::Push {
             self.pushed_place(left, None, span)
         } else {
-            Ty::Dynamic
+            Ty::Unknown
         };
         let own = self.operand_place(left, (Some(op), ""), 0, value);
         let right = self.value_as(value, own.unwrap_or(hint));
@@ -2068,7 +2068,7 @@ impl<'a> Builder<'a> {
     // Expressions
 
     fn value(&mut self, expr: &Expr) -> VarId {
-        self.value_as(expr, Ty::Dynamic)
+        self.value_as(expr, Ty::Unknown)
     }
 
     /// The value for a place with a written type: there an integer from the code becomes a float, a
@@ -2240,7 +2240,7 @@ impl<'a> Builder<'a> {
         let named = self.cx.find_path(self.scope, &names).ok()?;
         let base = self.cx.base_of(named)?;
         let ty = match self.cx.written(self.scope, ty) {
-            Ty::Dynamic => self.cx.with_unknown(base),
+            Ty::Unknown => self.cx.with_unknown(base),
             ty => ty,
         };
         Some(named_by(ty, named))
@@ -2445,7 +2445,7 @@ impl<'a> Builder<'a> {
             if is_equal && ty.is_collection() && !self.cx.is_dynamic(span) {
                 (value, self.compared_place(ty))
             } else {
-                (value, Ty::Dynamic)
+                (value, Ty::Unknown)
             }
         };
         let own = self.operand_place(left, (Some(op), ""), 0, right);
@@ -2469,17 +2469,17 @@ impl<'a> Builder<'a> {
             array = left;
         }
         let ExprKind::Local(name) = &array.kind else {
-            return Ty::Dynamic;
+            return Ty::Unknown;
         };
         let Some((_, LocalKind::Var { hint, .. })) = self.local(name) else {
-            return Ty::Dynamic;
+            return Ty::Unknown;
         };
         let hint = *hint;
         let item = self.item_place(hint);
         if self.cx.without_nil(item) == Ty::Float {
             Ty::Float
         } else {
-            Ty::Dynamic
+            Ty::Unknown
         }
     }
 

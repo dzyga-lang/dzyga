@@ -276,7 +276,7 @@ impl Builder<'_> {
                 found.map_or_else(Vec::new, |(_, faults)| faults)
             }
             (None, Ty::Function(id)) if name == "call" => in_type(&self.cx.types.function_type(id)),
-            (None, Ty::Dynamic) => vec![Fault::Unknown],
+            (None, Ty::Unknown) => vec![Fault::Unknown],
             _ => Vec::new(),
         };
         (name.into(), faults)
@@ -289,7 +289,7 @@ impl Builder<'_> {
         let found = method.and_then(|method| self.function_faults(method.func));
         let faults = match found {
             Some((_, faults)) => faults,
-            None if left == Ty::Dynamic => vec![Fault::Unknown],
+            None if left == Ty::Unknown => vec![Fault::Unknown],
             None => Vec::new(),
         };
         (op.text().into(), faults)

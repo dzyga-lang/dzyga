@@ -798,7 +798,7 @@ impl Builder<'_> {
             let signature = &method.signature;
             let object = self.object.then(|| self.object(span));
             if let Some(args) = args {
-                self.f.call_place = Ty::Dynamic;
+                self.f.call_place = Ty::Unknown;
                 return self.call_function(name, signature, object, args, block, span);
             }
             let mut values: Vec<VarId> = object.into_iter().collect();
@@ -851,7 +851,7 @@ impl Builder<'_> {
         };
         let hint = match usual {
             Usual::Write(field) => parent.fields[field].ty,
-            _ => Ty::Dynamic,
+            _ => Ty::Unknown,
         };
         // `==` and a setter have one parameter, `to_s`, `hash` and a getter have none.
         let param = def.params.first();

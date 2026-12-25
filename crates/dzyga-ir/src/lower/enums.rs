@@ -40,8 +40,8 @@ impl EnumInfo {
             Signature {
                 id: 0,
                 params: params.collect(),
-                result: Ty::Dynamic,
-                gives: Ty::Dynamic,
+                result: Ty::Unknown,
+                gives: Ty::Unknown,
                 forall: Params::default(),
                 bang: Bang::Useless,
                 block: None,

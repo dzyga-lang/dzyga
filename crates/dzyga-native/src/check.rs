@@ -153,7 +153,7 @@ fn is_unknown(ty: Ty) -> bool {
             | Ty::Function(_)
             | Ty::Param(_)
     );
-    ty == Ty::Dynamic || is_object
+    ty == Ty::Unknown || is_object
 }
 
 pub fn unsupported(span: Span, what: &str) -> Error {

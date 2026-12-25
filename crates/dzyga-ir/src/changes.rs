@@ -227,7 +227,7 @@ impl<'a> Origins<'a> {
                         constant @ Origin::Constant(_) => constant,
                         _ => Origin::Variable,
                     },
-                    Ty::Dynamic => Origin::Unknown,
+                    Ty::Unknown => Origin::Unknown,
                     _ => Origin::Copy,
                 },
                 _ => Origin::Copy,

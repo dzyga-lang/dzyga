@@ -42,7 +42,7 @@ impl Builder<'_> {
                 let value = self.emit(read, place);
                 self.write(level, var, cell, value, place);
             } else {
-                self.declare(name, Ty::Dynamic, read, place);
+                self.declare(name, Ty::Unknown, read, place);
             }
         }
         tuple
@@ -78,7 +78,7 @@ impl Builder<'_> {
                 let Some(first) = written.checked_sub(after).filter(|first| *first >= i) else {
                     break;
                 };
-                hints.resize(first, Ty::Dynamic);
+                hints.resize(first, Ty::Unknown);
             } else {
                 hints.push(self.slot_hint(slot));
             }
@@ -88,7 +88,7 @@ impl Builder<'_> {
 
     fn slot_hint(&mut self, slot: &Slot) -> Ty {
         match &slot.kind {
-            SlotKind::Skip | SlotKind::Rest(_) => Ty::Dynamic,
+            SlotKind::Skip | SlotKind::Rest(_) => Ty::Unknown,
             SlotKind::Name(name) => self.var_place(name, slot.span),
             SlotKind::Group(slots) => self.slots_hint(slots, 0),
         }
@@ -155,11 +155,11 @@ impl Builder<'_> {
             SlotKind::Skip => {}
             SlotKind::Rest(_) => unreachable!("`*` is only allowed to the left of `=`"),
             SlotKind::Name(name) => {
-                self.declare(name, Ty::Dynamic, InstrKind::Move(value), slot.span);
+                self.declare(name, Ty::Unknown, InstrKind::Move(value), slot.span);
             }
             SlotKind::Group(slots) => {
                 for (name, read, span) in self.parts(slots, value, slot.span, None) {
-                    self.declare(name, Ty::Dynamic, read, span);
+                    self.declare(name, Ty::Unknown, read, span);
                 }
             }
         }

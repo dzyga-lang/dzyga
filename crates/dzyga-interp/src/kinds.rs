@@ -41,7 +41,7 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
     match (ty, value) {
         (ty, Value::Place(_)) => fits(program, ty, value.inner(), depth),
         // A write to a field gives the value here, but nobody reads it.
-        (Ty::Never | Ty::Dynamic | Ty::Nil | Ty::Param(_), _) | (_, Value::Cell(_)) => true,
+        (Ty::Never | Ty::Unknown | Ty::Nil | Ty::Param(_), _) | (_, Value::Cell(_)) => true,
         // A type of a lambda does not say yet whether there can be `nil`.
         (Ty::Optional(_) | Ty::Function(_), Value::Nil) => true,
         (Ty::Optional(id), value) => fits(program, types.item(id), value, depth),

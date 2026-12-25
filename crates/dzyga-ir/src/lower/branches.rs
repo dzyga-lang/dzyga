@@ -198,7 +198,7 @@ impl Builder<'_> {
         match &value.kind {
             ExprKind::Local(name) => match self.local(name) {
                 Some((_, LocalKind::Var { hint, .. })) => *hint,
-                _ => Ty::Dynamic,
+                _ => Ty::Unknown,
             },
             ExprKind::Name(name) => self
                 .own_field(name)
@@ -210,7 +210,7 @@ impl Builder<'_> {
                 name,
                 ..
             } if receiver.kind == ExprKind::SelfRef => self.self_hint(name).unwrap_or_default(),
-            _ => Ty::Dynamic,
+            _ => Ty::Unknown,
         }
     }
 
@@ -371,7 +371,7 @@ impl Builder<'_> {
             value = self.emit(InstrKind::Move(value), span);
             self.f.vars[value].ty = ty;
         }
-        self.declare(name, Ty::Dynamic, InstrKind::Copy(value), span);
+        self.declare(name, Ty::Unknown, InstrKind::Copy(value), span);
     }
 
     /// `in Timeout`: only a name with a capital letter.

@@ -20,7 +20,7 @@ pub struct Element {
 
 impl Element {
     pub fn new(value: VarId, span: Span) -> Self {
-        let ty = Ty::Dynamic;
+        let ty = Ty::Unknown;
         let value = Some(value);
         Self { value, ty, span }
     }
@@ -114,7 +114,7 @@ impl Builder<'_> {
         let parts = parts.iter().zip(places);
         let parts = parts.map(|(part, place)| {
             let value = self.value_as(part, place);
-            if place != Ty::Dynamic {
+            if place != Ty::Unknown {
                 self.expect(place, value, part.span);
             }
             value
@@ -153,7 +153,7 @@ impl Builder<'_> {
             arrays.push(self.emit(InstrKind::Elements(value), item.span));
             let parts = types::parts_after_star(&self.cx.types, ty);
             // What cannot be there has already been reported.
-            let parts = parts.map_or(vec![Ty::Dynamic], types::Parts::types);
+            let parts = parts.map_or(vec![Ty::Unknown], types::Parts::types);
             // `*[]` adds nothing.
             let parts = parts.into_iter().filter(|ty| *ty != Ty::Never);
             elements.extend(parts.map(|ty| Element {
@@ -181,10 +181,10 @@ impl Builder<'_> {
     /// the type the variable has: `items = [1]`, `items = []`.
     pub fn var_place(&mut self, name: &str, span: Span) -> Ty {
         let Some((_, LocalKind::Var { id, hint, .. })) = self.local(name) else {
-            return Ty::Dynamic;
+            return Ty::Unknown;
         };
         let (id, hint) = (*id, *hint);
-        if hint != Ty::Dynamic || self.cx.is_dynamic(span) {
+        if hint != Ty::Unknown || self.cx.is_dynamic(span) {
             return hint;
         }
         let level = self.local(name).map_or(0, |(level, _)| level);
@@ -192,7 +192,7 @@ impl Builder<'_> {
         if self.cx.without_nil(ty).is_collection() {
             ty
         } else {
-            Ty::Dynamic
+            Ty::Unknown
         }
     }
 
@@ -200,7 +200,7 @@ impl Builder<'_> {
     /// change, and only if `Array(Float)` is written for the variable.
     pub fn pushed_place(&mut self, items: VarId, written: Option<&Expr>, span: Span) -> Ty {
         if self.cx.is_dynamic(span) {
-            return written.map_or(Ty::Dynamic, |array| self.item_hint(array));
+            return written.map_or(Ty::Unknown, |array| self.item_hint(array));
         }
         match self.cx.without_nil(self.f.vars[items].ty) {
             ty @ Ty::Array(_) => self.item_place(ty),
@@ -211,10 +211,10 @@ impl Builder<'_> {
     /// The places for the index and the value in `target[index] = value`.
     pub fn index_places(&mut self, target: VarId, written: &Expr) -> (Ty, Ty) {
         if self.cx.is_dynamic(written.span) {
-            return (Ty::Dynamic, self.item_hint(written));
+            return (Ty::Unknown, self.item_hint(written));
         }
         match self.cx.without_nil(self.f.vars[target].ty) {
-            ty @ Ty::Array(_) => (Ty::Dynamic, self.item_place(ty)),
+            ty @ Ty::Array(_) => (Ty::Unknown, self.item_place(ty)),
             ty => self.pair_place(ty),
         }
     }
@@ -227,7 +227,7 @@ impl Builder<'_> {
     /// The place for an argument of a built-in method that looks for an element or a key.
     pub fn wanted_place(&mut self, receiver: VarId, name: &str, span: Span) -> Ty {
         if self.cx.is_dynamic(span) || !matches!(name, "include?" | "key?" | "delete") {
-            return Ty::Dynamic;
+            return Ty::Unknown;
         }
         let ty = self.cx.without_nil(self.f.vars[receiver].ty);
         let item = match ty {
@@ -244,10 +244,10 @@ impl Builder<'_> {
         place.is_collection() && !place.is_empty()
     }
 
-    /// The type of the place without `?`, if nothing is known it is `Dynamic`.
+    /// The type of the place without `?`, if nothing is known it is `Unknown`.
     fn whole_place(&self, place: Ty) -> Ty {
         match self.cx.without_nil(place) {
-            Ty::Never => Ty::Dynamic,
+            Ty::Never => Ty::Unknown,
             place => place,
         }
     }
@@ -256,14 +256,14 @@ impl Builder<'_> {
     pub fn item_place(&self, place: Ty) -> Ty {
         match self.whole_place(place) {
             ty @ Ty::Array(id) if !ty.is_empty() => self.cx.types.item(id),
-            _ => Ty::Dynamic,
+            _ => Ty::Unknown,
         }
     }
 
     pub fn set_place(&self, place: Ty) -> Ty {
         match self.whole_place(place) {
             ty @ Ty::Set(id) if !ty.is_empty() => self.cx.types.item(id),
-            _ => Ty::Dynamic,
+            _ => Ty::Unknown,
         }
     }
 
@@ -271,7 +271,7 @@ impl Builder<'_> {
     pub fn pair_place(&self, place: Ty) -> (Ty, Ty) {
         match self.whole_place(place) {
             ty @ Ty::Hash(id) if !ty.is_empty() => self.cx.types.pair(id),
-            _ => (Ty::Dynamic, Ty::Dynamic),
+            _ => (Ty::Unknown, Ty::Unknown),
         }
     }
 
@@ -281,7 +281,7 @@ impl Builder<'_> {
             Ty::Tuple(id) => self.cx.types.parts(id).to_vec(),
             _ => Vec::new(),
         };
-        parts.resize(count, Ty::Dynamic);
+        parts.resize(count, Ty::Unknown);
         parts
     }
 
@@ -303,7 +303,7 @@ impl Builder<'_> {
 
     /// The type of elements that stand in one collection. `place` is the type for them.
     pub fn element_type(&mut self, elements: &[Element], place: Ty, what: &Elements) -> Ty {
-        for element in elements.iter().filter(|_| place != Ty::Dynamic) {
+        for element in elements.iter().filter(|_| place != Ty::Unknown) {
             match element.value {
                 Some(value) => self.expect(place, value, element.span),
                 None if self.cx.accepts(place, element.ty) => {}
@@ -314,7 +314,7 @@ impl Builder<'_> {
             }
         }
         if elements.is_empty() || self.is_complete(place) {
-            return if place == Ty::Dynamic {
+            return if place == Ty::Unknown {
                 Ty::Never
             } else {
                 place

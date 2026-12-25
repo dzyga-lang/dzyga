@@ -523,7 +523,7 @@ impl Builder<'_> {
         let in_lambdas = self.cx.for_cells(&lambda.body, self.class);
         let mut code = Code::new(self.cx.first_block + index, in_lambdas);
         code.wants = match place.wants {
-            Wants::Unknown | Wants::Condition => Wants::Any(Ty::Dynamic),
+            Wants::Unknown | Wants::Condition => Wants::Any(Ty::Unknown),
             wants => wants,
         };
 

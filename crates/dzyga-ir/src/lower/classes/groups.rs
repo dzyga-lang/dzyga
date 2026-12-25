@@ -155,7 +155,7 @@ fn lower_body(
     functions: &mut Vec<Function>,
 ) {
     let mut function = Builder::new(cx, Place::Test, owner, functions.len(), body);
-    let object = owner.object.then(|| (SELF, Ty::Dynamic, end_of(body)));
+    let object = owner.object.then(|| (SELF, Ty::Unknown, end_of(body)));
     function.params(object.into_iter());
     for statement in body {
         function.statement(statement);
@@ -218,7 +218,7 @@ impl Context {
         let field = FieldInfo {
             name: name.into(),
             access: Access::Read,
-            ty: Ty::Dynamic,
+            ty: Ty::Unknown,
             written: ("".into(), value.name_span),
             // Without a type it is unknown whether it can be `nil`, so `!` is allowed.
             bang: ty.map_or(Bang::Optional, |ty| bang(Some(ty))),
@@ -261,7 +261,7 @@ impl Owner {
 impl Builder<'_> {
     /// The hidden object of the group with its `let`.
     pub fn group_object(&mut self, span: Span) {
-        self.params(std::iter::once((SELF, Ty::Dynamic, span)));
+        self.params(std::iter::once((SELF, Ty::Unknown, span)));
     }
 
     /// The value of `let` in this group. `written` is its type if this group or a group around has

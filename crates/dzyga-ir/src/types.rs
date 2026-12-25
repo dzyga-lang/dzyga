@@ -1,4 +1,4 @@
-//! Types of values. What we do not check yet is `Dynamic`, see `later`. The interpreter does not
+//! Types of values. What we do not check yet is `Unknown`, see `later`. The interpreter does not
 //! look at types.
 
 mod collections;
@@ -48,12 +48,12 @@ pub fn later(span: Span) -> Ty {
         }
     }
     let _ = span;
-    Ty::Dynamic
+    Ty::Unknown
 }
 
 /// The type of a value after an error about it: one error is enough.
 pub fn told() -> Ty {
-    Ty::Dynamic
+    Ty::Unknown
 }
 
 /// The result of a method of a string.
@@ -141,7 +141,7 @@ impl Wants {
     pub fn of(result: Ty) -> Self {
         match result {
             Ty::Nil => Self::Nothing,
-            Ty::Dynamic => Self::Unknown,
+            Ty::Unknown => Self::Unknown,
             ty => Self::Type(ty),
         }
     }
@@ -150,7 +150,7 @@ impl Wants {
     pub fn place(self) -> Ty {
         match self {
             Self::Type(ty) | Self::Any(ty) => ty,
-            _ => Ty::Dynamic,
+            _ => Ty::Unknown,
         }
     }
 }
@@ -187,7 +187,7 @@ impl Ty {
     pub fn name(self) -> &'static str {
         match self {
             Self::Never => "no value",
-            Self::Dynamic => "Dynamic",
+            Self::Unknown => "Dynamic",
             Self::Int => "Int",
             Self::Float => "Float",
             Self::Bool => "Bool",
@@ -215,7 +215,7 @@ impl Ty {
 
     /// Whether we know enough to talk about an error.
     pub fn is_known(self) -> bool {
-        !matches!(self, Self::Never | Self::Dynamic)
+        !matches!(self, Self::Never | Self::Unknown)
     }
 
     /// The type of objects of this class, of this struct or of this `error`.
@@ -334,7 +334,7 @@ pub fn type_name(classes: &Classes, enums: &Enums, types: &Types, ty: Ty) -> Str
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let is_unknown = |ty| matches!(ty, Ty::Never | Ty::Dynamic);
+    let is_unknown = |ty| matches!(ty, Ty::Never | Ty::Unknown);
     match ty {
         Ty::Array(id) | Ty::Set(id) if is_unknown(types.item(id)) => ty.name().into(),
         ty if ty.is_empty() => ty.name().into(),
@@ -1038,7 +1038,7 @@ impl Known<'_> {
     /// The type of an instruction whose result nobody needs.
     fn nothing(&self, written: Ty) -> Ty {
         match written {
-            Ty::Dynamic => written,
+            Ty::Unknown => written,
             _ => Ty::Nil,
         }
     }
@@ -1105,7 +1105,7 @@ impl Known<'_> {
         if method.forall.is_empty() {
             return Cow::Borrowed(method);
         }
-        let unknown = vec![Ty::Dynamic; method.forall.len()];
+        let unknown = vec![Ty::Unknown; method.forall.len()];
         let types = match self.found {
             Some((params, types)) if *params == *method.forall => types,
             _ => &unknown[..],
@@ -1290,7 +1290,7 @@ impl Known<'_> {
         self.fits(method.takes(), right, literal, "")?;
         let result = method.result;
         Ok(match op {
-            _ if right_ty == Ty::Dynamic => right_ty,
+            _ if right_ty == Ty::Unknown => right_ty,
             op if op == BinaryOp::Compare || op.is_order() => {
                 self.compared(Ty::Int, result, class, "<=>")?;
                 if op == BinaryOp::Compare {
@@ -1498,7 +1498,7 @@ impl Known<'_> {
     /// `!` only changes something after a method that can give `nil`.
     fn check_bang(&self, receiver: Ty, name: &str) -> Result<(), Problem> {
         let optional = match receiver {
-            Ty::Never | Ty::Dynamic => true,
+            Ty::Never | Ty::Unknown => true,
             Ty::Text => text_method(name).is_none_or(|(.., gives)| matches!(gives, Gives::Maybe)),
             _ => self.may_give_nil(receiver, name),
         };
@@ -1605,5 +1605,5 @@ pub fn own_operator(class: &Class, op: BinaryOp) -> Option<&Method> {
 /// The type when we do not know the operands: a value that never exists gives nothing.
 fn unknown(values: &[Ty]) -> Ty {
     let never = values.iter().find(|ty| **ty == Ty::Never);
-    *never.unwrap_or(&Ty::Dynamic)
+    *never.unwrap_or(&Ty::Unknown)
 }

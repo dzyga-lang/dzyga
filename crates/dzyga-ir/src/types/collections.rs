@@ -47,7 +47,7 @@ enum Gives {
 type Row = (&'static str, Takes, Gives);
 
 const EACH: Row = ("each", Takes::Block(Wants::Nothing), Gives::Same);
-const MAP: Row = ("map", Takes::Block(Wants::Any(Ty::Dynamic)), Gives::Mapped);
+const MAP: Row = ("map", Takes::Block(Wants::Any(Ty::Unknown)), Gives::Mapped);
 
 const INT: &[Row] = &[
     ("to_f", Takes::Nothing, Gives::Type(Ty::Float)),
@@ -207,7 +207,7 @@ pub fn changes_literals(types: &Types, ty: Ty) -> bool {
 /// Whether we know the type of everything inside.
 pub fn is_complete(types: &Types, ty: Ty) -> bool {
     !any_inside(types, ty, &|ty| {
-        ty.is_empty() || matches!(ty, Ty::Never | Ty::Dynamic)
+        ty.is_empty() || matches!(ty, Ty::Never | Ty::Unknown)
     })
 }
 
@@ -219,7 +219,7 @@ fn unify(types: &Types, a: Ty, b: Ty) -> Option<Ty> {
     let b_type = b;
     Some(match (a, b) {
         (Ty::Never, ty) | (ty, Ty::Never) => ty,
-        (Ty::Dynamic, _) | (_, Ty::Dynamic) => Ty::Dynamic,
+        (Ty::Unknown, _) | (_, Ty::Unknown) => Ty::Unknown,
         (Ty::Function(a), Ty::Function(b)) => {
             let (a, b) = (types.function_type(a), types.function_type(b));
             if a.params.len() != b.params.len() {
@@ -375,7 +375,7 @@ pub fn compared_place(types: &Types, ty: Ty) -> Ty {
             let parts = parts.collect();
             types.tuple(parts)
         }
-        _ => Ty::Dynamic,
+        _ => Ty::Unknown,
     }
 }
 
@@ -485,7 +485,7 @@ pub fn parts_after_star(types: &Types, ty: Ty) -> Option<Parts> {
         Ty::Array(id) | Ty::Set(id) => Parts::Many(types.item(id)),
         Ty::Range => Parts::Many(Ty::Int),
         Ty::Tuple(id) => Parts::Tuple(types.parts(id).to_vec()),
-        Ty::Never | Ty::Dynamic => Parts::Many(Ty::Dynamic),
+        Ty::Never | Ty::Unknown => Parts::Many(Ty::Unknown),
         _ => return None,
     })
 }
@@ -510,7 +510,7 @@ impl Known<'_> {
     /// An array of values whose types the builder checks itself.
     pub fn array(&self, items: &[VarId]) -> Ty {
         let all: Vec<Ty> = items.iter().map(|item| self.ty(*item)).collect();
-        self.array_of(self.common_type(&all).unwrap_or(Ty::Dynamic))
+        self.array_of(self.common_type(&all).unwrap_or(Ty::Unknown))
     }
 
     /// The new array for `*items`.
@@ -524,7 +524,7 @@ impl Known<'_> {
                 format!("expected an array, `Set`, a range or a tuple after `*`, found `{got}`");
             return Err(self.wrong_place(items, message));
         };
-        let item = self.common_type(&parts.types()).unwrap_or(Ty::Dynamic);
+        let item = self.common_type(&parts.types()).unwrap_or(Ty::Unknown);
         Ok(self.array_of(item))
     }
 
@@ -641,7 +641,7 @@ impl Known<'_> {
         self.not_nil(items, "`for`")?;
         let message = match (self.ty(items), pair) {
             (Ty::Never, _) => return Ok(Ty::Never),
-            (Ty::Dynamic, _)
+            (Ty::Unknown, _)
             | (Ty::Array(_) | Ty::Set(_) | Ty::Range, None)
             | (Ty::Hash(_), Some(_)) => return Ok(Ty::Int),
             (Ty::Range, Some(_)) => {
@@ -751,7 +751,7 @@ impl Known<'_> {
         let parts = parts.get(before..end).unwrap_or_default();
         match self.common_type(parts) {
             // `a, *rest = (1, 2)` can take nothing, and then nobody knows the elements.
-            Ok(Ty::Never) => Ok(self.array_of(Ty::Dynamic)),
+            Ok(Ty::Never) => Ok(self.array_of(Ty::Unknown)),
             Ok(item) => Ok(self.array_of(item)),
             Err((first, second)) => {
                 let (first, second) = (self.name(parts[first]), self.name(parts[second]));
@@ -793,7 +793,7 @@ impl Known<'_> {
                 self.call_block(*level, &spread.args, &spread.written, Some(spread))
             }
             // For `puts`, and it takes anything.
-            SpreadCall::Array => Ok(self.array_of(Ty::Dynamic)),
+            SpreadCall::Array => Ok(self.array_of(Ty::Unknown)),
         }
     }
 

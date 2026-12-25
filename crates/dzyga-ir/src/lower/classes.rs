@@ -354,7 +354,7 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         if !field.lazy {
             function.default_of = function.cx.classes[id].field(&field.name);
         }
-        function.params(std::iter::once((SELF, Ty::Dynamic, default.span)));
+        function.params(std::iter::once((SELF, Ty::Unknown, default.span)));
         let written = function.cx.classes[id].written_to(&field.name);
         let hint = written.unwrap_or_default();
         let value = function.value_as(default, hint);
@@ -375,7 +375,7 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
     if class.kind == ClassKind::Error && !has_message(class) {
         let span = class.name_span;
         let mut function = Builder::new(cx, Place::Value, owner(true), functions.len(), &[]);
-        function.params(std::iter::once((SELF, Ty::Dynamic, span)));
+        function.params(std::iter::once((SELF, Ty::Unknown, span)));
         let name = function.cx.classes[id].name.clone();
         let value = function.emit(InstrKind::Str(name.clone()), span);
         function.end(End::Return(value));

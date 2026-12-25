@@ -458,7 +458,7 @@ fn compare(cx: &Context, infer: &mut Infer, want: Ty, got: Ty, deep: bool) -> Re
     if got == Ty::Never || !types.mentions(want, &infer.params) {
         return Ok(());
     }
-    if got == Ty::Dynamic {
+    if got == Ty::Unknown {
         infer.vague = true;
         return Ok(());
     }

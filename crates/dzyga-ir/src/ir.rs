@@ -326,7 +326,7 @@ pub struct Field {
     pub owner: ClassId,
     /// Set if the written type is `Float` or an `enum`.
     pub wanted: Option<Wanted>,
-    /// The type of a struct field, `Dynamic` if we do not know it yet.
+    /// The type of a struct field, `Unknown` if we do not know it yet.
     pub ty: Ty,
     /// How this type is written and where.
     pub written: (Rc<str>, Span),
@@ -377,7 +377,7 @@ impl Method {
     /// The type of the parameter of a setter or an operator.
     pub(crate) fn takes(&self) -> Ty {
         // A wrong number of parameters has already been reported.
-        self.params.first().map_or(Ty::Dynamic, |param| param.ty)
+        self.params.first().map_or(Ty::Unknown, |param| param.ty)
     }
 }
 
@@ -456,9 +456,9 @@ pub struct Var {
 pub enum Ty {
     /// The variable never gets a value: the code before it always leaves.
     Never,
-    /// The type is known only at run time.
+    /// We do not know it: there is an error about it already, or the file is dynamic.
     #[default]
-    Dynamic,
+    Unknown,
     Int,
     Float,
     Bool,
@@ -569,7 +569,7 @@ impl Types {
 
     /// We do not check a type that is too big.
     fn make(&self, inner: Inner, ty: fn(TypeId) -> Ty) -> Ty {
-        self.number(inner).map_or(Ty::Dynamic, ty)
+        self.number(inner).map_or(Ty::Unknown, ty)
     }
 
     fn number(&self, inner: Inner) -> Option<TypeId> {
@@ -602,7 +602,7 @@ impl Types {
     pub fn optional(&self, ty: Ty) -> Ty {
         match ty {
             Ty::Never | Ty::Nil => Ty::Nil,
-            Ty::Dynamic | Ty::Optional(_) => ty,
+            Ty::Unknown | Ty::Optional(_) => ty,
             ty => self.make(Inner::One(ty), Ty::Optional),
         }
     }
@@ -716,7 +716,7 @@ impl Types {
             return base;
         }
         let Some(number) = self.number(Inner::Made(base, args.into())) else {
-            return Ty::Dynamic;
+            return Ty::Unknown;
         };
         match base {
             Ty::Struct(_) => Ty::Struct(made_id(number)),

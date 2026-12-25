@@ -155,7 +155,7 @@ impl Builder<'_> {
         let is_checked = !self.cx.is_dynamic(left.span);
         let mut hint = hint;
         if is_checked {
-            if hint == Ty::Dynamic {
+            if hint == Ty::Unknown {
                 hint = ty;
             }
         } else if !self.cx.changes_literals(hint) {
@@ -163,7 +163,7 @@ impl Builder<'_> {
         }
         // `x : Float = n ?? 2` with `n : Int?`: the whole value is `Int`, and `2` is not to blame.
         if is_checked && matches!(ty, Ty::Int | Ty::Symbol) {
-            hint = Ty::Dynamic;
+            hint = Ty::Unknown;
         }
         self.or_else(old, left.span, None, |b| {
             let value = b.value_as(right, hint);

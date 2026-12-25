@@ -431,7 +431,7 @@ impl<'a> Purity<'a> {
     fn dotted(&self, step: &mut Step, id: FuncId, value: VarId, name: &str, arg: Option<Ty>) {
         let ty = self.program.functions[id].vars[value].ty;
         let ty = self.program.types.without_nil(ty);
-        if name == "call" && matches!(ty, Ty::Function(_) | Ty::Dynamic) {
+        if name == "call" && matches!(ty, Ty::Function(_) | Ty::Unknown) {
             step.does = Some(calls_unknown("a lambda"));
         }
         self.method(step, ty, name);
@@ -466,7 +466,7 @@ impl<'a> Purity<'a> {
             Ty::Array(_) => "an array",
             Ty::Hash(_) => "a `Hash`",
             Ty::Set(_) => "a `Set`",
-            Ty::Dynamic => "a collection",
+            Ty::Unknown => "a collection",
             _ => return,
         };
         if !self.is_own(id, value) {
@@ -503,7 +503,7 @@ impl<'a> Purity<'a> {
                 let is_error = |class: &ClassId| classes[*class].kind == ClassKind::Error;
                 all.filter(is_error).collect()
             }
-            Ty::Dynamic | Ty::Param(_) => all.collect(),
+            Ty::Unknown | Ty::Param(_) => all.collect(),
             _ => Vec::new(),
         }
     }
@@ -512,7 +512,7 @@ impl<'a> Purity<'a> {
     fn look_up(&self, step: &mut Step, collection: Ty, arg: Option<Ty>) {
         let Some(arg) = arg else { return };
         match self.program.types.without_nil(collection) {
-            Ty::Hash(_) | Ty::Set(_) | Ty::Dynamic => self.ask_key(step, arg),
+            Ty::Hash(_) | Ty::Set(_) | Ty::Unknown => self.ask_key(step, arg),
             Ty::Array(_) => self.ask(step, arg, Asked::Equal),
             _ => {}
         }
@@ -526,7 +526,7 @@ impl<'a> Purity<'a> {
     fn item(&self, ty: Ty) -> Ty {
         match ty {
             Ty::Array(id) | Ty::Set(id) => self.program.types.item(id),
-            _ => Ty::Dynamic,
+            _ => Ty::Unknown,
         }
     }
 
@@ -556,7 +556,7 @@ impl<'a> Purity<'a> {
                     let variants = self.program.enums[id].variants.iter();
                     queue.extend(variants.flat_map(|variant| &variant.types));
                 }
-                Ty::Struct(_) | Ty::Class(_) | Ty::Error(_) | Ty::Dynamic | Ty::Param(_) => {
+                Ty::Struct(_) | Ty::Class(_) | Ty::Error(_) | Ty::Unknown | Ty::Param(_) => {
                     for id in self.classes(ty) {
                         let class = &self.program.classes[id];
                         if let Some(method) = class.method(name) {

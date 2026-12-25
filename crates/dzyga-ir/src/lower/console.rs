@@ -105,7 +105,7 @@ impl Console {
         let new = tree.locals[known..].iter();
         let new = new.map(|name| ConsoleVar {
             name: name.clone(),
-            hint: Ty::Dynamic,
+            hint: Ty::Unknown,
             ty: Ty::Never,
             loose: false,
         });
