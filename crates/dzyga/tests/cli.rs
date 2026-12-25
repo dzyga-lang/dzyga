@@ -205,6 +205,7 @@ fn runs_examples() {
         "single_actors",
         "parallel_map",
         "shared_table",
+        "futures",
         "contracts",
         "constructors",
     ] {

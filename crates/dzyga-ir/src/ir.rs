@@ -892,6 +892,9 @@ pub enum Ty {
     Tuple(TypeId),
     /// A lambda or a block.
     Function(TypeId),
+    /// The answer of an actor that may not be there yet. Inside it is like a lambda without
+    /// parameters: the result and the errors that `await` gives.
+    Future(TypeId),
     /// `T?`, a value of this type or `nil`.
     Optional(TypeId),
     /// `T` inside the declaration it belongs to.
@@ -978,6 +981,16 @@ impl Types {
             raises,
         };
         self.make(Inner::Function(Rc::new(function)), Ty::Function)
+    }
+
+    /// `Future(T)`, `raises` are the errors of `await`.
+    pub fn future(&self, result: Ty, raises: Vec<Option<ClassId>>) -> Ty {
+        let answer = FunctionType {
+            params: Vec::new(),
+            result,
+            raises,
+        };
+        self.make(Inner::Function(Rc::new(answer)), Ty::Future)
     }
 
     /// We do not check a type that is too big.
@@ -1080,6 +1093,14 @@ impl Types {
     pub fn lambda(&self, ty: Ty) -> Option<Rc<FunctionType>> {
         match self.without_nil(ty) {
             Ty::Function(id) => Some(self.function_type(id)),
+            _ => None,
+        }
+    }
+
+    /// What `await` of a value of this type gives, if this is `Future(T)`.
+    pub fn answer(&self, ty: Ty) -> Option<Rc<FunctionType>> {
+        match self.without_nil(ty) {
+            Ty::Future(id) => Some(self.function_type(id)),
             _ => None,
         }
     }
@@ -1212,6 +1233,10 @@ impl Types {
                 let result = change(ty.result);
                 self.function(params, result, ty.raises.clone())
             }
+            Ty::Future(id) => {
+                let ty = self.function_type(id);
+                self.future(change(ty.result), ty.raises.clone())
+            }
             Ty::Class(_) | Ty::Struct(_) | Ty::Enum(_) => match self.args(ty) {
                 Some(args) => {
                     let args = args.iter().map(|arg| change(*arg)).collect();
@@ -1246,7 +1271,7 @@ impl Types {
             return false;
         }
         match ty {
-            Ty::Function(id) => {
+            Ty::Function(id) | Ty::Future(id) => {
                 let ty = self.function_type(id);
                 let mut parts = ty.params.iter().chain([&ty.result]);
                 parts.all(|part| self.walk(*part, see))

@@ -493,6 +493,10 @@ fn compare(cx: &Context, infer: &mut Infer, want: Ty, got: Ty, deep: bool) -> Re
             let parts = params.map(|(a, b)| (*a, *b, true));
             parts.chain([(a.result, b.result, true)]).collect()
         }
+        (Ty::Future(a), Ty::Future(b)) => {
+            let (a, b) = (types.function_type(a), types.function_type(b));
+            vec![(a.result, b.result, deep)]
+        }
         (Ty::Class(_) | Ty::Struct(_) | Ty::Enum(_), _) => {
             let kin = match (want, got) {
                 (Ty::Class(want), Ty::Class(got)) => {

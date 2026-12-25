@@ -7,7 +7,7 @@ use super::{
     wrong_count,
 };
 use crate::ir::{extended_types, have_common, inherits, related};
-use crate::names::similar;
+use crate::names::{AWAIT, similar};
 use crate::parallel::{LIMIT, NEEDS_LIMIT, PARALLEL_MAP};
 use crate::{
     BinaryOp, ClassKind, Classes, Enums, ItemPart, Literal, MethodParam, Misfit, ParamId, Spread,
@@ -275,6 +275,7 @@ pub fn ready_names(receiver: Ty) -> Vec<&'static str> {
     let json = super::is_to_json(receiver, super::TO_JSON).then_some(super::TO_JSON);
     let special = match receiver {
         Ty::Function(_) => Some("call"),
+        Ty::Future(_) => Some(AWAIT),
         Ty::Error(None) => Some("message"),
         _ => None,
     };
@@ -361,7 +362,7 @@ fn any_inside(types: &Types, ty: Ty, wanted: &dyn Fn(Ty) -> bool) -> bool {
                 let parts = types.parts(id);
                 parts.iter().any(|part| any_inside(types, *part, wanted))
             }
-            Ty::Function(id) => {
+            Ty::Function(id) | Ty::Future(id) => {
                 let ty = types.function_type(id);
                 let mut inside = ty.params.iter().chain([&ty.result]);
                 inside.any(|ty| any_inside(types, *ty, wanted))
@@ -393,6 +394,17 @@ pub fn is_complete(types: &Types, ty: Ty) -> bool {
     })
 }
 
+/// The errors of both.
+fn both(a: &[Option<crate::ClassId>], b: &[Option<crate::ClassId>]) -> Vec<Option<crate::ClassId>> {
+    let mut raises = [a, b].concat();
+    if raises.contains(&None) {
+        return vec![None];
+    }
+    raises.sort_unstable();
+    raises.dedup();
+    raises
+}
+
 /// One type out of two that differ only in what is not known: `[]` gets the elements of the other.
 fn unify(types: &Types, a: Ty, b: Ty) -> Option<Ty> {
     if a == b {
@@ -411,14 +423,12 @@ fn unify(types: &Types, a: Ty, b: Ty) -> Option<Ty> {
             let params = params.map(|(a, b)| unify(types, *a, *b));
             let params = params.collect::<Option<Vec<_>>>()?;
             let result = unify(types, a.result, b.result)?;
-            let mut raises = a.raises.clone();
-            raises.extend(&b.raises);
-            if raises.contains(&None) {
-                raises = vec![None];
-            }
-            raises.sort_unstable();
-            raises.dedup();
-            types.function(params, result, raises)
+            types.function(params, result, both(&a.raises, &b.raises))
+        }
+        (Ty::Future(a), Ty::Future(b)) => {
+            let (a, b) = (types.function_type(a), types.function_type(b));
+            let result = unify(types, a.result, b.result)?;
+            types.future(result, both(&a.raises, &b.raises))
         }
         (Ty::Array(a), Ty::Array(b)) => {
             let item = unify(types, types.item(a), types.item(b))?;
@@ -614,7 +624,12 @@ pub fn key_problem(
         }
         let mut inside = Vec::new();
         match ty {
-            Ty::Array(_) | Ty::Hash(_) | Ty::Set(_) | Ty::Function(_) | Ty::Dynamic => {
+            Ty::Array(_)
+            | Ty::Hash(_)
+            | Ty::Set(_)
+            | Ty::Function(_)
+            | Ty::Future(_)
+            | Ty::Dynamic => {
                 let ty = type_name(classes, enums, types, ty);
                 return Some(format!(
                     "`{ty}` cannot be a key of `Hash` or a value of `Set`{place}"

@@ -1,0 +1,323 @@
+//! Messages that wait in the queue of an actor, and their answers. `acc.async.name(...)` puts a
+//! message into the queue and gives a `Future`. There is one stack, so an actor takes its messages
+//! when somebody needs it: at `await`, before an ordinary call, when the queue is full, before `gets`
+//! and at the end of the code. The one who waits is always under the actor on the stack.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::fmt;
+use std::rc::{Rc, Weak};
+
+use dzyga_ir::{ASYNC, AWAIT, Bang, Program};
+use dzyga_syntax::{Error, Span};
+
+use crate::actors::State;
+use crate::falls::Record;
+use crate::run::{Called, Exit, Frame, MethodCall, no_args, no_block};
+use crate::steps::Steps;
+use crate::value::{Object, Value};
+
+/// How many messages can wait in one queue.
+pub const LIMIT: usize = 1000;
+
+/// What the message has ended with.
+#[derive(Clone)]
+pub enum Answer {
+    Value(Value),
+    /// An error of the program.
+    Raise(Value),
+    /// The message was wrong: the actor has not fallen.
+    Panic(Error),
+    /// The actor has fallen or has stopped. The text is for `ActorDown`.
+    Down(Error, String),
+}
+
+/// `Future(T)`
+pub struct Future {
+    pub actor: Rc<Object>,
+    /// The name of the method.
+    pub name: Rc<str>,
+    /// What `!` can do for the method.
+    pub bang: Bang,
+    /// The call with `async`.
+    pub span: Span,
+    answer: RefCell<Option<Answer>>,
+    /// Somebody has got the answer from `await`.
+    is_seen: Cell<bool>,
+}
+
+impl fmt::Debug for Future {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Future({})", self.name)
+    }
+}
+
+impl Future {
+    pub fn is_ready(&self) -> bool {
+        self.answer.borrow().is_some()
+    }
+
+    pub fn set(&self, answer: Answer) {
+        self.answer.replace(Some(answer));
+    }
+
+    pub fn see(&self) -> Option<Answer> {
+        let answer = self.answer.borrow().clone();
+        self.is_seen.set(self.is_seen.get() || answer.is_some());
+        answer
+    }
+
+    pub fn mark_seen(&self) {
+        self.is_seen.set(true);
+    }
+
+    /// The value inside the answer: it can be of any depth, so `release` frees it.
+    pub fn into_value(self) -> Option<Value> {
+        match self.answer.into_inner()? {
+            Answer::Value(value) | Answer::Raise(value) => Some(value),
+            Answer::Panic(_) | Answer::Down(..) => None,
+        }
+    }
+
+    /// A record for the log about an answer that nobody has asked for.
+    fn record(&self, program: &Program) -> Option<Record> {
+        let error = match &*self.answer.borrow() {
+            Some(Answer::Raise(Value::Error(error))) => Error {
+                span: error.place.expect("`raise` has recorded the place"),
+                message: error.title(program),
+            },
+            Some(Answer::Panic(error) | Answer::Down(error, _)) => error.clone(),
+            _ => return None,
+        };
+        let name = format!("{}.{}", program.classes[self.actor.class].name, self.name);
+        Some(Record::new("async failed", name.into(), error))
+    }
+}
+
+/// A message in a queue.
+pub struct Message {
+    /// The call of the method, its arguments are already copies.
+    pub called: Frame,
+    /// Stands under the call instead of the code that has sent it, see `Frame::sender`.
+    pub sender: Frame,
+}
+
+/// The queue of one actor.
+#[derive(Default)]
+pub struct Queue {
+    messages: RefCell<VecDeque<Message>>,
+    /// How many messages have left the queue.
+    taken: Cell<u64>,
+}
+
+impl fmt::Debug for Queue {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Queue({})", self.messages.borrow().len())
+    }
+}
+
+impl Queue {
+    pub fn is_empty(&self) -> bool {
+        self.messages.borrow().is_empty()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.messages.borrow().len() >= LIMIT
+    }
+
+    pub fn add(&self, message: Message) {
+        self.messages.borrow_mut().push_back(message);
+    }
+
+    pub fn take(&self) -> Option<Message> {
+        let message = self.messages.borrow_mut().pop_front()?;
+        self.taken.set(self.taken.get() + 1);
+        Some(message)
+    }
+
+    /// The number of the last message that is here now.
+    fn last(&self) -> u64 {
+        self.taken.get() + self.messages.borrow().len() as u64
+    }
+}
+
+/// An ordinary call that goes after the messages that are already in the queue.
+pub struct Turn {
+    pub actor: Rc<Object>,
+    after: u64,
+    pub called: Option<Box<Frame>>,
+}
+
+impl Turn {
+    pub fn new(actor: Rc<Object>, called: Frame) -> Self {
+        Self {
+            after: queue(&actor).last(),
+            actor,
+            called: Some(Box::new(called)),
+        }
+    }
+
+    /// Whether some of those messages are still in the queue and the actor can take them.
+    pub fn waits(&self) -> bool {
+        self.actor.state() == Some(State::Idle)
+            && !self.actor.is_stopped()
+            && queue(&self.actor).taken.get() < self.after
+    }
+}
+
+pub fn queue(actor: &Object) -> &Queue {
+    &actor.actor().expect("only actors have a queue").queue
+}
+
+/// `acc.async.name(...)` that is not in the queue yet.
+pub struct Post {
+    pub actor: Rc<Object>,
+    pub name: Rc<str>,
+    pub bang: Bang,
+    pub called: Option<Box<Frame>>,
+}
+
+/// A call of a method of `acc.async`.
+pub fn post(program: &Program, actor: &Rc<Object>, call: MethodCall) -> Result<Called, String> {
+    let name: Rc<str> = call.name.into();
+    if call.bang {
+        return Err(format!(
+            "there is no answer yet, `!` goes after `await`: `acc.async.{name}(...).await!`"
+        ));
+    }
+    if &*name == ASYNC {
+        return Err("there must be a method after `async`: `acc.async.name(...)`".into());
+    }
+    let receiver = Value::Object(actor.clone());
+    let call = MethodCall {
+        receiver: &receiver,
+        ..call
+    };
+    let method = program.classes[actor.class].method(&name);
+    let bang = method.map_or(Bang::Useless, |method| method.bang);
+    match call.call(program)? {
+        Called::Frame(called) if matches!(called.as_steps(), Some(Steps::Method { .. })) => {
+            let post = Post {
+                actor: actor.clone(),
+                name,
+                bang,
+                called: Some(called),
+            };
+            Ok(Called::Frame(Box::new(Frame::steps(Steps::Post(post)))))
+        }
+        _ => Err(format!("not supported yet: `{name}` after `async`")),
+    }
+}
+
+/// A call of a method of `Future`.
+pub fn on_future(
+    program: &Program,
+    future: &Rc<Future>,
+    call: MethodCall,
+) -> Result<Called, String> {
+    match call.name {
+        AWAIT => {
+            call.check_bang(future.bang, program)?;
+            if !call.args.is_empty() {
+                return Err(no_args(AWAIT));
+            }
+            if call.block.is_some() {
+                return Err(no_block(AWAIT));
+            }
+            let wait = Steps::Wait(future.clone());
+            Ok(Called::Frame(Box::new(Frame::steps(wait))))
+        }
+        "to_s" => call.into_text(program),
+        name => Err(format!(
+            "`Future` has no method `{name}`, wait for the answer first: `f.await.{name}`"
+        )),
+    }
+}
+
+/// The messages of all actors.
+#[derive(Default)]
+pub struct Mail {
+    /// In the order they were sent. Only the queue holds a message that nobody waits for.
+    sent: VecDeque<Weak<Future>>,
+    /// Answers with an error that somebody can still ask for.
+    failed: Vec<Rc<Future>>,
+}
+
+impl Mail {
+    pub fn add(&mut self, future: &Rc<Future>) {
+        if self.sent.len() == self.sent.capacity() {
+            self.sent.retain(is_waiting);
+        }
+        self.sent.push_back(Rc::downgrade(future));
+    }
+
+    /// The actor that has to take the next message. An actor that is down cannot.
+    pub fn next(&mut self) -> Option<Rc<Object>> {
+        while self.sent.front().is_some_and(|sent| !is_waiting(sent)) {
+            self.sent.pop_front();
+        }
+        let waiting = self.sent.iter().filter_map(Weak::upgrade);
+        let mut waiting = waiting.filter(|future| !future.is_ready());
+        let ready = waiting
+            .find(|future| future.actor.is_stopped() || future.actor.state() == Some(State::Idle));
+        ready.map(|future| future.actor.clone())
+    }
+
+    pub fn is_over(&mut self) -> bool {
+        self.failed.is_empty() && self.next().is_none()
+    }
+
+    /// The message has ended with an error, and nobody waits for it now.
+    pub fn note_failed(&mut self, future: Rc<Future>) {
+        self.failed.push(future);
+    }
+
+    /// Records about the errors that nobody will ask for. `all` is for the end of the program.
+    pub fn records(&mut self, program: &Program, all: bool) -> Vec<Record> {
+        let mut records = Vec::new();
+        self.failed.retain(|future| {
+            let is_lost = all || Rc::strong_count(future) == 1;
+            if is_lost && !future.is_seen.get() {
+                records.extend(future.record(program));
+            }
+            !is_lost && !future.is_seen.get()
+        });
+        records
+    }
+}
+
+fn is_waiting(sent: &Weak<Future>) -> bool {
+    sent.upgrade().is_some_and(|future| !future.is_ready())
+}
+
+/// The answer to a message of an actor that has stopped.
+pub fn stopped(program: &Program, future: &Future) -> Answer {
+    let text = format!("{} has stopped", program.classes[future.actor.class].name);
+    let error = Error {
+        span: future.span,
+        message: format!("panic: {text}"),
+    };
+    Answer::Down(error, text)
+}
+
+impl Future {
+    pub fn new(post: &Post, span: Span) -> Rc<Self> {
+        Rc::new(Self {
+            actor: post.actor.clone(),
+            name: post.name.clone(),
+            bang: post.bang,
+            span,
+            answer: RefCell::default(),
+            is_seen: Cell::default(),
+        })
+    }
+}
+
+/// What the exit of a message leaves in its `Future`.
+pub fn answer_of(exit: &Exit) -> Option<Answer> {
+    match exit {
+        Exit::Raise(error, _) => Some(Answer::Raise(error.clone())),
+        Exit::Panic(error, _) => Some(Answer::Panic(error.clone())),
+        _ => None,
+    }
+}

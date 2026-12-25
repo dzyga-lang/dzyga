@@ -303,6 +303,7 @@ impl Pairs<'_> {
             }
             (Value::Range(a), Value::Range(b)) => Ok(a == b),
             (Value::Lambda(a), Value::Lambda(b)) => Ok(Rc::ptr_eq(a, b)),
+            (Value::Future(a), Value::Future(b)) => Ok(Rc::ptr_eq(a, b)),
             (Value::Object(a), Value::Object(b)) if self.program.related(a.class, b.class) => {
                 Ok(self.objects(left, right))
             }

@@ -1702,6 +1702,37 @@ fn ordinary_code_calls_a_dynamic_actor() {
     );
 }
 
+/// `async` itself does not stop the program, and the actor works on.
+#[test]
+fn wrong_argument_of_a_message_without_waiting() {
+    let main = "# dynamic\na = Counter.spawn\nf = a.async.add(\"x\")\nputs \"sent\"\nbegin\n  \
+                f.await\nfinally\n  puts a.add(1)\nend";
+    let words = &["Int", "String"];
+    check_panic(COUNTER, main, "sent\n1\n", "a.async.add(\"x\")", words);
+}
+
+/// Types are checked on both ends: where the message was sent and where the answer is needed.
+#[test]
+fn futures_go_through_the_boundary() {
+    let main = "# dynamic\na = Counter.spawn\nx = a.async.add(2)\nputs x.await, a.async.all.await";
+    check(COUNTER, main, "2\n[2]\n");
+    let get = "def get(f : Future(Int)) : Int raises Error\n  try f.await\nend\n";
+    let lib = format!("{COUNTER}{get}");
+    let main = "# dynamic\na = Counter.spawn\nputs get(a.async.add(2))\nputs get(a.async.all)";
+    check_panic(&lib, main, "2\n", "f.await", &["`all`", "Int"]);
+}
+
+#[test]
+fn ordinary_code_waits_for_a_dynamic_actor() {
+    let lib = "# dynamic\nactor A\n  def good : Int\n    1\n  end\n  def bad : Int\n    \"x\"\n  \
+               end\n  def fail(x : Int) : Int\n    raise Bad if x == 1\n    x\n  end\nend\nerror Bad\nend\n";
+    let main =
+        "a = try A.spawn\nputs try a.async.good.await\nputs (a.async.fail(1).await rescue 5)";
+    check(lib, main, "1\n5\n");
+    let main = "a = try A.spawn\nf = a.async.bad\nputs (try f.await).as(Int)";
+    check_panic(lib, main, "", "(try f.await).as(Int)", &["Int", "String"]);
+}
+
 /// The code of a default value sees the arguments before the method does, or there is no such code.
 #[test]
 fn wrong_argument_next_to_a_default_value() {

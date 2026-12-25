@@ -13,6 +13,7 @@ use dzyga_syntax::{Error, Span};
 
 use crate::actors::{Serving, State};
 use crate::contracts::Guard;
+use crate::futures::Queue;
 use crate::json::{self, Building, Unfinished};
 use crate::output::Output;
 use crate::run::{Exit, Frame, Stack, Step};
@@ -50,6 +51,7 @@ pub struct Actor {
     falls: RefCell<Vec<Duration>>,
     /// The `panic` of the last fall.
     reason: RefCell<Rc<str>>,
+    pub queue: Queue,
 }
 
 impl Actor {
@@ -63,6 +65,7 @@ impl Actor {
             place: Cell::new(None),
             falls: RefCell::default(),
             reason: RefCell::new("".into()),
+            queue: Queue::default(),
         }
     }
 
@@ -172,6 +175,13 @@ impl Fall {
         self.hold(other.until);
     }
 
+    /// The call with this number falls now.
+    pub fn reach(&mut self, call: usize) {
+        if self.until == Some(call) {
+            self.until = None;
+        }
+    }
+
     /// The call that is farther down.
     fn hold(&mut self, until: Option<usize>) {
         self.until = self.until.into_iter().chain(until).min();
@@ -182,13 +192,19 @@ impl Fall {
     }
 }
 
-/// A record about a fall that is not printed yet.
+/// A record about a fall or a lost error that is not printed yet.
 pub struct Record {
-    actor: Rc<str>,
+    text: &'static str,
+    /// The actor, or its method for a lost error.
+    name: Rc<str>,
     error: Error,
 }
 
 impl Record {
+    pub fn new(text: &'static str, name: Rc<str>, error: Error) -> Self {
+        Self { text, name, error }
+    }
+
     pub fn print(&self, program: &Program, output: &mut Output) -> io::Result<()> {
         let text = |text: &str| {
             let value = Value::Str(text.into());
@@ -200,13 +216,13 @@ impl Record {
         let (line, col) = sources.line_col(start);
         let at = text(&format!("{}:{line}:{col}", sources.file(start).name));
         let values = [
-            ("name", text(&self.actor)),
+            ("name", text(&self.name)),
             ("error", text(plain(&self.error))),
             ("at", at),
         ];
         let values = values.iter();
         let values = values.map(|(name, (value, shown))| (*name, value, &**shown));
-        output.log("error", "actor down", values)
+        output.log("error", self.text, values)
     }
 }
 
@@ -225,19 +241,15 @@ pub fn fell(
     error: Error,
     mut fall: Fall,
 ) -> (Exit, Vec<Rc<Object>>) {
-    if fall.until == Some(stack.len()) {
-        fall.until = None;
-    }
+    fall.reach(stack.len());
     let name = |actor: &Object| program.classes[actor.class].name.clone();
     let first = serving.actor();
     let (mut actor, mut last) = (first.clone(), error.clone());
     let mut idle = Vec::new();
     let mut limit = None;
     loop {
-        stack.records.push(Record {
-            actor: name(&actor),
-            error: last.clone(),
-        });
+        let record = Record::new("actor down", name(&actor), last.clone());
+        stack.records.push(record);
         let about = actor.as_actor();
         about.state.set(State::Down);
         about.reason.replace(plain(&last).into());
@@ -298,7 +310,7 @@ pub fn fell(
 }
 
 /// The text about an actor that does not answer.
-fn why_down(program: &Program, actor: &Object) -> String {
+pub fn why_down(program: &Program, actor: &Object) -> String {
     let name = &program.classes[actor.class].name;
     if actor.is_stopped() && !matches!(actor.state(), Some(State::Down)) {
         return format!("{name} has stopped");
@@ -311,7 +323,7 @@ fn down(program: &Program, actor: &Object, place: Span) -> Value {
     error(program, why_down(program, actor), place)
 }
 
-fn error(program: &Program, message: String, place: Span) -> Value {
+pub fn error(program: &Program, message: String, place: Span) -> Value {
     let class = program.actor_down.expect("the program has actors");
     Raised::value(json::error(program, class, message), Some(place))
 }

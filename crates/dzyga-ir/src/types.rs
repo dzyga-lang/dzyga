@@ -20,6 +20,7 @@ use crate::generics::as_ancestor;
 use crate::ir::{Target, have_common, inherits, is_extended, related};
 use crate::json::Json;
 use crate::methods::{SUPER_LIBRARY, without_super};
+use crate::names::{ASYNC, AWAIT};
 use crate::parallel::PARALLEL_MAP;
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
@@ -212,6 +213,7 @@ impl Ty {
             Self::Set(_) => "Set",
             Self::Tuple(_) => "Tuple",
             Self::Function(_) => "Function",
+            Self::Future(_) => "Future",
             Self::Optional(_) => "nil",
             Self::Param(_) => "T",
         }
@@ -254,6 +256,7 @@ impl Ty {
             | Self::Set(id)
             | Self::Tuple(id)
             | Self::Function(id)
+            | Self::Future(id)
             | Self::Optional(id) => Some(id),
             _ => None,
         }
@@ -307,6 +310,12 @@ pub fn accepts(classes: &Classes, types: &Types, want: Ty, got: Ty) -> bool {
                 && (matches!(want.result, Ty::Nil | Ty::Dynamic)
                     || same(types, want.result, got.result))
         }
+        // Nobody can change an answer.
+        (Ty::Future(want), Ty::Future(got)) => {
+            let (want, got) = (types.function_type(want), types.function_type(got));
+            let raises = |id| want.raises.contains(&None) || want.raises.contains(id);
+            got.raises.iter().all(raises) && accepts(classes, types, want.result, got.result)
+        }
         _ => same(types, want, got),
     }
 }
@@ -330,7 +339,7 @@ pub fn same(types: &Types, a: Ty, b: Ty) -> bool {
             same(types, a, b) && same(types, x, y)
         }
         (Ty::Tuple(a), Ty::Tuple(b)) => same_types(types, &types.parts(a), &types.parts(b)),
-        (Ty::Function(a), Ty::Function(b)) => {
+        (Ty::Function(a), Ty::Function(b)) | (Ty::Future(a), Ty::Future(b)) => {
             let (a, b) = (types.function_type(a), types.function_type(b));
             a.raises == b.raises
                 && same_types(types, &a.params, &b.params)
@@ -346,6 +355,18 @@ pub fn same(types: &Types, a: Ty, b: Ty) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+/// " raises NotFound, Invalid"
+fn raised_names(classes: &Classes, raises: &[Option<ClassId>]) -> String {
+    let names = raises.iter();
+    let names: Vec<&str> = names
+        .map(|id| id.map_or("Error", |id| &classes[id].name))
+        .collect();
+    match names.as_slice() {
+        [] => String::new(),
+        names => format!(" raises {}", names.join(", ")),
     }
 }
 
@@ -376,15 +397,17 @@ pub fn type_name(classes: &Classes, enums: &Enums, types: &Types, ty: Ty) -> Str
                 [one] if !matches!(one, Ty::Function(_) | Ty::Tuple(_)) => name(one),
                 _ => format!("({})", list(&ty.params)),
             };
-            let raises = ty.raises.iter();
-            let raises: Vec<&str> = raises
-                .map(|id| id.map_or("Error", |id| &classes[id].name))
-                .collect();
-            let raises = match raises.as_slice() {
-                [] => String::new(),
-                raises => format!(" raises {}", raises.join(", ")),
-            };
+            let raises = raised_names(classes, &ty.raises);
             format!("{params} -> {}{raises}", name(ty.result))
+        }
+        Ty::Future(id) => {
+            let ty = types.function_type(id);
+            // `Future(T)` in the code does not say which errors there can be.
+            let raises = match ty.raises[..] {
+                [None] => String::new(),
+                _ => raised_names(classes, &ty.raises),
+            };
+            format!("Future({}){raises}", name(ty.result))
         }
         Ty::Optional(id) => match types.item(id) {
             ty @ Ty::Function(_) => format!("({})?", name(ty)),
@@ -1152,6 +1175,8 @@ impl Known<'_> {
                 let name = without_super(call.name);
                 self.ready_method(receiver, &Dotted { name, ..*call })
             }
+            // The call after it checks the rest.
+            (Some(id), _) if call.name == ASYNC && self.classes[id].is_actor() => Ok(receiver),
             (Some(id), _) => self.method(id, call),
             (None, Ty::Optional(_)) => Err(self.dot_after_nil(object, call)),
             (None, Ty::Error(None)) if (self.errors)(object).is_some() => {
@@ -1169,8 +1194,41 @@ impl Known<'_> {
                 let ty = self.types.function_type(id);
                 self.call_lambda(&ty, call.args, call.written, call.spread)
             }
+            (None, Ty::Future(id)) => self.on_future(receiver, &self.types.function_type(id), call),
             (None, _) => self.ready_method(receiver, call),
         }
+    }
+
+    /// `f.await` and other calls of `Future(T)`.
+    fn on_future(&self, receiver: Ty, answer: &FunctionType, call: &Dotted) -> Outcome {
+        match call.name {
+            AWAIT => {}
+            "to_s" => return self.common(call),
+            name if is_by_name(name) => return Err(only_dynamic(name).into()),
+            name => {
+                let receiver = self.name(receiver);
+                let message = format!(
+                    "`{receiver}` has no method `{name}`, wait for the answer first: \
+                     `f.await.{name}`"
+                );
+                return Err(message.into());
+            }
+        }
+        let is_optional = matches!(answer.result, Ty::Optional(_) | Ty::Unknown | Ty::Never);
+        call.check_bang(match answer.raises.is_empty() {
+            false => Bang::Raises {
+                optional: is_optional,
+            },
+            true if is_optional => Bang::Optional,
+            true => Bang::Useless,
+        })?;
+        if !call.args.is_empty() || call.spread.is_some() {
+            return Err(wrong_count(AWAIT, 0, 0).into());
+        }
+        if call.block {
+            return Err(no_block(AWAIT).into());
+        }
+        Ok(answer.result)
     }
 
     /// A method that the language has by itself.
@@ -1544,8 +1602,8 @@ impl Known<'_> {
             (Ty::Enum(id), Ty::Symbol) => self.compared_symbol(op, id, right)?,
             (Ty::Symbol, Ty::Enum(id)) => self.compared_symbol(op, id, left)?,
             // It is the same lambda or not.
-            (Ty::Function(_), Ty::Function(_)) if self.accepts(left_ty, right_ty) => {}
-            (Ty::Function(_), Ty::Function(_)) if self.accepts(right_ty, left_ty) => {}
+            (Ty::Function(_), Ty::Function(_)) | (Ty::Future(_), Ty::Future(_))
+                if self.accepts(left_ty, right_ty) || self.accepts(right_ty, left_ty) => {}
             // Different errors are just not equal.
             (Ty::Error(_), Ty::Error(_)) => {}
             _ => return self.binary(op, left_ty, right_ty),
