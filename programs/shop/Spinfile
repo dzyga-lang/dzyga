@@ -1,0 +1,4 @@
+# Run from this directory: dzyga run main.dzg, dzyga test, dzyga build main.dzg
+dzyga "0.1"
+spin "money", path: "spins/money"
+spin "invoice", path: "spins/invoice"

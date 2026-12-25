@@ -1,0 +1,14 @@
+describe "Shop" do
+  it "adds the tax and the delivery" do
+    lines = [Invoice::Line.new(price: Money.of(10, 0), count: 1)]
+    assert Shop.total(lines).cents == 1690
+  end
+
+  it "delivers big orders for free" do
+    stub Invoice.tax(amount : Money::Amount) : Money::Amount
+      Money.zero
+    end
+    lines = [Invoice::Line.new(price: Money.of(50, 0), count: 1)]
+    assert Shop.total(lines).cents == 5000
+  end
+end

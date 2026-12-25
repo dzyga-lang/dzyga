@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use dzyga_macro::Files;
 
+use crate::project::spins::find_spins;
 use crate::project::{SPINFILE, current_folder, find_files, find_root, shown_path};
 use crate::settings;
 
@@ -56,6 +57,8 @@ pub struct Snapshot {
     /// Its real path. `None` if the file has never existed yet.
     real: Option<PathBuf>,
     root: Option<PathBuf>,
+    /// Folders of the spins.
+    spins: Vec<PathBuf>,
     /// `Spinfile`, `.env` files even if there are none, project files and directories that cannot be read. The paths are real.
     files: BTreeMap<PathBuf, Mark>,
     /// Files that macros have read.
@@ -95,15 +98,21 @@ impl Watched {
         let real = self.real.clone();
         let root = real.as_deref().and_then(Path::parent).and_then(find_root);
         let mut files: BTreeMap<PathBuf, Mark> = BTreeMap::new();
-        if let Some(root) = &root {
-            let (code, problems) = find_files(root, real.as_deref());
+        // Errors in `Spinfile`s wait for an edit there or for a new folder.
+        let spins = root.as_ref().map_or(Vec::new(), |root| {
+            let name = |path: &Path| path.display().to_string();
+            find_spins(root, &name, &mut |path| fs::read_to_string(path)).folders
+        });
+        for root in root.iter().chain(&spins) {
+            let main = real.as_deref().filter(|real| real.starts_with(root));
+            let (code, problems) = find_files(root, main);
             // The paths are already in order: collecting at once is faster than inserting one by
             // one.
             let marks = code.into_iter().map(|path| {
                 let mark = mark(&path);
                 (path, mark)
             });
-            files = marks.collect();
+            files.append(&mut marks.collect());
             let spinfile = root.join(SPINFILE);
             let spinfile_mark = mark(&spinfile);
             files.insert(spinfile, spinfile_mark);
@@ -125,6 +134,7 @@ impl Watched {
             given: mark(&self.path),
             real,
             root,
+            spins,
             files,
             read: self
                 .read
@@ -138,10 +148,10 @@ impl Watched {
     pub fn follow(&mut self, files: &Files) -> Marks {
         let places = files.places();
         self.read = places.iter().map(|(place, _)| place.clone()).collect();
-        let marks = places.into_iter().map(|(place, path)| {
+        let marks = places.into_iter().map(|(place, asked)| {
             // The mark comes first: a later change will be seen in the next snapshot.
             let mark = mark(&place);
-            let is_same = files.is_same(&path);
+            let is_same = files.is_same(&asked);
             let changed = Err(ErrorKind::Interrupted);
             (place, if is_same { mark } else { changed })
         });
@@ -213,10 +223,15 @@ impl Changed {
             let spinfile = nearest.map(|root| (Kind::Spinfile, root.join(SPINFILE)));
             self.files.extend(spinfile);
         }
+        // Files of a spin come and go together with it, the edit is somewhere else.
+        let is_gone = |spin: &&PathBuf| !old.spins.contains(spin) || !new.spins.contains(spin);
+        let moved: Vec<&PathBuf> = old.spins.iter().chain(&new.spins).filter(is_gone).collect();
+        let in_moved = |path: &Path| moved.iter().any(|spin| path.starts_with(spin));
         for path in old.files.keys().chain(new.files.keys()) {
             let (before, after) = (old.files.get(path), new.files.get(path));
             // With another root files enter and leave the project though nobody touched them.
-            let only_moved = !same_root && (before.is_none() || after.is_none());
+            let only_moved =
+                (!same_root || in_moved(path)) && (before.is_none() || after.is_none());
             // `given` already tells about this file.
             let is_given = [&old.real, &new.real]
                 .into_iter()
@@ -230,6 +245,13 @@ impl Changed {
                 Kind::Code
             };
             self.files.insert((kind, path.clone()));
+        }
+        // Nobody has touched other files: the folder itself is new or there is no such folder now.
+        if self.is_empty() {
+            let spinfiles = moved
+                .iter()
+                .map(|spin| (Kind::Spinfile, spin.join(SPINFILE)));
+            self.files.extend(spinfiles);
         }
         for (path, after) in &new.read {
             let is_code = new.files.contains_key(path) || new.real.as_ref() == Some(path);
