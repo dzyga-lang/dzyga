@@ -165,7 +165,7 @@ fn write_object(
     Ok(())
 }
 
-fn write_text(text: &str, out: &mut String) {
+pub fn write_text(text: &str, out: &mut String) {
     out.push('"');
     for c in text.chars() {
         match c {

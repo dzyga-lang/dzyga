@@ -27,6 +27,7 @@ fn outcome(out: Output) -> Outcome {
 
 fn command(folder: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));
+    command.env_remove("DZYGA_ENV");
     command.args(args).current_dir(folder);
     command
 }
@@ -409,6 +410,27 @@ fn types_in_parentheses_are_not_supported() {
         assert!(errors.starts_with(&place), "{code}\n{errors}");
         assert_eq!(errors.matches("not supported yet").count(), 1, "{errors}");
     }
+}
+
+#[test]
+fn settings_are_not_supported() {
+    let app = "config App\n  page_size : Int = 20\nend\n";
+    for (i, code) in ["App.page_size", "ENV[\"A\"] ?? \"b\"", "Dzyga.env"]
+        .iter()
+        .enumerate()
+    {
+        let folder = save(&format!("settings_{i}"), &format!("{app}puts {code}"));
+        let (status, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
+        assert_eq!(status, Some(1), "{code}");
+        assert!(
+            errors.starts_with("a.dzg:4:6: not supported yet: "),
+            "{code}\n{errors}"
+        );
+        assert!(!folder.join("a").exists(), "{code}");
+    }
+    let folder = save("settings_unread", &format!("{app}puts 1"));
+    let (status, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
+    assert_eq!(status, Some(0), "{errors}");
 }
 
 #[test]

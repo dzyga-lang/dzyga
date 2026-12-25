@@ -14,12 +14,14 @@ use crate::docs::Written;
 use crate::lexer::lex_as;
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
 
+mod config;
 mod contracts;
 mod factories;
 mod helpers;
 mod macros;
 mod tables;
 
+pub use config::not_literal;
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
 
 /// How many expressions can be nested in each other.
@@ -31,7 +33,6 @@ const MAX_CHAIN: usize = 1000;
 const DECLARATIONS: &[&str] = &[
     "single",
     "main",
-    "config",
     "supervisor",
     "decorator",
     "extend",
@@ -650,6 +651,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(word)) if is_debugger(word) => self.debugger()?,
             Some(TokenKind::Name(word)) if self.at_test_word(word) => self.test_word()?,
             _ if self.at_type_declaration() => self.type_declaration()?,
+            _ if self.at_config() => self.config()?,
             _ if self.at_shared() => self.shared_table()?,
             Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
             Some(TokenKind::Keyword(Keyword::Macro)) if self.is_macro_place() => {
@@ -673,6 +675,7 @@ impl Parser<'_> {
                 | ExprKind::Shared(_)
                 | ExprKind::Matcher(_)
                 | ExprKind::Factory(_)
+                | ExprKind::Config(_)
                 | ExprKind::Table(_)
         );
         if self.in_stop {
@@ -1803,6 +1806,12 @@ impl Parser<'_> {
             }
             let message = format!("`{word}` is only allowed directly in a file");
             return fail(self.span(), message);
+        }
+        if declares && word == "secret" {
+            return fail(
+                self.span(),
+                "`secret` is only allowed on a field of `config` or of its mixin",
+            );
         }
         if declares {
             return self.unsupported(&format!("`{word}`"));
@@ -2938,6 +2947,7 @@ impl Parser<'_> {
                 Ok(Expr { kind, span })
             }
             _ if self.at_type_declaration() => self.type_declaration(),
+            _ if self.at_config() => self.config(),
             Some(TokenKind::Keyword(Keyword::Include)) => fail(self.span(), NO_INCLUDE),
             Some(TokenKind::Keyword(Keyword::Macro)) => self.unsupported("`macro` inside a module"),
             _ if self.at_constant() => self.assignment(),
@@ -2949,7 +2959,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `shared` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared` and modules",
             ),
         }
     }
@@ -4241,8 +4251,22 @@ impl Parser<'_> {
         {
             return fail(self.span(), "`struct` cannot have `lazy`");
         }
+        if class.kind == ClassKind::Mixin
+            && let Some(secret) = self.secret()
+        {
+            self.no_mark(mark, "`secret`")?;
+            let above = class.privates.last().map(|span| (Mark::Private, *span));
+            self.field_member(above, false, class)?;
+            let field = class.fields.last_mut().expect("it was just added");
+            field.secret = Some(secret);
+            return self.setting(field);
+        }
         let lazy = class.kind != ClassKind::Struct && self.lazy_mark(mark)?;
         self.reject_declaration()?;
+        if self.at_config() {
+            let message = "`config` is only allowed directly in a file and in a module";
+            return fail(self.span(), message);
+        }
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 if let Some((Mark::Writable, span)) = mark {
@@ -4501,7 +4525,10 @@ impl Parser<'_> {
         match self.peek() {
             Some(TokenKind::Name(_)) => {
                 self.needs_parens()?;
-                let field = self.field(mark, lazy, class.kind)?;
+                let mut field = self.field(mark, lazy, class.kind)?;
+                if class.kind == ClassKind::Mixin && !lazy {
+                    self.setting(&mut field)?;
+                }
                 if class.fields.iter().any(|known| known.name == field.name) {
                     let start = field.span.start;
                     let end = start + field.name.len();
@@ -4622,6 +4649,8 @@ impl Parser<'_> {
             lazy,
             ty,
             default,
+            env: None,
+            secret: None,
             span: self.span_from(name_span.start),
         })
     }
@@ -7121,6 +7150,8 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
                 ty
             },
             default: None,
+            env: None,
+            secret: None,
             span: param.span,
         }
     });
@@ -7132,6 +7163,8 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
         lazy: false,
         ty: calls.clone(),
         default: None,
+        env: None,
+        secret: None,
         span: place,
     };
     // Every time it is a new array.

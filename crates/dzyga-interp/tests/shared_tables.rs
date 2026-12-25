@@ -295,6 +295,7 @@ fn each_test_has_an_empty_table() {
     for test in 0..2 {
         let mut failures = Vec::new();
         let env = TestEnv {
+            settings: &dzyga_interp::Settings::default(),
             sequences: &mut Sequences::default(),
             sources: &Sources::one("a.dzg", &source),
             out: &mut Vec::new(),

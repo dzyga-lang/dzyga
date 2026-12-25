@@ -3,6 +3,7 @@
 use dzyga_syntax::{Keyword, Tree};
 
 use super::classes::BUILTIN_TYPES;
+use super::config::{DZYGA, ENV};
 use super::console::Console;
 use super::debugger::Stopped;
 use super::scopes::{ARGS, Named, Scope, ScopeId};
@@ -32,7 +33,9 @@ impl Console {
             names.extend(cx.classes[class].bare_names().map(String::from));
         }
         let ready = BUILTINS.iter().chain(BUILTIN_TYPES).copied();
-        let ready = ready.chain(library::names()).chain([ARGS, "Log", "JSON"]);
+        let ready = ready
+            .chain(library::names())
+            .chain([ARGS, "Log", "JSON", ENV, DZYGA]);
         let ready = ready.chain(Keyword::ALL.iter().map(|word| word.text()));
         names.extend(ready.map(String::from));
         sorted(names)
@@ -64,6 +67,7 @@ impl Console {
             Err(_) if !is_path => match path {
                 ["Log"] => Level::ALL.iter().map(|level| level.name().into()).collect(),
                 ["JSON"] => vec!["parse".into()],
+                [DZYGA] => vec!["env".into()],
                 _ => Vec::new(),
             },
             _ => Vec::new(),

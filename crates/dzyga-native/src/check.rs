@@ -329,6 +329,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
     let ty = |id: &VarId| function.vars[*id].ty;
     let constant = |id: &ConstId| match *id {
         Program::ARGS => "`ARGS`".to_string(),
+        id if program.is_config(id) => format!("`config {}`", program.constants[id].name),
         id => format!("constant `{}`", program.constants[id].name),
     };
     let quiet = |id: &VarId, what: &str| (!is_unknown(ty(id))).then(|| what.to_string());
@@ -402,7 +403,9 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         // The file being run gives values to its own constants, and `SetConst` is checked there.
         InstrKind::Const(id) => match program.constants[*id] {
             ref read if read.is_shared => Some(format!("shared table `{}`", read.name)),
-            ref read if *id != Program::ARGS && read.func.is_none() => None,
+            ref read if *id != Program::ARGS && read.func.is_none() && !program.is_config(*id) => {
+                None
+            }
             _ => Some(constant(id)),
         },
         InstrKind::SetConst(id, _) => match program.constants[*id].ty {
@@ -454,6 +457,8 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::ToJson(_) => Some("`to_json`".into()),
         InstrKind::ParseJson { .. } => Some("`JSON`".into()),
         InstrKind::Gets => Some("`gets`".into()),
+        InstrKind::EnvVar(_) => Some("`ENV`".into()),
+        InstrKind::Environment => Some("`Dzyga.env`".into()),
         InstrKind::Sequence(_) => Some("`sequence`".into()),
         InstrKind::Stub { .. } => Some("`stub`".into()),
         InstrKind::RunExample(_) => Some("`example.run`".into()),

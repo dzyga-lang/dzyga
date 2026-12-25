@@ -114,20 +114,61 @@ fn not_a_version() {
     }
 }
 
+// Environments
+
+const ALL: &str = "environments :development, :test, :production";
+
+#[test]
+fn environments() {
+    let read = |source| parse_spinfile(source).unwrap().environments;
+    let usual = ["development", "test", "production"];
+    assert_eq!(read(""), usual);
+    assert_eq!(read(ALL), usual);
+    let own = ["development", "test", "staging_2", "production"];
+    for source in [
+        "environments :development, :test, :staging_2, :production\ndzyga \"0.1\"",
+        "dzyga \"0.1\"\nenvironments :development, :test, # two\n\n  :staging_2,\n  :production\n",
+    ] {
+        assert_eq!(read(source), own, "{source}");
+    }
+}
+
+#[test]
+fn required_environments() {
+    let source = "environments :development, :production";
+    check_error(source, (1, 1), "environments", &["`:test`"]);
+}
+
+#[test]
+fn wrong_environments() {
+    for (source, column, code) in [
+        ("environments", 1, "environments"),
+        ("environments \"test\"", 14, "\"test\""),
+        ("environments :test :production", 20, ":production"),
+        ("environments :Test", 14, ":Test"),
+        (
+            "environments :development, :test, :production, :test",
+            48,
+            ":test",
+        ),
+        ("environments :development, :test, :production,", 46, ","),
+        ("environments :\"a b\"", 14, ":"),
+    ] {
+        check_error(source, (1, column), code, &[]);
+    }
+}
+
+#[test]
+fn environments_twice() {
+    check_error(&format!("{ALL}\n{ALL}"), (2, 1), ALL, &["already"]);
+}
+
 // What `Spinfile` does not have yet
 
 #[test]
 fn not_yet() {
-    for (source, word) in [
-        ("spin \"http\", \"~> 1.2\"", "spin"),
-        ("environments :development, :test", "environments"),
-        ("config App", "config"),
-        ("config App\n  port : Int\nend", "config"),
-    ] {
-        let source = format!("dzyga \"0.1\"\n{source}");
-        let message = format!("not supported yet: `{word}`");
-        check_error(&source, (2, 1), word, &[&message]);
-    }
+    let source = "dzyga \"0.1\"\nspin \"http\", \"~> 1.2\"";
+    check_error(source, (2, 1), "spin", &["not supported yet: `spin`"]);
 }
 
 #[test]
@@ -139,6 +180,7 @@ fn other_code() {
         "\"0.1\"",
         "Dzyga \"0.1\"",
         "members \"a\"",
+        "config App",
         "end",
     ] {
         check_error(source, (1, 1), source, &[RIGHT]);

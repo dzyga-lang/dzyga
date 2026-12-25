@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use dzyga_interp::{Input, NOT_TEXT, Session, Stop, Streams};
+use dzyga_interp::{Input, NOT_TEXT, Session, Settings, Stop, Streams};
 use dzyga_ir::Added;
 use dzyga_macro::{Around, Env, Expander, Files};
 use dzyga_syntax::docs::Comment;
@@ -18,6 +18,7 @@ use crate::docs::{Docs, Inputs};
 use crate::editor::{self, Edited, Editor, Keyboard};
 use crate::helper::Helper;
 use crate::project::{self, Project};
+use crate::settings::{self, Problem};
 use crate::{as_warnings, wrong_output};
 
 #[cfg(test)]
@@ -34,6 +35,7 @@ pub fn console() -> Result<u8, ()> {
             sources: Sources::default(),
             code: 0,
             files: project::current().map_or_else(Files::default, |here| Files::new(&here)),
+            folder: project::current(),
         },
     };
     let stdin = io::stdin();
@@ -82,6 +84,13 @@ fn talk_with(
     let mut input = Input::new(input);
     let mut debug_number = 1;
     let program = ir.program().clone();
+    let settings = settings::gather(&project, &program, settings::DEVELOPMENT);
+    let settings = settings.map_err(|problem| match problem {
+        Problem::Lines(lines) => lines.iter().for_each(|line| {
+            let _ = writeln!(errors, "{line}");
+        }),
+        Problem::Settings(found) => explain(errors, &project.sources, found),
+    })?;
     let mut talker = ir.can_stop().then(|| Talker {
         ir: &mut ir,
         sources: Rc::new(project.sources.clone()),
@@ -95,6 +104,7 @@ fn talk_with(
     });
     let streams = Streams {
         sources: &project.sources,
+        settings: &settings,
         out,
         errors,
         debugger: talker.as_mut().map(|talker| talker as _),
@@ -131,6 +141,7 @@ fn talk_with(
         macros,
         ir,
         session,
+        settings,
         number: 1,
         debug_number,
         input,
@@ -160,6 +171,7 @@ struct Console<'a> {
     macros: Expander,
     ir: dzyga_ir::Console,
     session: Session,
+    settings: Settings,
     /// Where the first input starts.
     first_input: usize,
     /// Lines of a comment right before the input that is being read.
@@ -433,6 +445,7 @@ impl Console<'_> {
         });
         let streams = Streams {
             sources: &self.sources,
+            settings: &self.settings,
             out: self.out,
             errors: self.errors,
             debugger: talker.as_mut().map(|talker| talker as _),

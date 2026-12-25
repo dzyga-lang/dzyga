@@ -14,6 +14,7 @@ fn programs() -> PathBuf {
 fn dzyga(folder: &Path, args: &[&str], input: &Path) -> Output {
     let input = fs::File::open(input).map_or_else(|_| Stdio::null(), Stdio::from);
     Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .args(args)
         .current_dir(folder)
         .stdin(input)

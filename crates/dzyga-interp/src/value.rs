@@ -13,6 +13,7 @@ use crate::actors::State;
 use crate::falls::Actor;
 use crate::ops;
 use crate::range::Range;
+use crate::settings::HIDDEN;
 use crate::table::Table;
 
 /// How many collections, objects, structs, errors, variants and tuples can be nested in each other
@@ -564,6 +565,10 @@ impl<'a> Writer<'a> {
                 self.text.push_str(", ");
             }
             write!(self.text, "{}: ", field.name).expect("writing to a string works");
+            if field.is_secret {
+                self.text.push_str(HIDDEN);
+                continue;
+            }
             self.code(&object.get(id, self.program)?, depth + 1)?;
         }
         self.text.push(')');
@@ -582,6 +587,13 @@ pub fn check_nesting(depth: usize, what: &str) -> Result<(), String> {
     } else {
         Err(format!("{what} nested too deep"))
     }
+}
+
+/// How this text looks inside quotes.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    write_quoted(text, &mut out);
+    out[1..out.len() - 1].to_string()
 }
 
 fn write_quoted(text: &str, out: &mut String) {
@@ -745,6 +757,8 @@ pub struct Object {
     printing: std::cell::Cell<u32>,
     /// Fields of decorators, each value is a cell.
     slots: RefCell<Vec<(SlotId, Value)>>,
+    /// It is the value of a `config`: nobody changes it, so actors share it.
+    pub is_config: bool,
     actor: Option<Box<Actor>>,
     /// `new` has not finished yet, or a method of an object with `invariant` is running: nobody
     /// checks it until the end.
@@ -789,6 +803,7 @@ impl Object {
             fields: RefCell::new(vec![Slot::Empty; info.fields.len()]),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
+            is_config: info.is_config,
             actor: info.is_actor().then(|| Box::new(Actor::new())),
             is_open: true.into(),
             copy_of: None,
@@ -850,6 +865,7 @@ impl Object {
             fields: RefCell::new(vec![Slot::Empty; self.fields.borrow().len()]),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
+            is_config: self.is_config,
             actor: None,
             is_open: false.into(),
             copy_of: Some(self.number()),
@@ -939,6 +955,7 @@ impl Object {
             fields: RefCell::new(copies.collect::<Result<_, String>>()?),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
+            is_config: self.is_config,
             actor: None,
             is_open: true.into(),
             copy_of: None,

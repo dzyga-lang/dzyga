@@ -1,0 +1,88 @@
+# Settings of a program: what is written here, variables of the system and `.env` files.
+# All of them are checked at the start, before the first line.
+
+enum LogLevel
+  debug
+  info
+  error
+end
+
+config Shop
+  page_size : Int = 20
+  # From the variable, and without it the value after `default`.
+  log_level : LogLevel = env("EXAMPLE_LOG_LEVEL", default: :info)
+  url : String = env("EXAMPLE_SHOP_URL")
+  # `nil` if there is no variable.
+  proxy : String? = env("EXAMPLE_PROXY")
+  # It is only taken from a variable and is never shown.
+  secret api_key : String? = env("EXAMPLE_API_KEY")
+
+  # `dzyga run` works in `development`, `dzyga test` in `test`.
+  on :development, :test
+    url = "http://localhost:3000"
+  end
+
+  on :test
+    page_size = 2
+  end
+end
+
+# In a module it has a longer name.
+module Mail
+  config Limits
+    per_hour : Int = 100
+    ratio : Float = 0.5
+    enabled : Bool = false
+  end
+end
+
+# What several `config` share goes to a mixin. `prefix` is added to the names of all variables:
+# here they are `EXAMPLE_MAIN_DB_URL` and `EXAMPLE_REPORTS_DB_URL`.
+mixin DatabaseSettings
+  url : String = env("URL", default: "postgres://localhost/shop")
+  pool : Int = env("POOL", default: 5)
+end
+
+config MainDb, prefix: "EXAMPLE_MAIN_DB_"
+  include DatabaseSettings
+end
+
+config ReportsDb, prefix: "EXAMPLE_REPORTS_DB_"
+  include DatabaseSettings
+  # The same field with another value.
+  pool : Int = env("POOL", default: 20)
+end
+
+def connect(db : DatabaseSettings) : String
+  "#{db.url} with #{db.pool} connections"
+end
+
+def pages(count : Int) : Int
+  (count + Shop.page_size - 1) / Shop.page_size
+end
+
+puts Shop.url
+puts Shop.page_size
+puts pages(45)
+puts Shop.log_level == :info
+puts Shop.proxy ?? "no proxy"
+puts Mail::Limits.per_hour
+
+if Mail::Limits.enabled
+  puts "mail is on"
+else
+  puts "mail is off"
+end
+
+puts connect(MainDb)
+puts connect(ReportsDb)
+
+# A secret is hidden when the settings are printed.
+puts Shop
+
+# The environment is a symbol.
+puts Dzyga.env
+puts "a person reads the log" if Dzyga.env == :development
+
+# Any other variable: a string or `nil`.
+puts ENV["EXAMPLE_CITY"] ?? "no city"

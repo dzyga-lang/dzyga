@@ -2,10 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Contract, Decorated, Decorator, Def, Enum,
-    Expr, ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook, Include,
-    Let, Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Test,
-    TestOptions, TestSetup, Type, TypeKind, TypeParam,
+    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Config, Contract, Decorated, Decorator, Def,
+    Enum, Expr, ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook,
+    Include, Let, Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
+    Test, TestOptions, TestSetup, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
@@ -45,6 +45,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Name(name) | ExprKind::Const(name) => name.clone(),
         ExprKind::Applied(applied) => ty(applied),
         ExprKind::Type(written) => format!("type({})", ty(written)),
+        ExprKind::Config(config) => show_config(config),
         ExprKind::Path { scope, name } => format!("{}::{name}", expr(scope)),
         ExprKind::Call {
             receiver,
@@ -484,6 +485,31 @@ fn show_extend(extend: &Extend) -> String {
 
 /// Fields and methods on separate lines: first all fields, then all methods, then the rest.
 /// If the body has a `private` line, then everything in the order of the file.
+fn show_config(config: &Config) -> String {
+    let class = show_class(&config.class);
+    let mut text = class.replacen("class", "config", 1);
+    if !config.prefix.is_empty() {
+        let prefix = format!(", prefix: {:?}\n", config.prefix);
+        text = text.replacen('\n', &prefix, 1);
+    }
+    text.truncate(text.len() - "end".len());
+    for field in &config.class.fields {
+        if field.secret.is_some() {
+            let line = format!("  {} :", field.name);
+            text = text.replace(&line, &format!("  secret {} :", field.name));
+        }
+    }
+    for on in &config.on {
+        let names = list(&on.names, |(name, _)| format!(":{name}"));
+        text += &format!("  on {names}\n");
+        for value in &on.values {
+            text += &format!("    {} = {}\n", value.name, expr(&value.value));
+        }
+        text += "  end\n";
+    }
+    text + "end"
+}
+
 fn show_class(class: &Class) -> String {
     let word = match class.kind {
         ClassKind::Class => "class",
@@ -519,6 +545,11 @@ fn show_class(class: &Class) -> String {
         let mut line = format!("  {mark}{lazy}{} : {}", field.name, ty(&field.ty));
         if let Some(value) = &field.default {
             line += &format!(" = {}", expr(value));
+        }
+        if let Some(env) = &field.env {
+            let default = env.default.as_ref();
+            let default = default.map_or(String::new(), |value| format!(", {}", expr(value)));
+            line += &format!(" = env({:?}{default})", env.name);
         }
         lines.push((field.span.start, line + "\n"));
     }
@@ -2957,7 +2988,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `shared` and modules";
+    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared` and modules";
     let cases = [
         (
             "module shop\nend",
@@ -3788,7 +3819,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 45] = [
+const EXAMPLES: [&str; 46] = [
     "actors",
     "hello",
     "variables",
@@ -3832,6 +3863,7 @@ const EXAMPLES: [&str; 45] = [
     "macros",
     "auditable",
     "json",
+    "config",
     "parallel_map",
     "shared_table",
 ];

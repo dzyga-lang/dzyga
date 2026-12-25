@@ -710,6 +710,7 @@ fn failures(call: &str, then: &str) -> (String, Vec<String>) {
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", &source),
+        settings: &dzyga_interp::Settings::default(),
         out: &mut out,
         errors: &mut std::io::sink(),
         failed: &mut |error| {
@@ -957,6 +958,7 @@ end
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
+        settings: &dzyga_interp::Settings::default(),
         out: &mut out,
         errors: &mut std::io::sink(),
         failed: &mut |error| panic!("{error:?}"),

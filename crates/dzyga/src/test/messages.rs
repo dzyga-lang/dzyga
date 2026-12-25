@@ -2,8 +2,10 @@
 //! numbers of tests, `Message`s come back.
 
 use std::collections::BTreeMap;
+use std::env;
 use std::io::{self, Read, Write};
 
+use dzyga_interp::{EnvFile, System};
 use dzyga_macro::Files;
 use dzyga_syntax::Sources;
 
@@ -93,6 +95,10 @@ pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
     let files = project.written();
     write_number(to, files.len())?;
     write_number(to, project.code)?;
+    write_number(to, project.sources.environments.len())?;
+    for environment in &project.sources.environments {
+        write_text(to, environment)?;
+    }
     for file in files {
         write_text(to, &file.name)?;
         write_text(to, &file.text)?;
@@ -114,6 +120,10 @@ pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut sources = Sources::default();
+    sources.environments.clear();
+    for _ in 0..read_number(from)? {
+        sources.environments.push(read_text(from)?);
+    }
     for _ in 0..count {
         let name = read_text(from)?;
         sources.add(name, read_text(from)?);
@@ -130,7 +140,39 @@ pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
         sources,
         code,
         files,
+        folder: None,
     })
+}
+
+/// The environment and `.env` files. The process has the variables of the system anyway.
+pub fn write_system(to: &mut dyn Write, system: &System) -> io::Result<()> {
+    write_text(to, &system.environment)?;
+    write_number(to, system.files.len())?;
+    for file in &system.files {
+        write_text(to, &file.name)?;
+        write_number(to, file.vars.len())?;
+        for (name, value) in &file.vars {
+            write_text(to, name)?;
+            write_text(to, value)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn read_system(from: &mut dyn Read) -> io::Result<System> {
+    let environment = read_text(from)?;
+    let mut files = Vec::new();
+    for _ in 0..read_number(from)? {
+        let mut file = EnvFile {
+            name: read_text(from)?,
+            vars: Vec::new(),
+        };
+        for _ in 0..read_number(from)? {
+            file.vars.push((read_text(from)?, read_text(from)?));
+        }
+        files.push(file);
+    }
+    Ok(System::new(&environment, env::vars_os(), files))
 }
 
 #[cfg(test)]
@@ -138,9 +180,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn env_files_arrive_unchanged() {
+        let file = EnvFile {
+            name: ".env".into(),
+            vars: vec![("A".into(), "é\n".into()), ("B".into(), String::new())],
+        };
+        let sent = System::new("staging", [], vec![file]);
+        let mut bytes = Vec::new();
+        write_system(&mut bytes, &sent).unwrap();
+        let got = read_system(&mut &bytes[..]).unwrap();
+        assert_eq!(got.environment, sent.environment);
+        assert_eq!(got.files, sent.files);
+        for end in 0..bytes.len() {
+            assert!(read_system(&mut &bytes[..end]).is_err(), "{end}");
+        }
+    }
+
+    #[test]
     fn files_arrive_unchanged() {
         let mut sources = Sources::default();
         sources.add("Spinfile", "");
+        sources.environments.push("staging".into());
         sources.add("lib/éé.dzg", "puts \"éé\"\r\n");
         sources.add("main.dzg", "x = 1\n");
         let read = [
@@ -151,6 +211,7 @@ mod tests {
             sources,
             code: 1,
             files: Files::ready(read.into()),
+            folder: None,
         };
         let mut bytes = Vec::new();
         write_project(&mut bytes, &sent).unwrap();

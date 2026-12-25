@@ -58,6 +58,7 @@ pub fn launch_program(
 ) -> Option<Stop> {
     let env = Env {
         sources: &Sources::one("a.dzg", source),
+        settings: &dzyga_interp::Settings::default(),
         args: args.iter().map(|arg| arg.to_string()).collect(),
         input,
         out,
