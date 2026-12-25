@@ -35,7 +35,7 @@ const HELP: &str = "\
 Dzyga, a programming language
 
 Usage: dzyga run [--watch] FILE.dzg [ARGS]
-       dzyga build [-o PATH] FILE.dzg
+       dzyga build [--only-requires] [-o PATH] FILE.dzg
        dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]
        dzyga check [FILE.dzg]
        dzyga check --docs [FILE.dzg]
@@ -53,6 +53,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   build FILE.dzg   compile the program into an executable file, `clang` 15 or newer is needed.
                    For now only numbers, structs, functions, conditions and loops
       -o PATH      where to put it, by default the name of the program in the current folder
+      --only-requires
+                   the program checks `requires`, but not `ensures` and `invariant`
   test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file
       --tag NAME   only tests with this tag, for several options one of the tags is enough
       --skip NAME  no tests with this tag. Options go before the file name
