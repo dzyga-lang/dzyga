@@ -775,3 +775,35 @@ fn assert_raises_names_the_other_file() {
     let expected = "assert_raises failed\n  expected: A\n  got:      B\n  line:     lib/a.dzg:6";
     assert_eq!(stop.unwrap().2, expected);
 }
+
+// Mixins
+
+#[test]
+fn mixin_from_another_file() {
+    let named = "mixin Named\n  def hello : String\n    \"hi\"\n  end\nend";
+    let user = "class User\n  include Named\nend";
+    check(
+        &[
+            ("lib/named.dzg", named),
+            ("lib/user.dzg", user),
+            ("main.dzg", "puts User.new.hello"),
+        ],
+        "hi\n",
+    );
+    check(
+        &[
+            ("a.dzg", user),
+            ("main.dzg", "puts User.new.hello"),
+            ("z.dzg", named),
+        ],
+        "hi\n",
+    );
+    let wrong = "mixin Named\n  def hello\n    puts sise\n  end\nend";
+    check_error(
+        &[("lib/named.dzg", wrong), ("lib/user.dzg", user)],
+        "lib/named.dzg:3",
+        "sise",
+        "unknown name `sise`: there is no variable or function called that. If the types with this \
+         mixin have it, write `abstract def sise` in the mixin",
+    );
+}

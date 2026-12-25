@@ -335,6 +335,13 @@ impl<'a> Purity<'a> {
                 }
             }
             InstrKind::Hash(value) => self.ask(&mut step, ty(value), Asked::Hash),
+            InstrKind::Same(value, _) => {
+                for id in self.classes(ty(value)) {
+                    for field in &self.program.classes[id].fields {
+                        self.ask(&mut step, field.ty, Asked::Equal);
+                    }
+                }
+            }
             InstrKind::PlainHash(value) => {
                 for id in self.classes(ty(value)) {
                     for field in &self.program.classes[id].fields {
@@ -517,10 +524,10 @@ impl<'a> Purity<'a> {
     /// The classes a value of this type can have. If the type is not known, it can be any class.
     fn classes(&self, ty: Ty) -> Vec<ClassId> {
         let classes = &self.program.classes;
-        let all = 0..classes.len();
+        let all = (0..classes.len()).filter(|id| classes[*id].has_objects());
         match self.program.types.without_nil(ty) {
             Ty::Struct(id) => vec![id],
-            Ty::Class(id) | Ty::Error(Some(id)) => {
+            Ty::Class(id) | Ty::Mixin(id) | Ty::Error(Some(id)) => {
                 all.filter(|class| inherits(classes, *class, id)).collect()
             }
             Ty::Error(None) => {
@@ -580,7 +587,12 @@ impl<'a> Purity<'a> {
                     let variants = self.program.enums[id].variants.iter();
                     queue.extend(variants.flat_map(|variant| &variant.types));
                 }
-                Ty::Struct(_) | Ty::Class(_) | Ty::Error(_) | Ty::Unknown | Ty::Param(_) => {
+                Ty::Struct(_)
+                | Ty::Class(_)
+                | Ty::Mixin(_)
+                | Ty::Error(_)
+                | Ty::Unknown
+                | Ty::Param(_) => {
                     for id in self.classes(ty) {
                         let class = &self.program.classes[id];
                         if let Some(method) = class.method(name) {

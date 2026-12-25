@@ -7,7 +7,7 @@ use dzyga_syntax::ast::{Begin, BlockArg, Body, ClassKind, Expr, ExprKind, TypePa
 use super::classes::BUILTIN_TYPES;
 use super::flow::{Flow, place_of};
 use super::raises::{CaughtAbove, Thrown};
-use super::scopes::{Named, path_names};
+use super::scopes::{Named, path_names, with_article};
 use super::{Builder, path, split_bang};
 use crate::{BlockId, ClassId, End, InstrKind, Region, RegionId, RegionKind, Ty, VarId};
 
@@ -154,8 +154,7 @@ impl Builder<'_> {
             Some(Named::Const(_)) => return self.value(value),
             Some(Named::Class(id)) => match self.cx.classes[id].kind {
                 ClassKind::Error => return self.new_error(id, value),
-                ClassKind::Class => "a class",
-                ClassKind::Struct => "a struct",
+                kind => with_article(kind),
             },
             Some(Named::Enum(_)) => "an `enum`",
             Some(Named::Module(_)) => "a module",
@@ -413,8 +412,7 @@ impl Builder<'_> {
         };
         let what = match self.cx.classes[id].kind {
             ClassKind::Error => return Some(Caught::Only(id)),
-            ClassKind::Class => "a class",
-            ClassKind::Struct => "a struct",
+            kind => with_article(kind),
         };
         let name = path.path.join("::");
         let message = format!("`{name}` is {what}, but a valid error name is needed here");

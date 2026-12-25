@@ -93,11 +93,27 @@ pub fn same_key(program: &Program, left: &Value, right: &Value) -> Result<Called
 }
 
 /// Whether it is the same object.
-pub fn same(left: &Value, right: &Value) -> bool {
+fn same(left: &Value, right: &Value) -> bool {
     match (left.inner(), right.inner()) {
         (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
         _ => false,
     }
+}
+
+/// The built-in `==` of an object or a struct, even if it has its own.
+pub fn plain(program: &Program, left: &Value, right: &Value) -> Result<Called, String> {
+    let op = BinaryOp::Eq;
+    let (Value::Struct(a), Value::Struct(b)) = (left.inner(), right.inner()) else {
+        return Ok(found(op, same(left, right)));
+    };
+    if a.class != b.class {
+        return Ok(found(op, false));
+    }
+    let now = collect(program, op, true, |pairs| pairs.fields(a, b, 0));
+    if now.calls.is_empty() {
+        return now.end.map(|same| found(op, same));
+    }
+    Ok(Search::frame(now, Vec::new(), right, op))
 }
 
 fn found(op: BinaryOp, same: bool) -> Called {
@@ -219,13 +235,22 @@ fn compare(
     depth: usize,
     strict: bool,
 ) -> Comparison {
+    collect(program, op, strict, |pairs| pairs.equal(left, right, depth))
+}
+
+fn collect(
+    program: &Program,
+    op: BinaryOp,
+    strict: bool,
+    look: impl FnOnce(&mut Pairs) -> Result<bool, String>,
+) -> Comparison {
     let mut pairs = Pairs {
         program,
         op,
         strict,
         calls: Vec::new(),
     };
-    let end = pairs.equal(left, right, depth);
+    let end = look(&mut pairs);
     pairs.calls.reverse();
     Comparison {
         calls: pairs.calls,
@@ -289,6 +314,17 @@ impl Pairs<'_> {
                     return Err(DEEP_STRUCTS.into());
                 }
                 self.fields(a, b, depth)
+            }
+            // Different types can have the same mixin.
+            (Value::Object(a) | Value::Struct(a), Value::Object(b) | Value::Struct(b))
+                if self.program.related(a.class, b.class) =>
+            {
+                match self.program.classes[a.class].method("==") {
+                    Some(method) if self.program.inherits(b.class, method.owner) => {
+                        self.own_structs(left, right)
+                    }
+                    _ => Ok(false),
+                }
             }
             (Value::Error(a), Value::Error(b)) => {
                 let (a, b) = (&a.object, &b.object);

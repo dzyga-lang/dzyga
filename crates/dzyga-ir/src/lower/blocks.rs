@@ -636,10 +636,11 @@ impl Builder<'_> {
         self.leave_lambda(span, outside);
 
         let func = code.id;
+        let class = self.text_class();
         let mut function = code.finish(
             &self.cx.types,
             format!("<lambda{}>", index + 1),
-            self.class,
+            class,
             params.len(),
             None,
             self.is_dynamic,
@@ -758,10 +759,11 @@ impl Builder<'_> {
         let id = code.id;
         self.f.raising_block = code.raises.then_some(block.span);
         let name = format!("<block{}>", index + 1);
+        let class = self.text_class();
         let mut function = code.finish(
             &self.cx.types,
             name,
-            self.class,
+            class,
             block.params.len(),
             Some(self.f.id),
             self.is_dynamic,

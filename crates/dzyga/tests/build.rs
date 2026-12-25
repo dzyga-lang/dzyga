@@ -3489,3 +3489,19 @@ puts x";
     let output = same_done("every_branch_left", source);
     assert_eq!(output, "1\n1\n2\n1\n2\n3\n0\n3\n");
 }
+
+#[test]
+fn mixins_are_not_supported() {
+    let shape =
+        "mixin Shape\n  abstract def area : Int\n  def twice : Int\n    area * 2\n  end\nend\n";
+    let source = format!(
+        "{shape}struct Square\n  include Shape\n  area : Int\nend\nputs Square.new(area: 2).twice"
+    );
+    check_errors(
+        "mixins",
+        &source,
+        &[("8:11", "not supported yet: `include`")],
+    );
+    // A mixin that nobody uses is not in the way.
+    same("mixin_alone", &format!("{shape}puts 1"));
+}

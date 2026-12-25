@@ -726,6 +726,11 @@ impl Builder<'_> {
 
     /// The type of `self` in the text of this class. The hidden class of a test group has none.
     pub fn self_type(&self, class: ClassId, span: Span) -> Ty {
+        // Code of a mixin works with an object of the type that has it.
+        let class = self.cx.classes[class]
+            .link
+            .as_ref()
+            .map_or(class, |link| link.host);
         match self.cx.described.get(class) {
             Some(about) => Ty::of_class(about.kind, class),
             None if self.cx.is_dynamic(span) => told(),
@@ -892,7 +897,7 @@ impl Builder<'_> {
             settled: &settled,
             empty: &empty,
             vars: &self.f.vars,
-            from: self.class,
+            from: self.text_class(),
             call: &|func| {
                 let known = self.f.gives.or_else(|| results.get(&func).copied());
                 match func {

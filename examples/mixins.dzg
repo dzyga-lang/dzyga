@@ -1,0 +1,59 @@
+# A mixin adds fields and methods to a class or a struct.
+mixin Tagged
+  tags : Array(String) = []
+
+  def tag(name : String)
+    tags << name
+  end
+
+  def tagged?(name : String) : Bool
+    tags.include?(name)
+  end
+end
+
+# abstract def is a method that the type itself must have.
+mixin Shape
+  abstract def area : Int
+
+  def bigger?(other : Shape) : Bool
+    area > other.area
+  end
+
+  def to_s : String
+    "area #{area}"
+  end
+end
+
+struct Square
+  include Shape
+  side : Int
+
+  def area : Int
+    side * side
+  end
+end
+
+class Room
+  include Shape
+  include Tagged
+  width : Int
+  length : Int
+
+  def area : Int
+    width * length
+  end
+
+  # super calls the method of the mixin.
+  def to_s : String
+    "room, #{super}"
+  end
+end
+
+square = Square.new(side: 3)
+room = Room.new(width: 4, length: 5)
+room.tag("kitchen")
+
+puts square
+puts room
+puts room.bigger?(square)
+puts room.tagged?("kitchen"), room.tagged?("bedroom")

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Group,
     GroupItemKind, GroupName, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
-    Type, TypeKind, TypeParam,
+    Type, TypeKind, TypeParam, TypePath,
 };
 use dzyga_syntax::{Sources, lex, parse};
 
@@ -315,6 +315,7 @@ fn show_class(class: &Class) -> String {
         ClassKind::Class => "class",
         ClassKind::Struct => "struct",
         ClassKind::Error => "error",
+        ClassKind::Mixin => "mixin",
     };
     let parent = class.parent.as_ref();
     let parent = parent.map_or(String::new(), |parent| {
@@ -346,6 +347,11 @@ fn show_class(class: &Class) -> String {
         }
         lines.push((field.span.start, line + "\n"));
     }
+    let include = |path: &TypePath| {
+        let line = format!("  include {}\n", path.path.join("::"));
+        (path.span.start, line)
+    };
+    lines.extend(class.includes.iter().map(include));
     for method in &class.methods {
         let private = match method.private {
             Some(span) if !above(span) => "private ",
@@ -354,6 +360,8 @@ fn show_class(class: &Class) -> String {
         let def = show_def(&method.def);
         let def = if method.on_class {
             def.replacen("def ", "def self.", 1)
+        } else if method.is_abstract {
+            format!("abstract {}", def.strip_suffix(" {  }").unwrap())
         } else {
             def
         };
@@ -1320,6 +1328,132 @@ fn types_with_parameters() {
 }
 
 #[test]
+fn mixins() {
+    check(
+        "mixin Timestamps\n  created_at : Int = 0\n\n  def age(now : Int) : Int\n    \
+         now - created_at\n  end\nend",
+        "mixin Timestamps\n  created_at : Int = 0\n  \
+         def age(now : Int) : Int { ($now - created_at) }\nend",
+    );
+    check(
+        "module Shop\n  mixin Named\n    lazy size : Int = 5\n  end\nend",
+        "module Shop\n  mixin Named\n    lazy size : Int = 5\n  end\nend",
+    );
+    // Fields, then `include`, then methods.
+    check(
+        "class User\n  name : String\n  include Shop::Named\n  def hi\n  end\nend",
+        "class User\n  name : String\n  include Shop::Named\n  def hi() {  }\nend",
+    );
+    check(
+        "mixin A\n  include B\n  include C\nend",
+        "mixin A\n  include B\n  include C\nend",
+    );
+}
+
+#[test]
+fn abstract_methods() {
+    check(
+        "mixin Shape\n  abstract def area : Int\n  def twice : Int\n    area * 2\n  end\nend",
+        "mixin Shape\n  abstract def area() : Int\n  def twice() : Int { (area * 2) }\nend",
+    );
+    check(
+        "mixin A\n  abstract def <=>(other : Version) : Int\n  \
+         abstract def each(n : Int = 1, &block : Int -> nil) raises NotFound\nend",
+        "mixin A\n  abstract def <=>(other : Version) : Int\n  \
+         abstract def each(n : Int = 1, &block : fn(Int) -> [nil]) raises NotFound\nend",
+    );
+    // A field below is known above, although `abstract def` has no `end`.
+    check(
+        "mixin A\n  def f : Int\n    count\n  end\n  abstract def g : Int\n  count : Int = 0\nend",
+        "mixin A\n  count : Int = 0\n  def f() : Int { count }\n  abstract def g() : Int\nend",
+    );
+    check(
+        "abstract = 1\nputs abstract",
+        "abstract = 1; puts($abstract)",
+    );
+    let only = "`abstract def` is only allowed in a `mixin`";
+    for (source, place) in [
+        ("class A\n  abstract def area : Int\nend", "2:3"),
+        ("struct A\n  abstract def area : Int\nend", "2:3"),
+        ("module A\n  abstract def area : Int\nend", "2:3"),
+        ("abstract def area : Int", "1:1"),
+    ] {
+        check_error(source, place, &[only]);
+    }
+    check_error(
+        "mixin A\n  private abstract def area : Int\nend",
+        "2:3",
+        &["cannot be `private`"],
+    );
+    check_error(
+        "mixin A\n  private\n  abstract def area : Int\nend",
+        "3:3",
+        &["Move it above that line"],
+    );
+    check_error(
+        "mixin A\n  abstract def area : Int 5\nend",
+        "2:27",
+        &["expected new line"],
+    );
+}
+
+#[test]
+fn wrong_mixins() {
+    let list = "directly in a mixin there can only be fields, `lazy`, `def`, `abstract def`, \
+                `include` and a `private` line";
+    for (line, place) in [
+        ("MAX = 5", "2:3"),
+        ("class Item\n  end", "2:3"),
+        ("def self.build : Int\n  end", "2:3"),
+        ("abstract def self.build : Int", "2:12"),
+        ("puts 1", "2:3"),
+    ] {
+        check_error(&format!("mixin A\n  {line}\nend"), place, &[list]);
+    }
+    let place = "a mixin is only allowed directly in a file and in a module";
+    check_error("class A\n  mixin Shape\n  end\nend", "2:3", &[place]);
+    check_error("mixin A\n  mixin Shape\n  end\nend", "2:3", &[place]);
+    let inside = "`mixin` inside other code is not allowed";
+    check_error("def f\n  mixin Shape\n  end\nend", "2:3", &[inside]);
+    check_error("if true\n  mixin Shape\n  end\nend", "2:3", &[inside]);
+    check_error("mixin shape\nend", "1:7", &["`mixin Named`"]);
+    check_error("mixin Shop::Shape\nend", "1:11", &["inside `module Shop`"]);
+    check_error("mixin A < B\nend", "1:9", &["write `include` inside"]);
+    check_error("mixin A\n  a : Int", "1:1", &["missing `end` for `mixin`"]);
+}
+
+#[test]
+fn wrong_include() {
+    let only = "`include` is only allowed in `class`, `struct` and `mixin`";
+    for (source, place) in [
+        ("include Named", "1:1"),
+        ("module A\n  include Named\nend", "2:3"),
+        ("enum A\n  include Named\nend", "2:3"),
+        ("error A\n  include Named\nend", "2:3"),
+        ("def f\n  include Named\nend", "2:3"),
+        ("class A\n  def f\n    include Named\n  end\nend", "3:5"),
+    ] {
+        check_error(source, place, &[only]);
+    }
+    check_error("class A\n  include\nend", "2:10", &["expected mixin name"]);
+    check_error(
+        "class A\n  include named\nend",
+        "2:11",
+        &["`include Named`"],
+    );
+    check_error(
+        "class A\n  include Named, Tagged\nend",
+        "2:16",
+        &["one `include` takes one mixin"],
+    );
+    check_error(
+        "class A\n  private include Named\nend",
+        "2:3",
+        &["`private` is not written before `include`"],
+    );
+}
+
+#[test]
 fn names_what_it_cannot_do_yet() {
     let cases = [
         (
@@ -1334,7 +1468,14 @@ fn names_what_it_cannot_do_yet() {
             "case a\n  in (a, b) then 1\nend",
             "unpacking tuples in an `in` branch",
         ),
-        ("class A\n  include B\nend", "`include` inside a class"),
+        (
+            "class A\n  include Cache(Int)\nend",
+            "types in parentheses after the name of a mixin",
+        ),
+        (
+            "mixin Cache(T)\nend",
+            "types in parentheses after the name of a mixin",
+        ),
         ("module A\n  actor Account\n  end\nend", "`actor`"),
         (
             "module A\n  internal class Parser\n  end\nend",
@@ -1928,11 +2069,11 @@ fn errors_in_classes() {
         ),
         (
             "class A\n  puts 1\nend",
-            "2:3 directly in a class there can only be fields, `def`, constants",
+            "2:3 directly in a class there can only be fields, `def`, `include`, constants",
         ),
         (
             "class A\n  5\nend",
-            "2:3 directly in a class there can only be fields, `def`, constants",
+            "2:3 directly in a class there can only be fields, `def`, `include`, constants",
         ),
         ("class A end", "1:9 expected new line"),
         ("if a\n  class User\n  end\nend", "2:3 `class` inside"),
@@ -2606,7 +2747,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "directly in a module there can only be `def`, constants, classes, structs, `enum`, `error` and modules";
+    let only = "directly in a module there can only be `def`, constants, classes, structs, mixins, `enum`, `error` and modules";
     let cases = [
         (
             "module shop\nend",
@@ -2834,7 +2975,7 @@ fn errors_in_structs() {
         ("puts 1\nstruct A\n  x : Int\n", "2:1 missing `end`"),
         (
             "struct A\n  5\nend",
-            "2:3 directly in a struct there can only be fields, `def`, constants",
+            "2:3 directly in a struct there can only be fields, `def`, `include`, constants",
         ),
         (
             "struct A\n  def f\n    def g\n    end\n  end\nend",
@@ -3437,7 +3578,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 25] = [
+const EXAMPLES: [&str; 26] = [
     "hello",
     "variables",
     "functions",
@@ -3463,6 +3604,7 @@ const EXAMPLES: [&str; 25] = [
     "script",
     "tests",
     "generics",
+    "mixins",
 ];
 
 fn example(name: &str) -> String {

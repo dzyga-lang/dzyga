@@ -27,8 +27,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Body, Borrow, Class, Def, Enum, Expr, ExprKind, Group, Param, Slot, StrPiece,
-    Test, Type, TypeKind,
+    Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, Param, Slot,
+    StrPiece, Test, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
@@ -45,7 +45,7 @@ use crate::{
     Var, VarId, missing_argument, rest_by_name,
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
-use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
+use classes::{Around, ClassInfo, ClassRule, lower_class, lower_copies, lower_group, lower_test};
 pub use console::{Added, Console, Opened};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
@@ -223,7 +223,14 @@ fn lower_items(
             // too.
             Item::Const(Scope::FILE, _, _, value) if cx.has_commands(value.span) => {}
             Item::Enum(id, declared) => cx.check_enum_types(id, declared),
-            Item::Class(id, class) => lower_class(cx, id, class, functions),
+            Item::Class(id, class) => {
+                let errors = cx.errors.len() + cx.type_errors.len();
+                lower_class(cx, id, class, functions);
+                if class.kind == ClassKind::Mixin && cx.errors.len() + cx.type_errors.len() > errors
+                {
+                    cx.wrong_mixins.insert(id);
+                }
+            }
             Item::Const(scope, id, ty, value) => {
                 let ready = cx.ready_constants.remove(&id);
                 let func = functions.len();
@@ -242,6 +249,7 @@ fn lower_items(
             }
         }
     }
+    lower_copies(cx, functions);
     cx.check_keys();
     // Without errors the numbers given out in advance match the places of functions in the list.
     debug_assert!(!cx.errors.is_empty() || functions.len() == cx.first_block);
@@ -343,6 +351,17 @@ impl Owner {
 
 /// If the code has an object, the first parameter of the function is `self`.
 fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Function>) {
+    lower_method(cx, def, owner, false, functions);
+}
+
+/// `abstract def` has no body, and nobody calls its function.
+fn lower_method(
+    cx: &mut Context,
+    def: &Def,
+    owner: Owner,
+    is_abstract: bool,
+    functions: &mut Vec<Function>,
+) {
     let scope = &cx.scopes[owner.scope].name;
     let full_name = match owner.class {
         _ if owner.scope == Scope::FILE => def.name.clone(),
@@ -368,7 +387,11 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     function.check_signature(def);
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);
-    let result = if def.result.is_some() {
+    let result = if is_abstract {
+        let text = InstrKind::Str(format!("`{}` has no body", def.name).into());
+        let text = function.emit(text, end);
+        function.emit(InstrKind::Panic(text), end)
+    } else if def.result.is_some() {
         let hint = function.hint(def.result.as_ref());
         let result = function.tail(&def.body, hint, end);
         function.expect_result(def, result, end);
@@ -380,7 +403,9 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         function.emit(InstrKind::Nil, end)
     };
     function.end(End::Return(result));
-    function.check_declared(def);
+    if !is_abstract {
+        function.check_declared(def);
+    }
     let mut function = function.finish(full_name.clone(), own + params.len());
     function.borrows = borrows(&params, own);
     let block = def.params.iter().find(|p| p.block);
@@ -487,6 +512,12 @@ struct Context {
     /// Texts of classes from earlier inputs by number, without bodies: subclasses are checked
     /// against them.
     old_classes: Vec<Rc<Class>>,
+    /// Texts of all mixins: their code is lowered for each type that has them.
+    mixins: HashMap<ClassId, Rc<Class>>,
+    /// Mixins whose errors have already been reported.
+    wrong_mixins: HashSet<ClassId>,
+    /// Copies of mixins in the lines of ancestors whose code is not lowered yet.
+    copies: Vec<ClassId>,
     /// Starts of the program files. Empty if there is only one.
     files: Vec<usize>,
     /// Whether we are collecting names from the file being run.
@@ -634,8 +665,8 @@ impl Context {
     }
 
     /// When all names are known. `next_id` is the number of the first block body.
-    fn finish_collect(&mut self, items: &[Item], next_id: FuncId) {
-        self.inherit(items);
+    fn finish_collect(&mut self, items: &[Item], mut next_id: FuncId) {
+        self.inherit(items, &mut next_id);
         self.check_nested_structs(items);
         self.described = Rc::new(self.program_classes());
         self.described_enums = Rc::new(self.program_enums());
@@ -1224,8 +1255,15 @@ impl<'a> Builder<'a> {
         self.settle_empty();
         self.settle_mixed();
         let types = self.cx.types.clone();
+        let class = self.text_class();
         self.f
-            .finish(&types, name, self.class, params, None, self.is_dynamic)
+            .finish(&types, name, class, params, None, self.is_dynamic)
+    }
+
+    /// The class in whose text the code is written: for the code of a mixin it is the mixin itself,
+    /// whatever type it works for.
+    fn text_class(&self) -> Option<ClassId> {
+        self.class.map(|id| self.cx.classes[id].home())
     }
 
     // Blocks and instructions
@@ -2838,7 +2876,8 @@ impl<'a> Builder<'a> {
         } else if let Some(hint) = ruby_hint(name) {
             hint
         } else {
-            format!("unknown name `{name}`: there is no variable or function called that")
+            let hint = self.no_abstract(name).unwrap_or_default();
+            format!("unknown name `{name}`: there is no variable or function called that{hint}")
         };
         self.cx.error(span, message);
         InstrKind::Nil

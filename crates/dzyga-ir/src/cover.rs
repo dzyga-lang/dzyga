@@ -1,6 +1,7 @@
 //! Which values the `in` branches take. It is a table: a row is a branch, a column is a value. We
 //! split the first column by what can be there and look at the other columns of each part.
 
+use crate::ir::inherits;
 use crate::{ClassId, Classes, Enums, FieldId, Ty, Types};
 
 /// How many steps one question to all the branches together can take. Real branches need tens, but
@@ -28,7 +29,7 @@ pub enum Shape {
     /// An object of this class or of its subclass.
     Object(ClassId),
     /// The fields from the pattern: their types and shapes.
-    Struct(Vec<(FieldId, Ty, Shape)>),
+    Struct(ClassId, Vec<(FieldId, Ty, Shape)>),
 }
 
 impl Shape {
@@ -246,35 +247,43 @@ impl Cover<'_> {
             }
             // An object can be of the class itself, and so can one of each subclass from the
             // branches. Other subclasses are the same as their parents.
-            Ty::Class(id) | Ty::Error(Some(id)) => {
+            // The same for a mixin: a value of a type that is not in the branches is a separate part.
+            Ty::Class(id) | Ty::Mixin(id) | Ty::Error(Some(id)) => {
                 let id = self.types.base(id);
+                let shapes: Vec<&Shape> = rows.chain([asked]).collect();
                 let mut found = vec![id];
-                for shape in rows.chain([asked]) {
-                    if let Shape::Object(class) = shape
-                        && !found.contains(class)
-                        && self.is_inside(*class, id)
-                    {
-                        found.push(*class);
+                for shape in &shapes {
+                    let named = match shape {
+                        Shape::Object(class) | Shape::Struct(class, _) => *class,
+                        _ => continue,
+                    };
+                    let real = 0..self.classes.len();
+                    let is_real = |id: &ClassId| self.classes[*id].has_objects();
+                    // Only a type can have several mixins at once.
+                    let is_mixin = [id, named].iter().any(|id| !is_real(id));
+                    let types = real.filter(|id| is_mixin && is_real(id));
+                    for class in [named].into_iter().chain(types) {
+                        if !found.contains(&class)
+                            && inherits(self.classes, class, id)
+                            && inherits(self.classes, class, named)
+                        {
+                            found.push(class);
+                        }
                     }
                 }
-                let text = |id: ClassId| format!("_ : {}", self.classes[id].name);
-                let parts = found.into_iter();
-                parts.map(|id| part(text(id), Kind::Object(id))).collect()
+                let parts = found.into_iter().map(|id| {
+                    let about = &self.classes[id];
+                    if about.is_struct() && about.has_objects() {
+                        self.struct_part(id, &shapes)
+                    } else {
+                        part(format!("_ : {}", about.name), Kind::Object(id))
+                    }
+                });
+                parts.collect()
             }
             Ty::Struct(id) => {
-                let mut fields = Vec::new();
-                for shape in rows.chain([asked]) {
-                    if let Shape::Struct(known) = shape {
-                        fields.extend(known.iter().map(|(field, ty, _)| (*field, *ty)));
-                    }
-                }
-                fields.sort_by_key(|(field, _)| *field);
-                fields.dedup_by_key(|(field, _)| *field);
-                let about = &self.classes[id];
-                let fields = fields.into_iter();
-                let fields = fields.map(|(id, ty)| (id, about.fields[id].name.to_string(), ty));
-                let name = about.name.to_string();
-                vec![part(name, Kind::Struct(fields.collect()))]
+                let shapes: Vec<&Shape> = rows.chain([asked]).collect();
+                vec![self.struct_part(self.types.base(id), &shapes)]
             }
             ty if !ty.is_known() => return Err(Stop::UnknownType),
             // There is always one more value besides those from the branches.
@@ -288,13 +297,35 @@ impl Cover<'_> {
         })
     }
 
+    /// All values of this struct together with the fields that somebody looks at.
+    fn struct_part(&self, id: ClassId, shapes: &[&Shape]) -> Part {
+        let mut fields = Vec::new();
+        for shape in shapes {
+            if let Shape::Struct(class, known) = shape
+                && *class == id
+            {
+                fields.extend(known.iter().map(|(field, ty, _)| (*field, *ty)));
+            }
+        }
+        fields.sort_by_key(|(field, _)| *field);
+        fields.dedup_by_key(|(field, _)| *field);
+        let about = &self.classes[id];
+        let fields = fields.into_iter();
+        let fields = fields.map(|(id, ty)| (id, about.fields[id].name.to_string(), ty));
+        Part {
+            name: about.name.to_string(),
+            kind: Kind::Struct(id, fields.collect()),
+        }
+    }
+
     /// What the pattern says about the data of this part. `None` if it does not take this part.
     fn inside<'s>(&self, part: &Part, shape: &'s Shape) -> Option<Row<'s>> {
         let takes = match (&part.kind, shape) {
             (Kind::Variant(id, _), Shape::Variant(known, data)) => {
                 return (id == known).then(|| data.iter().rev().collect());
             }
-            (Kind::Struct(fields), Shape::Struct(known)) => {
+            (Kind::Struct(id, _), Shape::Struct(class, _)) if id != class => return None,
+            (Kind::Struct(_, fields), Shape::Struct(_, known)) => {
                 let of = |id: FieldId| known.iter().find(|(field, ..)| *field == id);
                 let fields = fields.iter().rev();
                 let shapes = fields.map(|(id, ..)| of(*id).map_or(ANY, |(.., shape)| shape));
@@ -304,22 +335,13 @@ impl Cover<'_> {
             (Kind::Nil, Shape::Nil) => true,
             (Kind::Bool(value), Shape::Bool(known)) => value == known,
             (Kind::Int(first, last), Shape::Int(from, to)) => from <= first && last <= to,
-            (Kind::Object(id), Shape::Object(known)) => self.is_inside(*id, *known),
+            (Kind::Object(id) | Kind::Struct(id, _), Shape::Object(known)) => {
+                inherits(self.classes, *id, *known)
+            }
             (Kind::Key(key), Shape::Key(known)) => key.as_ref() == Some(known),
             _ => false,
         };
         takes.then(|| vec![ANY; part.columns().len()])
-    }
-
-    /// Whether it is this class or its subclass.
-    fn is_inside(&self, mut class: ClassId, parent: ClassId) -> bool {
-        while class != parent {
-            match self.classes[class].parent {
-                Some(next) => class = next,
-                None => return false,
-            }
-        }
-        true
     }
 }
 
@@ -337,7 +359,7 @@ enum Kind {
     /// An object of exactly this class.
     Object(ClassId),
     /// The fields somebody looks at: their names and types.
-    Struct(Vec<(FieldId, String, Ty)>),
+    Struct(ClassId, Vec<(FieldId, String, Ty)>),
     /// `None` is any value that is not in the branches.
     Key(Option<String>),
 }
@@ -346,7 +368,7 @@ impl Part {
     fn columns(&self) -> Vec<Ty> {
         match &self.kind {
             Kind::Variant(_, types) => types.clone(),
-            Kind::Struct(fields) => fields.iter().map(|(.., ty)| *ty).collect(),
+            Kind::Struct(_, fields) => fields.iter().map(|(.., ty)| *ty).collect(),
             _ => Vec::new(),
         }
     }
@@ -354,7 +376,7 @@ impl Part {
     fn text(&self, data: &[String]) -> String {
         let name = &self.name;
         match &self.kind {
-            Kind::Struct(fields) => {
+            Kind::Struct(_, fields) => {
                 let fields = fields.iter().zip(data);
                 let fields = fields.map(|((_, name, _), value)| format!("{name}: {value}"));
                 format!("{name}({})", fields.collect::<Vec<_>>().join(", "))

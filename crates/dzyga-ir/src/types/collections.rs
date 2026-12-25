@@ -6,7 +6,7 @@ use super::{
     Dotted, Known, Outcome, Problem, Wants, accepts, no_block, same, told, type_name, unknown,
     wrong_count,
 };
-use crate::ir::related;
+use crate::ir::{have_common, inherits, related};
 use crate::names::similar;
 use crate::{
     BinaryOp, Classes, Enums, ItemPart, Literal, MethodParam, Misfit, ParamId, Spread, SpreadCall,
@@ -383,7 +383,8 @@ pub fn compared_place(types: &Types, ty: Ty) -> Ty {
 /// Whether values of these types can be compared with `==`. `nil` can be compared with anything.
 fn comparable(classes: &Classes, types: &Types, a: Ty, b: Ty) -> bool {
     let inside = |a, b| comparable(classes, types, a, b);
-    match (types.without_nil(a), types.without_nil(b)) {
+    let (a, b) = (types.without_nil(a), types.without_nil(b));
+    match (a, b) {
         (Ty::Dynamic, _) | (_, Ty::Dynamic) => false,
         (Ty::Nil, _) | (_, Ty::Nil) => true,
         (a, b) if a.is_number() && b.is_number() => true,
@@ -398,7 +399,11 @@ fn comparable(classes: &Classes, types: &Types, a: Ty, b: Ty) -> bool {
             let (a, b) = (types.parts(a), types.parts(b));
             a.len() == b.len() && a.iter().zip(&*b).all(|(a, b)| inside(*a, *b))
         }
-        (Ty::Class(a), Ty::Class(b)) => related(classes, a, b),
+        (Ty::Struct(_), Ty::Struct(_)) if same(types, a, b) => true,
+        (
+            Ty::Class(a) | Ty::Struct(a) | Ty::Mixin(a),
+            Ty::Class(b) | Ty::Struct(b) | Ty::Mixin(b),
+        ) => related(classes, a, b) || have_common(classes, a, b),
         (Ty::Error(_), Ty::Error(_)) => true,
         (a, b) => same(types, a, b),
     }
@@ -434,6 +439,14 @@ pub fn key_problem(
             Ty::Tuple(id) => {
                 let parts = types.parts(id);
                 inside.extend(parts.iter().map(|part| (*part, place.clone())));
+            }
+            // A struct with this mixin can have a field that cannot be a key.
+            Ty::Mixin(mixin) => {
+                let real = classes.iter().enumerate();
+                let structs = real.filter(|(id, class)| {
+                    class.is_struct() && class.has_objects() && inherits(classes, *id, mixin)
+                });
+                inside.extend(structs.map(|(id, _)| (Ty::Struct(id), place.clone())));
             }
             Ty::Struct(id) | Ty::Error(Some(id)) => {
                 let Some(class) = classes.get(id) else {

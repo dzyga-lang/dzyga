@@ -496,7 +496,7 @@ impl<'a> View<'a> {
                 args,
                 ..
             } if !is_own => match self.ty(*receiver) {
-                Ty::Function(_) | Ty::Struct(_) | Ty::Class(_) => args.clone(),
+                Ty::Function(_) | Ty::Struct(_) | Ty::Class(_) | Ty::Mixin(_) => args.clone(),
                 _ if &**name == "call" => args.clone(),
                 _ => Vec::new(),
             },

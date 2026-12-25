@@ -90,6 +90,8 @@ pub fn lower_group<'a>(
         parent: around.groups.last().copied(),
         params: crate::Params::default(),
         kin: None,
+        link: None,
+        include: None,
         broken: false,
         fields,
         methods: Vec::new(),

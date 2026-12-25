@@ -1,0 +1,30 @@
+mixin Tagged
+  tags : Array(String) = []
+  def tag(name : String) { (tags << $name) }
+  def tagged?(name : String) : Bool { tags.include?($name) }
+end
+mixin Shape
+  abstract def area() : Int
+  def bigger?(other : Shape) : Bool { (area > $other.area()) }
+  def to_s() : String { <"area " #{area}> }
+end
+struct Square
+  side : Int
+  include Shape
+  def area() : Int { (side * side) }
+end
+class Room
+  width : Int
+  length : Int
+  include Shape
+  include Tagged
+  def area() : Int { (width * length) }
+  def to_s() : String { <"room, " #{super}> }
+end
+square = Square.new(side: 3)
+room = Room.new(width: 4, length: 5)
+$room.tag(<"kitchen">)
+puts($square)
+puts($room)
+puts($room.bigger?($square))
+puts($room.tagged?(<"kitchen">), $room.tagged?(<"bedroom">))

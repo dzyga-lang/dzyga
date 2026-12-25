@@ -126,17 +126,31 @@ fn line(classes: &Classes, class: ClassId) -> impl Iterator<Item = ClassId> {
     std::iter::successors(Some(classes.types().base(class)), |id| classes[*id].parent)
 }
 
-/// Whether this is the class `ancestor` itself or its subclass.
+/// Whether this is the class `ancestor` itself, its subclass or a type with the mixin `ancestor`.
 pub(crate) fn inherits(classes: &Classes, class: ClassId, ancestor: ClassId) -> bool {
     let ancestor = classes.types().base(ancestor);
-    line(classes, class).any(|id| id == ancestor)
+    line(classes, class).any(|id| id == ancestor || classes[id].mixin == Some(ancestor))
 }
 
+/// Whether one value can be of both classes, for a class and a mixin or for two mixins. Without a
+/// mixin the line of ancestors is enough, see `inherits`.
+pub(crate) fn have_common(classes: &Classes, a: ClassId, b: ClassId) -> bool {
+    let is_mixin = |id| classes[id].kind == ClassKind::Mixin;
+    let mut real = (0..classes.len()).filter(|id| classes[*id].has_objects());
+    (is_mixin(a) || is_mixin(b))
+        && real.any(|id| inherits(classes, id, a) && inherits(classes, id, b))
+}
+
+/// A common mixin is a common ancestor too.
 pub(crate) fn related(classes: &Classes, a: ClassId, b: ClassId) -> bool {
+    let mixins = |class| line(classes, class).filter_map(|id| classes[id].mixin);
     line(classes, a).last() == line(classes, b).last()
+        || mixins(a).any(|mixin| mixins(b).any(|other| mixin == other))
+        || inherits(classes, a, b)
+        || inherits(classes, b, a)
 }
 
-/// Description of a class, a struct or an `error`. At run time names after a dot are looked up in
+/// Description of a class, a struct, an `error` or a mixin. At run time names after a dot are looked up in
 /// it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
@@ -147,7 +161,12 @@ pub struct Class {
     pub is_dynamic: bool,
     /// Full name: `Shop::Item`.
     pub name: Rc<str>,
+    /// Mixins stand in the line of ancestors too: each type has its own copy of the mixin there.
     pub parent: Option<ClassId>,
+    /// Set for such a copy: the mixin itself.
+    pub mixin: Option<ClassId>,
+    /// The `include` that brought the first mixin to this class or to its ancestor.
+    pub include: Option<Span>,
     /// `T` in `class Stack(T)`.
     pub params: Params,
     /// The parent together with its types: `Stack(Int)`.
@@ -168,7 +187,16 @@ impl Class {
 
     /// For the text of `panic`: class `User`.
     pub fn title(&self) -> String {
-        title(self.kind, &self.name)
+        let is_copy = self.mixin.is_some();
+        title(
+            if is_copy { ClassKind::Mixin } else { self.kind },
+            &self.name,
+        )
+    }
+
+    /// Whether there are objects of exactly this class.
+    pub fn has_objects(&self) -> bool {
+        self.mixin.is_none() && self.kind != ClassKind::Mixin
     }
 
     pub fn field(&self, name: &str) -> Option<FieldId> {
@@ -197,6 +225,7 @@ pub(crate) fn title(kind: ClassKind, name: &str) -> String {
         ClassKind::Class => format!("class `{name}`"),
         ClassKind::Struct => format!("struct `{name}`"),
         ClassKind::Error => format!("error `{name}`"),
+        ClassKind::Mixin => format!("mixin `{name}`"),
     }
 }
 
@@ -519,6 +548,8 @@ pub enum Ty {
     Struct(ClassId),
     /// An object of this class or of its subclass.
     Class(ClassId),
+    /// A value of any type with this mixin: an object or a struct.
+    Mixin(ClassId),
     Enum(EnumId),
     /// `None` is any error: `Error`.
     Error(Option<ClassId>),

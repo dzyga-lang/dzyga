@@ -1383,3 +1383,56 @@ fn arrays_made_inside_forall() {
         &["Array(String)"],
     );
 }
+
+// Mixins
+
+const SHAPE: &str = "mixin Shape\n  abstract def area : Int\n  def twice : Int\n    area * 2\n  end\n  \
+                     def again : Int\n    self.area + self.area\n  end\nend\n\
+                     def show(s : Shape) : Int\n  s.twice + s.again\nend\n";
+
+/// A dynamic class with a mixin from an ordinary file.
+fn dynamic_shape(value: &str) -> String {
+    format!(
+        "# dynamic\nclass Room\n  include Shape\n  def area : Int\n    {value}\n  end\nend\n\
+         struct Square\n  include Shape\n  def area : Int\n    {value}\n  end\nend"
+    )
+}
+
+#[test]
+fn mixin_in_a_dynamic_class() {
+    for name in ["Room", "Square"] {
+        let main = format!("{SHAPE}puts show(try {name}.new)");
+        check(&dynamic_shape("5"), &main, "20\n");
+        // The mixin is promised `Int`, so its code is right, and the result is checked in it.
+        let end = launch(&dynamic_shape("\"a\""), &main);
+        let End::Output(out, Some((place, message))) = end else {
+            panic!("{end:?}");
+        };
+        assert_eq!((&*out, &*place), ("", "area"));
+        assert!(message.contains("expected Int, got String"), "{message}");
+        let end = launch(&dynamic_shape("raise Error.new(\"a\")"), &main);
+        assert!(matches!(end, End::Output(_, Some(_)) | End::Errors(_)));
+    }
+}
+
+#[test]
+fn dynamic_mixin_in_an_ordinary_class() {
+    let lib = "# dynamic\nmixin Counted\n  count : Int = 0\n  def add(n) : Int\n    count += n\n    \
+               count\n  end\nend";
+    let main = "class Room\n  include Counted\nend\nroom = try Room.new\ntry room.add(2)\n\
+                puts (try room.add(3)).as(Int) + 1, room";
+    check(lib, main, "6\nRoom(count: 5)\n");
+}
+
+#[test]
+fn value_of_a_dynamic_file_has_a_mixin() {
+    let lib = "# dynamic\ndef same(x) : Dynamic\n  x\nend";
+    let room = "class Room\n  include Shape\n  area : Int = 2\nend\n";
+    let main = format!("{SHAPE}{room}puts (try same(Room.new)).as(Shape).twice");
+    check(lib, &main, "4\n");
+    let end = launch(lib, &format!("{SHAPE}{room}(try same(5)).as(Shape)"));
+    let End::Output(_, Some((_, message))) = end else {
+        panic!("{end:?}");
+    };
+    assert_eq!(message, "panic: expected Shape, got Int 5");
+}

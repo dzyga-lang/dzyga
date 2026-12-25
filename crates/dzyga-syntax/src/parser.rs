@@ -40,6 +40,8 @@ const TEST_WORDS: &[&str] = &[
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
 
+const ONLY_IN_MIXIN: &str = "`abstract def` is only allowed in a `mixin`";
+const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct` and `mixin`";
 const ONLY_LOCALS: &str = "when there are several names to the left of `=`, they can only be variables, `_` and the same groups in parentheses";
 const INT_BOUND: &str = "range bounds in a branch are integers, compare the rest in a condition: \
                          `in n if n <= ...`";
@@ -52,6 +54,8 @@ const NEW_HASH: &str = "`Hash` is a built-in type, create it like this: `{\"a\" 
 const SHORT_TUPLE: &str = "a tuple has at least two values";
 /// What a part of the code with its own `rescue` or `finally` but no `begin` was for `gone`.
 const GUARDED: &str = "the body with `rescue` or `finally`";
+const IN_MIXIN: &str = "directly in a mixin there can only be fields, `lazy`, `def`, \
+                        `abstract def`, `include` and a `private` line";
 const IN_GROUP: &str = "directly in `describe` and `context` there can only be `it`, `let`, \
                         `before`, `after`, `describe` and `context`";
 /// The name from `rescue e : NotFound`.
@@ -263,8 +267,9 @@ struct GoneRead {
     name: String,
     /// Modules around, from outer to inner.
     modules: Vec<String>,
-    /// The parent of the class whose text contains it: the name can come from there too.
-    parent: Option<String>,
+    /// The parent and the mixins of the class whose text contains it: the name can come from there
+    /// too.
+    ancestors: Vec<String>,
     /// Whether it is in a class that is not read to the end yet. A nested class does not have the
     /// methods of the outer one.
     in_class: bool,
@@ -504,18 +509,19 @@ impl Parser<'_> {
         matches!(
             self.peek(),
             Some(TokenKind::Keyword(
-                Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module
+                Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module | Keyword::Mixin
             ))
         ) || self.is_error(self.pos)
     }
 
-    /// `class`, `struct`, `enum`, `module` or `error`.
+    /// `class`, `struct`, `enum`, `module`, `mixin` or `error`.
     fn type_declaration(&mut self) -> Parsed<Expr> {
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
             Some(TokenKind::Keyword(Keyword::Struct)) => self.class(ClassKind::Struct),
             Some(TokenKind::Keyword(Keyword::Enum)) => self.enumeration(),
             Some(TokenKind::Keyword(Keyword::Module)) => self.module(),
+            Some(TokenKind::Keyword(Keyword::Mixin)) => self.class(ClassKind::Mixin),
             _ => self.class(ClassKind::Error),
         }
     }
@@ -1417,6 +1423,9 @@ impl Parser<'_> {
         let taken = ["test", "stub"].contains(&word)
             && !self.locals.iter().any(|name| name == word)
             && next.is_some_and(|t| t.space_before && starts_expression(&t.kind));
+        if declares && word == "abstract" && self.at_abstract() {
+            return fail(self.span(), ONLY_IN_MIXIN);
+        }
         if declares && word == "lazy" {
             return fail(self.span(), "`lazy` is only allowed on a class field");
         }
@@ -1848,12 +1857,12 @@ impl Parser<'_> {
 
     /// A function or a method and the place from `def` to `end`.
     fn def(&mut self) -> Parsed<(Def, Span)> {
-        let (_, def, span) = self.method()?;
+        let (_, def, span) = self.method(false)?;
         Ok((def, span))
     }
 
-    /// The same and whether there was `self.` after `def`.
-    fn method(&mut self) -> Parsed<(bool, Def, Span)> {
+    /// The same and whether there was `self.` after `def`. `abstract def` ends with the first line.
+    fn method(&mut self, is_abstract: bool) -> Parsed<(bool, Def, Span)> {
         let word = self.bump_span();
         if self.in_def || self.depth > self.level {
             return fail(word, "`def` inside other code is not allowed");
@@ -1910,6 +1919,25 @@ impl Parser<'_> {
         }
         let raises = self.raises()?;
         let forall = self.forall()?;
+        if is_abstract {
+            if self.peek().is_some() && !self.at_newline() {
+                return self.expected("new line");
+            }
+            self.locals = outer;
+            self.gone = outer_gone;
+            self.in_def = false;
+            let on_class = std::mem::take(&mut self.on_class);
+            let def = Def {
+                name,
+                name_span,
+                params,
+                result,
+                raises,
+                forall,
+                body: Vec::new(),
+            };
+            return Ok((on_class, def, self.span_from(word.start)));
+        }
         if !self.at_newline() {
             return self.expected("new line");
         }
@@ -2090,15 +2118,14 @@ impl Parser<'_> {
                 Ok(Expr { kind, span })
             }
             _ if self.at_type_declaration() => self.type_declaration(),
-            Some(TokenKind::Keyword(
-                word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
-            )) => self.unsupported(&format!("`{}` inside a module", word.text())),
+            Some(TokenKind::Keyword(Keyword::Include)) => fail(self.span(), NO_INCLUDE),
+            Some(TokenKind::Keyword(Keyword::Macro)) => self.unsupported("`macro` inside a module"),
             Some(TokenKind::Op(Op::At)) => self.unsupported("`@`"),
             _ if self.at_constant() => self.assignment(),
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, `enum`, `error` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, mixins, `enum`, `error` and modules",
             ),
         }
     }
@@ -2149,6 +2176,9 @@ impl Parser<'_> {
                     ClassKind::Error => {
                         "the name of an error starts with a capital letter: `error NotFound`"
                     }
+                    ClassKind::Mixin => {
+                        "the name of a mixin starts with a capital letter: `mixin Named`"
+                    }
                 };
                 return fail(name_span, message);
             }
@@ -2157,6 +2187,7 @@ impl Parser<'_> {
                     ClassKind::Class => "class name",
                     ClassKind::Struct => "struct name",
                     ClassKind::Error => "error name",
+                    ClassKind::Mixin => "mixin name",
                 });
             }
         };
@@ -2173,6 +2204,15 @@ impl Parser<'_> {
                 let message =
                     "`error` cannot have parameters, write the fields inside on a new line";
                 return fail(self.span(), message);
+            }
+        }
+        if kind == ClassKind::Mixin {
+            if self.at_op(Op::Less) {
+                let message = "a mixin cannot have a parent, write `include` inside";
+                return fail(self.span(), message);
+            }
+            if self.at_op(Op::LParen) {
+                return self.unsupported("types in parentheses after the name of a mixin");
             }
         }
         let params = self.type_params(&name)?;
@@ -2200,6 +2240,7 @@ impl Parser<'_> {
             params,
             parent,
             parent_args,
+            includes: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
             items: Vec::new(),
@@ -2219,8 +2260,15 @@ impl Parser<'_> {
         // A name from a closed body can also be a method of this class.
         let reads = self.gone_reads.split_off(outer_reads);
         let is_method = |name: &str| class.methods.iter().any(|m| m.def.name == name);
+        let mixins = class.includes.iter();
+        let mixins: Vec<String> = mixins
+            .filter_map(|path| path.path.last().cloned())
+            .collect();
         for mut read in reads {
             if !(read.in_class && is_method(&read.name)) {
+                if read.in_class {
+                    read.ancestors.extend(mixins.iter().cloned());
+                }
                 read.in_class = false;
                 self.gone_reads.push(read);
             }
@@ -2258,25 +2306,30 @@ impl Parser<'_> {
         Ok(params)
     }
 
-    /// The name after `<` and the types in its parentheses.
-    fn parent(&mut self) -> Parsed<(TypePath, Vec<Type>)> {
+    /// `Shop::Named`. `what` is what must be here, `small` is the error about a small letter.
+    fn declared_path(&mut self, what: &str, small: &str) -> Parsed<TypePath> {
         let start = self.start();
         let mut path = Vec::new();
         loop {
             match self.peek() {
                 Some(TokenKind::Const(name)) => path.push(name.clone()),
-                Some(TokenKind::Name(_)) => {
-                    let message =
-                        "the name of a parent starts with a capital letter: `class Dog < Animal`";
-                    return fail(self.span(), message);
-                }
-                _ => return self.expected("parent name"),
+                Some(TokenKind::Name(_)) => return fail(self.span(), small),
+                _ => return self.expected(what),
             }
             self.pos += 1;
             if !self.eat_op(Op::ColonColon) {
                 break;
             }
         }
+        let span = self.span_from(start);
+        Ok(TypePath { path, span })
+    }
+
+    /// The name after `<` and the types in its parentheses.
+    fn parent(&mut self) -> Parsed<(TypePath, Vec<Type>)> {
+        let start = self.start();
+        let small = "the name of a parent starts with a capital letter: `class Dog < Animal`";
+        let TypePath { path, .. } = self.declared_path("parent name", small)?;
         let args = if self.at_op(Op::LParen) {
             self.type_list()?
         } else {
@@ -2348,6 +2401,7 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 return self.unsupported("methods in `enum`");
             }
+            Some(TokenKind::Keyword(Keyword::Include)) => return fail(span, NO_INCLUDE),
             Some(TokenKind::Name(name)) if ends && name == "private" => {
                 return fail(span, "`private` is only allowed in a class or a struct");
             }
@@ -2859,8 +2913,12 @@ impl Parser<'_> {
     /// Whether this word needs its own `end`. `if` at the end of a statement does not.
     fn opens_body(&self, at: usize, word: Keyword) -> bool {
         match word {
-            Keyword::Def
-            | Keyword::Class
+            // `abstract def` has no body.
+            Keyword::Def => {
+                let before = at.checked_sub(1).map(|before| &self.tokens[before].kind);
+                !matches!(before, Some(TokenKind::Name(word)) if word == "abstract")
+            }
+            Keyword::Class
             | Keyword::Struct
             | Keyword::Enum
             | Keyword::Module
@@ -2927,39 +2985,60 @@ impl Parser<'_> {
                 return fail(self.span(), message);
             }
         }
+        if class.kind == ClassKind::Mixin && self.at_abstract() {
+            return self.abstract_method(mark, class);
+        }
         if class.kind == ClassKind::Struct
             && matches!(self.peek(), Some(TokenKind::Name(word)) if word == "lazy")
             && self.reject_declaration().is_err()
         {
             return fail(self.span(), "`struct` cannot have `lazy`");
         }
-        let lazy = class.kind == ClassKind::Class && self.lazy_mark(mark)?;
+        let lazy = class.kind != ClassKind::Struct && self.lazy_mark(mark)?;
         self.reject_declaration()?;
         // What the place is called if it does not have the construct yet.
-        let inside = if class.kind == ClassKind::Class {
-            "inside a class"
-        } else {
-            "inside a struct"
+        let inside = match class.kind {
+            ClassKind::Struct => "inside a struct",
+            ClassKind::Mixin => "inside a mixin",
+            ClassKind::Class | ClassKind::Error => "inside a class",
         };
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 if let Some((Mark::Writable, span)) = mark {
                     return fail(span, "`writable` is only allowed on a field");
                 }
-                let (on_class, def, span) = self.method()?;
+                let word = self.span();
+                let (on_class, def, span) = self.method(false)?;
+                if on_class && class.kind == ClassKind::Mixin {
+                    return fail(word, format!("a mixin cannot have `def self.`: {IN_MIXIN}"));
+                }
                 let above = class.privates.last().filter(|_| !on_class);
                 class.methods.push(Method {
                     private: mark.map(|(_, span)| span).or(above.copied()),
                     on_class,
+                    is_abstract: false,
                     def,
                     span,
                 });
                 Ok(())
             }
+            Some(TokenKind::Keyword(Keyword::Include)) => {
+                self.no_mark(mark, "`include`")?;
+                self.include(class)
+            }
+            Some(TokenKind::Keyword(Keyword::Mixin)) => fail(
+                self.span(),
+                "a mixin is only allowed directly in a file and in a module",
+            ),
             Some(TokenKind::Keyword(Keyword::Module)) => fail(
                 self.span(),
                 "a module is only allowed directly in a file and in another module",
             ),
+            _ if class.kind == ClassKind::Mixin
+                && (self.at_type_declaration() || self.at_constant()) =>
+            {
+                self.not_a_member(class.kind)
+            }
             _ if self.at_type_declaration() => {
                 self.unmarked(mark)?;
                 self.enter()?;
@@ -2967,9 +3046,9 @@ impl Parser<'_> {
                 self.depth -= 1;
                 Ok(())
             }
-            Some(TokenKind::Keyword(
-                word @ (Keyword::Mixin | Keyword::Macro | Keyword::Include),
-            )) => self.unsupported(&format!("`{}` {inside}", word.text())),
+            Some(TokenKind::Keyword(Keyword::Macro)) => {
+                self.unsupported(&format!("`macro` {inside}"))
+            }
             Some(TokenKind::Op(Op::At)) => self.unsupported("`@`"),
             Some(TokenKind::Name(word))
                 if word == "invariant" && self.value_follows(self.pos + 1) =>
@@ -2989,6 +3068,76 @@ impl Parser<'_> {
                     return fail(span, message);
                 }
                 self.field_member(mark.or(above), lazy, class)
+            }
+        }
+    }
+
+    /// Whether `abstract def` is here. In other places `abstract` is an ordinary name.
+    fn at_abstract(&self) -> bool {
+        let next = self.tokens.get(self.pos + 1);
+        matches!(self.peek(), Some(TokenKind::Name(word)) if word == "abstract")
+            && next.is_some_and(|t| t.kind == TokenKind::Keyword(Keyword::Def))
+    }
+
+    /// `abstract def area : Int`
+    fn abstract_method(&mut self, mark: Option<(Mark, Span)>, class: &mut Class) -> Parsed<()> {
+        match mark {
+            Some((Mark::Private, span)) => {
+                let message = "`abstract def` cannot be `private`: the type gives this method, and \
+                               the mixin must see it";
+                return fail(span, message);
+            }
+            Some((Mark::Writable, span)) => {
+                return fail(span, "`writable` is only allowed on a field");
+            }
+            None => {}
+        }
+        if !class.privates.is_empty() {
+            let message = "`abstract def` cannot be `private`, and there is a separate `private` \
+                           line above. Move it above that line";
+            return fail(self.span(), message);
+        }
+        self.pos += 1;
+        let word = self.span();
+        let (on_class, def, span) = self.method(true)?;
+        if on_class {
+            return fail(word, format!("a mixin cannot have `def self.`: {IN_MIXIN}"));
+        }
+        class.methods.push(Method {
+            private: None,
+            on_class,
+            is_abstract: true,
+            def,
+            span,
+        });
+        Ok(())
+    }
+
+    /// `include Shop::Named`
+    fn include(&mut self, class: &mut Class) -> Parsed<()> {
+        self.pos += 1;
+        let path = self.declared_path(
+            "mixin name",
+            "the name of a mixin starts with a capital letter: `include Named`",
+        )?;
+        if self.at_op(Op::LParen) {
+            return self.unsupported("types in parentheses after the name of a mixin");
+        }
+        if self.at_op(Op::Comma) {
+            let message = "one `include` takes one mixin, write the next one on its own line";
+            return fail(self.span(), message);
+        }
+        class.includes.push(path);
+        Ok(())
+    }
+
+    /// `what` cannot have a modifier before it.
+    fn no_mark(&self, mark: Option<(Mark, Span)>, what: &str) -> Parsed<()> {
+        match mark {
+            None => Ok(()),
+            Some((_, span)) => {
+                let word = self.text(span);
+                fail(span, format!("`{word}` is not written before {what}"))
             }
         }
     }
@@ -3027,6 +3176,9 @@ impl Parser<'_> {
         if self.at_lazy() {
             let message = "`error` fields cannot have `lazy`: values are given in `new`";
             return fail(self.span(), message);
+        }
+        if self.at_keyword(Keyword::Include) {
+            return fail(self.span(), NO_INCLUDE);
         }
         self.field_member(None, false, class)
     }
@@ -3120,12 +3272,13 @@ impl Parser<'_> {
         }
         let message = match kind {
             ClassKind::Class => {
-                "directly in a class there can only be fields, `def`, constants, classes, structs, `enum` and `error`"
+                "directly in a class there can only be fields, `def`, `include`, constants, classes, structs, `enum` and `error`"
             }
             ClassKind::Struct => {
-                "directly in a struct there can only be fields, `def`, constants, classes, structs, `enum` and `error`"
+                "directly in a struct there can only be fields, `def`, `include`, constants, classes, structs, `enum` and `error`"
             }
             ClassKind::Error => "`error` can only have fields, for example `id : Int`",
+            ClassKind::Mixin => IN_MIXIN,
         };
         fail(self.span(), message)
     }
@@ -4736,13 +4889,14 @@ impl Parser<'_> {
                 return self.unsupported(&format!("`{}`", op.text()));
             }
             TokenKind::Keyword(
-                Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module,
+                Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module | Keyword::Mixin,
             ) => {
                 return self.nested_declaration();
             }
-            TokenKind::Keyword(
-                word @ (Keyword::Mixin | Keyword::Macro | Keyword::Quote | Keyword::Include),
-            ) => return self.unsupported(&format!("`{}`", word.text())),
+            TokenKind::Keyword(Keyword::Include) => return fail(self.span(), NO_INCLUDE),
+            TokenKind::Keyword(word @ (Keyword::Macro | Keyword::Quote)) => {
+                return self.unsupported(&format!("`{}`", word.text()));
+            }
             TokenKind::Keyword(Keyword::Raise) => {
                 return fail(
                     self.span(),
@@ -4832,7 +4986,7 @@ impl Parser<'_> {
         self.gone_reads.push(GoneRead {
             name: name.to_string(),
             modules: self.modules.clone(),
-            parent: self.parent.clone(),
+            ancestors: self.parent.iter().cloned().collect(),
             in_class: self.class_fields.is_some(),
             error,
         });
@@ -5348,7 +5502,7 @@ fn classes_by_name(trees: &[Tree]) -> HashMap<&str, Vec<&Class>> {
 /// too.
 fn is_inherited(classes: &HashMap<&str, Vec<&Class>>, read: &GoneRead) -> bool {
     let mut seen = HashSet::new();
-    let mut next: Vec<&str> = read.parent.as_deref().into_iter().collect();
+    let mut next: Vec<&str> = read.ancestors.iter().map(String::as_str).collect();
     while let Some(name) = next.pop() {
         if !seen.insert(name) {
             continue;
@@ -5362,8 +5516,9 @@ fn is_inherited(classes: &HashMap<&str, Vec<&Class>>, read: &GoneRead) -> bool {
             {
                 return true;
             }
-            let parent = class.parent.as_ref().and_then(|parent| parent.path.last());
-            next.extend(parent.map(String::as_str));
+            let ancestors = class.parent.iter().chain(&class.includes);
+            let ancestors = ancestors.filter_map(|path| path.path.last());
+            next.extend(ancestors.map(String::as_str));
         }
     }
     false

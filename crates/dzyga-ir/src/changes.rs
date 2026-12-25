@@ -445,8 +445,12 @@ pub fn copying_operator<'a>(
     id: FuncId,
     function: &Function,
 ) -> Option<&'a str> {
-    let class = &program.classes[function.class.filter(|_| has_self(function))?];
-    let method = class.methods.iter().find(|method| method.func == id)?;
+    let first = function.vars.first().filter(|_| has_self(function))?;
+    let class = first.ty.class()?;
+    // The code of a mixin works for a struct too, and the struct can have its own operator instead.
+    let line = std::iter::successors(Some(class), |id| program.classes[*id].parent);
+    let mut methods = line.flat_map(|id| &program.classes[id].methods);
+    let method = methods.find(|method| method.func == id)?;
     let name = &*method.name;
     let is_operator = !name.starts_with(|c: char| c.is_alphabetic() || c == '_');
     let copies = name == "to_s" || is_operator && !["<<", "[]", "[]="].contains(&name);

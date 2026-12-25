@@ -277,8 +277,9 @@ fn same_type(
             program.enums[variant.of].compared(name)?;
             true
         }
-        (Value::Object(a), Value::Object(b)) => program.related(a.class, b.class),
-        (Value::Struct(a), Value::Struct(b)) => a.class == b.class,
+        (Value::Object(a) | Value::Struct(a), Value::Object(b) | Value::Struct(b)) => {
+            program.related(a.class, b.class)
+        }
         // Different errors have the common type `Error`.
         (Value::Error(_), Value::Error(_)) => true,
         (Value::Tuple(a), Value::Tuple(b)) => {

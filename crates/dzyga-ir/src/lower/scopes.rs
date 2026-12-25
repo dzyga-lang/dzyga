@@ -307,6 +307,7 @@ impl Context {
                     ClassKind::Class => "class",
                     ClassKind::Struct => "struct",
                     ClassKind::Error => "error",
+                    ClassKind::Mixin => "mixin",
                 };
                 (span, format!("{what} `{name}` already exists"))
             }
@@ -409,6 +410,7 @@ impl Context {
                         ClassKind::Class => "class",
                         ClassKind::Struct => "struct",
                         ClassKind::Error => "error",
+                        ClassKind::Mixin => "mixin",
                     };
                     (next, format!("{what} `{}`", self.classes[id].name))
                 }
@@ -495,16 +497,54 @@ impl Context {
         };
         let what = match self.follow(found, &path[1..], parent)? {
             Named::Class(id) if self.classes[id].kind == ClassKind::Class => return Ok(id),
-            Named::Class(id) if self.classes[id].kind == ClassKind::Error => "an error",
-            Named::Class(_) => "a struct",
-            Named::Enum(_) => "an `enum`",
-            Named::Module(_) => "a module",
-            Named::Const(_) => "a constant",
+            named => self.with_article(named),
         };
         let name = path.join("::");
+        if what == "a mixin" {
+            return error(format!(
+                "`{name}` is a mixin, not a class. Write `include {name}` inside the class"
+            ));
+        }
         error(format!(
             "`{name}` is {what}, only a class can be inherited from"
         ))
+    }
+
+    /// The mixin from `include` in a type. Looked up around the type, like a parent.
+    pub fn find_mixin(&self, class: ClassId, path: &[String]) -> Result<ClassId, Missing> {
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        let first = path[0];
+        let name = path.join("::");
+        let outer = self.scopes[self.classes[class].scope].outer;
+        let what = match self.find_around(outer, first) {
+            Some(found) => {
+                match self.follow(found, &path[1..], &|id| Ok(self.classes[id].parent))? {
+                    Named::Class(id) if self.classes[id].kind == ClassKind::Mixin => return Ok(id),
+                    named => self.with_article(named),
+                }
+            }
+            None if BUILTIN_TYPES.contains(&first) => "a built-in type",
+            None => {
+                return Err(Missing::Error(if path.len() == 1 {
+                    format!("there is no mixin `{first}`")
+                } else {
+                    format!("there is no module `{first}`")
+                }));
+            }
+        };
+        Err(Missing::Error(format!(
+            "`{name}` is {what}, only a mixin can be included"
+        )))
+    }
+
+    /// What this name is, for an error.
+    pub fn with_article(&self, named: Named) -> &'static str {
+        match named {
+            Named::Class(id) => with_article(self.classes[id].kind),
+            Named::Enum(_) => "an `enum`",
+            Named::Module(_) => "a module",
+            Named::Const(_) => "a constant",
+        }
     }
 
     /// A function by its bare name: in the modules around, then in the file.
@@ -520,6 +560,16 @@ fn accusative(kind: ClassKind) -> &'static str {
         ClassKind::Class => "the class",
         ClassKind::Struct => "the struct",
         ClassKind::Error => "the error",
+        ClassKind::Mixin => "the mixin",
+    }
+}
+
+pub fn with_article(kind: ClassKind) -> &'static str {
+    match kind {
+        ClassKind::Class => "a class",
+        ClassKind::Struct => "a struct",
+        ClassKind::Error => "an error",
+        ClassKind::Mixin => "a mixin",
     }
 }
 

@@ -35,7 +35,30 @@ pub fn hash(program: &Program, value: &Value) -> Result<Called, String> {
         found: Vec::new(),
     };
     parts.add(value, 0)?;
-    let parts = parts.found;
+    Ok(mix(parts.found))
+}
+
+/// The built-in `hash` of an object or a struct, even if it has its own.
+pub fn plain(program: &Program, value: &Value) -> Result<Called, String> {
+    let mut parts = Parts {
+        program,
+        found: Vec::new(),
+    };
+    match value.inner() {
+        Value::Struct(object) => {
+            parts.ready(6, object.class);
+            parts.fields(object, 0)?;
+        }
+        value => {
+            let object = value.object().expect("only an object has `super`");
+            parts.found.push(Part::Ready(address(object)));
+        }
+    }
+    Ok(mix(parts.found))
+}
+
+/// Makes one number out of all the parts.
+fn mix(parts: Vec<Part>) -> Called {
     let has_own = parts.iter().any(|part| matches!(part, Part::Own(_)));
     let mut mixer = Mixer {
         state: DefaultHasher::new(),
@@ -45,22 +68,14 @@ pub fn hash(program: &Program, value: &Value) -> Result<Called, String> {
     };
     if has_own {
         let steps = Steps::Hash(mixer);
-        return Ok(Called::Frame(Box::new(Frame::steps(steps))));
+        return Called::Frame(Box::new(Frame::steps(steps)));
     }
     for part in mixer.rest.by_ref() {
         if let Part::Ready(part) = part {
             mixer.state.write_u64(part);
         }
     }
-    Ok(Called::Value(mixer.finish()))
-}
-
-/// The built-in `hash` of an object, even if it has its own.
-pub fn plain(value: &Value) -> Value {
-    let object = value.object().expect("only an object has `super`");
-    let mut state = DefaultHasher::new();
-    state.write_u64(address(object));
-    number(&state)
+    Called::Value(mixer.finish())
 }
 
 impl Mixer {

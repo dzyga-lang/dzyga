@@ -1,5 +1,7 @@
 //! Checks of `in` branches. `nil` matches only `in nil`, the other branches skip it.
 
+use dzyga_syntax::ast::ClassKind;
+
 use dzyga_ir::{BinaryOp, ClassId, Program};
 
 use crate::equal::equal;
@@ -58,10 +60,12 @@ pub fn is_class(program: &Program, value: &Value, class: ClassId) -> Outcome {
     let need = &program.classes[class];
     Ok(Value::Bool(match value {
         Value::Nil => false,
-        Value::Struct(object) if object.class == class => true,
-        Value::Object(object) if program.related(object.class, class) => {
+        Value::Struct(object) | Value::Object(object)
+            if program.related(object.class, class) || need.kind == ClassKind::Mixin =>
+        {
             program.inherits(object.class, class)
         }
+        _ if need.kind == ClassKind::Mixin => false,
         _ => return Err(wrong_type(&format!("`{}`", need.name), value)),
     }))
 }

@@ -9,7 +9,7 @@ use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
 use super::outside::is_silent;
 use super::rescue::Caught;
-use super::scopes::{Missing, Named, ScopeId};
+use super::scopes::{Missing, Named, ScopeId, with_article};
 use super::{Builder, Context};
 use crate::types::own_operator;
 use crate::{
@@ -113,8 +113,7 @@ impl Context {
             match self.find_path(scope, &names) {
                 Ok(Named::Class(id)) => match self.classes[id].kind {
                     ClassKind::Error => return Ok(Some(id)),
-                    ClassKind::Class => "a class",
-                    ClassKind::Struct => "a struct",
+                    kind => with_article(kind),
                 },
                 Ok(Named::Enum(_)) => "an `enum`",
                 Ok(Named::Module(_)) => "a module",

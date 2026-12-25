@@ -604,3 +604,48 @@ fn class_declared_again() {
     assert!(errors.contains("expected `A`, but this is `A`"), "{errors}");
     assert!(errors.contains("declared earlier"), "{errors}");
 }
+
+// Mixins
+
+const NAMED: &str = "mixin Named\n  def hello : Int\n    1\n  end\nend\n";
+
+#[test]
+fn mixin_from_another_input() {
+    check(
+        &format!("{NAMED}class User\n  include Named\nend\nUser.new.hello\n"),
+        "=> 1\n",
+    );
+    // A subclass and a struct see it too, and an own method of the struct goes first.
+    check(
+        &format!(
+            "{NAMED}mixin Twice\n  include Named\n  def twice : Int\n    hello * 2\n  end\nend\n\
+             class User\n  include Twice\nend\n\
+             class Admin < User\n  def hello : Int\n    super + 9\n  end\nend\n\
+             struct Point\n  include Twice\n  def hello : Int\n    super + 2\n  end\nend\n\
+             User.new.twice\nAdmin.new.twice\nPoint.new.twice\n"
+        ),
+        "=> 2\n=> 20\n=> 6\n",
+    );
+}
+
+#[test]
+fn mixin_again() {
+    let again = "mixin Named\n  def hello : Int\n    2\n  end\nend\n";
+    check(
+        &format!(
+            "{NAMED}class User\n  include Named\nend\n{again}class Admin\n  include Named\nend\n\
+             class Child < User\nend\nUser.new.hello\nAdmin.new.hello\nChild.new.hello\n"
+        ),
+        "=> 1\n=> 2\n=> 1\n",
+    );
+}
+
+#[test]
+fn wrong_mixin_changes_nothing() {
+    let (out, errors, code) = run(&format!(
+        "{NAMED}class User\n  include Named\n  def hello : Int\n    \"a\"\n  end\nend\n\
+         class User\n  include Named\nend\nUser.new.hello\n"
+    ));
+    assert_eq!((&*out, code), ("=> 1\n", 0), "{errors}");
+    assert_eq!(first_lines(&errors).len(), 1, "{errors}");
+}

@@ -8,9 +8,10 @@ use dzyga_syntax::{Error, Op};
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::Flow;
-use super::scopes::{Missing, Named};
+use super::scopes::{Missing, Named, with_article};
 use super::{Builder, LocalKind, Place};
 use crate::cover::{Cover, MAX_STEPS, Shape, Stop};
+use crate::ir::have_common;
 use crate::types::told;
 use crate::{BlockId, ClassId, End, InstrKind, Ty, VarId, Written};
 
@@ -399,6 +400,9 @@ impl Builder<'_> {
                 self.unsupported(path.span, "checking an error in an `in` branch");
                 return;
             }
+            Some(ClassKind::Mixin) => {
+                format!("a mixin is checked in a branch like this: `in _ : {name}`")
+            }
             Some(ClassKind::Class) => {
                 format!("a class is checked in a branch like this: `in _ : {name}`")
             }
@@ -476,13 +480,14 @@ impl Builder<'_> {
         let Some(Named::Class(id)) = self.branch_type(path, "struct") else {
             return None;
         };
-        if self.cx.classes[id].kind == ClassKind::Class {
+        if self.cx.classes[id].kind != ClassKind::Struct {
+            let what = with_article(self.cx.classes[id].kind);
             let name = path.path.join("::");
             let last = path.path.last().expect("a path has at least one name");
             let short = last.chars().next().map(|c| c.to_lowercase().to_string());
             let short = short.unwrap_or_default();
             let message = format!(
-                "`{name}` is a class, but only a struct has its fields unpacked in a branch. \
+                "`{name}` is {what}, but only a struct has its fields unpacked in a branch. \
                  Write `in {short} : {name}`"
             );
             self.cx.error(path.span, message);
@@ -493,7 +498,7 @@ impl Builder<'_> {
 
     /// Checks that this field is visible here. The result is what is known from its type.
     fn branch_field(&mut self, class: ClassId, field: &FieldPattern) -> Option<Ty> {
-        match self.cx.classes[class].readable(&field.name, self.class, !self.is_dynamic) {
+        match self.cx.classes[class].readable(&field.name, self.text_class(), !self.is_dynamic) {
             Ok(hint) => Some(hint),
             Err(problem) => {
                 self.cx.error(field.name_span, problem);
@@ -658,6 +663,7 @@ impl Builder<'_> {
             }
             _ => {}
         }
+        let is_mixin = matches!(inner, Ty::Mixin(_));
         match (&pattern.kind, inner) {
             (PatternKind::Literal(literal), _) => {
                 let (got, shape) = literal_shape(literal, inner)?;
@@ -726,7 +732,8 @@ impl Builder<'_> {
             }
             (PatternKind::Struct { path, fields }, _) => {
                 let class = self.shape_class(path, inner)?;
-                if inner != Ty::Struct(class) {
+                let object = Ty::Struct(class);
+                if inner != object && !(is_mixin && self.cx.accepts(inner, object)) {
                     let name = self.cx.described[class].name.clone();
                     self.wrong_pattern(&format!("`{name}`"), ty, path.span);
                     return None;
@@ -735,14 +742,15 @@ impl Builder<'_> {
                 for part in fields {
                     let about = self.cx.classes[class].clone();
                     let ty = about
-                        .readable(&part.name, self.class, !self.is_dynamic)
+                        .readable(&part.name, self.text_class(), !self.is_dynamic)
                         .ok()?;
                     let id = about.field(&part.name)?;
                     shapes.push((id, ty, self.shape(&part.pattern, ty, names)));
                 }
                 let shapes = shapes.into_iter();
                 let shapes = shapes.map(|(id, ty, shape)| Some((id, ty, shape?)));
-                Some(Shape::Struct(shapes.collect::<Option<_>>()?))
+                let class = self.cx.types.base(class);
+                Some(Shape::Struct(class, shapes.collect::<Option<_>>()?))
             }
             (PatternKind::Class { path, .. }, _) => {
                 let class = self.shape_class(path, inner)?;
@@ -756,7 +764,10 @@ impl Builder<'_> {
                     };
                     return Some(all);
                 }
-                if self.cx.accepts(inner, object) {
+                let is_possible = inner
+                    .class()
+                    .is_some_and(|inner| have_common(&self.cx.described, inner, class));
+                if self.cx.accepts(inner, object) || is_possible {
                     return Some(Shape::Object(self.cx.types.base(class)));
                 }
                 let name = self.cx.described[class].name.clone();

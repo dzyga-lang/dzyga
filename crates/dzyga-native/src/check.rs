@@ -7,6 +7,7 @@ use dzyga_ir::{
     Class, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, SpreadCall, Ty,
     Unsupported, Use, VarId,
 };
+use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
 
 use crate::arrays;
@@ -47,6 +48,8 @@ pub fn check(
                     skipped.push(self::unsupported(instr.span, "types in parentheses here"));
                 } else if program.functions[func].is_dynamic {
                     // `first_dynamic` has told about it.
+                } else if is_from_mixin(program, func) {
+                    // `check_structs` has told about it.
                 } else if found.insert(func) {
                     queue.push(func);
                 }
@@ -70,6 +73,12 @@ pub fn check(
     errors.sort_by_key(|error| (error.span.start, error.span.end));
     errors.dedup();
     Err(errors)
+}
+
+/// Whether the code is written in the text of a mixin.
+fn is_from_mixin(program: &Program, id: FuncId) -> bool {
+    let class = program.functions[id].class;
+    class.is_some_and(|class| program.classes[class].kind == ClassKind::Mixin)
 }
 
 /// Whether the code of the function works with types that only its caller knows.
@@ -171,6 +180,7 @@ fn is_unknown(ty: Ty) -> bool {
     let is_object = matches!(
         ty,
         Ty::Class(_)
+            | Ty::Mixin(_)
             | Ty::Enum(_)
             | Ty::Error(_)
             | Ty::Optional(_)
@@ -238,6 +248,10 @@ fn check_structs(
         }
         let mut known = true;
         structs::visit(program, id, |class| {
+            if let Some(include) = class.include {
+                errors.push(unsupported(include, "`include`"));
+                known = false;
+            }
             for field in class
                 .fields
                 .iter()

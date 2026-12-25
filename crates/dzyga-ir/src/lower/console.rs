@@ -199,6 +199,7 @@ impl Context {
             in_main: true,
             input: start,
             old_classes: self.old_classes.clone(),
+            mixins: self.mixins.clone(),
             files,
             ..Self::new(types)
         }

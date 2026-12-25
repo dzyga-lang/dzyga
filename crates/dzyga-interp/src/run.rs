@@ -660,7 +660,7 @@ pub fn execute(
                     // Until `new` has finished, the struct is changed in place, also by setters.
                     ClassKind::Struct => Value::Struct(object).at(None),
                     ClassKind::Error => Raised::draft(object),
-                    ClassKind::Class => Value::Object(object),
+                    ClassKind::Class | ClassKind::Mixin => Value::Object(object),
                 })
             }
             InstrKind::Ready(object) => {
@@ -803,15 +803,12 @@ pub fn execute(
                 }
             },
             InstrKind::Place(_) => unreachable!("inside `Place` there is an ordinary read"),
-            InstrKind::Same(left, right) => {
-                let same = equal::same(&vars[*left], &vars[*right]);
-                Ok(Value::Bool(same))
-            }
-            InstrKind::PlainHash(value) => Ok(hash::plain(&vars[*value])),
             InstrKind::Text(_)
             | InstrKind::Shown(_)
             | InstrKind::Plain(_)
             | InstrKind::Hash(_)
+            | InstrKind::PlainHash(_)
+            | InstrKind::Same(..)
             | InstrKind::NewHash(_)
             | InstrKind::NewSet(_)
             | InstrKind::SetFrom(_)
@@ -1151,6 +1148,10 @@ fn call(
         InstrKind::Shown(value) => shown(program, &frame.vars[*value]),
         InstrKind::Plain(value) => plain(program, &frame.vars[*value]),
         InstrKind::Hash(value) => hash::hash(program, &frame.vars[*value]),
+        InstrKind::PlainHash(value) => hash::plain(program, &frame.vars[*value]),
+        InstrKind::Same(left, right) => {
+            equal::plain(program, &frame.vars[*left], &frame.vars[*right])
+        }
         InstrKind::NewHash(pairs) => {
             let pairs = pairs.iter().map(|(key, value)| {
                 let (key, value) = (&frame.vars[*key], &frame.vars[*value]);

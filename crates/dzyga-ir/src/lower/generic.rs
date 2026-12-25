@@ -257,7 +257,7 @@ impl Context {
 
     /// Reports wrong types after the name of the parent.
     pub fn check_kin(&mut self, id: ClassId, class: &Class) {
-        let Some(parent) = self.classes[id].parent else {
+        let Some(parent) = self.classes[id].kin.map(|kin| self.types.base(kin)) else {
             return;
         };
         let scope = self.scopes[self.classes[id].scope].outer.unwrap_or(0);
@@ -791,7 +791,7 @@ impl Builder<'_> {
 pub fn named_by(ty: Ty, named: Named) -> Named {
     match ty {
         Ty::Enum(id) => Named::Enum(id),
-        Ty::Class(id) | Ty::Struct(id) => Named::Class(id),
+        Ty::Class(id) | Ty::Struct(id) | Ty::Mixin(id) => Named::Class(id),
         // The type is too big.
         _ => named,
     }

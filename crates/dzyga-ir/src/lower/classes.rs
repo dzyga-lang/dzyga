@@ -3,6 +3,7 @@
 
 mod groups;
 mod inherit;
+mod mixins;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -15,7 +16,7 @@ use dzyga_syntax::{Error, Op, Span};
 use super::generic::{Found, Infer};
 use super::{
     Builder, Context, Item, LocalKind, Named, Owner, Place, ReadyArgs, ScopeId, Signature, bang,
-    lower_def, no_field_args, path, split_bang,
+    lower_method, no_field_args, path, split_bang,
 };
 use crate::generics::Generic;
 use crate::ir::title;
@@ -27,6 +28,7 @@ use crate::{
 };
 pub use groups::{Around, count_functions, lower_group, lower_test};
 pub use inherit::no_text;
+pub use mixins::{Link, lower_copies};
 
 /// Types the language has by itself.
 pub const BUILTIN_TYPES: &[&str] = &[
@@ -57,6 +59,10 @@ pub struct ClassInfo {
     pub params: Params,
     /// The parent together with its types: `Stack(Int)`.
     pub kin: Option<ClassId>,
+    /// Set for the copy of a mixin that stands in the line of ancestors of a type.
+    pub link: Option<Rc<Link>>,
+    /// The first `include` of this type.
+    include: Option<Span>,
     /// An error with the parent of this class or its ancestor: what the object has is unknown.
     pub broken: bool,
     /// Parent fields go first.
@@ -92,6 +98,8 @@ struct MethodInfo {
     name: Rc<str>,
     private: bool,
     signature: Rc<Signature>,
+    /// `abstract def`: the type itself must have this method.
+    is_abstract: bool,
     /// The class where a method with this name is first declared.
     owner: ClassId,
     /// The class in whose text this method is written.
@@ -100,7 +108,22 @@ struct MethodInfo {
 
 impl ClassInfo {
     pub fn title(&self) -> String {
-        title(self.kind, &self.name)
+        let is_copy = self.link.is_some();
+        title(
+            if is_copy { ClassKind::Mixin } else { self.kind },
+            &self.name,
+        )
+    }
+
+    /// The class whose text has the code: for a copy of a mixin it is the mixin itself.
+    pub fn home(&self) -> ClassId {
+        self.link.as_ref().map_or(self.id, |link| link.mixin)
+    }
+
+    /// In the text of a mixin only its own names are visible, not everything the object has.
+    fn knows(&self, name: &str) -> bool {
+        let link = self.link.as_ref();
+        link.is_none_or(|link| link.names.contains(name))
     }
 
     /// Whether a field or a method with this name is visible in the text of the class.
@@ -132,12 +155,12 @@ impl ClassInfo {
     }
 
     fn visible_field(&self, name: &str) -> Option<FieldId> {
-        let field = self.field(name)?;
+        let field = self.field(name).filter(|_| self.knows(name))?;
         self.sees_field(&self.fields[field]).then_some(field)
     }
 
     fn sees_field(&self, field: &FieldInfo) -> bool {
-        field.access != Access::Private || field.owner == self.id
+        field.access != Access::Private || field.owner == self.home()
     }
 
     /// A method of the object, even if it is `private` in an ancestor.
@@ -146,11 +169,12 @@ impl ClassInfo {
     }
 
     fn visible_method(&self, name: &str) -> Option<&MethodInfo> {
-        self.method(name).filter(|method| self.sees_method(method))
+        self.method(name)
+            .filter(|method| self.knows(name) && self.sees_method(method))
     }
 
     fn sees_method(&self, method: &MethodInfo) -> bool {
-        !method.private || method.owner == self.id
+        !method.private || method.owner == self.home()
     }
 
     /// Whether a subclass can override this name: a method, a getter or a setter.
@@ -171,7 +195,7 @@ impl ClassInfo {
 
     fn visible_class_method(&self, name: &str) -> Option<&MethodInfo> {
         self.class_method(name)
-            .filter(|method| self.sees_method(method))
+            .filter(|method| self.knows(name) && self.sees_method(method))
     }
 
     /// What is known about the result of `def self.` with this name.
@@ -191,9 +215,19 @@ impl ClassInfo {
             ClassKind::Struct => ("a struct", "a new one"),
             ClassKind::Class => ("a class", "an object"),
             ClassKind::Error => ("an error", "a new one"),
+            ClassKind::Mixin => return self.not_an_object(),
         };
         let name = &self.name;
         format!("`{name}` is {what}, not a value. Create {create} like this: `{name}.new(...)`")
+    }
+
+    /// The error when a mixin is used like a class.
+    fn not_an_object(&self) -> String {
+        let name = &self.name;
+        format!(
+            "`{name}` is a mixin, it has no objects of its own. Write `include {name}` in a class or \
+             a struct and create an object of that type"
+        )
     }
 
     /// What is known about the value `x.name`, where `name` is a field and the code is written in
@@ -292,6 +326,8 @@ impl ClassInfo {
             is_dynamic: self.is_dynamic,
             name: self.name.clone(),
             parent: self.parent,
+            mixin: self.link.as_ref().map(|link| link.mixin),
+            include: self.include,
             params: self.params.clone(),
             kin: self.kin,
             fields: fields.collect(),
@@ -327,6 +363,8 @@ impl Generic for Rc<ClassInfo> {
             kin: self
                 .kin
                 .map(|kin| ty(Ty::Class(kin)).class().unwrap_or(types.base(kin))),
+            link: self.link.clone(),
+            include: self.include,
             broken: self.broken,
             fields: fields.collect(),
             methods: methods(&self.methods),
@@ -361,12 +399,22 @@ pub enum ClassRule {
     Wrong(String),
 }
 
+/// What is written in the text of a class itself.
+struct OwnParts {
+    fields: Vec<FieldInfo>,
+    methods: Vec<MethodInfo>,
+    class_methods: Vec<MethodInfo>,
+}
+
 /// First the default values of fields, then the methods: the numbers are given out in this order.
 pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut Vec<Function>) {
     let scope = cx.classes[id].scope;
-    cx.check_params(scope, &class.name, &class.params);
-    cx.visible = cx.classes[id].params.to_vec();
-    cx.check_kin(id, class);
+    let is_copy = cx.classes[id].link.is_some();
+    if !is_copy {
+        cx.check_params(scope, &class.name, &class.params);
+        cx.visible = cx.classes[id].params.to_vec();
+        cx.check_kin(id, class);
+    }
     let owner = |object| Owner {
         scope,
         class: Some(id),
@@ -415,7 +463,11 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         functions.push(function);
     }
     for method in &class.methods {
-        lower_def(cx, &method.def, owner(!method.on_class), functions);
+        if method.is_abstract && is_copy {
+            continue;
+        }
+        let owner = owner(!method.on_class);
+        lower_method(cx, &method.def, owner, method.is_abstract, functions);
     }
     cx.visible.clear();
 }
@@ -468,6 +520,39 @@ impl Context {
         }
         self.warn_open_class_methods(class);
         let id = self.classes.len();
+        let own = self.own_parts(class, class.kind, id, next_id);
+        let params = self.declare_params(Ty::of_class(class.kind, id), &class.params);
+        let is_dynamic = self.is_dynamic(class.name_span);
+        self.classes.own_mut().push(Rc::new(ClassInfo {
+            id,
+            kind: class.kind,
+            group: false,
+            is_dynamic,
+            name,
+            scope,
+            parent: None,
+            params,
+            kin: None,
+            link: None,
+            include: None,
+            broken: false,
+            fields: own.fields,
+            methods: own.methods,
+            class_methods: own.class_methods,
+            overridden: HashSet::new(),
+        }));
+    }
+
+    /// What is written in the text of the class. For a copy of a mixin `kind` is the kind of its
+    /// type, and `id` is the mixin itself.
+    fn own_parts(
+        &mut self,
+        class: &Class,
+        kind: ClassKind,
+        id: ClassId,
+        next_id: &mut FuncId,
+    ) -> OwnParts {
+        let is_copy = kind != class.kind;
         let is_dynamic = self.is_dynamic(class.name_span);
         let mut take_id = || {
             *next_id += 1;
@@ -476,7 +561,7 @@ impl Context {
         let fields = class.fields.iter().map(|field| FieldInfo {
             name: field.name.as_str().into(),
             access: match field.mark {
-                None if class.kind == ClassKind::Struct => Access::ReadWrite,
+                None if kind == ClassKind::Struct => Access::ReadWrite,
                 None => Access::Read,
                 Some((Mark::Writable, _)) => Access::ReadWrite,
                 Some((Mark::Private, _)) => Access::Private,
@@ -505,30 +590,22 @@ impl Context {
                 own: true,
             });
         }
-        let mut info = ClassInfo {
-            id,
-            kind: class.kind,
-            group: false,
-            is_dynamic,
-            name,
-            scope,
-            parent: None,
-            params: self.declare_params(Ty::of_class(class.kind, id), &class.params),
-            kin: None,
-            broken: false,
+        let mut own = OwnParts {
             fields,
             methods: Vec::new(),
             class_methods: Vec::new(),
-            overridden: HashSet::new(),
         };
         for method in &class.methods {
+            if method.is_abstract && is_copy {
+                continue;
+            }
             let name = &method.def.name;
-            let known = if method.on_class {
-                info.class_method(name)
+            let methods = if method.on_class {
+                &mut own.class_methods
             } else {
-                info.method(name)
+                &mut own.methods
             };
-            if known.is_some() {
+            if methods.iter().any(|known| *known.name == **name) {
                 let what = match name {
                     _ if method.on_class => "class method",
                     name if is_operator(name) => "operator",
@@ -536,20 +613,16 @@ impl Context {
                 };
                 self.error(method.span, format!("{what} `{name}` already exists"));
             }
-            let methods = if method.on_class {
-                &mut info.class_methods
-            } else {
-                &mut info.methods
-            };
             methods.push(MethodInfo {
                 name: name.as_str().into(),
                 private: method.private.is_some(),
                 signature: Rc::new(self.signature(&method.def, next_id)),
+                is_abstract: method.is_abstract,
                 owner: id,
                 from: id,
             });
         }
-        self.classes.own_mut().push(Rc::new(info));
+        own
     }
 
     /// Hints about the types of fields and methods. Here is still only what is written in the class
@@ -568,7 +641,11 @@ impl Context {
             known.ty = self.written(scope, &field.ty);
         }
         let (mut on_object, mut on_class) = (methods.iter_mut(), class_methods.iter_mut());
+        let is_copy = self.classes[id].link.is_some();
         for method in &class.methods {
+            if method.is_abstract && is_copy {
+                continue;
+            }
             let known = if method.on_class {
                 on_class.next()
             } else {
@@ -622,18 +699,31 @@ impl Context {
             .collect();
         let numbers = structs.iter().enumerate();
         let numbers: HashMap<ClassId, usize> = numbers.map(|(n, (id, _))| (*id, n)).collect();
-        // Types whose values lie right in the struct, and the places where they are written.
+        // Types whose values lie right in the struct, with their bodies and the places where they are
+        // written.
+        let mixins = self.mixins.clone();
         let direct = structs.iter().map(|(id, class)| {
+            let own = class.fields.iter();
+            let mut fields: Vec<_> = own
+                .map(|field| (&field.ty, self.classes[*id].scope, field.ty.span))
+                .collect();
+            let next = |id: &ClassId| self.classes[*id].parent;
+            let line = std::iter::successors(self.classes[*id].parent, next);
+            for link in line.filter_map(|id| self.classes[id].link.as_ref()) {
+                let scope = self.classes[link.mixin].scope;
+                let own = mixins[&link.mixin].fields.iter();
+                fields.extend(own.map(|field| (&field.ty, scope, link.place)));
+            }
             let mut found = Vec::new();
-            for field in &class.fields {
+            for (ty, scope, span) in fields {
                 let mut paths = Vec::new();
-                let held = |path: &[String]| self.held_params(self.classes[*id].scope, path);
-                direct_types(&field.ty, &held, &mut paths);
-                found.extend(paths.into_iter().map(|path| (path, field.ty.span)));
+                let held = |path: &[String]| self.held_params(scope, path);
+                direct_types(ty, &held, &mut paths);
+                found.extend(paths.into_iter().map(|path| (path, scope, span)));
             }
             found
         });
-        let direct: Vec<Vec<(&[String], Span)>> = direct.collect();
+        let direct: Vec<Vec<(&[String], ScopeId, Span)>> = direct.collect();
         let mut seen = vec![false; structs.len()];
         let mut around = vec![false; structs.len()];
         for first in 0..structs.len() {
@@ -648,15 +738,14 @@ impl Context {
                     }
                     around[number] = true;
                 }
-                let (id, _) = structs[number];
-                let Some((path_in, span)) = direct[number].get(*next) else {
+                let Some((path_in, scope, span)) = direct[number].get(*next) else {
                     seen[number] = true;
                     around[number] = false;
                     path.pop();
                     continue;
                 };
                 *next += 1;
-                let inner = self.find_type(self.classes[id].scope, path_in);
+                let inner = self.find_type(*scope, path_in);
                 // An `enum` variant lies separately, like an object of a class.
                 let Some(Named::Class(inner)) = inner else {
                     continue;
@@ -728,7 +817,7 @@ impl Context {
         } else if def.name == "new" {
             let message = match class.kind {
                 ClassKind::Struct => "a struct already has `new`, it is created automatically",
-                ClassKind::Class | ClassKind::Error => {
+                ClassKind::Class | ClassKind::Error | ClassKind::Mixin => {
                     "a class already has `new`, it is created automatically"
                 }
             };
@@ -997,7 +1086,12 @@ impl Builder<'_> {
     }
 
     pub fn own_method(&self, name: &str) -> Option<Rc<Signature>> {
-        let method = self.cx.classes[self.class?].visible_method(name)?;
+        let info = &self.cx.classes[self.class?];
+        if let Some((_, method)) = self.promised(name) {
+            return self.object.then(|| method.signature.clone());
+        }
+        let method = info.visible_method(name);
+        let method = method.or_else(|| self.cx.only_abstract(info, name))?;
         self.object.then(|| self.seen(name, &method.signature))
     }
 
@@ -1066,10 +1160,13 @@ impl Builder<'_> {
         let Some(class) = self.class.map(|id| &self.cx.classes[id]) else {
             return false;
         };
-        if !self.cx.in_console {
-            return class.overridden.contains(name);
+        if class.overridden.contains(name)
+            || self.cx.only_abstract(class, name).is_some()
+            || self.promised(name).is_some()
+        {
+            return true;
         }
-        class.kind == ClassKind::Class && !class.group && class.is_open(name)
+        self.cx.in_console && class.kind == ClassKind::Class && !class.group && class.is_open(name)
     }
 
     /// The error about a `private` method of an ancestor.
@@ -1080,7 +1177,7 @@ impl Builder<'_> {
         } else {
             info.class_method(name)
         };
-        let method = method.filter(|m| !info.sees_method(m))?;
+        let method = method.filter(|m| info.knows(name) && !info.sees_method(m))?;
         let owner = self.cx.classes[method.owner].title();
         Some(format!(
             "`{name}` is a `private` method of {owner}, it is not visible to a subclass"
@@ -1093,7 +1190,8 @@ impl Builder<'_> {
             return Some(message);
         }
         let info = &self.cx.classes[self.class?];
-        let field = &info.fields[info.field(name).filter(|_| self.object)?];
+        let is_seen = self.object && info.knows(name);
+        let field = &info.fields[info.field(name).filter(|_| is_seen)?];
         if info.sees_field(field) {
             return None;
         }
@@ -1128,10 +1226,19 @@ impl Builder<'_> {
     pub fn self_value(&mut self, span: Span) -> VarId {
         if self.has_self() {
             let object = self.object(span);
-            if self.in_struct() {
-                return self.emit(InstrKind::Copy(object), span);
+            let link = self.class.and_then(|id| self.cx.classes[id].link.clone());
+            let value = if self.in_struct() {
+                self.emit(InstrKind::Copy(object), span)
+            } else if link.is_some() {
+                self.emit(InstrKind::Move(object), span)
+            } else {
+                return object;
+            };
+            // The same type as when the mixin was checked by itself.
+            if let Some(link) = link {
+                self.f.vars[value].ty = Ty::Mixin(link.mixin);
             }
-            return object;
+            return value;
         }
         let message = if self.default_of.is_some() {
             "there is no `self` in the value of a field: the object is not ready yet".to_string()
@@ -1468,7 +1575,8 @@ impl Builder<'_> {
             } else if is_by_name(name) {
                 only_dynamic(name)
             } else {
-                format!("{} has no field or method `{name}`", class.title())
+                let hint = self.no_abstract(name).unwrap_or_default();
+                format!("{} has no field or method `{name}`{hint}", class.title())
             }
         };
         self.cx.error(span, message);
@@ -1590,7 +1698,11 @@ impl Builder<'_> {
         found: Option<Found>,
         span: Span,
     ) -> VarId {
-        let receiver = self.object(span);
+        let mut receiver = self.object(span);
+        if let Some((mixin, _)) = self.promised(name) {
+            receiver = self.emit(InstrKind::Move(receiver), span);
+            self.f.vars[receiver].ty = Ty::Mixin(mixin);
+        }
         let mut call = self.method_call(receiver, name, bang, values, args, block);
         // Without `*` numbers for `Float` have already become floats and symbols variants: a
         // subclass has the same types.
@@ -1612,13 +1724,18 @@ impl Builder<'_> {
     ) -> VarId {
         let (name, _) = split_bang(written);
         let class = self.cx.classes[id].clone();
+        if class.kind == ClassKind::Mixin {
+            self.cx.error(span, class.not_an_object());
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
         if class.broken {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
         if name != "new" {
             let message = match class.class_method(name) {
-                Some(method) if !method.private || self.class == Some(method.owner) => {
+                Some(method) if !method.private || self.text_class() == Some(method.owner) => {
                     let name = format!("{}.{written}", class.name);
                     let signature = &self.seen(&method.name, &method.signature);
                     self.f.of_class = Some(id);

@@ -202,7 +202,10 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
         }
         (Ty::Enum(_), Value::Variant(_)) => tags::is_same(program, want, value),
         (Ty::Struct(_), Value::Struct(_)) => tags::is_same(program, want, value),
-        (Ty::Class(_), Value::Object(object)) => tags::is_kind_of(program, want, object),
+        (Ty::Class(_), Value::Object(object))
+        | (Ty::Mixin(_), Value::Object(object) | Value::Struct(object)) => {
+            tags::is_kind_of(program, want, object)
+        }
         (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
         (Ty::Tuple(id), Value::Tuple(tuple)) => {
             let known = types.parts(id);

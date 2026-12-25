@@ -189,6 +189,7 @@ fn runs_examples() {
         "structs",
         "arrays",
         "generics",
+        "mixins",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

@@ -276,6 +276,7 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         | Ty::Symbol
         | Ty::Range
         | Ty::Class(_)
+        | Ty::Mixin(_)
         | Ty::Enum(_)
         | Ty::Error(_)
         | Ty::Hash(_)

@@ -185,6 +185,38 @@ stack.push("a")
            ^^^
 ```
 
+A `mixin` gives fields and methods to classes and structs that `include` it. With `abstract def` it says what they must have themselves. Its name is a type too:
+
+```ruby
+mixin Shape
+  abstract def area : Int
+  def to_s : String
+    "area #{area}"
+  end
+end
+
+struct Square
+  include Shape
+  side : Int
+  def area : Int
+    side * side
+  end
+end
+
+def show(shape : Shape)
+  puts shape
+end
+
+show(Square.new(side: 3))
+show(5)
+```
+
+```
+a.dzg:21:6: expected `Shape`, but this is `Int`
+show(5)
+     ^
+```
+
 A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types. In a project with a `Spinfile` ordinary files can use such a file, for example `lib/math.dzg`:
 
 ```ruby

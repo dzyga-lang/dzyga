@@ -88,7 +88,7 @@ impl Class {
             let field = class.field(name).map(|field| &class.fields[field]);
             let has = class.method(name).is_some_and(|method| !method.private)
                 || field.is_some_and(|field| field.access != Access::Private);
-            has && inherits(classes, *heir, id)
+            has && class.has_objects() && inherits(classes, *heir, id)
         });
         if let Some((_, heir)) = heirs.next() {
             return format!(", only `{}` has `{name}`", heir.name);

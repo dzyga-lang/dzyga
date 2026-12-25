@@ -461,18 +461,20 @@ pub struct Module {
     pub body: Body,
 }
 
-/// A class, a struct or an `error`.
+/// A class, a struct, an `error` or a mixin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
     pub name: String,
     pub name_span: Span,
-    /// `T` in `class Stack(T)`. An `error` never has them.
+    /// `T` in `class Stack(T)`. An `error` and a mixin never have them.
     pub params: Vec<TypeParam>,
-    /// `Animal` in `class Dog < Animal`. A struct and an `error` never have it.
+    /// `Animal` in `class Dog < Animal`. Only a class can have it.
     pub parent: Option<TypePath>,
     /// `String` in `class Names < Stack(String)`.
     pub parent_args: Vec<Type>,
+    /// The mixins from the `include` lines, in the order of the file.
+    pub includes: Vec<TypePath>,
     /// In the order of the file, names do not repeat.
     pub fields: Vec<Field>,
     /// Empty for `error`, and so is `items`.
@@ -505,6 +507,7 @@ pub enum ClassKind {
     Class,
     Struct,
     Error,
+    Mixin,
 }
 
 /// `private name : String = ""`
@@ -535,6 +538,9 @@ pub struct Method {
     pub private: Option<Span>,
     /// `def self.guest`: a method of the class itself, not of an object.
     pub on_class: bool,
+    /// `abstract def area : Int` in a mixin: the type itself must have such a method. The body is
+    /// empty.
+    pub is_abstract: bool,
     pub def: Def,
     /// Without `private`.
     pub span: Span,

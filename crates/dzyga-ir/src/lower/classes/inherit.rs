@@ -13,12 +13,12 @@ use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
 use crate::lower::generic::give_types;
 use crate::lower::scopes::{Missing, ScopeId};
 use crate::lower::{Builder, Context, Item, LocalKind, Ty, super_params};
-use crate::{Access, Bang, BlockSource, ClassId, FieldId, InstrKind, VarId};
+use crate::{Access, Bang, BlockSource, ClassId, FieldId, FuncId, InstrKind, VarId};
 
 impl Context {
     /// Completes the class descriptions with what they get from their parents. We go without
     /// recursion: a chain of classes in a file may be of any length.
-    pub fn inherit(&mut self, items: &[Item]) {
+    pub fn inherit(&mut self, items: &[Item], next_id: &mut FuncId) {
         let classes = items.iter().filter_map(|item| match item {
             Item::Class(_, class) => Some(*class),
             Item::Def(..) | Item::Enum(..) | Item::Const(..) | Item::Test(..) | Item::Group(_) => {
@@ -27,11 +27,18 @@ impl Context {
         });
         let old = self.old_classes.clone();
         let first_new = old.len();
-        let classes: Vec<&Class> = old.iter().map(Rc::as_ref).chain(classes).collect();
+        let mut classes: Vec<&Class> = old.iter().map(Rc::as_ref).chain(classes).collect();
+        for (id, class) in classes.iter().enumerate().skip(first_new) {
+            if class.kind == ClassKind::Mixin {
+                self.mixins.insert(id, Rc::new((*class).clone()));
+            }
+        }
+        let texts = self.mixins.clone();
         let found = self.find_parents(&classes, first_new);
         let mut broken: Vec<bool> = found.iter().map(Result::is_err).collect();
         let mut parents: Vec<Option<ClassId>> =
             found.into_iter().map(|p| p.unwrap_or_default()).collect();
+        let (includes, mixins) = self.find_includes(&classes, first_new, &mut broken);
 
         // Classes in such an order that a parent goes before its subclass.
         let mut order = Vec::new();
@@ -71,8 +78,19 @@ impl Context {
             self.find_kin(*id, classes[*id]);
         }
         self.fill_hints(items);
-        for id in order.into_iter().filter(|id| !broken[*id]) {
-            self.add_inherited(id, parents[id], &classes);
+        // Mixins go before the types that have them.
+        let is_type = |id: &ClassId| classes[*id].kind != ClassKind::Mixin;
+        let types: Vec<ClassId> = order.into_iter().filter(is_type).collect();
+        for id in mixins.into_iter().chain(types).filter(|id| !broken[*id]) {
+            let before = self.before();
+            let (includes, parent) = (&includes[id], parents[id]);
+            let parent = self.add_mixins(id, parent, includes, &mut classes, &texts, next_id);
+            self.add_inherited(id, parent, &classes);
+            if classes[id].kind != ClassKind::Mixin {
+                self.check_abstract(id, &classes);
+            } else if self.has_errors_since(before) {
+                self.wrong_mixins.insert(id);
+            }
         }
         if self.in_console {
             let new = classes[first_new..].iter();
@@ -155,10 +173,12 @@ impl Context {
 
     /// Checks the fields and methods of a class and builds its description. The parent description
     /// is ready.
-    fn add_inherited(&mut self, id: ClassId, parent_id: Option<ClassId>, classes: &[&Class]) {
+    pub fn add_inherited(&mut self, id: ClassId, parent_id: Option<ClassId>, classes: &[&Class]) {
         let class = classes[id];
         let kin = self.classes[id].kin;
-        let parent = kin.or(parent_id).map(|parent| self.classes[parent].clone());
+        let link = self.classes[id].link.clone();
+        self.class_mut(id).parent = parent_id;
+        let parent = self.above(id).map(|parent| self.classes[parent].clone());
         let own = self.class_mut(id);
         let own_fields = std::mem::take(&mut own.fields);
         let own_methods = std::mem::take(&mut own.methods);
@@ -173,6 +193,8 @@ impl Context {
             parent: parent_id,
             params: own.params.clone(),
             kin,
+            link: link.clone(),
+            include: own.include,
             broken: false,
             fields: Vec::new(),
             methods: Vec::new(),
@@ -189,7 +211,17 @@ impl Context {
         // A `message` that is not in the text of the `error` will have no pair.
         let mut written = class.fields.iter();
         for field in own_fields {
-            if let (Some(parent), Some(written)) = (&parent, written.next()) {
+            if let (Some(link), Some(parent)) = (&link, &parent)
+                && self.is_field_twice(link, parent, &field.name)
+            {
+                continue;
+            }
+            let written = match &link {
+                None => written.next(),
+                // The copy may have only a part of the text.
+                Some(_) => class.fields.iter().find(|one| *one.name == *field.name),
+            };
+            if let (Some(parent), Some(written)) = (&parent, written) {
                 self.check_field_name(parent, info.scope, written, classes);
             }
             match info.field(&field.name) {
@@ -206,9 +238,21 @@ impl Context {
         let names: Vec<Rc<str>> = own_methods.iter().map(|m| m.name.clone()).collect();
         let (on_class, on_object): (Vec<&Method>, Vec<&Method>) =
             class.methods.iter().partition(|method| method.on_class);
-        for (method, written) in own_methods.into_iter().zip(on_object) {
+        let mut on_object = on_object.into_iter();
+        for method in own_methods {
+            let written = match &link {
+                None => on_object.next(),
+                Some(_) => {
+                    let mut methods = on_object.clone();
+                    methods.find(|one| *one.def.name == *method.name)
+                }
+            };
+            let written = written.expect("the method is written in this class");
             let errors = self.errors.len();
-            self.check_method(class, &info, written);
+            // The mixin itself has already been checked.
+            if link.is_none() {
+                self.check_method(class, &info, written);
+            }
             let known = info.methods.iter().position(|m| m.name == method.name);
             // Two methods with the same name have already been reported.
             if known.is_some_and(|known| info.methods[known].from == id) {
@@ -219,9 +263,17 @@ impl Context {
             {
                 self.check_override(parent, info.scope, written, classes);
             }
+            // `abstract def` does not hide what is already there.
+            let has_field = || parent.as_ref()?.field(field_name(&method.name));
+            let is_ready = known.is_some_and(|known| !info.methods[known].is_abstract);
+            if method.is_abstract && (is_ready || known.is_none() && has_field().is_some()) {
+                continue;
+            }
             add_method(&mut info.methods, known, method);
         }
-        self.check_equality(class);
+        if link.is_none() {
+            self.check_equality(class);
+        }
         for (method, written) in own_class_methods.into_iter().zip(on_class) {
             let errors = self.errors.len();
             self.check_method(class, &info, written);
@@ -240,18 +292,28 @@ impl Context {
         }
         *self.class_mut(id) = info;
         drop(parent);
-        // In the console each such call is chosen at run time anyway, see `is_overridden`.
-        if self.in_console {
-            return;
-        }
+        let host = link.map_or(id, |link| link.host);
         for name in names {
-            self.mark_overridden(parent_id, &name);
+            self.mark_overridden(parent_id, &name, host);
         }
     }
 
-    /// Marks in all ancestors that a subclass has this method, getter or setter too.
-    fn mark_overridden(&mut self, mut ancestor: Option<ClassId>, name: &Rc<str>) {
+    /// Where fields and methods of the class come from: its last mixin or the parent with its types.
+    pub fn above(&self, id: ClassId) -> Option<ClassId> {
+        let class = &self.classes[id];
+        let mixin = class.parent.filter(|id| self.classes[*id].link.is_some());
+        mixin.or(class.kin).or(class.parent)
+    }
+
+    /// Marks in all ancestors that a subclass has this method, getter or setter too. In the console
+    /// it is only needed for mixins of the type `host`: calls in classes are chosen at run time
+    /// anyway, see `is_overridden`.
+    fn mark_overridden(&mut self, mut ancestor: Option<ClassId>, name: &Rc<str>, host: ClassId) {
         while let Some(id) = ancestor {
+            let link = self.classes[id].link.as_ref();
+            if self.in_console && link.is_none_or(|link| link.host != host) {
+                return;
+            }
             let info = self.class_mut(id);
             // If the name is not here, it is not above either. And if marked, it is marked above
             // too.
@@ -314,7 +376,8 @@ impl Context {
             return;
         }
         let setter = setter_name(name);
-        if let Some(method) = parent.method(name).or_else(|| parent.method(&setter)) {
+        let method = parent.method(name).or_else(|| parent.method(&setter));
+        if let Some(method) = method.filter(|method| !method.is_abstract) {
             let owner = self.classes[method.owner].title();
             let private = if method.private { "`private` " } else { "" };
             let message = format!(
@@ -474,6 +537,11 @@ impl Context {
         }
     }
 
+    /// Whether these are the same types if each one is written in its own body.
+    pub fn same_types(&self, left: ScopeId, a: &Type, right: ScopeId, b: &Type) -> bool {
+        self.types(left, right).same(a, b)
+    }
+
     /// Whether it is the same type if both are written in this body.
     pub fn same_type(&self, scope: ScopeId, a: &Type, b: &Type) -> bool {
         self.types(scope, scope).same(a, b)
@@ -481,7 +549,7 @@ impl Context {
 
     /// Checks a method against the parent method. `raises` and the default values themselves are
     /// ignored.
-    fn check_signature(
+    pub fn check_signature(
         &mut self,
         method: &Method,
         scope: ScopeId,
@@ -553,7 +621,7 @@ fn add_method(methods: &mut Vec<MethodInfo>, known: Option<usize>, mut method: M
 }
 
 /// The name of the field for a getter and a setter.
-fn field_name(method: &str) -> &str {
+pub fn field_name(method: &str) -> &str {
     if is_operator(method) {
         return method;
     }
@@ -668,7 +736,7 @@ pub fn show_type(ty: &Type) -> String {
 }
 
 /// The first line of a `def`. An ellipsis instead of default values: they may differ.
-fn show_signature(method: &Method) -> String {
+pub fn show_signature(method: &Method) -> String {
     let def = &method.def;
     let params = def.params.iter().map(|param| {
         let mark = match param {
@@ -723,7 +791,7 @@ impl Builder<'_> {
         let (Some(class), Some(def)) = (self.class, self.def) else {
             return;
         };
-        if self.cx.classes[class].parent.is_none() {
+        if self.cx.classes[class].parent.is_none() && !self.in_mixin() {
             return;
         }
         for (i, name) in super_params(def).into_iter().enumerate() {
@@ -754,14 +822,14 @@ impl Builder<'_> {
             }
             (Some(_), None) => "`super` is not allowed in the value of a constant".into(),
             (Some(class), Some(def)) => {
-                let class = &self.cx.classes[class];
-                match class.kin.or(class.parent) {
-                    Some(parent) => return self.call_parent(parent, def, args, block, span),
-                    None => format!(
-                        "{} has no parent, there is nothing for `super` to call",
-                        class.title()
-                    ),
+                let parent = self.cx.above(class);
+                if parent.is_some() || self.in_mixin() {
+                    return self.call_parent(class, parent, def, args, block, span);
                 }
+                format!(
+                    "{} has no parent, there is nothing for `super` to call",
+                    self.cx.classes[class].title()
+                )
             }
             (None, _) => "`super` is only allowed in methods of a class".into(),
         };
@@ -782,19 +850,32 @@ impl Builder<'_> {
 
     fn call_parent(
         &mut self,
-        parent: ClassId,
+        class: ClassId,
+        parent: Option<ClassId>,
         def: &Def,
         args: Option<&[Arg]>,
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
         let name = &def.name;
-        let parent = self.cx.classes[parent].clone();
+        let class = self.cx.classes[class].clone();
+        let parent = parent.map(|parent| self.cx.classes[parent].clone());
         let method = if self.object {
-            parent.method(name)
+            let method = parent.as_ref().and_then(|parent| parent.method(name));
+            method.filter(|method| !method.is_abstract)
         } else {
-            parent.class_method(name)
+            parent.as_ref().and_then(|parent| parent.class_method(name))
         };
+        // A getter in a mixin can read the field of the same mixin.
+        let from = parent
+            .as_ref()
+            .filter(|_| !self.in_mixin())
+            .unwrap_or(&class);
+        let field = from.visible_field(field_name(name));
+        let is_usual = field.is_some() || ["to_s", "==", "hash"].contains(&name.as_str());
+        // What the mixin gets here depends on the type, but the signature is always the same.
+        let is_alone = class.kind == ClassKind::Mixin && !is_usual;
+        let method = method.or_else(|| class.method(name).filter(|_| is_alone));
         if let Some(method) = method {
             let signature = &self.seen(&method.name, &method.signature);
             let object = self.object.then(|| self.object(span));
@@ -830,12 +911,11 @@ impl Builder<'_> {
         }
 
         if !self.object {
-            let title = parent.title();
+            let title = from.title();
             let message = format!("{title} and its ancestors have no method `self.{name}`");
             return self.wrong_super(message, args, block, span);
         }
 
-        let field = parent.field(field_name(name));
         let usual = match (name.as_str(), field) {
             ("to_s", _) => Usual::Text,
             ("==", _) => Usual::Same,
@@ -843,16 +923,21 @@ impl Builder<'_> {
             (_, Some(field)) => Usual::Read(field),
             ("hash", None) => Usual::Hash,
             (_, None) => {
-                let message = format!(
-                    "{} and its ancestors have no method `{name}`",
-                    parent.title()
-                );
+                let message = match &class.link {
+                    Some(link) => format!(
+                        "{} has no other method `{name}` after {}, there is nothing for `super` to \
+                         call",
+                        self.cx.classes[link.host].title(),
+                        class.title()
+                    ),
+                    None => format!("{} and its ancestors have no method `{name}`", from.title()),
+                };
                 return self.wrong_super(message, args, block, span);
             }
         };
         let hint = match usual {
             Usual::Write(field) => {
-                let field = &parent.fields[field];
+                let field = &from.fields[field];
                 self.seen_type(field.ty, field.is_dynamic)
             }
             _ => Ty::Unknown,
@@ -881,7 +966,7 @@ impl Builder<'_> {
             }
         };
         let object = self.object(span);
-        let class = parent.id;
+        let class = from.id;
         let kind = match (usual, value) {
             (Usual::Text, _) => InstrKind::Plain(object),
             (Usual::Hash, _) => InstrKind::PlainHash(object),
@@ -962,6 +1047,7 @@ pub fn no_text(kind: ClassKind) -> Class {
         params: Vec::new(),
         parent: None,
         parent_args: Vec::new(),
+        includes: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
         items: Vec::new(),

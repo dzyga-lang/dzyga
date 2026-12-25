@@ -16,7 +16,7 @@ pub use self::collections::{
     has_empty, is_complete, join, key_problem, parts_after_star,
 };
 use crate::generics::as_ancestor;
-use crate::ir::related;
+use crate::ir::{have_common, inherits, related};
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
     Bang, BinaryOp, Class, ClassId, Classes, ConstId, EnumId, Enums, FieldId, FuncId, FunctionType,
@@ -180,6 +180,7 @@ impl Ty {
             Self::Range => "Range",
             Self::Struct(_) => "struct",
             Self::Class(_) => "class",
+            Self::Mixin(_) => "mixin",
             Self::Enum(_) => "enum",
             Self::Error(_) => "Error",
             Self::Array(_) => "Array",
@@ -207,13 +208,16 @@ impl Ty {
             ClassKind::Class => Self::Class(id),
             ClassKind::Struct => Self::Struct(id),
             ClassKind::Error => Self::Error(Some(id)),
+            ClassKind::Mixin => Self::Mixin(id),
         }
     }
 
-    /// The class, the struct or the `error` with this type.
+    /// The class, the struct, the `error` or the mixin with this type.
     pub fn class(self) -> Option<ClassId> {
         match self {
-            Self::Class(id) | Self::Struct(id) | Self::Error(Some(id)) => Some(id),
+            Self::Class(id) | Self::Struct(id) | Self::Mixin(id) | Self::Error(Some(id)) => {
+                Some(id)
+            }
             _ => None,
         }
     }
@@ -252,6 +256,9 @@ pub fn accepts(classes: &Classes, types: &Types, want: Ty, got: Ty) -> bool {
         }
         (Ty::Class(want), Ty::Class(got)) => as_ancestor(classes, got, want)
             .is_some_and(|got| same(types, Ty::Class(want), Ty::Class(got))),
+        (Ty::Mixin(want), Ty::Class(got) | Ty::Struct(got) | Ty::Mixin(got)) => {
+            inherits(classes, got, want)
+        }
         (Ty::Error(None), Ty::Error(_)) => true,
         (Ty::Tuple(want), Ty::Tuple(got)) => {
             let (want, got) = (types.parts(want), types.parts(got));
@@ -350,7 +357,7 @@ pub fn type_name(classes: &Classes, enums: &Enums, types: &Types, ty: Ty) -> Str
             ty @ Ty::Function(_) => format!("({})?", name(ty)),
             ty => format!("{}?", name(ty)),
         },
-        Ty::Struct(id) | Ty::Class(id) | Ty::Error(Some(id)) => {
+        Ty::Struct(id) | Ty::Class(id) | Ty::Mixin(id) | Ty::Error(Some(id)) => {
             let name = &classes[id].name;
             types.args(ty).map_or_else(
                 || name.to_string(),
@@ -479,10 +486,24 @@ fn earlier(classes: &Classes, enums: &Enums, a: Ty, b: Ty) -> String {
     text.into()
 }
 
-/// A class whose object certainly lies in a value of this type, and the field it lies in with the
+/// A class whose object lies in a value of this type, and the field it lies in with the
 /// class of this field.
 pub fn object_inside(classes: &Classes, ty: Ty) -> Option<(ClassId, Option<(ClassId, FieldId)>)> {
-    if let Ty::Class(id) = ty {
+    let object = |ty| match ty {
+        Ty::Class(id) => Some(id),
+        // A struct can have a mixin too.
+        Ty::Mixin(mixin) => {
+            let mut real = classes.iter().enumerate();
+            let has = |(id, class): &(ClassId, &Class)| {
+                class.kind == ClassKind::Class
+                    && class.has_objects()
+                    && inherits(classes, *id, mixin)
+            };
+            Some(real.find(has)?.0)
+        }
+        _ => None,
+    };
+    if let Some(id) = object(ty) {
         return Some((id, None));
     }
     let first = ty.class()?;
@@ -491,11 +512,11 @@ pub fn object_inside(classes: &Classes, ty: Ty) -> Option<(ClassId, Option<(Clas
     // A struct that ends up inside itself has been reported, but its types may never end.
     while let Some(id) = queue.pop().filter(|_| seen.len() < 1000) {
         for (field, about) in classes[id].fields.iter().enumerate() {
-            match about.ty {
-                Ty::Class(found) if about.lazy.is_none() => {
+            match object(about.ty) {
+                Some(found) if about.lazy.is_none() => {
                     return Some((found, Some((id, field))));
                 }
-                ty => queue.extend(ty.class().filter(|inner| seen.insert(*inner))),
+                _ => queue.extend(about.ty.class().filter(|inner| seen.insert(*inner))),
             }
         }
     }
@@ -1411,7 +1432,10 @@ impl Known<'_> {
                     return Ok(method.result);
                 }
             }
-            (Ty::Class(a), Ty::Class(b)) if related(self.classes, a, b) => {}
+            (
+                Ty::Class(a) | Ty::Struct(a) | Ty::Mixin(a),
+                Ty::Class(b) | Ty::Struct(b) | Ty::Mixin(b),
+            ) if related(self.classes, a, b) || have_common(self.classes, a, b) => {}
             (Ty::Enum(a), Ty::Enum(b)) if a == b => {}
             (Ty::Enum(id), Ty::Symbol) => self.compared_symbol(op, id, right)?,
             (Ty::Symbol, Ty::Enum(id)) => self.compared_symbol(op, id, left)?,
