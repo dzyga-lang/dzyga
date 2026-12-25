@@ -10,6 +10,7 @@ use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 use super::classes::BUILTIN_TYPES;
 use super::config::{DZYGA, DZYGA_NOT_A_VALUE, ENV, ENV_NOT_A_VALUE, NOT_IN_MACRO};
 use super::enums::EnumInfo;
+use super::kernel::KERNEL;
 use super::library::is_library;
 use super::log::NOT_A_VALUE;
 use super::macros::NO_FILE;
@@ -315,11 +316,17 @@ impl Context {
         self.check_args(name, span, what);
     }
 
-    /// The name `ARGS` is taken in any body.
+    /// The names `ARGS` and `Kernel` are taken in any body.
     pub fn check_args(&mut self, name: &str, span: Span, what: &str) {
         if name == ARGS {
             let message =
                 format!("`ARGS` is the program arguments, choose another name for {what}");
+            self.error(span, message);
+        }
+        if name == KERNEL {
+            let message = format!(
+                "`Kernel` is the built-in functions of the language, choose another name for {what}"
+            );
             self.error(span, message);
         }
     }
@@ -647,6 +654,8 @@ impl Context {
                 "`Error` is any error, it cannot be created. Declare your own, for example \
                  `error NotFound`, and create `NotFound.new(...)`"
                     .into()
+            } else if *first == KERNEL {
+                super::kernel::NOT_A_VALUE.into()
             } else if rest.is_empty() && *first == "Log" {
                 NOT_A_VALUE.into()
             } else if rest.is_empty() && *first == EVENTS {
