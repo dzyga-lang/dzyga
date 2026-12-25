@@ -131,7 +131,8 @@ impl Context {
             for include in &classes[id].includes {
                 let path = &include.mixin;
                 let is_outside = self.outside_text.contains_key(&path.span.start);
-                match self.find_mixin(id, &path.path, is_outside) {
+                let outside = is_outside.then(|| self.top_at(path.span));
+                match self.find_mixin(id, &path.path, outside) {
                     Ok(mixin) if let Some(message) = self.wrong_args(mixin, include) => {
                         broken[id] = true;
                         self.error(path.span, message);

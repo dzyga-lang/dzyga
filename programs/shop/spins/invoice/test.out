@@ -1,0 +1,6 @@
+tests/invoice_test.dzg
+  Invoice
+    ✓ adds the lines
+    ✓ counts the tax
+
+Tests: 2, all passed

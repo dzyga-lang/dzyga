@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use dzyga_fmt::{Formatted, format, format_spinfile};
 use dzyga_syntax::{Error, Sources, Style, macro_names, parse_spinfile};
 
+use crate::project::spins::find_spins;
 use crate::project::{
     SPINFILE, cannot_read, current, current_folder, current_root, find_files, find_root, read_text,
     show, shown_path,
@@ -50,15 +51,22 @@ pub struct Around {
 }
 
 impl Around {
-    /// `texts` are all files of the project that could be read. The errors are in `Spinfile`.
-    pub fn new<'a>(
-        spinfile: &str,
-        texts: impl Iterator<Item = &'a str>,
+    /// `read` gives the text of a file. The errors are in `Spinfile` of the project.
+    pub fn new(
+        root: &Path,
+        read: &mut dyn FnMut(&Path) -> io::Result<String>,
     ) -> Result<Self, Vec<Error>> {
-        Ok(Self {
-            style: parse_spinfile(spinfile)?.format,
-            macros: texts.flat_map(macro_names).collect(),
-        })
+        let spinfile = read(&root.join(SPINFILE)).unwrap_or_default();
+        let style = parse_spinfile(&spinfile)?.format;
+        // Macros of spins can be called too. A spin that is not there does not matter for the style.
+        let shown = |path: &Path| path.display().to_string();
+        let mut folders = find_spins(root, &shown, read).folders;
+        folders.push(root.to_path_buf());
+        let files = folders.iter().flat_map(|folder| find_files(folder, None).0);
+        // A file that cannot be read is reported when its turn comes, if it was asked for.
+        let texts = files.filter_map(|path| read(&path).ok());
+        let macros = texts.flat_map(|text| macro_names(&text)).collect();
+        Ok(Self { style, macros })
     }
 
     /// The new text of the file. Places in the errors are counted from the start of its text.
@@ -164,12 +172,7 @@ fn around(root: Option<&Path>) -> Option<Around> {
     let path = root.join(SPINFILE);
     let name = shown_path(&path, current().as_deref());
     let spinfile = read_text(&path, &name).ok()?;
-    // A file that cannot be read is reported when its turn comes, if it was asked for.
-    let texts = find_files(root, None).0.into_iter();
-    let texts: Vec<String> = texts
-        .filter_map(|path| fs::read_to_string(path).ok())
-        .collect();
-    let around = Around::new(&spinfile, texts.iter().map(String::as_str));
+    let around = Around::new(root, &mut |path| fs::read_to_string(path));
     around
         .map_err(|errors| show(&Sources::one(name, spinfile), errors))
         .ok()

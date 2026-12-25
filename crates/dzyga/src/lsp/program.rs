@@ -49,6 +49,8 @@ pub struct Program {
     /// The last version without errors in the syntax. If there was none, everything that could be
     /// parsed.
     parsed: Option<Parsed>,
+    /// Folders of the spins that the program has.
+    spins: Vec<PathBuf>,
 }
 
 struct Parsed {
@@ -61,16 +63,23 @@ struct Parsed {
 }
 
 impl Program {
-    /// Checks the program again. `open` is the texts from the editor.
+    /// Whether the program has files of the project with this root.
+    pub fn needs(&self, root: &Path) -> bool {
+        self.spins.iter().any(|spin| spin == root)
+    }
+
+    /// Checks the program again. `open` is the texts from the editor, other programs can have some
+    /// of them.
     pub fn check(&mut self, root: Option<&Path>, open: &BTreeMap<PathBuf, String>) {
         let has_old = self.parsed.as_ref().is_some_and(|parsed| parsed.is_whole);
         // The compiler can have a mistake too. The reason goes to the error stream, and the editor
         // keeps what it had.
         let checked = catch_unwind(AssertUnwindSafe(|| check(root, open)));
-        let Ok((problems, parsed)) = checked else {
+        let Ok((problems, parsed, spins)) = checked else {
             return;
         };
         self.problems = problems;
+        self.spins = spins;
         // The compiler was given full paths, and near the code they only take place.
         let folder = root.or_else(|| open.keys().next()?.parent());
         if let Some(folder) = folder.and_then(Path::to_str) {
@@ -165,8 +174,12 @@ fn word_at(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
 }
 
 /// Everything that `dzyga check` would show, and the program if its syntax is correct.
-fn check(root: Option<&Path>, open: &BTreeMap<PathBuf, String>) -> (Vec<Problem>, Option<Parsed>) {
+fn check(
+    root: Option<&Path>,
+    open: &BTreeMap<PathBuf, String>,
+) -> (Vec<Problem>, Option<Parsed>, Vec<PathBuf>) {
     let (mut project, wrong) = Project::read_open(root, open);
+    let spins = mem::take(&mut project.spins);
     if !wrong.is_empty() {
         let problems = wrong.into_iter().flat_map(|wrong| match wrong {
             Wrong::File(path, reason) => vec![Problem {
@@ -177,19 +190,19 @@ fn check(root: Option<&Path>, open: &BTreeMap<PathBuf, String>) -> (Vec<Problem>
             }],
             Wrong::Spinfile(errors) => problems(&project.sources, errors, false),
         });
-        return (problems.collect(), None);
+        return (problems.collect(), None, spins);
     }
     // `Spinfile` alone in the editor is not a program.
     let is_spinfile = |path: &PathBuf| path.file_name().is_some_and(|name| name == SPINFILE);
     if root.is_none() && open.keys().all(is_spinfile) {
         let errors = dzyga_syntax::parse_spinfile(&project.sources.files()[0].text);
         let errors = errors.err().unwrap_or_default();
-        return (problems(&project.sources, errors, false), None);
+        return (problems(&project.sources, errors, false), None, spins);
     }
     let opened = with_limit(&mut project, |project| project.open(&mut std::io::sink()));
     let (trees, macros) = match opened {
         Ok(opened) => opened,
-        Err(errors) => return (problems(&project.sources, errors, false), None),
+        Err(errors) => return (problems(&project.sources, errors, false), None, spins),
     };
     let mut lowered = lower_seeing(&trees, project.is_real(), &project.sources);
     let sources = project.sources;
@@ -205,7 +218,7 @@ fn check(root: Option<&Path>, open: &BTreeMap<PathBuf, String>) -> (Vec<Problem>
         types,
         is_whole: true,
     };
-    (found, Some(parsed))
+    (found, Some(parsed), spins)
 }
 
 /// Only the files without errors in the syntax.

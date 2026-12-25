@@ -315,6 +315,10 @@ impl Context {
             same_files: self.same_files.clone(),
             own_checks: self.own_checks.clone(),
             files,
+            file_spins: self.file_spins.clone(),
+            spins: self.spins.clone(),
+            spin_uses: self.spin_uses.clone(),
+            spin_scopes: self.spin_scopes.clone(),
             ..Self::new(types)
         }
     }

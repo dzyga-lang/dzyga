@@ -1,4 +1,4 @@
-use crate::{Error, Op, Span, StrPart, Style, Token, TokenKind, lex};
+use crate::{BUILTIN_TYPES, Error, Op, Span, StrPart, Style, Token, TokenKind, lex_at};
 
 /// The language version that the command understands.
 const VERSION: &str = "0.1";
@@ -8,12 +8,51 @@ const ENVIRONMENTS: [&str; 3] = ["development", "test", "production"];
 const LIST: &str = "write the environments like this: `environments :development, :test, \
                     :production`, their names have only small letters, digits and `_`";
 
+const SPIN: &str = "write a spin like this: `spin \"http\", path: \"../http\"`";
+
+/// Modules of the language besides its types. A spin cannot have such a module.
+const TAKEN: &[&str] = &[
+    "Log",
+    "Events",
+    "File",
+    "Dzyga",
+    "Root",
+    "Error",
+    "Comparable",
+    "Enumerable",
+    "ActorDown",
+    "ActorTimeout",
+    "Duration",
+    "InputError",
+];
+
 /// What `Spinfile` says about the project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spinfile {
     pub environments: Vec<String>,
     /// How `dzyga fmt` writes the code.
     pub format: Style,
+    pub spins: Vec<Needed>,
+}
+
+/// `spin "http", path: "../http"`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Needed {
+    pub name: String,
+    /// Where `"http"` is.
+    pub name_span: Span,
+    pub path: String,
+    /// Where `"../http"` is.
+    pub path_span: Span,
+}
+
+/// The only module of the spin with this name: `HttpClient` for `http_client`.
+pub fn module_of(name: &str) -> String {
+    let words = name.split('_').map(|word| {
+        let (first, rest) = word.split_at(word.len().min(1));
+        first.to_ascii_uppercase() + rest
+    });
+    words.collect()
 }
 
 impl Default for Spinfile {
@@ -22,14 +61,20 @@ impl Default for Spinfile {
         Self {
             environments: ENVIRONMENTS.map(String::from).to_vec(),
             format: Style::default(),
+            spins: Vec::new(),
         }
     }
 }
 
-/// Reads the text of `Spinfile`. It is the first of the files, so places are counted from zero.
-/// If the text has no errors but the commands do, returns only the first one.
+/// Reads the text of `Spinfile` that starts at zero.
 pub fn parse_spinfile(source: &str) -> Result<Spinfile, Vec<Error>> {
-    let mut lexed = lex(source);
+    parse_spinfile_at(source, 0)
+}
+
+/// The same when it is not the first of the files. If the text has no errors but the commands do,
+/// returns only the first one.
+pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Error>> {
+    let mut lexed = lex_at(source, start);
     if !lexed.errors.is_empty() {
         return Err(lexed.errors);
     }
@@ -40,6 +85,7 @@ pub fn parse_spinfile(source: &str) -> Result<Spinfile, Vec<Error>> {
     let mut has_version = false;
     let mut environments = None;
     let mut format = None;
+    let mut spins: Vec<Needed> = Vec::new();
     while let Some(line) = next_line(&mut rest) {
         let (word, args) = line.split_first().expect("empty lines are skipped");
         let read = match &word.kind {
@@ -55,6 +101,9 @@ pub fn parse_spinfile(source: &str) -> Result<Spinfile, Vec<Error>> {
             TokenKind::Name(name) if name == "format" => {
                 Style::read(line, &mut rest).map(|style| format = Some(style))
             }
+            TokenKind::Name(name) if name == "spin" => read_spin(line, &spins).map(|spin| {
+                spins.push(spin);
+            }),
             _ => command(line, has_version).map(|()| has_version = true),
         };
         read.map_err(|error| vec![error])?;
@@ -63,6 +112,7 @@ pub fn parse_spinfile(source: &str) -> Result<Spinfile, Vec<Error>> {
     Ok(Spinfile {
         environments: environments.unwrap_or(default.environments),
         format: format.unwrap_or(default.format),
+        spins,
     })
 }
 
@@ -125,20 +175,111 @@ fn read_environments(word: &Token, args: &[Token]) -> Result<Vec<String>, Error>
     Ok(names)
 }
 
-/// Checks a command that is not `environments` or `format`. Only the language version can be correct.
+fn read_spin(line: &[Token], known: &[Needed]) -> Result<Needed, Error> {
+    let (word, args) = line.split_first().expect("empty lines are skipped");
+    let args: Vec<&Token> = args
+        .iter()
+        .filter(|t| t.kind != TokenKind::Newline)
+        .collect();
+    let is_op = |token: &Token, op| token.kind == TokenKind::Op(op);
+    let [name, rest @ ..] = &args[..] else {
+        return fail(word.span, SPIN);
+    };
+    let Some(text) = plain_text(name) else {
+        return fail(name.span, SPIN);
+    };
+    let [comma, rest @ ..] = rest else {
+        return fail(name.span, SPIN);
+    };
+    let Some(first) = rest.first().filter(|_| is_op(comma, Op::Comma)) else {
+        return fail(comma.span, SPIN);
+    };
+    let is_git = matches!(&first.kind, TokenKind::Name(key) if key == "git");
+    if is_git || matches!(first.kind, TokenKind::Str { .. }) {
+        let what = if is_git {
+            "a spin from git"
+        } else {
+            "versions of spins"
+        };
+        let message = format!(
+            "not supported yet: {what}, take it from a folder: `spin \"http\", path: \"../http\"`"
+        );
+        return fail(first.span, message);
+    }
+    if !matches!(&first.kind, TokenKind::Name(key) if key == "path") {
+        return fail(first.span, SPIN);
+    }
+    let (colon, path) = match rest {
+        [_, colon, path, ..] => (colon, path),
+        _ => return fail(rest[rest.len() - 1].span, SPIN),
+    };
+    if !is_op(colon, Op::Colon) {
+        return fail(colon.span, SPIN);
+    }
+    let Some(folder) = plain_text(path).filter(|folder| !folder.is_empty()) else {
+        return fail(path.span, SPIN);
+    };
+    if let Some(extra) = rest.get(3) {
+        // Point at the extra value, not at the comma before it.
+        let extra = rest
+            .get(4)
+            .filter(|_| is_op(extra, Op::Comma))
+            .unwrap_or(extra);
+        return fail(extra.span, SPIN);
+    }
+    if let Some(problem) = wrong_name(&text) {
+        return fail(name.span, problem);
+    }
+    if known.iter().any(|spin| spin.name == text) {
+        return fail(
+            whole(line),
+            format!("spin `{text}` is already in this `Spinfile`"),
+        );
+    }
+    Ok(Needed {
+        name: text,
+        name_span: name.span,
+        path: folder,
+        path_span: path.span,
+    })
+}
+
+/// Different names always give different modules.
+fn wrong_name(name: &str) -> Option<String> {
+    let is_word = |word: &str| {
+        word.starts_with(|c: char| c.is_ascii_lowercase())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    };
+    if !name.split('_').all(is_word) {
+        return Some(format!(
+            "`{name}` cannot be the name of a spin: it has only small letters, digits and `_`, and \
+             a letter comes first and after every `_`, like in `http_client`"
+        ));
+    }
+    let module = module_of(name);
+    let is_taken = BUILTIN_TYPES.contains(&&*module) || TAKEN.contains(&&*module);
+    is_taken.then(|| {
+        format!(
+            "a spin cannot be called `{name}`: all its code is in `module {module}`, and the \
+             language already has `{module}`"
+        )
+    })
+}
+
+/// Checks a command that is not `environments`, `format` or `spin`. Only the language version
+/// can be correct.
 fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     let (word, args) = line.split_first().expect("empty lines are skipped");
     let name = match &word.kind {
         TokenKind::Name(name) => name.as_str(),
         _ => "",
     };
-    if name == "spin" {
-        return fail(word.span, format!("not supported yet: `{name}`"));
-    }
     if name != "dzyga" {
         let message = format!(
             "`Spinfile` can only have the language version, `dzyga \"{VERSION}\"`, \
-             `environments` and `format`"
+             `environments`, `spin` and `format`"
         );
         return fail(whole(line), message);
     }

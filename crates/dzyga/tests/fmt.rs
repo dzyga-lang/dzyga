@@ -140,6 +140,29 @@ fn macro_from_another_file() {
 }
 
 #[test]
+fn macro_from_a_spin() {
+    let root = save_project(
+        "fmt_spin",
+        &[
+            ("app/Spinfile", b"spin   \"http\",path: \"../http\"\n"),
+            ("app/main.dzg", b"twice   :a\nx=::Http\n"),
+            ("http/Spinfile", b"format do\n    indent 4\nend\n"),
+            ("http/http.dzg", b"macro twice(x)\n  1\nend\n"),
+        ],
+    );
+    check(&root.join("app"), &[], "Spinfile\nmain.dzg\n");
+    let spinfile = "spin \"http\", path: \"../http\"\n";
+    assert_eq!(read(&root, "app/Spinfile"), spinfile);
+    assert_eq!(read(&root, "app/main.dzg"), "twice :a\nx = ::Http\n");
+    // Files of the spin belong to another project, and it has its own style.
+    let http = read(&root, "http/http.dzg");
+    assert!(http.contains("\n  1"), "{http}");
+    check(&root, &["http"], "http/http.dzg\n");
+    let http = read(&root, "http/http.dzg");
+    assert!(http.contains("\n    1"), "{http}");
+}
+
+#[test]
 fn no_project() {
     // The folder of the build has no `Spinfile` above.
     let folder = save_project("fmt_no_project", &[("a.dzg", BAD)]);

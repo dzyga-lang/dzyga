@@ -1,7 +1,7 @@
 //! The `dzyga test` command: gives tests to processes and prints the report.
 
 mod examples;
-mod messages;
+pub mod messages;
 pub mod process;
 mod report;
 

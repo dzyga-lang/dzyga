@@ -1498,3 +1498,91 @@ fn nothing_to_format() {
     let answer = editor.request("textDocument/formatting", params);
     assert_eq!(*answer.get("result"), Json::List(Vec::new()));
 }
+
+// Spins
+
+const HTTP: &str =
+    "module Http\n  # Gets a page.\n  def get(url : String) : String\n    url\n  end\nend\n";
+
+fn with_spin(name: &str, main: &str) -> (PathBuf, PathBuf) {
+    let uses = "spin \"http\", path: \"../http\"\n";
+    let files = [
+        ("app/Spinfile", uses),
+        ("app/main.dzg", main),
+        ("http/Spinfile", ""),
+        ("http/http.dzg", HTTP),
+    ];
+    let files = files.map(|(name, text)| (name, text.as_bytes()));
+    let folder = fs::canonicalize(save_project(name, &files)).unwrap();
+    (folder.join("app/main.dzg"), folder.join("http/http.dzg"))
+}
+
+#[test]
+fn names_of_a_spin() {
+    let text = "puts Http.get(\"a\")\n";
+    let (main, http) = with_spin("lsp_spin_names", text);
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    assert_eq!(editor.definition(&main, "Http.§get"), ["http.dzg:3:6-9"]);
+    assert_eq!(editor.definition(&main, "§Http.get"), ["http.dzg:1:7-11"]);
+    let hover = editor.hover(&main, "Http.§get");
+    assert!(hover.contains("Gets a page."), "{hover}");
+    assert_eq!(editor.problems(&main), [""; 0]);
+    // A file of the spin on its own is a project too.
+    editor.open(&http, HTTP);
+    assert_eq!(editor.definition(&http, "    §url"), ["http.dzg:3:10-13"]);
+}
+
+#[test]
+fn an_edit_of_a_spin() {
+    let text = "puts Http.get(\"a\")\n";
+    let (main, http) = with_spin("lsp_spin_edit", text);
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    editor.open(&http, HTTP);
+    assert_eq!(editor.problems(&main), [""; 0]);
+    // Not saved: the project of the spin has no error, the program with it does.
+    editor.change(&http, &HTTP.replace("def get", "def load"));
+    let problems = editor.problems(&main);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`get`"), "{problems:?}");
+    assert_eq!(editor.problems(&http), [""; 0]);
+    // Both programs have this error, it is shown once.
+    editor.change(&http, &HTTP.replace("    url\n", "    5\n"));
+    let problems = editor.problems(&http);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    editor.close(&main);
+    assert_eq!(editor.problems(&http).len(), 1);
+    editor.change(&http, HTTP);
+    assert_eq!(editor.problems(&http), [""; 0]);
+}
+
+#[test]
+fn a_spin_without_a_folder() {
+    let text = "puts 1\n";
+    let (main, _) = with_spin("lsp_spin_folder", text);
+    let spinfile = main.with_file_name("Spinfile");
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    editor.open(&spinfile, "spin \"web\", path: \"../web\"\n");
+    let problems = editor.problems(&spinfile);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("error 0:18-"), "{problems:?}");
+    editor.change(&spinfile, &read(&spinfile));
+    assert_eq!(editor.problems(&spinfile), [""; 0]);
+}
+
+/// The project from `programs/` with two spins.
+#[test]
+fn shop_from_programs() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs/shop");
+    let folder = fs::canonicalize(folder).unwrap();
+    let cart = folder.join("lib/cart.dzg");
+    let mut editor = Editor::new();
+    editor.open(&cart, &read(&cart));
+    assert_eq!(editor.problems(&cart), [""; 0]);
+    let place = editor.definition(&cart, "Invoice.§delivery(goods)");
+    assert!(place[0].starts_with("cart.dzg:"), "{place:?}");
+    let place = editor.definition(&cart, "::Invoice.§goods(lines)");
+    assert!(place[0].starts_with("invoice.dzg:"), "{place:?}");
+}

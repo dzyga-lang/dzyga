@@ -310,7 +310,10 @@ fn comments_in_columns() {
     };
     check_style(style, source, "x = 1  # one\nlong = 22  # two\n");
     check_same("x = 1      # one\ny = 2\nputs 1     # two\n");
-    check("x = 1      # one\n\nputs 1     # two\n", "x = 1  # one\n\nputs 1  # two\n");
+    check(
+        "x = 1      # one\n\nputs 1     # two\n",
+        "x = 1  # one\n\nputs 1  # two\n",
+    );
     // The column moves together with the code.
     check(
         "x=1        # one\nlong=22    # two\n",

@@ -1,6 +1,6 @@
 //! Scenarios of the `spinfile` spec about the text of the file.
 
-use dzyga_syntax::{Sources, Style, parse_spinfile};
+use dzyga_syntax::{Sources, Style, module_of, parse_spinfile};
 
 /// All errors in the form in which the command shows them.
 fn errors(source: &str) -> Vec<String> {
@@ -163,12 +163,95 @@ fn environments_twice() {
     check_error(&format!("{ALL}\n{ALL}"), (2, 1), ALL, &["already"]);
 }
 
+// Spins
+
+const SPIN: &str = "`spin \"http\", path: \"../http\"`";
+
+#[test]
+fn spins() {
+    let source = "spin \"http\", path: \"../http\" # a\ndzyga \"0.1\"\nspin \"json_api2\",\n  path: \
+                  \"libs/json api\"\n";
+    let found = parse_spinfile(source).unwrap().spins;
+    let sources = Sources::one("Spinfile", source);
+    let found = found.iter().map(|spin| {
+        let names = (sources.text(spin.name_span), sources.text(spin.path_span));
+        (&*spin.name, module_of(&spin.name), &*spin.path, names)
+    });
+    let found: Vec<_> = found.collect();
+    let names = ("\"http\"", "\"../http\"");
+    let others = ("\"json_api2\"", "\"libs/json api\"");
+    let expected = [
+        ("http", "Http".to_string(), "../http", names),
+        ("json_api2", "JsonApi2".to_string(), "libs/json api", others),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn wrong_spin_command() {
+    for (source, column, code) in [
+        ("spin", 1, "spin"),
+        ("spin \"http\"", 6, "\"http\""),
+        ("spin \"http\",", 12, ","),
+        ("spin http, path: \"../http\"", 6, "http"),
+        ("spin \"#{x}\", path: \"../http\"", 6, "\"#{x}\""),
+        ("spin \"http\" path: \"../http\"", 13, "path"),
+        ("spin \"http\", folder: \"../http\"", 14, "folder"),
+        ("spin \"http\", path", 14, "path"),
+        ("spin \"http\", path \"../http\"", 19, "\"../http\""),
+        ("spin \"http\", path:", 18, ":"),
+        ("spin \"http\", path: http", 20, "http"),
+        ("spin \"http\", path: \"#{x}\"", 20, "\"#{x}\""),
+        ("spin \"http\", path: \"\"", 20, "\"\""),
+        ("spin \"http\", path: \"../http\", 1", 31, "1"),
+        ("spin \"http\", path: \"../http\" if x", 30, "if"),
+    ] {
+        check_error(source, (1, column), code, &[SPIN]);
+    }
+}
+
+#[test]
+fn wrong_spin_name() {
+    for name in [
+        "Http", "my-http", "1http", "", "_http", "http_", "a__b", "http_1", "é",
+    ] {
+        let code = format!("{name:?}");
+        let source = format!("spin {code}, path: \"../http\"");
+        check_error(
+            &source,
+            (1, 6),
+            &code,
+            &["cannot be the name", "`http_client`"],
+        );
+    }
+    for (name, module) in [
+        ("string", "String"),
+        ("log", "Log"),
+        ("actor_down", "ActorDown"),
+    ] {
+        let code = format!("{name:?}");
+        let source = format!("spin {code}, path: \"../http\"");
+        let parts = [format!("already has `{module}`")];
+        check_error(&source, (1, 6), &code, &[&parts[0]]);
+    }
+}
+
+#[test]
+fn spin_twice() {
+    let second = "spin \"http\", path: \"b\"";
+    let source = format!("spin \"http\", path: \"a\"\n{second}");
+    check_error(&source, (2, 1), second, &["already"]);
+}
+
 // What `Spinfile` does not have yet
 
 #[test]
 fn not_yet() {
     let source = "dzyga \"0.1\"\nspin \"http\", \"~> 1.2\"";
-    check_error(source, (2, 1), "spin", &["not supported yet: `spin`"]);
+    let parts = ["not supported yet", SPIN];
+    check_error(source, (2, 14), "\"~> 1.2\"", &parts);
+    let source = "spin \"http\", git: \"https://example.com/http\"";
+    check_error(source, (1, 14), "git", &parts);
 }
 
 #[test]
