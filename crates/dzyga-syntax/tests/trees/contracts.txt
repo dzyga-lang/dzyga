@@ -1,0 +1,32 @@
+error NotEnoughMoney
+  balance : Int
+end
+actor Account
+  balance : Int = 0
+  invariant (balance >= 0)
+  def withdraw(sum : Int) : Int raises NotEnoughMoney { requires ($sum > 0); ensures (balance == (old(balance) - $sum)); ensures ($result == balance); if ($sum > balance) { raise NotEnoughMoney.new(balance: balance) }; balance -= $sum }
+end
+account = Account.spawn(balance: 100)
+puts((try $account.withdraw(30)))
+begin { (try $account.withdraw(500)) } rescue $e : NotEnoughMoney { puts(<"only " #{$e.balance()} " left">) }
+def half(n : Int) : Int { requires ($n > 0); requires (($n % 2) == 0); ($n / 2) }
+class Cart
+  items : Array(Int) = []
+  limit : Int = 3
+  invariant (items.size() <= limit)
+  def add(price : Int) { requires ($price > 0); ensures (items.size() == (old(items.size()) + 1)); (items << $price) }
+  def total() : Int { ensures ($result >= 0); items.sum() }
+end
+puts(half(10))
+cart = Cart.new()
+$cart.add(half(10))
+$cart.add(7)
+puts($cart.total())
+class SmallCart < Cart
+  invariant (total <= 100)
+  def add(price : Int) { super($price); puts(<#{items.size()} " of " #{limit}>) }
+end
+small = SmallCart.new(limit: 2)
+$small.add(40)
+$small.add(60)
+puts($small.total())

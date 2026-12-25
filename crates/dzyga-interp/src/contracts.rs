@@ -1,0 +1,243 @@
+//! `invariant` and what a broken contract says. After everything that is done to an object from
+//! outside there is a service call under it on the stack: it waits for the end of the method,
+//! checks the object and gives the result further.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use dzyga_ir::{ContractKind, FuncId, Program};
+use dzyga_syntax::{Error, Sources, Span, without_marks};
+
+use crate::actors::State;
+use crate::run::{Exit, Frame, panic};
+use crate::steps::Steps;
+use crate::value::{Object, Value};
+
+/// Waits for the method of the object, then checks `invariant`.
+pub struct Guard {
+    object: Rc<Object>,
+    /// `None` after `new` and after a change of a field.
+    method: Option<FuncId>,
+    /// How many of the functions with `invariant` lines have been called.
+    checked: usize,
+    /// How the method has ended. `None` while it is running.
+    outcome: Option<Outcome>,
+    is_over: bool,
+}
+
+/// What the caller will get if the object is fine.
+pub enum Outcome {
+    Value(Value),
+    /// An error or `break`.
+    Exit(Exit),
+}
+
+/// What the service call does next.
+pub enum Next {
+    /// Calls this function with the object.
+    Check(FuncId, Value),
+    Give(Outcome),
+}
+
+impl Guard {
+    fn new(object: Rc<Object>, method: Option<FuncId>, outcome: Option<Outcome>) -> Self {
+        object.set_open(true);
+        Self {
+            object,
+            method,
+            checked: 0,
+            outcome,
+            is_over: false,
+        }
+    }
+
+    /// For a message to an actor.
+    pub fn of_message(program: &Program, actor: &Rc<Object>, func: FuncId) -> Option<Self> {
+        has_invariants(program, actor).then(|| Self::new(actor.clone(), Some(func), None))
+    }
+
+    /// For a call of a method from outside. `args` are `self` and the arguments.
+    pub fn of_call(program: &Program, func: FuncId, args: &[Value]) -> Option<Self> {
+        let Some(Value::Object(object)) = args.first() else {
+            return None;
+        };
+        if !has_invariants(program, object) || object.is_open() || object.state().is_some() {
+            return None;
+        }
+        let mut methods = program.classes[object.class].methods.iter();
+        let method = methods.find(|method| method.func == func)?;
+        let mut guard = Self::new(object.clone(), Some(func), None);
+        if method.private {
+            // Only another object of the class can call it, and it knows what it does.
+            guard.checked = usize::MAX;
+        }
+        Some(guard)
+    }
+
+    /// For `new`, which has just finished, `value` is the object.
+    pub fn of_new(program: &Program, value: &Value) -> Option<Self> {
+        let Value::Object(object) = value else {
+            return None;
+        };
+        let outcome = Outcome::Value(value.clone());
+        has_invariants(program, object).then(|| Self::new(object.clone(), None, Some(outcome)))
+    }
+
+    /// For a change of a field from outside, `value` is the result of the assignment.
+    pub fn of_write(program: &Program, target: &Value, value: &Value) -> Option<Self> {
+        let Value::Object(object) = target.inner() else {
+            return None;
+        };
+        let is_checked =
+            has_invariants(program, object) && !object.is_open() && object.state().is_none();
+        let outcome = Outcome::Value(value.clone());
+        is_checked.then(|| Self::new(object.clone(), None, Some(outcome)))
+    }
+
+    /// Whether the method has not started or is running now.
+    pub fn is_waiting(&self) -> bool {
+        self.outcome.is_none()
+    }
+
+    /// `result` is what the method has given.
+    pub fn next(&mut self, program: &Program, result: Value) -> Next {
+        let outcome = self.outcome.take().unwrap_or(Outcome::Value(result));
+        let checks = &program.classes[self.object.class].invariants;
+        if let Some(func) = checks.get(self.checked) {
+            self.checked += 1;
+            self.outcome = Some(outcome);
+            return Next::Check(*func, Value::Object(self.object.clone()));
+        }
+        if self.object.state() == Some(State::Making) {
+            self.object.set_state(State::Idle);
+        }
+        self.end();
+        Next::Give(outcome)
+    }
+
+    /// `None` if the exit has to wait for the checks.
+    pub fn catch(&mut self, exit: Exit) -> Option<Exit> {
+        let waits = matches!(exit, Exit::Raise(_) | Exit::Result { .. });
+        if waits && !self.is_over && self.outcome.is_none() {
+            self.outcome = Some(Outcome::Exit(exit));
+            return None;
+        }
+        self.end();
+        Some(exit)
+    }
+
+    fn end(&mut self) {
+        if !std::mem::replace(&mut self.is_over, true) {
+            self.object.set_open(false);
+        }
+    }
+}
+
+/// The interpreter can stop in the middle of a call, and its values can live longer.
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+fn has_invariants(program: &Program, object: &Object) -> bool {
+    !program.classes[object.class].invariants.is_empty()
+}
+
+/// The contract at `span` is broken, its function is on the top. The place is the one who is to
+/// blame.
+#[cold]
+pub fn broken(
+    program: &Program,
+    frames: &[Frame],
+    kind: ContractKind,
+    span: Span,
+    sources: &Sources,
+) -> Exit {
+    let (top, below) = frames.split_last().expect("the check is running now");
+    let text = sources.text(span);
+    let (text, more) = match text.split_once('\n') {
+        Some((first, _)) => (first.trim_end(), " ..."),
+        None => (text, ""),
+    };
+    let text = format!("`{}{more}`", without_marks(text));
+    let name = |func: FuncId| program.functions[func].name.replace(".self.", ".");
+    let own = name(top.func());
+    let here = |message: String| {
+        let message = format!("panic: {message}");
+        Exit::Panic(Error { span, message })
+    };
+    if kind != ContractKind::Invariant {
+        let message = format!("contract of `{own}` is broken: {text}");
+        return match kind {
+            ContractKind::Requires => panic(program, below, message),
+            _ => here(message),
+        };
+    }
+    let class = own.strip_suffix(".invariant").unwrap_or(&own);
+    let guard = below.last().and_then(Frame::guard);
+    match guard.and_then(|guard| guard.method) {
+        Some(method) => {
+            let method = name(method);
+            here(format!(
+                "contract of `{class}` is broken after `{method}`: {text}"
+            ))
+        }
+        None => {
+            let message = format!("contract of `{class}` is broken: {text}");
+            panic(program, below, message)
+        }
+    }
+}
+
+/// The value for `old(...)`.
+pub fn old(value: &Value) -> Result<Value, String> {
+    if let Some(what) = changeable(value) {
+        return Err(format!(
+            "`old` cannot keep `{what}`: the method can change it. Take a value from it, for \
+             example `old(items.size)`"
+        ));
+    }
+    value.copy()
+}
+
+/// The type of what can be changed in this value.
+fn changeable(value: &Value) -> Option<String> {
+    let mut values = vec![value.clone()];
+    let mut seen: HashSet<*const ()> = HashSet::new();
+    while let Some(value) = values.pop() {
+        match value.inner() {
+            other @ (Value::Object(_)
+            | Value::Array(_)
+            | Value::Hash(_)
+            | Value::Set(_)
+            | Value::Lambda(_)) => return Some(other.type_name().to_string()),
+            Value::Variant(variant) if seen.insert(Rc::as_ptr(variant).cast()) => {
+                values.extend(variant.data.iter().cloned());
+            }
+            Value::Tuple(tuple) if seen.insert(Rc::as_ptr(tuple).cast()) => {
+                values.extend(tuple.parts.iter().cloned());
+            }
+            Value::Error(error) if seen.insert(Rc::as_ptr(&error.object).cast()) => {
+                values.extend(error.object.values());
+            }
+            Value::Struct(object) => values.extend(object.values()),
+            _ => {}
+        }
+    }
+    None
+}
+
+impl Frame {
+    /// The service call that checks `invariant`, if this is it.
+    pub fn guard(&self) -> Option<&Guard> {
+        match self.as_steps() {
+            Some(Steps::Guard(guard)) => Some(guard),
+            _ => None,
+        }
+    }
+
+    pub fn guarded_by(guard: Guard) -> Self {
+        Self::steps(Steps::Guard(guard))
+    }
+}

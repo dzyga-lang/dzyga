@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{ClassId, ClassKind, Program, Ty, type_name};
 
+use crate::contracts::Guard;
 use crate::ops;
 use crate::run::{Called, Frame, Step};
 use crate::steps::Steps;
@@ -622,6 +623,8 @@ struct Unfinished {
     left: Vec<(usize, Option<Value>)>,
     /// The field whose default value is being computed now.
     waits: Option<usize>,
+    /// Whether `invariant` has been checked.
+    is_checked: bool,
 }
 
 impl Building {
@@ -709,6 +712,7 @@ impl Unfinished {
             },
             left,
             waits: None,
+            is_checked: false,
         }
     }
 
@@ -732,7 +736,13 @@ impl Unfinished {
             }
             object.set(id, value);
         }
-        object.check_ready(program).map(|()| None)
+        object.check_ready(program)?;
+        if !std::mem::replace(&mut self.is_checked, true)
+            && let Some(guard) = Guard::of_new(program, &self.object)
+        {
+            return Ok(Some(Box::new(Frame::guarded_by(guard))));
+        }
+        Ok(None)
     }
 }
 

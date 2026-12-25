@@ -115,6 +115,7 @@ impl Code {
                 cells: 0,
                 params,
                 is_default: false,
+                refuses: false,
                 wanted_params: Vec::new(),
                 borrows: Vec::new(),
                 kept: Kept::Always,

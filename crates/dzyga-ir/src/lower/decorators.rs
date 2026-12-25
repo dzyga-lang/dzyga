@@ -10,6 +10,7 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Error, Span};
 
 use super::classes::{Before, ClassInfo, is_operator};
+use super::contracts::wrappers;
 use super::scopes::Scope;
 use super::{
     Builder, Context, Local, LocalKind, Owner, ParamInfo, Place, Signature, sign, split_bang,
@@ -19,9 +20,9 @@ use crate::types::told;
 use crate::{Bang, End, FuncId, Function, InstrKind, Params, Recall, SlotId, Ty, VarId};
 
 /// Names that a program cannot write: `around` does not see the parameters of the method.
-const PARAM: &str = "call.";
-const BLOCK: &str = "call.&";
-const CALL: &str = "call.";
+pub const PARAM: &str = "call.";
+pub const BLOCK: &str = "call.&";
+pub const CALL: &str = "call.";
 
 pub struct DecoratorInfo {
     text: Decorator,
@@ -38,12 +39,12 @@ const MEMOIZED: &str = "memoized";
 
 /// What `call` in `around` runs.
 pub struct Wrapped {
-    name: Rc<str>,
-    signature: Rc<Signature>,
-    owner: Owner,
+    pub name: Rc<str>,
+    pub signature: Rc<Signature>,
+    pub owner: Owner,
     /// Names of the parameters, `true` for `*rest`.
-    params: Vec<(String, bool)>,
-    has_block: bool,
+    pub params: Vec<(String, bool)>,
+    pub has_block: bool,
 }
 
 /// The error about `call` that is not `call.run`, `call.name` or `call.args`, or about `example` of a
@@ -208,9 +209,9 @@ impl Context {
             .insert(decorator.name.clone(), Rc::new(info));
     }
 
-    /// The wrappers and the method itself raise and give the same.
+    /// The functions around the method and the method itself raise and give the same.
     pub fn note_wrappers(&mut self, def: &Def, signature: &Signature) {
-        let count = def.decorators.len();
+        let count = wrappers(def);
         if count > 0 {
             self.sign_wrappers(count, signature);
         }
@@ -570,24 +571,7 @@ impl Builder<'_> {
         let result = self.emit_typed(part, ty, span);
         self.end(End::Return(result));
         self.f.current = new;
-        let (in_lambda, of_test) = (false, false);
-        self.add_local(CALL, LocalKind::Call { in_lambda, of_test });
-        let receiver = ExprKind::Local(CALL.into());
-        let run = ExprKind::Call {
-            receiver: Some(Box::new(Expr {
-                kind: receiver,
-                span,
-            })),
-            safe: false,
-            name: "run".into(),
-            args: Vec::new(),
-            block: None,
-        };
-        let run = ExprKind::Try {
-            word: span,
-            value: Box::new(Expr { kind: run, span }),
-        };
-        let value = self.value(&Expr { kind: run, span });
+        let value = self.run_method(span);
         let kept = self.emit(InstrKind::Copy(value), span);
         let remember = InstrKind::Remember {
             object,

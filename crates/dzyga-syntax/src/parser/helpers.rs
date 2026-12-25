@@ -22,6 +22,7 @@ pub fn hidden_class(kind: ClassKind, name: &str, place: Span, includes: Vec<Incl
         parent_args: Vec::new(),
         includes,
         lets: Vec::new(),
+        invariants: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
         items: Vec::new(),
@@ -248,6 +249,7 @@ impl Parser<'_> {
             raises: Vec::new(),
             forall: Vec::new(),
             decorators: Vec::new(),
+            contracts: Vec::new(),
             body,
         };
         Ok(ExprKind::Matcher(Box::new(Matcher { value, def })))

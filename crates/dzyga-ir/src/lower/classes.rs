@@ -21,7 +21,7 @@ use super::extensions::{ExtensionInfo, TextName};
 use super::generic::{Found, Infer};
 use super::{
     Builder, Context, Item, LocalKind, Named, Owner, Place, ReadyArgs, ScopeId, Signature, bang,
-    lower_method, no_field_args, path, split_bang,
+    contracts, lower_method, no_field_args, path, split_bang,
 };
 use crate::generics::Generic;
 use crate::ir::{maker, title};
@@ -86,6 +86,8 @@ pub struct ClassInfo {
     methods: Vec<MethodInfo>,
     /// `def self.`, also together with the parent ones.
     class_methods: Vec<MethodInfo>,
+    /// Functions with `invariant` lines, the parent ones go first.
+    invariants: Vec<FuncId>,
     /// Methods, getters and setters that subclasses have too: they are chosen at run time.
     overridden: HashSet<Rc<str>>,
 }
@@ -504,6 +506,7 @@ impl ClassInfo {
             fields: fields.collect(),
             methods: methods.collect(),
             class_methods: class_methods.collect(),
+            invariants: self.invariants.clone(),
         }
     }
 }
@@ -544,6 +547,7 @@ impl Generic for Rc<ClassInfo> {
             fields: fields.collect(),
             methods: methods(&self.methods),
             class_methods: methods(&self.class_methods),
+            invariants: self.invariants.clone(),
             overridden: self.overridden.clone(),
         })
     }
@@ -579,10 +583,11 @@ struct OwnParts {
     fields: Vec<FieldInfo>,
     methods: Vec<MethodInfo>,
     class_methods: Vec<MethodInfo>,
+    invariants: Vec<FuncId>,
     code: FuncId,
 }
 
-/// First the default values of fields and `let`, then the methods and the hooks of `test_setup`: the
+/// First the default values of fields and `let`, then `invariant`, the methods and the hooks of `test_setup`: the
 /// numbers are given out in this order.
 pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut Vec<Function>) {
     let scope = cx.classes[id].scope;
@@ -647,6 +652,7 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
     for value in &class.lets {
         groups::lower_let(cx, id, value, functions);
     }
+    contracts::lower_invariants(cx, class, owner(true), functions);
     for method in &class.methods {
         if method.is_abstract && is_copy {
             continue;
@@ -736,6 +742,7 @@ impl Context {
             fields: own.fields,
             methods: own.methods,
             class_methods: own.class_methods,
+            invariants: own.invariants,
             overridden: HashSet::new(),
         }));
     }
@@ -811,7 +818,9 @@ impl Context {
                 own: true,
             }
         }));
+        let has_invariants = !class.invariants.is_empty();
         let mut own = OwnParts {
+            invariants: has_invariants.then(take_id).into_iter().collect(),
             fields,
             methods: Vec::new(),
             class_methods: Vec::new(),

@@ -325,6 +325,9 @@ impl Program {
                     let got = got.as_ref().map_or("nothing".into(), var);
                     write!(f, "unexpected {expected}: {got}")
                 }
+                InstrKind::Broken(kind) => write!(f, "broken {}", kind.word()),
+                InstrKind::Accept => write!(f, "accept"),
+                InstrKind::Old(value) => write!(f, "old {}", var(value)),
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
                 InstrKind::Dbg { text, .. } => write!(f, "dbg({})", var(text)),

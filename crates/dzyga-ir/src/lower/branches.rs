@@ -135,7 +135,8 @@ impl Builder<'_> {
                         b.type_error(span, message);
                     }
                     b.thrown_since(thrown);
-                    b.cx.conditions.push(condition.span);
+                    let what = "the condition of a branch must change nothing";
+                    b.cx.conditions.push((condition.span, what.into()));
                     b.check(tested.value, next);
                     b.flow = tested.yes;
                     others.push(tested.no);

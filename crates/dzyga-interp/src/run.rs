@@ -14,6 +14,7 @@ use crate::assert::{Failed, Sides, wrong_result};
 use crate::boundary;
 use crate::branches;
 use crate::by_name;
+use crate::contracts::{self, Guard, Next, Outcome};
 use crate::debugger::{self, Debugger};
 use crate::equal;
 use crate::extensions;
@@ -220,6 +221,15 @@ impl Frame {
         }
     }
 
+    /// The check of an object after an instruction of this code.
+    fn check(&self, guard: Guard, target: VarId) -> Self {
+        Self {
+            target,
+            is_dynamic: self.is_dynamic,
+            ..Self::guarded_by(guard)
+        }
+    }
+
     /// What drives this service call and what the last call from it gave.
     pub fn steps_and_result(&mut self) -> (Option<&mut Steps>, Value) {
         let result = std::mem::replace(&mut self.vars[0], Value::Nil);
@@ -245,17 +255,37 @@ impl Frame {
         self.steps.is_none() && !Program::is_builtin(self.func)
     }
 
-    fn is_serving(&self) -> bool {
-        matches!(self.steps.as_deref(), Some(Steps::Serve(_)))
+    /// Whether this service call waits for a method: the call above it is this method.
+    fn is_under_method(&self) -> bool {
+        match self.steps.as_deref() {
+            Some(Steps::Serve(_)) => true,
+            Some(Steps::Guard(guard)) => guard.is_waiting(),
+            _ => false,
+        }
     }
 
-    /// The actor that has to get a message with this call.
-    fn receiver(&self, program: &Program) -> Result<Option<Rc<Object>>, String> {
-        match self.steps.as_deref() {
-            None => actors::receiver(program, self.func, &self.vars),
-            Some(Steps::Method { func, ready, .. }) => actors::receiver(program, *func, ready),
-            Some(_) => Ok(None),
-        }
+    pub fn func(&self) -> FuncId {
+        self.func
+    }
+
+    pub fn as_steps(&self) -> Option<&Steps> {
+        self.steps.as_deref()
+    }
+
+    /// What has to stand under this call: the actor that gets a message with it and the check of
+    /// `invariant`.
+    fn below(&self, program: &Program) -> Result<(Option<Rc<Object>>, Option<Guard>), String> {
+        let (func, args) = match self.steps.as_deref() {
+            None => (self.func, &self.vars),
+            Some(Steps::Method { func, ready, .. }) => (*func, ready),
+            Some(_) => return Ok((None, None)),
+        };
+        let actor = actors::receiver(program, func, args)?;
+        let guard = match &actor {
+            Some(actor) => Guard::of_message(program, actor, func),
+            None => Guard::of_call(program, func, args),
+        };
+        Ok((actor, guard))
     }
 
     /// Everything except `self` is replaced with copies.
@@ -370,6 +400,7 @@ impl Frame {
                 Steps::Assert(failed) => Some(broken_assert(program, failed, &exit)),
                 Steps::Debug(asking) => asking.catch(program, exit),
                 Steps::Serve(serving) => Some(serving.catch(exit)),
+                Steps::Guard(guard) => guard.catch(exit),
                 _ => Some(exit),
             };
         }
@@ -536,6 +567,18 @@ fn go_on(
             if let Steps::Serve(serving) = &mut **steps {
                 let answer = serving.answer(result);
                 answer_message(program, frames, answer)?;
+                continue;
+            }
+            if let Steps::Guard(guard) = &mut **steps {
+                match guard.next(program, result) {
+                    Next::Check(func, object) => {
+                        push(program, frames, Frame::new(program, func, vec![object], 0))?;
+                    }
+                    Next::Give(Outcome::Value(value)) => {
+                        answer_message(program, frames, Ok(value))?
+                    }
+                    Next::Give(Outcome::Exit(exit)) => leave(program, frames, exit)?,
+                }
                 continue;
             }
             match steps.next(program, result) {
@@ -825,6 +868,12 @@ fn go_on(
             InstrKind::Ready(object) => {
                 let value = vars[*object].inner();
                 let ready = value.as_object().check_ready(program);
+                if ready.is_ok()
+                    && let Some(guard) = Guard::of_new(program, value)
+                {
+                    push(program, frames, frame.check(guard, instr.target))?;
+                    continue;
+                }
                 ready.map(|()| {
                     value.as_object().set_state(State::Idle);
                     value.clone()
@@ -903,10 +952,14 @@ fn go_on(
                     }
                     None => Ok(()),
                 };
-                checked.map(|()| {
+                if checked.is_ok() {
                     object.set(*field, value.clone());
-                    value
-                })
+                    if let Some(guard) = Guard::of_write(program, place, &value) {
+                        push(program, frames, frame.check(guard, instr.target))?;
+                        continue;
+                    }
+                }
+                checked.map(|()| value)
             }
             InstrKind::NotNil {
                 value,
@@ -1041,6 +1094,21 @@ fn go_on(
                 leave(program, frames, Exit::Panic(Error { span, message }))?;
                 continue;
             }
+            InstrKind::Broken(kind) => {
+                let sources = output.sources();
+                let exit = contracts::broken(program, frames, *kind, instr.span, sources);
+                leave(program, frames, exit)?;
+                continue;
+            }
+            InstrKind::Accept => {
+                let mut below = frames[..top].iter_mut().rev();
+                let served = below.find(|frame| frame.guard().is_none());
+                if let Some(Steps::Serve(serving)) = served.and_then(|f| f.steps.as_deref_mut()) {
+                    serving.is_refused = false;
+                }
+                Ok(Value::Nil)
+            }
+            InstrKind::Old(value) => contracts::old(&vars[*value]),
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
             InstrKind::Exit(code) => match vars[*code].inner() {
                 Value::Int(code) => {
@@ -1080,6 +1148,13 @@ fn go_on(
             | InstrKind::Method { .. } => match written(program, frame, kind)
                 .and_then(|()| call(program, frames, kind, place))
             {
+                Ok(Called::Value(value))
+                    if let InstrKind::SetName { object, .. } = kind
+                        && let Some(guard) = Guard::of_write(program, &vars[*object], &value) =>
+                {
+                    push(program, frames, frame.check(guard, instr.target))?;
+                    continue;
+                }
                 Ok(Called::Value(value)) if program.has_boundary => {
                     check_message(program, frame, kind, value)
                 }
@@ -2024,40 +2099,60 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
         let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
     }
-    let receiver = match called.receiver(program) {
-        Ok(receiver) => receiver,
+    let (receiver, guard) = match called.below(program) {
+        Ok(below) => below,
         Err(reason) => {
             let exit = panic(program, frames, reason);
             return leave(program, frames, exit);
         }
     };
-    // The method of an actor right after the default values of its parameters.
-    let is_served = called.is_own_code() && frames.last().is_some_and(Frame::is_serving);
+    // The method of an actor or of an object with `invariant` right after the default values of its
+    // parameters. So many service calls wait for it.
+    let around = frames.iter().rev().take_while(|f| f.is_under_method());
+    let around = if called.is_own_code() {
+        around.count()
+    } else {
+        0
+    };
+    let first = frames.len() - around;
+    let is_served = around > 0;
     if tags::are_needed(program) {
         // Types are known to the one who has sent the message.
-        let caller = &frames[frames.len() - 1 - usize::from(is_served)];
+        let caller = &frames[first - 1];
         if is_served {
-            called.target = frames[frames.len() - 1].target;
+            called.target = frames[first].target;
         }
         // A block of the library works like the method that it is written in.
         let home = called.home.filter(|_| !called.is_own_code());
         let is_dynamic = home.map_or(caller, |home| &frames[home]).is_dynamic;
         if let Err(reason) = enter(program, caller, &mut called, is_dynamic) {
-            refuse(frames, is_served);
+            refuse(frames);
             let exit = panic(program, frames, reason);
             return leave(program, frames, exit);
         }
     }
-    if let Some(actor) = receiver {
-        if let Err(reason) = send(frames, actor, &mut called) {
-            let exit = panic(program, frames, reason);
-            return leave(program, frames, exit);
-        }
-    } else if is_served {
+    if is_served {
         called.target = 0;
-        let serving = frames.last_mut().expect("this is checked");
-        serving.func = called.func;
-        serving.is_dynamic = called.is_dynamic;
+        for waiting in &mut frames[first..] {
+            waiting.func = called.func;
+            waiting.is_dynamic = called.is_dynamic;
+        }
+    }
+    if let Some(actor) = receiver
+        && let Err(reason) = send(frames, actor, &mut called)
+    {
+        let exit = panic(program, frames, reason);
+        return leave(program, frames, exit);
+    }
+    if let Some(guard) = guard {
+        let mut guard = called.check(guard, called.target);
+        guard.func = called.func;
+        called.target = 0;
+        frames.push(guard);
+    }
+    if called.is_own_code() && program.functions[called.func].refuses {
+        // Until `Accept`.
+        refuse(frames);
     }
     frames.push(called);
     Ok(())
@@ -2066,14 +2161,17 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
 /// The arguments do not fit, so the actor stays as it was. The code of a default value sees them
 /// before the method itself.
 #[inline(never)]
-fn refuse(frames: &mut [Frame], is_served: bool) {
-    let place = match frames {
-        [.., served] if is_served => served,
-        [.., served, last] if matches!(last.steps.as_deref(), Some(Steps::Method { .. })) => served,
-        _ => return,
-    };
-    if let Some(Steps::Serve(serving)) = place.steps.as_deref_mut() {
-        serving.is_refused = true;
+fn refuse(frames: &mut [Frame]) {
+    for frame in frames.iter_mut().rev() {
+        match frame.steps.as_deref_mut() {
+            Some(Steps::Serve(serving)) => {
+                serving.is_refused = true;
+                return;
+            }
+            Some(Steps::Method { .. }) => {}
+            Some(Steps::Guard(guard)) if guard.is_waiting() => {}
+            _ => return,
+        }
     }
 }
 
@@ -2163,7 +2261,7 @@ fn enter(
 
 /// The place is the instruction that is running now. Built-in functions have no place in a file,
 /// so for them we take the place of the call. The same for service calls.
-fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
+pub fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
     let mut place = frames.len() - 1;
     let span = |place: usize| {
         let frame = &frames[place];

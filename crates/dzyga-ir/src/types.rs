@@ -1,7 +1,7 @@
 //! Types of values. In an ordinary file every value has one, and `Unknown` is only after an error,
 //! see `told`.
 
-mod collections;
+pub mod collections;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -741,6 +741,7 @@ impl Known<'_> {
         self.no_dynamic(kind)?;
         Ok(match kind {
             InstrKind::Nil
+            | InstrKind::Accept
             | InstrKind::Puts(_)
             | InstrKind::Dbg { .. }
             | InstrKind::Debugger { .. }
@@ -756,9 +757,10 @@ impl Known<'_> {
             | InstrKind::Concat(_) => Ty::Text,
             InstrKind::Symbol(_) => Ty::Symbol,
             InstrKind::Range { .. } => Ty::Range,
-            InstrKind::Panic(_) | InstrKind::NoBranch { .. } | InstrKind::Unexpected { .. } => {
-                Ty::Never
-            }
+            InstrKind::Panic(_)
+            | InstrKind::NoBranch { .. }
+            | InstrKind::Unexpected { .. }
+            | InstrKind::Broken(_) => Ty::Never,
             InstrKind::Exit(code) => match ty(code) {
                 got if Ty::Int.accepts(got) => Ty::Never,
                 got => {
@@ -780,6 +782,7 @@ impl Known<'_> {
             },
             // The type of a cell is the type of the value in it.
             InstrKind::Copy(from)
+            | InstrKind::Old(from)
             | InstrKind::Move(from)
             | InstrKind::SetConst(_, from)
             | InstrKind::Snapshot(from)

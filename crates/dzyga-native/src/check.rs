@@ -230,7 +230,9 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
         }
     }
     // One error for a function is enough.
-    let region = function.regions.first();
+    let mut instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let has_contract = instrs.any(|instr| matches!(instr.kind, InstrKind::Broken(_)));
+    let region = function.regions.first().filter(|_| !has_contract);
     errors.extend(region.map(|region| unsupported(region.span, "handling errors here")));
 }
 

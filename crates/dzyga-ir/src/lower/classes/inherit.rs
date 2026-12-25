@@ -206,6 +206,7 @@ impl Context {
         let own_fields = std::mem::take(&mut own.fields);
         let own_methods = std::mem::take(&mut own.methods);
         let own_class_methods = std::mem::take(&mut own.class_methods);
+        let own_invariants = std::mem::take(&mut own.invariants);
         let mut info = ClassInfo {
             id,
             kind: own.kind,
@@ -226,6 +227,7 @@ impl Context {
             fields: Vec::new(),
             methods: Vec::new(),
             class_methods: Vec::new(),
+            invariants: Vec::new(),
             overridden: HashSet::new(),
         };
         if let Some(parent) = &parent {
@@ -234,7 +236,9 @@ impl Context {
             info.fields = fields.map(|f| FieldInfo { own: false, ..f }).collect();
             info.methods = parent.methods.clone();
             info.class_methods = parent.class_methods.clone();
+            info.invariants.clone_from(&parent.invariants);
         }
+        info.invariants.extend(own_invariants);
 
         // A `message` that is not in the text of the `error` will have no pair.
         let mut written = class.fields.iter();
@@ -1103,6 +1107,7 @@ fn without_bodies(class: &Class) -> Class {
             raises: method.def.raises.clone(),
             forall: method.def.forall.clone(),
             decorators: Vec::new(),
+            contracts: Vec::new(),
             body: Vec::new(),
         },
         ..*method
@@ -1127,6 +1132,7 @@ pub fn no_text(kind: ClassKind) -> Class {
         parent_args: Vec::new(),
         includes: Vec::new(),
         lets: Vec::new(),
+        invariants: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
         items: Vec::new(),

@@ -98,6 +98,8 @@ pub enum ExprKind {
         yes: Box<Expr>,
         no: Box<Expr>,
     },
+    /// `old(x)` in `ensures`: the value before the method.
+    Old(Box<Expr>),
     /// `value rescue fallback`
     Rescue {
         value: Box<Expr>,
@@ -747,6 +749,8 @@ pub struct Class {
     pub includes: Vec<Include>,
     /// Only a mixin and the hidden class of a group have them.
     pub lets: Vec<Let>,
+    /// Only a class and an actor have them.
+    pub invariants: Vec<Contract>,
     /// In the order of the file, names do not repeat.
     pub fields: Vec<Field>,
     /// Empty for `error`, and so is `items`.
@@ -848,7 +852,38 @@ pub struct Def {
     pub forall: Vec<TypeParam>,
     /// `@name` in the lines above, from top to bottom.
     pub decorators: Vec<Decorated>,
+    /// `requires` and `ensures`, in the order of the file.
+    pub contracts: Vec<Contract>,
     pub body: Body,
+}
+
+/// `requires sum > 0`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Contract {
+    pub kind: ContractKind,
+    pub condition: Expr,
+    /// Together with the word.
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ContractKind {
+    /// Checked before the method.
+    Requires,
+    /// Checked after it. Only here there are `result`, it is a `Local`, and `old`.
+    Ensures,
+    /// Checked after everything that is done to the object from outside.
+    Invariant,
+}
+
+impl ContractKind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Requires => "requires",
+            Self::Ensures => "ensures",
+            Self::Invariant => "invariant",
+        }
+    }
 }
 
 /// `@retry(times: 3)` above a `def`.

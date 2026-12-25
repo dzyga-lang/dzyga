@@ -12,6 +12,7 @@ use crate::actors::Serving;
 use crate::assert::Failed;
 use crate::boundary;
 use crate::by_name;
+use crate::contracts::Guard;
 use crate::debugger::Asking;
 use crate::equal::{Search, equal};
 use crate::extensions;
@@ -86,6 +87,8 @@ pub enum Steps {
     /// Builds the text of a failed `assert`.
     Assert(Failed),
     /// Creates what `JSON.parse` has read.
+    /// Checks `invariant` after the method above it.
+    Guard(Guard),
     Json {
         /// The first call, until it is made.
         first: Option<Box<Frame>>,
@@ -106,6 +109,7 @@ impl Steps {
         match self {
             Self::Debug(_) => unreachable!("`ask` drives it"),
             Self::Serve(_) => unreachable!("`go_on` sends the answer itself"),
+            Self::Guard(_) => unreachable!("`go_on` starts the checks itself"),
             Self::Method {
                 func,
                 ready,

@@ -634,6 +634,54 @@ pub fn key_problem(
     None
 }
 
+/// What a method can change in a value of this type, and where it lies: ", it is in field `items` of
+/// struct `Cart`". `T` and a mixin can be anything, they are checked at run time.
+pub fn old_problem(
+    classes: &Classes,
+    enums: &Enums,
+    types: &Types,
+    value: Ty,
+) -> Option<(String, String)> {
+    let mut seen = HashSet::from([value]);
+    let mut queue = vec![(value, String::new())];
+    while let Some((ty, place)) = queue.pop().filter(|_| seen.len() <= MAX_SEEN) {
+        let mut inside = Vec::new();
+        match ty {
+            Ty::Array(_) | Ty::Hash(_) | Ty::Set(_) | Ty::Function(_) | Ty::Class(_) => {
+                return Some((type_name(classes, enums, types, ty), place));
+            }
+            Ty::Optional(id) => inside.push((types.item(id), place)),
+            Ty::Tuple(id) => {
+                let parts = types.parts(id);
+                inside.extend(parts.iter().map(|part| (*part, place.clone())));
+            }
+            Ty::Struct(id) | Ty::Error(Some(id)) => {
+                let Some(class) = classes.get(id) else {
+                    continue;
+                };
+                let title = class.title();
+                let fields = class.fields.iter().filter(|field| field.lazy.is_none());
+                inside.extend(fields.map(|field| {
+                    let place = format!(", it is in field `{}` of {title}", field.name);
+                    (field.ty, place)
+                }));
+            }
+            Ty::Enum(id) => {
+                let about = &enums[id];
+                for variant in &about.variants {
+                    let place =
+                        format!(", it is in variant `{}` of `{}`", variant.name, about.name);
+                    inside.extend(variant.types.iter().map(|ty| (*ty, place.clone())));
+                }
+            }
+            _ => {}
+        }
+        let new = inside.into_iter().rev();
+        queue.extend(new.filter(|(ty, _)| seen.insert(*ty)));
+    }
+    None
+}
+
 /// The parts of a value after `*`.
 pub enum Parts {
     /// Any number of values of this type.

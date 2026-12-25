@@ -551,6 +551,9 @@ impl<'a> View<'a> {
             | InstrKind::IsVariant { .. }
             | InstrKind::IsClass { .. }
             | InstrKind::NoBranch { .. }
+            | InstrKind::Broken(_)
+            | InstrKind::Accept
+            | InstrKind::Old(_)
             | InstrKind::Assert { .. }
             | InstrKind::Dbg { .. }
             | InstrKind::Debugger { .. }

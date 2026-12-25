@@ -4,7 +4,7 @@
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Slot, StrPiece};
 
-use crate::lower::split_bang;
+use crate::lower::{old_name, split_bang};
 
 /// `self` lies among the variables of a method under this name.
 pub const SELF: &str = "self";
@@ -22,6 +22,13 @@ pub fn names_in_lambdas(body: &[Expr], is_own: &dyn Fn(&str) -> bool) -> Vec<Str
 /// Names in the whole code, together with the blocks and lambdas in it.
 pub fn names(body: &[Expr], is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
     collect(body, true, is_own)
+}
+
+/// Each `old(...)` in this code: its place and the value to remember.
+pub fn olds(body: &[Expr]) -> Vec<(Span, Expr)> {
+    let mut found = Names::new(&|_| false, false);
+    found.body(body);
+    found.olds
 }
 
 /// Whether the program can stop in this code, together with its blocks and lambdas.
@@ -63,6 +70,7 @@ struct Names<'a> {
     lambda: Option<usize>,
     changes: Vec<Change>,
     has_debugger: bool,
+    olds: Vec<(Span, Expr)>,
 }
 
 impl<'a> Names<'a> {
@@ -74,6 +82,7 @@ impl<'a> Names<'a> {
             lambda: None,
             changes: Vec::new(),
             has_debugger: false,
+            olds: Vec::new(),
         }
     }
 }
@@ -221,6 +230,16 @@ impl Names<'_> {
                 self.expr(condition);
                 self.expr(yes);
                 self.expr(no);
+            }
+            // Its value is computed before the method, outside all lambdas.
+            ExprKind::Old(value) => {
+                self.add(&old_name(expr.span));
+                self.olds.push((expr.span, (**value).clone()));
+                let outer = std::mem::replace(&mut self.in_lambda, false);
+                let around = self.lambda.take();
+                self.expr(value);
+                self.in_lambda = outer;
+                self.lambda = around;
             }
             ExprKind::Rescue { value, fallback } => {
                 self.expr(value);

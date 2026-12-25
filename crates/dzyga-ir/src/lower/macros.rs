@@ -110,6 +110,7 @@ fn as_def(declared: &Macro, name: &str) -> Expr {
         raises: Vec::new(),
         forall: Vec::new(),
         decorators: Vec::new(),
+        contracts: Vec::new(),
         body: declared.body.clone(),
     };
     Expr {

@@ -6,6 +6,7 @@ mod boundary;
 mod branches;
 mod by_name;
 mod console;
+mod contracts;
 mod debugger;
 mod equal;
 mod extensions;

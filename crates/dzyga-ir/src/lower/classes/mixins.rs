@@ -307,6 +307,7 @@ impl Context {
             fields: own.fields,
             methods: own.methods,
             class_methods: Vec::new(),
+            invariants: Vec::new(),
             overridden: HashSet::new(),
         }));
         classes.push(text);
@@ -545,6 +546,7 @@ impl ClassInfo {
             fields: fields.collect::<Vec<FieldInfo>>(),
             methods: methods.collect(),
             class_methods: Vec::new(),
+            invariants: Vec::new(),
             code: 0,
         }
     }

@@ -2,10 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Decorated, Decorator, Def, Enum, Expr,
-    ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook, Include, Let,
-    Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Test, TestOptions,
-    TestSetup, Type, TypeKind, TypeParam,
+    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Contract, Decorated, Decorator, Def, Enum,
+    Expr, ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook, Include,
+    Let, Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Test,
+    TestOptions, TestSetup, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
@@ -86,6 +86,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Ternary { condition, yes, no } => {
             format!("({} ? {} : {})", expr(condition), expr(yes), expr(no))
         }
+        ExprKind::Old(value) => format!("old({})", expr(value)),
         ExprKind::Rescue { value, fallback } => {
             format!("({} rescue {})", expr(value), expr(fallback))
         }
@@ -436,7 +437,12 @@ fn show_def(def: &Def) -> String {
     if !def.forall.is_empty() {
         head += &format!(" forall {}", type_params(&def.forall));
     }
-    format!("{head} {{ {} }}", show(&def.body))
+    let contracts: String = def.contracts.iter().map(show_contract).collect();
+    format!("{head} {{ {contracts}{} }}", show(&def.body))
+}
+
+fn show_contract(contract: &Contract) -> String {
+    format!("{} {}; ", contract.kind.word(), expr(&contract.condition))
 }
 
 fn show_decorator(decorator: &Decorator) -> String {
@@ -511,6 +517,10 @@ fn show_class(class: &Class) -> String {
             line += &format!(" = {}", expr(value));
         }
         lines.push((field.span.start, line + "\n"));
+    }
+    for contract in &class.invariants {
+        let line = format!("  invariant {}\n", expr(&contract.condition));
+        lines.push((contract.span.start, line));
     }
     let include = |Include { mixin, args }: &Include| {
         let args = if args.is_empty() {
@@ -1697,7 +1707,6 @@ fn names_what_it_cannot_do_yet() {
             "def f((a, b) : (Int, Int))\nend",
             "unpacking tuples in the parameters of `def` and a lambda",
         ),
-        ("def f(n : Int)\n  requires n > 0\nend", "`requires`"),
         (
             "def f(a : borrow Int)\nend",
             "`borrow` with type `Int`, for now only with `Array(T)`",
@@ -1707,8 +1716,6 @@ fn names_what_it_cannot_do_yet() {
         ("f(move [1])", "`move`"),
         ("f(1, x: mut a)", "`mut`"),
         ("puts mut a", "`mut`"),
-        ("class A\n  invariant 1 > 0\nend", "`invariant`"),
-        ("struct A\n  invariant (a > 0)\nend", "`invariant`"),
     ];
     for (source, what) in cases {
         let message = error(source);
@@ -3777,7 +3784,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 40] = [
+const EXAMPLES: [&str; 41] = [
     "actors",
     "hello",
     "variables",
@@ -3814,6 +3821,7 @@ const EXAMPLES: [&str; 40] = [
     "enumerable",
     "extensions",
     "decorators",
+    "contracts",
     "memoized",
     "macros",
     "auditable",
@@ -5815,5 +5823,178 @@ fn actor_can_be_internal() {
         "class B\n  internal actor A\n  end\nend",
     ] {
         parse(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    }
+}
+
+#[test]
+fn contracts() {
+    check(
+        "def f(n : Int) : Int\n  ensures result > old(n)\n\n  requires n > 0\n  in 1 then 2\nend",
+        "def f(n : Int) : Int { ensures ($result > old($n)); requires ($n > 0); case params in 1 { 2 } }",
+    );
+    check(
+        "class A\n  invariant a > 0\n  a : Int\n  invariant !a.zero? rescue false\nend",
+        "class A\n  a : Int\n  invariant (a > 0)\n  invariant ((!a.zero?()) rescue false)\nend",
+    );
+    // `i` of a block inside `old` is another variable.
+    check(
+        "def f(a : Array(Int))\n  ensures a.all? { |i| i > old(a.count { |i| i > 1 }) }\nend",
+        "def f(a : Array(Int)) { ensures $a.all?() {|i| ($i > old($a.count() {|i| ($i > 1) })) };  }",
+    );
+}
+
+#[test]
+fn contract_words_are_ordinary_names() {
+    check(
+        "requires = 1\nrequires + 1",
+        "requires = 1; ($requires + 1)",
+    );
+    check(
+        "def ensures(n : Int)\nend\nensures(1)",
+        "def ensures(n : Int) {  }; ensures(1)",
+    );
+    check(
+        "def f(n : Int)\n  old = 1\n  result = old\n  result\nend",
+        "def f(n : Int) { old = 1; result = $old; $result }",
+    );
+    check(
+        "def old(n : Int) : Int\n  n\nend\nputs old(1)",
+        "def old(n : Int) : Int { $n }; puts(old(1))",
+    );
+    check(
+        "class A\n  result : Int\n  def f : Int\n    result\n  end\nend",
+        "class A\n  result : Int\n  def f() : Int { result }\nend",
+    );
+}
+
+#[test]
+fn wrong_contracts() {
+    let cases = [
+        (
+            "def f(n : Int)\n  puts n\n  requires n > 0\nend",
+            "3:3",
+            "at the start of a `def`",
+        ),
+        ("requires 1 > 0", "1:1", "at the start of a `def`"),
+        (
+            "struct A\n  a : Int\n  invariant a > 0\nend",
+            "3:3",
+            "in `class` and `actor`",
+        ),
+        (
+            "mixin A\n  invariant a > 0\nend",
+            "2:3",
+            "in `class` and `actor`",
+        ),
+        (
+            "extend Int\n  invariant a > 0\nend",
+            "2:3",
+            "in `class` and `actor`",
+        ),
+        (
+            "error A\n  invariant a > 0\nend",
+            "2:3",
+            "in `class` and `actor`",
+        ),
+        (
+            "module A\n  invariant a > 0\nend",
+            "2:3",
+            "in `class` and `actor`",
+        ),
+        (
+            "class A\n  private invariant a > 0\nend",
+            "2:3",
+            "`private` is not written before",
+        ),
+        (
+            "class A\n  lazy invariant a > 0\nend",
+            "2:3",
+            "`lazy` is only allowed on a field",
+        ),
+        (
+            "def f(a : Int)\n  requires a > 0, a < 5\nend",
+            "2:17",
+            "takes one condition",
+        ),
+        (
+            "def f(a : Int)\n  requires a > 0 if a\nend",
+            "2:18",
+            "there is no `if` after it",
+        ),
+        (
+            "class A\n  invariant a > 0, a < 5\nend",
+            "2:18",
+            "takes one condition",
+        ),
+        (
+            "def f(a : Int)\n  requires old(a) > 0\nend",
+            "2:12",
+            "only allowed in `ensures`",
+        ),
+        (
+            "def f(a : Int) : Int\n  requires result > 0\n  1\nend",
+            "2:12",
+            "only in `ensures`",
+        ),
+        (
+            "class A\n  invariant old(a) > 0\nend",
+            "2:13",
+            "only allowed in `ensures`",
+        ),
+        (
+            "class A\n  invariant result > 0\nend",
+            "2:13",
+            "only in `ensures`",
+        ),
+        (
+            "def f(a : Int)\n  old(a)\nend",
+            "2:3",
+            "only allowed in `ensures`",
+        ),
+        (
+            "def f(a : Int) : Int\n  puts result\n  1\nend",
+            "2:8",
+            "only in `ensures`",
+        ),
+        (
+            "def f(a : Int)\n  ensures result > 0\nend",
+            "2:11",
+            "`f` returns nothing",
+        ),
+        (
+            "def f(a : Int)\n  ensures a > old(old(a))\nend",
+            "2:19",
+            "cannot be inside `old`",
+        ),
+        (
+            "def f(a : Int) : Int\n  ensures a > old(result)\n  1\nend",
+            "2:19",
+            "take it out",
+        ),
+        (
+            "def f(a : Int)\n  ensures old a\nend",
+            "2:11",
+            "in parentheses",
+        ),
+        (
+            "def f(a : Int)\n  ensures old() > 1\nend",
+            "2:11",
+            "takes a value",
+        ),
+        (
+            "def f(a : Int)\n  ensures old(a, a) > 1\nend",
+            "2:16",
+            "takes one value",
+        ),
+        (
+            "def f(a : Array(Int))\n  ensures a.all? { |i| i == old(i) }\nend",
+            "2:33",
+            "`i` is not known before the method",
+        ),
+    ];
+    for (source, place, words) in cases {
+        let message = error(source);
+        assert!(message.contains(place), "{source}\n{message}");
+        assert!(message.contains(words), "{source}\n{message}");
     }
 }

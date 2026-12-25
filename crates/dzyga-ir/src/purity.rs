@@ -1,7 +1,9 @@
-//! Code that must change nothing: a condition after `if` in an `in` branch and everything it calls.
+//! Code that must change nothing: a condition after `if` in an `in` branch, a contract and everything
+//! they call.
 //! It does not matter whether the program gets to a change.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
@@ -63,7 +65,7 @@ enum Asked {
 pub fn check(
     program: &Program,
     first: FuncId,
-    conditions: &[Span],
+    conditions: &[(Span, Rc<str>)],
     getters: &[Span],
 ) -> Vec<Error> {
     if conditions.is_empty() && getters.is_empty() {
@@ -73,9 +75,9 @@ pub fn check(
     let mut found = Vec::new();
     for id in first..program.functions.len() {
         for instr in instrs(&program.functions[id]) {
-            let around = |span: &&Span| contains(**span, instr.span);
+            let around = |(span, _): &&(Span, Rc<str>)| contains(*span, instr.span);
             if let Some(condition) = conditions.iter().find(around) {
-                found.push((id, instr, Some(*condition)));
+                found.push((id, instr, Some(condition)));
             } else if getters.contains(&instr.span) {
                 found.push((id, instr, None));
             }
@@ -85,25 +87,22 @@ pub fn check(
     for (id, instr, condition) in found {
         // What a language block does is known from the call it is given to.
         let mut step = match condition {
-            Some(condition) if purity.is_inside(id, condition) => Step::default(),
+            Some((condition, _)) if purity.is_inside(id, *condition) => Step::default(),
             _ => purity.step((id, false), instr),
         };
-        if let Some(condition) = condition {
+        if let Some((condition, _)) = condition {
             step.does = step
                 .does
-                .or_else(|| purity.write_outside(id, instr, condition));
+                .or_else(|| purity.write_outside(id, instr, *condition));
         }
-        steps.push((id, instr.span, step, condition.is_some()));
+        steps.push((id, instr.span, step, condition.map(|(_, what)| &**what)));
     }
     let calls = purity.follow(steps.iter().flat_map(|(_, _, step, ..)| step.calls.clone()));
 
     let mut errors = Vec::new();
-    for (id, span, step, is_condition) in steps {
-        let what = if is_condition {
-            "the condition of a branch must change nothing"
-        } else {
-            "a branch reads this field through its getter, and it must change nothing"
-        };
+    for (id, span, step, condition) in steps {
+        let getter = "a branch reads this field through its getter, and it must change nothing";
+        let what = condition.unwrap_or(getter);
         let mut called = step.calls.iter();
         let reason = step.does.map(|does| format!("it {does}")).or_else(|| {
             called.find_map(|node| {

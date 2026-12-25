@@ -610,6 +610,7 @@ impl Parser<'_> {
         self.gone_reads.truncate(reads);
         self.decorators.clear();
         self.command_at = None;
+        self.contract = None;
         self.macros.params.clear();
         read.map(|body| (body, end))
     }
@@ -834,6 +835,7 @@ impl Parser<'_> {
             parent_args: Vec::new(),
             includes: Vec::new(),
             lets: Vec::new(),
+            invariants: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
             items: Vec::new(),

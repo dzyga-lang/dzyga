@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-pub use dzyga_syntax::ast::{Borrow, ClassKind};
+pub use dzyga_syntax::ast::{Borrow, ClassKind, ContractKind};
 use dzyga_syntax::{Sources, Span};
 
 use crate::generics::{Classes, Enums, Params, made_id, made_number};
@@ -366,6 +366,8 @@ pub struct Class {
     /// Together with the parent methods the class did not override. Together with getters and
     /// setters, the name of a setter ends with `=`. For an operator it is the operator itself.
     pub methods: Vec<Method>,
+    /// Functions with the `invariant` lines of the ancestors and then of the class itself.
+    pub invariants: Vec<FuncId>,
     /// `def self.`: they are called directly, here they are only for the hint in `panic`.
     pub class_methods: Vec<ClassMethod>,
 }
@@ -700,6 +702,8 @@ pub struct Function {
     pub params: usize,
     /// The default value of a parameter: it sees the previous parameters themselves, not copies.
     pub is_default: bool,
+    /// It checks `requires` before `Accept`: a `panic` until then is not the fault of the method.
+    pub refuses: bool,
     /// Numbers of the lambda parameters that have `Float` or an `enum` written.
     pub wanted_params: Vec<(usize, Wanted)>,
     /// Parameters with `borrow` and `borrow mut`.
@@ -1679,6 +1683,12 @@ pub enum InstrKind {
     },
     /// Stops the program with this ready string.
     Panic(VarId),
+    /// Stops the program: the condition of the contract is false. The place is the contract itself.
+    Broken(ContractKind),
+    /// All `requires` are fine, the method starts now.
+    Accept,
+    /// The value for `old(...)`. It is a `panic` if the method can change it.
+    Old(VarId),
     /// `quote` in a macro: the values of `$` in the quote that starts at this place.
     Quote {
         id: usize,
@@ -1829,6 +1839,8 @@ impl InstrKind {
             | Self::New(_)
             | Self::RunExample(_)
             | Self::Sequence(_)
+            | Self::Broken(_)
+            | Self::Accept
             | Self::Gets => Vec::new(),
             Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],
@@ -1846,6 +1858,7 @@ impl InstrKind {
                 [*object, *value].into_iter().chain(args).collect()
             }
             Self::Copy(value)
+            | Self::Old(value)
             | Self::Move(value)
             | Self::Cast { value, .. }
             | Self::Snapshot(value)

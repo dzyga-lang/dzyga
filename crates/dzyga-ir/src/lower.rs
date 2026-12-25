@@ -8,6 +8,7 @@ mod cast;
 mod classes;
 mod collections;
 mod console;
+mod contracts;
 mod dbg;
 mod debugger;
 mod decorators;
@@ -63,6 +64,7 @@ use classes::{
     lower_setup, lower_test,
 };
 pub use console::{Added, Console, Opened};
+pub use contracts::old_name;
 use debugger::Point;
 pub use debugger::Stopped;
 use decorators::{DecoratorInfo, Wrapped, only_calls};
@@ -481,6 +483,9 @@ fn lower_method(
     cx.visible
         .extend(forall.iter().flat_map(|params| params.iter()));
     let first = functions.len();
+    if !def.contracts.is_empty() {
+        contracts::lower_contracts(cx, def, owner, first, &full_name, functions);
+    }
     for number in 0..def.decorators.len() {
         decorators::lower_wrapper(cx, def, number, owner, first, &full_name, functions);
     }
@@ -681,7 +686,7 @@ struct Context {
     setup: Option<SetupInfo>,
     /// Decorators by their names.
     decorators: HashMap<String, Rc<DecoratorInfo>>,
-    /// How many decorators the method has and its signature, by the number of the outer wrapper.
+    /// How many functions stand around the method and its signature, by the number of the outer one.
     decorated: HashMap<FuncId, (usize, Signature)>,
     /// The hidden classes of all `extend`s.
     extensions: Vec<ClassId>,
@@ -716,8 +721,9 @@ struct Context {
     vars_around: HashMap<usize, Vec<String>>,
     errors: Vec<Error>,
     warnings: Vec<Error>,
-    /// Conditions after `if` in `in` branches: they must change nothing.
-    conditions: Vec<Span>,
+    /// Conditions that must change nothing and the start of the error: after `if` in `in` branches
+    /// and in contracts.
+    conditions: Vec<(Span, Rc<str>)>,
     /// Fields in patterns: getters read them.
     getters: Vec<Span>,
     /// Bodies of language blocks and lambdas. `None` while a body is still being lowered.
@@ -997,7 +1003,7 @@ impl Context {
             *next_id - 1
         };
         let id = take_id();
-        for _ in &def.decorators {
+        for _ in 0..contracts::wrappers(def) {
             take_id();
         }
         let mut params = Vec::new();
@@ -1448,6 +1454,7 @@ impl Code {
             cells: 0,
             params,
             is_default: false,
+            refuses: false,
             wanted_params: Vec::new(),
             borrows: Vec::new(),
             kept: Kept::Always,
@@ -1590,6 +1597,7 @@ impl<'a> Builder<'a> {
                     | InstrKind::Exit(_)
                     | InstrKind::NoBranch { .. }
                     | InstrKind::Unexpected { .. }
+                    | InstrKind::Broken(_)
             );
             block.instrs.push(Instr { target, kind, span });
             if stops {
@@ -2713,6 +2721,7 @@ impl<'a> Builder<'a> {
                 let place = ty.map(|ty| BlockPlace::of(&ty)).unwrap_or_default();
                 return self.lambda(lambda, &place, span);
             }
+            ExprKind::Old(_) => return self.read_old(span),
             ExprKind::Rescue { value, fallback } => {
                 return self.rescue_in_line(value, fallback, hint, span);
             }

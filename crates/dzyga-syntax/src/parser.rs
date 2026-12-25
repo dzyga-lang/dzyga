@@ -14,6 +14,7 @@ use crate::docs::Written;
 use crate::lexer::lex_as;
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
 
+mod contracts;
 mod factories;
 mod helpers;
 mod macros;
@@ -259,6 +260,7 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         command_at: None,
         part_at: None,
         case_body: None,
+        contract: None,
         lambda_raises: true,
         lets: Vec::new(),
         tests: HashSet::new(),
@@ -444,6 +446,8 @@ struct Parser<'a> {
     part_at: Option<usize>,
     /// The depth of statements directly in the body of a `case` branch, if we are in it.
     case_body: Option<usize>,
+    /// The contract we are reading.
+    contract: Option<contracts::Place>,
     /// Whether `raises` belongs to the lambda type. In a `def` result without parentheses these are
     /// the errors of the `def`.
     lambda_raises: bool,
@@ -2047,6 +2051,7 @@ impl Parser<'_> {
                 raises,
                 forall: Vec::new(),
                 decorators: Vec::new(),
+                contracts: Vec::new(),
                 body,
             },
         };
@@ -2742,6 +2747,7 @@ impl Parser<'_> {
                 raises,
                 forall,
                 decorators,
+                contracts: Vec::new(),
                 body: Vec::new(),
             };
             return Ok((on_class, def, self.span_from(word.start)));
@@ -2750,14 +2756,7 @@ impl Parser<'_> {
             return self.expected("new line");
         }
         self.skip_newlines();
-        if let Some(TokenKind::Name(word)) = self.peek()
-            && ["requires", "ensures"].contains(&word.as_str())
-            && let Some(next) = self.tokens.get(self.pos + 1)
-            && next.space_before
-            && starts_expression(&next.kind)
-        {
-            return self.unsupported(&format!("`{word}`"));
-        }
+        let contracts = self.contracts(&name, result.is_some())?;
         let visible = self.locals.len();
         let body = if self.at_keyword(Keyword::In) {
             vec![self.def_branches(word, &params)?]
@@ -2779,6 +2778,7 @@ impl Parser<'_> {
             raises,
             forall,
             decorators,
+            contracts,
             body,
         };
         Ok((on_class, def, self.span_from(word.start)))
@@ -2934,6 +2934,7 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(Keyword::Macro)) => self.unsupported("`macro` inside a module"),
             _ if self.at_constant() => self.assignment(),
             _ if self.at_macro_line() => self.macro_body_line(),
+            _ if self.at_contract("invariant") => fail(self.span(), contracts::NO_INVARIANT),
             Some(TokenKind::Name(_)) if self.needs_parens().is_err() => {
                 Err(self.needs_parens().expect_err("this is checked"))
             }
@@ -3045,6 +3046,7 @@ impl Parser<'_> {
             parent_args: Vec::new(),
             includes: Vec::new(),
             lets: Vec::new(),
+            invariants: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
             items: Vec::new(),
@@ -3129,6 +3131,7 @@ impl Parser<'_> {
                 class.includes.push(include);
                 Ok(())
             }
+            _ if self.at_contract("invariant") => fail(self.span(), contracts::NO_INVARIANT),
             _ => fail(start, IN_EXTENSION),
         }
     }
@@ -3464,6 +3467,7 @@ impl Parser<'_> {
             parent_args,
             includes: Vec::new(),
             lets: Vec::new(),
+            invariants: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
             items: Vec::new(),
@@ -4294,10 +4298,13 @@ impl Parser<'_> {
                 class.items.push(self.macro_body_line()?);
                 Ok(())
             }
-            Some(TokenKind::Name(word))
-                if word == "invariant" && self.value_follows(self.pos + 1) =>
-            {
-                self.unsupported("`invariant`")
+            _ if self.at_contract("invariant") => {
+                if lazy {
+                    let word = self.tokens[self.pos - 1].span;
+                    return fail(word, "`lazy` is only allowed on a field");
+                }
+                self.no_mark(mark, "`invariant`")?;
+                self.invariant(class)
             }
             _ if self.at_constant() => {
                 self.unmarked(mark)?;
@@ -4429,6 +4436,9 @@ impl Parser<'_> {
         }
         if self.at_keyword(Keyword::Include) {
             return fail(self.span(), NO_INCLUDE);
+        }
+        if self.at_contract("invariant") {
+            return fail(self.span(), contracts::NO_INVARIANT);
         }
         self.field_member(None, false, class)
     }
@@ -5627,6 +5637,14 @@ impl Parser<'_> {
             }
         })?;
         let mut call = self.make_call(callee)?;
+        if let ExprKind::Call {
+            receiver: None,
+            name,
+            ..
+        } = &call.kind
+        {
+            self.note_contract_word(name, start);
+        }
         match &mut call.kind {
             ExprKind::Call {
                 args: list, block, ..
@@ -6273,6 +6291,11 @@ impl Parser<'_> {
         }
         self.pos += 1;
         self.no_hole(&name)?;
+        if self.contract.is_some()
+            && let Some(old) = self.contract_name(start, &name)?
+        {
+            return Ok(old);
+        }
         if let Some(call) = self.macro_call(&name)? {
             return Ok(call);
         }
@@ -6280,6 +6303,7 @@ impl Parser<'_> {
             let end = start + name.len();
             self.note_outside(&name, Span { start, end });
             self.note_assert_call(&name, start);
+            self.note_contract_word(&name, start);
             ExprKind::Call {
                 receiver: None,
                 safe: false,
@@ -6295,6 +6319,7 @@ impl Parser<'_> {
             self.inside_expression(&name)?;
             self.no_unless(&name)?;
             self.note_gone(&name, start);
+            self.note_result(&name, start);
             ExprKind::Name(name)
         };
         Ok(self.expr(start, kind))
@@ -7063,6 +7088,7 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
         parent_args: Vec::new(),
         includes: Vec::new(),
         lets: Vec::new(),
+        invariants: Vec::new(),
         fields,
         methods,
         items: Vec::new(),
@@ -7115,6 +7141,7 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
             raises: Vec::new(),
             forall: Vec::new(),
             decorators: Vec::new(),
+            contracts: Vec::new(),
             body: vec![expr(ExprKind::Array(vec![read]))],
         },
         span: place,

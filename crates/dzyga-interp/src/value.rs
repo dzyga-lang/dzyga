@@ -746,6 +746,9 @@ pub struct Object {
     slots: RefCell<Vec<(SlotId, Value)>>,
     /// Only an actor has it.
     state: Option<std::cell::Cell<State>>,
+    /// `new` has not finished yet, or a method of an object with `invariant` is running: nobody
+    /// checks it until the end.
+    is_open: std::cell::Cell<bool>,
     /// The number of the object that this one is a copy of, see `number`.
     copy_of: Option<u64>,
 }
@@ -787,6 +790,7 @@ impl Object {
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
             state: info.is_actor().then(|| State::Making.into()),
+            is_open: true.into(),
             copy_of: None,
         }
     }
@@ -800,6 +804,14 @@ impl Object {
         if let Some(old) = &self.state {
             old.set(state);
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.is_open.get()
+    }
+
+    pub fn set_open(&self, is_open: bool) {
+        self.is_open.set(is_open);
     }
 
     /// What tells objects apart in `hash`. While the object is stored somewhere, its address will
@@ -827,6 +839,7 @@ impl Object {
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
             state: None,
+            is_open: false.into(),
             copy_of: Some(self.number()),
         }
     }
@@ -867,7 +880,7 @@ impl Object {
     }
 
     /// All the values that are already there.
-    fn values(&self) -> Vec<Value> {
+    pub fn values(&self) -> Vec<Value> {
         let fields = self.fields.borrow();
         fields.iter().filter_map(Slot::value).cloned().collect()
     }
@@ -915,6 +928,7 @@ impl Object {
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
             state: None,
+            is_open: true.into(),
             copy_of: None,
         })
     }
