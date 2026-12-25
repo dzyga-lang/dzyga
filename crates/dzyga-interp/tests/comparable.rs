@@ -117,6 +117,30 @@ fn different_types_with_an_order() {
     );
 }
 
+/// A subclass fits its parent with types in parentheses.
+#[test]
+fn order_of_a_class_with_types() {
+    let source = "class Box(T)\n  value : T\n  n : Int\n  def <=>(other : Box(T)) : Int\n    \
+                  n <=> other.n\n  end\nend\nclass IntBox < Box(Int)\nend\n\
+                  a = Box(Int).new(value: 1, n: 1)\nb = IntBox.new(value: 1, n: 2)\n\
+                  items : Array(Box(Int)) = [b, a]\nputs a < b, items.sort[0].n, items.max!.n";
+    check(source, "true\n1\n2\n");
+}
+
+/// The language never says that a number is just not equal to a string.
+#[test]
+fn equality_of_different_types() {
+    let start = format!("{VERSION}a : Comparable = 5\n");
+    for (value, name) in [("\"a\"", "String"), ("v(5)", "Version")] {
+        let source = format!("{start}b : Comparable = {value}\na == b");
+        check_panic(
+            &source,
+            "a == b",
+            &format!("`==` does not work with `Int` and `{name}`"),
+        );
+    }
+}
+
 #[test]
 fn builtin_types_in_a_branch() {
     let show = "def show(x)\n  case x\n  in c : Comparable\n    puts \"yes\"\n  in _\n    puts \"no\"\n  end\nend\n";

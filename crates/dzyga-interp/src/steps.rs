@@ -479,7 +479,9 @@ fn check_other(
     if ty(left) == ty(right) || program.functions[method.func].is_dynamic {
         return Ok(());
     }
-    let param = &method.params[0];
+    // `T` is known only from the object.
+    let known = ty(left).and_then(|ty| program.classes[ty.class()?].method(&method.name));
+    let param = &known.unwrap_or(method).params[0];
     match boundary::misfit(program, param.ty, right) {
         Some(reason) => {
             let class = program.classes[left.as_object().class].title();
