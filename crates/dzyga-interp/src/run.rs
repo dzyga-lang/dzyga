@@ -1493,6 +1493,7 @@ fn go_on(
                     of: Alive::new(vars[*actor].as_object()),
                     word: *word,
                     code,
+                    holds: true,
                     setter: frame.sender_place(),
                     target: instr.target,
                 };

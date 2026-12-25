@@ -370,6 +370,16 @@ fn nobody_has_it() {
     );
 }
 
+/// The message that has not answered in time goes on first, and the timer waits behind it.
+#[test]
+fn behind_a_late_message() {
+    let source = "shared Trays : Table(String, Int)\nactor A\n  after 2.seconds do\n    puts \"after\"\n  \
+                  end\n  def print : Int\n    while !Trays.key?(\"paper\")\n    end\n    puts \"print\"\n    \
+                  1\n  end\n  def hello\n    puts \"hello\"\n  end\nend\na = A.spawn\n\
+                  a.within(1.seconds).print rescue 0\nputs \"pass 5\"\nTrays[\"paper\"] = 1\na.hello";
+    check(source, "", "6 print, 6 after, 6 hello");
+}
+
 // The end of the program
 
 #[test]

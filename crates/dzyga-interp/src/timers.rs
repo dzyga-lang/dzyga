@@ -152,6 +152,8 @@ pub struct Timer {
     pub of: Alive,
     pub word: TimerWord,
     pub code: Code,
+    /// The program does not end before it.
+    pub holds: bool,
     /// The code that has set the timer, see `Frame::sender`: the place and the types come from it.
     pub setter: Frame,
     /// The variable of the timer in that code.
@@ -211,8 +213,9 @@ impl Timers {
     pub fn next(&self) -> Option<(Duration, Rc<RefCell<Timer>>)> {
         let schedule = self.0.schedule.borrow();
         let due = schedule.next_due(|timer| {
-            let of = &timer.borrow().of;
-            of.is_alive() && of.actor.state() == Some(State::Idle)
+            let timer = timer.borrow();
+            let of = &timer.of;
+            timer.holds && of.is_alive() && of.actor.state() == Some(State::Idle)
         });
         due.map(|(due, timer)| (due, timer.clone()))
     }
