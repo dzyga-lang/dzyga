@@ -161,9 +161,7 @@ impl Range {
                 let edges = self.plain().both_edges(name)?;
                 let size = usize::try_from(range::count(edges)).ok();
                 let Some(mut items) = size.and_then(ops::list) else {
-                    return Err(format!(
-                        "`to_a`: not enough memory for the numbers of `{self}`"
-                    ));
+                    return Err(self.plain().no_room());
                 };
                 if let Some((first, last)) = edges {
                     items.extend((first..=last).map(Value::Int));

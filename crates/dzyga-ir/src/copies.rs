@@ -4,11 +4,16 @@
 //!
 //! What cannot be copied yet stays as it was: `check` in `dzyga-native` tells about it.
 
+mod plan;
+mod splice;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
+use std::ops::Range;
 use std::rc::Rc;
 
 use dzyga_syntax::{Error, Span};
 
+use self::plan::{Loaded, Shape};
 use crate::changes::{method, visit};
 use crate::structs::Use;
 use crate::types::{Unsupported, own_operator, type_name};
@@ -24,6 +29,8 @@ pub struct Copied {
     pub unsupported: Vec<Unsupported>,
     /// Copies that cannot be made.
     pub errors: Vec<Error>,
+    /// The same, but usually there is another error about it.
+    pub quiet: Vec<Error>,
     /// Copies have numbers from this one.
     pub first_copy: FuncId,
 }
@@ -34,8 +41,13 @@ const MAX_CHAIN: usize = 64;
 
 /// Makes the copies for everything that the commands of the file can reach.
 pub fn copy_generic(program: &Program, unsupported: &[Unsupported]) -> Copied {
+    let (program, library) = plan::with_library(program);
     let mut copies = Copies {
-        program,
+        program: &program,
+        library,
+        loaded: HashMap::new(),
+        texts: Vec::new(),
+        quiet: Vec::new(),
         functions: program.functions.clone(),
         known: HashMap::new(),
         made: Vec::new(),
@@ -69,6 +81,13 @@ type Place = (ClassId, usize);
 
 struct Copies<'a> {
     program: &'a Program,
+    /// Functions from `std/build.dzg`.
+    library: Range<FuncId>,
+    /// Code that stands in other functions, by its types.
+    loaded: HashMap<(Key, Option<Shape>), Rc<Loaded>>,
+    /// Whose code is in each function where calls with blocks have been replaced.
+    texts: Vec<(FuncId, HashSet<FuncId>)>,
+    quiet: Vec<Error>,
     functions: Vec<Function>,
     known: HashMap<Key, FuncId>,
     /// They go after the functions of the program.
@@ -93,30 +112,22 @@ impl<'a> Copies<'a> {
         self.made.get(id.checked_sub(self.program.functions.len())?)
     }
 
+    /// The function whose copy this is.
+    fn origin(&self, id: FuncId) -> Option<&'a Function> {
+        self.copy(id).map(|copy| &self.program.functions[copy.from])
+    }
+
     /// Goes over the calls in a function that the program can reach.
     fn look(&mut self, id: FuncId) {
         let copy = self.copy(id);
         let from = copy.map_or(id, |copy| copy.from);
         let known = copy.map(|copy| copy.known.clone()).unwrap_or_default();
-        let mut function = self.program.functions[from].clone();
-        self.put_types(&mut function, &known);
-        let mut blocks = std::mem::take(&mut function.blocks);
-        for instr in blocks.iter_mut().flat_map(|block| &mut block.instrs) {
-            let kind = match &mut instr.kind {
-                InstrKind::Place(read) => &mut **read,
-                kind => kind,
-            };
-            let caller = Caller {
-                id,
-                from: &self.program.functions[from],
-                function: &function,
-                known: &known,
-                target: instr.target,
-                span: instr.span,
-            };
-            self.look_at(&caller, kind);
-        }
-        function.blocks = blocks;
+        let loaded = self.see(from, &known, None, id, None);
+        let mut function = if loaded.plans.is_empty() {
+            loaded.function
+        } else {
+            splice::splice(self, id, known, loaded)
+        };
         // The copy knows it all.
         function.made.clear();
         function.given.clear();
@@ -192,7 +203,7 @@ impl<'a> Copies<'a> {
                     self.error(caller.span, &what);
                 }
             }
-            // The call itself tells that blocks are not supported.
+            // `check` tells about blocks that are still here.
             InstrKind::Call {
                 func, args, block, ..
             } if block.is_none() && !Program::is_builtin(*func) => {
@@ -575,6 +586,14 @@ impl<'a> Copies<'a> {
                 error: found.error.clone(),
             }));
         }
+        for (host, texts) in &self.texts {
+            let inside = |found: &&Unsupported| found.func != *host && texts.contains(&found.func);
+            let inside = unsupported.iter().filter(inside);
+            all.extend(inside.map(|found| Unsupported {
+                func: *host,
+                error: found.error.clone(),
+            }));
+        }
         let mut classes = self.program.classes.clone();
         classes.put_copies(self.classes, used);
         let program = Program {
@@ -586,6 +605,7 @@ impl<'a> Copies<'a> {
             program,
             unsupported: all,
             errors: self.errors,
+            quiet: self.quiet,
             first_copy,
         }
     }

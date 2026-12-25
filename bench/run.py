@@ -13,8 +13,10 @@ import tempfile
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent
-PROGRAMS = ["fib", "collatz", "mandelbrot", "nbody", "sieve", "matrix"]
+PROGRAMS = ["fib", "collatz", "mandelbrot", "nbody", "sieve", "matrix", "blocks"]
 RUNS = 12
+# Blocks and the same program with `for`: blocks must not be slower.
+TWIN = ("blocks", "blocks_for", "Dzyga")
 # The second kind of Rust stops on overflow of integers, like Dzyga does.
 KINDS = {
     "Dzyga": None,
@@ -54,12 +56,17 @@ def main():
             for kind in KINDS:
                 build(dzyga, name, kind, Path(folder) / f"{name} {kind}")
                 times[name, kind] = []
+        name, twin, kind = TWIN
+        build(dzyga, twin, kind, Path(folder) / twin)
+        times[twin, kind] = []
         # One after another, so that a busy moment does not spoil only one of them.
         for _ in range(RUNS):
             for name in PROGRAMS:
                 expected = (FOLDER / f"{name}.out").read_bytes()
                 for kind in KINDS:
                     times[name, kind].append(run(Path(folder) / f"{name} {kind}", expected))
+                if name == TWIN[0]:
+                    times[twin, "Dzyga"].append(run(Path(folder) / twin, expected))
 
     print("| Program | Dzyga, s | Rust, s | Rust with checks, s | To Rust | To Rust with checks |")
     print("|---|---|---|---|---|---|")
@@ -69,6 +76,9 @@ def main():
             f"| `{name}` | {ours:.3f} | {rust:.3f} | {checked:.3f} "
             f"| {ours / rust:.2f} | {ours / checked:.2f} |"
         )
+    name, twin, kind = TWIN
+    blocks, loops = min(times[name, kind]), min(times[twin, kind])
+    print(f"\n`{name}` with `for` in the place of blocks: {loops:.3f} s, blocks take {blocks / loops:.2f} of it")
 
 
 if __name__ == "__main__":

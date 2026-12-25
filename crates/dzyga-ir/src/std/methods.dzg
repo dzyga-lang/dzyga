@@ -106,9 +106,8 @@ def each_slice(items : Array(T), size : Int, &block : Array(T) -> nil) : Array(T
   try items.each do |item|
     part << item
     if part.size == size
-      full = part
+      try block.call(part)
       part = []
-      try block.call(full)
     end
   end
   try block.call(part) if !part.empty?

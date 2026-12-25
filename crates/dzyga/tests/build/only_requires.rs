@@ -268,3 +268,19 @@ fn only_build_has_it() {
     assert_eq!(code, Some(1));
     assert!(errors.contains("`ensures result > n`"), "{errors}");
 }
+
+#[test]
+fn function_with_a_block() {
+    let source = "def half(n : Int, &block : Int -> Int) : Int\n  requires n > 0\n  \
+                  ensures result > 1\n  try block.call(n / 2)\nend\n\
+                  puts half(2) { |x| x }\nputs half(0) { |x| x }";
+    let folder = save("only_requires_block", source);
+    let (code, output, errors) = only_requires(&folder);
+    assert_eq!((code, &*output), (Some(1), "1\n"), "{errors}");
+    let start = "a.dzg:7:6: panic: contract of `half` is broken: `requires n > 0`";
+    assert!(errors.starts_with(start), "{errors}");
+    broken_without_it(
+        &folder,
+        "contract of `half` is broken: `ensures result > 1`",
+    );
+}

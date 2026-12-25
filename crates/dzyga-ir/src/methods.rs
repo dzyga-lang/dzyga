@@ -9,9 +9,13 @@ use dzyga_syntax::{Span, parse_one};
 
 use crate::lower::lower_library;
 use crate::parallel::PARALLEL_MAP;
-use crate::{FuncId, Function, InstrKind, Kept, Program, Ty, Types};
+use crate::{
+    BinaryOp, BlockSource, FuncId, Function, Inline, Instr, InstrKind, Kept, Program, Ty, Types,
+    Var,
+};
 
 const TEXT: &str = include_str!("std/methods.dzg");
+const BUILD_TEXT: &str = include_str!("std/build.dzg");
 
 /// The name of `first` with a number in the text.
 const FIRST_SOME: &str = "first_some";
@@ -99,10 +103,72 @@ pub(crate) fn methods() -> Vec<Function> {
 /// The same functions with their types, for `dzyga build`: `map` has `forall T, U` there. The text
 /// says `Array(T)`, but the code only calls `each`, so it fits everything with `each`. Methods that
 /// need an operation written in Rust or `<` for `T` still have `Dynamic`: `flat_map`, `sum`,
-/// `sort`, `sort_by`, `max`, `min`, `max_by` and `min_by`.
+/// `sort`, `sort_by`, `max`, `min`, `max_by` and `min_by`. They are in `std/build.dzg`.
 pub fn typed_methods(types: &Rc<Types>) -> Vec<Function> {
     let tree = parse_one(TEXT, 0).expect("the library is written without errors");
     lower_library(&tree.body, Some(types.clone()))
+}
+
+/// The part of `sort` in `std/build.dzg`.
+pub(crate) const SORT_LIKE: &str = "sort_like";
+
+/// The functions from `std/build.dzg` and after them their blocks. They will have numbers from
+/// `first`.
+pub(crate) fn build_methods(types: &Rc<Types>, first: FuncId) -> Vec<Function> {
+    let tree = parse_one(BUILD_TEXT, 0).expect("the library is written without errors");
+    let mut functions = lower_library(&tree.body, Some(types.clone()));
+    let moved = |id: FuncId| id - Program::FIRST_METHOD + first;
+    for function in &mut functions {
+        function.outer = function.outer.map(moved);
+        for instr in function
+            .blocks
+            .iter_mut()
+            .flat_map(|block| &mut block.instrs)
+        {
+            if let InstrKind::Method {
+                receiver,
+                name,
+                block,
+                ..
+            } = &mut instr.kind
+            {
+                if let Some(BlockSource::Code(func)) = block {
+                    *func = moved(*func);
+                }
+                let native = name.strip_prefix(NATIVE).map(|name| match name {
+                    "sort" => Inline::Sort(*receiver),
+                    "last" => Inline::Last(*receiver),
+                    _ => unreachable!("there are only two of them"),
+                });
+                if let Some(native) = native {
+                    instr.kind = InstrKind::Inline(native);
+                }
+            }
+            put_type(function.vars.as_mut_slice(), instr);
+        }
+    }
+    functions
+}
+
+/// Operations with `T` have no type in an ordinary function.
+fn put_type(vars: &mut [Var], instr: &Instr) {
+    let ty = match &instr.kind {
+        InstrKind::Binary { op, .. }
+            if op.is_order() || matches!(op, BinaryOp::Eq | BinaryOp::NotEq) =>
+        {
+            Ty::Bool
+        }
+        InstrKind::Binary { left, .. } => vars[*left].ty,
+        InstrKind::Inline(Inline::Sort(_)) => Ty::Nil,
+        InstrKind::Inline(Inline::Last(_)) => Ty::Int,
+        InstrKind::Method { receiver, name, .. } if &**name == SORT_LIKE => vars[*receiver].ty,
+        InstrKind::Copy(from) | InstrKind::Move(from) => vars[*from].ty,
+        _ => return,
+    };
+    let target = &mut vars[instr.target];
+    if matches!(target.ty, Ty::Unknown | Ty::Dynamic) {
+        target.ty = ty;
+    }
 }
 
 fn compile() -> Vec<Function> {

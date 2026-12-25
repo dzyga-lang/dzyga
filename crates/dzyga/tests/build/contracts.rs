@@ -276,7 +276,7 @@ fn conditions_that_are_not_supported() {
     }
     for (i, (code, place)) in [
         ("requires (n > 0 ? \"a\" : \"b\") == \"a\"", "2:21"),
-        ("requires [n].all? { |i| i > 0 }", "2:12"),
+        ("requires n > 0 && [\"a\"].size > 0", "2:22"),
         ("ensures old(\"a\") == \"a\"", "2:11"),
     ]
     .into_iter()
@@ -291,7 +291,7 @@ fn conditions_that_are_not_supported() {
         let expected = format!("a.dzg:{place}: {soon}");
         assert!(errors.contains(&expected), "{errors}");
     }
-    let source = "def f(n : Int)\n  requires [n].all? { |i| i > 0 }\nend\nputs 1";
+    let source = "def f(n : Int)\n  requires [n].map { |i| \"a\" }.size > 0\nend\nputs 1";
     assert_eq!(same_done("contracts_unused", source), "1\n");
 }
 

@@ -371,9 +371,16 @@ impl Code<'_, '_> {
         self.write_value(value, ty, &place);
     }
 
+    /// How many calls `dzyga run` makes to get from this function to the code here.
+    pub fn depth(&self) -> usize {
+        let from = self.function.inlined.get(self.place.0);
+        from.map_or(0, |from| from.depth)
+    }
+
     /// Panics if there is no room for this many more calls.
-    fn check_depth(&mut self, calls: usize, span: Span) {
-        let limit = MAX_CALLS - (calls - 1);
+    pub fn check_depth(&mut self, calls: usize, span: Span) {
+        // Blocks inside each other are never that many.
+        let limit = (MAX_CALLS + 1).saturating_sub(calls);
         let deep = self.value(&format!("icmp ugt i32 %calls, {limit}"));
         self.panic_if(&deep, "dzyga_panic_deep", "", span);
     }
@@ -388,6 +395,7 @@ impl Code<'_, '_> {
         room: Option<String>,
         span: Span,
     ) -> Option<Given> {
+        let calls = self.depth() + calls;
         self.check_depth(calls, span);
         let ty = self.module.program.functions[func].result;
         let is_big = self.module.is_big(ty);
@@ -490,8 +498,12 @@ impl Code<'_, '_> {
             }
             Use::With => {
                 let classes = &self.module.program.classes;
-                let fields = class.with_fields(classes, args.len(), written, self.function.class);
-                self.check_depth(1, span);
+                // Fields of a struct are all its own.
+                let own = class.fields.first().map(|field| field.owner);
+                let own = own.filter(|_| !self.function.inlined.is_empty());
+                let from = own.or(self.function.class);
+                let fields = class.with_fields(classes, args.len(), written, from);
+                self.check_depth(self.depth() + 1, span);
                 let copy = format!("%v{target}");
                 self.copy_memory(Ty::Struct(id), &receiver, &copy);
                 for (field, arg) in fields.expect("types do not let it through") {
@@ -583,8 +595,12 @@ impl Code<'_, '_> {
         self.compared_frame = self.compared_frame.max(frame);
         let [a, b] = sides.map(|side| self.pointer(side));
         let site = self.module.site(span);
+        let calls = match self.depth() {
+            0 => "%calls".into(),
+            depth => self.value(&format!("add nuw i32 %calls, {depth}")),
+        };
         self.value(&format!(
-            "call i1 {equal}(ptr {a}, ptr {b}, {site}, i32 %calls)"
+            "call i1 {equal}(ptr {a}, ptr {b}, {site}, i32 {calls})"
         ))
     }
 
