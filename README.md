@@ -367,6 +367,12 @@ In a simple terminal (`TERM=dumb`) and with input from a file the console works 
 
 A function, class or constant can be declared again, the new declaration works for the following inputs. In a project directory all project names are visible, and the commands in its files are not executed.
 
+## Editors
+
+`dzyga lsp` is a language server: an editor starts it and talks to it through stdin and stdout. It shows errors and warnings of `dzyga check` for the text in the editor, also before it is saved, goes to the definition by types, and shows types and comments on hover. In a project all its files are checked. The program does not run, except its macros, and a macro that works for more than 5 seconds is stopped.
+
+[dzyga-vscode](https://github.com/dzyga-lang/dzyga-vscode) starts it by itself. In another editor set the command `dzyga lsp` for `.dzg` files and `Spinfile`.
+
 ## What is where
 
 - `crates/dzyga`: the `dzyga` command

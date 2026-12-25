@@ -54,7 +54,7 @@ use crate::methods::without_super;
 use crate::names::{SELF, SUPER, has_debugger, names_in_lambdas};
 use crate::parallel::{self, no_leaving};
 use crate::purity;
-use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told};
+use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told, type_name};
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
     FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Known, Literal,
@@ -100,6 +100,9 @@ pub struct Lowered {
     pub debuggers: Vec<Span>,
     /// What reads code typed at them. `None` if there are none or the program has errors.
     pub debug: Option<Console>,
+    /// Places of expressions and of new variables with their types, only if somebody asked for
+    /// them: `lower_seeing`. They are here for a program with errors too.
+    pub seen: Vec<(Span, String)>,
 }
 
 impl Lowered {
@@ -144,6 +147,18 @@ pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
     lower_as(&bodies(trees), None, Some((sources, None)), true)
 }
 
+/// The same as `lower_project_tests`, or as `lower_file_tests` if `is_project` is not set, together
+/// with the types of all expressions. For an editor.
+pub fn lower_seeing(trees: &[Tree], is_project: bool, sources: &Sources) -> Lowered {
+    let new = || Context {
+        seen: Some(Vec::new()),
+        ..Context::new(Rc::default())
+    };
+    let main = (!is_project && !trees.is_empty()).then_some(0);
+    let project = Some((sources, None));
+    lower_with(new, &bodies(trees), main, project, true)
+}
+
 /// Whether the language itself has a type or a module with this name.
 pub fn is_builtin(name: &str) -> bool {
     classes::BUILTIN_TYPES.contains(&name)
@@ -163,11 +178,22 @@ fn lower_as(
     only_constants: bool,
 ) -> Lowered {
     let new = || Context::new(Rc::default());
+    lower_with(new, files, main, project, only_constants)
+}
+
+fn lower_with(
+    new: impl Fn() -> Context,
+    files: &[&[Expr]],
+    main: Option<usize>,
+    project: Option<(&Sources, Option<&str>)>,
+    only_constants: bool,
+) -> Lowered {
     let (mut cx, program) = with_library(new, files, main, project, only_constants);
     let warnings = std::mem::take(&mut cx.warnings);
     let type_errors = cx.take_type_errors();
     let unsupported = std::mem::take(&mut cx.unsupported);
     let debuggers = std::mem::take(&mut cx.debuggers);
+    let seen = cx.seen_types();
     let debug = match &program {
         Ok(program) if type_errors.is_empty() && !cx.points.is_empty() => {
             Some(Console::of(cx, program.clone()))
@@ -181,6 +207,7 @@ fn lower_as(
         unsupported,
         debuggers,
         debug,
+        seen,
     }
 }
 
@@ -611,6 +638,8 @@ struct Context {
     points: Vec<Rc<Point>>,
     /// See `Lowered::debuggers`.
     debuggers: Vec<Span>,
+    /// See `Lowered::seen`. `None` if nobody needs it.
+    seen: Option<Vec<(Span, Ty)>>,
     /// Constants whose types depend on themselves.
     circles: Vec<Error>,
     /// Where dynamic files start.
@@ -945,6 +974,23 @@ impl Context {
         for error in purity::check(program, first, &self.conditions, &self.getters) {
             self.type_error(error.span, error.message);
         }
+    }
+
+    /// The code of a function is ready: remembers the types of these variables.
+    fn see(&mut self, seen: Vec<(Span, VarId)>, vars: &[Var]) {
+        if let Some(all) = &mut self.seen {
+            all.extend(seen.into_iter().map(|(span, id)| (span, vars[id].ty)));
+        }
+    }
+
+    /// What the program has in its files, without places whose types are not known.
+    fn seen_types(&mut self) -> Vec<(Span, String)> {
+        let seen = self.seen.take().unwrap_or_default();
+        let seen = seen
+            .into_iter()
+            .filter(|(span, ty)| ty.is_known() && !is_library(*span));
+        let name = |ty| type_name(&self.described, &self.described_enums, &self.types, ty);
+        seen.map(|(span, ty)| (span, name(ty))).collect()
     }
 
     /// Type errors in file order.
@@ -1398,6 +1444,8 @@ struct Code {
     given: HashMap<String, VarId>,
     /// Types of values after `*` in calls, by the array `Splat` gave.
     stars: HashMap<VarId, Ty>,
+    /// Values and new variables for `Context::seen`.
+    seen: Vec<(Span, VarId)>,
 }
 
 impl Code {
@@ -1450,6 +1498,7 @@ impl Code {
             in_lambdas,
             given: HashMap::new(),
             stars: HashMap::new(),
+            seen: Vec::new(),
         }
     }
 
@@ -1589,8 +1638,19 @@ impl<'a> Builder<'a> {
         self.settle_mixed();
         let types = self.cx.types.clone();
         let text = (self.text_class(), self.file);
-        self.f
-            .finish(&types, name, text, params, None, self.is_dynamic)
+        let seen = std::mem::take(&mut self.f.seen);
+        let function = self
+            .f
+            .finish(&types, name, text, params, None, self.is_dynamic);
+        self.cx.see(seen, &function.vars);
+        function
+    }
+
+    /// An editor may ask what lies in this variable or value.
+    fn see(&mut self, span: Span, value: VarId) {
+        if self.cx.seen.is_some() {
+            self.f.seen.push((span, value));
+        }
     }
 
     /// The class in whose text the code is written: for the code of a mixin it is the mixin itself,
@@ -1680,6 +1740,17 @@ impl<'a> Builder<'a> {
 
     /// A new variable with this value.
     fn declare(&mut self, name: &str, hint: Ty, value: InstrKind, span: Span) {
+        self.declare_at(name, hint, value, (span, span));
+    }
+
+    /// The second place is where the name is written.
+    fn declare_at(
+        &mut self,
+        name: &str,
+        hint: Ty,
+        value: InstrKind,
+        (span, written): (Span, Span),
+    ) {
         let errors = match &value {
             InstrKind::Move(value) => self.f.errors.get(value).cloned(),
             _ => None,
@@ -1696,9 +1767,12 @@ impl<'a> Builder<'a> {
             let value = self.emit(value, span);
             let id = self.local_var(name, true, hint);
             self.emit_to(id, InstrKind::NewCell(value), span);
+            // The variable itself has the cell.
+            self.see(written, value);
         } else {
             let id = self.local_var(name, false, hint);
             self.emit_to(id, value, span);
+            self.see(written, id);
         }
         // `e = assert_raises(NotFound, Timeout) { ... }`
         if let Some(classes) = errors
@@ -1733,6 +1807,9 @@ impl<'a> Builder<'a> {
                 _ if self.cx.is_dynamic(span) => told(),
                 _ => hint,
             };
+            if name != SELF && is_plain(name) {
+                self.see(span, id);
+            }
             if cell {
                 cells.push((id, span));
             }
@@ -2183,11 +2260,11 @@ impl<'a> Builder<'a> {
             };
             match slots {
                 [slot] if !is_group(slot) => {
-                    b.declare(
+                    b.declare_at(
                         &slot_text(slot),
                         Ty::Unknown,
                         item(ItemPart::Key),
-                        items.span,
+                        (items.span, slot.span),
                     );
                 }
                 slots => {
@@ -2452,7 +2529,8 @@ impl<'a> Builder<'a> {
                     Some(ty) => self.expect(ty, value, place),
                     None => self.check_not_only_nil(name, value, place),
                 }
-                self.declare(name, hint, InstrKind::Move(value), span);
+                let places = (span, target.span);
+                self.declare_at(name, hint, InstrKind::Move(value), places);
                 if let Some(ty) = declared {
                     self.set_declared(name, ty);
                     self.first_value(name, value);
@@ -2632,6 +2710,7 @@ impl<'a> Builder<'a> {
     fn value_as(&mut self, expr: &Expr, hint: Ty) -> VarId {
         let value = self.compute(expr, hint);
         self.f.places.insert(value, expr.span);
+        self.see(expr.span, value);
         self.note_source(expr, value);
         value
     }
@@ -2881,6 +2960,7 @@ impl<'a> Builder<'a> {
     fn place(&mut self, expr: &Expr) -> VarId {
         let value = self.place_itself(expr);
         self.f.places.entry(value).or_insert(expr.span);
+        self.see(expr.span, value);
         self.note_source(expr, value);
         value
     }
