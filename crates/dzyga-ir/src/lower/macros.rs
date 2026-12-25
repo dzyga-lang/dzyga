@@ -69,7 +69,8 @@ fn lower_in(cx: &mut Context, body: &[Expr], library: &[TextId]) -> Result<Progr
         types: cx.types.clone(),
         tests: Vec::new(),
         before_worker: Vec::new(),
-        actor_down: None,
+        misses: [None; 2],
+        duration: None,
         is_checked: false,
         has_boundary: false,
     };

@@ -234,10 +234,8 @@ impl Merge<'_> {
             // Nobody runs them here.
             tests: Vec::new(),
             before_worker: Vec::new(),
-            actor_down: match new.actor_down {
-                Some(id) => self.map.classes[id],
-                None => old.actor_down,
-            },
+            misses: [0, 1].map(|id| self.library_class(new.misses[id], old.misses[id])),
+            duration: self.library_class(new.duration, old.duration),
             is_checked: new.is_checked,
             has_boundary: new.has_boundary,
         };
@@ -329,6 +327,11 @@ impl Merge<'_> {
     /// The number of a class that the running program already has.
     fn known_class(&self, id: ClassId) -> Option<ClassId> {
         self.map.classes[id].filter(|place| *place < self.old.classes.len())
+    }
+
+    /// Values of a class that the new version does not use can still be there.
+    fn library_class(&self, new: Option<ClassId>, old: Option<ClassId>) -> Option<ClassId> {
+        new.map_or(old, |id| self.map.classes[id])
     }
 
     fn match_enums(&mut self) -> Option<Vec<usize>> {
@@ -847,7 +850,7 @@ fn is_same_call(old: &Function, new: &Function) -> bool {
         && old.vars[..old.params] == new.vars[..new.params]
         && old.wraps == new.wraps
         && old.refuses == new.refuses
-        && old.passes_down == new.passes_down
+        && old.passes == new.passes
         && old.borrows == new.borrows
         && old.kept == new.kept
         && old.block_params == new.block_params

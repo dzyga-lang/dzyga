@@ -835,9 +835,13 @@ fn try_where_the_fall_can_go_on() {
         right(&with_actor(&format!("{start}try acc.total\nend")));
         right(&with_actor(&format!("{start}acc.total rescue 0\nend")));
         // Its own `rescue` is nearer.
-        let inside = "begin\n    acc.total\n  rescue ActorDown\n    0\n  end\nend";
+        let inside = format!("begin\n    acc.total\n  rescue {class}\n    0\n  end\nend");
         right(&with_actor(&format!("{start}{inside}")));
     }
+    // The other error can still go on.
+    let code = "def sum(acc : Account) : Int raises Error\n  begin\n    acc.total\n  rescue \
+                ActorDown\n    0\n  end\nend";
+    wrong(&with_actor(code), "acc.total", &["`ActorTimeout`", "`try`"]);
 }
 
 #[test]
@@ -909,4 +913,24 @@ fn on_start_catches_nothing_by_itself() {
     let code = "actor A\n  def on_start\n    puts try find(1)\n  end\nend";
     right(code);
     wrong(&code.replace("try ", ""), "find(1)", &["`try`"]);
+}
+
+#[test]
+fn actor_timeout() {
+    right(&with_actor(
+        "begin\n  acc.total\nrescue ActorTimeout\n  puts 1\nend\nbegin\n  try acc.total\nrescue \
+         ActorTimeout\n  puts 1\nend",
+    ));
+    // Nobody waits for `spawn` with a clock.
+    wrong(
+        &with_actor("begin\n  Account.spawn\nrescue ActorTimeout\n  puts 1\nend"),
+        "rescue ActorTimeout",
+        &["nothing to catch", "`ActorTimeout`"],
+    );
+    let code = "def sum(acc : Account) : Int raises ActorTimeout\n  try acc.total\nend";
+    right(&with_actor(code));
+    let words = &["`ActorTimeout`", "`try`"];
+    wrong(&with_actor(&code.replace("try ", "")), "acc.total", words);
+    let code = "error ActorTimeout\nend\nbegin\n  acc.total\nrescue ActorTimeout\n  puts 1\nend";
+    wrong(&with_actor(code), "rescue ActorTimeout", &["ActorTimeout"]);
 }

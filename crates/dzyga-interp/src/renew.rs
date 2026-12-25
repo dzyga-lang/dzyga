@@ -142,6 +142,9 @@ fn apply(reload: Reload, frames: &mut Stack, actors: Vec<Rc<Object>>) {
     for object in objects() {
         if let Some(actor) = object.actor() {
             actor.queue.stay_in_old(&reload.moved);
+            if let Some(parked) = actor.parked.borrow_mut().as_deref_mut() {
+                parked.stay_in_old(&reload.moved);
+            }
         }
         let is_touched = is_touched.entry(object.class).or_insert_with(|| {
             let mut ancestors = ancestors.iter();

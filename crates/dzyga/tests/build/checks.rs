@@ -37,6 +37,10 @@ fn not_supported_yet() {
         ("puts dbg(1)", "1:6", "`dbg`"),
         ("Log.info(\"a\")", "1:1", "`Log`"),
         ("puts JSON.parse!(\"1\", Int)", "1:6", "`JSON`"),
+        // Its text is in the library, so the place is the call.
+        ("puts 5.seconds.seconds", "1:6", "`Duration`"),
+        ("puts 5.seconds < 9.seconds", "1:6", "`Duration`"),
+        ("def f : Duration\n  5.seconds\nend\nf", "2:3", "`Duration`"),
         ("a, b = nil", "1:1", "unpacking"),
         ("x = 5 ?? 2", "1:5", "a check for `nil`"),
         ("x = 1\nx.name = 2", "2:1", "changing a field"),

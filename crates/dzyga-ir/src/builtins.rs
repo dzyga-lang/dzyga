@@ -7,7 +7,8 @@ use dzyga_syntax::Span;
 
 use crate::methods::methods;
 use crate::{
-    BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Kept, Ty, Var, VarId, Written,
+    BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Kept, Misses, Ty, Var, VarId,
+    Written,
 };
 
 /// Everything before `Program::FIRST_OWN`, except `MAIN`.
@@ -116,7 +117,7 @@ impl Code {
                 params,
                 is_default: false,
                 refuses: false,
-                passes_down: false,
+                passes: Misses::default(),
                 wanted_params: Vec::new(),
                 borrows: Vec::new(),
                 kept: Kept::Always,

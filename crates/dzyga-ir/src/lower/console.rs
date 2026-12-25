@@ -209,7 +209,8 @@ impl Console {
         program.enums.set_types(cx.types.clone());
         let constants = &cx.constants[program.constants.len()..];
         program.constants.extend_from_slice(constants);
-        program.actor_down = cx.actor_down();
+        program.misses = cx.miss_classes();
+        program.duration = cx.known_library_class(super::library::DURATION);
         if checked.is_ok() {
             cx.check_changes(program, first);
             checked = cx.check_types();

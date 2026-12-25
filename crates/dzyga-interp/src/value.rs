@@ -17,6 +17,7 @@ use crate::range::Range;
 use crate::renew;
 use crate::settings::HIDDEN;
 use crate::table::Table;
+use crate::timeouts::Address;
 
 /// How many collections, objects, structs, errors, variants and tuples can be nested in each other
 /// when printing, comparing, copying and computing `hash`.
@@ -42,7 +43,7 @@ pub enum Value {
     Range(Rc<Range>),
     Lambda(Rc<Lambda>),
     /// `acc.async`: a call of its method does not wait for the answer.
-    Post(Rc<Object>),
+    Post(Rc<Address>),
     Future(Rc<Future>),
     Object(Rc<Object>),
     /// Every variable, field and array element has its own `Rc`, only a place and `Place`
@@ -124,7 +125,8 @@ impl Value {
             Self::Hash(table) | Self::Set(table) => table.kind.name(),
             Self::Range(_) => "Range",
             Self::Lambda(_) => "lambda",
-            Self::Post(_) => "async",
+            Self::Post(address) if address.is_async => "async",
+            Self::Post(_) => "within",
             Self::Future(_) => "Future",
             Self::Object(object) | Self::Struct(object) => &object.class_name,
             Self::Error(error) => &error.object.class_name,
@@ -430,7 +432,7 @@ impl<'a> Writer<'a> {
             }
             Value::Range(range) => write!(out, "{range}").expect("writing to a string works"),
             Value::Lambda(_) => out.push_str("<lambda>"),
-            Value::Post(_) => out.push_str("<async>"),
+            Value::Post(_) => out.push_str("<message>"),
             Value::Future(_) => out.push_str("<future>"),
             Value::Code(_) => return Err(NO_TEXT.into()),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
@@ -1208,7 +1210,11 @@ pub fn release(mut values: Vec<Value>) {
                 let future = Rc::into_inner(future);
                 values.extend(future.and_then(Future::into_value));
             }
-            Value::Object(object) | Value::Struct(object) | Value::Post(object) => {
+            Value::Post(address) => {
+                let address = Rc::into_inner(address);
+                values.extend(address.map(|address| Value::Object(address.actor)));
+            }
+            Value::Object(object) | Value::Struct(object) => {
                 if let Some(mut object) = Rc::into_inner(object) {
                     let fields = object.fields.get_mut().drain(..);
                     values.extend(fields.filter_map(Slot::into_value));

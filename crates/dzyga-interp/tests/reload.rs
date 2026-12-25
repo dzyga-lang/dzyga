@@ -750,7 +750,7 @@ fn busy_actor() {
 
 #[test]
 fn actor_that_is_never_free() {
-    let main = "a = Account.spawn\na.spin\n";
+    let main = "a = Account.spawn\na.within(1000.seconds).spin\n";
     let spin = "  def spin\n    puts \"edit\"\n    n = 0\n    while n < 5000\n      n += 1\n    end\n  end\n";
     let old = ACTORS.replacen("  def on_start", &format!("{spin}  def on_start"), 1);
     let new = old.replacen("  owner :", "  limit : Int = 5\n  owner :", 1);
@@ -1128,4 +1128,33 @@ fn examples_with_new_bodies() {
     }
     println!("{done}");
     assert!(done > 20, "{done}");
+}
+
+/// The message did not answer in time and goes on after the edit: with its old code, and the next
+/// one with the new code.
+#[test]
+fn message_that_was_put_aside() {
+    let lib = "actor Slow
+  def work : String
+    n = 0
+    while n < 3000
+      n += 1
+    end
+    puts \"old end\"
+    \"old\"
+  end
+end
+";
+    let main = "a = Slow.spawn
+puts (a.within(1.seconds).work rescue \"late\")
+gets
+puts a.within(100.seconds).work
+";
+    let new = lib.replace("old", "new");
+    let old = [("main.dzg", main), ("lib.dzg", lib)];
+    let new = [("main.dzg", main), ("lib.dzg", new.as_str())];
+    let ran = run(&old, vec![Edit(&new), Say("a")], None);
+    assert_eq!(ran.stop, None);
+    assert_eq!(ran.out, "late\nold end\nnew end\nnew\n");
+    assert_eq!(ran.answers, ["done"]);
 }

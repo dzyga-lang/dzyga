@@ -1057,7 +1057,7 @@ end
 fn swap_that_did_not_work() {
     let files = [
         ("Spinfile", ""),
-        ("main.dzg", "Shop.spawn.spin"),
+        ("main.dzg", "Shop.spawn.within(1000.seconds).spin"),
         ("lib/a.dzg", BUSY),
     ];
     let watch = Watch::start("did_not_work", &files, &["main.dzg"]);
