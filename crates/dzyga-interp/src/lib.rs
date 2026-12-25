@@ -40,6 +40,6 @@ pub use debugger::{Debugger, Talk, Typed};
 pub use input::{Input, Lines, NOT_TEXT, STOPPED};
 pub use macros::{MacroEnv, run_macro};
 pub use run::{Env, Stop, run, run_with};
-pub use settings::{EnvFile, Settings, Source, System};
+pub use settings::{EnvFile, Row, Settings, Source, System, rows};
 pub use test::{Sequences, TestEnv, run_before_worker, run_test};
 pub use value::{Asked, Code, TextParts, Value};

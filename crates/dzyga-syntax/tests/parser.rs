@@ -484,6 +484,10 @@ fn show_extend(extend: &Extend) -> String {
 fn show_config(config: &Config) -> String {
     let class = show_class(&config.class);
     let mut text = class.replacen("class", "config", 1);
+    if !config.prefix.is_empty() {
+        let prefix = format!(", prefix: {:?}\n", config.prefix);
+        text = text.replacen('\n', &prefix, 1);
+    }
     text.truncate(text.len() - "end".len());
     for field in &config.class.fields {
         if field.secret.is_some() {

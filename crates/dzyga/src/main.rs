@@ -1,5 +1,6 @@
 mod build;
 mod check;
+mod config;
 mod console;
 mod debugger;
 mod docs;
@@ -33,6 +34,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]
        dzyga check [FILE.dzg]
        dzyga check --docs [FILE.dzg]
+       dzyga config [--env NAME] [FILE.dzg]
        dzyga doc NAME
        dzyga expand FILE.dzg
        dzyga console
@@ -48,6 +50,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
       --skip NAME  no tests with this tag. Options go before the file name
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
       --docs       list declarations without a description and broken links in descriptions
+  config [FILE.dzg]
+                   show the settings of a program and where their values are from
+      --env NAME   in this environment, by default it is `development`
   doc NAME         show the description of a name from the project: Account, Account.deposit
   expand FILE.dzg  show the code of a file after macros. It is for reading: variables of a macro have
                    the names from its text, though they never mix with yours
@@ -111,6 +116,21 @@ fn main() -> ExitCode {
                 None => docs::check::check_all(root),
             };
             return in_project("check --docs", rest, &args[2..], run);
+        }
+        ["config", ref rest @ ..] => {
+            let (asked, count) = match rest {
+                ["--env"] => return wrong_usage("no environment given after `--env`"),
+                ["--env", name, ..] if name.starts_with('-') => {
+                    return wrong_usage("no environment given after `--env`");
+                }
+                ["--env", name, ..] => (Some(*name), 2),
+                _ => (None, 0),
+            };
+            let run = |file: Option<&Path>, root: &Path| match file {
+                Some(file) => config::config(file, asked),
+                None => config::config_all(root, asked),
+            };
+            return in_project("config", &rest[count..], &args[1 + count..], run);
         }
         ["doc", ref rest @ ..] => {
             if let Some(option) = rest.iter().find(|word| word.starts_with('-')) {
@@ -201,6 +221,7 @@ fn in_project(
         let options: &[&str] = match command {
             "test" => &["--tag", "--skip"],
             "check" => &["--docs"],
+            "config" => &["--env"],
             _ => &[],
         };
         let problem = if options.contains(option) {

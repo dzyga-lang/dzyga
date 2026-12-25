@@ -109,6 +109,7 @@ impl Context {
             }
         }
         self.check_json(&classes, first_new);
+        self.check_setting_mixins(first_new);
         self.check_extensions(items);
         if self.in_console {
             let new = classes[first_new..].iter();
@@ -414,7 +415,7 @@ impl Context {
                      same: `{word}{name} : {ty}`{ty_is}"
                 );
                 self.error(field.span, message);
-            } else if field.default.is_none() {
+            } else if field.default.is_none() && field.env.is_none() {
                 let message = format!(
                     "{owner} already has field `{name}`. Repeat it only to give another \
                      value: `{name} : {ty} = ...`"

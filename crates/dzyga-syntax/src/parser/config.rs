@@ -3,10 +3,12 @@
 use super::{ClassKind, Keyword, Op, Parsed, Parser, Span, TokenKind, fail, helpers};
 use crate::ast::{Config, Expr, ExprKind, Field, FromEnv, On, OnValue, StrPiece};
 
-const IN_CONFIG: &str = "directly in `config` there can only be fields with a value, `secret` and \
-                         `on :name ... end`";
+const IN_CONFIG: &str = "directly in `config` there can only be fields with a value, `secret`, \
+                         `include` and `on :name ... end`";
 const IN_ON: &str = "directly in `on` there can only be `field = value`";
 const ENV: &str = "write it like this: `env(\"NAME\")` or `env(\"NAME\", default: 5)`, the name is a plain string";
+const PREFIX: &str =
+    "write it like this: `config MainDb, prefix: \"MAIN_DB_\"`, the prefix is a plain string";
 const LITERAL: &str = "a setting is known before the program starts, so its value is written right here: a number, \
                        a string without `#{}`, `true`, `false`, `nil` or `:name` of an `enum`";
 const ONLY_FROM_ENV: &str =
@@ -42,9 +44,11 @@ impl Parser<'_> {
         if self.at_op(Op::Less) {
             return fail(self.span(), "`config` has no inheritance");
         }
+        let prefix = self.prefix()?;
         self.newline_after_header()?;
         self.skip_newlines();
         let mut config = Config {
+            prefix,
             class: helpers::hidden_class(ClassKind::Class, &name, name_span, Vec::new()),
             on: Vec::new(),
         };
@@ -63,6 +67,11 @@ impl Parser<'_> {
         if self.at_name("on") && matches!(next, Some(TokenKind::Symbol(_))) {
             let on = self.on()?;
             config.on.push(on);
+            return Ok(());
+        }
+        if self.at_keyword(Keyword::Include) {
+            let include = self.include()?;
+            config.class.includes.push(include);
             return Ok(());
         }
         let secret = self.secret();
@@ -109,8 +118,31 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// `, prefix: "MAIN_DB_"` after the name. Without it the prefix is empty.
+    fn prefix(&mut self) -> Parsed<String> {
+        if !self.eat_op(Op::Comma) {
+            return Ok(String::new());
+        }
+        self.skip_newlines();
+        let start = self.span();
+        let is_prefix = self.at_name("prefix") && self.next_is(Op::Colon);
+        if !is_prefix {
+            return fail(start, PREFIX);
+        }
+        self.pos += 2;
+        self.skip_newlines();
+        let value = self.value()?;
+        let Some(prefix) = variable_name(&value) else {
+            return fail(value.span, PREFIX);
+        };
+        if self.at_op(Op::Comma) {
+            return fail(self.span(), PREFIX);
+        }
+        Ok(prefix)
+    }
+
     /// The word `secret` before a field.
-    fn secret(&mut self) -> Option<Span> {
+    pub(super) fn secret(&mut self) -> Option<Span> {
         let next = self.tokens.get(self.pos + 1)?;
         let is_word =
             self.at_name("secret") && next.space_before && matches!(next.kind, TokenKind::Name(_));
@@ -118,7 +150,7 @@ impl Parser<'_> {
     }
 
     /// If the value of the field is `env(...)`, it moves from `default` to `env`.
-    fn setting(&mut self, field: &mut Field) -> Parsed<()> {
+    pub(super) fn setting(&mut self, field: &mut Field) -> Parsed<()> {
         let from_env = field.default.as_ref().is_some_and(is_env);
         if from_env {
             let value = field.default.take().expect("this is checked");
@@ -207,8 +239,7 @@ fn from_variable(value: Expr) -> Parsed<FromEnv> {
         return fail(whole, ENV);
     }
     let first = args.remove(0).value;
-    let name = plain_text(&first).filter(|name| !name.is_empty() && !name.contains(['=', '\0']));
-    let Some(name) = name else {
+    let Some(name) = variable_name(&first) else {
         return fail(first.span, ENV);
     };
     let mut default = None;
@@ -227,6 +258,11 @@ fn from_variable(value: Expr) -> Parsed<FromEnv> {
     })
 }
 
+/// A string that can be a name of a variable or a part of it.
+fn variable_name(value: &Expr) -> Option<String> {
+    plain_text(value).filter(|name| !name.is_empty() && !name.contains(['=', '\0']))
+}
+
 fn plain_text(value: &Expr) -> Option<String> {
     let ExprKind::Str(pieces) = &value.kind else {
         return None;
@@ -240,6 +276,15 @@ fn plain_text(value: &Expr) -> Option<String> {
 
 /// The value must be ready without running anything.
 fn literal(value: &Expr) -> Parsed<()> {
+    match not_literal(value) {
+        None => Ok(()),
+        Some(message) => fail(value.span, message),
+    }
+}
+
+/// What is wrong with this value of a setting. A mixin without `env` is an ordinary one for the
+/// parser, so its values are checked when it gets into a `config`.
+pub fn not_literal(value: &Expr) -> Option<&'static str> {
     let is_ready = match &value.kind {
         ExprKind::Nil
         | ExprKind::Bool(_)
@@ -255,9 +300,5 @@ fn literal(value: &Expr) -> Parsed<()> {
         }
         _ => false,
     };
-    if is_ready {
-        Ok(())
-    } else {
-        fail(value.span, LITERAL)
-    }
+    (!is_ready).then_some(LITERAL)
 }

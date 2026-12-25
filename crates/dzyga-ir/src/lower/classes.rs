@@ -292,6 +292,10 @@ impl ClassInfo {
         self.fields.iter().map(|field| field.ty).collect()
     }
 
+    pub fn field_names(&self) -> Vec<Rc<str>> {
+        self.fields.iter().map(|field| field.name.clone()).collect()
+    }
+
     pub fn field(&self, name: &str) -> Option<FieldId> {
         self.fields.iter().position(|field| &*field.name == name)
     }

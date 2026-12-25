@@ -770,6 +770,8 @@ pub struct Config {
     /// The hidden class of its only object. It has the name of the settings and only fields, each
     /// with a literal in `default` or with `env`.
     pub class: Class,
+    /// The start of the names of all its variables.
+    pub prefix: String,
     /// In the order of the file.
     pub on: Vec<On>,
 }

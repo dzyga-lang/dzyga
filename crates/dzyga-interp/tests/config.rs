@@ -673,3 +673,185 @@ fn secrets_in_the_log() {
 fn empty_secret() {
     with(&[("API_KEY", "")]).logs(&format!("{SECRET}Log.info(\"paid\")"), "[info] paid\n");
 }
+
+// `prefix` and mixins
+
+const DATABASE: &str = "mixin DatabaseSettings\n  url : String = env(\"URL\")\n  pool : Int = env(\"POOL\", default: 5)\nend\n";
+
+#[test]
+fn prefix_of_variables() {
+    let source =
+        "config MainDb, prefix: \"MAIN_DB_\"\n  url : String = env(\"URL\")\nend\nputs MainDb.url";
+    with(&[("MAIN_DB_URL", "a"), ("URL", "b")]).prints(source, "a\n");
+    let errors = with(&[("URL", "b")]).fails(source);
+    assert!(errors[0].1.contains("`MAIN_DB_URL`"), "{errors:?}");
+}
+
+#[test]
+fn wrong_prefix() {
+    for (after, code) in [
+        ("prefix: \"\"", "\"\""),
+        ("prefix: \"a=b\"", "\"a=b\""),
+        ("prefix: NAME", "NAME"),
+        ("\"A_\"", "\"A_\""),
+        ("name: \"A_\"", "name"),
+        ("prefix: \"A\", b: 1", ","),
+    ] {
+        let source = format!("config A, {after}\n  x : Int = 1\nend");
+        wrong(&source, code, &["prefix: \"MAIN_DB_\""]);
+    }
+}
+
+#[test]
+fn two_databases() {
+    let source = format!(
+        "{DATABASE}config MainDb, prefix: \"MAIN_DB_\"\n  include DatabaseSettings\nend\nconfig \
+         ReportsDb, prefix: \"REPORTS_DB_\"\n  include DatabaseSettings\nend\nputs MainDb\nputs \
+         ReportsDb\ndef connect(db : DatabaseSettings) : String\n  db.url\nend\nputs connect(ReportsDb)"
+    );
+    with(&[
+        ("MAIN_DB_URL", "a"),
+        ("REPORTS_DB_URL", "b"),
+        ("REPORTS_DB_POOL", "7"),
+    ])
+    .prints(
+        &source,
+        "MainDb(url: \"a\", pool: 5)\nReportsDb(url: \"b\", pool: 7)\nb\n",
+    );
+    let errors = with(&[]).fails(&source);
+    let names: Vec<_> = errors
+        .iter()
+        .map(|(code, text)| (&**code, text.contains("_DB_URL`")))
+        .collect();
+    assert_eq!(names, [("url", true), ("url", true)]);
+}
+
+#[test]
+fn mixin_in_a_mixin() {
+    prints(
+        "mixin A\n  include B\n  a : Int = 1\nend\nmixin B\n  b : Int = env(\"B\", default: 2)\nend\n\
+         config App\n  include A\nend\nputs App.a\nputs App.b",
+        "1\n2\n",
+    );
+}
+
+#[test]
+fn on_for_a_field_of_a_mixin() {
+    prints(
+        &format!(
+            "{DATABASE}config Db\n  include DatabaseSettings\n  on :development\n    url = \"local\"\n  \
+             end\nend\nputs Db.url"
+        ),
+        "local\n",
+    );
+}
+
+#[test]
+fn mixins_that_do_not_fit() {
+    for body in [
+        "def f : Int\n    1\n  end",
+        "lazy a : Int = 1",
+        "writable a : Int = 1",
+        "private a : Int = 1",
+    ] {
+        let source = format!("mixin A\n  {body}\nend\nconfig App\n  include A\nend");
+        wrong(&source, "A", &["only have fields"]);
+    }
+    for name in ["Json", "Comparable"] {
+        let source = format!("config App\n  include {name}\n  a : Int = 1\nend");
+        wrong(&source, name, &["only have fields"]);
+    }
+    wrong(
+        "mixin A\n  name : String\nend\nconfig App\n  include A\nend",
+        "A",
+        &["`name : String = ...`"],
+    );
+    prints(
+        "mixin A\n  name : String\nend\nconfig App\n  include A\n  name : String = \"b\"\nend\nputs App.name",
+        "b\n",
+    );
+    wrong(
+        "config App\n  include Nothing\nend",
+        "Nothing",
+        &["`Nothing`"],
+    );
+}
+
+#[test]
+fn wrong_fields_of_a_mixin() {
+    let config = "config App\n  include A\nend\n";
+    // Told once, and also when nobody includes the mixin.
+    for after in [
+        "",
+        config,
+        &format!("{config}{}", config.replace("App", "Other")),
+    ] {
+        let source = |field: &str| format!("mixin A\n  {field}\nend\n{after}");
+        wrong(
+            &source("a : Array(String) = env(\"A\")"),
+            "Array(String)",
+            &["`String`"],
+        );
+        wrong(
+            &source("a : Int = env(\"A\", default: \"5\")"),
+            "\"5\"",
+            &["`Int`"],
+        );
+        wrong(&source("secret a : Int = env(\"A\")"), "Int", &["`String`"]);
+    }
+    wrong(
+        &format!("mixin A\n  a : Array(Int) = []\nend\n{config}"),
+        "Array(Int)",
+        &["`String`"],
+    );
+    wrong(
+        &format!("mixin A\n  a : Int = 1 + 1\nend\n{config}"),
+        "1 + 1",
+        &["right here"],
+    );
+}
+
+#[test]
+fn field_declared_again() {
+    let source = |field: &str| {
+        format!(
+            "{DATABASE}config Db, prefix: \"REPORTS_DB_\"\n  include DatabaseSettings\n  {field}\nend\n"
+        )
+    };
+    let again = source("pool : Int = env(\"POOL\", default: 20)");
+    with(&[("REPORTS_DB_URL", "a")]).prints(&format!("{again}puts Db.pool"), "20\n");
+    with(&[("REPORTS_DB_URL", "a"), ("REPORTS_DB_POOL", "3")])
+        .prints(&format!("{again}puts Db.pool"), "3\n");
+    wrong(
+        &source("pool : String = \"5\""),
+        "pool : String = \"5\"",
+        &["`pool : Int`"],
+    );
+    let secret = "mixin A\n  secret key : String = env(\"KEY\")\nend\nconfig App\n  include A\n  ";
+    wrong(
+        &format!("{secret}key : String = \"abc\"\nend"),
+        "key",
+        &["`secret`"],
+    );
+}
+
+#[test]
+fn settings_only_in_a_config() {
+    for host in ["class", "struct"] {
+        let source = format!("{DATABASE}{host} A\n  include DatabaseSettings\nend");
+        wrong(&source, "DatabaseSettings", &["`config`"]);
+        let source = format!(
+            "{DATABASE}mixin B\n  include DatabaseSettings\nend\n{host} A\n  include B\nend"
+        );
+        wrong(&source, "B", &["`config`"]);
+    }
+}
+
+#[test]
+fn secret_in_a_mixin() {
+    let source = "mixin A\n  secret password : String = env(\"PASSWORD\")\nend\nconfig Db\n  include \
+                  A\nend\nputs Db\nLog.info(Db.password)";
+    let run = || with(&[("PASSWORD", "abc")]);
+    run().prints(source, "Db(password: [hidden])\n");
+    run().logs(source, "[info] [hidden]\n");
+}

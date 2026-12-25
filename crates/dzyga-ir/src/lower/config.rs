@@ -3,9 +3,12 @@
 
 use std::rc::Rc;
 
-use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Config, Expr, ExprKind, Field, StrPiece};
+use dzyga_syntax::ast::{
+    Arg, BlockArg, Class, ClassKind, Config, Expr, ExprKind, Field, On, StrPiece,
+};
+use dzyga_syntax::{Span, not_literal};
 
+use super::classes::show_type;
 use super::scopes::{Missing, Named, Scope, ScopeId};
 use super::{Builder, Context, Item, split_bang};
 use crate::{ClassId, ConstId, Constant, FuncId, InstrKind, OnSetting, Setting, SettingValue, Ty};
@@ -71,12 +74,11 @@ impl Context {
         let configs = self.configs.clone();
         let configs = configs.iter().map(|config| {
             let text = &config.text;
-            self.check_on(text);
-            let fields = text.class.fields.iter().enumerate();
-            let settings = fields.map(|(id, field)| {
-                let ty = self.classes[config.class].field_types()[id];
-                self.setting(text, field, ty)
-            });
+            let fields = self.setting_fields(config);
+            self.check_on(text, &fields);
+            let tys = self.classes[config.class].field_types();
+            let settings = fields.iter().zip(tys);
+            let settings = settings.map(|(field, ty)| self.setting(text, field, ty));
             crate::Config {
                 constant: config.constant,
                 class: config.class,
@@ -86,7 +88,119 @@ impl Context {
         configs.collect()
     }
 
+    /// Fields of the class in order, each one as it is written in the closest place.
+    fn setting_fields(&mut self, config: &ConfigInfo) -> Vec<Field> {
+        let own = &config.text.class.fields;
+        let next = |id: &ClassId| self.classes[*id].parent;
+        let line = std::iter::successors(self.classes[config.class].parent, next);
+        let links = line.filter_map(|id| self.classes[id].link.clone());
+        let mixins: Vec<_> = links
+            .map(|link| (self.mixins[&link.mixin].clone(), link))
+            .collect();
+        let mut fields = Vec::new();
+        for name in self.classes[config.class].field_names() {
+            let is_it = |field: &&Field| *field.name == *name;
+            let written = own.iter().find(is_it);
+            let mut mixed = mixins.iter();
+            let mixed = mixed.find_map(|(text, link)| {
+                let field = text.fields.iter().find(is_it)?;
+                Some((field, link))
+            });
+            if let (Some(written), Some((mixed, _))) = (written, mixed)
+                && written.secret.is_some() != mixed.secret.is_some()
+            {
+                let word = if mixed.secret.is_some() {
+                    "is"
+                } else {
+                    "is not"
+                };
+                let message =
+                    format!("`{name}` {word} `secret` in the mixin, so here it must be the same");
+                self.error(name_of(written), message);
+            }
+            if let (None, Some((field, link))) = (written, mixed)
+                && field.default.is_none()
+                && field.env.is_none()
+            {
+                let mixin = &self.classes[link.mixin].name;
+                let ty = show_type(&field.ty);
+                let message = format!(
+                    "field `{name}` of mixin `{mixin}` has no value, give it one here: `{name} : \
+                     {ty} = ...`"
+                );
+                self.error(link.place, message);
+            }
+            let field = written.or(mixed.map(|(field, _)| field));
+            fields.push(field.expect("the field is written somewhere").clone());
+        }
+        fields
+    }
+
+    /// Where mixins with settings are included and what is in the mixins of a `config`.
+    pub fn check_setting_mixins(&mut self, first_new: usize) {
+        for id in first_new..self.classes.len() {
+            let class = self.classes[id].clone();
+            let Some(link) = &class.link else {
+                // The types of settings are checked even if nobody includes the mixin.
+                if class.kind == ClassKind::Mixin {
+                    self.check_settings_of(id);
+                }
+                continue;
+            };
+            let host = &self.classes[link.host];
+            if host.kind == ClassKind::Mixin {
+                continue;
+            }
+            let (text, title) = (&self.mixins[&link.mixin], self.classes[link.mixin].title());
+            let message = if host.is_config {
+                let is_plain = |field: &Field| field.mark.is_none() && !field.lazy;
+                let is_right = self.classes[link.mixin].library.is_none()
+                    && text.methods.is_empty()
+                    && text.items.is_empty()
+                    && text.lets.is_empty()
+                    && text.invariants.is_empty()
+                    && text.fields.iter().all(is_plain);
+                (!is_right).then(|| {
+                    format!(
+                        "{title} cannot be included in a `config`: such a mixin can only have \
+                         fields, without `private`, `writable` and `lazy`"
+                    )
+                })
+            } else {
+                has_settings(text).then(|| {
+                    format!(
+                        "{title} has `env(...)` or `secret`, so it can only be included in a \
+                         `config` or in another mixin"
+                    )
+                })
+            };
+            if let Some(message) = message {
+                self.tell_setting(link.place, message);
+            }
+        }
+    }
+
+    fn check_settings_of(&mut self, mixin: ClassId) {
+        let Some(text) = self.mixins.get(&mixin).cloned() else {
+            return;
+        };
+        if !has_settings(&text) {
+            return;
+        }
+        let names = self.classes[mixin].field_names();
+        let tys = self.classes[mixin].field_types();
+        for field in text.fields.iter().filter(|field| is_setting(field)) {
+            if let Some(at) = names.iter().position(|name| **name == *field.name) {
+                self.setting_of(&[], "", field, tys[at]);
+            }
+        }
+    }
+
     fn setting(&mut self, config: &Config, field: &Field, ty: Ty) -> Setting {
+        self.setting_of(&config.on, &config.prefix, field, ty)
+    }
+
+    fn setting_of(&mut self, blocks: &[On], prefix: &str, field: &Field, ty: Ty) -> Setting {
         let base = self.without_nil(ty);
         let is_known = match base {
             Ty::Text | Ty::Int | Ty::Float | Ty::Bool => true,
@@ -99,14 +213,16 @@ impl Context {
             _ => false,
         };
         if !is_known {
-            self.error(field.ty.span, TYPES);
+            self.tell_setting(field.ty.span, TYPES.into());
         } else if field.secret.is_some() && !matches!(base, Ty::Text | Ty::Unknown) {
             let message = "a secret can only be `String` or `String?`: the log looks for its text \
                            to hide it";
-            self.error(field.ty.span, message);
+            self.tell_setting(field.ty.span, message.into());
         }
+        // With another type than in the mixin, which is already told, the value does not matter.
+        let is_told = self.errors.iter().any(|error| error.span == field.span);
         let mut value = |value: &Expr| {
-            if is_known {
+            if is_known && !is_told {
                 self.setting_value(value, ty)
             } else {
                 None
@@ -118,7 +234,7 @@ impl Context {
         };
         let written = written.and_then(&mut value);
         let mut on = Vec::new();
-        for block in &config.on {
+        for block in blocks {
             for one in block.values.iter().filter(|one| one.name == field.name) {
                 let Some(value) = value(&one.value) else {
                     continue;
@@ -131,20 +247,20 @@ impl Context {
         }
         Setting {
             name: field.name.as_str().into(),
-            place: Span {
-                start: field.span.start,
-                end: field.span.start + field.name.len(),
-            },
+            place: name_of(field),
             ty,
             is_secret: field.secret.is_some(),
-            env: field.env.as_ref().map(|env| env.name.as_str().into()),
+            env: field
+                .env
+                .as_ref()
+                .map(|env| format!("{prefix}{}", env.name).into()),
             on,
             value: written,
         }
     }
 
     /// Names of environments and fields in all `on`.
-    fn check_on(&mut self, config: &Config) {
+    fn check_on(&mut self, config: &Config, fields: &[Field]) {
         // A field and an environment where it already has a value.
         let mut known: Vec<(&str, &str)> = Vec::new();
         for block in &config.on {
@@ -168,7 +284,7 @@ impl Context {
             for value in &block.values {
                 let name = &value.name;
                 let span = value.name_span;
-                let Some(field) = config.class.fields.iter().find(|f| f.name == *name) else {
+                let Some(field) = fields.iter().find(|f| f.name == *name) else {
                     let title = &config.class.name;
                     self.error(span, format!("`config {title}` has no field `{name}`"));
                     continue;
@@ -201,6 +317,10 @@ impl Context {
         if base == Ty::Unknown {
             return None;
         }
+        if let Some(message) = not_literal(value) {
+            self.tell_setting(value.span, message.into());
+            return None;
+        }
         let (negative, literal) = match &value.kind {
             ExprKind::Unary { value, .. } => (true, &value.kind),
             kind => (false, kind),
@@ -217,7 +337,7 @@ impl Context {
                     Ok(number) if base == Ty::Int => Some(SettingValue::Int(number)),
                     Ok(number) => Some(SettingValue::Float(number as f64)),
                     Err(_) => {
-                        self.told_setting(value.span, "the number does not fit in `Int`".into());
+                        self.tell_setting(value.span, "the number does not fit in `Int`".into());
                         None
                     }
                 };
@@ -232,7 +352,7 @@ impl Context {
                 return match self.enums[id].about.by_symbol(name) {
                     Ok(variant) => Some(SettingValue::Variant(variant)),
                     Err(message) => {
-                        self.told_setting(value.span, message);
+                        self.tell_setting(value.span, message);
                         None
                     }
                 };
@@ -248,16 +368,31 @@ impl Context {
             _ => "String",
         };
         let message = format!("expected `{}`, found `{found}`", self.type_name(ty));
-        self.told_setting(value.span, message);
+        self.tell_setting(value.span, message);
         None
     }
 
     /// The class of the settings can have told about this value already.
-    fn told_setting(&mut self, span: Span, message: String) {
+    fn tell_setting(&mut self, span: Span, message: String) {
         let mut errors = self.errors.iter().chain(&self.type_errors);
         if !errors.any(|error| error.span == span) {
             self.error(span, message);
         }
+    }
+}
+
+fn is_setting(field: &Field) -> bool {
+    field.env.is_some() || field.secret.is_some()
+}
+
+fn has_settings(mixin: &Class) -> bool {
+    mixin.fields.iter().any(is_setting)
+}
+
+fn name_of(field: &Field) -> Span {
+    Span {
+        start: field.span.start,
+        end: field.span.start + field.name.len(),
     }
 }
 

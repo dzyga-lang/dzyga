@@ -311,3 +311,97 @@ fn settings_in_a_macro() {
     let folder = save("quote", &[("main.dzg", &source)]);
     prints(&folder, RUN, &[], "20\ndevelopment\nnone\n");
 }
+
+// `dzyga config`
+
+const SHOP: &str = "enum LogLevel\n  debug\n  info\nend\nconfig App\n  url : String = env(\"URL\")\n  \
+                    level : LogLevel = env(\"LEVEL\", default: :info)\n  page_size : Int = 20\n  \
+                    per_hour : Int = 100\n  on :staging\n    page_size = 5\n  end\nend\nputs \"started\"\n";
+
+#[test]
+fn sources_of_values() {
+    let files = &[
+        ("Spinfile", STAGING),
+        ("main.dzg", SHOP),
+        (".env.staging", "LEVEL=debug"),
+    ];
+    let folder = save("sources", files);
+    for args in [
+        &["config", "--env", "staging", "main.dzg"][..],
+        &["config", "--env", "staging"],
+    ] {
+        prints(
+            &folder,
+            args,
+            &[("URL", "db")],
+            "environment: staging\nApp.url = \"db\" (URL from the system)\nApp.level = debug (LEVEL \
+             from .env.staging)\nApp.page_size = 5 (on :staging)\nApp.per_hour = 100 (default)\n",
+        );
+    }
+    prints(
+        &folder,
+        &["config", "main.dzg"],
+        &[("URL", "db")],
+        "environment: development\nApp.url = \"db\" (URL from the system)\nApp.level = info (default, \
+         LEVEL is not set)\nApp.page_size = 20 (default)\nApp.per_hour = 100 (default)\n",
+    );
+    let words = &["main.dzg:6:3: ", "`URL`"];
+    let (code, out, errors) = dzyga(&folder, &["config", "main.dzg"], &[]);
+    assert_eq!(code, Some(1));
+    assert!(out.contains("App.url has no value (URL)\n"), "{out}");
+    assert!(out.contains("App.page_size = 20 (default)\n"), "{out}");
+    assert!(words.iter().all(|word| errors.contains(word)), "{errors}");
+}
+
+#[test]
+fn full_names_and_secrets() {
+    let source = "config MainDb, prefix: \"MAIN_DB_\"\n  url : String = env(\"URL\")\n  secret api_key : \
+                  String = env(\"API_KEY\")\nend";
+    let folder = save("names", &[("main.dzg", source)]);
+    prints(
+        &folder,
+        &["config", "main.dzg"],
+        &[("MAIN_DB_URL", "db"), ("MAIN_DB_API_KEY", "abc")],
+        "environment: development\nMainDb.url = \"db\" (MAIN_DB_URL from the system)\nMainDb.api_key = \
+         [hidden] (MAIN_DB_API_KEY from the system)\n",
+    );
+}
+
+#[test]
+fn program_without_settings() {
+    let folder = save("nothing", &[("main.dzg", "puts 1")]);
+    let out = "environment: development\nThere is no `config` in the program\n";
+    prints(&folder, &["config", "main.dzg"], &[], out);
+}
+
+#[test]
+fn environment_of_the_config_command() {
+    let folder = save(
+        "env_option",
+        &[("Spinfile", STAGING), ("main.dzg", "puts 1")],
+    );
+    for (args, vars, name) in [
+        (&["config"][..], &[][..], "development"),
+        (&["config"], &[("DZYGA_ENV", "test")], "test"),
+        (
+            &["config", "--env", "staging"],
+            &[("DZYGA_ENV", "test")],
+            "staging",
+        ),
+    ] {
+        let (code, out, _) = dzyga(&folder, args, vars);
+        assert_eq!(code, Some(0));
+        assert!(out.starts_with(&format!("environment: {name}\n")), "{out}");
+    }
+    let words = &["`--env`", "`stagin`", "`staging`"];
+    fails(&folder, &["config", "--env", "stagin"], &[], words);
+    for args in [
+        &["config", "--env"][..],
+        &["config", "--env", "--x"],
+        &["config", "--x"],
+    ] {
+        let (code, _, errors) = dzyga(&folder, args, &[]);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(errors.contains("Usage"), "{errors}");
+    }
+}

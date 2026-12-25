@@ -20,6 +20,7 @@ mod factories;
 mod helpers;
 mod macros;
 
+pub use config::not_literal;
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
 
 /// How many expressions can be nested in each other.
@@ -1804,7 +1805,7 @@ impl Parser<'_> {
         if declares && word == "secret" {
             return fail(
                 self.span(),
-                "`secret` is only allowed on a field of `config`",
+                "`secret` is only allowed on a field of `config` or of its mixin",
             );
         }
         if declares {
@@ -4242,6 +4243,16 @@ impl Parser<'_> {
         {
             return fail(self.span(), "`struct` cannot have `lazy`");
         }
+        if class.kind == ClassKind::Mixin
+            && let Some(secret) = self.secret()
+        {
+            self.no_mark(mark, "`secret`")?;
+            let above = class.privates.last().map(|span| (Mark::Private, *span));
+            self.field_member(above, false, class)?;
+            let field = class.fields.last_mut().expect("it was just added");
+            field.secret = Some(secret);
+            return self.setting(field);
+        }
         let lazy = class.kind != ClassKind::Struct && self.lazy_mark(mark)?;
         self.reject_declaration()?;
         if self.at_config() {
@@ -4506,7 +4517,10 @@ impl Parser<'_> {
         match self.peek() {
             Some(TokenKind::Name(_)) => {
                 self.needs_parens()?;
-                let field = self.field(mark, lazy, class.kind)?;
+                let mut field = self.field(mark, lazy, class.kind)?;
+                if class.kind == ClassKind::Mixin && !lazy {
+                    self.setting(&mut field)?;
+                }
                 if class.fields.iter().any(|known| known.name == field.name) {
                     let start = field.span.start;
                     let end = start + field.name.len();

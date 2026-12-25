@@ -29,7 +29,12 @@ pub enum Problem {
 
 /// `usual` is the environment of the command. The variable of the system is stronger.
 pub fn system(project: &Project, usual: &str) -> Result<System, Problem> {
-    let environment = environment(&project.sources.environments, usual)?;
+    system_for(project, usual, None)
+}
+
+/// The same, but `asked` is the environment after `--env`, it is the strongest.
+pub fn system_for(project: &Project, usual: &str, asked: Option<&str>) -> Result<System, Problem> {
+    let environment = environment(&project.sources.environments, usual, asked)?;
     let files = match &project.folder {
         Some(folder) => read_files(folder, &environment)?,
         None => Vec::new(),
@@ -56,18 +61,19 @@ impl Project {
     }
 }
 
-fn environment(known: &[String], usual: &str) -> Result<String, Problem> {
-    let Some(asked) = env::var_os(DZYGA_ENV) else {
-        return Ok(usual.into());
+fn environment(known: &[String], usual: &str, asked: Option<&str>) -> Result<String, Problem> {
+    let (asked, from) = match (asked, env::var_os(DZYGA_ENV)) {
+        (Some(asked), _) => (asked.into(), "--env"),
+        (None, Some(asked)) => (asked.to_string_lossy().into_owned(), DZYGA_ENV),
+        (None, None) => return Ok(usual.into()),
     };
-    let asked = asked.to_string_lossy();
     if known.iter().any(|name| *name == asked) {
-        return Ok(asked.into_owned());
+        return Ok(asked);
     }
     let known: Vec<String> = known.iter().map(|name| format!("`{name}`")).collect();
     let known = known.join(", ");
     Err(Problem::Lines(vec![format!(
-        "dzyga: there is no environment `{asked}` from `{DZYGA_ENV}`, there are {known}"
+        "dzyga: there is no environment `{asked}` from `{from}`, there are {known}"
     )]))
 }
 

@@ -53,6 +53,44 @@ pub enum Source {
     Default,
 }
 
+/// A field of a `config` for a person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// `App.url`
+    pub name: String,
+    /// The full name of its variable.
+    pub variable: Option<String>,
+    /// How the value looks and where it is from, `None` if it is absent or wrong. A secret is
+    /// already hidden.
+    pub value: Option<(String, Source)>,
+}
+
+/// All settings of the program, even if some are wrong.
+pub fn rows(program: &Program, system: &System) -> Vec<Row> {
+    let configs = program.configs.iter().flat_map(|config| {
+        let of = &program.constants[config.constant].name;
+        config.settings.iter().map(move |setting| (of, setting))
+    });
+    let rows = configs.map(|(of, setting)| {
+        let value = resolve(program, system, setting).ok();
+        let value = value.map(|(value, source)| {
+            let is_hidden = setting.is_secret && !matches!(value, Value::Nil);
+            let text = if is_hidden {
+                HIDDEN.into()
+            } else {
+                value.shown(program)
+            };
+            (text, source)
+        });
+        Row {
+            name: format!("{of}.{}", setting.name),
+            variable: setting.env.as_deref().map(String::from),
+            value,
+        }
+    });
+    rows.collect()
+}
+
 impl System {
     pub fn new(
         environment: &str,

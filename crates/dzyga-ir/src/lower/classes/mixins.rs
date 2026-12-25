@@ -362,6 +362,10 @@ impl Context {
 
     /// Whether the type has everything its mixins ask for with `abstract def`.
     pub fn check_abstract(&mut self, id: ClassId, classes: &[&Class]) {
+        // A mixin with methods does not fit it at all.
+        if self.classes[id].is_config {
+            return;
+        }
         let next = |id: &ClassId| self.classes[*id].parent;
         let line = std::iter::successors(self.classes[id].parent, next);
         let links = line.map_while(|id| self.classes[id].link.clone().filter(|_| true));

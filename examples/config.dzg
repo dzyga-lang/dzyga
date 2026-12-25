@@ -36,6 +36,27 @@ module Mail
   end
 end
 
+# What several `config` share goes to a mixin. `prefix` is added to the names of all variables:
+# here they are `EXAMPLE_MAIN_DB_URL` and `EXAMPLE_REPORTS_DB_URL`.
+mixin DatabaseSettings
+  url : String = env("URL", default: "postgres://localhost/shop")
+  pool : Int = env("POOL", default: 5)
+end
+
+config MainDb, prefix: "EXAMPLE_MAIN_DB_"
+  include DatabaseSettings
+end
+
+config ReportsDb, prefix: "EXAMPLE_REPORTS_DB_"
+  include DatabaseSettings
+  # The same field with another value.
+  pool : Int = env("POOL", default: 20)
+end
+
+def connect(db : DatabaseSettings) : String
+  "#{db.url} with #{db.pool} connections"
+end
+
 def pages(count : Int) : Int
   (count + Shop.page_size - 1) / Shop.page_size
 end
@@ -52,6 +73,9 @@ if Mail::Limits.enabled
 else
   puts "mail is off"
 end
+
+puts connect(MainDb)
+puts connect(ReportsDb)
 
 # A secret is hidden when the settings are printed.
 puts Shop

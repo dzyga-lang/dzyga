@@ -23,6 +23,18 @@ module Mail
     enabled : Bool = false
   end
 end
+mixin DatabaseSettings
+  url : String = env("URL", <"postgres://localhost/shop">)
+  pool : Int = env("POOL", 5)
+end
+config MainDb, prefix: "EXAMPLE_MAIN_DB_"
+  include DatabaseSettings
+end
+config ReportsDb, prefix: "EXAMPLE_REPORTS_DB_"
+  pool : Int = env("POOL", 20)
+  include DatabaseSettings
+end
+def connect(db : DatabaseSettings) : String { <#{$db.url()} " with " #{$db.pool()} " connections"> }
 def pages(count : Int) : Int { ((($count + Shop.page_size()) - 1) / Shop.page_size()) }
 puts(Shop.url())
 puts(Shop.page_size())
@@ -31,6 +43,8 @@ puts((Shop.log_level() == :info))
 puts((Shop.proxy() ?? <"no proxy">))
 puts(Mail::Limits.per_hour())
 if Mail::Limits.enabled() { puts(<"mail is on">) } else { puts(<"mail is off">) }
+puts(connect(MainDb))
+puts(connect(ReportsDb))
 puts(Shop)
 puts(Dzyga.env())
 if (Dzyga.env() == :development) { puts(<"a person reads the log">) }
