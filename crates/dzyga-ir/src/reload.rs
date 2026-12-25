@@ -13,6 +13,7 @@ use dzyga_syntax::Sources;
 
 use crate::generics::Table;
 use crate::lower::library;
+use crate::root::Root;
 use crate::{
     BinaryOp, BlockSource, Class, ClassId, ClassKind, Enum, FieldId, FuncId, Function, InstrKind,
     Program, SpreadCall, Ty, UnaryOp,
@@ -234,6 +235,7 @@ impl Merge<'_> {
             // Nobody runs them here.
             tests: Vec::new(),
             before_worker: Vec::new(),
+            root: old.root.clone(),
             misses: [0, 1].map(|id| self.library_class(new.misses[id], old.misses[id])),
             duration: self.library_class(new.duration, old.duration),
             is_checked: new.is_checked,
@@ -579,6 +581,9 @@ impl Merge<'_> {
                 return None;
             }
         }
+        if self.root()? != self.old.root {
+            return None;
+        }
         let mut known = self.old.configs.clone();
         for config in &mut known {
             config.settings.iter_mut().for_each(no_place);
@@ -743,6 +748,18 @@ impl Merge<'_> {
             enums.push(of);
         }
         enums
+    }
+
+    /// `supervisor Root` with the old numbers.
+    fn root(&self) -> Option<Root> {
+        let mut root = self.new.root.clone();
+        for line in &mut root.lines {
+            line.class = self.map.classes[line.class]?;
+            if let Some(pool) = &mut line.pool {
+                pool.place = self.map.constants[pool.place]?;
+            }
+        }
+        Some(root)
     }
 
     fn constants(&mut self) -> Vec<crate::Constant> {

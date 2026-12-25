@@ -15,6 +15,7 @@ mod names;
 pub mod parallel;
 mod purity;
 pub mod reload;
+mod root;
 mod structs;
 mod text;
 mod types;
@@ -29,6 +30,7 @@ pub use lower::{
 };
 pub use methods::{LibraryMethod, SUPER_LIBRARY, library_method, library_names, without_super};
 pub use names::{ASYNC, AWAIT, ON_START, WITHIN, similar};
+pub use root::{Line, Pool, Restart, Root};
 pub use structs::{Misfit, Use, arrange, closed_start, is_exact};
 pub use types::{
     SEND, Unsupported, accepts, block_methods, builtin_methods, is_by_name, is_complete,

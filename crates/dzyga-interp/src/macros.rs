@@ -12,6 +12,7 @@ use crate::input::Input;
 use crate::output::{Output, ReadFile};
 use crate::run::{Stop, execute, no_constants};
 use crate::settings::Settings;
+use crate::supervisors::Team;
 use crate::value::{Asked, Code, Value};
 
 /// What a macro needs from outside.
@@ -54,6 +55,7 @@ pub fn run_macro(
         clock: None,
         fallen: None,
         mail: Mail::default(),
+        team: Team::default(),
     };
     execute(program, func, args, &mut constants, &mut input, &mut output)
 }

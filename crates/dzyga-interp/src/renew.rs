@@ -161,8 +161,8 @@ fn apply(reload: Reload, frames: &mut Stack, actors: Vec<Rc<Object>>) {
     let live: Vec<Rc<Object>> = live.collect();
     for actor in &live {
         // It has not fallen, so nobody counts this.
-        actor.set_state(State::Down);
-        actor.stop_owned();
+        let reason = "it starts again after a change in the code";
+        actor.put_down(program, reason.into(), &mut frames.mail);
     }
     if !live.is_empty() {
         frames.push(Frame::steps(Steps::Restart(Restart::new(live, None))));

@@ -1158,3 +1158,55 @@ puts a.within(100.seconds).work
     assert_eq!(ran.out, "late\nold end\nnew end\nnew\n");
     assert_eq!(ran.answers, ["done"]);
 }
+
+const TEAM: &str = "supervisor Root
+  child Metrics
+  pool Mailer, size: 2
+end
+single actor Metrics
+  count : Int = 0
+  def add : Int
+    self.count += 1
+    count
+  end
+end
+actor Mailer
+  count : Int = 0
+  def on_start
+    puts \"start\"
+  end
+  def add : Int
+    self.count += 1
+    count
+  end
+end
+";
+
+#[test]
+fn supervisor() {
+    let main = "gets\nwhile gets\n  puts \"#{Metrics.add} #{Mailer.add}\"\nend\n";
+    let faster = TEAM.replace("+= 1", "+= 10");
+    let place = faster.rfind("Int = 0").unwrap();
+    let other = faster[..place].to_string() + "Int = 100" + &faster[place + 7..];
+    let texts = [TEAM, &faster, &other].map(|text| [("main.dzg", main), ("lib.dzg", text)]);
+    let steps = vec![
+        Say("0"),
+        Say("1"),
+        Edit(&texts[1]),
+        Say("2"),
+        Edit(&texts[2]),
+        Say("3"),
+    ];
+    let ran = run(&texts[0], steps, None);
+    assert_eq!(ran.stop, None);
+    assert_eq!(ran.out, "start\nstart\n1 1\n11 11\nstart\nstart\n21 110\n");
+    assert_eq!(ran.answers, ["done", "done"]);
+    for (from, to) in [
+        ("size: 2", "size: 3"),
+        ("  child Metrics\n", ""),
+        ("Root\n", "Root\n  restart :all\n"),
+        ("Root\n", "Root\n  limit 5, within: 9.seconds\n"),
+    ] {
+        check_edit(TEAM, from, to, "again");
+    }
+}

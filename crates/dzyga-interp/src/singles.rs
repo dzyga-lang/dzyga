@@ -6,6 +6,7 @@ use std::rc::Rc;
 use dzyga_ir::{ClassId, Program, Single, Ty};
 
 use crate::renew;
+use crate::supervisors::{Charge, Team};
 use crate::value::{Object, Value};
 
 fn about(program: &Program, class: ClassId) -> Single {
@@ -24,14 +25,16 @@ pub fn add(
     program: &Program,
     class: ClassId,
     constants: &mut [Option<Value>],
+    team: &Team,
 ) -> (Rc<Object>, Vec<Option<Value>>) {
     let single = about(program, class);
     let actor = renew::note(Object::new(program, class, Ty::Class(class)));
-    // The owner is the program and not the actor that was the first to call it: then the fall of
-    // that one stops nothing. A supervisor will be the owner here.
-    let owner = None;
     let values = vec![None; program.classes[class].fields.len()];
-    actor.note_spawn(&values, owner, single.span);
+    // The owner is `Root` and not the actor that was the first to call it: then the fall of that one
+    // stops nothing.
+    actor.note_spawn(&values, None, single.span);
+    actor.note_root(Charge::Own);
+    team.add(&actor);
     constants[single.place] = Some(Value::Object(actor.clone()));
     (actor, values)
 }

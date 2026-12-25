@@ -129,8 +129,12 @@ impl Queue {
         self.messages.borrow().is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.messages.borrow().len()
+    }
+
     pub fn is_full(&self) -> bool {
-        self.messages.borrow().len() >= LIMIT
+        self.len() >= LIMIT
     }
 
     pub fn add(&self, message: Message) {

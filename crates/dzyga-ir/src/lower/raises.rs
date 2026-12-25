@@ -127,6 +127,7 @@ impl Context {
                 Ok(Named::Module(_)) => "a module",
                 Ok(Named::Const(_)) => "a constant",
                 Ok(Named::Table(_)) => "a shared table",
+                Ok(Named::Root) => "a supervisor",
                 Err(Missing::Error(_)) if names.len() == 1 => {
                     return Err(Some(format!("there is no error `{name}`")));
                 }

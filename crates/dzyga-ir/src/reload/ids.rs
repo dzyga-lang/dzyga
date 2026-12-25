@@ -156,9 +156,11 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         InstrKind::IsClass { class, .. }
         | InstrKind::IsError { class, .. }
         | InstrKind::New(class)
-        | InstrKind::Single(class) => ids.class(class),
+        | InstrKind::Single(class)
+        | InstrKind::Pool(class)
+        | InstrKind::StartPool(class) => ids.class(class),
         InstrKind::Build { class, values, .. }
-        | InstrKind::Spawn { class, values }
+        | InstrKind::Spawn { class, values, .. }
         | InstrKind::Seed { class, values, .. } => {
             for (field, _) in values {
                 ids.field(*class, field);
