@@ -1,0 +1,11 @@
+http://localhost:3000
+20
+3
+true
+no proxy
+100
+mail is off
+Shop(page_size: 20, log_level: info, url: "http://localhost:3000", proxy: nil, api_key: [hidden])
+development
+a person reads the log
+no city

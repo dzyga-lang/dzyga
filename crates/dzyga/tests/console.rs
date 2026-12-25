@@ -12,6 +12,7 @@ use common::{LIMIT, save_project};
 
 fn start(folder: &Path, input: &[u8]) -> Output {
     let mut process = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("console")
         .current_dir(folder)
         .stdin(Stdio::piped())
@@ -82,6 +83,7 @@ fn empty_input() {
 fn extra_argument() {
     for extra in ["a.dzg", "--all"] {
         let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+            .env_remove("DZYGA_ENV")
             .args(["console", extra])
             .output()
             .unwrap();
@@ -434,6 +436,7 @@ fn exit_ends_the_console() {
 #[test]
 fn closed_output() {
     let mut process = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
         .arg("console")
         .current_dir(env!("CARGO_TARGET_TMPDIR"))
         .stdin(Stdio::piped())

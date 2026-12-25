@@ -6,7 +6,7 @@ use std::io::{self, LineWriter, StdoutLock, Write};
 use std::sync::mpsc;
 use std::{process, thread};
 
-use dzyga_interp::{Sequences, TestEnv, run_before_worker, run_test};
+use dzyga_interp::{Sequences, Settings, TestEnv, run_before_worker, run_test};
 
 use super::examples;
 use super::messages::{self, Message};
@@ -21,6 +21,7 @@ const MAX_SIZE: usize = 1024 * 1024;
 pub fn serve() -> Result<u8, ()> {
     let quiet = |_: io::Error| ();
     let mut project = messages::read_project(&mut io::stdin()).map_err(quiet)?;
+    let system = messages::read_system(&mut io::stdin()).map_err(quiet)?;
 
     // The input closed, so the command is gone and we end at once: the test may be endless.
     let (send, numbers) = mpsc::channel();
@@ -36,6 +37,7 @@ pub fn serve() -> Result<u8, ()> {
 
     // The command has already reported errors and warnings.
     let program = examples::compile(&mut project, Show::Nothing)?;
+    let settings = Settings::gather(&program, system).map_err(|_| ())?;
     let project = &project;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;
@@ -47,6 +49,7 @@ pub fn serve() -> Result<u8, ()> {
         let env = TestEnv {
             sequences: &mut sequences,
             sources: &project.sources,
+            settings: &settings,
             out: &mut LineWriter::new(io::stderr()),
             errors: &mut io::stderr(),
             failed: &mut |error| {
@@ -62,6 +65,7 @@ pub fn serve() -> Result<u8, ()> {
         let env = TestEnv {
             sequences: &mut sequences,
             sources: &project.sources,
+            settings: &settings,
             out: &mut Shared(&printed),
             errors: &mut Shared(&printed),
             failed: &mut |error| {

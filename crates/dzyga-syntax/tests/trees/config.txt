@@ -1,0 +1,37 @@
+enum LogLevel
+  debug
+  info
+  error
+end
+config Shop
+  page_size : Int = 20
+  log_level : LogLevel = env("EXAMPLE_LOG_LEVEL", :info)
+  url : String = env("EXAMPLE_SHOP_URL")
+  proxy : String? = env("EXAMPLE_PROXY")
+  secret api_key : String? = env("EXAMPLE_API_KEY")
+  on :development, :test
+    url = <"http://localhost:3000">
+  end
+  on :test
+    page_size = 2
+  end
+end
+module Mail
+  config Limits
+    per_hour : Int = 100
+    ratio : Float = 0.5
+    enabled : Bool = false
+  end
+end
+def pages(count : Int) : Int { ((($count + Shop.page_size()) - 1) / Shop.page_size()) }
+puts(Shop.url())
+puts(Shop.page_size())
+puts(pages(45))
+puts((Shop.log_level() == :info))
+puts((Shop.proxy() ?? <"no proxy">))
+puts(Mail::Limits.per_hour())
+if Mail::Limits.enabled() { puts(<"mail is on">) } else { puts(<"mail is off">) }
+puts(Shop)
+puts(Dzyga.env())
+if (Dzyga.env() == :development) { puts(<"a person reads the log">) }
+puts((ENV[<"EXAMPLE_CITY">] ?? <"no city">))

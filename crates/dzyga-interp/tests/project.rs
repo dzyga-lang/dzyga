@@ -60,6 +60,7 @@ fn launch(files: Files, main: &str) -> (String, Option<Found>) {
     let mut out = Vec::new();
     let env = Env {
         sources: &sources,
+        settings: &dzyga_interp::Settings::default(),
         args: vec!["x".into()],
         input: &mut io::empty(),
         out: &mut out,

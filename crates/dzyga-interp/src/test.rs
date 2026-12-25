@@ -10,6 +10,7 @@ use dzyga_syntax::{Error, Sources};
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
+use crate::settings::Settings;
 use crate::tags;
 use crate::value::{Lambda, Object, Value};
 
@@ -17,6 +18,7 @@ use crate::value::{Lambda, Object, Value};
 pub struct TestEnv<'a> {
     /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
+    pub settings: &'a Settings,
     pub out: &'a mut dyn Write,
     /// The error stream for `dbg`.
     pub errors: &'a mut dyn Write,
@@ -124,6 +126,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         out: env.out,
         errors: env.errors,
         sources: env.sources,
+        settings: env.settings,
         newer: None,
         files: None,
         example: Some(Example {
@@ -136,7 +139,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         sequences: Some(env.sequences),
         debugger: None,
     };
-    let mut constants = no_constants(program, Vec::new());
+    let mut constants = no_constants(program, Vec::new(), env.settings);
     let mut run = Run {
         program,
         constants: &mut constants,
@@ -157,13 +160,14 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         out: env.out,
         errors: env.errors,
         sources: env.sources,
+        settings: env.settings,
         newer: None,
         files: None,
         example: None,
         sequences: Some(env.sequences),
         debugger: None,
     };
-    let mut constants = no_constants(program, Vec::new());
+    let mut constants = no_constants(program, Vec::new(), env.settings);
     let workers = program.before_worker.iter().map(|(func, _)| *func);
     for func in std::iter::once(Program::MAIN).chain(workers) {
         let args = vec![Value::Int(number); program.functions[func].params];

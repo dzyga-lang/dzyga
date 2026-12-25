@@ -4,7 +4,10 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use crate::debugger::Debugger;
+use crate::json;
+use crate::settings::{HIDDEN, Settings};
 use crate::test::{Example, Sequences};
+use crate::value::Value;
 use dzyga_syntax::{Sources, Span, without_marks};
 
 pub struct Output<'a> {
@@ -12,6 +15,7 @@ pub struct Output<'a> {
     pub errors: &'a mut dyn Write,
     /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
+    pub settings: &'a Settings,
     /// The same and what was typed at a `debugger`.
     pub newer: Option<Rc<Sources>>,
     /// How a macro reads a file: the text or why there is none. A program has no `File` yet.
@@ -25,6 +29,37 @@ pub struct Output<'a> {
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+
+/// `{"level":"info","text":"paid","values":{"sum":100}}`. `values` are the name, the value and how
+/// `dbg` shows it.
+fn json_record<'v>(
+    settings: &Settings,
+    level: &str,
+    text: &str,
+    values: impl Iterator<Item = (&'v str, &'v Value, &'v str)>,
+) -> String {
+    let mut line = format!("{{\"level\":\"{level}\",\"text\":");
+    json::write_text(text, &mut line);
+    let mut separator = ",\"values\":{";
+    for (name, value, shown) in values {
+        line.push_str(separator);
+        separator = ",";
+        json::write_text(name, &mut line);
+        line.push(':');
+        let shown = settings.hide(shown);
+        match value {
+            Value::Str(text) => json::write_text(&settings.hide(text), &mut line),
+            Value::Nil => line.push_str("null"),
+            Value::Bool(_) | Value::Int(_) if !shown.contains(HIDDEN) => line.push_str(&shown),
+            Value::Float(number) if number.is_finite() && !shown.contains(HIDDEN) => {
+                line.push_str(&shown);
+            }
+            _ => json::write_text(&shown, &mut line),
+        }
+    }
+    line.push_str(if separator == "," { "}}\n" } else { "}\n" });
+    line
+}
 
 impl Output<'_> {
     pub fn sources(&self) -> &Sources {
@@ -53,12 +88,19 @@ impl Output<'_> {
         &mut self,
         level: &str,
         text: &str,
-        values: impl Iterator<Item = (&'v str, &'v str)>,
+        values: impl Iterator<Item = (&'v str, &'v Value, &'v str)>,
     ) -> io::Result<()> {
         self.out.flush()?;
+        let settings = self.settings;
+        let text = settings.hide(text);
+        if settings.has_json_log() {
+            let line = json_record(settings, level, &text, values);
+            self.record(&line);
+            return Ok(());
+        }
         let mut line = format!("[{level}] {text}");
-        for (name, value) in values {
-            line.push_str(&format!(" {name}={value}"));
+        for (name, _, shown) in values {
+            line.push_str(&format!(" {name}={}", settings.hide(shown)));
         }
         self.record(&(line.replace('\n', "\\n") + "\n"));
         Ok(())

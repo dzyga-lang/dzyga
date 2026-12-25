@@ -227,6 +227,9 @@ impl Context {
                 self.wrong_count(&full, base, count)
             }
             Ok(Named::Module(_)) => Some(format!("`{full}` is a module, not a type")),
+            Ok(Named::Const(id)) if self.is_config(id) => {
+                Some(format!("`{full}` is a `config`, not a type"))
+            }
             Ok(Named::Const(_)) => Some(format!("`{full}` is a constant, not a type")),
             Err(Missing::Told | Missing::Parent(_)) => None,
             Err(Missing::Error(_)) if SIZED.contains(&full.as_str()) => {

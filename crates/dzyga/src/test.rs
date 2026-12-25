@@ -16,10 +16,12 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dzyga_interp::{Settings, System};
 use dzyga_ir::{Lowered, Program, Test, lower_file_tests, lower_project_tests};
 use dzyga_syntax::{Error, Span, Tree};
 
 use crate::project::Project;
+use crate::settings;
 use crate::{Show, wrong_output};
 use messages::Message;
 use report::Report;
@@ -148,12 +150,18 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
         return printed.map(|()| 0).map_err(wrong_output);
     }
 
+    let system = settings::system(project, settings::TEST);
+    let system = system.map_err(|problem| project.tell(problem))?;
+    let started = Settings::gather(&program, system.clone());
+    started.map_err(|errors| project.show(errors))?;
+
     let is_serial = |place: &usize| program.tests[tests[*place]].serial;
     let (serial, together): (Vec<usize>, _) = (0..tests.len()).partition(is_serial);
     let cores = thread::available_parallelism().map_or(1, usize::from);
     let count = cores.min(together.len()).max(1);
     let run = Run {
         project,
+        system: &system,
         tests: tests
             .iter()
             .map(|test| (*test, program.tests[*test].clone()))
@@ -237,6 +245,7 @@ fn print(
 /// One run: shared by the threads, each of which has its own process.
 struct Run<'a> {
     project: &'a Project,
+    system: &'a System,
     /// The tests to run and their numbers in the program, in the order of the report.
     tests: Vec<(usize, Test)>,
     /// The place of this word if the program has it.
@@ -395,7 +404,8 @@ impl Run<'_> {
         process.messages = messages;
         let mut input = process.child.stdin.take().expect("the input is piped");
         // If the process is already gone, its output will tell that.
-        let _ = messages::write_project(&mut input, self.project);
+        let _ = messages::write_project(&mut input, self.project)
+            .and_then(|()| messages::write_system(&mut input, self.system));
         process.input = Some(input);
         Ok(process)
     }

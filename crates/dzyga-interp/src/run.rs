@@ -30,6 +30,7 @@ use crate::ops;
 use crate::output::Output;
 use crate::range::Range;
 use crate::ready;
+use crate::settings::Settings;
 use crate::sort;
 use crate::spread;
 use crate::steps::{
@@ -45,6 +46,8 @@ use crate::value::{Code, Lambda, Lock, Object, Raised, Value, Variant, Walk};
 pub struct Env<'a> {
     /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
+    /// Its environment, variables and every `config`.
+    pub settings: &'a Settings,
     /// The arguments of the program: `ARGS`.
     pub args: Vec<String>,
     /// The input for `gets`.
@@ -491,13 +494,14 @@ pub fn run_with<'a>(
         out: env.out,
         errors: env.errors,
         sources: env.sources,
+        settings: env.settings,
         newer: None,
         files: None,
         example: None,
         sequences: None,
         debugger,
     };
-    let mut constants = no_constants(program, env.args);
+    let mut constants = no_constants(program, env.args, env.settings);
     let main = Program::MAIN;
     let result = execute(
         program,
@@ -516,8 +520,12 @@ pub fn run_with<'a>(
     result
 }
 
-/// The values of constants before the start: there is only `ARGS`.
-pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> {
+/// The values of constants before the start: there are only `ARGS` and every `config`.
+pub fn no_constants(
+    program: &Program,
+    args: Vec<String>,
+    settings: &Settings,
+) -> Vec<Option<Value>> {
     let mut constants = vec![None; program.constants.len()];
     let args = args.into_iter().map(|arg| Value::Str(arg.into()));
     let args = Value::array(args.collect());
@@ -525,6 +533,9 @@ pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> 
         tags::mark(program, program.types.array(Ty::Text), &args, None);
     }
     constants[Program::ARGS] = Some(args);
+    for (id, value) in settings.values() {
+        constants[id] = Some(value);
+    }
     constants
 }
 
@@ -1043,7 +1054,10 @@ fn go_on(
             } => match vars[*text].inner() {
                 Value::Str(text) => {
                     let values = values.iter();
-                    let values = values.map(|(name, value)| (&**name, vars[*value].as_str()));
+                    let values = values.map(|one| {
+                        let shown = vars[one.shown].as_str();
+                        (&*one.name, vars[one.value].inner(), shown)
+                    });
                     output.log(level.name(), text, values)?;
                     Ok(Value::Nil)
                 }
@@ -1067,6 +1081,16 @@ fn go_on(
                 }
                 input.line()
             }
+            InstrKind::EnvVar(name) => match vars[*name].inner() {
+                Value::Str(name) => output.settings.variable(name),
+                other => {
+                    let ty = other.type_name();
+                    Err(format!(
+                        "the name in `ENV[...]` must be `String`, not `{ty}`"
+                    ))
+                }
+            },
+            InstrKind::Environment => Ok(Value::Symbol(output.settings.environment().into())),
             InstrKind::Stub {
                 func,
                 code,

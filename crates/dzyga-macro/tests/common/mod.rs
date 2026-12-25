@@ -48,6 +48,7 @@ pub fn launch_with(files: &[(&str, &str)], for_macros: &Files) -> Outcome {
         Ok(program) => {
             let env = Env {
                 sources: &sources,
+                settings: &dzyga_interp::Settings::default(),
                 args: Vec::new(),
                 input: &mut std::io::empty(),
                 out: &mut output,

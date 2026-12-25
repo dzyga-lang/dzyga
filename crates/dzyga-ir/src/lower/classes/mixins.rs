@@ -291,6 +291,7 @@ impl Context {
             id,
             kind,
             hidden: info.hidden,
+            is_config: false,
             code: own.code,
             is_dynamic: info.is_dynamic,
             name: info.name.clone(),

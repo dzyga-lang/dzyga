@@ -22,6 +22,7 @@ fn launch(source: &str, test: usize) -> (String, Vec<(&str, String)>) {
     let env = TestEnv {
         sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
+        settings: &dzyga_interp::Settings::default(),
         out: &mut out,
         errors: &mut io::sink(),
         failed: &mut |error| {
@@ -102,6 +103,7 @@ fn check_files(files: &[(&str, &str)], expected: Result<&[&str], (&str, &[&str])
                 let env = TestEnv {
                     sequences: &mut Sequences::default(),
                     sources: &sources,
+                    settings: &dzyga_interp::Settings::default(),
                     out: &mut out,
                     errors: &mut io::sink(),
                     failed: &mut |error| panic!("{}", error.render(&sources)),

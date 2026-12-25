@@ -119,6 +119,16 @@ fn indent_of_a_new_line() {
     for (text, levels) in [
         ("def f", 1),
         ("class A", 1),
+        ("config A", 1),
+        ("config A\n  on :test, :production", 2),
+        (
+            "config A\n  on :test\n    a = 1\n  end\n  on :production",
+            2,
+        ),
+        ("config A\n  on :test\n    a = true\n  end\nend", 0),
+        ("config A\n  a : Int = 1\nend\non :test", 0),
+        ("on :test", 0),
+        ("config = 5", 0),
         ("struct A", 1),
         ("enum A", 1),
         ("module A", 1),

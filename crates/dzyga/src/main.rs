@@ -7,6 +7,7 @@ mod editor;
 mod expand;
 mod helper;
 mod project;
+mod settings;
 mod test;
 mod watch;
 
@@ -58,7 +59,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   -h, --help       show this help
 
 The project root is the directory with a Spinfile. The .dzg files in it and in nested directories
-see each other.";
+see each other. The environment is `test` for `dzyga test` and `development` for the others, the
+variable DZYGA_ENV changes it. Variables that the system does not have are taken from .env.<environment>
+and .env in the project root.";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -361,8 +364,10 @@ fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>, has_editor: bool)
         keyboard: &mut keyboard,
         stopped: Vec::new(),
     });
+    let settings = project.settings(&program, settings::DEVELOPMENT)?;
     let env = Env {
         sources: &project.sources,
+        settings: &settings,
         args,
         input: &mut io::stdin().lock(),
         out,

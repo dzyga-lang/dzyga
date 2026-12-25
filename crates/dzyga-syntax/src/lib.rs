@@ -18,5 +18,5 @@ pub use parser::{
 };
 pub use ruby::ruby_hint;
 pub use sources::{Copied, Expanded, Expansion, Layer, SourceFile, Sources, without_marks};
-pub use spinfile::parse_spinfile;
+pub use spinfile::{Spinfile, parse_spinfile};
 pub use token::{Keyword, Op, Span, StrPart, Token, TokenKind};

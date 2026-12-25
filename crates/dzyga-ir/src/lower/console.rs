@@ -326,6 +326,11 @@ impl Context {
 
     fn check_no_tests(&mut self, body: &[Expr]) {
         for statement in body {
+            if let ExprKind::Config(config) = &statement.kind {
+                let message = "settings are gathered at the start, the console cannot add them. \
+                               Write `config` to a file of the project";
+                self.error(config.class.name_span, message);
+            }
             if matches!(
                 statement.kind,
                 ExprKind::Test(_)

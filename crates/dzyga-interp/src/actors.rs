@@ -184,6 +184,10 @@ pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, String> {
                 ready.push(value);
                 continue;
             }
+            Value::Object(object) if object.is_config => {
+                ready.push(value);
+                continue;
+            }
             Value::Object(object) if object.state().is_some() => {
                 if object.state() == Some(State::Making) {
                     return Err("an actor cannot be sent until its `spawn` has finished".into());

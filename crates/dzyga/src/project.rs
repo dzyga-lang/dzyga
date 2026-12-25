@@ -23,6 +23,8 @@ pub struct Project {
     pub code: usize,
     /// Files for macros.
     pub files: Files,
+    /// Where its `.env` files are. `None` if there is no such place, like for `/dev/stdin`.
+    pub folder: Option<PathBuf>,
 }
 
 /// The number of the file whose tests and commands are needed, and more often the texts of files
@@ -60,6 +62,7 @@ impl Project {
             sources: Sources::one(name, text),
             code: 0,
             files: folder.map(Files::new).unwrap_or_default(),
+            folder: folder.map(PathBuf::from),
         };
         Ok((project, 0))
     }
@@ -108,6 +111,7 @@ impl Project {
             sources,
             code,
             files,
+            folder: Some(root.to_path_buf()),
         };
         Ok((project, main))
     }
@@ -180,7 +184,9 @@ fn read_spinfile(
     let text = read_text(&path, &name)?;
     let checked = parse_spinfile(&text);
     sources.add(name, text);
-    checked.map_err(|errors| show(sources, errors))
+    let spinfile = checked.map_err(|errors| show(sources, errors))?;
+    sources.environments = spinfile.environments;
+    Ok(())
 }
 
 fn read_text(path: &Path, name: &str) -> Result<String, ()> {

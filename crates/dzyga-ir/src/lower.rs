@@ -8,6 +8,7 @@ mod cast;
 mod classes;
 mod collections;
 mod complete;
+mod config;
 mod console;
 mod contracts;
 mod dbg;
@@ -44,7 +45,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     Matcher, Param, Slot, StrPiece, Test, TestSetup, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
+use dzyga_syntax::{Error, Op, Sources, Span, Spinfile, Tree, ruby_hint};
 
 use crate::borrow;
 use crate::builtins::{self, builtins};
@@ -145,7 +146,7 @@ pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
 pub fn is_builtin(name: &str) -> bool {
     classes::BUILTIN_TYPES.contains(&name)
         || library::find(name).is_some()
-        || ["Log", "JSON", "File", "ARGS"].contains(&name)
+        || ["Log", "JSON", "File", "ARGS", config::ENV, config::DZYGA].contains(&name)
 }
 
 fn bodies(trees: &[Tree]) -> Vec<&[Expr]> {
@@ -227,6 +228,7 @@ fn lower_in(
     only_constants: bool,
 ) -> Result<Program, Vec<Error>> {
     if let Some((sources, main_name)) = project {
+        cx.environments.clone_from(&sources.environments);
         let dynamic = sources.files().iter().filter(|file| file.dynamic.is_some());
         cx.dynamic = dynamic.map(|file| file.start).collect();
         if let Some(main_name) = main_name {
@@ -270,6 +272,7 @@ fn lower_in(
     functions.extend(builtins());
     let mut tests = Vec::new();
     lower_items(cx, items, &mut functions, &mut tests);
+    let configs = cx.lower_configs();
     cx.check()?;
     #[cfg(debug_assertions)]
     cx.no_unknown_types(&functions, 0);
@@ -278,6 +281,7 @@ fn lower_in(
         classes: cx.classes_with_lets(),
         enums: cx.program_enums(),
         constants: cx.constants.clone(),
+        configs,
         types: cx.types.clone(),
         tests,
         before_worker: cx.before_worker(),
@@ -384,7 +388,7 @@ fn lower_constant(
     }
     let hint = function.hint(ty);
     let place = value.span;
-    let value = function.value_as(value, hint);
+    let value = function.constant_value(value, hint);
     let constant = &function.cx.constants[id];
     let name = constant.name.clone();
     if let (Some(_), Some(span)) = (constant.func, constant.span) {
@@ -669,6 +673,11 @@ struct Context {
     outside_enums: Rc<Enums>,
     enums: Table<Rc<EnumInfo>>,
     constants: Vec<Constant>,
+    configs: Vec<config::ConfigInfo>,
+    /// Names for `on` in `config`.
+    environments: Vec<String>,
+    /// We are in the value of a constant.
+    in_constant: bool,
     /// Types of arrays seen so far.
     types: Rc<Types>,
     /// The console appends to the program: any class may get a subclass later.
@@ -815,6 +824,7 @@ impl Context {
             classes: Table::new(Vec::new(), types.clone()),
             enums: Table::new(Vec::new(), types.clone()),
             types,
+            environments: Spinfile::default().environments,
             ..Self::default()
         }
     }
@@ -1825,6 +1835,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Shared(_)
             | ExprKind::Matcher(_)
             | ExprKind::Factory(_)
+            | ExprKind::Config(_)
             | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
@@ -1920,6 +1931,14 @@ impl<'a> Builder<'a> {
         }
         // Variables of one file are not visible in another.
         self.f.locals.clear();
+    }
+
+    /// The value of a constant.
+    fn constant_value(&mut self, value: &Expr, hint: Ty) -> VarId {
+        let around = std::mem::replace(&mut self.cx.in_constant, true);
+        let value = self.value_as(value, hint);
+        self.cx.in_constant = around;
+        value
     }
 
     /// The value, or `nil` if it is not written.
@@ -2297,7 +2316,7 @@ impl<'a> Builder<'a> {
             ExprKind::Const(name) => {
                 let hint = self.hint(ty);
                 let place = value.span;
-                let value = self.value_as(value, hint);
+                let value = self.constant_value(value, hint);
                 let in_file = matches!(self.place, Place::File);
                 if !in_file || self.f.nested > 0 || !self.outer.is_empty() {
                     let message = if matches!(self.place, Place::Test) {
@@ -2462,6 +2481,10 @@ impl<'a> Builder<'a> {
         value: &Expr,
         span: Span,
     ) -> VarId {
+        if self.is_env(array) {
+            self.assign_env(args, value, place);
+            return self.emit(InstrKind::Nil, span);
+        }
         let target = self.place(array);
         let written = self.indexes(args);
         let literal = self.literal(value);
@@ -2700,6 +2723,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Shared(_)
             | ExprKind::Matcher(_)
             | ExprKind::Factory(_)
+            | ExprKind::Config(_)
             | ExprKind::Group(_) => {
                 self.statement(expr);
                 InstrKind::Nil
@@ -2774,7 +2798,7 @@ impl<'a> Builder<'a> {
             return InstrKind::Nil;
         };
         let message = match self.cx.find_path(self.scope, &path) {
-            Ok(Named::Const(id)) => return InstrKind::Const(id),
+            Ok(Named::Const(id)) => return self.read_constant(id, expr.span),
             Ok(Named::Class(id)) => self.cx.classes[id].not_a_value(),
             Ok(Named::Enum(id)) => self.cx.enums[id].not_a_value(),
             Ok(Named::Module(scope)) => {
@@ -2791,6 +2815,9 @@ impl<'a> Builder<'a> {
     }
 
     fn index(&mut self, target: &Expr, args: &[Expr]) -> InstrKind {
+        if self.is_env(target) {
+            return self.env(target, args);
+        }
         let place = self.place(target);
         let (key, _) = self.index_places(place, target);
         // A read compares the key with `==`, so a number stays as it is.
@@ -2830,7 +2857,7 @@ impl<'a> Builder<'a> {
                 _ => return self.value(expr),
             },
             ExprKind::Const(_) | ExprKind::Path { .. } => match self.named(expr) {
-                Some(Named::Const(id)) => InstrKind::Const(id),
+                Some(Named::Const(id)) => self.read_constant(id, span),
                 _ => return self.value(expr),
             },
             ExprKind::Name(name) => match self.own_field(name) {
@@ -3077,6 +3104,9 @@ impl<'a> Builder<'a> {
         }
         if self.is_log(receiver) {
             return self.log(written_name, args, block, span);
+        }
+        if self.is_dzyga(receiver) {
+            return self.dzyga(receiver, written_name, args, block, span);
         }
         if self.is_json(receiver) {
             return self.json(written_name, args, block, span);
@@ -3421,6 +3451,9 @@ impl<'a> Builder<'a> {
                 None if is_by_name(name) && self.has_self() && self.cx.is_dynamic(span) => {
                     format!("there is no function `{name}`, write `self.{name}(...)`")
                 }
+                None if name == "env" => "`env` is only for fields of `config`. Everywhere else \
+                                          read a variable like this: `ENV[\"HOME\"]`"
+                    .into(),
                 None => format!("there is no function `{name}`"),
             };
             self.cx.error(span, message);
@@ -3877,6 +3910,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Shared(_)
         | ExprKind::Matcher(_)
         | ExprKind::Factory(_)
+        | ExprKind::Config(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),
         _ => false,

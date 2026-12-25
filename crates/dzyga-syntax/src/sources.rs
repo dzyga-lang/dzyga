@@ -1,12 +1,23 @@
 use std::borrow::Cow;
 
-use crate::{Error, MARK, Span};
+use crate::{Error, MARK, Span, Spinfile};
 
 /// The texts of all files of the program. They stand on one ruler one after another, and `Span`
 /// is a place on it, not in a file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sources {
     files: Vec<SourceFile>,
+    /// Environments the program can start in, from `Spinfile`.
+    pub environments: Vec<String>,
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Self {
+            files: Vec::new(),
+            environments: Spinfile::default().environments,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

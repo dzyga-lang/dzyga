@@ -546,6 +546,7 @@ fn terminal_after_the_console() {
             env!("CARGO_BIN_EXE_dzyga")
         );
         let mut command = Command::new("sh");
+        command.env_remove("DZYGA_ENV");
         command.args(["-c", &script]).current_dir(&folder);
         command.env("HOME", &folder).env("TERM", "xterm-256color");
         let mut terminal = Terminal::start(&mut command);
@@ -624,6 +625,7 @@ fn prompt_at_a_stop_with_errors_in_a_file() {
         env!("CARGO_BIN_EXE_dzyga")
     );
     let mut command = Command::new("sh");
+    command.env_remove("DZYGA_ENV");
     command.args(["-c", &script]).current_dir(&folder);
     command.env("HOME", &folder).env("TERM", "xterm-256color");
     let mut terminal = Terminal::start(&mut command);
@@ -676,6 +678,7 @@ fn ctrl_c_in_gets_after_a_stop() {
         env!("CARGO_BIN_EXE_dzyga")
     );
     let mut command = Command::new("sh");
+    command.env_remove("DZYGA_ENV");
     command.args(["-c", &script]).current_dir(&folder);
     command.env("HOME", &folder).env("TERM", "xterm-256color");
     let mut terminal = Terminal::start(&mut command);

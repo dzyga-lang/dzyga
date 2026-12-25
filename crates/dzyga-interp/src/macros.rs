@@ -8,6 +8,7 @@ use dzyga_syntax::Sources;
 use crate::input::Input;
 use crate::output::{Output, ReadFile};
 use crate::run::{Stop, execute, no_constants};
+use crate::settings::Settings;
 use crate::value::{Asked, Code, Value};
 
 /// What a macro needs from outside.
@@ -26,7 +27,9 @@ pub fn run_macro(
     args: Vec<Value>,
     env: MacroEnv,
 ) -> Result<Value, Stop> {
-    let mut constants = no_constants(program, Vec::new());
+    // The code of a macro does not see them.
+    let settings = Settings::default();
+    let mut constants = no_constants(program, Vec::new(), &settings);
     // A macro has neither input nor output, only `dbg`.
     let mut nothing = std::io::empty();
     let mut input = Input::new(&mut nothing);
@@ -34,6 +37,7 @@ pub fn run_macro(
         out: &mut std::io::sink(),
         errors: env.errors,
         sources: env.sources,
+        settings: &settings,
         newer: None,
         files: Some(env.files),
         example: None,

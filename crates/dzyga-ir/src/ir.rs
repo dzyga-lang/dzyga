@@ -37,6 +37,8 @@ pub struct Program {
     pub enums: Enums,
     /// The first one is `ARGS`, it has a value even before the first command.
     pub constants: Vec<Constant>,
+    /// Their constants must have values before the first command too.
+    pub configs: Vec<Config>,
     /// What lies in arrays of each type: `Ty::Array` has a number in this list.
     pub types: Rc<Types>,
     /// In file order. A normal run does not execute them.
@@ -62,6 +64,50 @@ pub struct Constant {
     pub func: Option<FuncId>,
     /// The written type or the type of the value. `Never` if the commands never give it a value.
     pub ty: Ty,
+}
+
+/// `config App ... end`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub constant: ConstId,
+    /// The hidden class of the value of this constant.
+    pub class: ClassId,
+    /// For each field of the class.
+    pub settings: Vec<Setting>,
+}
+
+/// Where the value of a field comes from. The first of these that is there: the variable, `on` of
+/// this environment, `value`, and then `nil` for `T?`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting {
+    pub name: Rc<str>,
+    pub place: Span,
+    /// `String`, `Int`, `Float`, `Bool`, an `enum` without data or one of them with `?`.
+    pub ty: Ty,
+    pub is_secret: bool,
+    /// The full name of the variable.
+    pub env: Option<Rc<str>>,
+    /// Environments do not repeat.
+    pub on: Vec<OnSetting>,
+    /// `default` or the value of the field.
+    pub value: Option<SettingValue>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnSetting {
+    pub environment: String,
+    pub value: SettingValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingValue {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(Rc<str>),
+    /// The number of the variant.
+    Variant(usize),
 }
 
 impl Constant {
@@ -129,6 +175,11 @@ pub enum Checked {
 
 impl Program {
     pub const ARGS: ConstId = 0;
+
+    /// Whether this constant is a `config`.
+    pub fn is_config(&self, id: ConstId) -> bool {
+        self.configs.iter().any(|config| config.constant == id)
+    }
 
     pub const MAIN: FuncId = 0;
     pub const LOOP: FuncId = 1;
@@ -341,6 +392,8 @@ pub struct Class {
     pub kind: ClassKind,
     /// The hidden class of a test group: its name is the group name, its fields are the `let`s.
     pub group: bool,
+    /// The class of the only object of a `config`: it is never changed.
+    pub is_config: bool,
     /// Whether it is declared in a dynamic file.
     pub is_dynamic: bool,
     /// Full name: `Shop::Item`.
@@ -426,6 +479,9 @@ impl Class {
         let is_copy = self.mixin.is_some();
         if self.extension.is_some() {
             return format!("`{}`", self.name);
+        }
+        if self.is_config {
+            return format!("`config {}`", self.name);
         }
         title(
             if is_copy { ClassKind::Mixin } else { self.kind },
@@ -614,6 +670,8 @@ pub struct Field {
     pub default: Option<FuncId>,
     /// Whether it is declared in a dynamic file: then any value can be there.
     pub is_dynamic: bool,
+    /// `secret` in a `config`: its value is not shown.
+    pub is_secret: bool,
     /// Whether it is `let` of tests: `ty` does not know its type.
     pub is_let: bool,
 }
@@ -1729,10 +1787,14 @@ pub enum InstrKind {
     Log {
         level: Level,
         text: VarId,
-        values: Vec<(Rc<str>, VarId)>,
+        values: Vec<LogValue>,
     },
     /// The next line of input or `nil`.
     Gets,
+    /// `ENV["HOME"]`: the variable or `nil`. If the name is not a string, a `panic`.
+    EnvVar(VarId),
+    /// `Dzyga.env`
+    Environment,
     /// The next number of the `sequence` from this function: 1, 2 and so on in one process.
     Sequence(FuncId),
     /// `File.read!(path)` in a macro: the text of the file.
@@ -1769,6 +1831,15 @@ pub enum InstrKind {
         written: Written,
         block: Option<BlockSource>,
     },
+}
+
+/// `sum: 100` in a call of `Log`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogValue {
+    pub name: Rc<str>,
+    pub value: VarId,
+    /// The ready string.
+    pub shown: VarId,
 }
 
 /// A call with `*items`. Behind a `Box` so that the other instructions do not get larger.
@@ -1859,6 +1930,7 @@ impl InstrKind {
             | Self::Sequence(_)
             | Self::Broken(_)
             | Self::Accept
+            | Self::Environment
             | Self::Gets => Vec::new(),
             Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],
@@ -1921,6 +1993,7 @@ impl InstrKind {
             | Self::Raised(value)
             | Self::Panic(value)
             | Self::ReadFile(value)
+            | Self::EnvVar(value)
             | Self::ToJson(value)
             | Self::ParseJson { text: value, .. }
             | Self::Exit(value)
@@ -1929,7 +2002,7 @@ impl InstrKind {
             | Self::Field { object: value, .. }
             | Self::ParentPlace { object: value, .. } => vec![*value],
             Self::Log { text, values, .. } => {
-                let values = values.iter().map(|(_, value)| *value);
+                let values = values.iter().flat_map(|one| [one.value, one.shown]);
                 std::iter::once(*text).chain(values).collect()
             }
             Self::Place(read) => read.uses(),

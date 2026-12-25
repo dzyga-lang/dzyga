@@ -128,6 +128,10 @@ impl Class {
         };
         let field = &own.fields[id];
         see_field(classes, field, from)?;
+        if own.is_config {
+            let config = own.title();
+            return Err(format!("{config} never changes, neither do its fields"));
+        }
         if !field.is_open(classes, from) {
             let (class, why) = (&own.name, field.closed());
             return Err(format!(
