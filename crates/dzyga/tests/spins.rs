@@ -695,15 +695,27 @@ fn dynamic_spin_is_not_allowed() {
     let main = ("app/main.dzg", "puts Http.get!(\"a\")\n");
     let uses = |command: &str| format!("{command}\n{}", USES_HTTP.1);
     let banned = uses("allow_dynamic false");
-    let files = [("app/Spinfile", &*banned), main, EMPTY, DYNAMIC_HTTP];
+    let test = ("app/tests/a.dzg", "test \"a\" do\n  assert 1 == 1\nend\n");
+    let files = [("app/Spinfile", &*banned), main, test, EMPTY, DYNAMIC_HTTP];
     let folder = save("no_dynamic", &files);
     let words = [
         "`http` is dynamic",
         "`allow_dynamic false, except: [\"http\"]`",
     ];
-    for args in [&["run", "app/main.dzg"][..], &["check", "app/main.dzg"]] {
-        check_error(&folder, args, "http/http.dzg:1:1", &words);
+    for command in ["run", "check", "test", "build", "expand", "config"] {
+        check_error(
+            &folder,
+            &[command, "app/main.dzg"],
+            "http/http.dzg:1:1",
+            &words,
+        );
     }
+    check_error(
+        &folder.join("app"),
+        &["test"],
+        "../http/http.dzg:1:1",
+        &words,
+    );
     let spinfile = folder.join("app/Spinfile");
     let run = ["run", "app/main.dzg"];
     fs::write(&spinfile, uses("allow_dynamic false, except: [\"http\"]")).unwrap();

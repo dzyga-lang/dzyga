@@ -67,6 +67,11 @@ impl<'a> Repos<'a> {
         }
     }
 
+    /// The folder of the downloaded spin that this one is in.
+    pub fn owner(&self, folder: &Path) -> Option<PathBuf> {
+        self.cache.owner(folder)
+    }
+
     /// All versions of the spin, the newest is the first.
     pub fn versions(&mut self, name: &str, address: &str) -> Result<Vec<Version>, String> {
         if let Some(versions) = self.repos.get(address).and_then(|r| r.versions.as_ref()) {

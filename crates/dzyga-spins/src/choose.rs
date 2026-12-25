@@ -170,7 +170,11 @@ impl Search<'_> {
                 // later, like everything else that is wrong with folders.
                 (Some(Taken::Folder), Origin::Path(_)) => {}
                 (None, Origin::Path(path)) => {
-                    if let Ok(folder) = fs::canonicalize(folder.join(path)) {
+                    let owner = self.repos.owner(&folder);
+                    let found = fs::canonicalize(folder.join(path)).ok();
+                    // A spin from git cannot make this command read other folders.
+                    let is_own = |found: &PathBuf| owner.is_none_or(|own| found.starts_with(own));
+                    if let Some(folder) = found.filter(is_own) {
                         let text = fs::read_to_string(folder.join("Spinfile"));
                         let spins = parse_spinfile(&text.unwrap_or_default());
                         let spins = spins.unwrap_or_default().spins;

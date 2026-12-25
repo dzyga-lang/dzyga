@@ -50,6 +50,15 @@ impl World {
 
     /// Settings that are the same everywhere.
     fn set(&self, command: &mut Command) {
+        // The tests can be started from a hook of another repository.
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            command.env_remove(name);
+        }
         command
             .env_remove("DZYGA_ENV")
             .env_remove("GIT_SSH")
@@ -1064,13 +1073,20 @@ fn link_instead_of_code() {
 #[test]
 fn path_out_of_a_spin() {
     let world = World::new("path_out");
-    world.save("cache/money/Spinfile", "");
+    world.release("log2", "1.0.0", &[]);
+    world.save("cache/money/Spinfile", &world.spin("log2", ""));
     world.save("cache/money/money.dzg", "module Money\nend\n");
     let files = [("Spinfile", "spin \"money\", path: \"../../money\"\n")];
     world.release("http", "1.2.0", &files);
     world.app(&[("http", "")]);
     let words = ["Spinfile:1:21: ", "`../../money` is outside of the spin"];
     world.fails(&["install"], &words);
+    // What the other folder needs was not even downloaded.
+    let names = world.cached();
+    assert!(
+        names.iter().all(|name| name.starts_with("http-")),
+        "{names:?}"
+    );
 }
 
 #[test]
