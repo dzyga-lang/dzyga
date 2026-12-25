@@ -3196,6 +3196,10 @@ impl<'a> Builder<'a> {
                         span,
                     );
                 }
+                if name == "sum" && self.has_floats(object, name, span) {
+                    let sum = self.float_sum(object, span);
+                    return self.emit(sum, span);
+                }
                 let member = InstrKind::Member {
                     object,
                     name: name.as_str().into(),
