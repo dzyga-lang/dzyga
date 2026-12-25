@@ -157,6 +157,26 @@ fn other_files_too() {
 }
 
 #[test]
+fn spins_too() {
+    let code = "module Money\n  def cost(n : Int) : Int\n    requires n > 0\n    ensures result > n\n    \
+                n\n  end\nend\n";
+    let root = save_project(
+        "build_only_spins",
+        &[
+            ("app/Spinfile", b"spin \"money\", path: \"../money\"\n"),
+            ("app/a.dzg", b"puts Money.cost(1)\nputs Money.cost(0)"),
+            ("money/Spinfile", b""),
+            ("money/money.dzg", code.as_bytes()),
+        ],
+    );
+    let folder = root.join("app");
+    let (exit, output, errors) = only_requires(&folder);
+    assert_eq!((exit, &*output), (Some(1), "1\n"));
+    assert!(errors.contains("`requires n > 0`"), "{errors}");
+    broken_without_it(&folder, "`ensures result > n`");
+}
+
+#[test]
 fn mistakes_in_conditions_are_still_errors() {
     let noisy = "def noisy : Bool\n  puts 1\n  true\nend\n";
     for (i, (code, place)) in [
