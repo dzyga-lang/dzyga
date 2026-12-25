@@ -484,8 +484,61 @@ impl Context {
         Ok(found)
     }
 
+    /// Where to look a path from code in this body up and its names. `::Http` has an empty name
+    /// first.
+    fn start_of<'p, 'n>(scope: ScopeId, path: &'p [&'n str]) -> (ScopeId, &'p [&'n str]) {
+        match path {
+            ["", rest @ ..] => (Scope::FILE, rest),
+            _ => (scope, path),
+        }
+    }
+
+    /// Adds `::Http::Client` to the error if it is what the code wanted: the closest `Http`, `near`,
+    /// has no such name.
+    fn advised(&self, missing: Missing, near: Named, path: &[&str]) -> Missing {
+        let Missing::Error(message) = missing else {
+            return missing;
+        };
+        let top = self.scopes[Scope::FILE].own(path[0]);
+        let is_there = top.is_some_and(|top| {
+            let parent = |id: ClassId| Ok(self.classes[id].parent);
+            top != near && self.follow(top, &path[1..], &parent).is_ok()
+        });
+        Missing::Error(if is_there {
+            format!("{message}, maybe you meant `::{}`", path.join("::"))
+        } else {
+            message
+        })
+    }
+
+    /// The same advice for a function: `::Http.get`. `path` is what stands before the dot.
+    pub fn function_from_top(&self, near: Named, path: &[&str], name: &str) -> Option<String> {
+        let top = self.find_path(Scope::FILE, path).ok()?;
+        let is_there = match top {
+            Named::Module(scope) => self.scopes[scope].functions.contains_key(name),
+            Named::Class(id) => {
+                let class = &self.classes[id];
+                name == class.maker() || class.stubbed_method(name).is_some()
+            }
+            _ => false,
+        };
+        (top != near && !path[0].is_empty() && is_there)
+            .then(|| format!(", maybe you meant `::{}.{name}`", path.join("::")))
+    }
+
+    /// Whether this is the name of the language, `Log` or `::Log`, and not something that the
+    /// program calls so.
+    pub fn is_builtin(&self, scope: ScopeId, expr: &Expr, name: &str) -> bool {
+        let path = path_names(expr);
+        let path = path.filter(|path| matches!(path[..], [one] | ["", one] if one == name));
+        path.is_some_and(|path| matches!(self.find_path(scope, &path), Err(Missing::Error(_))))
+    }
+
     /// A path from code written in this body.
     pub fn find_path(&self, scope: ScopeId, path: &[&str]) -> Result<Named, Missing> {
+        let written = path;
+        let (scope, path) = Self::start_of(scope, written);
+        let is_root = written.len() > path.len();
         let (first, rest) = path.split_first().expect("a path has at least one name");
         let Some(found) = self.find(scope, first) else {
             return Err(Missing::Error(if rest.is_empty() && *first == "Hash" {
@@ -527,13 +580,16 @@ impl Context {
                 } else {
                     "not supported yet: `File`, only macros can read files".into()
                 }
+            } else if is_root {
+                format!("there is no name `{first}` at the top, directly in a file")
             } else if rest.is_empty() {
                 format!("there is no constant `{first}`")
             } else {
                 format!("there is no module or class `{first}`")
             }));
         };
-        self.follow(found, rest, &|id| Ok(self.classes[id].parent))
+        let named = self.follow(found, rest, &|id| Ok(self.classes[id].parent));
+        named.map_err(|missing| self.advised(missing, found, written))
     }
 
     /// The class, struct, `error` or `enum` that the type names.
@@ -564,8 +620,10 @@ impl Context {
         path: &[String],
         parent: &dyn Fn(ClassId) -> Result<Option<ClassId>, Missing>,
     ) -> Result<ClassId, Missing> {
-        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        let written: Vec<&str> = path.iter().map(String::as_str).collect();
         let error = |message| Err(Missing::Error(message));
+        let outer = self.scopes[self.classes[class].scope].outer;
+        let (outer, path) = Self::start_of(outer.unwrap_or(Scope::FILE), &written);
         let first = path[0];
         let kind = self.classes[class].kind;
         let (word, only) = match kind {
@@ -575,15 +633,17 @@ impl Context {
         if BUILTIN_TYPES.contains(&first) {
             return error(format!("`{first}` is a built-in type, {only}"));
         }
-        let outer = self.scopes[self.classes[class].scope].outer;
-        let Some(found) = self.find_around(outer, first) else {
-            return error(if path.len() == 1 {
+        let Some(found) = self.find_around(Some(outer), first) else {
+            return error(if written.len() > path.len() {
+                format!("there is no name `{first}` at the top, directly in a file")
+            } else if path.len() == 1 {
                 format!("there is no {word} `{first}`")
             } else {
                 format!("there is no module or class `{first}`")
             });
         };
-        let what = match self.follow(found, &path[1..], parent)? {
+        let named = self.follow(found, &path[1..], parent);
+        let what = match named.map_err(|missing| self.advised(missing, found, &written))? {
             Named::Class(id) if kind == ClassKind::Error && self.is_miss(id) => {
                 return error(format!(
                     "`{first}` is raised by the program itself when an actor does not answer, it \
@@ -593,7 +653,7 @@ impl Context {
             Named::Class(id) if self.classes[id].kind == kind => return Ok(id),
             named => self.with_article(named),
         };
-        let name = path.join("::");
+        let name = written.join("::");
         if what == "a mixin" && kind != ClassKind::Error {
             return error(format!(
                 "`{name}` is a mixin, not a class. Write `include {name}` inside the class"
@@ -610,24 +670,28 @@ impl Context {
         path: &[String],
         is_outside: bool,
     ) -> Result<ClassId, Missing> {
-        let path: Vec<&str> = path.iter().map(String::as_str).collect();
-        let first = path[0];
-        let name = path.join("::");
+        let written: Vec<&str> = path.iter().map(String::as_str).collect();
+        let name = written.join("::");
         let scope = self.classes[class].scope;
         // Groups of tests are written right in the file.
         let is_outside = is_outside || scope == Scope::FILE;
         let outer = self.scopes[scope].outer;
-        let outer = if is_outside { Some(Scope::FILE) } else { outer };
-        let what = match self.find_around(outer, first) {
+        let outer = if is_outside { None } else { outer };
+        let (outer, path) = Self::start_of(outer.unwrap_or(Scope::FILE), &written);
+        let first = path[0];
+        let what = match self.find_around(Some(outer), first) {
             Some(found) => {
-                match self.follow(found, &path[1..], &|id| Ok(self.classes[id].parent))? {
+                let named = self.follow(found, &path[1..], &|id| Ok(self.classes[id].parent));
+                match named.map_err(|missing| self.advised(missing, found, &written))? {
                     Named::Class(id) if self.classes[id].kind == ClassKind::Mixin => return Ok(id),
                     named => self.with_article(named),
                 }
             }
             None if BUILTIN_TYPES.contains(&first) => "a built-in type",
             None => {
-                return Err(Missing::Error(if path.len() == 1 {
+                return Err(Missing::Error(if written.len() > path.len() {
+                    format!("there is no name `{first}` at the top, directly in a file")
+                } else if path.len() == 1 {
                     format!("there is no mixin `{first}`")
                 } else {
                     format!("there is no module `{first}`")

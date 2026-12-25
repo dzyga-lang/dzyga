@@ -388,9 +388,10 @@ impl Reader<'_> {
             return None;
         }
         let in_def = self.frames.last().map(|frame| frame.kind);
-        let next = self.kind(at + 1)?;
+        let name = self.after_root(at + 1);
+        let next = self.kind(name)?;
         let is_type = matches!(next, TokenKind::Const(_));
-        let after = self.kind(at + 2);
+        let after = self.kind(name + 1);
         let is_member = matches!(
             after,
             Some(TokenKind::Op(Op::Dot | Op::SafeDot | Op::LBracket))
@@ -411,16 +412,24 @@ impl Reader<'_> {
         opens.then_some(at)
     }
 
+    /// The number of the token after `::` that starts a path from the top: `::Http`.
+    fn after_root(&self, at: usize) -> usize {
+        let is_root = self.is_op(at, Op::ColonColon) && !self.space_before(at + 1);
+        at + usize::from(is_root)
+    }
+
     /// `stub Http.get(...)`. It can stand after `=`.
     fn at_stub(&self, at: usize) -> bool {
         if !self.is_name(at, "stub")
             || !self.space_before(at + 1)
             || self.locals.contains(&self.tokens[at].span.start)
-            || !matches!(self.kind(at + 1), Some(TokenKind::Const(_)))
         {
             return false;
         }
-        let mut at = at + 1;
+        let mut at = self.after_root(at + 1);
+        if !matches!(self.kind(at), Some(TokenKind::Const(_))) {
+            return false;
+        }
         while self.is_op(at + 1, Op::ColonColon)
             && matches!(self.kind(at + 2), Some(TokenKind::Const(_)))
         {

@@ -58,6 +58,20 @@ fn spaces_with_a_meaning_stay() {
 }
 
 #[test]
+fn paths_from_the_top() {
+    check_same("puts ::Http::MAX\nputs(::Http)\nx = [::A, 1..::B]\n");
+    check("x=::A\ny = 1+::B\n", "x = ::A\ny = 1 + ::B\n");
+    check(
+        "extend ::Shop::Cart\ndef f\n1\nend\nend\n",
+        "extend ::Shop::Cart\n  def f\n    1\n  end\nend\n",
+    );
+    check(
+        "test \"a\" do\nstub ::Http.get(url)\n1\nend\nputs 1\nend\n",
+        "test \"a\" do\n  stub ::Http.get(url)\n    1\n  end\n  puts 1\nend\n",
+    );
+}
+
+#[test]
 fn broken_code_is_an_error() {
     let errors = format("def f\n  1\n", &USUAL, &HashSet::new()).unwrap_err();
     assert_eq!(errors.len(), 1);

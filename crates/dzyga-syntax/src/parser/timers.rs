@@ -160,7 +160,7 @@ impl Parser<'_> {
     /// `on RateChanged do |event|`
     fn on_event(&mut self, class: &mut Class) -> Parsed<()> {
         let word = self.bump_span();
-        if !matches!(self.peek(), Some(TokenKind::Const(_))) {
+        if !matches!(self.peek(), Some(TokenKind::Const(_))) && !self.at_root(self.pos) {
             return fail(word, format!("`on` needs the type of an event, {ON_FORM}"));
         }
         let ty = self.declared_path("the type of an event", ON_FORM)?;
