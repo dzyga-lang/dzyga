@@ -2,13 +2,15 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufWriter, IsTerminal, Read, Write};
+use std::rc::Rc;
 
 use dzyga_interp::{Input, Session, Stop, Streams};
 use dzyga_ir::Added;
-use dzyga_macro::{Env, Expander, Files};
+use dzyga_macro::{Around, Env, Expander, Files};
 use dzyga_syntax::docs::Comment;
 use dzyga_syntax::{Error, Sources, Span, Tree, check_last};
 
+use crate::debugger::Talker;
 use crate::docs::{Docs, Inputs};
 use crate::project::{self, Project};
 use crate::{as_warnings, wrong_output};
@@ -47,19 +49,36 @@ fn talk(
     errors: &mut dyn Write,
 ) -> Result<u8, ()> {
     let opened = project.open(errors);
-    let (trees, macros) = opened.map_err(|found| explain(errors, &project.sources, found))?;
+    let (mut trees, macros) = opened.map_err(|found| explain(errors, &project.sources, found))?;
     let opened = dzyga_ir::Console::open(&trees, &project.sources);
     explain(errors, &project.sources, as_warnings(opened.warnings));
-    let ir = opened
+    let mut ir = opened
         .console
         .map_err(|found| explain(errors, &project.sources, found))?;
     let mut input = Input::new(input);
+    let mut debug_number = 1;
+    let program = ir.program().clone();
+    let mut talker = ir.can_stop().then(|| Talker {
+        ir: &mut ir,
+        sources: Rc::new(project.sources.clone()),
+        trees: &mut trees,
+        macros: &macros,
+        files: &project.files,
+        number: &mut debug_number,
+        is_terminal,
+        stopped: Vec::new(),
+    });
     let streams = Streams {
         sources: &project.sources,
         out,
         errors,
+        debugger: talker.as_mut().map(|talker| talker as _),
     };
-    let started = Session::start(ir.program(), &mut input, streams);
+    let started = Session::start(&program, &mut input, streams);
+    if let Some(talker) = talker {
+        project.sources = Rc::unwrap_or_clone(talker.sources);
+    }
+    drop(program);
     let session = match started {
         Ok(session) => session,
         Err(stop) => {
@@ -88,6 +107,7 @@ fn talk(
         ir,
         session,
         number: 1,
+        debug_number,
         input,
         is_terminal,
         out,
@@ -98,11 +118,11 @@ fn talk(
 
 /// Unfinished input.
 #[derive(Default)]
-struct Pending {
+pub struct Pending {
     /// Lines, each ends with a line break.
-    text: String,
+    pub text: String,
     /// What to show if there is no continuation.
-    errors: Vec<Error>,
+    pub errors: Vec<Error>,
 }
 
 struct Console<'a> {
@@ -122,6 +142,8 @@ struct Console<'a> {
     comments: HashMap<usize, Comment>,
     /// Number of the input that is being read now.
     number: usize,
+    /// The same for inputs at a `debugger`.
+    debug_number: usize,
     input: Input<'a>,
     is_terminal: bool,
     out: &'a mut dyn Write,
@@ -189,7 +211,11 @@ impl Console<'_> {
             self.show_doc(&name, start + at)?;
             return Ok(None);
         }
-        let tree = match self.macros.parse_input(&pending.text, start, &vars) {
+        let around = Around {
+            vars: &vars,
+            stop: None,
+        };
+        let tree = match self.macros.parse_input(&pending.text, start, around) {
             Err(broken) if broken.unfinished => {
                 pending.errors = broken.errors;
                 return Ok(None);
@@ -227,7 +253,7 @@ impl Console<'_> {
         };
         let result = match self
             .macros
-            .add_input(&mut self.sources, tree, &vars, &mut env)
+            .add_input(&mut self.sources, tree, around, &mut env)
         {
             // There are only macros in it.
             Ok(tree) if tree.body.is_empty() => return Ok(None),
@@ -297,13 +323,28 @@ impl Console<'_> {
             Ok(func) => func,
             Err(errors) => return Ok(Err(errors)),
         };
+        let program = self.ir.program().clone();
+        let mut talker = self.ir.can_stop().then(|| Talker {
+            ir: &mut self.ir,
+            sources: Rc::new(self.sources.clone()),
+            trees: &mut self.trees,
+            macros: &self.macros,
+            files: &self.files,
+            number: &mut self.debug_number,
+            is_terminal: self.is_terminal,
+            stopped: Vec::new(),
+        });
         let streams = Streams {
             sources: &self.sources,
             out: self.out,
             errors: self.errors,
+            debugger: talker.as_mut().map(|talker| talker as _),
         };
-        let program = self.ir.program();
-        let result = self.session.run(program, func, &mut self.input, streams);
+        let result = self.session.run(&program, func, &mut self.input, streams);
+        if let Some(talker) = talker {
+            self.sources = Rc::unwrap_or_clone(talker.sources);
+        }
+        drop(program);
         let vars = self.session.keep();
         let session = &self.session;
         self.ir.keep(&vars, |id| session.has_constant(id));
@@ -350,12 +391,12 @@ fn flush(out: &mut dyn Write) -> Result<(), ()> {
 }
 
 /// The same for errors found before the run.
-fn explain(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {
+pub fn explain(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {
     let errors = errors.into_iter().map(|error| sources.explain(error));
     show(to, sources, errors.collect());
 }
 
-fn show(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {
+pub fn show(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {
     for error in errors {
         // The console works the same without this write.
         let _ = writeln!(to, "{}", error.render(sources));

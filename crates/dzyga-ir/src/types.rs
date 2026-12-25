@@ -743,6 +743,7 @@ impl Known<'_> {
             InstrKind::Nil
             | InstrKind::Puts(_)
             | InstrKind::Dbg { .. }
+            | InstrKind::Debugger { .. }
             | InstrKind::Store { .. }
             | InstrKind::SetOuter(..) => Ty::Nil,
             InstrKind::Bool(_) => Ty::Bool,

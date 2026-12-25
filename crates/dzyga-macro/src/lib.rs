@@ -14,7 +14,7 @@ use std::io::Write;
 
 use dzyga_syntax::{Error, Macros, Part, Sources, Tree, check_together, macro_names, parse_one};
 
-pub use expand::Expander;
+pub use expand::{Around, Expander};
 pub use files::{Files, Text};
 pub use shown::expanded_text;
 
@@ -69,7 +69,7 @@ pub fn open_files(
     if !names.is_empty() {
         trees.clear();
         for file in first..last {
-            match expander.expand(sources, file, &[], env) {
+            match expander.expand(sources, file, Around::default(), env) {
                 Ok(tree) => trees.push(tree),
                 Err(found) => errors.extend(found),
             }
@@ -114,7 +114,7 @@ pub fn open_good(
     }
     if !names.is_empty() {
         for (tree, file) in trees.iter_mut().zip(files) {
-            match expander.expand(sources, file, &[], env) {
+            match expander.expand(sources, file, Around::default(), env) {
                 Ok(expanded) => *tree = expanded,
                 Err(found) => errors.extend(found),
             }

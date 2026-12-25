@@ -5,6 +5,7 @@ mod boundary;
 mod branches;
 mod by_name;
 mod console;
+mod debugger;
 mod equal;
 mod extensions;
 mod hash;
@@ -31,8 +32,9 @@ mod test;
 mod value;
 
 pub use console::{Session, Streams};
+pub use debugger::{Debugger, Talk, Typed};
 pub use input::Input;
 pub use macros::{MacroEnv, run_macro};
-pub use run::{Env, Stop, run};
+pub use run::{Env, Stop, run, run_with};
 pub use test::{Sequences, TestEnv, run_before_worker, run_test};
 pub use value::{Asked, Code, TextParts, Value};

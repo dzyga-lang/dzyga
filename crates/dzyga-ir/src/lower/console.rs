@@ -7,16 +7,18 @@ use dzyga_syntax::ast::{ClassKind, Expr, ExprKind};
 use dzyga_syntax::{Error, Sources, Span, Tree};
 
 use super::classes::no_text;
+use super::debugger::{Point, Stopped};
 use super::library::TextId;
 use super::{
     Builder, Context, Item, LocalKind, Owner, Place, bodies, extensions, is_declaration,
     lower_items, with_library,
 };
-use crate::{ConstId, End, FuncId, InstrKind, Program, Ty};
+use crate::{ConstId, End, FuncId, InstrKind, PointId, Program, Ty};
 
 pub struct Console {
     cx: Context,
-    program: Program,
+    /// Whoever runs an earlier input can still hold the program as it was then.
+    program: Rc<Program>,
     /// Console variables in the order an input gets their cells.
     vars: Vec<ConsoleVar>,
     /// Whether there was an input with its own `assert_raises` function: after it this is an
@@ -25,12 +27,12 @@ pub struct Console {
 }
 
 #[derive(Clone)]
-struct ConsoleVar {
-    name: String,
-    hint: Ty,
-    ty: Ty,
+pub struct ConsoleVar {
+    pub name: String,
+    pub hint: Ty,
+    pub ty: Ty,
     /// Whether some lambda changes it.
-    loose: bool,
+    pub loose: bool,
 }
 
 pub struct Opened {
@@ -59,22 +61,25 @@ impl Console {
         let (mut cx, program) = with_library(new, &bodies(trees), None, project, true);
         let program = program.and_then(|program| cx.check_types().map(|()| program));
         let warnings = std::mem::take(&mut cx.warnings);
-        let console = program.map(|program| {
-            // Test groups have class numbers too.
-            let groups = cx.classes.len();
-            let no_text = || Rc::new(no_text(ClassKind::Class));
-            cx.old_classes.resize_with(groups, no_text);
-            Self {
-                cx,
-                program,
-                vars: Vec::new(),
-                own_check: false,
-            }
-        });
+        let console = program.map(|program| Self::of(cx, program));
         Opened { console, warnings }
     }
 
-    pub fn program(&self) -> &Program {
+    /// Continues this program.
+    pub(super) fn of(mut cx: Context, program: Program) -> Self {
+        // Test groups have class numbers too.
+        let groups = cx.classes.len();
+        let no_text = || Rc::new(no_text(ClassKind::Class));
+        cx.old_classes.resize_with(groups, no_text);
+        Self {
+            cx,
+            program: Rc::new(program),
+            vars: Vec::new(),
+            own_check: false,
+        }
+    }
+
+    pub fn program(&self) -> &Rc<Program> {
         &self.program
     }
 
@@ -85,9 +90,28 @@ impl Console {
 
     /// Appends an input. If it has errors, everything stays as it was.
     pub fn add(&mut self, tree: &Tree) -> Added {
+        self.add_at(tree, None)
+    }
+
+    /// Whether the program has a `debugger`.
+    pub fn can_stop(&self) -> bool {
+        !self.cx.points.is_empty()
+    }
+
+    /// What is visible at the `debugger` with this number.
+    pub fn stop(&self, point: PointId) -> Stopped {
+        Stopped::new(self.cx.points[point].clone(), &self.program)
+    }
+
+    /// The same as `add`, but as if the input stood at the `debugger`.
+    pub fn add_stopped(&mut self, tree: &Tree, stopped: &mut Stopped) -> Added {
+        self.add_at(tree, Some(stopped))
+    }
+
+    fn add_at(&mut self, tree: &Tree, mut stopped: Option<&mut Stopped>) -> Added {
         let mut library = Vec::new();
         loop {
-            match self.add_with(tree, &library) {
+            match self.add_with(tree, &library, stopped.as_deref_mut()) {
                 Ok(added) => return added,
                 Err(wanted) => library.extend(wanted),
             }
@@ -95,8 +119,18 @@ impl Console {
     }
 
     /// Or the texts of the library this input needs, then everything stays as it was.
-    fn add_with(&mut self, tree: &Tree, library: &[TextId]) -> Result<Added, Vec<TextId>> {
+    fn add_with(
+        &mut self,
+        tree: &Tree,
+        library: &[TextId],
+        stopped: Option<&mut Stopped>,
+    ) -> Result<Added, Vec<TextId>> {
         let mut cx = self.cx.for_input(tree.start);
+        if let Some(stopped) = &stopped {
+            // The input is a part of the file that has the `debugger`.
+            cx.same_files
+                .insert(cx.files.len(), stopped.point.file_number);
+        }
         let merged = extensions::merge(&[&tree.body]).unwrap_or_default();
         let body = merged.files.first().map_or(&tree.body, |body| body);
         cx.outside_text.extend(merged.outside);
@@ -111,30 +145,35 @@ impl Console {
             end: tree.start,
         };
         let own_check = self.own_check || cx.has_own_check(span);
-        if own_check {
+        if own_check && stopped.is_none() {
             let file = cx.file(span);
             cx.own_checks.insert(file);
         }
         cx.check_no_tests(body);
         items.retain(|item| !matches!(item, Item::Test(..) | Item::Group(..) | Item::Setup(_)));
 
-        let known = self.vars.len();
-        let new = tree.locals[known..].iter();
+        let old = stopped.as_ref().map_or(&self.vars, |stopped| &stopped.vars);
+        let (known, visible) = match &stopped {
+            Some(stopped) => (old.len(), stopped.names().len()),
+            None => (old.len(), old.len()),
+        };
+        let new = tree.locals[visible..].iter();
         let new = new.map(|name| ConsoleVar {
             name: name.clone(),
             hint: Ty::Unknown,
             ty: Ty::Never,
             loose: false,
         });
-        let mut vars: Vec<_> = self.vars.iter().cloned().chain(new).collect();
-        let input = Builder::input(&mut cx, body, first, &mut vars, known);
-        let functions = &mut self.program.functions;
+        let mut vars: Vec<_> = old.iter().cloned().chain(new).collect();
+        let point = stopped.as_ref().map(|stopped| stopped.point.clone());
+        let input = Builder::input(&mut cx, body, first, &mut vars, (known, point.as_deref()));
+        let functions = &mut Rc::make_mut(&mut self.program).functions;
         functions.push(input);
         lower_items(&mut cx, items, functions, &mut Vec::new());
         let mut checked = cx.check();
         let warnings = std::mem::take(&mut cx.warnings);
 
-        let program = &mut self.program;
+        let program = Rc::make_mut(&mut self.program);
         let known = (
             program.classes.len(),
             program.enums.len(),
@@ -181,8 +220,12 @@ impl Console {
             program.classes.own_mut()[*id].extension = about;
         }
         self.cx = cx;
-        self.vars = vars;
-        self.own_check = own_check;
+        if let Some(stopped) = stopped {
+            stopped.vars = vars;
+        } else {
+            self.vars = vars;
+            self.own_check = own_check;
+        }
         Ok(Added {
             func: Ok(first),
             warnings,
@@ -195,7 +238,11 @@ impl Console {
         let mut kept = vars.iter();
         self.vars.retain(|_| kept.next() == Some(&true));
         // The place is for the advice to wait until the run gets to the constant, here it will not.
-        for (id, constant) in self.program.constants.iter_mut().enumerate() {
+        for (id, constant) in Rc::make_mut(&mut self.program)
+            .constants
+            .iter_mut()
+            .enumerate()
+        {
             if constant.span.is_some() && !has_value(id) {
                 constant.span = None;
             }
@@ -235,6 +282,9 @@ impl Context {
             uses: self.uses.clone(),
             outside_text: self.outside_text.clone(),
             first_input: self.first_input.or(Some(start)),
+            points: self.points.clone(),
+            same_files: self.same_files.clone(),
+            own_checks: self.own_checks.clone(),
             files,
             ..Self::new(types)
         }
@@ -271,15 +321,17 @@ impl Context {
 
 impl Builder<'_> {
     /// The function of an input. The first `known` of `vars` already existed, the input gives
-    /// values to the others and also gets here what is known from their types.
+    /// values to the others and also gets here what is known from their types. `point` is where the
+    /// program is stopped, if it is.
     fn input(
         cx: &mut Context,
         body: &[Expr],
         id: FuncId,
         vars: &mut [ConsoleVar],
-        known: usize,
+        (known, point): (usize, Option<&Point>),
     ) -> crate::Function {
-        let mut input = Builder::new(cx, Place::File, Owner::FILE, id, body);
+        let owner = point.map_or(Owner::FILE, Point::owner);
+        let mut input = Builder::new(cx, Place::File, owner, id, body);
         input.changes.in_console = true;
         for (i, var) in vars.iter().enumerate() {
             let ConsoleVar { name, hint, ty, .. } = var;
@@ -294,6 +346,9 @@ impl Builder<'_> {
                 input.f.given.insert(name.clone(), cell);
             }
         }
+        if let Some(point) = point {
+            input.stand_at(point);
+        }
         let (last, before) = body.split_last().expect("an empty input is not run");
         for statement in before {
             input.statement(statement);
@@ -307,6 +362,9 @@ impl Builder<'_> {
             input.emit(InstrKind::Shown(value), last.span)
         };
         input.end(End::Return(result));
+        if let Some(point) = point {
+            input.check_stopped(point, vars, body);
+        }
         for (i, var) in vars.iter_mut().enumerate() {
             if let Some((_, LocalKind::Var { hint, .. })) = input.local(&var.name) {
                 var.hint = *hint;
@@ -315,6 +373,7 @@ impl Builder<'_> {
             var.ty = input.f.vars[i].ty;
             var.loose = input.changes.loose.contains(&(id, i));
         }
+        input.cx.visible.clear();
         let mut function = input.finish("<console>".into(), 0);
         function.cells = vars.len();
         function

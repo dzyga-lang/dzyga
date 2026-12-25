@@ -24,14 +24,15 @@ pub fn names(body: &[Expr], is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
     collect(body, true, is_own)
 }
 
+/// Whether the program can stop in this code, together with its blocks and lambdas.
+pub fn has_debugger(body: &[Expr]) -> bool {
+    let mut found = Names::new(&|_| false, false);
+    found.body(body);
+    found.has_debugger
+}
+
 fn collect(body: &[Expr], in_lambda: bool, is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let mut found = Names {
-        is_own,
-        in_lambda,
-        names: Vec::new(),
-        lambda: None,
-        changes: Vec::new(),
-    };
+    let mut found = Names::new(is_own, in_lambda);
     found.body(body);
     found.names
 }
@@ -47,13 +48,7 @@ pub struct Change {
 
 /// All assignments in this code, also in its blocks and lambdas, in file order.
 pub fn changes(body: &[Expr]) -> Vec<Change> {
-    let mut found = Names {
-        is_own: &|_| false,
-        in_lambda: false,
-        names: Vec::new(),
-        lambda: None,
-        changes: Vec::new(),
-    };
+    let mut found = Names::new(&|_| false, false);
     found.body(body);
     found.changes.sort_by_key(|change| change.at);
     found.changes
@@ -67,6 +62,20 @@ struct Names<'a> {
     /// The start of the closest lambda around.
     lambda: Option<usize>,
     changes: Vec<Change>,
+    has_debugger: bool,
+}
+
+impl<'a> Names<'a> {
+    fn new(is_own: &'a dyn Fn(&str) -> bool, in_lambda: bool) -> Self {
+        Self {
+            is_own,
+            in_lambda,
+            names: Vec::new(),
+            lambda: None,
+            changes: Vec::new(),
+            has_debugger: false,
+        }
+    }
 }
 
 impl Names<'_> {
@@ -198,6 +207,7 @@ impl Names<'_> {
             | ExprKind::Splat(value)
             | ExprKind::Chain(value) => self.expr(value),
             ExprKind::Expect(expect) => self.expr(&expect.command),
+            ExprKind::Debugger(_) => self.has_debugger = true,
             ExprKind::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);

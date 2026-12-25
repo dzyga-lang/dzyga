@@ -16,6 +16,7 @@ use crate::{
     Bang, BlockSource, ClassId, End, FuncId, Function, FunctionType, InstrKind, Kept, Program,
     SpreadCall, Ty, Var, VarId,
 };
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// What is known about a block before its body.
@@ -139,6 +140,7 @@ impl<'a> Builder<'a> {
         let index = self.cx.blocks.len();
         self.cx.blocks.push(None);
         let in_lambdas = self.cx.for_cells(body, self.class);
+        let in_lambdas_all = in_lambdas.all;
         let mut code = Code::new(self.cx.first_block + index, in_lambdas);
         code.wants = wants;
 
@@ -150,8 +152,18 @@ impl<'a> Builder<'a> {
             Some(def) if name == SUPER => super_params(def),
             _ => vec![name],
         });
-        let names = names.filter(|name| !own.contains(&name.as_str()));
-        let names: Vec<String> = names.collect();
+        let mut names: Vec<String> = names.collect();
+        if in_lambdas_all {
+            // A lambda does not see borrowed parameters.
+            let params = self.def.map_or(&[][..], |def| &def.params);
+            let is_borrowed =
+                |name: &str| (params.iter()).any(|one| one.name == name && one.borrow.is_some());
+            let visible = self.visible_names().into_iter();
+            names.extend(visible.filter(|name| !is_borrowed(name)));
+            let mut seen = HashSet::new();
+            names.retain(|name| seen.insert(name.clone()));
+        }
+        names.retain(|name| !own.contains(&name.as_str()));
         let outside = self.enter_lambda(span, &names);
         for name in names {
             let Some((level, kind)) = self.local(&name) else {

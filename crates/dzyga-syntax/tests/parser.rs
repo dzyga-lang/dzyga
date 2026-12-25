@@ -169,6 +169,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Assert(condition) => format!("assert {}", expr(condition)),
         // `parse` does not read examples from comments.
         ExprKind::Expect(expect) => unreachable!("{expect:?}"),
+        ExprKind::Debugger(_) => "debugger".into(),
         ExprKind::Test(test) => show_test("test", test),
         ExprKind::TestSetup(setup) => show_setup(setup),
         ExprKind::Group(group) => show_group(group),
@@ -5749,4 +5750,29 @@ fn internal() {
         "class A\n  internal : Int\nend",
         "class A\n  internal : Int\nend",
     );
+}
+
+#[test]
+fn debugger() {
+    check("debugger", "debugger");
+    check("debugger if x()", "if x() { debugger }");
+    check("tool().debugger", "tool().debugger()");
+    for source in [
+        "debugger(1)",
+        "debugger 5",
+        "debugger { 1 }",
+        "debugger do\n1\nend",
+    ] {
+        check_error(source, "1:1", &["`debugger` is a separate command"]);
+    }
+    check_error("x = debugger", "1:5", &["`debugger` is a separate command"]);
+    check_error("debugger!", "1:1", &["without `!`"]);
+    check_error("debugger = 5", "1:1", &["another name for the variable"]);
+    check_error(
+        "a, debugger = f()",
+        "1:4",
+        &["another name for the variable"],
+    );
+    check_error("for debugger in f()\nend", "1:5", &["another name"]);
+    check_error("f { |debugger| 1 }", "1:6", &["another name"]);
 }

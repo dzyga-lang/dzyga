@@ -16,6 +16,7 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::{Error, Op, Span};
 
+use super::debugger::Point;
 use super::extensions::{ExtensionInfo, TextName};
 use super::generic::{Found, Infer};
 use super::{
@@ -1559,7 +1560,9 @@ impl Builder<'_> {
 
     /// In a lambda `self` of a struct is a copy: a write to its field would be lost.
     fn check_snapshot(&mut self, field: &OwnField, span: Span) {
-        if self.in_struct() && matches!(self.place, Place::Lambda) {
+        if self.in_struct()
+            && (matches!(self.place, Place::Lambda) || self.stop.is_some_and(Point::is_in_lambda))
+        {
             let message = format!(
                 "field `{}` cannot be changed in a lambda: the lambda sees a copy of the struct",
                 field.name

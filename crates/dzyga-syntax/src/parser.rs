@@ -1,12 +1,13 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::iter::Peekable;
+use std::sync::Arc;
 
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Decorated, Decorator,
     Def, Enum, Example, Expect, Expected, Expr, ExprKind, Extend, Field, FieldPattern, Group,
     GroupItemKind, GroupName, Hook, Include, Label, Lambda, Let, Mark, Method, MethodName, Module,
-    Param, Pattern, PatternKind, RescuePart, Slot, SlotKind, StrPiece, Stub, StubTypes, Test,
+    Param, Pattern, PatternKind, RescuePart, Slot, SlotKind, Stop, StrPiece, Stub, StubTypes, Test,
     TestOptions, TestSetup, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
 };
 use crate::docs::Written;
@@ -96,6 +97,9 @@ const IN_GROUP: &str = "directly in `describe` and `context` there can only be `
 const IN_SETUP: &str = "directly in `test_setup` there can only be `timeout`, `before_worker`, \
                         `before`, `after`, `around` and `include`";
 const TIMEOUT: &str = "`timeout` is a number of seconds more than zero, written right here";
+const DEBUGGER: &str = "`debugger` is a separate command without arguments and a block";
+const DECLARED_IN_STOP: &str =
+    "nothing can be declared here: the program is stopped, write it in the file";
 /// The name from `rescue e : NotFound`.
 const RAISES: &str = "a command with `# => raises`";
 const RESCUED: &str = "`rescue`";
@@ -180,6 +184,8 @@ pub struct Part<'a> {
     pub is_expanded: bool,
     /// Whether it is an example from a comment. The tree is then one test without a name.
     pub is_example: bool,
+    /// Set for code typed while the program is stopped at a `debugger`: what is around it.
+    pub stop: Option<&'a Stop>,
 }
 
 /// What was read from a text.
@@ -198,6 +204,7 @@ impl<'a> Part<'a> {
             macros: Macros::None,
             is_expanded: false,
             is_example: false,
+            stop: None,
         }
     }
 
@@ -214,6 +221,7 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         macros,
         is_expanded,
         is_example,
+        stop,
     } = part;
     let lexed = lex_as(source, base, is_expanded);
     if !lexed.errors.is_empty() {
@@ -257,8 +265,12 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         decorators: Vec::new(),
         internals: Vec::new(),
         top: 1,
+        in_stop: false,
         macros: state,
     };
+    if let Some(stop) = stop {
+        parser.stopped_at(stop);
+    }
     let program = if is_example {
         parser.example(is_expanded)
     } else {
@@ -446,6 +458,8 @@ struct Parser<'a> {
     decorators: Vec<Decorated>,
     /// The depth of what can be a test. Any code in a macro can.
     top: usize,
+    /// Whether the code was typed at a `debugger`.
+    in_stop: bool,
     macros: macros::State<'a>,
 }
 
@@ -629,6 +643,7 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(
                 Keyword::Return | Keyword::Break | Keyword::Next | Keyword::Raise,
             )) => self.exit()?,
+            Some(TokenKind::Name(word)) if is_debugger(word) => self.debugger()?,
             Some(TokenKind::Name(word)) if self.at_test_word(word) => self.test_word()?,
             _ if self.at_type_declaration() => self.type_declaration()?,
             Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
@@ -654,6 +669,9 @@ impl Parser<'_> {
                 | ExprKind::Matcher(_)
                 | ExprKind::Factory(_)
         );
+        if self.in_stop {
+            self.no_declaration(&statement, declaration)?;
+        }
         if !declaration && self.eat_keyword(Keyword::If) {
             if let ExprKind::Assign {
                 target,
@@ -690,6 +708,60 @@ impl Parser<'_> {
         }
         self.depth -= 1;
         Ok(statement)
+    }
+
+    /// Continues as if the code stood at this `debugger`.
+    fn stopped_at(&mut self, stop: &Stop) {
+        self.in_stop = true;
+        self.class_fields.clone_from(&stop.fields);
+        self.parent.clone_from(&stop.parent);
+        self.modules.clone_from(&stop.modules);
+        self.on_class = stop.on_class;
+        self.own_words.extend(&stop.own_words);
+    }
+
+    fn debugger(&mut self) -> Parsed<Expr> {
+        let word = self.span();
+        if self.text(word).ends_with('!') {
+            return fail(word, "write `debugger` without `!`");
+        }
+        self.pos += 1;
+        match self.peek() {
+            Some(TokenKind::Op(op)) if is_assign(*op) || matches!(op, Op::Colon | Op::Comma) => {
+                return fail(word, taken("the variable"));
+            }
+            None | Some(TokenKind::Newline | TokenKind::Keyword(Keyword::If)) => {}
+            _ if self.at_body_end() => {}
+            _ => return fail(word, DEBUGGER),
+        }
+        if self.in_stop {
+            return fail(word, "the program is already stopped, `continue` goes on");
+        }
+        let stop = Stop {
+            fields: self.class_fields.clone(),
+            parent: self.parent.clone(),
+            modules: self.modules.clone(),
+            on_class: self.on_class,
+            own_words: self.own_words.clone(),
+        };
+        Ok(self.expr(word.start, ExprKind::Debugger(Arc::new(stop))))
+    }
+
+    /// A variable with this name could not be told from the command.
+    fn not_debugger(&self, name: &str, span: Span, what: &str) -> Parsed<()> {
+        if name != "debugger" {
+            return Ok(());
+        }
+        fail(span, taken(what))
+    }
+
+    fn no_declaration(&self, statement: &Expr, is_declaration: bool) -> Parsed<()> {
+        let is_constant = matches!(&statement.kind, ExprKind::Assign { target, .. }
+            if matches!(target.kind, ExprKind::Const(_)));
+        if is_declaration || is_constant {
+            return fail(statement.span, DECLARED_IN_STOP);
+        }
+        Ok(())
     }
 
     // Separate from `statement`, so that nested statements take less stack.
@@ -1135,6 +1207,10 @@ impl Parser<'_> {
         let value = self.optional_value()?;
         if let Some(value) = &value {
             self.no_loose_tuple("return ", value.span.start)?;
+        }
+        if self.in_stop && !self.around.contains(&Around::Lambda) {
+            let message = "`return` does not work here: write `continue` to go on with the program";
+            return fail(self.span_from(start), message);
         }
         Ok(self.expr(start, ExprKind::Return(value)))
     }
@@ -4546,6 +4622,7 @@ impl Parser<'_> {
                 return fail(span, format!("parameter `{name}` already exists"));
             }
             self.not_a_macro(&name, name_span, "the parameter")?;
+            self.not_debugger(&name, name_span, "the parameter")?;
             let colon = self.eat_op(Op::Colon);
             let borrow_span = self.span();
             let (borrow, ty) = if !colon {
@@ -6149,6 +6226,9 @@ impl Parser<'_> {
 
     // Separate from `primary`, so that nested parentheses take less stack.
     fn name_or_call(&mut self, start: usize, name: String) -> Parsed<Expr> {
+        if is_debugger(&name) {
+            return fail(self.span(), DEBUGGER);
+        }
         self.pos += 1;
         self.no_hole(&name)?;
         if let Some(call) = self.macro_call(&name)? {
@@ -6698,6 +6778,14 @@ fn is_int(expr: &Expr) -> bool {
 }
 
 /// A name with `!` is already a call, so a variable or a parameter cannot be called that.
+fn taken(what: &str) -> String {
+    format!("`debugger` stops the program, choose another name for {what}")
+}
+
+fn is_debugger(word: &str) -> bool {
+    matches!(word, "debugger" | "debugger!")
+}
+
 fn no_bang(name: &str, span: Span, owner: &str) -> Parsed<()> {
     if name.ends_with('!') {
         return fail(span, format!("{owner} name cannot have `!`"));

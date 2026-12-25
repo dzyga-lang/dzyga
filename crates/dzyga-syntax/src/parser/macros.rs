@@ -431,6 +431,7 @@ impl Parser<'_> {
             if name.ends_with(['?', '!']) {
                 return fail(name_span, "a parameter name cannot have `?` or `!`");
             }
+            self.not_debugger(&name, name_span, "the parameter")?;
             if params.iter().any(|known| known.name == name) {
                 return fail(span, format!("parameter `{name}` already exists"));
             }
@@ -534,6 +535,7 @@ impl Parser<'_> {
             | ExprKind::Macro(_)
             | ExprKind::Assert(_)
             | ExprKind::Expect(_)
+            | ExprKind::Debugger(_)
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
             | ExprKind::Group(_)
@@ -850,6 +852,7 @@ impl Parser<'_> {
     /// A new variable. A quote gives it a name that cannot be written in a program.
     pub(super) fn bind(&mut self, name: &str, span: Span) -> Parsed<()> {
         self.not_a_macro(name, span, "the variable")?;
+        self.not_debugger(name, span, "the variable")?;
         self.note_name(name, span, false);
         Ok(())
     }
@@ -857,6 +860,7 @@ impl Parser<'_> {
     /// The same when `name:` creates the variable and names a field too.
     pub(super) fn bind_short(&mut self, name: &str, span: Span) -> Parsed<()> {
         self.not_a_macro(name, span, "the variable")?;
+        self.not_debugger(name, span, "the variable")?;
         self.note_name(name, span, true);
         Ok(())
     }
@@ -1076,7 +1080,10 @@ impl Parser<'_> {
                 }],
                 block: None,
                 place: self.call_place(is_statement),
-                in_type: is_statement && !self.in_def && self.class_fields.is_some(),
+                in_type: is_statement
+                    && !self.in_def
+                    && !self.in_stop
+                    && self.class_fields.is_some(),
             });
         }
         let kind = ExprKind::Call {
@@ -1095,6 +1102,7 @@ impl Parser<'_> {
         let name_span = self.tokens[first].span;
         if matches!(self.peek(), Some(TokenKind::Op(op)) if is_assign(*op) || *op == Op::Colon) {
             self.not_a_macro(name, name_span, "the variable")?;
+            self.not_debugger(name, name_span, "the variable")?;
         }
         let is_statement = self.macros.statement_at == Some(first);
         let calls = self.macros.calls.len();
@@ -1139,7 +1147,7 @@ impl Parser<'_> {
             args,
             block,
             place: self.call_place(is_statement),
-            in_type: is_statement && !self.in_def && self.class_fields.is_some(),
+            in_type: is_statement && !self.in_def && !self.in_stop && self.class_fields.is_some(),
         });
         let kind = ExprKind::Call {
             receiver: None,

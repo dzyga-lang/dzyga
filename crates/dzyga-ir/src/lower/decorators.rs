@@ -654,7 +654,9 @@ impl Builder<'_> {
         } else {
             &["run", "name", "args"]
         };
-        let problem = if in_lambda {
+        let problem = if self.stop.is_some() {
+            Some(format!("not supported yet: `{call}` at a `debugger`"))
+        } else if in_lambda {
             Some(format!(
                 "`{call}` is not allowed inside a lambda: the lambda may outlive the {}",
                 if of_test { "test" } else { "call" }

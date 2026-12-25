@@ -13,6 +13,8 @@ pub type VarId = usize;
 /// Number of a block inside a function.
 pub type BlockId = usize;
 pub type FuncId = usize;
+/// Number of a place with `debugger`.
+pub type PointId = usize;
 pub type ConstId = usize;
 pub type ClassId = usize;
 pub type EnumId = usize;
@@ -1679,6 +1681,11 @@ pub enum InstrKind {
         expr: Span,
         text: VarId,
     },
+    /// `debugger`. `cells` are the cells of the variables that are visible there.
+    Debugger {
+        point: PointId,
+        cells: Vec<VarId>,
+    },
     /// `Log.info(text, name: value)`. `values` are ready strings. If `text` is not a string, a
     /// `panic`.
     Log {
@@ -1811,7 +1818,7 @@ impl InstrKind {
             | Self::RunExample(_)
             | Self::Sequence(_)
             | Self::Gets => Vec::new(),
-            Self::Lambda { cells, .. } => cells.clone(),
+            Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],
             Self::Recall(recall) => {
                 let args = recall.args.iter().copied();

@@ -41,6 +41,7 @@ const EXTRA: &[&str] = &[
     "gets",
     "loop",
     "dbg",
+    "debugger",
     "assert",
     "test",
     "describe",

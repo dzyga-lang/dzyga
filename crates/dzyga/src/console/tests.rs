@@ -70,3 +70,30 @@ fn end_of_input_in_gets() {
     let expected = "dzyga 1> => nil\ndzyga 2> => 1\ndzyga 3> \n";
     assert_eq!((out.as_str(), code), (expected, 0));
 }
+
+#[test]
+fn prompts_of_a_stop() {
+    let lines = [
+        "def f(n : Int) : Int\n",
+        "debugger\n",
+        "n\n",
+        "end\n",
+        "f(1)\n",
+        "n = 5\n",
+        "if n == 5\n",
+        "7\n",
+        "end\n",
+        // Ctrl+D goes on with the function, the console stays.
+        "",
+        "2\n",
+    ];
+    let (out, errors, code) = run(&lines);
+    assert_eq!(code, 0);
+    assert!(
+        out.ends_with("dzyga 2> => 5\ndzyga 3> => 2\ndzyga 4> \n"),
+        "{out}"
+    );
+    let expected =
+        "(console 1):2: debugger\ndebug 1> => 5\ndebug 2> debug 2* debug 2* => 7\ndebug 3> \n";
+    assert_eq!(errors, expected);
+}

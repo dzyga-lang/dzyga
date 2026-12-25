@@ -124,6 +124,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         out: env.out,
         errors: env.errors,
         sources: env.sources,
+        newer: None,
         files: None,
         example: Some(Example {
             test,
@@ -133,6 +134,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
             stubs: HashMap::new(),
         }),
         sequences: Some(env.sequences),
+        debugger: None,
     };
     let mut constants = no_constants(program, Vec::new());
     let mut run = Run {
@@ -155,9 +157,11 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         out: env.out,
         errors: env.errors,
         sources: env.sources,
+        newer: None,
         files: None,
         example: None,
         sequences: Some(env.sequences),
+        debugger: None,
     };
     let mut constants = no_constants(program, Vec::new());
     let workers = program.before_worker.iter().map(|(func, _)| *func);

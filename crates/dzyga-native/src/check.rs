@@ -435,6 +435,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::Stub { .. } => Some("`stub`".into()),
         InstrKind::RunExample(_) => Some("`example.run`".into()),
         InstrKind::ReadFile(_) => Some("`File`".into()),
+        InstrKind::Debugger { .. } => Some("`debugger`".into()),
         InstrKind::Dbg { .. } => Some("`dbg`".into()),
         InstrKind::Assert { .. } => Some("`assert`".into()),
         InstrKind::CallBlock { .. } => Some("a block".into()),

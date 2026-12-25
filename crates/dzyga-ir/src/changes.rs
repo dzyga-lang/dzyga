@@ -316,7 +316,8 @@ impl<'a> Origins<'a> {
 fn named(function: &Function, id: VarId) -> Origin {
     let var = &function.vars[id];
     let is_self = var.name.as_deref() == Some(SELF) && matches!(var.ty, Ty::Struct(_));
-    if is_self && id < function.cells {
+    // Code typed at a `debugger` has a cell of the struct itself.
+    if is_self && id < function.cells && function.lambda.is_some() {
         Origin::Lambda
     } else if is_self {
         Origin::Itself

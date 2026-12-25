@@ -1,7 +1,9 @@
 //! The output of the program and the records of `dbg` and `Log`.
 
 use std::io::{self, Write};
+use std::rc::Rc;
 
+use crate::debugger::Debugger;
 use crate::test::{Example, Sequences};
 use dzyga_syntax::{Sources, Span, without_marks};
 
@@ -10,23 +12,32 @@ pub struct Output<'a> {
     pub errors: &'a mut dyn Write,
     /// The files of the program: `dbg` uses them to name the place and the expression.
     pub sources: &'a Sources,
+    /// The same and what was typed at a `debugger`.
+    pub newer: Option<Rc<Sources>>,
     /// How a macro reads a file: the text or why there is none. A program has no `File` yet.
     pub files: Option<ReadFile<'a>>,
     /// The test that `example.run` belongs to.
     pub example: Option<Example<'a>>,
     /// Only tests have it.
     pub sequences: Option<&'a mut Sequences>,
+    /// Who talks when the program stops at a `debugger`.
+    pub debugger: Option<&'a mut dyn Debugger>,
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;
 
 impl Output<'_> {
+    pub fn sources(&self) -> &Sources {
+        self.newer.as_deref().unwrap_or(self.sources)
+    }
+
     /// Prints the record of the `dbg` at `span`. `expr` is the expression inside it.
     pub fn dbg(&mut self, span: Span, expr: Span, value: &str) -> io::Result<()> {
         // Both streams can go to the same place, the order there is the same as in the program.
         self.out.flush()?;
-        let (file, code) = (&self.sources.file(span.start).name, self.sources.text(expr));
-        let (line, col) = self.sources.line_col(span.start);
+        let sources = self.sources();
+        let (file, code) = (&sources.file(span.start).name, sources.text(expr));
+        let (line, col) = sources.line_col(span.start);
         let (code, more) = match code.split_once('\n') {
             Some((first, _)) => (first.trim_end(), " ..."),
             None => (code, ""),

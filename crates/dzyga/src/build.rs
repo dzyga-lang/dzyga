@@ -81,6 +81,18 @@ pub fn build(request: &Request) -> Result<u8, ()> {
     project.show(as_warnings(lowered.warnings));
     let program = lowered.program.map_err(|errors| project.show(errors))?;
     let (errors, unsupported) = (&lowered.type_errors, &lowered.unsupported);
+    if !lowered.debuggers.is_empty() {
+        let message = "`debugger` works only in `dzyga run` and `dzyga console`, remove it";
+        let stops = lowered.debuggers.iter().map(|span| Error {
+            span: *span,
+            message: message.into(),
+        });
+        let mut errors: Vec<Error> = errors.iter().cloned().chain(stops).collect();
+        errors.sort_by_key(|error| (error.span.start, error.span.end));
+        errors.dedup();
+        project.show(errors);
+        return Err(());
+    }
     match dzyga_native::build(&program, errors, unsupported, &project.sources, output) {
         Ok(()) => return Ok(0),
         Err(Failure::Program(errors)) => project.show(errors),

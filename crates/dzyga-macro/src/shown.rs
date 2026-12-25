@@ -2,7 +2,7 @@
 
 use dzyga_syntax::{Error, Sources, without_marks};
 
-use crate::{Env, Expander};
+use crate::{Around, Env, Expander};
 
 /// The text of the file with this number where every call of a macro is replaced with its code.
 /// Call it when macros in the program have already been expanded without errors.
@@ -12,7 +12,7 @@ pub fn expanded_text(
     file: usize,
     env: &mut Env,
 ) -> Result<String, Vec<Error>> {
-    let (text, _, _) = expander.text(sources, file, &[], env, true)?;
+    let (text, _, _) = expander.text(sources, file, Around::default(), env, true)?;
     Ok(without_marks(&text).into_owned())
 }
 

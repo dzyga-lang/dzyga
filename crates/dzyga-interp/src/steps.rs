@@ -11,6 +11,7 @@ use dzyga_ir::{
 use crate::assert::Failed;
 use crate::boundary;
 use crate::by_name;
+use crate::debugger::Asking;
 use crate::equal::{Search, equal};
 use crate::extensions;
 use crate::hash::Mixer;
@@ -77,6 +78,8 @@ pub enum Steps {
         /// Whether `nil` is allowed.
         keeps_nil: bool,
     },
+    /// The program is stopped at a `debugger`: runs what is typed there.
+    Debug(Asking),
     /// Builds the text of a failed `assert`.
     Assert(Failed),
     /// Creates what `JSON.parse` has read.
@@ -98,6 +101,7 @@ impl Steps {
     /// `result` is the result of the previous step.
     pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, String> {
         match self {
+            Self::Debug(_) => unreachable!("`ask` drives it"),
             Self::Method {
                 func,
                 ready,

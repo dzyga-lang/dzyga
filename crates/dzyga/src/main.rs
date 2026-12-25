@@ -1,6 +1,7 @@
 mod build;
 mod check;
 mod console;
+mod debugger;
 mod docs;
 mod expand;
 mod project;
@@ -8,12 +9,14 @@ mod test;
 mod watch;
 
 use std::ffi::OsString;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::thread;
 
-use dzyga_interp::{Env, Stop};
+use debugger::Talker;
+use dzyga_interp::{Env, Stop, run_with};
 use dzyga_ir::{Lowered, Program, lower_files};
 use dzyga_syntax::{Error, Tree};
 use project::Project;
@@ -316,13 +319,6 @@ fn as_warnings(warnings: Vec<Error>) -> Vec<Error> {
     warnings.collect()
 }
 
-/// Reads and checks the program. Reports a problem itself.
-fn prepare(path: &Path, show: Show) -> Result<(Project, Program), ()> {
-    let (mut project, main) = Project::read(path)?;
-    let program = check_program(&mut project, main, show)?;
-    Ok((project, program))
-}
-
 /// Checks the program whose main file has this number. Reports a problem itself.
 fn check_program(project: &mut Project, main: usize, show: Show) -> Result<Program, ()> {
     let lower = |project: &Project, trees: &[Tree]| lower_files(trees, main, &project.sources);
@@ -340,7 +336,23 @@ fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
 
 /// The same, but the output of the program goes to `out`.
 fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>) -> Result<u8, ()> {
-    let (project, program) = prepare(path, Show::All)?;
+    let (mut project, main) = Project::read(path)?;
+    let opened = project.open(&mut io::stderr());
+    let (mut trees, macros) = opened.map_err(|errors| project.show(errors))?;
+    let mut lowered = lower_files(&trees, main, &project.sources);
+    let mut debug = lowered.debug.take();
+    let program = finish(&project, lowered, Show::All)?;
+    let mut number = 1;
+    let mut talker = debug.as_mut().map(|ir| Talker {
+        ir,
+        sources: Rc::new(project.sources.clone()),
+        trees: &mut trees,
+        macros: &macros,
+        files: &project.files,
+        number: &mut number,
+        is_terminal: io::stdin().is_terminal(),
+        stopped: Vec::new(),
+    });
     let env = Env {
         sources: &project.sources,
         args,
@@ -348,7 +360,11 @@ fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>) -> Result<u8, ()>
         out,
         errors: &mut io::stderr(),
     };
-    match dzyga_interp::run(&program, env) {
+    let result = run_with(&program, env, talker.as_mut().map(|talker| talker as _));
+    if let Some(talker) = talker {
+        project.sources = Rc::unwrap_or_clone(talker.sources);
+    }
+    match result {
         Ok(()) => return Ok(0),
         Err(Stop::Exit { code, .. }) => return Ok(code),
         Err(Stop::Panic(error) | Stop::Raised(error)) => project.show_stop(error),

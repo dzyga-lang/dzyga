@@ -164,6 +164,8 @@ pub enum ExprKind {
     Assert(Box<Expr>),
     /// `1 + 1  # => 2`, only directly in an example from a comment.
     Expect(Box<Expect>),
+    /// `debugger`, always a separate statement.
+    Debugger(Arc<Stop>),
     /// `test "name" do ... end`, only allowed directly in a file.
     Test(Box<Test>),
     TestSetup(Box<TestSetup>),
@@ -267,6 +269,22 @@ pub struct Test {
 pub struct Example {
     /// Errors in it, ready to be shown. With them the body is empty and the example has failed.
     pub errors: Vec<Error>,
+}
+
+/// What has to be known to read code typed at a `debugger` as if it stood there. The visible
+/// variables are not here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stop {
+    /// Names of the fields of the class around.
+    pub fields: Option<Vec<String>>,
+    /// The parent of this class.
+    pub parent: Option<String>,
+    /// Modules around, from outer to inner.
+    pub modules: Vec<String>,
+    /// Inside `def self.`
+    pub on_class: bool,
+    /// Which words of tests the file declares with `def`.
+    pub own_words: Vec<&'static str>,
 }
 
 /// A command of an example with `# => ...` at the end of its last line.

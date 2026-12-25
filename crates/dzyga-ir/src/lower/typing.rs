@@ -1260,6 +1260,9 @@ impl Builder<'_> {
             return;
         };
         let advice = match (old, new) {
+            (_, Ty::Nil) if self.stop.is_some_and(|stop| stop.has_var(&name)) => {
+                ": the code below the `debugger` does not expect it".into()
+            }
             (Ty::Nil, ty) => self.with_question(&name, ty),
             (ty, Ty::Nil) => self.with_question(&name, ty),
             (old, new) => self.cx.advice(old, new),

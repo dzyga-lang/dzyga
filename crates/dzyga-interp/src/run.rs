@@ -13,6 +13,7 @@ use crate::assert::{Failed, Sides, wrong_result};
 use crate::boundary;
 use crate::branches;
 use crate::by_name;
+use crate::debugger::{self, Debugger};
 use crate::equal;
 use crate::extensions;
 use crate::hash;
@@ -218,6 +219,26 @@ impl Frame {
         }
     }
 
+    /// What drives this service call and what the last call from it gave.
+    pub fn steps_and_result(&mut self) -> (Option<&mut Steps>, Value) {
+        let result = std::mem::replace(&mut self.vars[0], Value::Nil);
+        (self.steps.as_deref_mut(), result)
+    }
+
+    /// The code stands in the place of this call. `passed` is the block that is visible there.
+    pub fn standing_in(mut self, call: &Self, passed: Option<Passed>) -> Self {
+        self.env.clone_from(&call.env);
+        self.passed = passed;
+        self
+    }
+
+    /// After the `debugger` that is running now.
+    pub fn pass_debugger(&mut self, program: &Program) {
+        let function = &program.functions[self.func];
+        let instr = &function.blocks[self.block].instrs[self.next - 1];
+        self.write(program, instr.target, Value::Nil);
+    }
+
     /// Whether it is a function from a file, not a built-in one and not a service call.
     fn is_own_code(&self) -> bool {
         self.steps.is_none() && !Program::is_builtin(self.func)
@@ -311,11 +332,12 @@ impl Frame {
     /// If there is none, gives the exit for the call below: it could have changed in `finally`.
     fn catch(&mut self, program: &Program, mut exit: Exit) -> Option<Exit> {
         // A service call has no code of its own, so it has no regions either.
-        if let Some(steps) = &self.steps {
-            return Some(match &**steps {
-                Steps::Assert(failed) => broken_assert(program, failed, &exit),
-                _ => exit,
-            });
+        if let Some(steps) = &mut self.steps {
+            return match &mut **steps {
+                Steps::Assert(failed) => Some(broken_assert(program, failed, &exit)),
+                Steps::Debug(asking) => asking.catch(program, exit),
+                _ => Some(exit),
+            };
         }
         let function = &program.functions[self.func];
         let mut next = function.blocks[self.block].region;
@@ -377,14 +399,25 @@ impl Frame {
 
 /// Runs the program. Flushes the output before leaving, also on `panic` and `exit`.
 pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
+    run_with(program, env, None)
+}
+
+/// The same, and `debugger` talks at each `debugger` of the program.
+pub fn run_with<'a>(
+    program: &Program,
+    env: Env<'a>,
+    debugger: Option<&'a mut dyn Debugger>,
+) -> Result<(), Stop> {
     let mut input = Input::new(env.input);
     let mut output = Output {
         out: env.out,
         errors: env.errors,
         sources: env.sources,
+        newer: None,
         files: None,
         example: None,
         sequences: None,
+        debugger,
     };
     let mut constants = no_constants(program, env.args);
     let main = Program::MAIN;
@@ -428,26 +461,58 @@ pub fn execute(
 ) -> Result<Value, Stop> {
     // Our own stack instead of the Rust stack: deep recursion does not crash the process.
     let mut frames = vec![Frame::new(program, func, args, 0)];
+    // Code typed at a `debugger` adds functions, and values with them can stay in the program.
+    let mut newer: Option<Rc<Program>> = None;
+    loop {
+        let program = newer.as_deref().unwrap_or(program);
+        match go_on(program, &mut frames, constants, input, output)? {
+            Halt::Done(value) => return Ok(value),
+            Halt::Asks => {
+                let added = debugger::ask(program, &mut frames, input, output)?;
+                newer = added.or(newer);
+            }
+        }
+    }
+}
+
+/// Why the interpreter has stopped going through the instructions.
+enum Halt {
+    /// The first call has ended with this value.
+    Done(Value),
+    /// On the top there is `Steps::Debug`: the next thing to run comes from a person.
+    Asks,
+}
+
+fn go_on(
+    program: &Program,
+    frames: &mut Vec<Frame>,
+    constants: &mut [Option<Value>],
+    input: &mut Input,
+    output: &mut Output,
+) -> Result<Halt, Stop> {
     loop {
         let top = frames.len() - 1;
         let frame = &mut frames[top];
         if let Some(steps) = &mut frame.steps {
+            if matches!(**steps, Steps::Debug(_)) {
+                return Ok(Halt::Asks);
+            }
             let result = std::mem::replace(&mut frame.vars[0], Value::Nil);
             let target = frame.target;
             match steps.next(program, result) {
-                Ok(Step::Call(called)) => push(program, &mut frames, *called)?,
+                Ok(Step::Call(called)) => push(program, frames, *called)?,
                 Ok(Step::Last(mut called)) => {
                     frames.pop();
                     match stubbed(program, output, called.func, &called.vars, target) {
                         None => called.target = target,
                         Some(Ok(new)) => *called = new.with_block(called.passed.take()),
                         Some(Err(reason)) => {
-                            let exit = panic(program, &frames, reason);
-                            leave(program, &mut frames, exit)?;
+                            let exit = panic(program, frames, reason);
+                            leave(program, frames, exit)?;
                             continue;
                         }
                     }
-                    push(program, &mut frames, *called)?;
+                    push(program, frames, *called)?;
                 }
                 Ok(Step::Done(value)) => {
                     frames.pop();
@@ -458,11 +523,11 @@ pub fn execute(
                 }
                 Ok(Step::Fail(error)) => {
                     frames.pop();
-                    leave(program, &mut frames, Exit::Panic(error))?;
+                    leave(program, frames, Exit::Panic(error))?;
                 }
                 Err(reason) => {
-                    let exit = panic(program, &frames, reason);
-                    leave(program, &mut frames, exit)?;
+                    let exit = panic(program, frames, reason);
+                    leave(program, frames, exit)?;
                 }
             }
             continue;
@@ -478,13 +543,13 @@ pub fn execute(
                 End::Return(value) => {
                     let (target, value) = (frame.target, frame.result(*value));
                     if tags::are_needed(program) && top > 0 {
-                        give_back(program, &mut frames, value)?;
+                        give_back(program, frames, value)?;
                         continue;
                     }
                     let pending = frame.pending.take();
                     frames.pop();
                     let Some(caller) = frames.last_mut() else {
-                        return Ok(value);
+                        return Ok(Halt::Done(value));
                     };
                     if let Some(pending) = pending {
                         pending.store(value);
@@ -494,18 +559,18 @@ pub fn execute(
                         caller.write(program, target, value);
                     }
                 }
-                End::JumpOut(to) => leave(program, &mut frames, Exit::Jump(*to))?,
+                End::JumpOut(to) => leave(program, frames, Exit::Jump(*to))?,
                 End::ReturnOut(value) => {
                     let (last, value) = (top, frame.vars[*value].clone());
-                    leave(program, &mut frames, Exit::Result { last, value })?;
+                    leave(program, frames, Exit::Result { last, value })?;
                 }
-                End::Resume => leave(program, &mut frames, Exit::Resume)?,
+                End::Resume => leave(program, frames, Exit::Resume)?,
                 End::Break(value) => {
                     let value = frame.vars[*value].clone();
                     let home = frame.home.expect("`break` is only in a block");
                     // Right above the call where the block is written is the call it was passed to.
                     let last = home + 1;
-                    leave(program, &mut frames, Exit::Result { last, value })?;
+                    leave(program, frames, Exit::Result { last, value })?;
                 }
                 End::ReturnOuter(value) => {
                     let value = frame.vars[*value].clone();
@@ -513,11 +578,11 @@ pub fn execute(
                     while let Some(home) = frames[last].home {
                         last = home;
                     }
-                    leave(program, &mut frames, Exit::Result { last, value })?;
+                    leave(program, frames, Exit::Result { last, value })?;
                 }
                 End::Raise(error) => {
                     let exit = Exit::Raise(frame.vars[*error].clone());
-                    leave(program, &mut frames, exit)?;
+                    leave(program, frames, exit)?;
                 }
             }
             continue;
@@ -543,12 +608,12 @@ pub fn execute(
                 value => value.clone(),
             }),
             InstrKind::Outer(from) => {
-                let owner = home(&frames, top, from.level);
+                let owner = home(frames, top, from.level);
                 read(frames[owner].vars[from.var].clone(), place, None)
             }
             InstrKind::SetOuter(to, value) => {
                 let value = vars[*value].clone();
-                let owner = home(&frames, top, to.level);
+                let owner = home(frames, top, to.level);
                 let place = &mut frames[owner].vars[to.var];
                 *place = place.replaced(value.clone());
                 Ok(value)
@@ -585,9 +650,9 @@ pub fn execute(
             }
             InstrKind::Const(id) => match &constants[*id] {
                 Some(value) => read(value.clone(), place, Some(Lock::Constant(*id))),
-                None => match start_constant(program, &frames, output.sources, *id, instr.span) {
+                None => match start_constant(program, frames, output.sources(), *id, instr.span) {
                     Ok(called) => {
-                        push(program, &mut frames, called)?;
+                        push(program, frames, called)?;
                         continue;
                     }
                     Err(reason) => Err(reason),
@@ -728,7 +793,7 @@ pub fn execute(
                     Value::Str(text) => match json::run(program, text, *ty, *error, instr.span) {
                         Ok(building) => building.start(program),
                         Err(error) => {
-                            leave(program, &mut frames, Exit::Raise(error))?;
+                            leave(program, frames, Exit::Raise(error))?;
                             continue;
                         }
                     },
@@ -743,7 +808,7 @@ pub fn execute(
                     Ok(Called::Value(value)) => Ok(value),
                     Ok(Called::Frame(mut called)) => {
                         called.target = instr.target;
-                        push(program, &mut frames, *called)?;
+                        push(program, frames, *called)?;
                         continue;
                     }
                     Err(reason) => Err(reason),
@@ -756,7 +821,7 @@ pub fn execute(
                     Some(value) => read(value, place, target.lock()),
                     None => match lazy::start(program, object, *field) {
                         Ok(called) => {
-                            push(program, &mut frames, called)?;
+                            push(program, frames, called)?;
                             continue;
                         }
                         Err(reason) => Err(reason),
@@ -773,7 +838,7 @@ pub fn execute(
                     Some(value) => Ok(value.at(lock)),
                     None => match lazy::start(program, object, *field) {
                         Ok(called) => {
-                            push(program, &mut frames, called)?;
+                            push(program, frames, called)?;
                             continue;
                         }
                         Err(reason) => Err(reason),
@@ -818,6 +883,16 @@ pub fn execute(
             InstrKind::Dbg { expr, text } => {
                 output.dbg(instr.span, *expr, vars[*text].as_str())?;
                 Ok(Value::Nil)
+            }
+            InstrKind::Debugger { point, cells } => {
+                let cells = frame.all(cells);
+                match debugger::stop(*point, instr.span, cells, input, output)? {
+                    Some(asking) => {
+                        frames.push(Frame::steps(Steps::Debug(asking)));
+                        continue;
+                    }
+                    None => Err(debugger::NOT_HERE.into()),
+                }
             }
             InstrKind::Log {
                 level,
@@ -918,9 +993,9 @@ pub fn execute(
             } => {
                 let got = got.map(|got| &vars[got]);
                 let message =
-                    wrong_result(program, output.sources, instr.span, (what, expected), got);
+                    wrong_result(program, output.sources(), instr.span, (what, expected), got);
                 let span = instr.span;
-                leave(program, &mut frames, Exit::Panic(Error { span, message }))?;
+                leave(program, frames, Exit::Panic(Error { span, message }))?;
                 continue;
             }
             InstrKind::Panic(text) => Err(vars[*text].as_str().into()),
@@ -931,7 +1006,7 @@ pub fn execute(
                         code: *code as u8,
                         span: instr.span,
                     };
-                    leave(program, &mut frames, exit)?;
+                    leave(program, frames, exit)?;
                     continue;
                 }
                 other => {
@@ -960,7 +1035,7 @@ pub fn execute(
             | InstrKind::Member { .. }
             | InstrKind::Spread(_)
             | InstrKind::Method { .. } => match written(program, frame, kind)
-                .and_then(|()| call(program, &frames, kind, place))
+                .and_then(|()| call(program, frames, kind, place))
             {
                 Ok(Called::Value(value)) if program.has_boundary => {
                     check_message(program, frame, kind, value)
@@ -968,7 +1043,7 @@ pub fn execute(
                 Ok(Called::Value(value)) => Ok(value),
                 Ok(Called::Frame(mut called)) => {
                     called.target = instr.target;
-                    push(program, &mut frames, *called)?;
+                    push(program, frames, *called)?;
                     continue;
                 }
                 Err(reason) => Err(reason),
@@ -982,12 +1057,12 @@ pub fn execute(
                 });
                 let block = block
                     .as_ref()
-                    .map(|block| passed(program, &frames, top, block));
+                    .map(|block| passed(program, frames, top, block));
                 let block = block.transpose().and_then(|b| accept(program, *func, b));
                 match called.and_then(|called| Ok((called, block?))) {
                     Ok((mut called, block)) => {
                         called.passed = block;
-                        push(program, &mut frames, called)?;
+                        push(program, frames, called)?;
                         continue;
                     }
                     Err(reason) => Err(reason),
@@ -997,10 +1072,10 @@ pub fn execute(
                 level,
                 args,
                 written,
-            } => match call_block(program, &frames, *level, frame.all(args), written) {
+            } => match call_block(program, frames, *level, frame.all(args), written) {
                 Ok(mut called) => {
                     called.target = instr.target;
-                    push(program, &mut frames, called)?;
+                    push(program, frames, called)?;
                     continue;
                 }
                 Err(reason) => Err(reason),
@@ -1009,8 +1084,8 @@ pub fn execute(
         match value {
             Ok(value) => frames[top].write(program, instr.target, value),
             Err(reason) => {
-                let exit = panic(program, &frames, reason);
-                leave(program, &mut frames, exit)?;
+                let exit = panic(program, frames, reason);
+                leave(program, frames, exit)?;
             }
         }
     }
@@ -1859,6 +1934,16 @@ pub fn block_function(receiver: &Value, name: &str) -> Option<FuncId> {
 }
 
 /// The number of the call `level` language blocks above.
+/// The block that was passed to the function whose code is on the top, also when it is code of its
+/// own block.
+pub fn passed_around(frames: &[Frame]) -> Option<Passed> {
+    let mut place = frames.len() - 1;
+    while let Some(home) = frames[place].home {
+        place = home;
+    }
+    frames[place].passed.clone()
+}
+
 fn home(frames: &[Frame], from: usize, level: usize) -> usize {
     (0..level).fold(from, |frame, _| {
         frames[frame]

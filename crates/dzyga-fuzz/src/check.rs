@@ -12,7 +12,7 @@ use std::{fs, panic, thread};
 
 use dzyga_interp::{Env, Input, Session, Stop, Streams};
 use dzyga_ir::{Console, Lowered, lower_files, lower_project_tests};
-use dzyga_macro::{Expander, Files, parse_files};
+use dzyga_macro::{Around, Expander, Files, parse_files};
 use dzyga_syntax::{Error, Sources, Span, Tree, check_last, lex};
 
 use crate::{Case, Kind};
@@ -252,6 +252,7 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
                 sources: &sources,
                 out: *out,
                 errors: &mut errors,
+                debugger: None,
             };
             Session::start(ir.program(), &mut input, streams).ok()
         }
@@ -263,7 +264,11 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
         pending += line;
         pending.push('\n');
         let vars = ir.vars();
-        let tree = match macros.parse_input(&pending, sources.next_start(), &vars) {
+        let around = Around {
+            vars: &vars,
+            stop: None,
+        };
+        let tree = match macros.parse_input(&pending, sources.next_start(), around) {
             Err(broken) if broken.unfinished => continue,
             Err(broken) => {
                 sources.add("(console)", std::mem::take(&mut pending));
@@ -281,7 +286,7 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
             log: &mut io::sink(),
             files: &Files::default(),
         };
-        let tree = match macros.add_input(&mut sources, tree, &vars, env) {
+        let tree = match macros.add_input(&mut sources, tree, around, env) {
             Ok(tree) if tree.body.is_empty() => continue,
             Ok(tree) => tree,
             Err(errors) => {
@@ -316,6 +321,7 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
             sources: &sources,
             out: *out,
             errors: &mut errors,
+            debugger: None,
         };
         let result = session.run(ir.program(), func, &mut input, streams);
         let vars = session.keep();

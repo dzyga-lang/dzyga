@@ -34,9 +34,11 @@ pub fn run_macro(
         out: &mut std::io::sink(),
         errors: env.errors,
         sources: env.sources,
+        newer: None,
         files: Some(env.files),
         example: None,
         sequences: None,
+        debugger: None,
     };
     execute(program, func, args, &mut constants, &mut input, &mut output)
 }

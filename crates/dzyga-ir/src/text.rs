@@ -337,6 +337,9 @@ impl Program {
                         .iter()
                         .try_for_each(|(name, value)| write!(f, ", {name}: {}", var(value)))
                 }
+                InstrKind::Debugger { cells, .. } => {
+                    write!(f, "debugger[{}]", list(function, cells))
+                }
                 InstrKind::Gets => write!(f, "gets()"),
                 InstrKind::Sequence(func) => write!(f, "sequence {func}"),
                 InstrKind::ToJson(value) => write!(f, "json of {}", var(value)),

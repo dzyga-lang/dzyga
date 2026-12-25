@@ -5,6 +5,7 @@ use std::io::Write;
 use dzyga_ir::{FuncId, Program};
 use dzyga_syntax::Sources;
 
+use crate::debugger::Debugger;
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
@@ -17,6 +18,8 @@ pub struct Streams<'a> {
     pub out: &'a mut dyn Write,
     /// The error stream for `dbg`.
     pub errors: &'a mut dyn Write,
+    /// Who talks at a `debugger`.
+    pub debugger: Option<&'a mut dyn Debugger>,
 }
 
 /// The values that stay between inputs.
@@ -83,9 +86,11 @@ impl Session {
             out: streams.out,
             errors: streams.errors,
             sources: streams.sources,
+            newer: None,
             files: None,
             example: None,
             sequences: None,
+            debugger: streams.debugger,
         };
         let cells = self.cells.clone();
         execute(

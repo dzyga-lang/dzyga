@@ -9,6 +9,7 @@ mod classes;
 mod collections;
 mod console;
 mod dbg;
+mod debugger;
 mod decorators;
 mod enums;
 mod examples;
@@ -47,7 +48,7 @@ use crate::borrow;
 use crate::builtins::{self, builtins};
 use crate::changes;
 use crate::methods::without_super;
-use crate::names::{SELF, SUPER, names_in_lambdas};
+use crate::names::{SELF, SUPER, has_debugger, names_in_lambdas};
 use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told};
 use crate::{
@@ -62,6 +63,8 @@ use classes::{
     lower_setup, lower_test,
 };
 pub use console::{Added, Console, Opened};
+use debugger::Point;
+pub use debugger::Stopped;
 use decorators::{DecoratorInfo, Wrapped, only_calls};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
@@ -76,7 +79,7 @@ use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 use typing::{ConstCode, Late, LetCode};
 use unpack::{is_group, slot_text, slot_texts};
 
-const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop"];
+const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop", "debugger"];
 
 pub struct Lowered {
     /// The program or all errors found, in file order.
@@ -87,6 +90,10 @@ pub struct Lowered {
     pub type_errors: Vec<Error>,
     /// What gets in the way only of `dzyga build`.
     pub unsupported: Vec<Unsupported>,
+    /// All `debugger` except those in tests, also where the program never comes.
+    pub debuggers: Vec<Span>,
+    /// What reads code typed at them. `None` if there are none or the program has errors.
+    pub debug: Option<Console>,
 }
 
 impl Lowered {
@@ -151,11 +158,23 @@ fn lower_as(
 ) -> Lowered {
     let new = || Context::new(Rc::default());
     let (mut cx, program) = with_library(new, files, main, project, only_constants);
+    let warnings = std::mem::take(&mut cx.warnings);
+    let type_errors = cx.take_type_errors();
+    let unsupported = std::mem::take(&mut cx.unsupported);
+    let debuggers = std::mem::take(&mut cx.debuggers);
+    let debug = match &program {
+        Ok(program) if type_errors.is_empty() && !cx.points.is_empty() => {
+            Some(Console::of(cx, program.clone()))
+        }
+        _ => None,
+    };
     Lowered {
         program,
-        warnings: std::mem::take(&mut cx.warnings),
-        type_errors: cx.take_type_errors(),
-        unsupported: cx.unsupported,
+        warnings,
+        type_errors,
+        unsupported,
+        debuggers,
+        debug,
     }
 }
 
@@ -565,6 +584,10 @@ struct Context {
     factories: classes::factories::Factories,
     type_errors: Vec<Error>,
     unsupported: Vec<Unsupported>,
+    /// Places with `debugger` by their numbers.
+    points: Vec<Rc<Point>>,
+    /// See `Lowered::debuggers`.
+    debuggers: Vec<Span>,
     /// Constants whose types depend on themselves.
     circles: Vec<Error>,
     /// Where dynamic files start.
@@ -1101,9 +1124,12 @@ impl Context {
     }
 
     /// Names that need a cell: they occur in lambdas inside this code.
-    fn for_cells(&self, body: &[Expr], class: Option<ClassId>) -> Rc<HashSet<String>> {
+    fn for_cells(&self, body: &[Expr], class: Option<ClassId>) -> Rc<InCells> {
         let is_own = |name: &str| class.is_some_and(|id| self.has_name(id, name));
-        Rc::new(names_in_lambdas(body, &is_own).into_iter().collect())
+        Rc::new(InCells {
+            names: names_in_lambdas(body, &is_own).into_iter().collect(),
+            all: has_debugger(body),
+        })
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
@@ -1114,6 +1140,25 @@ impl Context {
     fn unsupported(&mut self, span: Span, what: &str) {
         self.error(span, format!("not supported yet: {what}"));
     }
+}
+
+/// Which variables of some code need a cell.
+struct InCells {
+    names: HashSet<String>,
+    /// Code typed at a `debugger` can take any of them.
+    all: bool,
+}
+
+impl InCells {
+    fn contains(&self, name: &str) -> bool {
+        self.all && is_plain(name) || self.names.contains(name)
+    }
+}
+
+/// Whether the name can stand in the code. `(a, b)` and `call.` are hidden variables.
+fn is_plain(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '?')
 }
 
 /// A program variable visible in this place.
@@ -1206,6 +1251,8 @@ struct Builder<'a> {
     runs: usize,
     /// Whether there was `call.args`.
     reads_args: bool,
+    /// The `debugger` this code was typed at.
+    stop: Option<&'a Point>,
 }
 
 /// An IR block that is still being built.
@@ -1304,7 +1351,7 @@ struct Code {
     /// The name that takes only `nil` in this question about branches.
     only_nil: Option<usize>,
     /// Names that occur in lambdas. Variables with these names need a cell.
-    in_lambdas: Rc<HashSet<String>>,
+    in_lambdas: Rc<InCells>,
     /// New variables of a console input: empty cells for them already exist.
     given: HashMap<String, VarId>,
     /// Types of values after `*` in calls, by the array `Splat` gave.
@@ -1312,7 +1359,7 @@ struct Code {
 }
 
 impl Code {
-    fn new(id: FuncId, in_lambdas: Rc<HashSet<String>>) -> Self {
+    fn new(id: FuncId, in_lambdas: Rc<InCells>) -> Self {
         Self {
             id,
             vars: Vec::new(),
@@ -1454,6 +1501,7 @@ impl<'a> Builder<'a> {
             wrapped: None,
             runs: 0,
             reads_args: false,
+            stop: None,
         }
     }
 
@@ -1775,6 +1823,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Assert(condition) => self.assert(condition),
             ExprKind::Expect(expect) => self.command_result(expect),
+            ExprKind::Debugger(stop) => self.debugger(stop, expr.span),
             _ => {
                 let value = self.value(expr);
                 if is_call(expr) {
@@ -2619,6 +2668,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Macro(_)
             | ExprKind::Assert(_)
             | ExprKind::Expect(_)
+            | ExprKind::Debugger(_)
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
             | ExprKind::Shared(_)
