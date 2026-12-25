@@ -2796,7 +2796,13 @@ impl<'a> Builder<'a> {
             ExprKind::Float(value) => InstrKind::Float(*value),
             ExprKind::Symbol(name) => match self.cx.without_nil(hint) {
                 Ty::Enum(id) => self.symbol_variant(id, name, span),
-                _ => InstrKind::Symbol(name.as_str().into()),
+                _ => {
+                    // `x.send(:name)`.
+                    if self.is_dynamic {
+                        self.want_ready_extension(Ty::Unknown, name);
+                    }
+                    InstrKind::Symbol(name.as_str().into())
+                }
             },
             ExprKind::Str(pieces) => self.string(pieces, span),
             // The copy is needed so that an assignment later in the same line does not change the
