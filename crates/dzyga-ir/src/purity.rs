@@ -314,6 +314,12 @@ impl<'a> Purity<'a> {
             InstrKind::SetName { name, .. } => {
                 step.does = Some(format!("changes field `{name}`"));
             }
+            // Nobody sees what `@memoized` has remembered, as with `lazy`.
+            InstrKind::Recall(recall) => {
+                for arg in &recall.args {
+                    self.ask_key(&mut step, ty(arg));
+                }
+            }
             // The next call will see this field of a decorator.
             InstrKind::SetSlot { cell, .. } => {
                 let name = function.vars[*cell].name.as_deref().unwrap_or_default();

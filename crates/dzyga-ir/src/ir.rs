@@ -1271,6 +1271,19 @@ pub struct Instr {
     pub span: Span,
 }
 
+/// Looks for a remembered value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recall {
+    pub object: VarId,
+    /// The table is here, and the slots after it hold one argument for each parameter: the types of
+    /// the others are compared with it.
+    pub slot: SlotId,
+    pub args: Vec<VarId>,
+    /// The names for errors.
+    pub method: Rc<str>,
+    pub params: Vec<Rc<str>>,
+}
+
 /// A field of a decorator in an object. Each `@name` of each method has its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotId {
@@ -1331,6 +1344,16 @@ pub enum InstrKind {
         object: VarId,
         slot: SlotId,
         cell: VarId,
+    },
+    /// What `@memoized` has remembered for these arguments: a tuple of one value or `nil`. The
+    /// table is in the object.
+    Recall(Box<Recall>),
+    /// Remembers the value for these arguments.
+    Remember {
+        object: VarId,
+        slot: SlotId,
+        args: Vec<VarId>,
+        value: VarId,
     },
     /// The value from a cell.
     Load(VarId),
@@ -1683,6 +1706,19 @@ impl InstrKind {
             | Self::Gets => Vec::new(),
             Self::Lambda { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],
+            Self::Recall(recall) => {
+                let args = recall.args.iter().copied();
+                std::iter::once(recall.object).chain(args).collect()
+            }
+            Self::Remember {
+                object,
+                args,
+                value,
+                ..
+            } => {
+                let args = args.iter().copied();
+                [*object, *value].into_iter().chain(args).collect()
+            }
             Self::Copy(value)
             | Self::Move(value)
             | Self::Cast { value, .. }

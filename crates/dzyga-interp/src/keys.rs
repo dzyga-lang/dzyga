@@ -257,7 +257,7 @@ pub fn check_type(program: &Program, table: &Table, key: &Value) -> Result<(), S
 }
 
 /// `inside` is whether this is a part of a tuple.
-fn same_type(
+pub fn same_type(
     program: &Program,
     kind: Kind,
     sample: &Value,

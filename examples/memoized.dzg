@@ -1,0 +1,21 @@
+class Prices
+  base : Int
+
+  # Computed once for every currency.
+  @memoized
+  def price_in(currency : String) : Int
+    puts "computing #{currency}"
+    base * currency.size
+  end
+
+  @memoized
+  def fib(n : Int) : Int
+    if n < 2 then n else fib(n - 1) + fib(n - 2) end
+  end
+end
+
+prices = Prices.new(base: 10)
+puts prices.price_in("UAH")
+puts prices.price_in("UAH")
+puts prices.price_in("EURO")
+puts prices.fib(80)

@@ -1,0 +1,10 @@
+class Prices
+  base : Int
+  @memoized def price_in(currency : String) : Int { puts(<"computing " #{$currency}>); (base * $currency.size()) }
+  @memoized def fib(n : Int) : Int { if ($n < 2) { $n } else { (fib(($n - 1)) + fib(($n - 2))) } }
+end
+prices = Prices.new(base: 10)
+puts($prices.price_in(<"UAH">))
+puts($prices.price_in(<"UAH">))
+puts($prices.price_in(<"EURO">))
+puts($prices.fib(80))

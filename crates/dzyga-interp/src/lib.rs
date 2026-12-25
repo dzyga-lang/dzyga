@@ -13,6 +13,7 @@ mod keys;
 #[cfg(debug_assertions)]
 mod kinds;
 mod lazy;
+mod memo;
 mod ops;
 mod output;
 mod range;

@@ -9,18 +9,19 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::{Error, Span};
 
-use super::classes::{Before, ClassInfo};
+use super::classes::{Before, ClassInfo, is_operator};
 use super::scopes::Scope;
 use super::{
     Builder, Context, Local, LocalKind, Owner, ParamInfo, Place, Signature, sign, split_bang,
 };
 use crate::names::SELF;
 use crate::types::told;
-use crate::{Bang, End, FuncId, Function, InstrKind, Params, SlotId, Ty, VarId};
+use crate::{Bang, End, FuncId, Function, InstrKind, Params, Recall, SlotId, Ty, VarId};
 
 /// Names that a program cannot write: `around` does not see the parameters of the method.
 const PARAM: &str = "call.";
 const BLOCK: &str = "call.&";
+const CALL: &str = "call.";
 
 pub struct DecoratorInfo {
     text: Decorator,
@@ -30,6 +31,10 @@ pub struct DecoratorInfo {
     is_wrong: bool,
     is_checked: bool,
 }
+
+/// The ready decorator. Its wrapper is written here and not in Dzyga: the key is a list of values of
+/// different types.
+const MEMOIZED: &str = "memoized";
 
 /// What `call` in `around` runs.
 pub struct Wrapped {
@@ -62,20 +67,29 @@ pub fn lower_wrapper(
     let own = usize::from(owner.object);
     let params: Vec<&Param> = def.params.iter().filter(|param| !param.block).collect();
     let found = cx.decorators.get(&decorated.name).cloned();
-    let Some(info) = found else {
-        let message = format!("there is no decorator `{}`", decorated.name);
-        cx.error(decorated.name_span, message);
+    let is_memoized = decorated.name == MEMOIZED;
+    let is_fine = !is_memoized || cx.check_memoized(def, decorated, owner);
+    if !is_fine || found.is_none() && !is_memoized {
+        if is_fine {
+            let message = format!("there is no decorator `{}`", decorated.name);
+            cx.error(decorated.name_span, message);
+        }
         // It only holds its place.
         let function = Builder::new(cx, Place::Value, owner, functions.len(), &[]);
         functions.push(empty(function, full_name, decorated.span));
         return;
-    };
-    cx.check_owner(&info.text, decorated, owner);
-    let text = &info.text;
+    }
+    let info = found.as_deref();
+    let text = info.map(|info| &info.text);
+    if let Some(text) = text {
+        cx.check_owner(text, decorated, owner);
+    }
     let id = functions.len();
-    let mut function = Builder::new(cx, Place::Around(Some(def)), Owner::FILE, id, &text.body);
-    function.is_dynamic = function.cx.is_dynamic(text.name_span);
-    function.file = function.cx.unit(text.name_span);
+    let body = text.map_or(&[][..], |text| &text.body);
+    let mut function = Builder::new(cx, Place::Around(Some(def)), Owner::FILE, id, body);
+    let written = text.map_or(def.name_span, |text| text.name_span);
+    function.is_dynamic = function.cx.is_dynamic(written);
+    function.file = function.cx.unit(written);
 
     let is_foreign = function.cx.is_dynamic(def.name_span) && !function.is_dynamic;
     let names: Vec<String> = (0..params.len()).map(|i| format!("{PARAM}{i}")).collect();
@@ -107,7 +121,7 @@ pub fn lower_wrapper(
     }
 
     function.scope = owner.scope;
-    let values = function.decorator_args(&info, decorated);
+    let values = info.map(|info| function.decorator_args(info, decorated));
     function.scope = Scope::FILE;
 
     let before = function.cx.before();
@@ -131,7 +145,10 @@ pub fn lower_wrapper(
     };
     function.wrapped = Some(Rc::new(wrapped));
     let object = owner.object.then_some(0);
-    function.around(text, &values, object, Some(def));
+    match (text, values) {
+        (Some(text), Some(values)) => function.around(text, &values, object, Some(def)),
+        _ => function.memoize(def, decorated, &typed),
+    }
     let mut function = function.finish(full_name.into(), own + params.len());
     sign(cx, def, owner, first, &mut function);
     if is_foreign && def.result.is_some() {
@@ -140,15 +157,16 @@ pub fn lower_wrapper(
     function.wraps = owner.class.map(|id| cx.classes[id].home());
     cx.visible = visible;
     let borrowed = params.iter().find(|param| param.borrow.is_some());
-    if let Some(param) = borrowed
+    let is_wrong = info.is_some_and(|info| info.is_wrong);
+    if let (Some(param), Some(text)) = (borrowed, text)
         && reads_args(&text.body, &text.call)
-        && !info.is_wrong
+        && !is_wrong
     {
         let (call, param) = (&text.call, &param.name);
         let message = format!("`{call}.args` would keep `{param}`, and it is `borrow`");
         cx.error(decorated.span, message);
     }
-    cx.blame_decorator(before, info.is_wrong, decorated);
+    cx.blame_decorator(before, is_wrong, decorated);
     functions.push(function);
 }
 
@@ -167,6 +185,12 @@ fn empty(mut function: Builder, name: &str, span: Span) -> Function {
 
 impl Context {
     pub fn collect_decorator(&mut self, decorator: &Decorator, place: Span) {
+        if decorator.name == MEMOIZED {
+            let message =
+                format!("`@{MEMOIZED}` already exists in the language, choose another name");
+            self.error(decorator.name_span, message);
+            return;
+        }
         let known = self.decorators.get(&decorator.name);
         let known = known
             .map(|known| known.place)
@@ -275,10 +299,14 @@ impl Context {
 
     /// Fields of a decorator live in an object of a class.
     fn check_owner(&mut self, text: &Decorator, decorated: &Decorated, owner: Owner) {
-        if text.fields.is_empty() {
-            return;
+        if !text.fields.is_empty() {
+            let why = format!("`@{}` has fields, and they live", decorated.name);
+            self.check_object(&why, decorated, owner);
         }
-        let name = &decorated.name;
+    }
+
+    /// Whether the method has an object of a class. `why` tells what lives there.
+    fn check_object(&mut self, why: &str, decorated: &Decorated, owner: Owner) -> bool {
         let class = owner.class.map(|id| self.classes[id].clone());
         let host = class.as_ref().and_then(|class| class.link.as_ref());
         let host_class = host.map(|link| self.classes[link.host].clone());
@@ -288,9 +316,9 @@ impl Context {
             && class.as_deref().is_some_and(is_object)
             && host_class.as_deref().is_none_or(is_object);
         if is_fine {
-            return;
+            return true;
         }
-        let why = format!("`@{name}` has fields, and they live in an object of a class");
+        let why = format!("{why} in an object of a class");
         if let (Some(link), Some(host)) = (host, host_class) {
             let mixin = self.classes[link.mixin].title();
             let message = format!(
@@ -302,6 +330,42 @@ impl Context {
             let message = format!("{why}: it is only allowed on a method of a class");
             self.error(decorated.span, message);
         }
+        false
+    }
+
+    /// Whether the method has a result to remember and arguments to compare.
+    fn check_memoized(&mut self, def: &Def, decorated: &Decorated, owner: Owner) -> bool {
+        let name = &def.name;
+        let why = format!("`@{MEMOIZED}` remembers the result of `{name}`, and it lives");
+        if !self.check_object(&why, decorated, owner) {
+            return false;
+        }
+        let problem = if let Some(arg) = decorated.args.first() {
+            let message = format!("`@{MEMOIZED}` takes no arguments");
+            self.error(arg.value.span, message);
+            return false;
+        } else if let Some(param) = def.params.iter().find(|param| param.block || param.rest) {
+            let mark = if param.block { "&" } else { "*" };
+            Some(format!(
+                "`@{MEMOIZED}` compares arguments, and `{mark}{}` cannot be compared",
+                param.name
+            ))
+        } else if is_operator(name) || name.ends_with('=') {
+            Some(format!(
+                "`@{MEMOIZED}` is not allowed on operators and setters"
+            ))
+        } else if def.result.is_none() {
+            Some(format!(
+                "`@{MEMOIZED}` has nothing to remember: `{name}` has no type of the result"
+            ))
+        } else {
+            None
+        };
+        let is_fine = problem.is_none();
+        if let Some(message) = problem {
+            self.error(decorated.span, message);
+        }
+        is_fine
     }
 
     /// The text of the decorator is right by itself, so its errors are about the method. The first
@@ -451,10 +515,90 @@ impl Builder<'_> {
         let result = self.around_result(def, result, end);
         self.end(End::Return(result));
         if let Some(def) = def {
-            let scope = self.wrapped.as_ref().map(|wrapped| wrapped.owner.scope);
-            self.scope = scope.unwrap_or(Scope::FILE);
-            self.check_declared(def);
+            self.leave_around(def);
         }
+    }
+
+    /// The errors that leave the wrapper are in `raises` of the method.
+    fn leave_around(&mut self, def: &Def) {
+        let scope = self.wrapped.as_ref().map(|wrapped| wrapped.owner.scope);
+        self.scope = scope.unwrap_or(Scope::FILE);
+        self.check_declared(def);
+    }
+
+    /// Runs the method only if there is no value for these arguments. `params` are the parameters of
+    /// the wrapper.
+    fn memoize(&mut self, def: &Def, decorated: &Decorated, params: &[(&str, Ty, Span)]) {
+        let (object, span) = (0, decorated.span);
+        let slot = SlotId {
+            func: self.f.id,
+            index: 0,
+        };
+        let mut args = Vec::new();
+        for (param, (name, ty, _)) in def.params.iter().zip(params) {
+            if let Some(problem) = self.cx.key_problem(*ty) {
+                let message = format!(
+                    "`@{MEMOIZED}` cannot compare `{}` of `{}`: {problem}",
+                    param.name, def.name
+                );
+                self.type_error(span, message);
+            }
+            let arg = self.read_local(name, span);
+            args.push(self.emit(InstrKind::Copy(arg), span));
+        }
+        let recall = Recall {
+            object,
+            slot,
+            args: args.clone(),
+            method: def.name.as_str().into(),
+            params: def
+                .params
+                .iter()
+                .map(|param| param.name.as_str().into())
+                .collect(),
+        };
+        let found = self.emit_typed(InstrKind::Recall(Box::new(recall)), Ty::Dynamic, span);
+        let (known, new) = (self.block(), self.block());
+        self.branch(found, known, new);
+        self.f.current = known;
+        let part = InstrKind::Part {
+            value: found,
+            index: 0,
+            from_end: false,
+        };
+        let id = self.code(self.outer.len()).id;
+        let ty = self.cx.results.get(&id).copied().unwrap_or(Ty::Dynamic);
+        let result = self.emit_typed(part, ty, span);
+        self.end(End::Return(result));
+        self.f.current = new;
+        let in_lambda = false;
+        self.add_local(CALL, LocalKind::Call { in_lambda });
+        let receiver = ExprKind::Local(CALL.into());
+        let run = ExprKind::Call {
+            receiver: Some(Box::new(Expr {
+                kind: receiver,
+                span,
+            })),
+            safe: false,
+            name: "run".into(),
+            args: Vec::new(),
+            block: None,
+        };
+        let run = ExprKind::Try {
+            word: span,
+            value: Box::new(Expr { kind: run, span }),
+        };
+        let value = self.value(&Expr { kind: run, span });
+        let kept = self.emit(InstrKind::Copy(value), span);
+        let remember = InstrKind::Remember {
+            object,
+            slot,
+            args,
+            value: kept,
+        };
+        self.emit(remember, span);
+        self.end(End::Return(value));
+        self.leave_around(def);
     }
 
     /// The value that leaves `around` as the result of the method.

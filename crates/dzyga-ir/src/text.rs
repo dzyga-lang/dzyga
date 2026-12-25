@@ -106,6 +106,19 @@ impl Program {
                     let (object, cell) = (var(object), var(cell));
                     write!(f, "{object}.@{}.{} = {cell}", slot.func, slot.index)
                 }
+                InstrKind::Recall(recall) => {
+                    let (object, args) = (var(&recall.object), list(function, &recall.args));
+                    write!(f, "{object}.@{}[({args})]", recall.slot.func)
+                }
+                InstrKind::Remember {
+                    object,
+                    slot,
+                    args,
+                    value,
+                } => {
+                    let (object, args) = (var(object), list(function, args));
+                    write!(f, "{object}.@{}[({args})] = {}", slot.func, var(value))
+                }
                 InstrKind::Load(cell) => write!(f, "*{}", var(cell)),
                 InstrKind::Store { cell, value } => write!(f, "*{} = {}", var(cell), var(value)),
                 InstrKind::Lambda { func, cells } => {

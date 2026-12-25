@@ -3596,4 +3596,9 @@ fn decorators() {
         &format!("{args}@shown\ndef f(x : Int) : Int\n  x\nend\nputs f(1)"),
         &[("3:10", "not supported yet: `call.args`")],
     );
+    check_errors(
+        "memoized",
+        "class A\n  @memoized\n  def f : Int\n    1\n  end\nend\nputs A.new.f",
+        &[("7:6", "not supported yet: an object of `A`")],
+    );
 }

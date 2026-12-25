@@ -405,6 +405,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::HasSlot { .. } | InstrKind::Slot { .. } | InstrKind::SetSlot { .. } => {
             Some("a field of a decorator".into())
         }
+        InstrKind::Recall(_) | InstrKind::Remember { .. } => Some("`@memoized`".into()),
         InstrKind::NewCell(_) => Some("a variable that a lambda uses".into()),
         InstrKind::Variant { .. } => Some("an `enum` value".into()),
         InstrKind::New(id) if program.types.params_of(Ty::Struct(*id)).is_some() => {

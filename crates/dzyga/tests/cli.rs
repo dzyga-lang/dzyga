@@ -194,6 +194,7 @@ fn runs_examples() {
         "enumerable",
         "extensions",
         "decorators",
+        "memoized",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

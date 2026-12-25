@@ -18,6 +18,7 @@ use crate::hash;
 use crate::input::Input;
 use crate::keys;
 use crate::lazy::{self, Pending};
+use crate::memo;
 use crate::ops;
 use crate::output::Output;
 use crate::range::Range;
@@ -823,6 +824,8 @@ pub fn execute(
             | InstrKind::Plain(_)
             | InstrKind::Hash(_)
             | InstrKind::PlainHash(_)
+            | InstrKind::Recall(_)
+            | InstrKind::Remember { .. }
             | InstrKind::Same(..)
             | InstrKind::NewHash(_)
             | InstrKind::NewSet(_)
@@ -1179,6 +1182,17 @@ fn call(
         InstrKind::PlainHash(value) => hash::plain(program, &frame.vars[*value]),
         InstrKind::Same(left, right) => {
             equal::plain(program, &frame.vars[*left], &frame.vars[*right])
+        }
+        InstrKind::Recall(recall) => memo::recall(program, &frame.vars, recall),
+        InstrKind::Remember {
+            object,
+            slot,
+            args,
+            value,
+        } => {
+            let object = frame.vars[*object].as_object();
+            let value = frame.vars[*value].clone();
+            memo::remember(program, object, *slot, frame.all(args), value)
         }
         InstrKind::NewHash(pairs) => {
             let pairs = pairs.iter().map(|(key, value)| {
