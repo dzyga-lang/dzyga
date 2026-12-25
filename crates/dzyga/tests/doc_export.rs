@@ -258,6 +258,7 @@ end
 def h
 end
 LIMIT = 5
+shared Hits : Table(String, Int)
 macro i
   quote
   end
@@ -288,6 +289,8 @@ fn json_of_each_kind() {
         ("G", "module"),
         ("h", "function"),
         ("LIMIT", "constant"),
+        // A shared table is shown like a constant.
+        ("Hits", "constant"),
         ("i", "macro"),
         ("j", "decorator"),
     ];
