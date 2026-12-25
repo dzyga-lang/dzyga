@@ -271,6 +271,10 @@ fn part_place(function: &Function, parts: &[VarId]) -> Option<Span> {
     function.vars[*part].name.is_none().then_some(made.span)
 }
 
+fn is_table(program: &Program, kind: &InstrKind) -> bool {
+    matches!(kind, InstrKind::Const(id) if program.constants[*id].is_shared)
+}
+
 fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error>) {
     let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
     let new = instrs.filter(|instr| matches!(instr.kind, InstrKind::New(_)));
@@ -284,6 +288,12 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
         _ => None,
     });
     let sent: HashSet<VarId> = sent.collect();
+    let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let tables = instrs.filter(|instr| match &instr.kind {
+        InstrKind::Place(read) => is_table(program, read),
+        kind => is_table(program, kind),
+    });
+    let tables: HashSet<VarId> = tables.map(|instr| instr.target).collect();
     for block in &function.blocks {
         for instr in &block.instrs {
             let target = &function.vars[instr.target];
@@ -305,6 +315,8 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
                 InstrKind::Tuple(_) if actors.contains(&instr.span) => None,
                 // The key and the value for a shared table are copied together too.
                 InstrKind::Tuple(_) if sent.contains(&instr.target) => None,
+                // `update` of a shared table: the read of the table has told about it.
+                InstrKind::Method { receiver, .. } if tables.contains(receiver) => None,
                 kind => problem(program, function, kind),
             };
             let span = match &instr.kind {
