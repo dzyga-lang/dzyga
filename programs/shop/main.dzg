@@ -1,0 +1,14 @@
+# Whole units and cents, one under another.
+def show(amount : Money::Amount)
+  puts amount.cents / 100, amount.cents % 100
+end
+
+lines = [
+  Invoice::Line.new(price: Money.of(12, 50), count: 2),
+  Invoice::Line.new(price: Money.of(3, 99), count: 3)
+]
+for line in lines
+  show(line.total)
+end
+show(Invoice.goods(lines))
+show(Shop.total(lines))

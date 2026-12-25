@@ -26,9 +26,12 @@ fn check_project(mut project: Project) -> Result<u8, ()> {
     printed.map(|()| 0).map_err(wrong_output)
 }
 
-/// Every call with `!` outside tests, in the order of the files.
+/// Every call with `!` outside tests and spins, in the order of the files.
 fn show_bangs(project: &Project, trees: &[Tree], out: &mut dyn Write) -> io::Result<()> {
     for (file, tree) in project.code().zip(trees) {
+        if file.spin.is_some() {
+            continue;
+        }
         let is_test = |kind: &ExprKind| {
             matches!(
                 kind,

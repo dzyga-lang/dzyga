@@ -91,18 +91,18 @@ fn outside_of_the_project() {
 fn file_is_read_once() {
     let folder = Folder::new("once");
     let files = folder.files();
-    assert_eq!(files.read("countries.txt").unwrap(), "ua\npl\n");
+    assert_eq!(files.read(None, "countries.txt").unwrap(), "ua\npl\n");
     fs::write(folder.0.join("app/countries.txt"), "de").unwrap();
-    assert_eq!(files.read("countries.txt").unwrap(), "ua\npl\n");
-    assert!(!files.is_same("countries.txt"));
-    assert!(files.read("no.txt").is_err());
-    assert!(files.is_same("no.txt"));
+    assert_eq!(files.read(None, "countries.txt").unwrap(), "ua\npl\n");
+    assert!(!files.is_same(&(None, "countries.txt".into())));
+    assert!(files.read(None, "no.txt").is_err());
+    assert!(files.is_same(&(None, "no.txt".into())));
     let places: Vec<PathBuf> = files.places().into_iter().map(|(place, _)| place).collect();
     let app = folder.0.join("app");
     assert_eq!(places, [app.join("countries.txt"), app.join("no.txt")]);
     let ready = Files::ready(files.texts());
     assert_eq!(ready.texts(), files.texts());
-    assert!(ready.read("lib/a").is_err());
+    assert!(ready.read(None, "lib/a").is_err());
 }
 
 #[test]
