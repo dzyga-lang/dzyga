@@ -73,3 +73,16 @@ fn nobody_comes() {
     drop(link);
     assert!(!path.exists());
 }
+
+/// The path is too long for a socket: the folder does not stay.
+#[cfg(unix)]
+#[test]
+fn folder_without_a_socket() {
+    let name = format!("dzyga-link-{}-{}", std::process::id(), "t".repeat(120));
+    let temp = std::env::temp_dir().join(name);
+    std::fs::create_dir(&temp).unwrap();
+    assert!(Link::new_in(&temp).is_err());
+    let left = std::fs::read_dir(&temp).unwrap().count();
+    std::fs::remove_dir_all(&temp).unwrap();
+    assert_eq!(left, 0);
+}
