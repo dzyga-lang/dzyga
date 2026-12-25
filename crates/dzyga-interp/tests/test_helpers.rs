@@ -1118,3 +1118,77 @@ fn helpers_and_dynamic_files() {
     let test = "class A\n  balance : Int = 0\nend\ndescribe A do\n  let subject = A.new\n  should m(0)\nend\n";
     check_files(&[("m.dzg", dynamic), ("a.dzg", test)], Ok(&[""]));
 }
+
+/// A group inside gets the mixin by its tag and still sees `let` of the group around.
+#[test]
+fn tag_of_an_inner_group() {
+    check(
+        &[
+            API,
+            r#"test_setup do
+  include Api, tag: :api
+  before tag: :api do
+    puts "before #{token}"
+  end
+end
+describe "x" do
+  let size = 5
+  context "in", tags: [:api] do
+    let own = size + 1
+    it "a" do
+      puts login, size, own
+    end
+  end
+  it "b" do
+    puts size
+  end
+end
+"#,
+        ]
+        .concat(),
+        &["before t\nlogin t\n5\n6\n", "5\n"],
+    );
+}
+
+#[test]
+fn abstract_def_for_a_tag() {
+    let mixin = r#"mixin Page
+  abstract def path : String
+  def show : String
+    "page #{path}"
+  end
+end
+test_setup do
+  include Page, tag: :page
+end
+"#;
+    let good = "describe \"x\", tags: [:page] do\n  let path = \"/a\"\n  it \"a\" do\n    puts show\n  end\nend\n";
+    check(&[mixin, good].concat(), &["page /a\n"]);
+    let bad = "describe \"x\", tags: [:page] do\n  it \"a\" do\n    puts show\n  end\nend\n";
+    check_error(&[mixin, bad].concat(), "Page", &["path"]);
+}
+
+#[test]
+fn mixin_in_a_module() {
+    check(
+        r#"module Shop
+  def price : Int
+    7
+  end
+  mixin Prices
+    let total = price() * 2
+    def twice : Int
+      total * price()
+    end
+  end
+end
+describe "x" do
+  include Shop::Prices
+  it "a" do
+    puts total, twice
+  end
+end
+"#,
+        &["14\n98\n"],
+    );
+}
