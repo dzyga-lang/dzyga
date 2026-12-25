@@ -57,7 +57,7 @@ pub struct Lazy {
 
 impl Lazy {
     fn store(self, value: Value) {
-        self.object.set(self.field, value);
+        self.object.set_computed(self.field, value);
     }
 
     /// The `panic` text about an error that left the expression.

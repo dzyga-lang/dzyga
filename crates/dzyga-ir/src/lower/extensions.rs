@@ -790,7 +790,7 @@ impl Builder<'_> {
     }
 
     /// The library has methods for `Int` that only programs with these names need.
-    fn want_ready_extension(&self, ty: Ty, name: &str) {
+    pub fn want_ready_extension(&self, ty: Ty, name: &str) {
         if name == SECONDS && (ty == Ty::Int || self.is_dynamic) {
             self.cx.want_from_library(library::DURATION);
         }
@@ -798,7 +798,9 @@ impl Builder<'_> {
 
     /// Whether `x.name` is a call of a method from an extension.
     pub fn calls_extension(&self, object: VarId, name: &str) -> bool {
-        !self.is_dynamic && self.extension_of(self.f.vars[object].ty, name).is_some()
+        let ty = self.f.vars[object].ty;
+        self.want_ready_extension(ty, name);
+        !self.is_dynamic && self.extension_of(ty, name).is_some()
     }
 
     /// `5.double`: which function it is, is known before the run. `None` if no extension has such a

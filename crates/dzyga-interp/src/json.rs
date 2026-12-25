@@ -9,6 +9,7 @@ use dzyga_ir::{ClassId, ClassKind, Program, Ty, type_name};
 
 use crate::contracts::Guard;
 use crate::ops;
+use crate::renew;
 use crate::run::{Called, Frame, Step};
 use crate::steps::Steps;
 use crate::table::{Kind, Table};
@@ -604,7 +605,7 @@ pub fn error(program: &Program, class: ClassId, message: String) -> Rc<Object> {
     let field = program.classes[class].field("message");
     let field = field.expect("every error has `message`");
     object.set(field, Value::Str(message.into()));
-    Rc::new(object)
+    renew::note(object)
 }
 
 // Creating
@@ -704,7 +705,7 @@ fn marked(program: &Program, ty: Ty, value: Value) -> Value {
 impl Unfinished {
     fn new(program: &Program, ty: Ty, given: &[bool], values: Vec<Value>) -> Self {
         let class = program.types.base(ty.class().expect("this is an object"));
-        let object = Rc::new(Object::new(program, class, ty));
+        let object = renew::note(Object::new(program, class, ty));
         let info = &program.classes[class];
         let mut values = values.into_iter();
         let fields = info.fields.iter().zip(given).enumerate();

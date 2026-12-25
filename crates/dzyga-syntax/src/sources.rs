@@ -264,6 +264,42 @@ impl Sources {
         last.map_or(0, |last| last.start + last.text.len() + 1)
     }
 
+    /// Adds the files of another version of the program. A file that has not changed is not added
+    /// again. The answer is where each file of the other version starts here.
+    pub fn adopt(&mut self, other: &Self) -> Vec<usize> {
+        let mut starts: Vec<usize> = Vec::new();
+        for file in &other.files {
+            let mut new = file.clone();
+            if let Some(expansion) = &mut new.expansion {
+                // Expanded files go after the ones that they are made from.
+                let origin = other
+                    .files
+                    .partition_point(|file| file.start <= expansion.origin)
+                    - 1;
+                expansion.origin = starts[origin] + (expansion.origin - other.files[origin].start);
+            }
+            let same = self.files.iter().rev().find(|known| {
+                known.name == new.name && known.text == new.text && known.expansion == new.expansion
+            });
+            if let Some(same) = same {
+                starts.push(same.start);
+                continue;
+            }
+            new.start = self.next_start();
+            new.dynamic = new.dynamic.map(|line| Span {
+                start: new.start + (line.start - file.start),
+                end: new.start + (line.end - file.start),
+            });
+            // The `# dynamic` line of an expanded file is in the file itself.
+            if new.expansion.is_some() {
+                new.dynamic = file.dynamic;
+            }
+            starts.push(new.start);
+            self.files.push(new);
+        }
+        starts
+    }
+
     pub fn files(&self) -> &[SourceFile] {
         &self.files
     }

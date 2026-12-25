@@ -35,7 +35,7 @@ cargo run -- run examples/hello.dzg
 
 The command itself: `dzyga run file.dzg args`. The program gets the arguments in `ARGS`. The exit code is 0 if the program reached the end, the one you give to `exit`, 1 on an error in the program or a `panic`, 2 if the command is called incorrectly.
 
-`dzyga run --watch file.dzg args` watches the project files and runs the program again after every change. If the change has an error, it is shown and the old program keeps running. Stop: Ctrl+C.
+`dzyga run --watch file.dzg args` watches the project files. After a change in the bodies of methods the program goes on with the new code and keeps its state, after other changes it runs again. If the change has an error, it is shown and the old program keeps running. Stop: Ctrl+C.
 
 ## Types
 
