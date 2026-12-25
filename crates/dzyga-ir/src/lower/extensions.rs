@@ -127,7 +127,7 @@ impl Context {
         let around = if is_library(place) {
             self.library_scope()
         } else {
-            Scope::FILE
+            self.top_at(place)
         };
         let inner = Scope::new(Some(around), Some(id), name.clone());
         self.scopes.push(Rc::new(inner));
@@ -256,7 +256,7 @@ impl Context {
                                    language";
                     return Err(message.into());
                 }
-                let found = self.find_path(Scope::FILE, &names);
+                let found = self.find_path(self.top_at(class.name_span), &names);
                 let Ok(named) = found else {
                     return Err(format!("there is no type `{path}`"));
                 };

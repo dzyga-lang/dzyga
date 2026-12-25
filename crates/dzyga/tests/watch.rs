@@ -1188,3 +1188,112 @@ fn name_from_the_top_after_a_swap() {
     assert_eq!(watch.program(), program);
     watch.stop();
 }
+
+// Spins
+
+/// The main loop is in `main.dzg`, the changes are in the spin.
+const SPIN: [(&str, &str); 4] = [
+    ("app/Spinfile", "spin \"http\", path: \"../http\"\n"),
+    ("app/main.dzg", "puts Http.word\n"),
+    ("http/Spinfile", ""),
+    (
+        "http/word.dzg",
+        "module Http\n  def word : String\n    \"old\"\n  end\nend\n",
+    ),
+];
+
+#[test]
+fn change_in_a_spin() {
+    let watch = Watch::start("spin", &SPIN, &["app/main.dzg"]);
+    watch.out.expect(&["old"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("http/word.dzg", &SPIN[3].1.replace("old", "new"));
+    watch.expect_run("http/word.dzg", "new");
+    watch.save("http/Spinfile", "dzyga \"9.9\"");
+    let error = watch.errors.until(BROKEN);
+    assert!(error[0].starts_with("http/Spinfile:1:7: "), "{error:?}");
+    watch.save("http/Spinfile", "# fixed");
+    watch.expect_run("http/Spinfile", "new");
+    // The folder of the spin is not there yet.
+    watch.save("app/Spinfile", "spin \"web\", path: \"../web\"\n");
+    let error = watch.errors.until(BROKEN);
+    assert!(error[0].starts_with("app/Spinfile:1:19: "), "{error:?}");
+    watch.save("app/main.dzg", "puts Web::SIZE\n");
+    watch.errors.until(BROKEN);
+    // The folder appears at once with its files.
+    let new = watch.folder.join("not ready");
+    fs::create_dir(&new).unwrap();
+    fs::write(new.join("Spinfile"), "").unwrap();
+    fs::write(new.join("web.dzg"), "module Web\n  SIZE = 5\nend\n").unwrap();
+    fs::rename(new, watch.folder.join("web")).unwrap();
+    watch.errors.until(DONE);
+    watch.out.expect(&["5"]);
+    watch.end();
+}
+
+#[cfg(unix)]
+#[test]
+fn swap_in_a_spin() {
+    let main = GREETER.replace("greeting(line)", "Http.word");
+    let files = [SPIN[0], ("app/main.dzg", &*main), SPIN[2], SPIN[3]];
+    let mut watch = Watch::start("spin_swap", &files, &["app/main.dzg"]);
+    watch.out.expect(&["ready"]);
+    let program = watch.program();
+    watch.save("http/word.dzg", &SPIN[3].1.replace("old", "new"));
+    watch.errors.expect(&[&reloaded("http/word.dzg")]);
+    watch.say("a");
+    watch.out.expect(&["1 new"]);
+    watch.save(
+        "http/word.dzg",
+        "module Http\n  def word : Int\n    \"a\"\n  end\nend\n",
+    );
+    let error = watch.errors.until(OLD_WORKS);
+    assert!(error[0].starts_with("http/word.dzg:3:5: "), "{error:?}");
+    watch.say("b");
+    watch.out.expect(&["2 new"]);
+    assert_eq!(watch.program(), program);
+    watch.save("http/word.dzg", SPIN[3].1);
+    watch.errors.expect(&[&reloaded("http/word.dzg")]);
+    watch.say("c");
+    watch.out.expect(&["3 old"]);
+    // Any `Spinfile` starts the program again.
+    watch.save("http/Spinfile", "# other");
+    watch.errors.expect(&[&changed("http/Spinfile")]);
+    watch.out.expect(&["ready"]);
+}
+
+/// The project from `programs/`: the copy can be changed.
+#[test]
+fn shop_from_programs() {
+    let shop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs/shop");
+    let names = [
+        "Spinfile",
+        "main.dzg",
+        "lib/cart.dzg",
+        "spins/invoice/Spinfile",
+        "spins/invoice/invoice.dzg",
+        "spins/money/Spinfile",
+        "spins/money/money.dzg",
+    ];
+    let texts = names.map(|name| fs::read_to_string(shop.join(name)).unwrap());
+    let files: Vec<_> = names
+        .into_iter()
+        .zip(texts.iter().map(|text| &**text))
+        .collect();
+    let out = fs::read_to_string(shop.join("main.out")).unwrap();
+    let watch = Watch::start("shop", &files, &["main.dzg"]);
+    watch.out.expect(&out.lines().collect::<Vec<_>>());
+    watch.errors.expect(&[DONE]);
+    let free = texts[6].replace("(amount.cents * rate + 50) / 100", "0");
+    assert_ne!(free, texts[6]);
+    watch.save("spins/money/money.dzg", &free);
+    watch
+        .errors
+        .expect(&[&changed("spins/money/money.dzg"), DONE]);
+    // The tax of 7.39 is not in the sum.
+    let mut lines: Vec<_> = out.lines().collect();
+    let end = lines.len() - 2;
+    lines.splice(end.., ["41", "87"]);
+    watch.out.expect(&lines);
+    watch.end();
+}

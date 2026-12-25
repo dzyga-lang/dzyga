@@ -1,13 +1,10 @@
 //! How `dzyga run --watch` gives a new version to the program that is running. The version is the
 //! texts themselves: by the time the program takes it, the files can be different.
 
-use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
-use dzyga_macro::Files;
-use dzyga_syntax::{Sources, parse_spinfile};
-
 use crate::project::Project;
+use crate::test::messages::{read_project, write_project};
 
 #[cfg(test)]
 mod tests;
@@ -18,97 +15,48 @@ pub const NONE: &str = "-";
 /// Everything that a program is made from.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bundle {
-    /// See `Project::code`.
-    code: usize,
     /// The number of the file being run.
     main: usize,
-    /// Names and texts, `Spinfile` too.
-    files: Vec<(String, String)>,
-    /// Files that macros have read.
-    read: BTreeMap<String, Result<String, String>>,
+    /// All texts, see `write_project`.
+    project: Vec<u8>,
 }
 
 impl Bundle {
     /// The project has already been checked: macros have read their files.
     pub fn new(project: &Project, main: usize) -> Self {
-        let files = project.written().into_iter();
+        let mut bytes = Vec::new();
+        write_project(&mut bytes, project).expect("memory takes any bytes");
         Self {
-            code: project.code,
             main,
-            files: files
-                .map(|file| (file.name.clone(), file.text.clone()))
-                .collect(),
-            read: project.files.texts(),
+            project: bytes,
         }
     }
 
     /// The same project and the number of the file being run.
-    pub fn project(self) -> (Project, usize) {
-        let mut sources = Sources::default();
-        if self.code > 0
-            && let Some((_, text)) = self.files.first()
-            && let Ok(spinfile) = parse_spinfile(text)
-        {
-            sources.environments = spinfile.environments;
-        }
-        for (name, text) in self.files {
-            sources.add(name, text);
-        }
-        let project = Project {
-            sources,
-            code: self.code,
-            files: Files::ready(self.read),
-            folder: None,
-        };
-        (project, self.main)
+    pub fn project(self) -> io::Result<(Project, usize)> {
+        Ok((read_project(&mut &self.project[..])?, self.main))
     }
 
     fn write(&self, number: u64) -> Vec<u8> {
         let mut out = Vec::new();
-        for count in [number, self.code as u64, self.main as u64] {
+        for count in [number, self.main as u64, self.project.len() as u64] {
             out.extend(count.to_le_bytes());
         }
-        out.extend((self.files.len() as u64).to_le_bytes());
-        for (name, text) in &self.files {
-            write_text(name, &mut out);
-            write_text(text, &mut out);
-        }
-        out.extend((self.read.len() as u64).to_le_bytes());
-        for (path, text) in &self.read {
-            write_text(path, &mut out);
-            out.push(u8::from(text.is_ok()));
-            let (Ok(text) | Err(text)) = text;
-            write_text(text, &mut out);
-        }
+        out.extend(&self.project);
         out
     }
 
     fn read(from: &mut dyn Read) -> io::Result<(u64, Self)> {
         let number = read_number(from)?;
-        let mut bundle = Self {
-            code: read_count(from)?,
-            main: read_count(from)?,
-            ..Self::default()
-        };
-        for _ in 0..read_count(from)? {
-            let name = read_text(from)?;
-            bundle.files.push((name, read_text(from)?));
+        let main = read_count(from)?;
+        let len = read_number(from)?;
+        let mut project = Vec::new();
+        from.take(len).read_to_end(&mut project)?;
+        if project.len() as u64 != len {
+            return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        for _ in 0..read_count(from)? {
-            let path = read_text(from)?;
-            let mut is_ok = [0];
-            from.read_exact(&mut is_ok)?;
-            let text = read_text(from)?;
-            let text = if is_ok == [1] { Ok(text) } else { Err(text) };
-            bundle.read.insert(path, text);
-        }
-        Ok((number, bundle))
+        Ok((number, Self { main, project }))
     }
-}
-
-fn write_text(text: &str, out: &mut Vec<u8>) {
-    out.extend((text.len() as u64).to_le_bytes());
-    out.extend(text.as_bytes());
 }
 
 fn read_number(from: &mut dyn Read) -> io::Result<u64> {
@@ -119,16 +67,6 @@ fn read_number(from: &mut dyn Read) -> io::Result<u64> {
 
 fn read_count(from: &mut dyn Read) -> io::Result<usize> {
     usize::try_from(read_number(from)?).map_err(io::Error::other)
-}
-
-fn read_text(from: &mut dyn Read) -> io::Result<String> {
-    let mut bytes = Vec::new();
-    let len = read_number(from)?;
-    from.take(len).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != len {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    String::from_utf8(bytes).map_err(io::Error::other)
 }
 
 /// What the program says about the version with this number.

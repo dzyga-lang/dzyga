@@ -108,5 +108,46 @@ fn runs_projects() {
         let out = dzyga(&folder, &["test"], &folder.join("no input"));
         check(&name, &out, &folder.join("test.out"));
         assert_eq!(out.status.code(), Some(0), "{name}");
+        for spin in fs::read_dir(folder.join("spins")).into_iter().flatten() {
+            let folder = spin.unwrap().path();
+            let name = folder.display().to_string();
+            let out = dzyga(&folder, &["test"], &folder.join("no input"));
+            check(&name, &out, &folder.join("test.out"));
+            assert_eq!(out.status.code(), Some(0), "{name}");
+        }
     }
+}
+
+/// The other commands with a project that has spins.
+#[test]
+fn commands_with_spins() {
+    let folder = programs().join("shop");
+    let temporary = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let ran = |args: &[&str], input: &Path| {
+        let out = dzyga(&folder, args, input);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert_eq!((&*errors, out.status.code()), ("", Some(0)), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let nothing = folder.join("no input");
+    assert_eq!(ran(&["check"], &nothing), "");
+    assert_eq!(ran(&["check", "--docs"], &nothing), "");
+    let doc = ran(&["doc", "Money::Amount.times"], &nothing);
+    assert!(doc.contains("The same amount several times."), "{doc}");
+    let input = temporary.join("shop_console.in");
+    fs::write(&input, "Shop::Invoice.delivery(Money.of(1, 0)).cents\n").unwrap();
+    assert_eq!(ran(&["console"], &input), "=> 490\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn build_with_spins() {
+    let folder = programs().join("shop");
+    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shop_program");
+    let args = ["build", "-o", program.to_str().unwrap(), "main.dzg"];
+    let out = dzyga(&folder, &args, &folder.join("no input"));
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!((&*errors, out.status.code()), ("", Some(0)));
+    let out = Command::new(&program).output().unwrap();
+    check("shop", &out, &folder.join("main.out"));
 }

@@ -1,0 +1,9 @@
+describe "Money" do
+  it "adds" do
+    assert (Money.of(1, 99) + Money.of(0, 1)).cents == 200
+  end
+
+  it "repeats" do
+    assert Money.of(1, 10).times(3).cents == 330
+  end
+end

@@ -36,6 +36,7 @@ pub fn console() -> Result<u8, ()> {
             code: 0,
             files: project::current().map_or_else(Files::default, |here| Files::new(&here)),
             folder: project::current(),
+            spins: Vec::new(),
         },
     };
     let stdin = io::stdin();

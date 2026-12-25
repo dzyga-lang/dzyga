@@ -264,10 +264,14 @@ impl Context {
     fn check_on(&mut self, config: &Config, fields: &[Field]) {
         // A field and an environment where it already has a value.
         let mut known: Vec<(&str, &str)> = Vec::new();
+        let environments = match self.spin_at(config.class.name_span) {
+            Some(spin) => self.spins[spin].environments.clone(),
+            None => self.environments.clone(),
+        };
         for block in &config.on {
             for (i, (name, span)) in block.names.iter().enumerate() {
-                if !self.environments.contains(name) {
-                    let list = self.environments.iter().map(|name| format!("`:{name}`"));
+                if !environments.contains(name) {
+                    let list = environments.iter().map(|name| format!("`:{name}`"));
                     let list = list.collect::<Vec<_>>().join(", ");
                     let message = format!(
                         "there is no environment `:{name}`, there are {list}. The list is in \
