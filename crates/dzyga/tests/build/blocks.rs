@@ -605,6 +605,23 @@ fn owners_of_arrays_in_blocks() {
     );
 }
 
+/// The code goes into the place of the call, so the array stays with its owner.
+#[test]
+fn array_without_borrow_in_a_function_with_a_block() {
+    let source = "def f(items : Array(Int), more : Array(Int), &block : Int -> nil) : nil\n  \
+                  items << 1\n  try more.each { |x| try block.call(x) }\n  nil\nend\na = [5]\n\
+                  f(a, a) { |x| puts x }\nf([1], a.map { |x| x }) { |x| puts x }\n\
+                  f(a, [3]) { |x| a << x }\nputs a";
+    let end = same("blocks_no_borrow", source);
+    assert_eq!(end, done("5\n1\n5\n1\n[5, 1, 1, 3]\n"));
+    check_errors(
+        "blocks_no_borrow_new",
+        "def f(items : Array(Int), &block : Int -> nil) : nil\n  items = [9]\n  \
+         try block.call(items[0])\nend\na = [5]\nf(a) { |x| puts x }",
+        &[("6:3", "not supported yet: a second owner of array `a`")],
+    );
+}
+
 /// The code of such a function has no end.
 #[test]
 fn function_calls_itself_with_a_block() {
