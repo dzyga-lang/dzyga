@@ -275,6 +275,30 @@ fn starts_in_its_place() {
 }
 
 #[test]
+fn starts_in_its_place_in_a_module() {
+    let body = "    def on_start\n      puts LIMIT\n    end\n  end\n";
+    let source = format!(
+        "puts 1\nmodule Shop\n  LIMIT = 5\n  single actor Stock\n{body}end\nputs 2\n\
+         internal single actor M\n  def on_start\n    puts 3\n  end\nend\nputs 4"
+    );
+    check(&source, "1\n5\n2\n3\n4\n");
+}
+
+#[test]
+fn sees_constants_of_every_file() {
+    let actor = "single actor A\n  def on_start\n    puts SIZE, Shop::LIMIT\n  end\nend";
+    let constants = "SIZE = [1, 2].size\nmodule Shop\n  LIMIT = SIZE + 1\nend";
+    check_files(
+        &[
+            ("lib/a.dzg", actor),
+            ("lib/z.dzg", constants),
+            ("main.dzg", "puts \"main\""),
+        ],
+        "2\n3\nmain\n",
+    );
+}
+
+#[test]
 fn sees_a_constant_above() {
     let body = "  def on_start\n    puts LIMIT\n  end";
     check(&format!("LIMIT = 5\n{}", loud("Metrics", body)), "5\n");
