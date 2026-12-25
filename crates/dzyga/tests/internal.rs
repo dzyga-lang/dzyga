@@ -202,13 +202,16 @@ fn check_app(name: &str, main: &str, expected: &str) {
     check(&folder, &["run", "app/main.dzg"], expected);
 }
 
+/// Where the error is and what words it has.
+type Wrong<'a> = (&'a str, &'a [&'a str]);
+
 /// `text` stands in the module after these types. `None` means that there is no error, else it is at
 /// this part and has these words.
 const TYPES: &str = "module Http\n  internal class Parser\n  end\n  internal mixin Named\n  end\n  \
                      internal module Wire\n    error Lost\n    end\n  end\n";
 
 #[track_caller]
-fn check_module(name: &str, modules: &[(&str, Option<(&str, &[&str])>)]) {
+fn check_module(name: &str, modules: &[(&str, Option<Wrong>)]) {
     let folder = save(name, &[SPINFILE]).join("http");
     for (text, expected) in modules {
         let whole = format!("{TYPES}{text}end\n");
