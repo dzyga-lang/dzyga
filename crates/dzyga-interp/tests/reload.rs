@@ -1480,3 +1480,19 @@ end
     let new = old.replace("    10\n", "    20\n");
     check(main, &[old, &new], "[10, 10]\n[20, 20]\n");
 }
+
+/// The main function of the old version goes on with its `T`, and the numbers of types are new.
+#[test]
+fn type_as_an_argument() {
+    let main = "def all(type : Type(T)) raises InputError, JsonError forall T
+  while try gets
+    puts try load(\"[1]\", Array(T))
+  end
+end
+try all(Float)
+";
+    let load = "def load(text : String, type : Type(T)) : T raises JsonError forall T\n  try JSON.parse(text, type)\nend\n";
+    let more = "class New(T)\n  a : Hash(String, T)\nend\ndef more : New(Set(Int))\n  New(Set(Int)).new(a: {})\nend\n";
+    let twice = "def load(text : String, type : Type(T)) : T raises JsonError forall T\n  more\n  try JSON.parse(\"[2]\", type)\nend\n";
+    check(main, &[load, &format!("{more}{twice}")], "[1.0]\n[2.0]\n");
+}

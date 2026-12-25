@@ -414,6 +414,11 @@ impl Program {
                 InstrKind::EnvVar(name) => write!(f, "env {}", var(name)),
                 InstrKind::Environment => write!(f, "environment"),
                 InstrKind::Sequence(func) => write!(f, "sequence {func}"),
+                InstrKind::Type(ty) => write!(
+                    f,
+                    "type {}",
+                    crate::types::type_name(&self.classes, &self.enums, &self.types, *ty)
+                ),
                 InstrKind::ToJson(value) => write!(f, "json of {}", var(value)),
                 InstrKind::ParseJson { text, ty, .. } => write!(
                     f,

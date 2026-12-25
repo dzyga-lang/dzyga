@@ -166,6 +166,10 @@ impl<'a> Map<'a> {
                     _ => self.types.function(params, result, raises),
                 }
             }
+            Ty::Type(id) => {
+                let of = self.translate(from.item(id));
+                self.types.type_of(of)
+            }
             Ty::Param(id) => Ty::Param(self.param_id(id)),
         };
         self.known.insert(ty, new);

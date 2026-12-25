@@ -529,6 +529,9 @@ impl<'a> Purity<'a> {
             // Fields get their values as in `new`.
             InstrKind::ParseJson { ty, .. } => {
                 let (classes, types) = (&self.program.classes, &self.program.types);
+                if !types.walk(*ty, &mut |ty| !matches!(ty, Ty::Param(_))) {
+                    step.does = Some("reads a type that is known only in the call".into());
+                }
                 for id in classes.read_from_json(types, *ty) {
                     self.fill(&mut step, id);
                 }

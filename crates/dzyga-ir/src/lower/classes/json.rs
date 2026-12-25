@@ -51,6 +51,7 @@ impl Context {
                 has_json: &|id| self.has_json(id),
                 data: &|id| self.enums[id].about.with_data(),
                 name: &|ty| self.early_name(ty),
+                has_type: &|_| false,
             };
             let is_known = self.types.walk(field.ty, &mut |ty| ty != Ty::Unknown);
             let reason = if !is_known && self.is_dynamic(place) {

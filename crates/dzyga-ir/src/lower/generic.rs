@@ -413,6 +413,7 @@ impl Context {
     /// different types in different places.
     pub fn check_keys(&mut self) {
         let given = std::mem::take(&mut self.given);
+        self.check_read_types(&given);
         let mut size = usize::MAX;
         while size != self.key_params.len() {
             size = self.key_params.len();
@@ -486,7 +487,7 @@ fn compare(cx: &Context, infer: &mut Infer, want: Ty, got: Ty, deep: bool) -> Re
     let pairs: Vec<(Ty, Ty, bool)> = match (want, got) {
         (Ty::Optional(id), got) => vec![(types.item(id), got, deep)],
         _ if got.is_empty() => Vec::new(),
-        (Ty::Array(a), Ty::Array(b)) | (Ty::Set(a), Ty::Set(b)) => {
+        (Ty::Array(a), Ty::Array(b)) | (Ty::Set(a), Ty::Set(b)) | (Ty::Type(a), Ty::Type(b)) => {
             vec![(types.item(a), types.item(b), true)]
         }
         (Ty::Hash(a), Ty::Hash(b)) => {
@@ -606,6 +607,14 @@ impl Builder<'_> {
         });
         let places: Vec<_> = places.collect();
         let mut values: Vec<Option<VarId>> = vec![None; args.len()];
+        // The written type is exactly `T`, whatever the other arguments are.
+        for (i, arg) in args.iter().enumerate() {
+            if let Some(ty @ Ty::Type(_)) = places[i].map(|param| param.ty) {
+                let value = self.type_argument(&arg.value);
+                values[i] = Some(value);
+                self.learn(infer, ty, self.f.vars[value].ty, arg.value.span);
+            }
+        }
         for now in 0..4 {
             for (i, arg) in args.iter().enumerate() {
                 let place = places[i].map(|param| param.ty);
