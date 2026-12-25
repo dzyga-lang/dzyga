@@ -1170,12 +1170,12 @@ fn constants_that_change_or_are_not_ready() {
 
 #[test]
 fn other_types_are_not_supported() {
-    let enums = "enum Status\n  ok\n  bad\nend\n";
     for (i, (before, ty)) in [
         ("", "String"),
         ("class User\nend\n", "User"),
         ("", "Array(Int)"),
-        (enums, "Status"),
+        ("", "(Int, String)"),
+        ("", "Hash(Int, Int)"),
         ("", "(Int -> Int)"),
         ("struct Pair(T)\n  a : T\nend\n", "Pair(Int)"),
     ]
@@ -1212,11 +1212,6 @@ fn other_types_are_not_supported() {
         "nil_own_to_s_in_an_array",
         &format!("{own}p : Array(P?) = [nil]\nputs p"),
         &[("8:1", reason)],
-    );
-    check_errors(
-        "nil_case",
-        "def f(x : Int?) : Int\n  case x\n  in nil then 0\n  in n then n\n  end\nend\nputs f(nil)",
-        &[("2:3", "not supported yet: branches with `in`")],
     );
 }
 
