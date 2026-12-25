@@ -70,6 +70,7 @@ fn lower_in(cx: &mut Context, body: &[Expr], library: &[TextId]) -> Result<Progr
         tests: Vec::new(),
         before_worker: Vec::new(),
         actor_down: None,
+        root: crate::Root::default(),
         is_checked: false,
         has_boundary: false,
     };

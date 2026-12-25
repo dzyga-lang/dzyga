@@ -12,6 +12,7 @@ use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
 use crate::settings::Settings;
+use crate::supervisors::Team;
 use crate::tags;
 use crate::value::{Lambda, Object, Value};
 
@@ -142,6 +143,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         clock: None,
         fallen: None,
         mail: Mail::default(),
+        team: Team::default(),
     };
     let mut constants = no_constants(program, Vec::new(), env.settings);
     let mut run = Run {
@@ -173,6 +175,7 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         clock: None,
         fallen: None,
         mail: Mail::default(),
+        team: Team::default(),
     };
     let mut constants = no_constants(program, Vec::new(), env.settings);
     let workers = program.before_worker.iter().map(|(func, _)| *func);

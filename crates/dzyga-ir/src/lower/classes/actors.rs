@@ -80,6 +80,7 @@ impl Builder<'_> {
         let spawn = InstrKind::Spawn {
             class: id,
             values: given(values),
+            under_root: std::mem::take(&mut self.f.under_root),
         };
         self.emit(spawn, span)
     }

@@ -178,6 +178,9 @@ impl Builder<'_> {
             Ok(Named::Table(_)) => {
                 format!("`{owner}` is a shared table, it has no functions to replace")
             }
+            Ok(Named::Root) => {
+                format!("`{owner}` is a supervisor, it has no functions to replace")
+            }
             Err(_)
                 if path.len() == 1
                     && (BUILTIN_MODULES.contains(&path[0]) || BUILTIN_TYPES.contains(&path[0])) =>

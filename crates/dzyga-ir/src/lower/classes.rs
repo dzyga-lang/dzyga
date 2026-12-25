@@ -380,6 +380,17 @@ impl ClassInfo {
     }
 
     /// The error when the name of a class is written as a value.
+    /// The first field that `spawn` has to give a value to.
+    pub fn field_without_value(&self) -> Option<&str> {
+        let field = self.fields.iter().find(|field| field.default.is_none());
+        field.map(|field| &*field.name)
+    }
+
+    /// The first `def self.`.
+    pub fn first_class_method(&self) -> Option<&str> {
+        self.class_methods.first().map(|method| &*method.name)
+    }
+
     pub fn not_a_value(&self) -> String {
         let (what, create) = match self.kind {
             ClassKind::Struct => ("a struct", "a new one"),

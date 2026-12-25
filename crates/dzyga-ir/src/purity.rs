@@ -320,7 +320,7 @@ impl<'a> Purity<'a> {
                     .extend(on_start.map(|method| (method.func, true)));
             }
             // It starts once and by itself, even if no contract reads it.
-            InstrKind::Single(_) => {}
+            InstrKind::Single(_) | InstrKind::Pool(_) | InstrKind::StartPool(_) => {}
             InstrKind::Stub { .. } => step.does = Some("replaces a function".into()),
             InstrKind::RunExample(_) => step.does = Some("runs a test".into()),
             InstrKind::ReadFile(_) => step.does = Some("reads a file".into()),

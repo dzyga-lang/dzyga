@@ -456,6 +456,9 @@ impl Builder<'_> {
                 Ok(Named::Table(_)) => {
                     format!("`{name}` is a shared table, but a valid {what} name is needed here")
                 }
+                Ok(Named::Root) => {
+                    format!("`{name}` is a supervisor, but a valid {what} name is needed here")
+                }
                 Err(Missing::Error(_)) if names.len() == 1 => {
                     format!("there is no {what} `{name}`")
                 }

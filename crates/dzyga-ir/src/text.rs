@@ -284,11 +284,20 @@ impl Program {
                 }
                 InstrKind::New(class) => write!(f, "new {}", self.classes[*class].name),
                 InstrKind::Ready(object) => write!(f, "ready {}", var(object)),
-                InstrKind::Spawn { class, values } => {
-                    write!(f, "spawn {}", self.classes[*class].name)?;
+                InstrKind::Spawn {
+                    class,
+                    values,
+                    under_root,
+                } => {
+                    let root = if *under_root { "root " } else { "" };
+                    write!(f, "{root}spawn {}", self.classes[*class].name)?;
                     self.field_values(f, function, *class, values)
                 }
                 InstrKind::Single(class) => write!(f, "single {}", self.classes[*class].name),
+                InstrKind::Pool(class) => write!(f, "pool {}", self.classes[*class].name),
+                InstrKind::StartPool(class) => {
+                    write!(f, "start pool {}", self.classes[*class].name)
+                }
                 InstrKind::Build {
                     class,
                     seed,

@@ -43,6 +43,7 @@ use crate::steps::{
     Param, Steps, arrange, binary, call_method, index, join, member, plain, set_index, set_name,
     shown, text,
 };
+use crate::supervisors::{self, Charge, Picked, Team};
 use crate::table::{Kind, Table};
 use crate::tags::{self, Call};
 use crate::test::run_example;
@@ -621,6 +622,7 @@ pub fn run_at<'a>(
         clock,
         fallen: None,
         mail: Mail::default(),
+        team: Team::default(),
     };
     let mut constants = no_constants(program, env.args, env.settings);
     let main = Program::MAIN;
@@ -1104,11 +1106,19 @@ fn go_on(
                 }
                 ready.map(|()| value.clone())
             }
-            InstrKind::Spawn { class, values } => {
+            InstrKind::Spawn {
+                class,
+                values,
+                under_root,
+            } => {
                 let maker = frame.maker(program, instr.target);
                 match maker.spawn(*class, values) {
                     Ok((actor, values)) => {
-                        actor.note_spawn(&values, frames.server(), instr.span);
+                        let owner = frames.server().filter(|_| !under_root);
+                        actor.note_spawn(&values, owner, instr.span);
+                        if *under_root {
+                            actor.note_root(Charge::Spawned);
+                        }
                         start(program, frames, (actor, values), Some(instr.target))?;
                         continue;
                     }
@@ -1118,11 +1128,32 @@ fn go_on(
             InstrKind::Single(class) => match singles::known(program, *class, constants) {
                 Some(actor) => Ok(actor),
                 None => {
-                    let new = singles::add(program, *class, constants);
+                    let new = singles::add(program, *class, constants, &frames.team);
                     start(program, frames, new, Some(instr.target))?;
                     continue;
                 }
             },
+            InstrKind::Pool(class) => {
+                match supervisors::pick(program, *class, constants, &frames.team, instr.span) {
+                    Ok(Picked::Actor(actor)) => Ok(actor),
+                    Ok(Picked::New(actor, values)) => {
+                        start(program, frames, (actor, values), Some(instr.target))?;
+                        continue;
+                    }
+                    Err(reason) => Err(reason),
+                }
+            }
+            InstrKind::StartPool(class) => {
+                match supervisors::fill(program, *class, constants, &frames.team, instr.span) {
+                    Picked::Actor(actor) => Ok(actor),
+                    Picked::New(actor, values) => {
+                        // The same instruction will run again after it.
+                        frames[top].next -= 1;
+                        start(program, frames, (actor, values), Some(instr.target))?;
+                        continue;
+                    }
+                }
+            }
             InstrKind::Seed {
                 class,
                 from,
@@ -1590,6 +1621,7 @@ pub struct Stack<'a> {
     /// The actors that have fallen together with the first call.
     fallen: Vec<Rc<Object>>,
     pub mail: Mail,
+    pub team: Team,
 }
 
 impl Deref for Stack<'_> {
@@ -1615,6 +1647,7 @@ impl<'a> Stack<'a> {
             records: Vec::new(),
             fallen: Vec::new(),
             mail: std::mem::take(&mut output.mail),
+            team: output.team.clone(),
         }
     }
 
@@ -3043,7 +3076,7 @@ fn restart(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
     let Some(Steps::Restart(restart)) = frame.steps.as_deref_mut() else {
         unreachable!("this is the call that starts actors again");
     };
-    if let Some(next) = restart.next() {
+    if let Some(next) = restart.next(program) {
         return start(program, frames, next, None);
     }
     let then = restart.then.take();

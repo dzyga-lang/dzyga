@@ -182,6 +182,8 @@ pub enum ExprKind {
     Matcher(Box<Matcher>),
     /// `shared Sessions : Table(String, User)`, only allowed directly in a file or a module.
     Table(Box<SharedTable>),
+    /// `supervisor Root ... end`, only allowed directly in a file.
+    Supervisor(Box<Supervisor>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -753,6 +755,41 @@ impl Single {
             Self::Main => "main",
         }
     }
+}
+
+/// `supervisor Root`: it starts actors and says what happens when they fall.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Supervisor {
+    pub name_span: Span,
+    pub restart: Option<Restart>,
+    pub limit: Option<Limit>,
+    /// `child` and `pool` in the order they are written.
+    pub lines: Vec<Supervised>,
+}
+
+/// Which of the actors start again together with the one that has fallen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Restart {
+    #[default]
+    One,
+    All,
+    /// Those that are written after it.
+    Rest,
+}
+
+/// `limit 3, within: 5.seconds`: how many times an actor starts again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub restarts: u64,
+    pub seconds: u64,
+}
+
+/// `child Metrics` or `pool Mailer, size: 4`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Supervised {
+    pub name: TypePath,
+    /// Set for `pool`.
+    pub size: Option<usize>,
 }
 
 /// `shared Sessions : Table(String, User)`
