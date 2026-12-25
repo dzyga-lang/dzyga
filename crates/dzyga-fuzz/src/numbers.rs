@@ -198,6 +198,69 @@ struct Step
   end
 end";
 
+/// Strings in every place. Nothing here prints, except for the `to_s` of `Loud`.
+const STRINGS: &str = "\
+struct Named
+  name : String = \"n\"
+  note : String? = nil
+
+  def full(end_with : String = name) : String
+    \"#{name}#{note}#{end_with}\"
+  end
+
+  def rename(b : Bool, other : String) : Int
+    note = b ? nil : name
+    name = \"#{other}.\"
+    name.size
+  end
+end
+struct Loud
+  text : String
+
+  def to_s : String
+    puts \"loud\"
+    \"<#{text}>\"
+  end
+end
+enum Word
+  silent
+  said(text : String, by : Named)
+  loud(it : Loud?)
+end
+struct Holds(T)
+  value : T
+  pair : (String, T)
+end
+def cut(t : String, size : Int) : String
+  t.size > size ? t[0...size] : t
+end
+def some_text(b : Bool, t : String) : String?
+  return nil if b
+  \"#{t}?\"
+end
+def grow(n : Int, t : String) : String
+  return cut(t, 90) if n <= 0
+  \"#{grow(n - 1, \"#{t}#{n}\")}#{n}\"
+end
+def word_text(w : Word) : String
+  in :silent then \"\"
+  in :said(\"a\" | \"b\", _) then \"ab\"
+  in :said(t, by) if t == by.name then \"#{t}=\"
+  in :said(t, by) then \"#{t}#{by.full}\"
+  in :loud(nil) then \"none\"
+  in _ then \"loud\"
+end
+def same(a : T, b : T) : Bool forall T
+  a == b
+end
+def longest(items : borrow Array(String)) : String
+  found = \"\"
+  for item in items
+    found = item if item.size > found.size
+  end
+  found
+end";
+
 #[derive(Clone)]
 struct Var {
     name: String,
@@ -243,6 +306,10 @@ struct Gen {
     read: Vec<String>,
     /// Whether the program has `BLOCKS`.
     blocks: bool,
+    /// Variables with a `String`.
+    texts: Vec<String>,
+    /// Whether the program has `STRINGS`.
+    strings: bool,
     funcs: Vec<Func>,
     names: usize,
     /// Any numbers at all: such a program soon ends with a `panic`.
@@ -272,6 +339,8 @@ pub fn generate(rng: Rng) -> String {
         arrays: Vec::new(),
         read: Vec::new(),
         blocks: false,
+        texts: Vec::new(),
+        strings: false,
         funcs: Vec::new(),
         names: 0,
         wild: false,
@@ -312,6 +381,10 @@ impl Gen {
         if self.blocks {
             self.line(BLOCKS);
         }
+        self.strings = self.rng.percent(60);
+        if self.strings {
+            self.line(STRINGS);
+        }
         for _ in 0..self.rng.below(6) {
             self.function();
         }
@@ -347,6 +420,9 @@ impl Gen {
         }
         for (name, _) in self.boxes.clone() {
             self.line(&format!("puts {name}, {name}.get"));
+        }
+        for text in self.texts.clone() {
+            self.line(&format!("puts {text}"));
         }
         for array in self.arrays.clone() {
             self.line(&format!("puts {array}, {array}.sort.first(3)"));
@@ -422,6 +498,7 @@ impl Gen {
         let shapes = std::mem::take(&mut self.shapes);
         let boxes = std::mem::take(&mut self.boxes);
         let arrays = std::mem::take(&mut self.arrays);
+        let strings = std::mem::take(&mut self.texts);
         let mut optional = false;
         if recursive {
             texts.push(format!("{} : Int", params[0].0));
@@ -509,6 +586,7 @@ impl Gen {
         self.shapes = shapes;
         self.boxes = boxes;
         self.arrays = arrays;
+        self.texts = strings;
         (self.cost, self.times, self.budget) = (0, 1, MAIN_BUDGET);
     }
 
@@ -555,6 +633,7 @@ impl Gen {
         let shapes = self.shapes.len();
         let boxes = self.boxes.len();
         let arrays = self.arrays.len();
+        let strings = self.texts.len();
         self.indent += 1;
         self.block(count);
         self.indent -= 1;
@@ -563,11 +642,15 @@ impl Gen {
         self.shapes.truncate(shapes);
         self.boxes.truncate(boxes);
         self.arrays.truncate(arrays);
+        self.texts.truncate(strings);
     }
 
     fn statement(&mut self) {
         self.cost += self.times;
         let nested = self.indent > 4;
+        if self.strings && self.rng.percent(25) {
+            return self.with_string();
+        }
         if self.nils && self.rng.percent(20) {
             return self.with_nil();
         }
@@ -1274,6 +1357,170 @@ impl Gen {
     fn panic(&mut self) -> String {
         let text = self.text();
         format!("panic({text})")
+    }
+
+    /// A value of type `String`. It is not long, so that a loop cannot make it huge.
+    fn string(&mut self, depth: usize) -> String {
+        if depth == 0 || self.rng.percent(20) {
+            if !self.texts.is_empty() && self.rng.percent(70) {
+                return self.rng.pick(&self.texts).clone();
+            }
+            return format!("\"{}\"", self.rng.pick(TEXTS));
+        }
+        let deeper = depth - 1;
+        let a = self.string(deeper);
+        match self.rng.below(17) {
+            0..=2 => {
+                let (ty, b) = (self.ty(), self.string(deeper));
+                let value = self.expr(ty, deeper);
+                format!("cut(\"#{{{a}}} #{{{value}}}#{{{b}}}\", 200)")
+            }
+            3 => {
+                let method = self.rng.pick(&["upcase", "downcase", "strip", "to_s"]);
+                format!("({a}).{method}")
+            }
+            4 => format!("cut(({a}) * {}, 150)", self.rng.below(5)),
+            5 => {
+                let method = self.rng.pick(&["sub", "gsub"]);
+                let (from, to) = (self.string(0), self.string(0));
+                format!("cut(({a}).{method}({from}, {to}), 150)")
+            }
+            6 => {
+                let method = self.rng.pick(&["ljust", "rjust"]);
+                format!("({a}).{method}({}, \"*é\")", self.rng.below(90))
+            }
+            7 => {
+                let ty = self.ty();
+                format!("({}).to_s", self.expr(ty, deeper))
+            }
+            8 => {
+                let (b, condition) = (self.string(deeper), self.expr(Ty::Bool, deeper));
+                format!("({condition} ? {a} : {b})")
+            }
+            9 => {
+                let (b, condition) = (self.string(deeper), self.expr(Ty::Bool, deeper));
+                format!("(some_text({condition}, {a}) ?? {b})")
+            }
+            10 => format!("grow({}, {a})", self.rng.below(6)),
+            11 => format!("({}).full({a})", self.named(deeper)),
+            12 => format!("word_text({})", self.word(deeper)),
+            13 => format!("cut({}.join({a}), 150)", self.strings_of(deeper)),
+            14 => format!("longest({})", self.strings_of(deeper)),
+            15 if self.wild => {
+                let index = self.rng.below(4);
+                match self.rng.below(2) {
+                    0 => format!("({a})[{index}]"),
+                    _ => format!("({a})[{index}..]"),
+                }
+            }
+            _ => format!("cut({a}, {})", self.rng.below(70)),
+        }
+    }
+
+    fn string_or_nil(&mut self, depth: usize) -> String {
+        if self.rng.percent(40) {
+            return "nil".into();
+        }
+        self.string(depth)
+    }
+
+    fn named(&mut self, depth: usize) -> String {
+        let (name, note) = (self.string(depth), self.string_or_nil(depth));
+        format!("Named.new(name: {name}, note: {note})")
+    }
+
+    fn word(&mut self, depth: usize) -> String {
+        match self.rng.below(5) {
+            0 => "Word.silent".into(),
+            1 => "Word.loud(nil)".into(),
+            2 => format!("Word.loud(Loud.new(text: {}))", self.string(depth)),
+            _ => format!("Word.said({}, {})", self.string(depth), self.named(depth)),
+        }
+    }
+
+    /// A value of type `Array(String)`.
+    fn strings_of(&mut self, depth: usize) -> String {
+        let a = self.string(depth);
+        match self.rng.below(5) {
+            0 => format!("cut({a}, 12).chars"),
+            1 => format!("({a}).split"),
+            2 => format!("({a}).split(\" \")"),
+            3 => format!("({a}).lines"),
+            _ => format!("[{a}, {}]", self.string(depth)),
+        }
+    }
+
+    /// A statement with values from `STRINGS`.
+    fn with_string(&mut self) {
+        self.cost += 10 * self.times;
+        match self.rng.below(12) {
+            0..=2 => {
+                let (name, value) = (self.name("t"), self.string(3));
+                self.line(&format!("{name} = {value}"));
+                self.texts.push(name);
+            }
+            3 | 4 if !self.texts.is_empty() => {
+                let (name, value) = (self.rng.pick(&self.texts).clone(), self.string(3));
+                self.line(&format!("{name} = {value}"));
+            }
+            5 => {
+                let (name, value) = (self.name("w"), self.named(2));
+                let (b, other) = (self.expr(Ty::Bool, 1), self.string(1));
+                self.line(&format!("{name} = {value}"));
+                let copy = self.name("w");
+                self.line(&format!("{copy} = {name}"));
+                self.line(&format!("puts {name}.rename({b}, {other}), {copy}, {name}"));
+                self.line(&format!("puts {name} == {copy}, {name}.note?.size"));
+            }
+            6 => {
+                let (name, value) = (self.name("w"), self.word(2));
+                self.line(&format!("{name} = {value}"));
+                self.line(&format!("puts {name}, \"#{{{name}}}\", word_text({name})"));
+                self.line(&format!("puts {name}.to_s.size"));
+            }
+            7 => {
+                let (name, value) = (self.name("ts"), self.strings_of(2));
+                let (more, item) = (self.string(2), self.name("t"));
+                self.line(&format!("{name} = {value}"));
+                self.line(&format!("{name} << {more}"));
+                self.line(&format!("for {item} in {name}"));
+                self.line(&format!("  puts \"#{{{item}}}|\""));
+                self.line("end");
+                self.line(&format!(
+                    "puts {name}, {name}.sort, {name}.map {{ |x| x.size }}"
+                ));
+            }
+            8 => {
+                let (a, b) = (self.string_or_nil(1), self.string(2));
+                let name = self.name("m");
+                self.line(&format!("{name} : String? = {a}"));
+                self.line(&format!(
+                    "puts {name}, {name} == {b}, {name}?.upcase, {name} ?? {b}"
+                ));
+                self.line(&format!("{name} = nil"));
+                self.line(&format!("puts {name}"));
+            }
+            9 => {
+                let (a, b, loud) = (self.string(2), self.string(2), self.string(1));
+                let op = self.rng.pick(COMPARE);
+                self.line(&format!(
+                    "puts {a} {op} {b}, same({a}, {b}), same(({a}, 1), ({b}, 1)), [{a}].include?({b})"
+                ));
+                self.line(&format!(
+                    "puts Holds(Loud).new(value: Loud.new(text: {loud}), pair: ({a}, Loud.new(text: {b})))"
+                ));
+            }
+            10 => {
+                let (a, b) = (self.string(2), self.string(0));
+                self.line(&format!(
+                    "puts ({a}).index({b}), ({a}).to_i, ({a}).to_f, ({a}).include?({b})"
+                ));
+            }
+            _ => {
+                let (a, b) = (self.string(3), self.string(2));
+                self.line(&format!("puts {a}, ({a}, {b}), [{b}], \"#{{{b}}}\""));
+            }
+        }
     }
 
     /// Something that gives no value because the code after it does not run.

@@ -35,6 +35,18 @@ fn builds_the_example_with_arrays() {
 }
 
 #[test]
+fn examples_with_strings() {
+    let folder = save("example_strings", "");
+    for name in ["variables", "functions", "control_flow", "matching"] {
+        let example = repo(&format!("examples/{name}.dzg"));
+        let built = dzyga(&folder, &["build", "-o", name, example.to_str().unwrap()]);
+        assert_eq!(built, done(""), "{name}");
+        let expected = fs::read_to_string(repo(&format!("examples/{name}.out"))).unwrap();
+        assert_eq!(program(&folder, name), done(&expected), "{name}");
+    }
+}
+
+#[test]
 fn benchmarks_give_their_answers() {
     let folder = save_project("build_bench", &[("empty", b"")]);
     std::thread::scope(|scope| {

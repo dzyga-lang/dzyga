@@ -14,23 +14,13 @@ fn string_repeated_in_the_wrong_order() {
 #[test]
 fn not_supported_yet() {
     for (i, (source, place, what)) in [
-        ("names = [\"a\", \"b\"]", "1:10", "a string in an array"),
-        ("name = \"a\"", "1:1", "a string"),
-        ("LIMIT = \"a\"\nputs LIMIT", "1:1", "constant `LIMIT`"),
-        ("x : String? = nil", "1:5", "type `String?`"),
+        ("rows = [[1], [2]]", "1:8", "an array inside an array"),
+        ("LIMIT = [\"a\"]\nputs LIMIT", "1:1", "constant `LIMIT`"),
+        ("x : Array(String)? = nil", "1:5", "type `Array(String)?`"),
+        ("puts \"a\".hash", "1:6", "method `hash`"),
         ("exit 1", "1:1", "`exit`"),
         ("puts ARGS", "1:6", "`ARGS`"),
         ("f = ->(x) { 1 }", "1:5", "a lambda"),
-        ("puts \"a\".size", "1:6", "method `size` of a string"),
-        ("puts \"abc\"[0]", "1:6", "`[ ]` here"),
-        (
-            "puts \"a,b\".split(\",\")",
-            "1:6",
-            "method `split` of a string",
-        ),
-        ("puts \"a\" * 2", "1:6", "an operation with a string"),
-        ("puts 5.to_s", "1:6", "method `to_s`"),
-        ("puts (1, \"a\")", "1:10", "a string in a tuple"),
         ("puts try gets()", "1:10", "`gets`"),
         ("puts dbg(1)", "1:6", "`dbg`"),
         ("Log.info(\"a\")", "1:1", "`Log`"),
@@ -40,14 +30,8 @@ fn not_supported_yet() {
         ("puts 5.seconds < 9.seconds", "1:6", "`Duration`"),
         ("def f : Duration\n  5.seconds\nend\nf", "2:3", "`Duration`"),
         ("a, b = nil", "1:1", "unpacking"),
-        ("puts nil.to_s", "1:6", "a method of `nil`"),
         ("x = 1\nx.name = 2", "2:1", "changing a field"),
         ("x = [*5]", "1:6", "`*` before a value"),
-        (
-            "case \"a\"\nin \"a\"\n  puts 1\nin _\n  puts 2\nend",
-            "2:4",
-            "a string in a branch",
-        ),
         ("begin\nrescue e : Error\nend", "", "handling errors here"),
     ]
     .into_iter()
@@ -210,16 +194,16 @@ fn several_places() {
 
 #[test]
 fn types_in_the_signature() {
-    let expected = [("1:14", "type `String`")];
+    let expected = [("1:14", "type `Array(String)?`")];
     check_errors(
-        "string_param",
-        "def f(name : String)\nend\nf(\"a\")",
+        "array_param",
+        "def f(name : Array(String)?)\nend\nf(nil)",
         &expected,
     );
-    let expected = [("1:9", "type `String?`")];
+    let expected = [("1:9", "type `Array(String)?`")];
     check_errors(
         "optional_result",
-        "def f : String?\n  nil\nend\nputs f() == nil",
+        "def f : Array(String)?\n  nil\nend\nputs f() == nil",
         &expected,
     );
 }

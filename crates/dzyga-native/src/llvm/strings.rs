@@ -188,17 +188,10 @@ impl Code<'_, '_> {
         self.store(target, Ty::Text, &text);
     }
 
-    /// Methods and operations of strings, `to_s` of any value and `join`. `false` if this is
+    /// Methods and indexes of strings, `to_s` of any value and `join`. `false` if this is
     /// something else.
     pub fn with_string(&mut self, target: VarId, kind: &InstrKind, span: Span) -> bool {
         match kind {
-            InstrKind::Binary {
-                op, left, right, ..
-            } if self.module.bare(self.ty(*left)) == Ty::Text => {
-                let value = self.strings(*op, *left, *right, span);
-                let ty = self.module.bare(self.ty(target));
-                self.store(target, ty, &value);
-            }
             InstrKind::Index {
                 target: text, args, ..
             } if self.ty(*text) == Ty::Text => {
