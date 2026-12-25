@@ -863,11 +863,22 @@ impl Parser<'_> {
             || self.depth > self.level
             || !matches!(kind(self.pos), Some(TokenKind::Name(word)) if word == "error")
             || !matches!(kind(self.pos + 1), Some(TokenKind::Name(_)))
-            || kind(self.pos + 2) != newline
         {
             return false;
         }
         let mut at = self.pos + 2;
+        if kind(at) == Some(&TokenKind::Op(Op::Less)) {
+            at += 1;
+            while matches!(
+                kind(at),
+                Some(TokenKind::Const(_) | TokenKind::Op(Op::ColonColon))
+            ) {
+                at += 1;
+            }
+        }
+        if kind(at) != newline {
+            return false;
+        }
         loop {
             while kind(at) == newline {
                 at += 1;
@@ -3443,15 +3454,9 @@ impl Parser<'_> {
         if kind == ClassKind::Struct && self.at_op(Op::Less) {
             return fail(self.span(), "`struct` has no inheritance");
         }
-        if kind == ClassKind::Error {
-            if self.at_op(Op::Less) {
-                return fail(self.span(), "`error` cannot have a parent");
-            }
-            if self.at_op(Op::LParen) {
-                let message =
-                    "`error` cannot have parameters, write the fields inside on a new line";
-                return fail(self.span(), message);
-            }
+        if kind == ClassKind::Error && self.at_op(Op::LParen) {
+            let message = "`error` cannot have parameters, write the fields inside on a new line";
+            return fail(self.span(), message);
         }
         if kind == ClassKind::Mixin {
             if self.at_op(Op::Less) {
@@ -3472,7 +3477,7 @@ impl Parser<'_> {
         }
         let params = self.type_params(&name)?;
         let (parent, parent_args) = if self.eat_op(Op::Less) {
-            let (parent, args) = self.parent()?;
+            let (parent, args) = self.parent(kind)?;
             (Some(parent), args)
         } else {
             (None, Vec::new())
@@ -3583,17 +3588,32 @@ impl Parser<'_> {
     }
 
     /// The name after `<` and the types in its parentheses.
-    fn parent(&mut self) -> Parsed<(TypePath, Vec<Type>)> {
+    fn parent(&mut self, kind: ClassKind) -> Parsed<(TypePath, Vec<Type>)> {
         let start = self.start();
-        let small = "the name of a parent starts with a capital letter: `class Dog < Animal`";
+        let is_error = kind == ClassKind::Error;
+        let small = if is_error {
+            "the name of a parent starts with a capital letter: `error Timeout < HttpError`"
+        } else {
+            "the name of a parent starts with a capital letter: `class Dog < Animal`"
+        };
         let TypePath { path, .. } = self.declared_path("parent name", small)?;
+        if is_error && self.at_op(Op::LParen) {
+            return fail(self.span(), "an error has no types in parentheses");
+        }
         let args = if self.at_op(Op::LParen) {
             self.type_list()?
         } else {
             Vec::new()
         };
         if self.at_op(Op::Comma) {
-            return fail(self.span(), "a class can only have one parent");
+            return fail(
+                self.span(),
+                if is_error {
+                    "an error can only have one parent"
+                } else {
+                    "a class can only have one parent"
+                },
+            );
         }
         let span = self.span_from(start);
         Ok((TypePath { path, span }, args))

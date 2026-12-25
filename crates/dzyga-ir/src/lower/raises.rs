@@ -208,9 +208,32 @@ impl Context {
             return None;
         }
         let faults = self.declared(scope, raises).into_iter().zip(raises);
-        let mut extra = faults.filter(|(fault, _)| fault.is_sure() && !known.contains(fault));
+        let mut extra = faults.filter(|(fault, _)| fault.is_sure() && !self.allows(&known, *fault));
         let (fault, ty) = extra.next()?;
         Some((ty.span, self.fault_names(&[fault])))
+    }
+
+    /// Whether these errors include `got`: the error itself or its ancestor.
+    pub fn allows(&self, known: &[Fault], got: Fault) -> bool {
+        known.iter().any(|known| match (*known, got) {
+            (Fault::Only(want), Fault::Only(got)) => self.is_heir(got, want),
+            (known, got) => known == got,
+        })
+    }
+
+    /// Whether this is the error `ancestor` itself or its heir.
+    pub fn is_heir(&self, error: ClassId, ancestor: ClassId) -> bool {
+        let next = |id: &ClassId| self.classes[*id].parent;
+        std::iter::successors(Some(error), next).any(|id| id == ancestor)
+    }
+
+    /// Whether these errors of a block include `got`. `None` is any error.
+    pub fn expects(&self, want: &[Option<ClassId>], got: Option<ClassId>) -> bool {
+        want.iter().any(|want| match (want, got) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(want), Some(got)) => self.is_heir(got, *want),
+        })
     }
 
     /// "`NotFound`, `Invalid`"
@@ -234,6 +257,11 @@ impl Context {
     /// The error of the language about a call of an actor without an answer, if there are actors.
     pub fn miss_class(&self, miss: Miss) -> Option<ClassId> {
         self.known_library_class(MISSES[miss as usize])
+    }
+
+    /// Whether this is `ActorDown` or `ActorTimeout` of the language.
+    pub fn is_miss(&self, class: ClassId) -> bool {
+        self.miss_classes().contains(&Some(class))
     }
 
     pub fn miss_classes(&self) -> [Option<ClassId>; 2] {
@@ -658,8 +686,21 @@ impl Builder<'_> {
                 Some(format!(
                     "`Error` catches any error, so `{name}` is not needed here"
                 ))
+            } else if let Some(other) = id.and_then(|id| self.caught_with(id, types)) {
+                let other = &self.cx.classes[other].name;
+                Some(format!(
+                    "`{other}` catches `{name}` too, so `{name}` is not needed here"
+                ))
             } else if above.all || id.is_some_and(|id| above.classes.contains(&id)) {
                 Some(format!("`{name}` has already been caught above"))
+            } else if let Some(other) = id.and_then(|id| {
+                let mut above = above.classes.iter();
+                above.find(|other| self.cx.is_heir(id, **other))
+            }) {
+                let other = &self.cx.classes[*other].name;
+                Some(format!(
+                    "`{name}` has already been caught above: `rescue {other}` catches it too"
+                ))
             } else if id.is_none() && left.is_empty() {
                 Some(if above.classes.is_empty() {
                     "there is nothing to catch: no error can come from this code".into()
@@ -668,7 +709,10 @@ impl Builder<'_> {
                 })
             } else {
                 let fits = |one: &Thrown| match (one.fault, id) {
-                    (Fault::Only(got), Some(id)) => got == id,
+                    // `raises HttpError` can turn out to be its heir.
+                    (Fault::Only(got), Some(id)) => {
+                        self.cx.is_heir(got, id) || self.cx.is_heir(id, got)
+                    }
                     (Fault::Miss(miss), Some(id)) => Some(id) == misses[miss as usize],
                     _ => true,
                 };
@@ -687,21 +731,25 @@ impl Builder<'_> {
                 continue;
             };
             above.classes.push(id);
-            let mut caught = false;
+            let mut may_be = false;
             left.retain(|one| {
                 let fits = match one.fault {
-                    Fault::Only(got) => got == id,
+                    Fault::Only(got) => self.cx.is_heir(got, id),
                     Fault::Miss(miss) => Some(id) == misses[miss as usize],
                     _ => false,
                 };
                 if fits {
                     found.push(one.clone());
                 }
-                caught |= fits || !matches!(one.fault, Fault::Only(_) | Fault::Miss(_));
+                // Any error may be this one too, and so may its ancestor.
+                may_be |= match one.fault {
+                    Fault::Only(got) => !fits && self.cx.is_heir(id, got),
+                    Fault::Miss(_) => false,
+                    _ => true,
+                };
                 !fits
             });
-            // Any error may be this one too.
-            if caught && !found.iter().any(|one| one.fault == Fault::Only(id)) {
+            if may_be && !found.iter().any(|one| one.fault == Fault::Only(id)) {
                 found.push(Thrown {
                     fault: Fault::Only(id),
                     span: whole,
@@ -717,6 +765,14 @@ impl Builder<'_> {
             }
         }
         found
+    }
+
+    /// The ancestor of this error in the same list of `rescue`.
+    fn caught_with(&self, id: ClassId, types: &[(Caught, Span)]) -> Option<ClassId> {
+        types.iter().find_map(|(caught, _)| match caught {
+            Caught::Only(other) if *other != id && self.cx.is_heir(id, *other) => Some(*other),
+            _ => None,
+        })
     }
 
     /// What is known about the variable after `rescue`.
@@ -783,11 +839,16 @@ impl Builder<'_> {
         }
         let name = &def.name;
         self.tell_thrown(&declared, |cx, extra| {
-            // Nothing else is needed next to `Error`.
+            // Nothing else is needed next to `Error`, and no heirs next to their ancestor.
             let all: Vec<Fault> = if extra.contains(&Fault::Any) {
                 vec![Fault::Any]
             } else {
-                declared.iter().chain(extra).copied().collect()
+                let all: Vec<Fault> = declared.iter().chain(extra).copied().collect();
+                let is_needed = |one: &Fault| {
+                    let mut others = all.iter().filter(|other| *other != one);
+                    !others.any(|other| cx.allows(&[*other], *one))
+                };
+                all.iter().copied().filter(is_needed).collect()
             };
             let all = cx.fault_names(&all).replace('`', "");
             format!(
@@ -824,7 +885,7 @@ impl Builder<'_> {
         let mut places: Vec<(Span, Option<Rc<str>>, Vec<Fault>)> = Vec::new();
         for one in &mut self.f.thrown {
             let is_fine = matches!(one.fault, Fault::Block | Fault::Unknown | Fault::Miss(_));
-            if one.told || is_fine || allowed.contains(&one.fault) {
+            if one.told || is_fine || self.cx.allows(allowed, one.fault) {
                 continue;
             }
             match places.iter_mut().find(|(span, ..)| *span == one.span) {

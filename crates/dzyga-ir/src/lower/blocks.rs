@@ -606,9 +606,8 @@ impl Builder<'_> {
             self.type_error(span, message);
             return;
         }
-        let is_extra = |id: &&Option<ClassId>| !place.raises.contains(id);
+        let is_extra = |id: &&Option<ClassId>| !self.cx.expects(&place.raises, **id);
         if !place.raises.is_empty()
-            && !place.raises.contains(&None)
             && let Some(extra) = ty.raises.iter().find(is_extra)
         {
             let extra = extra.map_or("Error".into(), |id| self.cx.classes[id].name.clone());

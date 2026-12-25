@@ -17,7 +17,7 @@ pub use self::collections::{
     ready_names,
 };
 use crate::generics::as_ancestor;
-use crate::ir::{Target, have_common, inherits, is_extended, related};
+use crate::ir::{Target, covers, have_common, inherits, is_extended, related};
 use crate::json::Json;
 use crate::methods::{SUPER_LIBRARY, without_super};
 use crate::names::{ASYNC, AWAIT, WITHIN};
@@ -296,6 +296,7 @@ pub fn accepts(classes: &Classes, types: &Types, want: Ty, got: Ty) -> bool {
             Target::of(types, got).is_some_and(|got| is_extended(classes, got, want))
         }
         (Ty::Error(None), Ty::Error(_)) => true,
+        (Ty::Error(Some(want)), Ty::Error(Some(got))) => inherits(classes, got, want),
         (Ty::Tuple(want), Ty::Tuple(got)) => {
             let (want, got) = (types.parts(want), types.parts(got));
             let mut parts = want.iter().zip(&*got);
@@ -304,7 +305,7 @@ pub fn accepts(classes: &Classes, types: &Types, want: Ty, got: Ty) -> bool {
         // Nobody sees the result where `nil` is written, so any lambda with these parameters fits.
         (Ty::Function(want), Ty::Function(got)) => {
             let (want, got) = (types.function_type(want), types.function_type(got));
-            let raises = |id| want.raises.contains(&None) || want.raises.contains(id);
+            let raises = |id: &Option<ClassId>| covers(classes, &want.raises, *id);
             same_types(types, &want.params, &got.params)
                 && got.raises.iter().all(raises)
                 && (matches!(want.result, Ty::Nil | Ty::Dynamic)
@@ -313,7 +314,7 @@ pub fn accepts(classes: &Classes, types: &Types, want: Ty, got: Ty) -> bool {
         // Nobody can change an answer.
         (Ty::Future(want), Ty::Future(got)) => {
             let (want, got) = (types.function_type(want), types.function_type(got));
-            let raises = |id| want.raises.contains(&None) || want.raises.contains(id);
+            let raises = |id: &Option<ClassId>| covers(classes, &want.raises, *id);
             got.raises.iter().all(raises) && accepts(classes, types, want.result, got.result)
         }
         _ => same(types, want, got),
@@ -509,7 +510,7 @@ pub fn advice(classes: &Classes, enums: &Enums, types: &Types, want: Ty, got: Ty
             let extra = got
                 .raises
                 .iter()
-                .find(|id| !want.raises.contains(id) && !want.raises.contains(&None));
+                .find(|id| !covers(classes, &want.raises, **id));
             let Some(extra) = extra else {
                 return String::new();
             };

@@ -914,6 +914,65 @@ fn signature_and_removal() {
     check_edit(CALLS, "  id\nend", "  id + 1\nend", "done");
 }
 
+/// A `rescue` that is running now may not know about the new parent, so the program starts again.
+#[test]
+fn parent_of_an_error() {
+    const GROUP: &str = "error Failed
+  id : Int = 0
+end
+error Lost
+  id : Int = 0
+end
+error Slow < Failed
+end
+def text : String
+  \"old\"
+end
+";
+    for (from, to) in [
+        ("error Lost\n", "error Lost < Failed\n"),
+        ("error Slow < Failed\n", "error Slow\n  id : Int = 0\n"),
+        ("error Slow < Failed", "error Slow < Lost"),
+        (
+            "error Slow < Failed\n",
+            "error Slow < Failed\n  n : Int = 1\n",
+        ),
+    ] {
+        check_edit(GROUP, from, to, "again");
+    }
+    check_edit(GROUP, "\"old\"", "\"new\"", "done");
+    check_edit(GROUP, "error Lost\n", "error Lost < Error\n", "done");
+}
+
+/// The old `rescue` catches an error that has appeared after the start.
+#[test]
+fn new_error_of_an_old_group() {
+    let lib = |heir: &str, raised: &str| {
+        format!(
+            "error Failed\n  id : Int\nend\n{heir}def text(items : Array(String)) : String raises Failed\n  \
+             raise {raised}.new(id: items.size)\nend\n"
+        )
+    };
+    let main = "items : Array(String) = []
+loop do
+  line = gets
+  break if !line
+  items << line
+  puts try text(items)
+rescue e : Failed
+  puts \"#{e} #{e.id}\"
+end
+";
+    check(
+        main,
+        &[
+            &lib("", "Failed"),
+            &lib("error Lost < Failed\nend\n", "Lost"),
+        ],
+        "Failed 1\nLost 2\n",
+    );
+}
+
 #[test]
 fn configs_and_dynamic_files() {
     let old = "config App\n  size : Int = 1\nend\ndef f : Int\n  1\nend\n";

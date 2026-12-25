@@ -330,6 +330,28 @@ fn child_declared_later() {
 }
 
 #[test]
+fn error_with_a_parent_from_another_input() {
+    let parent = "error Failed\n  id : Int\n  message : String = \"no #{id}\"\nend\n";
+    check(
+        &format!(
+            "{parent}error Lost < Failed\nend\n\
+             error Slow < Lost\n  message : String = \"#{{id}} in #{{n}}\"\n  n : Int = 2\nend\n\
+             begin\n  raise Lost.new(id: 1)\nrescue e : Failed\n  puts e\nend\n\
+             begin\n  raise Slow.new(id: 1)\nrescue e : Failed\n  puts e\nend\n"
+        ),
+        "no 1\n=> nil\n1 in 2\n=> nil\n",
+    );
+    check_errors(
+        "error Failed\n  message : String = \"no\"\n  text : String = message\nend\n\
+         error Lost < Failed\n  message : String = \"lost\"\nend\n",
+        "",
+        &[
+            "(console 2):2:3: `message` of an error with a parent gets its value last, but field `text` reads it",
+        ],
+    );
+}
+
+#[test]
 fn constant_and_module_again() {
     check("X = 1\nX = 2\nX\n", "=> 1\n=> 2\n=> 2\n");
     check(

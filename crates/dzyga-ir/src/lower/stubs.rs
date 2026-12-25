@@ -266,7 +266,7 @@ impl Builder<'_> {
         }
         let faults = self.cx.declared(self.scope, &def.raises);
         for (fault, ty) in faults.into_iter().zip(&def.raises) {
-            if fault.is_sure() && !may.contains(&fault) {
+            if fault.is_sure() && !self.cx.allows(&may, fault) {
                 let error = self.cx.fault_names(&[fault]);
                 let message = format!("`stub` cannot raise {error}, its errors must be {need}");
                 self.type_error(ty.span, message);

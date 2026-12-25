@@ -822,6 +822,45 @@ puts dog.legs, dog.shout, dog.name, Dog.kinds
 }
 
 #[test]
+fn members_of_a_parent_error() {
+    let text = "\
+module Http
+  error Failed
+    url : String
+  end
+  error Timeout < Failed
+    seconds : Int
+  end
+end
+error Lost < Http::Timeout
+end
+e = Lost.new(url: \"/a\", seconds: 5)
+puts e.url, e.seconds
+begin
+  raise e
+rescue e : Http::Timeout
+  puts \"at #{e.url}\"
+end
+";
+    check_places(
+        "lsp_error_parent",
+        text,
+        &[
+            ("Timeout < §Failed", "2:8-14"),
+            ("Lost < Http::§Timeout", "5:8-15"),
+            ("puts e.§url", "3:4-7"),
+            ("e.§seconds", "6:4-11"),
+            ("at #{e.§url", "3:4-7"),
+        ],
+    );
+    let (mut editor, path) = one("lsp_error_parent_wrong", "error Lost < Faild\nend\n");
+    assert_eq!(
+        editor.problems(&path),
+        ["error 0:13-18 there is no error `Faild`"]
+    );
+}
+
+#[test]
 fn names_in_modules() {
     let text = "\
 class Item

@@ -470,7 +470,7 @@ impl Frame {
         let function = &program.functions[self.func];
         let target = function.blocks[self.block].instrs[self.next - 1].target;
         let mut raises = function.raises.iter();
-        raises.any(|(var, raises)| *var == target && boundary::is_among(raises, error))
+        raises.any(|(var, raises)| *var == target && boundary::is_among(program, raises, error))
     }
 
     /// A call of a lambda. The number of arguments is already checked.
@@ -1228,7 +1228,8 @@ fn go_on(
                 branches::is_class(program, &vars[*value], *class)
             }
             InstrKind::IsError { value, class } => {
-                Ok(Value::Bool(vars[*value].as_object().class == *class))
+                let got = vars[*value].as_object().class;
+                Ok(Value::Bool(program.inherits(got, *class)))
             }
             InstrKind::Data { value, index } => match &vars[*value] {
                 Value::Variant(variant) => variant.data[*index].copy(),
@@ -2096,7 +2097,7 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
                         .types
                         .lambda(ty)
                         .expect("this is a type of a lambda");
-                    if !boundary::is_among(&ty.raises, error) {
+                    if !boundary::is_among(program, &ty.raises, error) {
                         let fall = std::mem::take(fall);
                         exit = unexpected(program, frames, frame.func, error);
                         exit.add_fall(fall);

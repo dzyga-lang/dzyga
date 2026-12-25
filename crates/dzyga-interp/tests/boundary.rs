@@ -565,6 +565,33 @@ fn lambda_after_as() {
     check(lib, caught, "7\n");
 }
 
+/// An error fits where its parent is written, also when it comes from a dynamic file.
+#[test]
+fn heir_of_an_error() {
+    let lib = "# dynamic\nerror Failed\n  id : Int = 1\nend\nerror Lost < Failed\nend\nerror Other\nend\n\
+               def lost : Dynamic\n  Lost.new\nend\ndef other : Dynamic\n  Other.new\nend\n\
+               def loud : Dynamic\n  ->(n) { raise Lost }\nend\n\
+               def wrong : Dynamic\n  ->(n) { raise Other }\nend";
+    let show = "def show(e : Failed)\n  puts e\nend\n";
+    check(lib, &format!("{show}show((try lost).as(Failed))"), "Lost\n");
+    let code = "(try other).as(Failed)";
+    check_panic(
+        lib,
+        &format!("{show}show({code})"),
+        "",
+        code,
+        &["expected Failed, got Other"],
+    );
+    let call = |name: &str| {
+        format!(
+            "g = (try {name}).as(Int -> Int raises Failed)\nbegin\n  puts try g.call(1)\n\
+             rescue e : Failed\n  puts e\nend"
+        )
+    };
+    check(lib, &call("loud"), "Lost\n");
+    check_panic(lib, &call("wrong"), "", "g.call(1)", &["`Other`"]);
+}
+
 /// The errors of an ordinary block go through a dynamic function.
 #[test]
 fn error_of_an_ordinary_block() {
