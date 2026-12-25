@@ -75,9 +75,12 @@ impl Module<'_> {
     /// Descriptions of all structs. A type that nobody uses costs nothing.
     pub fn layouts(&self) -> String {
         let mut text = String::new();
-        for (id, class) in self.program.classes.iter().enumerate() {
-            let known = class.fields.iter().all(|field| is_field(field.ty));
-            if class.is_struct() && known {
+        for (id, class) in self.program.classes.numbered() {
+            // Only `Pair(Int, Float)` has a place for its values, `Pair` has none.
+            let types = &self.program.types;
+            let is_generic = types.params_of(Ty::Struct(id)).is_some();
+            let known = class.fields.iter().all(|field| is_field(types, field.ty));
+            if class.is_struct() && known && !is_generic {
                 let fields: Vec<_> = class.fields.iter().map(|field| llvm(field.ty)).collect();
                 writeln!(text, "%s{id} = type {{ {} }}", fields.join(", ")).unwrap();
             } else {

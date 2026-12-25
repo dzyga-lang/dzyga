@@ -156,12 +156,12 @@ pub fn lower_wrapper(
     }
     let reads_args = function.reads_args;
     let mut function = function.finish(full_name.into(), own + params.len());
+    cx.visible = visible;
     sign(cx, def, owner, first, &mut function);
     if is_foreign && def.result.is_some() {
         function.result = Ty::Dynamic;
     }
     function.wraps = owner.class.map(|id| cx.classes[id].home());
-    cx.visible = visible;
     let borrowed = params.iter().find(|param| param.borrow.is_some());
     let is_wrong = info.is_some_and(|info| info.is_wrong);
     if let (Some(param), Some(text)) = (borrowed, text)

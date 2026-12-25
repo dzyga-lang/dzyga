@@ -659,7 +659,13 @@ impl Builder<'_> {
 
     /// Whether `dzyga build` can have such a variable.
     fn is_compiled(&self, ty: Ty) -> bool {
-        let simple = |ty| matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_));
+        // `T` is checked in the call that gives the type.
+        let simple = |ty| {
+            matches!(
+                ty,
+                Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_) | Ty::Param(_)
+            )
+        };
         match ty {
             ty if ty.is_empty() => matches!(ty, Ty::Array(_)),
             Ty::Array(id) => simple(self.cx.types.item(id)),

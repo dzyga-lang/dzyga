@@ -1118,6 +1118,24 @@ impl Types {
         }
     }
 
+    /// Whether `dzyga build` can keep `ty?`: a number, a `Bool` or a struct where every type in
+    /// parentheses is like this too.
+    pub fn is_plain(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Int | Ty::Float | Ty::Bool => true,
+            Ty::Struct(_) => {
+                let args = self.args(ty).unwrap_or_default();
+                args.iter().all(|arg| self.is_argument(*arg))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `dzyga build` can put this type instead of `T`.
+    pub fn is_argument(&self, ty: Ty) -> bool {
+        self.is_plain(ty)
+    }
+
     /// The types right inside this one. A lambda has no values of its types.
     pub fn inside(&self, ty: Ty) -> Vec<Ty> {
         match ty {

@@ -73,10 +73,7 @@ fn extensions() {
     check_errors(
         "extension_array",
         "extend Array\n  def second : T\n    self[1]\n  end\nend\nputs [1, 2].second",
-        &[(
-            "6:6",
-            &format!("{soon}: a call of a function with `forall`"),
-        )],
+        &[("6:6", &format!("{soon}: a method from `extend Array`"))],
     );
     assert_eq!(
         same(
