@@ -311,7 +311,12 @@ impl Builder<'_> {
                     }
                     let hint = known.as_ref().zip(variant);
                     let hint = hint.map(|(known, id)| known.data[id].params[index].ty);
-                    let part = self.emit(InstrKind::Data { value, index }, pattern.span);
+                    let read = InstrKind::Data {
+                        value,
+                        name: name.as_str().into(),
+                        index,
+                    };
+                    let part = self.emit(read, pattern.span);
                     if let Some(ty) = self.data_type(value, name, index) {
                         self.f.vars[part].ty = ty;
                     }

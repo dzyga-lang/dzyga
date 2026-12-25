@@ -4,8 +4,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_ir::changes;
 use dzyga_ir::{
-    ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, RegionKind, Ty, Types,
-    Unsupported, VarId, is_library, type_name,
+    ClassId, ConstId, End, EnumId, FuncId, Function, Instr, InstrKind, Program, RegionKind, Ty,
+    Types, Unsupported, VarId, is_library, type_name,
 };
 use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
@@ -13,7 +13,7 @@ use dzyga_syntax::{Error, Span};
 use crate::arrays;
 use crate::optional;
 use crate::problems::problem;
-use crate::structs::{self, Size};
+use crate::structs::{self, Sizes};
 
 /// A struct bigger than this does not fit on the stack.
 const MAX_STRUCT: u64 = 16 << 20;
@@ -34,7 +34,7 @@ pub fn check(
     let mut errors = type_errors.to_vec();
     let changing = structs::changing(program);
     let mut clearing = None;
-    let mut sizes = HashMap::new();
+    let mut sizes = Sizes::new();
     let mut rest = Vec::new();
     let mut skipped = Vec::new();
     while let Some(id) = queue.pop() {
@@ -45,7 +45,7 @@ pub fn check(
         let function = &program.functions[id];
         errors.extend(first_dynamic(program, function));
         check_function(program, function, &mut errors);
-        check_structs(program, function, &mut sizes, &mut errors);
+        check_values(program, function, &mut sizes, &mut errors);
         errors.extend(changes::check(program, id, &changing));
         arrays::check(program, id, type_errors, &mut errors, &mut rest);
         optional::check(program, id, &changing, &mut clearing, &mut errors);
@@ -57,7 +57,7 @@ pub fn check(
                 } else if program.functions[func].is_dynamic {
                     // `first_dynamic` has told about it.
                 } else if is_from_mixin(program, func) {
-                    // `check_structs` tells about a struct with a mixin. A built-in type gets it
+                    // `check_values` tells about a struct with a mixin. A built-in type gets it
                     // from an `extend`.
                     let first = program.functions[func].vars.first();
                     if !first.is_some_and(|object| matches!(object.ty, Ty::Struct(_))) {
@@ -170,7 +170,7 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
 }
 
 pub fn is_compiled(types: &Types, ty: Ty) -> bool {
-    !is_unknown(types, ty) && !matches!(ty, Ty::Text | Ty::Symbol | Ty::Range)
+    !is_unknown(types, ty) && ty != Ty::Text
 }
 
 /// Whether a field can have this type. An array in a struct needs an owner, we cannot do it yet.
@@ -181,9 +181,9 @@ pub fn is_field(types: &Types, ty: Ty) -> bool {
 /// Whether elements of an array can have this type.
 pub fn is_item(types: &Types, ty: Ty) -> bool {
     match ty {
-        Ty::Never | Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_) => true,
+        Ty::Never | Ty::Struct(_) | Ty::Enum(_) => true,
         Ty::Optional(id) => types.is_plain(types.item(id)),
-        _ => false,
+        ty => types.is_plain(ty),
     }
 }
 
@@ -221,15 +221,16 @@ pub fn is_unknown(types: &Types, ty: Ty) -> bool {
     if let Ty::Optional(id) = ty {
         return !types.is_plain(types.item(id));
     }
+    if let Ty::Tuple(_) = ty {
+        return !types.is_plain(ty);
+    }
     let is_object = matches!(
         ty,
         Ty::Class(_)
             | Ty::Mixin(_)
-            | Ty::Enum(_)
             | Ty::Error(_)
             | Ty::Hash(_)
             | Ty::Set(_)
-            | Ty::Tuple(_)
             | Ty::Function(_)
             | Ty::Future(_)
             | Ty::Param(_)
@@ -240,6 +241,21 @@ pub fn is_unknown(types: &Types, ty: Ty) -> bool {
 pub fn unsupported(span: Span, what: &str) -> Error {
     let message = format!("not supported yet: {what}");
     Error { span, message }
+}
+
+/// Where the part of a tuple that we cannot keep is written, if it is not a variable.
+fn part_place(function: &Function, parts: &[VarId]) -> Option<Span> {
+    let part = parts
+        .iter()
+        .find(|part| is_heap(function.vars[**part].ty))?;
+    let mut instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let made = instrs.find(|instr| instr.target == *part)?;
+    function.vars[*part].name.is_none().then_some(made.span)
+}
+
+/// Whether a tuple with such a part needs the heap, and nobody has told about it yet.
+pub fn is_heap(ty: Ty) -> bool {
+    matches!(ty, Ty::Text | Ty::Array(_))
 }
 
 fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error>) {
@@ -278,7 +294,11 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
                 InstrKind::Tuple(_) if sent.contains(&instr.target) => None,
                 kind => problem(program, function, kind),
             };
-            errors.extend(what.map(|what| unsupported(instr.span, &what)));
+            let span = match &instr.kind {
+                InstrKind::Tuple(parts) => part_place(function, parts).unwrap_or(instr.span),
+                _ => instr.span,
+            };
+            errors.extend(what.map(|what| unsupported(span, &what)));
         }
     }
     // One error for a function is enough.
@@ -289,17 +309,17 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
     errors.extend(region.map(|region| unsupported(region.span, "handling errors here")));
 }
 
-/// Structs of this function: types of their fields and their size.
-fn check_structs(
+/// Structs, variants and tuples of this function: the types inside them and their size.
+fn check_values(
     program: &Program,
     function: &Function,
-    sizes: &mut HashMap<ClassId, Size>,
+    sizes: &mut Sizes,
     errors: &mut Vec<Error>,
 ) {
     let mut seen = HashSet::new();
     let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
     let made = instrs.map(|instr| (function.vars[instr.target].ty, Some(instr.span)));
-    // A parameter needs no place of its own for the error: the caller has made the struct.
+    // A parameter needs no place of its own for the error: the caller has made the value.
     let params = function.vars[..function.params].iter();
     let types = &program.types;
     for (ty, span) in made.chain(params.map(|var| (var.ty, None))) {
@@ -307,47 +327,82 @@ fn check_structs(
             Ty::Array(id) => types.item(id),
             ty => ty,
         };
-        let Ty::Struct(id) = types.without_nil(ty) else {
-            continue;
-        };
-        if !seen.insert(id) {
+        let ty = types.without_nil(ty);
+        // The code that makes an unknown tuple has told about it.
+        let is_whole =
+            matches!(ty, Ty::Struct(_) | Ty::Enum(_) | Ty::Tuple(_)) && !is_unknown(types, ty);
+        if !is_whole || !seen.insert(ty) {
             continue;
         }
         let mut known = true;
-        structs::visit(program, id, |class| {
-            if let Some(include) = class.include {
-                if !is_library(include) {
-                    errors.push(unsupported(include, "`include`"));
-                } else if let Some(span) = span {
-                    errors.push(unsupported(span, &format!("`{}`", class.name)));
-                }
-                known = false;
+        structs::visit(program, ty, |ty| {
+            let before = errors.len();
+            match ty {
+                Ty::Struct(id) => check_fields(program, id, span, errors),
+                Ty::Enum(id) => check_data(program, id, errors),
+                _ => {}
             }
-            for field in class
-                .fields
-                .iter()
-                .filter(|field| !is_field(types, field.ty) || field.ty == Ty::Nil)
-            {
-                let (ty, span) = &field.written;
-                errors.push(unsupported(*span, &format!("type `{ty}`")));
-                known = false;
-            }
+            known &= errors.len() == before;
             true
         });
         if !known {
             continue;
         }
-        structs::measure(program, id, sizes);
-        let (size, name) = (sizes[&id], &program.classes[id].name);
+        let size = structs::size_of(program, ty, sizes);
+        let (word, words) = match ty {
+            Ty::Struct(_) => ("struct", "structs"),
+            Ty::Enum(_) => ("enum", "variants"),
+            _ => ("tuple", "tuples"),
+        };
+        let name = type_name(&program.classes, &program.enums, types, ty);
         let what = if size.depth > MAX_DEPTH {
-            format!("struct `{name}`: structs are nested deeper than {MAX_DEPTH}")
+            // The name of a deep tuple is as long as the tuple itself.
+            let name = match ty {
+                Ty::Tuple(_) => String::new(),
+                _ => format!(" `{name}`"),
+            };
+            format!("{word}{name}: {words} are nested deeper than {MAX_DEPTH}")
         } else if size.bytes > MAX_STRUCT {
             let limit = MAX_STRUCT >> 20;
-            format!("struct `{name}` is bigger than {limit} MB")
+            format!("{word} `{name}` is bigger than {limit} MB")
         } else {
             continue;
         };
         errors.extend(span.map(|span| unsupported(span, &what)));
+    }
+}
+
+/// `span` is where the struct is used.
+fn check_fields(program: &Program, id: ClassId, span: Option<Span>, errors: &mut Vec<Error>) {
+    let (class, types) = (&program.classes[id], &program.types);
+    if let Some(include) = class.include {
+        if !is_library(include) {
+            errors.push(unsupported(include, "`include`"));
+        } else if let Some(span) = span {
+            errors.push(unsupported(span, &format!("`{}`", class.name)));
+        }
+    }
+    let fields = class.fields.iter();
+    for field in fields.filter(|field| !is_field(types, field.ty) || field.ty == Ty::Nil) {
+        let (ty, span) = &field.written;
+        errors.push(unsupported(*span, &format!("type `{ty}`")));
+    }
+}
+
+/// Data of all variants of this `enum`.
+fn check_data(program: &Program, id: EnumId, errors: &mut Vec<Error>) {
+    let about = &program.enums[id];
+    for variant in &about.variants {
+        for (ty, (text, span)) in variant.types.iter().zip(&variant.written) {
+            let what = if !is_field(&program.types, *ty) || *ty == Ty::Nil {
+                format!("type `{text}`")
+            } else if structs::holds_itself(program, Ty::Enum(id), *ty) {
+                format!("type `{text}`: `enum {}` contains itself", about.name)
+            } else {
+                continue;
+            };
+            errors.push(unsupported(*span, &what));
+        }
     }
 }
 

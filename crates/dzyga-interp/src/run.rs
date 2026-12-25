@@ -1354,7 +1354,7 @@ fn go_on(
             InstrKind::IsError { value, class } => {
                 Ok(Value::Bool(vars[*value].as_object().class == *class))
             }
-            InstrKind::Data { value, index } => match &vars[*value] {
+            InstrKind::Data { value, index, .. } => match &vars[*value] {
                 Value::Variant(variant) => variant.data[*index].copy(),
                 _ => unreachable!("this is a variant: the branch has already checked it"),
             },

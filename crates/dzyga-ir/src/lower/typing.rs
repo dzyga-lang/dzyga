@@ -661,9 +661,10 @@ impl Builder<'_> {
     fn is_compiled(&self, ty: Ty) -> bool {
         let types = &self.cx.types;
         let simple = |ty| match ty {
-            Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_) => true,
+            // Their fields and data are checked where the program uses them.
+            Ty::Struct(_) | Ty::Enum(_) => true,
             Ty::Optional(id) => types.is_plain(types.item(id)),
-            _ => false,
+            ty => types.is_plain(ty),
         };
         match ty {
             ty if ty.is_empty() => matches!(ty, Ty::Array(_)),

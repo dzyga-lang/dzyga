@@ -1,4 +1,4 @@
-//! Strings and symbols.
+//! Strings, and methods of values that are not objects.
 
 use dzyga_ir::{InstrKind, Ty};
 
@@ -32,9 +32,12 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
             Ty::Int | Ty::Float | Ty::Bool if matches!(&**name, "to_s" | "hash") => {
                 Some(format!("method `{name}`"))
             }
+            Ty::Range if matches!(&**name, "size" | "sum" | "include?") => None,
+            Ty::Enum(_) | Ty::Tuple(_) | Ty::Symbol | Ty::Range => {
+                around.quiet(*receiver, &format!("method `{name}`"))
+            }
             _ => None,
         },
-        InstrKind::Symbol(name) => Some(format!("symbol `:{name}`")),
         _ => None,
     }
 }

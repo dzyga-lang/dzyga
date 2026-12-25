@@ -655,6 +655,8 @@ pub struct Variant {
     pub data: Vec<Rc<str>>,
     /// Their types.
     pub types: Vec<Ty>,
+    /// How these types are written and where.
+    pub written: Vec<(Rc<str>, Span)>,
 }
 
 /// The error here is the text both for an error before the run and for `panic`.
@@ -1135,13 +1137,22 @@ impl Types {
         }
     }
 
-    /// Whether `dzyga build` can keep `ty?`: a number, a `Bool` or a struct without types in
-    /// parentheses.
+    /// Whether `dzyga build` can keep `ty?`: a value that needs no heap.
     pub fn is_plain(&self, ty: Ty) -> bool {
         match ty {
-            Ty::Int | Ty::Float | Ty::Bool => true,
-            Ty::Struct(_) => self.args(ty).is_none(),
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Range => true,
+            Ty::Struct(_) | Ty::Enum(_) => self.args(ty).is_none(),
+            Ty::Tuple(id) => self.parts(id).iter().all(|part| self.is_part(*part)),
             _ => false,
+        }
+    }
+
+    /// Whether `dzyga build` can keep a tuple with such a part.
+    pub fn is_part(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Nil | Ty::Never => true,
+            Ty::Optional(id) => self.is_plain(self.item(id)),
+            ty => self.is_plain(ty),
         }
     }
 
@@ -1838,9 +1849,11 @@ pub enum InstrKind {
         value: VarId,
         class: ClassId,
     },
-    /// The variant data with this number. Which variant it is has already been checked.
+    /// The data with this number of the variant `name`. That it is this variant has already been
+    /// checked.
     Data {
         value: VarId,
+        name: Rc<str>,
         index: usize,
     },
     /// No branch matched these values: stops the program.

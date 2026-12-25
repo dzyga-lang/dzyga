@@ -6,7 +6,7 @@ use dzyga_ir::{ConstId, InstrKind, Ty, VarId};
 use dzyga_runtime::no_constant;
 use dzyga_syntax::Span;
 
-use super::nil::in_memory;
+use super::parts::in_memory;
 use super::{Code, Module, is_stored, llvm};
 use crate::check::is_compiled;
 
@@ -18,6 +18,7 @@ impl Module<'_> {
             if is_stored(constant.ty)
                 || in_memory(constant.ty) && is_compiled(&self.program.types, constant.ty)
             {
+                self.use_type(constant.ty);
                 let ty = llvm(constant.ty);
                 writeln!(self.constants, "@c{id} = {global} {ty} zeroinitializer").unwrap();
             } else if constant.ty != Ty::Nil {

@@ -6,8 +6,7 @@ use std::rc::Rc;
 use dzyga_ir::{InstrKind, Ty, VarId};
 use dzyga_syntax::Span;
 
-use super::nil::in_memory;
-use super::structs::add_value;
+use super::parts::{add_value, in_memory};
 use super::{Code, is_stored, llvm};
 
 /// A part of a text that is ready to print.
@@ -101,12 +100,17 @@ impl Code<'_, '_> {
         }
     }
 
-    /// Adds a number or a struct from the place of this variable to the line.
+    /// Adds the value from the place of this variable to the line.
     pub fn show_value(&mut self, id: VarId, ty: Ty) {
-        if let Ty::Struct(class) = ty {
-            return self.show_struct(class, &format!("%v{id}"));
+        if in_memory(ty) {
+            let show = self.module.show(ty);
+            return self.line(&format!("call void {show}(ptr %v{id})"));
         }
         let value = self.value(&format!("load {}, ptr %v{id}", llvm(ty)));
-        self.line(&add_value(ty, &value));
+        // Only a symbol by itself has no colon.
+        match ty {
+            Ty::Symbol => self.line(&format!("call void @text_symbol(i64 {value})")),
+            ty => self.line(&add_value(ty, &value)),
+        }
     }
 }
