@@ -8,4 +8,4 @@ mod lock;
 
 pub use cache::Cache;
 pub use choose::{Chosen, Request, Update, choose};
-pub use lock::{Lock, Locked};
+pub use lock::{Dynamic, Lock, Locked};

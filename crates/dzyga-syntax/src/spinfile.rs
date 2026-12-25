@@ -1,5 +1,6 @@
 use crate::{BUILTIN_TYPES, Error, Op, Span, StrPart, Token, TokenKind, lex_at};
 
+mod dynamic;
 mod needed;
 mod spinspec;
 
@@ -35,6 +36,8 @@ const TAKEN: &[&str] = &[
 pub struct Spinfile {
     pub environments: Vec<String>,
     pub spins: Vec<Needed>,
+    /// Set by `allow_dynamic false`: spins that can be dynamic anyway and their places.
+    pub no_dynamic: Option<Vec<(String, Span)>>,
 }
 
 /// The only module of the spin with this name: `HttpClient` for `http_client`.
@@ -52,6 +55,7 @@ impl Default for Spinfile {
         Self {
             environments: ENVIRONMENTS.map(String::from).to_vec(),
             spins: Vec::new(),
+            no_dynamic: None,
         }
     }
 }
@@ -75,6 +79,7 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
     let mut has_version = false;
     let mut environments = None;
     let mut spins: Vec<Needed> = Vec::new();
+    let mut no_dynamic = None;
     while let Some(line) = next_line(&mut rest) {
         let (word, args) = line.split_first().expect("empty lines are skipped");
         let read = match &word.kind {
@@ -87,6 +92,12 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
             TokenKind::Name(name) if name == "spin" => needed::read(line, &spins).map(|spin| {
                 spins.push(spin);
             }),
+            TokenKind::Name(name) if name == "allow_dynamic" && no_dynamic.is_some() => {
+                dynamic::again(line)
+            }
+            TokenKind::Name(name) if name == "allow_dynamic" => {
+                dynamic::read(line).map(|found| no_dynamic = Some(found))
+            }
             _ => command(line, has_version).map(|()| has_version = true),
         };
         read.map_err(|error| vec![error])?;
@@ -95,6 +106,7 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
     Ok(Spinfile {
         environments: environments.unwrap_or(default.environments),
         spins,
+        no_dynamic: no_dynamic.flatten(),
     })
 }
 
@@ -181,7 +193,7 @@ pub fn wrong_name(name: &str) -> Option<String> {
     })
 }
 
-/// Checks a command that is not `environments` or `spin`. Only the language version can be correct.
+/// Checks a command that is not one of the others. Only the language version can be correct.
 fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     let (word, args) = line.split_first().expect("empty lines are skipped");
     let name = match &word.kind {
@@ -191,7 +203,7 @@ fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     if name != "dzyga" {
         let message = format!(
             "`Spinfile` can only have the language version, `dzyga \"{VERSION}\"`, \
-             `environments` and `spin`"
+             `environments`, `spin` and `allow_dynamic`"
         );
         return fail(whole(line), message);
     }

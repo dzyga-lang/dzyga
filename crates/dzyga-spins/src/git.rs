@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use dzyga_syntax::{Version, is_same_address};
 
 use crate::cache::{Cache, Draft};
-use crate::lock::{Lock, Locked, is_hash};
+use crate::lock::{Dynamic, Lock, Locked, is_hash};
 
 /// What `git` can go to the network with. `ext::` would run a command.
 const PROTOCOLS: &str = "https:ssh:file";
@@ -138,6 +138,7 @@ impl<'a> Repos<'a> {
             version: version.clone(),
             address: address.to_string(),
             commit,
+            dynamic: Dynamic::No,
         };
         if let Some(known) = known.filter(|known| known.commit != spin.commit) {
             return Err(Problem::Stop(format!(

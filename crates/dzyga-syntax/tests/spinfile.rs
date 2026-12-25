@@ -555,6 +555,51 @@ fn wrong_command_in_a_description() {
     }
 }
 
+// Dynamic spins
+
+const NO_DYNAMIC: &str = "`allow_dynamic false, except: [\"mocks\"]`";
+
+#[test]
+fn allow_dynamic() {
+    let read = |source| {
+        let found = parse_spinfile(source).unwrap().no_dynamic;
+        found.map(|names| names.into_iter().map(|(name, _)| name).collect::<Vec<_>>())
+    };
+    assert_eq!(read(""), None);
+    assert_eq!(read("allow_dynamic true"), None);
+    assert_eq!(read("allow_dynamic false # all"), Some(vec![]));
+    let source = "allow_dynamic false, except: [\"mocks\",\n  \"web\"]\ndzyga \"0.1\"";
+    assert_eq!(read(source), Some(vec!["mocks".into(), "web".into()]));
+}
+
+#[test]
+fn wrong_allow_dynamic() {
+    for (source, column, code) in [
+        ("allow_dynamic", 1, "allow_dynamic"),
+        ("allow_dynamic 1", 15, "1"),
+        ("allow_dynamic \"false\"", 15, "\"false\""),
+        ("allow_dynamic true, except: [\"web\"]", 19, ","),
+        ("allow_dynamic false except", 21, "except"),
+        ("allow_dynamic false,", 20, ","),
+        ("allow_dynamic false, except: \"web\"", 30, "\"web\""),
+        ("allow_dynamic false, except: []", 31, "]"),
+        ("allow_dynamic false, except: [\"web\"", 31, "\"web\""),
+        ("allow_dynamic false, except: [web]", 31, "web"),
+        ("allow_dynamic false, except: [\"web\"], 1", 37, ","),
+        ("allow_dynamic false, only: [\"web\"]", 22, "only"),
+    ] {
+        check_error(source, (1, column), code, &[NO_DYNAMIC]);
+    }
+}
+
+#[test]
+fn allow_dynamic_twice() {
+    for first in ["allow_dynamic false", "allow_dynamic true"] {
+        let source = format!("{first}\nallow_dynamic false");
+        check_error(&source, (2, 1), "allow_dynamic false", &["already exists"]);
+    }
+}
+
 // Other commands
 
 #[test]

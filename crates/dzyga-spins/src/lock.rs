@@ -22,6 +22,17 @@ pub struct Locked {
     pub address: String,
     /// The full hash.
     pub commit: String,
+    pub dynamic: Dynamic,
+}
+
+/// Whether a spin has code that is not checked before the start.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Dynamic {
+    #[default]
+    No,
+    Yes,
+    /// Only these spins that it needs have such code, itself or through others.
+    Through(Vec<String>),
 }
 
 impl Lock {
@@ -90,6 +101,19 @@ impl Lock {
                     }
                     draft.commit.replace(value.to_string()).is_none()
                 }
+                "dynamic" => {
+                    let through = value
+                        .strip_prefix("through ")
+                        .map(|names| names.split(", "));
+                    let dynamic = match through {
+                        None if value == "yes" => Dynamic::Yes,
+                        Some(names) if names.clone().all(|name| wrong_name(name).is_none()) => {
+                            Dynamic::Through(names.map(String::from).collect())
+                        }
+                        _ => return fail("`dynamic yes` or `dynamic through NAMES` must be here"),
+                    };
+                    draft.dynamic.replace(dynamic).is_none()
+                }
                 _ => return fail("this cannot be here"),
             };
             if !is_new {
@@ -104,6 +128,7 @@ impl Lock {
                 version: draft.version.ok_or_else(|| missing("version"))?,
                 address: draft.address.ok_or_else(|| missing("git"))?,
                 commit: draft.commit.ok_or_else(|| missing("commit"))?,
+                dynamic: draft.dynamic.unwrap_or_default(),
                 name,
             });
         }
@@ -119,12 +144,20 @@ impl Lock {
                 version,
                 address,
                 commit,
+                dynamic,
             } = spin;
             write!(
                 text,
                 "\nspin {name}\n  version {version}\n  git {address}\n  commit {commit}\n"
             )
             .expect("a string takes everything");
+            match dynamic {
+                Dynamic::No => {}
+                Dynamic::Yes => text.push_str("  dynamic yes\n"),
+                Dynamic::Through(names) => {
+                    text += &format!("  dynamic through {}\n", names.join(", "));
+                }
+            }
         }
         text
     }
@@ -138,6 +171,7 @@ struct Draft {
     version: Option<Version>,
     address: Option<String>,
     commit: Option<String>,
+    dynamic: Option<Dynamic>,
 }
 
 /// SHA-1 or SHA-256 the way `git` writes them.
@@ -160,6 +194,10 @@ mod tests {
         assert_eq!(Lock::parse(&lock.text()), Ok(lock));
         let windows = GOOD.replace('\n', "\r\n");
         assert_eq!(Lock::parse(&windows), Lock::parse(GOOD));
+        for line in ["  dynamic yes\n", "  dynamic through http_client, web\n"] {
+            let text = format!("{HEAD}\n{GOOD}{line}");
+            assert_eq!(Lock::parse(&text).unwrap().text(), text);
+        }
         assert_eq!(Lock::parse(&Lock::default().text()), Ok(Lock::default()));
     }
 
@@ -184,6 +222,16 @@ mod tests {
             ("spin http", "spin ../http", "line 3: this is not a name"),
             (commit, "../../x", "line 6: this is not a full hash"),
             (commit, "0123456", "line 6: this is not a full hash"),
+            (
+                "  version",
+                "  dynamic no\n  version",
+                "line 4: `dynamic yes`",
+            ),
+            (
+                "  version",
+                "  dynamic through ../x\n  version",
+                "line 4: `dynamic",
+            ),
             (commit, "--output=x", "line 6: this is not a full hash"),
             (
                 "https://example.com/http",

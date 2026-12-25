@@ -682,3 +682,70 @@ fn dynamic_file_and_debugger_in_a_spin() {
     assert!(errors.contains("http/http.dzg:4"), "{errors}");
     assert!(errors.contains("=> 6"), "{errors}");
 }
+
+// `allow_dynamic`
+
+const DYNAMIC_HTTP: (&str, &str) = (
+    "http/http.dzg",
+    "# dynamic\nmodule Http\n  def get(x) : String\n    x\n  end\nend\n",
+);
+
+#[test]
+fn dynamic_spin_is_not_allowed() {
+    let main = ("app/main.dzg", "puts Http.get!(\"a\")\n");
+    let uses = |command: &str| format!("{command}\n{}", USES_HTTP.1);
+    let banned = uses("allow_dynamic false");
+    let files = [("app/Spinfile", &*banned), main, EMPTY, DYNAMIC_HTTP];
+    let folder = save("no_dynamic", &files);
+    let words = [
+        "`http` is dynamic",
+        "`allow_dynamic false, except: [\"http\"]`",
+    ];
+    for args in [&["run", "app/main.dzg"][..], &["check", "app/main.dzg"]] {
+        check_error(&folder, args, "http/http.dzg:1:1", &words);
+    }
+    let spinfile = folder.join("app/Spinfile");
+    let run = ["run", "app/main.dzg"];
+    fs::write(&spinfile, uses("allow_dynamic false, except: [\"http\"]")).unwrap();
+    check(&folder, &run, "a\n");
+    fs::write(&spinfile, uses("allow_dynamic false, except: [\"htp\"]")).unwrap();
+    let words = ["the program has no spin `htp`"];
+    check_error(&folder, &run, "app/Spinfile:1:31", &words);
+}
+
+#[test]
+fn own_dynamic_files_and_tests_of_a_spin() {
+    let banned = format!("allow_dynamic false\n{}", USES_HTTP.1);
+    let files = [
+        ("app/Spinfile", &*banned),
+        ("app/main.dzg", "puts Http.get(own!(\"a\").as(String))\n"),
+        ("app/own.dzg", "# dynamic\ndef own(x) : String\n  x\nend\n"),
+        EMPTY,
+        HTTP,
+        (
+            "http/tests/a.dzg",
+            "# dynamic\ntest \"a\" do\n  assert Http.get(\"a\") == \"page a\"\nend\n",
+        ),
+    ];
+    let folder = save("own_dynamic", &files);
+    check(&folder, &["run", "app/main.dzg"], "page a\n");
+}
+
+/// Only the `Spinfile` of the project decides.
+#[test]
+fn allow_dynamic_in_a_spin() {
+    let banned = "allow_dynamic false\nspin \"http\", path: \"../http\"\n";
+    let files = [
+        ("app/Spinfile", "spin \"billing\", path: \"../billing\"\n"),
+        ("app/main.dzg", "puts Billing.bill\n"),
+        ("billing/Spinfile", banned),
+        (
+            "billing/billing.dzg",
+            "module Billing\n  def bill : String\n    Http.get!(\"a\").as(String)\n  end\nend\n",
+        ),
+        EMPTY,
+        DYNAMIC_HTTP,
+    ];
+    let folder = save("ban_in_spin", &files);
+    check(&folder, &["run", "app/main.dzg"], "a\n");
+}

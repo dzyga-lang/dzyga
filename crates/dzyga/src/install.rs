@@ -1,17 +1,21 @@
 //! The `dzyga install` and `dzyga add` commands: the only ones that download spins.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process;
 
-use dzyga_spins::{Cache, Chosen, Lock, Request, Update, choose};
+use dzyga_spins::{Cache, Chosen, Dynamic, Lock, Request, Update, choose};
 use dzyga_syntax::{
     Error, Sources, Spinfile, Wanted, parse_spinfile, parse_spinspec_at, wrong_address, wrong_name,
 };
 
-use crate::project::{LOCK, SPINFILE, cannot_read, find_good_spins, read_text, shown_path};
+use crate::project::spins::Found;
+use crate::project::{
+    LOCK, SPINFILE, cannot_read, find_files, find_good_spins, read_text, shown_path,
+};
 
 pub enum Task {
     Install(Update),
@@ -154,7 +158,7 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
         lock: &old,
         update,
     };
-    let Chosen { lock, skipped } = choose(&request, &mut cache).map_err(fail)?;
+    let Chosen { mut lock, skipped } = choose(&request, &mut cache).map_err(fail)?;
     if let Update::Names(names) = &request.update
         && let Some(name) = names.iter().find(|name| lock.get(name).is_none())
     {
@@ -178,7 +182,7 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
 
     // Everything that the other commands would find wrong.
     let new_lock = lock.text();
-    find_good_spins(root, &shown, &mut |path| {
+    let found = find_good_spins(root, &shown, &mut |path| {
         if *path == place {
             Ok(text.clone())
         } else if *path == lock_place {
@@ -187,8 +191,25 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
             fs::read_to_string(path)
         }
     })?;
+    let dynamic = mark_dynamic(&mut lock, found, &shown)?;
+    let new_lock = lock.text();
     for line in skipped {
         eprintln!("dzyga: {line}");
+    }
+    for (name, file) in dynamic {
+        let is_known = old.spins.iter().any(|spin| match &spin.dynamic {
+            Dynamic::No => false,
+            Dynamic::Yes => spin.name == name,
+            Dynamic::Through(names) => names.contains(&name),
+        });
+        if !is_known {
+            let version = lock.get(&name).map(|spin| format!(" {}", spin.version));
+            let version = version.unwrap_or_default();
+            eprintln!(
+                "dzyga: warning: spin `{name}`{version} is dynamic, types in `{file}` are not \
+                 checked before the start"
+            );
+        }
     }
     let cannot_write = |path: &Path, error: io::Error| {
         fail(format!("could not write `{}`: {error}", shown(path)));
@@ -206,6 +227,78 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     let out = &mut io::stdout().lock();
     let printed = out.write_all(changes(&old, &lock).as_bytes());
     printed.map(|()| 0).map_err(crate::wrong_output)
+}
+
+/// Writes to the lock which spins are dynamic. The answer is their names and files, only of those
+/// that the lock tells about. Reports what `allow_dynamic false` does not allow and other problems
+/// itself. The code of spins is only read.
+fn mark_dynamic(
+    lock: &mut Lock,
+    found: Found,
+    shown: &dyn Fn(&Path) -> String,
+) -> Result<Vec<(String, String)>, ()> {
+    let mut sources = found.sources;
+    let first = sources.files().len();
+    for (spin, folder) in found.folders.iter().enumerate() {
+        let (files, problems) = find_files(folder, None);
+        if let Some((path, error)) = problems.first() {
+            cannot_read(&shown(path), error);
+            return Err(());
+        }
+        for path in files {
+            let name = shown(&path);
+            let text = read_text(&path, &name)?;
+            sources.add_of(Some(spin), name, text);
+        }
+    }
+    let files = dzyga_macro::dynamic_files(&sources, first);
+    let banned = dzyga_macro::banned_dynamic(&sources, &files);
+    if !banned.is_empty() {
+        for error in banned {
+            eprintln!("{}", error.render(&sources));
+        }
+        return Err(());
+    }
+    let is_dynamic = |spin: usize| files.iter().any(|(own, _)| *own == spin);
+    // The ones that a spin needs stand before it, so everything about them is known.
+    let mut through: Vec<BTreeSet<String>> = Vec::new();
+    for spin in &sources.spins {
+        let mut names = BTreeSet::new();
+        for used in &spin.uses {
+            names.extend(through[*used].iter().cloned());
+            if is_dynamic(*used) {
+                names.insert(sources.spins[*used].name.clone());
+            }
+        }
+        through.push(names);
+    }
+    let mut seen = BTreeSet::new();
+    for (number, spin) in sources.spins.iter().enumerate() {
+        let Some(locked) = lock
+            .spins
+            .iter_mut()
+            .find(|locked| locked.name == spin.name)
+        else {
+            continue;
+        };
+        let names = &through[number];
+        locked.dynamic = if is_dynamic(number) {
+            seen.insert(spin.name.clone());
+            Dynamic::Yes
+        } else if names.is_empty() {
+            Dynamic::No
+        } else {
+            seen.extend(names.iter().cloned());
+            Dynamic::Through(names.iter().cloned().collect())
+        };
+    }
+    let first_file = |name: String| {
+        let is_own = |(spin, _): &&(usize, usize)| sources.spins[*spin].name == name;
+        let (_, file) = files.iter().find(is_own)?;
+        let file = sources.files()[*file].name.clone();
+        Some((name, file))
+    };
+    Ok(seen.into_iter().filter_map(first_file).collect())
 }
 
 fn parse(name: &str, text: &str) -> Result<Spinfile, ()> {
@@ -274,7 +367,7 @@ fn changes(old: &Lock, new: &Lock) -> String {
             Some(known) if known.version != *version => {
                 lines.push(format!("{name} {} → {version}\n", known.version));
             }
-            Some(known) if known != spin => {
+            Some(known) if known.address != spin.address || known.commit != spin.commit => {
                 lines.push(format!("{name} {version} from {}\n", spin.address));
             }
             Some(_) => {}

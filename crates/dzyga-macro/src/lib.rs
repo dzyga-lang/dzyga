@@ -18,6 +18,7 @@ use dzyga_syntax::{Error, Macros, Part, Sources, Tree, check_from, macro_names};
 pub use expand::{Around, Expander};
 pub use files::{Asked, Files, Text};
 pub use shown::expanded_text;
+pub use spins::banned_dynamic;
 
 /// What macros need from outside.
 pub struct Env<'a> {
@@ -103,6 +104,28 @@ fn read(sources: &Sources, first: usize, errors: &mut Vec<Error>) -> Vec<Group> 
     groups
 }
 
+/// Files of spins that have dynamic code, by the numbers of the spins. Nothing is run. A file that
+/// cannot be parsed counts too if it says that it is dynamic.
+pub fn dynamic_files(sources: &Sources, first: usize) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut read_files = HashSet::new();
+    for group in read(sources, first, &mut Vec::new()) {
+        read_files.extend(group.files.iter().copied());
+        let Some(spin) = group.spin else { continue };
+        let files = spins::dynamic_files(sources, &group.files, &group.trees);
+        found.extend(files.map(|file| (spin, file)));
+    }
+    for (number, file) in sources.files().iter().enumerate().skip(first) {
+        if let (Some(spin), Some(_)) = (file.spin, file.dynamic)
+            && !read_files.contains(&number)
+        {
+            found.push((spin, number));
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
 /// If it does not `go_on`, the trees mean nothing after an error.
 fn open(
     sources: &mut Sources,
@@ -150,6 +173,9 @@ fn open(
             errors.extend(check_from(&all, start).err().into_iter().flatten());
         }
         if let Some(spin) = group.spin {
+            let files = spins::dynamic_files(sources, &group.files, &group.trees);
+            let files: Vec<_> = files.map(|file| (spin, file)).collect();
+            errors.extend(banned_dynamic(sources, &files));
             let spin = &sources.spins[spin];
             errors.extend(spins::check(spin, &group.trees, is_read));
             all[start..].iter_mut().for_each(spins::drop_tests);

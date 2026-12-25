@@ -49,6 +49,22 @@ pub fn find_spins(
     };
     let (spinfile, uses, _) = search.look(root);
     let Search { mut found, .. } = search;
+    if let Some(except) = &spinfile.no_dynamic {
+        // Without all spins it is not known which names are wrong.
+        let is_whole = found.errors.is_empty() && found.unread.is_empty();
+        let spins = &found.sources.spins;
+        for (name, span) in except.iter().filter(|_| is_whole) {
+            if !spins.iter().any(|spin| spin.name == *name) {
+                found.errors.push(Error {
+                    span: *span,
+                    message: format!("the program has no spin `{name}`"),
+                });
+            }
+        }
+        let is_banned =
+            |number: &usize| except.iter().all(|(name, _)| *name != spins[*number].name);
+        found.sources.no_dynamic = (0..spins.len()).filter(is_banned).collect();
+    }
     found.sources.environments = spinfile.environments;
     found.sources.uses = uses;
     found.errors.sort_by_key(|error| error.span.start);

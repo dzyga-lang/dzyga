@@ -1159,3 +1159,75 @@ fn own_description() {
     world.save("app/http.spinspec", &good.replace("\"http\"", "\"web\""));
     world.fails(&["check"], &["http.spinspec:2:6: ", "must be `http`"]);
 }
+
+// Dynamic spins. The `dynamic-spins` spec
+
+const MOCKS: (&str, &str) = (
+    "mocks.dzg",
+    "# dynamic\nmodule Mocks\n  def version : String\n    \"mocks\"\n  end\nend\n",
+);
+
+#[test]
+fn dynamic_spins_in_the_lock_file() {
+    let world = World::new("dynamic");
+    world.release("mocks", "1.0.0", &[MOCKS]);
+    let test = "# dynamic\ntest \"a\" do\n  assert 1 == 1\nend\n";
+    world.release("money", "1.0.0", &[("tests/a.dzg", test)]);
+    world.release_with("billing", "1.0.0", &[("mocks", "")]);
+    world.release_with("mailer", "1.0.0", &[("billing", "")]);
+    world.app(&[("mailer", ""), ("money", "")]);
+    let (out, errors, code) = world.run("app", &["install"]);
+    let all = "billing 1.0.0\nmailer 1.0.0\nmocks 1.0.0\nmoney 1.0.0\n";
+    assert_eq!((&*out, code), (all, 0), "{errors}");
+    assert_eq!(errors.lines().count(), 1, "{errors}");
+    for word in ["warning: ", "`mocks` 1.0.0 is dynamic", "/mocks.dzg`"] {
+        assert!(errors.contains(word), "{errors}");
+    }
+    let lock = world.lock();
+    let mark = |name: &str| {
+        let mut spins = lock.split("\nspin ");
+        let own = spins.find(|text| text.starts_with(&format!("{name}\n")));
+        let mut lines = own.unwrap().lines();
+        lines.find_map(|line| line.strip_prefix("  dynamic ").map(String::from))
+    };
+    assert_eq!(mark("mocks").as_deref(), Some("yes"));
+    assert_eq!(mark("billing").as_deref(), Some("through mocks"));
+    assert_eq!(mark("mailer").as_deref(), Some("through mocks"));
+    assert_eq!(mark("money"), None);
+    // Once is enough.
+    world.install("all spins are installed\n");
+    assert_eq!(world.lock(), lock);
+}
+
+#[test]
+fn spin_becomes_dynamic() {
+    let world = World::new("becomes_dynamic");
+    world.release("mocks", "1.0.0", &[]);
+    world.app(&[("mocks", "")]);
+    world.install("mocks 1.0.0\n");
+    world.release("mocks", "1.1.0", &[MOCKS]);
+    let (out, errors, code) = world.run("app", &["install", "--update"]);
+    assert_eq!((&*out, code), ("mocks 1.0.0 → 1.1.0\n", 0));
+    assert!(errors.contains("`mocks` 1.1.0 is dynamic"), "{errors}");
+}
+
+#[test]
+fn dynamic_spin_is_not_installed() {
+    let world = World::new("no_dynamic");
+    world.release("mocks", "1.0.0", &[MOCKS]);
+    world.save("app/Spinfile", "allow_dynamic false\n");
+    let address = world.address("mocks");
+    let words = [
+        "/mocks.dzg:1:1: ",
+        "`allow_dynamic false, except: [\"mocks\"]`",
+    ];
+    world.fails(&["add", "mocks", "--git", &address], &words);
+    let spins = world.spin("mocks", "");
+    world.save("app/Spinfile", &format!("allow_dynamic false\n{spins}"));
+    world.fails(&["install"], &words);
+    let except = "allow_dynamic false, except: [\"mocks\"]";
+    world.save("app/Spinfile", &format!("{except}\n{spins}"));
+    assert_eq!(world.run("app", &["install"]).2, 0);
+    world.save("app/main.dzg", "puts Mocks.version!\n");
+    world.runs("mocks");
+}
