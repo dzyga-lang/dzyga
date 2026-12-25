@@ -6,8 +6,10 @@ mod error;
 mod lexer;
 mod parser;
 mod ruby;
+mod similar;
 mod sources;
 mod spinfile;
+mod style;
 mod token;
 
 pub use error::Error;
@@ -19,6 +21,8 @@ pub use parser::{
     parse_one, parse_part,
 };
 pub use ruby::ruby_hint;
+pub use similar::similar;
 pub use sources::{Copied, Expanded, Expansion, Layer, SourceFile, Sources, Spin, without_marks};
 pub use spinfile::{Needed, Spinfile, module_of, parse_spinfile, parse_spinfile_at};
+pub use style::Style;
 pub use token::{Keyword, Op, Span, StrPart, Token, TokenKind};

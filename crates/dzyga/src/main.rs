@@ -6,6 +6,7 @@ mod debugger;
 mod docs;
 mod editor;
 mod expand;
+mod fmt;
 mod helper;
 mod lsp;
 mod project;
@@ -39,6 +40,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga test [--tag NAME] [--skip NAME] [--seed N] [FILE.dzg]
        dzyga check [FILE.dzg]
        dzyga check --docs [FILE.dzg]
+       dzyga fmt [--check] [PATH...]
        dzyga config [--env NAME] [FILE.dzg]
        dzyga doc NAME
        dzyga doc --html [-o PATH]
@@ -60,6 +62,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
       --seed N     other random arguments for functions with contracts, the same ones for the same N
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
       --docs       list declarations without a description and broken links in descriptions
+  fmt [PATH...]    write files and folders again in one style, by default the whole project. Line
+                   breaks and comments stay. The style is set by `format do ... end` in Spinfile
+      --check      change nothing, only name the files that would change. If any, the exit code is 1
   config [FILE.dzg]
                    show the settings of a program and where their values are from
       --env NAME   in this environment, by default it is `development`
@@ -131,6 +136,12 @@ fn main() -> ExitCode {
                 None => docs::check::check_all(root),
             };
             return in_project("check --docs", rest, &args[2..], run);
+        }
+        ["fmt", ..] => {
+            return match fmt::request(&args[1..]) {
+                Ok(request) => in_thread(|| fmt::run(&request)),
+                Err(problem) => wrong_usage(&problem),
+            };
         }
         ["config", ref rest @ ..] => {
             let (asked, count) = match rest {
