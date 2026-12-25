@@ -483,11 +483,14 @@ fn lower_method(
     cx.visible
         .extend(forall.iter().flat_map(|params| params.iter()));
     let first = functions.len();
-    if !def.contracts.is_empty() {
-        contracts::lower_contracts(cx, def, owner, first, &full_name, functions);
-    }
-    for number in 0..def.decorators.len() {
-        decorators::lower_wrapper(cx, def, number, owner, first, &full_name, functions);
+    // After an error the numbers can be wrong, and then nothing is known about this method.
+    if cx.decorated.contains_key(&first) {
+        if !def.contracts.is_empty() {
+            contracts::lower_contracts(cx, def, owner, first, &full_name, functions);
+        }
+        for number in 0..def.decorators.len() {
+            decorators::lower_wrapper(cx, def, number, owner, first, &full_name, functions);
+        }
     }
     let mut function = Builder::with_params(cx, def, owner, functions.len(), &params, &def.body);
     if let Some(block) = def.params.iter().find(|p| p.block) {
