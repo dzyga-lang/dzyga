@@ -136,6 +136,22 @@ fn wrong_inside(line: &str, want: &[(&str, &[&str])]) {
 }
 
 #[test]
+fn symbol_waits_for_other_arguments() {
+    let get = "def get(o : Option(T), other : T) : T forall T\n  other\nend\n";
+    let one = "def one(o : Option(T)) : Int forall T\n  1\nend\n";
+    let maybe = "def maybe(o : Option(T)?, other : T) : T forall T\n  other\nend\n";
+    fine(&format!("{get}a : Int = get(:none, 5)"));
+    fine(&format!("{get}a : String = get(:none, \"a\")"));
+    fine(&format!("{get}a : Int = get(other: 5, o: :none)"));
+    fine(&format!("{get}a : Int = get(dbg(:none), 5)"));
+    fine(&format!("{maybe}a : Int = maybe(:none, 5)"));
+    fine(&format!("{one}one(Option(Int).none)"));
+    let words: &[&str] = &["`:none`", "`Option(Int).none`"];
+    wrong(&format!("{one}one(:none)"), &[(":none", words)]);
+    wrong(&format!("{one}one(dbg(:none))"), &[("dbg(:none)", words)]);
+}
+
+#[test]
 fn the_beginning_has_no_errors() {
     fine("");
 }
