@@ -51,6 +51,7 @@ fn launch(program: &Program, source: &str) -> Ran {
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let env = Env {
         sources: &Sources::one("a.dzg", source),
+        settings: &dzyga_interp::Settings::default(),
         args: Vec::new(),
         input: &mut io::empty(),
         out: &mut out,
@@ -153,6 +154,7 @@ fn check_files(files: &[(&str, &str)], expected: &str) {
     let mut out = Vec::new();
     let env = Env {
         sources: &sources,
+        settings: &dzyga_interp::Settings::default(),
         args: Vec::new(),
         input: &mut io::empty(),
         out: &mut out,
@@ -399,6 +401,7 @@ fn tests(source: &str) -> Vec<(String, String, Vec<String>)> {
         let failed = RefCell::new(Vec::new());
         run(TestEnv {
             sources: &sources,
+            settings: &dzyga_interp::Settings::default(),
             out: &mut out,
             errors: &mut log,
             sequences: &mut Sequences::default(),

@@ -2429,3 +2429,11 @@ fn process_that_cannot_be_started() {
     assert_eq!(child.0.wait().unwrap().code(), Some(1));
     fs::remove_file(file).unwrap();
 }
+
+#[test]
+fn single_actor_sees_settings() {
+    let source = "single actor Metrics\n  size : Int = App.size\n  def on_start\n    puts size\n  \
+                  end\nend\nconfig App\n  size : Int = 7\nend\n";
+    let expected = (Some(0), "7\n".to_string(), String::new());
+    assert_eq!(run_source("single_settings", source), expected);
+}

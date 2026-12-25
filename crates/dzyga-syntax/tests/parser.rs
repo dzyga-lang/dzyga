@@ -6096,6 +6096,7 @@ fn single_actor_only_in_a_file_and_a_module() {
     }
 }
 
+#[test]
 fn shared_table() {
     check(
         "shared Sessions : Table(String, User)",
