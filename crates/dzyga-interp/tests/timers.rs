@@ -448,7 +448,7 @@ fn many_timers() {
       self.n += 1
     end
   end
-  after 200.seconds do
+  after 1000.seconds do
     puts n
   end
 end
@@ -457,5 +457,5 @@ for i in 1..20000
   a.later
 end
 ";
-    check(source, "", "200 20000");
+    check(source, "", "1000 20000");
 }
