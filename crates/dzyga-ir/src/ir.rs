@@ -336,13 +336,14 @@ impl Extension {
     }
 }
 
-/// The method that this file sees in an extension of the type, and the hidden class where it is.
+/// The method that this file of the package sees in an extension of the type, and the hidden class
+/// where it is. If the only method is closed for this code, gives it too.
 /// In the console the last one is taken.
 pub fn extension_method<'a>(
     classes: &'a Classes,
     target: Target,
     name: &str,
-    file: usize,
+    (file, package): (usize, &Package),
 ) -> Option<(ClassId, &'a Method)> {
     let all = classes.iter().enumerate().rev();
     let own = all.clone().filter(|(_, class)| !class.is_from_library());
@@ -356,11 +357,12 @@ pub fn extension_method<'a>(
         Some((id, class.method(name)?))
     });
     let first = found.next()?;
-    if !first.1.private {
+    let is_open = |method: &Method| !method.private && method.closed(classes, package).is_none();
+    if is_open(first.1) {
         return Some(first);
     }
-    // A `private` method hides nothing: other extensions do not see it.
-    found.find(|(_, method)| !method.private).or(Some(first))
+    // A closed method hides nothing: other extensions do not see it.
+    found.find(|(_, method)| is_open(method)).or(Some(first))
 }
 
 /// Why this file does not see a method of an extension, if some extension has it.
@@ -369,9 +371,9 @@ pub fn closed_extension(
     ty: &str,
     target: Target,
     name: &str,
-    file: usize,
+    from: (usize, &Package),
 ) -> Option<String> {
-    if let Some((_, method)) = extension_method(classes, target, name, file) {
+    if let Some((_, method)) = extension_method(classes, target, name, from) {
         let message = format!(
             "`{name}` is a `private` method of an `extend` for `{ty}`, only that `extend` sees it"
         );

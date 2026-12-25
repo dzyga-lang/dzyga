@@ -1,7 +1,9 @@
 //! Methods from `extend` that are found at run time: the receiver is in a dynamic file, or only its
 //! mixin is known.
 
-use dzyga_ir::{ClassId, Method, Program, Target, closed_extension, extension_method, is_extended};
+use dzyga_ir::{
+    ClassId, Method, Package, Program, Target, closed_extension, extension_method, is_extended,
+};
 
 use crate::run::{Called, Frame, MethodCall, accept, needs_block, no_block};
 use crate::steps::{Steps, arrange};
@@ -34,7 +36,7 @@ pub fn find<'a>(
     program: &'a Program,
     receiver: &Value,
     name: &str,
-    (from, file): (Option<ClassId>, usize),
+    (from, file, package): (Option<ClassId>, usize, &Package),
 ) -> Option<&'a Method> {
     let target = target(receiver)?;
     let own = from.map(|id| &program.classes[id]);
@@ -45,7 +47,7 @@ pub fn find<'a>(
     if let Some(method) = own.and_then(|class| class.method(name)) {
         return Some(method);
     }
-    let (_, method) = extension_method(&program.classes, target, name, file)?;
+    let (_, method) = extension_method(&program.classes, target, name, (file, package))?;
     (!method.private).then_some(method)
 }
 
@@ -53,7 +55,13 @@ pub fn find<'a>(
 pub fn closed(program: &Program, call: &MethodCall) -> Option<String> {
     let target = target(call.receiver)?;
     let ty = call.receiver.type_name();
-    closed_extension(&program.classes, ty, target, call.name, call.file)
+    closed_extension(
+        &program.classes,
+        ty,
+        target,
+        call.name,
+        (call.file, call.package),
+    )
 }
 
 /// Calls the method that `find` gave.

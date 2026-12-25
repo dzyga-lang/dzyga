@@ -3431,8 +3431,8 @@ impl MethodCall<'_> {
     }
 
     /// Where the call is written: this tells which extensions it sees.
-    pub fn place(&self) -> (Option<ClassId>, usize) {
-        (self.class, self.file)
+    pub fn place(&self) -> (Option<ClassId>, usize, &Package) {
+        (self.class, self.file, self.package)
     }
 
     /// `bang` is what `!` can do for the method or field that was found.
@@ -3514,7 +3514,7 @@ fn keeps_nil(program: &Program, frame: &Frame, receiver: &Value, written: &str) 
             Some(class) => class.field(name).is_some(),
             None => is_builtin(receiver.inner(), name),
         };
-        let place = (function.class, function.file);
+        let place = (function.class, function.file, &function.package);
         extensions::find(program, receiver, name, place).filter(|_| !is_own)
     });
     method.is_some_and(|method| {

@@ -441,8 +441,10 @@ impl Context {
             return info.method(name).is_some();
         }
         if let Some(method) = info.method(name) {
+            // An `extend` can add the mixin in another package, and its code calls the method.
+            let package = self.package_at(link.place);
             let owner = method.signature.internal.as_ref();
-            if let Some(owner) = owner.filter(|owner| **owner != info.package) {
+            if let Some(owner) = owner.filter(|owner| **owner != package) {
                 let class = self.classes[method.owner].title();
                 self.error(link.place, crate::internal_method(name, &class, owner));
                 return true;

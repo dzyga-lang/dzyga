@@ -744,6 +744,93 @@ fn methods_of_the_language() {
     );
 }
 
+// `extend`
+
+/// Types are looked up where the `extend` is written, not in the class of the spin.
+#[test]
+fn extend_of_a_class_of_a_spin() {
+    let main = "class Parser\n  n : Int = 5\nend\nmixin Reads\n  abstract def f(x : Parser) : Int\nend\n\
+                extend Http::Client\n  include Reads\n  def f(x : Parser) : Int\n    x.n + helper\n  end\n  \
+                internal def helper : Int\n    1\n  end\nend\n\
+                puts Http.client.f(Parser.new), Http.client.helper\n";
+    check_app("extend_class", main, "6\n1\n");
+}
+
+/// A mixin must not open an `internal` method of a spin.
+#[test]
+fn extend_with_a_mixin_that_needs_an_internal_method() {
+    let text = "mixin Need\n  abstract def drop : Int\nend\nextend Http::Client\n  include Need\nend\n\
+                def f(n : Need) : Int\n  n.drop\nend\nputs f(Http.client)\n";
+    let closed = format!("internal {text}");
+    let dynamic = format!("# dynamic\n{closed}");
+    let words = &["`drop`", "`internal`", "`http`"][..];
+    check_programs(
+        "extend_need",
+        &[
+            (text, "Need\nend\ndef", words),
+            (&closed, "Need\nend\ndef", words),
+            (&dynamic, "Need\nend\ndef", words),
+        ],
+    );
+}
+
+#[test]
+fn extend_of_an_internal_type() {
+    let types = "module Shop\n  internal enum Kind\n    big\n  end\n  internal class Cart\n  end\n  \
+                 internal mixin Named\n    def name : Int\n      5\n    end\n  end\nend\n";
+    let extend = "extend Shop::Kind\n  include Shop::Named\nend\nextend Shop::Cart\n  \
+                  include Shop::Named\nend\nputs Shop::Kind.big.name, Shop::Cart.new.name\n";
+    check_app("extend_internal", &format!("{types}{extend}"), "5\n5\n");
+    // Everybody sees this `enum`.
+    let open = types.replace("internal enum", "enum");
+    let main = format!("{open}extend Shop::Kind\n  include Shop::Named\nend\n");
+    let words = &["`Shop::Named`", "`internal`"][..];
+    check_programs("extend_open", &[(&main, "Shop::Named\nend", words)]);
+}
+
+/// The same `internal` name in two spins: each one calls its own method.
+#[test]
+fn the_same_internal_method_in_two_spins() {
+    let spin = |module: &str, times: &str| {
+        format!(
+            "module {module}\n  mixin Two\n    abstract def two{times} : Int\n  end\n  def go : Int\n    \
+             5.twice\n  end\nend\nextend Int\n  include {module}::Two\n  def two{times} : Int\n    \
+             twice + self.twice\n  end\n  internal def twice : Int\n    self * {times}\n  end\nend\n"
+        )
+    };
+    let (http, money) = (spin("Http", "2"), spin("Money", "3"));
+    let uses = "spin \"http\", path: \"../http\"\nspin \"money\", path: \"../money\"\n";
+    let files = [
+        ("app/Spinfile", uses),
+        SPINFILE,
+        ("money/Spinfile", ""),
+        ("http/http.dzg", &http),
+        ("money/money.dzg", &money),
+        ("app/main.dzg", "puts Http.go, Money.go, 5.two2, 5.two3\n"),
+    ];
+    let folder = save("two_spins", &files);
+    let run_main = ["run", "app/main.dzg"];
+    check(&folder, &run_main, "10\n15\n20\n30\n");
+    for name in ["http/http.dzg", "money/money.dzg"] {
+        let text = fs::read_to_string(folder.join(name)).unwrap();
+        fs::write(folder.join(name), format!("# dynamic\n{text}")).unwrap();
+    }
+    let main = "puts Http.go!, Money.go!, 5.two2!, 5.two3!\n";
+    fs::write(folder.join("app/main.dzg"), main).unwrap();
+    check(&folder, &run_main, "10\n15\n20\n30\n");
+    fs::write(folder.join("app/main.dzg"), "puts 5.twice\n").unwrap();
+    let words = &["`twice`", "`internal`"][..];
+    check_error(&folder, &run_main, "app/main.dzg:1:6", words);
+    // An open method is seen in the other spin too.
+    let open = money.replace("internal def", "def");
+    fs::write(folder.join("money/money.dzg"), open).unwrap();
+    let place = format!(
+        "money/money.dzg:{}",
+        place(&money.replace("internal def", "def"), "twice : Int")
+    );
+    check_error(&folder, &run_main, &place, &["another `extend`", "`twice`"]);
+}
+
 // Macros
 
 #[test]

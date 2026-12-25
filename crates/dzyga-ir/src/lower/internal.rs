@@ -306,7 +306,10 @@ impl Context {
             // Without a mixin only one file sees its methods.
             let is_global = extension.about.is_global;
             let ty = extension.about.ty;
-            let target = ty.class().map(|id| Named::Class(self.types.base(id)));
+            let target = match ty {
+                Ty::Enum(id) => Some(Named::Enum(self.types.base(id))),
+                _ => ty.class().map(|id| Named::Class(self.types.base(id))),
+            };
             if !is_global || target.is_some_and(|target| self.is_hidden(target)) {
                 return;
             }
@@ -325,6 +328,12 @@ impl Context {
             self.check_public(outer, ty, public);
         }
         for include in &class.includes {
+            // It can be from an `extend`, then the types are looked up there.
+            let from = self.outsider(include.mixin.span.start);
+            let outer = from.map_or(outer, |id| {
+                let scope = self.classes[id].scope;
+                self.scopes[scope].outer.unwrap_or(Scope::FILE)
+            });
             self.check_public_path(outer, &include.mixin, public);
             for ty in &include.args {
                 self.check_public(outer, ty, public);
@@ -348,6 +357,7 @@ impl Context {
                 } else {
                     "method"
                 };
+                let scope = self.method_scope(id, &method.def);
                 self.check_public_def(scope, word, &method.def);
             }
         }

@@ -286,10 +286,14 @@ impl ClassInfo {
     }
 
     /// Methods with their places that are written here and are visible from outside.
-    pub fn open_methods(&self) -> Vec<(Rc<str>, Span)> {
+    /// With the package for an `internal` one.
+    pub fn open_methods(&self) -> Vec<(Rc<str>, Span, Option<Package>)> {
         let methods = self.written_methods().filter(|method| !method.private);
         methods
-            .map(|method| (method.name.clone(), method.place))
+            .map(|method| {
+                let package = method.signature.internal.clone();
+                (method.name.clone(), method.place, package)
+            })
             .collect()
     }
 
