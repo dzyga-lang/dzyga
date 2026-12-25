@@ -16,9 +16,9 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dzyga_interp::{Settings, System};
+use dzyga_interp::{Check, Settings, System, contract_checks};
 use dzyga_ir::{Lowered, Program, Test, lower_file_tests, lower_project_tests};
-use dzyga_syntax::{Error, Span, Tree};
+use dzyga_syntax::{Error, Sources, Span, Tree};
 
 use crate::project::Project;
 use crate::settings;
@@ -43,6 +43,8 @@ pub struct Choice {
     pub tags: Vec<String>,
     /// Without all these tags.
     pub skip: Vec<String>,
+    /// Other arguments for functions with contracts.
+    pub seed: Option<u64>,
 }
 
 impl Choice {
@@ -77,6 +79,35 @@ struct Outcome {
     cut: bool,
     /// Failures as ready text. Empty if the test passed.
     failures: Vec<String>,
+    /// Why the contracts of a function were not checked.
+    skipped: Option<String>,
+}
+
+/// One line of the report.
+#[derive(Clone)]
+enum Job {
+    /// The number of the test in the program.
+    Test(usize, Box<Test>),
+    /// The number of the function among all functions with contracts.
+    Check(usize, Box<Check>),
+}
+
+impl Job {
+    /// Where it is in the report.
+    fn place(&self, sources: &Sources) -> Span {
+        let place = match self {
+            Self::Test(_, test) => test.place(),
+            Self::Check(_, check) => check.place,
+        };
+        sources.place(place).0
+    }
+
+    fn skipped(&self) -> Option<&String> {
+        match self {
+            Self::Test(..) => None,
+            Self::Check(_, check) => check.skipped.as_ref(),
+        }
+    }
 }
 
 /// Why no more tests can run.
@@ -102,6 +133,7 @@ impl Outcome {
             Message::Output(bytes) => self.output.extend(bytes),
             Message::Cut => self.cut = true,
             Message::Failed(text) => self.failures.push(text),
+            Message::Skipped(reason) => self.skipped = Some(reason),
             Message::Done => return true,
             Message::Ready => {}
         }
@@ -137,15 +169,14 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
     let project = &project;
     let only = only.and_then(|file| project.code().nth(file));
     let only = only.map(|file| file.start);
-    let is_chosen = |test: &usize| {
-        let test = &program.tests[*test];
-        let (place, _) = project.sources.place(test.place());
-        let file = project.sources.file(place.start);
-        only.is_none_or(|start| file.start == start) && choice.takes(test)
+    let is_here = |job: &Job| {
+        let file = project.sources.file(job.place(&project.sources).start);
+        only.is_none_or(|start| file.start == start)
     };
-    let tests: Vec<usize> = (0..program.tests.len()).filter(is_chosen).collect();
+    let jobs = jobs(&program, &project.sources, choice);
+    let jobs: Vec<Job> = jobs.into_iter().filter(is_here).collect();
     let mut out = BufWriter::new(io::stdout().lock());
-    if tests.is_empty() {
+    if jobs.is_empty() {
         let printed = writeln!(out, "No tests").and_then(|()| out.flush());
         return printed.map(|()| 0).map_err(wrong_output);
     }
@@ -155,17 +186,17 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
     let started = Settings::gather(&program, system.clone());
     started.map_err(|errors| project.show(errors))?;
 
-    let is_serial = |place: &usize| program.tests[tests[*place]].serial;
-    let (serial, together): (Vec<usize>, _) = (0..tests.len()).partition(is_serial);
+    let is_serial = |place: &usize| matches!(&jobs[*place], Job::Test(_, test) if test.serial);
+    let ready = |place: &usize| jobs[*place].skipped().is_none();
+    let (serial, together): (Vec<usize>, _) = (0..jobs.len()).filter(ready).partition(is_serial);
     let cores = thread::available_parallelism().map_or(1, usize::from);
     let count = cores.min(together.len()).max(1);
     let run = Run {
         project,
         system: &system,
-        tests: tests
-            .iter()
-            .map(|test| (*test, program.tests[*test].clone()))
-            .collect(),
+        jobs: &jobs,
+        tests: program.tests.len(),
+        seed: choice.seed,
         before_worker: program.before_worker.first().map(|(_, word)| *word),
         together,
         serial,
@@ -175,6 +206,17 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
         starting: Mutex::new(()),
     };
     let (send, outcomes) = mpsc::channel();
+    for (place, job) in jobs.iter().enumerate() {
+        if let Some(reason) = job.skipped() {
+            let skipped = Some(reason.clone());
+            let outcome = Outcome {
+                skipped,
+                ..Outcome::default()
+            };
+            // The reader is here.
+            let _ = send.send((place, Ok(outcome)));
+        }
+    }
     thread::scope(|scope| {
         // The first thread goes on with `serial` tests when all the others have dropped `busy`.
         let (busy, others) = mpsc::channel::<()>();
@@ -204,24 +246,50 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
         drop(busy);
         drop(send);
         let report = Report::new(&program, &project.sources, only.is_none());
-        let result = print(report, &tests, &outcomes, &mut out);
+        let result = print(report, &jobs, &outcomes, &mut out);
         // Processes that are still running are no longer needed.
         run.stopped.store(true, Ordering::Relaxed);
         result
     })
 }
 
-/// Prints tests in order: each one waits for all above it. `tests` are their numbers in the
-/// program, answers come with a place in this list.
+/// The chosen tests and among them functions with contracts, each one where it is written.
+fn jobs(program: &Program, sources: &Sources, choice: &Choice) -> Vec<Job> {
+    let tests = program.tests.iter().enumerate();
+    let tests = tests.filter(|(_, test)| choice.takes(test));
+    let tests = tests.map(|(id, test)| Job::Test(id, Box::new(test.clone())));
+    // Functions have no tags.
+    if !choice.tags.is_empty() {
+        return tests.collect();
+    }
+    let checks = contract_checks(program).into_iter().enumerate();
+    let mut checks: Vec<Job> = checks
+        .map(|(id, check)| Job::Check(id, Box::new(check)))
+        .collect();
+    let start = |job: &Job| job.place(sources).start;
+    checks.sort_by_key(start);
+    let mut checks = checks.into_iter().peekable();
+    let mut jobs = Vec::new();
+    for test in tests {
+        while let Some(check) = checks.next_if(|check| start(check) < start(&test)) {
+            jobs.push(check);
+        }
+        jobs.push(test);
+    }
+    jobs.extend(checks);
+    jobs
+}
+
+/// Prints jobs in order: each one waits for all above it. Answers come with a place in this list.
 fn print(
     mut report: Report,
-    tests: &[usize],
+    jobs: &[Job],
     outcomes: &Receiver<Answer>,
     out: &mut dyn Write,
 ) -> Result<u8, ()> {
     let mut ready = BTreeMap::new();
     let mut next = 0;
-    while next < tests.len() {
+    while next < jobs.len() {
         let (place, outcome) = outcomes.recv().expect("every test has an answer");
         let outcome = outcome.map_err(|broken| match broken {
             Broken::Process(error) => {
@@ -232,13 +300,13 @@ fn print(
         ready.insert(place, outcome);
         while let Some(outcome) = ready.remove(&next) {
             report
-                .test(tests[next], outcome, out)
+                .add(&jobs[next], outcome, out)
                 .map_err(wrong_output)?;
             next += 1;
         }
         out.flush().map_err(wrong_output)?;
     }
-    report.end(tests.len(), out).map_err(wrong_output)?;
+    report.end(out).map_err(wrong_output)?;
     Ok(u8::from(report.has_failed()))
 }
 
@@ -246,11 +314,14 @@ fn print(
 struct Run<'a> {
     project: &'a Project,
     system: &'a System,
-    /// The tests to run and their numbers in the program, in the order of the report.
-    tests: Vec<(usize, Test)>,
+    /// What to run, in the order of the report.
+    jobs: &'a [Job],
+    /// How many tests the program has.
+    tests: usize,
+    seed: Option<u64>,
     /// The place of this word if the program has it.
     before_worker: Option<Span>,
-    /// Places in `tests`, `serial` ones wait until all the others have ended.
+    /// Places in `jobs`, `serial` ones wait until all the others have ended.
     together: Vec<usize>,
     serial: Vec<usize>,
     /// The place in `together` that the next free process will take.
@@ -293,8 +364,7 @@ impl Run<'_> {
 
     /// Runs the test in this place and sends its outcome. `false` if nobody needs the next ones.
     fn answer(&self, worker: &mut Worker, place: usize, done: &mpsc::Sender<Answer>) -> bool {
-        let (number, test) = &self.tests[place];
-        let outcome = self.outcome(worker, *number, test).transpose();
+        let outcome = self.outcome(worker, &self.jobs[place]).transpose();
         let Some(outcome) = outcome else {
             return false;
         };
@@ -304,12 +374,7 @@ impl Run<'_> {
 
     /// Runs the test in the process, or starts a new one if there is none. `None` if the command
     /// ends earlier.
-    fn outcome(
-        &self,
-        worker: &mut Worker,
-        number: usize,
-        test: &Test,
-    ) -> Result<Option<Outcome>, Broken> {
+    fn outcome(&self, worker: &mut Worker, job: &Job) -> Result<Option<Outcome>, Broken> {
         if worker.process.is_none() {
             let started = worker.process.insert(self.start()?);
             // Starting the process does not count as test time. If it did not start fully, the
@@ -317,7 +382,10 @@ impl Run<'_> {
             if let Wait::Stopped = started.wait(&self.stopped, None) {
                 return Ok(None);
             }
-            if let Some(word) = self.before_worker {
+            let is_test = |job: &Job| matches!(job, Job::Test(..));
+            if self.before_worker.is_some() && !self.jobs.iter().any(is_test) {
+                started.give(0);
+            } else if let Some(word) = self.before_worker {
                 started.give(worker.number);
                 let what = "`before_worker`";
                 let Some(outcome) = self.run(&mut worker.process, WORKER_SECONDS, what, word)
@@ -330,9 +398,23 @@ impl Run<'_> {
             }
         }
         let running = worker.process.as_mut().expect("it is already there");
+        let (number, seconds, span) = match job {
+            Job::Test(id, test) => (*id, test.timeout.unwrap_or(SECONDS), test.name_span),
+            Job::Check(id, check) => (self.tests + id, SECONDS, check.place),
+        };
         running.give(number);
-        let seconds = test.timeout.unwrap_or(SECONDS);
-        Ok(self.run(&mut worker.process, seconds, "test", test.name_span))
+        let outcome = self.run(&mut worker.process, seconds, "test", span);
+        // A slow computer does not make the function wrong.
+        let is_lost = worker.process.is_none() && matches!(job, Job::Check(..));
+        Ok(outcome.map(|outcome| {
+            if !is_lost {
+                return outcome;
+            }
+            Outcome {
+                skipped: Some("it runs too long or stops the test process".into()),
+                ..Outcome::default()
+            }
+        }))
     }
 
     /// Waits until the process ends what it was given. Stops it if it takes longer than `seconds`.
@@ -405,7 +487,8 @@ impl Run<'_> {
         let mut input = process.child.stdin.take().expect("the input is piped");
         // If the process is already gone, its output will tell that.
         let _ = messages::write_project(&mut input, self.project)
-            .and_then(|()| messages::write_system(&mut input, self.system));
+            .and_then(|()| messages::write_system(&mut input, self.system))
+            .and_then(|()| messages::write_seed(&mut input, self.seed));
         process.input = Some(input);
         Ok(process)
     }

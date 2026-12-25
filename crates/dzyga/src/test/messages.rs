@@ -21,6 +21,8 @@ pub enum Message {
     Cut,
     /// Ready text of a failure.
     Failed(String),
+    /// Why the contracts of a function were not checked.
+    Skipped(String),
     /// The test has ended.
     Done,
 }
@@ -32,6 +34,7 @@ impl Message {
             Self::Output(bytes) => (b'o', &bytes[..]),
             Self::Cut => (b'c', &[][..]),
             Self::Failed(text) => (b'f', text.as_bytes()),
+            Self::Skipped(reason) => (b's', reason.as_bytes()),
             Self::Done => (b'd', &[][..]),
         };
         to.write_all(&[letter])?;
@@ -49,6 +52,7 @@ impl Message {
             b'o' => Self::Output(data),
             b'c' => Self::Cut,
             b'f' => Self::Failed(String::from_utf8_lossy(&data).into_owned()),
+            b's' => Self::Skipped(String::from_utf8_lossy(&data).into_owned()),
             b'd' => Self::Done,
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })
@@ -175,9 +179,31 @@ pub fn read_system(from: &mut dyn Read) -> io::Result<System> {
     Ok(System::new(&environment, env::vars_os(), files))
 }
 
+/// The number after `--seed`.
+pub fn write_seed(to: &mut dyn Write, seed: Option<u64>) -> io::Result<()> {
+    write_number(to, usize::from(seed.is_some()))?;
+    to.write_all(&seed.unwrap_or_default().to_le_bytes())
+}
+
+pub fn read_seed(from: &mut dyn Read) -> io::Result<Option<u64>> {
+    let is_given = read_number(from)? == 1;
+    let mut bytes = [0; 8];
+    from.read_exact(&mut bytes)?;
+    Ok(is_given.then_some(u64::from_le_bytes(bytes)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seed_arrives_unchanged() {
+        for sent in [None, Some(0), Some(u64::MAX)] {
+            let mut bytes = Vec::new();
+            write_seed(&mut bytes, sent).unwrap();
+            assert_eq!(read_seed(&mut &bytes[..]).unwrap(), sent);
+        }
+    }
 
     #[test]
     fn env_files_arrive_unchanged() {

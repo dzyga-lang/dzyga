@@ -36,7 +36,7 @@ Dzyga, a programming language
 
 Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga build [-o PATH] FILE.dzg
-       dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]
+       dzyga test [--tag NAME] [--skip NAME] [--seed N] [FILE.dzg]
        dzyga check [FILE.dzg]
        dzyga check --docs [FILE.dzg]
        dzyga config [--env NAME] [FILE.dzg]
@@ -53,9 +53,11 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   build FILE.dzg   compile the program into an executable file, `clang` 15 or newer is needed.
                    For now only numbers, structs, functions, conditions and loops
       -o PATH      where to put it, by default the name of the program in the current folder
-  test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file
+  test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file, and look
+                   for arguments that break `ensures` or `invariant` of its functions
       --tag NAME   only tests with this tag, for several options one of the tags is enough
       --skip NAME  no tests with this tag. Options go before the file name
+      --seed N     other random arguments for functions with contracts, the same ones for the same N
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
       --docs       list declarations without a description and broken links in descriptions
   config [FILE.dzg]
@@ -209,7 +211,16 @@ fn main() -> ExitCode {
 fn choice(words: &[&str]) -> Result<(test::Choice, usize), String> {
     let mut choice = test::Choice::default();
     let mut count = 0;
-    while let Some(option @ ("--tag" | "--skip")) = words.get(count).copied() {
+    while let Some(option @ ("--tag" | "--skip" | "--seed")) = words.get(count).copied() {
+        if option == "--seed" {
+            let number = words.get(count + 1).and_then(|number| number.parse().ok());
+            let number = number.ok_or("`--seed` needs a whole number from 0")?;
+            if choice.seed.replace(number).is_some() {
+                return Err("`--seed` is given twice".into());
+            }
+            count += 2;
+            continue;
+        }
         let name = words.get(count + 1).filter(|name| !name.starts_with('-'));
         let name = name.ok_or_else(|| format!("no tag given after `{option}`"))?;
         let tags = if option == "--tag" {
@@ -234,7 +245,7 @@ fn in_project(
     // The option comes first: `dzyga test --native a.dzg`.
     if let Some(option) = words.iter().find(|word| word.starts_with('-')) {
         let options: &[&str] = match command {
-            "test" => &["--tag", "--skip"],
+            "test" => &["--tag", "--skip", "--seed"],
             "check" => &["--docs"],
             "config" => &["--env"],
             _ => &[],

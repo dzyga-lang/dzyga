@@ -84,6 +84,9 @@ pub fn function(ids: &mut dyn Ids, function: &mut Function) {
         ids.class(class);
     }
     ids.file(&mut function.file);
+    if let Some(place) = &mut function.place {
+        ids.span(place);
+    }
     for (_, want) in &mut function.wanted_params {
         match want {
             Wanted::Enum(id) => ids.variants(id),
