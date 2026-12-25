@@ -949,6 +949,13 @@ fn a_dynamic_file_lends_a_struct() {
 }
 
 #[test]
+fn a_block_of_parallel_map_cannot_lend_an_outer_struct() {
+    let call = "[1].parallel_map(limit: 1) { |n| move_right(p, n) }";
+    let main = format!("# dynamic\np = Point.new\n{call}");
+    check_panic(LENT, &main, "", call, &["parallel_map", "`p`"]);
+}
+
+#[test]
 fn a_dynamic_file_lends_a_struct_to_an_operator() {
     for start in ["Mover.new", "Mover.new.as(Dynamic)"] {
         for (code, x) in [
