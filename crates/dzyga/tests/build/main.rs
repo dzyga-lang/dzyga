@@ -29,6 +29,7 @@ mod decorators;
 mod enums;
 mod floats;
 mod generics;
+mod kernel;
 mod macros;
 mod memory;
 mod mixins;
