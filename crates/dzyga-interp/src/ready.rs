@@ -1,11 +1,13 @@
 //! Methods that everything with `each` has. They are written in Dzyga, see `std/methods.dzg`, and
 //! here is what happens around them: arguments, the result and what is taken from Rust.
 
+use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
     Bang, FuncId, Known, LibraryMethod, Program, SUPER_LIBRARY, Ty, library_method, without_super,
 };
 
 use crate::boundary;
+use crate::parallel;
 use crate::run::{Called, Frame, MethodCall, accept, items_hint, needs_block, no_args, no_block};
 use crate::sort;
 use crate::tags;
@@ -48,7 +50,9 @@ pub fn bang(name: &str, args: usize) -> Bang {
 /// Starts the method. `!` is already checked.
 pub fn call(program: &Program, method: &LibraryMethod, call: MethodCall) -> Result<Called, String> {
     let name = without_super(call.name);
-    if !call.written.labels.is_empty() {
+    if name == PARALLEL_MAP {
+        parallel::check_call(program, &call)?;
+    } else if !call.written.labels.is_empty() {
         return Err(format!("`{name}` cannot have named arguments"));
     }
     if method.needs_block && call.block.is_none() {
@@ -163,7 +167,8 @@ pub fn claim(
     let want = types.without_nil(want);
     match (&*program.functions[func].name, value, want) {
         (
-            "map" | "select" | "reject" | "first" | "to_a" | "flat_map" | "sort" | "sort_by",
+            "map" | "select" | "reject" | "first" | "to_a" | "flat_map" | "sort" | "sort_by"
+            | PARALLEL_MAP,
             Value::Array(_),
             Ty::Array(_),
         ) => claim_array(program, want, value, check).map(|()| true),

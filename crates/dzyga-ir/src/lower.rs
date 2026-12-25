@@ -51,6 +51,7 @@ use crate::builtins::{self, builtins};
 use crate::changes;
 use crate::methods::without_super;
 use crate::names::{SELF, SUPER, has_debugger, names_in_lambdas};
+use crate::parallel::{self, no_leaving};
 use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told, type_name};
 use crate::{
@@ -308,6 +309,7 @@ fn lower_in(
         types: cx.types.clone(),
         tests,
         before_worker: cx.before_worker(),
+        actor_down: cx.actor_down(),
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
         has_boundary: !cx.dynamic.is_empty() && cx.type_errors.is_empty(),
     };
@@ -535,6 +537,7 @@ fn lower_method(
         function.f.locals.push(Local { name, kind });
     }
     function.keep_params();
+    function.f.passes_down = function.cx.def_lets_down(owner.scope, def);
     function.check_signature(def);
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);
@@ -554,7 +557,8 @@ fn lower_method(
         function.emit(InstrKind::Nil, end)
     };
     function.end(End::Return(result));
-    if !is_abstract {
+    // An error that leaves `on_start` is a fall of the actor.
+    if !is_abstract && !function.is_on_start(def) {
         function.check_declared(def);
     }
     let mut function = function.finish(full_name.clone(), own + params.len());
@@ -605,6 +609,7 @@ fn sign(cx: &Context, def: &Def, owner: Owner, first: FuncId, function: &mut Fun
     function.rest = params.iter().position(|p| p.rest).map(|rest| own + rest);
     function.forall = cx.forall.get(&first).cloned().unwrap_or_default();
     function.result = cx.result_type(owner.scope, def);
+    function.passes_down = cx.def_lets_down(owner.scope, def);
     if def.result.is_none() {
         function.kept = Kept::Never;
     }
@@ -902,6 +907,7 @@ impl Context {
         self.described = Rc::new(self.program_classes());
         self.described_enums = Rc::new(self.program_enums());
         self.describe_outside();
+        self.want_actor_down();
         self.first_block = next_id;
     }
 
@@ -954,6 +960,9 @@ impl Context {
             }
         }
         for error in borrow::check(program, first, &changing) {
+            self.type_error(error.span, error.message);
+        }
+        for error in parallel::check(program, first, &changing) {
             self.type_error(error.span, error.message);
         }
         for error in purity::check(program, first, &self.conditions, &self.getters) {
@@ -1361,6 +1370,10 @@ struct Code {
     tries: usize,
     /// How many `rescue` catch errors in this place.
     rescues: usize,
+    /// How many of them catch `ActorDown` of the language.
+    down_rescues: usize,
+    /// See `Function::passes_down`.
+    passes_down: bool,
     /// Errors that can leave this code from the places that are already built.
     thrown: Vec<Thrown>,
     /// See `Function::raises`.
@@ -1387,6 +1400,8 @@ struct Code {
     errors: HashMap<VarId, Rc<[ClassId]>>,
     /// Whether there is a `try` or a `raise` here whose error nobody catches.
     raises: bool,
+    /// Whether this is the block of `parallel_map`.
+    is_parallel: bool,
     /// The last language block inside this code, if an error leaves it this way.
     raising_block: Option<Span>,
     /// What the value of this language block or lambda must be.
@@ -1444,6 +1459,8 @@ impl Code {
             not_nil: HashSet::new(),
             only_nil: None,
             rescues: 0,
+            down_rescues: 0,
+            passes_down: false,
             thrown: Vec::new(),
             raises_of: Vec::new(),
             given_types: Vec::new(),
@@ -1457,6 +1474,7 @@ impl Code {
             try_with_rescue: None,
             errors: HashMap::new(),
             raises: false,
+            is_parallel: false,
             raising_block: None,
             wants: Wants::Unknown,
             values: Vec::new(),
@@ -1516,6 +1534,7 @@ impl Code {
             params,
             is_default: false,
             refuses: false,
+            passes_down: self.passes_down,
             wanted_params: Vec::new(),
             borrows: Vec::new(),
             kept: Kept::Always,
@@ -1864,6 +1883,9 @@ impl<'a> Builder<'a> {
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.after),
                     None => {
+                        if self.f.is_parallel {
+                            self.type_error(expr.span, no_leaving("break"));
+                        }
                         let value = self.optional(value.as_deref(), Ty::Unknown, expr.span);
                         self.note_break_value(value, expr.span);
                         End::Break(value)
@@ -2310,6 +2332,10 @@ impl<'a> Builder<'a> {
             self.cx.error(span, message);
         } else if self.leaves_check() {
             self.no_leaving_check("return", span);
+        } else if !self.outer.is_empty()
+            && (self.f.is_parallel || self.outer.iter().any(|code| code.is_parallel))
+        {
+            self.type_error(span, no_leaving("return"));
         }
         let result = self.optional(value, hint, span);
         if let (Place::Def(def), Some(value)) = (&self.place, value) {

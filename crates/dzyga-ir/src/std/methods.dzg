@@ -198,3 +198,15 @@ def min_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
   end
   best
 end
+
+# `items.parallel_map(limit: 10)`. Each call of the block gets copies of everything it reads. The
+# calls go one after another for now, so nobody looks at the limit here.
+def parallel_map(items : Dynamic, limit : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  all = []
+  try items.each { |item| all << item }
+  result = []
+  for item in all
+    result << (try block.call(item))
+  end
+  result
+end

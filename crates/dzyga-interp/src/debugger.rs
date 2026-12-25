@@ -9,7 +9,7 @@ use dzyga_syntax::{Error, Sources, Span};
 
 use crate::input::Input;
 use crate::output::Output;
-use crate::run::{Exit, Frame, Stop, passed_around};
+use crate::run::{Exit, Frame, Stack, Stop, passed_around};
 use crate::steps::Steps;
 use crate::value::Value;
 
@@ -60,8 +60,8 @@ impl Asking {
     /// An error in the input stays in the stop, and `exit` goes through it.
     pub fn catch(&mut self, program: &Program, exit: Exit) -> Option<Exit> {
         self.failed = Some(match exit {
-            Exit::Panic(error) => error,
-            Exit::Raise(Value::Error(error)) => Error {
+            Exit::Panic(error, _) => error,
+            Exit::Raise(Value::Error(error), _) => Error {
                 span: error.place.expect("`raise` has recorded the place"),
                 message: error.title(program),
             },
@@ -101,7 +101,7 @@ pub fn stop(
 /// the program with the new input.
 pub fn ask(
     program: &Program,
-    frames: &mut Vec<Frame>,
+    frames: &mut Stack,
     input: &mut Input,
     output: &mut Output,
 ) -> Result<Option<Rc<Program>>, Stop> {
