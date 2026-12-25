@@ -238,6 +238,20 @@ fn owner_has_fallen() {
 }
 
 #[test]
+fn supervisor_starts_neighbours_again() {
+    let source = "actor A\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  end\n  def div(n : Int) : \
+                  Int\n    1 / n\n  end\n  def on_stop\n    puts \"A #{n}\"\n  end\nend\nsingle actor \
+                  M\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  end\n  def on_stop\n    puts \
+                  \"M #{n}\"\n  end\nend\nsupervisor Root\n  restart :all\n  child M\n  pool A, size: \
+                  2\nend\nM.add\nM.add\nA.div(0) rescue 0\nputs M.add\n";
+    let ran = ran(source);
+    // Only the new states are there at the end.
+    let mut lines: Vec<_> = ran.out.lines().collect();
+    lines.sort_unstable();
+    assert_eq!((lines, ran.end), (vec!["1", "A 0", "A 0", "M 1"], Ok(0)));
+}
+
+#[test]
 fn exit_in_a_message() {
     let b = "actor B\n  a : A\n  def go\n    a.quit\n  end\n  def on_stop\n    puts \"b\"\n  end\n\
              end\n";
