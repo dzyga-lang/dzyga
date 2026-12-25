@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use dzyga_ir::changes::{Place, ended_walks};
 use dzyga_ir::{
     BinaryOp, Borrow, ClassId, End, FieldId, Function, Instr, InstrKind, Ty, Use, VarId,
 };
@@ -59,8 +60,8 @@ pub struct Layout {
     /// Variables with a header of their own.
     owners: Vec<VarId>,
     steps: HashMap<VarId, Step>,
-    /// `for` and its end have the same place in the code.
-    walks: HashMap<(usize, usize), VarId>,
+    /// The array of the `for` that ends in this place.
+    walks: HashMap<Place, VarId>,
     /// Texts that were put together before they are printed.
     texts: Vec<VarId>,
     /// Parameters whose count of `for`s a `return` must restore.
@@ -98,11 +99,16 @@ impl Layout {
         let in_array: HashSet<VarId> = ids.into_iter().filter(|id| layout.leads(*id)).collect();
         layout.steps.retain(|id, _| in_array.contains(id));
 
+        for (end, (block, i)) in ended_walks(function) {
+            if let InstrKind::Walk { items, .. } = &function.blocks[block].instrs[i].kind
+                && layout.headers.contains_key(items)
+            {
+                layout.walks.insert(end, *items);
+            }
+        }
         for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
             match inner(&instr.kind) {
                 InstrKind::Walk { items, .. } if layout.headers.contains_key(items) => {
-                    let place = (instr.span.start, instr.span.end);
-                    layout.walks.insert(place, *items);
                     if let Header::Param(param) = layout.headers[items]
                         && !is_read(function, param)
                         && !layout.walked.contains(&param)
@@ -265,7 +271,7 @@ impl Code<'_, '_> {
             InstrKind::Array(items) => self.new_array(target, items, span),
             InstrKind::Walk { items, .. } => self.walk(target, *items),
             InstrKind::Item { items, index, .. } => self.walk_item(target, *items, *index),
-            InstrKind::EndWalk => self.end_walk(span),
+            InstrKind::EndWalk => self.end_walk(),
             InstrKind::Binary { left, right, .. } => self.push(target, *left, *right, span),
             InstrKind::Method {
                 receiver: array,
@@ -285,7 +291,7 @@ impl Code<'_, '_> {
         false
     }
 
-    fn item_ty(&self, array: VarId) -> Ty {
+    pub fn item_ty(&self, array: VarId) -> Ty {
         let Ty::Array(id) = self.ty(array) else {
             unreachable!("only arrays get here");
         };
@@ -502,6 +508,20 @@ impl Code<'_, '_> {
         }
     }
 
+    /// The array leaves a variable that nobody needs any more.
+    pub fn take_array(&mut self, target: VarId, from: VarId) {
+        let (from, own) = (self.header(from), format!("%v{target}"));
+        self.move_header(&from, &own);
+        self.line(&format!("store ptr {own}, ptr %a{target}"));
+    }
+
+    /// Two arguments of a call: where the elements are and how many there are.
+    pub fn elements(&mut self, array: VarId) -> String {
+        let header = self.header(array);
+        let (data, size) = (self.get(&header, DATA), self.get(&header, SIZE));
+        format!("ptr {data}, i64 {size}")
+    }
+
     fn move_header(&mut self, from: &str, to: &str) {
         let value = self.value(&format!("load %array, ptr {from}"));
         // If this were the same header, it would become empty, but would not be freed twice.
@@ -656,9 +676,9 @@ impl Code<'_, '_> {
         self.store(target, Ty::Int, &size);
     }
 
-    fn end_walk(&mut self, span: Span) {
+    fn end_walk(&mut self) {
         // `for` over a range counts nothing.
-        let Some(array) = self.arrays.walks.get(&(span.start, span.end)).copied() else {
+        let Some(array) = self.arrays.walks.get(&self.place).copied() else {
             return;
         };
         if self.is_counted(array) {

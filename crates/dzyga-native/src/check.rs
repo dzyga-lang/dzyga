@@ -34,7 +34,7 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
     let mut clearing = None;
     let mut sizes = Sizes::new();
     let mut rest = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = copied.quiet.clone();
     while let Some(id) = queue.pop() {
         let place = places.get(&id).copied();
         let told = [errors.len(), skipped.len(), rest.len()];
@@ -130,22 +130,44 @@ fn is_generic(program: &Program, id: FuncId) -> bool {
         || !types.chain([function.result]).all(is_known)
 }
 
+/// Instructions and the places in the text of the function that led to them.
+fn placed(function: &Function) -> impl Iterator<Item = (usize, &Instr)> {
+    let blocks = function.blocks.iter().enumerate();
+    blocks.flat_map(|(id, block)| {
+        let start = function.inlined.get(id).and_then(|from| from.start);
+        let instrs = block.instrs.iter();
+        instrs.map(move |instr| (start.unwrap_or(instr.span).start, instr))
+    })
+}
+
 /// Reads that can happen before the constant gets a value: which function reads which constant.
 /// Commands go from top to bottom, and constants are not created in loops, so it is enough to know
 /// the first command that leads to the function.
 pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
     let calls = |id: FuncId| {
         let function = &program.functions[id];
-        let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-        instrs.flat_map(|instr| {
+        placed(function).flat_map(|(start, instr)| {
             let calls = structs::calls(program, function, &instr.kind).into_iter();
-            calls.map(|func| (instr.span.start, func))
+            calls.map(move |func| (start, func))
         })
     };
     let mut commands: Vec<_> = calls(Program::MAIN).collect();
     commands.sort_unstable();
     let mut seen = HashSet::new();
     let mut found = HashSet::new();
+    let read = |start: usize, instr: &Instr| match structs::inner(&instr.kind) {
+        InstrKind::Const(read) => {
+            let place = program.constants[*read].span;
+            place.filter(|place| start < place.end).map(|_| *read)
+        }
+        _ => None,
+    };
+    // Code of functions with a block stands right in the commands.
+    let main = &program.functions[Program::MAIN];
+    if !main.inlined.is_empty() {
+        let reads = placed(main).filter_map(|(start, instr)| read(start, instr));
+        found.extend(reads.map(|id| (Program::MAIN, id)));
+    }
     for (start, func) in commands {
         let mut queue = vec![func];
         while let Some(id) = queue.pop() {
@@ -155,12 +177,7 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
             queue.extend(calls(id).map(|(_, func)| func));
             let instrs = program.functions[id].blocks.iter();
             for instr in instrs.flat_map(|block| &block.instrs) {
-                if let InstrKind::Const(read) = structs::inner(&instr.kind)
-                    && let Some(place) = program.constants[*read].span
-                    && start < place.end
-                {
-                    found.insert((id, *read));
-                }
+                found.extend(read(start, instr).map(|read| (id, read)));
             }
         }
     }

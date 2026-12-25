@@ -108,8 +108,13 @@ fn check_size(
     };
     let error = |id: FuncId, message: String| {
         let function = &program.functions[id];
-        let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-        let span = instrs.map(|instr| instr.span).min_by_key(|span| span.start);
+        let blocks = function.blocks.iter().enumerate();
+        let spans = blocks.flat_map(|(id, block)| {
+            let start = function.inlined.get(id).and_then(|from| from.start);
+            let instrs = block.instrs.iter();
+            instrs.map(move |instr| start.unwrap_or(instr.span))
+        });
+        let span = spans.min_by_key(|span| span.start);
         unsupported(span.unwrap_or(Span { start: 0, end: 0 }), &message)
     };
     let name = |id: FuncId| match id {

@@ -20,7 +20,6 @@ fn not_supported_yet() {
         ("x : String? = nil", "1:5", "type `String?`"),
         ("exit 1", "1:1", "`exit`"),
         ("puts ARGS", "1:6", "`ARGS`"),
-        ("loop do\n  break\nend", "1:1", "a call with a block"),
         ("f = ->(x) { 1 }", "1:5", "a lambda"),
         ("puts \"a\".size", "1:6", "method `size` of a string"),
         ("puts \"abc\"[0]", "1:6", "`[ ]` here"),

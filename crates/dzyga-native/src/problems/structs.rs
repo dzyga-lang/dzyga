@@ -34,7 +34,8 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         }
         InstrKind::SetName { object, name, .. } => {
             let (id, class) = structs::class(program, around.ty(*object))?;
-            match Class::find_write(&program.classes, id, name, function.class) {
+            let from = function.sees(&program.classes, id, name);
+            match Class::find_write(&program.classes, id, name, from) {
                 Ok(Use::Method(_)) => Some(own_setter(class, &format!("{name}="))),
                 _ => None,
             }

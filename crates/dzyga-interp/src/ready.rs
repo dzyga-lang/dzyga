@@ -6,6 +6,8 @@ use dzyga_ir::{
     Bang, FuncId, Known, LibraryMethod, Program, SUPER_LIBRARY, Ty, library_method, without_super,
 };
 
+use dzyga_runtime::range;
+
 use crate::boundary;
 use crate::parallel;
 use crate::run::{Called, Frame, MethodCall, accept, items_hint, needs_block, no_args, no_block};
@@ -95,13 +97,7 @@ pub fn call(program: &Program, method: &LibraryMethod, call: MethodCall) -> Resu
 
 fn check_number(name: &str, count: &Value) -> Result<(), String> {
     match count {
-        Value::Int(n) if name == "first" && *n < 0 => Err(format!(
-            "`first({n})`: the number of elements cannot be negative"
-        )),
-        Value::Int(n) if name == "each_slice" && *n < 1 => Err(format!(
-            "`each_slice({n})`: the size of a part must be at least 1"
-        )),
-        Value::Int(_) => Ok(()),
+        Value::Int(count) => range::check_count(name, *count),
         other => {
             let ty = other.type_name();
             Err(format!("method `{name}` expected `Int`, got `{ty}`"))

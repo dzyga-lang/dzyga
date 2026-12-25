@@ -247,6 +247,7 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         | InstrKind::Panic(_)
         | InstrKind::Broken(_)
         | InstrKind::Accept
+        | InstrKind::Inline(_)
         | InstrKind::Old(_)
         | InstrKind::Quote { .. }
         | InstrKind::Exit(_)
