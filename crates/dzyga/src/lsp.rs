@@ -1,7 +1,7 @@
 //! The `dzyga lsp` command: a language server. The editor sends the text of open files, and gets
 //! errors, places of declarations and descriptions.
 
-mod json;
+pub mod json;
 pub mod locals;
 mod place;
 mod program;
