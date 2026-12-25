@@ -13,27 +13,39 @@ pub struct Files {
     /// The root of the project or the folder of the only file. `None` if there are only files
     /// that were read before.
     folder: Option<PathBuf>,
-    /// By the path as the macro wrote it: the text or why there is none.
-    read: Mutex<BTreeMap<String, Text>>,
+    /// The same for every spin: a call in its code reads its own files.
+    spins: Vec<PathBuf>,
+    /// The text or why there is none.
+    read: Mutex<BTreeMap<Asked, Text>>,
     /// Stops the macro that is running, see `stop_with`.
     pub(crate) stop: Arc<AtomicBool>,
 }
 
 pub type Text = Result<String, String>;
 
+/// The spin with the call, `None` for the project itself, and the path as the macro wrote it.
+pub type Asked = (Option<usize>, String);
+
 impl Files {
     pub fn new(folder: &Path) -> Self {
         Self {
             folder: Some(folder.to_path_buf()),
+            spins: Vec::new(),
             read: Mutex::default(),
             stop: Arc::default(),
         }
     }
 
+    /// The folders of spins by their numbers.
+    pub fn with_spins(self, spins: Vec<PathBuf>) -> Self {
+        Self { spins, ..self }
+    }
+
     /// Files that somebody has already read, there will be no others.
-    pub fn ready(read: BTreeMap<String, Text>) -> Self {
+    pub fn ready(read: BTreeMap<Asked, Text>) -> Self {
         Self {
             folder: None,
+            spins: Vec::new(),
             read: Mutex::new(read),
             stop: Arc::default(),
         }
@@ -46,44 +58,52 @@ impl Files {
     }
 
     /// What was read.
-    pub fn texts(&self) -> BTreeMap<String, Text> {
+    pub fn texts(&self) -> BTreeMap<Asked, Text> {
         self.known().clone()
     }
 
     /// The files that macros have read and where they are. One that was not found is here too.
-    pub fn places(&self) -> Vec<(PathBuf, String)> {
+    pub fn places(&self) -> Vec<(PathBuf, Asked)> {
         let read = self.known();
-        let found = read.keys().filter_map(|path| {
-            let place = place(self.folder.as_deref()?, path)?;
-            Some((place, path.clone()))
+        let found = read.keys().filter_map(|asked| {
+            let place = place(self.folder(asked.0)?, &asked.1)?;
+            Some((place, asked.clone()))
         });
         found.collect()
     }
 
     /// Whether the file still has the text that macros got.
-    pub fn is_same(&self, path: &str) -> bool {
-        self.known().get(path) == Some(&self.read_new(path))
+    pub fn is_same(&self, asked: &Asked) -> bool {
+        self.known().get(asked) == Some(&self.read_new(asked))
     }
 
-    pub fn read(&self, path: &str) -> Text {
-        if let Some(text) = self.known().get(path) {
+    /// `spin` is where the call of the macro is written.
+    pub fn read(&self, spin: Option<usize>, path: &str) -> Text {
+        let asked = (spin, path.to_string());
+        if let Some(text) = self.known().get(&asked) {
             return text.clone();
         }
-        let text = self.read_new(path);
-        let mut read = self.known();
-        read.insert(path.to_string(), text.clone());
+        let text = self.read_new(&asked);
+        self.known().insert(asked, text.clone());
         text
     }
 
-    fn known(&self) -> MutexGuard<'_, BTreeMap<String, Text>> {
+    fn known(&self) -> MutexGuard<'_, BTreeMap<Asked, Text>> {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn read_new(&self, path: &str) -> Text {
+    fn folder(&self, spin: Option<usize>) -> Option<&Path> {
+        match spin {
+            None => self.folder.as_deref(),
+            Some(spin) => self.spins.get(spin).map(PathBuf::as_path),
+        }
+    }
+
+    fn read_new(&self, (spin, path): &Asked) -> Text {
         let outside = || {
             format!("a macro can only read files of the project, `{path}` is outside of its folder")
         };
-        let Some(folder) = &self.folder else {
+        let Some(folder) = self.folder(*spin) else {
             return Err(format!("could not read `{path}`"));
         };
         let place = place(folder, path).ok_or_else(outside)?;

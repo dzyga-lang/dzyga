@@ -71,7 +71,10 @@ pub fn lower_wrapper(
     let decorated = &def.decorators[number];
     let own = usize::from(owner.object);
     let params: Vec<&Param> = def.params.iter().filter(|param| !param.block).collect();
-    let found = cx.decorators.get(&decorated.name).cloned();
+    // Decorators are only in the project itself, and a spin does not see its names.
+    let is_visible = cx.spin_at(decorated.name_span).is_none();
+    let found = cx.decorators.get(&decorated.name).filter(|_| is_visible);
+    let found = found.cloned();
     let is_memoized = decorated.name == MEMOIZED;
     let is_fine = !is_memoized || cx.check_memoized(def, decorated, owner);
     if !is_fine || found.is_none() && !is_memoized {

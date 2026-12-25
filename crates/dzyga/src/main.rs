@@ -76,7 +76,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   -h, --help       show this help
 
 The project root is the directory with a Spinfile. The .dzg files in it and in nested directories
-see each other. The environment is `test` for `dzyga test` and `development` for the others, the
+see each other, and `spin \"http\", path: \"../http\"` in the Spinfile adds the module Http from another
+directory. The environment is `test` for `dzyga test` and `development` for the others, the
 variable DZYGA_ENV changes it. Variables that the system does not have are taken from .env.<environment>
 and .env in the project root.";
 

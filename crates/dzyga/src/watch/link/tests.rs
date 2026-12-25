@@ -1,21 +1,24 @@
+use dzyga_macro::Files;
+use dzyga_syntax::Sources;
+
 use super::*;
 
 fn bundle() -> Bundle {
     let texts = [("a.txt", Ok("text")), ("b.txt", Err("no such file"))];
     let own = |text: Result<&str, &str>| text.map(String::from).map_err(String::from);
-    Bundle {
+    let texts = texts.into_iter();
+    let texts = texts.map(|(path, text)| ((None, path.to_string()), own(text)));
+    let mut sources = Sources::one("Spinfile", "dzyga \"0.1\"\n");
+    sources.add("a.dzg", "");
+    sources.add("b.dzg", "puts \"привіт\"\n");
+    let project = Project {
+        sources,
         code: 1,
-        main: 1,
-        files: vec![
-            ("Spinfile".into(), "dzyga \"0.1\"\n".into()),
-            ("a.dzg".into(), String::new()),
-            ("b.dzg".into(), "puts \"привіт\"\n".into()),
-        ],
-        read: texts
-            .into_iter()
-            .map(|(path, text)| (path.into(), own(text)))
-            .collect(),
-    }
+        files: Files::ready(texts.collect()),
+        folder: None,
+        spins: Vec::new(),
+    };
+    Bundle::new(&project, 1)
 }
 
 #[test]
@@ -29,7 +32,7 @@ fn bundle_goes_through_bytes() {
 
 #[test]
 fn bundle_gives_the_same_project() {
-    let (project, main) = bundle().project();
+    let (project, main) = bundle().project().unwrap();
     assert_eq!(Bundle::new(&project, main), bundle());
 }
 

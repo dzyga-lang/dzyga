@@ -8,14 +8,15 @@ mod declared;
 mod expand;
 mod files;
 mod shown;
+mod spins;
 
 use std::collections::HashSet;
 use std::io::Write;
 
-use dzyga_syntax::{Error, Macros, Part, Sources, Tree, check_together, macro_names, parse_one};
+use dzyga_syntax::{Error, Macros, Part, Sources, Tree, check_from, macro_names};
 
 pub use expand::{Around, Expander};
-pub use files::{Files, Text};
+pub use files::{Asked, Files, Text};
 pub use shown::expanded_text;
 
 /// What macros need from outside.
@@ -41,45 +42,12 @@ pub fn open_files(
     first: usize,
     env: &mut Env,
 ) -> Result<(Vec<Tree>, Expander), Vec<Error>> {
-    let last = sources.files().len();
-    let texts = sources.files()[first..].iter();
-    let names: HashSet<String> = texts.flat_map(|file| macro_names(&file.text)).collect();
-    let mut errors = Vec::new();
-    let mut trees = Vec::new();
-    for file in &sources.files()[first..] {
-        let tree = if names.is_empty() {
-            parse_one(&file.text, file.start)
-        } else {
-            let mut part = Part::new(&file.text, file.start);
-            part.macros = Macros::Any(&names);
-            part.read()
-                .map(|read| read.tree)
-                .map_err(|broken| broken.errors)
-        };
-        match tree {
-            Ok(tree) => trees.push(tree),
-            Err(found) => errors.extend(found),
-        }
+    let (trees, expander, errors) = open(sources, first, env, false);
+    if errors.is_empty() {
+        Ok((trees, expander))
+    } else {
+        Err(errors)
     }
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-    let mut expander = Expander::default();
-    expander.declare(&trees, &[])?;
-    if !names.is_empty() {
-        trees.clear();
-        for file in first..last {
-            match expander.expand(sources, file, Around::default(), env) {
-                Ok(tree) => trees.push(tree),
-                Err(found) => errors.extend(found),
-            }
-        }
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-    }
-    check_together(&trees)?;
-    Ok((trees, expander))
 }
 
 /// The same for a command that only reads: a file with an error does not hide the others. If macros
@@ -89,36 +57,115 @@ pub fn open_good(
     first: usize,
     env: &mut Env,
 ) -> (Vec<Tree>, Expander, Vec<Error>) {
-    let last = sources.files().len();
-    let texts = sources.files()[first..].iter();
-    let names: HashSet<String> = texts.flat_map(|file| macro_names(&file.text)).collect();
+    open(sources, first, env, true)
+}
+
+/// Files of one spin or of the project itself, they stand together.
+struct Group {
+    spin: Option<usize>,
+    /// Names of its macros and of the macros in the groups before it.
+    names: HashSet<String>,
+    /// Numbers of the files that were parsed.
+    files: Vec<usize>,
+    trees: Vec<Tree>,
+}
+
+/// Parses the files. Macros are only recognized.
+fn read(sources: &Sources, first: usize, errors: &mut Vec<Error>) -> Vec<Group> {
+    let files = &sources.files()[first..];
+    let mut number = first;
+    let mut names = HashSet::new();
+    let mut groups = Vec::new();
+    for files in files.chunk_by(|a, b| a.spin == b.spin) {
+        names.extend(files.iter().flat_map(|file| macro_names(&file.text)));
+        let mut group = Group {
+            spin: files[0].spin,
+            names: names.clone(),
+            files: Vec::new(),
+            trees: Vec::new(),
+        };
+        for file in files {
+            let mut part = Part::new(&file.text, file.start);
+            if !names.is_empty() {
+                part.macros = Macros::Any(&names);
+            }
+            match part.read() {
+                Ok(read) => {
+                    group.files.push(number);
+                    group.trees.push(read.tree);
+                }
+                Err(broken) => errors.extend(broken.errors),
+            }
+            number += 1;
+        }
+        groups.push(group);
+    }
+    groups
+}
+
+/// If it does not `go_on`, the trees mean nothing after an error.
+fn open(
+    sources: &mut Sources,
+    first: usize,
+    env: &mut Env,
+    go_on: bool,
+) -> (Vec<Tree>, Expander, Vec<Error>) {
     let mut errors = Vec::new();
-    let mut files = Vec::new();
-    let mut trees = Vec::new();
-    for number in first..last {
-        let file = &sources.files()[number];
-        let mut part = Part::new(&file.text, file.start);
-        part.macros = Macros::Any(&names);
-        match part.read() {
-            Ok(read) => {
-                files.push(number);
-                trees.push(read.tree);
-            }
-            Err(broken) => errors.extend(broken.errors),
-        }
-    }
     let mut expander = Expander::default();
-    if let Err(found) = expander.declare(&trees, &[]) {
-        errors.extend(found);
-        return (trees, expander, errors);
-    }
-    if !names.is_empty() {
-        for (tree, file) in trees.iter_mut().zip(files) {
-            match expander.expand(sources, file, Around::default(), env) {
-                Ok(expanded) => *tree = expanded,
-                Err(found) => errors.extend(found),
+    let mut all: Vec<Tree> = Vec::new();
+    let groups = read(sources, first, &mut errors);
+    let is_read = errors.is_empty();
+    let with_files: Vec<usize> = groups.iter().filter_map(|group| group.spin).collect();
+    for mut group in groups {
+        if !go_on && !errors.is_empty() {
+            break;
+        }
+        let start = all.len();
+        // Tests of a spin and everything for them are only in its own project. Here they are read
+        // for the last time.
+        let mut with_tests = None;
+        let declared = if group.spin.is_some() {
+            let own = with_tests.insert(expander.clone());
+            own.declare(&group.trees, &[])
+        } else {
+            expander.declare(&group.trees, &[])
+        };
+        let is_declared = declared.is_ok();
+        errors.extend(declared.err().into_iter().flatten());
+        let mut trees = match group.spin {
+            Some(_) => group.trees.clone(),
+            None => std::mem::take(&mut group.trees),
+        };
+        if is_declared && !group.names.is_empty() {
+            let expander = with_tests.as_ref().unwrap_or(&expander);
+            for (tree, file) in trees.iter_mut().zip(&group.files) {
+                match expander.expand(sources, *file, Around::default(), env) {
+                    Ok(expanded) => *tree = expanded,
+                    Err(found) => errors.extend(found),
+                }
+            }
+        }
+        all.append(&mut trees);
+        if !go_on && errors.is_empty() {
+            errors.extend(check_from(&all, start).err().into_iter().flatten());
+        }
+        if let Some(spin) = group.spin {
+            let spin = &sources.spins[spin];
+            errors.extend(spins::check(spin, &group.trees, is_read));
+            all[start..].iter_mut().for_each(spins::drop_tests);
+            let mut trees = group.trees;
+            trees.iter_mut().for_each(spins::drop_tests);
+            if is_declared {
+                let declared = expander.declare(&trees, &[]);
+                errors.extend(declared.err().into_iter().flatten());
             }
         }
     }
-    (trees, expander, errors)
+    let is_empty = |spin: &usize| !with_files.contains(spin);
+    if go_on || errors.is_empty() {
+        for spin in (0..sources.spins.len()).filter(is_empty) {
+            errors.extend(spins::check(&sources.spins[spin], &[], true));
+        }
+    }
+    (all, expander, errors)
 }
