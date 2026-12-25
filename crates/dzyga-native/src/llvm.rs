@@ -118,7 +118,13 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         writeln!(bodies, "{header} nounwind{inline} {{\n{text}}}\n").unwrap();
     }
     let main = Program::MAIN;
-    let symbols = module.symbol_table();
+    let code = [&module.helpers, &bodies, &module.slow];
+    let prints_symbols = code.iter().any(|code| code.contains("_symbol(i64 "));
+    let symbols = if prints_symbols {
+        module.symbol_table()
+    } else {
+        String::new()
+    };
     Ok(format!(
         "{DECLARED}\n{}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
         module.layouts, module.constants, symbols, module.helpers, bodies, module.slow
