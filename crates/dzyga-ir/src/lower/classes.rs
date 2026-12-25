@@ -1,6 +1,7 @@
 //! Classes, structs and `error`: description, name checks, creating an object, and own fields and
 //! methods inside a class.
 
+mod constructors;
 mod enumerable;
 pub mod factories;
 mod groups;
@@ -33,6 +34,7 @@ use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
     InstrKind, Library, Literal, Params, Ty, Types, VarId, Written,
 };
+pub use constructors::AddedFields;
 pub use groups::{Hidden, LetNeed, SetupInfo, list_tests, lower_group, lower_setup, lower_test};
 pub use inherit::{no_text, show_type};
 pub use mixins::{Before, Link, lower_copies};
@@ -665,6 +667,9 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
             },
             None => owner(!method.on_class),
         };
+        if owner.is_new(cx, &method.def) {
+            cx.check_own_new(id, method);
+        }
         lower_method(cx, &method.def, owner, method.is_abstract, functions);
     }
     groups::lower_hooks(cx, id, functions);
@@ -1059,6 +1064,8 @@ impl Context {
             self.error(method.span, message);
         } else if is_operator(&def.name) {
             self.check_operator(method);
+        } else if def.name == "new" && method.on_class && class.kind == ClassKind::Class {
+            // `check_own_new` looks at it when all types are known.
         } else if def.name == "new" {
             let message = match class.kind {
                 ClassKind::Actor => "an actor has no `new`, it is started with `spawn`",
@@ -1997,12 +2004,14 @@ impl Builder<'_> {
                 whole: signature,
             };
             let values = self
-                .arguments(name, &known, args, Some(ready), span)
+                .arguments(name, &known, args, Some(ready), None, span)
                 .written;
             let any = self.block_result(infer, signature, place);
             (values, self.passed_block(name, &known, block, any, span))
         } else {
-            let values = self.arguments(name, signature, args, None, span).written;
+            let values = self
+                .arguments(name, signature, args, None, None, span)
+                .written;
             (
                 values,
                 self.passed_block(name, signature, block, None, span),
@@ -2066,6 +2075,9 @@ impl Builder<'_> {
             self.check_rest("new", args, block);
             return self.emit(InstrKind::Nil, span);
         }
+        if name == "new" && class.own_new().is_some() {
+            return self.call_own_new(id, &class, written, args, block, span);
+        }
         if name != class.maker() {
             let message = match class.class_method(name) {
                 Some(method) if !method.private || self.text_class() == Some(method.owner) => {
@@ -2100,47 +2112,63 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        let values = self.new_args(&class, args);
+        let new = format!("{}.{}", class.name, class.maker());
+        let values = self.new_args(&class, &new, args);
         if let Some(block) = block {
-            let new = format!("{}.{}", class.name, class.maker());
             self.method_block(&new, Some(block));
             self.no_block(&new, block);
         }
         self.make(id, &class, written, values, span)
     }
 
-    /// Values of fields by their names, and whether there are wrong ones.
-    pub fn new_args(&mut self, class: &ClassInfo, args: &[Arg]) -> (Vec<Option<VarId>>, bool) {
-        let new = format!("{}.{}", class.name, class.maker());
+    /// Values of fields by their names, and whether there are wrong ones. `new` is the name of the
+    /// call for errors.
+    pub fn new_args(
+        &mut self,
+        class: &ClassInfo,
+        new: &str,
+        args: &[Arg],
+    ) -> (Vec<Option<VarId>>, bool) {
         let mut values: Vec<Option<VarId>> = vec![None; class.fields.len()];
         let mut wrong_args = false;
         for arg in args {
-            let label = arg.name.as_ref().map(|label| &*label.name);
-            let field = label.and_then(|name| class.field(name));
-            let written = label.and_then(|name| self.written_to(class, name));
-            let is_loose = label.and_then(|name| class.written_to(name));
-            let is_loose = is_loose.is_some_and(|(_, is_dynamic)| is_dynamic) && !self.is_dynamic;
-            let value = self.value_as(&arg.value, written.unwrap_or_default());
-            if is_loose {
-                self.give_away(value, arg.value.span);
-            } else if let (Some(name), Some(ty)) = (label, written) {
-                self.expect_in(&format!("field `{name}`: "), ty, value, arg.value.span);
-            }
-            let problem = match (label, field) {
-                (None, _) => format!("`{new}` needs the name of a field: `name: value`"),
-                (Some(name), None) => format!("{} has no field `{name}`", class.title()),
-                (Some(name), Some(id)) => {
-                    let Some(what) = class.not_for_new(id) else {
-                        values[id] = Some(value);
-                        continue;
-                    };
-                    format!("field `{name}` is {what}, it is not passed to `{new}`")
-                }
-            };
-            self.cx.error(arg.value.span, problem);
-            wrong_args = true;
+            wrong_args |= !self.new_arg(class, new, arg, &mut values);
         }
         (values, wrong_args)
+    }
+
+    /// Computes one of them. `false` if it is wrong.
+    fn new_arg(
+        &mut self,
+        class: &ClassInfo,
+        new: &str,
+        arg: &Arg,
+        values: &mut [Option<VarId>],
+    ) -> bool {
+        let label = arg.name.as_ref().map(|label| &*label.name);
+        let field = label.and_then(|name| class.field(name));
+        let written = label.and_then(|name| self.written_to(class, name));
+        let is_loose = label.and_then(|name| class.written_to(name));
+        let is_loose = is_loose.is_some_and(|(_, is_dynamic)| is_dynamic) && !self.is_dynamic;
+        let value = self.value_as(&arg.value, written.unwrap_or_default());
+        if is_loose {
+            self.give_away(value, arg.value.span);
+        } else if let (Some(name), Some(ty)) = (label, written) {
+            self.expect_in(&format!("field `{name}`: "), ty, value, arg.value.span);
+        }
+        let problem = match (label, field) {
+            (None, _) => format!("`{new}` needs the name of a field: `name: value`"),
+            (Some(name), None) => format!("{} has no field `{name}`", class.title()),
+            (Some(name), Some(id)) => match class.not_for_new(id) {
+                None => {
+                    values[id] = Some(value);
+                    return true;
+                }
+                Some(what) => format!("field `{name}` is {what}, it is not passed to `{new}`"),
+            },
+        };
+        self.cx.error(arg.value.span, problem);
+        false
     }
 
     /// The object with these values. `written` is the name of the call.

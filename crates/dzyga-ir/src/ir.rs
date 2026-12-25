@@ -1624,6 +1624,21 @@ pub enum InstrKind {
     New(ClassId),
     /// Checks that all fields of a new object have values. The result is the object itself.
     Ready(VarId),
+    /// `super` in an own `new`: creates the object and gives values to its fields. `seed` is the
+    /// hidden parameter of `new`: `nil`, or what a subclass has made with `Seed`.
+    Build {
+        class: ClassId,
+        seed: VarId,
+        values: Vec<(FieldId, VarId)>,
+    },
+    /// What a subclass tells the own `new` of an ancestor: its class and values of the fields it
+    /// adds. It is an object that is never seen by the program. `from` is set in an own `new`: its
+    /// hidden parameter, it can come from a subclass of this one.
+    Seed {
+        class: ClassId,
+        from: Option<VarId>,
+        values: Vec<(FieldId, VarId)>,
+    },
     /// The field itself of an object of this class, bypassing the getter.
     Field {
         object: VarId,
@@ -1800,6 +1815,8 @@ impl InstrKind {
                 **read = inner.without_types(types);
             }
             Self::New(id)
+            | Self::Build { class: id, .. }
+            | Self::Seed { class: id, .. }
             | Self::Variant { of: id, .. }
             | Self::IsClass { class: id, .. }
             | Self::IsError { class: id, .. }
@@ -1844,6 +1861,14 @@ impl InstrKind {
             | Self::Gets => Vec::new(),
             Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],
+            Self::Build { seed, values, .. } => {
+                let values = values.iter().map(|(_, value)| *value);
+                std::iter::once(*seed).chain(values).collect()
+            }
+            Self::Seed { from, values, .. } => {
+                let values = values.iter().map(|(_, value)| *value);
+                from.iter().copied().chain(values).collect()
+            }
             Self::Recall(recall) => {
                 let args = recall.args.iter().copied();
                 std::iter::once(recall.object).chain(args).collect()

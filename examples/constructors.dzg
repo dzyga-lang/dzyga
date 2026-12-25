@@ -1,0 +1,96 @@
+# Own `new`: `super(...)` creates the object
+
+def digest(text : String) : String
+  "#{text.size}:#{text.upcase}"
+end
+
+class User
+  name : String
+  private hash : String
+
+  # The password comes in, only its hash is kept
+  def self.new(name : String, password : String) : User
+    user = super(name: name.strip, hash: digest(password))
+    puts "created #{user.name}"
+    user
+  end
+
+  # Bare `new` is the own one
+  def self.guest : User
+    new("Guest", password: "")
+  end
+
+  def password?(value : String) : Bool
+    hash == digest(value)
+  end
+end
+
+anya = User.new(" Anya ", password: "secret")
+puts anya.password?("secret")
+puts anya.password?("guess")
+puts User.guest.name
+
+# A subclass takes the parameters of the parent and its own fields
+
+class Admin < User
+  level : Int = 1
+end
+
+boss = Admin.new("Boss", password: "root", level: 5)
+puts "#{boss.name} #{boss.level} #{boss.password?("root")}"
+
+# Or has its own `new`
+
+class Robot < Admin
+  def self.new(number : Int) : Robot
+    super("robot #{number}", password: "beep", level: 0)
+  end
+end
+
+puts Robot.new(7).name
+
+# `new` can raise an error
+
+error NotFound
+  id : Int
+end
+
+module Http
+  def title(id : Int) : String raises NotFound
+    raise NotFound.new(id: id) if id > 100
+    "Page #{id}"
+  end
+end
+
+class Page
+  id : Int
+  title : String
+
+  def self.new(id : Int) : Page raises NotFound
+    loaded = try Http.title(id)
+    super(id: id, title: loaded)
+  end
+end
+
+begin
+  puts try Page.new(1)
+  puts try Page.new(404)
+rescue e : NotFound
+  puts "no page #{e.id}"
+end
+
+# `invariant` is checked when `new` has finished
+
+class Account
+  writable balance : Int
+
+  invariant balance >= 0
+
+  def self.new(sum : Int) : Account
+    account = super(balance: sum)
+    account.balance = 0 if sum < 0
+    account
+  end
+end
+
+puts Account.new(-5)

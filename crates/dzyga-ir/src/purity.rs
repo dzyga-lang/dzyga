@@ -256,7 +256,7 @@ impl<'a> Purity<'a> {
             return fresh && self.program.functions[id].cells == 0;
         }
         match self.maker(id, var).map(inner) {
-            Some(InstrKind::New(_)) => true,
+            Some(InstrKind::New(_) | InstrKind::Build { .. }) => true,
             Some(InstrKind::Copy(from) | InstrKind::Move(from)) => {
                 self.is_fresh((id, fresh), *from)
             }
@@ -306,12 +306,12 @@ impl<'a> Purity<'a> {
             InstrKind::ParseJson { ty, .. } => {
                 let (classes, types) = (&self.program.classes, &self.program.types);
                 for id in classes.read_from_json(types, *ty) {
-                    let class = &classes[id];
-                    let setters = class.fields.iter().filter_map(|f| class.setter(&f.name));
-                    step.calls.extend(setters.map(|setter| (setter.func, true)));
-                    let defaults = class.fields.iter().filter_map(|field| field.default);
-                    step.calls.extend(defaults.map(|default| (default, true)));
+                    self.fill(&mut step, id);
                 }
+            }
+            // An own `new` of an ancestor will create an object of this class.
+            InstrKind::Build { class, .. } | InstrKind::Seed { class, .. } => {
+                self.fill(&mut step, *class);
             }
             InstrKind::Stub { .. } => step.does = Some("replaces a function".into()),
             InstrKind::RunExample(_) => step.does = Some("runs a test".into()),
@@ -451,6 +451,15 @@ impl<'a> Purity<'a> {
             None => {}
         }
         step
+    }
+
+    /// What gives values to the fields of a new object.
+    fn fill(&self, step: &mut Step, class: ClassId) {
+        let class = &self.program.classes[class];
+        let setters = class.fields.iter().filter_map(|f| class.setter(&f.name));
+        step.calls.extend(setters.map(|setter| (setter.func, true)));
+        let defaults = class.fields.iter().filter_map(|field| field.default);
+        step.calls.extend(defaults.map(|default| (default, true)));
     }
 
     /// `sort_by` compares what the block gives, and `group_by` makes keys of it.

@@ -856,11 +856,14 @@ impl Known<'_> {
                 args,
                 written,
             } => self.call_block(*level, args, written, None)?,
-            InstrKind::New(id) => match self.classes.get(*id) {
-                Some(class) => Ty::of_class(class.kind, *id),
-                // The hidden object of a test group: a program cannot reach it.
-                None => Ty::Nil,
-            },
+            InstrKind::Seed { .. } => Ty::Dynamic,
+            InstrKind::New(id) | InstrKind::Build { class: id, .. } => {
+                match self.classes.get(*id) {
+                    Some(class) => Ty::of_class(class.kind, *id),
+                    // The hidden object of a test group: a program cannot reach it.
+                    None => Ty::Nil,
+                }
+            }
             InstrKind::Ready(object) => ty(object),
             InstrKind::Field { class, field, .. } | InstrKind::ParentPlace { class, field, .. } => {
                 self.field(*class, *field)

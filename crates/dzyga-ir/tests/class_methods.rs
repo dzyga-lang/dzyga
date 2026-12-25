@@ -95,10 +95,6 @@ fn wrong_names() {
             "class method `guest` already exists",
         ),
         (
-            "def self.new : User\n  end",
-            "a class already has `new`, it is created automatically",
-        ),
-        (
             "def self.name=(value : String)\n  end",
             "only an object can have a setter, do not write `self.` before it",
         ),

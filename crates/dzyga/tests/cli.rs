@@ -200,6 +200,7 @@ fn runs_examples() {
         "json",
         "actors",
         "contracts",
+        "constructors",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

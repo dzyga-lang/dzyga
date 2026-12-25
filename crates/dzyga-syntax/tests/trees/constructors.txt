@@ -1,0 +1,39 @@
+def digest(text : String) : String { <#{$text.size()} ":" #{$text.upcase()}> }
+class User
+  name : String
+  private hash : String
+  def self.new(name : String, password : String) : User { user = super(name: $name.strip(), hash: digest($password)); puts(<"created " #{$user.name()}>); $user }
+  def self.guest() : User { new(<"Guest">, password: <>) }
+  def password?(value : String) : Bool { (hash == digest($value)) }
+end
+anya = User.new(<" Anya ">, password: <"secret">)
+puts($anya.password?(<"secret">))
+puts($anya.password?(<"guess">))
+puts(User.guest().name())
+class Admin < User
+  level : Int = 1
+end
+boss = Admin.new(<"Boss">, password: <"root">, level: 5)
+puts(<#{$boss.name()} " " #{$boss.level()} " " #{$boss.password?(<"root">)}>)
+class Robot < Admin
+  def self.new(number : Int) : Robot { super(<"robot " #{$number}>, password: <"beep">, level: 0) }
+end
+puts(Robot.new(7).name())
+error NotFound
+  id : Int
+end
+module Http
+  def title(id : Int) : String raises NotFound { if ($id > 100) { raise NotFound.new(id: $id) }; <"Page " #{$id}> }
+end
+class Page
+  id : Int
+  title : String
+  def self.new(id : Int) : Page raises NotFound { loaded = (try Http.title($id)); super(id: $id, title: $loaded) }
+end
+begin { puts((try Page.new(1))); puts((try Page.new(404))) } rescue $e : NotFound { puts(<"no page " #{$e.id()}>) }
+class Account
+  writable balance : Int
+  invariant (balance >= 0)
+  def self.new(sum : Int) : Account { account = super(balance: $sum); if ($sum < 0) { $account.balance() = 0 }; $account }
+end
+puts(Account.new((-5)))

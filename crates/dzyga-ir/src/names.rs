@@ -38,6 +38,22 @@ pub fn has_debugger(body: &[Expr]) -> bool {
     found.has_debugger
 }
 
+/// What an own `new` cannot have just anywhere.
+pub struct Leaving {
+    /// Each `super`, also in blocks and lambdas.
+    pub supers: Vec<Span>,
+    /// Each `return` that leaves the function itself and not a lambda.
+    pub returns: Vec<Span>,
+}
+
+/// In file order.
+pub fn leaving(body: &[Expr]) -> Leaving {
+    let mut found = Names::new(&|_| false, false);
+    found.body(body);
+    found.leaving.supers.sort_by_key(|span| span.start);
+    found.leaving
+}
+
 fn collect(body: &[Expr], in_lambda: bool, is_own: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut found = Names::new(is_own, in_lambda);
     found.body(body);
@@ -71,6 +87,7 @@ struct Names<'a> {
     changes: Vec<Change>,
     has_debugger: bool,
     olds: Vec<(Span, Expr)>,
+    leaving: Leaving,
 }
 
 impl<'a> Names<'a> {
@@ -83,6 +100,10 @@ impl<'a> Names<'a> {
             changes: Vec::new(),
             has_debugger: false,
             olds: Vec::new(),
+            leaving: Leaving {
+                supers: Vec::new(),
+                returns: Vec::new(),
+            },
         }
     }
 }
@@ -199,6 +220,7 @@ impl Names<'_> {
                 self.block(block.as_ref());
             }
             ExprKind::Super { args, block } => {
+                self.leaving.supers.push(expr.span);
                 self.add(SELF);
                 match args {
                     Some(args) => self.args(args),
@@ -294,6 +316,9 @@ impl Names<'_> {
                 self.body(body);
             }
             ExprKind::Return(value) | ExprKind::Break(value) | ExprKind::Next(value) => {
+                if matches!(expr.kind, ExprKind::Return(_)) && self.lambda.is_none() {
+                    self.leaving.returns.push(expr.span);
+                }
                 if let Some(value) = value {
                     self.expr(value);
                 }

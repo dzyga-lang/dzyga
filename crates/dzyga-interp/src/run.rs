@@ -23,6 +23,7 @@ use crate::input::Input;
 use crate::json;
 use crate::keys;
 use crate::lazy::{self, Pending};
+use crate::making::Maker;
 use crate::memo;
 use crate::ops;
 use crate::output::Output;
@@ -457,6 +458,17 @@ impl Frame {
         self.next = 0;
     }
 
+    fn maker<'a>(&'a self, program: &'a Program, target: VarId) -> Maker<'a> {
+        Maker {
+            program,
+            function: &program.functions[self.func],
+            env: self.env.as_deref(),
+            vars: &self.vars,
+            is_dynamic: self.is_dynamic,
+            target,
+        }
+    }
+
     fn all(&self, ids: &[VarId]) -> Vec<Value> {
         ids.iter().map(|id| self.vars[*id].clone()).collect()
     }
@@ -879,6 +891,29 @@ fn go_on(
                     value.clone()
                 })
             }
+            InstrKind::Seed {
+                class,
+                from,
+                values,
+            } => frame
+                .maker(program, instr.target)
+                .seed(*class, *from, values),
+            InstrKind::Build {
+                class,
+                seed,
+                values,
+            } => match frame
+                .maker(program, instr.target)
+                .build(*class, *seed, values)
+            {
+                Ok(Called::Value(value)) => Ok(value),
+                Ok(Called::Frame(mut called)) => {
+                    called.target = instr.target;
+                    push(program, frames, *called)?;
+                    continue;
+                }
+                Err(reason) => Err(reason),
+            },
             InstrKind::ToJson(value) => json::write(program, &vars[*value]),
             InstrKind::ParseJson { text, ty, error } => {
                 let built = match vars[*text].inner() {

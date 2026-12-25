@@ -444,6 +444,7 @@ impl Builder<'_> {
             &signature,
             &decorated.args,
             None,
+            None,
             decorated.span,
         );
         given.params
@@ -709,6 +710,7 @@ impl Builder<'_> {
         let object = owner
             .object
             .then(|| self.as_method(owner, |b| b.object(span)));
+        let object = object.or_else(|| self.seed_here());
         let rest = wrapped.params.iter().position(|(_, is_rest)| *is_rest);
         let args = wrapped.params.iter().enumerate();
         let args = args.map(|(i, (name, is_rest))| {

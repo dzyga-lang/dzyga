@@ -35,7 +35,8 @@ pub fn lower_contracts(
     full_name: &str,
     functions: &mut Vec<Function>,
 ) {
-    let own = usize::from(owner.object);
+    let own = owner.hidden_params(cx, def);
+    let own_locals = usize::from(owner.object);
     let params: Vec<&Param> = def.params.iter().filter(|param| !param.block).collect();
     let conditions = def.contracts.iter().map(|one| one.condition.clone());
     let conditions: Vec<Expr> = conditions.collect();
@@ -56,7 +57,7 @@ pub fn lower_contracts(
     // Names can repeat: `_`. And a check for `nil` must not change what the method gets.
     let names: Vec<String> = (0..params.len()).map(|i| format!("{PARAM}{i}")).collect();
     for (i, name) in names.iter().enumerate() {
-        let kind = function.f.locals[own + i].kind.clone();
+        let kind = function.f.locals[own_locals + i].kind.clone();
         function.add_local(name, kind);
     }
     let next = Signature {

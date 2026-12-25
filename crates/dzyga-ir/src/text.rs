@@ -15,8 +15,8 @@
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
-    Block, BlockSource, Checked, End, Function, InstrKind, ItemPart, Literal, OuterVar, Program,
-    RegionId, RegionKind, Spread, SpreadCall, UnaryOp, VarId, Written,
+    Block, BlockSource, Checked, ClassId, End, FieldId, Function, InstrKind, ItemPart, Literal,
+    OuterVar, Program, RegionId, RegionKind, Spread, SpreadCall, UnaryOp, VarId, Written,
 };
 
 impl Display for Program {
@@ -60,6 +60,21 @@ impl Display for Program {
 }
 
 impl Program {
+    /// `, name: %1`
+    fn field_values(
+        &self,
+        f: &mut Formatter,
+        function: &Function,
+        class: ClassId,
+        values: &[(FieldId, VarId)],
+    ) -> fmt::Result {
+        for (field, value) in values {
+            let name = &self.classes[class].fields[*field].name;
+            write!(f, ", {name}: {}", var(function, *value))?;
+        }
+        Ok(())
+    }
+
     fn write_block(&self, f: &mut Formatter, function: &Function, block: &Block) -> fmt::Result {
         let var = |id: &VarId| var(function, *id);
         for instr in &block.instrs {
@@ -269,6 +284,25 @@ impl Program {
                 }
                 InstrKind::New(class) => write!(f, "new {}", self.classes[*class].name),
                 InstrKind::Ready(object) => write!(f, "ready {}", var(object)),
+                InstrKind::Build {
+                    class,
+                    seed,
+                    values,
+                } => {
+                    write!(f, "build {} {}", self.classes[*class].name, var(seed))?;
+                    self.field_values(f, function, *class, values)
+                }
+                InstrKind::Seed {
+                    class,
+                    from,
+                    values,
+                } => {
+                    write!(f, "seed {}", self.classes[*class].name)?;
+                    if let Some(from) = from {
+                        write!(f, " {}", var(from))?;
+                    }
+                    self.field_values(f, function, *class, values)
+                }
                 InstrKind::Field {
                     object,
                     class,

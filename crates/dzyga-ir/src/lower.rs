@@ -60,8 +60,8 @@ use crate::{
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{
-    ClassInfo, ClassRule, LetNeed, SetupInfo, list_tests, lower_class, lower_copies, lower_group,
-    lower_setup, lower_test,
+    AddedFields, ClassInfo, ClassRule, LetNeed, SetupInfo, list_tests, lower_class, lower_copies,
+    lower_group, lower_setup, lower_test,
 };
 pub use console::{Added, Console, Opened};
 pub use contracts::old_name;
@@ -476,7 +476,7 @@ fn lower_method(
         Some(_) if !owner.object => format!("{scope}.self.{}", def.name),
         _ => format!("{scope}.{}", def.name),
     };
-    let own = usize::from(owner.object);
+    let own = owner.hidden_params(cx, def);
     let params: Vec<_> = def.params.iter().filter(|p| !p.block).collect();
     let around = cx.visible.len();
     let forall = cx.forall.get(&functions.len()).cloned();
@@ -562,7 +562,7 @@ fn lower_method(
 /// What the function takes and gives by the first line of `def`. `first` is the number by which the
 /// method is called.
 fn sign(cx: &Context, def: &Def, owner: Owner, first: FuncId, function: &mut Function) {
-    let own = usize::from(owner.object);
+    let own = owner.hidden_params(cx, def);
     let params: Vec<_> = def.params.iter().filter(|p| !p.block).collect();
     function.borrows = borrows(&params, own);
     let block = def.params.iter().find(|p| p.block);
@@ -1319,6 +1319,8 @@ struct Code {
     made: Vec<(VarId, Ty)>,
     /// The class before the dot in the call that is being built.
     of_class: Option<ClassId>,
+    /// The fields a subclass passes together with the arguments of the own `new` of an ancestor.
+    added: Option<Box<AddedFields>>,
     /// Whether `new` of a class with dynamic code is being lowered now.
     is_making: bool,
     /// What stands to the left of `+=` and how it is written.
@@ -1393,6 +1395,7 @@ impl Code {
             given_types: Vec::new(),
             made: Vec::new(),
             of_class: None,
+            added: None,
             is_making: false,
             compound_target: None,
             no_try: None,
@@ -1526,6 +1529,10 @@ impl<'a> Builder<'a> {
         let mut builder = Self::new(cx, Place::Def(def), owner, id, body);
         builder.def = Some(def);
         let own = owner.object.then(|| (SELF, Ty::Unknown, end_of(body)));
+        if owner.is_new(builder.cx, def) {
+            let seed = builder.var(None);
+            builder.f.vars[seed].ty = Ty::Dynamic;
+        }
         let params = builder.typed(params.iter().copied());
         builder.params(own.into_iter().chain(params));
         builder
@@ -1612,7 +1619,9 @@ impl<'a> Builder<'a> {
     /// Types with parameters that the program needs while it runs.
     fn note_types(&mut self, target: VarId, kind: &InstrKind) {
         let made = match kind {
-            InstrKind::New(id) => {
+            InstrKind::New(id)
+            | InstrKind::Build { class: id, .. }
+            | InstrKind::Seed { class: id, .. } => {
                 let class = self.classes().get(*id);
                 class.map(|class| Ty::of_class(class.kind, *id))
             }
@@ -3527,6 +3536,7 @@ impl<'a> Builder<'a> {
         let (name, bang) = split_bang(written);
         let place = std::mem::take(&mut self.f.call_place);
         let of_class = self.f.of_class.take();
+        let mut added = self.f.added.take();
         let whole = signature;
         let mut infer = Infer::new(whole);
         if let (Some(infer), Some(on), Some(object)) = (&mut infer, whole.on, object) {
@@ -3544,7 +3554,17 @@ impl<'a> Builder<'a> {
             infer: infer.as_ref().expect("the values are ready because of it"),
             whole,
         });
-        let given = self.arguments(name, signature, args, ready, span);
+        let given = self.arguments(name, signature, args, ready, added.as_deref_mut(), span);
+        let mut own_args = None;
+        let object = match added {
+            Some(added) => {
+                let args = args.iter().filter(|arg| !added.takes(arg));
+                own_args = Some(args.cloned().collect::<Vec<Arg>>());
+                Some(self.seed(*added, span))
+            }
+            None => object,
+        };
+        let args = own_args.as_deref().unwrap_or(args);
         let any = infer
             .as_ref()
             .and_then(|infer| self.block_result(infer, whole, place));
@@ -3610,13 +3630,15 @@ impl<'a> Builder<'a> {
     /// Checks the arguments and matches them to parameters. After `*items` the place of an ordinary
     /// argument is unknown, so not all `params` are filled here, and the call itself checks the
     /// rest.
-    /// `ready` are the values of a function with `forall`.
+    /// `ready` are the values of a function with `forall`. `added` takes the arguments that are for
+    /// fields and not for parameters.
     fn arguments(
         &mut self,
         name: &str,
         signature: &Signature,
         args: &[Arg],
         ready: Option<ReadyArgs>,
+        mut added: Option<&mut AddedFields>,
         span: Span,
     ) -> Given {
         let params = &signature.params;
@@ -3629,6 +3651,10 @@ impl<'a> Builder<'a> {
             written: Vec::new(),
         };
         for (i, arg) in args.iter().enumerate() {
+            if let Some(added) = added.as_deref_mut().filter(|added| added.takes(arg)) {
+                self.added_arg(added, arg);
+                continue;
+            }
             let (index, known) = order.next(arg);
             let known_value = ready.as_ref().map(|ready| ready.values[i]);
             if arg.is_splat() {

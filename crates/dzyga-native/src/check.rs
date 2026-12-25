@@ -163,7 +163,9 @@ fn first_dynamic(program: &Program, function: &Function) -> Vec<Error> {
         let kind = structs::inner(&instr.kind);
         let is_code = |func: FuncId| program.functions[func].is_dynamic;
         match kind {
-            InstrKind::New(class) => program.classes[*class].is_dynamic,
+            InstrKind::New(class) | InstrKind::Build { class, .. } => {
+                program.classes[*class].is_dynamic
+            }
             InstrKind::Variant { of, .. } => program.enums[*of].is_dynamic,
             InstrKind::Const(id) => program.constants[*id].func.is_some_and(is_code),
             kind => structs::calls(program, function, kind)
@@ -433,7 +435,11 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             setter.map(|setter| own_setter(class, &setter.name))
         }
         InstrKind::New(id) if program.classes[*id].is_actor() => Some(program.classes[*id].title()),
-        InstrKind::New(id) => Some(format!("an object of `{}`", program.classes[*id].name)),
+        InstrKind::New(id)
+        | InstrKind::Build { class: id, .. }
+        | InstrKind::Seed { class: id, .. } => {
+            Some(format!("an object of `{}`", program.classes[*id].name))
+        }
         InstrKind::Raised(_) => Some("`raise`".into()),
         InstrKind::Exit(_) => Some("`exit`".into()),
         InstrKind::Log { .. } => Some("`Log`".into()),

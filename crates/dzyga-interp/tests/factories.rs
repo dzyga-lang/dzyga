@@ -299,6 +299,23 @@ fn lists() {
 }
 
 #[test]
+fn class_with_its_own_new() {
+    let class = "class User
+  name : String
+  def self.new : User
+    super(name: \"a\")
+  end
+end
+class Admin < User
+end
+";
+    for name in ["User", "Admin"] {
+        let source = format!("{class}factory {name} do\nend\n");
+        check_error(&source, name, &["not supported yet", "its own `new`"]);
+    }
+}
+
+#[test]
 fn wrong_types() {
     for (name, words) in [
         ("Usr", "Usr"),

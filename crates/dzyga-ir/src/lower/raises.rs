@@ -11,6 +11,7 @@ use super::outside::is_silent;
 use super::rescue::Caught;
 use super::scopes::{Missing, Named, ScopeId, with_article};
 use super::{Builder, Context};
+use crate::names::SUPER;
 use crate::types::own_operator;
 use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Program, SpreadCall, Ty, VarId,
@@ -266,6 +267,7 @@ impl Builder<'_> {
                 let maker = self.classes()[*class].maker();
                 (maker.into(), self.new_faults(*class))
             }
+            InstrKind::Build { class, .. } => (SUPER.into(), self.new_faults(*class)),
             InstrKind::Spread(spread) => match &spread.call {
                 SpreadCall::Function { func, .. } => {
                     self.function_faults(*func).unwrap_or_else(nothing)

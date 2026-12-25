@@ -1696,3 +1696,118 @@ fn wrong_argument_next_to_a_default_value() {
     let main = "# dynamic\na = A.spawn\nbegin\n  a.add(n: \"x\")\nfinally\n  puts a.add\nend";
     check_panic(lib, main, "3\n", "a.add(n: \"x\")", &["Int", "String"]);
 }
+
+// An own `new`
+
+const OWN_NEW: &str = "class User
+  id : Int
+  name : String
+  def self.new(id : Int) : User
+    puts \"new\"
+    super(id: id, name: \"n\")
+  end
+end
+";
+
+const ADMIN: &str = "class Admin < User
+  level : Int
+  mail : String = \"\"
+  def mail=(value : String)
+    mail = value.strip
+  end
+end
+";
+
+#[test]
+fn own_new_from_a_dynamic_file() {
+    let user = &format!("{OWN_NEW}{ADMIN}");
+    let run = |code: &str| format!("# dynamic\n{code}");
+    check(user, &run("puts User.new(1).id"), "new\n1\n");
+    check(
+        user,
+        &run("puts Admin.new(1, mail: \" a \", level: 2)"),
+        "new\nAdmin(id: 1, name: \"n\", level: 2, mail: \"a\")\n",
+    );
+    let account = "class Account
+  sum : Int
+  invariant sum >= 0
+  def self.new(sum : Int) : Account
+    super(sum: sum)
+  end
+end
+";
+    let words = ["`invariant sum >= 0`"];
+    check_panic(
+        account,
+        &run("Account.new(-1)"),
+        "",
+        "Account.new(-1)",
+        &words,
+    );
+    for (code, word) in [
+        ("User.new(\"a\")", "`id`"),
+        ("Admin.new(\"a\", level: 1)", "`id`"),
+        ("Admin.new(1, level: \"a\")", "`level`"),
+        ("Admin.new(1, level: 1, mail: 5)", "`Admin.mail=`"),
+    ] {
+        check_panic(user, &run(code), "", code, &[word]);
+    }
+    let class = "class Box(T)
+  items : Array(T)
+  def self.new(first : T) : Box(T)
+    super(items: [first])
+  end
+end
+";
+    check(class, &run("puts Box.new(1)"), "Box(items: [1])\n");
+}
+
+#[test]
+fn own_new_in_a_dynamic_file() {
+    let user = "# dynamic
+error Bad
+end
+class User
+  name : String
+  def self.new(name) : User
+    raise Bad if name == \"bad\"
+    super(name: name)
+  end
+end
+";
+    check(user, "puts try User.new(\"a\")", "User(name: \"a\")\n");
+    check_error(user, "User.new(\"a\")", "User.new(\"a\")", &["`try`"]);
+    check(
+        user,
+        "class Admin < User\n  level : Int\nend\nputs try Admin.new(\"a\", level: 5)
+begin\n  try Admin.new(\"bad\", level: 5)\nrescue e : Error\n  puts e.message\nend",
+        "Admin(name: \"a\", level: 5)\nBad\n",
+    );
+}
+
+#[test]
+fn subclass_in_a_dynamic_file() {
+    let admin = "# dynamic
+error Bad
+end
+class Admin < User
+  level : Int
+  def level=(value)
+    raise Bad if value == 0
+    level = value
+  end
+end
+def admin(level) : Dynamic
+  Admin.new(1, level: level)
+end
+";
+    let main = format!("{OWN_NEW}puts try admin(5)\nputs try admin(0)");
+    let End::Output(out, Some((_, message))) = launch(admin, &main) else {
+        panic!("{:?}", launch(admin, &main));
+    };
+    assert_eq!(out, "new\nAdmin(id: 1, name: \"n\", level: 5)\nnew\n");
+    assert!(
+        message.contains("`Admin.level=` raised error `Bad`"),
+        "{message}"
+    );
+}

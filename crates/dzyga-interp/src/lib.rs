@@ -18,6 +18,7 @@ mod keys;
 mod kinds;
 mod lazy;
 mod macros;
+mod making;
 mod memo;
 mod ops;
 mod output;

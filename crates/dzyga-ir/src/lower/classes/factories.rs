@@ -111,6 +111,12 @@ impl Context {
                 let class = &self.classes[id];
                 match class.kind {
                     _ if class.broken => return None,
+                    _ if class.own_new().is_some() => {
+                        format!(
+                            "not supported yet: `factory` of {} with its own `new`",
+                            class.title()
+                        )
+                    }
                     ClassKind::Class | ClassKind::Struct if class.params.is_empty() => {
                         return Some(id);
                     }
@@ -338,7 +344,7 @@ impl Builder<'_> {
         }
         chosen.sort_by_key(|made| made.field);
         let fields: Vec<Arg> = args.iter().filter(|a| a.name.is_some()).cloned().collect();
-        let (values, wrong_args) = self.new_args(&class, &fields);
+        let (values, wrong_args) = self.new_args(&class, &format!("{}.new", class.name), &fields);
         if let Some(block) = block {
             self.method_block(name, Some(block));
             self.no_block(name, block);

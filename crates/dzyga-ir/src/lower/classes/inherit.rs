@@ -321,6 +321,11 @@ impl Context {
             if known.is_some_and(|known| info.class_methods[known].from == id) {
                 continue;
             }
+            // It is only called by the name of the class, so it never stands for the `new` above.
+            if &*method.name == "new" {
+                add_new(&mut info.class_methods, known, method);
+                continue;
+            }
             if let Some(known) = known
                 && self.errors.len() == errors
             {
@@ -328,6 +333,9 @@ impl Context {
                 self.check_class_override(known, info.scope, written, classes);
             }
             add_method(&mut info.class_methods, known, method);
+        }
+        if let Some(parent) = &parent {
+            self.check_added_fields(&info, parent);
         }
         *self.class_mut(id) = info;
         drop(parent);
@@ -644,6 +652,14 @@ impl Context {
     }
 }
 
+/// An own `new` has nothing in common with the one in an ancestor.
+fn add_new(methods: &mut Vec<MethodInfo>, known: Option<usize>, method: MethodInfo) {
+    match known {
+        Some(known) => methods[known] = method,
+        None => methods.push(method),
+    }
+}
+
 /// `known` is the number of the ancestor method with the same name.
 fn add_method(methods: &mut Vec<MethodInfo>, known: Option<usize>, mut method: MethodInfo) {
     // A subclass may raise less, but `animal.find!` works for any of them.
@@ -865,6 +881,9 @@ impl Builder<'_> {
                 "`super` is not allowed in a `lazy` expression".into()
             }
             (Some(_), None) => "`super` is not allowed in the value of a constant".into(),
+            (Some(class), Some(_)) if self.in_own_new() => {
+                return self.super_new(class, args, block, span);
+            }
             (Some(class), Some(def)) => {
                 let parent = self.cx.above(class);
                 if parent.is_some() || self.in_mixin() {

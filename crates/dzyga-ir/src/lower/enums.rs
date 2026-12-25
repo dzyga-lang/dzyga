@@ -141,7 +141,7 @@ impl Builder<'_> {
         let problem = match info.about.variant(name) {
             Ok(variant) if args.is_empty() || !info.data[variant].params.is_empty() => {
                 let data = self.seen_data(&info, variant);
-                let values = self.arguments(&full_name, &data, args, None, span);
+                let values = self.arguments(&full_name, &data, args, None, None, span);
                 if let Some(block) = block {
                     self.method_block(name, Some(block));
                     self.no_block(&full_name, block);

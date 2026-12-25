@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Type, TypeKind};
+use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, ExprKind, Type, TypeKind};
 
 use super::library::is_library;
 use super::raises::Fault;
@@ -47,6 +47,13 @@ impl Context {
         }
         for id in classes.read_from_json(&self.types, ty) {
             let class = &classes[id];
+            let mut on_class = class.class_methods.iter();
+            if class.kind == ClassKind::Class && on_class.any(|method| &*method.name == "new") {
+                return Some(format!(
+                    "not supported yet: {} has its own `new`",
+                    class.title()
+                ));
+            }
             let closed = |field: &&crate::Field| {
                 field.access == Access::Private && field.default.is_none() && field.lazy.is_none()
             };

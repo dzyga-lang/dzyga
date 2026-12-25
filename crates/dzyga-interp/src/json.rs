@@ -617,7 +617,7 @@ pub struct Building {
 }
 
 /// An object that does not have all its fields yet.
-struct Unfinished {
+pub struct Unfinished {
     object: Value,
     /// Fields that have no value yet, the next one is the last.
     left: Vec<(usize, Option<Value>)>,
@@ -628,6 +628,15 @@ struct Unfinished {
 }
 
 impl Building {
+    /// Only this object.
+    pub fn object(object: Unfinished) -> Self {
+        Self {
+            steps: Vec::new().into_iter(),
+            ready: Vec::new(),
+            object: Some(object),
+        }
+    }
+
     pub fn start(mut self, program: &Program) -> Result<Called, String> {
         // Most often there is nothing to call.
         match self.next(program, Value::Nil)? {
@@ -713,6 +722,22 @@ impl Unfinished {
             left,
             waits: None,
             is_checked: false,
+        }
+    }
+
+    /// For `super` in an own `new`: `invariant` is checked later, when `new` has finished. A field
+    /// without a value here gets its default one.
+    pub fn in_new(program: &Program, object: Rc<Object>, values: Vec<Option<Value>>) -> Self {
+        let fields = &program.classes[object.class].fields;
+        let left = values.into_iter().enumerate();
+        let left = left.filter(|(id, _)| fields[*id].lazy.is_none());
+        let mut left: Vec<_> = left.collect();
+        left.reverse();
+        Self {
+            object: Value::Object(object),
+            left,
+            waits: None,
+            is_checked: true,
         }
     }
 
