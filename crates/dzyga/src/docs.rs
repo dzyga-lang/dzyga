@@ -303,6 +303,8 @@ impl<'a> Docs<'a> {
 
     /// The text for `dzyga doc`, or what is wrong with the name.
     pub fn describe(&self, name: &str) -> Result<String, String> {
+        // Names here are always from the file.
+        let name = name.strip_prefix("::").unwrap_or(name);
         let found = self.find(name);
         if found.is_empty() {
             return Err(self.unknown(name));
@@ -356,8 +358,13 @@ impl<'a> Docs<'a> {
     }
 }
 
-/// Where a name can be if it is written inside `near`: from the closest type to the file.
+/// Where a name can be if it is written inside `near`: from the closest type to the file. `::Http`
+/// is only directly in a file.
 fn names_near(name: &str, near: &str) -> impl Iterator<Item = String> {
+    let (name, near) = match name.strip_prefix("::") {
+        Some(name) => (name, ""),
+        None => (name, near),
+    };
     let parts: Vec<String> = near
         .split("::")
         .filter(|part| !part.is_empty())
