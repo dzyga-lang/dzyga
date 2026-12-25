@@ -132,6 +132,8 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         sources: env.sources,
         settings: env.settings,
         newer: None,
+        renewer: None,
+        held: None,
         files: None,
         example: Some(Example {
             test,
@@ -179,6 +181,8 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         sources: env.sources,
         settings: env.settings,
         newer: None,
+        renewer: None,
+        held: None,
         files: None,
         example: None,
         sequences: Some(env.sequences),

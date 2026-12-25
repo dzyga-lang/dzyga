@@ -1,0 +1,75 @@
+use super::*;
+
+fn bundle() -> Bundle {
+    let texts = [("a.txt", Ok("text")), ("b.txt", Err("no such file"))];
+    let own = |text: Result<&str, &str>| text.map(String::from).map_err(String::from);
+    Bundle {
+        code: 1,
+        main: 1,
+        files: vec![
+            ("Spinfile".into(), "dzyga \"0.1\"\n".into()),
+            ("a.dzg".into(), String::new()),
+            ("b.dzg".into(), "puts \"привіт\"\n".into()),
+        ],
+        read: texts
+            .into_iter()
+            .map(|(path, text)| (path.into(), own(text)))
+            .collect(),
+    }
+}
+
+#[test]
+fn bundle_goes_through_bytes() {
+    let bytes = bundle().write(7);
+    assert_eq!(Bundle::read(&mut &bytes[..]).unwrap(), (7, bundle()));
+    for len in 0..bytes.len() {
+        assert!(Bundle::read(&mut &bytes[..len]).is_err(), "{len}");
+    }
+}
+
+#[test]
+fn bundle_gives_the_same_project() {
+    let (project, main) = bundle().project();
+    assert_eq!(Bundle::new(&project, main), bundle());
+}
+
+#[test]
+fn answers_go_through_bytes() {
+    for answer in [Answer::Got(1), Answer::Done(2), Answer::Refused(3)] {
+        let mut bytes = Vec::new();
+        answer.write(&mut bytes).unwrap();
+        assert_eq!(Answer::read(&mut &bytes[..]).unwrap(), answer);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn version_comes_to_the_program() {
+    let mut link = Link::new().unwrap();
+    let desk = Desk::open(&link.path()).unwrap();
+    let mut others = Vec::new();
+    assert!(link.send(1, &bundle(), &mut || true, &mut |answer| {
+        others.push(answer)
+    }));
+    // The next one stands instead of it.
+    desk.answer(Answer::Done(0));
+    assert!(
+        link.send(2, &Bundle::default(), &mut || true, &mut |answer| others
+            .push(answer))
+    );
+    assert_eq!(others, [Answer::Done(0)]);
+    assert_eq!(desk.take(), Some((2, Bundle::default())));
+    assert_eq!(desk.take(), None);
+    desk.answer(Answer::Done(2));
+    assert!(!link.path().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn nobody_comes() {
+    let mut link = Link::new().unwrap();
+    let path = link.path();
+    assert!(!link.send(1, &bundle(), &mut || false, &mut |_| ()));
+    drop(link);
+    assert!(!path.exists());
+}

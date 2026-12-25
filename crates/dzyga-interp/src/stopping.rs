@@ -2,7 +2,7 @@
 //! SIGTERM and Ctrl+C the messages that are already sent are processed before that.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use dzyga_ir::{ON_STOP, Program};
@@ -22,28 +22,53 @@ const NOT_ENDED: &str = "its message has not ended";
 /// The place of an `exit` that is not in the code.
 const NOWHERE: Span = Span { start: 0, end: 0 };
 
-/// The actors that have `on_stop`, in the order they have started. They live until they stop, even
-/// if nobody has them. They are new in each test and stay between the inputs of the console.
+/// All actors in the order they have started. They are new in each test and stay between the inputs
+/// of the console.
 #[derive(Clone, Default)]
-pub struct Living(Rc<RefCell<Vec<Rc<Object>>>>);
+pub struct Living(Rc<RefCell<Vec<Alive>>>);
+
+struct Alive {
+    actor: Weak<Object>,
+    /// An actor with `on_stop` lives until it stops, even if nobody has it.
+    _held: Option<Rc<Object>>,
+}
+
+fn has_on_stop(program: &Program, actor: &Object) -> bool {
+    program.classes[actor.class].method(ON_STOP).is_some()
+}
 
 impl Living {
     /// `on_start` of this new actor has just ended.
     pub fn add(&self, program: &Program, actor: &Rc<Object>) {
-        if program.classes[actor.class].method(ON_STOP).is_some() {
-            self.0.borrow_mut().push(actor.clone());
+        let mut living = self.0.borrow_mut();
+        if living.len() == living.capacity() {
+            living.retain(|one| one.actor.strong_count() > 0);
+            // Otherwise a full list would be cleaned for every actor.
+            let size = living.len().max(64);
+            living.reserve(size);
         }
+        living.push(Alive {
+            actor: Rc::downgrade(actor),
+            _held: has_on_stop(program, actor).then(|| actor.clone()),
+        });
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+    /// Whether somebody has something to do before the end.
+    pub fn have_on_stop(&self, program: &Program) -> bool {
+        let living = self.0.borrow();
+        let mut living = living.iter().filter_map(|one| one.actor.upgrade());
+        living.any(|actor| has_on_stop(program, &actor))
     }
 
     /// The one that has to stop now. An actor that has fallen or stopped is out.
-    fn next(&self) -> Option<Rc<Object>> {
+    fn next(&self, program: &Program) -> Option<Rc<Object>> {
         let mut living = self.0.borrow_mut();
-        while let Some(actor) = living.pop() {
-            if !actor.is_stopped() && actor.state() != Some(State::Down) {
+        while let Some(one) = living.pop() {
+            if let Some(actor) = one.actor.upgrade()
+                && has_on_stop(program, &actor)
+                && !actor.is_stopped()
+                && actor.state() != Some(State::Down)
+            {
                 return Some(actor);
             }
         }
@@ -140,8 +165,8 @@ fn not_stopped(program: &Program, actor: &Object, reason: &str) -> Record {
 
 impl Stack<'_> {
     /// Whether actors have to stop before the program ends.
-    pub fn needs_stopping(&self) -> bool {
-        !self.is_stopping && (self.asked.is_noted() || !self.living.is_empty())
+    pub fn needs_stopping(&self, program: &Program) -> bool {
+        !self.is_stopping && (self.asked.is_noted() || self.living.have_on_stop(program))
     }
 
     /// The code of the program has ended with this, and the stack is empty.
@@ -197,7 +222,7 @@ impl Stack<'_> {
         if let Some(actor) = self.mail.next() {
             return Next::Take(actor);
         }
-        while let Some(actor) = self.living.next() {
+        while let Some(actor) = self.living.next(program) {
             if actor.is_cut() || actor.is_parked() {
                 if actor.is_cut() {
                     actor.close();
@@ -241,7 +266,7 @@ impl Stack<'_> {
         let current = self.first_mut().and_then(Frame::as_stopping);
         let current = current.and_then(|stopping| stopping.current.take());
         let mut left = Vec::from_iter(current);
-        while let Some(actor) = self.living.next() {
+        while let Some(actor) = self.living.next(program) {
             left.push(actor);
         }
         let late = left

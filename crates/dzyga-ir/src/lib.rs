@@ -14,6 +14,7 @@ mod methods;
 mod names;
 pub mod parallel;
 mod purity;
+pub mod reload;
 mod root;
 mod structs;
 mod text;

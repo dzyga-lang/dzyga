@@ -104,6 +104,8 @@ impl Session {
             sources: streams.sources,
             settings: streams.settings,
             newer: None,
+            renewer: None,
+            held: None,
             files: None,
             example: None,
             sequences: None,

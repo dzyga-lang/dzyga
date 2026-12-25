@@ -56,6 +56,32 @@ fn dynamic_file() {
     assert_eq!(String::from_utf8(out).unwrap(), expected);
 }
 
+/// The library is taken for any single use of `seconds`.
+#[test]
+fn only_use_in_a_dynamic_file() {
+    for (code, expected) in [
+        ("puts 5.seconds", "Duration(seconds: 5)\n"),
+        ("puts 5.seconds.seconds", "5\n"),
+        ("puts 5.seconds.to_s", "Duration(seconds: 5)\n"),
+        ("puts 5.seconds.hash == 1", "false\n"),
+        ("puts 5.send(:seconds)", "Duration(seconds: 5)\n"),
+        ("puts 5.respond_to?(:seconds)", "true\n"),
+        ("puts [5].map(&:seconds)", "[Duration(seconds: 5)]\n"),
+    ] {
+        let mut out = Vec::new();
+        let stop = launch_program(
+            &dynamic(code),
+            code,
+            &[],
+            &mut std::io::empty(),
+            &mut out,
+            &mut std::io::sink(),
+        );
+        assert!(stop.is_none(), "{code}\n{stop:?}");
+        assert_eq!(String::from_utf8(out).unwrap(), expected, "{code}");
+    }
+}
+
 #[test]
 fn own_method() {
     let own = "extend Int\n  def seconds : Int\n    self * 1000\n  end\nend\n";

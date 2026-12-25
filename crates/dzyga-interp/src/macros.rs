@@ -47,6 +47,8 @@ pub fn run_macro(
         sources: env.sources,
         settings: &settings,
         newer: None,
+        renewer: None,
+        held: None,
         files: Some(env.files),
         example: None,
         sequences: None,

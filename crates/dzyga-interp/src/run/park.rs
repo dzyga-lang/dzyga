@@ -14,6 +14,7 @@ use crate::actors::State;
 use crate::falls;
 use crate::futures::{self, Answer, Future, Message};
 use crate::lazy::Pending;
+use crate::renew::Moved;
 use crate::steps::Steps;
 use crate::timeouts::Limit;
 use crate::value::{Object, Value};
@@ -32,6 +33,13 @@ pub struct Parked {
 }
 
 impl Parked {
+    /// See `Frame::stay_in_old`.
+    pub fn stay_in_old(&mut self, moved: &Moved) {
+        for frame in &mut self.frames {
+            frame.stay_in_old(moved);
+        }
+    }
+
     fn future(&self) -> &Rc<Future> {
         let reply = self.frames[0].reply.as_ref();
         reply.expect("the first call stands for the sender")

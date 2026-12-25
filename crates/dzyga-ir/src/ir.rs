@@ -880,6 +880,8 @@ pub struct Function {
     /// and a call that is not here gives none. Only in an ordinary file of a program that has
     /// dynamic ones.
     pub raises: Vec<(VarId, Vec<Option<ClassId>>)>,
+    /// Errors after its own `raises`, `None` is any error. Only a function with a name has them.
+    pub leaves: Vec<Option<ClassId>>,
     /// `T` in `forall T`.
     pub forall: Params,
     /// What stands for the parameters of types in calls, by the variable of the result.
@@ -1244,6 +1246,14 @@ impl Types {
             Inner::Made(Ty::Class(base) | Ty::Struct(base) | Ty::Enum(base), args) => {
                 (*base, args.clone())
             }
+            _ => unreachable!("this is not a type with types in parentheses"),
+        }
+    }
+
+    /// The type a type with types in parentheses was made from, and these types.
+    pub(crate) fn made_of(&self, number: usize) -> (Ty, Rc<[Ty]>) {
+        match &self.list.borrow()[number].0 {
+            Inner::Made(base, args) => (*base, args.clone()),
             _ => unreachable!("this is not a type with types in parentheses"),
         }
     }
