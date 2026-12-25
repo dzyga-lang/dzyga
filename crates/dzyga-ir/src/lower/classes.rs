@@ -24,6 +24,7 @@ use super::debugger::Point;
 use super::extensions::{ExtensionInfo, TextName};
 use super::futures::taken;
 use super::generic::{Found, Infer};
+use super::scopes::path_names;
 use super::{
     Builder, Context, Item, LocalKind, Named, Owner, Place, ReadyArgs, ScopeId, Signature, bang,
     contracts, lower_method, no_field_args, path, split_bang,
@@ -45,10 +46,7 @@ use keyed::keyed;
 pub use mixins::{Before, Link, lower_copies};
 
 /// Types the language has by itself.
-pub const BUILTIN_TYPES: &[&str] = &[
-    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error",
-    "Dynamic", "Future",
-];
+pub use dzyga_syntax::BUILTIN_TYPES;
 
 /// The field every error has.
 const MESSAGE: &str = "message";
@@ -2210,13 +2208,19 @@ impl Builder<'_> {
         self.guarded(bang, span, |b| b.emit_typed_call(call, None, found, span))
     }
 
-    /// `User.new(...)` or `User.guest`.
+    /// The hint for `Http.get` when the nearest `Http` has no `get` and the one at the top has.
+    pub fn advice_from_top(&self, near: Named, receiver: Option<&Expr>, name: &str) -> String {
+        let path = receiver.and_then(path_names);
+        path.and_then(|path| self.cx.function_from_top(near, &path, name))
+            .unwrap_or_default()
+    }
+
+    /// `User.new(...)` or `User.guest`. `receiver` is what is written before the dot.
     pub fn class_call(
         &mut self,
         id: ClassId,
-        written: &str,
-        args: &[Arg],
-        block: Option<&BlockArg>,
+        receiver: Option<&Expr>,
+        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
         span: Span,
     ) -> VarId {
         let (name, _) = split_bang(written);
@@ -2286,7 +2290,10 @@ impl Builder<'_> {
                         class.title()
                     )
                 }
-                None => format!("{} has no method `{name}`", class.title()),
+                None => {
+                    let advice = self.advice_from_top(Named::Class(id), receiver, name);
+                    format!("{} has no method `{name}`{advice}", class.title())
+                }
             };
             self.cx.error(span, message);
             self.check_rest(name, args, block);

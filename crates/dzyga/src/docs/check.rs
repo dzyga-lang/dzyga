@@ -121,7 +121,8 @@ impl Docs<'_> {
                 for (at, name) in links(&line.text) {
                     let is_open =
                         |name: String| self.find(&name).iter().any(|one| !one.is_closed());
-                    let first = name.split(['.', ':']).next().unwrap_or_default();
+                    let from_top = name.strip_prefix("::").unwrap_or(name);
+                    let first = from_top.split(['.', ':']).next().unwrap_or_default();
                     if !names_near(name, near).any(is_open) && !is_builtin(first) {
                         found.push((line.start + at, format!("no {name}")));
                     }
@@ -167,8 +168,9 @@ fn links(text: &str) -> Vec<(usize, &str)> {
     found
 }
 
-/// `Account`, `Shop::Cart.total`, `User.self.find`, `Money.+`
+/// `Account`, `Shop::Cart.total`, `::Http.get`, `User.self.find`, `Money.+`
 pub(super) fn is_name(text: &str) -> bool {
+    let text = text.strip_prefix("::").unwrap_or(text);
     let is_word = |word: &str| word.chars().all(|c| c.is_alphanumeric() || c == '_');
     let (path, member) = match text.split_once('.') {
         Some((path, member)) => (path, Some(member)),
@@ -210,5 +212,9 @@ mod tests {
         check("`items[LAST]` ``a ` [B]`` [C]", &["C"]);
         check("`open [B]", &["B"]);
         check("[[A]]", &["A"]);
+        check(
+            "[::Http.get] [::Http] [::] [:Http]",
+            &["::Http.get", "::Http"],
+        );
     }
 }

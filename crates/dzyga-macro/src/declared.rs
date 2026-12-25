@@ -359,8 +359,12 @@ impl Declared {
         seen.extend(own.map(|(name, id)| (name.clone(), *id)));
     }
 
-    /// The type called `name` in code inside these modules.
+    /// The type called `name` in code inside these modules. `::Http` has an empty name first.
     fn find(&self, modules: &[String], name: &[String]) -> Option<&[String]> {
+        let (modules, name) = match name {
+            [root, name @ ..] if root.is_empty() => (&[][..], name),
+            _ => (modules, name),
+        };
         (0..=modules.len()).rev().find_map(|count| {
             let path = [&modules[..count], name].concat();
             let found = self.types.get_key_value(&path);

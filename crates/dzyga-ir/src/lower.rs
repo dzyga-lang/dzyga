@@ -3415,10 +3415,14 @@ impl<'a> Builder<'a> {
         }
         match named {
             _ if self.calls_own_actor(named, name) => {}
-            Some(Named::Class(id)) => return self.class_call(id, written_name, args, block, span),
+            Some(Named::Class(id)) => {
+                let call = (written_name, args, block);
+                return self.class_call(id, Some(receiver), call, span);
+            }
             Some(Named::Enum(id)) => return self.variant_call(id, written_name, args, block, span),
             Some(Named::Module(scope)) => {
-                return self.module_call(scope, written_name, args, block, span);
+                let call = (written_name, args, block);
+                return self.module_call(scope, receiver, call, span);
             }
             Some(Named::Table(id)) => {
                 let call = (written_name, args, block);
@@ -3689,7 +3693,9 @@ impl<'a> Builder<'a> {
             return self.object_call(None, object, (written, args, block), hint, span);
         }
         match self.class_rule(name) {
-            Some(ClassRule::Call(id)) => return self.class_call(id, written, args, block, span),
+            Some(ClassRule::Call(id)) => {
+                return self.class_call(id, None, (written, args, block), span);
+            }
             Some(ClassRule::Wrong(message)) => {
                 self.cx.error(span, message);
                 self.check_rest(name, args, block);
@@ -3840,9 +3846,8 @@ impl<'a> Builder<'a> {
     fn module_call(
         &mut self,
         scope: ScopeId,
-        written: &str,
-        args: &[Arg],
-        block: Option<&BlockArg>,
+        receiver: &Expr,
+        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
         span: Span,
     ) -> VarId {
         let (name, _) = split_bang(written);
@@ -3853,7 +3858,8 @@ impl<'a> Builder<'a> {
             let value = self.call_function(&full_name, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);
         }
-        let message = format!("module `{}` has no function `{name}`", module.name);
+        let advice = self.advice_from_top(Named::Module(scope), Some(receiver), name);
+        let message = format!("module `{}` has no function `{name}`{advice}", module.name);
         self.cx.error(span, message);
         self.check_rest(name, args, block);
         self.emit(InstrKind::Nil, span)

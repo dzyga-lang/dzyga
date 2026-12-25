@@ -14,10 +14,10 @@ impl Parser<'_> {
     pub(super) fn factory(&mut self) -> Parsed<Factory> {
         self.enter()?;
         let word = self.bump_span();
-        if !matches!(self.peek(), Some(TokenKind::Const(_))) {
+        if !matches!(self.peek(), Some(TokenKind::Const(_))) && !self.at_root(self.pos) {
             return fail(self.span(), NEEDS_TYPE);
         }
-        let path = self.type_path("name with a capital letter")?;
+        let path = self.type_path("name with a capital letter")?.in_file();
         self.open_body()?;
         // Variables of the file are not visible.
         let outer = std::mem::take(&mut self.locals);

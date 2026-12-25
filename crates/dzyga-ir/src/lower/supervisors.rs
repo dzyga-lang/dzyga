@@ -1,9 +1,9 @@
 //! `supervisor Root`: checks of its lines, `Root.spawn(...)` and the name of an actor from a `pool`.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, ExprKind, Supervised, Supervisor};
+use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, Supervised, Supervisor};
 
-use super::scopes::{Missing, Named, Scope, with_article};
+use super::scopes::{Missing, Named, Scope, path_names, with_article};
 use super::{Builder, Context, Item, split_bang};
 use crate::root::{Line, Pool, Root};
 use crate::{ClassId, Constant, InstrKind, Ty, VarId};
@@ -203,11 +203,10 @@ impl Builder<'_> {
 
     /// Whether this is `Root` of the language and not something that the program calls so.
     pub fn is_root(&self, receiver: &Expr) -> bool {
-        matches!(&receiver.kind, ExprKind::Const(name) if name == ROOT)
-            && matches!(
-                self.cx.find_path(self.scope, &[ROOT]),
-                Ok(Named::Root) | Err(Missing::Error(_))
-            )
+        let is_found =
+            |path: &Vec<&str>| matches!(self.cx.find_path(self.scope, path), Ok(Named::Root));
+        self.cx.is_builtin(self.scope, receiver, ROOT)
+            || path_names(receiver).as_ref().is_some_and(is_found)
     }
 
     /// `Root.spawn(Account, balance: 100)`
