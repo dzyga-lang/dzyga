@@ -1,0 +1,106 @@
+//! `puts`, `panic` and texts for them.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use dzyga_ir::{InstrKind, Ty, VarId};
+use dzyga_syntax::Span;
+
+use super::structs::add_value;
+use super::{Code, is_stored, llvm};
+
+/// A part of a text that is ready to print.
+#[derive(Clone)]
+pub enum Piece {
+    Text(Rc<str>),
+    /// The value is in the place of this variable.
+    Value(VarId, Ty),
+}
+
+impl Code<'_, '_> {
+    /// Texts and printing them. `true` if the program does not go past this.
+    pub fn print(&mut self, target: VarId, kind: &InstrKind, span: Span) -> bool {
+        match kind {
+            // `find_pieces` has looked at them.
+            InstrKind::Str(_) | InstrKind::Concat(_) => {}
+            InstrKind::Text(value) => {
+                let ty = self.ty(*value);
+                if let Ty::Struct(id) = ty {
+                    let from = self.pointer(*value);
+                    self.copy_struct(id, &from, &format!("%v{target}"));
+                } else if let Ty::Array(_) = ty {
+                    self.array_text(target, *value);
+                } else if is_stored(ty) {
+                    let value = self.load(*value);
+                    self.store(target, ty, &value);
+                }
+            }
+            InstrKind::Puts(text) => {
+                self.flush();
+                if let Some(text) = text {
+                    self.add_text(*text);
+                }
+                self.line("call void @dzyga_puts()");
+            }
+            InstrKind::Panic(text) => {
+                self.flush();
+                self.add_text(*text);
+                let site = self.module.site(span);
+                self.line(&format!("call void @dzyga_panic({site})"));
+                return true;
+            }
+            _ => unreachable!("only texts get here"),
+        }
+        false
+    }
+
+    /// Texts go only to `puts` and `panic`, so we remember what they consist of. The block that
+    /// makes a text can have a bigger number than the block that prints it.
+    pub fn find_pieces(&mut self) {
+        let instrs = self.function.blocks.iter().flat_map(|block| &block.instrs);
+        let texts: HashMap<VarId, &InstrKind> = instrs
+            .filter(|instr| self.ty(instr.target) == Ty::Text)
+            .map(|instr| (instr.target, &instr.kind))
+            .collect();
+        for id in texts.keys() {
+            let pieces = self.pieces_of(*id, &texts);
+            self.pieces.insert(*id, pieces);
+        }
+    }
+
+    fn pieces_of(&self, id: VarId, texts: &HashMap<VarId, &InstrKind>) -> Vec<Piece> {
+        match texts[&id] {
+            InstrKind::Str(text) => vec![Piece::Text(text.clone())],
+            InstrKind::Text(value) if self.ty(*value) == Ty::Text => self.pieces_of(*value, texts),
+            // A value that never exists: the code does not get here.
+            InstrKind::Text(value) if self.ty(*value) == Ty::Never => Vec::new(),
+            InstrKind::Text(value) => vec![Piece::Value(id, self.ty(*value))],
+            InstrKind::Concat(parts) => {
+                let parts = parts.iter().flat_map(|part| self.pieces_of(*part, texts));
+                parts.collect()
+            }
+            _ => unreachable!("`check` does not let it through"),
+        }
+    }
+
+    /// Adds the text to the line the runtime is putting together.
+    fn add_text(&mut self, id: VarId) {
+        for piece in self.pieces[&id].clone() {
+            match piece {
+                Piece::Text(text) if text.is_empty() => {}
+                Piece::Text(text) => {
+                    let text = self.module.text(&text);
+                    self.line(&format!("call void @dzyga_text({text})"));
+                }
+                Piece::Value(id, Ty::Struct(class)) => {
+                    self.show_struct(class, &format!("%v{id}"));
+                }
+                Piece::Value(id, Ty::Array(_)) => self.add_array_text(id),
+                Piece::Value(id, ty) => {
+                    let value = self.value(&format!("load {}, ptr %v{id}", llvm(ty)));
+                    self.line(&add_value(ty, &value));
+                }
+            }
+        }
+    }
+}

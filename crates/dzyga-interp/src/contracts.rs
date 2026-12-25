@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use dzyga_ir::{ContractKind, FuncId, Program};
-use dzyga_syntax::{Error, Sources, Span, without_marks};
+use dzyga_ir::{ContractKind, FuncId, Program, contracts};
+use dzyga_syntax::{Error, Sources, Span};
 
 use crate::falls::Fall;
 use crate::run::{Exit, Frame, panic};
@@ -156,30 +156,24 @@ pub fn broken(
     sources: &Sources,
 ) -> Exit {
     let (top, below) = frames.split_last().expect("the check is running now");
-    let text = sources.text(span);
-    let (text, more) = match text.split_once('\n') {
-        Some((first, _)) => (first.trim_end(), " ..."),
-        None => (text, ""),
-    };
-    let text = format!("`{}{more}`", without_marks(text));
-    let name = |func: FuncId| program.functions[func].name.replace(".self.", ".");
-    let own = name(top.func());
     let here = |message: String| {
         let message = format!("panic: {message}");
         Exit::Panic(Error { span, message }, Fall::default())
     };
     if kind != ContractKind::Invariant {
-        let message = format!("contract of `{own}` is broken: {text}");
+        let message = contracts::broken(program, top.func(), span, sources);
         return match kind {
             ContractKind::Requires => panic(program, below, message),
             _ => here(message),
         };
     }
+    let own = contracts::shown_name(program, top.func());
+    let text = contracts::written(span, sources);
     let class = own.strip_suffix(".invariant").unwrap_or(&own);
     let guard = below.last().and_then(Frame::guard);
     match guard.and_then(|guard| guard.method) {
         Some(method) => {
-            let method = name(method);
+            let method = contracts::shown_name(program, method);
             here(format!(
                 "contract of `{class}` is broken after `{method}`: {text}"
             ))

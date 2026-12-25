@@ -168,6 +168,9 @@ impl Module<'_> {
                 write!(args, "ptr %{side}, ").unwrap();
             }
         }
+        if self.blaming.contains(&func) {
+            args.push_str("ptr %site, ");
+        }
         writeln!(
             body,
             "  %same = call i1 @f{func}({args}i32 %inside)\n  ret i1 %same"
@@ -272,6 +275,67 @@ pub fn add_value(ty: Ty, value: &str) -> String {
 }
 
 impl Code<'_, '_> {
+    /// Fields, methods and operators of a struct.
+    pub fn with_struct(&mut self, target: VarId, kind: &InstrKind, span: Span) -> bool {
+        match kind {
+            // The fields get their values right after this.
+            InstrKind::New(_) => {}
+            InstrKind::Field {
+                object,
+                class,
+                field,
+            } => {
+                let place = self.field_pointer(*class, *object, *field);
+                self.read(target, &place);
+            }
+            InstrKind::SetField {
+                object,
+                class,
+                field,
+                value,
+            } => {
+                let object = self.pointer(*object);
+                self.write_field(*class, &object, *field, *value);
+            }
+            InstrKind::SetName {
+                object,
+                name,
+                value,
+                ..
+            } => {
+                let Ty::Struct(class) = self.ty(*object) else {
+                    unreachable!("`check` does not let it through");
+                };
+                let field = self.module.program.classes[class].field(name);
+                let field = field.expect("types do not let it through");
+                let object = self.pointer(*object);
+                self.write_field(class, &object, field, *value);
+            }
+            InstrKind::Index {
+                target: x, args, ..
+            } => self.struct_index(target, "[]", *x, args, span),
+            InstrKind::SetIndex {
+                target: x, args, ..
+            } => self.struct_index(target, "[]=", *x, args, span),
+            InstrKind::Binary {
+                op, left, right, ..
+            } => {
+                let Ty::Struct(id) = self.ty(*left) else {
+                    unreachable!("only structs get here");
+                };
+                self.struct_operator(target, *op, id, [*left, *right], span);
+            }
+            InstrKind::Method { args, written, .. } => {
+                self.struct_method(target, kind, args, written, span);
+            }
+            InstrKind::Member { .. } => {
+                self.struct_method(target, kind, &[], &Written::default(), span);
+            }
+            _ => unreachable!("only structs get here"),
+        }
+        false
+    }
+
     /// Where the struct of this variable lies.
     pub fn pointer(&mut self, id: VarId) -> String {
         if self.arrays.is_step(id) {
@@ -415,6 +479,10 @@ impl Code<'_, '_> {
                 _ => write!(values, "{} {code}, ", llvm(*ty)).unwrap(),
             }
         }
+        if self.module.blaming.contains(&func) {
+            let site = self.module.site(span);
+            write!(values, "{site}, ").unwrap();
+        }
         let calls = self.value(&format!("add nuw i32 %calls, {calls}"));
         let result = if is_big { "void".into() } else { llvm(ty) };
         let call = format!("call {result} @f{func}({values}i32 {calls})");
@@ -460,7 +528,7 @@ impl Code<'_, '_> {
     }
 
     /// `x.name(...)` for a struct.
-    pub fn struct_method(
+    fn struct_method(
         &mut self,
         target: VarId,
         kind: &InstrKind,
@@ -518,7 +586,7 @@ impl Code<'_, '_> {
     }
 
     /// `x op value` for a struct.
-    pub fn struct_operator(
+    fn struct_operator(
         &mut self,
         target: VarId,
         op: BinaryOp,
@@ -562,7 +630,7 @@ impl Code<'_, '_> {
     }
 
     /// `x[args]` and `x[args] = value` for a struct, `name` is the operator.
-    pub fn struct_index(
+    fn struct_index(
         &mut self,
         target: VarId,
         name: &str,

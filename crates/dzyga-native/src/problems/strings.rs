@@ -1,0 +1,37 @@
+//! Strings and symbols.
+
+use dzyga_ir::{InstrKind, Ty};
+
+use super::Around;
+use crate::check::is_unknown;
+
+pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
+    let ty = |id| around.ty(id);
+    match kind {
+        InstrKind::Copy(from) | InstrKind::Move(from) => {
+            (ty(*from) == Ty::Text).then(|| "a string outside `puts` and `panic`".into())
+        }
+        InstrKind::Unary(_, value) => {
+            (ty(*value) == Ty::Text).then(|| "an operation with a string".into())
+        }
+        InstrKind::Binary { left, right, .. } => {
+            let sides = [ty(*left), ty(*right)];
+            let is_text = sides.contains(&Ty::Text) && !sides.into_iter().any(is_unknown);
+            is_text.then(|| "an operation with a string".into())
+        }
+        InstrKind::Method { receiver, name, .. }
+        | InstrKind::Member {
+            object: receiver,
+            name,
+            ..
+        } => match ty(*receiver) {
+            Ty::Text => Some(format!("method `{name}` of a string")),
+            Ty::Int | Ty::Float | Ty::Bool if matches!(&**name, "to_s" | "hash") => {
+                Some(format!("method `{name}`"))
+            }
+            _ => None,
+        },
+        InstrKind::Symbol(name) => Some(format!("symbol `:{name}`")),
+        _ => None,
+    }
+}

@@ -53,6 +53,8 @@ struct Gen {
     wild: bool,
     result: Option<Ty>,
     in_func: bool,
+    /// The condition of a contract: it can neither call functions that print nor stop the program.
+    in_contract: bool,
     loops: usize,
     cost: usize,
     times: usize,
@@ -70,6 +72,7 @@ pub fn generate(rng: Rng) -> String {
         wild: false,
         result: None,
         in_func: false,
+        in_contract: false,
         loops: 0,
         cost: 0,
         times: 1,
@@ -199,6 +202,7 @@ impl Gen {
         };
         self.line(&head.replace("()", ""));
         self.indent += 1;
+        self.contracts(result);
         (self.in_func, self.result) = (true, result);
         if recursive {
             let ty = result.unwrap_or(Ty::Int);
@@ -237,6 +241,37 @@ impl Gen {
         });
         self.vars = outside;
         (self.cost, self.times, self.budget) = (0, 1, MAIN_BUDGET);
+    }
+
+    /// `requires` and `ensures` of a function. The variables are its parameters.
+    fn contracts(&mut self, result: Option<Ty>) {
+        self.in_contract = true;
+        let params = self.vars.clone();
+        for word in ["requires", "ensures"] {
+            if !self.rng.percent(20) {
+                continue;
+            }
+            if word == "ensures" {
+                let old = |var: &Var| Var {
+                    name: format!("old({})", var.name),
+                    ..var.clone()
+                };
+                self.vars.extend(params.iter().map(old));
+                self.vars.extend(result.map(|ty| Var {
+                    name: "result".into(),
+                    ty,
+                    fixed: true,
+                }));
+            }
+            let mut condition = self.expr(Ty::Bool, 2);
+            // Most of them must be true, or the program would end too early.
+            if self.rng.percent(85) {
+                condition = format!("({condition} == {condition})");
+            }
+            self.line(&format!("{word} {condition}"));
+        }
+        self.vars = params;
+        self.in_contract = false;
     }
 
     /// Statements in their own scope or directly in the file.
@@ -625,7 +660,7 @@ impl Gen {
         let deeper = depth - 1;
         // What works for every type.
         match self.rng.below(20) {
-            0 | 1 => {
+            0 | 1 if !self.in_contract => {
                 let fits: Vec<usize> = (0..self.funcs.len())
                     .filter(|id| self.funcs[*id].result == Some(ty))
                     .collect();
@@ -644,7 +679,7 @@ impl Gen {
             3 => {
                 let condition = self.expr(Ty::Bool, deeper);
                 let a = self.expr(ty, deeper);
-                let b = if self.rng.percent(10) {
+                let b = if !self.in_contract && self.rng.percent(10) {
                     self.panic()
                 } else {
                     self.expr(ty, deeper)

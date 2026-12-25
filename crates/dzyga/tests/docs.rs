@@ -337,7 +337,7 @@ fn wrong_calls() {
         &["doc", "A", "B"],
         "`dzyga doc` takes one name, `B` is extra",
     );
-    check_usage(&folder, &["doc", "--html"], "unknown option `--html`");
+    check_usage(&folder, &["doc", "--pdf"], "unknown option `--pdf`");
     check_usage(
         &outside,
         &["doc", "A"],

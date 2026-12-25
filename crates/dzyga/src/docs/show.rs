@@ -215,7 +215,7 @@ impl<'a> Docs<'a> {
     }
 }
 
-fn word_of(class: &Class) -> &'static str {
+pub(super) fn word_of(class: &Class) -> &'static str {
     match class.kind {
         ClassKind::Actor if class.single == Some(Single::Single) => "single actor",
         ClassKind::Actor if class.single == Some(Single::Main) => "main actor",
@@ -280,11 +280,18 @@ fn add_label(labels: &mut String, label: &str, text: &str) {
 }
 
 fn add_examples(labels: &mut String, comment: Option<&Comment>) {
-    for part in comment.map(Comment::parts).unwrap_or_default() {
-        if let CommentPart::Code(lines) = part {
-            add_label(labels, "Example:", &flat(&lines));
-        }
+    for example in comment.map(examples_of).unwrap_or_default() {
+        add_label(labels, "Example:", &example);
     }
+}
+
+/// The code of each example.
+pub(super) fn examples_of(comment: &Comment) -> Vec<String> {
+    let examples = comment.parts().into_iter().filter_map(|part| match part {
+        CommentPart::Code(lines) => Some(flat(&lines)),
+        CommentPart::Text(_) => None,
+    });
+    examples.collect()
 }
 
 /// The lines without their common indentation.

@@ -1,7 +1,10 @@
-//! Descriptions from comments: the `dzyga doc` command, `doc` in the console and
-//! `dzyga check --docs`. Everything is found in the text of the program, nothing is run.
+//! Descriptions from comments: the `dzyga doc` command with its `--html` and `--json`, `doc` in the
+//! console and `dzyga check --docs`. Everything is found in the text of the program, nothing is run.
 
 pub mod check;
+pub mod export;
+mod html;
+mod json;
 pub mod look;
 mod show;
 
