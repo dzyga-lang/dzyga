@@ -81,7 +81,7 @@ pub fn inner(kind: &InstrKind) -> &InstrKind {
 pub fn method<'a>(
     program: &'a Program,
     function: &Function,
-    kind: &'a InstrKind,
+    kind: &InstrKind,
 ) -> Option<(ClassId, &'a Class, Use)> {
     let (object, name) = match kind {
         InstrKind::Method { receiver, name, .. } => (receiver, name),

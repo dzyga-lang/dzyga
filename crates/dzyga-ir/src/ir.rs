@@ -1147,11 +1147,15 @@ impl Types {
         }
     }
 
-    /// Whether `dzyga build` can keep `ty?`: a value that needs no heap.
+    /// Whether `dzyga build` can keep `ty?`: a value that needs no heap. In a struct and an `enum`
+    /// every type in parentheses must be like this too.
     pub fn is_plain(&self, ty: Ty) -> bool {
         match ty {
             Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Range => true,
-            Ty::Struct(_) | Ty::Enum(_) => self.args(ty).is_none(),
+            Ty::Struct(_) | Ty::Enum(_) => {
+                let args = self.args(ty).unwrap_or_default();
+                args.iter().all(|arg| self.is_argument(*arg))
+            }
             Ty::Tuple(id) => self.parts(id).iter().all(|part| self.is_part(*part)),
             _ => false,
         }
@@ -1159,8 +1163,12 @@ impl Types {
 
     /// Whether `dzyga build` can keep a tuple with such a part.
     pub fn is_part(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::Nil | Ty::Never) || self.is_argument(ty)
+    }
+
+    /// Whether `dzyga build` can put this type instead of `T`.
+    pub fn is_argument(&self, ty: Ty) -> bool {
         match ty {
-            Ty::Nil | Ty::Never => true,
             Ty::Optional(id) => self.is_plain(self.item(id)),
             ty => self.is_plain(ty),
         }

@@ -374,3 +374,171 @@ puts go(9990, :no)"##;
         "{errors}"
     );
 }
+
+#[test]
+fn enum_with_types_in_parentheses() {
+    let source = r##"struct P
+  x : Int
+  def ==(o : P) : Bool
+    puts "own"
+    x == o.x
+  end
+  def hash : Int
+    x
+  end
+end
+enum Option(T)
+  none
+  some(value : T)
+end
+enum Outcome(T, E)
+  ok(value : T)
+  err(error : E, at : (Int, T?))
+end
+struct Pair(A, B)
+  a : A
+  b : B
+  def swap : Pair(B, A)
+    Pair(B, A).new(a: b, b: a)
+  end
+  def tuple : (A, B)
+    (a, b)
+  end
+end
+def find(items : borrow Array(T), wanted : T) : Option(T) forall T
+  for item in items
+    return Option(T).some(item) if item == wanted
+  end
+  Option(T).none
+end
+def get(o : Option(T), other : T) : T forall T
+  in :some(v), _ then v
+  in :none, d then d
+end
+def both(a : T, b : U) : (T, U) forall T, U
+  (a, b)
+end
+def flip(p : (T, U)) : (U, T) forall T, U
+  a, b = p
+  (b, a)
+end
+def same(a : T, b : T) : Bool forall T
+  a == b
+end
+o = find([1, 2, 3], 2)
+puts o, get(o, 9), find([1.5], 2.0), get(find([1.5], 2.0), 7.5)
+puts get(find([:a, :b], :b), :c), find([P.new(x: 1)], P.new(x: 1))
+r : Outcome(Int, Symbol) = Outcome(Int, Symbol).ok(5)
+puts r, r == Outcome(Int, Symbol).ok(5)
+r = Outcome(Int, Symbol).err(:bad, (1, nil))
+puts r
+case r
+in :ok(v) then puts v
+in :err(e, at)
+  a, b = at
+  puts e, a, b
+end
+puts both(1, :x), flip(both(1, (2.5, nil))), same((1, P.new(x: 1)), (1, P.new(x: 2)))
+puts Pair(Int, Symbol).new(a: 1, b: :z).swap, Pair(Int, Range).new(a: 1, b: 1..2).tuple
+n : Option(Int) = :none
+puts n, n == :none, same(o, n), same(1..2, 1..2)
+m : Option(Option(Int))? = nil
+puts m
+m = Option(Option(Int)).some(o)
+puts m
+q = Option(Pair(Int, Option(Float))).some(Pair(Int, Option(Float)).new(a: 1, b: :none))
+puts q, q == Option(Pair(Int, Option(Float))).none, get(q, Pair(Int, Option(Float)).new(a: 2, b: :none))
+puts [o, n], get(n, 5)"##;
+    let output = same_done("generic_enum", source);
+    assert!(
+        output.starts_with("some(value: 2)\n2\nnone\n7.5\nown\nb\n"),
+        "{output}"
+    );
+    let source = r##"struct Box(T)
+  v : (T, T?)
+  s : Symbol = :k
+  def first : T
+    a, _ = v
+    a
+  end
+  def last : T
+    a, b = v
+    b ?? a
+  end
+end
+enum Shape(T)
+  dot
+  box(b : Box(T), r : Range)
+end
+def kind(s : Shape(T)) : Symbol forall T
+  in :dot then :dot
+  in :box(Box(s: :k), r) if r.size == 2 then :two
+  in _ then :box
+end
+b = Box(Int).new(v: (1, nil))
+c = Box((Int, Symbol)).new(v: ((1, :a), (2, :b)), s: :z)
+puts b, b.first, b.last, c, c.first, c.last
+s = Shape(Int).box(b, 1..2)
+puts s, kind(s), kind(Shape(Int).box(b, 1..9)), kind(Shape(Float).dot), kind(Shape((Int, Symbol)).box(c, 1..2))
+def pick(items : borrow Array((T, U)), n : Int) : U forall T, U
+  _, b = items[n]
+  b
+end
+puts pick([(1, :x), (2, :y)], 1), pick([(1, 2..3)], 0)"##;
+    same_done("generic_enum_nested", source);
+    let source = r##"enum Option(T)
+  none
+  some(value : T)
+end
+extend Option
+  def some? : Bool
+    self != :none
+  end
+  def or(other : T) : T
+    case self
+    in :some(v) then v
+    in :none then other
+    end
+  end
+end
+o = Option(Int).some(4)
+puts o.some?, o.or(5), Option(Float).none.or(2.5)"##;
+    assert_eq!(same_done("generic_enum_extend", source), "true\n4\n2.5\n");
+}
+
+#[test]
+fn generic_enum_that_is_not_supported() {
+    let source = r##"enum Option(T)
+  none
+  some(value : T)
+end
+enum Tree(T)
+  leaf
+  node(value : T, left : Tree(T))
+end
+a = Option(String).some("x")
+b = Option(Array(Int)).none
+c = Tree(Int).leaf
+def f(o : Option(String)?)
+end
+f(nil)"##;
+    let expected = [
+        (
+            "7:26",
+            "not supported yet: type `Tree(T)`: `enum Tree` contains itself",
+        ),
+        ("9:5", "not supported yet: `T` is `String` here"),
+        ("10:5", "not supported yet: `T` is `Array(Int)` here"),
+        ("12:11", "not supported yet: type `Option(String)?`"),
+    ];
+    check_errors("generic_enum_types", source, &expected);
+    // The type inside has no end.
+    let source = r##"enum Tree(T)
+  leaf
+  node(value : T, rest : Tree((T, T)))
+end
+c = Tree(Int).leaf
+puts c"##;
+    let expected = [("3:26", "not supported yet: type `Tree((T, T))`")];
+    check_errors("generic_enum_grows", source, &expected);
+}

@@ -540,6 +540,30 @@ fn is_value(ty: Ty) -> bool {
     ty != Ty::Nil && !is_optional(ty)
 }
 
+/// The same as `Types::is_plain`, but nobody knows yet what `T` is.
+fn could_be_plain(types: &crate::Types, ty: Ty) -> bool {
+    match ty {
+        Ty::Param(_) => true,
+        Ty::Struct(_) | Ty::Enum(_) => {
+            let args = types.args(ty).unwrap_or_default();
+            args.iter().all(|arg| could_be_part(types, *arg))
+        }
+        Ty::Tuple(id) => {
+            let parts = types.parts(id);
+            parts.iter().all(|part| could_be_part(types, *part))
+        }
+        ty => types.is_plain(ty),
+    }
+}
+
+fn could_be_part(types: &crate::Types, ty: Ty) -> bool {
+    match ty {
+        Ty::Optional(id) => could_be_plain(types, types.item(id)),
+        Ty::Nil | Ty::Never => true,
+        ty => could_be_plain(types, ty),
+    }
+}
+
 impl Builder<'_> {
     pub fn type_error(&mut self, span: Span, message: String) {
         self.cx.type_error(span, message);
@@ -660,11 +684,13 @@ impl Builder<'_> {
     /// Whether `dzyga build` can have such a variable.
     fn is_compiled(&self, ty: Ty) -> bool {
         let types = &self.cx.types;
+        // `T` is checked in the call that gives the type.
         let simple = |ty| match ty {
-            // Their fields and data are checked where the program uses them.
+            Ty::Optional(id) => could_be_plain(types, types.item(id)),
+            // Their fields and data are checked where the program uses them, and types in
+            // parentheses where it makes the value.
             Ty::Struct(_) | Ty::Enum(_) => true,
-            Ty::Optional(id) => types.is_plain(types.item(id)),
-            ty => types.is_plain(ty),
+            ty => could_be_plain(types, ty),
         };
         match ty {
             ty if ty.is_empty() => matches!(ty, Ty::Array(_)),

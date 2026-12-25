@@ -21,6 +21,12 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
             let is_array = matches!(ty(*receiver), Ty::Array(_));
             (is_array && !known).then(|| format!("method `{name}` of an array"))
         }
+        InstrKind::Call { func, .. } => {
+            let first = around.program.functions[*func].vars.first()?;
+            let is_self = first.name.as_deref() == Some("self");
+            (is_self && matches!(first.ty, Ty::Array(_)))
+                .then(|| "a method from `extend Array`".into())
+        }
         InstrKind::Join(_) => Some("`*` in an array".into()),
         InstrKind::Sum(_) => Some("method `sum` of an array".into()),
         InstrKind::Spread(spread) => match &spread.call {

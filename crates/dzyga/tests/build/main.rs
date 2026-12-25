@@ -28,6 +28,7 @@ mod contracts;
 mod decorators;
 mod enums;
 mod floats;
+mod generics;
 mod macros;
 mod memory;
 mod mixins;
