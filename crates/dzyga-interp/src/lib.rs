@@ -13,6 +13,7 @@ mod keys;
 #[cfg(debug_assertions)]
 mod kinds;
 mod lazy;
+mod macros;
 mod memo;
 mod ops;
 mod output;
@@ -30,5 +31,7 @@ mod value;
 
 pub use console::{Session, Streams};
 pub use input::Input;
+pub use macros::{MacroEnv, run_macro};
 pub use run::{Env, Stop, run};
 pub use test::{TestEnv, run_test};
+pub use value::{Code, Value};

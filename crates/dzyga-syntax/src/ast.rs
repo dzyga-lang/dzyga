@@ -1,5 +1,7 @@
 //! The program tree.
 
+use std::sync::Arc;
+
 use crate::{Op, Span};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +150,10 @@ pub enum ExprKind {
     Module(Box<Module>),
     /// `decorator logged ... end`
     Decorator(Box<Decorator>),
+    /// `macro twice(&body) ... end`, directly in a file and in the `items` of a mixin.
+    Macro(Box<Macro>),
+    /// `quote ... end`, only allowed in a macro.
+    Quote(Arc<Quote>),
     Extend(Box<Extend>),
     /// `use TimeUnits`
     Use(TypeParam),
@@ -158,6 +164,78 @@ pub enum ExprKind {
     Test(Box<Test>),
     /// `describe Account do ... end`, only allowed directly in a file.
     Group(Box<Group>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Macro {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<MacroParam>,
+    /// `&body`
+    pub block: Option<MacroParam>,
+    pub body: Body,
+    /// Names in the body that are not variables and have no dot before them.
+    pub outside: Vec<(String, Span)>,
+    /// All quotes in the body.
+    pub quotes: Vec<Arc<Quote>>,
+    /// The whole declaration.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroParam {
+    pub name: String,
+    pub span: Span,
+}
+
+/// The code of a quote is kept as text: only the place of a call shows what it means.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    /// From the line after `quote` to `end`.
+    pub code: String,
+    /// Where this text starts.
+    pub start: usize,
+    /// In the order of the text.
+    pub holes: Vec<Hole>,
+    /// Where the variables created in the quote are written.
+    pub names: Vec<QuoteName>,
+    /// The code is one expression.
+    pub is_value: bool,
+    /// There is no code.
+    pub is_empty: bool,
+}
+
+/// `$name` or `$(...)` in a quote.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hole {
+    /// Together with `$`.
+    pub span: Span,
+    /// `$(...)` gives a name.
+    pub is_name: bool,
+    pub place: HolePlace,
+    pub value: Expr,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HolePlace {
+    /// The place of the hole if there is nothing else in this `#{}`.
+    pub in_string: Option<Span>,
+    /// The hole is a whole line.
+    pub is_line: bool,
+    /// Parentheses are not allowed here.
+    pub in_pattern: bool,
+    /// `(` comes right after.
+    pub is_declared: bool,
+}
+
+/// A variable written in a quote.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QuoteName {
+    pub span: Span,
+    /// `name:` is a label and the variable at once.
+    pub is_short: bool,
+    /// In the body of a type it is a field.
+    pub is_field: bool,
 }
 
 /// `test` or `it`. The whole test has its own place: from the word to `end`.

@@ -87,7 +87,7 @@ fn read_text(from: &mut dyn Read) -> io::Result<String> {
 
 /// Names and texts of files, before them their count and the number of the first one with code.
 pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
-    let files = project.sources.files();
+    let files = project.written();
     write_number(to, files.len())?;
     write_number(to, project.code)?;
     for file in files {

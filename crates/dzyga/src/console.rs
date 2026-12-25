@@ -4,7 +4,8 @@ use std::io::{self, BufWriter, IsTerminal, Read, Write};
 
 use dzyga_interp::{Input, Session, Stop, Streams};
 use dzyga_ir::Added;
-use dzyga_syntax::{Error, Sources, Tree, check_last, parse_part};
+use dzyga_macro::{Expander, open_files};
+use dzyga_syntax::{Error, Sources, Tree, check_last};
 
 use crate::project::{self, Project};
 use crate::{as_warnings, wrong_output};
@@ -35,20 +36,19 @@ pub fn console() -> Result<u8, ()> {
 
 /// The same, but reads from and writes to where it is told.
 fn talk(
-    project: Project,
+    mut project: Project,
     input: &mut dyn Read,
     is_terminal: bool,
     out: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> Result<u8, ()> {
-    let trees = project.parse().map_err(|found| {
-        show(errors, &project.sources, found);
-    })?;
+    let opened = open_files(&mut project.sources, project.code, errors);
+    let (trees, macros) = opened.map_err(|found| explain(errors, &project.sources, found))?;
     let opened = dzyga_ir::Console::open(&trees, &project.sources);
-    show(errors, &project.sources, as_warnings(opened.warnings));
+    explain(errors, &project.sources, as_warnings(opened.warnings));
     let ir = opened
         .console
-        .map_err(|found| show(errors, &project.sources, found))?;
+        .map_err(|found| explain(errors, &project.sources, found))?;
     let mut input = Input::new(input);
     let streams = Streams {
         sources: &project.sources,
@@ -76,6 +76,7 @@ fn talk(
     let console = Console {
         sources: project.sources,
         trees,
+        macros,
         ir,
         session,
         number: 1,
@@ -100,6 +101,7 @@ struct Console<'a> {
     /// Files of the project and inputs that have already been run or refused.
     sources: Sources,
     trees: Vec<Tree>,
+    macros: Expander,
     ir: dzyga_ir::Console,
     session: Session,
     /// Number of the input that is being read now.
@@ -160,9 +162,8 @@ impl Console<'_> {
     /// Parses what has been read and runs it if it is finished. `Some` if the console ended with
     /// this code.
     fn read(&mut self, pending: &mut Pending) -> Result<Option<u8>, ()> {
-        let start = self.sources.next_start();
-        let parsed = parse_part(&pending.text, start, &self.ir.vars());
-        let tree = match parsed {
+        let (start, vars) = (self.sources.next_start(), self.ir.vars());
+        let tree = match self.macros.parse_input(&pending.text, start, &vars) {
             Err(broken) if broken.unfinished => {
                 pending.errors = broken.errors;
                 return Ok(None);
@@ -179,13 +180,36 @@ impl Console<'_> {
         if tree.body.is_empty() {
             return Ok(None);
         }
-        self.trees.push(tree);
-        if let Err(errors) = check_last(&self.trees) {
-            self.trees.pop();
-            self.refuse(text, errors)?;
-            return Ok(None);
+        self.name_input(text);
+        let old = self.macros.clone();
+        let result = match self
+            .macros
+            .add_input(&mut self.sources, tree, &vars, self.errors)
+        {
+            // There are only macros in it.
+            Ok(tree) if tree.body.is_empty() => return Ok(None),
+            Ok(tree) => {
+                self.trees.push(tree);
+                match check_last(&self.trees) {
+                    Ok(()) => self.run()?,
+                    Err(errors) => Err(errors),
+                }
+            }
+            Err(errors) => {
+                self.macros = old;
+                self.show(errors)?;
+                return Ok(None);
+            }
+        };
+        match result {
+            Ok(code) => Ok(code),
+            Err(errors) => {
+                self.trees.pop();
+                self.macros = old;
+                self.show(errors)?;
+                Ok(None)
+            }
         }
-        self.run(text)
     }
 
     /// An input with an error found before running.
@@ -200,19 +224,15 @@ impl Console<'_> {
         self.number += 1;
     }
 
-    /// Runs the input, its tree is the last one in `trees`.
-    fn run(&mut self, text: String) -> Result<Option<u8>, ()> {
-        self.name_input(text);
+    /// Runs the input, its tree is the last one in `trees`. The inner `Err` is about errors found
+    /// before the run.
+    fn run(&mut self) -> Result<Result<Option<u8>, Vec<Error>>, ()> {
         let tree = self.trees.last().expect("the tree has just been added");
         let Added { func, warnings } = self.ir.add(tree);
         self.show(as_warnings(warnings))?;
         let func = match func {
             Ok(func) => func,
-            Err(errors) => {
-                self.trees.pop();
-                self.show(errors)?;
-                return Ok(None);
-            }
+            Err(errors) => return Ok(Err(errors)),
         };
         let streams = Streams {
             sources: &self.sources,
@@ -227,29 +247,39 @@ impl Console<'_> {
         match result {
             Ok(None) => {}
             Ok(Some(value)) => writeln!(self.out, "=> {value}").map_err(wrong_output)?,
-            Err(Stop::Panic(error) | Stop::Raised(error)) => self.show(vec![error])?,
+            Err(Stop::Panic(error) | Stop::Raised(error)) => {
+                flush(self.out)?;
+                show(self.errors, &self.sources, vec![error]);
+            }
             Err(Stop::Exit { code, .. }) => {
                 flush(self.out)?;
-                return Ok(Some(code));
+                return Ok(Ok(Some(code)));
             }
             Err(Stop::Output(error)) => {
                 wrong_output(error);
                 return Err(());
             }
         }
-        Ok(None)
+        Ok(Ok(None))
     }
 
+    /// Shows errors found before the run.
     fn show(&mut self, errors: Vec<Error>) -> Result<(), ()> {
         // Both streams may go to the same place, the order there is as in the program.
         flush(self.out)?;
-        show(self.errors, &self.sources, errors);
+        explain(self.errors, &self.sources, errors);
         Ok(())
     }
 }
 
 fn flush(out: &mut dyn Write) -> Result<(), ()> {
     out.flush().map_err(wrong_output)
+}
+
+/// The same for errors found before the run.
+fn explain(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {
+    let errors = errors.into_iter().map(|error| sources.explain(error));
+    show(to, sources, errors.collect());
 }
 
 fn show(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {

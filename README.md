@@ -360,6 +360,7 @@ There are no arrow keys or history yet. The console gets them with `rlwrap` if i
 - `crates/dzyga`: the `dzyga` command
 - `crates/dzyga-syntax`: parsing of program text: the lexer and parser of stage 1a
 - `crates/dzyga-ir`: intermediate code (IR), checks of names and arguments
+- `crates/dzyga-macro`: runs macros and puts the code they give into the program
 - `crates/dzyga-interp`: the interpreter, runs the IR
 - `crates/dzyga-native`: compiles IR through LLVM and `clang`
 - `crates/dzyga-runtime`: what the interpreter and compiled programs share

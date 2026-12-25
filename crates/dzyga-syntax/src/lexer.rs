@@ -3,6 +3,9 @@ use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind};
 /// How many strings with `#{}` can be nested in each other.
 const MAX_NESTING: usize = 64;
 
+/// Between the name of a variable from a macro and its number. Nobody can write it in a program.
+pub const MARK: char = '\u{E000}';
+
 pub struct Lexed {
     pub tokens: Vec<Token>,
     pub errors: Vec<Error>,
@@ -18,7 +21,14 @@ pub fn lex(source: &str) -> Lexed {
 
 /// The same for a file that starts at `base`: all places are counted from there.
 pub fn lex_at(source: &str, base: usize) -> Lexed {
+    lex_as(source, base, false)
+}
+
+/// The same. A text that came from macros can have names with `MARK`, and `#{}` in it can go on to
+/// a new line.
+pub(crate) fn lex_as(source: &str, base: usize, is_expanded: bool) -> Lexed {
     let mut lexer = Lexer {
+        is_expanded,
         source,
         base,
         pos: 0,
@@ -46,6 +56,7 @@ enum Until {
 }
 
 struct Lexer<'a> {
+    is_expanded: bool,
     source: &'a str,
     /// The start of the file among the others.
     base: usize,
@@ -155,6 +166,10 @@ impl<'a> Lexer<'a> {
     fn name(&mut self) -> &'a str {
         let start = self.pos;
         self.eat_while(is_name_char);
+        if self.is_expanded && self.peek() == Some(MARK) {
+            self.bump();
+            self.eat_while(|c| c.is_ascii_digit());
+        }
         // For types `?` is a separate sign: `User?`.
         if !self.source[start..].starts_with(|c: char| c.is_ascii_uppercase()) {
             let mut rest = self.rest().chars();
@@ -369,7 +384,9 @@ impl<'a> Lexer<'a> {
                 indents.push(self.indent(parts.len(), &mut text));
             } else if self.rest().starts_with("#{") {
                 parts.push(StrPart::Text(std::mem::take(&mut text)));
-                parts.push(StrPart::Code(self.interpolation(!triple)));
+                parts.push(StrPart::Code(
+                    self.interpolation(!triple && !self.is_expanded),
+                ));
             } else if self.peek() == Some('\\') {
                 self.escape(&mut text);
             } else {

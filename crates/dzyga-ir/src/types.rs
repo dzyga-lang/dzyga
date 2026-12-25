@@ -758,7 +758,7 @@ impl Known<'_> {
             // The variable of the field has its type from the start.
             InstrKind::Slot { .. } => Ty::Never,
             InstrKind::SetSlot { cell, .. } => ty(cell),
-            InstrKind::Recall(_) => Ty::Dynamic,
+            InstrKind::Recall(_) | InstrKind::Quote { .. } => Ty::Dynamic,
             InstrKind::Remember { .. } => Ty::Nil,
             InstrKind::Outer(var) => (self.outer)(*var),
             InstrKind::IsLiteral { .. }

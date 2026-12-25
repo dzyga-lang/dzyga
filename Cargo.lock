@@ -9,6 +9,7 @@ dependencies = [
  "dzyga-fuzz",
  "dzyga-interp",
  "dzyga-ir",
+ "dzyga-macro",
  "dzyga-native",
  "dzyga-runtime",
  "dzyga-syntax",
@@ -20,6 +21,7 @@ version = "0.1.0"
 dependencies = [
  "dzyga-interp",
  "dzyga-ir",
+ "dzyga-macro",
  "dzyga-native",
  "dzyga-runtime",
  "dzyga-syntax",
@@ -38,6 +40,16 @@ dependencies = [
 name = "dzyga-ir"
 version = "0.1.0"
 dependencies = [
+ "dzyga-syntax",
+]
+
+[[package]]
+name = "dzyga-macro"
+version = "0.1.0"
+dependencies = [
+ "dzyga-interp",
+ "dzyga-ir",
+ "dzyga-runtime",
  "dzyga-syntax",
 ]
 

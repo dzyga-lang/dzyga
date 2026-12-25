@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Decorated, Decorator, Def, Enum, Expr,
-    ExprKind, Extend, Group, GroupItemKind, GroupName, Include, Let, Mark, Param, Pattern,
+    ExprKind, Extend, Group, GroupItemKind, GroupName, Include, Let, Macro, Mark, Param, Pattern,
     PatternKind, Slot, SlotKind, StrPiece, Type, TypeKind, TypeParam,
 };
-use dzyga_syntax::{Sources, lex, parse};
+use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
 /// The tree with all parentheses. `$x` is a variable, `x` is a name that the parser did not find,
 /// `{a?.b()}` is a chain with `?.` up to its end.
@@ -163,7 +163,23 @@ fn expr(e: &Expr) -> String {
         ExprKind::Assert(condition) => format!("assert {}", expr(condition)),
         ExprKind::Test(test) => format!("test {:?} {{ {} }}", test.name, show(&test.body)),
         ExprKind::Group(group) => show_group(group),
+        ExprKind::Macro(declared) => show_macro(declared),
+        ExprKind::Quote(quote) => {
+            let lines: Vec<&str> = quote.code.lines().map(str::trim).collect();
+            format!("quote {{ {} }}", lines.join("; "))
+        }
     }
+}
+
+fn show_macro(declared: &Macro) -> String {
+    let block = declared
+        .block
+        .iter()
+        .map(|block| format!("&{}", block.name));
+    let params = declared.params.iter().map(|param| param.name.clone());
+    let params: Vec<String> = params.chain(block).collect();
+    let (name, params) = (&declared.name, params.join(", "));
+    format!("macro {name}({params}) {{ {} }}", show(&declared.body))
 }
 
 fn show_group(group: &Group) -> String {
@@ -3612,7 +3628,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 31] = [
+const EXAMPLES: [&str; 32] = [
     "hello",
     "variables",
     "functions",
@@ -3644,6 +3660,7 @@ const EXAMPLES: [&str; 31] = [
     "extensions",
     "decorators",
     "memoized",
+    "macros",
 ];
 
 fn example(name: &str) -> String {
@@ -4950,4 +4967,155 @@ fn decorators_only_directly_in_a_file() {
             &["only allowed directly in a file"],
         );
     }
+}
+
+// Macros
+
+#[test]
+fn macro_declaration() {
+    check("macro m\nend", "macro m() {  }");
+    check(
+        "macro twice(x, &body)\n  y = x.value\n  quote\n    $body\n    $x\n  end\nend",
+        "macro twice(x, &body) { y = $x.value(); quote { $body; $x;  } }",
+    );
+    for (source, place, words) in [
+        ("macro m(x : Int)\nend", "1:9", "no types"),
+        ("macro m(x = 1)\nend", "1:9", "no default values"),
+        ("macro m(*xs)\nend", "1:9", "`*`"),
+        ("macro m(&body, x)\nend", "1:9", "must be last"),
+        ("macro if(x)\nend", "1:7", "`if` is a keyword"),
+        ("macro M(x)\nend", "1:7", ""),
+        ("macro m(x)\n", "1:1", "`end`"),
+    ] {
+        check_error(source, place, &[words]);
+    }
+}
+
+#[test]
+fn macro_in_a_wrong_place() {
+    for around in ["class A", "struct A", "def f", "if true", "[1].each do |x|"] {
+        let source = format!("{around}\n  macro m(x)\n  end\nend");
+        check_error(&source, "2:3", &["`macro` is only allowed"]);
+    }
+    let source = "module A\n  macro m(x)\n  end\nend";
+    check_error(source, "2:3", &["not supported yet", "`macro`"]);
+    let source = "macro a()\n  quote\n    macro m(x)\n    end\n  end\nend";
+    check_error(source, "3:5", &["`macro` is only allowed"]);
+}
+
+#[test]
+fn quote_in_a_wrong_place() {
+    check_error(
+        "quote\n  1\nend",
+        "1:1",
+        &["`quote`", "only allowed in `macro`"],
+    );
+    let source = "def f\n  quote\n    1\n  end\nend";
+    check_error(source, "2:3", &["`quote`", "only allowed in `macro`"]);
+    let source = "macro a()\n  quote\n    quote\n      1\n    end\n  end\nend";
+    check_error(source, "3:5", &["`quote` inside `quote`"]);
+    let source = "macro a()\n  quote\n    1 + * 2\n  end\nend";
+    check_error(source, "3:9", &["`*`"]);
+    check_error("macro a()\n  quote\n    1\n", "2:3", &["`quote`"]);
+}
+
+/// Everything that can be in a file, in a type and in a function.
+#[test]
+fn code_in_quote() {
+    for code in [
+        "x : Int = 1\nprivate\nlazy y : Int = 2\ndef f : Int\n  1\nend",
+        "include Named\nname : String",
+        "return 5",
+        "break if true",
+        "class A\n  x : Int\nend\nmodule B\nend\nLIMIT = 1",
+        "test \"a\" do\n  assert true\nend\ntest \"a #{$x}\" do\nend",
+        "def $(\"#{x}=\")(value : $x)\n  self.$(x) = value\nend",
+        "$(x) : $x = 0\nputs \"#{$x}: #{$(x)}\"",
+        "class $(x)\nend\n$x.$(x)($(x): 1)",
+        "f = ->($(x) : Int) { $x + 1 }",
+        "case $x\nin $x\n  1\nin _\n  2\nend",
+        "$x += 1\n$(x) = 2",
+    ] {
+        let source = format!("macro m(x)\n  quote\n{code}\n  end\nend");
+        parse(&source).unwrap_or_else(|errors| panic!("{code}\n{}", errors[0].message));
+    }
+}
+
+#[test]
+fn dollar_in_a_wrong_place() {
+    check_error("puts $stdout", "1:6", &["there are no global variables"]);
+    check_error("puts $(1)", "1:6", &["`$`"]);
+    let source = "macro m(name)\n  x = $name\nend";
+    check_error(source, "2:7", &["only allowed inside `quote`"]);
+    let source = "macro m(name)\n  quote\n    puts $nmae\n  end\nend";
+    check_error(source, "3:11", &["`nmae`"]);
+    let source = "macro m(name)\n  quote\n    puts $ name\n  end\nend";
+    check_error(source, "3:10", &["`$`"]);
+}
+
+#[test]
+fn unfinished_macro_is_not_an_error_yet() {
+    for text in [
+        "macro m(x)",
+        "macro m(x)\n  quote\n    $x",
+        "macro m(x)\n  quote\n  end",
+    ] {
+        let broken = Part::new(text, 0).read().err().expect("it is not finished");
+        assert!(broken.unfinished, "{text}");
+    }
+}
+
+/// `timestamps` with no parameters and `audited` are macros of the file.
+fn check_known(source: &str, expected: Result<usize, (&str, &[&str])>) {
+    let names = ["timestamps", "audited"].into_iter().zip(0..);
+    let known = Known {
+        files: names.map(|(name, id)| (name.to_string(), id)).collect(),
+        ..Known::default()
+    };
+    let mut part = Part::new(source, 0);
+    part.macros = Macros::Known(&known);
+    match (part.read(), expected) {
+        (Ok(read), Ok(calls)) => assert_eq!(read.calls.len(), calls, "{source}"),
+        (Ok(_), Err(_)) => panic!("an error is expected: {source}"),
+        (Err(broken), Ok(_)) => panic!("{source}\n{}", broken.errors[0].message),
+        (Err(broken), Err((place, words))) => {
+            let mut sources = Sources::default();
+            sources.add("a.dzg", source);
+            let error = &broken.errors[0];
+            let (line, col) = sources.line_col(error.span.start);
+            assert_eq!(
+                format!("{line}:{col}"),
+                place,
+                "{source}\n{}",
+                error.message
+            );
+            for word in words {
+                assert!(error.message.contains(word), "{}", error.message);
+            }
+        }
+    }
+}
+
+#[test]
+fn macro_calls_in_types() {
+    for kind in ["class", "struct", "mixin", "module"] {
+        let field = if kind == "module" { "" } else { "  x : Int\n" };
+        let source = format!(
+            "{kind} A\n{field}  audited :theme, String\n  timestamps()\n  def f\n  end\nend"
+        );
+        check_known(&source, Ok(2));
+        let source = format!("{kind} A\n  audited :theme do\n    x : Int = 1\n  end\nend");
+        check_known(&source, Ok(1));
+        let source = format!("{kind} A\n  timestamps\nend");
+        check_known(&source, Err(("2:3", &["`timestamps()`"])));
+        for code in ["puts 1", "audted :theme"] {
+            let source = format!("{kind} A\n  {code}\nend");
+            check_known(&source, Err(("2:3", &["can only be"])));
+        }
+    }
+    // Only the outer call is counted, the inner one is found in its result.
+    check_known(
+        "audited(audited(1))\nx = timestamps + 1\n[1].audited",
+        Ok(2),
+    );
 }

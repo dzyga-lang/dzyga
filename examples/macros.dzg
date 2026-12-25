@@ -1,0 +1,48 @@
+# A macro gets code and returns new code before the program starts.
+macro twice(&body)
+  quote
+    $body
+    $body
+  end
+end
+
+twice do
+  puts "hi"
+end
+
+# Methods from a list.
+macro status_methods(names)
+  names.value.map do |name|
+    quote
+      def $("#{name}?") : Bool
+        status == $name
+      end
+    end
+  end
+end
+
+class Order
+  status : Symbol = :draft
+  status_methods [:draft, :paid]
+
+  def pay
+    status = :paid
+  end
+end
+
+order = Order.new
+puts order.draft?, order.paid?
+order.pay
+puts order.draft?, order.paid?
+
+# Variables of a macro do not clash with the ones around the call.
+macro double(value)
+  quote
+    result = $value
+    result + result
+  end
+end
+
+result = 5
+puts double(result + 1)
+puts result

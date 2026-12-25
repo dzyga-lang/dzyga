@@ -20,7 +20,7 @@ pub fn examples() -> Vec<String> {
 pub fn all() -> Vec<String> {
     let mut texts = examples();
     let mut files = Vec::new();
-    for name in ["syntax", "ir", "interp", "native", "runtime"] {
+    for name in ["syntax", "macro", "ir", "interp", "native", "runtime"] {
         let folder = format!("crates/dzyga-{name}/tests");
         find(&Path::new(ROOT).join(folder), "rs", &mut files);
     }

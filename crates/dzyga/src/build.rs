@@ -60,13 +60,15 @@ pub fn request(args: &[OsString]) -> Result<Request, String> {
 /// Builds the program and tells about problems itself.
 pub fn build(request: &Request) -> Result<u8, ()> {
     let Request { file, output } = request;
-    let (project, main) = Project::read(file)?;
+    let (mut project, main) = Project::read(file)?;
     if let Some(problem) = busy(&project, file, output) {
         eprintln!("dzyga: {problem}");
         return Err(());
     }
-    let trees = project.parse().map_err(|errors| project.show(errors))?;
-    if let Some(dynamic) = project.code()[main].dynamic {
+    let trees = project.parse(&mut std::io::stderr());
+    let trees = trees.map_err(|errors| project.show(errors))?;
+    let given = project.code().nth(main);
+    if let Some(dynamic) = given.and_then(|file| file.dynamic) {
         let first = trees[main].body.first();
         let error = Error {
             span: first.map_or(dynamic, |first| first.span),

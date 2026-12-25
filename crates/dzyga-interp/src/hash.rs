@@ -177,7 +177,11 @@ impl Parts<'_> {
                 self.fields(&error.object, depth)?;
             }
             Value::Range(range) => self.ready(8, range),
-            Value::Array(_) | Value::Hash(_) | Value::Set(_) | Value::Lambda(_) => {
+            Value::Array(_)
+            | Value::Hash(_)
+            | Value::Set(_)
+            | Value::Lambda(_)
+            | Value::Code(_) => {
                 let ty = value.type_name();
                 return Err(format!(
                     "`{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`"

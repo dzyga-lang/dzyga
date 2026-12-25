@@ -400,6 +400,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::NewHash(_) => Some("a hash".into()),
         InstrKind::Sum(_) => Some("method `sum` of an array".into()),
         InstrKind::NewSet(_) | InstrKind::SetFrom(_) => Some("a set".into()),
+        InstrKind::Quote { .. } => Some("`quote`".into()),
         InstrKind::Tuple(_) => Some("a tuple".into()),
         InstrKind::Lambda { .. } => Some("a lambda".into()),
         InstrKind::HasSlot { .. } | InstrKind::Slot { .. } | InstrKind::SetSlot { .. } => {

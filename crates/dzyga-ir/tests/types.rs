@@ -221,6 +221,10 @@ fn examples_become_ir() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
+        // Macros are expanded before the IR, the test of `dzyga run` checks this example.
+        if source.contains("\nmacro ") {
+            continue;
+        }
         let lowered = lower(&parse(&source).unwrap());
         assert!(lowered.program.is_ok(), "{path:?}");
         let found = lowered.type_errors.into_iter();

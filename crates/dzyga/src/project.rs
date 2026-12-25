@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
-use dzyga_syntax::{Error, SourceFile, Sources, Tree, check_together, parse_one, parse_spinfile};
+use dzyga_syntax::{Error, SourceFile, Sources, Tree, parse_spinfile};
 
 #[cfg(test)]
 pub mod tests;
@@ -20,6 +20,12 @@ pub struct Project {
     pub sources: Sources,
     /// Number of the first code file. Zero if there is no project: `Spinfile` comes before code.
     pub code: usize,
+}
+
+/// The number of the file whose tests and commands are needed, and more often the texts of files
+/// themselves without what macros have added after them.
+fn is_written(file: &&SourceFile) -> bool {
+    file.expansion.is_none()
 }
 
 /// The file given to the command. It has already been read.
@@ -93,8 +99,13 @@ impl Project {
     }
 
     /// Code files in order.
-    pub fn code(&self) -> &[SourceFile] {
-        &self.sources.files()[self.code..]
+    pub fn code(&self) -> impl Iterator<Item = &SourceFile> {
+        self.sources.files()[self.code..].iter().filter(is_written)
+    }
+
+    /// `Spinfile` and the code files as they are on the disk, without expanded macros.
+    pub fn written(&self) -> Vec<&SourceFile> {
+        self.sources.files().iter().filter(is_written).collect()
     }
 
     /// Whether the program is in a project, even if the project has only one file.
@@ -102,25 +113,22 @@ impl Project {
         self.code > 0
     }
 
-    /// Parses all code files. Shows errors from all of them at once.
-    pub fn parse(&self) -> Result<Vec<Tree>, Vec<Error>> {
-        let mut trees = Vec::new();
-        let mut errors = Vec::new();
-        for file in self.code() {
-            match parse_one(&file.text, file.start) {
-                Ok(tree) => trees.push(tree),
-                Err(found) => errors.extend(found),
-            }
-        }
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-        check_together(&trees)?;
-        Ok(trees)
+    /// Parses all code files and expands macros in them. Shows errors from all of them at once.
+    /// Call it once: expanded files are added to `sources`. `dbg` in macros writes to `log`.
+    pub fn parse(&mut self, log: &mut dyn Write) -> Result<Vec<Tree>, Vec<Error>> {
+        dzyga_macro::parse_files(&mut self.sources, self.code, log)
     }
 
+    /// Shows errors found before the start of the program.
     pub fn show(&self, errors: Vec<Error>) {
+        let errors = errors.into_iter();
+        let errors = errors.map(|error| self.sources.explain(error)).collect();
         show(&self.sources, errors);
+    }
+
+    /// Shows why the program stopped.
+    pub fn show_stop(&self, error: Error) {
+        show(&self.sources, vec![error]);
     }
 }
 

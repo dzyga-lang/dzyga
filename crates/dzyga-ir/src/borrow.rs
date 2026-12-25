@@ -518,6 +518,7 @@ impl<'a> View<'a> {
             | InstrKind::Slot { .. }
             | InstrKind::SetSlot { .. }
             | InstrKind::Recall(_)
+            | InstrKind::Quote { .. }
             | InstrKind::Remember { .. }
             | InstrKind::Lambda { .. }
             | InstrKind::NotNil { .. }

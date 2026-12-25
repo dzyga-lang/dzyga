@@ -1,0 +1,15 @@
+[package]
+name = "dzyga-macro"
+description = "Expands the macros of Dzyga programs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dzyga-interp = { path = "../dzyga-interp" }
+dzyga-ir = { path = "../dzyga-ir" }
+dzyga-runtime = { path = "../dzyga-runtime" }
+dzyga-syntax = { path = "../dzyga-syntax" }

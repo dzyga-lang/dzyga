@@ -8,7 +8,7 @@ use std::{process, thread};
 
 use dzyga_interp::{TestEnv, run_test};
 
-use super::lower_for;
+use super::lower;
 use super::messages::{self, Message};
 use crate::{Show, compile};
 
@@ -20,7 +20,7 @@ const MAX_SIZE: usize = 1024 * 1024;
 /// Runs tests while the command gives them. `Err` if there is nobody left to talk to.
 pub fn serve() -> Result<u8, ()> {
     let quiet = |_: io::Error| ();
-    let project = messages::read_project(&mut io::stdin()).map_err(quiet)?;
+    let mut project = messages::read_project(&mut io::stdin()).map_err(quiet)?;
 
     // The input closed, so the command is gone and we end at once: the test may be endless.
     let (send, numbers) = mpsc::channel();
@@ -35,7 +35,8 @@ pub fn serve() -> Result<u8, ()> {
     thread::Builder::new().spawn(watch).map_err(quiet)?;
 
     // The command has already reported errors and warnings.
-    let program = compile(&project, lower_for(&project), Show::Nothing)?;
+    let (_, program) = compile(&mut project, lower, Show::Nothing)?;
+    let project = &project;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;
     for test in numbers {

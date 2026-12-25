@@ -1,4 +1,6 @@
-use crate::Span;
+use std::borrow::Cow;
+
+use crate::{Error, MARK, Span};
 
 /// The texts of all files of the program. They stand on one ruler one after another, and `Span`
 /// is a place on it, not in a file.
@@ -16,6 +18,139 @@ pub struct SourceFile {
     pub start: usize,
     /// The `# dynamic` line, if the file has it: types in such a file are not checked.
     pub dynamic: Option<Span>,
+    /// Set for the text of a file after its macros were expanded. It is shown as the file itself.
+    pub expansion: Option<Expansion>,
+}
+
+/// How the text of a file was made from the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Expansion {
+    /// Where the file itself starts.
+    pub origin: usize,
+    /// From the first step to the last one.
+    pub layers: Vec<Layer>,
+}
+
+/// One step: every call of a macro in the old text was replaced with its result. All places are
+/// counted from the start of the text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layer {
+    /// Parts of the old text that are in the new one, in the order of the new text.
+    pub copies: Vec<Copied>,
+    /// In the order of the text.
+    pub calls: Vec<Expanded>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Copied {
+    /// The place in the new text.
+    pub start: usize,
+    pub len: usize,
+    /// The place in the old text.
+    pub from: usize,
+}
+
+/// The result of one call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expanded {
+    pub name: String,
+    /// The place of the result in the new text.
+    pub place: Span,
+    /// The name and the arguments of the call in the old text.
+    pub head: Span,
+    /// Where the call ends together with its block.
+    pub end: usize,
+}
+
+impl Layer {
+    /// The place in the old text and the macro that made this code, if one did.
+    pub fn old(&self, span: Span) -> (Span, Option<&str>) {
+        let last = span.end.saturating_sub(1).max(span.start);
+        let (first_call, last_call) = (self.call(span.start), self.call(last));
+        if let (Some(a), Some(b)) = (first_call, last_call)
+            && std::ptr::eq(a, b)
+        {
+            // The part of the call that `$` has put here.
+            let part = self.copy(span.start);
+            if let Some(part) = part.filter(|part| last < part.start + part.len) {
+                return (part.old(span), None);
+            }
+            return (a.head, Some(&a.name));
+        }
+        let start = match first_call {
+            Some(call) => call.head.start,
+            None => self.old_place(span.start),
+        };
+        let end = match last_call {
+            Some(call) => call.end,
+            None if span.end == span.start => start,
+            None => self.old_place(last) + (span.end - last),
+        };
+        let end = end.max(start);
+        (Span { start, end }, None)
+    }
+
+    fn call(&self, at: usize) -> Option<&Expanded> {
+        let after = self.calls.partition_point(|call| call.place.start <= at);
+        let call = &self.calls[after.checked_sub(1)?];
+        (at < call.place.end).then_some(call)
+    }
+
+    fn copy(&self, at: usize) -> Option<&Copied> {
+        let after = self.copies.partition_point(|part| part.start <= at);
+        let part = &self.copies[after.checked_sub(1)?];
+        (at < part.start + part.len).then_some(part)
+    }
+
+    /// The old place of something outside calls. The end of a part is here too.
+    fn old_place(&self, at: usize) -> usize {
+        let after = self.copies.partition_point(|part| part.start <= at);
+        let Some(part) = after.checked_sub(1).map(|i| &self.copies[i]) else {
+            return self.copies.first().map_or(0, |part| part.from);
+        };
+        part.from + (at - part.start).min(part.len)
+    }
+}
+
+impl Copied {
+    fn old(&self, span: Span) -> Span {
+        Span {
+            start: self.from + (span.start - self.start),
+            end: self.from + (span.end - self.start),
+        }
+    }
+}
+
+impl Expansion {
+    /// The place in the file itself and the macro that made this code. `span` is counted from the
+    /// start of the text, the answer from the start of the ruler.
+    pub fn place(&self, mut span: Span) -> (Span, Option<&str>) {
+        let mut name = None;
+        for layer in self.layers.iter().rev() {
+            let (old, macro_name) = layer.old(span);
+            span = old;
+            name = name.or(macro_name);
+        }
+        let span = Span {
+            start: self.origin + span.start,
+            end: self.origin + span.end,
+        };
+        (span, name)
+    }
+}
+
+/// The text without what makes names of variables from macros special.
+pub fn without_marks(text: &str) -> Cow<'_, str> {
+    if !text.contains(MARK) {
+        return Cow::Borrowed(text);
+    }
+    let mut clean = String::with_capacity(text.len());
+    let mut parts = text.split(MARK);
+    clean.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        clean.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    Cow::Owned(clean)
 }
 
 /// The line that makes a file dynamic.
@@ -58,7 +193,49 @@ impl Sources {
             text,
             start,
             dynamic,
+            expansion: None,
         });
+    }
+
+    /// Puts the text of a file with expanded macros after everything else. The name and the
+    /// `# dynamic` line are the ones of the file.
+    pub fn add_expanded(&mut self, text: String, expansion: Expansion) {
+        let start = self.next_start();
+        let file = self.file(expansion.origin);
+        self.files.push(SourceFile {
+            name: file.name.clone(),
+            text,
+            start,
+            dynamic: file.dynamic,
+            expansion: Some(expansion),
+        });
+    }
+
+    /// The place that a person sees, and the macro if its code is there.
+    pub fn place(&self, span: Span) -> (Span, Option<&str>) {
+        if self.files.is_empty() {
+            return (span, None);
+        }
+        let file = self.file(span.start);
+        match &file.expansion {
+            None => (span, None),
+            Some(expansion) => expansion.place(Span {
+                start: span.start - file.start,
+                end: span.end.max(span.start) - file.start,
+            }),
+        }
+    }
+
+    /// The error found before the start of the program as a person sees it: the code of a macro is
+    /// shown at its call, and the macro is named.
+    pub fn explain(&self, mut error: Error) -> Error {
+        let (span, name) = self.place(error.span);
+        error.span = span;
+        if let Some(name) = name {
+            error.message = format!("{} (in the code of macro `{name}`)", error.message);
+        }
+        error.message = without_marks(&error.message).into_owned();
+        error
     }
 
     /// Where the next file will start.
@@ -81,6 +258,7 @@ impl Sources {
     /// The line and column of this place in its file, from one. The column is counted in
     /// characters.
     pub fn line_col(&self, at: usize) -> (usize, usize) {
+        let (Span { start: at, .. }, _) = self.place(Span { start: at, end: at });
         let file = self.file(at);
         let before = &file.text[..at - file.start];
         let line_start = before.rfind('\n').map_or(0, |i| i + 1);

@@ -12,7 +12,8 @@ use std::{fs, panic, thread};
 
 use dzyga_interp::{Env, Input, Session, Stop, Streams};
 use dzyga_ir::{Console, Lowered, lower_files, lower_project_tests};
-use dzyga_syntax::{Error, Sources, Tree, check_last, check_together, lex, parse_one, parse_part};
+use dzyga_macro::{Expander, parse_files};
+use dzyga_syntax::{Error, Sources, Span, Tree, check_last, lex};
 
 use crate::{Case, Kind};
 
@@ -151,7 +152,7 @@ fn check_lowered(lowered: &Lowered, sources: &Sources) -> Checked {
 
 /// The lexer, the parser and lowering in all ways the command uses them.
 fn text(source: &str) -> Checked {
-    let sources = Sources::one("a.dzg", source);
+    let mut sources = Sources::one("a.dzg", source);
     catch("lexer", || {
         let lexed = lex(source);
         check_errors(&lexed.errors, &sources)?;
@@ -168,10 +169,10 @@ fn text(source: &str) -> Checked {
         }
         Ok(())
     })?;
-    let mut tree = None;
-    catch("parser", || {
-        match parse_one(source, 0) {
-            Ok(parsed) => tree = Some(parsed),
+    let mut trees = None;
+    catch("parser and macros", || {
+        match parse_all(&mut sources) {
+            Ok(parsed) => trees = Some(parsed),
             Err(errors) if errors.is_empty() => {
                 return Err(Problem::new("no tree and no errors", ""));
             }
@@ -179,27 +180,35 @@ fn text(source: &str) -> Checked {
         }
         Ok(())
     })?;
-    if let Some(tree) = tree {
-        let trees = [tree];
-        let mut together = false;
-        catch("parser", || {
-            match check_together(&trees) {
-                Ok(()) => together = true,
-                Err(errors) => check_errors(&errors, &sources)?,
-            }
-            Ok(())
+    if let Some(trees) = trees {
+        catch("lowering", || {
+            check_lowered(&lower_files(&trees, 0, &sources), &sources)
         })?;
-        if together {
-            catch("lowering", || {
-                check_lowered(&lower_files(&trees, 0, &sources), &sources)
-            })?;
-            catch("lowering of tests", || {
-                check_lowered(&lower_project_tests(&trees, &sources), &sources)
-            })?;
-        }
+        catch("lowering of tests", || {
+            check_lowered(&lower_project_tests(&trees, &sources), &sources)
+        })?;
     }
     catch("two files", || two_files(source))?;
     catch("console", || console(source, None))
+}
+
+/// Reads all files and expands macros in them.
+fn parse_all(sources: &mut Sources) -> Result<Vec<Tree>, Vec<Error>> {
+    let mut texts = sources.files().iter().map(|file| &file.text);
+    if texts.any(|text| may_hang(text)) {
+        let message = "a macro here may never end, it is not run".into();
+        let span = Span { start: 0, end: 0 };
+        return Err(vec![Error { span, message }]);
+    }
+    parse_files(sources, 0, &mut io::sink())
+}
+
+/// Macros run while the program is only being read, and a spoiled loop there may have no end.
+fn may_hang(text: &str) -> bool {
+    text.contains("macro")
+        && ["while", "loop", "..", "for"]
+            .iter()
+            .any(|word| text.contains(word))
 }
 
 /// The same text as a project: its first half is one file and the rest is another.
@@ -208,16 +217,10 @@ fn two_files(source: &str) -> Checked {
     let (first, second) = lines.split_at(lines.len() / 2);
     let mut sources = Sources::one("a.dzg", first.concat());
     sources.add("b.dzg", second.concat());
-    let mut trees = Vec::new();
-    for file in sources.files() {
-        match parse_one(&file.text, file.start) {
-            Ok(tree) => trees.push(tree),
-            Err(errors) => return check_errors(&errors, &sources),
-        }
-    }
-    if let Err(errors) = check_together(&trees) {
-        return check_errors(&errors, &sources);
-    }
+    let trees = match parse_all(&mut sources) {
+        Ok(trees) => trees,
+        Err(errors) => return check_errors(&errors, &sources),
+    };
     for main in 0..trees.len() {
         check_lowered(&lower_files(&trees, main, &sources), &sources)?;
     }
@@ -227,6 +230,10 @@ fn two_files(source: &str) -> Checked {
 /// Gives the text to the console line by line, as `dzyga console` does. Runs the inputs if there
 /// is where to print.
 fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
+    if may_hang(source) {
+        return Ok(());
+    }
+    let mut macros = Expander::default();
     let mut sources = Sources::default();
     let mut trees: Vec<Tree> = Vec::new();
     let Ok(mut ir) = Console::open(&[], &sources).console else {
@@ -251,7 +258,8 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
     for line in source.lines().take(300) {
         pending += line;
         pending.push('\n');
-        let tree = match parse_part(&pending, sources.next_start(), &ir.vars()) {
+        let vars = ir.vars();
+        let tree = match macros.parse_input(&pending, sources.next_start(), &vars) {
             Err(broken) if broken.unfinished => continue,
             Err(broken) => {
                 sources.add("(console)", std::mem::take(&mut pending));
@@ -264,9 +272,20 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
         if tree.body.is_empty() {
             continue;
         }
+        let old = macros.clone();
+        let tree = match macros.add_input(&mut sources, tree, &vars, &mut io::sink()) {
+            Ok(tree) if tree.body.is_empty() => continue,
+            Ok(tree) => tree,
+            Err(errors) => {
+                macros = old;
+                check_errors(&errors, &sources)?;
+                continue;
+            }
+        };
         trees.push(tree);
         if let Err(errors) = check_last(&trees) {
             trees.pop();
+            macros = old;
             check_errors(&errors, &sources)?;
             continue;
         }
@@ -276,6 +295,7 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
             Ok(func) => func,
             Err(errors) => {
                 trees.pop();
+                macros = old;
                 check_errors(&errors, &sources)?;
                 continue;
             }
@@ -324,7 +344,8 @@ impl Write for Limited {
 /// Runs the program in the interpreter: its output and why it stopped. `Err` of the outer result
 /// are errors found before the run.
 fn interpret(source: &str) -> Result<(String, Option<String>), Problem> {
-    let sources = Sources::one("a.dzg", source);
+    let mut sources = Sources::one("a.dzg", source);
+    let parsed = parse_all(&mut sources);
     let rejected = |errors: Vec<Error>| {
         check_errors(&errors, &sources)?;
         let shown: Vec<String> = errors.iter().map(|error| error.render(&sources)).collect();
@@ -334,13 +355,10 @@ fn interpret(source: &str) -> Result<(String, Option<String>), Problem> {
             shown.join("\n"),
         ))
     };
-    let trees = match parse_one(source, 0) {
-        Ok(tree) => [tree],
+    let trees = match parsed {
+        Ok(trees) => trees,
         Err(errors) => return rejected(errors),
     };
-    if let Err(errors) = check_together(&trees) {
-        return rejected(errors);
-    }
     let program = match lower_files(&trees, 0, &sources).program {
         Ok(program) => program,
         Err(errors) => return rejected(errors),
@@ -605,14 +623,10 @@ impl Checker {
 pub fn can_build(source: &str) -> Result<bool, Problem> {
     let mut can = false;
     catch("check before the build", || {
-        let sources = Sources::one("a.dzg", source);
-        let Ok(tree) = parse_one(source, 0) else {
+        let mut sources = Sources::one("a.dzg", source);
+        let Ok(trees) = parse_all(&mut sources) else {
             return Ok(());
         };
-        let trees = [tree];
-        if check_together(&trees).is_err() {
-            return Ok(());
-        }
         let lowered = lower_files(&trees, 0, &sources);
         if let Ok(program) = &lowered.program {
             // `dzyga build` itself refuses dynamic files.

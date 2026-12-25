@@ -175,23 +175,34 @@ enum Show {
 
 /// Parses and checks all files.
 fn compile(
-    project: &Project,
-    lower: impl Fn(&[Tree]) -> Lowered,
+    project: &mut Project,
+    lower: impl Fn(&Project, &[Tree]) -> Lowered,
     show: Show,
-) -> Result<Program, ()> {
+) -> Result<(Vec<Tree>, Program), ()> {
+    let mut log = Vec::new();
+    let parsed = match show {
+        Show::All => project.parse(&mut io::stderr()),
+        Show::IfBroken | Show::Nothing => project.parse(&mut log),
+    };
+    if parsed.is_err() && show == Show::IfBroken {
+        // Nobody else can hear about this problem.
+        let _ = io::stderr().write_all(&log);
+    }
+    let project = &*project;
     let print = |errors| {
         if show != Show::Nothing {
             project.show(errors);
         }
     };
-    let trees = project.parse().map_err(print)?;
-    let mut lowered = lower(&trees);
+    let trees = parsed.map_err(print)?;
+    let mut lowered = lower(project, &trees);
     let warnings = as_warnings(std::mem::take(&mut lowered.warnings));
     let checked = lowered.checked();
     if show != Show::IfBroken || checked.is_err() {
         print(warnings);
     }
-    checked.map_err(print)
+    let program = checked.map_err(print)?;
+    Ok((trees, program))
 }
 
 /// Warnings the way they are shown.
@@ -205,9 +216,9 @@ fn as_warnings(warnings: Vec<Error>) -> Vec<Error> {
 
 /// Reads and checks the program. Reports a problem itself.
 fn prepare(path: &Path, show: Show) -> Result<(Project, Program), ()> {
-    let (project, main) = Project::read(path)?;
-    let lower = |trees: &[Tree]| lower_files(trees, main, &project.sources);
-    let program = compile(&project, lower, show)?;
+    let (mut project, main) = Project::read(path)?;
+    let lower = |project: &Project, trees: &[Tree]| lower_files(trees, main, &project.sources);
+    let (_, program) = compile(&mut project, lower, show)?;
     Ok((project, program))
 }
 
@@ -233,7 +244,7 @@ fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>) -> Result<u8, ()>
     match dzyga_interp::run(&program, env) {
         Ok(()) => return Ok(0),
         Err(Stop::Exit { code, .. }) => return Ok(code),
-        Err(Stop::Panic(error) | Stop::Raised(error)) => project.show(vec![error]),
+        Err(Stop::Panic(error) | Stop::Raised(error)) => project.show_stop(error),
         Err(Stop::Output(error)) => wrong_output(error),
     }
     Err(())

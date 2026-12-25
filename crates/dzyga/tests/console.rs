@@ -735,3 +735,38 @@ fn decorators() {
         "a\n=> 5\nb\n=> 5\na\n=> 5\nb\n=> 6\n",
     );
 }
+
+// Macros
+
+#[test]
+fn macro_in_the_console() {
+    let double = "macro double(value)\n  quote\n    x = $value\n    x + x\n  end\nend\n";
+    check(&format!("{double}double(4)\n"), "=> 8\n");
+    check(
+        &format!("{double}x = 5\ndouble(x + 1)\nx\n"),
+        "=> 5\n=> 12\n=> 5\n",
+    );
+    let mixin = "mixin A\n  macro acc(n)\n    quote\n      $(n) : Int = 3\n    end\n  end\nend\n\
+                 class B\n  include A\n  acc :hey\nend\nB.new.hey\n";
+    check(mixin, "=> 3\n");
+}
+
+#[test]
+fn errors_with_macros_in_the_console() {
+    let double = "macro double(value)\n  quote\n    x = $value\n    x + x\n  end\nend\n";
+    check_errors(
+        &format!(
+            "{double}double(oops)\ndouble = 5\ndef double\nend\ndouble(1)\nmacro double(x)\nend\n\
+             macro bad(x)\n  puts 1\nend\nmacro bad(x)\n  quote\n    $x + 1\n  end\nend\nbad(4)\n1 / double(0)\n"
+        ),
+        "=> 2\n=> 5\n",
+        &[
+            "(console 2):1:8: unknown name `oops`: there is no variable or function called that",
+            "(console 3):1:1: `double` is a macro, choose another name for the variable",
+            "(console 4):1:5: `double` is a macro, choose another name for the function",
+            "(console 6):1:7: macro `double` already exists",
+            "(console 7):2:3: `puts` is not allowed in a macro: its code runs before the program",
+            "(console 10):1:1: panic: division by zero",
+        ],
+    );
+}

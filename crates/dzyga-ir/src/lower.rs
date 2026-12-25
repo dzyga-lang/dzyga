@@ -15,6 +15,7 @@ mod extensions;
 mod flow;
 mod generic;
 mod library;
+mod macros;
 mod nil;
 mod outside;
 mod raises;
@@ -57,6 +58,7 @@ use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
 use generic::{Found, Infer, give_types, named_by};
 use library::{TextId, is_library};
+pub use macros::{MacroProgram, lower_macros};
 use nil::Chain;
 pub use nil::split_bang;
 use raises::{Note, Raises, Thrown};
@@ -530,6 +532,8 @@ struct Context {
     circles: Vec<Error>,
     /// Where dynamic files start.
     dynamic: HashSet<usize>,
+    /// This is the code of macros.
+    in_macro: bool,
     /// What constants without a known type are made from.
     constant_code: HashMap<ConstId, Rc<ConstCode>>,
     /// Constants whose types are being found now.
@@ -1629,6 +1633,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Extend(_)
             | ExprKind::Use(_)
             | ExprKind::Decorator(_)
+            | ExprKind::Macro(_)
             | ExprKind::Test(_)
             | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
@@ -2488,6 +2493,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Extend(_)
             | ExprKind::Use(_)
             | ExprKind::Decorator(_)
+            | ExprKind::Macro(_)
             | ExprKind::Assert(_)
             | ExprKind::Test(_)
             | ExprKind::Group(_) => {
@@ -2519,6 +2525,7 @@ impl<'a> Builder<'a> {
                 self.f.stars.insert(array, self.f.vars[value].ty);
                 return array;
             }
+            ExprKind::Quote(quote) => return self.quote(quote, span),
             ExprKind::Lambda(lambda) => {
                 let ty = self.cx.types.lambda(hint);
                 if let Some(ty) = &ty {
@@ -3159,6 +3166,9 @@ impl<'a> Builder<'a> {
         if self.is_assert_raises(name, span) {
             return self.assert_raises(bang, args, block, span);
         }
+        if name == "compile_error" {
+            return self.compile_error(args, block, span);
+        }
         if bang
             && BUILTINS.contains(&name)
             && name != "gets"
@@ -3622,6 +3632,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Extend(_)
         | ExprKind::Use(_)
         | ExprKind::Decorator(_)
+        | ExprKind::Macro(_)
         | ExprKind::Test(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),

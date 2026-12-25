@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use dzyga_syntax::{Sources, Span};
+use dzyga_syntax::{Sources, Span, without_marks};
 
 pub struct Output<'a> {
     pub out: &'a mut dyn Write,
@@ -22,6 +22,7 @@ impl Output<'_> {
             Some((first, _)) => (first.trim_end(), " ..."),
             None => (code, ""),
         };
+        let code = without_marks(code);
         let text = format!("{file}:{line}:{col}: {code}{more} = {value}\n");
         // Without this record the program works the same way.
         let _ = self.errors.write_all(text.as_bytes());

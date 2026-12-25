@@ -31,7 +31,7 @@ use crate::steps::{
 };
 use crate::table::Kind;
 use crate::tags::{self, Call};
-use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
+use crate::value::{Code, Lambda, Lock, Object, Raised, Value, Variant, Walk};
 
 /// What the program gets from outside and where it writes.
 pub struct Env<'a> {
@@ -588,6 +588,10 @@ pub fn execute(
             }
             InstrKind::Array(items) => Ok(Value::array(frame.all(items))),
             InstrKind::Tuple(parts) => Ok(Value::tuple(frame.all(parts))),
+            InstrKind::Quote { id, values } => {
+                let values = frame.all(values);
+                Ok(Value::Code(Rc::new(Code::Quote { id: *id, values })))
+            }
             InstrKind::Splat(value) => spread::splat(&vars[*value]),
             InstrKind::Elements(value) => spread::elements(&vars[*value]),
             InstrKind::Join(arrays) => spread::join(vars, arrays),
@@ -1398,6 +1402,9 @@ impl MethodCall<'_> {
             return call_method(program, object, self);
         }
         let receiver = self.receiver.inner();
+        if let Value::Code(code) = receiver {
+            return code.method(name, self.args.len()).map(Called::Value);
+        }
         if self.bang {
             check_bang(receiver, name, self.args.len())?;
         }

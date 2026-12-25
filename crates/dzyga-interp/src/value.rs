@@ -46,6 +46,8 @@ pub enum Value {
     Variant(Rc<Variant>),
     /// It cannot be changed, and structs are taken out of it as copies, so it can be shared too.
     Tuple(Rc<Tuple>),
+    /// A piece of code. Only macros have them.
+    Code(Rc<Code>),
     /// A struct, an array or `Hash` before a dot, `[ ]` or `<<`, and `self` of a struct. It does
     /// not reach the program either.
     Place(Rc<Place>),
@@ -53,7 +55,35 @@ pub enum Value {
     Cell(Rc<Cell>),
 }
 
+/// What a macro gets and what it gives.
+#[derive(Debug)]
+pub enum Code {
+    /// An argument of the call.
+    Arg {
+        id: usize,
+        /// The value of a literal.
+        value: Option<Value>,
+        /// Whether the value was needed and there was none.
+        is_asked: std::cell::Cell<bool>,
+    },
+    /// The block of the call.
+    Block,
+    /// `quote`, its place and the values of `$` in it.
+    Quote { id: usize, values: Vec<Value> },
+}
+
+/// Why a piece of code cannot be printed or be a part of a string.
+const NO_TEXT: &str = "a piece of code has no text, the value of a literal is `name.value`";
+
 impl Value {
+    /// The elements of an array.
+    pub fn items(&self) -> Option<Vec<Value>> {
+        match self.inner() {
+            Self::Array(array) => Some(array.items.borrow().clone()),
+            _ => None,
+        }
+    }
+
     pub fn type_name(&self) -> &str {
         match self {
             Self::Nil => "nil",
@@ -70,6 +100,7 @@ impl Value {
             Self::Error(error) => &error.object.class_name,
             Self::Variant(variant) => &variant.enum_name,
             Self::Tuple(_) => "tuple",
+            Self::Code(_) => "a piece of code",
             Self::Place(place) => place.value.type_name(),
             Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
@@ -368,6 +399,7 @@ impl<'a> Writer<'a> {
             }
             Value::Range(range) => write!(out, "{range}").expect("writing to a string works"),
             Value::Lambda(_) => out.push_str("<lambda>"),
+            Value::Code(_) => return Err(NO_TEXT.into()),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
             Value::Error(error) => self.error(value, &error.object, depth)?,
             Value::Variant(variant) => self.variant(variant, depth)?,

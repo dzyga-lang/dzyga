@@ -143,6 +143,7 @@ impl Names<'_> {
             | ExprKind::Extend(_)
             | ExprKind::Use(_)
             | ExprKind::Decorator(_)
+            | ExprKind::Macro(_)
             | ExprKind::Test(_)
             | ExprKind::Group(_) => {}
             ExprKind::Str(pieces) => {
@@ -271,6 +272,11 @@ impl Names<'_> {
                 }
                 if let Some(body) = &begin.finally {
                     self.body(body);
+                }
+            }
+            ExprKind::Quote(quote) => {
+                for hole in &quote.holes {
+                    self.expr(&hole.value);
                 }
             }
             ExprKind::Lambda(lambda) => {

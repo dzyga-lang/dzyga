@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 dzyga-interp = { path = "../dzyga-interp" }
 dzyga-ir = { path = "../dzyga-ir" }
+dzyga-macro = { path = "../dzyga-macro" }
 dzyga-native = { path = "../dzyga-native" }
 dzyga-runtime = { path = "../dzyga-runtime" }
 dzyga-syntax = { path = "../dzyga-syntax" }

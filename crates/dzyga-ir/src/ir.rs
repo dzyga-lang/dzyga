@@ -1596,6 +1596,11 @@ pub enum InstrKind {
     },
     /// Stops the program with this ready string.
     Panic(VarId),
+    /// `quote` in a macro: the values of `$` in the quote that starts at this place.
+    Quote {
+        id: usize,
+        values: Vec<VarId>,
+    },
     /// Ends the program with this code. If it is not an `Int`, a `panic`.
     Exit(VarId),
     /// The `dbg` output: the place of the instruction, the code from `expr` and the ready string
@@ -1787,6 +1792,7 @@ impl InstrKind {
             | Self::NewSet(values)
             | Self::Join(values)
             | Self::Tuple(values)
+            | Self::Quote { values, .. }
             | Self::CallBlock { args: values, .. }
             | Self::Variant { data: values, .. }
             | Self::NoBranch { values, .. } => values.clone(),

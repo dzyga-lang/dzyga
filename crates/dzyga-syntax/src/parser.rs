@@ -8,7 +8,12 @@ use crate::ast::{
     PatternKind, RescuePart, Slot, SlotKind, StrPiece, Test, Type, TypeKind, TypeParam, TypePath,
     Variant, VariantData,
 };
-use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
+use crate::lexer::lex_as;
+use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
+
+mod macros;
+
+pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
 
 /// How many expressions can be nested in each other.
 const MAX_DEPTH: usize = 128;
@@ -75,7 +80,13 @@ pub fn parse(source: &str) -> Result<Body, Vec<Error>> {
 
 /// The same for a file that starts at `base`: all places are counted from there.
 pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
-    let trees = [parse_one(source, base)?];
+    let macros = macro_names(source);
+    let mut part = Part::new(source, base);
+    if !macros.is_empty() {
+        part.macros = Macros::Any(&macros);
+    }
+    let read = part.read().map_err(|broken| broken.errors)?;
+    let trees = [read.tree];
     check_together(&trees)?;
     let [tree] = trees;
     Ok(tree.body)
@@ -108,14 +119,79 @@ pub fn parse_one(source: &str, base: usize) -> Result<Tree, Vec<Error>> {
 
 /// Parses a part of a program that is entered in parts. `locals` are variables from past parts.
 pub fn parse_part(source: &str, base: usize, locals: &[String]) -> Result<Tree, Broken> {
-    let lexed = lex_at(source, base);
+    let mut part = Part::new(source, base);
+    part.locals = locals;
+    part.read().map(|read| read.tree)
+}
+
+/// The names of the macros declared in this text, wherever they are.
+pub fn macro_names(source: &str) -> HashSet<String> {
+    if !source.contains("macro") {
+        return HashSet::new();
+    }
+    let tokens = without_comments(&lex_as(source, 0, false).tokens);
+    let pairs = tokens.windows(2).filter_map(|pair| match &pair[1].kind {
+        TokenKind::Name(name) if pair[0].kind == TokenKind::Keyword(Keyword::Macro) => {
+            Some(name.clone())
+        }
+        _ => None,
+    });
+    pairs.collect()
+}
+
+/// A text to parse and what is known about it.
+pub struct Part<'a> {
+    pub source: &'a str,
+    /// Where the text starts among the others.
+    pub base: usize,
+    /// Variables that already exist.
+    pub locals: &'a [String],
+    pub macros: Macros<'a>,
+    /// Whether the text came from macros: it can have names that a program cannot.
+    pub is_expanded: bool,
+}
+
+/// What was read from a text.
+pub struct Read {
+    pub tree: Tree,
+    /// In the order of the text. If there are any, the tree is not whole.
+    pub calls: Vec<MacroCall>,
+}
+
+impl<'a> Part<'a> {
+    pub fn new(source: &'a str, base: usize) -> Self {
+        Self {
+            source,
+            base,
+            locals: &[],
+            macros: Macros::None,
+            is_expanded: false,
+        }
+    }
+
+    pub fn read(self) -> Result<Read, Broken> {
+        read_part(self)
+    }
+}
+
+fn read_part(part: Part) -> Result<Read, Broken> {
+    let Part {
+        source,
+        base,
+        locals,
+        macros,
+        is_expanded,
+    } = part;
+    let lexed = lex_as(source, base, is_expanded);
     if !lexed.errors.is_empty() {
         return Err(Broken {
             errors: lexed.errors,
             unfinished: lexed.unfinished,
         });
     }
-    let tokens = without_comments(&lexed.tokens);
+    let mut state = macros::State::default();
+    state.known = macros;
+    let tokens = macros::fold(without_comments(&lexed.tokens), &mut state.holes);
     let mut parser = Parser {
         source,
         base,
@@ -144,12 +220,24 @@ pub fn parse_part(source: &str, base: usize, locals: &[String]) -> Result<Tree, 
         lets: Vec::new(),
         tests: HashSet::new(),
         decorators: Vec::new(),
+        top: 1,
+        macros: state,
     };
-    parser.program().map_err(|error| Broken {
-        // An error at the very end of the code means that something else was expected next.
-        unfinished: parser.ran_out.get() || error.span.start == base + source.len(),
-        errors: vec![*error],
-    })
+    let tree = parser.program().and_then(|tree| {
+        parser.no_lost_holes()?;
+        Ok(tree)
+    });
+    match tree {
+        Ok(tree) => Ok(Read {
+            tree,
+            calls: std::mem::take(&mut parser.macros.calls),
+        }),
+        Err(error) => Err(Broken {
+            // An error at the very end of the code means that something else was expected next.
+            unfinished: parser.ran_out.get() || error.span.start == base + source.len(),
+            errors: vec![*parser.with_holes(error)],
+        }),
+    }
 }
 
 /// Checks reads of closed variables and `assert(...)`: such a name can be a function or a method
@@ -270,6 +358,9 @@ struct Parser<'a> {
     tests: HashSet<String>,
     /// `@name` above the `def` that comes next.
     decorators: Vec<Decorated>,
+    /// The depth of what can be a test. Any code in a macro can.
+    top: usize,
+    macros: macros::State<'a>,
 }
 
 /// A read of a variable that is no longer here, or `assert(...)`.
@@ -431,6 +522,7 @@ impl Parser<'_> {
         self.enter()?;
         let start = self.start();
         let visible = self.locals.len();
+        self.macros.statement_at = Some(self.pos);
         self.no_dots_first()?;
         self.no_when()?;
         if self.at_op(Op::At) && !self.in_def && self.depth <= self.level {
@@ -450,6 +542,9 @@ impl Parser<'_> {
             Some(TokenKind::Name(word)) if self.at_test_word(word) => self.test_word()?,
             _ if self.at_type_declaration() => self.type_declaration()?,
             Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
+            Some(TokenKind::Keyword(Keyword::Macro)) if self.is_macro_place() => {
+                self.macro_line()?
+            }
             _ => self.assignment()?,
         };
         let declaration = matches!(
@@ -461,6 +556,7 @@ impl Parser<'_> {
                 | ExprKind::Extend(_)
                 | ExprKind::Use(_)
                 | ExprKind::Decorator(_)
+                | ExprKind::Macro(_)
                 | ExprKind::Test(_)
                 | ExprKind::Group(_)
         );
@@ -884,6 +980,7 @@ impl Parser<'_> {
             return fail(span, "a variable name cannot have `?` or `!`");
         }
         self.not_a_field(&name, span, "the variable")?;
+        self.bind(&name, span)?;
         Ok(Some((name, span)))
     }
 
@@ -1180,6 +1277,9 @@ impl Parser<'_> {
             return fail(span, format!("`{name}` already exists here"));
         }
         let name = (name != "_").then_some(name);
+        if let Some(name) = &name {
+            self.bind(name, span)?;
+        }
         names.extend(name.clone());
         Ok(Slot {
             kind: SlotKind::Rest(name),
@@ -1241,6 +1341,7 @@ impl Parser<'_> {
                 return fail(span, format!("`{name}` already exists here"));
             }
             names.push(name.clone());
+            self.bind(&name, span)?;
         }
         let kind = SlotKind::Name(name);
         Ok(Slot { kind, span })
@@ -1396,6 +1497,10 @@ impl Parser<'_> {
             && !self.locals.contains(&name)
             && !self.is_field(&name)
         {
+            if ty.is_some() {
+                self.bind_typed(&name);
+            }
+            self.bind(&name, target.span)?;
             self.locals.push(name);
         }
         let target = Box::new(target);
@@ -1483,7 +1588,7 @@ impl Parser<'_> {
                 let condition = next.kind != TokenKind::Keyword(Keyword::If);
                 condition && starts_expression(&next.kind) && !is_local()
             }
-            "describe" => titled && (self.depth == 1 && self.at_group() || is_free()),
+            "describe" => titled && (self.depth == self.top && self.at_group() || is_free()),
             "it" | "context" => titled && is_free(),
             "before" | "after" => {
                 let opens = [TokenKind::Keyword(Keyword::Do), TokenKind::Op(Op::LBrace)];
@@ -1525,7 +1630,7 @@ impl Parser<'_> {
         let word = self.text(self.span());
         let kind = match word {
             "assert" => return self.assert(),
-            "test" | "describe" if self.depth > 1 => {
+            "test" | "describe" if self.depth > self.top => {
                 return fail(
                     self.span(),
                     format!("`{word}` is only allowed directly in a file"),
@@ -1642,6 +1747,13 @@ impl Parser<'_> {
         for part in parts {
             match part {
                 StrPart::Text(text) => name.push_str(text),
+                // The name will be ready when the macro is expanded.
+                StrPart::Code(_) if self.in_quote() => {
+                    let parts = parts.clone();
+                    self.string(&parts)?;
+                    self.pos += 1;
+                    return Ok((self.text(span).to_string(), span));
+                }
                 StrPart::Code(_) => return fail(span, "the name cannot have `#{}`"),
             }
         }
@@ -1909,8 +2021,16 @@ impl Parser<'_> {
             let message = format!("`{name}` is not declared: it comes from `def {base}` by itself");
             return fail(name_span, message);
         }
+        let is_method = self.class_fields.is_some();
+        let what = if is_method {
+            "the method"
+        } else {
+            "the function"
+        };
+
+        self.not_a_macro(&name, name_span, what)?;
         self.pos += 1;
-        let is_operator = !name.starts_with(|c: char| c.is_alphabetic() || c == '_');
+        let is_operator = !name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'));
         if !is_operator && self.at_op(Op::Assign) && !self.space_before() {
             if self.class_fields.is_none() {
                 let message = format!("setter `{name}=` is only allowed in a class");
@@ -1931,6 +2051,7 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        self.macros.params.clone_from(&self.locals);
         let mut result = None;
         if self.eat_op(Op::Colon) {
             let start = self.start();
@@ -1992,6 +2113,7 @@ impl Parser<'_> {
         self.locals = outer;
         self.gone = outer_gone;
         self.in_def = false;
+        self.macros.params.clear();
         let on_class = std::mem::take(&mut self.on_class);
         let def = Def {
             name,
@@ -2154,6 +2276,10 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(Keyword::Include)) => fail(self.span(), NO_INCLUDE),
             Some(TokenKind::Keyword(Keyword::Macro)) => self.unsupported("`macro` inside a module"),
             _ if self.at_constant() => self.assignment(),
+            _ if self.at_macro_line() => self.macro_body_line(),
+            Some(TokenKind::Name(_)) if self.needs_parens().is_err() => {
+                Err(self.needs_parens().expect_err("this is checked"))
+            }
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
@@ -2654,6 +2780,7 @@ impl Parser<'_> {
         let outer = std::mem::take(&mut self.locals);
         let outer_gone = std::mem::take(&mut self.gone);
         let outer_reads = self.gone_reads.len();
+        self.macros.types.push(name.clone());
         let mut class = Class {
             kind,
             name,
@@ -2678,6 +2805,7 @@ impl Parser<'_> {
         self.class_fields = outer_fields;
         self.parent = outer_parent;
         self.level = outer_level;
+        self.macros.types.pop();
         // A name from a closed body can also be a method of this class.
         let methods = class.methods.iter().map(|method| &*method.def.name);
         let methods: Vec<&str> = methods.collect();
@@ -3091,6 +3219,7 @@ impl Parser<'_> {
             None
         } else {
             self.branch_name(&name, span, names)?;
+            self.bind(&name, span)?;
             Some(name)
         };
         if self.at_op(Op::Colon) {
@@ -3195,6 +3324,7 @@ impl Parser<'_> {
             );
             let pattern = if short {
                 self.branch_name(&field, name_span, names)?;
+                self.bind_short(&field, name_span)?;
                 Pattern {
                     kind: PatternKind::Name(field.clone()),
                     span: name_span,
@@ -3406,12 +3536,6 @@ impl Parser<'_> {
         }
         let lazy = class.kind != ClassKind::Struct && self.lazy_mark(mark)?;
         self.reject_declaration()?;
-        // What the place is called if it does not have the construct yet.
-        let inside = match class.kind {
-            ClassKind::Struct => "inside a struct",
-            ClassKind::Mixin => "inside a mixin",
-            ClassKind::Class | ClassKind::Error => "inside a class",
-        };
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
                 if let Some((Mark::Writable, span)) = mark {
@@ -3459,7 +3583,18 @@ impl Parser<'_> {
                 Ok(())
             }
             Some(TokenKind::Keyword(Keyword::Macro)) => {
-                self.unsupported(&format!("`macro` {inside}"))
+                if class.kind != ClassKind::Mixin {
+                    return self.no_macro_here();
+                }
+                self.no_mark(mark, "`macro`")?;
+                self.enter()?;
+                class.items.push(self.macro_line()?);
+                self.depth -= 1;
+                Ok(())
+            }
+            _ if mark.is_none() && !lazy && self.at_macro_line() => {
+                class.items.push(self.macro_body_line()?);
+                Ok(())
             }
             Some(TokenKind::Name(word))
                 if word == "invariant" && self.value_follows(self.pos + 1) =>
@@ -3644,6 +3779,7 @@ impl Parser<'_> {
     ) -> Parsed<()> {
         match self.peek() {
             Some(TokenKind::Name(_)) => {
+                self.needs_parens()?;
                 let field = self.field(mark, lazy, class.kind)?;
                 if class.fields.iter().any(|known| known.name == field.name) {
                     let start = field.span.start;
@@ -3725,6 +3861,7 @@ impl Parser<'_> {
         if name.ends_with(['?', '!']) {
             return fail(name_span, "a field name cannot have `?` or `!`");
         }
+        self.not_a_macro(&name, name_span, "the field")?;
         let colon = self.span();
         let spaced = self.space_before();
         if !self.eat_op(Op::Colon) {
@@ -3820,6 +3957,7 @@ impl Parser<'_> {
                 let span = self.span_from(start);
                 return fail(span, format!("parameter `{name}` already exists"));
             }
+            self.not_a_macro(&name, name_span, "the parameter")?;
             let colon = self.eat_op(Op::Colon);
             let borrow_span = self.span();
             let (borrow, ty) = if !colon {
@@ -4843,6 +4981,7 @@ impl Parser<'_> {
                 return fail(self.span(), "this call already has a block");
             }
             let open = self.pos;
+            self.macros.loose_block = self.at_keyword(Keyword::Do) && self.takes_loose_block(&name);
             let code = match self.code_block() {
                 Err(_) if self.at_hash_arrow(open) => {
                     let message = format!(
@@ -4896,7 +5035,12 @@ impl Parser<'_> {
     fn closed_body(&mut self, open: Span, braces: bool, around: Around) -> Parsed<Body> {
         let visible = self.locals.len();
         self.around.push(around);
-        let mut body = self.statements()?;
+        let is_loose = std::mem::take(&mut self.macros.loose_block);
+        let mut body = if is_loose {
+            self.loose_body()?
+        } else {
+            self.statements()?
+        };
         if !braces {
             let word = if around == Around::Lambda {
                 "the lambda"
@@ -4998,6 +5142,7 @@ impl Parser<'_> {
             return fail(span, message);
         }
         self.not_a_field(&name, span, &format!("the {owner} parameter"))?;
+        self.bind(&name, span)?;
         self.locals.push(name.clone());
         Ok(name)
     }
@@ -5182,6 +5327,7 @@ impl Parser<'_> {
         if self.at_op(Op::Colon) || matches!(self.peek(), Some(TokenKind::Symbol(_))) {
             return self.block_method(start);
         }
+        self.no_macro_value()?;
         let value = Box::new(self.arg_value()?);
         let span = self.span_from(start);
         Ok(BlockArg::Value { value, span })
@@ -5265,7 +5411,11 @@ impl Parser<'_> {
             TokenKind::Const(name) if name == "Set" && self.next_is(Op::LBracket) => {
                 return self.set();
             }
-            TokenKind::Const(name) => ExprKind::Const(name),
+            TokenKind::Const(name) => {
+                self.no_hole(&name)?;
+                self.note_outside(&name, self.span());
+                ExprKind::Const(name)
+            }
             TokenKind::Keyword(Keyword::Nil) => ExprKind::Nil,
             TokenKind::Keyword(Keyword::True) => ExprKind::Bool(true),
             TokenKind::Keyword(Keyword::False) => ExprKind::Bool(false),
@@ -5297,16 +5447,15 @@ impl Parser<'_> {
             }
             TokenKind::Op(Op::LBrace) => return self.hash(),
             TokenKind::Op(Op::Arrow) => return self.lambda(),
-            TokenKind::Op(Op::Dollar) => return self.unsupported("`$`"),
+            TokenKind::Op(Op::Dollar) => return self.lone_dollar(),
             TokenKind::Keyword(
                 Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module | Keyword::Mixin,
             ) => {
                 return self.nested_declaration();
             }
             TokenKind::Keyword(Keyword::Include) => return fail(self.span(), NO_INCLUDE),
-            TokenKind::Keyword(word @ (Keyword::Macro | Keyword::Quote)) => {
-                return self.unsupported(&format!("`{}`", word.text()));
-            }
+            TokenKind::Keyword(Keyword::Macro) => return self.no_macro_here(),
+            TokenKind::Keyword(Keyword::Quote) => return self.quote(),
             TokenKind::Keyword(Keyword::Raise) => {
                 return fail(
                     self.span(),
@@ -5339,7 +5488,13 @@ impl Parser<'_> {
     // Separate from `primary`, so that nested parentheses take less stack.
     fn name_or_call(&mut self, start: usize, name: String) -> Parsed<Expr> {
         self.pos += 1;
+        self.no_hole(&name)?;
+        if let Some(call) = self.macro_call(&name)? {
+            return Ok(call);
+        }
         let kind = if let Some(args) = self.call_args()? {
+            let end = start + name.len();
+            self.note_outside(&name, Span { start, end });
             self.note_assert_call(&name, start);
             ExprKind::Call {
                 receiver: None,
@@ -5349,8 +5504,10 @@ impl Parser<'_> {
                 block: args.block,
             }
         } else if self.locals.contains(&name) {
+            self.note_read(&name);
             ExprKind::Local(name)
         } else {
+            self.note_outside(&name, self.tokens[self.pos - 1].span);
             self.inside_expression(&name)?;
             self.no_unless(&name)?;
             self.note_gone(&name, start);
@@ -5613,6 +5770,7 @@ impl Parser<'_> {
         let command_at = self.command_at.take();
         let part_at = self.part_at.take();
         let case_body = self.case_body.take();
+        let statement_at = self.macros.statement_at.take();
         let mut value = self.with_do(true, Self::value);
         if value.is_ok() && self.peek().is_some() {
             value = self.unexpected();
@@ -5623,6 +5781,7 @@ impl Parser<'_> {
         self.command_at = command_at;
         self.part_at = part_at;
         self.case_body = case_body;
+        self.macros.statement_at = statement_at;
         value
     }
 

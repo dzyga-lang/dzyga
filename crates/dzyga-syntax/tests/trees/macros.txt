@@ -1,0 +1,16 @@
+macro twice(&body) { quote { $body; $body;  } }
+twice() {|| puts(<"hi">) }
+macro status_methods(names) { $names.value().map() {|name| quote { def $("#{name}?") : Bool; status == $name; end;  } } }
+class Order
+  status : Symbol = :draft
+  def pay() { status = :paid }
+  status_methods([:draft, :paid])
+end
+order = Order.new()
+puts($order.draft?(), $order.paid?())
+$order.pay()
+puts($order.draft?(), $order.paid?())
+macro double(value) { quote { result = $value; result + result;  } }
+result = 5
+puts(double(($result + 1)))
+puts($result)

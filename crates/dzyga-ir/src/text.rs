@@ -174,6 +174,9 @@ impl Program {
                 InstrKind::Join(arrays) => write!(f, "join {}", list(function, arrays)),
                 InstrKind::Sum(items) => write!(f, "sum of {}", var(items)),
                 InstrKind::SetFrom(array) => write!(f, "set from {}", var(array)),
+                InstrKind::Quote { id, values } => {
+                    write!(f, "quote {id}({})", list(function, values))
+                }
                 InstrKind::Tuple(parts) => write!(f, "({})", list(function, parts)),
                 InstrKind::CheckTuple { value, count, .. } => {
                     write!(f, "check tuple {} {count}", var(value))

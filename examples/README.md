@@ -6,7 +6,7 @@ We agree on the syntax using the examples, then they become tests for the interp
 
 An example with several files is a directory with a `Spinfile`, for now there is one: `project`.
 
-These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `strings`, `numbers`, `structs`, `arrays`, `generics`, `mixins`, `comparable`, `enumerable`, `extensions`, `decorators`, `memoized`, `script` and `tests`, `cargo test` compares their output with `.out`:
+These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `strings`, `numbers`, `structs`, `arrays`, `generics`, `mixins`, `comparable`, `enumerable`, `extensions`, `decorators`, `memoized`, `macros`, `script` and `tests`, `cargo test` compares their output with `.out`:
 
 ```bash
 cargo run -- run examples/hello.dzg
@@ -48,9 +48,3 @@ cargo run -- run examples/project/main.dzg
 ```bash
 (cd examples/project && cargo run -- test)
 ```
-
-The others need the next stages:
-
-| Example | What is in it | Stage |
-|---|---|---|
-| `decorators` | decorators | 3 |

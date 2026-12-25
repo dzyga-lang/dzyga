@@ -11,28 +11,29 @@ use crate::{Show, compile, test, wrong_output};
 
 /// Checks the file together with its project and returns the exit code. Reports a problem itself.
 pub fn check(path: &Path) -> Result<u8, ()> {
-    check_project(&Project::read(path)?.0)
+    check_project(Project::read(path)?.0)
 }
 
 /// The same for the whole project with this root.
 pub fn check_all(root: &Path) -> Result<u8, ()> {
-    check_project(&Project::read_all(root)?)
+    check_project(Project::read_all(root)?)
 }
 
-fn check_project(project: &Project) -> Result<u8, ()> {
-    compile(project, test::lower_for(project), Show::All)?;
-    let trees = project.parse().map_err(|errors| project.show(errors))?;
+fn check_project(mut project: Project) -> Result<u8, ()> {
+    let (trees, _) = compile(&mut project, test::lower, Show::All)?;
     let out = &mut BufWriter::new(io::stdout().lock());
-    let printed = show_bangs(project, &trees, out).and_then(|()| out.flush());
+    let printed = show_bangs(&project, &trees, out).and_then(|()| out.flush());
     printed.map(|()| 0).map_err(wrong_output)
 }
 
 /// Every call with `!` outside tests, in the order of the files.
 fn show_bangs(project: &Project, trees: &[Tree], out: &mut dyn Write) -> io::Result<()> {
-    for (file, tree) in project.code().iter().zip(trees) {
+    for (file, tree) in project.code().zip(trees) {
         let is_test = |kind: &ExprKind| matches!(kind, ExprKind::Test(_) | ExprKind::Group(_));
         let tests = tree.body.iter().filter(|expr| is_test(&expr.kind));
-        let tests: Vec<Span> = tests.map(|expr| expr.span).collect();
+        let tests: Vec<Span> = tests
+            .map(|expr| project.sources.place(expr.span).0)
+            .collect();
         let mut found = Vec::new();
         let tokens = lex_at(&file.text, file.start).tokens;
         find_bangs(&tokens, &mut found);

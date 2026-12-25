@@ -4,10 +4,13 @@ use std::fs;
 use std::path::Path;
 
 use dzyga_syntax::ast::{BlockArg, Expr, ExprKind};
-use dzyga_syntax::{Broken, Tree, check_last, parse_part};
+use dzyga_syntax::{Broken, Macros, Part, Tree, check_last, macro_names, parse_part};
 
 fn parse(source: &str) -> Result<Tree, Broken> {
-    parse_part(source, 0, &[])
+    let names = macro_names(source);
+    let mut part = Part::new(source, 0);
+    part.macros = Macros::Any(&names);
+    part.read().map(|read| read.tree)
 }
 
 #[track_caller]

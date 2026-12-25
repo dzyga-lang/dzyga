@@ -18,8 +18,8 @@ mod types;
 pub use generics::{Classes, Enums, Params, Table};
 pub use ir::*;
 pub use lower::{
-    Added, Console, Lowered, Opened, lower, lower_file_tests, lower_files, lower_project_tests,
-    lower_tests, split_bang,
+    Added, Console, Lowered, MacroProgram, Opened, lower, lower_file_tests, lower_files,
+    lower_macros, lower_project_tests, lower_tests, split_bang,
 };
 pub use methods::{LibraryMethod, SUPER_LIBRARY, library_method, library_names, without_super};
 pub use structs::{Misfit, Use, arrange, is_exact};

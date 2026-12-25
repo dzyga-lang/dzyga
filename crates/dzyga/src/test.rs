@@ -56,13 +56,11 @@ impl Outcome {
 }
 
 /// A project has no main file here, and a file on its own computes constants in line order.
-pub fn lower_for(project: &Project) -> impl Fn(&[Tree]) -> Lowered {
-    |trees| {
-        if project.is_real() {
-            lower_project_tests(trees, &project.sources)
-        } else {
-            lower_file_tests(&trees[0], &project.sources)
-        }
+pub fn lower(project: &Project, trees: &[Tree]) -> Lowered {
+    if project.is_real() {
+        lower_project_tests(trees, &project.sources)
+    } else {
+        lower_file_tests(&trees[0], &project.sources)
     }
 }
 
@@ -70,20 +68,23 @@ pub fn lower_for(project: &Project) -> impl Fn(&[Tree]) -> Lowered {
 /// code. Reports a problem itself.
 pub fn test(path: &Path) -> Result<u8, ()> {
     let (project, main) = Project::read(path)?;
-    run_tests(&project, Some(main))
+    run_tests(project, Some(main))
 }
 
 /// The same for the tests of the whole project with this root.
 pub fn test_all(root: &Path) -> Result<u8, ()> {
-    run_tests(&Project::read_all(root)?, None)
+    run_tests(Project::read_all(root)?, None)
 }
 
 /// `only` is the number of the file if only its tests are needed.
-fn run_tests(project: &Project, only: Option<usize>) -> Result<u8, ()> {
-    let program = compile(project, lower_for(project), Show::All)?;
-    let only = only.map(|file| project.code()[file].start);
+fn run_tests(mut project: Project, only: Option<usize>) -> Result<u8, ()> {
+    let (_, program) = compile(&mut project, lower, Show::All)?;
+    let project = &project;
+    let only = only.and_then(|file| project.code().nth(file));
+    let only = only.map(|file| file.start);
     let is_chosen = |test: &usize| {
-        let file = project.sources.file(program.tests[*test].span.start);
+        let (place, _) = project.sources.place(program.tests[*test].span);
+        let file = project.sources.file(place.start);
         only.is_none_or(|start| file.start == start)
     };
     let tests: Vec<usize> = (0..program.tests.len()).filter(is_chosen).collect();

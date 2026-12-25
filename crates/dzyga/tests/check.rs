@@ -508,3 +508,71 @@ fn numbers_through_a_dot() {
     );
     assert_eq!(stdout, "1\n");
 }
+
+const MACROS: &str = "macro double(value)\n  quote\n    x = $value\n    x + x\n  end\nend\n\
+                      macro noisy(x)\n  dbg x.value\n  nil\nend\n";
+
+#[test]
+fn macros_in_tests() {
+    let source = format!(
+        "{MACROS}test \"in a test\" do\n  noisy 5\n  assert double(2) == 4\nend\n\
+         test \"broken\" do\n  assert double(2) == 5\nend\n"
+    );
+    let (code, output, errors) = one("macros_in_tests", &source, "test");
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(output.contains("✓ in a test"), "{output}");
+    assert!(output.contains("✗ broken"), "{output}");
+    assert!(output.contains("a.dzg:16:10: "), "{output}");
+    assert!(output.contains("  assert double(2) == 5\n"), "{output}");
+    // The macro has run once.
+    assert_eq!(errors, "a.dzg:8:3: x.value = 5\n");
+}
+
+#[test]
+fn tests_from_a_macro() {
+    let source = "macro both(names)\n  names.value.map do |name|\n    quote\n      test \"has #{$name}\" do\n        \
+                  assert $name.size == 1\n      end\n    end\n  end\nend\nboth [\"a\", \"bc\"]\n";
+    let folder = save_project(
+        "check_tests_from_a_macro",
+        &[
+            ("Spinfile", b""),
+            ("a.dzg", source.as_bytes()),
+            ("b.dzg", b""),
+        ],
+    );
+    for args in [&["test", "a.dzg"][..], &["test"]] {
+        let (code, output, errors) = dzyga_in(&folder, args);
+        assert_eq!((code, &*errors), (Some(1), ""), "{output}");
+        assert!(output.contains("✓ has a"), "{output}");
+        assert!(output.contains("has bc (a.dzg:10)"), "{output}");
+    }
+    let (_, output, _) = dzyga_in(&folder, &["test", "b.dzg"]);
+    assert_eq!(output, "No tests\n");
+}
+
+#[test]
+fn error_in_a_macro_is_shown_once() {
+    let source = format!("puts \"start\"\n{MACROS}x = double(oops)\n");
+    for command in ["run", "test", "check", "build"] {
+        let (code, output, errors) = one("macro_error", &source, command);
+        assert_eq!((code, &*output), (Some(1), ""), "{command}: {errors}");
+        assert_eq!(errors.matches("unknown name `oops`").count(), 1, "{errors}");
+        assert_eq!(places(&errors).len(), 1, "{command}: {errors}");
+    }
+    let source = "puts \"start\"\nmacro m()\n  compile_error \"no way\"\nend\nm\n";
+    for command in ["run", "test", "check", "build"] {
+        let (code, output, errors) = one("compile_error", source, command);
+        assert_eq!((code, &*output), (Some(1), ""), "{command}");
+        assert_eq!(errors, "a.dzg:5:1: no way\nm\n^\n", "{command}");
+    }
+}
+
+#[test]
+fn bangs_in_a_file_with_macros() {
+    let source = format!(
+        "{MACROS}def g : Int?\n  nil\nend\ndef f(x : Int?) : Int\n  double(g!)\nend\ntest \"a\" do\n  f(1)\nend\n"
+    );
+    let (code, output, errors) = one("macro_bangs", &source, "check");
+    assert_eq!((code, &*errors), (Some(0), ""), "{output}");
+    assert_eq!(output, "a.dzg:15:10: g!\n");
+}
