@@ -4,10 +4,11 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use crate::debugger::Debugger;
+use crate::falls::Clock;
 use crate::json;
 use crate::settings::{HIDDEN, Settings};
 use crate::test::{Example, Sequences};
-use crate::value::Value;
+use crate::value::{Object, Value};
 use dzyga_syntax::{Sources, Span, without_marks};
 
 pub struct Output<'a> {
@@ -26,6 +27,10 @@ pub struct Output<'a> {
     pub sequences: Option<&'a mut Sequences>,
     /// Who talks when the program stops at a `debugger`.
     pub debugger: Option<&'a mut dyn Debugger>,
+    /// When actors fall.
+    pub clock: Clock<'a>,
+    /// Only the console has it: the actors that fell in this input and will start again after it.
+    pub fallen: Option<Vec<Rc<Object>>>,
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;

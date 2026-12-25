@@ -43,6 +43,8 @@ pub fn run_macro(
         example: None,
         sequences: None,
         debugger: None,
+        clock: None,
+        fallen: None,
     };
     execute(program, func, args, &mut constants, &mut input, &mut output)
 }

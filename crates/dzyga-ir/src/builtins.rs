@@ -116,6 +116,7 @@ impl Code {
                 params,
                 is_default: false,
                 refuses: false,
+                passes_down: false,
                 wanted_params: Vec::new(),
                 borrows: Vec::new(),
                 kept: Kept::Always,

@@ -11,6 +11,8 @@ pub const SELF: &str = "self";
 /// Instead of this name a lambda takes all parameters of the method: `super` without parentheses
 /// passes them to the parent.
 pub const SUPER: &str = "super";
+/// The language itself calls this method of an actor.
+pub const ON_START: &str = "on_start";
 
 /// Names inside the lambdas written in this code. An extra name does no harm: the variable will
 /// just have a cell. `is_own` says whether it is a field or a method of the same class: such a name

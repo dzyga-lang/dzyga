@@ -67,7 +67,7 @@ fn environment(known: &[String], usual: &str, asked: Option<&str>) -> Result<Str
         (None, Some(asked)) => (asked.to_string_lossy().into_owned(), DZYGA_ENV),
         (None, None) => return Ok(usual.into()),
     };
-    if known.iter().any(|name| *name == asked) {
+    if known.contains(&asked) {
         return Ok(asked);
     }
     let known: Vec<String> = known.iter().map(|name| format!("`{name}`")).collect();

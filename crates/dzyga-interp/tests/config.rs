@@ -855,3 +855,18 @@ fn secret_in_a_mixin() {
     run().prints(source, "Db(password: [hidden])\n");
     run().logs(source, "[info] [hidden]\n");
 }
+
+#[test]
+fn fall_of_an_actor_in_the_log() {
+    let source = "config App\n  secret key : String = env(\"KEY\")\nend\nactor Worker\n  def go\n    \
+                  panic(\"no access with #{App.key}\")\n  end\nend\nw = Worker.spawn\nw.go rescue nil";
+    let run = || with(&[("KEY", "abc")]);
+    let (_, log, _) = run().launch(source);
+    assert!(log.contains("[hidden]") && !log.contains("abc"), "{log}");
+    let (_, log, _) = run().at("production").launch(source);
+    assert!(
+        log.starts_with("{\"level\":\"error\",\"text\":\"actor down\",\"values\":{"),
+        "{log}"
+    );
+    assert!(log.contains("[hidden]") && !log.contains("abc"), "{log}");
+}

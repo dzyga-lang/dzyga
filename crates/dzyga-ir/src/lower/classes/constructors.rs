@@ -380,7 +380,7 @@ impl Builder<'_> {
     }
 
     /// Whether all the fields from the number `first` on will have values.
-    fn check_missing(
+    pub fn check_missing(
         &mut self,
         class: &ClassInfo,
         new: &str,
@@ -397,7 +397,7 @@ impl Builder<'_> {
     }
 }
 
-fn given(values: Vec<Option<VarId>>) -> Vec<(FieldId, VarId)> {
+pub fn given(values: Vec<Option<VarId>>) -> Vec<(FieldId, VarId)> {
     let values = values.into_iter().enumerate();
     values
         .filter_map(|(id, value)| Some((id, value?)))

@@ -1,6 +1,7 @@
 //! Classes, structs and `error`: description, name checks, creating an object, and own fields and
 //! methods inside a class.
 
+mod actors;
 mod constructors;
 mod enumerable;
 pub mod factories;
@@ -1072,6 +1073,7 @@ impl Context {
         }
         if class.kind == ClassKind::Actor && !method.on_class {
             self.check_actor_params(def);
+            self.check_hook(def);
         }
         let rest = def.params.iter().find(|param| param.rest);
         let fixed = is_operator(&def.name)
@@ -2003,6 +2005,15 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
+        if let Some(message) = self.closed_start(name) {
+            self.check_rest(name, args, block);
+            if self.is_dynamic {
+                let text = self.emit(InstrKind::Str(message.into()), span);
+                return self.emit(InstrKind::Panic(text), span);
+            }
+            self.cx.error(span, message);
+            return self.emit(InstrKind::Nil, span);
+        }
         let object = self.object(span);
         // `Text` checks that a string was returned, and `Hash` that an integer was returned.
         if args.is_empty()
@@ -2267,12 +2278,10 @@ impl Builder<'_> {
         wrong_args: bool,
         span: Span,
     ) -> VarId {
+        if class.is_actor() {
+            return self.spawn(id, class, values, wrong_args, span);
+        }
         let new = format!("{}.{}", class.name, class.maker());
-        let values = if class.kind == ClassKind::Actor {
-            self.sent(values, span)
-        } else {
-            values
-        };
         let object = self.emit(InstrKind::New(id), span);
         for (field, value) in values.into_iter().enumerate() {
             let info = &class.fields[field];

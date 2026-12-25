@@ -10,36 +10,41 @@ use dzyga_syntax::Error;
 
 use crate::run::Exit;
 use crate::table::Table;
-use crate::value::{Object, Raised, Value};
+use crate::value::{Lambda, Object, Raised, Value};
 
 const NO_LAMBDA: &str = "not supported yet: a lambda in a message to an actor or in its answer";
 
 /// What an actor is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// `spawn` has not finished yet, nobody else has a reference to it.
-    Making,
     Idle,
     /// Its code is running now.
     Running,
     /// Its code waits for an answer of another actor.
     Waiting,
-    /// It has stopped with a `panic`.
+    /// It has fallen and has not started again.
     Down,
 }
 
-/// A message that is being processed.
+/// A message that is being processed, or the start of an actor.
 pub struct Serving {
     actor: Rc<Object>,
     /// The actor whose code has sent the message.
     sender: Option<Rc<Object>>,
+    /// What the sender was doing: while blocks of its `parallel_map` run, it waits anyway.
+    before: State,
     is_over: bool,
     /// The arguments do not fit, so the code of the actor has not started.
     pub is_refused: bool,
+    /// This is `spawn`.
+    pub is_new: bool,
+    /// The actor has fallen while it was processing it.
+    pub has_fallen: bool,
 }
 
 impl Serving {
-    pub fn new(actor: Rc<Object>, sender: Option<Rc<Object>>) -> Self {
+    pub fn new(actor: Rc<Object>, sender: Option<Rc<Object>>, is_new: bool) -> Self {
+        let before = sender.as_ref().and_then(|sender| sender.state());
         if let Some(sender) = &sender {
             sender.set_state(State::Waiting);
         }
@@ -47,8 +52,11 @@ impl Serving {
         Self {
             actor,
             sender,
+            before: before.unwrap_or(State::Running),
             is_over: false,
             is_refused: false,
+            is_new,
+            has_fallen: false,
         }
     }
 
@@ -62,7 +70,7 @@ impl Serving {
         if let Some(sender) = &self.sender
             && sender.state() == Some(State::Waiting)
         {
-            sender.set_state(State::Running);
+            sender.set_state(self.before);
         }
     }
 
@@ -77,19 +85,28 @@ impl Serving {
         if self.is_over {
             return exit;
         }
-        let is_down = matches!(exit, Exit::Panic(_)) && !self.is_refused;
-        self.end(if is_down { State::Down } else { State::Idle });
+        self.has_fallen = matches!(exit, Exit::Panic(..)) && !self.is_refused;
+        self.end(if self.has_fallen {
+            State::Down
+        } else {
+            State::Idle
+        });
+        if self.is_new && !self.has_fallen {
+            // Nobody will get it from `spawn`.
+            self.actor.stop_actor();
+        }
         match exit {
-            Exit::Raise(error) => match copy(&error) {
-                Ok(error) => Exit::Raise(error),
+            Exit::Raise(error, fall) => match copy(&error) {
+                Ok(error) => Exit::Raise(error, fall),
                 Err(reason) => {
                     let Value::Error(error) = error else {
                         unreachable!("only an error is raised: `Raised` has already checked");
                     };
-                    Exit::Panic(Error {
+                    let error = Error {
                         span: error.place.expect("`raise` has recorded the place"),
                         message: format!("panic: {reason}"),
-                    })
+                    };
+                    Exit::Panic(error, fall)
                 }
             },
             exit => exit,
@@ -106,13 +123,21 @@ impl Drop for Serving {
     }
 }
 
+/// Why an actor does not take a message.
+pub enum Closed {
+    /// It waits for this very call.
+    Busy(String),
+    /// It is down or has stopped.
+    Down(Rc<Object>, String),
+}
+
 /// The actor that this call is for, if it is a method of an actor and not its own code calls it.
 /// `args` are `self` and the arguments. An error if it will never answer.
 pub fn receiver(
     program: &Program,
     func: FuncId,
     args: &[Value],
-) -> Result<Option<Rc<Object>>, String> {
+) -> Result<Option<Rc<Object>>, Closed> {
     let Some(Value::Object(object)) = args.first() else {
         return Ok(None);
     };
@@ -125,17 +150,17 @@ pub fn receiver(
     }
     let title = || program.classes[object.class].title();
     match state {
-        State::Making | State::Running => Ok(None),
-        State::Idle => Ok(Some(object.clone())),
-        State::Waiting => Err(format!(
+        State::Running => Ok(None),
+        State::Idle if !object.is_stopped() => Ok(Some(object.clone())),
+        State::Waiting => Err(Closed::Busy(format!(
             "{} is busy: it waits for the answer to this very call, so it will never take the \
              message",
             title()
-        )),
-        State::Down => Err(format!(
-            "{} is down: it has stopped with a `panic`",
-            title()
-        )),
+        ))),
+        State::Down | State::Idle => {
+            let message = format!("{} is down: it has stopped with a `panic`", title());
+            Err(Closed::Down(object.clone(), message))
+        }
     }
 }
 
@@ -154,6 +179,14 @@ enum Task {
 /// Copies of the values with everything inside. What was shared between them stays shared. We go
 /// without recursion: data can be of any depth.
 pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, String> {
+    copy_with(values, |_| Err(NO_LAMBDA.into()))
+}
+
+/// The same, and `check` tells whether a lambda can be copied together with what it sees.
+pub fn copy_with(
+    values: Vec<Value>,
+    check: impl Fn(&Lambda) -> Result<(), String>,
+) -> Result<Vec<Value>, String> {
     let mut known: HashMap<*const (), Value> = HashMap::new();
     let mut ready: Vec<Value> = Vec::with_capacity(values.len());
     let mut tasks: Vec<Task> = values.into_iter().rev().map(Task::Copy).collect();
@@ -189,9 +222,6 @@ pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, String> {
                 continue;
             }
             Value::Object(object) if object.state().is_some() => {
-                if object.state() == Some(State::Making) {
-                    return Err("an actor cannot be sent until its `spawn` has finished".into());
-                }
                 ready.push(value);
                 continue;
             }
@@ -199,8 +229,15 @@ pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, String> {
                 tasks.push(Task::Copy(value.inner().clone()));
                 continue;
             }
-            Value::Lambda(_) => return Err(NO_LAMBDA.into()),
-            Value::Code(_) => unreachable!("a macro has no actors"),
+            Value::Lambda(lambda) => {
+                check(lambda)?;
+                lambda.cells.clone()
+            }
+            // Code never changes.
+            Value::Code(_) => {
+                ready.push(value);
+                continue;
+            }
             Value::Array(array) => array.items.borrow().clone(),
             Value::Hash(table) | Value::Set(table) => {
                 let entries = table.entries().into_iter();
@@ -233,6 +270,7 @@ fn place(value: &Value) -> Option<*const ()> {
         Value::Variant(variant) => Rc::as_ptr(variant).cast(),
         Value::Tuple(tuple) => Rc::as_ptr(tuple).cast(),
         Value::Cell(cell) => Rc::as_ptr(cell).cast(),
+        Value::Lambda(lambda) => Rc::as_ptr(lambda).cast(),
         _ => return None,
     })
 }
@@ -263,6 +301,13 @@ fn empty(value: &Value) -> Option<Value> {
 fn join(value: &Value, parts: Vec<Value>, copy: Option<&Value>) -> Option<Value> {
     match (value, copy) {
         (Value::Tuple(_), _) => return Some(Value::tuple(parts)),
+        (Value::Lambda(lambda), _) => {
+            return Some(Value::Lambda(Rc::new(Lambda {
+                func: lambda.func,
+                cells: parts,
+                env: lambda.env.clone(),
+            })));
+        }
         (Value::Variant(variant), _) => return Some(variant.with_data(parts)),
         (Value::Error(error), _) => {
             let object = error.object.without_parts();

@@ -95,7 +95,7 @@ pub fn stopped(program: &Program, steps: &Steps, exit: &Exit, call: usize) -> Op
         return None;
     };
     match exit {
-        Exit::Raise(Value::Error(error)) => Some(error.title(program)),
+        Exit::Raise(Value::Error(error), _) => Some(error.title(program)),
         // `break` from the block of this call.
         Exit::Result {
             last,

@@ -284,6 +284,10 @@ impl Program {
                 }
                 InstrKind::New(class) => write!(f, "new {}", self.classes[*class].name),
                 InstrKind::Ready(object) => write!(f, "ready {}", var(object)),
+                InstrKind::Spawn { class, values } => {
+                    write!(f, "spawn {}", self.classes[*class].name)?;
+                    self.field_values(f, function, *class, values)
+                }
                 InstrKind::Build {
                     class,
                     seed,

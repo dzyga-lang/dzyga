@@ -19,6 +19,7 @@ use crate::generics::as_ancestor;
 use crate::ir::{Target, have_common, inherits, is_extended, related};
 use crate::json::Json;
 use crate::methods::{SUPER_LIBRARY, without_super};
+use crate::parallel::PARALLEL_MAP;
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
     Bang, BinaryOp, Class, ClassId, Classes, ConstId, EnumId, Enums, FieldId, FuncId, FunctionType,
@@ -857,7 +858,9 @@ impl Known<'_> {
                 written,
             } => self.call_block(*level, args, written, None)?,
             InstrKind::Seed { .. } => Ty::Dynamic,
-            InstrKind::New(id) | InstrKind::Build { class: id, .. } => {
+            InstrKind::New(id)
+            | InstrKind::Build { class: id, .. }
+            | InstrKind::Spawn { class: id, .. } => {
                 match self.classes.get(*id) {
                     Some(class) => Ty::of_class(class.kind, *id),
                     // The hidden object of a test group: a program cannot reach it.
@@ -1780,7 +1783,7 @@ impl Known<'_> {
         let Some(needs_block) = self.builtin_names(receiver, name) else {
             return self.unknown_name(receiver, name);
         };
-        if !written.labels.is_empty() {
+        if !written.labels.is_empty() && name != PARALLEL_MAP {
             return Err(format!("`{name}` cannot have named arguments").into());
         }
         if needs_block {
