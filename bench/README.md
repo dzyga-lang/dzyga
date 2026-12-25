@@ -1,6 +1,6 @@
 # Speed next to Rust
 
-Six small programs, each written in Dzyga and in Rust the same way:
+Seven small programs, each written in Dzyga and in Rust the same way:
 
 | Program | What it measures |
 |---|---|
@@ -10,6 +10,7 @@ Six small programs, each written in Dzyga and in Rust the same way:
 | `nbody` | structs with `Float` inside each other: the Sun and four planets |
 | `sieve` | an array of `Bool`: filling, writing by index and a loop over it |
 | `matrix` | arrays of `Float`: reading by index in three nested loops |
+| `blocks` | `each` inside `each`, an own function with a block, a chain of `select`, `map` and `sum` |
 
 ```bash
 cargo build && python3 bench/run.py
@@ -17,24 +18,29 @@ cargo build && python3 bench/run.py
 
 The script checks answers, runs the programs in turn 12 times and takes the smallest processor time.
 
-2026-12-24, Apple M1 Max, macOS 27.3.1, Rust 1.96.0, Apple clang 21.0.0:
+2026-12-25, Apple M1 Max, macOS 27.3.1, Rust 1.96.0, Apple clang 21.0.0:
 
 | Program | Dzyga, s | Rust, s | Rust with checks, s | To Rust | To Rust with checks |
 |---|---|---|---|---|---|
-| `fib` | 0.160 | 0.127 | 0.160 | 1.26 | 1.00 |
-| `collatz` | 0.196 | 0.140 | 0.193 | 1.40 | 1.02 |
-| `mandelbrot` | 0.302 | 0.275 | 0.272 | 1.10 | 1.11 |
-| `nbody` | 0.280 | 0.206 | 0.207 | 1.36 | 1.35 |
-| `sieve` | 0.110 | 0.099 | 0.153 | 1.11 | 0.72 |
-| `matrix` | 0.197 | 0.190 | 0.190 | 1.04 | 1.04 |
+| `fib` | 0.150 | 0.119 | 0.150 | 1.26 | 1.00 |
+| `collatz` | 0.184 | 0.132 | 0.182 | 1.40 | 1.02 |
+| `mandelbrot` | 0.284 | 0.259 | 0.255 | 1.10 | 1.11 |
+| `nbody` | 0.264 | 0.195 | 0.194 | 1.36 | 1.36 |
+| `sieve` | 0.103 | 0.093 | 0.144 | 1.10 | 0.72 |
+| `matrix` | 0.185 | 0.179 | 0.178 | 1.04 | 1.04 |
+| `blocks` | 0.368 | 0.227 | 0.235 | 1.62 | 1.56 |
 
-The goal was not to be more than 1.5 times slower than Rust, and all six programs are within it.
+`blocks` with `for` in the place of blocks takes 0.367 s, the same time.
+
+The goal was not to be more than 1.5 times slower than Rust, and six programs are within it. `blocks` is 1.62 times slower, see below.
 
 "Rust with checks" is `-C overflow-checks=on`: like Dzyga, it stops when an `Int` overflows, and plain `rustc -O` does not. That check is almost the whole difference in `fib` and `collatz`. In `mandelbrot` it is the check that a `Float` did not become infinite: one for several operations in a row.
 
 In `nbody` it is the same check. Structs themselves cost nothing: in a trial without the check the time was the same as in Rust. There is no square root in the language yet, so both programs count it with Newton's method. In the trial with the ready square root of the processor the check took a bigger part, and the program was 2.18 times slower than Rust. The compiled `nbody` takes 464 KB, `fib` takes 411 KB.
 
 In `sieve` and `matrix` every index is checked, like in Rust. In `sieve` the limit is a number in the code, so `clang` puts the functions into the main code and proves a part of the checks away. When functions stay separate in both languages, `sieve` is 1.41 times slower than Rust and `matrix` 1.07.
+
+In `blocks` the blocks themselves cost nothing: `blocks_for` is the same program with `for`, and the script prints its time too. A trial with only `each` was 1.2 times slower than Rust. The difference is in the chain: `<<` checks the place for every element, and `sum` checks overflow.
 
 Known weak places, they are not in the table:
 
