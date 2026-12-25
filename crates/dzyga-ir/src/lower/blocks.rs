@@ -234,14 +234,16 @@ impl<'a> Builder<'a> {
     ) -> (FuncId, Vec<VarId>, Function) {
         self.settle_empty();
         self.settle_mixed();
-        let code = std::mem::replace(&mut self.f, opened.around);
+        let mut code = std::mem::replace(&mut self.f, opened.around);
         self.outer = opened.outer;
         self.place = opened.place;
         self.leave_lambda(span, opened.outside);
         let func = code.id;
         let text = (self.text_class(), self.file);
+        let seen = std::mem::take(&mut code.seen);
         let types = &self.cx.types;
         let mut function = code.finish(types, name, text, params, None, self.is_dynamic);
+        self.cx.see(seen, &function.vars);
         function.cells = opened.cells.len();
         (func, opened.cells, function)
     }
@@ -816,7 +818,9 @@ impl Builder<'_> {
             .chain(std::iter::repeat(place.other_param()))
             .take(names.len())
             .collect();
-        self.params((params.zip(types)).map(|(name, ty)| (name, ty, block.span)));
+        let places = block.params.iter().map(|slot| slot.span);
+        let params = params.zip(types).zip(places);
+        self.params(params.map(|((name, ty), place)| (name, ty, place)));
         for (param, slot) in block.params.iter().enumerate() {
             if is_group(slot) {
                 self.declare_parts(slot, param);
@@ -843,6 +847,7 @@ impl Builder<'_> {
         self.f.raising_block = code.raises.then_some(block.span);
         let name = format!("<block{}>", index + 1);
         let text = (self.text_class(), self.file);
+        let seen = std::mem::take(&mut code.seen);
         let mut function = code.finish(
             &self.cx.types,
             name,
@@ -854,6 +859,7 @@ impl Builder<'_> {
         if !matches!(place.wants, Wants::Any(_) | Wants::Type(_)) {
             function.kept = Kept::Never;
         }
+        self.cx.see(seen, &function.vars);
         self.cx.blocks[index] = Some(function);
         self.f.ready = Some(Ready {
             source: BlockSource::Code(id),

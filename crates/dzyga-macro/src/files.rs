@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The folder where macros can read files. Every file is read once.
 #[derive(Debug, Default)]
@@ -14,6 +15,8 @@ pub struct Files {
     folder: Option<PathBuf>,
     /// By the path as the macro wrote it: the text or why there is none.
     read: Mutex<BTreeMap<String, Text>>,
+    /// Stops the macro that is running, see `stop_with`.
+    pub(crate) stop: Arc<AtomicBool>,
 }
 
 pub type Text = Result<String, String>;
@@ -23,6 +26,7 @@ impl Files {
         Self {
             folder: Some(folder.to_path_buf()),
             read: Mutex::default(),
+            stop: Arc::default(),
         }
     }
 
@@ -31,7 +35,14 @@ impl Files {
         Self {
             folder: None,
             read: Mutex::new(read),
+            stop: Arc::default(),
         }
+    }
+
+    /// When somebody sets this flag, the macro that is running stops with an error, and the flag
+    /// is cleared.
+    pub fn stop_with(&mut self, flag: Arc<AtomicBool>) {
+        self.stop = flag;
     }
 
     /// What was read.
