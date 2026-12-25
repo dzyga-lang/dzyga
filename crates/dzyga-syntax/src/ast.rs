@@ -1060,7 +1060,7 @@ pub struct Param {
     /// `*parts`: an array of the remaining arguments, `ty` is the type of one element. There is
     /// only one such parameter.
     pub rest: bool,
-    /// `borrow` before the type, the type is then always `Array(T)`.
+    /// `borrow` before the type. Whether the type can have it is checked together with the types.
     pub borrow: Option<Borrow>,
     /// Where this word is. Without it the place means nothing.
     pub borrow_span: Span,
@@ -1070,7 +1070,7 @@ pub struct Param {
     pub span: Span,
 }
 
-/// What a function can do with an array that belongs to somebody else.
+/// What a function can do with a value that belongs to somebody else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Borrow {
     /// `borrow`: only read it.

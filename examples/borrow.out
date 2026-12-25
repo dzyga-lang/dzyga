@@ -1,0 +1,8 @@
+Point(x: 5, y: 2)
+Point(x: 10, y: 0)
+10
+[Point(x: 0, y: 0), Point(x: 5, y: 0)]
+Point(x: 15, y: 2)
+Point(x: 5, y: 2)
+{"tea" => 2, "milk" => 2, "sugar" => 1}
+Set[1, 2, 4, 6]

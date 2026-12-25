@@ -1,8 +1,9 @@
-//! What a function does with an array it borrowed: a parameter with `borrow` is only read, with
-//! `borrow mut` it is changed too, and neither can be saved.
+//! What a function does with an array, a hash, a set or a struct it borrowed: a parameter with
+//! `borrow` is only read, with `borrow mut` it is changed too, and neither can be saved.
 //!
-//! We follow an array by the path to it: a variable and fields after it. Another variable with the
-//! same array is not seen: in `run` it does no harm, and `build` has no such variables.
+//! We follow a value by the path to it: a variable and fields after it. Another variable with the
+//! same array is not seen: in `run` it does no harm, and `build` has no such variables. A struct
+//! lies right inside another struct or a collection, so what is around it counts too.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -30,7 +31,8 @@ enum Start {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Step {
-    Field(Rc<str>),
+    /// `in_struct` is set if a struct has this field, and not an object.
+    Field { name: Rc<str>, in_struct: bool },
     /// Any element: indexes are not compared.
     Item,
 }
@@ -44,13 +46,106 @@ struct Path {
 /// `ready ? a : b` can be any of them.
 type Paths = BTreeSet<Path>;
 
+/// What can be borrowed.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Array,
+    Hash,
+    Set,
+    Struct,
+}
+
+impl Kind {
+    fn of(ty: Ty) -> Option<Self> {
+        Some(match ty {
+            Ty::Array(_) => Self::Array,
+            Ty::Hash(_) => Self::Hash,
+            Ty::Set(_) => Self::Set,
+            Ty::Struct(_) => Self::Struct,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Array => "array",
+            Self::Hash => "hash",
+            Self::Set => "set",
+            Self::Struct => "struct",
+        }
+    }
+}
+
+/// A value that can be borrowed and where it lies.
+#[derive(Clone)]
+struct Lying {
+    kind: Kind,
+    path: Path,
+    /// What a struct lies right in: another struct, a collection.
+    around: Vec<Path>,
+}
+
+impl Lying {
+    fn new(kind: Kind, path: Path) -> Self {
+        let mut around = Vec::new();
+        let mut rest = path.clone();
+        while kind == Kind::Struct
+            && let Some(step) = rest.steps.pop()
+        {
+            match step {
+                Step::Field { in_struct, .. } if !in_struct => break,
+                Step::Field { .. } => around.push(rest.clone()),
+                Step::Item => {
+                    around.push(rest);
+                    break;
+                }
+            }
+        }
+        Self { kind, path, around }
+    }
+
+    fn is_in(&self, path: &Path) -> bool {
+        self.around.contains(path)
+    }
+
+    /// Whether these are the same value or one of them lies in the other.
+    fn meets(&self, other: &Self) -> bool {
+        self.path == other.path || self.is_in(&other.path) || other.is_in(&self.path)
+    }
+
+    fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.around.iter().chain([&self.path])
+    }
+}
+
 /// What a call gets.
 #[derive(Default)]
 pub struct Passed {
     /// The struct before the dot.
     pub object: Option<VarId>,
-    /// The arguments and `borrow` of their parameters.
-    pub args: Vec<(VarId, Option<Borrow>)>,
+    pub args: Vec<Given>,
+}
+
+/// An argument and what is known about its parameter.
+pub struct Given {
+    pub var: VarId,
+    pub borrow: Option<Borrow>,
+    ty: Ty,
+}
+
+impl Given {
+    fn new(var: VarId, param: Option<&MethodParam>) -> Self {
+        Self {
+            var,
+            borrow: param.and_then(|param| param.borrow),
+            ty: param.map(|param| param.ty).unwrap_or_default(),
+        }
+    }
+
+    /// Whether the function can change the struct of the caller.
+    pub fn is_lent(&self) -> bool {
+        self.borrow == Some(Borrow::Mut) && matches!(self.ty, Ty::Struct(_))
+    }
 }
 
 impl Path {
@@ -119,8 +214,9 @@ pub fn passed(program: &Program, function: &Function, kind: &InstrKind) -> Optio
         _ => None,
     };
     let zip = |params: &[MethodParam], args: &[VarId]| {
-        let kinds = params.iter().map(|param| param.borrow);
-        args.iter().copied().zip(kinds).collect()
+        let args = args.iter().zip(params);
+        args.map(|(arg, param)| Given::new(*arg, Some(param)))
+            .collect()
     };
     let (object, args) = match inner(kind) {
         InstrKind::Call { func, args, .. } if !Program::is_builtin(*func) => {
@@ -131,8 +227,12 @@ pub fn passed(program: &Program, function: &Function, kind: &InstrKind) -> Optio
                 found.map(|(_, kind)| *kind)
             };
             let object = args.first().copied().filter(|_| has_self(called));
-            let args = args.iter().enumerate();
-            (object, args.map(|(i, arg)| (*arg, borrow(i))).collect())
+            let args = args.iter().enumerate().map(|(i, arg)| Given {
+                var: *arg,
+                borrow: borrow(i),
+                ty: called.vars[i].ty,
+            });
+            (object, args.collect())
         }
         InstrKind::Method {
             receiver,
@@ -186,24 +286,20 @@ pub fn passed(program: &Program, function: &Function, kind: &InstrKind) -> Optio
     Some(Passed { object, args })
 }
 
-fn arranged(
-    params: &[MethodParam],
-    args: &[VarId],
-    written: &Written,
-) -> Vec<(VarId, Option<Borrow>)> {
+fn arranged(params: &[MethodParam], args: &[VarId], written: &Written) -> Vec<Given> {
     // If the arguments are wrong, there is an error about it already.
     let places = arrange(params, "", args.len(), written).unwrap_or_default();
-    let mut found: Vec<_> = args.iter().map(|arg| (*arg, None)).collect();
+    let mut found: Vec<_> = args.iter().map(|arg| Given::new(*arg, None)).collect();
     for (param, arg) in params.iter().zip(places) {
         if let Some(arg) = arg {
-            found[arg].1 = param.borrow;
+            found[arg] = Given::new(args[arg], Some(param));
         }
     }
     found
 }
 
 /// The same for `f(items, *others, n: 1)`: which parameters come after `*` is not known.
-fn unpacked(params: &[MethodParam], spread: &Spread) -> Vec<(VarId, Option<Borrow>)> {
+fn unpacked(params: &[MethodParam], spread: &Spread) -> Vec<Given> {
     let named = spread.args.len() - spread.written.labels.len();
     let first = spread.splats.first().copied().unwrap_or(named);
     let args = spread.args.iter().enumerate();
@@ -216,9 +312,40 @@ fn unpacked(params: &[MethodParam], spread: &Spread) -> Vec<(VarId, Option<Borro
             }
             None => params.get(i).filter(|_| i < first),
         };
-        (*arg, param.and_then(|param| param.borrow))
+        Given::new(*arg, param)
     })
     .collect()
+}
+
+/// The parameter with `borrow mut` and a struct that only `*items` can fill. It would get a copy.
+pub fn filled_by_star<'a>(
+    program: &'a Program,
+    function: &Function,
+    kind: &'a InstrKind,
+) -> Option<&'a str> {
+    let InstrKind::Spread(spread) = kind else {
+        return None;
+    };
+    let params = match &spread.call {
+        SpreadCall::Function { params, .. } => params,
+        SpreadCall::Method { receiver, name, .. } => {
+            let (_, class) = class(program, function.vars[*receiver].ty)?;
+            let Some(Use::Method(method)) = found(program, function, *receiver, name) else {
+                return None;
+            };
+            &class.methods[method].params
+        }
+        SpreadCall::Block { .. } | SpreadCall::Array => return None,
+    };
+    let first = spread.splats.first().copied().unwrap_or(params.len());
+    let mut params = params.iter().enumerate();
+    let found = params.find(|(i, param)| {
+        param.borrow == Some(Borrow::Mut)
+            && matches!(param.ty, Ty::Struct(_))
+            && *i >= first
+            && !spread.written.labels.contains(&param.name)
+    });
+    found.map(|(_, param)| &*param.name)
 }
 
 fn instrs(function: &Function) -> impl Iterator<Item = &Instr> {
@@ -263,8 +390,26 @@ impl<'a> View<'a> {
         self.program.types.without_nil(self.function.vars[id].ty)
     }
 
-    fn is_array(&self, id: VarId) -> bool {
-        matches!(self.ty(id), Ty::Array(_))
+    fn kind(&self, id: VarId) -> Option<Kind> {
+        Kind::of(self.ty(id))
+    }
+
+    fn is_struct(&self, id: VarId) -> bool {
+        self.kind(id) == Some(Kind::Struct)
+    }
+
+    /// An array, a hash or a set: it is shared and not copied.
+    fn is_collection(&self, id: VarId) -> bool {
+        self.kind(id).is_some_and(|kind| kind != Kind::Struct)
+    }
+
+    /// Where this value can lie, if it can be borrowed.
+    fn lying(&self, id: VarId) -> Vec<Lying> {
+        let Some(kind) = self.kind(id) else {
+            return Vec::new();
+        };
+        let paths = self.paths(id).into_iter();
+        paths.map(|path| Lying::new(kind, path)).collect()
     }
 
     fn has_name(&self, id: VarId) -> bool {
@@ -310,7 +455,24 @@ impl<'a> View<'a> {
         let Some(Use::Field(_)) = found(self.program, self.function, object, name) else {
             return None;
         };
-        Some(deeper(self.paths(object), &Step::Field(name.into())))
+        Some(self.field_of(object, name))
+    }
+
+    fn field_of(&self, object: VarId, name: &str) -> Paths {
+        let name = name.into();
+        let in_struct = self.is_struct(object);
+        deeper(self.paths(object), &Step::Field { name, in_struct })
+    }
+
+    /// Whether `first` and others give a copy of the element.
+    fn gives_copies(&self, items: VarId) -> bool {
+        match self.ty(items) {
+            Ty::Array(id) | Ty::Set(id) => {
+                let item = self.program.types.item(id);
+                matches!(self.program.types.without_nil(item), Ty::Struct(_))
+            }
+            _ => false,
+        }
     }
 
     /// Where this value can lie.
@@ -370,7 +532,7 @@ impl<'a> View<'a> {
                 op: BinaryOp::Push,
                 left,
                 ..
-            } if self.is_array(*left) => self.paths(*left),
+            } if self.is_collection(*left) => self.paths(*left),
             InstrKind::Index { target, .. }
                 if matches!(self.ty(*target), Ty::Array(_) | Ty::Hash(_)) =>
             {
@@ -381,11 +543,12 @@ impl<'a> View<'a> {
                 object: receiver,
                 name,
                 ..
-            } if self.is_array(*receiver) => match &**name {
+            } if self.is_collection(*receiver) => match &**name {
                 "each" | "each_with_index" | "each_slice" | "sort_in_place" => {
                     self.paths(*receiver)
                 }
                 "first" if has_args(inner(kind)) => return None,
+                _ if self.gives_copies(*receiver) => return None,
                 "first" | "last" | "max" | "min" | "find" | "max_by" | "min_by" => {
                     deeper(self.paths(*receiver), &Step::Item)
                 }
@@ -404,76 +567,69 @@ impl<'a> View<'a> {
                 field,
             } => {
                 let name = &self.program.classes[*class].fields[*field].name;
-                deeper(self.paths(*object), &Step::Field(name.as_ref().into()))
+                self.field_of(*object, name)
             }
             _ => return None,
         })
     }
 
-    /// The arrays in which this struct itself lies: `items[0]` and `items[0].from`.
-    fn around(&self, id: VarId) -> Paths {
-        let mut found = Paths::new();
-        let mut seen = HashSet::new();
-        let mut queue = vec![id];
-        while let Some(id) = queue.pop() {
-            let is_struct = matches!(self.ty(id), Ty::Struct(_));
-            if !is_struct || self.has_name(id) || !seen.insert(id) {
-                continue;
-            }
-            for instr in self.makers(id) {
-                match inner(&instr.kind) {
-                    InstrKind::Index { target, .. } if self.is_array(*target) => {
-                        found.extend(self.paths(*target));
-                    }
-                    InstrKind::Copy(from) | InstrKind::Move(from) => queue.push(*from),
-                    InstrKind::Field { object, .. } | InstrKind::ParentPlace { object, .. } => {
-                        queue.push(*object);
-                    }
-                    InstrKind::Member { object, name, .. }
-                    | InstrKind::Method {
-                        receiver: object,
-                        name,
-                        ..
-                    } if self.field(*object, name).is_some() => queue.push(*object),
-                    _ => {}
-                }
-            }
-        }
-        found
-    }
-
-    /// The arrays this instruction changes.
-    fn changed(&self, kind: &InstrKind, changing: &HashSet<FuncId>) -> Paths {
-        let mut paths = match inner(kind) {
+    /// What this instruction changes.
+    fn changed(&self, kind: &InstrKind, changing: &HashSet<FuncId>) -> Vec<Lying> {
+        let mut found = match inner(kind) {
             InstrKind::Binary {
                 op: BinaryOp::Push,
-                left: array,
+                left: items,
                 ..
             }
-            | InstrKind::SetIndex { target: array, .. }
-                if self.is_array(*array) =>
+            | InstrKind::SetIndex { target: items, .. }
+                if self.is_collection(*items) =>
             {
-                self.paths(*array)
+                self.lying(*items)
             }
             InstrKind::Method { receiver, name, .. }
             | InstrKind::Member {
                 object: receiver,
                 name,
                 ..
-            } if &**name == "sort_in_place" && self.is_array(*receiver) => self.paths(*receiver),
-            _ => Paths::new(),
+            } if ["sort_in_place", "delete"].contains(&&**name)
+                && self.is_collection(*receiver) =>
+            {
+                self.lying(*receiver)
+            }
+            _ => Vec::new(),
         };
         if let Some(change) = change(self.program, self.function, kind, changing) {
-            paths.extend(self.around(change.object));
+            found.extend(self.lying(change.object));
         }
         if let Some(passed) = passed(self.program, self.function, kind) {
-            for (arg, borrow) in passed.args {
-                if borrow == Some(Borrow::Mut) && self.is_array(arg) {
-                    paths.extend(self.paths(arg));
+            for arg in passed.args {
+                if arg.borrow == Some(Borrow::Mut) {
+                    found.extend(self.lying(arg.var));
                 }
             }
         }
-        paths
+        found
+    }
+
+    /// Whether this instruction uses the value or something that lies in it.
+    fn is_used(&self, instr: &Instr, value: &Lying) -> bool {
+        if self.has_name(instr.target) {
+            return false;
+        }
+        // `line` before `.to` is only a step on the way, but a copy of `line` is a use of all it
+        // has.
+        let is_step = self.is_struct(instr.target)
+            && matches!(instr.kind, InstrKind::Place(_) | InstrKind::Member { .. });
+        let paths = self.paths(instr.target);
+        let is_read = paths
+            .iter()
+            .any(|path| *path == value.path || !is_step && value.is_in(path));
+        is_read
+            || passed(self.program, self.function, &instr.kind).is_some_and(|passed| {
+                let args = passed.args.iter().map(|arg| arg.var);
+                let mut all = passed.object.into_iter().chain(args);
+                all.any(|id| self.lying(id).iter().any(|used| value.is_in(&used.path)))
+            })
     }
 
     /// The values that somebody can still have after this instruction. Arguments of functions of
@@ -565,6 +721,8 @@ impl<'a> View<'a> {
             | InstrKind::Call { .. }
             | InstrKind::Method { .. }
             | InstrKind::Member { .. }
+            | InstrKind::Field { .. }
+            | InstrKind::ParentPlace { .. }
             | InstrKind::Spread(_) => Vec::new(),
             kind => kind.uses(),
         }
@@ -596,8 +754,12 @@ impl Check<'_> {
     }
 
     /// The borrowed parameter among these. `only_read` skips `borrow mut`.
-    fn borrowed<'p>(&self, paths: &'p Paths, only_read: bool) -> Option<&'p Path> {
-        paths.iter().find(|path| match self.borrow(path) {
+    fn borrowed<'p>(
+        &self,
+        paths: impl IntoIterator<Item = &'p Path>,
+        only_read: bool,
+    ) -> Option<&'p Path> {
+        paths.into_iter().find(|path| match self.borrow(path) {
             Some(Borrow::Read) => true,
             Some(Borrow::Mut) => !only_read,
             None => false,
@@ -612,7 +774,7 @@ impl Check<'_> {
             Start::Value(_) => None,
         };
         let fields = path.steps.iter().map_while(|step| match step {
-            Step::Field(name) => Some(name.to_string()),
+            Step::Field { name, .. } => Some(name.to_string()),
             Step::Item => None,
         });
         let start = start.filter(|name| name != SELF || path.steps.is_empty());
@@ -652,8 +814,8 @@ impl Check<'_> {
 
     /// Changes through `borrow` without `mut`.
     fn check_change(&mut self, id: FuncId, instr: &Instr) {
-        let paths = self.views[id].changed(&instr.kind, self.changing);
-        let Some(path) = self.borrowed(&paths, true) else {
+        let changed = self.views[id].changed(&instr.kind, self.changing);
+        let Some(path) = self.borrowed(changed.iter().flat_map(Lying::paths), true) else {
             return;
         };
         let Start::Var(function, var) = path.start else {
@@ -671,14 +833,17 @@ impl Check<'_> {
     }
 
     /// The parameter with `borrow` that this value is, and the place of the value in the code.
-    fn borrowed_value(&self, id: FuncId, value: VarId, around: Span) -> Option<(String, Span)> {
+    fn borrowed_value(
+        &self,
+        id: FuncId,
+        value: VarId,
+        around: Span,
+    ) -> Option<(String, Kind, Span)> {
         let view = &self.views[id];
-        if !view.is_array(value) {
-            return None;
-        }
+        let kind = view.kind(value)?;
         let paths = view.paths(value);
         let path = self.borrowed(&paths, false)?;
-        Some((self.name(path), view.span(value, path, around)))
+        Some((self.name(path), kind, view.span(value, path, around)))
     }
 
     fn check_kept(&mut self, id: FuncId, instr: &Instr) {
@@ -686,19 +851,20 @@ impl Check<'_> {
             return;
         }
         for value in self.views[id].kept(instr) {
-            if let Some((name, span)) = self.borrowed_value(id, value, instr.span) {
-                self.error(span, saved(&name));
+            if let Some((name, kind, span)) = self.borrowed_value(id, value, instr.span) {
+                self.error(span, saved(&name, kind));
             }
         }
         let function = &self.program.functions[id];
         let passed = passed(self.program, function, &instr.kind).unwrap_or_default();
-        for (arg, borrow) in passed.args {
-            if borrow.is_none()
-                && let Some((name, span)) = self.borrowed_value(id, arg, instr.span)
+        for arg in passed.args {
+            if arg.borrow.is_none()
+                && let Some((name, kind, span)) = self.borrowed_value(id, arg.var, instr.span)
             {
                 let message = format!(
                     "`{name}` is borrowed, it cannot be saved: only a parameter with `borrow` can \
-                     take it"
+                     take it{}",
+                    copy_hint(&name, kind)
                 );
                 self.error(span, message);
             }
@@ -712,7 +878,7 @@ impl Check<'_> {
         // A block without instructions only gives a value made before it.
         let around = last.or_else(|| self.views[id].makers(value).last().map(|made| made.span));
         let Some(around) = around else { return };
-        let Some((name, span)) = self.borrowed_value(id, value, around) else {
+        let Some((name, value_kind, span)) = self.borrowed_value(id, value, around) else {
             return;
         };
         let message = match kept {
@@ -722,9 +888,9 @@ impl Check<'_> {
                 if !kinds.chain([kind]).any(|kind| kind == Borrow::Mut) {
                     return;
                 }
-                twice(&name, false)
+                twice(&name, value_kind, false)
             }
-            _ => saved(&name),
+            _ => saved(&name, value_kind),
         };
         self.error(span, message);
     }
@@ -743,54 +909,71 @@ impl Check<'_> {
     fn check_assignment(&mut self, id: FuncId, instr: &Instr) {
         if let Some(path) = self.assigned(id, instr) {
             let name = self.name(&path);
-            let message = format!("`{name}` is borrowed, another array cannot be assigned to it");
+            let kind = self.views[id].kind(instr.target).unwrap_or(Kind::Array);
+            let kind = kind.name();
+            let message = format!("`{name}` is borrowed, another {kind} cannot be assigned to it");
             self.error(instr.span, message);
         }
     }
 
-    /// One call cannot get an array twice if it changes it at least once. A method of an element
+    /// One call cannot get a value twice if it changes it at least once. A method of an element
     /// uses the whole array, and the block of the call works at the same time.
     fn check_call(&mut self, id: FuncId, instr: &Instr) {
         let view = &self.views[id];
         let Some(passed) = passed(self.program, view.function, &instr.kind) else {
             return;
         };
-        let mut used: Vec<(Paths, bool)> = Vec::new();
+        let mut used: Vec<(Vec<Lying>, bool)> = Vec::new();
         if let Some(object) = passed.object {
             let change = change(self.program, view.function, &instr.kind, self.changing);
-            used.push((view.around(object), change.is_some()));
+            used.push((view.lying(object), change.is_some()));
         }
-        for (arg, kind) in passed.args {
-            if view.is_array(arg) {
-                used.push((view.paths(arg), kind == Some(Borrow::Mut)));
+        for arg in passed.args {
+            // Without `borrow` the function gets its own copy of a struct.
+            if arg.borrow.is_some() || view.is_collection(arg.var) {
+                used.push((view.lying(arg.var), arg.borrow == Some(Borrow::Mut)));
             }
         }
-        // The first use of each array and whether any of them changes it.
-        let mut seen: Vec<(Path, bool)> = Vec::new();
-        for (path, changes) in used
-            .into_iter()
-            .flat_map(|(paths, changes)| paths.into_iter().map(move |path| (path, changes)))
-        {
-            let Some((_, before)) = seen.iter_mut().find(|(known, _)| *known == path) else {
-                seen.push((path, changes));
-                continue;
-            };
-            *before |= changes;
-            if *before {
-                let message = twice(&self.name(&path), path.steps.contains(&Step::Item));
+        for (i, (values, changes)) in used.iter().enumerate() {
+            for value in values {
+                let mut before = used[..i].iter().flat_map(|(known, changes)| {
+                    let known = known.iter();
+                    known.map(|known| (known, *changes))
+                });
+                let met =
+                    before.find(|(known, before)| (*changes || *before) && known.meets(value));
+                let Some((known, _)) = met else { continue };
+                // The one that has the other inside.
+                let whole = if known.is_in(&value.path) {
+                    value
+                } else {
+                    known
+                };
+                let is_element = whole.path.steps.contains(&Step::Item);
+                let message = twice(&self.name(&whole.path), whole.kind, is_element);
                 self.error(instr.span, message);
                 return;
             }
         }
         if let Some(BlockSource::Code(block)) = instr.kind.block() {
-            for (path, changes) in seen {
-                self.check_block(*block, &path, changes);
+            let mut seen: Vec<(Lying, bool)> = Vec::new();
+            for (values, changes) in used {
+                for value in values {
+                    let same = seen.iter_mut().find(|(known, _)| known.path == value.path);
+                    match same {
+                        Some((_, before)) => *before |= changes,
+                        None => seen.push((value, changes)),
+                    }
+                }
+            }
+            for (value, changes) in seen {
+                self.check_block(*block, &value, changes);
             }
         }
     }
 
-    /// The block of a call that got this array.
-    fn check_block(&mut self, block: FuncId, path: &Path, changes: bool) {
+    /// The block of a call that got this value.
+    fn check_block(&mut self, block: FuncId, value: &Lying, changes: bool) {
         let mut queue = vec![block];
         let mut wrong: Option<Span> = None;
         while let Some(id) = queue.pop() {
@@ -798,9 +981,10 @@ impl Check<'_> {
             let view = &self.views[id];
             for instr in instrs(view.function) {
                 let is_used = if changes {
-                    !view.has_name(instr.target) && view.paths(instr.target).contains(path)
+                    view.is_used(instr, value)
                 } else {
-                    view.changed(&instr.kind, self.changing).contains(path)
+                    let changed = view.changed(&instr.kind, self.changing);
+                    changed.iter().any(|changed| changed.meets(value))
                 };
                 if is_used && wrong.is_none_or(|known| instr.span.start < known.start) {
                     wrong = Some(instr.span);
@@ -808,7 +992,7 @@ impl Check<'_> {
             }
         }
         let Some(span) = wrong else { return };
-        let name = self.name(path);
+        let name = self.name(&value.path);
         let message = if changes {
             format!("the call of this block changes `{name}`, the block cannot use it")
         } else {
@@ -869,18 +1053,32 @@ impl Check<'_> {
     }
 }
 
-fn saved(name: &str) -> String {
-    format!("`{name}` is borrowed, it cannot be saved: the array belongs to the caller")
+fn saved(name: &str, kind: Kind) -> String {
+    let (what, hint) = (kind.name(), copy_hint(name, kind));
+    format!("`{name}` is borrowed, it cannot be saved: the {what} belongs to the caller{hint}")
 }
 
-fn twice(name: &str, is_element: bool) -> String {
+fn copy_hint(name: &str, kind: Kind) -> String {
+    match kind {
+        Kind::Struct => format!(". For a copy write `{name}.with`"),
+        _ => String::new(),
+    }
+}
+
+fn twice(name: &str, kind: Kind, is_element: bool) -> String {
     let (what, note) = if is_element {
         ("elements of ", ", and indexes are not compared")
     } else {
         ("", "")
     };
+    let kind = match kind {
+        Kind::Array => "an array",
+        Kind::Hash => "a hash",
+        Kind::Set => "a set",
+        Kind::Struct => "a struct",
+    };
     format!(
-        "this call uses {what}`{name}` twice and changes it: an array that is being changed cannot \
+        "this call uses {what}`{name}` twice and changes it: {kind} that is being changed cannot \
          be used in another way at the same time{note}"
     )
 }

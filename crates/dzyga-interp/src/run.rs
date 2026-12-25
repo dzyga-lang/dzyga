@@ -29,6 +29,7 @@ use crate::input::{Input, STOPPED};
 use crate::json;
 use crate::keys;
 use crate::lazy::{self, Pending};
+use crate::lent;
 use crate::making::Maker;
 use crate::memo;
 use crate::ops;
@@ -162,8 +163,8 @@ pub struct Frame {
     /// Present for a service call: the interpreter drives it, it has no code of its own.
     /// The result of each step comes to the first variable.
     steps: Option<Box<Steps>>,
-    func: FuncId,
-    vars: Vec<Value>,
+    pub func: FuncId,
+    pub vars: Vec<Value>,
     block: BlockId,
     /// The next instruction of the block.
     next: usize,
@@ -177,7 +178,7 @@ pub struct Frame {
     discard: bool,
     /// Whether the code is in a dynamic file. Built-in functions and service calls take it from the
     /// call.
-    is_dynamic: bool,
+    pub is_dynamic: bool,
     /// For a call of a block or a lambda, see `Passed`.
     wants: Option<Ty>,
     is_crossed: bool,
@@ -2636,7 +2637,10 @@ fn call(
             right,
             literal,
         } => {
-            let (left, right) = (&frame.vars[*left], &frame.vars[*right]);
+            let left = &frame.vars[*left];
+            let name = if op.is_order() { "<=>" } else { op.text() };
+            let lent = lent::lend_one(program, frame, (left, name), *right);
+            let right = lent.as_ref().unwrap_or(&frame.vars[*right]);
             binary(program, *op, left, right, *literal)
         }
         InstrKind::Index {
@@ -2645,13 +2649,24 @@ fn call(
             written,
         } => {
             let target = &frame.vars[*target];
-            index(program, target, frame.all(args), written, place)
+            let mut values = frame.all(args);
+            if frame.is_dynamic {
+                lent::lend(program, frame, (target, "[]"), args, written, &mut values);
+            }
+            index(program, target, values, written, place)
         }
         InstrKind::SetIndex {
             target,
             args,
             written,
-        } => set_index(program, &frame.vars[*target], frame.all(args), written),
+        } => {
+            let target = &frame.vars[*target];
+            let mut values = frame.all(args);
+            if frame.is_dynamic {
+                lent::lend(program, frame, (target, "[]="), args, written, &mut values);
+            }
+            set_index(program, target, values, written)
+        }
         InstrKind::Member { object, name, path } => {
             let file = program.functions[frame.func].file;
             let from = (class, file, frame.is_dynamic);
@@ -2663,9 +2678,16 @@ fn call(
             value,
             literal,
         } => {
-            let value = &frame.vars[*value];
+            let object = &frame.vars[*object];
+            let is_struct = matches!(frame.vars[*value], Value::Struct(_));
+            let lent = if frame.is_dynamic && is_struct {
+                lent::lend_one(program, frame, (object, &format!("{name}=")), *value)
+            } else {
+                None
+            };
+            let value = lent.as_ref().unwrap_or(&frame.vars[*value]);
             let from = (class, frame.is_dynamic);
-            set_name(program, &frame.vars[*object], name, value, *literal, from)
+            set_name(program, object, name, value, *literal, from)
         }
         InstrKind::Method {
             receiver,
@@ -2678,12 +2700,17 @@ fn call(
             let block = block
                 .as_ref()
                 .map(|block| passed(program, frames, top, block));
+            let receiver = &frame.vars[*receiver];
+            let mut values = frame.all(args);
+            if frame.is_dynamic {
+                lent::lend(program, frame, (receiver, name), args, written, &mut values);
+            }
             let method = MethodCall {
-                receiver: &frame.vars[*receiver],
+                receiver,
                 name,
                 bang: *bang,
                 is_dynamic: frame.is_dynamic,
-                args: frame.all(args),
+                args: values,
                 written,
                 block: block.transpose()?,
                 class,
