@@ -309,6 +309,8 @@ add.dzg:2:3: `items` is borrowed only for reading, it cannot be changed here. To
 
 In `run` one array can have two names, and `b = a`, then `copy(a, b)` is not an error.
 
+A `struct`, a `Hash` and a `Set` can be borrowed too, by the same rules. A borrowed struct is not a copy: `borrow mut Point` changes the struct in the variable, the field or the array of the caller. It must be a place that can change, so the result of a function or a constant cannot be passed there. See [examples/borrow.dzg](examples/borrow.dzg). For now `dzyga build` compiles `borrow` only with an array, for other types it answers `not supported yet`.
+
 An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. So a second name (`b = a`), an array as a result of a function, in a field, in a constant or in another array is not supported yet. Neither are the other methods (`map`, `sum`, `first`), `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
 
 Structs lie on the stack. A function that calls itself can have 48 KB of variables, all the others 16 MB together, for more there is an error before the build.

@@ -3,12 +3,13 @@
 
 use std::cell::RefCell;
 
-use dzyga_syntax::ast::{BlockArg, Def, Expr, ExprKind, Param, Type, TypeKind};
-use dzyga_syntax::{Error, Span};
+use dzyga_syntax::ast::{BlockArg, Borrow, Def, Expr, ExprKind, Param, Type, TypeKind};
+use dzyga_syntax::{Error, Span, no_borrow};
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
 use super::generic::find_param;
+use super::lent::can_borrow;
 use super::library::is_library;
 use super::scopes::Missing;
 use super::{Builder, Context, LocalKind, Named, Owner, Place, ScopeId, path};
@@ -594,7 +595,23 @@ impl Builder<'_> {
                 None => self.no_param_type(param),
                 Some(ty) => {
                     self.set_declared(&param.name, known);
-                    if !self.is_compiled(known) {
+                    if param.borrow.is_some() && !can_borrow(known) {
+                        self.type_error(ty.span, no_borrow(&types::text(ty)));
+                    }
+                    if let (Some(Borrow::Mut), Ty::Struct(_), Some(default)) =
+                        (param.borrow, known, &param.default)
+                    {
+                        let message = format!(
+                            "`{}` is `borrow mut`, and the value by default is a copy: the change \
+                             would be lost",
+                            param.name
+                        );
+                        self.type_error(default.span, message);
+                    }
+                    if param.borrow.is_some() && matches!(known, Ty::Struct(_)) {
+                        let what = format!("`borrow` with type `{}`", types::text(ty));
+                        self.cannot_build(ty.span, &what);
+                    } else if !self.is_compiled(known) {
                         self.unknown_type(ty);
                     } else if let Ty::Array(_) = known {
                         self.check_array_param(param, ty);

@@ -844,6 +844,186 @@ fn one_array_twice() {
     );
 }
 
+const LENT: &str = "\
+struct Point
+  x : Int = 0
+end
+struct Line
+  from : Point = Point.new
+  to : Point = Point.new
+end
+class User
+  writable place : Point = Point.new
+  home : Point = Point.new
+end
+class Mover
+  def move_right(point : borrow mut Point, by : Int)
+    point.x += by
+  end
+  def swap(a : borrow mut Point, b : borrow mut Point)
+  end
+  def look(point : borrow Point) : Int
+    point.x
+  end
+  def store(point : Point) : Point
+    point.x = 90
+    point
+  end
+  def <<(point : borrow mut Point)
+    point.x += 1
+  end
+  def +(point : borrow mut Point) : Int
+    point.x += 10
+  end
+  def [](point : borrow mut Point) : Int
+    point.x += 100
+  end
+  def []=(index : Int, point : borrow mut Point)
+    point.x += index
+  end
+  def last=(point : borrow mut Point)
+    point.x += 5
+  end
+end
+ORIGIN = Point.new
+def make : Point
+  Point.new
+end
+def move_right(point : borrow mut Point, by : Int)
+  point.x += by
+end
+def show(point : borrow Point)
+  puts point.x
+end
+def swap(a : borrow mut Point, b : borrow mut Point)
+end
+def join(line : borrow mut Line, point : borrow Point)
+end
+def join_all(points : borrow mut Array(Point), point : borrow Point)
+end
+def fill(points : borrow mut Hash(String, Point), point : borrow Point)
+end
+def merge(one : borrow Hash(String, Int), two : borrow mut Hash(String, Int))
+end
+def unite(one : borrow Set(Int), two : borrow mut Set(Int))
+end
+def add(ages : borrow mut Hash(String, Int), ids : borrow mut Set(Int))
+  ages[\"b\"] = 2
+  ids << 2
+end
+";
+
+#[test]
+fn a_dynamic_file_lends_a_struct() {
+    for (made, place) in [
+        ("p = Point.new", "p"),
+        ("line = Line.new", "line.from"),
+        ("user = User.new", "user.place"),
+        ("points = [Point.new]", "points[0]"),
+        ("p = Point.new.as(Dynamic)", "p"),
+    ] {
+        for call in [
+            format!("move_right({place}, 4)"),
+            format!("move_right(by: 4, point: {place})"),
+            format!("mover.move_right({place}, 4)"),
+            format!("mover.move_right(by: 4, point: {place})"),
+            format!("mover.move_right({place}, by: 4)"),
+            format!("[4].each {{ |n| mover.move_right({place}, n) }}"),
+        ] {
+            let main = format!(
+                "# dynamic\ndef own(x) : Dynamic\n  x\nend\nmover = own(Mover.new)\n{made}\n{call}\n\
+                 puts {place}.x"
+            );
+            check(LENT, &main, "4\n");
+        }
+    }
+    let start = "# dynamic\nmover = Mover.new.as(Dynamic)\np = Point.new\n";
+    let code = "q = mover.store(p)\nputs p.x, q.x, mover.look(p), mover.look(Point.new(x: 3))";
+    check(LENT, &format!("{start}{code}"), "0\n90\n0\n3\n");
+    let code = "show(p)\nshow(make())\nshow(ORIGIN)\nshow(User.new.home)";
+    check(LENT, &format!("{start}{code}"), "0\n0\n0\n0\n");
+    let code = "ages = {\"a\" => 1}.to(Hash(String, Int))\nids = Set[1].to(Set(Int))\n\
+                add(ages, ids)\nputs ages, ids";
+    let shown = "{\"a\" => 1, \"b\" => 2}\nSet[1, 2]\n";
+    check(LENT, &format!("{start}{code}"), shown);
+}
+
+#[test]
+fn a_dynamic_file_lends_a_struct_to_an_operator() {
+    for start in ["Mover.new", "Mover.new.as(Dynamic)"] {
+        for (code, x) in [
+            ("mover << p", 1),
+            ("mover + p", 10),
+            ("mover[p]", 100),
+            ("mover[7] = p", 7),
+            ("mover.last = p", 5),
+        ] {
+            let main = format!("# dynamic\nmover = {start}\np = Point.new\n{code}\nputs p.x");
+            check(LENT, &main, &format!("{x}\n"));
+        }
+    }
+}
+
+/// A parameter in a dynamic file has no `borrow`, so the method is not the same.
+#[test]
+fn a_dynamic_child_has_another_signature() {
+    let main = "# dynamic\nclass Child < Mover\n  def look(point : Point) : Int\n    \
+                point.x = 5\n    point.x\n  end\nend\n";
+    let End::Errors(errors) = launch(LENT, main) else {
+        panic!("a child without `borrow` is accepted");
+    };
+    assert!(errors[0].1.contains("`point`"), "{errors:?}");
+}
+
+#[test]
+fn a_dynamic_file_has_nowhere_to_change() {
+    for (value, reason) in [
+        ("make()", "it is a copy"),
+        ("Point.new", "it is a copy"),
+        ("ORIGIN", "constant `ORIGIN`"),
+        ("User.new.home", "field `home`"),
+    ] {
+        for object in ["", "mover."] {
+            let call = format!("{object}move_right({value}, 2)");
+            let main = format!("# dynamic\nmover = Mover.new.as(Dynamic)\n{call}");
+            let parts = ["`point`", "move_right`", "borrow mut", reason];
+            check_panic(LENT, &main, "", &call, &parts);
+        }
+    }
+}
+
+#[test]
+fn a_dynamic_file_gives_one_value_twice() {
+    let start = "# dynamic\nmover = Mover.new.as(Dynamic)\np = Point.new\nline = Line.new\n\
+                 points = [Point.new, Point.new].to(Array(Point))\n\
+                 named = {\"a\" => Point.new}.to(Hash(String, Point))\n\
+                 ages = {\"a\" => 1}.to(Hash(String, Int))\nages2 = ages\n\
+                 ids = Set[1].to(Set(Int))\nids2 = ids\n";
+    for (call, names, what) in [
+        ("swap(p, p)", ["`a`", "`b`"], "the same struct"),
+        ("mover.swap(p, p)", ["`a`", "`b`"], "the same struct"),
+        (
+            "join(line, line.from)",
+            ["`line`", "`point`"],
+            "a part of it",
+        ),
+        (
+            "join_all(points, points[0])",
+            ["`points`", "`point`"],
+            "a part of it",
+        ),
+        ("merge(ages, ages2)", ["`one`", "`two`"], "the same hash"),
+        ("unite(ids, ids2)", ["`one`", "`two`"], "the same set"),
+    ] {
+        let main = format!("{start}{call}");
+        check_panic(LENT, &main, "", call, &[names[0], names[1], what]);
+    }
+    let fine = "swap(p, line.from)\nswap(line.from, line.to)\nmerge(ages, {}.to(Hash(String, Int)))\n\
+                merge({\"a\" => 1}.to(Hash(String, Int)), ages)\nunite(Set[1].to(Set(Int)), ids)\nfill(named, p)\n\
+                join(line, p)\nputs 1";
+    check(LENT, &format!("{start}{fine}"), "1\n");
+}
+
 // What is inside collections
 
 /// `code` is a dynamic function that gets `x`, `value` is what an ordinary file gives to it.

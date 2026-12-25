@@ -9,7 +9,7 @@ use dzyga_syntax::ast::{Arg, Class, Def, Expr, ExprKind, Type, TypeKind, TypePar
 
 use super::classes::{BUILTIN_TYPES, is_inexact};
 use super::scopes::{Named, ScopeId};
-use super::{Builder, Context, Order, Signature, path_names};
+use super::{Builder, Context, Order, ParamInfo, Signature, path_names};
 use crate::types::{self, Parts, told};
 use crate::{BinaryOp, ClassId, FuncId, InstrKind, Literal, ParamId, Params, Ty, Types, VarId};
 
@@ -614,7 +614,8 @@ impl Builder<'_> {
                     continue;
                 }
                 let hint = place.map(|ty| infer.replace(&self.cx.types, ty));
-                let value = self.value_as(&arg.value, hint.unwrap_or_default());
+                let lent = places[i].is_some_and(ParamInfo::is_lent);
+                let value = self.lent_value(&arg.value, hint.unwrap_or_default(), lent);
                 values[i] = Some(value);
                 if let Some(place) = place.filter(|_| is_open) {
                     self.learn(infer, place, self.f.vars[value].ty, arg.value.span);
@@ -769,6 +770,24 @@ impl Builder<'_> {
         };
         let param = method?.params.get(index)?;
         Some(param.ty).filter(|_| !is_inexact(value))
+    }
+
+    /// Whether an own operator borrows this argument and the argument is a struct.
+    pub fn is_operand_lent(
+        &self,
+        object: VarId,
+        (op, name): (Option<BinaryOp>, &str),
+        index: usize,
+    ) -> bool {
+        let (Ty::Struct(id) | Ty::Class(id)) = self.cx.without_nil(self.f.vars[object].ty) else {
+            return false;
+        };
+        let method = self.classes().get(id).and_then(|class| match op {
+            Some(op) => types::own_operator(class, op),
+            None => class.method(name),
+        });
+        let param = method.and_then(|method| method.params.get(index));
+        param.is_some_and(|param| param.borrow.is_some() && matches!(param.ty, Ty::Struct(_)))
     }
 
     /// The type of the last parameter of the own `[]=`.

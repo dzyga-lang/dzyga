@@ -1,11 +1,10 @@
 //! Checks of values that come from a dynamic file to an ordinary one. A collection remembers its
 //! type, and only this type is checked: the price must not depend on the size.
 
-use std::rc::Rc;
-
-use dzyga_ir::{Borrow, ClassId, EnumId, FieldId, FuncId, Known, Program, Ty, accepts, type_name};
+use dzyga_ir::{ClassId, EnumId, FieldId, FuncId, Known, Program, Ty, accepts, type_name};
 
 use crate::extensions;
+use crate::lent;
 use crate::ops::Outcome;
 use crate::table::Kind;
 use crate::tags;
@@ -307,30 +306,7 @@ pub fn check_args(
             ));
         }
     }
-    check_borrows(program, func, vars)
-}
-
-/// Nobody can use an array that is given to `borrow mut` in another parameter.
-fn check_borrows(program: &Program, func: FuncId, vars: &[Value]) -> Result<(), String> {
-    let function = &program.functions[func];
-    for (i, (first, kind)) in function.borrows.iter().enumerate() {
-        for (second, other) in &function.borrows[i + 1..] {
-            let (Value::Array(a), Value::Array(b)) = (vars[*first].inner(), vars[*second].inner())
-            else {
-                continue;
-            };
-            if Rc::ptr_eq(a, b) && (*kind == Borrow::Mut || *other == Borrow::Mut) {
-                let name = |id: usize| function.vars[id].name.as_deref().unwrap_or("_");
-                return Err(format!(
-                    "`{}` and `{}` of {} are the same array, but one of them is `borrow mut`",
-                    name(*first),
-                    name(*second),
-                    title(program, func)
-                ));
-            }
-        }
-    }
-    Ok(())
+    lent::check(program, func, vars)
 }
 
 /// How to call the function in the text of `panic`.
