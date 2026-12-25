@@ -32,8 +32,14 @@ fn uri(path: &Path) -> String {
 impl Editor {
     /// Without `initialize`.
     fn start() -> Self {
+        Self::start_with(Path::new("no cache"))
+    }
+
+    /// The same with this folder for downloaded spins.
+    fn start_with(cache: &Path) -> Self {
         let mut server = Command::new(env!("CARGO_BIN_EXE_dzyga"))
             .env_remove("DZYGA_ENV")
+            .env("DZYGA_CACHE", cache)
             .arg("lsp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -68,10 +74,14 @@ impl Editor {
     }
 
     fn new() -> Self {
-        let mut editor = Self::start();
+        Self::start().ready()
+    }
+
+    fn ready(mut self) -> Self {
+        let editor = &mut self;
         editor.request("initialize", object([]));
         editor.notify("initialized", object([]));
-        editor
+        self
     }
 
     fn raw(&mut self, text: &str) {
@@ -1486,6 +1496,47 @@ fn a_spin_without_a_folder() {
     assert!(problems[0].starts_with("error 0:18-"), "{problems:?}");
     editor.change(&spinfile, &read(&spinfile));
     assert_eq!(editor.problems(&spinfile), [""; 0]);
+}
+
+/// A downloaded spin has no `Spinfile.lock` of its own, and this is not a mistake.
+#[test]
+fn a_file_from_the_cache() {
+    let (app, git) = ("app/Spinfile", "git: \"https://example.com");
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let place = |file: &str| format!("cache/spins/http-1.0.0-{commit}/{file}");
+    let text = "puts Http.get(\"a\")\n";
+    let lock = format!(
+        "format 1\nspin http\n  version 1.0.0\n  git https://example.com/http\n  commit {commit}\n"
+    );
+    let (spinfile, code) = (place("Spinfile"), place("http.dzg"));
+    let uses = format!("spin \"http\", {git}/http\"\n");
+    let needs = format!("spin \"money\", {git}/money\"\n");
+    let files = [
+        (app, &*uses),
+        ("app/Spinfile.lock", &*lock),
+        ("app/main.dzg", text),
+        (&*spinfile, ""),
+        (&*code, HTTP),
+    ];
+    let files = files.map(|(name, text)| (name, text.as_bytes()));
+    let folder = fs::canonicalize(save_project("lsp_cache", &files)).unwrap();
+    let mut editor = Editor::start_with(&folder.join("cache")).ready();
+    let main = folder.join("app/main.dzg");
+    editor.open(&main, text);
+    assert_eq!(editor.problems(&main), [""; 0]);
+    assert_eq!(editor.definition(&main, "Http.§get"), ["http.dzg:3:6-9"]);
+
+    let (spinfile, http) = (folder.join(spinfile), folder.join(code));
+    fs::write(&spinfile, needs).unwrap();
+    let mut editor = Editor::start_with(&folder.join("cache")).ready();
+    editor.open(&http, HTTP);
+    assert_eq!(editor.problems(&spinfile), [""; 0]);
+    assert_eq!(editor.definition(&http, "    §url"), ["http.dzg:3:10-13"]);
+    // The project that needs it shows the problem.
+    editor.open(&main, text);
+    let problems = editor.problems(&spinfile);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("run `dzyga install`"), "{problems:?}");
 }
 
 /// The project from `programs/` with two spins.

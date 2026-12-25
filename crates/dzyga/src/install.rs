@@ -1,0 +1,328 @@
+//! The `dzyga install` and `dzyga add` commands: the only ones that download spins.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, ErrorKind, Write};
+use std::path::Path;
+use std::process;
+
+use dzyga_spins::{Cache, Chosen, Lock, Request, Update, choose};
+use dzyga_syntax::{
+    Error, Sources, Spinfile, Wanted, parse_spinfile, parse_spinspec_at, wrong_address, wrong_name,
+};
+
+use crate::project::{LOCK, SPINFILE, cannot_read, find_good_spins, read_text, shown_path};
+
+pub enum Task {
+    Install(Update),
+    Add {
+        name: String,
+        /// `None` for the newest one.
+        version: Option<String>,
+        address: String,
+    },
+}
+
+/// Arguments of `dzyga install`.
+pub fn install_task(args: &[OsString]) -> Result<Task, String> {
+    let words = texts(args)?;
+    let update = match &words[..] {
+        [] => Update::Nothing,
+        [option] if option == "--update" => Update::All,
+        [option, names @ ..] if option == "--update" => {
+            if let Some(name) = names.iter().find(|name| name.starts_with('-')) {
+                return Err(format!("unknown option `{name}`"));
+            }
+            Update::Names(names.to_vec())
+        }
+        [option, ..] if option.starts_with('-') => {
+            return Err(format!("unknown option `{option}`"));
+        }
+        [name, ..] => {
+            return Err(format!(
+                "`dzyga install` installs everything from the `Spinfile`, `{name}` is extra. A new \
+                 spin: `dzyga add {name} --git ADDRESS`"
+            ));
+        }
+    };
+    Ok(Task::Install(update))
+}
+
+/// Arguments of `dzyga add`.
+pub fn add_task(args: &[OsString]) -> Result<Task, String> {
+    let words = texts(args)?;
+    let mut words = words.into_iter();
+    let mut plain = Vec::new();
+    let mut address = None;
+    while let Some(word) = words.next() {
+        if word == "--git" {
+            let next = words.next().ok_or("no address given after `--git`")?;
+            if address.replace(next).is_some() {
+                return Err("`--git` is here twice".to_string());
+            }
+        } else if word.starts_with('-') {
+            return Err(format!("unknown option `{word}`"));
+        } else {
+            plain.push(word);
+        }
+    }
+    let mut plain = plain.into_iter();
+    let name = plain.next().ok_or("no name of a spin given")?;
+    let version = plain.next();
+    if let Some(extra) = plain.next() {
+        return Err(format!(
+            "`dzyga add` takes one spin and its version, `{extra}` is extra"
+        ));
+    }
+    if let Some(problem) = wrong_name(&name) {
+        return Err(problem);
+    }
+    if let Some(version) = version
+        .as_ref()
+        .filter(|text| Wanted::parse(text).is_none())
+    {
+        return Err(format!(
+            "`{version}` is not a version of a spin, write it like this: \"~> 1.2\" or \"1.2.0\""
+        ));
+    }
+    let address = address.ok_or_else(|| {
+        format!("no address given: `dzyga add {name} --git https://example.com/{name}`")
+    })?;
+    if let Some(problem) = wrong_address(&address) {
+        return Err(problem);
+    }
+    Ok(Task::Add {
+        name,
+        version,
+        address,
+    })
+}
+
+fn texts(args: &[OsString]) -> Result<Vec<String>, String> {
+    let texts = args.iter().map(|arg| {
+        let text = arg.to_str().map(String::from);
+        text.ok_or_else(|| format!("the argument is not UTF-8: {arg:?}"))
+    });
+    texts.collect()
+}
+
+/// Does everything in the project with this root and returns the exit code. Reports a problem
+/// itself, and then `Spinfile` and `Spinfile.lock` stay as they were.
+pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
+    let current = crate::project::current();
+    let shown = |path: &Path| shown_path(path, current.as_deref());
+    let fail = |problem: String| eprintln!("dzyga: {problem}");
+    let place = root.join(SPINFILE);
+    let old_text = read_text(&place, &shown(&place))?;
+    let mut text = old_text.clone();
+    let mut spinfile = parse(&shown(&place), &text)?;
+    let lock_place = root.join(LOCK);
+    let old = match fs::read_to_string(&lock_place) {
+        Ok(text) => Lock::parse(&text).map(Some).map_err(io::Error::other),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    let old = old.map_err(|error| cannot_read(&shown(&lock_place), &error))?;
+    let has_lock = old.is_some();
+    let old = old.unwrap_or_default();
+
+    let update = match &task {
+        Task::Install(Update::Nothing) | Task::Add { .. } => Update::Nothing,
+        Task::Install(Update::All) => Update::All,
+        Task::Install(Update::Names(names)) => Update::Names(names.clone()),
+    };
+    if let Task::Add {
+        name,
+        version,
+        address,
+    } = &task
+    {
+        if spinfile.spins.iter().any(|spin| spin.name == *name) {
+            fail(format!(
+                "spin `{name}` is already in `{}`, change its version there and run `dzyga install`",
+                shown(&place)
+            ));
+            return Err(());
+        }
+        text = add_line(&old_text, &spinfile, name, version.as_deref(), address);
+        spinfile = parse(&shown(&place), &text)?;
+    }
+    let mut cache = Cache::find().map_err(fail)?;
+    let request = Request {
+        root,
+        spins: &spinfile.spins,
+        lock: &old,
+        update,
+    };
+    let Chosen { lock, skipped } = choose(&request, &mut cache).map_err(fail)?;
+    if let Update::Names(names) = &request.update
+        && let Some(name) = names.iter().find(|name| lock.get(name).is_none())
+    {
+        fail(format!("the project has no spin `{name}` from git"));
+        return Err(());
+    }
+    if let Task::Add {
+        name,
+        version: None,
+        address,
+    } = &task
+    {
+        let version = lock
+            .get(name)
+            .expect("it was asked for")
+            .version
+            .and_later();
+        let old = parse(&shown(&place), &old_text)?;
+        text = add_line(&old_text, &old, name, Some(&version), address);
+    }
+
+    // Everything that the other commands would find wrong.
+    let new_lock = lock.text();
+    find_good_spins(root, &shown, &mut |path| {
+        if *path == place {
+            Ok(text.clone())
+        } else if *path == lock_place {
+            Ok(new_lock.clone())
+        } else {
+            fs::read_to_string(path)
+        }
+    })?;
+    for line in skipped {
+        eprintln!("dzyga: {line}");
+    }
+    let cannot_write = |path: &Path, error: io::Error| {
+        fail(format!("could not write `{}`: {error}", shown(path)));
+    };
+    if text != old_text {
+        replace(&place, &text).map_err(|error| cannot_write(&place, error))?;
+    }
+    if lock.spins.is_empty() {
+        if has_lock {
+            fs::remove_file(&lock_place).map_err(|error| cannot_write(&lock_place, error))?;
+        }
+    } else if !has_lock || lock != old {
+        replace(&lock_place, &new_lock).map_err(|error| cannot_write(&lock_place, error))?;
+    }
+    let out = &mut io::stdout().lock();
+    let printed = out.write_all(changes(&old, &lock).as_bytes());
+    printed.map(|()| 0).map_err(crate::wrong_output)
+}
+
+fn parse(name: &str, text: &str) -> Result<Spinfile, ()> {
+    parse_spinfile(text).map_err(|errors| show(name, text, errors))
+}
+
+fn show(name: &str, text: &str, errors: Vec<Error>) {
+    let sources = Sources::one(name, text);
+    for error in errors {
+        eprintln!("{}", error.render(&sources));
+    }
+}
+
+/// The text of `Spinfile` with a new command after the other spins.
+fn add_line(
+    text: &str,
+    spinfile: &Spinfile,
+    name: &str,
+    version: Option<&str>,
+    address: &str,
+) -> String {
+    let after = match spinfile.spins.last() {
+        // There can be a comment after the command.
+        Some(last) => {
+            let end = last.span.end;
+            text[end..].find('\n').map_or(text.len(), |i| end + i + 1)
+        }
+        None => text.len(),
+    };
+    let (before, after) = text.split_at(after);
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let start = if before.is_empty() || before.ends_with('\n') {
+        ""
+    } else {
+        end
+    };
+    let version = version.map_or(String::new(), |version| format!(", \"{version}\""));
+    format!("{before}{start}spin \"{name}\"{version}, git: \"{address}\"{end}{after}")
+}
+
+/// Writes the whole file or nothing.
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    // A link stays a link.
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let draft = path.with_file_name(format!(".{name}.{}", process::id()));
+    let write = || {
+        fs::write(&draft, text)?;
+        if let Ok(data) = fs::metadata(path) {
+            fs::set_permissions(&draft, data.permissions())?;
+        }
+        fs::rename(&draft, path)
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&draft);
+    })
+}
+
+/// What is different now, for a person.
+fn changes(old: &Lock, new: &Lock) -> String {
+    let mut lines = Vec::new();
+    for spin in &new.spins {
+        let (name, version) = (&spin.name, &spin.version);
+        match old.get(name) {
+            None => lines.push(format!("{name} {version}\n")),
+            Some(known) if known.version != *version => {
+                lines.push(format!("{name} {} → {version}\n", known.version));
+            }
+            Some(known) if known != spin => {
+                lines.push(format!("{name} {version} from {}\n", spin.address));
+            }
+            Some(_) => {}
+        }
+    }
+    for spin in old
+        .spins
+        .iter()
+        .filter(|spin| new.get(&spin.name).is_none())
+    {
+        lines.push(format!("{} removed\n", spin.name));
+    }
+    if lines.is_empty() {
+        lines.push("all spins are installed\n".to_string());
+    }
+    lines.concat()
+}
+
+/// Checks descriptions like `http.spinspec` right in the root of the project. Reports a problem
+/// itself.
+pub fn check_descriptions(root: &Path) -> Result<(), ()> {
+    let current = crate::project::current();
+    let mut files: Vec<_> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|end| end == "spinspec"))
+        .collect();
+    files.sort();
+    let mut result = Ok(());
+    for path in files {
+        let shown = shown_path(&path, current.as_deref());
+        let Ok(text) = read_text(&path, &shown) else {
+            result = Err(());
+            continue;
+        };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let errors = match parse_spinspec_at(&text, 0) {
+            Ok(spec) if spec.name == name => continue,
+            Ok(spec) => vec![Error {
+                span: spec.name_span,
+                message: format!("the file is `{name}.spinspec`, so the name must be `{name}` too"),
+            }],
+            Err(errors) => errors,
+        };
+        show(&shown, &text, errors);
+        result = Err(());
+    }
+    result
+}

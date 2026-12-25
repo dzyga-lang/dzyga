@@ -1,5 +1,6 @@
 //! Parsing the text of Dzyga programs: the lexer and the parser.
 
+mod address;
 pub mod ast;
 pub mod docs;
 mod error;
@@ -9,7 +10,9 @@ mod ruby;
 mod sources;
 mod spinfile;
 mod token;
+mod version;
 
+pub use address::{is_same_address, wrong_address};
 pub use error::Error;
 pub use lexer::{Lexed, MARK, lex, lex_at};
 pub use parser::timers::{START_TIMERS, is_hidden, shown_method};
@@ -20,5 +23,9 @@ pub use parser::{
 };
 pub use ruby::ruby_hint;
 pub use sources::{Copied, Expanded, Expansion, Layer, SourceFile, Sources, Spin, without_marks};
-pub use spinfile::{Needed, Spinfile, module_of, parse_spinfile, parse_spinfile_at};
+pub use spinfile::{
+    Needed, Origin, Spinfile, Spinspec, module_of, parse_spinfile, parse_spinfile_at,
+    parse_spinspec_at, wrong_name,
+};
 pub use token::{Keyword, Op, Span, StrPart, Token, TokenKind};
+pub use version::{Version, Wanted};

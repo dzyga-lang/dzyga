@@ -1,6 +1,9 @@
 //! Scenarios of the `spinfile` spec about the text of the file.
 
-use dzyga_syntax::{Sources, module_of, parse_spinfile};
+use dzyga_syntax::{
+    Error, Origin, Sources, Version, Wanted, is_same_address, module_of, parse_spinfile,
+    parse_spinspec_at,
+};
 
 /// All errors in the form in which the command shows them.
 fn errors(source: &str) -> Vec<String> {
@@ -174,8 +177,11 @@ fn spins() {
     let found = parse_spinfile(source).unwrap().spins;
     let sources = Sources::one("Spinfile", source);
     let found = found.iter().map(|spin| {
-        let names = (sources.text(spin.name_span), sources.text(spin.path_span));
-        (&*spin.name, module_of(&spin.name), &*spin.path, names)
+        let names = (sources.text(spin.name_span), sources.text(spin.from_span));
+        let Origin::Path(path) = &spin.from else {
+            panic!("{spin:?}");
+        };
+        (&*spin.name, module_of(&spin.name), &**path, names)
     });
     let found: Vec<_> = found.collect();
     let names = ("\"http\"", "\"../http\"");
@@ -243,16 +249,313 @@ fn spin_twice() {
     check_error(&source, (2, 1), second, &["already"]);
 }
 
-// What `Spinfile` does not have yet
+// Spins from git
+
+const GIT: &str = "git: \"https://example.com/http\"";
 
 #[test]
-fn not_yet() {
-    let source = "dzyga \"0.1\"\nspin \"http\", \"~> 1.2\"";
-    let parts = ["not supported yet", SPIN];
-    check_error(source, (2, 14), "\"~> 1.2\"", &parts);
-    let source = "spin \"http\", git: \"https://example.com/http\"";
-    check_error(source, (1, 14), "git", &parts);
+fn spin_from_git() {
+    let source = format!(
+        "spin \"http\", \"~> 1.2\", {GIT}\nspin \"a\",\n  {GIT},\n  force: true\nspin \"b\", force: true, path: \"b\""
+    );
+    let found = parse_spinfile(&source).unwrap().spins;
+    let found = found.iter().map(|spin| {
+        let version = spin.version.as_ref().map(|(wanted, _)| wanted.to_string());
+        (spin.from.clone(), version, spin.is_forced)
+    });
+    let git = Origin::Git("https://example.com/http".to_string());
+    let expected = [
+        (git.clone(), Some("~> 1.2".to_string()), false),
+        (git, None, true),
+        (Origin::Path("b".to_string()), None, true),
+    ];
+    assert_eq!(found.collect::<Vec<_>>(), expected);
 }
+
+#[test]
+fn folder_and_git_together() {
+    let both = "and not both";
+    let source = format!("spin \"http\", path: \"../http\", {GIT}");
+    check_error(&source, (1, 31), "git", &[both]);
+    let source = format!("spin \"http\", {GIT}, path: \"../http\"");
+    check_error(&source, (1, 47), "path", &[both]);
+    let source = "spin \"http\", \"~> 1.2\", path: \"../http\"";
+    check_error(source, (1, 14), "\"~> 1.2\"", &[both]);
+}
+
+#[test]
+fn version_without_address() {
+    let source = "dzyga \"0.1\"\nspin \"http\", \"~> 1.2\"";
+    let right = "`spin \"http\", \"~> 1.2\", git: \"https://example.com/http\"`";
+    check_error(source, (2, 14), "\"~> 1.2\"", &[right]);
+}
+
+#[test]
+fn wrong_force() {
+    for (value, code) in [("false", "false"), ("1", "1"), ("\"true\"", "\"true\"")] {
+        let source = format!("spin \"http\", path: \"../http\", force: {value}");
+        check_error(&source, (1, 38), code, &["`force: true`"]);
+    }
+}
+
+// Versions
+
+/// The newest of the versions that fits.
+fn best<'a>(wanted: &str, versions: &[&'a str]) -> Option<&'a str> {
+    let wanted = Wanted::parse(wanted).expect(wanted);
+    let versions = versions
+        .iter()
+        .map(|text| (Version::parse(text).unwrap(), *text));
+    let good = versions.filter(|(version, _)| wanted.accepts(version));
+    good.max().map(|(_, text)| text)
+}
+
+#[test]
+fn conditions() {
+    let versions = ["1.2.0", "1.2.3", "1.4.0", "2.0.0"];
+    for (wanted, expected) in [
+        ("~> 1.2", Some("1.4.0")),
+        ("~> 1", Some("1.4.0")),
+        ("~> 1.2.0", Some("1.2.3")),
+        ("~>1.2.1", Some("1.2.3")),
+        ("~> 1.5", None),
+        ("1.2.0", Some("1.2.0")),
+        ("1.2.1", None),
+        (">= 1.2, < 1.4", Some("1.2.3")),
+        ("> 1.4", Some("2.0.0")),
+        ("> 2", None),
+        ("<= 1.4", Some("1.4.0")),
+        ("< 1.2.3", Some("1.2.0")),
+        ("~> 4294967295.4294967295.4294967295", None),
+    ] {
+        assert_eq!(best(wanted, &versions), expected, "{wanted}");
+    }
+    assert_eq!(
+        best("~> 0.3", &["0.3.1", "0.10.0", "1.0.0"]),
+        Some("0.10.0")
+    );
+}
+
+#[test]
+fn versions_before_release() {
+    let versions = ["1.0.0", "1.1.0-beta", "1.1.0-beta.2", "1.1.0-beta.10"];
+    for (wanted, expected) in [
+        ("~> 1.0", Some("1.0.0")),
+        (">= 1.0", Some("1.0.0")),
+        ("< 1.1", Some("1.0.0")),
+        ("~> 1.1.0-beta", Some("1.1.0-beta.10")),
+        ("1.1.0-beta", Some("1.1.0-beta")),
+        (">= 1.0.0-beta", Some("1.0.0")),
+    ] {
+        assert_eq!(best(wanted, &versions), expected, "{wanted}");
+    }
+    // The order from the description of SemVer.
+    let order = [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+    ];
+    let parsed: Vec<Version> = order.iter().map(|v| Version::parse(v).unwrap()).collect();
+    assert!(parsed.is_sorted_by(|a, b| a < b));
+    let shown: Vec<String> = parsed.iter().map(Version::to_string).collect();
+    assert_eq!(shown, order);
+}
+
+#[test]
+fn wrong_version_of_a_spin() {
+    for version in [
+        "1.2",
+        "v1.2.0",
+        "latest",
+        "^1.2",
+        "~> 1.2.3.4",
+        "01.2.0",
+        "1.0.0+5",
+        ">= 1.2,",
+        "",
+        "~> 1.2-beta",
+        "1.0.0-",
+        "1.0.0-a..b",
+        "1.0.0-01",
+        "= 1.0.0",
+        "4294967296.0.0",
+        "-1.0.0",
+        "~> ",
+        "1.0.0-\u{e9}",
+        "!= 1.0.0",
+    ] {
+        let code = format!("{version:?}").replace("\\u{e9}", "\u{e9}");
+        let source = format!("spin \"http\", {code}, {GIT}");
+        check_error(&source, (1, 14), &code, &["`\"~> 1.2\"`"]);
+    }
+    let source = format!("spin \"http\", \"~> #{{x}}\", {GIT}");
+    check_error(&source, (1, 14), "\"~> #{x}\"", &["`\"~> 1.2\"`"]);
+}
+
+#[test]
+fn version_for_a_new_spin() {
+    for (version, expected) in [
+        ("1.4.2", "~> 1.4"),
+        ("0.4.2", "~> 0.4.2"),
+        ("2.0.0-beta.1", "~> 2.0.0-beta.1"),
+    ] {
+        let version = Version::parse(version).unwrap();
+        assert_eq!(version.and_later(), expected);
+        assert!(Wanted::parse(expected).unwrap().accepts(&version));
+    }
+}
+
+#[test]
+fn versions_of_tags() {
+    let version = |tag| Version::of_tag(tag).map(|version| version.to_string());
+    assert_eq!(version("v1.2.0-beta").as_deref(), Some("1.2.0-beta"));
+    for tag in [
+        "1.2.0",
+        "v1.2",
+        "-v1.2.0",
+        "v1.2.0/x",
+        "vv1.2.0",
+        "v1.2.0 ",
+        "release-9",
+    ] {
+        assert_eq!(version(tag), None, "{tag}");
+    }
+}
+
+// Addresses
+
+#[test]
+fn good_addresses() {
+    for address in [
+        "https://example.com/http.git",
+        "https://anna@example.com:8443/team/http",
+        "ssh://git@example.com:22/http",
+        "git@example.com:team/http",
+        "git@example.com:/srv/http.git",
+        "file:///srv/git/http",
+    ] {
+        let source = format!("spin \"http\", git: \"{address}\"");
+        assert_eq!(errors(&source), [""; 0], "{address}");
+    }
+}
+
+#[test]
+fn dangerous_addresses() {
+    for address in [
+        "ext::sh -c touch% x",
+        "ext::sh",
+        "ext::a@b:c",
+        "a@b::c",
+        "--upload-pack=touch x",
+        "--upload-pack=x",
+        "-x",
+        "-x@example.com:http",
+        "ssh://-oProxyCommand=x/http",
+        "ssh://%2doProxyCommand=x/http",
+        "ssh://git@-oProxyCommand=x/http",
+        "git@-oProxyCommand=x:http",
+        "git@example.com:-x",
+        "git@example.com:",
+        "http://example.com/http",
+        "git://example.com/http",
+        "../http",
+        "/srv/http",
+        "C:/http",
+        "file://http",
+        "file://server/share",
+        "https://anna:secret@example.com/http",
+        "https://example.com",
+        "https:///http",
+        "https://example.com/\u{e9}",
+        "https://example.com/a'b",
+        "https://example.com/a\\nb",
+        "https://example.com/a\\\"b",
+        "https://example.com/a\\\\b",
+    ] {
+        let source = format!("spin \"http\", git: \"{address}\"");
+        check_error(&source, (1, 19), &format!("\"{address}\""), &["address"]);
+    }
+}
+
+#[test]
+fn same_addresses() {
+    let address = "https://example.com/http";
+    for other in [
+        address,
+        "https://example.com/http.git",
+        "https://example.com/http/",
+    ] {
+        assert!(is_same_address(address, other), "{other}");
+    }
+    assert!(!is_same_address(address, "https://example.com/http2"));
+}
+
+// Descriptions of spins
+
+const SPEC: &str = "# HTTP client\nname \"http\"\nversion \"1.2.0\"\n\ndzyga \"0.1\"\nlicense \"MIT OR Apache-2.0\" # any\n";
+
+#[test]
+fn good_description() {
+    let spec = parse_spinspec_at(SPEC, 0).unwrap();
+    let version = spec.version.to_string();
+    let found = (&*spec.name, &*version, &*spec.license);
+    assert_eq!(found, ("http", "1.2.0", "MIT OR Apache-2.0"));
+}
+
+/// The place and the text of the only error.
+#[track_caller]
+fn wrong_description(source: &str) -> ((usize, usize), String) {
+    let errors: Vec<Error> = parse_spinspec_at(source, 0).expect_err(source);
+    let [error] = &errors[..] else {
+        panic!("{source}: {errors:?}");
+    };
+    let sources = Sources::one("http.spinspec", source);
+    // It must also be possible to show it.
+    error.render(&sources);
+    (sources.line_col(error.span.start), error.message.clone())
+}
+
+#[test]
+fn missing_in_a_description() {
+    for (line, right) in [
+        ("name \"http\"\n", "`name \"http\"`"),
+        ("version \"1.2.0\"\n", "`version \"1.2.0\"`"),
+        ("dzyga \"0.1\"\n", "`dzyga \"0.1\"`"),
+        ("license \"MIT OR Apache-2.0\"", "`license \"MIT\"`"),
+    ] {
+        let (place, message) = wrong_description(&SPEC.replace(line, ""));
+        assert_eq!(place, (1, 1));
+        assert!(message.contains(right), "{message}");
+    }
+    assert_eq!(wrong_description("").0, (1, 1));
+}
+
+#[test]
+fn wrong_command_in_a_description() {
+    for (old, new, column) in [
+        ("name \"http\"", "author \"Anna\"", 1),
+        ("name \"http\"", "name \"Http\"", 6),
+        ("name \"http\"", "name", 1),
+        ("name \"http\"", "name http", 6),
+        ("name \"http\"", "name \"http\", \"b\"", 14),
+        ("name \"http\"", "spin \"http\", path: \"a\"", 1),
+        ("version \"1.2.0\"", "version \"1.2\"", 9),
+        ("dzyga \"0.1\"", "dzyga \"0.2\"", 7),
+        ("license \"MIT OR Apache-2.0\"", "license \"\"", 9),
+        ("license \"MIT OR Apache-2.0\"", "name \"b\"", 1),
+    ] {
+        let line = SPEC.lines().position(|line| line.starts_with(old)).unwrap() + 1;
+        let (place, message) = wrong_description(&SPEC.replace(old, new));
+        assert_eq!(place, (line, column), "{new}: {message}");
+    }
+}
+
+// Other commands
 
 #[test]
 fn other_code() {
