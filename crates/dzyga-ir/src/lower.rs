@@ -21,6 +21,7 @@ mod flow;
 mod futures;
 mod generic;
 mod json;
+mod kernel;
 mod lent;
 pub mod library;
 mod log;
@@ -79,6 +80,7 @@ use decorators::{DecoratorInfo, Wrapped, only_calls};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
 use generic::{Found, Infer, give_types, named_by};
+use kernel::is_kernel;
 use library::{TextId, is_library};
 use macros::is_file;
 pub use macros::{MacroProgram, lower_macros};
@@ -176,6 +178,7 @@ pub fn is_builtin(name: &str) -> bool {
             "ARGS",
             config::ENV,
             config::DZYGA,
+            kernel::KERNEL,
         ]
         .contains(&name)
 }
@@ -574,6 +577,9 @@ fn lower_method(
     function.keep_params();
     function.f.passes = function.cx.def_misses(owner.scope, def);
     function.check_signature(def);
+    if owner.scope != Scope::FILE {
+        function.check_first_call(def);
+    }
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);
     let result = if is_abstract {
@@ -1481,6 +1487,8 @@ struct Code {
     ready: Option<Ready>,
     /// The type of the place the next call without a dot goes to.
     call_place: Ty,
+    /// Whether the built-in function is called as `Kernel.name`, for the advice in an error.
+    by_full_name: bool,
     /// The type of the call that is being built, if its signature says more than the function.
     gives: Option<Ty>,
     /// What `T` from `forall` is in this call.
@@ -1552,6 +1560,7 @@ impl Code {
             breaks: Vec::new(),
             ready: None,
             call_place: Ty::Unknown,
+            by_full_name: false,
             gives: None,
             found: None,
             maybe_nil: HashMap::new(),
@@ -3363,6 +3372,9 @@ impl<'a> Builder<'a> {
         if self.cx.in_macro && is_file(receiver) {
             return self.read_file(written_name, args, block, span);
         }
+        if is_kernel(receiver) && !safe {
+            return self.kernel(written_name, args, block, span);
+        }
         if self.is_log(receiver) {
             return self.log(written_name, args, block, span);
         }
@@ -3709,6 +3721,19 @@ impl<'a> Builder<'a> {
         if name == "compile_error" {
             return self.compile_error(args, block, span);
         }
+        self.builtin_call(written, args, block, span)
+    }
+
+    /// A call of a built-in function: no function of the program has this name, or it does not
+    /// matter. Any other name is an error.
+    fn builtin_call(
+        &mut self,
+        written: &str,
+        args: &[Arg],
+        block: Option<&BlockArg>,
+        span: Span,
+    ) -> VarId {
+        let (name, bang) = split_bang(written);
         if bang
             && BUILTINS.contains(&name)
             && name != "gets"

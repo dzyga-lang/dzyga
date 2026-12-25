@@ -100,6 +100,10 @@ fn names() {
     typed.check("twi", &["twice"]);
     typed.check("1 + cust", &["customer"]);
     typed.check("put", &["puts"]);
+    typed.check("Kern", &["Kernel"]);
+    let all = ["dbg", "exit", "gets", "loop", "puts"];
+    typed.check("Kernel.", &all);
+    typed.check("puts Kernel.ge", &["gets"]);
     typed.check("whi", &["while"]);
     typed.check("Strin", &["String"]);
     typed.check("Enumer", &["Enumerable"]);

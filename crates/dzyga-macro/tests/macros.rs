@@ -690,3 +690,14 @@ fn json_in_a_macro() {
         &["JsonError"],
     );
 }
+
+#[test]
+fn full_names_in_a_macro() {
+    for call in ["Kernel.puts 1", "Kernel.gets", "Kernel.exit"] {
+        let source = format!("macro m()\n  {call}\n  nil\nend\nm");
+        check_error(&source, call, &["not allowed in a macro", "`Kernel."]);
+    }
+    let source =
+        "macro m()\n  n = Kernel.loop { break 2 }\n  quote\n    Kernel.puts $n\n  end\nend\nm";
+    check(source, "2\n");
+}

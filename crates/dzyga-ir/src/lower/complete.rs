@@ -6,6 +6,7 @@ use super::classes::BUILTIN_TYPES;
 use super::config::{DZYGA, ENV};
 use super::console::Console;
 use super::debugger::Stopped;
+use super::kernel::{FUNCTIONS, KERNEL};
 use super::scopes::{ARGS, Named, Scope, ScopeId};
 use super::tables::METHODS;
 use super::{BUILTINS, Context, library};
@@ -36,7 +37,7 @@ impl Console {
         let ready = BUILTINS.iter().chain(BUILTIN_TYPES).copied();
         let ready = ready
             .chain(library::names())
-            .chain([ARGS, "Log", EVENTS, "JSON", ENV, DZYGA]);
+            .chain([ARGS, "Log", EVENTS, "JSON", ENV, DZYGA, KERNEL]);
         let ready = ready.chain(Keyword::ALL.iter().map(|word| word.text()));
         names.extend(ready.map(String::from));
         sorted(names)
@@ -79,6 +80,7 @@ impl Console {
                 [EVENTS] => vec!["publish".into()],
                 ["JSON"] => vec!["parse".into()],
                 [DZYGA] => vec!["env".into()],
+                [KERNEL] => FUNCTIONS.iter().map(|name| (*name).into()).collect(),
                 ["Root"] => vec!["spawn".into()],
                 _ => Vec::new(),
             },
