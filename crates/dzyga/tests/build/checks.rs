@@ -31,7 +31,7 @@ fn not_supported_yet() {
         ),
         ("puts \"a\" * 2", "1:6", "an operation with a string"),
         ("puts 5.to_s", "1:6", "method `to_s`"),
-        ("puts (1, 2)", "1:6", "a tuple"),
+        ("puts (1, \"a\")", "1:10", "a string in a tuple"),
         ("puts try gets()", "1:10", "`gets`"),
         ("puts dbg(1)", "1:6", "`dbg`"),
         ("Log.info(\"a\")", "1:1", "`Log`"),
@@ -44,7 +44,11 @@ fn not_supported_yet() {
         ("puts nil.to_s", "1:6", "a method of `nil`"),
         ("x = 1\nx.name = 2", "2:1", "changing a field"),
         ("x = [*5]", "1:6", "`*` before a value"),
-        ("case 5\nin 5\n  puts 1\nend", "2:4", "`case`"),
+        (
+            "case \"a\"\nin \"a\"\n  puts 1\nin _\n  puts 2\nend",
+            "2:4",
+            "a string in a branch",
+        ),
         ("begin\nrescue e : Error\nend", "", "handling errors here"),
     ]
     .into_iter()
@@ -201,8 +205,8 @@ fn place_of_error_handling() {
 
 #[test]
 fn several_places() {
-    let expected = [("1:5", "a hash"), ("2:5", "symbol `:ok`")];
-    check_errors("several", "x = {1 => 2}\ny = :ok", &expected);
+    let expected = [("1:5", "a hash"), ("2:5", "`ARGS`")];
+    check_errors("several", "x = {1 => 2}\ny = ARGS", &expected);
 }
 
 #[test]

@@ -3,21 +3,10 @@
 use dzyga_ir::{InstrKind, SpreadCall, Ty};
 
 use super::Around;
-use super::structs::own_to_s;
 
 pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     let ty = |id| around.ty(id);
     match kind {
-        InstrKind::Text(value) => {
-            let Ty::Array(id) = ty(*value) else {
-                return None;
-            };
-            let types = &around.program.types;
-            match types.without_nil(types.item(id)) {
-                Ty::Struct(id) => own_to_s(around.program, id),
-                _ => None,
-            }
-        }
         InstrKind::Binary { left, right, .. } => match (ty(*left), ty(*right)) {
             (Ty::Array(_), Ty::Array(_)) => Some("comparing arrays".into()),
             _ => None,
@@ -48,10 +37,16 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
             around.quiet(*value, "`*` before a value")
         }
         InstrKind::Walk { items, pair } => match (ty(*items), pair) {
-            (Ty::Array(_), None) => None,
+            (Ty::Array(_) | Ty::Range, None) | (Ty::Never, _) => None,
             (Ty::Array(_), Some(_)) => Some("two names in `for` over an array".into()),
             _ => around.quiet(*items, "`for` over this value"),
         },
+        InstrKind::Index { target, args, .. }
+            if matches!(ty(*target), Ty::Array(_))
+                && args.iter().any(|arg| ty(*arg) == Ty::Range) =>
+        {
+            Some("a slice of an array".into())
+        }
         InstrKind::Index { target, .. } | InstrKind::SetIndex { target, .. } => match ty(*target) {
             Ty::Struct(_) | Ty::Array(_) => None,
             _ => around.quiet(*target, "`[ ]` here"),

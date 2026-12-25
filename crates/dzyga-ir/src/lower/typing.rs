@@ -544,14 +544,23 @@ fn is_value(ty: Ty) -> bool {
 fn could_be_plain(types: &crate::Types, ty: Ty) -> bool {
     match ty {
         Ty::Param(_) => true,
-        Ty::Struct(_) => {
+        Ty::Struct(_) | Ty::Enum(_) => {
             let args = types.args(ty).unwrap_or_default();
-            args.iter().all(|arg| match *arg {
-                Ty::Optional(id) => could_be_plain(types, types.item(id)),
-                arg => could_be_plain(types, arg),
-            })
+            args.iter().all(|arg| could_be_part(types, *arg))
+        }
+        Ty::Tuple(id) => {
+            let parts = types.parts(id);
+            parts.iter().all(|part| could_be_part(types, *part))
         }
         ty => types.is_plain(ty),
+    }
+}
+
+fn could_be_part(types: &crate::Types, ty: Ty) -> bool {
+    match ty {
+        Ty::Optional(id) => could_be_plain(types, types.item(id)),
+        Ty::Nil | Ty::Never => true,
+        ty => could_be_plain(types, ty),
     }
 }
 
@@ -678,8 +687,9 @@ impl Builder<'_> {
         // `T` is checked in the call that gives the type.
         let simple = |ty| match ty {
             Ty::Optional(id) => could_be_plain(types, types.item(id)),
-            // `new` tells about the types in its parentheses.
-            Ty::Struct(_) => true,
+            // Their fields and data are checked where the program uses them, and types in
+            // parentheses where it makes the value.
+            Ty::Struct(_) | Ty::Enum(_) => true,
             ty => could_be_plain(types, ty),
         };
         match ty {

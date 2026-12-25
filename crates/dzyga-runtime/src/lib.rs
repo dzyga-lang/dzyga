@@ -2,6 +2,7 @@
 //! this crate with plain `rustc` into the library that goes into every compiled program.
 
 pub mod native;
+pub mod range;
 
 /// How many calls can be inside each other.
 pub const MAX_CALLS: usize = 10_000;

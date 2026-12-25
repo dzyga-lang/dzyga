@@ -7,6 +7,7 @@ use dzyga_syntax::ast::{Arg, BlockArg, Enum};
 
 use super::{Builder, Context, ParamInfo, ScopeId, Signature, split_bang};
 use crate::generics::Generic;
+use crate::types;
 use crate::{Bang, EnumId, InstrKind, Params, Ty, Types, VarId, Variant};
 
 pub struct EnumInfo {
@@ -28,6 +29,11 @@ impl EnumInfo {
                 .map(|d| d.name.as_str().into())
                 .collect(),
             types: vec![Ty::Never; variant.data.len()],
+            written: variant
+                .data
+                .iter()
+                .map(|d| (types::text(&d.ty).into(), d.ty.span))
+                .collect(),
         });
         let data = declared.variants.iter().map(|variant| {
             let params = variant.data.iter().map(|data| ParamInfo {

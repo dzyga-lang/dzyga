@@ -1,0 +1,621 @@
+//! Values that consist of parts: structs, tuples, variants, ranges and `T?`. In memory the parts
+//! lie one after another. An `enum` is the number of the variant and the data of all variants in a
+//! row, the data of the other variants is never read.
+
+use std::fmt::Write;
+
+use dzyga_ir::{Access, ClassId, EnumId, InstrKind, Ty, VarId};
+use dzyga_syntax::Span;
+
+use super::{Code, Module, llvm};
+use crate::check::is_compiled;
+use crate::optional::{data, part_number};
+use crate::structs::parts;
+
+/// Whether a value of this type is always worked with through a pointer.
+pub fn in_memory(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Struct(_) | Ty::Optional(_) | Ty::Enum(_) | Ty::Tuple(_) | Ty::Range
+    )
+}
+
+/// Whether there is nothing to keep: `nil` in a tuple.
+pub fn is_empty(ty: Ty) -> bool {
+    matches!(ty, Ty::Nil | Ty::Never)
+}
+
+/// The instruction that compares two numbers, symbols or `Bool`s.
+fn same_values(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Float => "fcmp oeq",
+        _ => "icmp eq",
+    }
+}
+
+/// The call that adds a value that is not in memory to the line being printed.
+pub fn add_value(ty: Ty, value: &str) -> String {
+    let (name, arg) = match ty {
+        Ty::Int => ("dzyga_text_int", "i64"),
+        Ty::Float => ("dzyga_text_float", "double"),
+        Ty::Symbol => ("show_symbol", "i64"),
+        _ => ("dzyga_text_bool", "i1 zeroext"),
+    };
+    format!("call void @{name}({arg} {value})")
+}
+
+/// The code of a helper that puts pointers to part `i` of both sides into `%a{i}` and `%b{i}`.
+fn both_parts(types: [Ty; 2], i: usize) -> String {
+    let sides = ["a", "b"].into_iter().zip(types);
+    let lines = sides.map(|(side, ty)| {
+        format!(
+            "  %{side}{i} = getelementptr inbounds {}, ptr %{side}, i32 0, i32 {i}\n",
+            llvm(ty)
+        )
+    });
+    lines.collect()
+}
+
+impl Module<'_> {
+    /// Types of what lies in such a value.
+    pub fn fields(&self, ty: Ty) -> Vec<Ty> {
+        match ty {
+            // The value and whether it is there.
+            Ty::Optional(id) => vec![self.program.types.item(id), Ty::Bool],
+            // The first one is the number of the variant.
+            Ty::Enum(_) => [vec![Ty::Int], parts(self.program, ty)].concat(),
+            Ty::Range => vec![Ty::Int; 3],
+            ty => parts(self.program, ty),
+        }
+    }
+
+    /// Where the data of this variant begins among the fields.
+    fn data_start(&self, id: EnumId, variant: usize) -> usize {
+        let before = &self.program.enums[id].variants[..variant];
+        1 + before.iter().map(|known| known.types.len()).sum::<usize>()
+    }
+
+    /// Writes the description of this type and of everything in it, if they are not there yet.
+    pub fn use_type(&mut self, ty: Ty) {
+        let mut queue = vec![ty];
+        while let Some(ty) = queue.pop() {
+            let types = &self.program.types;
+            if let Ty::Array(id) = ty {
+                queue.push(types.item(id));
+                continue;
+            }
+            let is_described = in_memory(ty) && ty != Ty::Range && is_compiled(types, ty);
+            if !is_described || !self.used.insert(ty) {
+                continue;
+            }
+            let fields = self.fields(ty);
+            let texts = fields.iter().map(|field| match field {
+                field if is_empty(*field) => "{}".into(),
+                field => llvm(*field),
+            });
+            let texts = texts.collect::<Vec<_>>().join(", ");
+            writeln!(self.layouts, "{} = type {{ {texts} }}", llvm(ty)).unwrap();
+            queue.extend(fields);
+        }
+    }
+
+    // Symbols
+
+    /// The number of a symbol.
+    pub fn symbol(&mut self, name: &str) -> usize {
+        let found = self.symbols.iter().position(|known| **known == *name);
+        found.unwrap_or_else(|| {
+            self.symbols.push(name.into());
+            self.symbols.len() - 1
+        })
+    }
+
+    /// Names of the symbols and functions that print them: with a colon and without it.
+    pub fn symbol_table(&mut self) -> String {
+        let names = self.symbols.clone();
+        let texts = names.iter().map(|name| {
+            let text = self.text(name);
+            format!("{{ ptr, i64 }} {{ {text} }}")
+        });
+        let texts = texts.collect::<Vec<_>>().join(", ");
+        let (count, colon) = (names.len(), self.text(":"));
+        format!(
+            "@symbols = private unnamed_addr constant [{count} x {{ ptr, i64 }}] [{texts}]\n\
+             define internal void @text_symbol(i64 %id) nounwind {{\n  \
+             %p = getelementptr inbounds {{ ptr, i64 }}, ptr @symbols, i64 %id\n  \
+             %name = load ptr, ptr %p\n  \
+             %l = getelementptr inbounds {{ ptr, i64 }}, ptr %p, i32 0, i32 1\n  \
+             %len = load i64, ptr %l\n  \
+             call void @dzyga_text(ptr %name, i64 %len)\n  ret void\n}}\n\
+             define internal void @show_symbol(i64 %id) nounwind {{\n  \
+             call void @dzyga_text({colon})\n  call void @text_symbol(i64 %id)\n  ret void\n}}\n"
+        )
+    }
+
+    // Printing
+
+    /// The function that adds a value of this type to the line being printed, as it looks inside
+    /// other values.
+    pub fn show(&mut self, ty: Ty) -> String {
+        let name = match ty {
+            Ty::Struct(id) => format!("@show{id}"),
+            Ty::Optional(id) => format!("@showopt{id}"),
+            Ty::Enum(id) => format!("@showenum{id}"),
+            Ty::Tuple(id) => format!("@showtuple{id}"),
+            _ => "@showrange".into(),
+        };
+        if !self.shown.insert(ty) {
+            return name;
+        }
+        let body = match ty {
+            Ty::Struct(id) => self.show_struct(id),
+            Ty::Optional(_) => self.show_optional(ty),
+            Ty::Enum(id) => self.show_enum(id),
+            Ty::Tuple(_) => {
+                let fields = self.fields(ty).into_iter().enumerate();
+                let fields = fields.map(|(i, field)| (i, String::new(), field)).collect();
+                self.show_fields(ty, "(", fields)
+            }
+            _ => "  %r = load %range, ptr %x\n  %s = extractvalue %range %r, 0\n  \
+                  %e = extractvalue %range %r, 1\n  %k = extractvalue %range %r, 2\n  \
+                  call void @dzyga_text_range(i64 %s, i64 %e, i64 %k)\n  ret void\n"
+                .into(),
+        };
+        writeln!(
+            self.helpers,
+            "define internal void {name}(ptr %x) nounwind {{\n{body}}}"
+        )
+        .unwrap();
+        name
+    }
+
+    /// Adds the value at this pointer to the line. `name` is a free name for the value.
+    pub fn show_part(&mut self, ty: Ty, pointer: &str, name: &str) -> String {
+        if is_empty(ty) {
+            return format!("  call void @dzyga_text({})\n", self.text("nil"));
+        }
+        if in_memory(ty) {
+            return format!("  call void {}(ptr {pointer})\n", self.show(ty));
+        }
+        let add = add_value(ty, name);
+        format!("  {name} = load {}, ptr {pointer}\n  {add}\n", llvm(ty))
+    }
+
+    /// `open`, these fields separated by commas, and `)`. Each one is its number, the text before
+    /// it and its type.
+    fn show_fields(&mut self, whole: Ty, open: &str, fields: Vec<(usize, String, Ty)>) -> String {
+        let mut body = String::new();
+        let mut before = open.to_string();
+        for (i, name, ty) in fields {
+            before += &name;
+            if !before.is_empty() {
+                let text = self.text(&before);
+                writeln!(body, "  call void @dzyga_text({text})").unwrap();
+            }
+            before = ", ".into();
+            writeln!(
+                body,
+                "  %p{i} = getelementptr inbounds {}, ptr %x, i32 0, i32 {i}",
+                llvm(whole)
+            )
+            .unwrap();
+            body += &self.show_part(ty, &format!("%p{i}"), &format!("%v{i}"));
+        }
+        let end = if before == ", " {
+            ")".into()
+        } else {
+            before + ")"
+        };
+        let end = self.text(&end);
+        writeln!(body, "  call void @dzyga_text({end})\n  ret void").unwrap();
+        body
+    }
+
+    fn show_struct(&mut self, id: ClassId) -> String {
+        let class = &self.program.classes[id];
+        let fields = class.fields.iter().enumerate();
+        let visible = fields.filter(|(_, field)| field.access != Access::Private);
+        let fields = visible.map(|(i, field)| (i, format!("{}: ", field.name), field.ty));
+        self.show_fields(
+            Ty::Struct(id),
+            &format!("{}(", class.name),
+            fields.collect(),
+        )
+    }
+
+    fn show_optional(&mut self, ty: Ty) -> String {
+        let show = self.show_part(self.bare(ty), "%x", "%v");
+        let (nil, ty) = (self.text("nil"), llvm(ty));
+        format!(
+            "  %p = getelementptr inbounds {ty}, ptr %x, i32 0, i32 1\n  \
+             %there = load i1, ptr %p\n  br i1 %there, label %some, label %none\n\
+             some:\n{show}  ret void\n\
+             none:\n  call void @dzyga_text({nil})\n  ret void\n"
+        )
+    }
+
+    fn show_enum(&mut self, id: EnumId) -> String {
+        let program = self.program;
+        let mut body = format!(
+            "  %variant = load i64, ptr %x\n{}",
+            self.switch("%variant", id)
+        );
+        for (n, variant) in program.enums[id].variants.iter().enumerate() {
+            writeln!(body, "variant{n}:").unwrap();
+            if variant.types.is_empty() {
+                let name = self.text(&variant.name);
+                writeln!(body, "  call void @dzyga_text({name})\n  ret void").unwrap();
+                continue;
+            }
+            let start = self.data_start(id, n);
+            let data = variant.data.iter().zip(&variant.types).enumerate();
+            let data = data.map(|(i, (name, ty))| (start + i, format!("{name}: "), *ty));
+            body += &self.show_fields(Ty::Enum(id), &format!("{}(", variant.name), data.collect());
+        }
+        body
+    }
+
+    /// Goes to the block of the variant with this number: `variant0` and so on.
+    fn switch(&self, number: &str, id: EnumId) -> String {
+        let count = self.program.enums[id].variants.len();
+        let ways = (1..count).map(|n| format!("i64 {n}, label %variant{n} "));
+        let ways: String = ways.collect();
+        format!("  switch i64 {number}, label %variant0 [ {ways}]\n")
+    }
+
+    // Comparing
+
+    /// The function that compares two values in memory, the types can differ: `(1, 2)` and
+    /// `(1, nil)`. `%site` is the place of the comparison, for a `panic` about deep recursion.
+    pub fn equal(&mut self, a: Ty, b: Ty) -> String {
+        if let Some(name) = self.compared.get(&(a, b)) {
+            return name.clone();
+        }
+        let name = format!("@equal{}", self.compared.len());
+        self.compared.insert((a, b), name.clone());
+        let can_be_nil = |ty| is_empty(ty) || matches!(ty, Ty::Optional(_));
+        let own = match a {
+            Ty::Struct(id) => self.program.classes[id].method("=="),
+            _ => None,
+        };
+        let body = match (a, own) {
+            _ if can_be_nil(a) || can_be_nil(b) => self.equal_optionals([a, b]),
+            (Ty::Struct(id), Some(own)) => self.own_equal(id, own.func),
+            (Ty::Enum(id), _) => self.equal_enums(id),
+            _ => {
+                let fields = self.fields(a).into_iter().zip(self.fields(b));
+                let fields: Vec<_> = fields.enumerate().collect();
+                let body = self.equal_fields([a, b], &fields);
+                match fields.is_empty() {
+                    true => body,
+                    false => body + "differ:\n  ret i1 false\n",
+                }
+            }
+        };
+        writeln!(
+            self.helpers,
+            "define internal i1 {name}(ptr %a, ptr %b, ptr %site, i32 %calls) nounwind {{\n{body}}}"
+        )
+        .unwrap();
+        name
+    }
+
+    /// Compares fields left to right and goes to `differ` at the first difference.
+    fn equal_fields(&mut self, whole: [Ty; 2], fields: &[(usize, (Ty, Ty))]) -> String {
+        let mut body = String::new();
+        for (i, (a, b)) in fields {
+            body += &both_parts(whole, *i);
+            let same = self.equal_part([*a, *b], &i.to_string(), &mut body);
+            writeln!(
+                body,
+                "  %same{i} = {same}\n  br i1 %same{i}, label %next{i}, label %differ\nnext{i}:"
+            )
+            .unwrap();
+        }
+        body + "  ret i1 true\n"
+    }
+
+    /// The instruction that compares the values at `%a{i}` and `%b{i}`.
+    fn equal_part(&mut self, [a, b]: [Ty; 2], i: &str, body: &mut String) -> String {
+        if in_memory(a) || in_memory(b) {
+            let equal = self.equal(a, b);
+            return format!("call i1 {equal}(ptr %a{i}, ptr %b{i}, ptr %site, i32 %calls)");
+        }
+        if is_empty(a) || is_empty(b) {
+            return format!("icmp eq i1 {}, {}", is_empty(a), is_empty(b));
+        }
+        let wide = if a == b { a } else { Ty::Float };
+        let mut values = Vec::new();
+        for (side, ty) in [("a", a), ("b", b)] {
+            let value = format!("%{side}v{i}");
+            writeln!(body, "  {value} = load {}, ptr %{side}{i}", llvm(ty)).unwrap();
+            if ty == wide {
+                values.push(value);
+            } else {
+                writeln!(body, "  {value}f = sitofp i64 {value} to double").unwrap();
+                values.push(value + "f");
+            }
+        }
+        let (compare, ty) = (same_values(wide), llvm(wide));
+        format!("{compare} {ty} {}, {}", values[0], values[1])
+    }
+
+    /// An own `==` does not see `nil`.
+    fn equal_optionals(&mut self, types: [Ty; 2]) -> String {
+        let mut body = String::new();
+        let mut there = Vec::new();
+        for (side, ty) in ["a", "b"].into_iter().zip(types) {
+            there.push(match ty {
+                Ty::Optional(_) => {
+                    let ty = llvm(ty);
+                    writeln!(
+                        body,
+                        "  %{side}p = getelementptr inbounds {ty}, ptr %{side}, i32 0, i32 1\n  \
+                         %{side}t = load i1, ptr %{side}p"
+                    )
+                    .unwrap();
+                    format!("%{side}t")
+                }
+                ty => (!is_empty(ty)).to_string(),
+            });
+        }
+        let (a, b) = (&there[0], &there[1]);
+        writeln!(
+            body,
+            "  %both = and i1 {a}, {b}\n  br i1 %both, label %values, label %empty\nvalues:"
+        )
+        .unwrap();
+        let same = self.equal_part(types.map(|ty| self.bare(ty)), "", &mut body);
+        body + &format!(
+            "  %same = {same}\n  ret i1 %same\n\
+             empty:\n  %alike = icmp eq i1 {a}, {b}\n  ret i1 %alike\n"
+        )
+    }
+
+    fn equal_enums(&mut self, id: EnumId) -> String {
+        let program = self.program;
+        let mut body = format!(
+            "  %av = load i64, ptr %a\n  %bv = load i64, ptr %b\n  %same = icmp eq i64 %av, %bv\n  \
+             br i1 %same, label %data, label %differ\ndata:\n{}",
+            self.switch("%av", id)
+        );
+        for (n, variant) in program.enums[id].variants.iter().enumerate() {
+            writeln!(body, "variant{n}:").unwrap();
+            let start = self.data_start(id, n);
+            let data = variant.types.iter().enumerate();
+            let data: Vec<_> = data.map(|(i, ty)| (start + i, (*ty, *ty))).collect();
+            body += &self.equal_fields([Ty::Enum(id); 2], &data);
+        }
+        body + "differ:\n  ret i1 false\n"
+    }
+}
+
+impl Code<'_, '_> {
+    /// The pointer to a part of the value at `pointer`.
+    pub fn part_of(&mut self, whole: Ty, pointer: &str, part: usize) -> String {
+        self.value(&format!(
+            "getelementptr inbounds {}, ptr {pointer}, i32 0, i32 {part}",
+            llvm(whole)
+        ))
+    }
+
+    /// Copies a value from one place to another where the type can be wider: `(Int, Int?)` takes
+    /// `(1, 2)`, and an `enum` takes a symbol.
+    pub fn convert(&mut self, from: Ty, source: &str, to: Ty, target: &str) {
+        match (from, to) {
+            _ if from == to && in_memory(to) => self.copy_memory(to, source, target),
+            (Ty::Optional(_), Ty::Optional(_)) => {
+                let flag = self.part_of(from, source, 1);
+                let there = self.value(&format!("load i1, ptr {flag}"));
+                let (from, bare) = (self.module.bare(from), self.module.bare(to));
+                self.convert(from, source, bare, target);
+                self.set_there(to, target, &there);
+            }
+            (from, Ty::Optional(_)) if is_empty(from) => self.set_there(to, target, "false"),
+            (from, to) if is_empty(from) || is_empty(to) => {}
+            (_, Ty::Optional(_)) => {
+                self.convert(from, source, self.module.bare(to), target);
+                self.set_there(to, target, "true");
+            }
+            (Ty::Optional(_), _) => self.convert(self.module.bare(from), source, to, target),
+            (Ty::Tuple(_), Ty::Tuple(_)) => {
+                let parts = self.module.fields(from).into_iter();
+                let parts: Vec<_> = parts.zip(self.module.fields(to)).collect();
+                for (i, (one, other)) in parts.into_iter().enumerate() {
+                    let source = self.part_of(from, source, i);
+                    let target = self.part_of(to, target, i);
+                    self.convert(one, &source, other, &target);
+                }
+            }
+            (from, to) if in_memory(from) => self.copy_memory(to, source, target),
+            (from, to) => {
+                let value = self.value(&format!("load {}, ptr {source}", llvm(from)));
+                self.put(from, &value, to, target);
+            }
+        }
+    }
+
+    /// Writes a value that is not in memory to a place where the type can be wider.
+    pub fn put(&mut self, from: Ty, value: &str, to: Ty, target: &str) {
+        match (from, to) {
+            (_, Ty::Optional(_)) => {
+                self.put(from, value, self.module.bare(to), target);
+                self.set_there(to, target, "true");
+            }
+            (Ty::Symbol, Ty::Enum(id)) => {
+                let number = self.variant_of(id, value);
+                self.line(&format!("store i64 {number}, ptr {target}"));
+            }
+            (Ty::Int, Ty::Float) => {
+                let value = self.value(&format!("sitofp i64 {value} to double"));
+                self.line(&format!("store double {value}, ptr {target}"));
+            }
+            _ => self.line(&format!("store {} {value}, ptr {target}", llvm(to))),
+        }
+    }
+
+    /// The number of the variant with the name of this symbol. Types let through only symbols that
+    /// have one.
+    fn variant_of(&mut self, id: EnumId, symbol: &str) -> String {
+        let program = self.module.program;
+        let mut found = "-1".to_string();
+        for (n, variant) in program.enums[id].variants.iter().enumerate() {
+            if variant.types.is_empty() {
+                let name = self.module.symbol(&variant.name);
+                let same = self.value(&format!("icmp eq i64 {symbol}, {name}"));
+                found = self.value(&format!("select i1 {same}, i64 {n}, i64 {found}"));
+            }
+        }
+        found
+    }
+
+    /// New tuples and variants, and what lies in them.
+    pub fn with_parts(&mut self, target: VarId, kind: &InstrKind) {
+        let program = self.module.program;
+        match kind {
+            InstrKind::Tuple(parts) => self.write_parts(target, 0, parts),
+            InstrKind::Variant { of, variant, data } => {
+                let start = self.module.data_start(*of, *variant);
+                self.line(&format!("store i64 {variant}, ptr %v{target}"));
+                self.write_parts(target, start, data);
+            }
+            InstrKind::Part {
+                value,
+                index,
+                from_end,
+            } => {
+                let whole = self.module.bare(self.stored[*value]);
+                let fields = self.module.fields(whole);
+                let part = part_number(fields.len(), *index, *from_end);
+                let part = part.expect("types have checked the number of parts");
+                self.read_part(target, *value, part, fields[part]);
+            }
+            InstrKind::Data { value, name, index } => {
+                let ty = self.module.bare(self.stored[*value]);
+                let Ty::Enum(id) = ty else {
+                    unreachable!("only a variant has data");
+                };
+                let variant = program.enums[id].variant(name);
+                let variant = variant.expect("the branch has checked the name");
+                let part = self.module.data_start(id, variant) + index;
+                let ty = data(program, ty, name, *index);
+                let ty = ty.expect("the branch has checked the number of data");
+                self.read_part(target, *value, part, ty);
+            }
+            _ => unreachable!("only tuples and variants get here"),
+        }
+    }
+
+    fn write_parts(&mut self, target: VarId, start: usize, values: &[VarId]) {
+        let whole = self.module.bare(self.stored[target]);
+        let fields = self.module.fields(whole);
+        for (value, part) in values.iter().zip(start..) {
+            let place = self.part_of(whole, &format!("%v{target}"), part);
+            self.write_value(*value, fields[part], &place);
+        }
+        self.is_written(target);
+    }
+
+    fn read_part(&mut self, target: VarId, value: VarId, part: usize, ty: Ty) {
+        let whole = self.module.bare(self.stored[value]);
+        let pointer = self.pointer(value);
+        let place = self.part_of(whole, &pointer, part);
+        self.read(target, ty, &place);
+    }
+
+    // `in` branches
+
+    /// Whether the value matches the pattern.
+    pub fn matches(&mut self, target: VarId, kind: &InstrKind, span: Span) {
+        let (value, same) = match kind {
+            InstrKind::IsLiteral { value, literal } => {
+                let same = match self.stored[*value] {
+                    ty if is_empty(ty) => "false".into(),
+                    _ => self.binary(dzyga_ir::BinaryOp::Eq, *value, *literal, span),
+                };
+                (value, same)
+            }
+            InstrKind::InRange { value, range } => (value, self.in_range(*range, *value)),
+            InstrKind::IsVariant { value, name, .. } => {
+                let same = match self.module.bare(self.ty(*value)) {
+                    Ty::Enum(id) => {
+                        let variant = self.module.program.enums[id].variant(name);
+                        let variant = variant.expect("types have checked the name");
+                        let pointer = self.pointer(*value);
+                        let own = self.value(&format!("load i64, ptr {pointer}"));
+                        self.value(&format!("icmp eq i64 {own}, {variant}"))
+                    }
+                    Ty::Symbol => {
+                        let (own, name) = (self.load(*value), self.module.symbol(name));
+                        self.value(&format!("icmp eq i64 {own}, {name}"))
+                    }
+                    _ => "false".into(),
+                };
+                (value, same)
+            }
+            InstrKind::IsClass { value, class } => {
+                let types = &self.module.program.types;
+                let same = match self.module.bare(self.ty(*value)) {
+                    Ty::Struct(id) => types.base(id) == types.base(*class),
+                    _ => false,
+                };
+                (value, same.to_string())
+            }
+            _ => unreachable!("only patterns get here"),
+        };
+        // Without a value the memory has anything, and `select` does not look at it.
+        let there = self.is_there(*value);
+        let same = match &*there {
+            "true" => same,
+            _ => self.value(&format!("select i1 {there}, i1 {same}, i1 false")),
+        };
+        self.store(target, Ty::Bool, &same);
+    }
+
+    /// No branch matched. In an ordinary file the branches take everything, so the program does not
+    /// get here.
+    pub fn no_branch(&mut self, def: Option<&str>, values: &[VarId], span: Span) {
+        self.flush();
+        let owner = def.unwrap_or("case");
+        let mut before = format!("no `in` branch matched in `{owner}`: ");
+        for value in values {
+            let text = self.module.text(&before);
+            self.line(&format!("call void @dzyga_text({text})"));
+            before = ", ".into();
+            let ty = self.stored[*value];
+            if is_compiled(&self.module.program.types, ty) && !matches!(ty, Ty::Array(_)) {
+                let pointer = self.pointer(*value);
+                let name = format!("%n{}", self.name());
+                let show = self.module.show_part(ty, &pointer, &name);
+                self.text.push_str(&show);
+            }
+        }
+        let site = self.module.site(span);
+        self.line(&format!("call void @dzyga_panic({site})"));
+    }
+
+    // Comparing
+
+    /// Whether one of the sides is not a struct and still lies in memory.
+    pub fn compares_parts(&self, sides: [VarId; 2]) -> bool {
+        sides.iter().any(|side| {
+            let ty = self.module.bare(self.ty(*side));
+            matches!(ty, Ty::Enum(_) | Ty::Tuple(_) | Ty::Range)
+        })
+    }
+
+    /// Whether two values are equal. Both of them are there.
+    pub fn equal_values(&mut self, sides: [VarId; 2], span: Span) -> String {
+        let types = sides.map(|side| self.module.bare(self.ty(side)));
+        let (variant, symbol, id) = match types {
+            [Ty::Enum(id), Ty::Symbol] => (sides[0], sides[1], id),
+            [Ty::Symbol, Ty::Enum(id)] => (sides[1], sides[0], id),
+            [a, b] => return self.equal_in_memory([a, b], sides, span),
+        };
+        let symbol = self.load(symbol);
+        let symbol = self.variant_of(id, &symbol);
+        let pointer = self.pointer(variant);
+        let own = self.value(&format!("load i64, ptr {pointer}"));
+        self.value(&format!("icmp eq i64 {own}, {symbol}"))
+    }
+}

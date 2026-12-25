@@ -16,8 +16,7 @@ use dzyga_ir::{
 use dzyga_runtime::PUSH_IN_WALK;
 use dzyga_syntax::Span;
 
-use super::nil::in_memory;
-use super::structs::add_value;
+use super::parts::{add_value, in_memory};
 use super::{Code, Module, llvm};
 use crate::structs::{Origins, inner, method};
 
@@ -101,7 +100,7 @@ impl Layout {
 
         for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
             match inner(&instr.kind) {
-                InstrKind::Walk { items, .. } => {
+                InstrKind::Walk { items, .. } if layout.headers.contains_key(items) => {
                     let place = (instr.span.start, instr.span.end);
                     layout.walks.insert(place, *items);
                     if let Header::Param(param) = layout.headers[items]
@@ -221,9 +220,8 @@ impl Module<'_> {
     /// The function that adds an array with such elements to the line being put together.
     fn show_array(&mut self, item: Ty) -> String {
         let name = match item {
-            Ty::Struct(id) => format!("@showall_s{id}"),
-            Ty::Optional(id) => format!("@showall_o{id}"),
-            ty => format!("@showall_{}", llvm(ty)),
+            Ty::Symbol => "@showall_symbols".into(),
+            ty => format!("@showall_{}", llvm(ty).trim_start_matches('%')),
         };
         if !self.shown_arrays.insert(name.clone()) {
             return name;
@@ -231,13 +229,11 @@ impl Module<'_> {
         let (open, comma, close) = (self.text("["), self.text(", "), self.text("]"));
         let ty = stored(item);
         let show = match item {
-            Ty::Struct(id) => format!("  call void {}(ptr %p)\n", self.show(id)),
-            Ty::Optional(id) => format!("  call void {}(ptr %p)\n", self.show_optional(id)),
             Ty::Bool => format!(
                 "  %b = load i8, ptr %p\n  %x = trunc i8 %b to i1\n  {}\n",
                 add_value(item, "%x")
             ),
-            _ => format!("  %x = load {ty}, ptr %p\n  {}\n", add_value(item, "%x")),
+            _ => self.show_part(item, "%p", "%x"),
         };
         write!(
             self.helpers,
@@ -661,7 +657,10 @@ impl Code<'_, '_> {
     }
 
     fn end_walk(&mut self, span: Span) {
-        let array = self.arrays.walks[&(span.start, span.end)];
+        // `for` over a range counts nothing.
+        let Some(array) = self.arrays.walks.get(&(span.start, span.end)).copied() else {
+            return;
+        };
         if self.is_counted(array) {
             let header = self.header(array);
             let walks = self.get(&header, WALKS);

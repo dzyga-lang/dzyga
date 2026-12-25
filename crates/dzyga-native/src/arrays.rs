@@ -240,7 +240,7 @@ impl<'a> Arrays<'a> {
 
     // Checks
 
-    /// `[a, b]`: only numbers, `Bool` and structs can lie in an array.
+    /// `[a, b]`: only values that need no heap can lie in an array.
     fn check_elements(&self, instr: &Instr, errors: &mut Vec<Error>) {
         let InstrKind::Array(items) = &instr.kind else {
             return;
@@ -253,8 +253,6 @@ impl<'a> Arrays<'a> {
         for item in items {
             let error = match self.ty(*item) {
                 Ty::Text => unsupported(self.span(*item, instr), "a string in an array"),
-                Ty::Symbol => unsupported(self.span(*item, instr), "a symbol in an array"),
-                Ty::Range => unsupported(self.span(*item, instr), "a range in an array"),
                 Ty::Nil if matches!(wanted, Ty::Optional(_)) => continue,
                 Ty::Nil => unsupported(self.span(*item, instr), "`nil` in an array"),
                 Ty::Array(_) if self.is_borrowed(&self.roots(*item).owners) => return,

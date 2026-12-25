@@ -418,11 +418,6 @@ fn not_supported_yet() {
             "4:1",
         ),
         (
-            "enum",
-            "enum Option(T)\n  some(value : T)\n  none\nend\nx = Option(Int).some(4)",
-            "5:5",
-        ),
-        (
             "block",
             "def f(x : T, &block : T -> T) : T forall T\n  try block.call(x)\nend\nputs f(1) { |x| x }",
             "4:6",

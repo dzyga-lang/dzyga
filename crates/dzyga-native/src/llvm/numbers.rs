@@ -72,7 +72,7 @@ impl Code<'_, '_> {
                 let op = if op == BinaryOp::Eq { "eq" } else { "ne" };
                 self.value(&format!("icmp {op} i1 {a}, {b}"))
             }
-            (Ty::Int, Ty::Int) => {
+            (Ty::Int, Ty::Int) | (Ty::Symbol, _) => {
                 let (a, b) = (self.load(left), self.load(right));
                 self.ints(op, &a, &b, span)
             }

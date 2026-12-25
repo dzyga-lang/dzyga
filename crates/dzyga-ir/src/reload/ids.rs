@@ -320,5 +320,8 @@ pub fn variants(ids: &mut dyn Ids, of: &mut Enum) {
         for ty in &mut variant.types {
             ids.ty(ty);
         }
+        for (_, span) in &mut variant.written {
+            ids.span(span);
+        }
     }
 }
