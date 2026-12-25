@@ -354,7 +354,7 @@ impl<'a> Arrays<'a> {
             _ => {
                 let args = passed(self.program, self.function, kind).map(|passed| passed.args);
                 let args = args.unwrap_or_default().into_iter();
-                args.filter(|(arg, kind)| kind.is_some() && self.is_array(*arg))
+                args.filter(|arg| arg.borrow.is_some() && self.is_array(arg.var))
                     .count()
             }
         };

@@ -123,7 +123,7 @@ impl Read for Script<'_> {
     }
 }
 
-/// Makes the edit when the program prints `edit`.
+/// Makes the edit when the program prints `edit`, or when it has printed `wait` and waits.
 struct Screen<'a> {
     desk: Rc<Desk>,
     text: Vec<u8>,
@@ -142,6 +142,11 @@ impl Write for Screen<'_> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        if self.text.ends_with(b"wait\n")
+            && let Some(files) = self.edit.take()
+        {
+            self.desk.edit(files);
+        }
         Ok(())
     }
 }
@@ -1235,4 +1240,111 @@ end
 ";
     let new = old.replace("    10\n", "    20\n");
     check(main, &[old, &new], "[10, 10]\n[20, 20]\n");
+}
+
+const TICKER: &str = "class Changed
+end
+class Closed
+end
+actor Ticker
+  count : Int = 0
+  every 1.seconds do
+    self.count += 1
+    puts \"old #{count}\"
+    exit if count == 3
+  end
+  on Changed do
+    puts \"old event\"
+  end
+end
+";
+
+/// The library is edited while the program waits for its timers.
+#[track_caller]
+fn check_waiting(edits: &[(&str, &str)], expected: &str) {
+    let main = "t = Ticker.spawn\nputs \"wait\"\n";
+    let mut new = TICKER.to_string();
+    for (from, to) in edits {
+        assert!(new.contains(from), "{from}");
+        new = new.replacen(from, to, 1);
+    }
+    let old = [("main.dzg", main), ("lib.dzg", TICKER)];
+    let new = [("main.dzg", main), ("lib.dzg", new.as_str())];
+    let ran = run(&old, Vec::new(), Some(&new));
+    assert_eq!(ran.stop, None, "{}", ran.out);
+    assert_eq!(ran.out, expected);
+    assert_eq!(ran.answers, ["done"]);
+    assert_eq!(ran.log, "");
+}
+
+#[test]
+fn body_of_a_timer() {
+    let edits = [("\"old #", "\"new #")];
+    check_waiting(&edits, "wait\nnew 1\nnew 2\nnew 3\n");
+}
+
+/// The time has been counted by the old code, so the actor starts again.
+#[test]
+fn time_of_a_timer() {
+    let edits = [
+        (
+            "every 1.seconds do",
+            "after 5.seconds do\n    exit\n  end\n  every 2.seconds do",
+        ),
+        ("\"old #", "\"new #"),
+    ];
+    check_waiting(&edits, "wait\nnew 1\nnew 2\n");
+}
+
+#[test]
+fn removed_timer() {
+    let start = TICKER.find("  every").unwrap();
+    let end = TICKER.find("  on Changed").unwrap();
+    let after = "  after 1.seconds do\n    puts \"after\"\n  end\n";
+    check_waiting(&[(&TICKER[start..end], after)], "wait\nafter\n");
+}
+
+/// Its code is still running, and it finishes with the old text.
+#[test]
+fn code_of_after() {
+    let main = "t = Ticker.spawn\nt.go\nputs \"wait\"\n";
+    let old = "actor Ticker\n  def go\n    after 1.seconds do\n      puts \"old\"\n      go if \
+               1 > 2\n    end\n  end\nend\n";
+    let new = old.replace("old", "new");
+    let old = [("main.dzg", main), ("lib.dzg", old)];
+    let new = [("main.dzg", main), ("lib.dzg", new.as_str())];
+    let ran = run(&old, Vec::new(), Some(&new));
+    assert_eq!((ran.out.as_str(), ran.stop), ("wait\nold\n", None));
+    assert_eq!(ran.answers, ["done"]);
+}
+
+const PUBLISH: &str = "t = Ticker.spawn
+while gets
+  Events.publish(Changed.new)
+  Events.publish(Closed.new)
+end
+exit
+";
+
+fn silent(events: &str) -> String {
+    format!(
+        "class Changed\nend\nclass Closed\nend\nactor Ticker\n  count : Int = 0\n{events}\n  \
+         def add : Int\n    self.count += 1\n    count\n  end\nend\n"
+    )
+}
+
+#[test]
+fn events() {
+    let old = silent("  on Changed do\n    puts \"old #{add}\"\n  end\n");
+    let new = old.replace("\"old", "\"new");
+    check(PUBLISH, &[&old, &new], "old 1\nnew 2\n");
+    let more = format!(
+        "{}  on Closed do\n    puts \"closed #{{add}}\"\n  end\nend\n",
+        new.strip_suffix("end\n").unwrap()
+    );
+    check(
+        PUBLISH,
+        &[&old, &more, &old, &old.replace("old", "last")],
+        "old 1\nnew 1\nclosed 2\nold 1\nlast 2\n",
+    );
 }

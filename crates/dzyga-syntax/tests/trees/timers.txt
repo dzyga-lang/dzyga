@@ -1,0 +1,22 @@
+struct RateChanged
+  rate : Int
+end
+actor Exchange
+  rate : Int = 40
+  ticks : Int = 0
+  def every#1() { self.ticks() += 1; self.rate() += 1; puts(<"tick " #{ticks}>); Events.publish(RateChanged.new(rate: rate)); if (ticks == 2) { exit } }
+  def start#timers() { every 1.seconds() every#1 }
+end
+actor Wallet
+  owner : String
+  money : Int
+  def on#RateChanged(event : RateChanged) { puts(<#{owner} " has " #{(money * $event.rate())}>) }
+  def remind(text : String) { after 0.seconds() ->() { puts(<#{owner} ", " #{$text}>) }; puts(<"will remind">) }
+end
+anna = Wallet.spawn(owner: <"Anna">, money: 10)
+Wallet.spawn(owner: <"Ivan">, money: 5)
+$anna.remind(<"buy bread">)
+Events.publish(RateChanged.new(rate: 40))
+puts(<"sent">)
+Exchange.spawn()
+puts(<"end of the code">)

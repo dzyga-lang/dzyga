@@ -19,6 +19,7 @@ mod keys;
 #[cfg(debug_assertions)]
 mod kinds;
 mod lazy;
+mod lent;
 mod macros;
 mod making;
 mod memo;
@@ -40,6 +41,7 @@ mod table;
 mod tags;
 mod test;
 mod timeouts;
+mod timers;
 mod value;
 
 pub use console::{Session, Streams};

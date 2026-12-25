@@ -458,3 +458,12 @@ fn stubs_and_dynamic_files() {
     let expected = "panic: argument `id` of `Shop.price`: expected Int, got String \"b\"";
     assert_eq!(message, expected);
 }
+
+#[test]
+fn a_stub_gets_the_struct_of_the_caller() {
+    let types = "struct Point\n  x : Int = 0\nend\nclass Svc\n  \
+                 def self.go(p : borrow mut Point) : Int\n    p.x += 1\n  end\nend\n";
+    let test = "test \"a\" do\nstub Svc.go(p : borrow mut Point) : Int\np.x += 40\nend\n\
+                p = Point.new\nputs Svc.go(p), p.x\nend\n";
+    check(&format!("{types}{test}"), &["40\n40\n"]);
+}

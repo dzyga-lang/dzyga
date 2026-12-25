@@ -15,6 +15,7 @@ use super::macros::NO_FILE;
 use super::tables::no_assignment;
 use super::typing::ConstCode;
 use super::{BUILTINS, Context, Item, Signature};
+use crate::names::EVENTS;
 use crate::{ClassId, ConstId, Constant, EnumId, FuncId, Program, Ty};
 
 pub type ScopeId = usize;
@@ -502,6 +503,8 @@ impl Context {
                     .into()
             } else if rest.is_empty() && *first == "Log" {
                 NOT_A_VALUE.into()
+            } else if rest.is_empty() && *first == EVENTS {
+                super::timers::NOT_A_VALUE.into()
             } else if rest.is_empty() && *first == "Root" {
                 super::supervisors::NOT_A_VALUE.into()
             } else if *first == ENV {
