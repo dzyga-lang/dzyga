@@ -335,3 +335,42 @@ fn enums_that_are_too_deep() {
         "{errors}"
     );
 }
+
+/// Big values are counted in the frame of a function that calls itself.
+#[test]
+fn big_variants_in_recursion() {
+    let source = r##"struct A
+  a : (Int, Int, Int, Int, Int, Int, Int, Int) = (1, 2, 3, 4, 5, 6, 7, 8)
+  b : (Int, Int, Int, Int, Int, Int, Int, Int) = (1, 2, 3, 4, 5, 6, 7, 8)
+end
+enum E
+  no
+  yes(a : A, b : A, c : A, d : A)
+end
+def go(n : Int, e : E) : Int
+  other = E.yes(A.new, A.new, A.new, A.new)
+  x = (other, e, other)
+  return 0 if n == 0
+  y, _, z = x
+  1 + go(n - 1, y == z ? y : e)
+end
+puts go(9990, :no)"##;
+    assert_eq!(same_done("variant_recursion", source), "9990\n");
+    let mut source = "enum E0\n  a(x : (Int, Int, Int, Int))\nend\n".to_string();
+    for i in 1..11 {
+        let before = i - 1;
+        writeln!(
+            source,
+            "enum E{i}\n  no\n  a(x : E{before}, y : E{before})\nend"
+        )
+        .unwrap();
+    }
+    source += "def go(n : Int) : Int\n  e = E10.no\n  n == 0 || e != :no ? 0 : go(n - 1)\nend\nputs go(3)";
+    let folder = save("variant_recursion_limit", &source);
+    let (code, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        errors.contains("not supported yet") && errors.contains("48 KB"),
+        "{errors}"
+    );
+}
