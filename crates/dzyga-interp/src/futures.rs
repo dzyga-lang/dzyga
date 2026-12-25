@@ -406,6 +406,11 @@ fn is_waiting(sent: &Weak<Future>) -> bool {
 /// The answer to a message of an actor that has stopped.
 pub fn stopped(program: &Program, future: &Future) -> Answer {
     let text = format!("{} has stopped", program.classes[future.actor.class].name);
+    missed(future, text)
+}
+
+/// The answer to a message that the actor will not take.
+pub fn missed(future: &Future, text: String) -> Answer {
     let error = Error {
         span: future.span,
         message: format!("panic: {text}"),

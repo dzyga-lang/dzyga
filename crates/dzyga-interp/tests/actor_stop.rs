@@ -403,6 +403,21 @@ fn signal_after_the_code() {
 }
 
 #[test]
+fn signal_to_an_endless_actor() {
+    let b = "actor B\n  me : B? = nil\n  n : Int = 0\n  def go(me : B)\n    self.me = me\n    self.n += 1\n    \
+             puts \"now\" if n == 3\n    me.async.go(me)\n  end\n  def on_stop\n    puts \"stop B #{n}\"\n  \
+             end\nend\n";
+    let log = check(
+        &format!("{b}A.spawn\nb = B.spawn\nb.async.go(b)"),
+        &["now", "stop B 3", "stop A 0"],
+        143,
+    );
+    assert_eq!(log.lines().count(), 1, "{log}");
+    let words = "async failed name=\"B.go\" error=\"the program is stopping\"";
+    assert!(log.contains(words), "{log}");
+}
+
+#[test]
 fn exit_after_a_signal() {
     let b = "actor B\n  def go\n    puts \"now\"\n    (1..3).each { |i| puts \"go\" if i > 5 }\n    exit 5\n  end\nend\n";
     check_silent(

@@ -2493,6 +2493,16 @@ fn send_later(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
         sender: caller.sender(future.clone()),
     };
     caller.write(program, frame.target, Value::Future(future.clone()));
+    // Otherwise an actor that always sends itself the next message would never stop.
+    if frames.asked.is_noted()
+        && frames
+            .server()
+            .is_some_and(|server| Rc::ptr_eq(&server, &post.actor))
+    {
+        future.set(futures::missed(&future, "the program is stopping".into()));
+        frames.mail.note_failed(future);
+        return Ok(());
+    }
     futures::queue(&post.actor).add(message);
     frames.mail.add(&future);
     Ok(())

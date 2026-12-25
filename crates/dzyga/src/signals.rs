@@ -27,11 +27,13 @@ pub fn catch() -> io::Result<Arc<AtomicUsize>> {
     Ok(code)
 }
 
+type Bytes = io::Result<Vec<u8>>;
+
 /// The input of the program that ends when a signal comes. The system cannot interrupt a read, so
 /// another thread does it.
 pub struct Input {
     code: Arc<AtomicUsize>,
-    reader: Option<(Sender<usize>, Receiver<io::Result<Vec<u8>>>)>,
+    reader: Option<(Sender<usize>, Receiver<Bytes>)>,
 }
 
 impl Input {
