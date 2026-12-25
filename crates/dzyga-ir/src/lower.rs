@@ -10,6 +10,7 @@ mod collections;
 mod console;
 mod dbg;
 mod enums;
+mod extensions;
 mod flow;
 mod generic;
 mod library;
@@ -146,8 +147,12 @@ fn with_library(
     only_constants: bool,
 ) -> (Context, Result<Program, Vec<Error>>) {
     let mut texts = Vec::new();
+    let merged = extensions::merge(files).unwrap_or_default();
+    let bodies: Vec<&[Expr]> = merged.files.iter().map(Vec::as_slice).collect();
+    let files = if bodies.is_empty() { files } else { &bodies };
     loop {
         let mut cx = new();
+        cx.outside_text.clone_from(&merged.outside);
         let program = lower_in(&mut cx, files, &texts, main, project, only_constants);
         let wanted = cx.wanted.take();
         if wanted.is_empty() {
@@ -566,6 +571,17 @@ struct Context {
     /// The texts of the library that are already here, and the ones the program needs too.
     library: Vec<TextId>,
     wanted: RefCell<Vec<TextId>>,
+    /// The hidden classes of all `extend`s.
+    extensions: Vec<ClassId>,
+    /// The same by the place of the word `extend`.
+    extends_at: HashMap<usize, ClassId>,
+    /// `use` lines: the file, the name and its place.
+    uses: Vec<(usize, String, Span)>,
+    /// Methods and mixins that an `extend` adds to a class or a struct, by their places: where the
+    /// `extend` is.
+    outside_text: HashMap<usize, usize>,
+    /// Where the first input of the console starts.
+    first_input: Option<usize>,
     /// Whether we are collecting names from the file being run.
     in_main: bool,
     /// Constants of the other files in the order they are computed.
@@ -609,6 +625,8 @@ pub struct Signature {
     gives: Ty,
     /// `T` in `forall T`.
     forall: Params,
+    /// The type of `self`, if it is a method from an `extend`: it can tell what `T` is.
+    on: Option<Ty>,
     bang: Bang,
     /// Set for a function with `&block`.
     block: Option<Option<Rc<FunctionType>>>,
@@ -652,6 +670,7 @@ impl Signature {
             result: ty(self.result),
             gives: ty(self.gives),
             forall: self.forall.clone(),
+            on: self.on,
             bang: self.bang,
             block,
             is_dynamic: self.is_dynamic,
@@ -870,6 +889,7 @@ impl Context {
             result: Ty::Unknown,
             gives: Ty::Nil,
             forall: Params::default(),
+            on: None,
             bang: match &def.result {
                 result if !def.raises.is_empty() => Bang::Raises {
                     optional: bang(result.as_ref()) == Bang::Optional,
@@ -953,7 +973,7 @@ impl Context {
 
     /// Names that need a cell: they occur in lambdas inside this code.
     fn for_cells(&self, body: &[Expr], class: Option<ClassId>) -> Rc<HashSet<String>> {
-        let is_own = |name: &str| class.is_some_and(|id| self.classes[id].has(name));
+        let is_own = |name: &str| class.is_some_and(|id| self.has_name(id, name));
         Rc::new(names_in_lambdas(body, &is_own).into_iter().collect())
     }
 
@@ -1022,6 +1042,8 @@ struct Builder<'a> {
     object: bool,
     /// Whether the code is in a dynamic file.
     is_dynamic: bool,
+    /// See `Function::file`.
+    file: usize,
     /// The function or method around, also around a lambda.
     def: Option<&'a Def>,
     /// Whether it is the default value of a parameter.
@@ -1205,7 +1227,7 @@ impl Code {
         mut self,
         types: &Types,
         name: String,
-        class: Option<ClassId>,
+        (class, file): (Option<ClassId>, usize),
         params: usize,
         outer: Option<FuncId>,
         is_dynamic: bool,
@@ -1229,6 +1251,7 @@ impl Code {
         Function {
             name,
             class,
+            file,
             cells: 0,
             params,
             is_default: false,
@@ -1260,8 +1283,10 @@ impl<'a> Builder<'a> {
         let in_lambdas = cx.for_cells(body, owner.class);
         let changes = Changes::of(body);
         let is_dynamic = body.first().is_some_and(|first| cx.is_dynamic(first.span));
+        let file = body.first().map_or(0, |first| cx.unit(first.span));
         Self {
             is_dynamic,
+            file,
             cx,
             place,
             scope: owner.scope,
@@ -1310,9 +1335,9 @@ impl<'a> Builder<'a> {
         self.settle_empty();
         self.settle_mixed();
         let types = self.cx.types.clone();
-        let class = self.text_class();
+        let text = (self.text_class(), self.file);
         self.f
-            .finish(&types, name, class, params, None, self.is_dynamic)
+            .finish(&types, name, text, params, None, self.is_dynamic)
     }
 
     /// The class in whose text the code is written: for the code of a mixin it is the mixin itself,
@@ -1562,7 +1587,12 @@ impl<'a> Builder<'a> {
             ExprKind::Raise(value) => self.raise(value, expr.span),
             ExprKind::Begin(begin) => self.begin(begin, None, Ty::Unknown, expr.span),
             // Functions, types and tests are already collected, only constants are computed here.
-            ExprKind::Def(_) | ExprKind::Enum(_) | ExprKind::Test(_) | ExprKind::Group(_) => {}
+            ExprKind::Def(_)
+            | ExprKind::Enum(_)
+            | ExprKind::Extend(_)
+            | ExprKind::Use(_)
+            | ExprKind::Test(_)
+            | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
                 for constant in constants.unwrap_or_default() {
@@ -2055,6 +2085,13 @@ impl<'a> Builder<'a> {
             self.cx.error(target.span, problem);
             return self.value(value);
         }
+        if self.reads_extended(name) && !self.is_param(name) && self.local(name).is_none() {
+            let message = format!(
+                "`{name}` is a field of the type, in an `extend` write it as `self.{name}`"
+            );
+            self.cx.error(target.span, message);
+            return self.value(value);
+        }
         if let Some(field) = self.own_field(name) {
             match (&target.kind, field.parent) {
                 (ExprKind::Name(_), None) => {
@@ -2395,6 +2432,8 @@ impl<'a> Builder<'a> {
             | ExprKind::Class(_)
             | ExprKind::Enum(_)
             | ExprKind::Module(_)
+            | ExprKind::Extend(_)
+            | ExprKind::Use(_)
             | ExprKind::Assert(_)
             | ExprKind::Test(_)
             | ExprKind::Group(_) => {
@@ -2530,6 +2569,15 @@ impl<'a> Builder<'a> {
             ExprKind::Name(name) => match self.own_field(name) {
                 Some(field) if field.parent.is_some() => return self.parent_place(&field, span),
                 Some(field) => self.field(&field, span),
+                None if self.reads_extended(name) => {
+                    let object = self.object(span);
+                    let member = InstrKind::Member {
+                        object,
+                        name: name.as_str().into(),
+                        path: name.as_str().into(),
+                    };
+                    return self.emit(member, span);
+                }
                 None => return self.value(expr),
             },
             ExprKind::Index { target, args } => self.index(target, args),
@@ -2541,6 +2589,16 @@ impl<'a> Builder<'a> {
                 block: None,
             } if args.is_empty() && self.may_be_field(receiver, name) => {
                 let object = self.before_dot(receiver, *safe);
+                if self.calls_extension(object, name) {
+                    let hint = Ty::Unknown;
+                    return self.object_call(
+                        Some(receiver),
+                        object,
+                        (name, args, None),
+                        hint,
+                        span,
+                    );
+                }
                 let member = InstrKind::Member {
                     object,
                     name: name.as_str().into(),
@@ -2566,6 +2624,9 @@ impl<'a> Builder<'a> {
             return false;
         }
         match &receiver.kind {
+            ExprKind::SelfRef if self.has_self() && self.extended().is_some() => {
+                self.own_method(name).is_none()
+            }
             ExprKind::SelfRef => {
                 self.has_self()
                     && self.own_method(name).is_none()
@@ -2819,6 +2880,10 @@ impl<'a> Builder<'a> {
             let value = self.cast(object, receiver, name, &ty, span);
             return self.banged(written_name, Bang::Useless, value, span);
         }
+        if let Some(value) = self.extension_call(receiver, (written_name, args, block), hint, span)
+        {
+            return value;
+        }
         let whole = signature.clone();
         let mut infer = whole.as_ref().and_then(|whole| Infer::new(whole));
         let values = match (&signature, &class) {
@@ -2940,8 +3005,14 @@ impl<'a> Builder<'a> {
             let value = self.read_field(&field, span);
             return self.banged(written, field.bang, value, span);
         }
-        if self.own_method(name).is_some() || self.own_library(name) || written == "super!" {
+        let is_own = self.own_method(name).is_some() || self.own_library(name);
+        if is_own || written == "super!" {
             return self.call(written, &[], None, span);
+        }
+        if self.in_extended(name) {
+            let hint = std::mem::take(&mut self.f.call_place);
+            let object = self.object(span);
+            return self.object_call(None, object, (written, &[], None), hint, span);
         }
         let known = self.class_rule(name).is_some()
             || self.cx.function(self.scope, name).is_some()
@@ -2975,7 +3046,7 @@ impl<'a> Builder<'a> {
             format!("there is no variable `{name}` yet, it will appear after this assignment")
         } else if let Some(message) = self.file_var(name) {
             message
-        } else if let Some(message) = self.hidden(name) {
+        } else if let Some(message) = self.hidden(name).or_else(|| self.through_self(name)) {
             message
         } else if let Some(hint) = ruby_hint(name) {
             hint
@@ -3000,6 +3071,16 @@ impl<'a> Builder<'a> {
         }
         if self.own_library(name) {
             return self.library_call(written, args, block, span);
+        }
+        if self.reads_extended(name) {
+            self.cx.error(span, no_field_args(name));
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
+        if self.in_extended(name) {
+            let hint = std::mem::take(&mut self.f.call_place);
+            let object = self.object(span);
+            return self.object_call(None, object, (written, args, block), hint, span);
         }
         match self.class_rule(name) {
             Some(ClassRule::Call(id)) => return self.class_call(id, written, args, block, span),
@@ -3040,7 +3121,7 @@ impl<'a> Builder<'a> {
                 no_field_args(name)
             };
             self.cx.error(span, message);
-        } else if let Some(message) = self.hidden(name) {
+        } else if let Some(message) = self.hidden(name).or_else(|| self.through_self(name)) {
             self.cx.error(span, message);
         } else {
             let message = match ruby_hint(name) {
@@ -3171,6 +3252,9 @@ impl<'a> Builder<'a> {
         let of_class = self.f.of_class.take();
         let whole = signature;
         let mut infer = Infer::new(whole);
+        if let (Some(infer), Some(on), Some(object)) = (&mut infer, whole.on, object) {
+            self.learn_self(infer, on, object);
+        }
         let values = infer
             .as_mut()
             .map(|infer| self.generic_args(whole, args, infer));
@@ -3475,6 +3559,8 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Class(_)
         | ExprKind::Enum(_)
         | ExprKind::Module(_)
+        | ExprKind::Extend(_)
+        | ExprKind::Use(_)
         | ExprKind::Test(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),

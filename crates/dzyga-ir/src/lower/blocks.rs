@@ -565,8 +565,7 @@ impl Builder<'_> {
 
         // The cells are taken here, inside the lambda they become the first variables.
         let mut cells = Vec::new();
-        let own = self.class.map(|id| self.cx.classes[id].clone());
-        let is_own = |name: &str| own.as_ref().is_some_and(|class| class.has(name));
+        let is_own = |name: &str| self.class.is_some_and(|id| self.cx.has_name(id, name));
         let names = names(&lambda.body, &is_own);
         let names = names.into_iter().flat_map(|name| match self.def {
             Some(def) if name == SUPER => super_params(def),
@@ -650,11 +649,11 @@ impl Builder<'_> {
         self.leave_lambda(span, outside);
 
         let func = code.id;
-        let class = self.text_class();
+        let text = (self.text_class(), self.file);
         let mut function = code.finish(
             &self.cx.types,
             format!("<lambda{}>", index + 1),
-            class,
+            text,
             params.len(),
             None,
             self.is_dynamic,
@@ -773,11 +772,11 @@ impl Builder<'_> {
         let id = code.id;
         self.f.raising_block = code.raises.then_some(block.span);
         let name = format!("<block{}>", index + 1);
-        let class = self.text_class();
+        let text = (self.text_class(), self.file);
         let mut function = code.finish(
             &self.cx.types,
             name,
-            class,
+            text,
             block.params.len(),
             Some(self.f.id),
             self.is_dynamic,

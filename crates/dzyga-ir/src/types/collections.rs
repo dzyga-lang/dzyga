@@ -6,7 +6,7 @@ use super::{
     Dotted, Known, Outcome, Problem, Wants, accepts, no_block, same, told, type_name, unknown,
     wrong_count,
 };
-use crate::ir::{have_common, inherits, related};
+use crate::ir::{extended_types, have_common, inherits, related};
 use crate::names::similar;
 use crate::{
     BinaryOp, Classes, Enums, ItemPart, Literal, MethodParam, Misfit, ParamId, Spread, SpreadCall,
@@ -556,8 +556,8 @@ fn comparable(classes: &Classes, types: &Types, a: Ty, b: Ty) -> bool {
             Ty::Class(a) | Ty::Struct(a) | Ty::Mixin(a),
             Ty::Class(b) | Ty::Struct(b) | Ty::Mixin(b),
         ) => related(classes, a, b) || have_common(classes, a, b),
-        (Ty::Mixin(_), Ty::Int | Ty::Float | Ty::Text) => accepts(classes, types, a, b),
-        (Ty::Int | Ty::Float | Ty::Text, Ty::Mixin(_)) => accepts(classes, types, b, a),
+        (Ty::Mixin(_), _) => accepts(classes, types, a, b),
+        (_, Ty::Mixin(_)) => accepts(classes, types, b, a),
         (Ty::Error(_), Ty::Error(_)) => true,
         (a, b) => same(types, a, b),
     }
@@ -601,6 +601,8 @@ pub fn key_problem(
                     class.is_struct() && class.has_objects() && inherits(classes, *id, mixin)
                 });
                 inside.extend(structs.map(|(id, _)| (Ty::Struct(id), place.clone())));
+                let added = extended_types(classes, mixin);
+                inside.extend(added.map(|ty| (ty, place.clone())));
             }
             Ty::Struct(id) | Ty::Error(Some(id)) => {
                 let Some(class) = classes.get(id) else {

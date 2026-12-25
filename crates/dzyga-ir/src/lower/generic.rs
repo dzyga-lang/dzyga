@@ -72,6 +72,12 @@ impl Infer {
         types.mentions(ty, &open)
     }
 
+    /// What a value of type `got` in the place of type `want` tells.
+    pub fn learn(&mut self, cx: &Context, want: Ty, got: Ty) {
+        // The first value cannot disagree with anything.
+        let _ = compare(cx, self, want, got, true);
+    }
+
     /// From now on the types found so far do not change.
     fn settle(&mut self) {
         for (_, is_final) in self.found.iter_mut().flatten() {

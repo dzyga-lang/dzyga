@@ -732,6 +732,11 @@ impl Builder<'_> {
             .link
             .as_ref()
             .map_or(class, |link| link.host);
+        if let Some(extension) = &self.cx.classes[class].extension {
+            let ty = extension.about.ty;
+            let is_known = !self.is_dynamic || ty.class().is_some();
+            return if is_known { ty } else { told() };
+        }
         match self.cx.described.get(class) {
             Some(about) => Ty::of_class(about.kind, class),
             None if self.cx.is_dynamic(span) => told(),

@@ -12,6 +12,7 @@ use crate::assert::Failed;
 use crate::boundary;
 use crate::by_name;
 use crate::equal::{Search, equal};
+use crate::extensions;
 use crate::hash::Mixer;
 use crate::keys::{self, Action, Keys};
 use crate::lazy;
@@ -313,6 +314,12 @@ pub fn call_method(
         call.check_bang(Bang::Useless, program)?;
         return with(program, call, class);
     }
+    if let Some(method) = extensions::find(program, call.receiver, name, call.place()) {
+        return extensions::call(program, method, call);
+    }
+    if let Some(reason) = extensions::closed(program, &call) {
+        return Err(reason);
+    }
     let hint = class
         .class_methods
         .iter()
@@ -384,7 +391,7 @@ pub fn member(
     target: &Value,
     name: &str,
     path: &Rc<str>,
-    (from, is_dynamic): (Option<ClassId>, bool),
+    (from, file, is_dynamic): (Option<ClassId>, usize, bool),
 ) -> Result<Called, String> {
     if let Some(object) = target.object() {
         let class = &program.classes[object.class];
@@ -417,6 +424,7 @@ pub fn member(
         written: &Written::default(),
         block: None,
         class: from,
+        file,
     };
     call.call(program)
 }

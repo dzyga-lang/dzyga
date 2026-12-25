@@ -43,6 +43,7 @@ impl EnumInfo {
                 result: Ty::Unknown,
                 gives: Ty::Unknown,
                 forall: Params::default(),
+                on: None,
                 bang: Bang::Useless,
                 block: None,
                 is_dynamic,

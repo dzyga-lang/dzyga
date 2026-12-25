@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{Borrow, ClassId, EnumId, FieldId, FuncId, Known, Program, Ty, accepts, type_name};
 
+use crate::extensions;
 use crate::ops::Outcome;
 use crate::tags;
 use crate::value::{Lambda, Object, Raised, Value};
@@ -206,12 +207,17 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
         | (Ty::Mixin(_), Value::Object(object) | Value::Struct(object)) => {
             tags::is_kind_of(program, want, object)
         }
-        (Ty::Mixin(id), Value::Int(_) | Value::Float(_) | Value::Str(_)) => {
-            program.classes[id].is_comparable()
+        (Ty::Mixin(id), Value::Int(_) | Value::Float(_) | Value::Str(_))
+            if program.classes[id].is_comparable() =>
+        {
+            true
         }
-        (Ty::Mixin(id), Value::Array(_) | Value::Set(_) | Value::Range(_)) => {
-            program.classes[id].is_enumerable()
+        (Ty::Mixin(id), Value::Array(_) | Value::Set(_) | Value::Range(_))
+            if program.classes[id].is_enumerable() =>
+        {
+            true
         }
+        (Ty::Mixin(id), _) => extensions::has_mixin(program, value, id),
         (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
         (Ty::Tuple(id), Value::Tuple(tuple)) => {
             let known = types.parts(id);

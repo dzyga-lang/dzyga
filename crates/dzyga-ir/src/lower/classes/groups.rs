@@ -93,6 +93,7 @@ pub fn lower_group<'a>(
         link: None,
         include: None,
         library: None,
+        extension: None,
         items: None,
         broken: false,
         fields,

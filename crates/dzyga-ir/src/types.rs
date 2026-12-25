@@ -16,7 +16,7 @@ pub use self::collections::{
     has_empty, is_complete, join, key_problem, library_kind, parts_after_star,
 };
 use crate::generics::as_ancestor;
-use crate::ir::{have_common, inherits, related};
+use crate::ir::{Target, have_common, inherits, is_extended, related};
 use crate::methods::{SUPER_LIBRARY, without_super};
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
@@ -260,8 +260,15 @@ pub fn accepts(classes: &Classes, types: &Types, want: Ty, got: Ty) -> bool {
         (Ty::Mixin(want), Ty::Class(got) | Ty::Struct(got) | Ty::Mixin(got)) => {
             inherits(classes, got, want)
         }
-        (Ty::Mixin(want), Ty::Int | Ty::Float | Ty::Text) => classes[want].is_comparable(),
-        (Ty::Mixin(want), Ty::Array(_) | Ty::Set(_) | Ty::Range) => classes[want].is_enumerable(),
+        (Ty::Mixin(want), Ty::Int | Ty::Float | Ty::Text) if classes[want].is_comparable() => true,
+        (Ty::Mixin(want), Ty::Array(_) | Ty::Set(_) | Ty::Range)
+            if classes[want].is_enumerable() =>
+        {
+            true
+        }
+        (Ty::Mixin(want), got) if Target::of(types, got).is_some() => {
+            Target::of(types, got).is_some_and(|got| is_extended(classes, got, want))
+        }
         (Ty::Error(None), Ty::Error(_)) => true,
         (Ty::Tuple(want), Ty::Tuple(got)) => {
             let (want, got) = (types.parts(want), types.parts(got));
@@ -1449,8 +1456,8 @@ impl Known<'_> {
                 Ty::Class(a) | Ty::Struct(a) | Ty::Mixin(a),
                 Ty::Class(b) | Ty::Struct(b) | Ty::Mixin(b),
             ) if related(self.classes, a, b) || have_common(self.classes, a, b) => {}
-            (Ty::Mixin(_), Ty::Int | Ty::Float | Ty::Text) if self.accepts(left_ty, right_ty) => {}
-            (Ty::Int | Ty::Float | Ty::Text, Ty::Mixin(_)) if self.accepts(right_ty, left_ty) => {}
+            (Ty::Mixin(_), _) if self.accepts(left_ty, right_ty) => {}
+            (_, Ty::Mixin(_)) if self.accepts(right_ty, left_ty) => {}
             (Ty::Enum(a), Ty::Enum(b)) if a == b => {}
             (Ty::Enum(id), Ty::Symbol) => self.compared_symbol(op, id, right)?,
             (Ty::Symbol, Ty::Enum(id)) => self.compared_symbol(op, id, left)?,

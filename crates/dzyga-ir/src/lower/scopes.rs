@@ -105,7 +105,7 @@ impl Context {
     }
 
     /// Whether it was declared before the current console input: such a name can be declared again.
-    fn is_old(&self, span: Span) -> bool {
+    pub fn is_old(&self, span: Span) -> bool {
         span.start < self.input
     }
 
@@ -197,6 +197,10 @@ impl Context {
                     items.push(Item::Test(test, statement.span));
                     *next_id += 1;
                 }
+                ExprKind::Extend(extend) => {
+                    self.collect_extend(extend, statement.span, items, next_id);
+                }
+                ExprKind::Use(name) => self.collect_use(name),
                 ExprKind::Group(group) => {
                     items.push(Item::Group(group));
                     *next_id += count_functions(group);
@@ -514,12 +518,19 @@ impl Context {
         ))
     }
 
-    /// The mixin from `include` in a type. Looked up around the type, like a parent.
-    pub fn find_mixin(&self, class: ClassId, path: &[String]) -> Result<ClassId, Missing> {
+    /// The mixin from `include` in a type. Looked up around the type, like a parent. `is_outside` is
+    /// set for an `include` from an `extend`: that one is always right in a file.
+    pub fn find_mixin(
+        &self,
+        class: ClassId,
+        path: &[String],
+        is_outside: bool,
+    ) -> Result<ClassId, Missing> {
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
         let first = path[0];
         let name = path.join("::");
         let outer = self.scopes[self.classes[class].scope].outer;
+        let outer = if is_outside { Some(Scope::FILE) } else { outer };
         let what = match self.find_around(outer, first) {
             Some(found) => {
                 match self.follow(found, &path[1..], &|id| Ok(self.classes[id].parent))? {

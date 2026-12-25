@@ -13,6 +13,7 @@ use crate::boundary;
 use crate::branches;
 use crate::by_name;
 use crate::equal;
+use crate::extensions;
 use crate::hash;
 use crate::input::Input;
 use crate::keys;
@@ -1202,7 +1203,8 @@ fn call(
             written,
         } => set_index(program, &frame.vars[*target], frame.all(args), written),
         InstrKind::Member { object, name, path } => {
-            let from = (class, frame.is_dynamic);
+            let file = program.functions[frame.func].file;
+            let from = (class, file, frame.is_dynamic);
             member(program, &frame.vars[*object], name, path, from)
         }
         InstrKind::SetName {
@@ -1235,6 +1237,7 @@ fn call(
                 written,
                 block: block.transpose()?,
                 class,
+                file: program.functions[frame.func].file,
             };
             method.call(program)
         }
@@ -1311,6 +1314,7 @@ fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<C
                 written: &written,
                 block,
                 class: program.functions[frame.func].class,
+                file: program.functions[frame.func].file,
             };
             method.call(program)
         }
@@ -1336,6 +1340,8 @@ pub struct MethodCall<'a> {
     pub block: Option<Passed>,
     /// The class whose text contains the call.
     pub class: Option<ClassId>,
+    /// The file with the call, see `Function::file`.
+    pub file: usize,
 }
 
 /// An instruction either gives a result at once or needs to run program code.
@@ -1436,11 +1442,24 @@ impl MethodCall<'_> {
         {
             return ready::call(program, &ready, self);
         }
+        if !is_native {
+            if let Some(method) = extensions::find(program, receiver, name, self.place()) {
+                return extensions::call(program, method, self);
+            }
+            if let Some(reason) = extensions::closed(program, &self) {
+                return Err(reason);
+            }
+        }
         let value = ops::method(receiver, name, &self.args)?;
         if self.block.is_some() {
             return Err(no_block(name));
         }
         Ok(Called::Value(value))
+    }
+
+    /// Where the call is written: this tells which extensions it sees.
+    pub fn place(&self) -> (Option<ClassId>, usize) {
+        (self.class, self.file)
     }
 
     /// `bang` is what `!` can do for the method or field that was found.
@@ -1508,13 +1527,22 @@ pub fn is_builtin(receiver: &Value, name: &str) -> bool {
 
 /// Whether a method of an object, called as `written`, can return `nil` even with `!`.
 fn keeps_nil(program: &Program, frame: &Frame, receiver: &Value, written: &str) -> bool {
-    let Some(object) = receiver.object() else {
-        return false;
-    };
     let name = written
         .strip_suffix('!')
         .expect("only calls with `!` are here");
-    let method = program.classes[object.class].method(name);
+    let class = receiver
+        .object()
+        .map(|object| &program.classes[object.class]);
+    let method = class.and_then(|class| class.method(name));
+    let method = method.or_else(|| {
+        let function = &program.functions[frame.func];
+        let is_own = match class {
+            Some(class) => class.field(name).is_some(),
+            None => is_builtin(receiver.inner(), name),
+        };
+        let place = (function.class, function.file);
+        extensions::find(program, receiver, name, place).filter(|_| !is_own)
+    });
     method.is_some_and(|method| {
         // An ordinary file knows nothing about what this method can give.
         let is_foreign = !frame.is_dynamic && program.functions[method.func].is_dynamic;

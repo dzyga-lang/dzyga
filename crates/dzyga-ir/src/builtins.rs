@@ -110,6 +110,7 @@ impl Code {
             function: Function {
                 name: name.into(),
                 class: None,
+                file: usize::MAX,
                 cells: 0,
                 params,
                 is_default: false,

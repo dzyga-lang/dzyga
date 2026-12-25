@@ -40,6 +40,7 @@ impl Context {
         let mut broken: Vec<bool> = found.iter().map(Result::is_err).collect();
         let mut parents: Vec<Option<ClassId>> =
             found.into_iter().map(|p| p.unwrap_or_default()).collect();
+        self.find_targets(items, &mut broken);
         let (includes, mixins) = self.find_includes(&classes, first_new, &mut broken);
 
         // Classes in such an order that a parent goes before its subclass.
@@ -96,6 +97,7 @@ impl Context {
                 self.wrong_mixins.insert(id);
             }
         }
+        self.check_extensions(items);
         if self.in_console {
             let new = classes[first_new..].iter();
             self.old_classes
@@ -200,6 +202,7 @@ impl Context {
             link: link.clone(),
             include: own.include,
             library: own.library,
+            extension: own.extension.clone(),
             items: own.items,
             broken: false,
             fields: Vec::new(),

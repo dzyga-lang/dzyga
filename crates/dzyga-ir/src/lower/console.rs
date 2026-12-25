@@ -9,8 +9,8 @@ use dzyga_syntax::{Error, Sources, Span, Tree};
 use super::classes::no_text;
 use super::library::TextId;
 use super::{
-    Builder, Context, Item, LocalKind, Owner, Place, bodies, is_declaration, lower_items,
-    with_library,
+    Builder, Context, Item, LocalKind, Owner, Place, bodies, extensions, is_declaration,
+    lower_items, with_library,
 };
 use crate::{ConstId, End, FuncId, InstrKind, Program, Ty};
 
@@ -97,10 +97,13 @@ impl Console {
     /// Or the texts of the library this input needs, then everything stays as it was.
     fn add_with(&mut self, tree: &Tree, library: &[TextId]) -> Result<Added, Vec<TextId>> {
         let mut cx = self.cx.for_input(tree.start);
+        let merged = extensions::merge(&[&tree.body]).unwrap_or_default();
+        let body = merged.files.first().map_or(&tree.body, |body| body);
+        cx.outside_text.extend(merged.outside);
         let first = self.program.functions.len();
         let mut items = Vec::new();
         let mut next_id = first + 1;
-        cx.collect_main(&tree.body, &mut items, &mut next_id);
+        cx.collect_main(body, &mut items, &mut next_id);
         cx.collect_library(library, &mut items, &mut next_id);
         cx.finish_collect(&items, next_id);
         let span = Span {
@@ -112,7 +115,7 @@ impl Console {
             let file = cx.file(span);
             cx.own_checks.insert(file);
         }
-        cx.check_no_tests(&tree.body);
+        cx.check_no_tests(body);
         items.retain(|item| !matches!(item, Item::Test(..) | Item::Group(_)));
 
         let known = self.vars.len();
@@ -124,7 +127,7 @@ impl Console {
             loose: false,
         });
         let mut vars: Vec<_> = self.vars.iter().cloned().chain(new).collect();
-        let input = Builder::input(&mut cx, &tree.body, first, &mut vars, known);
+        let input = Builder::input(&mut cx, body, first, &mut vars, known);
         let functions = &mut self.program.functions;
         functions.push(input);
         lower_items(&mut cx, items, functions, &mut Vec::new());
@@ -172,6 +175,10 @@ impl Console {
             }
             let func = Err(errors);
             return Ok(Added { func, warnings });
+        }
+        for id in cx.extensions.iter().filter(|id| **id < known.0) {
+            let about = cx.extension(*id).map(|known| known.about.clone());
+            program.classes.own_mut()[*id].extension = about;
         }
         self.cx = cx;
         self.vars = vars;
@@ -222,6 +229,11 @@ impl Context {
             old_classes: self.old_classes.clone(),
             mixins: self.mixins.clone(),
             library: self.library.clone(),
+            extensions: self.extensions.clone(),
+            extends_at: self.extends_at.clone(),
+            uses: self.uses.clone(),
+            outside_text: self.outside_text.clone(),
+            first_input: self.first_input.or(Some(start)),
             files,
             ..Self::new(types)
         }

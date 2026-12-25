@@ -1,0 +1,44 @@
+# An extension adds methods to a type that is already there.
+extend Int
+  def double : Int
+    self * 2
+  end
+
+  def times_text(text : String) : String
+    result = ""
+    for _ in 1..self
+      result = "#{result}#{text}"
+    end
+    result
+  end
+end
+
+extend String
+  def shout : String
+    "#{self}!"
+  end
+end
+
+puts 5.double
+puts 3.times_text("ab")
+puts "hi".shout.shout
+puts [1, 2].map(&:double)
+
+# A mixin for a type from another place.
+mixin Described
+  abstract def describe : String
+
+  def hello : String
+    "this is #{describe}"
+  end
+end
+
+extend Bool
+  include Described
+
+  def describe : String
+    if self then "yes" else "no" end
+  end
+end
+
+puts true.hello

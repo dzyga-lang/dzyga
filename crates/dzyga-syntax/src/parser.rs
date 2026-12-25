@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr,
-    ExprKind, Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Include, Label,
-    Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot,
-    SlotKind, StrPiece, Test, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
+    ExprKind, Extend, Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Include,
+    Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart,
+    Slot, SlotKind, StrPiece, Test, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
 
@@ -41,7 +41,7 @@ const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the t
                                 parameter. Pass the array itself";
 
 const ONLY_IN_MIXIN: &str = "`abstract def` is only allowed in a `mixin`";
-const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct` and `mixin`";
+const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct`, `mixin` and `extend`";
 const ONLY_LOCALS: &str = "when there are several names to the left of `=`, they can only be variables, `_` and the same groups in parentheses";
 const INT_BOUND: &str = "range bounds in a branch are integers, compare the rest in a condition: \
                          `in n if n <= ...`";
@@ -56,6 +56,8 @@ const SHORT_TUPLE: &str = "a tuple has at least two values";
 const GUARDED: &str = "the body with `rescue` or `finally`";
 const IN_MIXIN: &str = "directly in a mixin there can only be fields, `lazy`, `def`, \
                         `abstract def`, `include` and a `private` line";
+const IN_EXTENSION: &str = "an extension only adds methods: inside there can only be `def`, `include` and a \
+                            `private` line";
 const IN_GROUP: &str = "directly in `describe` and `context` there can only be `it`, `let`, \
                         `before`, `after`, `describe` and `context`";
 /// The name from `rescue e : NotFound`.
@@ -434,6 +436,7 @@ impl Parser<'_> {
             )) => self.exit()?,
             Some(TokenKind::Name(word)) if self.at_test_word(word) => self.test_word()?,
             _ if self.at_type_declaration() => self.type_declaration()?,
+            Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
             _ => self.assignment()?,
         };
         let declaration = matches!(
@@ -442,6 +445,8 @@ impl Parser<'_> {
                 | ExprKind::Class(_)
                 | ExprKind::Enum(_)
                 | ExprKind::Module(_)
+                | ExprKind::Extend(_)
+                | ExprKind::Use(_)
                 | ExprKind::Test(_)
                 | ExprKind::Group(_)
         );
@@ -1432,6 +1437,13 @@ impl Parser<'_> {
         if taken && word == "test" {
             return fail(self.span(), "`test` is only allowed directly in a file");
         }
+        if declares && matches!(word, "extend" | "use") {
+            if word == "extend" && self.in_module && !self.in_def {
+                return self.unsupported("`extend` inside a module");
+            }
+            let message = format!("`{word}` is only allowed directly in a file");
+            return fail(self.span(), message);
+        }
         if declares || taken {
             return self.unsupported(&format!("`{word}`"));
         }
@@ -2154,6 +2166,183 @@ impl Parser<'_> {
         )
     }
 
+    // Extensions
+
+    /// Whether `extend Int` or `use TimeUnits` starts here. In other places these are ordinary
+    /// names.
+    fn at_extension(&self, word: &str) -> bool {
+        let next = self.tokens.get(self.pos + 1);
+        matches!(word, "extend" | "use")
+            && next.is_some_and(|t| {
+                t.space_before && matches!(t.kind, TokenKind::Const(_) | TokenKind::Name(_))
+            })
+            && !self.in_def
+            && !self.in_module
+            && self.class_fields.is_none()
+            && self.depth <= self.level
+    }
+
+    fn extension(&mut self) -> Parsed<Expr> {
+        let word = self.bump_span();
+        if self.text(word) == "use" {
+            let small = "the name of an extension starts with a capital letter: `use TimeUnits`";
+            let name = self.extension_name(small)?;
+            if self.at_op(Op::Comma) {
+                let message = "one `use` takes one name, write the next one on its own line";
+                return fail(self.span(), message);
+            }
+            return Ok(self.expr(word.start, ExprKind::Use(name)));
+        }
+        let small = "the name of a type starts with a capital letter: `extend Int`";
+        let ty = self.declared_path("type name", small)?;
+        let of_part = self.at_op(Op::LParen) || self.at_op(Op::Question);
+        if of_part && !self.space_before() {
+            let what = if self.at_op(Op::LParen) {
+                "an extension for a type with parentheses, write only its name"
+            } else {
+                "an extension for a type with `?`"
+            };
+            return fail(ty.span, format!("not supported yet: {what}"));
+        }
+        let name = if matches!(self.peek(), Some(TokenKind::Name(word)) if word == "as") {
+            self.pos += 1;
+            let small =
+                "the name of an extension starts with a capital letter: `extend Int as TimeUnits`";
+            Some(self.extension_name(small)?)
+        } else {
+            None
+        };
+        self.newline_after_header()?;
+        self.skip_newlines();
+
+        let outer_parent = std::mem::replace(&mut self.parent, ty.path.last().cloned());
+        let outer_fields = self.class_fields.replace(Vec::new());
+        let outer_level = std::mem::replace(&mut self.level, self.depth + 1);
+        let outer = std::mem::take(&mut self.locals);
+        let outer_gone = std::mem::take(&mut self.gone);
+        let outer_reads = self.gone_reads.len();
+        let params: &[&str] = match &*ty.path.join("::") {
+            "Array" | "Set" => &["T"],
+            "Hash" => &["K", "V"],
+            _ => &[],
+        };
+        let params = params.iter().map(|param| TypeParam {
+            name: param.to_string(),
+            span: ty.span,
+        });
+        let mut class = Class {
+            kind: ClassKind::Class,
+            name: ty.path.join("::"),
+            name_span: ty.span,
+            params: params.collect(),
+            parent: None,
+            parent_args: Vec::new(),
+            includes: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            items: Vec::new(),
+            privates: Vec::new(),
+        };
+        while self.peek().is_some() && !self.at_keyword(Keyword::End) {
+            self.extension_member(&mut class)?;
+            self.end_of_line()?;
+            self.skip_newlines();
+        }
+        self.close(word)?;
+        self.locals = outer;
+        self.gone = outer_gone;
+        self.class_fields = outer_fields;
+        self.parent = outer_parent;
+        self.level = outer_level;
+        let methods = class.methods.iter().map(|method| &*method.def.name);
+        let methods: Vec<&str> = methods.collect();
+        self.settle_reads(outer_reads, &methods, &class.includes);
+        let extend = Extend { ty, name, class };
+        Ok(self.expr(word.start, ExprKind::Extend(Box::new(extend))))
+    }
+
+    fn extension_name(&mut self, small: &str) -> Parsed<TypeParam> {
+        let span = self.span();
+        match self.peek() {
+            Some(TokenKind::Const(name)) => {
+                let name = name.clone();
+                self.pos += 1;
+                Ok(TypeParam { name, span })
+            }
+            Some(TokenKind::Name(_)) => fail(span, small),
+            _ => self.expected("extension name"),
+        }
+    }
+
+    fn extension_member(&mut self, class: &mut Class) -> Parsed<()> {
+        self.no_public()?;
+        let start = self.span();
+        let mark = match self.mark() {
+            Some((Mark::Writable, _)) => return fail(start, IN_EXTENSION),
+            Some((Mark::Private, span)) => Some(span),
+            None => None,
+        };
+        if let Some(span) = mark
+            && (self.peek().is_none() || self.at_newline() || self.at_keyword(Keyword::End))
+        {
+            class.privates.push(span);
+            return Ok(());
+        }
+        match self.peek() {
+            Some(TokenKind::Keyword(Keyword::Def)) => {
+                let word = self.span();
+                let kind = |at: usize| self.tokens.get(self.pos + at).map(|t| &t.kind);
+                let of_class = kind(1) == Some(&TokenKind::Keyword(Keyword::SelfKw))
+                    && kind(2) == Some(&TokenKind::Op(Op::Dot));
+                let is_setter = matches!(kind(1), Some(TokenKind::Name(_)))
+                    && kind(2) == Some(&TokenKind::Op(Op::Assign))
+                    && !self.tokens[self.pos + 2].space_before;
+                if of_class || is_setter {
+                    let what = if of_class { "`def self.`" } else { "a setter" };
+                    let message = format!("{what} cannot be here: {IN_EXTENSION}");
+                    return fail(word, message);
+                }
+                let (_, def, span) = self.method(false)?;
+                class.methods.push(Method {
+                    private: mark.or(class.privates.last().copied()),
+                    on_class: false,
+                    is_abstract: false,
+                    def,
+                    span,
+                });
+                Ok(())
+            }
+            Some(TokenKind::Keyword(Keyword::Include)) => {
+                if let Some(span) = mark {
+                    return fail(span, "`private` is not written before `include`");
+                }
+                let include = self.include()?;
+                class.includes.push(include);
+                Ok(())
+            }
+            _ => fail(start, IN_EXTENSION),
+        }
+    }
+
+    /// Reads of closed names in a body that has just ended: a method of this body can have such a
+    /// name, and so can its mixins.
+    fn settle_reads(&mut self, first: usize, methods: &[&str], includes: &[Include]) {
+        let reads = self.gone_reads.split_off(first);
+        let mixins = includes.iter();
+        let mixins: Vec<String> = mixins
+            .filter_map(|include| include.mixin.path.last().cloned())
+            .collect();
+        for mut read in reads {
+            if !(read.in_class && methods.contains(&&*read.name)) {
+                if read.in_class {
+                    read.ancestors.extend(mixins.iter().cloned());
+                }
+                read.in_class = false;
+                self.gone_reads.push(read);
+            }
+        }
+    }
+
     // Classes, structs and `error`
 
     fn class(&mut self, kind: ClassKind) -> Parsed<Expr> {
@@ -2258,21 +2447,9 @@ impl Parser<'_> {
         self.parent = outer_parent;
         self.level = outer_level;
         // A name from a closed body can also be a method of this class.
-        let reads = self.gone_reads.split_off(outer_reads);
-        let is_method = |name: &str| class.methods.iter().any(|m| m.def.name == name);
-        let mixins = class.includes.iter();
-        let mixins: Vec<String> = mixins
-            .filter_map(|include| include.mixin.path.last().cloned())
-            .collect();
-        for mut read in reads {
-            if !(read.in_class && is_method(&read.name)) {
-                if read.in_class {
-                    read.ancestors.extend(mixins.iter().cloned());
-                }
-                read.in_class = false;
-                self.gone_reads.push(read);
-            }
-        }
+        let methods = class.methods.iter().map(|method| &*method.def.name);
+        let methods: Vec<&str> = methods.collect();
+        self.settle_reads(outer_reads, &methods, &class.includes);
         Ok(self.expr(word.start, ExprKind::Class(Box::new(class))))
     }
 
@@ -3024,7 +3201,9 @@ impl Parser<'_> {
             }
             Some(TokenKind::Keyword(Keyword::Include)) => {
                 self.no_mark(mark, "`include`")?;
-                self.include(class)
+                let include = self.include()?;
+                class.includes.push(include);
+                Ok(())
             }
             Some(TokenKind::Keyword(Keyword::Mixin)) => fail(
                 self.span(),
@@ -3114,7 +3293,7 @@ impl Parser<'_> {
     }
 
     /// `include Shop::Named`
-    fn include(&mut self, class: &mut Class) -> Parsed<()> {
+    fn include(&mut self) -> Parsed<Include> {
         self.pos += 1;
         let mixin = self.declared_path(
             "mixin name",
@@ -3129,8 +3308,7 @@ impl Parser<'_> {
             let message = "one `include` takes one mixin, write the next one on its own line";
             return fail(self.span(), message);
         }
-        class.includes.push(Include { mixin, args });
-        Ok(())
+        Ok(Include { mixin, args })
     }
 
     /// `what` cannot have a modifier before it.

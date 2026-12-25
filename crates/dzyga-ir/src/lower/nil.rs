@@ -244,7 +244,10 @@ impl Builder<'_> {
     pub fn self_hint(&self, name: &str) -> Option<Ty> {
         match self.own_method(name) {
             Some(getter) => Some(getter.result),
-            None => self.own_field(name).map(|field| field.hint),
+            None => {
+                let field = self.own_field(name).map(|field| field.hint);
+                field.or_else(|| self.extended_hint(name))
+            }
         }
     }
 

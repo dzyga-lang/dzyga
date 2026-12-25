@@ -1,0 +1,20 @@
+extend Int
+  def double() : Int { (self * 2) }
+  def times_text(text : String) : String { result = <>; for _ in (1..self) { $result = <#{$result} #{$text}> }; $result }
+end
+extend String
+  def shout() : String { <#{self} "!"> }
+end
+puts(5.double())
+puts(3.times_text(<"ab">))
+puts(<"hi">.shout().shout())
+puts([1, 2].map() &:double)
+mixin Described
+  abstract def describe() : String
+  def hello() : String { <"this is " #{describe}> }
+end
+extend Bool
+  include Described
+  def describe() : String { if self { <"yes"> } else { <"no"> } }
+end
+puts(true.hello())

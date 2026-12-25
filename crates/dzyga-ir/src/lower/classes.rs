@@ -14,6 +14,7 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::{Error, Op, Span};
 
+use super::extensions::{ExtensionInfo, TextName};
 use super::generic::{Found, Infer};
 use super::{
     Builder, Context, Item, LocalKind, Named, Owner, Place, ReadyArgs, ScopeId, Signature, bang,
@@ -45,6 +46,7 @@ pub fn is_operator(name: &str) -> bool {
 }
 
 /// At first there is only what is written in the class itself, `inherit` adds the rest.
+#[derive(Clone)]
 pub struct ClassInfo {
     id: ClassId,
     pub kind: ClassKind,
@@ -66,6 +68,8 @@ pub struct ClassInfo {
     /// The first `include` of this type.
     include: Option<Span>,
     pub(super) library: Option<Library>,
+    /// Set for the hidden class of an `extend`.
+    pub extension: Option<Rc<ExtensionInfo>>,
     /// `Song` in `include Enumerable(Song)`, also from an ancestor.
     pub items: Option<Ty>,
     /// An error with the parent of this class or its ancestor: what the object has is unknown.
@@ -109,11 +113,16 @@ struct MethodInfo {
     owner: ClassId,
     /// The class in whose text this method is written.
     from: ClassId,
+    /// Where its name is.
+    place: Span,
 }
 
 impl ClassInfo {
     pub fn title(&self) -> String {
         let is_copy = self.link.is_some();
+        if self.extension.is_some() {
+            return format!("`{}`", self.name);
+        }
         title(
             if is_copy { ClassKind::Mixin } else { self.kind },
             &self.name,
@@ -152,6 +161,83 @@ impl ClassInfo {
     /// Whether it is the hidden class of a test group.
     pub fn is_group(&self) -> bool {
         self.group
+    }
+
+    // For checks of an `extend`
+
+    /// Whether this mixin asks for a method with this name.
+    pub fn needs(&self, name: &str) -> bool {
+        self.method(name).is_some_and(|method| method.is_abstract)
+    }
+
+    /// Where the text of the class or the mixin itself has this name: a field or a method with a
+    /// body.
+    pub fn writes(&self, name: &str) -> Option<Span> {
+        let mut fields = self.fields.iter();
+        let field = fields.find(|field| field.own && *field.name == *name);
+        let mut methods = self.written_methods();
+        let method = methods.find(|method| *method.name == *name && !method.is_abstract);
+        method
+            .map(|method| method.place)
+            .or(field.map(|field| field.written.1))
+    }
+
+    fn written_methods(&self) -> impl Iterator<Item = &MethodInfo> {
+        let home = self.home();
+        self.methods
+            .iter()
+            .filter(move |method| method.from == home)
+    }
+
+    /// Methods with their places that are written here and are visible from outside.
+    pub fn open_methods(&self) -> Vec<(Rc<str>, Span)> {
+        let methods = self.written_methods().filter(|method| !method.private);
+        methods
+            .map(|method| (method.name.clone(), method.place))
+            .collect()
+    }
+
+    /// All names from the text of this mixin and the mixins it includes.
+    pub fn text_names(&self) -> Vec<(Rc<str>, TextName)> {
+        let fields = self.fields.iter();
+        let fields = fields.map(|field| (field.name.clone(), TextName::Field));
+        let methods = self.methods.iter().map(|method| {
+            let what = match method {
+                method if method.private => TextName::Private,
+                method if method.is_abstract => TextName::Abstract,
+                _ => TextName::Ready,
+            };
+            (method.name.clone(), what)
+        });
+        fields.chain(methods).collect()
+    }
+
+    /// Whether code outside the class sees this field or method.
+    pub fn is_seen(&self, name: &str) -> bool {
+        if let Some(method) = self.method(name) {
+            return !method.private;
+        }
+        let field = self.field(name).map(|field| &self.fields[field]);
+        field.is_some_and(|field| field.access != Access::Private) || self.has_library(name)
+    }
+
+    /// The error for code outside about a name that is `private`.
+    pub fn closed(&self, name: &str) -> Option<String> {
+        let what = match self.method(name) {
+            Some(method) => method.private.then_some("method"),
+            None => {
+                let field = &self.fields[self.field(name)?];
+                (field.access == Access::Private).then_some("field")
+            }
+        }?;
+        let title = self.title();
+        Some(format!(
+            "`{name}` is a `private` {what} of {title}, an `extend` does not see it"
+        ))
+    }
+
+    pub fn set_extension(&mut self, about: ExtensionInfo) {
+        self.extension = Some(Rc::new(about));
     }
 
     /// Signatures of the methods of an object, in the same order as in `describe`.
@@ -347,6 +433,7 @@ impl ClassInfo {
             mixin: self.link.as_ref().map(|link| link.mixin),
             include: self.include,
             library: self.library,
+            extension: self.extension.as_ref().map(|known| known.about.clone()),
             items: self.items,
             params: self.params.clone(),
             kin: self.kin,
@@ -386,6 +473,7 @@ impl Generic for Rc<ClassInfo> {
             link: self.link.clone(),
             include: self.include,
             library: self.library,
+            extension: self.extension.clone(),
             items: self.items.map(ty),
             broken: self.broken,
             fields: fields.collect(),
@@ -433,8 +521,10 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
     let scope = cx.classes[id].scope;
     let is_copy = cx.classes[id].link.is_some();
     if !is_copy {
-        cx.check_params(scope, &class.name, &class.params);
-        cx.visible = cx.classes[id].params.to_vec();
+        if cx.classes[id].extension.is_none() {
+            cx.check_params(scope, &class.name, &class.params);
+        }
+        cx.visible = cx.text_params(id).to_vec();
         cx.check_kin(id, class);
         for arg in class.includes.iter().flat_map(|include| &include.args) {
             cx.check_type(scope, arg);
@@ -491,7 +581,14 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         if method.is_abstract && is_copy {
             continue;
         }
-        let owner = owner(!method.on_class);
+        let owner = match cx.outsider(method.def.name_span.start) {
+            Some(from) => Owner {
+                scope: cx.classes[from].scope,
+                class: Some(from),
+                object: true,
+            },
+            None => owner(!method.on_class),
+        };
         lower_method(cx, &method.def, owner, method.is_abstract, functions);
     }
     cx.visible.clear();
@@ -561,6 +658,7 @@ impl Context {
             link: None,
             include: None,
             library: None,
+            extension: None,
             items: None,
             broken: false,
             fields: own.fields,
@@ -647,6 +745,7 @@ impl Context {
                 is_abstract: method.is_abstract,
                 owner: id,
                 from: id,
+                place: method.def.name_span,
             });
         }
         own
@@ -659,7 +758,7 @@ impl Context {
         if self.is_dynamic(class.name_span) {
             self.dynamic_classes.insert(id);
         }
-        self.visible = self.classes[id].params.to_vec();
+        self.visible = self.text_params(id).to_vec();
         let info = self.class_mut(id);
         let mut fields = std::mem::take(&mut info.fields);
         let mut methods = std::mem::take(&mut info.methods);
@@ -679,9 +778,17 @@ impl Context {
                 on_object.next()
             };
             let known = known.expect("the method is already collected");
+            let scope = match self.outsider(method.def.name_span.start) {
+                Some(from) => self.classes[from].scope,
+                None => scope,
+            };
             self.fill_signature(scope, &method.def, &mut known.signature);
         }
         self.visible.clear();
+        if self.classes[id].extension.is_some() {
+            let signatures = methods.iter_mut().map(|method| &mut method.signature);
+            self.sign_extension(id, signatures.collect());
+        }
         let info = self.class_mut(id);
         info.fields = fields;
         info.methods = methods;
@@ -1114,6 +1221,14 @@ impl Builder<'_> {
 
     pub fn own_method(&self, name: &str) -> Option<Rc<Signature>> {
         let info = &self.cx.classes[self.class?];
+        // Nothing can be above a type that is not a class, so its method is known at once.
+        if let Some(host) = self.extended_host()
+            && info.knows(name)
+            && let Some(method) = self.cx.classes[host].method(name)
+            && info.sees_method(method)
+        {
+            return self.object.then(|| self.seen(name, &method.signature));
+        }
         if let Some((_, method)) = self.promised(name) {
             return self.object.then(|| method.signature.clone());
         }
@@ -1187,6 +1302,9 @@ impl Builder<'_> {
         let Some(class) = self.class.map(|id| &self.cx.classes[id]) else {
             return false;
         };
+        if class.extension.is_some() || self.extended_host().is_some() {
+            return false;
+        }
         if class.overridden.contains(name)
             || self.cx.only_abstract(class, name).is_some()
             || self.promised(name).is_some()
@@ -1285,6 +1403,9 @@ impl Builder<'_> {
             _ => unreachable!("inside a class there is always `self`"),
         };
         if level == 0 && !cell {
+            if self.extends_struct() {
+                return self.emit(InstrKind::Copy(id), span);
+            }
             return id;
         }
         let mut read = self.read(level, id, cell, span);
@@ -1410,7 +1531,8 @@ impl Builder<'_> {
         value: &Expr,
         span: Span,
     ) -> VarId {
-        if matches!(object.kind, ExprKind::SelfRef) && self.has_self() {
+        if matches!(object.kind, ExprKind::SelfRef) && self.has_self() && self.extended().is_none()
+        {
             return self.assign_self(name, place, op, value, span);
         }
         if let Some(Named::Const(_)) = self.named(object) {
@@ -1591,6 +1713,16 @@ impl Builder<'_> {
         if name == "with" && self.in_struct() {
             let copy = self.self_with(args, block, span);
             return self.banged(written, Bang::Useless, copy, span);
+        }
+        if self.extended().is_some() || self.sees_extension(name) {
+            if let Some(message) = self.closed_in_type(name) {
+                self.cx.error(span, message);
+                self.check_rest(name, args, block);
+                return self.emit(InstrKind::Nil, span);
+            }
+            let hint = std::mem::take(&mut self.f.call_place);
+            let object = self.object(span);
+            return self.object_call(None, object, (written, args, block), hint, span);
         }
         let message = if field.is_some() {
             no_field_args(name)

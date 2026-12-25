@@ -140,6 +140,8 @@ impl Names<'_> {
             | ExprKind::Class(_)
             | ExprKind::Enum(_)
             | ExprKind::Module(_)
+            | ExprKind::Extend(_)
+            | ExprKind::Use(_)
             | ExprKind::Test(_)
             | ExprKind::Group(_) => {}
             ExprKind::Str(pieces) => {

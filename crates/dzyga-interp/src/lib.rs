@@ -6,6 +6,7 @@ mod branches;
 mod by_name;
 mod console;
 mod equal;
+mod extensions;
 mod hash;
 mod input;
 mod keys;

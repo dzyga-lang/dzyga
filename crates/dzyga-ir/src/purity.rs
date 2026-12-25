@@ -7,6 +7,7 @@ use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
 
 use crate::changes::inner;
+use crate::ir::extended_types;
 use crate::lower::split_bang;
 use crate::methods::without_super;
 use crate::names::SELF;
@@ -561,7 +562,8 @@ impl<'a> Purity<'a> {
     /// The classes a value of this type can have. If the type is not known, it can be any class.
     fn classes(&self, ty: Ty) -> Vec<ClassId> {
         let classes = &self.program.classes;
-        let all = (0..classes.len()).filter(|id| classes[*id].has_objects());
+        let is_real = |id: &ClassId| classes[*id].has_objects() || classes[*id].extension.is_some();
+        let all = (0..classes.len()).filter(is_real);
         match self.program.types.without_nil(ty) {
             Ty::Struct(id) => vec![id],
             Ty::Class(id) | Ty::Mixin(id) | Ty::Error(Some(id)) => {
@@ -635,6 +637,9 @@ impl<'a> Purity<'a> {
                 | Ty::Error(_)
                 | Ty::Unknown
                 | Ty::Param(_) => {
+                    if let Ty::Mixin(mixin) = ty {
+                        queue.extend(extended_types(&self.program.classes, mixin));
+                    }
                     for id in self.classes(ty) {
                         let class = &self.program.classes[id];
                         if let Some(method) = class.method(name) {

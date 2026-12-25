@@ -139,7 +139,11 @@ pub(crate) fn inherits(classes: &Classes, class: ClassId, ancestor: ClassId) -> 
 /// mixin the line of ancestors is enough, see `inherits`.
 pub(crate) fn have_common(classes: &Classes, a: ClassId, b: ClassId) -> bool {
     let is_mixin = |id| classes[id].kind == ClassKind::Mixin;
-    let mut real = (0..classes.len()).filter(|id| classes[*id].has_objects());
+    let is_added = |id: ClassId| {
+        let extension = classes[id].extension.as_ref();
+        extension.is_some_and(|extension| extension.is_global)
+    };
+    let mut real = (0..classes.len()).filter(|id| classes[*id].has_objects() || is_added(*id));
     (is_mixin(a) || is_mixin(b))
         && real.any(|id| inherits(classes, id, a) && inherits(classes, id, b))
 }
@@ -151,6 +155,142 @@ pub(crate) fn related(classes: &Classes, a: ClassId, b: ClassId) -> bool {
         || mixins(a).any(|mixin| mixins(b).any(|other| mixin == other))
         || inherits(classes, a, b)
         || inherits(classes, b, a)
+}
+
+/// The type an `extend` is for, without its parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Builtin(&'static str),
+    /// A class or a struct.
+    Class(ClassId),
+    Enum(EnumId),
+}
+
+impl Target {
+    pub const BUILTIN: [&'static str; 9] = [
+        "Int", "Float", "Bool", "String", "Symbol", "Range", "Array", "Hash", "Set",
+    ];
+
+    /// `None` for a type that no `extend` can be for, or if it is not known.
+    pub fn of(types: &Types, ty: Ty) -> Option<Self> {
+        Some(Self::Builtin(match ty {
+            Ty::Int => "Int",
+            Ty::Float => "Float",
+            Ty::Bool => "Bool",
+            Ty::Text => "String",
+            Ty::Symbol => "Symbol",
+            Ty::Range => "Range",
+            Ty::Array(_) => "Array",
+            Ty::Hash(_) => "Hash",
+            Ty::Set(_) => "Set",
+            Ty::Class(id) | Ty::Struct(id) => return Some(Self::Class(types.base(id))),
+            Ty::Enum(id) => return Some(Self::Enum(types.base(id))),
+            _ => return None,
+        }))
+    }
+}
+
+/// `extend Int`: its methods are in a hidden class.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extension {
+    pub target: Target,
+    /// The type of `self`: `Array(T)`.
+    pub ty: Ty,
+    /// `T` in this type.
+    pub params: Params,
+    /// The name after `as`.
+    pub name: Option<Rc<str>>,
+    /// The files that see its methods, see `Function::file`.
+    pub files: Vec<usize>,
+    /// Whether every file sees them: the `extend` has a mixin.
+    pub is_global: bool,
+}
+
+impl Extension {
+    pub fn is_visible(&self, file: usize) -> bool {
+        self.is_global || self.files.contains(&file)
+    }
+
+    /// Whether a value of type `target` has these methods.
+    pub fn fits(&self, classes: &Classes, target: Target) -> bool {
+        match (self.target, target) {
+            (Target::Class(want), Target::Class(got)) => inherits(classes, got, want),
+            (want, got) => want == got,
+        }
+    }
+}
+
+/// The method that this file sees in an extension of the type, and the hidden class where it is.
+/// In the console the last one is taken.
+pub fn extension_method<'a>(
+    classes: &'a Classes,
+    target: Target,
+    name: &str,
+    file: usize,
+) -> Option<(ClassId, &'a Method)> {
+    let all = classes.iter().enumerate().rev();
+    let mut found = all.filter_map(|(id, class)| {
+        let extension = class.extension.as_ref()?;
+        if !extension.is_visible(file) || !extension.fits(classes, target) {
+            return None;
+        }
+        Some((id, class.method(name)?))
+    });
+    let first = found.next()?;
+    if !first.1.private {
+        return Some(first);
+    }
+    // A `private` method hides nothing: other extensions do not see it.
+    found.find(|(_, method)| !method.private).or(Some(first))
+}
+
+/// Why this file does not see a method of an extension, if some extension has it.
+pub fn closed_extension(
+    classes: &Classes,
+    ty: &str,
+    target: Target,
+    name: &str,
+    file: usize,
+) -> Option<String> {
+    if let Some((_, method)) = extension_method(classes, target, name, file) {
+        let message = format!(
+            "`{name}` is a `private` method of an `extend` for `{ty}`, only that `extend` sees it"
+        );
+        return method.private.then_some(message);
+    }
+    let mut all = classes.iter().filter_map(|class| {
+        let extension = class.extension.as_ref()?;
+        let method = class.method(name).filter(|method| !method.private);
+        (method.is_some() && extension.fits(classes, target)).then_some(extension)
+    });
+    let advice = match &all.next()?.name {
+        Some(name) => format!("to see the extension from another file, write `use {name}`"),
+        None => {
+            "the extension from another file has no name. Write `extend ... as Name` there and \
+                 `use Name` here"
+                .into()
+        }
+    };
+    Some(format!("`{ty}` has no method `{name}` here, {advice}"))
+}
+
+/// Whether some `extend` adds this mixin to a built-in type or an `enum`.
+pub fn is_extended(classes: &Classes, target: Target, mixin: ClassId) -> bool {
+    let mut all = classes.iter().enumerate();
+    all.any(|(id, class)| {
+        let extension = class.extension.as_ref();
+        extension.is_some_and(|extension| extension.is_global && extension.target == target)
+            && inherits(classes, id, mixin)
+    })
+}
+
+/// Built-in types and enums that got this mixin from an `extend`.
+pub(crate) fn extended_types(classes: &Classes, mixin: ClassId) -> impl Iterator<Item = Ty> {
+    let all = classes.iter().enumerate();
+    all.filter_map(move |(id, class)| {
+        let extension = class.extension.as_ref()?;
+        (extension.is_global && inherits(classes, id, mixin)).then_some(extension.ty)
+    })
 }
 
 /// Description of a class, a struct, an `error` or a mixin. At run time names after a dot are looked up in
@@ -170,6 +310,8 @@ pub struct Class {
     pub mixin: Option<ClassId>,
     /// Set if the language knows this type by itself.
     pub library: Option<Library>,
+    /// Set for the hidden class of an `extend`: it has no objects, only methods.
+    pub extension: Option<Extension>,
     /// `Song` in `include Enumerable(Song)`, also from an ancestor.
     pub items: Option<Ty>,
     /// The `include` that brought the first mixin to this class or to its ancestor.
@@ -229,6 +371,9 @@ impl Class {
     /// For the text of `panic`: class `User`.
     pub fn title(&self) -> String {
         let is_copy = self.mixin.is_some();
+        if self.extension.is_some() {
+            return format!("`{}`", self.name);
+        }
         title(
             if is_copy { ClassKind::Mixin } else { self.kind },
             &self.name,
@@ -237,7 +382,7 @@ impl Class {
 
     /// Whether there are objects of exactly this class.
     pub fn has_objects(&self) -> bool {
-        self.mixin.is_none() && self.kind != ClassKind::Mixin
+        self.mixin.is_none() && self.kind != ClassKind::Mixin && self.extension.is_none()
     }
 
     pub fn field(&self, name: &str) -> Option<FieldId> {
@@ -488,6 +633,9 @@ pub struct Function {
     pub name: String,
     /// The class in whose text this code is written.
     pub class: Option<ClassId>,
+    /// The number of the file where it is written: it tells which extensions the code sees. All
+    /// inputs of the console are one file.
+    pub file: usize,
     /// Set for a lambda: how many of the first variables are cells of what it sees outside.
     pub cells: usize,
     /// How many of the next variables are parameters.

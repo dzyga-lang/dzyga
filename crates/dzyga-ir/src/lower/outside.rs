@@ -63,6 +63,7 @@ impl Signature {
             result,
             gives,
             forall: Params::default(),
+            on: self.on,
             bang: Bang::Raises { optional: true },
             block,
             is_dynamic: true,

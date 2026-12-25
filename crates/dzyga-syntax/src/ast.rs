@@ -146,6 +146,9 @@ pub enum ExprKind {
     Class(Box<Class>),
     Enum(Box<Enum>),
     Module(Box<Module>),
+    Extend(Box<Extend>),
+    /// `use TimeUnits`
+    Use(TypeParam),
     Lambda(Box<Lambda>),
     /// `assert a == b`, the condition is inside. Always a separate statement.
     Assert(Box<Expr>),
@@ -484,6 +487,17 @@ pub struct Class {
     pub items: Body,
     /// Where the lines with only `private` are, in the order of the file.
     pub privates: Vec<Span>,
+}
+
+/// `extend Int as TimeUnits`: new methods for a type that is declared somewhere else.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extend {
+    pub ty: TypePath,
+    /// The name after `as`.
+    pub name: Option<TypeParam>,
+    /// The body: only mixins and methods of an object. It is called like the type, and `Array`,
+    /// `Set` and `Hash` have their usual parameters.
+    pub class: Class,
 }
 
 /// A type name outside a signature: the parent of a class or a type in an `in` branch.

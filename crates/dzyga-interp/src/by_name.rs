@@ -2,6 +2,7 @@
 
 use dzyga_ir::{Bang, Program, SEND, VarId, is_by_name, split_bang};
 
+use crate::extensions;
 use crate::run::{Called, Exit, Frame, MethodCall, is_builtin, no_block, usual_bang};
 use crate::steps::{Steps, find_name};
 use crate::value::Value;
@@ -68,10 +69,10 @@ pub fn call(program: &Program, call: MethodCall) -> Result<Called, String> {
     if !is_guarded {
         return real.call(program);
     }
-    let keeps_nil = real.receiver.object().is_some_and(|object| {
-        let method = program.classes[object.class].method(&name);
-        method.is_some_and(|method| method.bang.keeps_nil())
-    });
+    let class = real.receiver.object().map(|object| object.class);
+    let method = class.and_then(|class| program.classes[class].method(&name));
+    let method = method.or_else(|| extensions::find(program, real.receiver, &name, real.place()));
+    let keeps_nil = method.is_some_and(|method| method.bang.keeps_nil());
     let called = match real.call(program)? {
         Called::Frame(called) => called,
         Called::Value(Value::Nil) if !keeps_nil => return Err(got_nil(&name)),
@@ -162,6 +163,10 @@ fn responds(program: &Program, call: &MethodCall) -> Result<Value, String> {
         let is_known = is_lambda || is_builtin(receiver, name);
         is_known.then(|| usual_bang(receiver, name, 0))
     };
+    let bang = bang.or_else(|| {
+        let method = extensions::find(program, call.receiver, name, call.place())?;
+        Some(method.bang)
+    });
     Ok(Value::Bool(
         bang.is_some_and(|bang| !has_bang || bang != Bang::Useless),
     ))

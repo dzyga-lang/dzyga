@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Group,
+    Arg, BlockArg, Borrow, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Extend, Group,
     GroupItemKind, GroupName, Include, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind,
     StrPiece, Type, TypeKind, TypeParam,
 };
@@ -153,6 +153,8 @@ fn expr(e: &Expr) -> String {
         ExprKind::Module(module) => {
             format!("module {}\n{}end", module.name, items(&module.body))
         }
+        ExprKind::Extend(extend) => show_extend(extend),
+        ExprKind::Use(name) => format!("use {}", name.name),
         ExprKind::Lambda(lambda) => {
             let params = list(&lambda.params, param);
             format!("->({params}) {{ {} }}", show(&lambda.body))
@@ -306,6 +308,14 @@ fn show_def(def: &Def) -> String {
         head += &format!(" forall {}", type_params(&def.forall));
     }
     format!("{head} {{ {} }}", show(&def.body))
+}
+
+fn show_extend(extend: &Extend) -> String {
+    let name = extend.name.as_ref();
+    let name = name.map_or(String::new(), |name| format!(" as {}", name.name));
+    let text = show_class(&extend.class);
+    let body = text.split_once('\n').expect("the first line is the header");
+    format!("extend {}{name}\n{}", extend.ty.path.join("::"), body.1)
 }
 
 /// Fields and methods on separate lines: first all fields, then all methods, then the rest.
@@ -1429,7 +1439,7 @@ fn wrong_mixins() {
 
 #[test]
 fn wrong_include() {
-    let only = "`include` is only allowed in `class`, `struct` and `mixin`";
+    let only = "`include` is only allowed in `class`, `struct`, `mixin` and `extend`";
     for (source, place) in [
         ("include Named", "1:1"),
         ("module A\n  include Named\nend", "2:3"),
@@ -3579,7 +3589,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 28] = [
+const EXAMPLES: [&str; 29] = [
     "hello",
     "variables",
     "functions",
@@ -3608,6 +3618,7 @@ const EXAMPLES: [&str; 28] = [
     "mixins",
     "comparable",
     "enumerable",
+    "extensions",
 ];
 
 fn example(name: &str) -> String {
@@ -4672,4 +4683,96 @@ fn borrow_and_mut_are_ordinary_names() {
         "borrow = 1; mut = 2; puts(($borrow + $mut))",
     );
     parse("def borrow(mut : Int)\n  mut\nend\nborrow(mut: 1)").unwrap();
+}
+
+#[test]
+fn extensions() {
+    check(
+        "extend Int\n  def double : Int\n    self * 2\n  end\n\n  def shown(n : Int)\n  end\nend",
+        "extend Int\n  def double() : Int { (self * 2) }\n  def shown(n : Int) {  }\nend",
+    );
+    check(
+        "extend Shop::Item as Views\n  include Shop::Named\n  def a\n  end\n  private\n  def b\n    \
+         a\n  end\nend\nuse Views",
+        "extend Shop::Item as Views\n  include Shop::Named\n  def a() {  }\n  private\n  \
+         def b() { a }\nend; use Views",
+    );
+    check("extend Point\nend", "extend Point\nend");
+}
+
+#[test]
+fn what_cannot_be_in_an_extension() {
+    let only = "an extension only adds methods";
+    for (line, place) in [
+        ("z : Int = 0", "2:3"),
+        ("writable z : Int", "2:3"),
+        ("lazy z : Int = 1", "2:3"),
+        ("def self.zero : Point\n  end", "2:3"),
+        ("def x=(value : Int)\n  end", "2:3"),
+        ("puts 1", "2:3"),
+        ("SIZE = 1", "2:3"),
+        ("class A\n  end", "2:3"),
+        ("abstract def a : Int", "2:3"),
+    ] {
+        check_error(&format!("extend Point\n  {line}\nend"), place, &[only]);
+    }
+    check_error(
+        "extend Point\n  private include Named\nend",
+        "2:3",
+        &["`private`", "`include`"],
+    );
+}
+
+#[test]
+fn wrong_header_of_an_extension() {
+    let soon = "not supported yet";
+    check_error("extend Array(Int)\nend", "1:8", &[soon, "parentheses"]);
+    check_error("extend User?\nend", "1:8", &[soon, "`?`"]);
+    check_error(
+        "extend int\nend",
+        "1:8",
+        &["capital letter", "`extend Int`"],
+    );
+    let capital = "the name of an extension starts with a capital letter";
+    check_error("extend Int as units\nend", "1:15", &[capital]);
+    check_error("extend Int as\nend", "1:14", &["expected extension name"]);
+    check_error(
+        "extend Int\n  def a\n  end",
+        "1:1",
+        &["missing `end` for `extend`"],
+    );
+    check_error("use units", "1:5", &[capital, "`use TimeUnits`"]);
+    check_error("use A, B", "1:6", &["on its own line"]);
+}
+
+#[test]
+fn extensions_only_directly_in_a_file() {
+    let soon = "not supported yet: `extend` inside a module";
+    check_error("module A\n  extend Int\n  end\nend", "2:3", &[soon]);
+    for (source, place) in [
+        ("class A\n  LINE\nend", "2:3"),
+        ("def f\n  LINE\nend", "2:3"),
+        ("if true\n  LINE\nend", "2:3"),
+        ("module A\n  def f\n    LINE\n  end\nend", "3:5"),
+        ("test \"a\" do\n  LINE\nend", "2:3"),
+        ("extend Int\n  def f\n    LINE\n  end\nend", "3:5"),
+    ] {
+        for word in ["extend", "use"] {
+            let source = source.replace("LINE", &format!("{word} Units"));
+            let only = format!("`{word}` is only allowed directly in a file");
+            check_error(&source, place, &[&only]);
+        }
+    }
+    let only = "`use` is only allowed directly in a file";
+    check_error("module A\n  use Units\nend", "2:3", &[only]);
+}
+
+#[test]
+fn extend_and_use_are_ordinary_names() {
+    check(
+        "extend = 5\nputs extend\nuse = 1\nputs use",
+        "extend = 5; puts($extend); use = 1; puts($use)",
+    );
+    check("extend(5)\nuse 1", "extend(5); use(1)");
+    check("a.extend\na.use 1", "a.extend(); a.use(1)");
 }

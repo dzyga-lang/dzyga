@@ -111,7 +111,8 @@ impl Context {
         for id in first_new..classes.len() {
             for include in &classes[id].includes {
                 let path = &include.mixin;
-                match self.find_mixin(id, &path.path) {
+                let is_outside = self.outside_text.contains_key(&path.span.start);
+                match self.find_mixin(id, &path.path, is_outside) {
                     Ok(mixin) if let Some(message) = self.wrong_args(mixin, include) => {
                         broken[id] = true;
                         self.error(path.span, message);
@@ -263,6 +264,7 @@ impl Context {
             link: Some(link.clone()),
             include: None,
             library: None,
+            extension: None,
             items: info.items.filter(|_| info.library.is_none()),
             broken: false,
             fields: own.fields,
@@ -327,6 +329,10 @@ impl Context {
         let links: Vec<Rc<Link>> = links.filter(|link| link.host == id).collect();
         // The first `include` goes first.
         for link in links.into_iter().rev() {
+            // `check_new_mixins` tells that this is not supported yet.
+            if self.classes[id].extension.is_some() && self.classes[link.mixin].library.is_some() {
+                continue;
+            }
             let text = classes[link.mixin];
             let mut missing = Vec::new();
             for need in text.methods.iter().filter(|method| method.is_abstract) {
@@ -386,7 +392,7 @@ impl Context {
                 let message = format!("{title} needs `{name}`, it cannot be `private`");
                 self.error(written.span, message);
             } else {
-                let scope = self.classes[method.from].scope;
+                let scope = self.method_scope(method.from, &written.def);
                 self.check_signature(written, scope, need, need_scope, &title);
             }
             if method.from != id && self.has_errors_since(before) {

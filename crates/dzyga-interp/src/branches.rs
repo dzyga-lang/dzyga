@@ -5,6 +5,7 @@ use dzyga_syntax::ast::ClassKind;
 use dzyga_ir::{BinaryOp, Class, ClassId, Program};
 
 use crate::equal::equal;
+use crate::extensions;
 use crate::ops::Outcome;
 use crate::run::Called;
 use crate::value::Value;
@@ -67,6 +68,7 @@ pub fn is_class(program: &Program, value: &Value, class: ClassId) -> Outcome {
         }
         Value::Int(_) | Value::Float(_) | Value::Str(_) if need.is_comparable() => true,
         Value::Array(_) | Value::Set(_) | Value::Range(_) if need.is_enumerable() => true,
+        _ if extensions::has_mixin(program, value, class) => true,
         _ if need.kind == ClassKind::Mixin => false,
         // A value of type `Comparable` can be a number too.
         Value::Int(_) | Value::Float(_) | Value::Str(_)
@@ -76,6 +78,15 @@ pub fn is_class(program: &Program, value: &Value, class: ClassId) -> Outcome {
         }
         Value::Array(_) | Value::Set(_) | Value::Range(_)
             if has_mixin(program, class, Class::is_enumerable) =>
+        {
+            false
+        }
+        // The value can have a mixin of this class from an `extend`.
+        _ if program.classes.iter().enumerate().any(|(id, about)| {
+            about.kind == ClassKind::Mixin
+                && program.inherits(class, id)
+                && extensions::has_mixin(program, value, id)
+        }) =>
         {
             false
         }

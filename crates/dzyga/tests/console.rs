@@ -691,3 +691,29 @@ fn own_comparable() {
     assert_eq!((&*out, code), ("=> 7\n=> 1\n", 0), "{errors}");
     assert_eq!(first_lines(&errors).len(), 1, "{errors}");
 }
+
+#[test]
+fn extensions() {
+    let double = |body: &str| format!("extend Int\ndef double : Int\n{body}\nend\nend\n");
+    let (out, errors, code) = run(&format!(
+        "{}5.double\n{}5.double\nextend Int as Units\ndef minutes : Int\nself * 60\nend\nend\n\
+         use Units\n5.minutes\n5.nope\n[1].map(&:double)\n",
+        double("self"),
+        double("self * 2"),
+    ));
+    let out: Vec<_> = out.lines().collect();
+    assert_eq!((out, code), (vec!["=> 5", "=> 10", "=> 300", "=> [2]"], 0));
+    assert_eq!(first_lines(&errors).len(), 1, "{errors}");
+}
+
+#[test]
+fn mixin_from_an_extension() {
+    let (out, errors, code) = run(
+        "mixin Named\ndef hello : String\n\"hi\"\nend\nend\nextend Bool\ninclude Named\nend\n\
+         true.hello\nclass User\nend\nextend User\ninclude Named\nend\nUser.new\n",
+    );
+    let out: Vec<_> = out.lines().collect();
+    assert_eq!((out, code), (vec!["=> \"hi\"", "=> User()"], 0));
+    assert_eq!(first_lines(&errors).len(), 1, "{errors}");
+    assert!(errors.contains("not supported yet"), "{errors}");
+}
