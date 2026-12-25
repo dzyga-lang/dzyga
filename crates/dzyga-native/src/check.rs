@@ -4,13 +4,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_ir::changes;
 use dzyga_ir::{
-    Class, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, SpreadCall, Ty,
-    Unsupported, Use, VarId,
+    ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, Unsupported, VarId,
 };
 use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
 
 use crate::arrays;
+use crate::problems::problem;
 use crate::structs::{self, Size};
 
 /// A struct bigger than this does not fit on the stack.
@@ -183,7 +183,7 @@ fn first_dynamic(program: &Program, function: &Function) -> Vec<Error> {
 }
 
 /// Values of these types cannot appear in a compiled program. Who creates them tells about it.
-fn is_unknown(ty: Ty) -> bool {
+pub fn is_unknown(ty: Ty) -> bool {
     let is_object = matches!(
         ty,
         Ty::Class(_)
@@ -313,201 +313,4 @@ fn first_unknown(program: &Program, function: &Function) -> Option<Error> {
         let instr = instr.or_else(|| block.instrs.last().filter(|_| strange(&block.end)));
         instr.map(|instr| unsupported(instr.span, "this code"))
     })
-}
-
-/// What we cannot compile, or `None`. If the problem is in an operand, the instruction that gave
-/// it has already told about it.
-fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<String> {
-    let ty = |id: &VarId| function.vars[*id].ty;
-    let constant = |id: &ConstId| match *id {
-        Program::ARGS => "`ARGS`".to_string(),
-        id => format!("constant `{}`", program.constants[id].name),
-    };
-    let quiet = |id: &VarId, what: &str| (!is_unknown(ty(id))).then(|| what.to_string());
-    match kind {
-        InstrKind::Nil
-        | InstrKind::Bool(_)
-        | InstrKind::Int(_)
-        | InstrKind::Float(_)
-        | InstrKind::Str(_)
-        | InstrKind::Concat(_)
-        | InstrKind::Puts(_)
-        | InstrKind::Panic(_)
-        | InstrKind::Bound(_) => None,
-        InstrKind::Copy(from) | InstrKind::Move(from) => {
-            (ty(from) == Ty::Text).then(|| "a string outside `puts` and `panic`".into())
-        }
-        InstrKind::Place(read) => problem(program, function, read),
-        InstrKind::Text(value) => match ty(value) {
-            Ty::Nil => Some("`nil`".into()),
-            Ty::Struct(id) => own_to_s(program, id),
-            Ty::Array(id) => match program.types.item(id) {
-                Ty::Struct(id) => own_to_s(program, id),
-                _ => None,
-            },
-            _ => None,
-        },
-        InstrKind::Unary(_, value) => {
-            (ty(value) == Ty::Text).then(|| "an operation with a string".into())
-        }
-        InstrKind::Binary { left, right, .. } => match (ty(left), ty(right)) {
-            (left, right) if is_unknown(left) || is_unknown(right) => None,
-            (Ty::Nil, _) | (_, Ty::Nil) => Some("`nil`".into()),
-            (Ty::Text, _) | (_, Ty::Text) => Some("an operation with a string".into()),
-            (Ty::Array(_), Ty::Array(_)) => Some("comparing arrays".into()),
-            _ => None,
-        },
-        InstrKind::Call { func, block, .. } => {
-            let with_block = block.is_some() || Program::is_builtin(*func);
-            with_block.then(|| "a call with a block".into())
-        }
-        InstrKind::Method { block: Some(_), .. } => Some("a call with a block".into()),
-        InstrKind::Method {
-            receiver,
-            bang: true,
-            name,
-            ..
-        } => quiet(receiver, &format!("`{name}!`")),
-        InstrKind::Method { receiver, name, .. }
-        | InstrKind::Member {
-            object: receiver,
-            name,
-            ..
-        } => match ty(receiver) {
-            Ty::Text => Some(format!("method `{name}` of a string")),
-            Ty::Nil => Some("`nil`".into()),
-            Ty::Int | Ty::Float | Ty::Bool if matches!(&**name, "to_s" | "hash") => {
-                Some(format!("method `{name}`"))
-            }
-            Ty::Array(_) => {
-                let known = matches!(&**name, "size" | "empty?");
-                (!known).then(|| format!("method `{name}` of an array"))
-            }
-            Ty::Struct(_) => {
-                let (_, class, found) = structs::method(program, function, kind)?;
-                let common = matches!(found, Use::Common) || matches!(&**name, "to_s" | "hash");
-                common.then(|| format!("method `{name}` of {}", class.title()))
-            }
-            _ => None,
-        },
-        InstrKind::Hash(value) => quiet(value, "method `hash`"),
-        // The file being run gives values to its own constants, and `SetConst` is checked there.
-        InstrKind::Const(id) => match program.constants[*id] {
-            ref read if *id != Program::ARGS && read.func.is_none() => None,
-            _ => Some(constant(id)),
-        },
-        InstrKind::SetConst(id, _) => match program.constants[*id].ty {
-            Ty::Text | Ty::Array(_) => Some(constant(id)),
-            Ty::Nil => Some("`nil`".into()),
-            _ => None,
-        },
-        InstrKind::Symbol(name) => Some(format!("symbol `:{name}`")),
-        InstrKind::Range { .. } => Some("a range outside `for`".into()),
-        // `arrays::check` tells about the elements.
-        InstrKind::Array(_) => None,
-        InstrKind::Join(_) => Some("`*` in an array".into()),
-        InstrKind::NewHash(_) => Some("a hash".into()),
-        InstrKind::Sum(_) => Some("method `sum` of an array".into()),
-        InstrKind::NewSet(_) | InstrKind::SetFrom(_) => Some("a set".into()),
-        InstrKind::Quote { .. } => Some("`quote`".into()),
-        InstrKind::Tuple(_) => Some("a tuple".into()),
-        InstrKind::Lambda { .. } => Some("a lambda".into()),
-        InstrKind::HasSlot { .. } | InstrKind::Slot { .. } | InstrKind::SetSlot { .. } => {
-            Some("a field of a decorator".into())
-        }
-        InstrKind::Recall(_) | InstrKind::Remember { .. } => Some("`@memoized`".into()),
-        InstrKind::NewCell(_) => Some("a variable that a lambda uses".into()),
-        InstrKind::Variant { .. } => Some("an `enum` value".into()),
-        InstrKind::New(id) if program.types.params_of(Ty::Struct(*id)).is_some() => {
-            let name = &program.classes[*id].name;
-            Some(format!("an object of `{name}` with types in parentheses"))
-        }
-        InstrKind::New(id) if program.classes[*id].is_struct() => {
-            let class = &program.classes[*id];
-            let mut setters = class.methods.iter();
-            let setter = setters.find(|method| {
-                method.name.ends_with('=') && {
-                    let field = method.name.strip_suffix('=').unwrap_or_default();
-                    class.field(field).is_some()
-                }
-            });
-            setter.map(|setter| own_setter(class, &setter.name))
-        }
-        InstrKind::Spawn { class, .. } => Some(program.classes[*class].title()),
-        InstrKind::New(id)
-        | InstrKind::Build { class: id, .. }
-        | InstrKind::Seed { class: id, .. } => {
-            Some(format!("an object of `{}`", program.classes[*id].name))
-        }
-        InstrKind::Raised(_) => Some("`raise`".into()),
-        InstrKind::Exit(_) => Some("`exit`".into()),
-        InstrKind::Log { .. } => Some("`Log`".into()),
-        InstrKind::ToJson(_) => Some("`to_json`".into()),
-        InstrKind::ParseJson { .. } => Some("`JSON`".into()),
-        InstrKind::Gets => Some("`gets`".into()),
-        InstrKind::Sequence(_) => Some("`sequence`".into()),
-        InstrKind::Stub { .. } => Some("`stub`".into()),
-        InstrKind::RunExample(_) => Some("`example.run`".into()),
-        InstrKind::ReadFile(_) => Some("`File`".into()),
-        InstrKind::Debugger { .. } => Some("`debugger`".into()),
-        InstrKind::Dbg { .. } => Some("`dbg`".into()),
-        InstrKind::Assert { .. } => Some("`assert`".into()),
-        InstrKind::CallBlock { .. } => Some("a block".into()),
-        InstrKind::Spread(spread) => match &spread.call {
-            SpreadCall::Array => Some("an array".into()),
-            _ => Some("a call with `*`".into()),
-        },
-        InstrKind::NoBranch { .. } => Some("branches with `in`".into()),
-        InstrKind::Walk { items, pair } => match (ty(items), pair) {
-            (Ty::Array(_), None) => None,
-            (Ty::Array(_), Some(_)) => Some("two names in `for` over an array".into()),
-            _ => quiet(items, "`for` over this value"),
-        },
-        InstrKind::Index { target, .. } | InstrKind::SetIndex { target, .. } => match ty(target) {
-            Ty::Struct(_) | Ty::Array(_) => None,
-            _ => quiet(target, "`[ ]` here"),
-        },
-        InstrKind::NotNil { value, .. } => quiet(value, "`!` after a call"),
-        InstrKind::Splat(value) | InstrKind::Elements(value) => quiet(value, "`*` before a value"),
-        InstrKind::CheckTuple { value, .. } | InstrKind::CheckParts { value, .. } => {
-            quiet(value, "unpacking")
-        }
-        InstrKind::SetField { class, .. } if program.classes[*class].is_struct() => None,
-        InstrKind::SetName { object, name, .. } if matches!(ty(object), Ty::Struct(_)) => {
-            let (id, class) = structs::class(program, ty(object))?;
-            match Class::find_write(&program.classes, id, name, function.class) {
-                Ok(Use::Method(_)) => Some(own_setter(class, &format!("{name}="))),
-                _ => None,
-            }
-        }
-        InstrKind::SetField { .. } | InstrKind::SetName { .. } => Some("changing a field".into()),
-        InstrKind::IsLiteral { value, literal } if ty(literal) == Ty::Nil => {
-            quiet(value, "a check for `nil`")
-        }
-        InstrKind::IsLiteral { value, .. } | InstrKind::InRange { value, .. } => {
-            quiet(value, "`case`")
-        }
-        InstrKind::IsVariant { value, .. } | InstrKind::IsClass { value, .. } => {
-            quiet(value, "`case`")
-        }
-        // They only work with values that somebody has already told about.
-        _ => None,
-    }
-}
-
-/// The own `to_s` that printing this struct would call.
-fn own_to_s(program: &Program, id: ClassId) -> Option<String> {
-    let mut found = None;
-    structs::visit(program, id, |class| {
-        if class.method("to_s").is_some() {
-            found = Some(format!("own `to_s` of {}", class.title()));
-        }
-        true
-    });
-    found
-}
-
-/// `name` is the name of the setter: `x=`.
-fn own_setter(class: &Class, name: &str) -> String {
-    format!("own setter `{name}` of {}", class.title())
 }

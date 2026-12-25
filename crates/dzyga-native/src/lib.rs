@@ -5,6 +5,7 @@ mod check;
 mod frames;
 mod link;
 mod llvm;
+mod problems;
 mod structs;
 
 use std::path::Path;
