@@ -150,6 +150,10 @@ fn expr(e: &Expr) -> String {
             text
         }
         ExprKind::Def(def) => show_def(def),
+        ExprKind::Table(table) => {
+            let (key, value) = (ty(&table.key), ty(&table.value));
+            format!("shared({} {key} {value})", table.name)
+        }
         ExprKind::Class(class) => show_class(class),
         ExprKind::Enum(declared) => show_enum(declared),
         ExprKind::Module(module) => {
@@ -2953,7 +2957,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error` and modules";
+    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `shared` and modules";
     let cases = [
         (
             "module shop\nend",
@@ -3784,7 +3788,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 44] = [
+const EXAMPLES: [&str; 45] = [
     "actors",
     "hello",
     "variables",
@@ -3829,6 +3833,7 @@ const EXAMPLES: [&str; 44] = [
     "auditable",
     "json",
     "parallel_map",
+    "shared_table",
 ];
 
 fn example(name: &str) -> String {
@@ -5999,5 +6004,40 @@ fn wrong_contracts() {
         let message = error(source);
         assert!(message.contains(place), "{source}\n{message}");
         assert!(message.contains(words), "{source}\n{message}");
+    }
+}
+
+#[test]
+fn shared_table() {
+    check(
+        "shared Sessions : Table(String, User)",
+        "shared(Sessions String User)",
+    );
+    check("shared = 1\nputs shared", "shared = 1; puts($shared)");
+}
+
+#[test]
+fn wrong_shared_table() {
+    let cases = [
+        ("shared hits : Table(Int, Int)", "1:8 the name of a shared"),
+        ("shared Hits", "1:8 a shared table needs the types"),
+        ("shared Hits : Hash(Int, Int)", "1:15 the type of a shared"),
+        ("shared Hits : Table(Int)", "1:15 the type of a shared"),
+        (
+            "shared Hits : Table(Int, Int) = {}",
+            "1:31 a shared table has",
+        ),
+    ];
+    for (source, message) in cases {
+        let found = error(source);
+        assert!(found.starts_with(message), "{source}\n{found}");
+        if !message.contains("has") {
+            assert!(found.contains("shared Sessions : Table("), "{found}");
+        }
+    }
+    for around in ["def f", "if true", "class A"] {
+        let found = error(&format!("{around}\n  shared Hits : Table(Int, Int)\nend"));
+        let message = "2:3 `shared` is only allowed directly in a file or a module";
+        assert!(found.starts_with(message), "{around}\n{found}");
     }
 }

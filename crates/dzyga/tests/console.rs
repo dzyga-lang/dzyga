@@ -791,6 +791,14 @@ fn log_in_the_console() {
     assert_eq!((&*out, &*errors, code), ("=> nil\n", "[info] a\n", 0));
 }
 
+#[test]
+fn shared_table() {
+    let table = "shared Hits : Table(String, Int)\n";
+    let start = format!("{table}Hits[\"a\"] = 1\nHits[\"a\"]\n");
+    check(&start, "=> 1\n=> 1\n");
+    check(&format!("{start}{table}Hits.size\n"), "=> 1\n=> 1\n=> 0\n");
+}
+
 // Actors
 
 const LOUD: &str = "actor Calc\n  def on_start\n    puts \"start\"\n  end\n  \

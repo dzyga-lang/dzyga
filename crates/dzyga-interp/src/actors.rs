@@ -12,7 +12,8 @@ use crate::run::Exit;
 use crate::table::Table;
 use crate::value::{Lambda, Object, Raised, Value};
 
-const NO_LAMBDA: &str = "not supported yet: a lambda in a message to an actor or in its answer";
+const NO_LAMBDA: &str =
+    "not supported yet: a lambda in a message to an actor, in its answer or in a shared table";
 
 /// What an actor is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

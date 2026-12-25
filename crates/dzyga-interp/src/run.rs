@@ -40,7 +40,7 @@ use crate::steps::{
     Param, Steps, arrange, binary, call_method, index, join, member, plain, set_index, set_name,
     shown, text,
 };
-use crate::table::Kind;
+use crate::table::{Kind, Table};
 use crate::tags::{self, Call};
 use crate::test::run_example;
 use crate::value::{Code, Lambda, Lock, Object, Raised, Value, Variant, Walk};
@@ -598,7 +598,20 @@ pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> 
         tags::mark(program, program.types.array(Ty::Text), &args, None);
     }
     constants[Program::ARGS] = Some(args);
+    add_shared_tables(program, &mut constants, 0);
     constants
+}
+
+/// Puts empty tables in place of the shared ones among the constants starting from `first`.
+pub fn add_shared_tables(program: &Program, constants: &mut [Option<Value>], first: usize) {
+    for (known, value) in program.constants.iter().zip(constants).skip(first) {
+        if known.is_shared {
+            let table = Table::new(Kind::Table);
+            // The type is always written, so nobody has to find out whether the mark is needed.
+            table.ty.set(known.ty);
+            *value = Some(table.value());
+        }
+    }
 }
 
 /// Runs the function with these arguments and everything it calls. Gives its result.

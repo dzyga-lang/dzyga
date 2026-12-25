@@ -31,6 +31,7 @@ mod memory;
 mod mixins;
 mod numbers;
 mod output;
+mod shared_tables;
 mod stack;
 mod structs;
 mod unreachable;

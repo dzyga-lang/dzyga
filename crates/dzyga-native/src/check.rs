@@ -213,6 +213,12 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
     let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
     let actors = instrs.filter(|instr| matches!(instr.kind, InstrKind::Spawn { .. }));
     let actors: Vec<Span> = actors.map(|instr| instr.span).collect();
+    let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let sent = instrs.filter_map(|instr| match instr.kind {
+        InstrKind::Message(value) => Some(value),
+        _ => None,
+    });
+    let sent: HashSet<VarId> = sent.collect();
     for block in &function.blocks {
         for instr in &block.instrs {
             let target = &function.vars[instr.target];
@@ -226,6 +232,8 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
                 InstrKind::SetField { object, .. } if new.contains(object) => None,
                 // `spawn` copies its arguments together, and `Spawn` tells about it.
                 InstrKind::Tuple(_) if actors.contains(&instr.span) => None,
+                // The key and the value for a shared table are copied together too.
+                InstrKind::Tuple(_) if sent.contains(&instr.target) => None,
                 kind => problem(program, function, kind),
             };
             errors.extend(what.map(|what| unsupported(instr.span, &what)));

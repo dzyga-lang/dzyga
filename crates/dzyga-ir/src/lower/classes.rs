@@ -1694,7 +1694,9 @@ impl Builder<'_> {
             self.cx.error(place, message);
             return self.value(value);
         }
+        let written = object;
         let object = self.place(object);
+        self.check_table_copy(written, object, place);
         let literal = self.literal(value);
         let write = |b: &mut Self, value: VarId, literal: Literal| {
             let write = InstrKind::SetName {
@@ -2219,7 +2221,7 @@ impl Builder<'_> {
 
     /// What an actor gets instead of these values: one copy for all of them, so what was shared
     /// stays shared.
-    fn sent(&mut self, values: Vec<Option<VarId>>, span: Span) -> Vec<Option<VarId>> {
+    pub fn sent_all(&mut self, values: Vec<Option<VarId>>, span: Span) -> Vec<Option<VarId>> {
         let given: Vec<VarId> = values.iter().flatten().copied().collect();
         let mut copies = match given[..] {
             [] => Vec::new(),

@@ -228,10 +228,12 @@ impl Context {
             }
             Ok(Named::Module(_)) => Some(format!("`{full}` is a module, not a type")),
             Ok(Named::Const(_)) => Some(format!("`{full}` is a constant, not a type")),
+            Ok(Named::Table(_)) => Some(format!("`{full}` is a shared table, not a type")),
             Err(Missing::Told | Missing::Parent(_)) => None,
             Err(Missing::Error(_)) if SIZED.contains(&full.as_str()) => {
                 Some(format!("not supported yet: type `{full}`"))
             }
+            Err(Missing::Error(_)) if full == "Table" => Some(super::tables::NOT_A_TYPE.into()),
             Err(Missing::Error(message)) if path.len() > 1 => Some(message),
             Err(Missing::Error(_)) if let Some(message) = self.hidden_param(scope, &full) => {
                 Some(message)
@@ -267,9 +269,15 @@ impl Context {
     pub fn key_problem(&mut self, key: Ty) -> Option<String> {
         let (classes, enums) = (&self.described, &self.described_enums);
         let mut params = Vec::new();
-        let problem = types::key_problem(classes, enums, &self.types, key, &mut params);
+        let problem = types::key_problem(classes, enums, &self.types, key, false, &mut params);
         self.key_params.extend(params);
         problem
+    }
+
+    /// The same for a key of a shared table.
+    pub fn table_key_problem(&mut self, key: Ty) -> Option<String> {
+        let (classes, enums) = (&self.described, &self.described_enums);
+        types::key_problem(classes, enums, &self.types, key, true, &mut Vec::new())
     }
 
     pub fn array_of(&self, item: Ty) -> Ty {

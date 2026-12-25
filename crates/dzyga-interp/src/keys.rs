@@ -127,7 +127,7 @@ pub fn build(
 /// A method that needs a key. `None` if the collection has no such method.
 pub fn method(kind: Kind, name: &str) -> Option<Action> {
     match (kind, name) {
-        (Kind::Hash, "key?") | (Kind::Set, "include?") => Some(Action::Has),
+        (Kind::Hash | Kind::Table, "key?") | (Kind::Set, "include?") => Some(Action::Has),
         (_, "delete") => Some(Action::Delete),
         _ => None,
     }
@@ -205,7 +205,7 @@ impl Keys {
                     drop(table.replace(hash, id, value));
                 } else {
                     let what = match table.kind {
-                        Kind::Hash => "a new key",
+                        Kind::Hash | Kind::Table => "a new key",
                         Kind::Set => "`<<`",
                     };
                     check_size(table, what)?;
@@ -227,7 +227,7 @@ impl Keys {
                     None => None,
                 };
                 match table.kind {
-                    Kind::Hash => removed.unwrap_or(Value::Nil),
+                    Kind::Hash | Kind::Table => removed.unwrap_or(Value::Nil),
                     Kind::Set => Value::Bool(removed.is_some()),
                 }
             }

@@ -12,6 +12,9 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     };
     match kind {
         // The file being run gives values to its own constants, and `SetConst` is checked there.
+        InstrKind::Const(id) if constants[*id].is_shared => {
+            Some(format!("shared table `{}`", constants[*id].name))
+        }
         InstrKind::Const(id) => {
             let is_own = *id != Program::ARGS && constants[*id].func.is_none();
             (!is_own).then(|| named(*id))
