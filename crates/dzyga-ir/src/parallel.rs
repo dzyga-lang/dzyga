@@ -7,6 +7,7 @@ use std::rc::Rc;
 use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
 
+use crate::borrow::passed;
 use crate::changes::{change, inner};
 use crate::methods::without_super;
 use crate::names::SELF;
@@ -353,6 +354,13 @@ impl Search<'_> {
         };
         if let Some(name) = changed {
             self.tell(span, lost(&name));
+        }
+
+        let args = passed(program, function, kind).unwrap_or_default().args;
+        for arg in args.iter().filter(|arg| arg.is_lent()) {
+            if let Some(to) = known(arg.var).filter(|to| !to.is_self) {
+                self.tell(span, lost(&to.name));
+            }
         }
 
         // What is run.

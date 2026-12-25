@@ -146,6 +146,16 @@ impl Value {
         }
     }
 
+    /// Whether this is the same struct or it lies in this one.
+    pub fn has(&self, value: &Self) -> bool {
+        match (self.inner(), value.inner()) {
+            (Self::Struct(own), Self::Struct(other)) => {
+                Rc::ptr_eq(own, other) || own.has_inside(value)
+            }
+            _ => false,
+        }
+    }
+
     /// The value for another place: a struct is copied together with the structs inside it.
     pub fn copy(&self) -> Result<Self, String> {
         self.copy_at(0)
@@ -1018,6 +1028,14 @@ impl Object {
         })
     }
 
+    /// Whether this struct lies in a field of this one, at any depth.
+    pub fn has_inside(&self, value: &Value) -> bool {
+        let fields = self.fields.borrow();
+        fields
+            .iter()
+            .any(|field| field.value().is_some_and(|own| own.has(value)))
+    }
+
     pub fn set(&self, field: FieldId, value: Value) {
         let value = match self.fields.borrow()[field].value() {
             Some(old) => old.replaced(value),
@@ -1122,6 +1140,18 @@ impl Lock {
         let of_error = class.kind == ClassKind::Error;
         let (name, class) = (&class.fields[field].name, class.title());
         let reason = match self {
+            Self::Setter(path) => {
+                format!("`{path}` has its own setter, write `{path} = {path}.with({name}: ...)`")
+            }
+            Self::Error if of_error => "errors never change".into(),
+            lock => lock.reason(program),
+        };
+        format!("field `{name}` of {class} cannot be changed: {reason}")
+    }
+
+    /// Why the struct cannot be changed.
+    pub fn reason(&self, program: &Program) -> String {
+        match self {
             Self::Copy => "it is a copy, the change would be lost".into(),
             Self::Constant(id) => {
                 let constant = &program.constants[*id].name;
@@ -1133,15 +1163,11 @@ impl Lock {
                 let (name, why) = (&field.name, field.closed());
                 format!("the struct is in field `{name}` of {class}, and the field is {why}")
             }
-            Self::Setter(path) => {
-                format!("`{path}` has its own setter, write `{path} = {path}.with({name}: ...)`")
-            }
+            Self::Setter(path) => format!("`{path}` has its own setter"),
             Self::Lambda => "the lambda sees a copy of the struct".into(),
             Self::Operator(name) => format!("`{name}` works with a copy"),
-            Self::Error if of_error => "errors never change".into(),
             Self::Error => "the struct is in an error, and errors never change".into(),
-        };
-        format!("field `{name}` of {class} cannot be changed: {reason}")
+        }
     }
 }
 

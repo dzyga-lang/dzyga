@@ -1763,7 +1763,7 @@ fn names_what_it_cannot_do_yet() {
         ),
         (
             "def f(a : borrow Int)\nend",
-            "`borrow` with type `Int`, for now only with `Array(T)`",
+            "`borrow` with type `Int`, for now only with `Array(T)`, `Hash(K, V)`, `Set(T)` and a `struct`",
         ),
         ("f(move a)", "`move`"),
         ("a = 1\nf(mut a)", "`mut`"),
@@ -3838,13 +3838,14 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 50] = [
+const EXAMPLES: [&str; 51] = [
     "actors",
     "hello",
     "variables",
     "functions",
     "control_flow",
     "blocks",
+    "borrow",
     "lambdas",
     "fields",
     "classes",
@@ -5132,7 +5133,10 @@ fn borrow_only_of_a_parameter() {
 #[test]
 fn borrow_of_other_types() {
     let cases = [
-        ("def f(p : borrow Point)\nend", "1:18", "`Point`"),
+        ("def f(s : borrow String)\nend", "1:18", "`String`"),
+        ("def f(s : borrow Set)\nend", "1:18", "`Set`"),
+        ("def f(h : borrow Hash(Int))\nend", "1:18", "`Hash(Int)`"),
+        ("def f(t : borrow (Int, Int))\nend", "1:18", "`(Int, Int)`"),
         ("def f(n : borrow mut Int)\nend", "1:22", "`Int`"),
         (
             "def f(a : borrow Array(Int)?)\nend",
@@ -5144,6 +5148,15 @@ fn borrow_of_other_types() {
     for (source, place, ty) in cases {
         check_error(source, place, &["not supported yet", ty]);
     }
+}
+
+#[test]
+fn borrow_of_a_struct_a_hash_and_a_set() {
+    parse(
+        "def f(a : borrow Point, b : borrow mut Shop::Size, c : borrow Pair(Int, Int),\n  \
+         d : borrow Hash(String, Int), e : borrow mut Set(Int))\nend",
+    )
+    .unwrap();
 }
 
 #[test]

@@ -1756,7 +1756,12 @@ impl Builder<'_> {
         // Such an integer stays as it is, and then its type is wrong.
         let hint = hint.filter(|_| !is_inexact(value)).unwrap_or_default();
         if op == Op::Assign {
-            let new = self.value_as(value, hint);
+            let setter = class.and_then(|id| self.cx.classes[id].setter(name));
+            let new = if setter.is_some_and(|setter| setter.lends_first()) {
+                self.lent_value(value, hint, true)
+            } else {
+                self.looked_up_value(value, hint, &setter_name(name))
+            };
             return write(self, new, literal);
         }
         let read = InstrKind::Method {
@@ -1806,7 +1811,8 @@ impl Builder<'_> {
         };
         let hint = hint.unwrap_or_default();
         if op == Op::Assign {
-            let value = self.value_as(value, hint);
+            let lent = setter.as_ref().is_some_and(|setter| setter.lends_first());
+            let value = self.lent_value(value, hint, lent);
             return self.write_self(name, setter.as_deref(), field.as_ref(), value, place);
         }
         let why = self.f.compound.clone();
