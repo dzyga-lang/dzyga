@@ -6410,3 +6410,42 @@ fn supervisor_with_another_name() {
     let source = "supervisor Payments\nend";
     check_error(source, "1:12", &["not supported yet"]);
 }
+
+// `::` before a name
+
+#[test]
+fn root_path_in_a_call() {
+    check("puts ::Http::MAX", "puts(::Http::MAX)");
+    check("puts(::Http::MAX)", "puts(::Http::MAX)");
+    check("puts ::A, ::B", "puts(::A, ::B)");
+    check("::Http::Url.new(1)", "::Http::Url.new(1)");
+    check("a = [::A, 1..::B]", "a = [::A, (1..::B)]");
+    check("f\n::A.b", "f; ::A.b()");
+}
+
+#[test]
+fn root_path_in_types() {
+    let head = "def load(url : ::Http::Url, all : Array(::Http::Url)) : ::Http::Page? \
+                raises ::Http::Timeout, ::Http::Refused";
+    let body = parse(&format!("{head}\nend")).unwrap();
+    assert_eq!(
+        show(&body).matches("::Http::").count(),
+        5,
+        "{}",
+        show(&body)
+    );
+}
+
+#[test]
+fn root_path_before_a_small_letter() {
+    let text = "only a name with a capital letter can come after `::`: `::Http`";
+    assert_eq!(error("::format(5)"), format!("1:3 {text}"));
+    assert_eq!(error("puts ::format(5)"), format!("1:8 {text}"));
+}
+
+#[test]
+fn root_path_in_a_declaration() {
+    check_error("class ::User\nend", "1:7", &["class name", "`::`"]);
+    check_error("module ::Shop\nend", "1:8", &["module name", "`::`"]);
+    check_error("::MAX = 5", "1:1", &["`::MAX`"]);
+}

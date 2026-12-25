@@ -393,3 +393,144 @@ end"
          Item) : Array(Item)`"
     );
 }
+
+// `::` before a name
+
+/// The name is at the top and in `Shop::Http` there is none.
+const TWO_HTTP: &str = "module Http
+  def get : Int
+    1
+  end
+  class Client
+    def self.make : Client
+      new
+    end
+  end
+end
+class Item
+  def self.make : Item
+    new
+  end
+end
+module Shop
+  module Http
+    MAX = 1
+  end
+  class Item
+  end
+";
+
+#[track_caller]
+fn in_shop(code: &str, place: &str, message: &str) {
+    check_last(&format!("{TWO_HTTP}{code}end\n"), place, message);
+}
+
+/// An error of types.
+#[track_caller]
+fn wrong_type(code: &str, place: &str, message: &str) {
+    let source = format!("{TWO_HTTP}{code}end\n");
+    let errors = lower(&parse(&source).unwrap()).type_errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let span = errors[0].span;
+    let found = (&source[span.start..span.end], &*errors[0].message);
+    assert_eq!(found, (place, message));
+}
+
+#[test]
+fn no_name_at_the_top() {
+    let text = "there is no name `Point` at the top, directly in a file";
+    let point = "  class Point\n  end\n";
+    let call = format!("{point}  def a\n    ::Point.new\n  end\n");
+    in_shop(&call, "::Point", text);
+    let ty = format!("{point}  def a(x : ::Point)\n  end\n");
+    wrong_type(&ty, "::Point", text);
+    let parent = format!("{point}  class B < ::Point\n  end\n");
+    in_shop(&parent, "::Point", text);
+}
+
+#[test]
+fn hint_from_the_top() {
+    in_shop(
+        "  def a\n    Http.get\n  end\n",
+        "Http.get",
+        "module `Shop::Http` has no function `get`, maybe you meant `::Http.get`",
+    );
+    in_shop(
+        "  def a\n    Item.make\n  end\n",
+        "Item.make",
+        "class `Shop::Item` has no method `make`, maybe you meant `::Item.make`",
+    );
+    let text = "there is no name `Client` in module `Shop::Http`, maybe you meant `::Http::Client`";
+    for code in [
+        "  def a\n    Http::Client.new\n  end\n",
+        "  class B < Http::Client\n  end\n",
+    ] {
+        in_shop(code, "Http::Client", text);
+    }
+    wrong_type("  def a(x : Http::Client)\n  end\n", "Http::Client", text);
+}
+
+#[test]
+fn no_hint_if_the_top_has_none() {
+    let post = "module `Shop::Http` has no function `post`";
+    in_shop("  def a\n    Http.post\n  end\n", "Http.post", post);
+    let url = "there is no name `Url` in module `Shop::Http`";
+    in_shop("  def a\n    Http::Url.new\n  end\n", "Http::Url", url);
+    // It is written from the top already.
+    let text = "module `Http` has no function `post`";
+    in_shop("  def a\n    ::Http.post\n  end\n", "::Http.post", text);
+}
+
+#[test]
+fn builtin_type_from_the_top() {
+    let bare = error("Array(Int).new").2;
+    assert_eq!(error("::Array(::Int).new").2, bare);
+}
+
+#[test]
+fn root_path_in_every_place() {
+    check_ok(
+        "module Http
+  error Timeout
+  end
+  class Client
+    host : String = \"a\"
+  end
+  def get(url : String) : String
+    url
+  end
+  struct Changed
+    price : Int
+  end
+end
+module Shop
+  module Http
+  end
+  single actor Prices
+    on ::Http::Changed do |event|
+      dbg event.price
+    end
+  end
+end
+extend ::Http::Client
+  def twice : Int
+    2
+  end
+end
+supervisor Root
+  child ::Shop::Prices
+end
+factory ::Http::Client do
+  host = \"b\"
+end
+describe ::Http::Client do
+  it \"works\" do
+    stub ::Http.get(url : String) : String
+      \"c\"
+    end
+    assert ::Http.get(\"a\") == \"c\"
+  end
+end
+",
+    );
+}
