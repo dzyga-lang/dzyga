@@ -298,6 +298,18 @@ impl ClassInfo {
         methods.find(|method| &*method.name == name)
     }
 
+    /// `def self.` with this name for `stub`, whether it is `private` and the class where it is
+    /// written.
+    pub fn stubbed_method(&self, name: &str) -> Option<(Rc<Signature>, bool, ClassId)> {
+        let method = self.class_method(name)?;
+        Some((method.signature.clone(), method.private, method.from))
+    }
+
+    /// Whether objects have a field or a method with this name.
+    pub fn knows_on_object(&self, name: &str) -> bool {
+        self.method(name).is_some() || self.field(name).is_some()
+    }
+
     fn visible_class_method(&self, name: &str) -> Option<&MethodInfo> {
         self.class_method(name)
             .filter(|method| self.knows(name) && self.sees_method(method))

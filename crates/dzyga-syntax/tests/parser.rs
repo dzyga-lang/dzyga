@@ -157,6 +157,11 @@ fn expr(e: &Expr) -> String {
         ExprKind::Extend(extend) => show_extend(extend),
         ExprKind::Use(name) => format!("use {}", name.name),
         ExprKind::Decorator(decorator) => show_decorator(decorator),
+        ExprKind::Stub(stub) => {
+            let def = show_def(&stub.def);
+            let def = def.strip_prefix("def ").unwrap();
+            format!("stub {}.{def}", stub.path.join("::"))
+        }
         ExprKind::Lambda(lambda) => {
             let params = list(&lambda.params, param);
             format!("->({params}) {{ {} }}", show(&lambda.body))
@@ -1620,7 +1625,6 @@ fn names_what_it_cannot_do_yet() {
         ),
         ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
-        ("stub Http.get(url : String) : String", "`stub`"),
         (
             "->((a, b)) { a }",
             "unpacking tuples in the parameters of `def` and a lambda",
@@ -3710,7 +3714,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 35] = [
+const EXAMPLES: [&str; 36] = [
     "hello",
     "variables",
     "functions",
@@ -3736,6 +3740,7 @@ const EXAMPLES: [&str; 35] = [
     "script",
     "tests",
     "test_setup",
+    "stub",
     "generics",
     "mixins",
     "comparable",
@@ -4503,14 +4508,114 @@ fn same_test_name_in_different_groups() {
 }
 
 #[test]
-fn what_tests_cannot_do_yet() {
-    let stub = "not supported yet: `stub`";
-    let source = "test \"a\" do\n  sent = stub Http.get(url : String) : String\nend";
-    check_error(source, "2:10", &[stub]);
-    check_error("stub Http.get(url : String) : String", "1:1", &[stub]);
+fn stubs() {
+    check(
+        "test \"a\" do\n  sent = stub Http.get(url : String) : String\n    url\n  end\n  \
+         stub A::B.go(*a : Int, &b : Int -> nil) raises Lost\n  rescue Lost\n    1\n  end\n  \
+         sent\nend",
+        "test \"a\" { sent = stub Http.get(url : String) : String { $url }; \
+         stub A::B.go(*a : Int, &b : fn(Int) -> [nil]) raises Lost { begin {  } rescue Lost { 1 } }; \
+         $sent }",
+    );
+    check(
+        "describe A do\n  before do\n    stub B.go\n    end\n  end\n  around do |example|\n    \
+         [1].each do |n|\n      stub B.go\n        n\n      end\n    end\n  end\nend",
+        "group A { before { stub B.go() {  } }; \
+         around |example| { [1].each() {|n| stub B.go() { $n } } } }",
+    );
+    // A parameter is only visible in the body.
+    check(
+        "test \"a\" do\n  stub B.go(n : Int)\n    n\n  end\n  n\nend",
+        "test \"a\" { stub B.go(n : Int) { $n }; n }",
+    );
+}
+
+#[test]
+fn where_stubs_are_not_allowed() {
+    let only = "`stub` is only allowed in a test, `before` and `around`";
+    let code = "stub Http.get(url : String) : String\n\"a\"\nend";
+    check_error(code, "1:1", &[only]);
+    for (before, place, after) in [
+        ("def f\n  ", "2:3", "\nend"),
+        ("describe A do\n  after do\n    ", "3:5", "\n  end\nend"),
+        (
+            "test_setup do\n  before_worker do\n    ",
+            "3:5",
+            "\n  end\nend",
+        ),
+        ("test \"a\" do\n  f = ->() { ", "2:14", " }\nend"),
+        ("test \"a\" do\n  stub A.b\n    ", "3:5", "\n  end\nend"),
+        ("module A\n  def f\n    ", "3:5", "\n  end\nend"),
+    ] {
+        check_error(&format!("{before}{code}{after}"), place, &[only]);
+    }
+    let value = "its value can only go to a variable";
+    check_error(
+        &format!("describe A do\n  let a = {code}\nend"),
+        "2:11",
+        &[value],
+    );
+    check_error(
+        &format!("test \"a\" do\n  puts({code})\nend"),
+        "2:8",
+        &[value],
+    );
+    check_error(
+        &format!("test \"a\" do\n  puts {code}\nend"),
+        "2:8",
+        &[value],
+    );
+}
+
+#[test]
+fn errors_in_stubs() {
+    for (code, place, word) in [
+        (
+            "stub A.b(n : Int = 1)\nend",
+            "2:22",
+            "cannot have default values",
+        ),
+        ("stub A.b!\nend", "2:10", "cannot have `!`"),
+        (
+            "stub A.b forall T\nend",
+            "2:12",
+            "not supported yet: `stub` of a function with `forall`",
+        ),
+        (
+            "a = 1\nstub a.b\nend",
+            "3:8",
+            "not supported yet: `stub` of an object method",
+        ),
+        ("stub A.b 1\nend", "2:12", "expected new line"),
+        (
+            "stub A.b\nin 1 then 2\nend",
+            "3:1",
+            "not supported yet: `in` branches of `stub`",
+        ),
+    ] {
+        check_error(&format!("test \"a\" do\n  {code}\nend"), place, &[word]);
+    }
+    check_error(
+        "test \"a\" do\n  stub A.b\n",
+        "2:3",
+        &["missing `end` for `stub`"],
+    );
+}
+
+#[test]
+fn stub_as_an_ordinary_name() {
     check(
         "stub = 1\nstub + 1\nstub(1)",
         "stub = 1; ($stub + 1); stub(1)",
+    );
+    check(
+        "def stub(x : Int) : Int\n  x\nend\nstub(5)\nstub 5",
+        "def stub(x : Int) : Int { $x }; stub(5); stub(5)",
+    );
+    // The own function gets the result of a call.
+    check(
+        "def stub(x : Int) : Int\n  x\nend\na = \"b\"\nstub a.size",
+        "def stub(x : Int) : Int { $x }; a = <\"b\">; stub($a.size())",
     );
 }
 
@@ -4649,7 +4754,8 @@ fn deep_groups() {
 fn cut_tests_do_not_crash() {
     let source = "test \"a\" do\n  assert (1 == 1) && try f\nrescue A\n  assert(2)\nend\n\
                   describe A::B do\n  let a : Int = 1\n  before do\n    assert x rescue 1\n  \
-                  end\n  context \"b\" do\n    it \"c\" do\n      a = stub 1\n    end\n  \
+                  end\n  context \"b\" do\n    it \"c\" do\n      a = stub 1\n      b = stub A::B.go(c : Int) : \
+                  Int\n        c\n      end\n    end\n  \
                   end\nend\n";
     for token in lex(source).tokens {
         for cut in [&source[..token.span.start], &source[token.span.start..]] {

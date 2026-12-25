@@ -69,6 +69,26 @@ impl From<io::Error> for Stop {
     }
 }
 
+/// The call of the code that replaces this function in the running test, if there is a `stub`.
+fn stubbed(
+    program: &Program,
+    output: &mut Output,
+    func: FuncId,
+    args: &[Value],
+    target: VarId,
+) -> Option<Result<Frame, String>> {
+    let code = output.example.as_mut()?.called(program, func, args)?;
+    let called = code.map(|code| {
+        let args = args[..program.functions[func].params].iter().cloned();
+        let vars = code.cells.iter().cloned().chain(args).collect();
+        let mut called = Frame::new(program, code.func, vars, target);
+        called.env.clone_from(&code.env);
+        called.discard = program.functions[func].result == Ty::Nil;
+        called
+    });
+    Some(called)
+}
+
 /// What was passed to the call as a block.
 #[derive(Clone)]
 pub struct Passed {
@@ -415,8 +435,16 @@ pub fn execute(
             match steps.next(program, result) {
                 Ok(Step::Call(called)) => push(program, &mut frames, *called)?,
                 Ok(Step::Last(mut called)) => {
-                    called.target = target;
                     frames.pop();
+                    match stubbed(program, output, called.func, &called.vars, target) {
+                        None => called.target = target,
+                        Some(Ok(new)) => *called = new.with_block(called.passed.take()),
+                        Some(Err(reason)) => {
+                            let exit = panic(program, &frames, reason);
+                            leave(program, &mut frames, exit)?;
+                            continue;
+                        }
+                    }
                     push(program, &mut frames, *called)?;
                 }
                 Ok(Step::Done(value)) => {
@@ -815,6 +843,19 @@ pub fn execute(
                 }
                 input.line()
             }
+            InstrKind::Stub {
+                func,
+                code,
+                call,
+                result,
+            } => {
+                let Value::Lambda(code) = vars[*code].inner() else {
+                    unreachable!("`stub` always makes a lambda");
+                };
+                let example = output.example.as_mut();
+                let example = example.expect("`stub` is only in a test");
+                Ok(example.stub(program, *func, code, (*call, *result)))
+            }
             InstrKind::RunExample(around) => {
                 run_example(program, *around, constants, input, output)?
             }
@@ -908,12 +949,18 @@ pub fn execute(
                 Err(reason) => Err(reason),
             },
             InstrKind::Call { func, args, block } => {
-                let mut called = Frame::new(program, *func, frame.all(args), instr.target);
+                let args = frame.all(args);
+                let stubbed = stubbed(program, output, *func, &args, instr.target);
+                let called = stubbed.transpose();
+                let called = called.map(|called| {
+                    called.unwrap_or_else(|| Frame::new(program, *func, args, instr.target))
+                });
                 let block = block
                     .as_ref()
                     .map(|block| passed(program, &frames, top, block));
-                match block.transpose().and_then(|b| accept(program, *func, b)) {
-                    Ok(block) => {
+                let block = block.transpose().and_then(|b| accept(program, *func, b));
+                match called.and_then(|called| Ok((called, block?))) {
+                    Ok((mut called, block)) => {
                         called.passed = block;
                         push(program, &mut frames, called)?;
                         continue;

@@ -1,15 +1,17 @@
 //! Running a single test.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use dzyga_ir::{FuncId, Program, Test, Ty};
+use dzyga_ir::{ClassId, FuncId, Program, Test, Ty};
 use dzyga_syntax::{Error, Sources};
 
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
-use crate::value::{Object, Value};
+use crate::tags;
+use crate::value::{Lambda, Object, Value};
 
 /// Where a test writes. Its input and `ARGS` are always empty.
 pub struct TestEnv<'a> {
@@ -30,6 +32,65 @@ pub struct Example<'a> {
     /// For each `around`, whether it has already run the rest of the test.
     done: Vec<bool>,
     failed: &'a mut dyn FnMut(Error) -> io::Result<()>,
+    /// What runs instead of these functions.
+    stubs: HashMap<FuncId, Stub>,
+}
+
+struct Stub {
+    code: Rc<Lambda>,
+    /// The class of one call, its fields are the parameters.
+    class: ClassId,
+    calls: Value,
+}
+
+impl Example<'_> {
+    /// From now on `code` runs instead of the function. The value shows its calls.
+    pub fn stub(
+        &mut self,
+        program: &Program,
+        func: FuncId,
+        code: &Rc<Lambda>,
+        (class, result): (ClassId, ClassId),
+    ) -> Value {
+        let calls = Value::array(Vec::new());
+        if tags::are_needed(program) {
+            tags::mark(program, program.classes[result].fields[0].ty, &calls, None);
+        }
+        let object = Object::new(program, result, Ty::Class(result));
+        object.set(0, calls.clone());
+        let code = code.clone();
+        self.stubs.insert(func, Stub { code, class, calls });
+        Value::Object(Rc::new(object))
+    }
+
+    /// The code that replaces the function. Remembers the call.
+    pub fn called(
+        &self,
+        program: &Program,
+        func: FuncId,
+        args: &[Value],
+    ) -> Option<Result<Rc<Lambda>, String>> {
+        let stub = self.stubs.get(&func)?;
+        let call = Object::new(program, stub.class, Ty::Class(stub.class));
+        // The wrapper of a decorator does not have the names.
+        let code = &program.functions[stub.code.func];
+        let names = code.vars[code.cells..].iter().zip(args);
+        let mut names = names.map(|(var, value)| (var.name.as_deref(), value));
+        for (id, field) in program.classes[stub.class].fields.iter().enumerate() {
+            let value = names.find(|(name, _)| *name == Some(&*field.name));
+            let (_, value) = value.expect("the parameters are the same: this is checked");
+            // A struct can change after the call.
+            match value.copy() {
+                Ok(value) => call.set(id, value),
+                Err(reason) => return Some(Err(reason)),
+            }
+        }
+        let Value::Array(calls) = &stub.calls else {
+            unreachable!("it is always an array");
+        };
+        calls.items.borrow_mut().push(Value::Object(Rc::new(call)));
+        Some(Ok(stub.code.clone()))
+    }
 }
 
 /// Runs the test with this number from the program that `lower_tests` or
@@ -52,6 +113,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
             object,
             done: vec![false; test.around.len()],
             failed: env.failed,
+            stubs: HashMap::new(),
         }),
     };
     let mut constants = no_constants(program, Vec::new());

@@ -36,6 +36,12 @@ cargo run -- test examples/tests.dzg
 cargo run -- test examples/test_setup.dzg
 ```
 
+`stub` replaces a function in tests, its `.out` is a report too:
+
+```bash
+cargo run -- test examples/stub.dzg
+```
+
 `project` is a project with several files:
 
 | Files | What is in them |

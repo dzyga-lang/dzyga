@@ -280,6 +280,13 @@ impl Names<'_> {
                     self.expr(&hole.value);
                 }
             }
+            ExprKind::Stub(stub) => {
+                let outer = std::mem::replace(&mut self.in_lambda, true);
+                let around = self.lambda.replace(expr.span.start);
+                self.body(&stub.def.body);
+                self.in_lambda = outer;
+                self.lambda = around;
+            }
             ExprKind::Lambda(lambda) => {
                 let outer = std::mem::replace(&mut self.in_lambda, true);
                 let around = self.lambda.replace(expr.span.start);

@@ -46,6 +46,7 @@ impl EnumInfo {
                 on: None,
                 bang: Bang::Useless,
                 block: None,
+                block_name: None,
                 is_dynamic,
                 is_loose: false,
             }

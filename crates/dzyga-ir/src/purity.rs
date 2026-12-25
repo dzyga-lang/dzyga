@@ -310,6 +310,7 @@ impl<'a> Purity<'a> {
                     step.calls.extend(defaults.map(|default| (default, true)));
                 }
             }
+            InstrKind::Stub { .. } => step.does = Some("replaces a function".into()),
             InstrKind::RunExample(_) => step.does = Some("runs a test".into()),
             InstrKind::ReadFile(_) => step.does = Some("reads a file".into()),
             InstrKind::Exit(_) => step.does = Some("ends the program".into()),

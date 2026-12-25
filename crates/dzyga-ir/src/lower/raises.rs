@@ -31,7 +31,7 @@ pub enum Fault {
 
 impl Fault {
     /// Whether we know that there can be an error.
-    fn is_sure(self) -> bool {
+    pub fn is_sure(self) -> bool {
         self != Self::Unknown
     }
 }
@@ -147,7 +147,7 @@ impl Context {
     }
 
     /// The errors after `raises` in the signature.
-    fn declared(&self, scope: ScopeId, raises: &[Type]) -> Vec<Fault> {
+    pub fn declared(&self, scope: ScopeId, raises: &[Type]) -> Vec<Fault> {
         let raises = raises.iter().map(|ty| match self.raised_type(scope, ty) {
             Ok(None) => Fault::Any,
             Ok(Some(id)) => Fault::Only(id),
@@ -155,6 +155,12 @@ impl Context {
             Err(_) => Fault::Unknown,
         });
         raises.collect()
+    }
+
+    /// What calls of this function can raise by its first line.
+    pub fn known_faults(&self, func: FuncId) -> Vec<Fault> {
+        let known = self.raises.get(&func);
+        known.map_or(Vec::new(), |known| known.faults.to_vec())
     }
 
     pub fn note_raises(&mut self, scope: ScopeId, def: &Def, func: FuncId) {
@@ -198,7 +204,7 @@ impl Context {
     }
 
     /// "`NotFound`, `Invalid`"
-    fn fault_names(&self, faults: &[Fault]) -> String {
+    pub fn fault_names(&self, faults: &[Fault]) -> String {
         let mut names = Vec::new();
         for fault in faults {
             let name = match fault {

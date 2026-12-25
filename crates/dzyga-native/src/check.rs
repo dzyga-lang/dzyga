@@ -431,6 +431,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::ToJson(_) => Some("`to_json`".into()),
         InstrKind::ParseJson { .. } => Some("`JSON`".into()),
         InstrKind::Gets => Some("`gets`".into()),
+        InstrKind::Stub { .. } => Some("`stub`".into()),
         InstrKind::RunExample(_) => Some("`example.run`".into()),
         InstrKind::ReadFile(_) => Some("`File`".into()),
         InstrKind::Dbg { .. } => Some("`dbg`".into()),

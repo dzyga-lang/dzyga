@@ -24,6 +24,7 @@ mod raises;
 mod rescue;
 mod scopes;
 mod spread;
+mod stubs;
 mod typing;
 #[cfg(debug_assertions)]
 mod unknown;
@@ -535,6 +536,8 @@ fn borrows(params: &[&Param], first: VarId) -> Vec<(VarId, Borrow)> {
 /// What is known about the whole program.
 #[derive(Default)]
 struct Context {
+    /// The classes of each `stub` by its place: of one call and of the value.
+    stubs: HashMap<usize, (ClassId, ClassId)>,
     type_errors: Vec<Error>,
     unsupported: Vec<Unsupported>,
     /// Constants whose types depend on themselves.
@@ -664,6 +667,8 @@ pub struct Signature {
     bang: Bang,
     /// Set for a function with `&block`.
     block: Option<Option<Rc<FunctionType>>>,
+    /// Its name in `&block`.
+    block_name: Option<Rc<str>>,
     /// Whether it is written in a dynamic file.
     is_dynamic: bool,
     /// Whether it is what an ordinary file sees of such a function: any argument fits.
@@ -707,6 +712,7 @@ impl Signature {
             on: self.on,
             bang: self.bang,
             block,
+            block_name: self.block_name.clone(),
             is_dynamic: self.is_dynamic,
             is_loose: self.is_loose,
         }
@@ -892,9 +898,11 @@ impl Context {
         }
         let mut params = Vec::new();
         let mut block = None;
+        let mut block_name = None;
         for param in &def.params {
             if param.block {
                 block = Some(None);
+                block_name = Some(param.name.as_str().into());
                 let is_function = |ty: &Type| matches!(ty.kind, TypeKind::Function { .. });
                 if let Some(ty) = param.ty.as_ref().filter(|ty| !is_function(ty)) {
                     self.error(ty.span, "write the block type like this: `Int -> Int`");
@@ -934,6 +942,7 @@ impl Context {
                 result => bang(result.as_ref()),
             },
             block,
+            block_name,
             is_dynamic: self.is_dynamic(def.name_span),
             is_loose: false,
         }
@@ -2541,6 +2550,7 @@ impl<'a> Builder<'a> {
                 return array;
             }
             ExprKind::Quote(quote) => return self.quote(quote, span),
+            ExprKind::Stub(stub) => return self.stub(stub, span),
             ExprKind::Lambda(lambda) => {
                 let ty = self.cx.types.lambda(hint);
                 if let Some(ty) = &ty {

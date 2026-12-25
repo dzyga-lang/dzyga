@@ -405,6 +405,7 @@ impl Context {
             on: None,
             bang: Bang::Useless,
             block: None,
+            block_name: None,
             is_dynamic: self.is_dynamic(text.name_span),
             is_loose: false,
         }

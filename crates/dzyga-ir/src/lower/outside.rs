@@ -66,6 +66,7 @@ impl Signature {
             on: self.on,
             bang: Bang::Raises { optional: true },
             block,
+            block_name: self.block_name.clone(),
             is_dynamic: true,
             is_loose: true,
         }

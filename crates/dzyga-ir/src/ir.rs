@@ -1663,6 +1663,15 @@ pub enum InstrKind {
     ReadFile(VarId),
     /// `example.run` in the `around` of a test with this number.
     RunExample(FuncId),
+    /// `stub Http.get(...)`: until the end of the test calls of this function run the lambda from
+    /// the variable. Each call becomes an object of the first class, the value is an object of the
+    /// second one.
+    Stub {
+        func: FuncId,
+        code: VarId,
+        call: ClassId,
+        result: ClassId,
+    },
     /// The JSON of a value.
     ToJson(VarId),
     /// `JSON.parse(text, type)`
@@ -1810,6 +1819,7 @@ impl InstrKind {
             | Self::Rest { value, .. }
             | Self::Walk { items: value, .. }
             | Self::Splat(value)
+            | Self::Stub { code: value, .. }
             | Self::Elements(value)
             | Self::CheckWith(value)
             | Self::IsVariant { value, .. }

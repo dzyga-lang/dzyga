@@ -38,6 +38,8 @@ pub enum ExprKind {
         scope: Box<Expr>,
         name: String,
     },
+    /// `stub Http.get(url : String) : String`
+    Stub(Box<Stub>),
     /// `Stack(Int)` before a dot: the type is always `Named` with arguments.
     Applied(Box<Type>),
     /// The type in `x.as(Int?)`. A name alone, as in `x.as(Int)`, stays `Const` or `Path`: it may be
@@ -246,6 +248,8 @@ pub struct Test {
     pub name: String,
     pub name_span: Span,
     pub options: TestOptions,
+    /// Types for each `stub` in the body.
+    pub stubs: Vec<StubTypes>,
     pub body: Body,
 }
 
@@ -258,9 +262,32 @@ pub struct TestOptions {
     pub serial: Option<bool>,
 }
 
+/// `stub Http.get(url : String) : String ... end`: until the end of the test this code runs instead
+/// of the real function.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stub {
+    /// `Http` or `Shop::Http`
+    pub path: Vec<String>,
+    pub path_span: Span,
+    /// Without default values and decorators. The body sees the variables of the test, a parameter
+    /// hides the one with the same name.
+    pub def: Def,
+}
+
+/// Hidden classes of one `stub`. They have the place of its name: `stub.def.name_span`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StubTypes {
+    /// One call, `Http.get`: a field for each parameter.
+    pub call: Class,
+    /// The value, `stub Http.get`. It only has `calls`.
+    pub result: Class,
+}
+
 /// `before`, `after`, `around` or `before_worker`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hook {
+    /// Types for each `stub` in the body.
+    pub stubs: Vec<StubTypes>,
     pub word: Span,
     /// `before tag: :db do`
     pub tag: Option<String>,

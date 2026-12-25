@@ -5,16 +5,16 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::{Op, Span};
 
-use super::flow::place_of;
+use super::flow::{Outside, place_of};
 use super::raises::Thrown;
 use super::unpack::{is_group, slot_text};
-use super::{Builder, Code, Local, LocalKind, Place, Signature, super_params};
+use super::{Builder, Code, Context, Local, LocalKind, Place, Signature, super_params};
 use crate::methods::without_super;
 use crate::names::{SELF, SUPER, names};
 use crate::types::{self, Mixed, Wants, told};
 use crate::{
-    Bang, BlockSource, ClassId, End, FuncId, FunctionType, InstrKind, Kept, Program, SpreadCall,
-    Ty, Var, VarId,
+    Bang, BlockSource, ClassId, End, FuncId, Function, FunctionType, InstrKind, Kept, Program,
+    SpreadCall, Ty, Var, VarId,
 };
 use std::rc::Rc;
 
@@ -31,6 +31,13 @@ pub struct BlockPlace {
     pub raises: Vec<Option<ClassId>>,
     /// Whether the block goes to a function from a dynamic file: any lambda fits there.
     pub is_loose: bool,
+}
+
+impl Context {
+    /// The function of a lambda is ready.
+    pub fn put_block(&mut self, func: FuncId, function: Function) {
+        self.blocks[func - self.first_block] = Some(function);
+    }
 }
 
 impl BlockPlace {
@@ -107,6 +114,120 @@ fn is_inexact(expr: &Expr) -> bool {
             value,
         } => is_inexact(value),
         _ => false,
+    }
+}
+
+/// The code around a lambda while its own code is being built.
+pub struct OpenLambda<'a> {
+    cells: Vec<VarId>,
+    place: Place<'a>,
+    outer: Vec<Code>,
+    around: Code,
+    outside: Outside,
+}
+
+impl<'a> Builder<'a> {
+    /// Starts the function of a lambda, see `close_lambda`. What it sees outside lies in cells.
+    /// `own` are its parameters if they can hide names from outside.
+    pub fn open_lambda(
+        &mut self,
+        body: &[Expr],
+        own: &[&str],
+        wants: Wants,
+        span: Span,
+    ) -> OpenLambda<'a> {
+        let index = self.cx.blocks.len();
+        self.cx.blocks.push(None);
+        let in_lambdas = self.cx.for_cells(body, self.class);
+        let mut code = Code::new(self.cx.first_block + index, in_lambdas);
+        code.wants = wants;
+
+        // The cells are taken here, inside the lambda they become the first variables.
+        let mut cells = Vec::new();
+        let is_own = |name: &str| self.class.is_some_and(|id| self.cx.has_name(id, name));
+        let names = names(body, &is_own);
+        let names = names.into_iter().flat_map(|name| match self.def {
+            Some(def) if name == SUPER => super_params(def),
+            _ => vec![name],
+        });
+        let names = names.filter(|name| !own.contains(&name.as_str()));
+        let names: Vec<String> = names.collect();
+        let outside = self.enter_lambda(span, &names);
+        for name in names {
+            let Some((level, kind)) = self.local(&name) else {
+                continue;
+            };
+            let kind = match kind {
+                LocalKind::Var { id, hint, .. } => {
+                    let (id, hint) = (*id, *hint);
+                    // A lambda outlives the method, and the struct may disappear or change.
+                    cells.push(if name == SELF && self.in_struct() {
+                        let object = self.object(span);
+                        let copy = self.emit(InstrKind::Snapshot(object), span);
+                        self.emit(InstrKind::NewCell(copy), span)
+                    } else {
+                        self.cell(level, id, span)
+                    });
+                    let cell = *cells.last().expect("the cell has just been added");
+                    let key = (self.code(level).id, id);
+                    if let Some(note) = self.cx.notes.get(&key).cloned() {
+                        self.cx.notes.insert((code.id, code.vars.len()), note);
+                    }
+                    code.vars.push(Var {
+                        name: Some(name.clone()),
+                        ty: self.f.vars[cell].ty,
+                    });
+                    LocalKind::Var {
+                        id: code.vars.len() - 1,
+                        cell: true,
+                        hint,
+                    }
+                }
+                LocalKind::Block { ty, .. } => LocalKind::Block {
+                    ty: ty.clone(),
+                    in_lambda: true,
+                },
+                LocalKind::Call { of_test, .. } => LocalKind::Call {
+                    in_lambda: true,
+                    of_test: *of_test,
+                },
+            };
+            code.locals.push(Local { name, kind });
+        }
+
+        let place = std::mem::replace(&mut self.place, Place::Lambda);
+        let outer = std::mem::take(&mut self.outer);
+        let around = std::mem::replace(&mut self.f, code);
+        self.see_outside(&outside);
+        OpenLambda {
+            cells,
+            place,
+            outer,
+            around,
+            outside,
+        }
+    }
+
+    /// Goes back to the code around. The function has to be put into its place with `put_block`.
+    pub fn close_lambda(
+        &mut self,
+        opened: OpenLambda<'a>,
+        name: String,
+        params: usize,
+        span: Span,
+    ) -> (FuncId, Vec<VarId>, Function) {
+        self.settle_empty();
+        self.settle_mixed();
+        let code = std::mem::replace(&mut self.f, opened.around);
+        self.outer = opened.outer;
+        self.place = opened.place;
+        self.leave_lambda(span, opened.outside);
+        let func = code.id;
+        let text = (self.text_class(), self.file);
+        let types = &self.cx.types;
+        let mut function = code.finish(types, name, text, params, None, self.is_dynamic);
+        function.cells = opened.cells.len();
+        (func, opened.cells, function)
     }
 }
 
@@ -551,75 +672,16 @@ impl Builder<'_> {
         }
     }
 
-    /// A lambda is a separate IR function. What it sees outside lies in cells.
-    /// `place` is what is known about it from the place it goes to.
+    /// A lambda is a separate IR function. `place` is what is known about it from the place it goes
+    /// to.
     pub fn lambda(&mut self, lambda: &Lambda, place: &BlockPlace, span: Span) -> VarId {
         let index = self.cx.blocks.len();
-        self.cx.blocks.push(None);
-        let in_lambdas = self.cx.for_cells(&lambda.body, self.class);
-        let mut code = Code::new(self.cx.first_block + index, in_lambdas);
-        code.wants = match place.wants {
+        let wants = match place.wants {
             Wants::Unknown | Wants::Condition => Wants::Any(Ty::Unknown),
             wants => wants,
         };
-
-        // The cells are taken here, inside the lambda they become the first variables.
-        let mut cells = Vec::new();
-        let is_own = |name: &str| self.class.is_some_and(|id| self.cx.has_name(id, name));
-        let names = names(&lambda.body, &is_own);
-        let names = names.into_iter().flat_map(|name| match self.def {
-            Some(def) if name == SUPER => super_params(def),
-            _ => vec![name],
-        });
-        let names: Vec<String> = names.collect();
-        let outside = self.enter_lambda(span, &names);
-        for name in names {
-            let Some((level, kind)) = self.local(&name) else {
-                continue;
-            };
-            let kind = match kind {
-                LocalKind::Var { id, hint, .. } => {
-                    let (id, hint) = (*id, *hint);
-                    // A lambda outlives the method, and the struct may disappear or change.
-                    cells.push(if name == SELF && self.in_struct() {
-                        let object = self.object(span);
-                        let copy = self.emit(InstrKind::Snapshot(object), span);
-                        self.emit(InstrKind::NewCell(copy), span)
-                    } else {
-                        self.cell(level, id, span)
-                    });
-                    let cell = *cells.last().expect("the cell has just been added");
-                    let key = (self.code(level).id, id);
-                    if let Some(note) = self.cx.notes.get(&key).cloned() {
-                        self.cx.notes.insert((code.id, code.vars.len()), note);
-                    }
-                    code.vars.push(Var {
-                        name: Some(name.clone()),
-                        ty: self.f.vars[cell].ty,
-                    });
-                    LocalKind::Var {
-                        id: code.vars.len() - 1,
-                        cell: true,
-                        hint,
-                    }
-                }
-                LocalKind::Block { ty, .. } => LocalKind::Block {
-                    ty: ty.clone(),
-                    in_lambda: true,
-                },
-                LocalKind::Call { of_test, .. } => LocalKind::Call {
-                    in_lambda: true,
-                    of_test: *of_test,
-                },
-            };
-            code.locals.push(Local { name, kind });
-        }
-
         let types = self.lambda_params(lambda, place);
-        let around_place = std::mem::replace(&mut self.place, Place::Lambda);
-        let outer = std::mem::take(&mut self.outer);
-        let around = std::mem::replace(&mut self.f, code);
-        self.see_outside(&outside);
+        let opened = self.open_lambda(&lambda.body, &[], wants, span);
         let params = &lambda.params;
         for param in params {
             let (start, end) = (param.span.start, param.span.start + param.name.len());
@@ -645,24 +707,8 @@ impl Builder<'_> {
         self.end(End::Return(value));
         let result = self.given_type("the lambda");
         let raises = self.raises_here();
-        self.settle_empty();
-        self.settle_mixed();
-        let code = std::mem::replace(&mut self.f, around);
-        self.outer = outer;
-        self.place = around_place;
-        self.leave_lambda(span, outside);
-
-        let func = code.id;
-        let text = (self.text_class(), self.file);
-        let mut function = code.finish(
-            &self.cx.types,
-            format!("<lambda{}>", index + 1),
-            text,
-            params.len(),
-            None,
-            self.is_dynamic,
-        );
-        function.cells = cells.len();
+        let name = format!("<lambda{}>", index + 1);
+        let (func, cells, mut function) = self.close_lambda(opened, name, params.len(), span);
         function.wanted_params = wanted;
         let ty = if self.is_dynamic {
             told()
@@ -671,7 +717,7 @@ impl Builder<'_> {
             function.lambda = Some(ty);
             ty
         };
-        self.cx.blocks[index] = Some(function);
+        self.cx.put_block(func, function);
         self.emit_typed(InstrKind::Lambda { func, cells }, ty, span)
     }
 

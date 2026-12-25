@@ -337,6 +337,9 @@ impl Program {
                     var(text),
                     crate::types::type_name(&self.classes, &self.enums, &self.types, *ty)
                 ),
+                InstrKind::Stub { func, code, .. } => {
+                    write!(f, "stub {func} with {}", var(code))
+                }
                 InstrKind::RunExample(around) => write!(f, "run example of {around}"),
                 InstrKind::ReadFile(path) => write!(f, "read {}", var(path)),
                 InstrKind::Method {

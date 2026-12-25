@@ -5,8 +5,8 @@ use crate::ast::{
     Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Decorated, Decorator,
     Def, Enum, Expr, ExprKind, Extend, Field, FieldPattern, Group, GroupItem, GroupItemKind,
     GroupName, Hook, Include, Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern,
-    PatternKind, RescuePart, Slot, SlotKind, StrPiece, Test, TestOptions, TestSetup, Type,
-    TypeKind, TypeParam, TypePath, Variant, VariantData,
+    PatternKind, RescuePart, Slot, SlotKind, StrPiece, Stub, StubTypes, Test, TestOptions,
+    TestSetup, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
 };
 use crate::lexer::lex_as;
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
@@ -50,6 +50,7 @@ const TEST_WORDS: &[&str] = &[
     "around",
     "before_worker",
     "test_setup",
+    "stub",
 ];
 
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
@@ -216,6 +217,8 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         gone: Vec::new(),
         gone_reads: Vec::new(),
         in_def: false,
+        can_stub: false,
+        stubs: Vec::new(),
         on_class: false,
         modules: Vec::new(),
         in_module: false,
@@ -375,6 +378,10 @@ struct Parser<'a> {
     /// `assert(...)` is here too.
     gone_reads: Vec<GoneRead>,
     in_def: bool,
+    /// Whether `stub` is allowed here.
+    can_stub: bool,
+    /// Of the test or the hook we are reading.
+    stubs: Vec<StubTypes>,
     /// Inside `def self.`: there is no object there.
     on_class: bool,
     /// Names of the modules around, from outer to inner.
@@ -1538,7 +1545,11 @@ impl Parser<'_> {
         if op == Op::Assign {
             self.no_star_value()?;
         }
-        let value = Box::new(self.value()?);
+        let value = Box::new(if op == Op::Assign && self.at_stub(self.pos) {
+            self.stub()?
+        } else {
+            self.value()?
+        });
         let lead = self.text(Span {
             start,
             end: value.span.start,
@@ -1600,7 +1611,7 @@ impl Parser<'_> {
                 )
         });
         let declares = name_follows && (DECLARATIONS.contains(&word) || MODIFIERS.contains(&word));
-        let taken = ["test", "stub"].contains(&word)
+        let taken = word == "test"
             && !self.locals.iter().any(|name| name == word)
             && next.is_some_and(|t| t.space_before && starts_expression(&t.kind));
         if declares && word == "abstract" && self.at_abstract() {
@@ -1609,7 +1620,7 @@ impl Parser<'_> {
         if declares && word == "lazy" {
             return fail(self.span(), "`lazy` is only allowed on a class field");
         }
-        if taken && word == "test" {
+        if taken {
             return fail(self.span(), "`test` is only allowed directly in a file");
         }
         if declares && matches!(word, "extend" | "use" | "decorator") {
@@ -1619,7 +1630,7 @@ impl Parser<'_> {
             let message = format!("`{word}` is only allowed directly in a file");
             return fail(self.span(), message);
         }
-        if declares || taken {
+        if declares {
             return self.unsupported(&format!("`{word}`"));
         }
         Ok(())
@@ -1640,6 +1651,7 @@ impl Parser<'_> {
         let is_free = || !is_local() && !self.own_words.contains(&word);
         match word {
             "test" => starts_expression(&next.kind) && !is_local(),
+            "stub" => self.at_stub(self.pos),
             "assert" => {
                 let condition = next.kind != TokenKind::Keyword(Keyword::If);
                 condition && starts_expression(&next.kind) && !is_local()
@@ -1697,6 +1709,7 @@ impl Parser<'_> {
         let word = self.text(self.span());
         let kind = match word {
             "assert" => return self.assert(),
+            "stub" => return self.stub(),
             "test" | "describe" | "test_setup" if self.depth > self.top => {
                 return fail(
                     self.span(),
@@ -1760,18 +1773,123 @@ impl Parser<'_> {
         Ok(self.expr(start, ExprKind::Assert(condition)))
     }
 
+    /// Whether `stub` stands here, and a path, a dot and a name after it.
+    fn at_stub(&self, mut at: usize) -> bool {
+        let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
+        let is_word = matches!(kind(at), Some(TokenKind::Name(name)) if name == "stub");
+        if !is_word
+            || !self.tokens.get(at + 1).is_some_and(|t| t.space_before)
+            || self.locals.iter().any(|name| name == "stub")
+        {
+            return false;
+        }
+        at += 1;
+        match kind(at) {
+            Some(TokenKind::Const(_)) => {
+                while kind(at + 1) == Some(&TokenKind::Op(Op::ColonColon))
+                    && matches!(kind(at + 2), Some(TokenKind::Const(_)))
+                {
+                    at += 2;
+                }
+            }
+            // A call of an own function: `stub user.name`.
+            Some(TokenKind::Name(_)) if !self.own_words.contains(&"stub") => {}
+            _ => return false,
+        }
+        kind(at + 1) == Some(&TokenKind::Op(Op::Dot))
+            && matches!(kind(at + 2), Some(TokenKind::Name(_)))
+    }
+
+    /// `stub Http.get(url : String) : String`, the body and `end`.
+    fn stub(&mut self) -> Parsed<Expr> {
+        let word = self.bump_span();
+        if !self.can_stub {
+            let message = "`stub` is only allowed in a test, `before` and `around`, but not in a \
+                           lambda and not in another `stub`";
+            return fail(word, message);
+        }
+        if let Some(TokenKind::Name(_)) = self.peek() {
+            self.pos += 2;
+            return self.unsupported("`stub` of an object method");
+        }
+        let path = self.type_path("name with a capital letter")?;
+        self.pos += 1;
+        let name_span = self.span();
+        let name = self.name("a function name is needed")?;
+        no_bang(&name, name_span, "a function")?;
+        let title = format!("{}.{name}", path.path.join("::"));
+        let outer = std::mem::take(&mut self.locals);
+        let params = if self.at_op(Op::LParen) && !self.space_before() {
+            self.params()?
+        } else {
+            Vec::new()
+        };
+        if let Some(default) = params.iter().find_map(|param| param.default.as_ref()) {
+            let message = format!(
+                "`stub` cannot have default values, the ones of `{title}` work: write only the type"
+            );
+            return fail(default.span, message);
+        }
+        let own = std::mem::replace(&mut self.locals, outer);
+        let mut result = None;
+        if self.eat_op(Op::Colon) {
+            self.lambda_raises = false;
+            result = Some(self.ty()?);
+            self.lambda_raises = true;
+        }
+        let raises = self.raises()?;
+        if self.at_name("forall") {
+            return self.unsupported("`stub` of a function with `forall`");
+        }
+        if !self.at_newline() {
+            return self.expected("new line");
+        }
+        self.skip_newlines();
+        if self.at_keyword(Keyword::In) {
+            return self.unsupported("`in` branches of `stub`, use `case`");
+        }
+        let visible = self.locals.len();
+        self.locals.extend(own);
+        let kept = self.locals.len();
+        self.can_stub = false;
+        self.around.push(Around::Lambda);
+        let body = self.statements()?;
+        let body = self.guarded(body, kept, "the stub")?;
+        self.around.pop();
+        self.can_stub = true;
+        self.close(word)?;
+        self.forget_locals(kept, "the stub");
+        self.locals.truncate(visible);
+        let types = stub_types(title, &params, name_span);
+        let stub = Stub {
+            path: path.path,
+            path_span: path.span,
+            def: Def {
+                name,
+                name_span,
+                params,
+                result,
+                raises,
+                forall: Vec::new(),
+                decorators: Vec::new(),
+                body,
+            },
+        };
+        self.stubs.push(types);
+        Ok(self.expr(word.start, ExprKind::Stub(Box::new(stub))))
+    }
+
     /// `assert` and `stub` inside an expression. The name `name` is already read.
     fn inside_expression(&self, name: &str) -> Parsed<()> {
-        if !matches!(name, "assert" | "stub")
-            || !self.space_before()
-            || !self.peek().is_some_and(starts_argument)
-        {
+        if name == "stub" && self.at_stub(self.pos - 1) {
+            let message = "`stub` is a separate statement, its value can only go to a variable: \
+                           `sent = stub Http.get(...)`";
+            return fail(self.tokens[self.pos - 1].span, message);
+        }
+        if name != "assert" || !self.space_before() || !self.peek().is_some_and(starts_argument) {
             return Ok(());
         }
         let span = self.tokens[self.pos - 1].span;
-        if name == "stub" {
-            return fail(span, "not supported yet: `stub`");
-        }
         let message = "`assert` is a separate statement, it is not allowed inside an expression";
         fail(span, message)
     }
@@ -1803,8 +1921,9 @@ impl Parser<'_> {
         }
         let options = self.test_options()?;
         self.open_body()?;
-        let body = self.test_body(word, None)?;
+        let body = self.stubbed(true, |p| p.test_body(word, None))?;
         Ok(Test {
+            stubs: std::mem::take(&mut self.stubs),
             name,
             name_span,
             options,
@@ -1903,6 +2022,18 @@ impl Parser<'_> {
         self.locals = outer;
         self.gone = outer_gone;
         Ok(body)
+    }
+
+    /// Reads code where `stub` is allowed or not.
+    fn stubbed<T>(
+        &mut self,
+        allowed: bool,
+        read: impl FnOnce(&mut Self) -> Parsed<T>,
+    ) -> Parsed<T> {
+        let outer = std::mem::replace(&mut self.can_stub, allowed);
+        let result = read(self);
+        self.can_stub = outer;
+        result
     }
 
     /// `describe Account do ... end`, we are at the first word.
@@ -2067,8 +2198,11 @@ impl Parser<'_> {
             }
             _ => self.hook_param(word)?,
         };
-        let body = self.test_body(word, param.as_ref().map(|(name, _)| name.as_str()))?;
+        let own = param.as_ref().map(|(name, _)| name.as_str());
+        let can_stub = matches!(&*name, "before" | "around");
+        let body = self.stubbed(can_stub, |p| p.test_body(word, own))?;
         Ok(Hook {
+            stubs: std::mem::take(&mut self.stubs),
             word,
             tag,
             param,
@@ -5299,7 +5433,7 @@ impl Parser<'_> {
             return self.expected("lambda body, `{ ... }` or `do ... end`");
         }
         let open = self.bump_span();
-        let body = self.closed_body(open, braces, Around::Lambda)?;
+        let body = self.stubbed(false, |p| p.closed_body(open, braces, Around::Lambda))?;
         self.forget_locals(visible, "the lambda");
         let lambda = Lambda { params, body };
         Ok(self.expr(arrow.start, ExprKind::Lambda(Box::new(lambda))))
@@ -6539,4 +6673,83 @@ fn starts_argument(kind: &TokenKind) -> bool {
     );
     // `&double` is a lambda in place of a block, `arg` reads it.
     starts_expression(kind) && !other || *kind == TokenKind::Op(Op::Amp)
+}
+
+/// What the program sees of `stub Http.get(url : String)`: a class with the field `url` and a class
+/// with `calls`.
+fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
+    let named = |name: &str, args: Vec<Type>| Type {
+        kind: TypeKind::Named {
+            path: vec![name.into()],
+            args,
+        },
+        span: place,
+    };
+    let expr = |kind: ExprKind| Expr { kind, span: place };
+    let class = |name: String, fields: Vec<Field>, methods: Vec<Method>| Class {
+        kind: ClassKind::Class,
+        name,
+        name_span: place,
+        params: Vec::new(),
+        parent: None,
+        parent_args: Vec::new(),
+        includes: Vec::new(),
+        fields,
+        methods,
+        items: Vec::new(),
+        privates: Vec::new(),
+    };
+    let fields = params
+        .iter()
+        .filter(|param| !param.block && param.name != "_");
+    let fields = fields.map(|param| {
+        // It has to be written only in an ordinary file.
+        let ty = param
+            .ty
+            .clone()
+            .unwrap_or_else(|| named("Dynamic", Vec::new()));
+        Field {
+            name: param.name.clone(),
+            mark: None,
+            lazy: false,
+            ty: if param.rest {
+                named("Array", vec![ty])
+            } else {
+                ty
+            },
+            default: None,
+            span: param.span,
+        }
+    });
+    let call = class(title.clone(), fields.collect(), Vec::new());
+    let calls = named("Array", vec![named(&call.name, Vec::new())]);
+    let field = Field {
+        name: "calls".into(),
+        mark: Some((Mark::Private, place)),
+        lazy: false,
+        ty: calls.clone(),
+        default: None,
+        span: place,
+    };
+    // Every time it is a new array.
+    let read = expr(ExprKind::Name("calls".into()));
+    let read = expr(ExprKind::Splat(Box::new(read)));
+    let method = Method {
+        private: None,
+        on_class: false,
+        is_abstract: false,
+        def: Def {
+            name: "calls".into(),
+            name_span: place,
+            params: Vec::new(),
+            result: Some(calls),
+            raises: Vec::new(),
+            forall: Vec::new(),
+            decorators: Vec::new(),
+            body: vec![expr(ExprKind::Array(vec![read]))],
+        },
+        span: place,
+    };
+    let result = class(format!("stub {title}"), vec![field], vec![method]);
+    StubTypes { call, result }
 }

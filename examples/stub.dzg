@@ -1,0 +1,37 @@
+# Run: dzyga test examples/stub.dzg
+
+module Http
+  def get(url : String) : String
+    panic "no network in this example: #{url}"
+  end
+end
+
+module Weather
+  def now(city : String) : String
+    Http.get("weather/#{city}")
+  end
+end
+
+test "shows the weather" do
+  sent = stub Http.get(url : String) : String
+    "+5"
+  end
+
+  assert Weather.now("Kyiv") == "+5"
+  assert sent.calls.size == 1
+  assert sent.calls[0].url == "weather/Kyiv"
+end
+
+describe Weather do
+  let answer = "+7"
+
+  before do
+    stub Http.get(url : String) : String
+      answer
+    end
+  end
+
+  it "uses the value of let" do
+    assert Weather.now("Lviv") == "+7"
+  end
+end

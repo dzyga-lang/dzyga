@@ -1313,6 +1313,40 @@ fn example_with_test_setup() {
 }
 
 #[test]
+fn example_with_stubs() {
+    let out = dzyga_in_repo(&["test", "examples/stub.dzg"]);
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let expected = fs::read(examples.join("stub.out")).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout == expected, "the output differs from .out");
+}
+
+/// The real function has a decorator, and code of another file calls it.
+#[test]
+fn stub_in_a_project() {
+    let http = "decorator logged\n  around do |call|\n    puts \"-> #{call.name}\"\n    \
+                try call.run\n  end\nend\nmodule Http\n  @logged\n  \
+                def get(url : String) : String\n    \"real\"\n  end\nend\n";
+    let weather = "module Weather\n  def now(city : String) : String\n    \
+                   Http.get(city)\n  end\nend\n";
+    let tests = "test \"stub\" do\n  sent = stub Http.get(url : String) : String\n    \
+                 \"+5\"\n  end\n  puts Weather.now(\"Kyiv\")\n  puts sent.calls\nend\n\
+                 test \"real\" do\n  puts Weather.now(\"Lviv\")\nend\n";
+    let folder = save_project(
+        "stub_in_a_project",
+        &[
+            ("Spinfile", b"dzyga \"0.1\"\n"),
+            ("lib/http.dzg", http.as_bytes()),
+            ("lib/weather.dzg", weather.as_bytes()),
+            ("tests/weather.dzg", tests.as_bytes()),
+        ],
+    );
+    let expected = "tests/weather.dzg\n  ✓ stub\n    | +5\n    | [Http.get(url: \"Kyiv\")]\n  \
+                    ✓ real\n    | -> get\n    | real\n\nTests: 2, all passed\n";
+    check_tests(&folder, &[], 0, expected);
+}
+
+#[test]
 fn all_tests_passed() {
     check_report(
         "test_passed",

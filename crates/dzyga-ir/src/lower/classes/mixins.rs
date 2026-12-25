@@ -74,6 +74,21 @@ impl Context {
         }
     }
 
+    /// Drops the errors after `before` that have already been told.
+    pub fn forget_repeated(&mut self, before: Before) {
+        for (errors, first) in [
+            (&mut self.errors, before.errors),
+            (&mut self.type_errors, before.type_errors),
+        ] {
+            let new = errors.split_off(first);
+            for error in new {
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
+            }
+        }
+    }
+
     pub fn has_errors_since(&self, before: Before) -> bool {
         self.errors.len() > before.errors || self.type_errors.len() > before.type_errors
     }

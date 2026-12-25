@@ -1,0 +1,8 @@
+module Http
+  def get(url : String) : String { panic(<"no network in this example: " #{$url}>) }
+end
+module Weather
+  def now(city : String) : String { Http.get(<"weather/" #{$city}>) }
+end
+test "shows the weather" { sent = stub Http.get(url : String) : String { <"+5"> }; assert (Weather.now(<"Kyiv">) == <"+5">); assert ($sent.calls().size() == 1); assert ($sent.calls()[0].url() == <"weather/Kyiv">) }
+group Weather { let answer = <"+7">; before { stub Http.get(url : String) : String { answer } }; it "uses the value of let" { assert (Weather.now(<"Lviv">) == <"+7">) } }

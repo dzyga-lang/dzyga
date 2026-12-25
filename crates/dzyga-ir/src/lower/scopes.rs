@@ -196,10 +196,14 @@ impl Context {
                     }
                 }
                 ExprKind::Test(test) => {
+                    self.collect_stubs(&test.stubs, items, next_id);
                     items.push(Item::Test(test, statement.span));
                     *next_id += 1;
                 }
                 ExprKind::TestSetup(setup) => {
+                    for hook in &setup.hooks {
+                        self.collect_item_stubs(hook, items, next_id);
+                    }
                     self.collect_setup(setup, statement.span, *next_id);
                     items.push(Item::Setup(setup));
                     *next_id += count_setup(setup);
@@ -212,6 +216,7 @@ impl Context {
                     self.collect_decorator(decorator, statement.span);
                 }
                 ExprKind::Group(group) => {
+                    self.collect_group_stubs(&group.items, items, next_id);
                     items.push(Item::Group(group));
                     *next_id += count_functions(group);
                 }
@@ -299,7 +304,7 @@ impl Context {
     }
 
     /// The first declaration of a name stays, the second one is reported as an error.
-    fn declare(&mut self, scope: ScopeId, name: &str, new: Named, span: Span) {
+    pub fn declare(&mut self, scope: ScopeId, name: &str, new: Named, span: Span) {
         let known = self.scopes[scope].names.get(name).copied();
         let Some((known, known_span)) = known.filter(|(_, span)| !self.is_old(*span)) else {
             let names = &mut self.scope_mut(scope).names;
