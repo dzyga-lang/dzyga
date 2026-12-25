@@ -6196,6 +6196,7 @@ fn supervisor_words_are_ordinary_names() {
         "child = 1\npool 5\nrestart(2)\nlimit = 3\nsupervisor = 4\nputs supervisor, child",
         "child = 1; pool(5); restart(2); limit = 3; supervisor = 4; puts($supervisor, $child)",
     );
+    check("x = 1\nsupervisor x", "x = 1; supervisor($x)");
 }
 
 #[test]

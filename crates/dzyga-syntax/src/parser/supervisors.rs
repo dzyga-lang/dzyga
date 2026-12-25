@@ -15,12 +15,9 @@ pub(super) const ONLY_IN_FILE: &str = "`supervisor` is only allowed directly in 
 impl Parser<'_> {
     /// Whether `supervisor Root` starts here, maybe with an error.
     pub(super) fn at_supervisor(&self) -> bool {
-        let next = self.tokens.get(self.pos + 1);
-        self.at_name("supervisor")
+        // `supervisor x` is a call of an own function.
+        self.declares(self.pos, "supervisor")
             && !self.locals.iter().any(|name| name == "supervisor")
-            && next.is_some_and(|next| {
-                next.space_before && matches!(next.kind, TokenKind::Const(_) | TokenKind::Name(_))
-            })
     }
 
     pub(super) fn supervisor(&mut self) -> Parsed<Expr> {
