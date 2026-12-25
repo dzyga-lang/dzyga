@@ -123,7 +123,7 @@ impl Code<'_, '_> {
     }
 
     /// The text of a value as a string: `to_s` and `#{}` that is not printed right away.
-    pub fn to_s(&mut self, target: VarId, value: VarId, span: Span) {
+    pub fn string_of(&mut self, target: VarId, value: VarId, span: Span) {
         self.flush();
         let ty = self.ty(value);
         let own = match self.stored[value] {
@@ -219,7 +219,7 @@ impl Code<'_, '_> {
                     _ => unreachable!("see above"),
                 };
                 match (self.ty(object), name) {
-                    (_, "to_s") => self.to_s(target, object, span),
+                    (_, "to_s") => self.string_of(target, object, span),
                     (Ty::Array(_), "join") => {
                         self.join(target, object, args.first().copied(), span)
                     }

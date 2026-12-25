@@ -31,7 +31,7 @@ impl Code<'_, '_> {
                 }
             }
             InstrKind::Concat(_) => self.concat(target, span),
-            InstrKind::Text(value) if !self.is_lazy(target) => self.to_s(target, *value, span),
+            InstrKind::Text(value) if !self.is_lazy(target) => self.string_of(target, *value, span),
             InstrKind::Text(value) => {
                 let ty = self.ty(*value);
                 if self.is_lazy(*value) {
