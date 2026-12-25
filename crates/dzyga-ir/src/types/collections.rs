@@ -10,8 +10,8 @@ use crate::ir::{extended_types, have_common, inherits, related};
 use crate::names::similar;
 use crate::parallel::{LIMIT, NEEDS_LIMIT, PARALLEL_MAP};
 use crate::{
-    BinaryOp, Classes, Enums, ItemPart, Literal, MethodParam, Misfit, ParamId, Spread, SpreadCall,
-    Ty, Types, VarId, Written, arrange,
+    BinaryOp, ClassKind, Classes, Enums, ItemPart, Literal, MethodParam, Misfit, ParamId, Spread,
+    SpreadCall, Ty, Types, VarId, Written, arrange,
 };
 
 /// The advice for taking a part of a tuple.
@@ -382,6 +382,10 @@ pub fn changes_literals(types: &Types, ty: Ty) -> bool {
     })
 }
 
+pub fn has_lambda(types: &Types, ty: Ty) -> bool {
+    any_inside(types, ty, &|ty| matches!(ty, Ty::Function(_)))
+}
+
 /// Whether we know the type of everything inside.
 pub fn is_complete(types: &Types, ty: Ty) -> bool {
     !any_inside(types, ty, &|ty| {
@@ -592,12 +596,14 @@ fn comparable(classes: &Classes, types: &Types, a: Ty, b: Ty) -> bool {
 /// `enum Tree(T)` with a variant of type `Tree(Array(T))` has no end.
 const MAX_SEEN: usize = 1000;
 
-/// Why a value of this type cannot be a key of `Hash` or a value of `Set`.
+/// Why a value of this type cannot be a key of `Hash` or a value of `Set`. `is_copied` is set for a
+/// shared table: a copy of an object is another object.
 pub fn key_problem(
     classes: &Classes,
     enums: &Enums,
     types: &Types,
     key: Ty,
+    is_copied: bool,
     params: &mut Vec<ParamId>,
 ) -> Option<String> {
     let mut seen = HashSet::from([key]);
@@ -614,6 +620,19 @@ pub fn key_problem(
                     "`{ty}` cannot be a key of `Hash` or a value of `Set`{place}"
                 ));
             }
+            Ty::Class(id)
+                if is_copied
+                    && let Some(class) = classes.get(id)
+                    && !class.is_actor()
+                    && class.method("==").is_none() =>
+            {
+                return Some(format!(
+                    "an object of `{}` cannot be a key of a shared table{place}: the table has a \
+                     copy, and it is not equal to the object. Write `def ==` and `def hash` in \
+                     the class",
+                    class.name
+                ));
+            }
             Ty::Param(id) => params.push(id),
             Ty::Optional(id) => inside.push((types.item(id), place)),
             Ty::Tuple(id) => {
@@ -627,6 +646,15 @@ pub fn key_problem(
                     class.is_struct() && class.has_objects() && inherits(classes, *id, mixin)
                 });
                 inside.extend(structs.map(|(id, _)| (Ty::Struct(id), place.clone())));
+                if is_copied {
+                    let real = classes.iter().enumerate();
+                    let objects = real.filter(|(id, class)| {
+                        class.kind == ClassKind::Class
+                            && class.has_objects()
+                            && inherits(classes, *id, mixin)
+                    });
+                    inside.extend(objects.map(|(id, _)| (Ty::Class(id), place.clone())));
+                }
                 let added = extended_types(classes, mixin);
                 inside.extend(added.map(|ty| (ty, place.clone())));
             }

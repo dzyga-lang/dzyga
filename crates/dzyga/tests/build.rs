@@ -3657,3 +3657,19 @@ fn own_new_does_not_compile() {
     let expected = [("3:18", "type `P`"), ("4:5", "an object of `P`")];
     check_errors("own_new", &format!("{class}p = P.new"), &expected);
 }
+
+#[test]
+fn shared_table() {
+    let text = "shared Hits : Table(String, Int)\nHits[\"a\"] = 1\n";
+    let folder = save_project("build_shared_table", &[("a.dzg", text.as_bytes())]);
+    let (code, out, errors) = dzyga(&folder, &["build", "a.dzg"]);
+    assert_eq!((code, &*out), (Some(1), ""), "{errors}");
+    assert!(errors.contains("not supported yet"), "{errors}");
+    assert!(errors.contains("shared table `Hits`"), "{errors}");
+    assert_eq!(errors.matches("not supported yet").count(), 1, "{errors}");
+    // A table that nobody uses is not in the way.
+    let text = "shared Hits : Table(String, Int)\nputs 1\n";
+    let folder = save_project("build_unused_table", &[("a.dzg", text.as_bytes())]);
+    assert_eq!(dzyga(&folder, &["build", "a.dzg"]).0, Some(0));
+    assert_eq!(program(&folder, "a"), done("1\n"));
+}

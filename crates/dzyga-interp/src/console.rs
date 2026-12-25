@@ -8,7 +8,7 @@ use dzyga_syntax::Sources;
 use crate::debugger::Debugger;
 use crate::input::Input;
 use crate::output::Output;
-use crate::run::{Stop, execute, no_constants, start_again};
+use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again};
 use crate::value::Value;
 
 /// Where a console input writes.
@@ -49,7 +49,9 @@ impl Session {
         input: &mut Input,
         streams: Streams,
     ) -> Result<Option<String>, Stop> {
+        let first = self.constants.len();
         self.constants.resize(program.constants.len(), None);
+        add_shared_tables(program, &mut self.constants, first);
         let cells = program.functions[func].cells;
         self.cells.resize_with(cells, Value::empty_cell);
         let result = self.execute(program, func, input, streams)?;

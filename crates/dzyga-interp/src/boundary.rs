@@ -7,6 +7,7 @@ use dzyga_ir::{Borrow, ClassId, EnumId, FieldId, FuncId, Known, Program, Ty, acc
 
 use crate::extensions;
 use crate::ops::Outcome;
+use crate::table::Kind;
 use crate::tags;
 use crate::value::{Lambda, Object, Raised, Value};
 
@@ -160,10 +161,12 @@ pub fn check_write(
         return Ok(());
     };
     let of = || {
-        name(
-            program,
-            tags::remembered(program, target).unwrap_or_default(),
-        )
+        let ty = tags::remembered(program, target).unwrap_or_default();
+        let name = name(program, ty);
+        match target.inner() {
+            Value::Hash(table) if table.kind == Kind::Table => name.replacen("Hash", "Table", 1),
+            _ => name,
+        }
     };
     if let (Value::Hash(_), Some(key)) = (target.inner(), key) {
         if let Some(reason) = misfit(program, first, key) {

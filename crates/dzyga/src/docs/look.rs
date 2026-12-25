@@ -277,6 +277,7 @@ impl<'a> Docs<'a> {
             DeclaredKind::Variant(variant) => at_start(variant.span),
             DeclaredKind::Const(expr) => match &expr.kind {
                 ExprKind::Assign { target, .. } => target.span,
+                ExprKind::Table(table) => table.name_span,
                 _ => expr.span,
             },
         };
