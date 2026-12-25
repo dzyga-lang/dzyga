@@ -10,6 +10,7 @@ mod console;
 mod dbg;
 mod enums;
 mod flow;
+mod generic;
 mod nil;
 mod raises;
 mod rescue;
@@ -18,7 +19,6 @@ mod spread;
 mod typing;
 mod unpack;
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -34,15 +34,17 @@ use crate::names::{SELF, SUPER, names_in_lambdas};
 use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, later};
 use crate::{
-    Bang, BinaryOp, Block, BlockId, ClassId, ConstId, Constant, End, EnumId, FieldId, FuncId,
-    Function, FunctionType, Instr, InstrKind, ItemPart, Literal, OuterVar, Program, Region,
-    RegionId, SpreadCall, Ty, Types, UnaryOp, Var, VarId, missing_argument, rest_by_name,
+    Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
+    FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Literal, OuterVar,
+    ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types, UnaryOp, Var, VarId,
+    missing_argument, rest_by_name,
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
 pub use console::{Added, Console, Opened};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
+use generic::{Found, Infer, give_types, named_by};
 use nil::Chain;
 pub use nil::split_bang;
 use raises::{Note, Raises, Thrown};
@@ -116,7 +118,7 @@ fn lower_as(
     project: Option<(&Sources, Option<&str>)>,
     only_constants: bool,
 ) -> Lowered {
-    let mut cx = Context::default();
+    let mut cx = Context::new(Rc::default());
     let program = lower_in(&mut cx, files, main, project, only_constants);
     Lowered {
         program,
@@ -181,10 +183,10 @@ fn lower_in(
     cx.check()?;
     let program = Program {
         functions,
-        classes: cx.describe_classes(0).collect(),
-        enums: cx.enums.iter().map(|info| info.about.clone()).collect(),
+        classes: cx.program_classes(),
+        enums: cx.program_enums(),
         constants: cx.constants.clone(),
-        types: cx.types.borrow().clone(),
+        types: cx.types.clone(),
         tests,
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
     };
@@ -232,6 +234,7 @@ fn lower_items(
             }
         }
     }
+    cx.check_keys();
     // Without errors the numbers given out in advance match the places of functions in the list.
     debug_assert!(!cx.errors.is_empty() || functions.len() == cx.first_block);
     let blocks = std::mem::take(&mut cx.blocks);
@@ -350,7 +353,12 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         function.f.locals.push(Local { name, kind });
     }
     function.keep_params();
-    function.cx.forall.clone_from(&def.forall);
+    let around = function.cx.visible.len();
+    let forall = function.cx.forall.get(&function.f.id).cloned();
+    function
+        .cx
+        .visible
+        .extend(forall.iter().flat_map(|params| params.iter()));
     function.check_signature(def);
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);
@@ -400,6 +408,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         function.borrows = borrows(&params[..i], own);
         functions.push(function);
     }
+    cx.visible.truncate(around);
 }
 
 /// `first` is the variable of the first of these parameters.
@@ -427,8 +436,14 @@ struct Context {
     deeper: Option<Late>,
     /// `let` of test groups, each one where it first appears.
     lets: HashMap<(ClassId, FieldId), LetCode>,
-    /// `T` in `forall T` of the function being lowered.
-    forall: Vec<String>,
+    /// `T` and other names of types that are visible in the declaration we are in.
+    visible: Vec<ParamId>,
+    /// `forall T` of functions by their numbers.
+    forall: HashMap<FuncId, Params>,
+    /// Which `T` are keys of `Hash` or values of `Set` somewhere.
+    key_params: HashSet<ParamId>,
+    /// Types that were given instead of `T`, with their places.
+    given: Vec<(ParamId, Ty, Span)>,
     /// Types of results of functions with a written signature.
     results: HashMap<FuncId, Ty>,
     /// What each function can raise.
@@ -439,14 +454,14 @@ struct Context {
     notes: HashMap<Key, Note>,
     /// Bodies with names, the first one is the file itself.
     scopes: Vec<Rc<Scope>>,
-    classes: Vec<Rc<ClassInfo>>,
+    classes: Table<Rc<ClassInfo>>,
     /// The same as it will be in the program: types of structs are looked up here.
-    described: Rc<[crate::Class]>,
-    described_enums: Rc<[crate::Enum]>,
-    enums: Vec<Rc<EnumInfo>>,
+    described: Rc<Classes>,
+    described_enums: Rc<Enums>,
+    enums: Table<Rc<EnumInfo>>,
     constants: Vec<Constant>,
     /// Types of arrays seen so far.
-    types: RefCell<Types>,
+    types: Rc<Types>,
     /// The console appends to the program: any class may get a subclass later.
     in_console: bool,
     /// Where the current console input starts. Zero until there were inputs.
@@ -489,15 +504,22 @@ struct Context {
 }
 
 /// Type hints appear here when all names are known, see `fill_hints`.
-struct Signature {
+#[derive(Clone)]
+pub struct Signature {
     id: FuncId,
     params: Vec<ParamInfo>,
+    /// What the written type says, `Dynamic` without it.
     result: Ty,
+    /// The type of the call, `nil` without a written type.
+    gives: Ty,
+    /// `T` in `forall T`.
+    forall: Params,
     bang: Bang,
     /// Set for a function with `&block`.
     block: Option<Option<Rc<FunctionType>>>,
 }
 
+#[derive(Clone)]
 struct ParamInfo {
     name: String,
     /// For `*parts` it is the type of an element.
@@ -508,7 +530,45 @@ struct ParamInfo {
     rest: bool,
 }
 
+impl Signature {
+    /// The same with `args` instead of `params`.
+    fn with(&self, types: &Types, params: &[ParamId], args: &[Ty]) -> Self {
+        let ty = |ty: Ty| types.replace(ty, params, args);
+        let own = self.params.iter().map(|param| ParamInfo {
+            ty: ty(param.ty),
+            ..param.clone()
+        });
+        let block = self.block.as_ref().map(|block| {
+            let block = block.as_ref()?;
+            let params = block.params.iter().map(|param| ty(*param)).collect();
+            Some(Rc::new(FunctionType {
+                params,
+                result: ty(block.result),
+                raises: block.raises.clone(),
+            }))
+        });
+        Self {
+            id: self.id,
+            params: own.collect(),
+            result: ty(self.result),
+            gives: ty(self.gives),
+            forall: self.forall.clone(),
+            bang: self.bang,
+            block,
+        }
+    }
+}
+
 impl Context {
+    fn new(types: Rc<Types>) -> Self {
+        Self {
+            classes: Table::new(Vec::new(), types.clone()),
+            enums: Table::new(Vec::new(), types.clone()),
+            types,
+            ..Self::default()
+        }
+    }
+
     /// Collects functions, classes and constants: they can be used above their description too.
     fn collect<'a>(&mut self, files: &[&'a [Expr]], main: Option<usize>) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
@@ -553,15 +613,24 @@ impl Context {
     fn finish_collect(&mut self, items: &[Item], next_id: FuncId) {
         self.inherit(items);
         self.check_nested_structs(items);
-        self.described = self.describe_classes(0).collect();
-        self.described_enums = self.enums.iter().map(|info| info.about.clone()).collect();
+        self.described = Rc::new(self.program_classes());
+        self.described_enums = Rc::new(self.program_enums());
         self.first_block = next_id;
     }
 
     /// The classes from this number as they are in the program.
     fn describe_classes(&self, first: ClassId) -> impl Iterator<Item = crate::Class> {
-        let classes = self.classes[first..].iter();
-        classes.map(|class| class.describe(&self.types.borrow()))
+        let classes = self.classes.iter().skip(first);
+        classes.map(|class| class.describe(&self.types))
+    }
+
+    fn program_classes(&self) -> Classes {
+        Table::new(self.describe_classes(0).collect(), self.types.clone())
+    }
+
+    fn program_enums(&self) -> Enums {
+        let enums = self.enums.iter().map(|info| info.about.clone());
+        Table::new(enums.collect(), self.types.clone())
     }
 
     /// Errors in file order, if there are any. Puts warnings in order too.
@@ -678,6 +747,8 @@ impl Context {
             id,
             params,
             result: Ty::Dynamic,
+            gives: Ty::Nil,
+            forall: Params::default(),
             bang: match &def.result {
                 result if !def.raises.is_empty() => Bang::Raises {
                     optional: bang(result.as_ref()) == Bang::Optional,
@@ -715,8 +786,11 @@ impl Context {
 
     fn fill_signature(&mut self, scope: ScopeId, def: &Def, signature: &mut Rc<Signature>) {
         let signature = Rc::get_mut(signature).expect("nobody has the signature yet");
+        let around = self.visible.len();
+        signature.forall = self.declare_forall(scope, def, signature.id);
         signature.result = self.hint(scope, def.result.as_ref());
         let result = self.result_type(scope, def);
+        signature.gives = result;
         self.results.insert(signature.id, result);
         self.note_raises(scope, def, signature.id);
         let mut params = signature.params.iter_mut();
@@ -730,6 +804,8 @@ impl Context {
                 }
             }
         }
+        self.check_forall(def, signature);
+        self.visible.truncate(around);
     }
 
     // What is known from the type. `scope` is the body where the type is written.
@@ -746,7 +822,7 @@ impl Context {
             return None;
         };
         let ty = self.written(scope, ty?);
-        self.types.borrow().lambda(ty)
+        self.types.lambda(ty)
     }
 
     /// Names that need a cell: they occur in lambdas inside this code.
@@ -904,6 +980,12 @@ struct Code {
     breaks: Mixed,
     /// The block of the call that is being built.
     ready: Option<Ready>,
+    /// The type of the place the next call without a dot goes to.
+    call_place: Ty,
+    /// The type of the call that is being built, if its signature says more than the function.
+    gives: Option<Ty>,
+    /// What `T` from `forall` is in this call.
+    found: Option<Found>,
     /// Values without a name that are `nil` in some branches: the place and the error for a type
     /// without `?`.
     maybe_nil: HashMap<VarId, (Span, String)>,
@@ -954,6 +1036,9 @@ impl Code {
             values: Vec::new(),
             breaks: Vec::new(),
             ready: None,
+            call_place: Ty::Dynamic,
+            gives: None,
+            found: None,
             maybe_nil: HashMap::new(),
             mixed: HashMap::new(),
             in_lambdas,
@@ -972,6 +1057,7 @@ impl Code {
 
     fn finish(
         self,
+        types: &Types,
         name: String,
         class: Option<ClassId>,
         params: usize,
@@ -979,7 +1065,14 @@ impl Code {
     ) -> Function {
         let blocks = self.blocks.into_iter().map(|block| Block {
             region: block.region,
-            instrs: block.instrs,
+            instrs: block
+                .instrs
+                .into_iter()
+                .map(|instr| Instr {
+                    kind: instr.kind.without_types(types),
+                    ..instr
+                })
+                .collect(),
             end: block.end.expect("each block has a jump"),
         });
         Function {
@@ -1054,7 +1147,8 @@ impl<'a> Builder<'a> {
     fn finish(mut self, name: String, params: usize) -> Function {
         self.settle_empty();
         self.settle_mixed();
-        self.f.finish(name, self.class, params, None)
+        let types = self.cx.types.clone();
+        self.f.finish(&types, name, self.class, params, None)
     }
 
     // Blocks and instructions
@@ -1885,7 +1979,14 @@ impl<'a> Builder<'a> {
         let written = self.indexes(args);
         let literal = self.literal(value);
         let (key, item) = self.index_places(target, array);
-        let args: Vec<VarId> = args.iter().map(|arg| self.value_as(arg, key)).collect();
+        let last = args.len();
+        let args = args.iter().enumerate().map(|(i, arg)| {
+            let own = self.operand_place(target, (None, "[]="), i, arg);
+            self.value_as(arg, own.unwrap_or(key))
+        });
+        let args: Vec<VarId> = args.collect();
+        let own = self.operand_place(target, (None, "[]="), last, value);
+        let item = own.unwrap_or(item);
         let write = |b: &mut Self, new: VarId, literal: Literal| {
             let (mut args, mut written) = (args.clone(), written.clone());
             written.add(args.len(), literal);
@@ -1930,7 +2031,8 @@ impl<'a> Builder<'a> {
         } else {
             Ty::Dynamic
         };
-        let right = self.value_as(value, hint);
+        let own = self.operand_place(left, (Some(op), ""), 0, value);
+        let right = self.value_as(value, own.unwrap_or(hint));
         let left = if op == BinaryOp::Push {
             // An own `<<` changes the struct. A copy that was read is fine: the result is written
             // back.
@@ -2000,8 +2102,13 @@ impl<'a> Builder<'a> {
                 }
                 None => self.unknown_name(name, span),
             },
-            ExprKind::Name(name) => return self.bare_name(name, span),
+            ExprKind::Name(name) => {
+                self.f.call_place = hint;
+                return self.bare_name(name, span);
+            }
             ExprKind::Const(_) | ExprKind::Path { .. } => self.constant(expr),
+            // The parser lets it only before a dot.
+            ExprKind::Applied(_) => InstrKind::Nil,
             ExprKind::Unary { op, value } => match (op, &value.kind) {
                 (Op::Minus, ExprKind::Int(value)) => self.int(*value, true, hint, span),
                 (Op::Minus, ExprKind::Float(value)) => InstrKind::Float(-value),
@@ -2099,7 +2206,7 @@ impl<'a> Builder<'a> {
                 return array;
             }
             ExprKind::Lambda(lambda) => {
-                let ty = self.cx.types.borrow().lambda(hint);
+                let ty = self.cx.types.lambda(hint);
                 if let Some(ty) = &ty {
                     self.check_lambda_params(lambda, ty, span);
                 }
@@ -2116,7 +2223,20 @@ impl<'a> Builder<'a> {
     /// What `Shop` or `Shop::Item` means. `None` if there is no such name or it is another
     /// expression.
     fn named(&self, expr: &Expr) -> Option<Named> {
-        self.cx.find_path(self.scope, &path_names(expr)?).ok()
+        let ExprKind::Applied(ty) = &expr.kind else {
+            return self.cx.find_path(self.scope, &path_names(expr)?).ok();
+        };
+        let TypeKind::Named { path, .. } = &ty.kind else {
+            return None;
+        };
+        let names: Vec<&str> = path.iter().map(String::as_str).collect();
+        let named = self.cx.find_path(self.scope, &names).ok()?;
+        let base = self.cx.base_of(named)?;
+        let ty = match self.cx.written(self.scope, ty) {
+            Ty::Dynamic => self.cx.with_unknown(base),
+            ty => ty,
+        };
+        Some(named_by(ty, named))
     }
 
     /// The value of a constant, and for a class, a module or an unknown name an error.
@@ -2150,7 +2270,14 @@ impl<'a> Builder<'a> {
         let key = self.compared_place(key);
         InstrKind::Index {
             target: place,
-            args: args.iter().map(|arg| self.value_as(arg, key)).collect(),
+            args: args
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| {
+                    let own = self.operand_place(place, (None, "[]"), i, arg);
+                    self.value_as(arg, own.unwrap_or(key))
+                })
+                .collect(),
             written: self.indexes(args),
         }
     }
@@ -2224,7 +2351,7 @@ impl<'a> Builder<'a> {
                     && self.hidden_method(name).is_none()
                     && self.own_field(name).is_some()
             }
-            ExprKind::Const(_) | ExprKind::Path { .. } => {
+            ExprKind::Const(_) | ExprKind::Path { .. } | ExprKind::Applied(_) => {
                 matches!(self.named(receiver), Some(Named::Const(_)))
             }
             _ => name != "call",
@@ -2314,7 +2441,8 @@ impl<'a> Builder<'a> {
                 (value, Ty::Dynamic)
             }
         };
-        let right = self.value_as(right, hint);
+        let own = self.operand_place(left, (Some(op), ""), 0, right);
+        let right = self.value_as(right, own.unwrap_or(hint));
         let binary = InstrKind::Binary {
             op,
             left,
@@ -2353,6 +2481,7 @@ impl<'a> Builder<'a> {
     /// Any call: of a function, a method, a lambda, a block or `super`.
     fn any_call(&mut self, expr: &Expr, hint: Ty) -> VarId {
         let span = expr.span;
+        self.f.call_place = hint;
         let value = match &expr.kind {
             ExprKind::Super { args, block } => {
                 self.super_call(args.as_deref(), block.as_ref(), span)
@@ -2399,7 +2528,16 @@ impl<'a> Builder<'a> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        match self.named(receiver) {
+        let named = if self.is_type_name(receiver) {
+            self.receiver_type(receiver, written_name)
+        } else {
+            None
+        };
+        if named.is_none() && matches!(receiver.kind, ExprKind::Applied(_)) {
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
+        match named {
             Some(Named::Class(id)) => return self.class_call(id, written_name, args, block, span),
             Some(Named::Enum(id)) => return self.variant_call(id, written_name, args, block, span),
             Some(Named::Module(scope)) => {
@@ -2424,8 +2562,15 @@ impl<'a> Builder<'a> {
         }
         let class = self.typed_class(receiver, span);
         let class = class.map(|id| self.cx.classes[id].clone());
-        let signature = class.as_ref().and_then(|class| class.signature(name));
+        let mut signature = class.as_ref().and_then(|class| class.signature(name));
+        let whole = signature.clone();
+        let mut infer = whole.as_ref().and_then(|whole| Infer::new(whole));
         let values = match (&signature, &class) {
+            (Some(whole), _) if let Some(infer) = &mut infer => {
+                let values = self.generic_args(whole, args, infer);
+                signature = Some(Rc::new(infer.signature(&self.cx.types, whole)));
+                values
+            }
             (Some(signature), _) => {
                 let mut order = Order::new(&signature.params);
                 let hint = |(index, known)| signature.params.get(index).filter(|_| known);
@@ -2444,6 +2589,8 @@ impl<'a> Builder<'a> {
             }
         };
         let block_type = signature.and_then(|signature| signature.block.clone()?);
+        let any = infer.as_ref().zip(whole.as_ref());
+        let any = any.and_then(|(infer, whole)| self.block_result(infer, whole, hint));
         let block = match (block_type, block) {
             (Some(ty), Some(block)) => {
                 self.check_block_params(name, ty.params.len(), block);
@@ -2451,6 +2598,7 @@ impl<'a> Builder<'a> {
                     written: false,
                     ..BlockPlace::of(&ty)
                 };
+                let place = place.with_result(any);
                 self.block_arg(name, block, &place)
             }
             (_, Some(block)) => {
@@ -2465,8 +2613,10 @@ impl<'a> Builder<'a> {
         } else {
             self.method_call(receiver, name, bang, values, args, block)
         };
+        let found = infer.zip(whole);
+        let found = found.map(|(infer, whole)| self.finish_infer(infer, &whole, hint, span));
         self.guarded(bang, span, |b| {
-            let value = b.emit(call, span);
+            let value = b.emit_typed_call(call, None, found, span);
             if bang {
                 return b.not_nil(written_name, value, Some(receiver), span);
             }
@@ -2715,17 +2865,39 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let (name, bang) = split_bang(written);
-        let given = self.arguments(name, signature, args, span);
+        let place = std::mem::take(&mut self.f.call_place);
+        let whole = signature;
+        let mut infer = Infer::new(whole);
+        let values = infer
+            .as_mut()
+            .map(|infer| self.generic_args(whole, args, infer));
+        let known = infer
+            .as_ref()
+            .map(|infer| infer.signature(&self.cx.types, whole));
+        let signature = known.as_ref().unwrap_or(whole);
+        let ready = values.map(|values| ReadyArgs {
+            values,
+            infer: infer.as_ref().expect("the values are ready because of it"),
+            whole,
+        });
+        let given = self.arguments(name, signature, args, ready, span);
+        let any = infer
+            .as_ref()
+            .and_then(|infer| self.block_result(infer, whole, place));
         if args.iter().any(Arg::is_splat) {
             let call = SpreadCall::Function {
                 func: signature.id,
                 name: name.into(),
                 object,
-                params: signature.describe_params(&self.cx.types.borrow()),
+                params: signature.describe_params(&self.cx.types),
             };
-            let block = self.passed_block(name, signature, block, span);
+            let block = self.passed_block(name, signature, block, any, span);
             let call = self.spread(call, given.written, args, block);
-            return self.guarded(bang, span, |b| b.emit(call, span));
+            let found = infer.map(|infer| self.finish_infer(infer, whole, place, span));
+            let gives = give_types(found.as_ref(), &self.cx.types, whole).gives;
+            return self.guarded(bang, span, |b| {
+                b.emit_typed_call(call, Some(gives), found, span)
+            });
         }
         let mut rest = Some(given.rest);
         let mut ready: Vec<VarId> = object.into_iter().collect();
@@ -2743,7 +2915,9 @@ impl<'a> Builder<'a> {
                         block: None,
                     };
                     // This is already the call itself: inside `find!` such an argument is not seen.
-                    self.guarded(bang, span, |b| b.emit(call, span))
+                    self.guarded(bang, span, |b| {
+                        b.emit_typed_call(call, Some(param.ty), None, span)
+                    })
                 }
                 // This has already been reported.
                 (None, None) => self.emit(InstrKind::Nil, span),
@@ -2753,15 +2927,27 @@ impl<'a> Builder<'a> {
         let call = InstrKind::Call {
             func: signature.id,
             args: ready,
-            block: self.passed_block(name, signature, block, span),
+            block: self.passed_block(name, signature, block, any, span),
         };
-        self.guarded(bang, span, |b| b.emit(call, span))
+        let found = infer.map(|infer| self.finish_infer(infer, whole, place, span));
+        let gives = give_types(found.as_ref(), &self.cx.types, whole).gives;
+        self.guarded(bang, span, |b| {
+            b.emit_typed_call(call, Some(gives), found, span)
+        })
     }
 
     /// Checks the arguments and matches them to parameters. After `*items` the place of an ordinary
     /// argument is unknown, so not all `params` are filled here, and the call itself checks the
     /// rest.
-    fn arguments(&mut self, name: &str, signature: &Signature, args: &[Arg], span: Span) -> Given {
+    /// `ready` are the values of a function with `forall`.
+    fn arguments(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        args: &[Arg],
+        ready: Option<ReadyArgs>,
+        span: Span,
+    ) -> Given {
         let params = &signature.params;
         let mut order = Order::new(params);
         let rest = order.rest;
@@ -2771,18 +2957,25 @@ impl<'a> Builder<'a> {
             rest: Vec::new(),
             written: Vec::new(),
         };
-        for arg in args {
+        for (i, arg) in args.iter().enumerate() {
             let (index, known) = order.next(arg);
+            let known_value = ready.as_ref().map(|ready| ready.values[i]);
             if arg.is_splat() {
-                given.written.push(self.value(&arg.value));
+                let value = known_value.unwrap_or_else(|| self.value(&arg.value));
+                given.written.push(value);
                 continue;
             }
             let to_rest = rest == Some(index);
             let hint = params.get(index).filter(|_| known);
             let hint = hint.map(|param| param.ty);
-            let value = self.value_as(&arg.value, hint.unwrap_or_default());
+            let value =
+                known_value.unwrap_or_else(|| self.value_as(&arg.value, hint.unwrap_or_default()));
             if let Some(param) = params.get(index).filter(|_| known) {
-                self.expect(param.ty, value, arg.value.span);
+                let what = ready
+                    .as_ref()
+                    .map(|ready| self.explain_found(ready.whole.params[index].ty, ready.infer));
+                let what = what.unwrap_or_default();
+                self.expect_in(&what, param.ty, value, arg.value.span);
             }
             given.written.push(value);
             if to_rest && arg.name.is_none() {
@@ -2873,6 +3066,15 @@ impl<'a> Order<'a> {
         let known = !self.after_splat || arg.name.is_some() || self.rest == Some(index);
         (index, known)
     }
+}
+
+/// Arguments of a function with `forall`, already computed.
+struct ReadyArgs<'a> {
+    /// One for each argument in the call.
+    values: Vec<VarId>,
+    infer: &'a Infer,
+    /// The signature with `T`.
+    whole: &'a Signature,
 }
 
 /// Arguments of a call.

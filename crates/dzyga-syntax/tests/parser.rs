@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Group,
     GroupItemKind, GroupName, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
-    Type, TypeKind,
+    Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Sources, lex, parse};
 
@@ -42,6 +42,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Tuple(items) => format!("tuple({})", list(items, expr)),
         ExprKind::Local(name) => format!("${name}"),
         ExprKind::Name(name) | ExprKind::Const(name) => name.clone(),
+        ExprKind::Applied(applied) => ty(applied),
         ExprKind::Path { scope, name } => format!("{}::{name}", expr(scope)),
         ExprKind::Call {
             receiver,
@@ -225,8 +226,19 @@ fn pattern(p: &Pattern) -> String {
     }
 }
 
+fn type_params(params: &[TypeParam]) -> String {
+    list(params, |param| param.name.clone())
+}
+
+fn in_parens(params: &[TypeParam]) -> String {
+    match params {
+        [] => String::new(),
+        params => format!("({})", type_params(params)),
+    }
+}
+
 fn show_enum(declared: &Enum) -> String {
-    let mut text = format!("enum {}\n", declared.name);
+    let mut text = format!("enum {}{}\n", declared.name, in_parens(&declared.params));
     for variant in &declared.variants {
         text += &format!("  {}", variant.name);
         if !variant.data.is_empty() {
@@ -290,7 +302,7 @@ fn show_def(def: &Def) -> String {
         head += &format!(" raises {}", list(&def.raises, ty));
     }
     if !def.forall.is_empty() {
-        head += &format!(" forall {}", def.forall.join(", "));
+        head += &format!(" forall {}", type_params(&def.forall));
     }
     format!("{head} {{ {} }}", show(&def.body))
 }
@@ -305,9 +317,17 @@ fn show_class(class: &Class) -> String {
     };
     let parent = class.parent.as_ref();
     let parent = parent.map_or(String::new(), |parent| {
-        format!(" < {}", parent.path.join("::"))
+        let args = match class.parent_args.as_slice() {
+            [] => String::new(),
+            args => format!("({})", list(args, ty)),
+        };
+        format!(" < {}{args}", parent.path.join("::"))
     });
-    let mut text = format!("{word} {}{parent}\n", class.name);
+    let mut text = format!(
+        "{word} {}{}{parent}\n",
+        class.name,
+        in_parens(&class.params)
+    );
     let above = |span: dzyga_syntax::Span| class.privates.contains(&span);
     let line = |span: &dzyga_syntax::Span| (span.start, "  private\n".to_string());
     let mut lines: Vec<(usize, String)> = class.privates.iter().map(line).collect();
@@ -1211,9 +1231,50 @@ fn reports_all_text_errors_but_first_parse_error() {
 }
 
 #[test]
+fn types_with_parameters() {
+    check("enum Option(T)\n  none\nend", "enum Option(T)\n  none\nend");
+    check("struct Pair(A, B)\nend", "struct Pair(A, B)\nend");
+    check("class Stack(T)\nend", "class Stack(T)\nend");
+    check(
+        "class IntStack < Shop::Stack(Array(Int))\nend",
+        "class IntStack < Shop::Stack(Array(Int))\nend",
+    );
+    check(
+        "class Named(T) < Stack(T)\nend",
+        "class Named(T) < Stack(T)\nend",
+    );
+    check("Stack(Int).new", "Stack(Int).new()");
+    check(
+        "Shop::Pair(Int, String?).new.left",
+        "Shop::Pair(Int, String?).new().left()",
+    );
+    for (source, place, words) in [
+        ("class Box(t)\nend", "1:11", "capital letter: `Box(T)`"),
+        (
+            "struct Box(value : Int)\nend",
+            "1:12",
+            "Fields are written inside",
+        ),
+        ("enum Box()\n  a\nend", "1:10", "expected type name"),
+        ("x = User(name: 1)", "1:9", "`User.new(...)`"),
+        ("x = User(5)", "1:9", "`User.new(...)`"),
+        ("x = Stack(Int)", "1:5", "`Stack(Int).new(...)`"),
+        (
+            "error Box(T)\nend",
+            "1:10",
+            "`error` cannot have parameters",
+        ),
+        ("class A < B(Int), C\nend", "1:17", "only have one parent"),
+    ] {
+        let message = error(source);
+        assert!(message.starts_with(&format!("{place} ")), "{message}");
+        assert!(message.contains(words), "{message}");
+    }
+}
+
+#[test]
 fn names_what_it_cannot_do_yet() {
     let cases = [
-        ("enum Option(T)\n  none\nend", "`enum` with parameters"),
         (
             "enum A\n  def text : String\n  end\nend",
             "methods in `enum`",
@@ -1226,12 +1287,6 @@ fn names_what_it_cannot_do_yet() {
             "case a\n  in (a, b) then 1\nend",
             "unpacking tuples in an `in` branch",
         ),
-        ("struct Pair(T)\nend", "structs with parameters"),
-        (
-            "class IntStack < Stack(Int)\nend",
-            "a parent with parameters",
-        ),
-        ("class Stack(T)\nend", "classes with parameters"),
         ("class A\n  include B\nend", "`include` inside a class"),
         ("module A\n  actor Account\n  end\nend", "`actor`"),
         (
@@ -1267,7 +1322,6 @@ fn names_what_it_cannot_do_yet() {
         ("class A\n  invariant 1 > 0\nend", "`invariant`"),
         ("struct A\n  invariant (a > 0)\nend", "`invariant`"),
         ("internal class A\nend", "`internal`"),
-        ("Stack(Int).new", "a type with parameters in an expression"),
     ];
     for (source, what) in cases {
         let message = error(source);
@@ -3336,7 +3390,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 24] = [
+const EXAMPLES: [&str; 25] = [
     "hello",
     "variables",
     "functions",
@@ -3361,6 +3415,7 @@ const EXAMPLES: [&str; 24] = [
     "arrays",
     "script",
     "tests",
+    "generics",
 ];
 
 fn example(name: &str) -> String {

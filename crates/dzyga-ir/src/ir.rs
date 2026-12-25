@@ -1,8 +1,11 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 pub use dzyga_syntax::ast::{Borrow, ClassKind};
 use dzyga_syntax::{Sources, Span};
+
+use crate::generics::{Classes, Enums, Params, made_id, made_number};
 
 /// Number of a variable inside a function.
 pub type VarId = usize;
@@ -16,6 +19,8 @@ pub type EnumId = usize;
 pub type RegionId = usize;
 /// Number of what lies inside a type in `Types`.
 pub type TypeId = usize;
+/// Number of a name like `T` in `class Stack(T)`.
+pub type ParamId = usize;
 /// Number of a field in an object.
 pub type FieldId = usize;
 
@@ -25,12 +30,12 @@ pub struct Program {
     /// `each` of `Hash`. Then functions and methods from the file, bodies of language blocks and
     /// lambdas.
     pub functions: Vec<Function>,
-    pub classes: Vec<Class>,
-    pub enums: Vec<Enum>,
+    pub classes: Classes,
+    pub enums: Enums,
     /// The first one is `ARGS`, it has a value even before the first command.
     pub constants: Vec<Constant>,
     /// What lies in arrays of each type: `Ty::Array` has a number in this list.
-    pub types: Types,
+    pub types: Rc<Types>,
     /// In file order. A normal run does not execute them.
     pub tests: Vec<Test>,
     /// Whether types are checked in every file of the program.
@@ -114,16 +119,17 @@ impl Program {
 }
 
 /// The class, its parent, the parent of its parent and so on.
-fn line(classes: &[Class], class: ClassId) -> impl Iterator<Item = ClassId> {
-    std::iter::successors(Some(class), |id| classes[*id].parent)
+fn line(classes: &Classes, class: ClassId) -> impl Iterator<Item = ClassId> {
+    std::iter::successors(Some(classes.types().base(class)), |id| classes[*id].parent)
 }
 
 /// Whether this is the class `ancestor` itself or its subclass.
-pub(crate) fn inherits(classes: &[Class], class: ClassId, ancestor: ClassId) -> bool {
+pub(crate) fn inherits(classes: &Classes, class: ClassId, ancestor: ClassId) -> bool {
+    let ancestor = classes.types().base(ancestor);
     line(classes, class).any(|id| id == ancestor)
 }
 
-pub(crate) fn related(classes: &[Class], a: ClassId, b: ClassId) -> bool {
+pub(crate) fn related(classes: &Classes, a: ClassId, b: ClassId) -> bool {
     line(classes, a).last() == line(classes, b).last()
 }
 
@@ -137,6 +143,10 @@ pub struct Class {
     /// Full name: `Shop::Item`.
     pub name: Rc<str>,
     pub parent: Option<ClassId>,
+    /// `T` in `class Stack(T)`.
+    pub params: Params,
+    /// The parent together with its types: `Stack(Int)`.
+    pub kin: Option<ClassId>,
     /// Values lie in the object in this order. Parent fields go first with the same numbers.
     pub fields: Vec<Field>,
     /// Together with the parent methods the class did not override. Together with getters and
@@ -190,6 +200,8 @@ pub(crate) fn title(kind: ClassKind, name: &str) -> String {
 pub struct Enum {
     /// Full name: `Shop::Status`.
     pub name: Rc<str>,
+    /// `T` in `enum Option(T)`.
+    pub params: Params,
     pub variants: Vec<Variant>,
 }
 
@@ -352,6 +364,10 @@ pub struct Method {
     /// The first parameter of this function is `self`, it is not in `params`.
     pub func: FuncId,
     pub params: Vec<MethodParam>,
+    /// The type of the result.
+    pub result: Ty,
+    /// `T` in `forall T`.
+    pub forall: Params,
     /// Whether the method needs a block.
     pub block: bool,
     pub bang: Bang,
@@ -453,6 +469,8 @@ pub enum Ty {
     Function(TypeId),
     /// `T?`, a value of this type or `nil`.
     Optional(TypeId),
+    /// `T` inside the declaration it belongs to.
+    Param(ParamId),
 }
 
 /// The type of a block or a lambda: `(Int) -> Int`.
@@ -476,25 +494,34 @@ enum Inner {
     /// The parts of a tuple.
     Parts(Rc<[Ty]>),
     Function(Rc<FunctionType>),
+    /// `Stack(Int)`: `Stack` and the types in parentheses.
+    Made(Ty, Rc<[Ty]>),
 }
 
 /// Types inside other types by their number. The same types have the same number.
+/// The list only grows, so everybody can add to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Types {
     /// The second is how many types it has inside, with the nested ones.
-    list: Vec<(Inner, usize)>,
-    numbers: HashMap<Inner, TypeId>,
+    list: RefCell<Vec<(Inner, usize)>>,
+    numbers: RefCell<HashMap<Inner, TypeId>>,
+    /// Names of `T` in declarations.
+    params: RefCell<Vec<Rc<str>>>,
+    /// Classes and enums with parameters.
+    generic: RefCell<HashMap<Ty, Params>>,
 }
 
 impl Default for Types {
     fn default() -> Self {
         Self {
             // The first number is for `[]`, `{}` and `Set[]`.
-            list: vec![(Inner::One(Ty::Never), 1)],
-            numbers: HashMap::from([
+            list: vec![(Inner::One(Ty::Never), 1)].into(),
+            numbers: RefCell::new(HashMap::from([
                 (Inner::One(Ty::Never), 0),
                 (Inner::Pair(Ty::Never, Ty::Never), 0),
-            ]),
+            ])),
+            params: RefCell::default(),
+            generic: RefCell::default(),
         }
     }
 }
@@ -503,23 +530,23 @@ impl Default for Types {
 const MAX_TYPE: usize = 1000;
 
 impl Types {
-    pub fn array(&mut self, item: Ty) -> Ty {
+    pub fn array(&self, item: Ty) -> Ty {
         self.make(Inner::One(item), Ty::Array)
     }
 
-    pub fn hash(&mut self, key: Ty, value: Ty) -> Ty {
+    pub fn hash(&self, key: Ty, value: Ty) -> Ty {
         self.make(Inner::Pair(key, value), Ty::Hash)
     }
 
-    pub fn set(&mut self, item: Ty) -> Ty {
+    pub fn set(&self, item: Ty) -> Ty {
         self.make(Inner::One(item), Ty::Set)
     }
 
-    pub fn tuple(&mut self, parts: Vec<Ty>) -> Ty {
+    pub fn tuple(&self, parts: Vec<Ty>) -> Ty {
         self.make(Inner::Parts(parts.into()), Ty::Tuple)
     }
 
-    pub fn function(&mut self, params: Vec<Ty>, result: Ty, raises: Vec<Option<ClassId>>) -> Ty {
+    pub fn function(&self, params: Vec<Ty>, result: Ty, raises: Vec<Option<ClassId>>) -> Ty {
         let function = FunctionType {
             params,
             result,
@@ -529,31 +556,38 @@ impl Types {
     }
 
     /// We do not check a type that is too big.
-    fn make(&mut self, inner: Inner, ty: fn(TypeId) -> Ty) -> Ty {
+    fn make(&self, inner: Inner, ty: fn(TypeId) -> Ty) -> Ty {
         self.number(inner).map_or(Ty::Dynamic, ty)
     }
 
-    fn number(&mut self, inner: Inner) -> Option<TypeId> {
-        if let Some(number) = self.numbers.get(&inner) {
+    fn number(&self, inner: Inner) -> Option<TypeId> {
+        if let Some(number) = self.numbers.borrow().get(&inner) {
             return Some(*number);
         }
-        let size = |ty: &Ty| ty.number().map_or(1, |id| self.list[id].1);
+        let mut list = self.list.borrow_mut();
+        let size = |ty: &Ty| {
+            let made = match ty {
+                Ty::Class(id) | Ty::Struct(id) | Ty::Enum(id) => made_number(*id),
+                ty => ty.number(),
+            };
+            made.map_or(1, |id| list[id].1)
+        };
         let size = 1 + match &inner {
             Inner::One(item) => size(item),
             Inner::Pair(key, value) => size(key) + size(value),
-            Inner::Parts(parts) => parts.iter().map(size).sum(),
+            Inner::Parts(parts) | Inner::Made(_, parts) => parts.iter().map(size).sum(),
             Inner::Function(ty) => ty.params.iter().chain([&ty.result]).map(size).sum(),
         };
         if size > MAX_TYPE {
             return None;
         }
-        self.list.push((inner.clone(), size));
-        self.numbers.insert(inner, self.list.len() - 1);
-        Some(self.list.len() - 1)
+        list.push((inner.clone(), size));
+        self.numbers.borrow_mut().insert(inner, list.len() - 1);
+        Some(list.len() - 1)
     }
 
     /// `ty?`. There is no `T??`, and `nil?` is just `nil`.
-    pub fn optional(&mut self, ty: Ty) -> Ty {
+    pub fn optional(&self, ty: Ty) -> Ty {
         match ty {
             Ty::Never | Ty::Nil => Ty::Nil,
             Ty::Dynamic | Ty::Optional(_) => ty,
@@ -582,7 +616,7 @@ impl Types {
 
     /// The element of an array or of a `Set`, `T` of `T?`.
     pub fn item(&self, id: TypeId) -> Ty {
-        match self.list[id].0 {
+        match self.list.borrow()[id].0 {
             Inner::One(item) => item,
             _ => unreachable!("this type has one type inside"),
         }
@@ -590,7 +624,7 @@ impl Types {
 
     /// The key and the value of a `Hash`.
     pub fn pair(&self, id: TypeId) -> (Ty, Ty) {
-        match self.list[id].0 {
+        match self.list.borrow()[id].0 {
             Inner::Pair(key, value) => (key, value),
             // `{}`
             _ => (Ty::Never, Ty::Never),
@@ -599,14 +633,14 @@ impl Types {
 
     /// The parts of a tuple.
     pub fn parts(&self, id: TypeId) -> Rc<[Ty]> {
-        match &self.list[id].0 {
+        match &self.list.borrow()[id].0 {
             Inner::Parts(parts) => parts.clone(),
             _ => unreachable!("only a tuple has parts"),
         }
     }
 
     pub fn function_type(&self, id: TypeId) -> Rc<FunctionType> {
-        match &self.list[id].0 {
+        match &self.list.borrow()[id].0 {
             Inner::Function(ty) => ty.clone(),
             _ => unreachable!("this is not a type of a lambda"),
         }
@@ -624,9 +658,184 @@ impl Types {
     pub fn wanted(&self, ty: Ty) -> Option<Wanted> {
         match self.without_nil(ty) {
             Ty::Float => Some(Wanted::Float),
-            Ty::Enum(id) => Some(Wanted::Enum(id)),
+            Ty::Enum(id) => Some(Wanted::Enum(self.base(id))),
             _ => None,
         }
+    }
+
+    // Types with parameters
+
+    /// New names of types that are not known yet.
+    pub fn new_params(&self, names: impl Iterator<Item = Rc<str>>) -> Params {
+        let mut params = self.params.borrow_mut();
+        let first = params.len();
+        params.extend(names);
+        (first..params.len()).collect()
+    }
+
+    pub fn param_name(&self, param: ParamId) -> Rc<str> {
+        self.params.borrow()[param].clone()
+    }
+
+    /// Remembers the parameters of a class, a struct or an `enum`.
+    pub fn declare(&self, base: Ty, params: Params) {
+        let mut generic = self.generic.borrow_mut();
+        if params.is_empty() {
+            // A mistake in the console could leave another type with this number.
+            generic.remove(&base);
+        } else {
+            generic.insert(base, params);
+        }
+    }
+
+    /// The parameters of a type from the program itself.
+    pub fn params_of(&self, base: Ty) -> Option<Params> {
+        self.generic.borrow().get(&base).cloned()
+    }
+
+    /// `Stack(Int)`: `base` is `Stack`. With its own parameters it is the type `self` has inside.
+    pub fn with_args(&self, base: Ty, args: Vec<Ty>) -> Ty {
+        let own = self.params_of(base);
+        let is_own = own.is_some_and(|own| {
+            let own = own.iter().map(|param| Ty::Param(*param));
+            own.eq(args.iter().copied())
+        });
+        if is_own {
+            return base;
+        }
+        let Some(number) = self.number(Inner::Made(base, args.into())) else {
+            return Ty::Dynamic;
+        };
+        match base {
+            Ty::Struct(_) => Ty::Struct(made_id(number)),
+            Ty::Enum(_) => Ty::Enum(made_id(number)),
+            _ => Ty::Class(made_id(number)),
+        }
+    }
+
+    /// What the class or the `enum` with this number was made from.
+    pub(crate) fn made_from(&self, number: usize) -> (usize, Rc<[Ty]>) {
+        match &self.list.borrow()[number].0 {
+            Inner::Made(Ty::Class(base) | Ty::Struct(base) | Ty::Enum(base), args) => {
+                (*base, args.clone())
+            }
+            _ => unreachable!("this is not a type with types in parentheses"),
+        }
+    }
+
+    /// The number of a class or an `enum` in the program itself.
+    pub fn base(&self, id: usize) -> usize {
+        made_number(id).map_or(id, |number| self.made_from(number).0)
+    }
+
+    /// The types in parentheses, and inside the declaration its parameters. `None` if the type has
+    /// no parameters.
+    pub fn args(&self, ty: Ty) -> Option<Rc<[Ty]>> {
+        let (Ty::Class(id) | Ty::Struct(id) | Ty::Enum(id)) = ty else {
+            return None;
+        };
+        if let Some(number) = made_number(id) {
+            return Some(self.made_from(number).1);
+        }
+        let params = self.params_of(ty)?;
+        Some(params.iter().map(|param| Ty::Param(*param)).collect())
+    }
+
+    /// The type without the types in parentheses.
+    pub fn base_type(&self, ty: Ty) -> Ty {
+        match ty {
+            Ty::Class(id) => Ty::Class(self.base(id)),
+            Ty::Struct(id) => Ty::Struct(self.base(id)),
+            Ty::Enum(id) => Ty::Enum(self.base(id)),
+            ty => ty,
+        }
+    }
+
+    /// The type with other types right inside: each one goes through `change`.
+    pub fn map(&self, ty: Ty, change: &mut dyn FnMut(Ty) -> Ty) -> Ty {
+        match ty {
+            _ if ty.is_empty() => ty,
+            Ty::Array(id) => {
+                let item = change(self.item(id));
+                self.array(item)
+            }
+            Ty::Set(id) => {
+                let item = change(self.item(id));
+                self.set(item)
+            }
+            Ty::Optional(id) => {
+                let item = change(self.item(id));
+                self.optional(item)
+            }
+            Ty::Hash(id) => {
+                let (key, value) = self.pair(id);
+                let (key, value) = (change(key), change(value));
+                self.hash(key, value)
+            }
+            Ty::Tuple(id) => {
+                let parts = self.parts(id).iter().map(|part| change(*part)).collect();
+                self.tuple(parts)
+            }
+            Ty::Function(id) => {
+                let ty = self.function_type(id);
+                let params = ty.params.iter().map(|param| change(*param)).collect();
+                let result = change(ty.result);
+                self.function(params, result, ty.raises.clone())
+            }
+            Ty::Class(_) | Ty::Struct(_) | Ty::Enum(_) => match self.args(ty) {
+                Some(args) => {
+                    let args = args.iter().map(|arg| change(*arg)).collect();
+                    self.with_args(self.base_type(ty), args)
+                }
+                None => ty,
+            },
+            ty => ty,
+        }
+    }
+
+    /// The type where `args` stand instead of `params`.
+    pub fn replace(&self, ty: Ty, params: &[ParamId], args: &[Ty]) -> Ty {
+        if params.is_empty() {
+            return ty;
+        }
+        match ty {
+            Ty::Param(id) => {
+                let place = params.iter().position(|param| *param == id);
+                place
+                    .and_then(|place| args.get(place))
+                    .copied()
+                    .unwrap_or(ty)
+            }
+            ty => self.map(ty, &mut |ty| self.replace(ty, params, args)),
+        }
+    }
+
+    /// Everything in the type with the nested ones, the type itself goes first. `false` stops.
+    pub fn walk(&self, ty: Ty, see: &mut dyn FnMut(Ty) -> bool) -> bool {
+        if !see(ty) {
+            return false;
+        }
+        match ty {
+            Ty::Function(id) => {
+                let ty = self.function_type(id);
+                let mut parts = ty.params.iter().chain([&ty.result]);
+                parts.all(|part| self.walk(*part, see))
+            }
+            Ty::Class(_) | Ty::Struct(_) | Ty::Enum(_) => {
+                let args = self.args(ty).unwrap_or_default();
+                args.iter().all(|arg| self.walk(*arg, see))
+            }
+            ty if ty.is_empty() => true,
+            ty => self.inside(ty).iter().all(|part| self.walk(*part, see)),
+        }
+    }
+
+    /// Whether one of these parameters is somewhere in the type.
+    pub fn mentions(&self, ty: Ty, params: &[ParamId]) -> bool {
+        !self.walk(
+            ty,
+            &mut |ty| !matches!(ty, Ty::Param(id) if params.contains(&id)),
+        )
     }
 }
 
@@ -1105,6 +1314,26 @@ pub enum SpreadCall {
 }
 
 impl InstrKind {
+    /// The same with the numbers of classes and enums from the program itself: nothing depends on
+    /// `Int` in `Stack(Int)` at run time.
+    pub(crate) fn without_types(mut self, types: &Types) -> Self {
+        match &mut self {
+            Self::Place(read) => {
+                let inner = std::mem::replace(&mut **read, Self::Nil);
+                **read = inner.without_types(types);
+            }
+            Self::New(id)
+            | Self::Variant { of: id, .. }
+            | Self::IsClass { class: id, .. }
+            | Self::IsError { class: id, .. }
+            | Self::Field { class: id, .. }
+            | Self::ParentPlace { class: id, .. }
+            | Self::SetField { class: id, .. } => *id = types.base(*id),
+            _ => {}
+        }
+        self
+    }
+
     /// What is passed to the call as a block.
     pub fn block(&self) -> Option<&BlockSource> {
         match self {

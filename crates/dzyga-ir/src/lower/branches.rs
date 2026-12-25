@@ -307,6 +307,7 @@ impl Builder<'_> {
             }
             PatternKind::Struct { path, fields } => {
                 let class = self.branch_struct(path);
+                let class = class.map(|class| self.branch_types(class, value));
                 if let Some(class) = class {
                     let same = self.emit(InstrKind::IsClass { value, class }, span);
                     self.check(same, next);
@@ -338,6 +339,7 @@ impl Builder<'_> {
             PatternKind::Const(path) => self.lone_name(path),
             PatternKind::Class { name, path } => {
                 if let Some(class) = self.branch_class(path) {
+                    let class = self.branch_types(class, value);
                     let same = self.emit(InstrKind::IsClass { value, class }, span);
                     self.check(same, next);
                     value = self.narrowed(value, class, span);
@@ -550,7 +552,7 @@ impl Builder<'_> {
         let mut cover = Cover {
             classes: &self.cx.described,
             enums: &self.cx.described_enums,
-            types: &self.cx.types.borrow(),
+            types: &self.cx.types,
             steps: &mut table.steps,
         };
         cover.missing(&rows, row.iter().collect(), table.columns.clone())
@@ -712,7 +714,7 @@ impl Builder<'_> {
                 None
             }
             (PatternKind::Struct { path, fields }, _) => {
-                let class = self.quiet_class(path)?;
+                let class = self.shape_class(path, inner)?;
                 if inner != Ty::Struct(class) {
                     let name = self.cx.described[class].name.clone();
                     self.wrong_pattern(&format!("`{name}`"), ty, path.span);
@@ -730,19 +732,19 @@ impl Builder<'_> {
                 Some(Shape::Struct(shapes.collect::<Option<_>>()?))
             }
             (PatternKind::Class { path, .. }, _) => {
-                let class = self.quiet_class(path)?;
+                let class = self.shape_class(path, inner)?;
                 let object = self.self_type(class, span);
                 if self.cx.accepts(object, inner) {
                     // Any object fits, but not `nil`.
                     let all = if inner == ty {
                         Shape::Any
                     } else {
-                        Shape::Object(class)
+                        Shape::Object(self.cx.types.base(class))
                     };
                     return Some(all);
                 }
                 if self.cx.accepts(inner, object) {
-                    return Some(Shape::Object(class));
+                    return Some(Shape::Object(self.cx.types.base(class)));
                 }
                 let name = self.cx.described[class].name.clone();
                 self.wrong_pattern(&format!("`{name}`"), ty, path.span);
@@ -757,6 +759,36 @@ impl Builder<'_> {
         let ty = self.cx.type_name(ty);
         let message = format!("the branch has {what}, but the value here is `{ty}`");
         self.type_error(span, message);
+    }
+
+    /// The class from a pattern together with its types: they come from the type of the value.
+    fn shape_class(&mut self, path: &TypePath, value: Ty) -> Option<ClassId> {
+        let class = self.quiet_class(path)?;
+        match self.cx.types_of_value(class, value) {
+            Ok(class) => Some(class),
+            Err(param) => {
+                let (name, param) = (path.path.join("::"), self.cx.types.param_name(param));
+                let value = self.cx.type_name(value);
+                let message = format!(
+                    "cannot tell what `{param}` of `{name}` is: the value here is `{value}`"
+                );
+                self.type_error(path.span, message);
+                None
+            }
+        }
+    }
+
+    /// The same, `shape` tells about the errors.
+    fn branch_types(&self, class: ClassId, value: VarId) -> ClassId {
+        let value = self.cx.without_nil(self.f.vars[value].ty);
+        let unknown = || {
+            let base = self.cx.base_of(Named::Class(class));
+            let ty = base.map(|base| self.cx.with_unknown(base));
+            ty.and_then(Ty::class).unwrap_or(class)
+        };
+        self.cx
+            .types_of_value(class, value)
+            .unwrap_or_else(|_| unknown())
     }
 
     /// The class from a pattern. `pattern` tells about a wrong name.

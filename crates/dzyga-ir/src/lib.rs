@@ -4,6 +4,7 @@
 mod builtins;
 pub mod changes;
 mod cover;
+mod generics;
 mod ir;
 mod lower;
 mod names;
@@ -12,6 +13,7 @@ mod structs;
 mod text;
 mod types;
 
+pub use generics::{Classes, Enums, Params, Table};
 pub use ir::*;
 pub use lower::{
     Added, Console, Lowered, Opened, lower, lower_file_tests, lower_files, lower_project_tests,

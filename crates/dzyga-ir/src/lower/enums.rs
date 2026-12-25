@@ -6,7 +6,8 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Enum};
 
 use super::{Builder, Context, ParamInfo, ScopeId, Signature, split_bang};
-use crate::{Bang, EnumId, InstrKind, Ty, VarId, Variant};
+use crate::generics::Generic;
+use crate::{Bang, EnumId, InstrKind, Params, Ty, Types, VarId, Variant};
 
 pub struct EnumInfo {
     /// The body it is declared in.
@@ -40,6 +41,8 @@ impl EnumInfo {
                 id: 0,
                 params: params.collect(),
                 result: Ty::Dynamic,
+                gives: Ty::Dynamic,
+                forall: Params::default(),
                 bang: Bang::Useless,
                 block: None,
             }
@@ -48,6 +51,7 @@ impl EnumInfo {
             scope,
             about: crate::Enum {
                 name: name.into(),
+                params: Params::default(),
                 variants: variants.collect(),
             },
             data: data.collect(),
@@ -61,9 +65,26 @@ impl EnumInfo {
     }
 }
 
+impl Generic for Rc<EnumInfo> {
+    fn with(&self, types: &Types, args: &[Ty]) -> Self {
+        let params = &self.about.params;
+        let data = self.data.iter();
+        Rc::new(EnumInfo {
+            scope: self.scope,
+            about: self.about.with(types, args),
+            data: data.map(|data| data.with(types, params, args)).collect(),
+        })
+    }
+}
+
 impl Context {
+    pub fn enum_mut(&mut self, id: EnumId) -> &mut EnumInfo {
+        Rc::get_mut(&mut self.enums.own_mut()[id]).expect("nobody has the description yet")
+    }
+
     pub fn fill_enum(&mut self, id: EnumId, declared: &Enum) {
         let scope = self.enums[id].scope;
+        self.visible = self.enums[id].about.params.to_vec();
         let variants = declared.variants.iter();
         let types: Vec<Vec<Ty>> = variants
             .map(|variant| {
@@ -71,7 +92,8 @@ impl Context {
                 data.map(|data| self.written(scope, &data.ty)).collect()
             })
             .collect();
-        let info = Rc::get_mut(&mut self.enums[id]).expect("nobody has the description yet");
+        self.visible.clear();
+        let info = self.enum_mut(id);
         for (signature, types) in info.data.iter_mut().zip(&types) {
             for (param, ty) in signature.params.iter_mut().zip(types) {
                 param.ty = *ty;
@@ -84,9 +106,12 @@ impl Context {
 
     pub fn check_enum_types(&mut self, id: EnumId, declared: &Enum) {
         let scope = self.enums[id].scope;
+        self.check_params(scope, &declared.name, &declared.params);
+        self.visible = self.enums[id].about.params.to_vec();
         for data in declared.variants.iter().flat_map(|variant| &variant.data) {
             self.check_type(scope, &data.ty);
         }
+        self.visible.clear();
     }
 }
 
@@ -110,7 +135,7 @@ impl Builder<'_> {
         }
         let problem = match info.about.variant(name) {
             Ok(variant) if args.is_empty() || !info.data[variant].params.is_empty() => {
-                let values = self.arguments(&full_name, &info.data[variant], args, span);
+                let values = self.arguments(&full_name, &info.data[variant], args, None, span);
                 if let Some(block) = block {
                     self.method_block(name, Some(block));
                     self.no_block(&full_name, block);

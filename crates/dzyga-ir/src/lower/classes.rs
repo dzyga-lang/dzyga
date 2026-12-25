@@ -12,16 +12,18 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::{Error, Op, Span};
 
+use super::generic::{Found, Infer};
 use super::{
-    Builder, Context, Item, LocalKind, Named, Owner, Place, ScopeId, Signature, bang, lower_def,
-    no_field_args, path, split_bang,
+    Builder, Context, Item, LocalKind, Named, Owner, Place, ReadyArgs, ScopeId, Signature, bang,
+    lower_def, no_field_args, path, split_bang,
 };
+use crate::generics::Generic;
 use crate::ir::title;
 use crate::names::SELF;
 use crate::types::{self, later};
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
-    InstrKind, Literal, Ty, Types, VarId, Written,
+    InstrKind, Literal, Params, Ty, Types, VarId, Written,
 };
 pub use groups::{Around, count_functions, lower_group, lower_test};
 pub use inherit::no_text;
@@ -49,6 +51,10 @@ pub struct ClassInfo {
     /// The body of this class.
     pub scope: ScopeId,
     pub parent: Option<ClassId>,
+    /// `T` in `class Stack(T)`.
+    pub params: Params,
+    /// The parent together with its types: `Stack(Int)`.
+    pub kin: Option<ClassId>,
     /// An error with the parent of this class or its ancestor: what the object has is unknown.
     pub broken: bool,
     /// Parent fields go first.
@@ -108,6 +114,10 @@ impl ClassInfo {
     }
 
     /// A field of the object, even if it is `private` in an ancestor.
+    pub fn field_types(&self) -> Vec<Ty> {
+        self.fields.iter().map(|field| field.ty).collect()
+    }
+
     pub fn field(&self, name: &str) -> Option<FieldId> {
         self.fields.iter().position(|field| &*field.name == name)
     }
@@ -240,6 +250,8 @@ impl ClassInfo {
             params: method.signature.describe_params(types),
             block: method.signature.block.is_some(),
             bang: method.signature.bang,
+            result: method.signature.gives,
+            forall: method.signature.forall.clone(),
         });
         let class_methods = self.class_methods.iter().map(|method| ClassMethod {
             name: method.name.clone(),
@@ -251,10 +263,46 @@ impl ClassInfo {
             group: self.group,
             name: self.name.clone(),
             parent: self.parent,
+            params: self.params.clone(),
+            kin: self.kin,
             fields: fields.collect(),
             methods: methods.collect(),
             class_methods: class_methods.collect(),
         }
+    }
+}
+
+impl Generic for Rc<ClassInfo> {
+    fn with(&self, types: &Types, args: &[Ty]) -> Self {
+        let ty = |ty: Ty| types.replace(ty, &self.params, args);
+        let methods = |methods: &[MethodInfo]| {
+            let methods = methods.iter().map(|method| MethodInfo {
+                signature: Rc::new(method.signature.with(types, &self.params, args)),
+                ..method.clone()
+            });
+            methods.collect()
+        };
+        let fields = self.fields.iter().map(|field| FieldInfo {
+            ty: ty(field.ty),
+            ..field.clone()
+        });
+        Rc::new(ClassInfo {
+            id: self.id,
+            kind: self.kind,
+            group: self.group,
+            name: self.name.clone(),
+            scope: self.scope,
+            parent: self.parent,
+            params: self.params.clone(),
+            kin: self
+                .kin
+                .map(|kin| ty(Ty::Class(kin)).class().unwrap_or(types.base(kin))),
+            broken: self.broken,
+            fields: fields.collect(),
+            methods: methods(&self.methods),
+            class_methods: methods(&self.class_methods),
+            overridden: self.overridden.clone(),
+        })
     }
 }
 
@@ -286,6 +334,9 @@ pub enum ClassRule {
 /// First the default values of fields, then the methods: the numbers are given out in this order.
 pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut Vec<Function>) {
     let scope = cx.classes[id].scope;
+    cx.check_params(scope, &class.name, &class.params);
+    cx.visible = cx.classes[id].params.to_vec();
+    cx.check_kin(id, class);
     let owner = |object| Owner {
         scope,
         class: Some(id),
@@ -335,6 +386,7 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
     for method in &class.methods {
         lower_def(cx, &method.def, owner(!method.on_class), functions);
     }
+    cx.visible.clear();
 }
 
 fn has_message(class: &Class) -> bool {
@@ -426,6 +478,8 @@ impl Context {
             name,
             scope,
             parent: None,
+            params: self.declare_params(Ty::of_class(class.kind, id), &class.params),
+            kin: None,
             broken: false,
             fields,
             methods: Vec::new(),
@@ -460,7 +514,7 @@ impl Context {
                 from: id,
             });
         }
-        self.classes.push(Rc::new(info));
+        self.classes.own_mut().push(Rc::new(info));
     }
 
     /// Hints about the types of fields and methods. Here is still only what is written in the class
@@ -470,7 +524,8 @@ impl Context {
         if self.is_dynamic(class.name_span) {
             self.dynamic_classes.insert(id);
         }
-        let info = Rc::get_mut(&mut self.classes[id]).expect("nobody has the description yet");
+        self.visible = self.classes[id].params.to_vec();
+        let info = self.class_mut(id);
         let mut fields = std::mem::take(&mut info.fields);
         let mut methods = std::mem::take(&mut info.methods);
         let mut class_methods = std::mem::take(&mut info.class_methods);
@@ -491,10 +546,12 @@ impl Context {
             let known = known.expect("the method is already collected");
             self.fill_signature(scope, &method.def, &mut known.signature);
         }
-        let info = Rc::get_mut(&mut self.classes[id]).expect("nobody has the description yet");
+        self.visible.clear();
+        let info = self.class_mut(id);
         info.fields = fields;
         info.methods = methods;
         info.class_methods = class_methods;
+        let info = &self.classes[id];
         for field in &info.fields {
             // The setter gets the default value too.
             if let (Some(default), Some(ty)) = (field.default, info.written_to(&field.name)) {
@@ -530,11 +587,12 @@ impl Context {
         let numbers = structs.iter().enumerate();
         let numbers: HashMap<ClassId, usize> = numbers.map(|(n, (id, _))| (*id, n)).collect();
         // Types whose values lie right in the struct, and the places where they are written.
-        let direct = structs.iter().map(|(_, class)| {
+        let direct = structs.iter().map(|(id, class)| {
             let mut found = Vec::new();
             for field in &class.fields {
                 let mut paths = Vec::new();
-                direct_types(&field.ty, &mut paths);
+                let held = |path: &[String]| self.held_params(self.classes[*id].scope, path);
+                direct_types(&field.ty, &held, &mut paths);
                 found.extend(paths.into_iter().map(|path| (path, field.ty.span)));
             }
             found
@@ -582,6 +640,19 @@ impl Context {
                 }
             }
         }
+    }
+
+    /// Which parameters of the struct have values right in it.
+    fn held_params(&self, scope: ScopeId, path: &[String]) -> Vec<bool> {
+        let Some(Named::Class(id)) = self.find_type(scope, path) else {
+            return Vec::new();
+        };
+        if self.classes[id].kind != ClassKind::Struct {
+            return Vec::new();
+        }
+        let held = self.direct_params(id);
+        let params = self.classes[id].params.iter();
+        params.map(|param| held.contains(param)).collect()
     }
 
     /// `info` is the description of the class together with the parent fields.
@@ -807,17 +878,28 @@ fn is_named(ty: &Type, name: &str) -> bool {
 
 /// Names of the types whose values lie right in the field, without repeats. An array and a lambda
 /// keep them separately, but a tuple does not.
-fn direct_types<'t>(ty: &'t Type, found: &mut Vec<&'t [String]>) {
+/// `held` tells which types in parentheses lie right in the struct too: `value : T`.
+fn direct_types<'t>(
+    ty: &'t Type,
+    held: &dyn Fn(&[String]) -> Vec<bool>,
+    found: &mut Vec<&'t [String]>,
+) {
     match &ty.kind {
-        TypeKind::Named { path, args } if args.is_empty() => {
+        TypeKind::Named { path, args } => {
             if !found.contains(&path.as_slice()) {
                 found.push(path);
             }
+            if args.is_empty() {
+                return;
+            }
+            for (arg, _) in args.iter().zip(held(path)).filter(|(_, held)| *held) {
+                direct_types(arg, held, found);
+            }
         }
-        TypeKind::Optional(ty) => direct_types(ty, found),
+        TypeKind::Optional(ty) => direct_types(ty, held, found),
         TypeKind::Tuple(parts) => {
             for part in parts {
-                direct_types(part, found);
+                direct_types(part, held, found);
             }
         }
         _ => {}
@@ -834,7 +916,7 @@ fn common(name: &str, object: VarId) -> Option<InstrKind> {
 }
 
 /// Whether it is an integer that `Float` cannot hold.
-fn is_inexact(value: &Expr) -> bool {
+pub fn is_inexact(value: &Expr) -> bool {
     let number = match &value.kind {
         ExprKind::Unary {
             op: Op::Minus,
@@ -1314,7 +1396,7 @@ impl Builder<'_> {
         let field = self.own_field(name);
         if let (Some(field), true) = (&field, plain) {
             let value = if self.is_overridden(name) {
-                self.call_later(name, bang, Vec::new(), &[], None, span)
+                self.call_later((name, bang), Vec::new(), &[], None, None, span)
             } else {
                 self.read_field(field, span)
             };
@@ -1425,9 +1507,30 @@ impl Builder<'_> {
                 self.call_function(written_name, signature, Some(object), args, block, span);
             return self.banged(written_name, signature.bang, value, span);
         }
-        let values = self.arguments(name, signature, args, span).written;
-        let block = self.passed_block(name, signature, block, span);
-        let value = self.call_later(name, bang, values, args, block, span);
+        let place = std::mem::take(&mut self.f.call_place);
+        let mut infer = Infer::new(signature);
+        let (values, block) = if let Some(infer) = &mut infer {
+            let values = self.generic_args(signature, args, infer);
+            let known = infer.signature(&self.cx.types, signature);
+            let ready = ReadyArgs {
+                values,
+                infer,
+                whole: signature,
+            };
+            let values = self
+                .arguments(name, &known, args, Some(ready), span)
+                .written;
+            let any = self.block_result(infer, signature, place);
+            (values, self.passed_block(name, &known, block, any, span))
+        } else {
+            let values = self.arguments(name, signature, args, None, span).written;
+            (
+                values,
+                self.passed_block(name, signature, block, None, span),
+            )
+        };
+        let found = infer.map(|infer| self.finish_infer(infer, signature, place, span));
+        let value = self.call_later((name, bang), values, args, block, found, span);
         self.banged(written_name, signature.bang, value, span)
     }
 
@@ -1435,11 +1538,11 @@ impl Builder<'_> {
     /// values of `args`.
     fn call_later(
         &mut self,
-        name: &str,
-        bang: bool,
+        (name, bang): (&str, bool),
         values: Vec<VarId>,
         args: &[Arg],
         block: Option<BlockSource>,
+        found: Option<Found>,
         span: Span,
     ) -> VarId {
         let receiver = self.object(span);
@@ -1450,7 +1553,7 @@ impl Builder<'_> {
             written.ints.clear();
             written.symbols.clear();
         }
-        self.guarded(bang, span, |b| b.emit(call, span))
+        self.guarded(bang, span, |b| b.emit_typed_call(call, None, found, span))
     }
 
     /// `User.new(...)` or `User.guest`.
@@ -1557,7 +1660,7 @@ impl Builder<'_> {
                         args: vec![object],
                         block: None,
                     };
-                    self.emit(call, span)
+                    self.emit_typed_call(call, Some(info.ty), None, span)
                 }
                 // Most likely the field is there, but its name is misspelled or missing.
                 (None, None) if wrong_args => continue,

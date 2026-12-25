@@ -14,6 +14,9 @@ use crate::{
     SpreadCall, Ty, VarId, inherits,
 };
 
+/// How many types to look at inside one type.
+const MAX_TYPES: usize = 1000;
+
 /// A function, and whether its `self` is a new object nobody has seen yet.
 type Node = (FuncId, bool);
 
@@ -500,7 +503,7 @@ impl<'a> Purity<'a> {
                 let is_error = |class: &ClassId| classes[*class].kind == ClassKind::Error;
                 all.filter(is_error).collect()
             }
-            Ty::Dynamic => all.collect(),
+            Ty::Dynamic | Ty::Param(_) => all.collect(),
             _ => Vec::new(),
         }
     }
@@ -540,12 +543,20 @@ impl<'a> Purity<'a> {
             if !seen.insert(ty) {
                 continue;
             }
+            // `Node(Array(T))` inside `Node(T)` never ends: then it can be anything.
+            if seen.len() > MAX_TYPES {
+                let methods = self.program.classes.iter();
+                let methods = methods.filter_map(|class| class.method(name));
+                step.calls
+                    .extend(methods.map(|method| (method.func, false)));
+                return;
+            }
             match ty {
                 Ty::Enum(id) => {
                     let variants = self.program.enums[id].variants.iter();
                     queue.extend(variants.flat_map(|variant| &variant.types));
                 }
-                Ty::Struct(_) | Ty::Class(_) | Ty::Error(_) | Ty::Dynamic => {
+                Ty::Struct(_) | Ty::Class(_) | Ty::Error(_) | Ty::Dynamic | Ty::Param(_) => {
                     for id in self.classes(ty) {
                         let class = &self.program.classes[id];
                         if let Some(method) = class.method(name) {

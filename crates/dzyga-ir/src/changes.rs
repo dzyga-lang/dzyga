@@ -377,6 +377,7 @@ fn field_change(
         } if program.classes[*class].is_struct() => Some((*object, *class, *field)),
         InstrKind::SetName { object, name, .. } => {
             let (id, _) = class(program, function.vars[*object].ty)?;
+            let id = program.types.base(id);
             match Class::find_write(&program.classes, id, name, function.class) {
                 Ok(Use::Field(field)) => Some((*object, id, field)),
                 _ => None,

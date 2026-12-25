@@ -10,6 +10,7 @@ use dzyga_syntax::ast::{
 };
 
 use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
+use crate::lower::generic::give_types;
 use crate::lower::scopes::{Missing, ScopeId};
 use crate::lower::{Builder, Context, Item, LocalKind, Ty, super_params};
 use crate::{Access, Bang, BlockSource, ClassId, FieldId, InstrKind, VarId};
@@ -66,6 +67,9 @@ impl Context {
             class.broken = broken[id];
             class.parent = parents[id].filter(|_| !broken[id]);
         }
+        for id in order.iter().filter(|id| !broken[**id]) {
+            self.find_kin(*id, classes[*id]);
+        }
         self.fill_hints(items);
         for id in order.into_iter().filter(|id| !broken[*id]) {
             self.add_inherited(id, parents[id], &classes);
@@ -98,7 +102,7 @@ impl Context {
             Searching,
             Done(Result<Option<ClassId>, ()>),
         }
-        let old = self.classes[..first_new].iter();
+        let old = self.classes.iter().take(first_new);
         let old = old.map(|class| State::Done(Ok(class.parent)));
         let mut states: Vec<State> = old.collect();
         states.resize(classes.len(), State::New);
@@ -145,15 +149,16 @@ impl Context {
         results.collect()
     }
 
-    fn class_mut(&mut self, id: ClassId) -> &mut ClassInfo {
-        Rc::get_mut(&mut self.classes[id]).expect("nobody has the class descriptions yet")
+    pub fn class_mut(&mut self, id: ClassId) -> &mut ClassInfo {
+        Rc::get_mut(&mut self.classes.own_mut()[id]).expect("nobody has the class descriptions yet")
     }
 
     /// Checks the fields and methods of a class and builds its description. The parent description
     /// is ready.
     fn add_inherited(&mut self, id: ClassId, parent_id: Option<ClassId>, classes: &[&Class]) {
         let class = classes[id];
-        let parent = parent_id.map(|parent| self.classes[parent].clone());
+        let kin = self.classes[id].kin;
+        let parent = kin.or(parent_id).map(|parent| self.classes[parent].clone());
         let own = self.class_mut(id);
         let own_fields = std::mem::take(&mut own.fields);
         let own_methods = std::mem::take(&mut own.methods);
@@ -165,6 +170,8 @@ impl Context {
             name: own.name.clone(),
             scope: own.scope,
             parent: parent_id,
+            params: own.params.clone(),
+            kin,
             broken: false,
             fields: Vec::new(),
             methods: Vec::new(),
@@ -281,6 +288,8 @@ impl Context {
             let first = first.expect("the field is declared in this class");
             let mark = |field: &Field| field.mark.map(|(mark, _)| mark);
             let ty = show_type(&first.ty);
+            let own = self.scopes[scope].class;
+            let ty_is = self.explain_params(own, known.owner);
             let types = self.types(self.classes[known.owner].scope, scope);
             let same_marks = mark(first) == mark(field) && first.lazy == field.lazy;
             if !same_marks || !types.same(&first.ty, &field.ty) {
@@ -291,7 +300,7 @@ impl Context {
                 };
                 let message = format!(
                     "{owner} already has field `{name}`, the type and the modifier must be the \
-                     same: `{word}{name} : {ty}`"
+                     same: `{word}{name} : {ty}`{ty_is}"
                 );
                 self.error(field.span, message);
             } else if field.default.is_none() {
@@ -402,9 +411,12 @@ impl Context {
         }
         let need = show_type(known);
         let got = ty.map_or("no type".into(), |ty| format!("`{}`", show_type(ty)));
+        let from = self.scopes[known_scope].class;
+        let ty_is = from.map(|from| self.explain_params(self.scopes[scope].class, from));
+        let ty_is = ty_is.unwrap_or_default();
         let message = format!(
             "field `{field}` of {owner} is `{need}`, its {what} must have the same type, but here \
-             is {got}"
+             is {got}{ty_is}"
         );
         self.type_error(method.span, message);
     }
@@ -483,7 +495,10 @@ impl Context {
             let params = params.map(|p| (p.name.clone(), p.block, p.rest, p.default.is_some()));
             params.collect()
         };
-        let need = format!("the same as in {owner}: `{}`", show_signature(known));
+        let from = self.scopes[known_scope].class;
+        let ty_is = from.map(|from| self.explain_params(self.scopes[scope].class, from));
+        let ty_is = ty_is.unwrap_or_default();
+        let need = format!("the same as in {owner}: `{}`{ty_is}", show_signature(known));
         let known = &known.def;
         if shape(def) != shape(known) {
             let message = format!("parameters of `{name}` must be {need}");
@@ -567,7 +582,25 @@ impl Types<'_> {
         }
     }
 
+    /// `T` of an ancestor is what this class gives instead of it.
+    fn same_param(&self, a: &Type, b: &Type) -> Option<bool> {
+        let is_param = |scope, ty: &Type| {
+            matches!(&ty.kind, TypeKind::Named { path, args }
+                if self.cx.is_class_param(scope, path, args))
+        };
+        if !is_param(self.left, a) && !is_param(self.right, b) {
+            return None;
+        }
+        let class = |scope: ScopeId| self.cx.scopes[scope].class;
+        let left = self.cx.seen_type(self.left, a, class(self.right));
+        let right = self.cx.seen_type(self.right, b, class(self.left));
+        Some(left == right)
+    }
+
     fn same(&self, a: &Type, b: &Type) -> bool {
+        if let Some(same) = self.same_param(a, b) {
+            return same;
+        }
         match (&a.kind, &b.kind) {
             (TypeKind::Nil, TypeKind::Nil) => true,
             (
@@ -721,7 +754,7 @@ impl Builder<'_> {
             (Some(_), None) => "`super` is not allowed in the value of a constant".into(),
             (Some(class), Some(def)) => {
                 let class = &self.cx.classes[class];
-                match class.parent {
+                match class.kin.or(class.parent) {
                     Some(parent) => return self.call_parent(parent, def, args, block, span),
                     None => format!(
                         "{} has no parent, there is nothing for `super` to call",
@@ -765,6 +798,7 @@ impl Builder<'_> {
             let signature = &method.signature;
             let object = self.object.then(|| self.object(span));
             if let Some(args) = args {
+                self.f.call_place = Ty::Dynamic;
                 return self.call_function(name, signature, object, args, block, span);
             }
             let mut values: Vec<VarId> = object.into_iter().collect();
@@ -782,12 +816,16 @@ impl Builder<'_> {
                     });
                 }
             }
+            let passed = values.clone();
             let call = InstrKind::Call {
                 func: signature.id,
                 args: values,
                 block,
             };
-            return self.emit(call, span);
+            let own = usize::from(self.object);
+            let found = self.passed_types(signature, &passed[own..]);
+            let gives = give_types(found.as_ref(), &self.cx.types, signature).gives;
+            return self.emit_typed_call(call, Some(gives), found, span);
         }
 
         if !self.object {
@@ -903,6 +941,8 @@ fn without_bodies(class: &Class) -> Class {
         ..*method
     });
     Class {
+        params: class.params.clone(),
+        parent_args: class.parent_args.clone(),
         methods: methods.collect(),
         fields: class.fields.clone(),
         ..no_text(class.kind)
@@ -915,7 +955,9 @@ pub fn no_text(kind: ClassKind) -> Class {
         kind,
         name: String::new(),
         name_span: Span { start: 0, end: 0 },
+        params: Vec::new(),
         parent: None,
+        parent_args: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
         items: Vec::new(),

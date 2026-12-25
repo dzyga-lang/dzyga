@@ -132,6 +132,7 @@ impl Names<'_> {
             | ExprKind::Float(_)
             | ExprKind::Symbol(_)
             | ExprKind::Const(_)
+            | ExprKind::Applied(_)
             | ExprKind::Path { .. }
             // A function does not see outer variables.
             | ExprKind::Def(_)

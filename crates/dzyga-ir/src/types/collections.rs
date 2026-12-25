@@ -9,8 +9,8 @@ use super::{
 use crate::ir::related;
 use crate::names::similar;
 use crate::{
-    BinaryOp, Class, Enum, ItemPart, Literal, MethodParam, Misfit, Spread, SpreadCall, Ty, Types,
-    VarId, Written, arrange,
+    BinaryOp, Classes, Enums, ItemPart, Literal, MethodParam, Misfit, ParamId, Spread, SpreadCall,
+    Ty, Types, VarId, Written, arrange,
 };
 
 /// The advice for taking a part of a tuple.
@@ -212,10 +212,11 @@ pub fn is_complete(types: &Types, ty: Ty) -> bool {
 }
 
 /// One type out of two that differ only in what is not known: `[]` gets the elements of the other.
-fn unify(types: &mut Types, a: Ty, b: Ty) -> Option<Ty> {
+fn unify(types: &Types, a: Ty, b: Ty) -> Option<Ty> {
     if a == b {
         return Some(a);
     }
+    let b_type = b;
     Some(match (a, b) {
         (Ty::Never, ty) | (ty, Ty::Never) => ty,
         (Ty::Dynamic, _) | (_, Ty::Dynamic) => Ty::Dynamic,
@@ -263,13 +264,25 @@ fn unify(types: &mut Types, a: Ty, b: Ty) -> Option<Ty> {
             let parts = parts.collect::<Option<Vec<_>>>()?;
             types.tuple(parts)
         }
+        (Ty::Class(_), Ty::Class(_))
+        | (Ty::Struct(_), Ty::Struct(_))
+        | (Ty::Enum(_), Ty::Enum(_)) => {
+            let base = types.base_type(a);
+            let (a, b) = (types.args(a)?, types.args(b)?);
+            if base != types.base_type(b_type) {
+                return None;
+            }
+            let args = a.iter().zip(&*b).map(|(a, b)| unify(types, *a, *b));
+            let args = args.collect::<Option<Vec<_>>>()?;
+            types.with_args(base, args)
+        }
         _ => return None,
     })
 }
 
 /// The type of a value that has one type in one branch and another type in another. The same rule
 /// is for elements of an array.
-pub fn join(classes: &[Class], types: &mut Types, a: Ty, b: Ty) -> Option<Ty> {
+pub fn join(classes: &Classes, types: &Types, a: Ty, b: Ty) -> Option<Ty> {
     let with_nil = [a, b]
         .iter()
         .any(|ty| matches!(ty, Ty::Nil | Ty::Optional(_)));
@@ -301,7 +314,7 @@ pub fn join(classes: &[Class], types: &mut Types, a: Ty, b: Ty) -> Option<Ty> {
 
 /// The type all of these values have, or two types that do not fit together: the numbers of the
 /// values.
-pub fn common(classes: &[Class], types: &mut Types, all: &[Ty]) -> Result<Ty, (usize, usize)> {
+pub fn common(classes: &Classes, types: &Types, all: &[Ty]) -> Result<Ty, (usize, usize)> {
     let mut joined = Ty::Never;
     let mut wrong = None;
     for (i, ty) in all.iter().enumerate() {
@@ -340,7 +353,7 @@ pub fn common(classes: &[Class], types: &mut Types, all: &[Ty]) -> Result<Ty, (u
 
 /// The place for a value on the other side of `==`. A number or an object there can be of another
 /// type, so only what changes the value is left, and collections for `[]`.
-pub fn compared_place(types: &mut Types, ty: Ty) -> Ty {
+pub fn compared_place(types: &Types, ty: Ty) -> Ty {
     match types.without_nil(ty) {
         ty @ Ty::Enum(_) => ty,
         Ty::Array(id) => {
@@ -367,7 +380,7 @@ pub fn compared_place(types: &mut Types, ty: Ty) -> Ty {
 }
 
 /// Whether values of these types can be compared with `==`. `nil` can be compared with anything.
-fn comparable(classes: &[Class], types: &Types, a: Ty, b: Ty) -> bool {
+fn comparable(classes: &Classes, types: &Types, a: Ty, b: Ty) -> bool {
     let inside = |a, b| comparable(classes, types, a, b);
     match (types.without_nil(a), types.without_nil(b)) {
         (a, b) if a.is_number() && b.is_number() => true,
@@ -388,11 +401,23 @@ fn comparable(classes: &[Class], types: &Types, a: Ty, b: Ty) -> bool {
     }
 }
 
+/// `enum Tree(T)` with a variant of type `Tree(Array(T))` has no end.
+const MAX_SEEN: usize = 1000;
+
 /// Why a value of this type cannot be a key of `Hash` or a value of `Set`.
-pub fn key_problem(classes: &[Class], enums: &[Enum], types: &Types, key: Ty) -> Option<String> {
+pub fn key_problem(
+    classes: &Classes,
+    enums: &Enums,
+    types: &Types,
+    key: Ty,
+    params: &mut Vec<ParamId>,
+) -> Option<String> {
     let mut seen = HashSet::from([key]);
     let mut queue = vec![(key, String::new())];
     while let Some((ty, place)) = queue.pop() {
+        if seen.len() > MAX_SEEN {
+            return None;
+        }
         let mut inside = Vec::new();
         match ty {
             Ty::Array(_) | Ty::Hash(_) | Ty::Set(_) | Ty::Function(_) => {
@@ -401,6 +426,7 @@ pub fn key_problem(classes: &[Class], enums: &[Enum], types: &Types, key: Ty) ->
                     "`{ty}` cannot be a key of `Hash` or a value of `Set`{place}"
                 ));
             }
+            Ty::Param(id) => params.push(id),
             Ty::Optional(id) => inside.push((types.item(id), place)),
             Ty::Tuple(id) => {
                 let parts = types.parts(id);
@@ -466,19 +492,19 @@ pub fn parts_after_star(types: &Types, ty: Ty) -> Option<Parts> {
 
 impl Known<'_> {
     fn item(&self, id: usize) -> Ty {
-        self.types.borrow().item(id)
+        self.types.item(id)
     }
 
     fn array_of(&self, item: Ty) -> Ty {
-        self.types.borrow_mut().array(item)
+        self.types.array(item)
     }
 
     fn common_type(&self, all: &[Ty]) -> Result<Ty, (usize, usize)> {
-        common(self.classes, &mut self.types.borrow_mut(), all)
+        common(self.classes, self.types, all)
     }
 
     pub fn comparable(&self, a: Ty, b: Ty) -> bool {
-        comparable(self.classes, &self.types.borrow(), a, b)
+        comparable(self.classes, self.types, a, b)
     }
 
     /// An array of values whose types the builder checks itself.
@@ -491,7 +517,7 @@ impl Known<'_> {
     pub fn after_star(&self, items: VarId) -> Outcome {
         self.not_nil(items, "`*`")?;
         let got = self.ty(items);
-        let parts = parts_after_star(&self.types.borrow(), got);
+        let parts = parts_after_star(self.types, got);
         let Some(parts) = parts else {
             let got = self.name(got);
             let message =
@@ -524,7 +550,7 @@ impl Known<'_> {
             }
             Ty::Hash(id) => {
                 let key = self.one_index("`Hash`", args)?;
-                let (want, value) = self.types.borrow().pair(id);
+                let (want, value) = self.types.pair(id);
                 self.looks_for(want, key, "`[]`", self.ty(target))?;
                 Ok(self.optional(value))
             }
@@ -554,7 +580,7 @@ impl Known<'_> {
             }
             Ty::Hash(id) => {
                 let key = self.one_index("`Hash`", args)?;
-                let (want, want_value) = self.types.borrow().pair(id);
+                let (want, want_value) = self.types.pair(id);
                 self.fits(want, key, Literal::Other, "the key does not fit: ")?;
                 self.fits(want_value, *value, Literal::Other, "")?;
             }
@@ -642,7 +668,7 @@ impl Known<'_> {
             (Ty::Array(id) | Ty::Set(id), ItemPart::Key) => self.item(id),
             (Ty::Range, ItemPart::Key) => Ty::Int,
             (Ty::Hash(id), part) => {
-                let (key, value) = self.types.borrow().pair(id);
+                let (key, value) = self.types.pair(id);
                 match part {
                     ItemPart::Key => key,
                     ItemPart::Value => value,
@@ -658,7 +684,7 @@ impl Known<'_> {
         self.not_nil(value, "taking parts")?;
         let got = self.ty(value);
         let problem = match got {
-            Ty::Tuple(id) => match self.types.borrow().parts(id).len() {
+            Ty::Tuple(id) => match self.types.parts(id).len() {
                 given if given == count => return Ok(Ty::Nil),
                 given => format!("got: {given}"),
             },
@@ -679,7 +705,7 @@ impl Known<'_> {
     pub fn check_parts(&self, value: VarId, count: usize) -> Outcome {
         self.not_nil(value, "taking parts")?;
         let message = match self.ty(value) {
-            Ty::Tuple(id) => match self.types.borrow().parts(id).len() {
+            Ty::Tuple(id) => match self.types.parts(id).len() {
                 given if given >= count => return Ok(Ty::Nil),
                 given => format!(
                     "the left side of `=` needs at least this many values: {count}, the tuple \
@@ -699,7 +725,7 @@ impl Known<'_> {
         match self.ty(value) {
             Ty::Array(id) => self.item(id),
             Ty::Tuple(id) => {
-                let parts = self.types.borrow().parts(id);
+                let parts = self.types.parts(id);
                 let index = if from_end {
                     parts.len().checked_sub(index + 1)
                 } else {
@@ -718,7 +744,7 @@ impl Known<'_> {
     pub fn rest(&self, value: VarId, before: usize, after: usize) -> Outcome {
         let parts = match self.ty(value) {
             ty @ (Ty::Array(_) | Ty::Never) => return Ok(ty),
-            Ty::Tuple(id) => self.types.borrow().parts(id),
+            Ty::Tuple(id) => self.types.parts(id),
             _ => return Ok(told()),
         };
         let end = parts.len().saturating_sub(after);
@@ -802,7 +828,7 @@ impl Known<'_> {
                 continue;
             }
             let ty = (self.star)(*arg);
-            let parts = parts_after_star(&self.types.borrow(), ty);
+            let parts = parts_after_star(self.types, ty);
             let star = |ty| Passed {
                 ty,
                 in_star: true,
@@ -928,7 +954,7 @@ impl Known<'_> {
         let (_, takes, gives) = row.expect("the name is already checked");
         let (item, value) = match receiver {
             Ty::Array(id) | Ty::Set(id) => (self.item(id), Ty::Never),
-            Ty::Hash(id) => self.types.borrow().pair(id),
+            Ty::Hash(id) => self.types.pair(id),
             _ => (Ty::Int, Ty::Never),
         };
         match (takes, args) {
@@ -988,8 +1014,9 @@ impl Known<'_> {
         if fits || !item.is_known() {
             return Ok(());
         }
+        let any = self.any_type(&[item]);
         let item = self.name(item);
-        Err(format!("`{name}` {what}, but the elements here are `{item}`").into())
+        Err(format!("`{name}` {what}, but the elements here are `{item}`{any}").into())
     }
 
     /// A call with a block.

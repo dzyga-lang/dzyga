@@ -1,7 +1,7 @@
 //! Which values the `in` branches take. It is a table: a row is a branch, a column is a value. We
 //! split the first column by what can be there and look at the other columns of each part.
 
-use crate::{Class, ClassId, Enum, FieldId, Ty, Types};
+use crate::{ClassId, Classes, Enums, FieldId, Ty, Types};
 
 /// How many steps one question to all the branches together can take. Real branches need tens, but
 /// the number of steps can double with each column.
@@ -61,8 +61,8 @@ pub enum Stop {
 }
 
 pub struct Cover<'a> {
-    pub classes: &'a [Class],
-    pub enums: &'a [Enum],
+    pub classes: &'a Classes,
+    pub enums: &'a Enums,
     pub types: &'a Types,
     pub steps: &'a mut usize,
 }
@@ -247,6 +247,7 @@ impl Cover<'_> {
             // An object can be of the class itself, and so can one of each subclass from the
             // branches. Other subclasses are the same as their parents.
             Ty::Class(id) | Ty::Error(Some(id)) => {
+                let id = self.types.base(id);
                 let mut found = vec![id];
                 for shape in rows.chain([asked]) {
                     if let Shape::Object(class) = shape

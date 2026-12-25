@@ -158,6 +158,33 @@ puts find(1)
      ^^^^^^^
 ```
 
+A class, a struct and an `enum` can have types in parentheses, and a function has them after `forall`. For a class the types are written before `new`, for a function they are found by its arguments:
+
+```ruby
+class Stack(T)
+  private items : Array(T) = []
+
+  def push(item : T)
+    items << item
+  end
+end
+
+def second(items : Array(T)) : T? forall T
+  items[1]
+end
+
+stack = Stack(Int).new
+stack.push(1)
+puts second([1, 2])
+stack.push("a")
+```
+
+```
+a.dzg:16:12: argument `item` of `push`: expected `Int`, but this is `String`
+stack.push("a")
+           ^^^
+```
+
 A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types:
 
 ```ruby

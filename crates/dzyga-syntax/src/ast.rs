@@ -36,6 +36,8 @@ pub enum ExprKind {
         scope: Box<Expr>,
         name: String,
     },
+    /// `Stack(Int)` before a dot: the type is always `Named` with arguments.
+    Applied(Box<Type>),
     Call {
         receiver: Option<Box<Expr>>,
         /// `x?.y`
@@ -429,6 +431,7 @@ pub struct FieldPattern {
 pub struct Enum {
     pub name: String,
     pub name_span: Span,
+    pub params: Vec<TypeParam>,
     /// At least one, names do not repeat.
     pub variants: Vec<Variant>,
 }
@@ -461,8 +464,12 @@ pub struct Class {
     pub kind: ClassKind,
     pub name: String,
     pub name_span: Span,
+    /// `T` in `class Stack(T)`. An `error` never has them.
+    pub params: Vec<TypeParam>,
     /// `Animal` in `class Dog < Animal`. A struct and an `error` never have it.
     pub parent: Option<TypePath>,
+    /// `String` in `class Names < Stack(String)`.
+    pub parent_args: Vec<Type>,
     /// In the order of the file, names do not repeat.
     pub fields: Vec<Field>,
     /// Empty for `error`, and so is `items`.
@@ -479,6 +486,13 @@ pub struct Class {
 pub struct TypePath {
     /// `Http::Client` is two names.
     pub path: Vec<String>,
+    pub span: Span,
+}
+
+/// The name of a type that is not known yet: `T` in `class Stack(T)` and in `forall T`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeParam {
+    pub name: String,
     pub span: Span,
 }
 
@@ -531,7 +545,7 @@ pub struct Def {
     pub params: Vec<Param>,
     pub result: Option<Type>,
     pub raises: Vec<Type>,
-    pub forall: Vec<String>,
+    pub forall: Vec<TypeParam>,
     pub body: Body,
 }
 

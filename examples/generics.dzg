@@ -1,0 +1,83 @@
+# A class for any type. T gets a real type when the object is created.
+class Stack(T)
+  private items : Array(T) = []
+
+  def push(item : T)
+    items << item
+  end
+
+  def top : T?
+    items.last
+  end
+
+  def size : Int
+    items.size
+  end
+end
+
+numbers = Stack(Int).new
+numbers.push(3)
+numbers.push(5)
+puts numbers.size
+puts (numbers.top ?? 0) + 1
+
+# 1 becomes 1.0: here T is Float.
+prices = Stack(Float).new
+prices.push(1)
+puts prices.top ?? 0.0
+
+# Two parameters.
+struct Pair(A, B)
+  left : A
+  right : B
+
+  def swap : Pair(B, A)
+    Pair(B, A).new(left: right, right: left)
+  end
+end
+
+pair = Pair(String, Int).new(left: "Anya", right: 30)
+puts pair.right + 1
+puts pair.swap.right
+
+# forall: T is known from the arguments.
+def second(items : Array(T)) : T? forall T
+  if items.size > 1 then items[1] else nil end
+end
+
+puts second([1, 2, 3]) ?? 0
+puts second(["a"]) ?? "nothing"
+
+# U is known from the block.
+def convert(items : Array(T), &block : T -> U) : Array(U) forall T, U
+  result : Array(U) = []
+  try items.each { |item| result << (try block.call(item)) }
+  result
+end
+
+puts convert([1, 2]) { |n| "number #{n}" }
+
+# A child with a real type.
+class Names < Stack(String)
+  def greet : String
+    "Hello, #{top ?? "nobody"}!"
+  end
+end
+
+names = Names.new
+puts names.greet
+names.push("Boris")
+puts names.greet
+
+enum Option(T)
+  none
+  some(value : T)
+end
+
+def show(option : Option(Int)) : String
+  in :none        then "nothing"
+  in :some(value) then "value #{value + 1}"
+end
+
+puts show(:none)
+puts show(Option(Int).some(4))

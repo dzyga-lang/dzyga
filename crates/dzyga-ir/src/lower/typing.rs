@@ -8,11 +8,12 @@ use dzyga_syntax::{Error, Span};
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
+use super::generic::find_param;
 use super::scopes::Missing;
 use super::{Builder, Context, LocalKind, Named, Owner, Place, ScopeId, path};
 use crate::names::similar;
 use crate::types::{self, Known, Source, Unsupported, later, told};
-use crate::{ClassId, ConstId, FieldId, Instr, InstrKind, OuterVar, Program, Ty, VarId};
+use crate::{ClassId, ConstId, FieldId, Instr, InstrKind, OuterVar, ParamId, Program, Ty, VarId};
 use std::rc::Rc;
 
 /// Numbers with a size. They are in the plans, `run` does not have them yet.
@@ -63,10 +64,15 @@ impl Context {
     /// The written type. `scope` is the body it is written in. `check_type` tells about names that
     /// do not exist.
     pub fn written(&self, scope: ScopeId, ty: &Type) -> Ty {
+        self.written_with(scope, ty, &self.visible)
+    }
+
+    /// The same if these names from `class Box(T)` and `forall T` are visible.
+    pub fn written_with(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
         if let Some(known) = types::written(ty) {
             return known;
         }
-        let inner = |ty: &Type| self.written(scope, ty);
+        let inner = |ty: &Type| self.written_with(scope, ty, visible);
         let (path, args) = match &ty.kind {
             TypeKind::Nil => unreachable!("the language has `nil` by itself"),
             TypeKind::Optional(ty) => {
@@ -75,7 +81,7 @@ impl Context {
             }
             TypeKind::Tuple(parts) => {
                 let parts = parts.iter().map(inner).collect();
-                return self.types.borrow_mut().tuple(parts);
+                return self.types.tuple(parts);
             }
             TypeKind::Function {
                 params,
@@ -84,31 +90,42 @@ impl Context {
             } => {
                 let (params, result) = (params.iter().map(inner).collect(), inner(result));
                 let raises = self.lambda_raises(scope, raises);
-                return self.types.borrow_mut().function(params, result, raises);
+                return self.types.function(params, result, raises);
             }
             TypeKind::Named { path, args } => (path, args),
         };
         match (path.as_slice(), args.as_slice()) {
             ([name], [item]) if name == "Array" => {
                 let item = inner(item);
-                return self.types.borrow_mut().array(item);
+                return self.types.array(item);
             }
             ([name], [item]) if name == "Set" => {
                 let item = inner(item);
-                return self.types.borrow_mut().set(item);
+                return self.types.set(item);
             }
             ([name], [key, value]) if name == "Hash" => {
                 let (key, value) = (inner(key), inner(value));
-                return self.types.borrow_mut().hash(key, value);
+                return self.types.hash(key, value);
             }
             // `check_type` tells about it.
             ([name], _) if BUILTIN_TYPES.contains(&name.as_str()) => return told(),
+            ([name], []) if let Some(param) = find_param(&self.types, visible, name) => {
+                return Ty::Param(param);
+            }
             _ => {}
         }
-        match self.find_type(scope, path) {
-            Some(Named::Class(id)) => Ty::of_class(self.classes[id].kind, id),
-            Some(Named::Enum(id)) => Ty::Enum(id),
-            Some(_) | None => told(),
+        let named = self.find_type(scope, path);
+        let Some(base) = named.and_then(|named| self.base_of(named)) else {
+            return told();
+        };
+        match self.types.params_of(base) {
+            Some(params) if params.len() == args.len() => {
+                self.types.with_args(base, args.iter().map(inner).collect())
+            }
+            // `check_type` tells about it.
+            Some(_) => told(),
+            None if !args.is_empty() => told(),
+            None => base,
         }
     }
 
@@ -147,14 +164,26 @@ impl Context {
                 {
                     self.type_error(key.span, message);
                 }
+                let named = self.find_type(scope, path);
+                if let Some(base) = named.and_then(|named| self.base_of(named)) {
+                    let args = args.iter().map(|arg| (self.written(scope, arg), arg.span));
+                    let args: Vec<_> = args.collect();
+                    self.give(base, &args);
+                }
             }
         }
+    }
+
+    /// What is wrong with the name itself.
+    pub fn wrong_name(&self, scope: ScopeId, path: &[String]) -> Option<String> {
+        let is_known = self.find_type(scope, path).is_some();
+        self.wrong_type(scope, path, 0).filter(|_| !is_known)
     }
 
     /// What is wrong with the name of a type that has `count` types in parentheses.
     fn wrong_type(&self, scope: ScopeId, path: &[String], count: usize) -> Option<String> {
         let full = path.join("::");
-        if count == 0 && self.forall.contains(&full) {
+        if count == 0 && path.len() == 1 && self.visible_param(&full).is_some() {
             return None;
         }
         if let [name] = path
@@ -180,8 +209,9 @@ impl Context {
         }
         let names: Vec<&str> = path.iter().map(String::as_str).collect();
         match self.find_path(scope, &names) {
-            Ok(Named::Class(_) | Named::Enum(_)) => {
-                (count > 0).then(|| format!("`{full}` has no types in parentheses"))
+            Ok(named @ (Named::Class(_) | Named::Enum(_))) => {
+                let base = self.base_of(named).expect("it is a type");
+                self.wrong_count(&full, base, count)
             }
             Ok(Named::Module(_)) => Some(format!("`{full}` is a module, not a type")),
             Ok(Named::Const(_)) => Some(format!("`{full}` is a constant, not a type")),
@@ -190,6 +220,13 @@ impl Context {
                 Some(format!("not supported yet: type `{full}`"))
             }
             Err(Missing::Error(message)) if path.len() > 1 => Some(message),
+            Err(Missing::Error(_)) if let Some(message) = self.hidden_param(scope, &full) => {
+                Some(message)
+            }
+            Err(Missing::Error(_)) if full.len() == 1 && count == 0 => Some(format!(
+                "there is no type `{full}`. If it can be any type, write `forall {full}` after \
+                 the signature, and in a class write `class Name({full})`"
+            )),
             Err(Missing::Error(_)) => {
                 let own = self.type_names(scope);
                 let known = BUILTIN_TYPES.iter().map(|name| name.to_string());
@@ -211,29 +248,28 @@ impl Context {
     /// The type of the variable the function sees: `*parts` is an array.
     pub fn param_var_type(&self, scope: ScopeId, param: &Param) -> Ty {
         let ty = self.param_type(scope, param);
-        if param.rest {
-            self.types.borrow_mut().array(ty)
-        } else {
-            ty
-        }
+        if param.rest { self.types.array(ty) } else { ty }
     }
 
-    pub fn key_problem(&self, key: Ty) -> Option<String> {
+    pub fn key_problem(&mut self, key: Ty) -> Option<String> {
         let (classes, enums) = (&self.described, &self.described_enums);
-        types::key_problem(classes, enums, &self.types.borrow(), key)
+        let mut params = Vec::new();
+        let problem = types::key_problem(classes, enums, &self.types, key, &mut params);
+        self.key_params.extend(params);
+        problem
     }
 
     pub fn array_of(&self, item: Ty) -> Ty {
-        self.types.borrow_mut().array(item)
+        self.types.array(item)
     }
 
     /// The type of a value that has these types in different places.
     pub fn common(&self, all: &[Ty]) -> Result<Ty, (usize, usize)> {
-        types::common(&self.described, &mut self.types.borrow_mut(), all)
+        types::common(&self.described, &self.types, all)
     }
 
     pub fn has_empty(&self, ty: Ty) -> bool {
-        types::has_empty(&self.types.borrow(), ty)
+        types::has_empty(&self.types, ty)
     }
 
     /// Finds the type of the constant if nobody has needed it before. Its value may stand below or
@@ -346,7 +382,8 @@ impl Context {
             return;
         }
         self.finding.push(id);
-        let forall = std::mem::take(&mut self.forall);
+        let visible = std::mem::take(&mut self.visible);
+        let given = self.given.len();
         let (errors, warnings) = (self.errors.len(), self.warnings.len());
         let (type_errors, unsupported) = (self.type_errors.len(), self.unsupported.len());
         let (blocks, places) = (self.blocks.len(), self.other_places.len());
@@ -375,7 +412,8 @@ impl Context {
         self.blocks.truncate(blocks);
         self.other_places.truncate(places);
         self.finding.pop();
-        self.forall = forall;
+        self.visible = visible;
+        self.given.truncate(given);
         if self.late_type(id) == Ty::Never && self.deeper.is_none() {
             self.set_late_type(id, ty);
         }
@@ -389,34 +427,34 @@ impl Context {
 
     pub fn type_name(&self, ty: Ty) -> String {
         let (classes, enums) = (&self.described, &self.described_enums);
-        types::type_name(classes, enums, &self.types.borrow(), ty)
+        types::type_name(classes, enums, &self.types, ty)
     }
 
     pub fn accepts(&self, want: Ty, got: Ty) -> bool {
-        types::accepts(&self.described, &self.types.borrow(), want, got)
+        types::accepts(&self.described, &self.types, want, got)
     }
 
     /// Whether it is the same type, as far as we know.
     pub fn same(&self, a: Ty, b: Ty) -> bool {
-        types::same(&self.types.borrow(), a, b)
+        types::same(&self.types, a, b)
     }
 
     pub fn optional(&self, ty: Ty) -> Ty {
-        self.types.borrow_mut().optional(ty)
+        self.types.optional(ty)
     }
 
     pub fn without_nil(&self, ty: Ty) -> Ty {
-        self.types.borrow().without_nil(ty)
+        self.types.without_nil(ty)
     }
 
     /// Whether a number, a symbol or a lambda from the code depends on this type.
     pub fn changes_literals(&self, ty: Ty) -> bool {
-        types::changes_literals(&self.types.borrow(), ty)
+        types::changes_literals(&self.types, ty)
     }
 
     fn advice(&self, want: Ty, got: Ty) -> String {
         let (classes, enums) = (&self.described, &self.described_enums);
-        types::advice(classes, enums, &self.types.borrow(), want, got)
+        types::advice(classes, enums, &self.types, want, got)
     }
 
     /// The error about an object of a class in a constant.
@@ -449,7 +487,7 @@ impl Builder<'_> {
     }
 
     /// Only for `dzyga build`: other commands can do it.
-    fn cannot_build(&mut self, span: Span, what: &str) {
+    pub fn cannot_build(&mut self, span: Span, what: &str) {
         let func = self.f.id;
         let message = format!("not supported yet: {what}");
         let error = Error { span, message };
@@ -549,7 +587,7 @@ impl Builder<'_> {
         let simple = |ty| matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_));
         match ty {
             ty if ty.is_empty() => matches!(ty, Ty::Array(_)),
-            Ty::Array(id) => simple(self.cx.types.borrow().item(id)),
+            Ty::Array(id) => simple(self.cx.types.item(id)),
             ty => simple(ty),
         }
     }
@@ -831,7 +869,15 @@ impl Builder<'_> {
             empty: &empty,
             vars: &self.f.vars,
             from: self.class,
-            call: &|func| results.get(&func).copied().unwrap_or_else(|| later(span)),
+            call: &|func| {
+                let known = self.f.gives.or_else(|| results.get(&func).copied());
+                known.unwrap_or_else(|| later(span))
+            },
+            found: self
+                .f
+                .found
+                .as_ref()
+                .map(|found| (&*found.params, &*found.types)),
             constant: &|id: ConstId| {
                 if self.is_early(id, span) {
                     Ty::Never
@@ -866,6 +912,17 @@ impl Builder<'_> {
                 told()
             }
         };
+        if let InstrKind::Method { receiver, name, .. }
+        | InstrKind::Member {
+            object: receiver,
+            name,
+            ..
+        } = inner
+            && &**name == "hash"
+        {
+            // What stands for `T` must have it too.
+            self.cx.key_problem(self.f.vars[*receiver].ty);
+        }
         let new = match self.read_variable(inner) {
             Some(key) if self.is_sure(key) => self.cx.without_nil(new),
             _ => new,
@@ -1123,7 +1180,7 @@ impl Builder<'_> {
 
     /// The type of a value that has one type in one branch and another type in another.
     pub fn join_types(&self, a: Ty, b: Ty) -> Option<Ty> {
-        types::join(&self.cx.described, &mut self.cx.types.borrow_mut(), a, b)
+        types::join(&self.cx.described, &self.cx.types, a, b)
     }
 
     /// The integer written in the code whose value lies in this variable.

@@ -78,8 +78,14 @@ fn old_functions_do_not_change() {
         after.functions[..before.functions.len()],
         before.functions[..]
     );
-    assert_eq!(after.classes[..before.classes.len()], before.classes[..]);
-    assert_eq!(after.enums[..before.enums.len()], before.enums[..]);
+    assert_eq!(
+        after.classes.iter().as_slice()[..before.classes.len()],
+        *before.classes.iter().as_slice()
+    );
+    assert_eq!(
+        after.enums.iter().as_slice()[..before.enums.len()],
+        *before.enums.iter().as_slice()
+    );
     assert_eq!(
         after.constants[..before.constants.len()],
         before.constants[..]

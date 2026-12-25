@@ -83,7 +83,7 @@ impl Builder<'_> {
                 hints.push(self.slot_hint(slot));
             }
         }
-        self.cx.types.borrow_mut().tuple(hints)
+        self.cx.types.tuple(hints)
     }
 
     fn slot_hint(&mut self, slot: &Slot) -> Ty {

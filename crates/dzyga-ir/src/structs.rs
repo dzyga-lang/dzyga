@@ -6,7 +6,7 @@ use dzyga_syntax::ast::ClassKind;
 use crate::ir::inherits;
 use crate::names::similar;
 use crate::{
-    Access, Class, ClassId, Field, FieldId, Literal, Method, MethodParam, Written,
+    Access, Class, ClassId, Classes, Field, FieldId, Literal, Method, MethodParam, Written,
     missing_argument, rest_by_name,
 };
 
@@ -46,7 +46,7 @@ impl Class {
     /// `x.name` or `x.name(...)` where the type of `x` is the class with the number `id`. `from` is
     /// the class whose text contains the code.
     pub fn find(
-        classes: &[Self],
+        classes: &Classes,
         id: ClassId,
         name: &str,
         from: Option<ClassId>,
@@ -73,7 +73,7 @@ impl Class {
     /// What the program may have meant by a method that does not exist.
     fn other_name(
         &self,
-        classes: &[Self],
+        classes: &Classes,
         id: ClassId,
         name: &str,
         from: Option<ClassId>,
@@ -106,7 +106,7 @@ impl Class {
 
     /// `x.name = value`: the setter or the field.
     pub fn find_write(
-        classes: &[Self],
+        classes: &Classes,
         id: ClassId,
         name: &str,
         from: Option<ClassId>,
@@ -146,7 +146,7 @@ impl Class {
     /// The fields `x.with(...)` changes and the numbers of the arguments for them.
     pub fn with_fields(
         &self,
-        classes: &[Self],
+        classes: &Classes,
         count: usize,
         written: &Written,
         from: Option<ClassId>,
@@ -175,13 +175,13 @@ impl Class {
 
 impl Field {
     /// Whether the field can be written in the text of the class `from`, if it is visible there.
-    pub fn is_open(&self, classes: &[Class], from: Option<ClassId>) -> bool {
+    pub fn is_open(&self, classes: &Classes, from: Option<ClassId>) -> bool {
         self.access != Access::Read || from.is_some_and(|from| inherits(classes, from, self.owner))
     }
 }
 
 /// What matters is the class where the name is declared, not the class of the object.
-fn see_method(classes: &[Class], method: &Method, from: Option<ClassId>) -> Result<(), String> {
+fn see_method(classes: &Classes, method: &Method, from: Option<ClassId>) -> Result<(), String> {
     if !method.private || from == Some(method.owner) {
         return Ok(());
     }
@@ -191,7 +191,7 @@ fn see_method(classes: &[Class], method: &Method, from: Option<ClassId>) -> Resu
     ))
 }
 
-fn see_field(classes: &[Class], field: &Field, from: Option<ClassId>) -> Result<(), String> {
+fn see_field(classes: &Classes, field: &Field, from: Option<ClassId>) -> Result<(), String> {
     if field.access != Access::Private || from == Some(field.owner) {
         return Ok(());
     }

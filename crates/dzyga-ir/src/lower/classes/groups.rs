@@ -80,13 +80,15 @@ pub fn lower_group<'a>(
         next += count(item);
     }
     inner.after.splice(0..0, after.into_iter().rev());
-    cx.classes.push(Rc::new(ClassInfo {
+    cx.classes.own_mut().push(Rc::new(ClassInfo {
         id,
         kind: ClassKind::Class,
         group: true,
         name,
         scope: Scope::FILE,
         parent: around.groups.last().copied(),
+        params: crate::Params::default(),
+        kin: None,
         broken: false,
         fields,
         methods: Vec::new(),

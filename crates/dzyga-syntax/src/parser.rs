@@ -5,7 +5,7 @@ use crate::ast::{
     Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr,
     ExprKind, Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Label, Lambda, Let,
     Mark, Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind,
-    StrPiece, Test, Type, TypeKind, TypePath, Variant, VariantData,
+    StrPiece, Test, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
 
@@ -2175,17 +2175,12 @@ impl Parser<'_> {
                 return fail(self.span(), message);
             }
         }
-        if self.at_op(Op::LParen) {
-            return self.unsupported(if kind == ClassKind::Class {
-                "classes with parameters"
-            } else {
-                "structs with parameters"
-            });
-        }
-        let parent = if self.eat_op(Op::Less) {
-            Some(self.parent()?)
+        let params = self.type_params(&name)?;
+        let (parent, parent_args) = if self.eat_op(Op::Less) {
+            let (parent, args) = self.parent()?;
+            (Some(parent), args)
         } else {
-            None
+            (None, Vec::new())
         };
         self.newline_after_header()?;
         self.skip_newlines();
@@ -2202,7 +2197,9 @@ impl Parser<'_> {
             kind,
             name,
             name_span,
+            params,
             parent,
+            parent_args,
             fields: Vec::new(),
             methods: Vec::new(),
             items: Vec::new(),
@@ -2231,8 +2228,38 @@ impl Parser<'_> {
         Ok(self.expr(word.start, ExprKind::Class(Box::new(class))))
     }
 
-    /// The name after `<`.
-    fn parent(&mut self) -> Parsed<TypePath> {
+    /// `(T)` after the name of a type that is being declared.
+    fn type_params(&mut self, name: &str) -> Parsed<Vec<TypeParam>> {
+        let mut params: Vec<TypeParam> = Vec::new();
+        if !self.eat_op(Op::LParen) {
+            return Ok(params);
+        }
+        self.skip_newlines();
+        while params.is_empty() || !self.at_op(Op::RParen) {
+            let span = self.span();
+            match self.peek() {
+                Some(TokenKind::Const(param)) => params.push(TypeParam {
+                    name: param.clone(),
+                    span,
+                }),
+                Some(TokenKind::Name(_)) => {
+                    let message = format!(
+                        "the name of a type starts with a capital letter: `{name}(T)`. Fields are \
+                         written inside, each on its own line"
+                    );
+                    return fail(span, message);
+                }
+                _ => return self.expected("type name"),
+            }
+            self.pos += 1;
+            self.comma_or(Op::RParen)?;
+        }
+        self.pos += 1;
+        Ok(params)
+    }
+
+    /// The name after `<` and the types in its parentheses.
+    fn parent(&mut self) -> Parsed<(TypePath, Vec<Type>)> {
         let start = self.start();
         let mut path = Vec::new();
         loop {
@@ -2250,14 +2277,16 @@ impl Parser<'_> {
                 break;
             }
         }
-        match self.peek() {
-            Some(TokenKind::Op(Op::LParen)) => self.unsupported("a parent with parameters"),
-            Some(TokenKind::Op(Op::Comma)) => fail(self.span(), "a class can only have one parent"),
-            _ => Ok(TypePath {
-                path,
-                span: self.span_from(start),
-            }),
+        let args = if self.at_op(Op::LParen) {
+            self.type_list()?
+        } else {
+            Vec::new()
+        };
+        if self.at_op(Op::Comma) {
+            return fail(self.span(), "a class can only have one parent");
         }
+        let span = self.span_from(start);
+        Ok((TypePath { path, span }, args))
     }
 
     // `enum`
@@ -2279,9 +2308,7 @@ impl Parser<'_> {
         };
         self.pos += 1;
         self.no_path("enum", &name)?;
-        if self.at_op(Op::LParen) {
-            return self.unsupported("`enum` with parameters");
-        }
+        let params = self.type_params(&name)?;
         self.newline_after_header()?;
         self.skip_newlines();
         let mut variants: Vec<Variant> = Vec::new();
@@ -2303,6 +2330,7 @@ impl Parser<'_> {
         let kind = ExprKind::Enum(Box::new(Enum {
             name,
             name_span,
+            params,
             variants,
         }));
         Ok(self.expr(word.start, kind))
@@ -3305,7 +3333,7 @@ impl Parser<'_> {
         }
     }
 
-    fn forall(&mut self) -> Parsed<Vec<String>> {
+    fn forall(&mut self) -> Parsed<Vec<TypeParam>> {
         let mut names = Vec::new();
         if !self.eat_word("forall") {
             return Ok(names);
@@ -3314,7 +3342,10 @@ impl Parser<'_> {
             let Some(TokenKind::Const(name)) = self.peek() else {
                 return self.expected("type name");
             };
-            names.push(name.clone());
+            names.push(TypeParam {
+                name: name.clone(),
+                span: self.span(),
+            });
             self.pos += 1;
             if !self.eat_op(Op::Comma) {
                 return Ok(names);
@@ -3850,7 +3881,7 @@ impl Parser<'_> {
                     if !spaced
                         && matches!(expr.kind, ExprKind::Const(_) | ExprKind::Path { .. }) =>
                 {
-                    return self.unsupported("a type with parameters in an expression");
+                    expr = self.applied(start, expr)?;
                 }
                 Some(TokenKind::Op(Op::LBrace)) if matches!(expr.kind, ExprKind::Local(_)) => {
                     let name = self.text(expr.span);
@@ -3955,6 +3986,32 @@ impl Parser<'_> {
             block: args.block,
         };
         Ok(self.expr(start, kind))
+    }
+
+    /// `Stack(Int)`, we are at the parenthesis. A dot must follow.
+    fn applied(&mut self, start: usize, name: Expr) -> Parsed<Expr> {
+        let open = self.span();
+        let text = self.text(name.span).to_string();
+        let args = match self.type_list() {
+            Ok(args) if !args.is_empty() => args,
+            _ => {
+                let message = format!(
+                    "types are needed in parentheses after `{text}`: `{text}(Int)`. Create an \
+                     object like this: `{text}.new(...)`"
+                );
+                return fail(open, message);
+            }
+        };
+        let path = text.split("::").map(|name| name.trim().into()).collect();
+        let ty = self.type_from(start, TypeKind::Named { path, args });
+        if !self.at_op(Op::Dot) {
+            let ty = self.text(ty.span);
+            let message = format!(
+                "`{ty}` is a type, not a value. Create an object like this: `{ty}.new(...)`"
+            );
+            return fail(self.span_from(start), message);
+        }
+        Ok(self.expr(start, ExprKind::Applied(Box::new(ty))))
     }
 
     /// `Http::Url`, we are at `::`.

@@ -30,6 +30,7 @@ pub fn check(
     let changing = structs::changing(program);
     let mut sizes = HashMap::new();
     let mut rest = Vec::new();
+    let mut skipped = Vec::new();
     while let Some(id) = queue.pop() {
         let own = unsupported.iter().filter(|found| found.func == id);
         errors.extend(own.map(|found| found.error.clone()));
@@ -39,8 +40,19 @@ pub fn check(
         errors.extend(changes::check(program, id, &changing));
         arrays::check(program, id, &changing, &mut errors, &mut rest);
         let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-        let calls = instrs.flat_map(|instr| structs::calls(program, function, &instr.kind));
-        queue.extend(calls.filter(|func| found.insert(*func)));
+        for instr in instrs {
+            for func in structs::calls(program, function, &instr.kind) {
+                if is_generic(program, func) {
+                    skipped.push(self::unsupported(instr.span, "types in parentheses here"));
+                } else if found.insert(func) {
+                    queue.push(func);
+                }
+            }
+        }
+    }
+    // The place where the types are given has told about it, so usually this is not needed.
+    if errors.is_empty() {
+        errors.append(&mut skipped);
     }
     if errors.is_empty() {
         // Something unknown slipped through: say it here, not with broken code later.
@@ -55,6 +67,22 @@ pub fn check(
     errors.sort_by_key(|error| (error.span.start, error.span.end));
     errors.dedup();
     Err(errors)
+}
+
+/// Whether the code of the function works with types that only its caller knows.
+fn is_generic(program: &Program, id: FuncId) -> bool {
+    let function = &program.functions[id];
+    let class = function
+        .class
+        .map(|id| Ty::of_class(program.classes[id].kind, id));
+    let types = function.vars.iter().map(|var| var.ty);
+    let is_known = |ty| {
+        program
+            .types
+            .walk(ty, &mut |ty| !matches!(ty, Ty::Param(_)))
+    };
+    class.is_some_and(|class| program.types.params_of(class).is_some())
+        || !types.chain([function.result]).all(is_known)
 }
 
 /// Reads that can happen before the constant gets a value: which function reads which constant.
@@ -123,6 +151,7 @@ fn is_unknown(ty: Ty) -> bool {
             | Ty::Set(_)
             | Ty::Tuple(_)
             | Ty::Function(_)
+            | Ty::Param(_)
     );
     ty == Ty::Dynamic || is_object
 }
@@ -325,6 +354,10 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::Lambda { .. } => Some("a lambda".into()),
         InstrKind::NewCell(_) => Some("a variable that a lambda uses".into()),
         InstrKind::Variant { .. } => Some("an `enum` value".into()),
+        InstrKind::New(id) if program.types.params_of(Ty::Struct(*id)).is_some() => {
+            let name = &program.classes[*id].name;
+            Some(format!("an object of `{name}` with types in parentheses"))
+        }
         InstrKind::New(id) if program.classes[*id].is_struct() => {
             let class = &program.classes[*id];
             let mut setters = class.methods.iter();

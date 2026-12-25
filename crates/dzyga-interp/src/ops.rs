@@ -591,7 +591,7 @@ mod tests {
     /// The compiler has its own list of methods, and it must be the same.
     #[test]
     fn methods_are_the_same_in_the_compiler() {
-        let mut types = Types::default();
+        let types = Types::default();
         let (array, table) = (types.array(Ty::Int), types.hash(Ty::Int, Ty::Int));
         let (set, tuple) = (types.set(Ty::Int), types.tuple(vec![Ty::Int]));
         let range = Range {

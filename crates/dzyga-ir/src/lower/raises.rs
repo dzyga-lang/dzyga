@@ -238,7 +238,12 @@ impl Builder<'_> {
             },
             InstrKind::Binary { op, left, .. } => self.operator_faults(*op, ty(left)),
             InstrKind::CallBlock { level, .. } => ("call".into(), self.own_block_faults(*level)),
-            InstrKind::New(class) if self.cx.dynamic_classes.contains(class) => {
+            InstrKind::New(class)
+                if self
+                    .cx
+                    .dynamic_classes
+                    .contains(&self.cx.types.base(*class)) =>
+            {
                 ("new".into(), vec![Fault::Unknown])
             }
             InstrKind::Spread(spread) => match &spread.call {
@@ -270,9 +275,7 @@ impl Builder<'_> {
                 let found = method.and_then(|method| self.function_faults(method.func));
                 found.map_or_else(Vec::new, |(_, faults)| faults)
             }
-            (None, Ty::Function(id)) if name == "call" => {
-                in_type(&self.cx.types.borrow().function_type(id))
-            }
+            (None, Ty::Function(id)) if name == "call" => in_type(&self.cx.types.function_type(id)),
             (None, Ty::Dynamic) => vec![Fault::Unknown],
             _ => Vec::new(),
         };

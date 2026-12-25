@@ -416,7 +416,20 @@ impl Builder<'_> {
                      with `false`. Write `{text} == true` or `{text} != nil`"
                 )
             }
+            Ty::Optional(_) if let Ty::Param(_) = inner => {
+                let text = expr.map_or(String::new(), super::path);
+                let is_long = text.is_empty() || text.contains("...") || text.contains("&:");
+                let text = if is_long { "x" } else { &text };
+                let param = self.cx.type_name(inner);
+                format!(
+                    "a condition must be `Bool`, but this is `{name}`: `{param}` can be any type, \
+                     also `Bool`. Write `{text} != nil`"
+                )
+            }
             Ty::Optional(_) => return,
+            Ty::Param(_) => {
+                format!("a condition must be `Bool`, but this is `{name}`, it can be any type")
+            }
             _ if expr.is_some_and(|expr| self.is_checked_again(expr)) => return,
             _ => format!("a condition must be `Bool`, but this is `{name}`"),
         };

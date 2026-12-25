@@ -75,7 +75,7 @@ impl Builder<'_> {
         if let Some(first) = items.first() {
             self.check_key(item, place, first.span);
         }
-        let ty = self.cx.types.borrow_mut().set(item);
+        let ty = self.cx.types.set(item);
         self.emit_typed(kind, ty, span)
     }
 
@@ -103,7 +103,7 @@ impl Builder<'_> {
         if let Some((first, _)) = pairs.first() {
             self.check_key(key, key_place, first.span);
         }
-        let ty = self.cx.types.borrow_mut().hash(key, value);
+        let ty = self.cx.types.hash(key, value);
         let pairs = values(&keys).into_iter().zip(values(&all)).collect();
         self.emit_typed(InstrKind::NewHash(pairs), ty, span)
     }
@@ -121,7 +121,7 @@ impl Builder<'_> {
         });
         let parts: Vec<VarId> = parts.collect();
         let types = parts.iter().map(|part| self.f.vars[*part].ty).collect();
-        let ty = self.cx.types.borrow_mut().tuple(types);
+        let ty = self.cx.types.tuple(types);
         self.emit_typed(InstrKind::Tuple(parts), ty, span)
     }
 
@@ -151,7 +151,7 @@ impl Builder<'_> {
             let value = self.value(from);
             let ty = self.f.vars[value].ty;
             arrays.push(self.emit(InstrKind::Elements(value), item.span));
-            let parts = types::parts_after_star(&self.cx.types.borrow(), ty);
+            let parts = types::parts_after_star(&self.cx.types, ty);
             // What cannot be there has already been reported.
             let parts = parts.map_or(vec![Ty::Dynamic], types::Parts::types);
             // `*[]` adds nothing.
@@ -221,7 +221,7 @@ impl Builder<'_> {
 
     /// The place for a value on the other side of `==` or for what a method looks for.
     pub fn compared_place(&mut self, ty: Ty) -> Ty {
-        types::compared_place(&mut self.cx.types.borrow_mut(), ty)
+        types::compared_place(&self.cx.types, ty)
     }
 
     /// The place for an argument of a built-in method that looks for an element or a key.
@@ -255,14 +255,14 @@ impl Builder<'_> {
     /// The place for an element of an array that goes to `place`.
     pub fn item_place(&self, place: Ty) -> Ty {
         match self.whole_place(place) {
-            ty @ Ty::Array(id) if !ty.is_empty() => self.cx.types.borrow().item(id),
+            ty @ Ty::Array(id) if !ty.is_empty() => self.cx.types.item(id),
             _ => Ty::Dynamic,
         }
     }
 
     pub fn set_place(&self, place: Ty) -> Ty {
         match self.whole_place(place) {
-            ty @ Ty::Set(id) if !ty.is_empty() => self.cx.types.borrow().item(id),
+            ty @ Ty::Set(id) if !ty.is_empty() => self.cx.types.item(id),
             _ => Ty::Dynamic,
         }
     }
@@ -270,7 +270,7 @@ impl Builder<'_> {
     /// The places for a key and a value of a `Hash` that goes to `place`.
     pub fn pair_place(&self, place: Ty) -> (Ty, Ty) {
         match self.whole_place(place) {
-            ty @ Ty::Hash(id) if !ty.is_empty() => self.cx.types.borrow().pair(id),
+            ty @ Ty::Hash(id) if !ty.is_empty() => self.cx.types.pair(id),
             _ => (Ty::Dynamic, Ty::Dynamic),
         }
     }
@@ -278,7 +278,7 @@ impl Builder<'_> {
     /// The places for parts of a tuple.
     pub fn part_places(&self, place: Ty, count: usize) -> Vec<Ty> {
         let mut parts = match self.whole_place(place) {
-            Ty::Tuple(id) => self.cx.types.borrow().parts(id).to_vec(),
+            Ty::Tuple(id) => self.cx.types.parts(id).to_vec(),
             _ => Vec::new(),
         };
         parts.resize(count, Ty::Dynamic);
@@ -287,7 +287,7 @@ impl Builder<'_> {
 
     /// Whether we know all the types in the place: then the value has the type of the place.
     fn is_complete(&self, place: Ty) -> bool {
-        types::is_complete(&self.cx.types.borrow(), place)
+        types::is_complete(&self.cx.types, place)
     }
 
     /// An instruction whose type is already known.
@@ -442,7 +442,7 @@ impl Builder<'_> {
     /// What the type of the result says about the values it is made of.
     fn pass_down(&self, instr: &Instr, known: &mut Vec<(VarId, Ty)>) {
         let ty = self.cx.without_nil(self.f.vars[instr.target].ty);
-        let types = self.cx.types.borrow();
+        let types = &self.cx.types;
         match (&instr.kind, ty) {
             _ if ty.is_empty() => {}
             (InstrKind::Copy(from) | InstrKind::Move(from), ty) => known.push((*from, ty)),
@@ -460,7 +460,6 @@ impl Builder<'_> {
             }
             (InstrKind::SetFrom(array), Ty::Set(id)) => {
                 let item = types.item(id);
-                drop(types);
                 known.push((*array, self.cx.array_of(item)));
             }
             (InstrKind::NewHash(pairs), Ty::Hash(id)) => {

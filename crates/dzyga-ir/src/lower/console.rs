@@ -51,7 +51,7 @@ impl Console {
     pub fn open(trees: &[Tree], sources: &Sources) -> Opened {
         let mut cx = Context {
             in_console: true,
-            ..Context::default()
+            ..Context::new(Rc::default())
         };
         let project = Some((sources, None));
         let program = lower_in(&mut cx, &bodies(trees), None, project, true);
@@ -124,9 +124,13 @@ impl Console {
             program.constants.len(),
         );
         let classes: Vec<_> = cx.describe_classes(program.classes.len()).collect();
-        program.classes.extend(classes);
-        let enums = cx.enums[program.enums.len()..].iter();
-        program.enums.extend(enums.map(|info| info.about.clone()));
+        program.classes.own_mut().extend(classes);
+        let enums = cx.enums.iter().skip(program.enums.len());
+        let enums: Vec<_> = enums.map(|info| info.about.clone()).collect();
+        program.enums.own_mut().extend(enums);
+        let types = std::mem::replace(&mut program.types, cx.types.clone());
+        program.classes.set_types(cx.types.clone());
+        program.enums.set_types(cx.types.clone());
         let constants = &cx.constants[program.constants.len()..];
         program.constants.extend_from_slice(constants);
         if checked.is_ok() {
@@ -135,13 +139,15 @@ impl Console {
         }
         if let Err(errors) = checked {
             program.functions.truncate(first);
-            program.classes.truncate(known.0);
-            program.enums.truncate(known.1);
+            program.classes.own_mut().truncate(known.0);
+            program.enums.own_mut().truncate(known.1);
+            program.classes.set_types(types.clone());
+            program.enums.set_types(types.clone());
+            program.types = types;
             program.constants.truncate(known.2);
             let func = Err(errors);
             return Added { func, warnings };
         }
-        program.types = cx.types.borrow().clone();
         self.cx = cx;
         self.vars = vars;
         self.own_check = own_check;
@@ -170,12 +176,17 @@ impl Context {
     fn for_input(&self, start: usize) -> Self {
         let mut files = self.files.clone();
         files.push(start);
+        // If the input has errors, its types go away together with it.
+        let types = Rc::new((*self.types).clone());
+        let (mut classes, mut enums) = (self.classes.clone(), self.enums.clone());
+        classes.set_types(types.clone());
+        enums.set_types(types.clone());
         Self {
             scopes: self.scopes.clone(),
-            classes: self.classes.clone(),
-            enums: self.enums.clone(),
+            classes,
+            enums,
             constants: self.constants.clone(),
-            types: self.types.clone(),
+            key_params: self.key_params.clone(),
             results: self.results.clone(),
             raises: self.raises.clone(),
             dynamic_classes: self.dynamic_classes.clone(),
@@ -185,7 +196,7 @@ impl Context {
             input: start,
             old_classes: self.old_classes.clone(),
             files,
-            ..Self::default()
+            ..Self::new(types)
         }
     }
 

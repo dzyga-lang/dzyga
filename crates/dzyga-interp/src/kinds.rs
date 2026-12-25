@@ -41,7 +41,7 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
     match (ty, value) {
         (ty, Value::Place(_)) => fits(program, ty, value.inner(), depth),
         // A write to a field gives the value here, but nobody reads it.
-        (Ty::Never | Ty::Dynamic | Ty::Nil, _) | (_, Value::Cell(_)) => true,
+        (Ty::Never | Ty::Dynamic | Ty::Nil | Ty::Param(_), _) | (_, Value::Cell(_)) => true,
         // A type of a lambda does not say yet whether there can be `nil`.
         (Ty::Optional(_) | Ty::Function(_), Value::Nil) => true,
         (Ty::Optional(id), value) => fits(program, types.item(id), value, depth),
@@ -56,9 +56,9 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
         (Ty::Enum(id), Value::Variant(variant)) => {
             let known = &program.enums[id].variants[variant.variant].types;
             let mut data = known.iter().zip(&variant.data);
-            id == variant.of && data.all(|(ty, value)| inside(*ty, value))
+            types.base(id) == variant.of && data.all(|(ty, value)| inside(*ty, value))
         }
-        (Ty::Struct(id), Value::Struct(object)) => id == object.class,
+        (Ty::Struct(id), Value::Struct(object)) => types.base(id) == object.class,
         (Ty::Class(id), Value::Object(object)) => program.inherits(object.class, id),
         (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
         (Ty::Array(id), Value::Array(array)) => {

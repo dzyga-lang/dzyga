@@ -39,6 +39,12 @@ impl BlockPlace {
             raises: ty.raises.clone(),
         }
     }
+
+    /// The type of the call depends on what the block gives, `any` is what the place suggests.
+    pub fn with_result(self, any: Option<Ty>) -> Self {
+        let wants = any.map_or(self.wants, Wants::Any);
+        Self { wants, ..self }
+    }
 }
 
 /// A value a block or a lambda gives.
@@ -52,7 +58,7 @@ pub struct GivenValue {
 pub struct Ready {
     pub source: BlockSource,
     /// What the block gives.
-    gives: Ty,
+    pub gives: Ty,
     /// Values of `break`, each of them can be the value of the call.
     breaks: Mixed,
     /// Errors that leave the block.
@@ -174,7 +180,7 @@ impl Builder<'_> {
                 }
                 Some((_, LocalKind::Var { hint, .. })) => {
                     let hint = *hint;
-                    ty = self.cx.types.borrow().lambda(hint);
+                    ty = self.cx.types.lambda(hint);
                 }
                 None => {}
             }
@@ -183,7 +189,7 @@ impl Builder<'_> {
             && let Some(field) = self.own_field(name)
         {
             owner = name;
-            ty = self.cx.types.borrow().lambda(field.hint);
+            ty = self.cx.types.lambda(field.hint);
         }
         if bang && ty.is_some() {
             let dot = if safe { "?." } else { "." };
@@ -220,7 +226,7 @@ impl Builder<'_> {
     /// The type of this value if it is a lambda. In a dynamic file only a written type counts.
     fn known_lambda(&self, value: VarId, span: Span) -> Option<Rc<FunctionType>> {
         let ty = self.f.vars[value].ty;
-        let ty = self.cx.types.borrow().lambda(ty);
+        let ty = self.cx.types.lambda(ty);
         ty.filter(|_| !self.cx.is_dynamic(span))
     }
 
@@ -466,7 +472,7 @@ impl Builder<'_> {
 
     /// Whether a call of the lambda with this type always gives `nil`.
     pub fn gives_nothing(&self, ty: Ty) -> bool {
-        let ty = self.cx.types.borrow().lambda(ty);
+        let ty = self.cx.types.lambda(ty);
         ty.is_some_and(|ty| ty.result == Ty::Nil)
     }
 
@@ -480,7 +486,7 @@ impl Builder<'_> {
         span: Span,
     ) -> BlockPlace {
         let ty = self.f.vars[receiver].ty;
-        let known = types::block_of(&self.cx.types.borrow(), ty, name);
+        let known = types::block_of(&self.cx.types, ty, name);
         let Some((params, wants)) = known.filter(|_| !self.cx.is_dynamic(span)) else {
             return BlockPlace::default();
         };
@@ -583,7 +589,7 @@ impl Builder<'_> {
         let typed = self.typed(params.iter());
         let wanted = typed.iter().enumerate();
         let wanted = wanted.filter_map(|(i, (_, hint, _))| {
-            let wanted = self.cx.types.borrow().wanted(*hint)?;
+            let wanted = self.cx.types.wanted(*hint)?;
             Some((i, wanted))
         });
         let wanted = wanted.collect();
@@ -609,6 +615,7 @@ impl Builder<'_> {
 
         let func = code.id;
         let mut function = code.finish(
+            &self.cx.types,
             format!("<lambda{}>", index + 1),
             self.class,
             params.len(),
@@ -620,7 +627,7 @@ impl Builder<'_> {
         let ty = if self.cx.is_dynamic(span) {
             told()
         } else {
-            self.cx.types.borrow_mut().function(types, result, raises)
+            self.cx.types.function(types, result, raises)
         };
         self.emit_typed(InstrKind::Lambda { func, cells }, ty, span)
     }
@@ -725,7 +732,13 @@ impl Builder<'_> {
         let id = code.id;
         self.f.raising_block = code.raises.then_some(block.span);
         let name = format!("<block{}>", index + 1);
-        let function = code.finish(name, self.class, block.params.len(), Some(self.f.id));
+        let function = code.finish(
+            &self.cx.types,
+            name,
+            self.class,
+            block.params.len(),
+            Some(self.f.id),
+        );
         self.cx.blocks[index] = Some(function);
         self.f.ready = Some(Ready {
             source: BlockSource::Code(id),
@@ -884,6 +897,7 @@ impl Builder<'_> {
         name: &str,
         signature: &Signature,
         block: Option<&BlockArg>,
+        any: Option<Ty>,
         span: Span,
     ) -> Option<BlockSource> {
         let ty = signature.block.as_ref().and_then(|ty| ty.as_deref());
@@ -919,7 +933,7 @@ impl Builder<'_> {
         {
             self.check_lambda_params(lambda, ty, value.span);
         }
-        let place = ty.map(BlockPlace::of).unwrap_or_default();
+        let place = ty.map(BlockPlace::of).unwrap_or_default().with_result(any);
         let source = self.block_arg(name, block, &place);
         if signature.block.is_none() {
             self.no_block(name, block);

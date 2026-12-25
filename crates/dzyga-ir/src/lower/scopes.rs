@@ -233,7 +233,10 @@ impl Context {
         let id = self.enums.len();
         let name = self.scopes[scope].full_name(&declared.name);
         self.enums
+            .own_mut()
             .push(Rc::new(EnumInfo::new(declared, name, scope)));
+        let params = self.declare_params(Ty::Enum(id), &declared.params);
+        self.enum_mut(id).about.params = params;
         items.push(Item::Enum(id, declared));
         self.declare(scope, &declared.name, Named::Enum(id), declared.name_span);
     }
