@@ -142,6 +142,16 @@ fn wrong_calls() {
     }
 }
 
+#[test]
+fn from_the_top() {
+    let source = "module Log\n  def puts(x : Int)\n    ::Kernel.puts x\n  end\nend\nLog.puts(1)\n\
+                  puts ::Kernel.dbg(2)";
+    check(source, "1\n2\n");
+    wrong("x = ::Kernel", "::Kernel", &["`Kernel` is not a value"]);
+    let source = "extend ::Kernel\n  def log(x : Int)\n    puts x\n  end\nend";
+    wrong(source, "::Kernel", &["`Kernel` cannot be extended"]);
+}
+
 // Names that are not there
 
 #[test]

@@ -104,6 +104,7 @@ fn names() {
     let all = ["dbg", "exit", "gets", "loop", "puts"];
     typed.check("Kernel.", &all);
     typed.check("puts Kernel.ge", &["gets"]);
+    typed.check("::Kernel.", &all);
     typed.check("whi", &["while"]);
     typed.check("Strin", &["String"]);
     typed.check("Enumer", &["Enumerable"]);

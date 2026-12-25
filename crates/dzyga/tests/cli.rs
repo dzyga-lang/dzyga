@@ -178,6 +178,7 @@ fn runs_examples() {
         "classes",
         "inheritance",
         "modules",
+        "kernel",
         "matching",
         "enums",
         "nil",
