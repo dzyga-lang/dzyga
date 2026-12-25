@@ -62,6 +62,13 @@ impl Infer {
         types.replace(ty, &self.params, &self.types())
     }
 
+    /// The same type for an example: `Int` stands where nothing is known.
+    fn replace_open(&self, types: &Types, ty: Ty) -> Ty {
+        let found = self.found.iter();
+        let found = found.map(|one| one.map_or(Ty::Int, |(ty, _)| ty));
+        types.replace(ty, &self.params, &found.collect::<Vec<_>>())
+    }
+
     /// Whether the type has something we do not know yet.
     fn is_open(&self, types: &Types, ty: Ty) -> bool {
         let open = self.params.iter().zip(&self.found);
@@ -595,12 +602,19 @@ impl Builder<'_> {
         });
         let places: Vec<_> = places.collect();
         let mut values: Vec<Option<VarId>> = vec![None; args.len()];
-        for now in 0..3 {
+        for now in 0..4 {
             for (i, arg) in args.iter().enumerate() {
                 let place = places[i].map(|param| param.ty);
                 let is_open = place.is_some_and(|ty| self.cx.types.mentions(ty, &infer.params));
-                let turn = if is_open {
-                    turn(&arg.value, self.literal(&arg.value))
+                let literal = self.literal(&arg.value);
+                // `:none` says nothing about `T` of `Option(T)`, so it waits for all the others.
+                let symbol_of = place.map(|ty| self.cx.types.without_nil(ty)).filter(|ty| {
+                    is_open && literal == Literal::Symbol && matches!(ty, Ty::Enum(_))
+                });
+                let turn = if symbol_of.is_some() {
+                    3
+                } else if is_open {
+                    turn(&arg.value, literal)
                 } else {
                     0
                 };
@@ -612,6 +626,22 @@ impl Builder<'_> {
                     values[i] = Some(value);
                     self.learn_star(signature, i, value, infer);
                     continue;
+                }
+                let mut written = &arg.value;
+                while let Some(value) = self.inside_dbg(written) {
+                    written = value;
+                }
+                if let (Some(ty), ExprKind::Symbol(name)) = (symbol_of, &written.kind)
+                    && !infer.vague
+                    && infer.is_open(&self.cx.types, ty)
+                    && !self.cx.is_dynamic(arg.value.span)
+                {
+                    let example = self.cx.type_name(infer.replace_open(&self.cx.types, ty));
+                    let message = format!(
+                        "the type of `:{name}` is not known here, write it: `{example}.{name}`"
+                    );
+                    self.type_error(arg.value.span, message);
+                    infer.vague = true;
                 }
                 let hint = place.map(|ty| infer.replace(&self.cx.types, ty));
                 let lent = places[i].is_some_and(ParamInfo::is_lent);
