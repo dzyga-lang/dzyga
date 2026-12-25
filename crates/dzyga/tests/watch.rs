@@ -103,7 +103,13 @@ impl Watch {
     }
 
     fn start_in(folder: PathBuf, args: &[&str], input: Stdio) -> Self {
-        let mut command = Running(command(&folder, args).stdin(input).spawn().unwrap());
+        let mut command = command(&folder, args);
+        command.stdin(input);
+        Self::of(folder, command)
+    }
+
+    fn of(folder: PathBuf, mut command: Command) -> Self {
+        let mut command = Running(command.spawn().unwrap());
         Self {
             folder,
             input: command.0.stdin.take(),
@@ -1098,6 +1104,37 @@ fn program_ended_before_the_swap() {
     watch.out.expect(&["ready"]);
     watch.say("b");
     watch.out.expect(&["1 new b"]);
+    watch.end();
+}
+
+/// The path of a socket cannot be long. Then the command takes a shorter one, and the program still
+/// gets the change.
+#[cfg(unix)]
+#[test]
+fn long_path_of_the_temporary_folder() {
+    let old = greeting("old");
+    let files = [
+        ("Spinfile", ""),
+        ("main.dzg", GREETER),
+        ("lib/a.dzg", old.as_str()),
+    ];
+    let folder = save_files("long_path", &files);
+    let temp = folder.join("t".repeat(120));
+    fs::create_dir(&temp).unwrap();
+    let mut command = command(&folder, &["main.dzg"]);
+    command.env("TMPDIR", &temp).stdin(Stdio::piped());
+    let mut watch = Watch::of(folder, command);
+    watch.out.expect(&["ready"]);
+    // While it waits for the program, only the short folder can be there.
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    watch.save("lib/a.dzg", &greeting("new"));
+    watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+    watch.say("b");
+    watch.out.expect(&["1 new b"]);
+    let name = format!("dzyga-{}-", watch.command.0.id());
+    let left = fs::read_dir("/tmp").unwrap().map(|entry| entry.unwrap());
+    let mut left = left.map(|entry| entry.file_name().into_string().unwrap_or_default());
+    assert!(!left.any(|one| one.starts_with(&name)));
     watch.end();
 }
 
