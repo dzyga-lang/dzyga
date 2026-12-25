@@ -308,6 +308,7 @@ impl Frame {
     }
 
     /// What this call does if another actor has to work for it.
+    #[inline(never)]
     fn reaches_actor(&self, program: &Program) -> Option<String> {
         let (func, args) = match self.steps.as_deref() {
             None => (self.func, &self.vars),
@@ -1271,14 +1272,10 @@ fn go_on(
             InstrKind::Snapshot(value) => {
                 vars[*value].copy().map(|copy| copy.at(Some(Lock::Lambda)))
             }
-            InstrKind::Const(id)
-                if frames.updating.is_some()
-                    && program.constants[*id].is_shared
-                    && frames.is_updating() =>
-            {
-                Err(not_in_update(&uses_table(&program.constants[*id].name)))
-            }
             InstrKind::Const(id) => match &constants[*id] {
+                Some(_) if frames.is_updating() && program.constants[*id].is_shared => {
+                    Err(not_in_update(&uses_table(&program.constants[*id].name)))
+                }
                 Some(value) => read(value.clone(), place, Some(Lock::Constant(*id))),
                 None => match start_constant(program, frames, output.sources(), *id, instr.span) {
                     Ok(called) => {
@@ -2108,8 +2105,15 @@ impl<'a> Stack<'a> {
     }
 
     /// Whether the block of `update` of a shared table is running now.
+    #[inline(always)]
     fn is_updating(&self) -> bool {
-        let frame = self.updating.and_then(|place| self.get(place));
+        self.updating
+            .is_some_and(|place| self.is_updating_at(place))
+    }
+
+    #[inline(never)]
+    fn is_updating_at(&self, place: usize) -> bool {
+        let frame = self.get(place);
         matches!(frame.and_then(Frame::as_steps), Some(Steps::Keys(keys)) if keys.is_updating())
     }
 

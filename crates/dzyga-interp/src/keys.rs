@@ -95,6 +95,28 @@ pub fn start(
     })
 }
 
+/// Puts the value into the entry that the lookup has found, or makes a new one.
+#[inline(always)]
+fn write(
+    table: &Table,
+    key: &mut Value,
+    (hash, found): (i64, Option<EntryId>),
+    value: Value,
+) -> Result<(), String> {
+    if let Some(id) = found {
+        // Drop the old value when the table is already free.
+        drop(table.replace(hash, id, value));
+        return Ok(());
+    }
+    let what = match table.kind {
+        Kind::Hash | Kind::Table => "a new key",
+        Kind::Set => "`<<`",
+    };
+    check_size(table, what)?;
+    table.add(hash, std::mem::replace(key, Value::Nil), value);
+    Ok(())
+}
+
 /// `Hits.update(key) { |old| ... }`: the frame of this service call has the block.
 pub fn update(program: &Program, table: &Rc<Table>, key: Value) -> Result<Keys, String> {
     if program.has_boundary {
@@ -226,36 +248,16 @@ impl Keys {
                         let table = self.table.clone().value();
                         boundary::check_write(program, &table, Some(&self.key), &result)?;
                     }
-                    self.write(hash, found, actors::copy(&result)?)?;
+                    let new = actors::copy(&result)?;
+                    write(&self.table, &mut self.key, (hash, found), new)?;
                     return Ok(Step::Done(result));
                 }
             }
         }
     }
 
-    fn write(&mut self, hash: i64, found: Option<EntryId>, value: Value) -> Result<(), String> {
-        let table = &self.table;
-        if let Some(id) = found {
-            // Drop the old value when the table is already free.
-            drop(table.replace(hash, id, value));
-            return Ok(());
-        }
-        let what = match table.kind {
-            Kind::Hash | Kind::Table => "a new key",
-            Kind::Set => "`<<`",
-        };
-        check_size(table, what)?;
-        let key = std::mem::replace(&mut self.key, Value::Nil);
-        table.add(hash, key, value);
-        Ok(())
-    }
-
     /// `None` if the next key must be looked up.
     fn finish(&mut self, hash: i64, found: Option<EntryId>) -> Result<Option<Value>, String> {
-        if let Action::Put { value, .. } = &mut self.action {
-            let value = std::mem::replace(value, Value::Nil);
-            self.write(hash, found, value)?;
-        }
         let table = &self.table;
         let value = match &mut self.action {
             Action::Get { place, lock } => match found {
@@ -269,6 +271,8 @@ impl Keys {
                 rest,
                 result,
             } => {
+                let value = std::mem::replace(next, Value::Nil);
+                write(table, &mut self.key, (hash, found), value)?;
                 if let Some(pair) = rest.pop() {
                     (self.key, *next) = pair;
                     return Ok(None);
