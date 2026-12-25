@@ -1035,6 +1035,21 @@ puts user.name
     assert_eq!(editor.definition(&path, "puts §nope"), [""; 0]);
 }
 
+#[test]
+fn shared_table() {
+    let text = "# Visits by page.\nshared Hits : Table(String, Int)\nHits[\"a\"] = 1\n";
+    let (mut editor, path) = one("lsp_shared_table", text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(
+        editor.code(&path, "§Hits[\"a\"] = 1"),
+        "Hits : Table(String, Int)"
+    );
+    assert_eq!(
+        editor.definition(&path, "§Hits[\"a\"] = 1"),
+        ["a.dzg:2:7-11"]
+    );
+}
+
 // While the text has an error in the syntax
 
 #[test]
