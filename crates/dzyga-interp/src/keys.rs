@@ -230,12 +230,7 @@ impl Keys {
                     }
                     self.searching = None;
                     if let Action::Update = self.action {
-                        let old = match found {
-                            Some(id) => actors::copy(&self.table.get(hash, id))?,
-                            None => Value::Nil,
-                        };
-                        self.state = State::Block { hash, found };
-                        return Ok(Step::Block(Box::new(old)));
+                        return self.ask_block(hash, found);
                     }
                     if let Some(done) = self.finish(hash, found)? {
                         return Ok(Step::Done(done));
@@ -243,17 +238,38 @@ impl Keys {
                     self.state = State::Start;
                 }
                 State::Block { hash, found } => {
-                    let (hash, found) = (*hash, *found);
-                    if program.has_boundary {
-                        let table = self.table.clone().value();
-                        boundary::check_write(program, &table, Some(&self.key), &result)?;
-                    }
-                    let new = actors::copy(&result)?;
-                    write(&self.table, &mut self.key, (hash, found), new)?;
-                    return Ok(Step::Done(result));
+                    let place = (*hash, *found);
+                    return self.save(program, place, result);
                 }
             }
         }
+    }
+
+    /// Most lookups are not for `update`, so its code is apart.
+    #[cold]
+    fn ask_block(&mut self, hash: i64, found: Option<EntryId>) -> Result<Step, String> {
+        let old = match found {
+            Some(id) => actors::copy(&self.table.get(hash, id))?,
+            None => Value::Nil,
+        };
+        self.state = State::Block { hash, found };
+        Ok(Step::Block(Box::new(old)))
+    }
+
+    /// Writes what the block of `update` has given.
+    #[cold]
+    fn save(
+        &mut self,
+        program: &Program,
+        place: (i64, Option<EntryId>),
+        new: Value,
+    ) -> Result<Step, String> {
+        if program.has_boundary {
+            let table = self.table.clone().value();
+            boundary::check_write(program, &table, Some(&self.key), &new)?;
+        }
+        write(&self.table, &mut self.key, place, actors::copy(&new)?)?;
+        Ok(Step::Done(new))
     }
 
     /// `None` if the next key must be looked up.
