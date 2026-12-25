@@ -60,6 +60,7 @@ pub fn run_macro(
         team: Team::default(),
         living: Living::default(),
         timers: Timers::default(),
+        watch: None,
         is_whole: false,
     };
     execute(program, func, args, &mut constants, &mut input, &mut output)
