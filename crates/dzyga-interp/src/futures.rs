@@ -13,6 +13,7 @@ use dzyga_syntax::{Error, Span};
 
 use crate::actors::{self, State};
 use crate::falls::Record;
+use crate::renew::Moved;
 use crate::run::{Called, Exit, Frame, MethodCall, no_args, no_block};
 use crate::steps::Steps;
 use crate::timeouts::{Address, Limit};
@@ -144,6 +145,13 @@ impl Queue {
         let message = self.messages.borrow_mut().pop_front()?;
         self.taken.set(self.taken.get() + 1);
         Some(message)
+    }
+
+    /// See `Frame::stay_in_old`.
+    pub fn stay_in_old(&self, moved: &Moved) {
+        for message in self.messages.borrow_mut().iter_mut() {
+            message.sender.stay_in_old(moved);
+        }
     }
 
     /// The number of the last message that is here now.

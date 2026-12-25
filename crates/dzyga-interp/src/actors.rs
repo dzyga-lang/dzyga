@@ -8,6 +8,7 @@ use std::rc::Rc;
 use dzyga_ir::{FuncId, Program};
 use dzyga_syntax::Error;
 
+use crate::renew;
 use crate::run::Exit;
 use crate::table::Table;
 use crate::timeouts::Limit;
@@ -317,8 +318,8 @@ fn empty(value: &Value) -> Option<Value> {
             copy.ty.set(table.ty.get());
             copy.value()
         }
-        Value::Object(object) => Value::Object(Rc::new(object.without_parts())),
-        Value::Struct(object) => Value::Struct(Rc::new(object.without_parts())),
+        Value::Object(object) => Value::Object(renew::note(object.without_parts())),
+        Value::Struct(object) => Value::Struct(renew::note(object.without_parts())),
         Value::Cell(_) => Value::cell(Value::Nil),
         _ => return None,
     })
@@ -339,7 +340,7 @@ fn join(value: &Value, parts: Vec<Value>, copy: Option<&Value>) -> Option<Value>
         (Value::Error(error), _) => {
             let object = error.object.without_parts();
             object.fill(&error.object, parts);
-            return Some(Raised::value(Rc::new(object), error.place));
+            return Some(Raised::value(renew::note(object), error.place));
         }
         (Value::Array(_), Some(Value::Array(copy))) => *copy.items.borrow_mut() = parts,
         (Value::Hash(table) | Value::Set(table), Some(Value::Hash(copy) | Value::Set(copy))) => {
