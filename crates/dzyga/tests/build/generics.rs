@@ -419,7 +419,7 @@ fn not_supported_yet() {
         ),
         (
             "block",
-            "def f(x : T, &block : T -> T) : T forall T\n  try block.call(x)\nend\nputs f(1) { |x| x }",
+            "def f(x : T, &block : T -> T) : T forall T\n  try block.call(x)\nend\nputs f(\"a\") { |x| x }",
             "4:6",
         ),
         (

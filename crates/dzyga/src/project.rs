@@ -265,7 +265,7 @@ impl Project {
     }
 }
 
-fn show(sources: &Sources, errors: Vec<Error>) {
+pub fn show(sources: &Sources, errors: Vec<Error>) {
     for error in errors {
         eprintln!("{}", error.render(sources));
     }
@@ -281,7 +281,7 @@ fn all_folders<'a>(
     spins.chain([(None, root)])
 }
 
-fn read_text(path: &Path, name: &str) -> Result<String, ()> {
+pub fn read_text(path: &Path, name: &str) -> Result<String, ()> {
     fs::read_to_string(path).map_err(|error| cannot_read(name, &error))
 }
 
@@ -308,7 +308,7 @@ pub fn check_can_reread(path: &Path) -> Result<(), ()> {
     check().map_err(|error| cannot_read(&path.display().to_string(), &error))
 }
 
-fn cannot_read(name: &str, error: &io::Error) {
+pub fn cannot_read(name: &str, error: &io::Error) {
     eprintln!("dzyga: could not read `{name}`: {}", reason(error));
 }
 

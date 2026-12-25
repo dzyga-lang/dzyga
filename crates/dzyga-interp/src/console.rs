@@ -119,6 +119,7 @@ impl Session {
             team: self.team.clone(),
             living: self.living.clone(),
             timers: self.timers.clone(),
+            watch: None,
             is_whole: false,
         }
     }

@@ -8,8 +8,8 @@ use dzyga_syntax::Error;
 use crate::borrow::{filled_by_star, passed};
 use crate::names::SELF;
 use crate::{
-    BinaryOp, Class, ClassId, ConstId, FieldId, FuncId, Function, InstrKind, Method, OuterVar,
-    Program, Ty, Use, VarId, Written, arrange, own_operator,
+    BinaryOp, BlockId, Class, ClassId, ConstId, End, FieldId, FuncId, Function, InstrKind, Method,
+    OuterVar, Program, Ty, Use, VarId, Written, arrange, own_operator,
 };
 
 /// Where a struct before a dot lies.
@@ -90,7 +90,8 @@ pub fn method<'a>(
     };
     let (id, class) = class(program, function.vars[*object].ty)?;
     let name = class.runs(name);
-    let found = Class::find(&program.classes, id, name, function.class).ok()?;
+    let from = function.sees(&program.classes, id, name);
+    let found = Class::find(&program.classes, id, name, from).ok()?;
     Some((id, class, found))
 }
 
@@ -284,7 +285,8 @@ impl<'a> Origins<'a> {
             return Origin::Unknown;
         };
         let classes = &self.program.classes;
-        let found = Class::find(classes, id, name, self.function.class);
+        let from = self.function.sees(classes, id, name);
+        let found = Class::find(classes, id, name, from);
         let Ok(Use::Field(field)) = found else {
             return Origin::Copy;
         };
@@ -295,7 +297,7 @@ impl<'a> Origins<'a> {
         if class.setter(name).is_some() {
             return Origin::Setter(path.to_string());
         }
-        if !class.fields[field].is_open(classes, self.function.class) && !class.is_struct() {
+        if !class.fields[field].is_open(classes, from) && !class.is_struct() {
             return Origin::Closed(id, field);
         }
         self.in_object(object)
@@ -420,7 +422,8 @@ pub fn field_change(
         InstrKind::SetName { object, name, .. } => {
             let (id, _) = class(program, function.vars[*object].ty)?;
             let id = program.types.base(id);
-            match Class::find_write(&program.classes, id, name, function.class) {
+            let from = function.sees(&program.classes, id, name);
+            match Class::find_write(&program.classes, id, name, from) {
                 Ok(Use::Field(field)) => Some((*object, id, field)),
                 _ => None,
             }
@@ -562,4 +565,60 @@ pub fn check(program: &Program, id: FuncId, changing: &HashSet<FuncId>) -> Vec<E
         }
     }
     errors
+}
+
+/// Where an instruction stands: the block and the number in it.
+pub type Place = (BlockId, usize);
+
+/// Which `for`s are not over at the start of each block.
+pub fn open_walks(function: &Function) -> Vec<Vec<Place>> {
+    let mut walks = vec![None; function.blocks.len()];
+    walks[0] = Some(Vec::new());
+    let mut queue = vec![0];
+    while let Some(id) = queue.pop() {
+        let block = &function.blocks[id];
+        let mut now = walks[id].clone().unwrap_or_default();
+        for (i, instr) in block.instrs.iter().enumerate() {
+            match instr.kind {
+                InstrKind::Walk { .. } => now.push((id, i)),
+                InstrKind::EndWalk => {
+                    now.pop();
+                }
+                _ => {}
+            }
+        }
+        for next in after(&block.end) {
+            if walks[next].is_none() {
+                walks[next] = Some(now.clone());
+                queue.push(next);
+            }
+        }
+    }
+    walks.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+/// The start of the `for` that each `EndWalk` ends.
+pub fn ended_walks(function: &Function) -> HashMap<Place, Place> {
+    let mut found = HashMap::new();
+    for (id, mut walks) in open_walks(function).into_iter().enumerate() {
+        for (i, instr) in function.blocks[id].instrs.iter().enumerate() {
+            match instr.kind {
+                InstrKind::Walk { .. } => walks.push((id, i)),
+                InstrKind::EndWalk => {
+                    found.extend(walks.pop().map(|walk| ((id, i), walk)));
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Where the code can go from here inside the function.
+pub fn after(end: &End) -> Vec<BlockId> {
+    match end {
+        End::Jump(next) | End::JumpOut(next) => vec![*next],
+        End::Branch { yes, no, .. } => vec![*yes, *no],
+        _ => Vec::new(),
+    }
 }

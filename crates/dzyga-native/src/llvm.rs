@@ -7,6 +7,7 @@ mod arrays;
 mod constants;
 mod contracts;
 mod floats;
+mod inline;
 mod nil;
 mod numbers;
 mod parts;
@@ -19,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
+use dzyga_ir::changes::Place;
 use dzyga_ir::{
     BinaryOp, BlockId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, VarId,
 };
@@ -47,6 +49,11 @@ declare void @dzyga_text_range(i64, i64, i64)
 declare i64 @dzyga_range_passes(ptr, i64, i64, i64)
 declare i64 @dzyga_range_number(ptr, ptr, i64, i64, i64, i64)
 declare zeroext i1 @dzyga_range_float(i64, i64, i64, double)
+declare void @dzyga_check_items(ptr, ptr, i64, i64, i64, i64)
+declare void @dzyga_check_count(ptr, ptr, i64, i64)
+declare i64 @dzyga_range_last(i64, i64, i64)
+declare void @dzyga_sort_int(ptr, i64)
+declare void @dzyga_sort_float(ptr, i64)
 declare void @dzyga_puts()
 declare ptr @dzyga_grow(ptr, ptr, i64, i64) #1
 declare void @free(ptr)
@@ -137,7 +144,7 @@ struct Module<'a> {
     constants: String,
     /// Texts that are already in `constants`.
     texts: HashMap<Rc<str>, usize>,
-    sites: HashMap<(usize, usize), usize>,
+    sites: HashMap<(usize, usize, Option<&'static str>), usize>,
     /// Functions that repeat a group of `Float` operations with a check after each one.
     slow: String,
     slow_count: usize,
@@ -187,11 +194,17 @@ impl Module<'_> {
 
     /// A place that can panic: the ready message without the reason.
     fn site(&mut self, span: Span) -> String {
-        let key = (span.start, span.end);
+        self.site_in(span, None)
+    }
+
+    /// The reason starts with the name of the method.
+    fn site_in(&mut self, span: Span, method: Option<&'static str>) -> String {
+        let key = (span.start, span.end, method);
         if let Some(id) = self.sites.get(&key) {
             return format!("ptr @site{id}");
         }
-        let message = "panic: \0".to_string();
+        let method = method.map_or(String::new(), |name| format!("`{name}`: "));
+        let message = format!("panic: {method}\0");
         let message = Error { span, message }.render(self.sources);
         let (before, after) = message
             .split_once('\0')
@@ -222,6 +235,8 @@ struct Code<'a, 'm> {
     pieces: HashMap<VarId, Vec<Piece>>,
     /// Values that this block has already put into variables.
     known: HashMap<VarId, String>,
+    /// The instruction being written.
+    place: Place,
     /// Operations with `Float` since the last check, see `flush`.
     group: Vec<FloatOp>,
     arrays: Layout,
@@ -307,6 +322,7 @@ impl<'a, 'm> Code<'a, 'm> {
             names: 0,
             pieces: HashMap::new(),
             known: HashMap::new(),
+            place: (0, 0),
             group: Vec::new(),
             arrays,
             stored,
@@ -333,7 +349,10 @@ impl<'a, 'm> Code<'a, 'm> {
             let block = &self.function.blocks[id];
             writeln!(self.text, "b{id}:").unwrap();
             self.known.clear();
-            let leaves = block.instrs.iter().any(|instr| self.instr(instr));
+            let leaves = block.instrs.iter().enumerate().any(|(i, instr)| {
+                self.place = (id, i);
+                self.instr(instr)
+            });
             if leaves {
                 self.flush();
                 self.line("unreachable");
@@ -459,11 +478,17 @@ impl<'a, 'm> Code<'a, 'm> {
         self.known.insert(id, value.into());
     }
 
+    /// The place of an operation in this code.
+    fn site(&mut self, span: Span) -> String {
+        let from = self.function.inlined.get(self.place.0);
+        self.module.site_in(span, from.and_then(|from| from.method))
+    }
+
     /// If `condition` is true, calls this function of the runtime, which ends the program.
     /// Operations above it can panic too, and they come first.
     fn panic_if(&mut self, condition: &str, function: &str, args: &str, span: Span) {
         self.flush();
-        let site = self.module.site(span);
+        let site = self.site(span);
         let (bad, good) = (self.name(), self.name());
         self.line(&format!("br i1 {condition}, label %l{bad}, label %l{good}"));
         writeln!(self.text, "l{good}:").unwrap();
@@ -485,6 +510,10 @@ impl<'a, 'm> Code<'a, 'm> {
         match kind {
             InstrKind::Nil => {
                 self.set_nil(target);
+                false
+            }
+            InstrKind::Inline(inline) => {
+                self.inline(target, inline, span);
                 false
             }
             // Only an actor needs `Accept`.
@@ -667,8 +696,13 @@ impl<'a, 'm> Code<'a, 'm> {
             let ty = self.stored[target];
             self.write_value(from, ty, &format!("%v{target}"));
         } else if is_stored(ty) {
-            let value = self.load(from);
-            self.store(target, self.module.bare(self.ty(target)), &value);
+            let to = self.module.bare(self.ty(target));
+            let value = match (ty, to) {
+                // An integer from the code goes to a parameter of a function that stands here.
+                (Ty::Int, Ty::Float) => self.load_float(from),
+                _ => self.load(from),
+            };
+            self.store(target, to, &value);
         }
     }
 

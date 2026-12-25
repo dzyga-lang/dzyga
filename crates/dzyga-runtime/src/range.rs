@@ -56,6 +56,26 @@ impl Range {
         Ok(self.edges(start, end))
     }
 
+    /// Whether the method `name` of the library can go over the range. Some of them need the end.
+    pub fn check(&self, name: &str) -> Result<(), String> {
+        if self.start.is_none() {
+            return Err(format!("`{name}`: range `{self}` has no start"));
+        }
+        if !matches!(name, "to_a" | "sort" | "max" | "min") {
+            return Ok(());
+        }
+        let count = count(self.both_edges(name)?);
+        if matches!(name, "to_a" | "sort") && count > MAX_ITEMS as i128 {
+            return Err(self.no_room());
+        }
+        Ok(())
+    }
+
+    /// There are too many numbers for an array.
+    pub fn no_room(&self) -> String {
+        format!("`to_a`: not enough memory for the numbers of `{self}`")
+    }
+
     /// The methods `size` and `sum`.
     pub fn number(&self, name: &str) -> Result<i64, String> {
         let edges = self.both_edges(name)?;
@@ -79,6 +99,24 @@ impl Range {
         };
         after_start && before_end
     }
+}
+
+/// The longest array that is created at once. The system can agree to give more memory than it
+/// has, so we do not wait for its refusal. In `dzyga run` one element takes 24 bytes, so this is
+/// 2.4 GB.
+pub const MAX_ITEMS: usize = 100_000_000;
+
+/// The argument of `first` and `each_slice`.
+pub fn check_count(name: &str, count: i64) -> Result<(), String> {
+    let (least, what) = match name {
+        "first" => (0, "the number of elements cannot be negative"),
+        "each_slice" => (1, "the size of a part must be at least 1"),
+        _ => return Ok(()),
+    };
+    if count < least {
+        return Err(format!("`{name}({count})`: {what}"));
+    }
+    Ok(())
 }
 
 /// How many numbers there are from the first one to the last one.

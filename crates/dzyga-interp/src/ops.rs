@@ -342,10 +342,6 @@ fn sum(start: Value, items: &[Value]) -> Outcome {
     })
 }
 
-/// The longest array that is created at once. The system can agree to give more memory than it
-/// has, so we do not wait for its refusal. One element takes 24 bytes, so this is 2.4 GB.
-const MAX_ITEMS: usize = 100_000_000;
-
 /// An empty list that already has room for this many elements. `None` if there is no memory.
 pub fn list(size: usize) -> Option<Vec<Value>> {
     let mut items = Vec::new();
@@ -357,6 +353,7 @@ pub fn size(count: usize) -> Value {
     Value::Int(i64::try_from(count).expect("memory cannot hold that many elements"))
 }
 
+use dzyga_runtime::range::MAX_ITEMS;
 /// Big `Int` values lose precision in `Float`, and two different numbers can be equal to the same
 /// `Float`. So we compare equal ones once more, now exactly.
 pub use dzyga_runtime::range::int_with_float;
