@@ -12,7 +12,8 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
             let Ty::Array(id) = ty(*value) else {
                 return None;
             };
-            match around.program.types.item(id) {
+            let types = &around.program.types;
+            match types.without_nil(types.item(id)) {
                 Ty::Struct(id) => own_to_s(around.program, id),
                 _ => None,
             }

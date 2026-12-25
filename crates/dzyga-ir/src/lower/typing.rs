@@ -659,10 +659,15 @@ impl Builder<'_> {
 
     /// Whether `dzyga build` can have such a variable.
     fn is_compiled(&self, ty: Ty) -> bool {
-        let simple = |ty| matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_));
+        let types = &self.cx.types;
+        let simple = |ty| match ty {
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_) => true,
+            Ty::Optional(id) => types.is_plain(types.item(id)),
+            _ => false,
+        };
         match ty {
             ty if ty.is_empty() => matches!(ty, Ty::Array(_)),
-            Ty::Array(id) => simple(self.cx.types.item(id)),
+            Ty::Array(id) => simple(types.item(id)),
             ty => simple(ty),
         }
     }
@@ -1284,7 +1289,6 @@ impl Builder<'_> {
             let shown = self.cx.type_name(self.cx.without_nil(joined));
             self.f.vars[id].ty = joined;
             if is_optional(joined) && !is_optional(old) {
-                self.cannot_build(span, "a value that can be `nil`");
                 let message = format!(
                     "this can be `nil`: not every branch gives `{shown}`. Add `else` with a value"
                 );

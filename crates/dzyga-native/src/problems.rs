@@ -33,7 +33,7 @@ impl Around<'_> {
 
     /// `None` if the type of the value says that somebody has already told about it.
     fn quiet(&self, id: VarId, what: &str) -> Option<String> {
-        (!is_unknown(self.ty(id))).then(|| what.to_string())
+        (!is_unknown(&self.program.types, self.ty(id))).then(|| what.to_string())
     }
 }
 

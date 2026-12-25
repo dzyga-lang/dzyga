@@ -476,6 +476,20 @@ fn let_in_any_order() {
     assert!(message.contains("depends on") && message.contains("write it: `let "));
 }
 
+#[test]
+fn block_that_never_runs() {
+    for code in [
+        "exit.b { |x| x }",
+        "panic(\"a\").b { |x, y| y }",
+        "x = exit\nx.each { |a| puts a }",
+        "[exit].each { |a| puts a }",
+        "exit.a { |x| x.b { |y| y } }",
+        "x = exit\nf = ->() { x.each { |a| puts a } }",
+    ] {
+        right(code);
+    }
+}
+
 // Time
 
 /// The parser allows no more blocks inside each other.

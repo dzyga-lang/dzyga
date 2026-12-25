@@ -17,8 +17,7 @@ fn not_supported_yet() {
         ("names = [\"a\", \"b\"]", "1:10", "a string in an array"),
         ("name = \"a\"", "1:1", "a string"),
         ("LIMIT = \"a\"\nputs LIMIT", "1:1", "constant `LIMIT`"),
-        ("LIMIT = nil", "1:1", "`nil`"),
-        ("x : Int? = nil", "1:1", "`nil`"),
+        ("x : String? = nil", "1:5", "type `String?`"),
         ("exit 1", "1:1", "`exit`"),
         ("puts ARGS", "1:6", "`ARGS`"),
         ("loop do\n  break\nend", "1:1", "a call with a block"),
@@ -42,7 +41,7 @@ fn not_supported_yet() {
         ("puts 5.seconds < 9.seconds", "1:6", "`Duration`"),
         ("def f : Duration\n  5.seconds\nend\nf", "2:3", "`Duration`"),
         ("a, b = nil", "1:1", "unpacking"),
-        ("x = 5 ?? 2", "1:5", "a check for `nil`"),
+        ("puts nil.to_s", "1:6", "a method of `nil`"),
         ("x = 1\nx.name = 2", "2:1", "changing a field"),
         ("x = [*5]", "1:6", "`*` before a value"),
         ("case 5\nin 5\n  puts 1\nend", "2:4", "`case`"),
@@ -238,10 +237,10 @@ fn types_in_the_signature() {
         "def f(name : String)\nend\nf(\"a\")",
         &expected,
     );
-    let expected = [("1:9", "type `Int?`")];
+    let expected = [("1:9", "type `String?`")];
     check_errors(
         "optional_result",
-        "def f : Int?\n  5\nend\nx = f()",
+        "def f : String?\n  nil\nend\nputs f() == nil",
         &expected,
     );
 }

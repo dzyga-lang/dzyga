@@ -113,7 +113,7 @@ fn operator_cannot_change_its_struct() {
 fn structs_that_are_not_supported() {
     for (i, (ty, value)) in [
         ("String", "\"a\""),
-        ("Int?", "nil"),
+        ("String?", "nil"),
         ("Array(Int)", "[1]"),
         ("nil", "nil"),
     ]

@@ -171,6 +171,28 @@ fn value_of_if() {
 }
 
 #[test]
+fn unless() {
+    let ready = |value: &str, code: &str| format!("ready = {value}\n{code}");
+    let line = "puts \"wait\" unless ready";
+    check(&ready("false", line), "wait\n");
+    check(&ready("true", line), "");
+    let short = "x = unless ready then 1 end\nputs x == nil";
+    check(&ready("true", short), "true\n");
+    check(&ready("false", short), "false\n");
+    let full = "x = unless ready then \"wait\" else \"go\" end\nputs x";
+    check(&ready("true", full), "go\n");
+    check(&ready("false", full), "wait\n");
+    check("n = \"abc\".to_i\nputs \"no\" unless n", "no\n");
+    check("n = \"0\".to_i\nputs \"no\" unless n", "");
+    // The condition is computed once.
+    check(
+        "def ready? : Bool\n  puts \"asked\"\n  true\nend\nunless ready?\n  puts 1\nelse\n  puts 2\nend",
+        "asked\n2\n",
+    );
+    check_panic("puts 1 unless 1 / 0 > 1", "1 / 0", "division by zero");
+}
+
+#[test]
 fn while_with_false_condition() {
     check("while false\n  puts 1\nend\nputs 2", "2\n");
 }

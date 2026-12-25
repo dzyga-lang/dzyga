@@ -452,3 +452,27 @@ fn assert_raises_with_the_parent() {
         "assert_raises failed\n  expected: Timeout\n  got:      SslError\n  line:     13",
     );
 }
+
+#[test]
+fn raise_under_unless() {
+    let code = r##"error Failed
+  code : Int
+end
+error Slow < Failed
+end
+def load(ready : Bool) : String raises Failed
+  raise Slow.new(code: 5) unless ready
+  "page"
+end
+def show(ready : Bool)
+  unless ready
+    puts "wait"
+  end
+  puts try load(ready)
+rescue e : Failed
+  puts "#{e}: #{e.code}" unless e.code == 0
+end
+show(true)
+show(false)"##;
+    check(code, "page\nwait\nSlow: 5\n");
+}

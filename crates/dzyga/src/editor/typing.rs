@@ -75,8 +75,8 @@ fn opens_body(tokens: &[Token], at: usize) -> bool {
             | Keyword::Do
             | Keyword::Begin,
         ) => true,
-        // `if` at the end of a statement does not.
-        TokenKind::Keyword(Keyword::If) => match before {
+        // `if` and `unless` at the end of a statement do not.
+        TokenKind::Keyword(Keyword::If | Keyword::Unless) => match before {
             None | Some(TokenKind::Newline) => true,
             Some(TokenKind::Op(op)) => !matches!(
                 op,

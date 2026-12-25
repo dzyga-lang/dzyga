@@ -33,12 +33,15 @@ impl Code<'_, '_> {
             } => self.method(*value, name, span),
             _ => unreachable!("`check` does not let it through"),
         };
-        self.store(target, self.ty(target), &value);
+        self.store(target, self.module.bare(self.ty(target)), &value);
         false
     }
 
     fn unary(&mut self, op: UnaryOp, id: VarId, span: Span) -> String {
-        let value = self.load(id);
+        let value = match op {
+            UnaryOp::Truth | UnaryOp::Not => self.condition(id),
+            _ => self.load(id),
+        };
         match op {
             UnaryOp::Truth => value,
             UnaryOp::Not => self.value(&format!("xor i1 {value}, true")),
@@ -61,8 +64,9 @@ impl Code<'_, '_> {
         self.value(&format!("icmp eq i64 {value}, {}", i64::MIN))
     }
 
-    fn binary(&mut self, op: BinaryOp, left: VarId, right: VarId, span: Span) -> String {
-        match (self.ty(left), self.ty(right)) {
+    pub fn binary(&mut self, op: BinaryOp, left: VarId, right: VarId, span: Span) -> String {
+        let types = [left, right].map(|side| self.module.bare(self.ty(side)));
+        match (types[0], types[1]) {
             (Ty::Bool, _) => {
                 let (a, b) = (self.load(left), self.load(right));
                 let op = if op == BinaryOp::Eq { "eq" } else { "ne" };
