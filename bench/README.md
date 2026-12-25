@@ -40,7 +40,7 @@ In `nbody` it is the same check. Structs themselves cost nothing: in a trial wit
 
 In `sieve` and `matrix` every index is checked, like in Rust. In `sieve` the limit is a number in the code, so `clang` puts the functions into the main code and proves a part of the checks away. When functions stay separate in both languages, `sieve` is 1.41 times slower than Rust and `matrix` 1.07.
 
-In `blocks` the blocks themselves cost nothing: `blocks_for` is the same program with `for`, and the script prints its time too. A loop with `each` alone takes about the same time as in Rust. The difference is in the chain: `<<` checks the place for every element, and `sum` checks overflow.
+In `blocks` the blocks themselves cost nothing: `blocks_for` is the same program with `for`, and the script prints its time too. A trial with only `each` was 1.2 times slower than Rust. The difference is in the chain: `<<` checks the place for every element, and `sum` checks overflow.
 
 Known weak places, they are not in the table:
 
