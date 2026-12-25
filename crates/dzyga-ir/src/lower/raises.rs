@@ -254,6 +254,7 @@ impl Builder<'_> {
             },
             InstrKind::Binary { op, left, .. } => self.operator_faults(*op, ty(left)),
             InstrKind::CallBlock { level, .. } => ("call".into(), self.own_block_faults(*level)),
+            InstrKind::RunExample(_) => ("run".into(), vec![Fault::Unknown]),
             InstrKind::ParseJson { ty, error, .. } => self.json_faults(*ty, *error),
             InstrKind::New(class) => ("new".into(), self.new_faults(*class)),
             InstrKind::Spread(spread) => match &spread.call {

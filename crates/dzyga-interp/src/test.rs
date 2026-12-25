@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use dzyga_ir::{FuncId, Program, Ty};
+use dzyga_ir::{FuncId, Program, Test, Ty};
 use dzyga_syntax::{Error, Sources};
 
 use crate::input::Input;
@@ -22,6 +22,16 @@ pub struct TestEnv<'a> {
     pub failed: &'a mut dyn FnMut(Error) -> io::Result<()>,
 }
 
+/// The test that is running.
+pub struct Example<'a> {
+    test: &'a Test,
+    /// The object of the group: all parts of the test share the `let` values.
+    object: Option<Value>,
+    /// For each `around`, whether it has already run the rest of the test.
+    done: Vec<bool>,
+    failed: &'a mut dyn FnMut(Error) -> io::Result<()>,
+}
+
 /// Runs the test with this number from the program that `lower_tests` or
 /// `lower_project_tests` gave. It passed if there were no failures. Every call starts from
 /// scratch. `Err` if the output could not be written.
@@ -29,53 +39,154 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
     let test = &program.tests[test];
     let nothing = &mut io::empty();
     let mut input = Input::new(nothing);
+    let object = test.groups.last();
+    let object =
+        object.map(|group| Value::Object(Rc::new(Object::new(program, *group, Ty::Class(*group)))));
     let mut output = Output {
         out: env.out,
         errors: env.errors,
         sources: env.sources,
         files: None,
+        example: Some(Example {
+            test,
+            object,
+            done: vec![false; test.around.len()],
+            failed: env.failed,
+        }),
     };
     let mut constants = no_constants(program, Vec::new());
-    // The object of the group: all parts of the test share the `let` values.
-    let object = test.groups.last();
-    let object =
-        object.map(|group| Value::Object(Rc::new(Object::new(program, *group, Ty::Class(*group)))));
-    let around = Vec::from_iter(object);
-    // A failure ends only its own part of the test. All parts share the same constants.
-    let mut passes = |func: FuncId, args: &[Value]| -> io::Result<bool> {
-        let args = args.to_vec();
-        let result = execute(program, func, args, &mut constants, &mut input, &mut output);
-        match result {
-            Ok(_) => Ok(true),
-            Err(stop) => {
-                (env.failed)(failure(stop)?)?;
-                Ok(false)
-            }
-        }
+    let mut run = Run {
+        program,
+        constants: &mut constants,
+        input: &mut input,
+        output: &mut output,
     };
+    if run.passes(Program::MAIN)? {
+        run.rest(0)?;
+    }
+    output.out.flush()
+}
 
-    if passes(Program::MAIN, &[])? {
-        let mut ready = true;
-        for before in &test.before {
-            ready = ready && passes(*before, &around)?;
-        }
-        if ready {
-            passes(test.func, &around)?;
-        }
-        for after in &test.after {
-            passes(*after, &around)?;
+/// Runs `before_worker` in the process with this number until the first failure.
+pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Result<()> {
+    let nothing = &mut io::empty();
+    let mut input = Input::new(nothing);
+    let mut output = Output {
+        out: env.out,
+        errors: env.errors,
+        sources: env.sources,
+        files: None,
+        example: None,
+    };
+    let mut constants = no_constants(program, Vec::new());
+    let workers = program.before_worker.iter().map(|(func, _)| *func);
+    for func in std::iter::once(Program::MAIN).chain(workers) {
+        let args = vec![Value::Int(number); program.functions[func].params];
+        let result = execute(program, func, args, &mut constants, &mut input, &mut output);
+        if let Err(stop) = result {
+            (env.failed)(failure(stop, "before_worker")?)?;
+            break;
         }
     }
     output.out.flush()
 }
 
-/// What to show about a test that stopped before the end.
-fn failure(stop: Stop) -> io::Result<Error> {
+/// `example.run` in this `around`. A failure inside does not stop the `around`.
+pub fn run_example(
+    program: &Program,
+    around: FuncId,
+    constants: &mut [Option<Value>],
+    input: &mut Input,
+    output: &mut Output,
+) -> io::Result<Result<Value, String>> {
+    let mut run = Run {
+        program,
+        constants,
+        input,
+        output,
+    };
+    let example = run.example();
+    let mut wraps = example.test.around.iter();
+    let level = wraps.position(|(func, _)| *func == around);
+    let level = level.expect("only the `around` of this test is running");
+    if std::mem::replace(&mut example.done[level], true) {
+        return Ok(Err("the test has already run: `example.run` is allowed \
+                       only once in one `around`"
+            .into()));
+    }
+    run.rest(level + 1)?;
+    Ok(Ok(Value::Nil))
+}
+
+/// Runs parts of one test. They share the constants.
+struct Run<'a, 'b, 'c, 'd, 'e> {
+    program: &'a Program,
+    constants: &'b mut [Option<Value>],
+    input: &'b mut Input<'c>,
+    output: &'d mut Output<'e>,
+}
+
+impl<'e> Run<'_, '_, '_, '_, 'e> {
+    fn example(&mut self) -> &mut Example<'e> {
+        let example = self.output.example.as_mut();
+        example.expect("a test is running")
+    }
+
+    /// The test without the first `level` of its `around`.
+    fn rest(&mut self, level: usize) -> io::Result<()> {
+        let test = self.example().test;
+        if let Some((func, word)) = test.around.get(level) {
+            let passed = self.passes(*func)?;
+            if !std::mem::replace(&mut self.example().done[level], true) && passed {
+                let message = "this `around` has not run the test, `example.run` is needed in it";
+                return self.fail(Error {
+                    span: *word,
+                    message: message.into(),
+                });
+            }
+            return Ok(());
+        }
+        let mut ready = true;
+        for before in &test.before {
+            ready = ready && self.passes(*before)?;
+        }
+        if ready {
+            self.passes(test.func)?;
+        }
+        for after in &test.after {
+            self.passes(*after)?;
+        }
+        Ok(())
+    }
+
+    /// Whether this part has reached its end. A failure ends only its own part.
+    fn passes(&mut self, func: FuncId) -> io::Result<bool> {
+        // What is outside groups has no object.
+        let has_object = self.program.functions[func].params > 0;
+        let object = self.example().object.clone().filter(|_| has_object);
+        let args = Vec::from_iter(object);
+        let (constants, input) = (&mut *self.constants, &mut *self.input);
+        match execute(self.program, func, args, constants, input, self.output) {
+            Ok(_) => Ok(true),
+            Err(stop) => {
+                self.fail(failure(stop, "test")?)?;
+                Ok(false)
+            }
+        }
+    }
+
+    fn fail(&mut self, error: Error) -> io::Result<()> {
+        (self.example().failed)(error)
+    }
+}
+
+/// What to show about a part of a test that stopped before the end.
+fn failure(stop: Stop, part: &str) -> io::Result<Error> {
     match stop {
         Stop::Panic(error) | Stop::Raised(error) => Ok(error),
         Stop::Exit { code, span } => Ok(Error {
             span,
-            message: format!("test called exit {code}"),
+            message: format!("{part} called exit {code}"),
         }),
         Stop::Output(error) => Err(error),
     }

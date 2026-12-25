@@ -4,7 +4,7 @@ mod messages;
 pub mod process;
 mod report;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -15,7 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dzyga_ir::{Lowered, lower_file_tests, lower_project_tests};
+use dzyga_ir::{Lowered, Program, Test, lower_file_tests, lower_project_tests};
 use dzyga_syntax::{Error, Span, Tree};
 
 use crate::project::Project;
@@ -26,10 +26,45 @@ use report::Report;
 /// Hidden command: the process that runs tests.
 pub const PROCESS: &str = "__test";
 
-/// How many seconds a test has together with `before` and `after`.
-const SECONDS: u64 = 10;
+/// How many seconds a test has together with everything around it.
+const SECONDS: f64 = 10.0;
+/// How many seconds `before_worker` has.
+const WORKER_SECONDS: f64 = 60.0;
 /// How often the process waiting for a test checks whether it is time to stop.
 const LOOK: Duration = Duration::from_millis(100);
+
+/// Which tests to run.
+#[derive(Default)]
+pub struct Choice {
+    /// With at least one of these tags, or any if there are none.
+    pub tags: Vec<String>,
+    /// Without all these tags.
+    pub skip: Vec<String>,
+}
+
+impl Choice {
+    fn takes(&self, test: &Test) -> bool {
+        let has = |tag: &String| test.tags.contains(tag);
+        (self.tags.is_empty() || self.tags.iter().any(has)) && !self.skip.iter().any(has)
+    }
+
+    /// Reports a tag that no test of the program has.
+    fn check(&self, program: &Program) -> Result<(), ()> {
+        let known: BTreeSet<&String> = program.tests.iter().flat_map(|test| &test.tags).collect();
+        let mut asked = self.tags.iter().chain(&self.skip);
+        let Some(unknown) = asked.find(|tag| !known.contains(tag)) else {
+            return Ok(());
+        };
+        let known: Vec<String> = known.iter().map(|tag| format!("`{tag}`")).collect();
+        let known = if known.is_empty() {
+            "there are no tags at all".into()
+        } else {
+            format!("there are {}", known.join(", "))
+        };
+        eprintln!("dzyga: no test has the tag `{unknown}`, {known}");
+        Err(())
+    }
+}
 
 /// How the test ended.
 #[derive(Default)]
@@ -40,6 +75,22 @@ struct Outcome {
     /// Failures as ready text. Empty if the test passed.
     failures: Vec<String>,
 }
+
+/// Why no more tests can run.
+enum Broken {
+    /// The process did not start.
+    Process(io::Error),
+    /// Ready text about `before_worker`.
+    Worker(String),
+}
+
+impl From<io::Error> for Broken {
+    fn from(error: io::Error) -> Self {
+        Self::Process(error)
+    }
+}
+
+type Answer = (usize, Result<Outcome, Broken>);
 
 impl Outcome {
     /// `true` if the test has ended.
@@ -66,26 +117,28 @@ pub fn lower(project: &Project, trees: &[Tree]) -> Lowered {
 
 /// Checks the file together with its project, runs the tests of this file and returns the exit
 /// code. Reports a problem itself.
-pub fn test(path: &Path) -> Result<u8, ()> {
+pub fn test(path: &Path, choice: &Choice) -> Result<u8, ()> {
     let (project, main) = Project::read(path)?;
-    run_tests(project, Some(main))
+    run_tests(project, Some(main), choice)
 }
 
 /// The same for the tests of the whole project with this root.
-pub fn test_all(root: &Path) -> Result<u8, ()> {
-    run_tests(Project::read_all(root)?, None)
+pub fn test_all(root: &Path, choice: &Choice) -> Result<u8, ()> {
+    run_tests(Project::read_all(root)?, None, choice)
 }
 
 /// `only` is the number of the file if only its tests are needed.
-fn run_tests(mut project: Project, only: Option<usize>) -> Result<u8, ()> {
+fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Result<u8, ()> {
     let (_, program) = compile(&mut project, lower, Show::All)?;
+    choice.check(&program)?;
     let project = &project;
     let only = only.and_then(|file| project.code().nth(file));
     let only = only.map(|file| file.start);
     let is_chosen = |test: &usize| {
-        let (place, _) = project.sources.place(program.tests[*test].span);
+        let test = &program.tests[*test];
+        let (place, _) = project.sources.place(test.span);
         let file = project.sources.file(place.start);
-        only.is_none_or(|start| file.start == start)
+        only.is_none_or(|start| file.start == start) && choice.takes(test)
     };
     let tests: Vec<usize> = (0..program.tests.len()).filter(is_chosen).collect();
     let mut out = BufWriter::new(io::stdout().lock());
@@ -94,27 +147,52 @@ fn run_tests(mut project: Project, only: Option<usize>) -> Result<u8, ()> {
         return printed.map(|()| 0).map_err(wrong_output);
     }
 
+    let is_serial = |place: &usize| program.tests[tests[*place]].serial;
+    let (serial, together): (Vec<usize>, _) = (0..tests.len()).partition(is_serial);
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let count = cores.min(together.len()).max(1);
     let run = Run {
         project,
         tests: tests
             .iter()
-            .map(|test| (*test, program.tests[*test].name_span))
+            .map(|test| (*test, program.tests[*test].clone()))
             .collect(),
-        next: AtomicUsize::new(0),
+        before_worker: program.before_worker.first().map(|(_, word)| *word),
+        together,
+        serial,
+        // Every thread already has its first test.
+        next: AtomicUsize::new(count),
         stopped: AtomicBool::new(false),
         starting: Mutex::new(()),
     };
-    let cores = thread::available_parallelism().map_or(1, usize::from);
     let (send, outcomes) = mpsc::channel();
     thread::scope(|scope| {
-        for _ in 0..cores.min(tests.len()) {
+        // The first thread goes on with `serial` tests when all the others have dropped `busy`.
+        let (busy, others) = mpsc::channel::<()>();
+        let mut others = Some(others);
+        for number in 0..count {
             let (run, done) = (&run, send.clone());
-            let started = thread::Builder::new().spawn_scoped(scope, move || run.work(&done));
+            let (busy, others) = (busy.clone(), others.take());
+            let work = move || {
+                let mut worker = Worker {
+                    number: number + 1,
+                    process: None,
+                };
+                let goes_on = run.together(&mut worker, number, &done);
+                drop(busy);
+                if let Some(others) = others.filter(|_| goes_on) {
+                    // Nobody sends anything, the error comes when everybody is ready.
+                    let _ = others.recv();
+                    run.one_by_one(&mut worker, &done);
+                }
+            };
+            let started = thread::Builder::new().spawn_scoped(scope, work);
             if let Err(error) = started {
                 // The reader is still here.
-                let _ = send.send((0, Err(error)));
+                let _ = send.send((0, Err(error.into())));
             }
         }
+        drop(busy);
         drop(send);
         let report = Report::new(&program, &project.sources, only.is_none());
         let result = print(report, &tests, &outcomes, &mut out);
@@ -129,15 +207,18 @@ fn run_tests(mut project: Project, only: Option<usize>) -> Result<u8, ()> {
 fn print(
     mut report: Report,
     tests: &[usize],
-    outcomes: &Receiver<(usize, io::Result<Outcome>)>,
+    outcomes: &Receiver<Answer>,
     out: &mut dyn Write,
 ) -> Result<u8, ()> {
     let mut ready = BTreeMap::new();
     let mut next = 0;
     while next < tests.len() {
         let (place, outcome) = outcomes.recv().expect("every test has an answer");
-        let outcome = outcome.map_err(|error| {
-            eprintln!("dzyga: could not start the test process: {error}");
+        let outcome = outcome.map_err(|broken| match broken {
+            Broken::Process(error) => {
+                eprintln!("dzyga: could not start the test process: {error}");
+            }
+            Broken::Worker(text) => eprintln!("{text}"),
         })?;
         ready.insert(place, outcome);
         while let Some(outcome) = ready.remove(&next) {
@@ -155,9 +236,14 @@ fn print(
 /// One run: shared by the threads, each of which has its own process.
 struct Run<'a> {
     project: &'a Project,
-    /// Numbers of the tests to run and the spans of their names.
-    tests: Vec<(usize, Span)>,
-    /// The place in `tests` that the next free process will take.
+    /// The tests to run and their numbers in the program, in the order of the report.
+    tests: Vec<(usize, Test)>,
+    /// The place of this word if the program has it.
+    before_worker: Option<Span>,
+    /// Places in `tests`, `serial` ones wait until all the others have ended.
+    together: Vec<usize>,
+    serial: Vec<usize>,
+    /// The place in `together` that the next free process will take.
     next: AtomicUsize,
     /// Nobody needs the report any more.
     stopped: AtomicBool,
@@ -166,54 +252,105 @@ struct Run<'a> {
     starting: Mutex<()>,
 }
 
+/// A thread with its process.
+struct Worker {
+    /// From one, `before_worker` gets it.
+    number: usize,
+    process: Option<Process>,
+}
+
 impl Run<'_> {
-    /// Takes tests one by one while there are any.
-    fn work(&self, done: &mpsc::Sender<(usize, io::Result<Outcome>)>) {
-        let mut process = None;
-        loop {
-            let place = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(&(test, name)) = self.tests.get(place) else {
-                return;
-            };
-            let Some(outcome) = self.outcome(&mut process, test, name).transpose() else {
-                return;
-            };
-            let failed = outcome.is_err();
-            if done.send((place, outcome)).is_err() || failed {
+    /// Takes tests one by one while there are any, the first one is `first`. `false` if there is
+    /// nobody to work for.
+    fn together(&self, worker: &mut Worker, first: usize, done: &mpsc::Sender<Answer>) -> bool {
+        let mut next = first;
+        while let Some(place) = self.together.get(next) {
+            if !self.answer(worker, *place, done) {
+                return false;
+            }
+            next = self.next.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+
+    fn one_by_one(&self, worker: &mut Worker, done: &mpsc::Sender<Answer>) {
+        for place in &self.serial {
+            if !self.answer(worker, *place, done) {
                 return;
             }
         }
     }
 
-    /// Runs the test in the process, or starts a new one if there is none. `name` is the span of
-    /// the test name. `None` if the command ends earlier.
+    /// Runs the test in this place and sends its outcome. `false` if nobody needs the next ones.
+    fn answer(&self, worker: &mut Worker, place: usize, done: &mpsc::Sender<Answer>) -> bool {
+        let (number, test) = &self.tests[place];
+        let outcome = self.outcome(worker, *number, test).transpose();
+        let Some(outcome) = outcome else {
+            return false;
+        };
+        let failed = outcome.is_err();
+        done.send((place, outcome)).is_ok() && !failed
+    }
+
+    /// Runs the test in the process, or starts a new one if there is none. `None` if the command
+    /// ends earlier.
     fn outcome(
         &self,
-        process: &mut Option<Process>,
-        test: usize,
-        name: Span,
-    ) -> io::Result<Option<Outcome>> {
-        if process.is_none() {
-            let started = process.insert(self.start()?);
+        worker: &mut Worker,
+        number: usize,
+        test: &Test,
+    ) -> Result<Option<Outcome>, Broken> {
+        if worker.process.is_none() {
+            let started = worker.process.insert(self.start()?);
             // Starting the process does not count as test time. If it did not start fully, the
             // next wait will tell that too.
             if let Wait::Stopped = started.wait(&self.stopped, None) {
                 return Ok(None);
             }
+            if let Some(word) = self.before_worker {
+                started.give(worker.number);
+                let what = "`before_worker`";
+                let Some(outcome) = self.run(&mut worker.process, WORKER_SECONDS, what, word)
+                else {
+                    return Ok(None);
+                };
+                if !outcome.failures.is_empty() {
+                    return Err(Broken::Worker(outcome.failures.join("\n")));
+                }
+            }
         }
-        let running = process.as_mut().expect("it is already there");
-        running.give(test);
-        let end = Instant::now() + Duration::from_secs(SECONDS);
+        let running = worker.process.as_mut().expect("it is already there");
+        running.give(number);
+        let seconds = test.timeout.unwrap_or(SECONDS);
+        Ok(self.run(&mut worker.process, seconds, "test", test.name_span))
+    }
+
+    /// Waits until the process ends what it was given. Stops it if it takes longer than `seconds`.
+    /// `None` if the command ends earlier.
+    fn run(
+        &self,
+        process: &mut Option<Process>,
+        seconds: f64,
+        what: &str,
+        span: Span,
+    ) -> Option<Outcome> {
+        let running = process.as_ref().expect("it has just got its work");
+        // A very big number means that there is no limit.
+        let time = Duration::try_from_secs_f64(seconds).ok();
+        let end = time.and_then(|time| Instant::now().checked_add(time));
         let mut outcome = Outcome::default();
         let reason = loop {
-            match running.wait(&self.stopped, Some(end)) {
+            match running.wait(&self.stopped, end) {
                 Wait::Message(message) => {
                     if outcome.add(message) {
-                        return Ok(Some(outcome));
+                        return Some(outcome);
                     }
                 }
-                Wait::Stopped => return Ok(None),
-                Wait::Late => break format!("test did not finish in {SECONDS} seconds"),
+                Wait::Stopped => return None,
+                Wait::Late => {
+                    let word = if seconds == 1.0 { "second" } else { "seconds" };
+                    break format!("{what} did not finish in {seconds} {word}");
+                }
                 Wait::Gone => break "the test process stopped".to_string(),
             }
         };
@@ -222,12 +359,12 @@ impl Run<'_> {
             outcome.add(message);
         }
         let error = Error {
-            span: name,
+            span,
             message: reason,
         };
         let failure = error.render(&self.project.sources);
         outcome.failures.push(failure);
-        Ok(Some(outcome))
+        Some(outcome)
     }
 
     fn start(&self) -> io::Result<Process> {

@@ -511,6 +511,7 @@ impl Parser<'_> {
             | ExprKind::Macro(_)
             | ExprKind::Assert(_)
             | ExprKind::Test(_)
+            | ExprKind::TestSetup(_)
             | ExprKind::Group(_) => false,
             _ => true,
         }

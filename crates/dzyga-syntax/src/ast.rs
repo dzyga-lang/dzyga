@@ -162,6 +162,7 @@ pub enum ExprKind {
     Assert(Box<Expr>),
     /// `test "name" do ... end`, only allowed directly in a file.
     Test(Box<Test>),
+    TestSetup(Box<TestSetup>),
     /// `describe Account do ... end`, only allowed directly in a file.
     Group(Box<Group>),
 }
@@ -244,7 +245,38 @@ pub struct Test {
     /// Not empty. Does not repeat in one group and directly in a file.
     pub name: String,
     pub name_span: Span,
+    pub options: TestOptions,
     pub body: Body,
+}
+
+/// What stands after the name of a test or a group: `tags: [:db], timeout: 60, serial: true`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TestOptions {
+    pub tags: Vec<String>,
+    /// Seconds, more than zero.
+    pub timeout: Option<f64>,
+    pub serial: Option<bool>,
+}
+
+/// `before`, `after`, `around` or `before_worker`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hook {
+    pub word: Span,
+    /// `before tag: :db do`
+    pub tag: Option<String>,
+    /// `example` of `around`, the number of `before_worker`.
+    pub param: Option<(String, Span)>,
+    pub body: Body,
+}
+
+/// `test_setup do ... end`, only allowed directly in a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestSetup {
+    /// Seconds, more than zero.
+    pub timeout: Option<f64>,
+    pub workers: Vec<Hook>,
+    /// Only `Before`, `After` and `Around`, in the order of the file.
+    pub hooks: Vec<GroupItemKind>,
 }
 
 /// `describe` or `context`.
@@ -252,6 +284,7 @@ pub struct Test {
 pub struct Group {
     pub name: GroupName,
     pub name_span: Span,
+    pub options: TestOptions,
     /// In the order of the file.
     pub items: Vec<GroupItem>,
 }
@@ -274,8 +307,10 @@ pub struct GroupItem {
 #[derive(Clone, Debug, PartialEq)]
 pub enum GroupItemKind {
     Let(Let),
-    Before(Body),
-    After(Body),
+    Before(Hook),
+    After(Hook),
+    /// Has a parameter.
+    Around(Hook),
     Test(Test),
     Group(Group),
 }

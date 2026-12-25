@@ -227,6 +227,7 @@ fn tests_and_return_are_errors() {
         "the console does not run tests. Write them to a file and run: `dzyga test file.dzg`";
     inputs.check_error("test \"a\" do\nend\n", message);
     inputs.check_error("describe \"a\" do\n  it \"b\" do\n  end\nend\n", message);
+    inputs.check_error("test_setup do\nend\n", message);
     inputs.check_error("return 1\n", "`return` outside a function or a lambda");
     inputs.add("1\n").unwrap();
 }

@@ -29,7 +29,12 @@ fn check_project(mut project: Project) -> Result<u8, ()> {
 /// Every call with `!` outside tests, in the order of the files.
 fn show_bangs(project: &Project, trees: &[Tree], out: &mut dyn Write) -> io::Result<()> {
     for (file, tree) in project.code().zip(trees) {
-        let is_test = |kind: &ExprKind| matches!(kind, ExprKind::Test(_) | ExprKind::Group(_));
+        let is_test = |kind: &ExprKind| {
+            matches!(
+                kind,
+                ExprKind::Test(_) | ExprKind::TestSetup(_) | ExprKind::Group(_)
+            )
+        };
         let tests = tree.body.iter().filter(|expr| is_test(&expr.kind));
         let tests: Vec<Span> = tests
             .map(|expr| project.sources.place(expr.span).0)

@@ -116,7 +116,7 @@ impl Console {
             cx.own_checks.insert(file);
         }
         cx.check_no_tests(body);
-        items.retain(|item| !matches!(item, Item::Test(..) | Item::Group(_)));
+        items.retain(|item| !matches!(item, Item::Test(..) | Item::Group(_) | Item::Setup(_)));
 
         let known = self.vars.len();
         let new = tree.locals[known..].iter();
@@ -252,7 +252,10 @@ impl Context {
 
     fn check_no_tests(&mut self, body: &[Expr]) {
         for statement in body {
-            if matches!(statement.kind, ExprKind::Test(_) | ExprKind::Group(_)) {
+            if matches!(
+                statement.kind,
+                ExprKind::Test(_) | ExprKind::TestSetup(_) | ExprKind::Group(_)
+            ) {
                 let message = "the console does not run tests. Write them to a file and run: \
                                `dzyga test file.dzg`";
                 self.error(statement.span, message);

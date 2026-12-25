@@ -1,0 +1,3 @@
+test_setup { timeout 5; around tag:db |example| { puts(<"begin">); (try $example.run()); puts(<"rollback">) } }
+group "orders" tags:db { before { puts(<"before">) }; it "saves an order" { puts(<"test">); assert ((1 + 1) == 2) }; it "counts a big report" tags:slow timeout:60 { assert ([1, 2, 3].sum() == 6) } }
+test "works alone" serial:true { assert true }

@@ -145,6 +145,7 @@ impl Names<'_> {
             | ExprKind::Decorator(_)
             | ExprKind::Macro(_)
             | ExprKind::Test(_)
+            | ExprKind::TestSetup(_)
             | ExprKind::Group(_) => {}
             ExprKind::Str(pieces) => {
                 for piece in pieces {

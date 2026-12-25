@@ -30,6 +30,12 @@ cargo run -- run examples/script.dzg 100 < examples/script.in
 cargo run -- test examples/tests.dzg
 ```
 
+`test_setup` shows code around tests, tags and `test_setup`, its `.out` is a report too:
+
+```bash
+cargo run -- test examples/test_setup.dzg
+```
+
 `project` is a project with several files:
 
 | Files | What is in them |

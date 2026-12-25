@@ -39,6 +39,9 @@ pub struct Program {
     pub types: Rc<Types>,
     /// In file order. A normal run does not execute them.
     pub tests: Vec<Test>,
+    /// `before_worker` parts of `test_setup` and the places of these words. They may have the number
+    /// of the process as a parameter.
+    pub before_worker: Vec<(FuncId, Span)>,
     /// Whether types are checked in every file of the program.
     pub is_checked: bool,
     /// Whether ordinary files are correct and there are dynamic ones too: then a value that comes
@@ -79,6 +82,15 @@ pub struct Test {
     /// From the word `test` or `it` to `end`.
     pub span: Span,
     pub name_span: Span,
+    /// Its own tags and the tags of the groups around, without repeats.
+    pub tags: Vec<String>,
+    /// How many seconds it has if it is written.
+    pub timeout: Option<f64>,
+    /// No other test runs together with it.
+    pub serial: bool,
+    /// The `around` parts from the outside in and the places of these words. Parts of `test_setup`
+    /// have no parameters in any case.
+    pub around: Vec<(FuncId, Span)>,
     /// The `before` parts in the order they run.
     pub before: Vec<FuncId>,
     pub func: FuncId,
@@ -1649,6 +1661,8 @@ pub enum InstrKind {
     Gets,
     /// `File.read!(path)` in a macro: the text of the file.
     ReadFile(VarId),
+    /// `example.run` in the `around` of a test with this number.
+    RunExample(FuncId),
     /// The JSON of a value.
     ToJson(VarId),
     /// `JSON.parse(text, type)`
@@ -1754,6 +1768,7 @@ impl InstrKind {
             | Self::Const(_)
             | Self::EndWalk
             | Self::New(_)
+            | Self::RunExample(_)
             | Self::Gets => Vec::new(),
             Self::Lambda { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],

@@ -868,6 +868,7 @@ impl Known<'_> {
             },
             InstrKind::Gets => self.optional(Ty::Text),
             InstrKind::ReadFile(_) => Ty::Dynamic,
+            InstrKind::RunExample(_) => Ty::Nil,
             InstrKind::ToJson(_) => Ty::Text,
             InstrKind::ParseJson {
                 text, ty: wanted, ..

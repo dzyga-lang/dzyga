@@ -1,12 +1,12 @@
 //! The process that runs tests. It does not read files: the command gives it their texts and the
-//! numbers of tests.
+//! numbers of tests. If the program has `before_worker`, before them comes the number of the process.
 
 use std::cell::RefCell;
-use std::io::{self, StdoutLock, Write};
+use std::io::{self, LineWriter, StdoutLock, Write};
 use std::sync::mpsc;
 use std::{process, thread};
 
-use dzyga_interp::{TestEnv, run_test};
+use dzyga_interp::{TestEnv, run_before_worker, run_test};
 
 use super::lower;
 use super::messages::{self, Message};
@@ -39,6 +39,22 @@ pub fn serve() -> Result<u8, ()> {
     let project = &project;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;
+    if !program.before_worker.is_empty() {
+        let Ok(number) = numbers.recv() else {
+            return Ok(0);
+        };
+        let env = TestEnv {
+            sources: &project.sources,
+            out: &mut LineWriter::new(io::stderr()),
+            errors: &mut io::stderr(),
+            failed: &mut |error| {
+                let text = shorten(error.render(&project.sources));
+                Message::Failed(text).write(&mut out)
+            },
+        };
+        run_before_worker(&program, number as i64, env).map_err(quiet)?;
+        Message::Done.write(&mut out).map_err(quiet)?;
+    }
     for test in numbers {
         let printed = RefCell::new(Printed::new(&mut out));
         let env = TestEnv {

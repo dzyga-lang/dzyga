@@ -607,7 +607,10 @@ impl Builder<'_> {
                     ty: ty.clone(),
                     in_lambda: true,
                 },
-                LocalKind::Call { .. } => LocalKind::Call { in_lambda: true },
+                LocalKind::Call { of_test, .. } => LocalKind::Call {
+                    in_lambda: true,
+                    of_test: *of_test,
+                },
             };
             code.locals.push(Local { name, kind });
         }

@@ -30,7 +30,7 @@ use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
     InstrKind, Library, Literal, Params, Ty, Types, VarId, Written,
 };
-pub use groups::{Around, count_functions, lower_group, lower_test};
+pub use groups::{SetupInfo, count_functions, count_setup, lower_group, lower_setup, lower_test};
 pub use inherit::no_text;
 pub use mixins::{Before, Link, lower_copies};
 

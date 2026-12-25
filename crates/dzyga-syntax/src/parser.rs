@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Decorated, Decorator,
     Def, Enum, Expr, ExprKind, Extend, Field, FieldPattern, Group, GroupItem, GroupItemKind,
-    GroupName, Include, Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern,
-    PatternKind, RescuePart, Slot, SlotKind, StrPiece, Test, Type, TypeKind, TypeParam, TypePath,
-    Variant, VariantData,
+    GroupName, Hook, Include, Label, Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern,
+    PatternKind, RescuePart, Slot, SlotKind, StrPiece, Test, TestOptions, TestSetup, Type,
+    TypeKind, TypeParam, TypePath, Variant, VariantData,
 };
 use crate::lexer::lex_as;
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
@@ -40,7 +40,16 @@ const MODIFIERS: &[&str] = &[
 /// Words of tests. An own function with such a name stays a function, except in the word's own
 /// place.
 const TEST_WORDS: &[&str] = &[
-    "assert", "describe", "context", "it", "let", "before", "after",
+    "assert",
+    "describe",
+    "context",
+    "it",
+    "let",
+    "before",
+    "after",
+    "around",
+    "before_worker",
+    "test_setup",
 ];
 
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
@@ -69,7 +78,10 @@ const IN_DECORATOR: &str =
 const NEEDS_AROUND: &str = "a decorator needs one `around do |call| ... end`";
 const NO_LEAVING: &str = "in `around` use `return` to leave the method";
 const IN_GROUP: &str = "directly in `describe` and `context` there can only be `it`, `let`, \
-                        `before`, `after`, `describe` and `context`";
+                        `before`, `after`, `around`, `describe` and `context`";
+const IN_SETUP: &str = "directly in `test_setup` there can only be `timeout`, `before_worker`, \
+                        `before`, `after` and `around`";
+const TIMEOUT: &str = "`timeout` is a number of seconds more than zero, written right here";
 /// The name from `rescue e : NotFound`.
 const RESCUED: &str = "`rescue`";
 
@@ -284,6 +296,46 @@ fn without_comments(tokens: &[Token]) -> Vec<Token> {
         .iter()
         .filter(|t| !matches!(t.kind, TokenKind::Comment(_)));
     code.cloned().collect()
+}
+
+/// Seconds in `timeout`.
+fn seconds(value: &Expr) -> Parsed<f64> {
+    let seconds = match value.kind {
+        ExprKind::Int(number) => number as f64,
+        ExprKind::Float(number) => number,
+        _ => 0.0,
+    };
+    if seconds > 0.0 {
+        Ok(seconds)
+    } else {
+        fail(value.span, TIMEOUT)
+    }
+}
+
+/// `[:db, :slow]`
+fn tags(value: &Expr) -> Parsed<Vec<String>> {
+    let items = match &value.kind {
+        ExprKind::Array(items) => items.iter().map(|item| match &item.kind {
+            ExprKind::Symbol(tag) => Some(tag.clone()),
+            _ => None,
+        }),
+        _ => {
+            return fail(
+                value.span,
+                "`tags:` is an array of symbols: `tags: [:db, :slow]`",
+            );
+        }
+    };
+    let tags: Option<Vec<String>> = items.collect();
+    tags.map_or_else(
+        || {
+            fail(
+                value.span,
+                "`tags:` is an array of symbols: `tags: [:db, :slow]`",
+            )
+        },
+        Ok,
+    )
 }
 
 /// Words of tests that the file declares itself.
@@ -558,6 +610,7 @@ impl Parser<'_> {
                 | ExprKind::Decorator(_)
                 | ExprKind::Macro(_)
                 | ExprKind::Test(_)
+                | ExprKind::TestSetup(_)
                 | ExprKind::Group(_)
         );
         if !declaration && self.eat_keyword(Keyword::If) {
@@ -1580,6 +1633,9 @@ impl Parser<'_> {
             return false;
         };
         let titled = matches!(next.kind, TokenKind::Str { .. } | TokenKind::Const(_));
+        let opens = |kind: &TokenKind| {
+            [TokenKind::Keyword(Keyword::Do), TokenKind::Op(Op::LBrace)].contains(kind)
+        };
         let is_local = || self.locals.iter().any(|name| name == word);
         let is_free = || !is_local() && !self.own_words.contains(&word);
         match word {
@@ -1590,10 +1646,11 @@ impl Parser<'_> {
             }
             "describe" => titled && (self.depth == self.top && self.at_group() || is_free()),
             "it" | "context" => titled && is_free(),
-            "before" | "after" => {
-                let opens = [TokenKind::Keyword(Keyword::Do), TokenKind::Op(Op::LBrace)];
-                opens.contains(&next.kind) && is_free()
+            "before" | "after" | "around" | "before_worker" => {
+                let opens = opens(&next.kind);
+                (opens || self.is_label(self.pos + 1, &["tag", "tags"])) && is_free()
             }
+            "test_setup" => opens(&next.kind) && is_free(),
             "let" => {
                 let after = self.tokens.get(self.pos + 2).map(|t| &t.kind);
                 let value = matches!(
@@ -1606,7 +1663,15 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether there is a name or a string after `describe` and `do` right after them.
+    /// Whether one of these words with `:` stands here.
+    fn is_label(&self, at: usize, words: &[&str]) -> bool {
+        let next = self.tokens.get(at + 1);
+        matches!(self.tokens.get(at).map(|t| &t.kind), Some(TokenKind::Name(name))
+            if words.contains(&name.as_str()))
+            && next.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before)
+    }
+
+    /// Whether there is a name or a string after `describe` and `do` or `tags:` right after them.
     fn at_group(&self) -> bool {
         let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
         let mut at = self.pos + 1;
@@ -1622,6 +1687,8 @@ impl Parser<'_> {
             _ => return false,
         }
         kind(at + 1) == Some(&TokenKind::Keyword(Keyword::Do))
+            || kind(at + 1) == Some(&TokenKind::Op(Op::Comma))
+                && self.is_label(at + 2, &["tags", "timeout", "serial"])
     }
 
     /// A statement that starts with a word from `at_test_word`.
@@ -1630,13 +1697,14 @@ impl Parser<'_> {
         let word = self.text(self.span());
         let kind = match word {
             "assert" => return self.assert(),
-            "test" | "describe" if self.depth > self.top => {
+            "test" | "describe" | "test_setup" if self.depth > self.top => {
                 return fail(
                     self.span(),
                     format!("`{word}` is only allowed directly in a file"),
                 );
             }
             "test" => ExprKind::Test(Box::new(self.test()?)),
+            "test_setup" => ExprKind::TestSetup(Box::new(self.test_setup()?)),
             "describe" => {
                 let outer = std::mem::take(&mut self.locals);
                 let outer_gone = std::mem::take(&mut self.gone);
@@ -1646,8 +1714,15 @@ impl Parser<'_> {
                 ExprKind::Group(Box::new(group))
             }
             _ => {
-                let message =
-                    format!("`{word}` is only allowed inside `describe`, directly in the group");
+                let message = match word {
+                    "before_worker" => "`before_worker` is only allowed in `test_setup`".into(),
+                    "before" | "after" | "around" => {
+                        format!("`{word}` is only allowed in `describe` and `test_setup`")
+                    }
+                    _ => {
+                        format!("`{word}` is only allowed inside `describe`, directly in the group")
+                    }
+                };
                 return fail(self.span(), message);
             }
         };
@@ -1726,11 +1801,13 @@ impl Parser<'_> {
         if !self.tests.insert(name.clone()) {
             return fail(name_span, format!("test `{name}` already exists here"));
         }
+        let options = self.test_options()?;
         self.open_body()?;
-        let body = self.test_body(word)?;
+        let body = self.test_body(word, None)?;
         Ok(Test {
             name,
             name_span,
+            options,
             body,
         })
     }
@@ -1764,16 +1841,47 @@ impl Parser<'_> {
         Ok((name, span))
     }
 
-    /// `do` after the name.
-    fn open_body(&mut self) -> Parsed<()> {
-        if self.eat_op(Op::Comma) {
+    /// `, tags: [:db], timeout: 60, serial: true` after the name of a test or a group.
+    fn test_options(&mut self) -> Parsed<TestOptions> {
+        const KNOWN: &str = "after the name there can only be `tags:`, `timeout:` and `serial:`";
+        let mut options = TestOptions::default();
+        let mut seen = HashSet::new();
+        while self.eat_op(Op::Comma) {
             self.skip_newlines();
-            if self.at_label() {
-                let name = self.text(self.span());
-                return self.unsupported(&format!("`{name}:` after the name"));
+            let place = self.span();
+            let name = self.text(place).to_string();
+            if !self.at_label() || !["tags", "timeout", "serial"].contains(&&*name) {
+                return fail(place, KNOWN);
             }
-            return self.unsupported("arguments after the name");
+            if !seen.insert(name.clone()) {
+                return fail(place, format!("`{name}:` is given twice"));
+            }
+            self.pos += 2;
+            let value = self.with_do(false, Self::value)?;
+            // The value will be ready when the macro is expanded.
+            if self.has_hole(value.span) {
+                continue;
+            }
+            match &*name {
+                "tags" => options.tags = tags(&value)?,
+                "timeout" => options.timeout = Some(seconds(&value)?),
+                _ => {
+                    let ExprKind::Bool(serial) = value.kind else {
+                        return fail(value.span, "`serial:` is `true` or `false`");
+                    };
+                    options.serial = Some(serial);
+                }
+            }
         }
+        Ok(options)
+    }
+
+    fn has_hole(&self, span: Span) -> bool {
+        self.in_quote() && self.text(span).contains('$')
+    }
+
+    /// `do` before the body.
+    fn open_body(&mut self) -> Parsed<()> {
         if !self.eat_keyword(Keyword::Do) {
             return self.expected("`do`");
         }
@@ -1784,9 +1892,10 @@ impl Parser<'_> {
     }
 
     /// The statements of a test, `before` or `after` and `end`. Variables from outside are not
-    /// visible in it.
-    fn test_body(&mut self, word: Span) -> Parsed<Body> {
-        let outer = std::mem::take(&mut self.locals);
+    /// visible in it, only its own parameter is.
+    fn test_body(&mut self, word: Span, param: Option<&str>) -> Parsed<Body> {
+        let own = param.map(String::from).into_iter().collect();
+        let outer = std::mem::replace(&mut self.locals, own);
         let outer_gone = std::mem::take(&mut self.gone);
         let body = self.statements()?;
         let body = self.guarded(body, 0, "the test")?;
@@ -1807,6 +1916,7 @@ impl Parser<'_> {
             let (name, span) = self.title(word)?;
             (GroupName::Text(name), span)
         };
+        let options = self.test_options()?;
         self.open_body()?;
         let visible = self.lets.len();
         self.lets.extend(self.find_lets());
@@ -1835,7 +1945,66 @@ impl Parser<'_> {
         Ok(Group {
             name,
             name_span,
+            options,
             items,
+        })
+    }
+
+    /// `test_setup do ... end`, we are at the first word.
+    fn test_setup(&mut self) -> Parsed<TestSetup> {
+        let word = self.bump_span();
+        self.open_body()?;
+        let mut setup = TestSetup {
+            timeout: None,
+            workers: Vec::new(),
+            hooks: Vec::new(),
+        };
+        self.skip_newlines();
+        while self.peek().is_some() && !self.at_keyword(Keyword::End) {
+            self.setup_item(&mut setup)?;
+            if self.at_keyword(Keyword::End) {
+                break;
+            }
+            self.end_of_line()?;
+            self.skip_newlines();
+        }
+        self.close(word)?;
+        Ok(setup)
+    }
+
+    /// One part of `test_setup`.
+    fn setup_item(&mut self, setup: &mut TestSetup) -> Parsed<()> {
+        let span = self.span();
+        let word = match self.peek() {
+            Some(TokenKind::Name(word)) if !self.is_ordinary() => word.clone(),
+            _ => return fail(span, IN_SETUP),
+        };
+        match &*word {
+            "timeout" => {
+                if setup.timeout.is_some() {
+                    return fail(span, "`timeout` is written twice");
+                }
+                self.pos += 1;
+                if self.at_newline() || self.peek().is_none() {
+                    return fail(span, format!("{TIMEOUT}: `timeout 30`"));
+                }
+                let value = self.value()?;
+                setup.timeout = Some(seconds(&value)?);
+            }
+            "before_worker" => setup.workers.push(self.hook()?),
+            "before" => setup.hooks.push(GroupItemKind::Before(self.hook()?)),
+            "after" => setup.hooks.push(GroupItemKind::After(self.hook()?)),
+            "around" => setup.hooks.push(GroupItemKind::Around(self.hook()?)),
+            "order" => return self.unsupported("`order`"),
+            _ => return fail(span, IN_SETUP),
+        }
+        Ok(())
+    }
+
+    /// `it = 5`, `before.call` and `let(5)` are ordinary code.
+    fn is_ordinary(&self) -> bool {
+        self.tokens.get(self.pos + 1).is_some_and(|t| {
+            matches!(t.kind, TokenKind::Op(op) if op != Op::LBrace && (op != Op::LParen || !t.space_before))
         })
     }
 
@@ -1846,11 +2015,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(word)) => word.as_str(),
             _ => return fail(span, IN_GROUP),
         };
-        // `it = 5`, `before.call` and `let(5)` are ordinary code.
-        let next = self.tokens.get(self.pos + 1);
-        let ordinary = next.is_some_and(|t| {
-            matches!(t.kind, TokenKind::Op(op) if op != Op::LBrace && (op != Op::LParen || !t.space_before))
-        });
+        let ordinary = self.is_ordinary();
         match word {
             "test" if !ordinary => {
                 let message = format!("{IN_GROUP}. Write a test here with `it`");
@@ -1860,27 +2025,79 @@ impl Parser<'_> {
             "let" if !ordinary => Ok(GroupItemKind::Let(self.let_value(lets)?)),
             "before" if !ordinary => Ok(GroupItemKind::Before(self.hook()?)),
             "after" if !ordinary => Ok(GroupItemKind::After(self.hook()?)),
+            "around" if !ordinary => Ok(GroupItemKind::Around(self.hook()?)),
             "describe" | "context" if !ordinary => Ok(GroupItemKind::Group(self.group()?)),
             _ => fail(span, IN_GROUP),
         }
     }
 
-    /// `before do ... end` or `after do ... end`, we are at the first word.
-    fn hook(&mut self) -> Parsed<Body> {
+    /// `before do ... end`, `after`, `around` or `before_worker`, we are at the first word.
+    fn hook(&mut self) -> Parsed<Hook> {
         let word = self.bump_span();
-        if self.at_keyword(Keyword::Do)
+        let name = self.text(word).to_string();
+        let opens = self.at_keyword(Keyword::Do)
             || self.at_op(Op::LBrace)
             || self.at_newline()
-            || self.peek().is_none()
-        {
-            self.open_body()?;
-            return self.test_body(word);
+            || self.peek().is_none();
+        let mut tag = None;
+        if !opens {
+            if name == "before_worker" {
+                let message = "`before_worker` has no arguments: `before_worker do |number|`";
+                return fail(self.span(), message);
+            }
+            let usage = format!("`{name}` can only have one tag: `{name} tag: :db do`");
+            if !self.is_label(self.pos, &["tag"]) {
+                return fail(self.span(), usage);
+            }
+            self.pos += 2;
+            let value = self.with_do(false, Self::value)?;
+            match value.kind {
+                ExprKind::Symbol(symbol) => tag = Some(symbol),
+                _ if self.has_hole(value.span) => {}
+                _ => return fail(value.span, usage),
+            }
+            if self.at_op(Op::Comma) {
+                return fail(self.span(), usage);
+            }
         }
-        if self.at_label() {
-            let name = self.text(self.span());
-            return self.unsupported(&format!("`{name}:` for `{}`", self.text(word)));
+        let param = match &*name {
+            "before" | "after" => {
+                self.open_body()?;
+                None
+            }
+            _ => self.hook_param(word)?,
+        };
+        let body = self.test_body(word, param.as_ref().map(|(name, _)| name.as_str()))?;
+        Ok(Hook {
+            word,
+            tag,
+            param,
+            body,
+        })
+    }
+
+    /// `do |example|` of `around` and `do |number|` of `before_worker`, which can go without it.
+    fn hook_param(&mut self, word: Span) -> Parsed<Option<(String, Span)>> {
+        let name = self.text(word).to_string();
+        let is_around = name == "around";
+        let param = if is_around { "example" } else { "number" };
+        if !self.eat_keyword(Keyword::Do) {
+            return self.expected("`do`");
         }
-        self.unsupported(&format!("arguments for `{}`", self.text(word)))
+        if !self.eat_op(Op::Pipe) {
+            if is_around {
+                let message = "`around` needs a parameter for the test: `around do |example|`";
+                return fail(word, message);
+            }
+            return Ok(None);
+        }
+        let span = self.span();
+        let found = self.new_param("block")?;
+        if !self.eat_op(Op::Pipe) {
+            let message = format!("`{name}` has only one parameter: `{name} do |{param}|`");
+            return fail(self.span(), message);
+        }
+        Ok(Some((found, span)))
     }
 
     /// `let balance : Int = 100`, we are at `let`.

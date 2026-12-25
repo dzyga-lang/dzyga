@@ -46,8 +46,12 @@ pub struct Wrapped {
     has_block: bool,
 }
 
-/// The error about `call` that is not `call.run`, `call.name` or `call.args`.
-pub fn only_calls(name: &str) -> String {
+/// The error about `call` that is not `call.run`, `call.name` or `call.args`, or about `example` of a
+/// test that is not `example.run`.
+pub fn only_calls(name: &str, of_test: bool) -> String {
+    if of_test {
+        return format!("`{name}` is not a value, there is only `{name}.run`");
+    }
     format!(
         "`{name}` is not a value, there are only `try {name}.run`, `{name}.name` and `{name}.args`"
     )
@@ -408,7 +412,7 @@ impl Context {
 }
 
 impl Builder<'_> {
-    fn add_local(&mut self, name: &str, kind: LocalKind) {
+    pub fn add_local(&mut self, name: &str, kind: LocalKind) {
         let name = name.to_string();
         self.f.locals.push(Local { name, kind });
     }
@@ -502,8 +506,8 @@ impl Builder<'_> {
         if !text.fields.is_empty() && def.is_none() {
             self.check_no_errors("but no error can leave the default value of a field");
         }
-        let in_lambda = false;
-        self.add_local(&text.call, LocalKind::Call { in_lambda });
+        let (in_lambda, of_test) = (false, false);
+        self.add_local(&text.call, LocalKind::Call { in_lambda, of_test });
         let end = text.body.last().map_or(text.call_span, |last| last.span);
         let result = self.tail(&text.body, Ty::Unknown, end);
         let result = self.around_result(def, result, end);
@@ -565,8 +569,8 @@ impl Builder<'_> {
         let result = self.emit_typed(part, ty, span);
         self.end(End::Return(result));
         self.f.current = new;
-        let in_lambda = false;
-        self.add_local(CALL, LocalKind::Call { in_lambda });
+        let (in_lambda, of_test) = (false, false);
+        self.add_local(CALL, LocalKind::Call { in_lambda, of_test });
         let receiver = ExprKind::Local(CALL.into());
         let run = ExprKind::Call {
             receiver: Some(Box::new(Expr {
@@ -640,16 +644,22 @@ impl Builder<'_> {
             unreachable!("`is_around_call` has checked it");
         };
         let (name, bang) = split_bang(written);
-        let in_lambda = matches!(
-            self.local(call),
-            Some((_, LocalKind::Call { in_lambda: true }))
-        );
+        let (in_lambda, of_test) = match self.local(call) {
+            Some((_, LocalKind::Call { in_lambda, of_test })) => (*in_lambda, *of_test),
+            _ => (false, false),
+        };
+        let known: &[&str] = if of_test {
+            &["run"]
+        } else {
+            &["run", "name", "args"]
+        };
         let problem = if in_lambda {
             Some(format!(
-                "`{call}` is not allowed inside a lambda: the lambda may outlive the call"
+                "`{call}` is not allowed inside a lambda: the lambda may outlive the {}",
+                if of_test { "test" } else { "call" }
             ))
-        } else if !["run", "name", "args"].contains(&name) {
-            Some(only_calls(call))
+        } else if !known.contains(&name) {
+            Some(only_calls(call, of_test))
         } else if safe {
             Some(format!(
                 "`{call}` always exists, write it with a dot: `{call}.{name}`"
@@ -667,6 +677,10 @@ impl Builder<'_> {
             let value = self.emit(InstrKind::Nil, span);
             self.f.vars[value].ty = told();
             return value;
+        }
+        if of_test {
+            let id = self.code(self.outer.len()).id;
+            return self.emit(InstrKind::RunExample(id), span);
         }
         let wrapped = self.wrapped.clone();
         match name {

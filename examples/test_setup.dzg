@@ -1,0 +1,30 @@
+# Run: dzyga test examples/test_setup.dzg
+
+test_setup do
+  timeout 5
+
+  around tag: :db do |example|
+    puts "begin"
+    try example.run
+    puts "rollback"
+  end
+end
+
+describe "orders", tags: [:db] do
+  before do
+    puts "before"
+  end
+
+  it "saves an order" do
+    puts "test"
+    assert 1 + 1 == 2
+  end
+
+  it "counts a big report", tags: [:slow], timeout: 60 do
+    assert [1, 2, 3].sum == 6
+  end
+end
+
+test "works alone", serial: true do
+  assert true
+end

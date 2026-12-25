@@ -35,7 +35,7 @@ use std::rc::Rc;
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, Param, Slot,
-    StrPiece, Test, Type, TypeKind,
+    StrPiece, Test, TestSetup, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
@@ -53,7 +53,10 @@ use crate::{
     Var, VarId, missing_argument, rest_by_name,
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
-use classes::{Around, ClassInfo, ClassRule, lower_class, lower_copies, lower_group, lower_test};
+use classes::{
+    ClassInfo, ClassRule, SetupInfo, lower_class, lower_copies, lower_group, lower_setup,
+    lower_test,
+};
 pub use console::{Added, Console, Opened};
 use decorators::{DecoratorInfo, Wrapped, only_calls};
 use enums::EnumInfo;
@@ -232,6 +235,7 @@ fn lower_in(
         constants: cx.constants.clone(),
         types: cx.types.clone(),
         tests,
+        before_worker: cx.before_worker(),
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
         has_boundary: !cx.dynamic.is_empty() && cx.type_errors.is_empty(),
     };
@@ -296,11 +300,12 @@ fn lower_items(
                 }));
             }
             Item::Test(test, span) => {
-                let around = Around::default();
+                let around = cx.around_tests();
                 lower_test(cx, test, span, &around, Owner::FILE, functions, tests);
             }
+            Item::Setup(setup) => lower_setup(cx, setup, functions),
             Item::Group(group) => {
-                let around = Around::default();
+                let around = cx.around_tests();
                 lower_group(cx, group, &around, functions, tests);
             }
         }
@@ -375,6 +380,7 @@ enum Item<'a> {
     Test(&'a Test, Span),
     /// `describe` right in the file.
     Group(&'a Group),
+    Setup(&'a TestSetup),
 }
 
 /// Where the code is written.
@@ -593,6 +599,8 @@ struct Context {
     /// The texts of the library that are already here, and the ones the program needs too.
     library: Vec<TextId>,
     wanted: RefCell<Vec<TextId>>,
+    /// The only `test_setup`.
+    setup: Option<SetupInfo>,
     /// Decorators by their names.
     decorators: HashMap<String, Rc<DecoratorInfo>>,
     /// How many decorators the method has and its signature, by the number of the outer wrapper.
@@ -951,7 +959,7 @@ impl Context {
                 }
                 Item::Class(id, class) => self.fill_class(*id, class),
                 Item::Enum(id, declared) => self.fill_enum(*id, declared),
-                Item::Const(..) | Item::Test(..) | Item::Group(_) => {}
+                Item::Const(..) | Item::Test(..) | Item::Group(_) | Item::Setup(_) => {}
             }
         }
     }
@@ -1037,8 +1045,8 @@ enum LocalKind {
         /// A lambda sees the block but must not touch it: the block may live shorter.
         in_lambda: bool,
     },
-    /// `call` in `around` of a decorator.
-    Call { in_lambda: bool },
+    /// `call` in `around` of a decorator or `example` in `around` of a test.
+    Call { in_lambda: bool, of_test: bool },
 }
 
 /// Where `break` and `next` lead.
@@ -1638,6 +1646,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Decorator(_)
             | ExprKind::Macro(_)
             | ExprKind::Test(_)
+            | ExprKind::TestSetup(_)
             | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
@@ -2190,8 +2199,9 @@ impl<'a> Builder<'a> {
                     self.cx.error(target.span, message);
                     return self.value(value);
                 }
-                Some((_, LocalKind::Call { .. })) => {
-                    self.cx.error(target.span, only_calls(name));
+                Some((_, LocalKind::Call { of_test, .. })) => {
+                    let message = only_calls(name, *of_test);
+                    self.cx.error(target.span, message);
                     return self.value(value);
                 }
                 None => None,
@@ -2407,8 +2417,9 @@ impl<'a> Builder<'a> {
                     self.cx.error(span, message);
                     InstrKind::Nil
                 }
-                Some((_, LocalKind::Call { .. })) => {
-                    self.cx.error(span, only_calls(name));
+                Some((_, LocalKind::Call { of_test, .. })) => {
+                    let message = only_calls(name, *of_test);
+                    self.cx.error(span, message);
                     InstrKind::Nil
                 }
                 None => self.unknown_name(name, span),
@@ -2499,6 +2510,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Macro(_)
             | ExprKind::Assert(_)
             | ExprKind::Test(_)
+            | ExprKind::TestSetup(_)
             | ExprKind::Group(_) => {
                 self.statement(expr);
                 InstrKind::Nil
@@ -3646,6 +3658,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Decorator(_)
         | ExprKind::Macro(_)
         | ExprKind::Test(_)
+        | ExprKind::TestSetup(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),
         _ => false,

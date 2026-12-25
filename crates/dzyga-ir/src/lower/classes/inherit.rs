@@ -23,9 +23,12 @@ impl Context {
     pub fn inherit(&mut self, items: &[Item], next_id: &mut FuncId) {
         let classes = items.iter().filter_map(|item| match item {
             Item::Class(_, class) => Some(*class),
-            Item::Def(..) | Item::Enum(..) | Item::Const(..) | Item::Test(..) | Item::Group(_) => {
-                None
-            }
+            Item::Def(..)
+            | Item::Enum(..)
+            | Item::Const(..)
+            | Item::Test(..)
+            | Item::Group(_)
+            | Item::Setup(_) => None,
         });
         let old = self.old_classes.clone();
         let first_new = old.len();

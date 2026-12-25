@@ -1,19 +1,21 @@
 //! Test groups. A group is a hidden class: `let` in it is a `lazy` field, `before`, `after` and
 //! `it` are functions with an object, and a nested group is its subclass. The class has no name, so
-//! the texts of errors do not mention it.
+//! the texts of errors do not mention it. `test_setup` is around all groups, but it has no `let`, so
+//! its functions have no object.
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{
-    Body, ClassKind, Group, GroupItem, GroupItemKind, GroupName, Let, Test, Type,
+    Body, ClassKind, Group, GroupItem, GroupItemKind, GroupName, Hook, Let, Test, TestOptions,
+    TestSetup, Type,
 };
 
 use super::{BUILTIN_TYPES, ClassInfo, FieldInfo};
 use crate::lower::scopes::{Missing, Scope};
 use crate::lower::typing::{ConstCode, Late, LetCode};
-use crate::lower::{Builder, Context, Owner, Place, Ty, bang, end_of};
+use crate::lower::{Builder, Context, LocalKind, Owner, Place, Ty, bang, end_of};
 use crate::names::SELF;
 use crate::{Access, Bang, ClassId, End, FuncId, Function, InstrKind, VarId};
 
@@ -23,13 +25,62 @@ pub struct Around<'a> {
     /// The groups from the outside in.
     groups: Vec<ClassId>,
     /// In the order they run.
-    before: Vec<FuncId>,
-    after: Vec<FuncId>,
+    before: Vec<HookInfo>,
+    after: Vec<HookInfo>,
+    /// From the outside in.
+    around: Vec<HookInfo>,
+    options: TestOptions,
     /// `let` with a written type.
     types: Vec<(&'a str, &'a Type)>,
 }
 
+/// `before`, `after` or `around`: its function and the tests it is for.
+#[derive(Clone)]
+struct HookInfo {
+    func: FuncId,
+    word: Span,
+    tag: Option<String>,
+}
+
+impl HookInfo {
+    fn new(hook: &Hook, func: FuncId) -> Self {
+        Self {
+            func,
+            word: hook.word,
+            tag: hook.tag.clone(),
+        }
+    }
+
+    fn is_for(&self, tags: &[String]) -> bool {
+        self.tag.as_ref().is_none_or(|tag| tags.contains(tag))
+    }
+}
+
+/// `test_setup`: what it gives to every test.
+pub struct SetupInfo {
+    place: Span,
+    timeout: Option<f64>,
+    workers: Vec<HookInfo>,
+    before: Vec<HookInfo>,
+    after: Vec<HookInfo>,
+    around: Vec<HookInfo>,
+}
+
+/// How many `around` one test can have: they run inside each other.
+const MAX_AROUND: usize = 100;
+
 impl<'a> Around<'a> {
+    /// Adds what is written for a group or a test. The closest value wins, tags add up.
+    fn add_options(&mut self, options: &TestOptions) {
+        for tag in &options.tags {
+            if !self.options.tags.contains(tag) {
+                self.options.tags.push(tag.clone());
+            }
+        }
+        self.options.timeout = options.timeout.or(self.options.timeout);
+        self.options.serial = options.serial.or(self.options.serial);
+    }
+
     fn ty(&self, name: &str) -> Option<&'a Type> {
         let mut types = self.types.iter();
         types.find(|(known, _)| *known == name).map(|(_, ty)| *ty)
@@ -47,7 +98,33 @@ fn count(item: &GroupItem) -> usize {
         GroupItemKind::Let(_)
         | GroupItemKind::Before(_)
         | GroupItemKind::After(_)
+        | GroupItemKind::Around(_)
         | GroupItemKind::Test(_) => 1,
+    }
+}
+
+pub fn count_setup(setup: &TestSetup) -> usize {
+    setup.workers.len() + setup.hooks.len()
+}
+
+/// Adds the functions of `test_setup`.
+pub fn lower_setup(cx: &mut Context, setup: &TestSetup, functions: &mut Vec<Function>) {
+    for hook in &setup.workers {
+        lower_hook(cx, hook, Owner::FILE, "<before_worker>", functions);
+    }
+    for hook in &setup.hooks {
+        match hook {
+            GroupItemKind::Before(hook) => {
+                lower_hook(cx, hook, Owner::FILE, "<before>", functions);
+            }
+            GroupItemKind::After(hook) => lower_hook(cx, hook, Owner::FILE, "<after>", functions),
+            GroupItemKind::Around(hook) => {
+                lower_hook(cx, hook, Owner::FILE, "<around>", functions);
+            }
+            GroupItemKind::Let(_) | GroupItemKind::Test(_) | GroupItemKind::Group(_) => {
+                unreachable!("the parser does not allow it in `test_setup`")
+            }
+        }
     }
 }
 
@@ -62,6 +139,7 @@ pub fn lower_group<'a>(
     let name = cx.group_name(group);
     let id = cx.classes.len();
     let mut inner = around.clone();
+    inner.add_options(&group.options);
     let mut fields = match around.groups.last() {
         Some(outer) => cx.classes[*outer].fields.clone(),
         None => Vec::new(),
@@ -73,8 +151,9 @@ pub fn lower_group<'a>(
             GroupItemKind::Let(value) => {
                 cx.add_let(id, value, next, &mut inner, &mut fields);
             }
-            GroupItemKind::Before(_) => inner.before.push(next),
-            GroupItemKind::After(_) => after.push(next),
+            GroupItemKind::Before(hook) => inner.before.push(HookInfo::new(hook, next)),
+            GroupItemKind::After(hook) => after.push(HookInfo::new(hook, next)),
+            GroupItemKind::Around(hook) => inner.around.push(HookInfo::new(hook, next)),
             GroupItemKind::Test(_) | GroupItemKind::Group(_) => {}
         }
         next += count(item);
@@ -117,10 +196,9 @@ pub fn lower_group<'a>(
                 function.end(End::Return(result));
                 functions.push(function.finish(format!("<let {}>", value.name), 1));
             }
-            GroupItemKind::Before(body) => {
-                lower_body(cx, body, owner, "<before>".into(), functions);
-            }
-            GroupItemKind::After(body) => lower_body(cx, body, owner, "<after>".into(), functions),
+            GroupItemKind::Before(hook) => lower_hook(cx, hook, owner, "<before>", functions),
+            GroupItemKind::After(hook) => lower_hook(cx, hook, owner, "<after>", functions),
+            GroupItemKind::Around(hook) => lower_hook(cx, hook, owner, "<around>", functions),
             GroupItemKind::Test(test) => {
                 lower_test(cx, test, item.span, &inner, owner, functions, tests);
             }
@@ -139,39 +217,139 @@ pub fn lower_test(
     functions: &mut Vec<Function>,
     tests: &mut Vec<crate::Test>,
 ) {
+    let mut all = around.clone();
+    all.add_options(&test.options);
+    let tags = all.options.tags;
+    let chosen = |hooks: &[HookInfo]| -> Vec<FuncId> {
+        let hooks = hooks.iter().filter(|hook| hook.is_for(&tags));
+        hooks.map(|hook| hook.func).collect()
+    };
+    let wraps = all.around.iter().filter(|hook| hook.is_for(&tags));
+    let wraps: Vec<_> = wraps.map(|hook| (hook.func, hook.word)).collect();
+    if let Some((_, word)) = wraps.get(MAX_AROUND) {
+        let message = format!("a test cannot have more than {MAX_AROUND} `around`");
+        let is_told = cx.errors.iter().any(|error| error.span == *word);
+        if !is_told {
+            cx.error(*word, message);
+        }
+    }
     tests.push(crate::Test {
         groups: around.groups.clone(),
         name: test.name.clone(),
         span,
         name_span: test.name_span,
-        before: around.before.clone(),
+        timeout: all.options.timeout,
+        serial: all.options.serial.unwrap_or(false),
+        around: wraps,
+        before: chosen(&all.before),
         func: functions.len(),
-        after: around.after.clone(),
+        after: chosen(&all.after),
+        tags,
     });
     let name = format!("<test{}>", tests.len());
-    lower_body(cx, &test.body, owner, name, functions);
+    lower_body(cx, &test.body, None, owner, name, functions);
 }
 
-/// Commands of a test, `before` or `after`.
+fn lower_hook(
+    cx: &mut Context,
+    hook: &Hook,
+    owner: Owner,
+    name: &str,
+    functions: &mut Vec<Function>,
+) {
+    let param = hook.param.as_ref();
+    let param = param.map(|(param, span)| (param.as_str(), *span, name == "<around>"));
+    lower_body(cx, &hook.body, param, owner, name.into(), functions);
+}
+
+/// Commands of a test, `before` or `after`. The parameter is `example` of `around` if the last part
+/// is `true`, otherwise a number.
 fn lower_body(
     cx: &mut Context,
     body: &Body,
+    param: Option<(&str, Span, bool)>,
     owner: Owner,
     name: String,
     functions: &mut Vec<Function>,
 ) {
     let mut function = Builder::new(cx, Place::Test, owner, functions.len(), body);
     let object = owner.object.then(|| (SELF, Ty::Unknown, end_of(body)));
-    function.params(object.into_iter());
+    let number = param.filter(|(_, _, is_example)| !is_example);
+    let number = number.map(|(name, span, _)| (name, Ty::Int, span));
+    function.params(object.into_iter().chain(number));
+    if let Some((name, _, true)) = param {
+        let (in_lambda, of_test) = (false, true);
+        function.add_local(name, LocalKind::Call { in_lambda, of_test });
+    }
     for statement in body {
         function.statement(statement);
     }
     let nil = function.emit(InstrKind::Nil, end_of(body));
     function.end(End::Return(nil));
-    functions.push(function.finish(name, usize::from(owner.object)));
+    let params = usize::from(owner.object) + usize::from(number.is_some());
+    functions.push(function.finish(name, params));
 }
 
 impl Context {
+    /// `first` is the number of the first function of this `test_setup`.
+    pub fn collect_setup(&mut self, setup: &TestSetup, place: Span, first: FuncId) {
+        if let Some(known) = self.setup.as_ref().map(|known| known.place) {
+            let word = Span {
+                start: place.start,
+                end: place.start + "test_setup".len(),
+            };
+            let message = "there can only be one `test_setup` in a program".into();
+            self.repeated(word, message, known);
+            return;
+        }
+        let mut info = SetupInfo {
+            place,
+            timeout: setup.timeout,
+            workers: Vec::new(),
+            before: Vec::new(),
+            after: Vec::new(),
+            around: Vec::new(),
+        };
+        let workers = setup.workers.iter().enumerate();
+        info.workers = workers
+            .map(|(i, hook)| HookInfo::new(hook, first + i))
+            .collect();
+        let first = first + setup.workers.len();
+        for (i, item) in setup.hooks.iter().enumerate() {
+            let func = first + i;
+            match item {
+                GroupItemKind::Before(hook) => info.before.push(HookInfo::new(hook, func)),
+                GroupItemKind::After(hook) => info.after.push(HookInfo::new(hook, func)),
+                GroupItemKind::Around(hook) => info.around.push(HookInfo::new(hook, func)),
+                _ => {}
+            }
+        }
+        info.after.reverse();
+        self.setup = Some(info);
+    }
+
+    /// What `test_setup` gives to every test, also to those above it.
+    pub fn around_tests<'a>(&self) -> Around<'a> {
+        let Some(setup) = &self.setup else {
+            return Around::default();
+        };
+        Around {
+            before: setup.before.clone(),
+            after: setup.after.clone(),
+            around: setup.around.clone(),
+            options: TestOptions {
+                timeout: setup.timeout,
+                ..TestOptions::default()
+            },
+            ..Around::default()
+        }
+    }
+
+    pub fn before_worker(&self) -> Vec<(FuncId, Span)> {
+        let workers = self.setup.iter().flat_map(|setup| &setup.workers);
+        workers.map(|hook| (hook.func, hook.word)).collect()
+    }
+
     /// The name of the group. A name from the program must exist in it.
     fn group_name(&mut self, group: &Group) -> Rc<str> {
         let path = match &group.name {

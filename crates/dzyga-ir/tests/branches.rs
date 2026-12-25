@@ -321,7 +321,8 @@ fn too_many_cases() {
     let start = Instant::now();
     wrong(&code(&rows), "def", &["too many cases", "add `in _, _"]);
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    // Half a second alone, more when all the tests run at once.
+    assert!(took < Duration::from_secs(5), "{took:?}");
     rows.push(row(20));
     right(&code(&rows));
 }

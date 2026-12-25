@@ -1304,6 +1304,15 @@ fn tests_of_the_example() {
 }
 
 #[test]
+fn example_with_test_setup() {
+    let out = dzyga_in_repo(&["test", "examples/test_setup.dzg"]);
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let expected = fs::read(examples.join("test_setup.out")).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout == expected, "the output differs from .out");
+}
+
+#[test]
 fn all_tests_passed() {
     check_report(
         "test_passed",
@@ -1335,20 +1344,39 @@ fn wrong_call_of_test() {
         (&["test", "--native", path], "unknown option `--native`"),
         (&["test", path, "--native"], "unknown option `--native`"),
         (&["test", "--native"], "unknown option `--native`"),
+        (&["test", "--tag"], "no tag given after `--tag`"),
+        (
+            &["test", "--tag", "--skip", "a", path],
+            "no tag given after `--tag`",
+        ),
+        (
+            &["test", "--skip", "a", "--native", path],
+            "unknown option `--native`",
+        ),
+        (
+            &["test", path, "--tag", "db"],
+            "`--tag` goes before the file name",
+        ),
     ] {
         let out = dzyga(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains(problem), "{stderr}");
-        assert!(stderr.contains("dzyga test [FILE.dzg]"), "{stderr}");
+        assert!(
+            stderr.contains("dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]"),
+            "{stderr}"
+        );
     }
 }
 
 #[test]
 fn help_names_test_but_not_the_hidden_command() {
     let help = String::from_utf8(dzyga(&["--help"]).stdout).unwrap();
-    assert!(help.contains("dzyga test [FILE.dzg]"), "{help}");
+    assert!(
+        help.contains("dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]"),
+        "{help}"
+    );
     assert!(help.contains("from the whole project"), "{help}");
     assert!(help.contains("The project root"), "{help}");
     assert!(!help.contains("__"), "{help}");
@@ -1547,7 +1575,8 @@ fn endless_tests_are_stopped() {
                   end\nend\n\
                   describe \"second\" do\n  after do\n    loop { puts 1 }\n  end\n  \
                   it \"prints\" do\n    assert false\n  end\nend\n\
-                  test \"correct\" do\nend";
+                  test \"correct\" do\nend\n\
+                  test \"longer\", timeout: 12 do\n  loop { }\nend";
     let start = Instant::now();
     let (code, stdout, stderr) = test_source("test_endless", source);
     let time = start.elapsed();
@@ -1555,19 +1584,149 @@ fn endless_tests_are_stopped() {
     let ones = "    | 1\n".repeat(1000);
     let expected = format!(
         "endless\n  ✗ first\n    | a\nsecond\n  ✗ prints\n{ones}    \
-         | ... the rest is not shown\n✓ correct\n\nFailed:\n\n\
+         | ... the rest is not shown\n✓ correct\n✗ longer\n\nFailed:\n\n\
          1. endless first (FILE:5)\n\
          FILE:5:6: test did not finish in 10 seconds\n  it \"first\" do\n     ^^^^^^^\n\n\
          2. second prints (FILE:16)\n\
          FILE:17:12: assert failed\n  got: false\n    assert false\n           ^^^^^\n\
          FILE:16:6: test did not finish in 10 seconds\n  it \"prints\" do\n     ^^^^^^^^\n\n\
-         Tests: 3, failed: 2\n"
+         3. longer (FILE:22)\n\
+         FILE:22:6: test did not finish in 12 seconds\ntest \"longer\", timeout: 12 do\n     ^^^^^^^^\n\n\
+         Tests: 4, failed: 3\n"
     );
     assert_eq!(stdout, expected);
-    assert!(time >= Duration::from_secs(10), "{time:?}");
+    assert!(time >= Duration::from_secs(12), "{time:?}");
     if cores() > 1 {
-        assert!(time < Duration::from_secs(19), "{time:?}");
+        assert!(time < Duration::from_secs(21), "{time:?}");
     }
+}
+
+#[test]
+fn own_time_and_serial_tests() {
+    // A `serial` test starts only after all the others, one at a time.
+    let source = "test \"serial\", serial: true, timeout: 1 do\n  loop { }\nend\n\
+                  test \"fast\" do\nend\n\
+                  test \"half\", timeout: 0.5 do\n  loop { }\nend\n\
+                  describe \"g\", serial: true, timeout: 1 do\n  it \"a\" do\n    loop { }\n  end\nend\n\
+                  test \"big\", timeout: 1e300 do\nend";
+    let start = Instant::now();
+    let (code, stdout, stderr) = test_source("test_serial", source);
+    let time = start.elapsed();
+    assert_eq!((code, stderr.as_str()), (Some(1), ""));
+    let report = "✗ serial\n✓ fast\n✗ half\ng\n  ✗ a\n✓ big\n\nFailed:\n";
+    assert!(stdout.starts_with(report), "{stdout}");
+    for text in ["1 second\n", "0.5 seconds\n"] {
+        let text = format!("test did not finish in {text}");
+        assert!(stdout.contains(&text), "{stdout}");
+    }
+    assert!(time >= Duration::from_millis(2500), "{time:?}");
+}
+
+#[test]
+fn chosen_tests() {
+    let source = "test \"a\", tags: [:db] do\nend\ntest \"b\", tags: [:db, :slow] do\nend\n\
+                  test \"c\" do\nend\ntest \"d\", tags: [:net] do\nend";
+    let folder = save_project("chosen_tests", &[("a.dzg", source.as_bytes())]);
+    let check = |options: &[&str], expected: &str| {
+        check_tests(&folder, &[options, &["a.dzg"]].concat(), 0, expected);
+    };
+    check(&["--tag", "db"], "✓ a\n✓ b\n\nTests: 2, all passed\n");
+    check(&["--skip", "db"], "✓ c\n✓ d\n\nTests: 2, all passed\n");
+    check(
+        &["--tag", "db", "--skip", "slow"],
+        "✓ a\n\nTests: 1, all passed\n",
+    );
+    let several = ["--tag", "slow", "--tag", "net"];
+    check(&several, "✓ b\n✓ d\n\nTests: 2, all passed\n");
+    check(&["--tag", "slow", "--skip", "db"], "No tests\n");
+    let typo = "dzyga: no test has the tag `dbb`, there are `db`, `net`, `slow`\n";
+    for option in ["--tag", "--skip"] {
+        let out = test_in(&folder, &[option, "dbb", "a.dzg"]);
+        assert_eq!(out, (Some(1), String::new(), typo.into()));
+    }
+}
+
+#[test]
+fn chosen_tests_of_a_project() {
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("tests/a.dzg", b"test \"a\" do\nend"),
+        ("tests/b.dzg", b"test \"b\", tags: [:db] do\nend"),
+    ];
+    let folder = save_project("chosen_in_a_project", &files);
+    let only_b = "tests/b.dzg\n  ✓ b\n\nTests: 1, all passed\n";
+    check_tests(&folder, &["--tag", "db"], 0, only_b);
+    check_tests(&folder, &["--tag", "db", "tests/a.dzg"], 0, "No tests\n");
+    let (code, stdout, stderr) = test_in(&folder, &["--tag", "dbb"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(stderr.contains("`dbb`"), "{stderr}");
+}
+
+#[test]
+fn setup_in_a_project() {
+    let setup = "test_setup do\n  before do\n    puts \"common\"\n  end\nend";
+    let files = [
+        ("Spinfile", &b""[..]),
+        ("main.dzg", b"puts \"main\""),
+        ("tests/a.dzg", b"test \"a\" do\nend"),
+        ("tests/setup.dzg", setup.as_bytes()),
+    ];
+    let folder = save_project("setup_in_a_project", &files);
+    let expected = "✓ a\n  | common\n\nTests: 1, all passed\n";
+    check_tests(&folder, &["tests/a.dzg"], 0, expected);
+    let done = (Some(0), "main\n".into(), String::new());
+    assert_eq!(dzyga_in(&folder, &["run", "main.dzg"]), done);
+
+    fs::write(folder.join("tests/b.dzg"), "# Second\ntest_setup do\nend").unwrap();
+    let (code, stdout, stderr) = test_in(&folder, &[]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    let place = "tests/setup.dzg:1:1: there can only be one `test_setup`";
+    assert!(stderr.starts_with(place), "{stderr}");
+    assert!(stderr.contains("tests/b.dzg:2"), "{stderr}");
+}
+
+#[test]
+fn before_worker_runs_once_in_each_process() {
+    let setup =
+        "test_setup do\n  before_worker do |number|\n    puts \"worker #{number}\"\n  end\nend\n";
+    let count = cores() + 3;
+    let tests: String = (0..count)
+        .map(|n| format!("test \"{n}\" do\nend\n"))
+        .collect();
+    let (code, stdout, stderr) = test_source("workers", &(setup.to_string() + &tests));
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.ends_with(&format!("Tests: {count}, all passed\n")),
+        "{stdout}"
+    );
+    let mut numbers: Vec<&str> = stderr.lines().collect();
+    numbers.sort_by_key(|line| (line.len(), *line));
+    let expected: Vec<String> = (1..=cores()).map(|n| format!("worker {n}")).collect();
+    assert_eq!(numbers, expected);
+
+    // The process that replaces a stopped one has the same number.
+    let source = setup.to_string()
+        + "describe \"g\", serial: true do\n  it \"a\", timeout: 0.5 do\n    loop { }\n  end\n  \
+           it \"b\" do\n  end\nend";
+    let (code, stdout, stderr) = test_source("replaced_worker", &source);
+    assert_eq!((code, stderr.as_str()), (Some(1), "worker 1\nworker 1\n"));
+    assert!(stdout.starts_with("g\n  ✗ a\n  ✓ b\n"), "{stdout}");
+
+    let nothing = (Some(0), "No tests\n".into(), String::new());
+    assert_eq!(test_source("workers_without_tests", setup), nothing);
+}
+
+#[test]
+fn broken_before_worker() {
+    let tests: String = (0..cores() + 1)
+        .map(|n| format!("test \"{n}\" do\nend\n"))
+        .collect();
+    let setup = "test_setup do\n  before_worker do\n    panic \"no database\"\n  end\nend\n";
+    let (code, stdout, stderr) = test_source("broken_worker", &(setup.to_string() + &tests));
+    let failure =
+        "FILE:3:5: panic: no database\n    panic \"no database\"\n    ^^^^^^^^^^^^^^^^^^^\n";
+    assert_eq!((code, stderr.as_str()), (Some(1), failure));
+    assert!(!stdout.contains("Tests:"), "{stdout}");
 }
 
 fn cores() -> usize {
@@ -1836,7 +1995,10 @@ fn wrong_call_of_test_in_a_project() {
     ] {
         let (code, stdout, stderr) = test_in(&folder, args);
         assert_eq!((code, stdout.as_str()), (Some(2), ""), "{args:?}");
-        assert!(stderr.contains("dzyga test [FILE.dzg]"), "{stderr}");
+        assert!(
+            stderr.contains("dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]"),
+            "{stderr}"
+        );
     }
     for (file, problem) in [("missing.dzg", "no such file"), (".", "it is a directory")] {
         let (code, stdout, stderr) = test_in(&folder, &[file]);

@@ -22,7 +22,7 @@ Dzyga, a programming language
 
 Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga build [-o PATH] FILE.dzg
-       dzyga test [FILE.dzg]
+       dzyga test [--tag NAME] [--skip NAME] [FILE.dzg]
        dzyga check [FILE.dzg]
        dzyga expand FILE.dzg
        dzyga console
@@ -34,6 +34,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
                    For now only numbers, structs, functions, conditions and loops
       -o PATH      where to put it, by default the name of the program in the current folder
   test [FILE.dzg]  run the tests from a file, or from the whole project if there is no file
+      --tag NAME   only tests with this tag, for several options one of the tags is enough
+      --skip NAME  no tests with this tag. Options go before the file name
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
   expand FILE.dzg  show the code of a file after macros. It is for reading: variables of a macro have
                    the names from its text, though they never mix with yours
@@ -77,30 +79,23 @@ fn main() -> ExitCode {
                 Err(problem) => wrong_usage(&problem),
             };
         }
-        [command @ ("test" | "check")] => {
-            let all = if command == "test" {
-                test::test_all
-            } else {
-                check::check_all
+        ["test", ref rest @ ..] => {
+            let (choice, count) = match choice(rest) {
+                Ok(found) => found,
+                Err(problem) => return wrong_usage(&problem),
             };
-            return match project::current_root() {
-                Some(root) => in_thread(|| all(&root)),
-                None => wrong_usage("no file given, and there is no `Spinfile` here or above"),
+            let run = |file: Option<&Path>, root: &Path| match file {
+                Some(file) => test::test(file, &choice),
+                None => test::test_all(root, &choice),
             };
+            return in_project("test", &rest[count..], &args[1 + count..], run);
         }
-        ["test" | "check", option] if option.starts_with('-') => {
-            return wrong_usage(&format!("unknown option `{option}`"));
-        }
-        ["test", _] => return in_thread(|| test::test(Path::new(&args[1]))),
-        ["check", _] => return in_thread(|| check::check(Path::new(&args[1]))),
-        [command @ ("test" | "check"), ref rest @ ..] => {
-            // The option comes first: `dzyga test --native a.dzg`.
-            let option = rest.iter().find(|word| word.starts_with('-'));
-            let problem = match option {
-                Some(option) => format!("unknown option `{option}`"),
-                None => format!("`dzyga {command}` takes one file, `{}` is extra", rest[1]),
+        ["check", ref rest @ ..] => {
+            let run = |file: Option<&Path>, root: &Path| match file {
+                Some(file) => check::check(file),
+                None => check::check_all(root),
             };
-            return wrong_usage(&problem);
+            return in_project("check", rest, &args[1..], run);
         }
         ["expand"] => return wrong_usage("no file given"),
         ["expand", ref rest @ ..] => {
@@ -134,6 +129,54 @@ fn main() -> ExitCode {
         _ => return wrong_usage(&format!("unknown command `{}`", words.join(" "))),
     }
     ExitCode::SUCCESS
+}
+
+/// Options of `dzyga test` before the file name and how many words they take.
+fn choice(words: &[&str]) -> Result<(test::Choice, usize), String> {
+    let mut choice = test::Choice::default();
+    let mut count = 0;
+    while let Some(option @ ("--tag" | "--skip")) = words.get(count).copied() {
+        let name = words.get(count + 1).filter(|name| !name.starts_with('-'));
+        let name = name.ok_or_else(|| format!("no tag given after `{option}`"))?;
+        let tags = if option == "--tag" {
+            &mut choice.tags
+        } else {
+            &mut choice.skip
+        };
+        tags.push(name.to_string());
+        count += 2;
+    }
+    Ok((choice, count))
+}
+
+/// Runs the command with the only file or, if there is none, with the root of the project. `words`
+/// are the same as `args`.
+fn in_project(
+    command: &str,
+    words: &[&str],
+    args: &[OsString],
+    run: impl FnOnce(Option<&Path>, &Path) -> Result<u8, ()> + Send,
+) -> ExitCode {
+    // The option comes first: `dzyga test --native a.dzg`.
+    if let Some(option) = words.iter().find(|word| word.starts_with('-')) {
+        let problem = if command == "test" && ["--tag", "--skip"].contains(option) {
+            format!("`{option}` goes before the file name")
+        } else {
+            format!("unknown option `{option}`")
+        };
+        return wrong_usage(&problem);
+    }
+    match args {
+        [] => match project::current_root() {
+            Some(root) => in_thread(|| run(None, &root)),
+            None => wrong_usage("no file given, and there is no `Spinfile` here or above"),
+        },
+        [file] => in_thread(|| run(Some(Path::new(file)), Path::new(""))),
+        _ => wrong_usage(&format!(
+            "`dzyga {command}` takes one file, `{}` is extra",
+            words[1]
+        )),
+    }
 }
 
 fn wrong_usage(problem: &str) -> ExitCode {

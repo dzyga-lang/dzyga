@@ -32,6 +32,7 @@ use crate::steps::{
 };
 use crate::table::Kind;
 use crate::tags::{self, Call};
+use crate::test::run_example;
 use crate::value::{Code, Lambda, Lock, Object, Raised, Value, Variant, Walk};
 
 /// What the program gets from outside and where it writes.
@@ -361,6 +362,7 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
         errors: env.errors,
         sources: env.sources,
         files: None,
+        example: None,
     };
     let mut constants = no_constants(program, env.args);
     let main = Program::MAIN;
@@ -812,6 +814,9 @@ pub fn execute(
                     output.out.flush()?;
                 }
                 input.line()
+            }
+            InstrKind::RunExample(around) => {
+                run_example(program, *around, constants, input, output)?
             }
             InstrKind::ReadFile(path) => match vars[*path].inner() {
                 Value::Str(path) => {

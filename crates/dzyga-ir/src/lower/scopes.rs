@@ -7,7 +7,7 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
-use super::classes::{BUILTIN_TYPES, count_functions};
+use super::classes::{BUILTIN_TYPES, count_functions, count_setup};
 use super::enums::EnumInfo;
 use super::log::NOT_A_VALUE;
 use super::macros::NO_FILE;
@@ -198,6 +198,11 @@ impl Context {
                 ExprKind::Test(test) => {
                     items.push(Item::Test(test, statement.span));
                     *next_id += 1;
+                }
+                ExprKind::TestSetup(setup) => {
+                    self.collect_setup(setup, statement.span, *next_id);
+                    items.push(Item::Setup(setup));
+                    *next_id += count_setup(setup);
                 }
                 ExprKind::Extend(extend) => {
                     self.collect_extend(extend, statement.span, items, next_id);

@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Decorated, Decorator, Def, Enum, Expr,
-    ExprKind, Extend, Group, GroupItemKind, GroupName, Include, Let, Macro, Mark, Param, Pattern,
-    PatternKind, Slot, SlotKind, StrPiece, Type, TypeKind, TypeParam,
+    ExprKind, Extend, Group, GroupItemKind, GroupName, Hook, Include, Let, Macro, Mark, Param,
+    Pattern, PatternKind, Slot, SlotKind, StrPiece, Test, TestOptions, TestSetup, Type, TypeKind,
+    TypeParam,
 };
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
@@ -161,7 +162,8 @@ fn expr(e: &Expr) -> String {
             format!("->({params}) {{ {} }}", show(&lambda.body))
         }
         ExprKind::Assert(condition) => format!("assert {}", expr(condition)),
-        ExprKind::Test(test) => format!("test {:?} {{ {} }}", test.name, show(&test.body)),
+        ExprKind::Test(test) => show_test("test", test),
+        ExprKind::TestSetup(setup) => show_setup(setup),
         ExprKind::Group(group) => show_group(group),
         ExprKind::Macro(declared) => show_macro(declared),
         ExprKind::Quote(quote) => {
@@ -189,13 +191,59 @@ fn show_group(group: &Group) -> String {
     };
     let items = group.items.iter().map(|item| match &item.kind {
         GroupItemKind::Let(value) => show_let(value),
-        GroupItemKind::Before(body) => format!("before {{ {} }}", show(body)),
-        GroupItemKind::After(body) => format!("after {{ {} }}", show(body)),
-        GroupItemKind::Test(test) => format!("it {:?} {{ {} }}", test.name, show(&test.body)),
+        GroupItemKind::Test(test) => show_test("it", test),
         GroupItemKind::Group(group) => show_group(group),
+        hook => show_hook(hook),
     });
     let items: Vec<String> = items.collect();
-    format!("group {name} {{ {} }}", items.join("; "))
+    let options = show_options(&group.options);
+    format!("group {name}{options} {{ {} }}", items.join("; "))
+}
+
+fn show_test(word: &str, test: &Test) -> String {
+    let options = show_options(&test.options);
+    format!("{word} {:?}{options} {{ {} }}", test.name, show(&test.body))
+}
+
+fn show_options(options: &TestOptions) -> String {
+    let mut text = String::new();
+    if !options.tags.is_empty() {
+        text += &format!(" tags:{}", options.tags.join(","));
+    }
+    if let Some(timeout) = options.timeout {
+        text += &format!(" timeout:{timeout}");
+    }
+    if let Some(serial) = options.serial {
+        text += &format!(" serial:{serial}");
+    }
+    text
+}
+
+fn show_hook(hook: &GroupItemKind) -> String {
+    let (word, hook) = match hook {
+        GroupItemKind::Before(hook) => ("before", hook),
+        GroupItemKind::After(hook) => ("after", hook),
+        GroupItemKind::Around(hook) => ("around", hook),
+        other => panic!("not a hook: {other:?}"),
+    };
+    show_hook_code(word, hook)
+}
+
+fn show_hook_code(word: &str, hook: &Hook) -> String {
+    let tag = hook.tag.as_ref();
+    let tag = tag.map_or(String::new(), |tag| format!(" tag:{tag}"));
+    let param = hook.param.as_ref();
+    let param = param.map_or(String::new(), |(name, _)| format!(" |{name}|"));
+    format!("{word}{tag}{param} {{ {} }}", show(&hook.body))
+}
+
+fn show_setup(setup: &TestSetup) -> String {
+    let timeout = setup.timeout.map(|timeout| format!("timeout {timeout}"));
+    let workers = setup.workers.iter();
+    let workers = workers.map(|hook| show_hook_code("before_worker", hook));
+    let parts = timeout.into_iter().chain(workers);
+    let parts: Vec<String> = parts.chain(setup.hooks.iter().map(show_hook)).collect();
+    format!("test_setup {{ {} }}", parts.join("; "))
 }
 
 fn show_let(value: &Let) -> String {
@@ -3662,7 +3710,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 34] = [
+const EXAMPLES: [&str; 35] = [
     "hello",
     "variables",
     "functions",
@@ -3687,6 +3735,7 @@ const EXAMPLES: [&str; 34] = [
     "arrays",
     "script",
     "tests",
+    "test_setup",
     "generics",
     "mixins",
     "comparable",
@@ -4281,6 +4330,7 @@ fn nested_groups() {
 #[test]
 fn other_code_in_a_group() {
     let list = [
+        "`around`",
         "`it`",
         "`let`",
         "`before`",
@@ -4306,11 +4356,25 @@ fn other_code_in_a_group() {
 #[test]
 fn group_words_outside_a_group() {
     let inside = "is only allowed inside `describe`";
+    let around = "is only allowed in `describe` and `test_setup`";
+    for (source, word) in [
+        ("before do\nend", "`before`"),
+        ("after do\nend", "`after`"),
+        ("before tag: :db do\nend", "`before`"),
+        ("around do |example|\nend", "`around`"),
+        ("around tag: :db do |example|\nend", "`around`"),
+    ] {
+        check_error(source, "1:1", &[word, around]);
+    }
+    let source = "before_worker do |number|\nend";
+    check_error(
+        source,
+        "1:1",
+        &["`before_worker` is only allowed in `test_setup`"],
+    );
     for (source, word) in [
         ("it \"a\" do\nend", "`it`"),
         ("context \"a\" do\nend", "`context`"),
-        ("before do\nend", "`before`"),
-        ("after do\nend", "`after`"),
         ("let a = 1", "`let`"),
         ("let a : Int = 1", "`let`"),
     ] {
@@ -4444,29 +4508,133 @@ fn what_tests_cannot_do_yet() {
     let source = "test \"a\" do\n  sent = stub Http.get(url : String) : String\nend";
     check_error(source, "2:10", &[stub]);
     check_error("stub Http.get(url : String) : String", "1:1", &[stub]);
-    check_error(
-        "test \"a\", tags: [:slow] do\nend",
-        "1:11",
-        &["not supported yet: `tags:`"],
-    );
-    check_error(
-        "describe A do\n  before tag: :db do\n  end\nend",
-        "2:10",
-        &["not supported yet: `tag:`"],
-    );
-    check_error(
-        "describe A do\n  it \"a\", timeout: 5 do\n  end\nend",
-        "2:11",
-        &["not supported yet: `timeout:`"],
-    );
-    check_error(
-        "describe A do\n  after 5 do\n  end\nend",
-        "2:9",
-        &["not supported yet"],
-    );
     check(
         "stub = 1\nstub + 1\nstub(1)",
         "stub = 1; ($stub + 1); stub(1)",
+    );
+}
+
+#[test]
+fn options_of_tests_and_groups() {
+    check(
+        "test \"a\", tags: [:slow, :db] do\nend\n\
+         describe Shop::Cart, serial: true, timeout: 60 do\n  \
+         it \"b\", serial: false,\n    timeout: 0.5 do\n  end\n  \
+         context \"c\", tags: [] do\n  end\nend",
+        "test \"a\" tags:slow,db {  }; group Shop::Cart timeout:60 serial:true { \
+         it \"b\" timeout:0.5 serial:false {  }; group \"c\" {  } }",
+    );
+    let known = "`tags:`, `timeout:` and `serial:`";
+    for (options, column, word) in [
+        ("tags: :db", 17, "array of symbols"),
+        ("tags: [\"db\"]", 17, "array of symbols"),
+        ("timeout: 0", 20, "more than zero"),
+        ("timeout: 0.0", 20, "more than zero"),
+        ("timeout: -1", 20, "more than zero"),
+        ("timeout: LIMIT", 20, "more than zero"),
+        ("timeout: 1.minute", 20, "more than zero"),
+        ("serial: 1", 19, "`true` or `false`"),
+        ("tag: [:db]", 11, known),
+        ("5", 11, known),
+        ("tags", 11, known),
+        ("tags: [:a], tags: [:b]", 23, "twice"),
+    ] {
+        for (before, after, line) in [("test", "", 1), ("describe A do\n  it", "\nend", 2)] {
+            let source = format!("{before} \"a\", {options} do\nend{after}");
+            // `it` has two spaces before it and is two letters shorter.
+            check_error(&source, &format!("{line}:{column}"), &[word]);
+        }
+        let source = format!("describe \"a\", {options} do\nend");
+        check_error(&source, &format!("1:{}", column + 4), &[word]);
+    }
+}
+
+#[test]
+fn arounds_and_tags_of_hooks() {
+    check(
+        "describe A do\n  before tag: :db do\n    a = 1\n  end\n  after tag: :db do end\n  \
+         around do |example|\n    try example.run\n  end\n  \
+         around tag: :slow do |e|\n    e.run\n  end\nend",
+        "group A { before tag:db { a = 1 }; after tag:db {  }; \
+         around |example| { (try $example.run()) }; around tag:slow |e| { $e.run() } }",
+    );
+    for (hook, place, word) in [
+        ("around do", "2:3", "`around do |example|`"),
+        ("around do |a, b|", "2:15", "only one parameter"),
+        ("before :db do", "2:10", "`before tag: :db do`"),
+        ("before tag: [:db] do", "2:15", "`before tag: :db do`"),
+        ("after tags: :db do", "2:9", "`after tag: :db do`"),
+        ("after tag: :a, tag: :b do", "2:16", "one tag"),
+        ("before do |x|", "2:13", "cannot have parameters"),
+        ("around { |example|", "2:10", "`do`"),
+    ] {
+        check_error(
+            &format!("describe A do\n  {hook}\n  end\nend"),
+            place,
+            &[word],
+        );
+    }
+}
+
+#[test]
+fn test_setup() {
+    check(
+        "test_setup do\n  timeout 0.5\n  before_worker do |number|\n    puts number\n  end\n  \
+         before_worker do\n  end\n  before do\n  end\n  after tag: :db do\n  end\n  \
+         around do |example|\n    example.run\n  end\nend\ntest_setup do end",
+        "test_setup { timeout 0.5; before_worker |number| { puts($number) }; before_worker {  }; \
+         before {  }; after tag:db {  }; around |example| { $example.run() } }; test_setup {  }",
+    );
+    let list = [
+        "`timeout`",
+        "`before_worker`",
+        "`before`",
+        "`after`",
+        "`around`",
+    ];
+    for code in [
+        "puts 1",
+        "let a = 1",
+        "it \"a\" do\nend",
+        "x = 1",
+        "5",
+        "before = 1",
+        "def f\nend",
+    ] {
+        check_error(&format!("test_setup do\n  {code}\nend"), "2:3", &list);
+    }
+    for (code, place, word) in [
+        ("order :random", "2:3", "not supported yet: `order`"),
+        ("timeout LIMIT", "2:11", "more than zero"),
+        ("timeout 0", "2:11", "more than zero"),
+        ("timeout", "2:3", "`timeout 30`"),
+        ("timeout 1\n  timeout 2", "3:3", "twice"),
+        ("before_worker 5 do\n  end", "2:17", "no arguments"),
+        ("before_worker tag: :db do\n  end", "2:17", "no arguments"),
+        (
+            "before_worker do |a, b|\n  end",
+            "2:22",
+            "only one parameter",
+        ),
+    ] {
+        check_error(&format!("test_setup do\n  {code}\nend"), place, &[word]);
+    }
+    for source in [
+        "if true\n  test_setup do\n  end\nend",
+        "test \"a\" do\n  test_setup do\n  end\nend",
+    ] {
+        check_error(
+            source,
+            "2:3",
+            &["`test_setup` is only allowed directly in a file"],
+        );
+    }
+    let list = ["`it`", "`around`"];
+    check_error("describe A do\n  test_setup do\n  end\nend", "2:3", &list);
+    check_error("test_setup do", "1:1", &["`end`"]);
+    check(
+        "def test_setup(x)\nend\ntest_setup(1)\ntest_setup do\nend",
+        "def test_setup(x) {  }; test_setup(1); test_setup() {||  }",
     );
 }
 
