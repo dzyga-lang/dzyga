@@ -170,6 +170,18 @@ impl Call<'_> {
         let forall = &self.func.forall;
         let mut found = vec![None; forall.len()];
         let params = &self.func.vars[..self.func.params];
+        // The type given as an argument is exactly `T`.
+        for (param, value) in params.iter().zip(self.args) {
+            if let (Ty::Type(id), Value::Type(ty)) = (param.ty, value) {
+                compare(
+                    &program.types,
+                    forall,
+                    &mut found,
+                    program.types.item(id),
+                    *ty,
+                );
+            }
+        }
         for (param, value) in params.iter().zip(self.args) {
             let ty = known.replace(&program.types, param.ty);
             learn(program, forall, &mut found, ty, value);

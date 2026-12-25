@@ -1,0 +1,50 @@
+# A type as an argument: `Type(T)` in the signature, just the type in the call.
+
+class User
+  include Json
+
+  id : Int
+  name : String = "nobody"
+end
+
+module Repo
+  # In a real program the text would come from a database.
+  def find(type : Type(T), id : Int) : T raises JsonError forall T
+    try load("{\"id\": #{id}}", type)
+  end
+end
+
+def load(text : String, type : Type(T)) : T raises JsonError forall T
+  try JSON.parse(text, type)
+end
+
+def load_all(text : String, type : Type(T)) : Array(T) raises JsonError forall T
+  try JSON.parse(text, Array(T))
+end
+
+def none_of(type : Type(T)) : Array(T) forall T
+  []
+end
+
+def pick(type : Type(T), a : T) : T forall T
+  a
+end
+
+user = load!("{\"id\": 5, \"name\": \"Ann\"}", User)
+puts user.name
+puts load!("[1, 2]", Array(Int))
+puts load_all!("[{\"id\": 1}, {\"id\": 2}]", User).map { |one| one.id }
+puts Repo.find!(User, 7).id
+
+numbers = none_of(Int)
+numbers << 3
+puts numbers
+
+# `T` is exactly the written type, so the number becomes `Float`.
+puts pick(Float, 1)
+
+begin
+  try load("{\"id\": \"x\"}", User)
+rescue e : JsonError
+  puts e.message
+end

@@ -58,6 +58,8 @@ pub enum Value {
     Tuple(Rc<Tuple>),
     /// A piece of code. Only macros have them.
     Code(Rc<Code>),
+    /// A type in the place of `Type(T)`. The program can only pass it on.
+    Type(Ty),
     /// A struct, an array or `Hash` before a dot, `[ ]` or `<<`, and `self` of a struct. It does
     /// not reach the program either.
     Place(Rc<Place>),
@@ -134,6 +136,7 @@ impl Value {
             Self::Variant(variant) => &variant.enum_name,
             Self::Tuple(_) => "tuple",
             Self::Code(_) => "a piece of code",
+            Self::Type(_) => "a type",
             Self::Place(place) => place.value.type_name(),
             Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
@@ -446,6 +449,7 @@ impl<'a> Writer<'a> {
             Value::Post(_) => out.push_str("<message>"),
             Value::Future(_) => out.push_str("<future>"),
             Value::Code(_) => return Err(NO_TEXT.into()),
+            Value::Type(_) => out.push_str("<type>"),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
             Value::Error(error) => self.error(value, &error.object, depth)?,
             Value::Variant(variant) => self.variant(variant, depth)?,

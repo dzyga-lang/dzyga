@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::ir::line;
-use crate::{Access, ClassId, Classes, EnumId, Library, Ty, Types};
+use crate::{Access, ClassId, Classes, EnumId, Library, ParamId, Ty, Types};
 
 /// How to look at types: while classes are being put together there are no `Classes` yet.
 pub struct Json<'a> {
@@ -13,6 +13,8 @@ pub struct Json<'a> {
     /// The first variant with data.
     pub data: &'a dyn Fn(EnumId) -> Option<Rc<str>>,
     pub name: &'a dyn Fn(Ty) -> String,
+    /// Whether `T` is known while the program runs: the function has a parameter `Type(T)`.
+    pub has_type: &'a dyn Fn(ParamId) -> bool,
 }
 
 impl Json<'_> {
@@ -45,6 +47,11 @@ impl Json<'_> {
                 format!("`{ty}` has no JSON, add `include Json` to it")
             }),
             Ty::Mixin(id) if !strict && (self.has_json)(id) => None,
+            Ty::Param(id) if (self.has_type)(id) => None,
+            Ty::Param(_) => Some(format!(
+                "nobody knows here what `{0}` is, add a parameter `type : Type({0})`",
+                name()
+            )),
             _ => Some(format!("there is no JSON for `{}`", name())),
         }
     }
