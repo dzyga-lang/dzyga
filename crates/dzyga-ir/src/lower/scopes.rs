@@ -69,6 +69,8 @@ pub struct BodyConst {
     pub func: FuncId,
     /// The whole assignment.
     pub span: Span,
+    /// It is not a constant but a `single actor` that starts in this place.
+    pub single: Option<ClassId>,
 }
 
 impl Scope {
@@ -196,6 +198,7 @@ impl Context {
                             scope,
                             func: *next_id,
                             span: statement.span,
+                            single: None,
                         });
                         *next_id += 1;
                     }
@@ -246,6 +249,9 @@ impl Context {
         self.scopes.push(Rc::new(inner));
         self.collect_class(class, name, scope, next_id);
         self.declare(outer, &class.name, Named::Class(id), class.name_span);
+        if let Some(single) = class.single {
+            self.collect_single(id, single, class.name_span);
+        }
         self.collect_body(scope, &class.items, items, next_id);
     }
 

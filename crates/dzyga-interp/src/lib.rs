@@ -27,6 +27,7 @@ mod parallel;
 mod range;
 mod ready;
 mod run;
+mod singles;
 mod sort;
 mod spread;
 mod steps;

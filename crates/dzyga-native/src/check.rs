@@ -164,6 +164,7 @@ fn first_dynamic(program: &Program, function: &Function) -> Vec<Error> {
         let is_code = |func: FuncId| program.functions[func].is_dynamic;
         match kind {
             InstrKind::New(class)
+            | InstrKind::Single(class)
             | InstrKind::Build { class, .. }
             | InstrKind::Spawn { class, .. } => program.classes[*class].is_dynamic,
             InstrKind::Variant { of, .. } => program.enums[*of].is_dynamic,
@@ -433,7 +434,9 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             });
             setter.map(|setter| own_setter(class, &setter.name))
         }
-        InstrKind::Spawn { class, .. } => Some(program.classes[*class].title()),
+        InstrKind::Spawn { class, .. } | InstrKind::Single(class) => {
+            Some(program.classes[*class].title())
+        }
         InstrKind::New(id)
         | InstrKind::Build { class: id, .. }
         | InstrKind::Seed { class: id, .. } => {

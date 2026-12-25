@@ -290,6 +290,7 @@ impl Context {
         self.classes.own_mut().push(Rc::new(ClassInfo {
             id,
             kind,
+            single: None,
             hidden: info.hidden,
             code: own.code,
             is_dynamic: info.is_dynamic,

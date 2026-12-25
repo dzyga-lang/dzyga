@@ -111,6 +111,7 @@ fn colors() {
     check("X = 1.5 # a", "<33mX> = <36m1.5> <90m# a>");
     check("\"a#{x + 1}b\"", "<32m\"a#{>x<32m >+<32m ><36m1><32m}b\">");
     check("actor A", "<35mactor> <33mA>");
+    check("single actor A", "single <35mactor> <33mA>");
     check("a.class", "a.class");
 }
 
@@ -124,6 +125,9 @@ fn indent_of_a_new_line() {
         ("module A", 1),
         ("mixin A", 1),
         ("actor A", 1),
+        ("single actor A\n  def f", 2),
+        ("internal main actor A", 1),
+        ("main = 1", 0),
         ("error A", 1),
         ("extend Int", 1),
         ("macro a\n  quote", 2),

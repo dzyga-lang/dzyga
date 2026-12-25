@@ -236,6 +236,10 @@ pub fn fell(
         let is_first = Rc::ptr_eq(&actor, first);
         if is_first && serving.is_new {
             actor.stop_actor();
+            if program.classes[actor.class].single.is_some() {
+                // The program cannot work without it, so no `rescue` at the first call hides this.
+                fall.hold(Some(0));
+            }
         }
         if actor.is_stopped() {
             break;
@@ -376,11 +380,13 @@ impl Start {
     }
 
     /// An error from `on_start` goes to nobody, so the actor falls. An error from a value of a field
-    /// goes to the one who has called `spawn`.
+    /// goes to the one who has called `spawn`, and nobody has called it for a `single actor`.
     pub fn catch(&self, program: &Program, exit: Exit) -> Exit {
         match exit {
             Exit::Raise(Value::Error(error), fall)
-                if self.stage != Stage::Fields || !self.is_new =>
+                if self.stage != Stage::Fields
+                    || !self.is_new
+                    || program.classes[self.actor.class].single.is_some() =>
             {
                 let name = &program.classes[self.actor.class].name;
                 let message = format!(

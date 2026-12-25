@@ -733,10 +733,29 @@ pub struct Module {
     pub body: Body,
 }
 
+/// The word before an `actor` that is only one in the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Single {
+    Single,
+    /// There is one such actor in the whole program.
+    Main,
+}
+
+impl Single {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Main => "main",
+        }
+    }
+}
+
 /// A class, a struct, an `error`, a mixin or an actor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
+    /// Set for `single actor` and `main actor`.
+    pub single: Option<Single>,
     pub name: String,
     pub name_span: Span,
     /// `T` in `class Stack(T)`. An `error` and a mixin never have them.

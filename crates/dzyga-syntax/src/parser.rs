@@ -18,6 +18,7 @@ mod contracts;
 mod factories;
 mod helpers;
 mod macros;
+mod singles;
 
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
 
@@ -28,8 +29,6 @@ const MAX_CHAIN: usize = 1000;
 
 /// Words that start a declaration if a name comes next.
 const DECLARATIONS: &[&str] = &[
-    "single",
-    "main",
     "config",
     "supervisor",
     "decorator",
@@ -798,10 +797,14 @@ impl Parser<'_> {
             ))
         ) || self.is_error(self.pos)
             || self.is_actor(self.pos)
+            || self.single(self.pos).is_some()
     }
 
     /// `class`, `struct`, `enum`, `module`, `mixin`, `actor` or `error`.
     fn type_declaration(&mut self) -> Parsed<Expr> {
+        if let Some(single) = self.single(self.pos) {
+            return self.single_actor(single);
+        }
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
             Some(TokenKind::Keyword(Keyword::Struct)) => self.class(ClassKind::Struct),
@@ -1725,7 +1728,8 @@ impl Parser<'_> {
                             | Keyword::Module
                             | Keyword::Mixin
                     )
-                ) || self.is_actor(self.pos + 1))
+                ) || self.is_actor(self.pos + 1)
+                    || self.single(self.pos + 1).is_some())
         }) else {
             // Another declaration is refused below, and everything else is an ordinary name.
             return Ok(());
@@ -3039,6 +3043,7 @@ impl Parser<'_> {
         });
         let mut class = Class {
             kind: ClassKind::Class,
+            single: None,
             name: ty.path.join("::"),
             name_span: ty.span,
             params: params.collect(),
@@ -3460,6 +3465,7 @@ impl Parser<'_> {
         }
         let mut class = Class {
             kind,
+            single: None,
             name,
             name_span,
             params,
@@ -4095,7 +4101,7 @@ impl Parser<'_> {
                     in_value = false;
                     if colon {
                         names.push(name.clone());
-                    } else if self.is_error(i) || self.is_actor(i) {
+                    } else if self.is_error(i) || self.is_actor(i) || self.single(i).is_some() {
                         open += 1;
                     } else if mark(name).is_some() || name == "lazy" {
                         continue;
@@ -7081,6 +7087,7 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
     let expr = |kind: ExprKind| Expr { kind, span: place };
     let class = |name: String, fields: Vec<Field>, methods: Vec<Method>| Class {
         kind: ClassKind::Class,
+        single: None,
         name,
         name_span: place,
         params: Vec::new(),

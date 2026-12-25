@@ -828,6 +828,7 @@ impl Parser<'_> {
         let nowhere = self.span();
         let mut class = Class {
             kind,
+            single: None,
             name: String::new(),
             name_span: nowhere,
             params: Vec::new(),

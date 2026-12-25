@@ -15,6 +15,7 @@ const ONE_TAG: &str = "`include` in `test_setup` can only have one tag: `include
 pub fn hidden_class(kind: ClassKind, name: &str, place: Span, includes: Vec<Include>) -> Class {
     Class {
         kind,
+        single: None,
         name: name.into(),
         name_span: place,
         params: Vec::new(),

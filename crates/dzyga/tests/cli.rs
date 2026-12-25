@@ -200,6 +200,7 @@ fn runs_examples() {
         "json",
         "actors",
         "actor_restarts",
+        "single_actors",
         "parallel_map",
         "contracts",
         "constructors",

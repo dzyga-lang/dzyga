@@ -288,6 +288,7 @@ impl Program {
                     write!(f, "spawn {}", self.classes[*class].name)?;
                     self.field_values(f, function, *class, values)
                 }
+                InstrKind::Single(class) => write!(f, "single {}", self.classes[*class].name),
                 InstrKind::Build {
                     class,
                     seed,

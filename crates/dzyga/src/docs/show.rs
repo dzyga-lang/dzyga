@@ -1,6 +1,6 @@
 //! The text of a description.
 
-use dzyga_syntax::ast::{Class, ClassKind, ExprKind, TypeParam};
+use dzyga_syntax::ast::{Class, ClassKind, ExprKind, Single, TypeParam};
 use dzyga_syntax::docs::{Comment, CommentLine, CommentPart, DeclaredKind};
 use dzyga_syntax::{Op, Span, Token, TokenKind, lex_at, without_marks};
 
@@ -216,6 +216,8 @@ impl<'a> Docs<'a> {
 
 fn word_of(class: &Class) -> &'static str {
     match class.kind {
+        ClassKind::Actor if class.single == Some(Single::Single) => "single actor",
+        ClassKind::Actor if class.single == Some(Single::Main) => "main actor",
         ClassKind::Class => "class",
         ClassKind::Struct => "struct",
         ClassKind::Error => "error",

@@ -9,6 +9,7 @@ mod groups;
 mod inherit;
 mod json;
 mod mixins;
+mod singles;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -57,6 +58,7 @@ pub fn is_operator(name: &str) -> bool {
 pub struct ClassInfo {
     id: ClassId,
     pub kind: ClassKind,
+    pub single: Option<crate::Single>,
     /// Set for classes that only tests have.
     pub(super) hidden: Hidden,
     /// The number of the first `before`, `it` and so on, if it is the class of a group or a copy of
@@ -503,6 +505,7 @@ impl ClassInfo {
         });
         crate::Class {
             kind: self.kind,
+            single: self.single,
             group: self.hidden != Hidden::No,
             is_dynamic: self.is_dynamic,
             name: self.name.clone(),
@@ -539,6 +542,7 @@ impl Generic for Rc<ClassInfo> {
         Rc::new(ClassInfo {
             id: self.id,
             kind: self.kind,
+            single: self.single,
             hidden: self.hidden,
             code: self.code,
             is_dynamic: self.is_dynamic,
@@ -739,6 +743,7 @@ impl Context {
         self.classes.own_mut().push(Rc::new(ClassInfo {
             id,
             kind: class.kind,
+            single: None,
             hidden: Hidden::No,
             code: own.code,
             is_dynamic,
@@ -2084,6 +2089,16 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         if class.broken {
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
+        if class.single.is_some() {
+            let message = format!(
+                "`{0}` is a `single actor`, the language starts it itself. Call its methods: \
+                 `{0}.name(...)`",
+                class.name
+            );
+            self.cx.error(span, message);
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }

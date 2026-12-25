@@ -89,8 +89,14 @@ fn opens_body(tokens: &[Token], at: usize) -> bool {
             )
         }
         TokenKind::Name(word) if DECLARATIONS.contains(&word.as_str()) => {
+            // `single actor A` and `internal actor A`.
+            let goes_after = |before: &str| match before {
+                "internal" => true,
+                "single" | "main" => word == "actor",
+                _ => false,
+            };
             let starts =
-                is_first || matches!(before, Some(TokenKind::Name(word)) if word == "internal");
+                is_first || matches!(before, Some(TokenKind::Name(word)) if goes_after(word));
             let next = tokens.get(at + 1).map(|token| &token.kind);
             starts && matches!(next, Some(TokenKind::Name(_) | TokenKind::Const(_)))
         }

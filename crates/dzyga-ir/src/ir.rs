@@ -338,11 +338,24 @@ pub(crate) fn extended_types(classes: &Classes, mixin: ClassId) -> impl Iterator
     })
 }
 
+/// An actor that is only one in the program. The language starts it itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Single {
+    /// Where the reference to it is, among the constants. No code reads this constant itself, see
+    /// `InstrKind::Single`.
+    pub place: ConstId,
+    /// Its name in the declaration.
+    pub span: Span,
+    pub is_main: bool,
+}
+
 /// Description of a class, a struct, an `error` or a mixin. At run time names after a dot are looked up in
 /// it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
+    /// Set for `single actor` and `main actor`.
+    pub single: Option<Single>,
     /// The hidden class of a test group: its name is the group name, its fields are the `let`s.
     pub group: bool,
     /// Whether it is declared in a dynamic file.
@@ -1648,6 +1661,8 @@ pub enum InstrKind {
         class: ClassId,
         values: Vec<(FieldId, VarId)>,
     },
+    /// The reference to this `single actor`. If it has not started yet, starts it.
+    Single(ClassId),
     /// What a subclass tells the own `new` of an ancestor: its class and values of the fields it
     /// adds. It is an object that is never seen by the program. `from` is set in an own `new`: its
     /// hidden parameter, it can come from a subclass of this one.
@@ -1872,6 +1887,7 @@ impl InstrKind {
             | Self::Const(_)
             | Self::EndWalk
             | Self::New(_)
+            | Self::Single(_)
             | Self::RunExample(_)
             | Self::Sequence(_)
             | Self::Broken(_)

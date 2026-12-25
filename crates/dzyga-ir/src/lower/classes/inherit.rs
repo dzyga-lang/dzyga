@@ -210,6 +210,7 @@ impl Context {
         let mut info = ClassInfo {
             id,
             kind: own.kind,
+            single: own.single,
             hidden: own.hidden,
             code: own.code,
             is_dynamic: own.is_dynamic,
@@ -312,6 +313,7 @@ impl Context {
         }
         if link.is_none() {
             self.check_equality(class);
+            self.check_single(class, &info);
         }
         for (method, written) in own_class_methods.into_iter().zip(on_class) {
             let errors = self.errors.len();
@@ -1144,6 +1146,7 @@ fn without_bodies(class: &Class) -> Class {
 pub fn no_text(kind: ClassKind) -> Class {
     Class {
         kind,
+        single: None,
         name: String::new(),
         name_span: Span { start: 0, end: 0 },
         params: Vec::new(),
