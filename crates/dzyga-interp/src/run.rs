@@ -1082,15 +1082,7 @@ fn go_on(
             match steps.next(program, result) {
                 Ok(Step::Call(called)) => push(program, frames, *called)?,
                 Ok(Step::Block(arg)) => {
-                    frames.updating = Some(top);
-                    let args = vec![arg];
-                    match call_block(program, frames, 0, args, &Written::default()) {
-                        Ok(called) => push(program, frames, called)?,
-                        Err(reason) => {
-                            let exit = panic(program, frames, reason);
-                            leave(program, frames, exit)?;
-                        }
-                    }
+                    start_update(program, frames, *arg)?;
                 }
                 Ok(Step::Last(mut called)) => {
                     frames.pop();
@@ -1273,10 +1265,13 @@ fn go_on(
                 vars[*value].copy().map(|copy| copy.at(Some(Lock::Lambda)))
             }
             InstrKind::Const(id) => match &constants[*id] {
-                Some(_) if frames.is_updating() && program.constants[*id].is_shared => {
-                    Err(not_in_update(&uses_table(&program.constants[*id].name)))
+                Some(value) => {
+                    if frames.is_updating() && program.constants[*id].is_shared {
+                        ban(program, frames, no_table(program, *id))?;
+                        continue;
+                    }
+                    read(value.clone(), place, Some(Lock::Constant(*id)))
                 }
-                Some(value) => read(value.clone(), place, Some(Lock::Constant(*id))),
                 None => match start_constant(program, frames, output.sources(), *id, instr.span) {
                     Ok(called) => {
                         push(program, frames, called)?;
@@ -1421,15 +1416,15 @@ fn go_on(
                 }
                 ready.map(|()| value.clone())
             }
-            InstrKind::Spawn { class, .. } if frames.is_updating() => {
-                let class = program.classes[*class].title();
-                Err(not_in_update(&format!("starts {class}")))
-            }
             InstrKind::Spawn {
                 class,
                 values,
                 under_root,
             } => {
+                if frames.is_updating() {
+                    ban(program, frames, no_actor(program, "starts", *class))?;
+                    continue;
+                }
                 let maker = frame.maker(program, instr.target);
                 match maker.spawn(*class, values) {
                     Ok((actor, values)) if program.classes[*class].keyed.is_some() => {
@@ -1471,21 +1466,21 @@ fn go_on(
             }
             InstrKind::Single(class) => match singles::known(program, *class, constants) {
                 Some(actor) => Ok(actor),
-                None if frames.is_updating() => {
-                    let class = program.classes[*class].title();
-                    Err(not_in_update(&format!("starts {class}")))
-                }
                 None => {
+                    if frames.is_updating() {
+                        ban(program, frames, no_actor(program, "starts", *class))?;
+                        continue;
+                    }
                     let new = singles::add(program, *class, constants, &frames.team);
                     start(program, frames, new, Some(instr.target))?;
                     continue;
                 }
             },
-            InstrKind::Pool(class) if frames.is_updating() => {
-                let class = program.classes[*class].title();
-                Err(not_in_update(&format!("calls {class}")))
-            }
             InstrKind::Pool(class) => {
+                if frames.is_updating() {
+                    ban(program, frames, no_actor(program, "calls", *class))?;
+                    continue;
+                }
                 match supervisors::pick(program, *class, constants, &frames.team, instr.span) {
                     Ok(Picked::Actor(actor)) => Ok(actor),
                     Ok(Picked::New(actor, values)) => {
@@ -1696,10 +1691,11 @@ fn go_on(
                 frames.timers.set(frames.now(), time, timer);
                 Value::Nil
             }),
-            InstrKind::Publish(_) if frames.is_updating() => {
-                Err(not_in_update("publishes an event"))
-            }
             InstrKind::Publish(event) => {
+                if frames.is_updating() {
+                    ban(program, frames, not_in_update("publishes an event"))?;
+                    continue;
+                }
                 let event = vars[*event].clone();
                 frames.note_due(program);
                 match due::publish(program, frames, &event, instr.target) {
@@ -1707,9 +1703,12 @@ fn go_on(
                     sent => sent.map(|_| Value::Nil),
                 }
             }
-            // The messages that are already sent would go first.
-            InstrKind::Gets { .. } if frames.is_updating() => Err(not_in_update("calls `gets`")),
             InstrKind::Gets { error } => {
+                // The messages that are already sent would go first.
+                if frames.is_updating() {
+                    ban(program, frames, not_in_update("calls `gets`"))?;
+                    continue;
+                }
                 // The messages that are already sent go before the question.
                 let is_outside = frames.server().is_none();
                 // Their code can set new timers again and again, so this happens once.
@@ -2991,6 +2990,36 @@ fn not_in_update(does: &str) -> String {
     in_update(&format!("it {does}"))
 }
 
+/// Stops the block of `update`: it has come to something that it cannot do.
+#[cold]
+fn ban(program: &Program, frames: &mut Stack, reason: String) -> Result<(), Stop> {
+    let exit = panic(program, frames, reason);
+    leave(program, frames, exit)
+}
+
+#[cold]
+fn no_table(program: &Program, table: ConstId) -> String {
+    not_in_update(&uses_table(&program.constants[table].name))
+}
+
+#[cold]
+fn no_actor(program: &Program, does: &str, class: ClassId) -> String {
+    not_in_update(&format!("{does} {}", program.classes[class].title()))
+}
+
+/// Calls the block of `update` with the old value. The top frame is the service call of `update`.
+#[inline(never)]
+fn start_update(program: &Program, frames: &mut Stack, old: Value) -> Result<(), Stop> {
+    frames.updating = Some(frames.len() - 1);
+    match call_block(program, frames, 0, vec![old], &Written::default()) {
+        Ok(called) => push(program, frames, called),
+        Err(reason) => {
+            let exit = panic(program, frames, reason);
+            leave(program, frames, exit)
+        }
+    }
+}
+
 /// `block.call(...)`: the block passed to the function `level` language blocks above.
 fn call_block(
     program: &Program,
@@ -3131,8 +3160,9 @@ pub enum Called {
 pub enum Step {
     /// Run this call and come back.
     Call(Box<Frame>),
-    /// Call the block that was passed to this service call, with this argument.
-    Block(Value),
+    /// Call the block that was passed to this service call, with this argument. In a
+    /// box, or every step would be bigger.
+    Block(Box<Value>),
     /// Run this call instead of itself.
     Last(Box<Frame>),
     Done(Value),
@@ -3706,8 +3736,7 @@ fn start(
     target: Option<VarId>,
 ) -> Result<(), Stop> {
     if frames.is_updating() {
-        let class = program.classes[actor.class].title();
-        let exit = panic(program, frames, not_in_update(&format!("starts {class}")));
+        let exit = panic(program, frames, no_actor(program, "starts", actor.class));
         return leave(program, frames, exit);
     }
     let is_new = target.is_some();

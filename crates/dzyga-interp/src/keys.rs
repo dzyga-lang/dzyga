@@ -235,7 +235,7 @@ impl Keys {
                             None => Value::Nil,
                         };
                         self.state = State::Block { hash, found };
-                        return Ok(Step::Block(old));
+                        return Ok(Step::Block(Box::new(old)));
                     }
                     if let Some(done) = self.finish(hash, found)? {
                         return Ok(Step::Done(done));
