@@ -1092,6 +1092,8 @@ struct Builder<'a> {
     wrapped: Option<Rc<Wrapped>>,
     /// How many `call.run` there were.
     runs: usize,
+    /// Whether there was `call.args`.
+    reads_args: bool,
 }
 
 /// An IR block that is still being built.
@@ -1335,6 +1337,7 @@ impl<'a> Builder<'a> {
             changes,
             wrapped: None,
             runs: 0,
+            reads_args: false,
         }
     }
 

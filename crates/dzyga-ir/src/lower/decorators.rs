@@ -149,6 +149,7 @@ pub fn lower_wrapper(
         (Some(text), Some(values)) => function.around(text, &values, object, Some(def)),
         _ => function.memoize(def, decorated, &typed),
     }
+    let reads_args = function.reads_args;
     let mut function = function.finish(full_name.into(), own + params.len());
     sign(cx, def, owner, first, &mut function);
     if is_foreign && def.result.is_some() {
@@ -159,7 +160,7 @@ pub fn lower_wrapper(
     let borrowed = params.iter().find(|param| param.borrow.is_some());
     let is_wrong = info.is_some_and(|info| info.is_wrong);
     if let (Some(param), Some(text)) = (borrowed, text)
-        && reads_args(&text.body, &text.call)
+        && reads_args
         && !is_wrong
     {
         let (call, param) = (&text.call, &param.name);
@@ -168,13 +169,6 @@ pub fn lower_wrapper(
     }
     cx.blame_decorator(before, is_wrong, decorated);
     functions.push(function);
-}
-
-/// Whether `call.args` is written here. Shadowing is not possible: the name is taken.
-fn reads_args(body: &[Expr], call: &str) -> bool {
-    let text = format!("{body:?}");
-    let receiver = format!("Local({call:?})");
-    text.contains(&receiver) && text.contains("name: \"args\"")
 }
 
 fn empty(mut function: Builder, name: &str, span: Span) -> Function {
@@ -681,6 +675,7 @@ impl Builder<'_> {
                 self.emit(InstrKind::Str(name), span)
             }
             "args" => {
+                self.reads_args = true;
                 self.cannot_build(span, &format!("`{call}.args`"));
                 let params = wrapped.iter().flat_map(|wrapped| &wrapped.params);
                 let values = params.map(|(name, _)| Expr {
