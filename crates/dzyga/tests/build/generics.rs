@@ -434,3 +434,11 @@ fn not_supported_yet() {
         assert!(errors.contains(&start), "{name}\n{errors}");
     }
 }
+
+/// Scenario "Сборка `Type(T)`"
+#[test]
+fn type_as_an_argument() {
+    let source = "def pick(type : Type(T), a : T) : T forall T\n  a\nend\nputs pick(Int, 5)\n";
+    let expected = [("4:11", "not supported yet: a type as an argument")];
+    check_errors("type_as_an_argument", source, &expected);
+}

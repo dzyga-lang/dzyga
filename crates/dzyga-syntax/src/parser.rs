@@ -71,7 +71,7 @@ pub fn no_borrow(ty: &str) -> String {
 /// Nobody can take these names.
 pub const BUILTIN_TYPES: &[&str] = &[
     "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error",
-    "Dynamic", "Future",
+    "Dynamic", "Future", "Type",
 ];
 const ONLY_CAPITAL: &str = "only a name with a capital letter can come after `::`: `::Http`";
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \

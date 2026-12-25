@@ -272,8 +272,8 @@ pub fn copy_with(
                 check(lambda)?;
                 lambda.cells.clone()
             }
-            // Code never changes.
-            Value::Code(_) => {
+            // They never change.
+            Value::Code(_) | Value::Type(_) => {
                 ready.push(value);
                 continue;
             }
