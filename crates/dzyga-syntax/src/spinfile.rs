@@ -1,4 +1,4 @@
-use crate::{Error, Op, Span, StrPart, Token, TokenKind, lex};
+use crate::{Error, Op, Span, StrPart, Style, Token, TokenKind, lex};
 
 /// The language version that the command understands.
 const VERSION: &str = "0.1";
@@ -12,6 +12,8 @@ const LIST: &str = "write the environments like this: `environments :development
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spinfile {
     pub environments: Vec<String>,
+    /// How `dzyga fmt` writes the code.
+    pub format: Style,
 }
 
 impl Default for Spinfile {
@@ -19,6 +21,7 @@ impl Default for Spinfile {
     fn default() -> Self {
         Self {
             environments: ENVIRONMENTS.map(String::from).to_vec(),
+            format: Style::default(),
         }
     }
 }
@@ -36,6 +39,7 @@ pub fn parse_spinfile(source: &str) -> Result<Spinfile, Vec<Error>> {
     let mut rest = &lexed.tokens[..];
     let mut has_version = false;
     let mut environments = None;
+    let mut format = None;
     while let Some(line) = next_line(&mut rest) {
         let (word, args) = line.split_first().expect("empty lines are skipped");
         let read = match &word.kind {
@@ -45,6 +49,12 @@ pub fn parse_spinfile(source: &str) -> Result<Spinfile, Vec<Error>> {
             TokenKind::Name(name) if name == "environments" => {
                 read_environments(word, args).map(|names| environments = Some(names))
             }
+            TokenKind::Name(name) if name == "format" && format.is_some() => {
+                fail(whole(line), "`format` in `Spinfile` already exists")
+            }
+            TokenKind::Name(name) if name == "format" => {
+                Style::read(line, &mut rest).map(|style| format = Some(style))
+            }
             _ => command(line, has_version).map(|()| has_version = true),
         };
         read.map_err(|error| vec![error])?;
@@ -52,11 +62,12 @@ pub fn parse_spinfile(source: &str) -> Result<Spinfile, Vec<Error>> {
     let default = Spinfile::default();
     Ok(Spinfile {
         environments: environments.unwrap_or(default.environments),
+        format: format.unwrap_or(default.format),
     })
 }
 
 /// Takes a command from the start. After a comma it goes on on the next line.
-fn next_line<'a>(rest: &mut &'a [Token]) -> Option<&'a [Token]> {
+pub(crate) fn next_line<'a>(rest: &mut &'a [Token]) -> Option<&'a [Token]> {
     let start = rest.iter().position(|t| t.kind != TokenKind::Newline)?;
     let tokens = &rest[start..];
     let mut after_comma = false;
@@ -114,7 +125,7 @@ fn read_environments(word: &Token, args: &[Token]) -> Result<Vec<String>, Error>
     Ok(names)
 }
 
-/// Checks a command that is not `environments`. Only the language version can be correct.
+/// Checks a command that is not `environments` or `format`. Only the language version can be correct.
 fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     let (word, args) = line.split_first().expect("empty lines are skipped");
     let name = match &word.kind {
@@ -126,8 +137,8 @@ fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     }
     if name != "dzyga" {
         let message = format!(
-            "`Spinfile` can only have the language version, `dzyga \"{VERSION}\"`, and \
-             `environments`"
+            "`Spinfile` can only have the language version, `dzyga \"{VERSION}\"`, \
+             `environments` and `format`"
         );
         return fail(whole(line), message);
     }
@@ -187,14 +198,14 @@ fn is_version(text: &str) -> bool {
 }
 
 /// From the first token to the last.
-fn whole(tokens: &[Token]) -> Span {
+pub(crate) fn whole(tokens: &[Token]) -> Span {
     Span {
         start: tokens[0].span.start,
         end: tokens[tokens.len() - 1].span.end,
     }
 }
 
-fn fail<T>(span: Span, message: impl Into<String>) -> Result<T, Error> {
+pub(crate) fn fail<T>(span: Span, message: impl Into<String>) -> Result<T, Error> {
     let message = message.into();
     Err(Error { span, message })
 }

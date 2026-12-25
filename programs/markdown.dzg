@@ -302,7 +302,7 @@ def render_block(block : Block) : String
   in :header(level, text) then tag("h#{level}", html(text))
   in :paragraph(text)     then tag("p", html(text))
   in :line                then "<hr>"
-  in :quotation(blocks)       then tag("blockquote", "\n#{render(blocks)}\n")
+  in :quotation(blocks)   then tag("blockquote", "\n#{render(blocks)}\n")
   in :list(ordered, items)
     rows = items.map { |item| "  #{tag("li", html(item))}\n" }
     tag(ordered ? "ol" : "ul", "\n#{join(rows, "")}")
