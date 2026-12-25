@@ -25,6 +25,7 @@ use std::thread;
 use debugger::Talker;
 use dzyga_interp::{Env, Stop, run_renewed, run_until};
 use dzyga_ir::reload::Version;
+use dzyga_ir::shorten;
 use dzyga_ir::{Lowered, Program, lower_files};
 use dzyga_syntax::{Error, Tree};
 use editor::Keyboard;
@@ -412,7 +413,11 @@ fn run_to(
     let (mut trees, macros) = opened.map_err(|errors| project.show(errors))?;
     let mut lowered = lower_files(&trees, main, &project.sources);
     let mut debug = lowered.debug.take();
-    let program = finish(&project, lowered, Show::All)?;
+    let mut program = finish(&project, lowered, Show::All)?;
+    // `debugger` and new versions of the program need the code as it is written.
+    if debug.is_none() && desk.is_none() {
+        shorten(&mut program);
+    }
     let mut number = 1;
     let can_edit = is_alone && debug.is_some() && editor::is_possible();
     let mut keyboard = Keyboard::new(can_edit, true);

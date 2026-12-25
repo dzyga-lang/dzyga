@@ -207,6 +207,7 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         | InstrKind::Store { .. }
         | InstrKind::Unary(..)
         | InstrKind::Binary { .. }
+        | InstrKind::WithInt { .. }
         | InstrKind::Text(_)
         | InstrKind::Shown(_)
         | InstrKind::Plain(_)
