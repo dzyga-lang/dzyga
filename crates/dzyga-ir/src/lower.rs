@@ -347,6 +347,7 @@ fn lower_in(
         before_worker: cx.before_worker(),
         root: cx.root(),
         misses: cx.miss_classes(),
+        code_errors: cx.code_errors(),
         duration: cx.known_library_class(library::DURATION),
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
         has_boundary: !cx.dynamic.is_empty() && cx.type_errors.is_empty(),
@@ -1801,6 +1802,7 @@ impl<'a> Builder<'a> {
             let stops = matches!(
                 kind,
                 InstrKind::Panic(_)
+                    | InstrKind::Wrong(..)
                     | InstrKind::Exit(_)
                     | InstrKind::NoBranch { .. }
                     | InstrKind::Unexpected { .. }
@@ -2311,7 +2313,7 @@ impl<'a> Builder<'a> {
                     let reason =
                         "a range gives one number at a time, the second name in `for` is extra";
                     let reason = self.emit(InstrKind::Str(reason.into()), items.span);
-                    self.emit(InstrKind::Panic(reason), items.span);
+                    self.emit(InstrKind::Wrong(reason, crate::Wrong::Type), items.span);
                 }
                 (None, first, last, *exclusive)
             }

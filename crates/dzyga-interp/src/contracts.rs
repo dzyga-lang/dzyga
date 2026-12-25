@@ -6,9 +6,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use dzyga_ir::{ContractKind, FuncId, Program, contracts};
-use dzyga_syntax::{Error, Sources, Span};
+use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_syntax::{Sources, Span};
 
-use crate::falls::Fall;
+use crate::fault::Fault;
 use crate::run::{Exit, Frame, panic};
 use crate::steps::Steps;
 use crate::value::{Object, Value};
@@ -171,15 +172,14 @@ pub fn broken(
     sources: &Sources,
 ) -> Exit {
     let (top, below) = frames.split_last().expect("the check is running now");
-    let here = |message: String| {
-        let message = format!("panic: {message}");
-        Exit::Panic(Error { span, message }, Fall::default())
-    };
+    let here = |kind, text: String| Exit::panic(Fault::new(kind, text).at(span));
     if kind != ContractKind::Invariant {
         let message = contracts::broken(program, top.func(), span, sources);
         return match kind {
-            ContractKind::Requires => panic(program, below, message),
-            _ => here(message),
+            ContractKind::Requires => {
+                panic(program, below, Fault::new(ErrorKind::Requires, message))
+            }
+            _ => here(ErrorKind::Ensures, message),
         };
     }
     let own = contracts::shown_name(program, top.func());
@@ -193,23 +193,25 @@ pub fn broken(
             } else {
                 contracts::shown_name(program, method)
             };
-            here(format!(
-                "contract of `{class}` is broken after `{method}`: {text}"
-            ))
+            let text = format!("contract of `{class}` is broken after `{method}`: {text}");
+            here(ErrorKind::Invariant, text)
         }
         None => {
             let message = format!("contract of `{class}` is broken: {text}");
-            panic(program, below, message)
+            panic(program, below, Fault::new(ErrorKind::Invariant, message))
         }
     }
 }
 
 /// The value for `old(...)`.
-pub fn old(value: &Value) -> Result<Value, String> {
+pub fn old(value: &Value) -> Result<Value, Fault> {
     if let Some(what) = changeable(value) {
-        return Err(format!(
-            "`old` cannot keep `{what}`: the method can change it. Take a value from it, for \
+        return Err(Fault::new(
+            ErrorKind::Type,
+            format!(
+                "`old` cannot keep `{what}`: the method can change it. Take a value from it, for \
              example `old(items.size)`"
+            ),
         ));
     }
     value.copy()

@@ -450,7 +450,7 @@ fn panic_in_the_program() {
     let watch = Watch::one("panic", "puts 1 / 0");
     let code = "dzyga: exit code 1, waiting for changes. Stop: Ctrl+C";
     let error = watch.errors.until(code);
-    assert_eq!(error[0], "a.dzg:1:6: panic: division by zero");
+    assert_eq!(error[0], "a.dzg:1:6: ZeroDivisionError: division by zero");
     watch.save("a.dzg", "puts 10 / 2");
     watch.expect_run("a.dzg", "5");
     watch.end();
@@ -962,7 +962,7 @@ fn error_after_a_swap() {
     watch.say("oops");
     let code = "dzyga: exit code 1, waiting for changes. Stop: Ctrl+C";
     let lines = watch.errors.until(code);
-    assert_eq!(lines[0], "lib/a.dzg:3:3: panic: oops");
+    assert_eq!(lines[0], "lib/a.dzg:3:3: PanicError: oops");
     assert_eq!(lines[1].trim(), "panic(name)");
     watch.end();
 }

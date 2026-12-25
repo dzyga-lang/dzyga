@@ -254,7 +254,7 @@ fn first_with_a_number() {
 
 #[test]
 fn negative_number() {
-    let message = "`first(-1)`: the number of elements cannot be negative";
+    let message = "CallError: `first(-1)`: the number of elements cannot be negative";
     for code in ["[1].first(-1)", "(1..).first(-1)", "Set[1].first(-1)"] {
         check_panic(code, code, message);
     }
@@ -307,7 +307,7 @@ fn parts() {
 #[test]
 fn wrong_size_of_a_part() {
     let code = "[1].each_slice(0) { |part| puts part }";
-    let message = "`each_slice(0)`: the size of a part must be at least 1";
+    let message = "CallError: `each_slice(0)`: the size of a part must be at least 1";
     check_panic(code, code, message);
 }
 
@@ -428,7 +428,11 @@ fn range_without_an_end() {
     );
     for name in ["max", "min", "sort"] {
         let code = format!("(1..).{name}");
-        check_panic(&code, &code, &format!("`{name}`: range `1..` has no end"));
+        check_panic(
+            &code,
+            &code,
+            &format!("CallError: `{name}`: range `1..` has no end"),
+        );
     }
 }
 
@@ -443,7 +447,11 @@ fn range_without_a_start() {
         ("find", "(..5).find { |n| true }"),
         ("each_slice", "(..5).each_slice(2) { |part| puts part }"),
     ] {
-        check_panic(code, code, &format!("`{name}`: range `..5` has no start"));
+        check_panic(
+            code,
+            code,
+            &format!("CallError: `{name}`: range `..5` has no start"),
+        );
     }
 }
 
@@ -479,7 +487,7 @@ fn adding_during_the_walk() {
     check_panic(
         code,
         "items << 1",
-        "`<<` changes the size of the array, but it is being iterated",
+        "ChangedWhileReadError: `<<` changes the size of the array, but it is being iterated",
     );
 }
 
@@ -602,7 +610,11 @@ fn no_block() {
 fn bang() {
     check_both("puts (1..3).max!, Set[5].first!", "3\n5\n");
     let code = "[1].find! { |n| n > 2 }";
-    check_panic(code, code, "`find!` got `nil` instead of a value");
+    check_panic(
+        code,
+        code,
+        "PanicError: `find!` got `nil` instead of a value",
+    );
 }
 
 #[test]

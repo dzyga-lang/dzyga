@@ -177,7 +177,7 @@ fn own_text_breaks() {
     check_errors(
         "class A\n  def to_s : String\n    panic \"no\"\n  end\nend\na = A.new\n1\n",
         "=> 1\n",
-        &["(console 1):3:5: panic: no"],
+        &["(console 1):3:5: PanicError: no"],
     );
 }
 
@@ -239,7 +239,11 @@ fn assignment_did_not_happen() {
     assert_eq!(out, "=> 1\n=> 1\n");
     let lines = first_lines(&errors);
     assert_eq!(lines.len(), 3);
-    assert!(lines[0].contains("panic") && lines[1].contains("panic"));
+    assert!(
+        lines[..2]
+            .iter()
+            .all(|line| line.contains(": IndexError: "))
+    );
     assert_eq!(lines[2], format!("(console 5):1:1: {UNKNOWN_Y}"));
     // A lambda from an interrupted input keeps its variables.
     check_errors(
@@ -385,7 +389,10 @@ fn error_before_the_start() {
 fn panic_in_an_old_input() {
     let (out, errors, _) = run("def f(xs : Array(Int)) : Int\n  xs[5]\nend\nf([1])\n");
     assert_eq!(out, "");
-    assert!(errors.starts_with("(console 1):2:3: panic:"), "{errors}");
+    assert!(
+        errors.starts_with("(console 1):2:3: IndexError: "),
+        "{errors}"
+    );
     assert!(errors.contains("\n  xs[5]\n"), "{errors}");
 }
 
@@ -413,8 +420,8 @@ fn constant_without_a_value() {
         "X = panic(\"a\")\nX\nX = 1\nX\n",
         "=> 1\n=> 1\n",
         &[
-            "(console 1):1:5: panic: a",
-            "(console 2):1:1: panic: constant `X` has no value yet",
+            "(console 1):1:5: PanicError: a",
+            "(console 2):1:1: NoValueError: constant `X` has no value yet",
         ],
     );
 }
@@ -433,7 +440,7 @@ fn deep_recursion() {
     check_errors(
         "def f : Int\n  f\nend\nf\n1\n",
         "=> 1\n",
-        &["(console 1):2:3: panic: recursion is too deep"],
+        &["(console 1):2:3: RecursionError: recursion is too deep"],
     );
 }
 
@@ -551,7 +558,7 @@ fn broken_project() {
         (
             "constant",
             &[spinfile, ("a.dzg", b"X = [1][5]\n")],
-            "a.dzg:1:5: panic:",
+            "a.dzg:1:5: IndexError: ",
             1,
         ),
         ("exit", &[spinfile, ("a.dzg", b"X = exit(4)\n")], "", 4),
@@ -818,7 +825,7 @@ fn errors_with_macros_in_the_console() {
             "(console 4):1:5: `double` is a macro, choose another name for the function",
             "(console 6):1:7: macro `double` already exists",
             "(console 7):2:3: `puts` is not allowed in a macro: its code runs before the program",
-            "(console 10):1:1: panic: division by zero",
+            "(console 10):1:1: ZeroDivisionError: division by zero",
         ],
     );
 }
@@ -864,7 +871,7 @@ fn actor_starts_again_after_the_input() {
     );
     assert_eq!(
         first_lines(&errors),
-        ["(console 1):6:5: panic: division by zero"]
+        ["(console 1):6:5: ActorDown: Calc is down: division by zero"]
     );
     assert_eq!(errors.matches("actor down").count(), 2);
 }
@@ -922,7 +929,7 @@ fn single_actor_lives_until_the_end() {
         "{METRICS}Metrics.add\nMetrics.fail\nMetrics.add\n"
     ));
     assert_eq!((&*out, code), ("=> 1\n=> 1\n", 0), "{errors}");
-    let panic = "(console 1):7:5: panic: division by zero";
+    let panic = "(console 1):7:5: ActorDown: Metrics is down: division by zero";
     assert_eq!(first_lines(&errors), [panic]);
 }
 

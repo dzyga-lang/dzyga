@@ -76,28 +76,46 @@ fn unknown_method() {
         ("ids.keys", "keys"),
         ("ids.key?(1)", "key?"),
     ] {
-        check_ids_panic(code, code, &format!("`Set` has no method `{name}`"));
+        check_ids_panic(
+            code,
+            code,
+            &format!("NoMethodError: `Set` has no method `{name}`"),
+        );
     }
 }
 
 #[test]
 fn index() {
     let place = "ids[0]";
-    check_ids_panic("puts ids[0]", place, "`[]` does not work with `Set`");
-    check_ids_panic("ids[0] = 5", place, "`[]=` does not work with `Set`");
+    check_ids_panic(
+        "puts ids[0]",
+        place,
+        "TypeError: `[]` does not work with `Set`",
+    );
+    check_ids_panic(
+        "ids[0] = 5",
+        place,
+        "TypeError: `[]=` does not work with `Set`",
+    );
 }
 
 #[test]
 fn wrong_arguments() {
     for (code, message) in [
-        ("ids.include?", "method `include?` takes one argument"),
-        ("ids.size(1)", "method `size` takes no arguments"),
-        ("ids.each", "method `each` needs a block"),
+        (
+            "ids.include?",
+            "CallError: method `include?` takes one argument",
+        ),
+        ("ids.size(1)", "CallError: method `size` takes no arguments"),
+        ("ids.each", "CallError: method `each` needs a block"),
         (
             "ids.delete(1) { 1 }",
-            "method `delete` does not take a block",
+            "CallError: method `delete` does not take a block",
         ),
-        ("ids.size { 1 }", "method `size` does not take a block"),
+        (
+            "ids.size { 1 }",
+            "CallError: method `size` does not take a block",
+        ),
     ] {
         check_ids_panic(code, code, message);
     }
@@ -108,7 +126,7 @@ fn removal_with_a_bang() {
     check_ids_panic(
         "ids.delete!(2)",
         "ids.delete!(2)",
-        "`!` after `delete` changes nothing: the type there is not `T?`. Write `delete`",
+        "CallError: `!` after `delete` changes nothing: the type there is not `T?`. Write `delete`",
     );
     let source = "class A
   def ==(other : A) : Bool
@@ -154,9 +172,9 @@ fn two_names() {
     check_ids_panic(
         "for a, b in ids\nend",
         "ids",
-        "`Set` gives one value at a time, unpack a tuple in parentheses: `for (a, b) in`",
+        "TypeError: `Set` gives one value at a time, unpack a tuple in parentheses: `for (a, b) in`",
     );
-    let message = "the block for `each` must have one parameter, got: 2";
+    let message = "CallError: the block for `each` must have one parameter, got: 2";
     check_ids_panic(
         "ids.each { |a, b| puts a }",
         "ids.each { |a, b| puts a }",
@@ -167,8 +185,10 @@ fn two_names() {
     check_panic(code, code, &format!("{message}{hint}"));
 }
 
-const PUSHED: &str = "`<<` changes the size of `Set`, but it is being iterated";
-const DELETED: &str = "`delete` changes the size of `Set`, but it is being iterated";
+const PUSHED: &str =
+    "ChangedWhileReadError: `<<` changes the size of `Set`, but it is being iterated";
+const DELETED: &str =
+    "ChangedWhileReadError: `delete` changes the size of `Set`, but it is being iterated";
 
 #[test]
 fn new_value_during_a_walk() {
@@ -238,9 +258,18 @@ puts Set[(1, \"a\")] == Set[(1.0, \"a\")]\nnone : Set(Int) = Set[]\nputs none ==
 #[test]
 fn comparison_with_another_type() {
     for (code, message) in [
-        ("Set[1] == [1]", "`==` does not work with `Set` and `Array`"),
-        ("Set[1] < Set[2]", "`<` does not work with `Set` and `Set`"),
-        ("Set[1] + Set[2]", "`+` does not work with `Set` and `Set`"),
+        (
+            "Set[1] == [1]",
+            "TypeError: `==` does not work with `Set` and `Array`",
+        ),
+        (
+            "Set[1] < Set[2]",
+            "TypeError: `<` does not work with `Set` and `Set`",
+        ),
+        (
+            "Set[1] + Set[2]",
+            "TypeError: `+` does not work with `Set` and `Set`",
+        ),
     ] {
         check_panic(&format!("puts({code})"), code, message);
     }

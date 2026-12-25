@@ -67,7 +67,7 @@ fn run_panics_when_a_copy_is_changed() {
             );
             let (status, output, errors) = dzyga(&folder, &["run", "a.dzg"]);
             assert_eq!((status, &*output), (Some(1), ""), "{code}: {errors}");
-            assert_eq!(errors.contains(": panic: "), is_panic, "{code}: {errors}");
+            assert_eq!(errors.contains("Error: "), is_panic, "{code}: {errors}");
         }
     }
 }

@@ -101,7 +101,8 @@ fn check_stops(source: &str, output: &str, place: &str, words: &[&str]) {
     let (out, stop) = execute(source);
     let (code, message) = stop.unwrap_or_else(|| panic!("no stop: {source}\n{out}"));
     assert_eq!((out.as_str(), code), (output, place), "{source}\n{message}");
-    assert!(message.starts_with("panic: "), "{message}");
+    let name = message.split(": ").next().unwrap();
+    assert!(name.ends_with("Error") || name == "ActorDown", "{message}");
     for word in words {
         assert!(message.contains(word), "no {word:?} in {message}");
     }
@@ -250,8 +251,10 @@ puts name(0)
 }
 
 #[test]
-fn rescue_does_not_catch_it() {
-    let source = "error Bad
+fn rescue_catches_it() {
+    let source = |name: &str| {
+        format!(
+            "error Bad
 end
 def f(n : Int) raises Bad
   requires n > 0
@@ -259,13 +262,17 @@ def f(n : Int) raises Bad
 end
 begin
   try f(0)
-rescue e : Error
+rescue e : {name}
   puts \"rescue\"
 finally
   puts \"finally\"
 end
-";
-    check_stops(source, "finally\n", "f(0)", &["n > 0"]);
+"
+        )
+    };
+    check(&source("Error"), "rescue\nfinally\n");
+    let words = &["RequiresError: ", "n > 0"];
+    check_stops(&source("EnsuresError"), "finally\n", "f(0)", words);
 }
 
 #[test]
@@ -730,7 +737,7 @@ fn caller_is_an_actor() {
     };
     assert_eq!(out, "10\n");
     assert!(first.contains("`requires sum > 0`"), "{first}");
-    assert!(second.contains("actor `Shop` is down"), "{second}");
+    assert!(second.contains("ActorDown: Shop is down: "), "{second}");
 }
 
 #[test]
@@ -740,7 +747,7 @@ fn own_call_with_a_broken_condition() {
         panic!("{failures:?}");
     };
     assert!(first.contains("`requires sum > 0`"), "{first}");
-    assert!(second.contains("actor `Account` is down"), "{second}");
+    assert!(second.contains("ActorDown: Account is down: "), "{second}");
 }
 
 #[test]
@@ -756,7 +763,7 @@ fn actor_breaks_its_contract() {
             panic!("{failures:?}");
         };
         assert!(first.contains(place), "{first}");
-        assert!(second.contains("actor `Account` is down"), "{second}");
+        assert!(second.contains("ActorDown: Account is down: "), "{second}");
     }
 }
 

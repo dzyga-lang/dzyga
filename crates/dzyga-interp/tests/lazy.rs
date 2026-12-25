@@ -102,7 +102,7 @@ orders = [Order.new(n: 1), Order.new(n: 2)]
     check_panic(
         &format!("{class}orders[0].city!"),
         "orders[0].city!",
-        "`city!` got `nil` instead of a value",
+        "PanicError: `city!` got `nil` instead of a value",
     );
 }
 
@@ -199,7 +199,7 @@ puts a.email"
     check_panic(
         &class("email : String\n  name : String"),
         "name",
-        "field `name` of class `A` has no value yet",
+        "NoValueError: field `name` of class `A` has no value yet",
     );
     check(&class("name : String\n  email : String"), "Anya x\n");
 }
@@ -208,14 +208,11 @@ puts a.email"
 
 #[test]
 fn write_from_outside() {
-    let message = "field `total` of class `Order` cannot be changed from outside: it is `lazy`";
+    let message = "NoMethodError: field `total` of class `Order` cannot be changed from outside: it is `lazy`";
     let source = format!("{ORDER}order.total = 5");
     assert_eq!(
         execute(&source),
-        (
-            String::new(),
-            Some(("order.total", format!("panic: {message}")))
-        )
+        (String::new(), Some(("order.total", message.to_string())))
     );
     check_panic(&format!("{ORDER}order.total += 5"), "order.total", message);
 }
@@ -281,7 +278,7 @@ gift = Gift.new
 gift.shift
 puts gift.position
 order.position.x = 7";
-    let message = "panic: field `x` of struct `Point` cannot be changed: the struct is in field \
+    let message = "ReadOnlyError: field `x` of struct `Point` cannot be changed: the struct is in field \
                    `position` of class `Order`, and the field is `lazy`";
     assert_eq!(
         execute(source),
@@ -303,7 +300,7 @@ fn private_lazy() {
         check_panic(
             &format!("{class}Order.new.total"),
             "Order.new.total",
-            "`total` is a `private` field of class `Order`, it is not visible from outside",
+            "NoMethodError: `total` is a `private` field of class `Order`, it is not visible from outside",
         );
     }
     check(
@@ -394,7 +391,7 @@ fn write_from_an_heir() {
 fn reads_itself() {
     let message = |name: &str| {
         format!(
-            "field `{name}` of class `Order` is still being computed, but its expression reads the \
+            "NoValueError: field `{name}` of class `Order` is still being computed, but its expression reads the \
              same field again"
         )
     };
@@ -465,24 +462,21 @@ finally
   puts \"end\"
 end"
     );
-    let message = "panic: `lazy` field `user` of class `A` raised error `NotFound: no 7`. \
+    let message = "PanicError: `lazy` field `user` of class `A` raised error `NotFound: no 7`. \
                    Catch it in the expression itself or make the field a method";
     let place = "raise NotFound.new(id: id)";
     assert_eq!(
         execute(&source),
         ("end\n".into(), Some((place, message.into())))
     );
-    // A `rescue` at the end of the line outside does not catch it either.
+    // `rescue Error` outside gets it with the new name.
     let source = format!(
         "{FIND}class A
   lazy user : String = try find(7)
 end
-puts A.new.user rescue \"guest\""
+puts (A.new.user rescue \"guest\")"
     );
-    assert_eq!(
-        execute(&source),
-        (String::new(), Some((place, message.into())))
-    );
+    assert_eq!(execute(&source), ("guest\n".into(), None));
 }
 
 #[test]
@@ -515,7 +509,7 @@ order = Order.new
     let source = format!("{class}begin\n  order.total\nfinally\n  puts order.total\nend");
     let (out, panic) = execute(&source);
     assert_eq!(out, "5\n");
-    assert_eq!(panic.unwrap().1, "panic: first");
+    assert_eq!(panic.unwrap().1, "PanicError: first");
 }
 
 /// An error also clears the "being computed" state, and `finally` inside the expression runs.
@@ -571,7 +565,7 @@ end"
     let source = source.replace("  puts node.tail!.tail\n", "");
     let (out, panic) = execute(&source);
     assert_eq!(out, "1\n5001\n");
-    assert_eq!(panic.unwrap().1, "panic: recursion is too deep");
+    assert_eq!(panic.unwrap().1, "RecursionError: recursion is too deep");
 }
 
 // A `lazy` field in the output of an object
@@ -633,5 +627,5 @@ finally
 end";
     let (out, panic) = execute(source);
     assert_eq!(out, "7\n1\n");
-    assert_eq!(panic.unwrap().1, "panic: first");
+    assert_eq!(panic.unwrap().1, "PanicError: first");
 }

@@ -4,15 +4,17 @@
 use std::rc::Rc;
 
 use dzyga_ir::{Borrow, FuncId, InstrKind, MethodParam, Program, Ty, VarId, Written};
+use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::boundary::title;
 use crate::extensions;
+use crate::fault::Fault;
 use crate::run::Frame;
 use crate::value::Value;
 
 /// Nobody can use a value that is given to `borrow mut` in another parameter, and a struct given
 /// there must have a place.
-pub fn check(program: &Program, func: FuncId, vars: &[Value]) -> Result<(), String> {
+pub fn check(program: &Program, func: FuncId, vars: &[Value]) -> Result<(), Fault> {
     let function = &program.functions[func];
     let name = |id: usize| function.vars[id].name.as_deref().unwrap_or("_");
     for (i, (first, kind)) in function.borrows.iter().enumerate() {
@@ -20,11 +22,14 @@ pub fn check(program: &Program, func: FuncId, vars: &[Value]) -> Result<(), Stri
             && matches!(vars[*first].inner(), Value::Struct(_))
             && let Some(lock) = vars[*first].lock()
         {
-            return Err(format!(
-                "`{}` of {} is `borrow mut`, but the struct cannot be changed: {}",
-                name(*first),
-                title(program, func),
-                lock.reason(program)
+            return Err(Fault::new(
+                ErrorKind::ReadOnly,
+                format!(
+                    "`{}` of {} is `borrow mut`, but the struct cannot be changed: {}",
+                    name(*first),
+                    title(program, func),
+                    lock.reason(program)
+                ),
             ));
         }
         for (second, other) in &function.borrows[i + 1..] {
@@ -34,11 +39,14 @@ pub fn check(program: &Program, func: FuncId, vars: &[Value]) -> Result<(), Stri
             let Some(how) = same(&vars[*first], &vars[*second]) else {
                 continue;
             };
-            return Err(format!(
-                "`{}` and `{}` of {} are {how}, but one of them is `borrow mut`",
-                name(*first),
-                name(*second),
-                title(program, func)
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!(
+                    "`{}` and `{}` of {} are {how}, but one of them is `borrow mut`",
+                    name(*first),
+                    name(*second),
+                    title(program, func)
+                ),
             ));
         }
     }

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{Program, Recall, SlotId};
 
+use crate::fault::Fault;
 use crate::hash::hash;
 use crate::keys::{self, Action};
 use crate::run::Called;
@@ -13,7 +14,7 @@ use crate::value::{Object, Value};
 
 /// A tuple of one value or `nil`. An error if an argument cannot be a key: the method has not run
 /// yet.
-pub fn recall(program: &Program, vars: &[Value], recall: &Recall) -> Result<Called, String> {
+pub fn recall(program: &Program, vars: &[Value], recall: &Recall) -> Result<Called, Fault> {
     let object = vars[recall.object].as_object();
     let args: Vec<Value> = recall.args.iter().map(|arg| vars[*arg].clone()).collect();
     for (i, arg) in args.iter().enumerate() {
@@ -23,9 +24,11 @@ pub fn recall(program: &Program, vars: &[Value], recall: &Recall) -> Result<Call
                 keys::same_type(program, Kind::Hash, &known, arg, false)
             })
         });
-        fits.map_err(|problem| {
+        fits.map_err(|fault| {
             let (method, param) = (&recall.method, &recall.params[i]);
-            format!("`@memoized` cannot compare `{param}` of `{method}`: {problem}")
+            fault.told(|problem| {
+                format!("`@memoized` cannot compare `{param}` of `{method}`: {problem}")
+            })
         })?;
     }
     match table(object, recall.slot) {
@@ -40,7 +43,7 @@ pub fn remember(
     slot: SlotId,
     args: Vec<Value>,
     value: Value,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     for (i, arg) in args.iter().enumerate() {
         let slot = sample(slot, i);
         if !matches!(arg, Value::Nil) && object.slot(slot).is_none() {

@@ -39,7 +39,7 @@ fn panics(code: &str, place: &str, message: &str) {
 /// A `panic` about writing to the field `x` of a point.
 #[track_caller]
 fn locked(code: &str, place: &str, reason: &str) {
-    let message = format!("field `x` of struct `Point` cannot be changed: {reason}");
+    let message = format!("ReadOnlyError: field `x` of struct `Point` cannot be changed: {reason}");
     panics(code, place, &message);
 }
 
@@ -96,7 +96,7 @@ fn write_from_outside() {
 
 #[test]
 fn private_field() {
-    let message = "`code` is a `private` field of struct `Point`, it is not visible from outside";
+    let message = "NoMethodError: `code` is a `private` field of struct `Point`, it is not visible from outside";
     panics("p.code = 1", "p.code", message);
     panics("puts p.code", "p.code", message);
 }
@@ -331,7 +331,7 @@ fn result_of_a_call() {
         "struct A\n  x : Int = 0\nend\nstruct B\n  a : A = A.new\nend
 def make : B\n  B.new\nend\nmake().a.x = 5",
         "make().a.x",
-        &format!("field `x` of struct `A` cannot be changed: {COPY}"),
+        &format!("ReadOnlyError: field `x` of struct `A` cannot be changed: {COPY}"),
     );
 }
 
@@ -350,7 +350,8 @@ puts c.count
 c.add.add";
     let (out, panic) = execute(source);
     assert_eq!(out, "1\n");
-    let message = format!("panic: field `count` of struct `Counter` cannot be changed: {COPY}");
+    let message =
+        format!("ReadOnlyError: field `count` of struct `Counter` cannot be changed: {COPY}");
     assert_eq!(panic, Some(("count += 1", message)));
 }
 
@@ -385,7 +386,7 @@ p = A.new(x: 1)
         &format!("{source}f = p.get\ng = p.me\np.x = 5\nputs f.call, g.call"),
         "1\nA(x: 1)\n",
     );
-    let message = "field `x` of struct `A` cannot be changed: the lambda sees a copy of the struct";
+    let message = "ReadOnlyError: field `x` of struct `A` cannot be changed: the lambda sees a copy of the struct";
     check_panic(&format!("{source}p.later.call"), "x += dx", message);
     check_panic(&format!("{source}p.deep.call"), "x += dx", message);
 }
@@ -445,14 +446,20 @@ fn wrong_with() {
     let cases = [
         (
             "p.with(code: 1)",
-            "`code` is a `private` field of struct `Point`, it is not visible from outside",
+            "NoMethodError: `code` is a `private` field of struct `Point`, it is not visible from outside",
         ),
-        ("p.with(z: 5)", "struct `Point` has no field `z`"),
+        (
+            "p.with(z: 5)",
+            "NoMethodError: struct `Point` has no field `z`",
+        ),
         (
             "p.with(5)",
-            "`with` needs the name of a field: `name: value`",
+            "CallError: `with` needs the name of a field: `name: value`",
         ),
-        ("p.with(x: 5) { 1 }", "method `with` does not take a block"),
+        (
+            "p.with(x: 5) { 1 }",
+            "CallError: method `with` does not take a block",
+        ),
     ];
     for (code, message) in cases {
         panics(code, code, message);
@@ -460,7 +467,7 @@ fn wrong_with() {
     check_panic(
         "class User\n  name : String = \"\"\nend\nuser = User.new\nuser.with(name: \"Olya\")",
         "user.with(name: \"Olya\")",
-        "`User` has no method `with`",
+        "NoMethodError: `User` has no method `with`",
     );
 }
 
@@ -477,7 +484,7 @@ puts a == p, a == c, a != c, [a].include?(p), [c].include?(p), a == nil, nil == 
     panics(
         "struct Size\nend\np == Size.new",
         "p == Size.new",
-        "`==` does not work with `Point` and `Size`",
+        "TypeError: `==` does not work with `Point` and `Size`",
     );
     // Bypassing the getter.
     check(
@@ -508,14 +515,14 @@ fn struct_in_a_constant() {
         "struct A\n  x : Int = 0\nend\nstruct B\n  a : A = A.new\n  all : Array(A) = [A.new]\nend
 B1 = B.new\nB1.all[0].x = 5",
         "B1.all[0].x",
-        "field `x` of struct `A` cannot be changed: the struct is in constant `B1`",
+        "ReadOnlyError: field `x` of struct `A` cannot be changed: the struct is in constant `B1`",
     );
 }
 
 #[test]
 fn object_in_a_struct_in_a_constant() {
     let card = "class User\nend\nstruct Card\n  owner : User\nend\nstruct Box\n  cards : Array(Card)\nend\n";
-    let message = "constant `CARD` cannot hold an object of class `User`";
+    let message = "TypeError: constant `CARD` cannot hold an object of class `User`";
     for code in [
         "CARD = Card.new(owner: User.new)",
         "CARD = Box.new(cards: [Card.new(owner: User.new)])",
@@ -582,7 +589,7 @@ a = A.new(at: p)\na.at.x = 5",
 
 #[test]
 fn too_deep_structs() {
-    let deep = "structs nested too deep";
+    let deep = "RecursionError: structs nested too deep";
     let class = "struct Box\n  value : Int\nend\nb = 1\n";
     check_panic(
         &format!("{class}for _ in 1..1_000_000\n  b = Box.new(value: b)\nend"),

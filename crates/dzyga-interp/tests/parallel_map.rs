@@ -177,6 +177,10 @@ fn panic_in_the_block() {
         "1 / n",
         &["zero"],
     );
+    check(
+        "begin\n  [1, 0].parallel_map(limit: 2) { |n| 1 / n }\nrescue ZeroDivisionError\n  puts \"caught\"\nend",
+        "caught\n",
+    );
 }
 
 #[test]

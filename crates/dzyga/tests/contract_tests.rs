@@ -413,6 +413,100 @@ Tests: 2, all passed
     assert_eq!(report, expected);
 }
 
+/// `rescue` does not hide a wrong method, but a wrong call can be caught.
+#[test]
+fn caught_errors() {
+    let source = "\
+def half(n : Int) : Int
+  requires n >= 0
+  ensures result * 2 == n
+
+  n / 2
+end
+
+def quiet(n : Int) : Int
+  ensures result >= 0
+
+  half(n)
+rescue RequiresError
+  0
+end
+
+def hidden(n : Int) : Int
+  ensures result >= 0
+
+  half(n)
+rescue e : Error
+  0
+end
+
+def share(a : Int, b : Int) : Int
+  ensures result == a / b
+
+  a / b
+rescue ZeroDivisionError
+  panic \"b is zero\"
+end
+
+def stop(n : Int) : Int
+  ensures result == n
+
+  begin
+    half(-1)
+  rescue RequiresError
+    1 / 0
+  end
+end
+";
+    let (code, report) = report("caught", source);
+    assert_eq!(code, 1);
+    let expected = [
+        "✗ contract half",
+        "✗ contract quiet",
+        "✗ contract hidden",
+        "✓ contract share",
+        "- contract stop: not checked, almost every call ends with an error",
+    ];
+    assert_eq!(lines(&report), expected, "{report}");
+    assert_eq!(calls(&report), ["half(1)", "quiet(1)", "hidden(1)"]);
+    let text = "a.dzg:3:3: EnsuresError: contract of `half` is broken: `ensures result * 2 == n`";
+    assert_eq!(report.matches(text).count(), 3, "{report}");
+}
+
+#[test]
+fn caught_requires_is_not_a_failure() {
+    let source = "\
+class Box
+  size : Int
+  invariant size > 0
+end
+
+def positive(n : Int) : Int
+  requires n > 0
+  n
+end
+
+def quiet(n : Int) : Int
+  ensures result >= 0
+
+  positive(n)
+rescue e : Error
+  0
+end
+
+def make(n : Int) : Int
+  ensures result > 0
+
+  Box.new(size: n).size
+rescue InvariantError
+  1
+end
+";
+    let (code, report) = report("caught_requires", source);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(lines(&report), ["✓ contract quiet", "✓ contract make"]);
+}
+
 #[test]
 fn value_from_a_condition() {
     let source = "\

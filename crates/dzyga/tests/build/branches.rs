@@ -197,7 +197,7 @@ puts fib(-4)";
     let (code, output, errors) = same("branches_in_def", source);
     assert_eq!((code, &*output), (Some(1), "9\n610\n"));
     assert!(
-        errors.starts_with("a.dzg:8:22: panic: negative -4"),
+        errors.starts_with("a.dzg:8:22: PanicError: negative -4"),
         "{errors}"
     );
 }

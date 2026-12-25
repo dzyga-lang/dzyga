@@ -125,7 +125,7 @@ fn no_memory_for_an_array() {
         let (code, output, errors) = program(&folder, "a");
         assert_eq!((code, &*output), (Some(1), "1\n"), "{errors}");
         let expected = format!(
-            "a.dzg:3:1: panic: not enough memory for an array: it needs a place for {room} elements"
+            "a.dzg:3:1: not enough memory for an array: it needs a place for {room} elements"
         );
         assert!(errors.starts_with(&expected), "{errors}");
     }

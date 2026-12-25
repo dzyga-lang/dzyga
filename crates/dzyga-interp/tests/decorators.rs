@@ -405,10 +405,18 @@ fn errors_must_be_in_the_signature() {
         "7\n",
     );
     // There is nothing to repeat.
+    let retry = RETRY.replace("e : Error", "e : NotFound");
     check_error(
-        &format!("{RETRY}@retry(3)\ndef f : Int\n  1\nend"),
+        &format!("{retry}@retry(3)\ndef f : Int\n  1\nend"),
         "@retry(3)",
         &["`@retry` cannot be here", "nothing to catch"],
+    );
+    // An error in the code can be anywhere, so `rescue Error` can be over any method.
+    check(
+        &format!(
+            "{RETRY}CALLS = [0]\n@retry(3)\ndef f : Int\n  CALLS[0] += 1\n  6 / (CALLS[0] - 1)\nend\nputs f"
+        ),
+        "1\n6\n",
     );
 }
 

@@ -637,7 +637,7 @@ impl Code<'_, '_> {
             }
         }
         let site = self.module.site(span);
-        self.line(&format!("call void @dzyga_panic({site})"));
+        self.line(&format!("call void @dzyga_panic_match({site})"));
     }
 
     // Comparing

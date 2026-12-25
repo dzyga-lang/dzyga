@@ -1,8 +1,10 @@
 //! Methods of strings and reading them by index: checks the arguments, the work itself is in
 //! `dzyga_runtime::strings`.
 
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::strings;
 
+use crate::fault::Fault;
 use crate::ops::Outcome;
 use crate::value::Value;
 
@@ -59,10 +61,14 @@ pub fn method(text: &str, name: &str, args: &[Value]) -> Outcome {
         "gsub" => Value::Str(text.replace(part(0)?, part(1)?).into()),
         "ljust" | "rjust" => {
             let Value::Int(width) = args[0] else {
-                return Err(wrong_type(name, "Int", &args[0]));
+                return Err(Fault::new(
+                    ErrorKind::Type,
+                    wrong_type(name, "Int", &args[0]),
+                ));
             };
             let fill = if args.len() == 2 { part(1)? } else { " " };
-            Value::Str(strings::pad(text, name, width, fill)?.into())
+            let text = strings::pad(text, name, width, fill);
+            Value::Str(text.map_err(Fault::of(ErrorKind::Call))?.into())
         }
         _ => unreachable!("the name is in `METHODS`"),
     })
@@ -72,29 +78,39 @@ pub fn method(text: &str, name: &str, args: &[Value]) -> Outcome {
 pub fn index(text: &str, args: &[Value]) -> Outcome {
     let [index] = args else {
         let given = args.len();
-        return Err(format!("a string takes one index, got: {given}"));
+        return Err(Fault::new(
+            ErrorKind::Call,
+            format!("a string takes one index, got: {given}"),
+        ));
     };
     let part = match index {
-        Value::Range(part) => strings::slice(text, &part.plain())?,
-        Value::Int(index) => strings::at(text, *index)?,
+        Value::Range(part) => strings::slice(text, &part.plain()),
+        Value::Int(index) => strings::at(text, *index),
         _ => {
             let ty = index.type_name();
-            return Err(format!("the string index is `{ty}`, expected `Int`"));
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!("the string index is `{ty}`, expected `Int`"),
+            ));
         }
     };
+    let part = part.map_err(Fault::of(ErrorKind::Index))?;
     Ok(Value::Str(part.into()))
 }
 
 /// The string argument of a method.
-pub fn string<'a>(name: &str, value: &'a Value) -> Result<&'a str, String> {
+pub fn string<'a>(name: &str, value: &'a Value) -> Result<&'a str, Fault> {
     match value {
         Value::Str(text) => Ok(text),
-        _ => Err(wrong_type(name, "String", value)),
+        _ => Err(Fault::new(
+            ErrorKind::Type,
+            wrong_type(name, "String", value),
+        )),
     }
 }
 
 /// Checks how many arguments a method has got.
-pub fn check_count(name: &str, given: usize, min: usize, max: usize) -> Result<(), String> {
+pub fn check_count(name: &str, given: usize, min: usize, max: usize) -> Result<(), Fault> {
     if (min..=max).contains(&given) {
         return Ok(());
     }
@@ -105,7 +121,10 @@ pub fn check_count(name: &str, given: usize, min: usize, max: usize) -> Result<(
         (1, _) => "one or two arguments",
         _ => "two arguments",
     };
-    Err(format!("method `{name}` takes {count}"))
+    Err(Fault::new(
+        ErrorKind::Call,
+        format!("method `{name}` takes {count}"),
+    ))
 }
 
 fn wrong_type(name: &str, expected: &str, value: &Value) -> String {

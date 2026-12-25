@@ -99,12 +99,15 @@ fn circle() {
 
 #[test]
 fn errors_of_actors() {
-    for name in ["ActorDown", "ActorTimeout"] {
-        check(
-            &format!("error Lost < {name}\nend"),
-            &[(name, &[name, "cannot be inherited from"])],
-        );
+    for name in ["ActorError", "ActorDown", "ActorTimeout"] {
+        for parent in [name.to_string(), format!("::{name}")] {
+            check(
+                &format!("error Lost < {parent}\nend"),
+                &[(&parent, &[name, "cannot be inherited from"])],
+            );
+        }
     }
+    check("error Bad < ::MathError\nend\nraise Bad", &[]);
     // The name of the language can be taken.
     check(
         "error ActorDown\nend\nerror Lost < ActorDown\nend\nputs Lost.new",

@@ -64,7 +64,7 @@ fn missing_argument() {
     check_panic(
         "puts ARGS[0]",
         "ARGS[0]",
-        "there is no element with index 0, the array size is 0",
+        "IndexError: there is no element with index 0, the array size is 0",
     );
 }
 
@@ -181,7 +181,7 @@ fn with_a_bang() {
     let source = "puts gets!\nputs gets!";
     let (out, panic) = execute_with(source, &[], "Anya\n".as_bytes());
     assert_eq!(out, "Anya\n");
-    let message = "panic: `gets!` got `nil` instead of a value";
+    let message = "PanicError: `gets!` got `nil` instead of a value";
     assert_eq!(panic, Some(("gets!", message.into())));
 }
 
@@ -243,13 +243,10 @@ fn not_utf8() {
 fn wrong_line_with_a_bang() {
     let (out, panic) = execute_with("puts gets!\nputs gets!", &[], b"a\n\xFF\n");
     assert_eq!(out, "a\n");
-    let message = "panic: InputError: the input line is not UTF-8 text";
+    let message = "PanicError: InputError: the input line is not UTF-8 text";
     assert_eq!(panic, Some(("gets!", message.into())));
-    wrong(
-        "begin\n  puts gets!\nrescue Error\n  puts 1\nend",
-        "rescue Error",
-        &["nothing to catch"],
-    );
+    let source = "begin\n  puts gets!\nrescue Error\n  puts 1\nend";
+    assert_eq!(execute_with(source, &[], b"\xFF\n"), ("1\n".into(), None));
 }
 
 /// The wrong line has been read, so the next `gets` gives the line after it.

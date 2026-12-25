@@ -5,10 +5,12 @@
 use std::rc::Rc;
 
 use dzyga_ir::{ConstId, FieldId, Program};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::no_constant;
-use dzyga_syntax::{Error, Sources, Span};
+use dzyga_syntax::{Sources, Span};
 
 use crate::boundary;
+use crate::fault::{Broken, Fault};
 use crate::run::Frame;
 use crate::value::{Object, Raised, Value};
 
@@ -28,22 +30,23 @@ impl Pending {
     }
 
     /// Why the value that dynamic code has computed does not fit the field.
-    pub fn misfit(&self, program: &Program, value: &Value) -> Option<String> {
+    pub fn misfit(&self, program: &Program, value: &Value) -> Option<Fault> {
         match self {
             Self::Field(lazy) => boundary::check_lazy(program, &lazy.object, lazy.field, value),
             Self::Constant(_) => None,
         }
     }
 
-    /// A `panic` instead of the error that left the call: it can no longer be caught outside.
-    pub fn escaped(&self, program: &Program, error: &Raised) -> Error {
-        Error {
-            span: error.place.expect("`raise` has recorded the place"),
-            message: match self {
-                Self::Field(lazy) => lazy.escaped(program, error),
-                // The program ends the same way as with an uncaught error.
-                Self::Constant(_) => error.title(program),
-            },
+    /// What the read gets instead of the error that left the call. Nobody has told the reader that
+    /// this error can come.
+    pub fn escaped(&self, program: &Program, error: Value) -> Broken {
+        match (self, &error) {
+            (Self::Field(lazy), Value::Error(raised)) => {
+                let span = raised.place.expect("`raise` has recorded the place");
+                Fault::new(ErrorKind::Panic, lazy.escaped(program, raised)).at(span)
+            }
+            // The program ends the same way as with an uncaught error.
+            _ => Broken::raised(program, error),
         }
     }
 }
@@ -60,19 +63,18 @@ impl Lazy {
         self.object.set_computed(self.field, value);
     }
 
-    /// The `panic` text about an error that left the expression.
+    /// The text about an error that left the expression.
     fn escaped(&self, program: &Program, error: &Raised) -> String {
         let class = &program.classes[self.object.class];
         if class.group {
             return format!(
-                "panic: `let {}` raised error `{}`. `rescue` around the read does not catch it, \
-                 catch it in the expression itself",
+                "`let {}` raised error `{}`. Catch it in the expression itself",
                 class.fields[self.field].name,
                 error.title(program)
             );
         }
         format!(
-            "panic: `lazy` field `{}` of {} raised error `{}`. Catch it in the expression itself \
+            "`lazy` field `{}` of {} raised error `{}`. Catch it in the expression itself \
              or make the field a method",
             class.fields[self.field].name,
             class.title(),
@@ -87,24 +89,33 @@ impl Drop for Lazy {
     }
 }
 
-/// A field without a value: the call that will compute it, or a `panic` text.
+/// A field without a value: the call that will compute it, or an error.
 #[cold]
-pub fn start(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<Frame, String> {
+pub fn start(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<Frame, Fault> {
     let class = &program.classes[object.class];
     let Some(func) = class.fields[field].lazy else {
-        return Err(object.no_value(field, program));
+        return Err(Fault::new(
+            ErrorKind::NoValue,
+            object.no_value(field, program),
+        ));
     };
     if !object.start(field) {
         let name = &class.fields[field].name;
         if class.group {
-            return Err(format!(
-                "`let {name}` is still being computed, but its expression reads `{name}` again"
+            return Err(Fault::new(
+                ErrorKind::NoValue,
+                format!(
+                    "`let {name}` is still being computed, but its expression reads `{name}` again"
+                ),
             ));
         }
         let class = class.title();
-        return Err(format!(
-            "field `{name}` of {class} is still being computed, but its expression reads the same \
+        return Err(Fault::new(
+            ErrorKind::NoValue,
+            format!(
+                "field `{name}` of {class} is still being computed, but its expression reads the same \
              field again"
+            ),
         ));
     }
     let lazy = Lazy {
@@ -115,7 +126,7 @@ pub fn start(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<F
     Ok(Frame::new(program, func, args, 0).with_pending(Pending::Field(lazy)))
 }
 
-/// A constant without a value: the call that will compute it, or a `panic` text. `span` is the
+/// A constant without a value: the call that will compute it, or an error. `span` is the
 /// read, `computing` is the constants that are already being computed, in the order of the calls.
 #[cold]
 pub fn start_constant(
@@ -124,11 +135,14 @@ pub fn start_constant(
     id: ConstId,
     span: Span,
     computing: impl Iterator<Item = ConstId>,
-) -> Result<Frame, String> {
+) -> Result<Frame, Fault> {
     let constant = &program.constants[id];
     let name = &constant.name;
     let Some(func) = constant.func else {
-        return Err(no_constant(name, constant.other_place(sources, span)));
+        return Err(Fault::new(
+            ErrorKind::NoValue,
+            no_constant(name, constant.other_place(sources, span)),
+        ));
     };
     let circle: Vec<ConstId> = computing.skip_while(|known| *known != id).collect();
     if circle.is_empty() {
@@ -138,7 +152,8 @@ pub fn start_constant(
     let names = circle.into_iter().chain([id]);
     let names = names.map(|id| format!("`{}`", program.constants[id].name));
     let names = names.collect::<Vec<_>>().join(" → ");
-    Err(format!(
-        "the value of constant `{name}` depends on itself: {names}"
+    Err(Fault::new(
+        ErrorKind::NoValue,
+        format!("the value of constant `{name}` depends on itself: {names}"),
     ))
 }

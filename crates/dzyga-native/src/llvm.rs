@@ -88,6 +88,7 @@ declare void @dzyga_sort_text(ptr, i64)
 declare ptr @dzyga_grow(ptr, ptr, i64, i64) #1
 declare void @free(ptr)
 declare void @dzyga_panic(ptr) #0
+declare void @dzyga_panic_match(ptr) #0
 declare void @dzyga_panic_zero(ptr) #0
 declare void @dzyga_panic_deep(ptr) #0
 declare void @dzyga_panic_int(ptr, ptr, i64, i64, i64) #0
@@ -272,18 +273,19 @@ impl Module<'_> {
         if let Some(id) = self.sites.get(&key) {
             return format!("ptr @site{id}");
         }
-        let method = method.map_or(String::new(), |name| format!("`{name}`: "));
-        let message = format!("panic: {method}\0");
+        let message = "\0".to_string();
         let message = Error { span, message }.render(self.sources);
         let (before, after) = message
             .split_once('\0')
             .expect("the mark is in the message");
         let (before, after) = (self.text(before), self.text(after));
+        let method = method.map_or(String::new(), |name| format!("`{name}`: "));
+        let method = self.text(&method);
         let id = self.sites.len();
         self.sites.insert(key, id);
         writeln!(
             self.constants,
-            "@site{id} = private constant {{ ptr, i64, ptr, i64 }} {{ {before}, {after} }}"
+            "@site{id} = private constant {{ ptr, i64, ptr, i64, ptr, i64 }} {{ {before}, {method}, {after} }}"
         )
         .unwrap();
         format!("ptr @site{id}")
@@ -639,8 +641,12 @@ impl<'a, 'm> Code<'a, 'm> {
                 self.with_range(target, kind, span);
                 false
             }
-            InstrKind::NotNil { value, name, .. } => {
-                self.not_nil(target, *value, name, span);
+            InstrKind::NotNil {
+                value,
+                name,
+                receiver,
+            } => {
+                self.not_nil(target, *value, (name, receiver.is_some()), span);
                 false
             }
             InstrKind::Binary {
