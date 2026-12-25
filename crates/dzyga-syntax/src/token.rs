@@ -74,6 +74,7 @@ spelled! {
         Quote = "quote",
         Include = "include",
         If = "if",
+        Unless = "unless",
         Elsif = "elsif",
         Else = "else",
         Case = "case",

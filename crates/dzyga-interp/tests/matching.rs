@@ -385,6 +385,14 @@ fn conditions() {
         ),
         "check\n3\n",
     );
+    for (value, shown) in [(5, "few\n"), (50, "many\n")] {
+        shows_dynamic(
+            &format!(
+                "puts case {value}\n  in n unless n > 9 then \"few\"\n  in _ then \"many\"\nend"
+            ),
+            shown,
+        );
+    }
     shows_dynamic(
         "case 5\n  in _ if nil then puts 1\n  in _ if 0 then puts 2\nend",
         "2\n",

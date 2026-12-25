@@ -1,0 +1,11 @@
+def price(sum : Int, member : Bool) : Int { if (!($member || ($sum > 1000))) { ($sum + 50) } else { $sum } }
+puts(price(200, false), price(200, true))
+def greet(name : String?) : String { if (!$name) { return <"Hello, guest!"> }; <"Hello, " #{$name} "! Letters: " #{$name.size()}> }
+puts(greet(nil))
+puts(greet(<"Olena">))
+ready = false
+status = if (!$ready) { <"wait"> } else { <"go"> }
+puts($status)
+def amount(n : Int) : String { case $n in 0 { <"none"> } in $n if (!($n > 9)) { <"few"> } in _ { <"many"> } }
+puts(amount(0), amount(5), amount(50))
+for n in (1..5) { if (!(($n % 2) == 1)) { next }; puts($n) }
