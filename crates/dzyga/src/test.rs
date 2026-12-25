@@ -263,8 +263,10 @@ fn jobs(program: &Program, sources: &Sources, choice: &Choice) -> Vec<Job> {
         return tests.collect();
     }
     let checks = contract_checks(program).into_iter().enumerate();
+    // Spins are checked in their own folders, like their tests.
     let mut checks: Vec<Job> = checks
         .map(|(id, check)| Job::Check(id, Box::new(check)))
+        .filter(|job| sources.spin(job.place(sources).start).is_none())
         .collect();
     let start = |job: &Job| job.place(sources).start;
     checks.sort_by_key(start);

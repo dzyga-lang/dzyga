@@ -366,9 +366,7 @@ impl Target {
             return call(&name);
         };
         let object = plan.code_before_dot(ty, at);
-        let name = name
-            .rsplit_once('.')
-            .map_or(&*name, |(_, name)| name);
+        let name = name.rsplit_once('.').map_or(&*name, |(_, name)| name);
         match (name, &codes[..]) {
             ("[]", _) => format!("{object}[{}]", codes.join(", ")),
             ("[]=", [index @ .., value]) => format!("{object}[{}] = {value}", index.join(", ")),
