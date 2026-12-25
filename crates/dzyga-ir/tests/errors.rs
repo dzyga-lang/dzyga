@@ -373,7 +373,7 @@ fn ruby_words() {
     let ready = "ready = true\n";
     check_hints(&format!("{ready}if not ready\nend"), &["not ready"], "`!`");
     check_hints(&format!("{ready}x = not(ready)"), &["not(ready)"], "`!`");
-    check_hints("if unless\nend", &["unless"], "`if !(...)`");
+    check_hints("if until\nend", &["until"], "`while !(...)`");
     check_hints("puts until", &["until"], "`while !(...)`");
     check_hints("puts when", &["when"], "`in 1`");
     check_hints("puts and", &["and"], "`&&`");

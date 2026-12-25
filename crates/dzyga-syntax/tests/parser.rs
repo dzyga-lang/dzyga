@@ -872,6 +872,122 @@ fn variable_is_known_only_after_assignment() {
 }
 
 #[test]
+fn unless() {
+    check("unless a\n  1\nend", "if (!a) { 1 }");
+    check(
+        "unless a || b\n  1\nelse\n  2\nend",
+        "if (!(a || b)) { 1 } else { 2 }",
+    );
+    check("unless (a)\n  1\nend", "if (!a) { 1 }");
+    check("unless -x > 1\n  1\nend", "if (!((-x) > 1)) { 1 }");
+    check(
+        "size = unless a then 1 else 2 end",
+        "size = if (!a) { 1 } else { 2 }",
+    );
+    check("f(unless a then 1 end)", "f(if (!a) { 1 })");
+    check("unless a\nelse\nend", "if (!a) {  } else {  }");
+    // Fields are found in advance: `end` of `unless` does not close the class.
+    check(
+        "class A\n  a : Int = unless b\n    1\n  else\n    2\n  end\n  c : Int\nend",
+        "class A\n  a : Int = if (!b) { 1 } else { 2 }\n  c : Int\nend",
+    );
+    let elsif = "`unless` has no `elsif`, write `if !(...)`";
+    check_error("unless a\n  1\nelsif b\n  2\nend", "3:1", &[elsif]);
+    check_error("unless a then 1 elsif b then 2 end", "1:17", &[elsif]);
+    assert_eq!(
+        error("x = 1\nunless a\n  b\nputs 1"),
+        "2:1 missing `end` for `unless`"
+    );
+    assert_eq!(
+        error("unless a\n  v = 1\nend\nputs v"),
+        "4:6 `v` is created inside `unless` and is not visible here. Write `v = unless ...` or \
+         create it before `unless`"
+    );
+}
+
+/// The place of `!` is the place of the condition.
+#[test]
+fn place_of_the_condition_of_unless() {
+    for source in ["unless a || b\n  1\nend", "puts 1 unless a || b"] {
+        let tree = parse(source).unwrap();
+        let ExprKind::If { branches, .. } = &tree[0].kind else {
+            panic!("not an if: {tree:?}");
+        };
+        let span = branches[0].0.span;
+        assert_eq!(&source[span.start..span.end], "a || b");
+    }
+}
+
+#[test]
+fn unless_at_the_end_of_a_line() {
+    check("puts 1 unless ready", "if (!ready) { puts(1) }");
+    check("save unless ready", "if (!ready) { save }");
+    check("puts go unless ready", "if (!ready) { puts(go) }");
+    check("puts a.b unless a || b", "if (!(a || b)) { puts(a.b()) }");
+    check("raise Lost unless ready", "if (!ready) { raise Lost }");
+    check(
+        "def f\n  return unless ready\n  return 1 unless ready\nend",
+        "def f() { if (!ready) { return }; if (!ready) { return 1 } }",
+    );
+    check(
+        "while true\n  next unless a\n  break unless b\nend",
+        "while true { if (!a) { next }; if (!b) { break } }",
+    );
+    check(
+        "assert 1 == 2 unless ready",
+        "if (!ready) { assert (1 == 2) }",
+    );
+    check(
+        "x = 1\nx += 1 unless ready",
+        "x = 1; if (!ready) { $x += 1 }",
+    );
+    check(
+        "a = 1\nb = 2\na, b = t unless ready",
+        "a = 1; b = 2; if (!ready) { unpack a, b = t }",
+    );
+    check("begin\n  1\nend unless a", "if (!a) { begin { 1 } }");
+    assert_eq!(
+        error("x = 1 unless ready"),
+        "1:1 `x` is not visible anywhere else, write `x = unless ... then ... end`"
+    );
+    // The same as with `if`.
+    for source in [
+        "puts (1 unless a)",
+        "a = [1, 2 unless a]",
+        "def f\nend unless a",
+        "puts 1 unless",
+    ] {
+        parse(source).unwrap_err();
+        parse(&source.replace("unless", "if")).unwrap_err();
+    }
+}
+
+#[test]
+fn unless_in_a_branch() {
+    check(
+        "case n\n  in x unless x > 9 || a then 1\n  in 5... unless a\n    2\n  in _ then 3\nend",
+        "case n in $x if (!(($x > 9) || a)) { 1 } in (5...) if (!a) { 2 } in _ { 3 }",
+    );
+}
+
+#[test]
+fn unless_is_always_reserved() {
+    check_error("unless = 5", "1:8", &["unexpected `=`"]);
+    check_error("def f(unless : Int)\nend", "1:7", &["parameter name"]);
+    let field = "`unless` is a keyword, choose another name for the field";
+    check_error("class A\n  unless : Int\nend", "2:3", &[field]);
+    // After a dot, `def` and as a label it is an ordinary name, like `if`.
+    for source in [
+        "class A\n  def unless(x : Int) : Int\n    x\n  end\nend\nA.new.unless(5)\nA.new.unless 5",
+        "a?.unless(5)",
+        "f(unless: 5)",
+        ":unless",
+    ] {
+        parse(source).unwrap_or_else(|e| panic!("{source}: {}", e[0].message));
+    }
+}
+
+#[test]
 fn variable_lives_until_end() {
     assert_eq!(
         error("if a\n  v = 1\nend\nputs v"),
@@ -3854,12 +3970,13 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 54] = [
+const EXAMPLES: [&str; 55] = [
     "actors",
     "hello",
     "variables",
     "functions",
     "control_flow",
+    "unless",
     "blocks",
     "borrow",
     "lambdas",
@@ -4989,45 +5106,31 @@ fn wrong_assert() {
 // Words from Ruby
 
 #[test]
-fn unless_and_until() {
-    for (source, place, advice) in [
-        ("unless ready\n  1\nend", "1:1", "`if !(...)`"),
-        ("unless !ready\n  1\nelse\n  2\nend", "1:1", "`if !(...)`"),
-        ("unless (ready)\n  1\nend", "1:1", "`if !(...)`"),
-        ("unless -x > 1\n  1\nend", "1:1", "`if !(...)`"),
-        ("x = until done\n  1\nend", "1:5", "`while !(...)`"),
-        ("puts 1 unless ready", "1:8", "`if !(...)`"),
-        ("return unless ready", "1:8", "`if !(...)`"),
-        ("save unless ready", "1:6", "`if !(...)`"),
-        ("raise A unless ready", "1:9", "`if !(...)`"),
-        ("x = 1\nx += 1 until x > 3", "2:8", "`while !(...)`"),
-        ("begin\n  1\nend until ready", "3:5", "`while !(...)`"),
+fn until_from_ruby() {
+    for (source, place) in [
+        ("until done\n  1\nend", "1:1"),
+        ("until (done)\n  1\nend", "1:1"),
+        ("until -x > 1\n  1\nend", "1:1"),
+        ("x = until done\n  1\nend", "1:5"),
+        ("puts 1 until ready", "1:8"),
+        ("return until ready", "1:8"),
+        ("save until ready", "1:6"),
+        ("raise A until ready", "1:9"),
+        ("x = 1\nx += 1 until x > 3", "2:8"),
+        ("begin\n  1\nend until ready", "3:5"),
         // After a call that could get an argument.
-        ("x = 1\nputs x.abs unless x > 3", "2:12", "`if !(...)`"),
-        ("x = 1\nputs x.abs until x > 3", "2:12", "`while !(...)`"),
-        ("puts go unless ready", "1:9", "`if !(...)`"),
+        ("x = 1\nputs x.abs until x > 3", "2:12"),
+        ("puts go until ready", "1:9"),
         // In any body.
-        ("def f\n  unless a\n  end\nend", "2:3", "`if !(...)`"),
-        (
-            "a.each do |x|\n  puts x unless b\nend",
-            "2:10",
-            "`if !(...)`",
-        ),
-        ("a.each { |x| puts x unless b }", "1:21", "`if !(...)`"),
-        ("class A\n  unless a\n  end\nend", "2:3", "`if !(...)`"),
-        (
-            "class A\n  def f\n    until a\n    end\n  end\nend",
-            "3:5",
-            "`while !(...)`",
-        ),
-        ("module A\n  unless a\n  end\nend", "2:3", "`if !(...)`"),
-        (
-            "test \"a\" do\n  unless a\n  end\nend",
-            "2:3",
-            "`if !(...)`",
-        ),
+        ("def f\n  until a\n  end\nend", "2:3"),
+        ("a.each do |x|\n  puts x until b\nend", "2:10"),
+        ("a.each { |x| puts x until b }", "1:21"),
+        ("class A\n  until a\n  end\nend", "2:3"),
+        ("class A\n  def f\n    until a\n    end\n  end\nend", "3:5"),
+        ("module A\n  until a\n  end\nend", "2:3"),
+        ("test \"a\" do\n  until a\n  end\nend", "2:3"),
     ] {
-        check_error(source, place, &[advice]);
+        check_error(source, place, &["`while !(...)`"]);
     }
     let own = "def until(x : Int) : Int\n  x\nend\n";
     check_error(
@@ -5101,12 +5204,12 @@ fn ruby_words_are_ordinary_names() {
         "until = 5\nputs until + 1\nputs until - 1\nputs until -1",
         "f(until: 5, not: 5)",
         "x.until 5",
-        "x.unless(5).and 6",
-        ":unless",
+        "x.until(5).and 6",
+        ":until",
         "and = 5\nputs and + 1",
         "yield 5\nnot true\nwhen(5)\nwhen 5",
         "puts until, when",
-        "class A\n  when : Int\n  until : Int\n  def f(unless : Int)\n    until - 1\n  end\nend",
+        "class A\n  when : Int\n  until : Int\n  def f(when : Int)\n    until - 1\n  end\nend",
     ] {
         parse(source).unwrap_or_else(|e| panic!("{source}: {}", e[0].message));
     }
@@ -5464,6 +5567,7 @@ fn macro_declaration() {
         ("macro m(*xs)\nend", "1:9", "`*`"),
         ("macro m(&body, x)\nend", "1:9", "must be last"),
         ("macro if(x)\nend", "1:7", "`if` is a keyword"),
+        ("macro unless(x)\nend", "1:7", "`unless` is a keyword"),
         ("macro M(x)\nend", "1:7", ""),
         ("macro m(x)\n", "1:1", "`end`"),
     ] {
@@ -5866,6 +5970,7 @@ fn internal() {
 fn debugger() {
     check("debugger", "debugger");
     check("debugger if x()", "if x() { debugger }");
+    check("debugger unless x()", "if (!x()) { debugger }");
     check("tool().debugger", "tool().debugger()");
     for source in [
         "debugger(1)",
@@ -6015,6 +6120,16 @@ fn wrong_contracts() {
             "def f(a : Int)\n  requires a > 0 if a\nend",
             "2:18",
             "there is no `if` after it",
+        ),
+        (
+            "def f(a : Bool, b : Bool)\n  requires a unless b\nend",
+            "2:14",
+            "there is no `unless` after it: `requires a || b`",
+        ),
+        (
+            "class A\n  a : Bool\n  invariant a unless a\nend",
+            "3:15",
+            "there is no `unless` after it",
         ),
         (
             "class A\n  invariant a > 0, a < 5\nend",

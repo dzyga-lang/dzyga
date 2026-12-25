@@ -226,6 +226,27 @@ fn branch_that_leaves() {
 }
 
 #[test]
+fn unless() {
+    let source = "\
+def size(n : Int) : Int
+  return 0 unless n > 0
+  unless n > 9 || n == 5
+    1
+  else
+    2
+  end
+end
+for n in 0..10
+  next unless n % 5 == 0 || n == 1
+  puts size(n)
+end
+x = unless 1 > 2 then 1.5 else 2.5 end
+puts x
+";
+    assert_eq!(same_done("unless", source), "0\n1\n2\n2\n1.5\n");
+}
+
+#[test]
 fn odd_programs() {
     for (i, source) in [
         "",

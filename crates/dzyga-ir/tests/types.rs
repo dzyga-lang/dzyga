@@ -991,6 +991,10 @@ fn conditions_with_nil() {
         &["`User?`", "`Bool`"],
     );
     shop_error("puts 1 if 0", "0", &["`Bool`", "`Int`"]);
+    shop_error("unless 0\n  puts 1\nend", "0", &["`Bool`", "`Int`"]);
+    shop_error("puts 1 unless 5", "5", &["`Bool`", "`Int`"]);
+    shop_error("puts 1 unless flag", "flag", &["`flag == true`"]);
+    shop_ok("unless x || ready\n  puts 1\nend");
     shop_ok("def check(age : Int) raises Bad\n  age > 0 || raise Bad\nend");
 }
 

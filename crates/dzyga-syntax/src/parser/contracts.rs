@@ -29,7 +29,11 @@ impl Parser<'_> {
     pub(super) fn at_contract(&self, word: &str) -> bool {
         let starts_condition = |at: usize| {
             self.tokens.get(at).is_some_and(|token| {
-                token.space_before && matches!(token.kind, TokenKind::Keyword(Keyword::If))
+                token.space_before
+                    && matches!(
+                        token.kind,
+                        TokenKind::Keyword(Keyword::If | Keyword::Unless)
+                    )
             })
         };
         self.at_name(word) && (self.value_follows(self.pos + 1) || starts_condition(self.pos + 1))
@@ -92,9 +96,16 @@ impl Parser<'_> {
             let message = format!("one `{word}` takes one condition, write the next one below");
             return fail(self.span(), message);
         }
-        if self.at_keyword(Keyword::If) {
-            let message =
-                format!("`{word}` is always checked, there is no `if` after it: `{word} !a || b`");
+        if let Some(after) = self.condition_word() {
+            let instead = if after == Keyword::If {
+                "!a || b"
+            } else {
+                "a || b"
+            };
+            let message = format!(
+                "`{word}` is always checked, there is no `{}` after it: `{word} {instead}`",
+                after.text()
+            );
             return fail(self.span(), message);
         }
         Ok(Contract {
