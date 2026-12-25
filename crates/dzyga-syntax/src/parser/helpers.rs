@@ -16,6 +16,8 @@ pub fn hidden_class(kind: ClassKind, name: &str, place: Span, includes: Vec<Incl
     Class {
         kind,
         single: None,
+        key: None,
+        idle_stop: None,
         name: name.into(),
         name_span: place,
         params: Vec::new(),

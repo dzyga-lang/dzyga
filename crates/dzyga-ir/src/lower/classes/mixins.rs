@@ -291,6 +291,7 @@ impl Context {
             id,
             kind,
             single: None,
+            keyed: None,
             hidden: info.hidden,
             is_config: false,
             code: own.code,

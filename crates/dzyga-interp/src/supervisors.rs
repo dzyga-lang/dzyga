@@ -21,6 +21,8 @@ pub enum Charge {
     Own,
     /// `Root.spawn`
     Spawned,
+    /// `Wallet.at(5)`
+    Keyed,
 }
 
 /// Actors that the program has started itself. They are new in each test and stay between the inputs
