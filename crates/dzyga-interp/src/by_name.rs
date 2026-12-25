@@ -160,7 +160,7 @@ fn responds(program: &Program, call: &MethodCall) -> Result<Value, String> {
         let receiver = call.receiver.inner();
         let is_lambda = matches!((receiver, name), (Value::Lambda(_), "call"));
         let is_known = is_lambda || is_builtin(receiver, name);
-        is_known.then(|| usual_bang(receiver, name))
+        is_known.then(|| usual_bang(receiver, name, 0))
     };
     Ok(Value::Bool(
         bang.is_some_and(|bang| !has_bang || bang != Bang::Useless),

@@ -616,9 +616,13 @@ impl Gen<'_> {
         let (name, param) = (self.name("v"), self.name("b"));
         let of = self.ty(0);
         let items = self.literal_array(&of);
-        let (method, last, ty) = match self.rng.below(3) {
+        let (method, last, ty) = match self.rng.below(8) {
             0 => ("map", Ty::Int, Ty::Arr(boxed(Ty::Int))),
             1 => ("select", Ty::Bool, Ty::Arr(boxed(of.clone()))),
+            2 => ("reject", Ty::Bool, Ty::Arr(boxed(of.clone()))),
+            3 => ("sort_by", Ty::Int, Ty::Arr(boxed(of.clone()))),
+            4 => ("count", Ty::Bool, Ty::Int),
+            5 => ("any?", Ty::Bool, Ty::Bool),
             _ => ("each", Ty::Int, Ty::Arr(boxed(of.clone()))),
         };
         // An error in the block interrupts the method too.

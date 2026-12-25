@@ -6,6 +6,7 @@ pub use dzyga_syntax::ast::{Borrow, ClassKind};
 use dzyga_syntax::{Sources, Span};
 
 use crate::generics::{Classes, Enums, Params, made_id, made_number};
+use crate::methods::{self, SUPER_LIBRARY, library_method};
 
 /// Number of a variable inside a function.
 pub type VarId = usize;
@@ -27,7 +28,7 @@ pub type FieldId = usize;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     /// First the commands of the file itself, then the built-in `loop`, `each`, `map`, `select` and
-    /// `each` of `Hash`. Then functions and methods from the file, bodies of language blocks and
+    /// `each` of `Hash`, and the library from `std/methods.dzg`. Then functions and methods from the file, bodies of language blocks and
     /// lambdas.
     pub functions: Vec<Function>,
     pub classes: Classes,
@@ -95,8 +96,10 @@ impl Program {
     pub const SELECT: FuncId = 4;
     /// `each` of `Hash`: the block gets a key and a value.
     pub const EACH_PAIR: FuncId = 5;
+    /// The functions of the library that is written in Dzyga: `methods::METHODS` and their blocks.
+    pub const FIRST_METHOD: FuncId = 6;
     /// Code from the file starts from this number.
-    pub const FIRST_OWN: FuncId = 6;
+    pub const FIRST_OWN: FuncId = Self::FIRST_METHOD + 2 * methods::METHODS.len();
 
     /// Names of the groups around the test and of the test itself, separated by spaces.
     pub fn full_name(&self, test: &Test) -> String {
@@ -167,6 +170,8 @@ pub struct Class {
     pub mixin: Option<ClassId>,
     /// Set if the language knows this type by itself.
     pub library: Option<Library>,
+    /// `Song` in `include Enumerable(Song)`, also from an ancestor.
+    pub items: Option<Ty>,
     /// The `include` that brought the first mixin to this class or to its ancestor.
     pub include: Option<Span>,
     /// `T` in `class Stack(T)`.
@@ -186,12 +191,35 @@ pub struct Class {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Library {
     Comparable,
+    Enumerable,
 }
 
 impl Class {
     /// Whether numbers and strings have this mixin.
     pub fn is_comparable(&self) -> bool {
         self.library == Some(Library::Comparable)
+    }
+
+    /// Whether arrays, `Set` and ranges have this mixin.
+    pub fn is_enumerable(&self) -> bool {
+        self.library == Some(Library::Enumerable)
+    }
+
+    /// Whether a call of `name` runs a method that comes with `Enumerable`.
+    pub fn has_library(&self, name: &str) -> bool {
+        self.items.is_some()
+            && self.method(name).is_none()
+            && self.field(name).is_none()
+            && library_method(name, 0).is_some()
+    }
+
+    /// The method of the class that this call runs: methods from `Enumerable` run `each`.
+    pub fn runs<'a>(&self, name: &'a str) -> &'a str {
+        if self.has_library(name) || name.starts_with(SUPER_LIBRARY) {
+            "each"
+        } else {
+            name
+        }
     }
 
     pub fn is_struct(&self) -> bool {

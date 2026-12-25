@@ -325,7 +325,13 @@ pub fn mark_part(program: &Program, kind: &InstrKind, vars: &[Value], value: &Va
             args,
             ..
         } => match (vars[*receiver].inner(), by_name::real(name, args, vars)) {
-            (Value::Array(from), "select" | "sort") => from.ty.get(),
+            (
+                from @ (Value::Array(_) | Value::Set(_)),
+                "select" | "reject" | "sort" | "sort_by" | "to_a" | "first",
+            ) => match inside(program, from) {
+                Some((item, _)) => program.types.array(item),
+                None => return,
+            },
             (Value::Hash(table), "keys" | "values") => match table.ty.get() {
                 Ty::Hash(id) => {
                     let (key, value) = program.types.pair(id);

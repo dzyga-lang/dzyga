@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     Bang, BinaryOp, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind,
-    Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written,
+    Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written, library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, Sources, Span};
@@ -20,6 +20,7 @@ use crate::lazy::{self, Pending};
 use crate::ops;
 use crate::output::Output;
 use crate::range::Range;
+use crate::ready;
 use crate::sort;
 use crate::spread;
 use crate::steps::{
@@ -440,7 +441,7 @@ pub fn execute(
                 }
                 End::Return(value) => {
                     let (target, value) = (frame.target, frame.result(*value));
-                    if program.has_boundary && top > 0 {
+                    if tags::are_needed(program) && top > 0 {
                         give_back(program, &mut frames, value)?;
                         continue;
                     }
@@ -1038,6 +1039,12 @@ fn give_back(program: &Program, frames: &mut Vec<Frame>, value: Value) -> Result
         accept_result(program, &called, caller, value)
             .map(|value| caller.write(program, called.target, value))
     } else {
+        // Only collections inside a new collection are left here, `write` does the rest.
+        if caller.is_own_code() && !caller.is_dynamic && called.steps.is_none() {
+            let want = called.wanted_by(program, caller);
+            let claimed = ready::claim(program, called.func, want, &value, false);
+            claimed.expect("nothing is checked here");
+        }
         caller.write(program, called.target, value);
         Ok(())
     };
@@ -1054,14 +1061,21 @@ fn accept_result(
     caller: &Frame,
     value: Value,
 ) -> Result<Value, String> {
-    match called.wanted_by(program, caller) {
+    let title = |reason| {
+        let what = boundary::title(program, called.func);
+        format!("the result of {what}: {reason}")
+    };
+    let want = called.wanted_by(program, caller);
+    if called.steps.is_none()
+        && ready::claim(program, called.func, want, &value, true).map_err(title)?
+    {
+        return Ok(value);
+    }
+    match want {
         Ty::Nil => Ok(Value::Nil),
         want => match boundary::misfit(program, want, &value) {
             None => Ok(value),
-            Some(reason) => {
-                let what = boundary::title(program, called.func);
-                Err(format!("the result of {what}: {reason}"))
-            }
+            Some(reason) => Err(title(reason)),
         },
     }
 }
@@ -1353,7 +1367,7 @@ impl MethodCall<'_> {
         }
         let receiver = self.receiver.inner();
         if self.bang {
-            check_bang(receiver, name)?;
+            check_bang(receiver, name, self.args.len())?;
         }
         if let (Value::Lambda(lambda), "call") = (receiver, name) {
             if !self.written.labels.is_empty() {
@@ -1365,6 +1379,9 @@ impl MethodCall<'_> {
             check_count(program, lambda.func, "the lambda", self.args.len())?;
             let called = Frame::lambda(program, lambda, self.args, self.written, 0)?;
             return Ok(Called::Frame(Box::new(called)));
+        }
+        if let Some(called) = ready::from_rust(program, &self) {
+            return called;
         }
         if !self.written.labels.is_empty() && is_builtin(receiver, name) {
             return Err(format!("`{name}` cannot have named arguments"));
@@ -1413,6 +1430,12 @@ impl MethodCall<'_> {
             }
             return keys::start(program, table, key.clone(), action);
         }
+        let is_native = ops::methods(receiver).contains(&name);
+        if (!is_native || name == "first" && !self.args.is_empty())
+            && let Some(ready) = ready::find(program, receiver, name, self.args.len())
+        {
+            return ready::call(program, &ready, self);
+        }
         let value = ops::method(receiver, name, &self.args)?;
         if self.block.is_some() {
             return Err(no_block(name));
@@ -1453,23 +1476,24 @@ impl MethodCall<'_> {
 }
 
 /// Whether `!` changes anything for a built-in method. The call itself reports a missing method.
-fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
+fn check_bang(receiver: &Value, name: &str, args: usize) -> Result<(), String> {
     if let (Value::Lambda(_), "call") = (receiver, name) {
         return Err(Bang::after_call("f.call(...)"));
     }
     if is_builtin(receiver, name) {
-        usual_bang(receiver, name).check(name)
+        usual_bang(receiver, name, args).check(name)
     } else {
         Ok(())
     }
 }
 
 /// What `!` does after a built-in method.
-pub fn usual_bang(receiver: &Value, name: &str) -> Bang {
+pub fn usual_bang(receiver: &Value, name: &str, args: usize) -> Bang {
     match (receiver, name) {
-        (Value::Array(_), "first" | "last" | "max" | "min")
+        (Value::Array(_), "last")
         | (Value::Str(_), "to_i" | "to_f" | "index")
         | (Value::Hash(_), "delete") => Bang::Optional,
+        _ if ready::has_methods(receiver) => ready::bang(name, args),
         _ => Bang::Useless,
     }
 }
@@ -1479,6 +1503,7 @@ pub fn is_builtin(receiver: &Value, name: &str) -> bool {
     matches!(name, "to_s" | "hash")
         || block_function(receiver, name).is_some()
         || ops::methods(receiver).contains(&name)
+        || ready::has_methods(receiver) && library_method(name, 0).is_some()
 }
 
 /// Whether a method of an object, called as `written`, can return `nil` even with `!`.
@@ -1497,7 +1522,7 @@ fn keeps_nil(program: &Program, frame: &Frame, receiver: &Value, written: &str) 
     })
 }
 
-fn no_args(name: &str) -> String {
+pub fn no_args(name: &str) -> String {
     format!("method `{name}` takes no arguments")
 }
 
@@ -1614,7 +1639,7 @@ fn unpack_hint(program: &Program, passed: &Passed, args: &[Value]) -> String {
 
 /// The advice for a block that gets the elements of this collection. The first element tells
 /// whether there are tuples in it.
-fn items_hint(program: &Program, passed: &Passed, items: &Value) -> String {
+pub fn items_hint(program: &Program, passed: &Passed, items: &Value) -> String {
     let first = match items {
         Value::Array(array) => array.items.borrow().first().cloned(),
         Value::Set(table) => table.sample(),
@@ -1659,7 +1684,10 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
     }
     if tags::are_needed(program) {
         let caller = frames.last().expect("somebody calls it");
-        if let Err(reason) = enter(program, caller, &mut called) {
+        // A block of the library works like the method that it is written in.
+        let home = called.home.filter(|_| !called.is_own_code());
+        let is_dynamic = home.map_or(caller, |home| &frames[home]).is_dynamic;
+        if let Err(reason) = enter(program, caller, &mut called, is_dynamic) {
             let exit = panic(program, frames, reason);
             return leave(program, frames, exit);
         }
@@ -1670,7 +1698,12 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
 
 /// Checks what comes to an ordinary function from dynamic code.
 #[inline(never)]
-fn enter(program: &Program, caller: &Frame, called: &mut Frame) -> Result<(), String> {
+fn enter(
+    program: &Program,
+    caller: &Frame,
+    called: &mut Frame,
+    is_dynamic: bool,
+) -> Result<(), String> {
     let caller_env = caller.env.as_ref();
     let is_code = caller.steps.is_none();
     let call = Call {
@@ -1681,7 +1714,8 @@ fn enter(program: &Program, caller: &Frame, called: &mut Frame) -> Result<(), St
         caller_env,
     };
     if !called.is_own_code() {
-        called.is_dynamic = caller.is_dynamic;
+        called.is_dynamic = is_dynamic
+            || called.steps.is_none() && ready::is_dynamic(program, called.func, &called.vars);
         if called.steps.is_some() {
             called.env = call.given(program);
         }
@@ -1696,6 +1730,17 @@ fn enter(program: &Program, caller: &Frame, called: &mut Frame) -> Result<(), St
     }
     let env = called.env.as_deref();
     let is_foreign = caller.is_dynamic || called.is_crossed;
+    if caller.steps.is_none() && Program::is_builtin(caller.func) {
+        let args = &called.vars;
+        ready::claim_part(
+            program,
+            caller.func,
+            called.func,
+            args,
+            env,
+            caller.is_dynamic,
+        )?;
+    }
     if is_foreign {
         boundary::check_args(program, called.func, &called.vars, env)?;
     }
@@ -1719,10 +1764,15 @@ fn enter(program: &Program, caller: &Frame, called: &mut Frame) -> Result<(), St
 /// The place is the instruction that is running now. Built-in functions have no place in a file,
 /// so for them we take the place of the call. The same for service calls.
 fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
-    let mut frames = frames.iter().rev();
-    let frame = frames
-        .find(|frame| frame.steps.is_none() && !Program::is_builtin(frame.func))
-        .expect("the first call is code from a file");
+    let mut place = frames.len() - 1;
+    while !frames[place].is_own_code() {
+        // A block of the library can be called from another `each`, and the place of its method is
+        // what the program knows about.
+        let home = frames[place].home.filter(|_| frames[place].steps.is_none());
+        let below = home.unwrap_or(place).checked_sub(1);
+        place = below.expect("the first call is code from a file");
+    }
+    let frame = &frames[place];
     let block = &program.functions[frame.func].blocks[frame.block];
     let span = block.instrs[frame.next - 1].span;
     let message = format!("panic: {reason}");

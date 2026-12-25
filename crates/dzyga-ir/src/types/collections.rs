@@ -15,6 +15,9 @@ use crate::{
 
 /// The advice for taking a part of a tuple.
 const UNPACK: &str = ", get the parts of a tuple like this: `a, b = t`";
+/// The error about `reduce` without an argument.
+const NO_START: &str = "`reduce` needs a value to start with, for example \
+                        `items.reduce(0) { |sum, n| sum + n }`";
 
 /// What a built-in method takes.
 #[derive(Clone, Copy)]
@@ -26,6 +29,24 @@ enum Takes {
     Item,
     /// A block. Its parameter is an element, and for `Hash` there are two: a key and a value.
     Block(Wants),
+    /// An integer.
+    Count,
+    /// A block with an element and its number.
+    Indexed,
+    /// The size of a part and a block that gets the parts.
+    Parts,
+    /// A value to start with and a block that gets it together with an element and gives the next
+    /// one.
+    Fold,
+}
+
+impl Takes {
+    fn needs_block(self) -> bool {
+        matches!(
+            self,
+            Self::Block(_) | Self::Indexed | Self::Parts | Self::Fold
+        )
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -40,8 +61,54 @@ enum Gives {
     Keys,
     Values,
     Ints,
-    /// What the block gives.
+    /// An array of what the block gives.
     Mapped,
+    /// An array of elements.
+    Items,
+    /// The array the block gives.
+    Flat,
+    /// What the block gives itself.
+    Folded,
+    /// Arrays of elements by what the block gives.
+    Groups,
+    /// Two arrays of elements.
+    Two,
+}
+
+/// What a method of `Enumerable` gives, if it does not depend on the types.
+pub struct LibraryKind(Gives);
+
+impl LibraryKind {
+    pub fn fits(&self, types: &Types, got: Ty) -> bool {
+        match self.0 {
+            Gives::Type(ty) => ty == got,
+            Gives::Mapped | Gives::Items | Gives::Flat => matches!(got, Ty::Array(_)),
+            Gives::Groups => matches!(got, Ty::Hash(_)),
+            Gives::Two => match got {
+                Ty::Tuple(id) => {
+                    let parts = types.parts(id);
+                    parts.len() == 2 && parts.iter().all(|part| matches!(part, Ty::Array(_)))
+                }
+                _ => false,
+            },
+            _ => true,
+        }
+    }
+
+    pub fn text(&self) -> &'static str {
+        match self.0 {
+            Gives::Type(Ty::Int) => "`Int`",
+            Gives::Type(_) => "`Bool`",
+            Gives::Groups => "a `Hash`",
+            Gives::Two => "a tuple of two arrays",
+            _ => "an array",
+        }
+    }
+}
+
+pub fn library_kind(name: &str) -> Option<LibraryKind> {
+    let (.., gives) = library_row(name, 0)?;
+    Some(LibraryKind(*gives))
 }
 
 type Row = (&'static str, Takes, Gives);
@@ -106,6 +173,63 @@ const SET: &[Row] = &[
     EACH,
 ];
 
+const CONDITION: Takes = Takes::Block(Wants::Condition);
+const VALUE: Takes = Takes::Block(Wants::Any(Ty::Unknown));
+
+/// What everything with `each` has, see `std/methods.dzg`. A row for the type itself goes first.
+const ENUMERABLE: &[Row] = &[
+    MAP,
+    ("select", CONDITION, Gives::Items),
+    ("reject", CONDITION, Gives::Items),
+    ("find", CONDITION, Gives::MaybeItem),
+    ("any?", CONDITION, Gives::Type(Ty::Bool)),
+    ("all?", CONDITION, Gives::Type(Ty::Bool)),
+    ("none?", CONDITION, Gives::Type(Ty::Bool)),
+    ("count", CONDITION, Gives::Type(Ty::Int)),
+    ("include?", Takes::Item, Gives::Type(Ty::Bool)),
+    ("first", Takes::Nothing, Gives::MaybeItem),
+    ("to_a", Takes::Nothing, Gives::Items),
+    ("flat_map", VALUE, Gives::Flat),
+    ("reduce", Takes::Fold, Gives::Folded),
+    ("sum", Takes::Nothing, Gives::Item),
+    ("each_with_index", Takes::Indexed, Gives::Same),
+    ("each_slice", Takes::Parts, Gives::Same),
+    ("group_by", VALUE, Gives::Groups),
+    ("partition", CONDITION, Gives::Two),
+    ("sort", Takes::Nothing, Gives::Items),
+    ("sort_by", VALUE, Gives::Items),
+    ("max", Takes::Nothing, Gives::MaybeItem),
+    ("min", Takes::Nothing, Gives::MaybeItem),
+    ("max_by", VALUE, Gives::MaybeItem),
+    ("min_by", VALUE, Gives::MaybeItem),
+];
+
+/// `items.first(2)`
+const FIRST_SOME: Row = ("first", Takes::Count, Gives::Items);
+
+fn library_row(name: &str, args: usize) -> Option<&'static Row> {
+    if name == "first" && args > 0 {
+        return Some(&FIRST_SOME);
+    }
+    ENUMERABLE.iter().find(|(known, ..)| *known == name)
+}
+
+/// Whether the type has the methods of `Enumerable`. A class has them if it includes the mixin.
+fn is_enumerable(receiver: Ty) -> bool {
+    matches!(
+        receiver,
+        Ty::Array(_) | Ty::Set(_) | Ty::Range | Ty::Class(_) | Ty::Struct(_) | Ty::Mixin(_)
+    ) || matches!(receiver, Ty::Error(Some(_)))
+}
+
+/// The method of this type for a call with so many arguments.
+fn row(receiver: Ty, name: &str, args: usize) -> Option<&'static Row> {
+    let own = rows(receiver).iter().find(|(known, ..)| *known == name);
+    let own = own.filter(|_| name != "first" || args == 0);
+    own.or_else(|| library_row(name, args).filter(|_| is_enumerable(receiver)))
+}
+
+/// The rows for the type itself.
 fn rows(receiver: Ty) -> &'static [Row] {
     match receiver {
         Ty::Int => INT,
@@ -122,37 +246,63 @@ fn rows(receiver: Ty) -> &'static [Row] {
 pub fn builtin_methods(receiver: Ty) -> Vec<&'static str> {
     match receiver {
         Ty::Text => super::TEXT_METHODS.to_vec(),
-        _ => names(receiver, |takes| !matches!(takes, Takes::Block(_))),
+        _ => names(receiver, |takes| !takes.needs_block()),
     }
 }
 
 /// The names of built-in methods that need a block.
 pub fn block_methods(receiver: Ty) -> Vec<&'static str> {
-    names(receiver, |takes| matches!(takes, Takes::Block(_)))
+    names(receiver, |takes| takes.needs_block())
 }
 
 fn names(receiver: Ty, wanted: fn(&Takes) -> bool) -> Vec<&'static str> {
-    let rows = rows(receiver).iter();
+    let own = rows(receiver);
+    let ready = ENUMERABLE.iter().filter(|_| is_enumerable(receiver));
+    let ready = ready.filter(|(name, ..)| own.iter().all(|(known, ..)| known != name));
+    let rows = own.iter().chain(ready);
     let rows = rows.filter(|(_, takes, _)| wanted(takes));
     rows.map(|(name, ..)| *name).collect()
 }
 
-/// Types of the parameters of the block for this built-in method and what it must give.
-pub fn block_of(types: &Types, receiver: Ty, name: &str) -> Option<(Vec<Ty>, Wants)> {
-    let mut rows = rows(receiver).iter();
-    let (_, takes, _) = rows.find(|(known, ..)| *known == name)?;
-    let Takes::Block(wants) = takes else {
-        return None;
-    };
-    let params = match receiver {
-        Ty::Array(id) | Ty::Set(id) => vec![types.item(id)],
-        Ty::Hash(id) => {
-            let (key, value) = types.pair(id);
-            vec![key, value]
+/// An element, or a key and a value.
+fn item_and_value(classes: &Classes, types: &Types, receiver: Ty) -> (Ty, Ty) {
+    match receiver {
+        Ty::Array(id) | Ty::Set(id) => (types.item(id), Ty::Never),
+        Ty::Hash(id) => types.pair(id),
+        _ => {
+            let class = receiver.class().and_then(|id| classes.get(id));
+            let items = class.and_then(|class| class.items);
+            (items.unwrap_or(Ty::Int), Ty::Never)
         }
-        _ => vec![Ty::Int],
-    };
-    Some((params, *wants))
+    }
+}
+
+/// Types of the parameters of the block for this built-in method and what it must give. `start` is
+/// the type of the first argument.
+pub fn block_of(
+    classes: &Classes,
+    types: &Types,
+    receiver: Ty,
+    name: &str,
+    start: Option<Ty>,
+) -> Option<(Vec<Ty>, Wants)> {
+    let (_, takes, _) = row(receiver, name, usize::from(start.is_some()))?;
+    let (item, value) = item_and_value(classes, types, receiver);
+    Some(match takes {
+        Takes::Block(wants) if matches!(receiver, Ty::Hash(_)) => (vec![item, value], *wants),
+        Takes::Block(wants) => (vec![item], *wants),
+        Takes::Indexed => (vec![item, Ty::Int], Wants::Nothing),
+        Takes::Parts => (vec![types.array(item)], Wants::Nothing),
+        Takes::Fold => {
+            let start = start.unwrap_or_default();
+            let wants = match start {
+                Ty::Unknown => Wants::Unknown,
+                start => Wants::Type(start),
+            };
+            (vec![start, item], wants)
+        }
+        _ => return None,
+    })
 }
 
 impl Ty {
@@ -961,20 +1111,18 @@ impl Known<'_> {
     }
 
     /// Whether the method can give `nil`: then `!` after it has a meaning.
-    pub fn may_give_nil(&self, receiver: Ty, name: &str) -> bool {
-        let mut rows = rows(receiver).iter();
-        let row = rows.find(|(known, ..)| *known == name);
+    pub fn may_give_nil(&self, receiver: Ty, name: &str, args: usize) -> bool {
+        let row = row(receiver, name, args);
         row.is_some_and(|(.., gives)| matches!(gives, Gives::MaybeItem | Gives::MaybeValue))
     }
 
     /// A built-in method of a number, a range or a collection. The name is already checked.
     pub fn row_method(&self, receiver: Ty, name: &str, args: &[VarId]) -> Outcome {
-        let mut rows = rows(receiver).iter();
-        let row = rows.find(|(known, ..)| *known == name);
+        let row = row(receiver, name, args.len());
         let (_, takes, gives) = row.expect("the name is already checked");
         let (item, value) = self.item_and_value(receiver);
         match (takes, args) {
-            (Takes::Nothing | Takes::MaybeText | Takes::Block(_), []) => {}
+            (Takes::Nothing | Takes::MaybeText | Takes::Block(_) | Takes::Indexed, []) => {}
             (Takes::MaybeText, [text]) => {
                 self.not_nil(*text, &format!("`{name}`"))?;
                 let got = self.ty(*text);
@@ -997,41 +1145,64 @@ impl Known<'_> {
             (Takes::Item, [wanted]) => {
                 self.looks_for(item, *wanted, &format!("`{name}`"), receiver)?;
             }
-            (Takes::Nothing | Takes::Block(_), _) => return Err(wrong_count(name, 0, 0).into()),
+            (Takes::Count | Takes::Parts, [count]) => {
+                self.not_nil(*count, &format!("`{name}`"))?;
+                let got = self.ty(*count);
+                if !Ty::Int.accepts(got) {
+                    let got = self.name(got);
+                    let message = format!("method `{name}` expected `Int`, got `{got}`");
+                    return Err(self.wrong_place(*count, message));
+                }
+            }
+            // `[]` there gets the type of the result.
+            (Takes::Fold, [start]) => self.empty.borrow_mut().push((*start, self.block)),
+            (Takes::Fold, []) => return Err(NO_START.to_string().into()),
+            (Takes::Nothing | Takes::Block(_) | Takes::Indexed, _) => {
+                return Err(wrong_count(name, 0, 0).into());
+            }
+            (Takes::Count | Takes::Parts | Takes::Fold, _) => {
+                return Err(wrong_count(name, 1, 1).into());
+            }
             (Takes::MaybeText, _) => return Err(wrong_count(name, 0, 1).into()),
             (Takes::Item, _) => return Err(wrong_count(name, 1, 1).into()),
         }
-        if let Ty::Array(_) = receiver {
-            self.check_items(name, item)?;
-        }
-        Ok(self.row_result(receiver, (item, value), *gives))
+        self.check_items(receiver, name, item)?;
+        self.row_result(receiver, (item, value), name, *gives)
     }
 
     /// How many arguments such a method needs, their types and the result.
-    pub fn row_takes(&self, receiver: Ty, name: &str) -> (usize, Vec<Ty>, Ty) {
-        let mut rows = rows(receiver).iter();
-        let row = rows.find(|(known, ..)| *known == name);
+    pub fn row_takes(
+        &self,
+        receiver: Ty,
+        name: &str,
+        args: usize,
+    ) -> Result<(usize, Vec<Ty>, Ty), Problem> {
+        let row = row(receiver, name, args);
         let (_, takes, gives) = row.expect("the name is already checked");
         let pair = self.item_and_value(receiver);
-        let result = self.row_result(receiver, pair, *gives);
-        match takes {
-            Takes::Nothing | Takes::Block(_) => (0, Vec::new(), result),
+        self.check_items(receiver, name, pair.0)?;
+        let result = self.row_result(receiver, pair, name, *gives)?;
+        Ok(match takes {
+            Takes::Nothing | Takes::Block(_) | Takes::Indexed => (0, Vec::new(), result),
             Takes::MaybeText => (0, vec![Ty::Text], result),
             Takes::Item => (1, vec![pair.0], result),
-        }
+            Takes::Count | Takes::Parts => (1, vec![Ty::Int], result),
+            Takes::Fold => (1, vec![Ty::Unknown], result),
+        })
     }
 
-    /// An element, or a key and a value.
     fn item_and_value(&self, receiver: Ty) -> (Ty, Ty) {
-        match receiver {
-            Ty::Array(id) | Ty::Set(id) => (self.item(id), Ty::Never),
-            Ty::Hash(id) => self.types.pair(id),
-            _ => (Ty::Int, Ty::Never),
-        }
+        item_and_value(self.classes, self.types, receiver)
     }
 
-    fn row_result(&self, receiver: Ty, (item, value): (Ty, Ty), gives: Gives) -> Ty {
-        match gives {
+    fn row_result(
+        &self,
+        receiver: Ty,
+        (item, value): (Ty, Ty),
+        name: &str,
+        gives: Gives,
+    ) -> Outcome {
+        Ok(match gives {
             Gives::Type(ty) => ty,
             Gives::Same => receiver,
             Gives::Item => item,
@@ -1041,7 +1212,25 @@ impl Known<'_> {
             Gives::Values => self.array_of(value),
             Gives::Ints => self.array_of(Ty::Int),
             Gives::Mapped => self.array_of(self.block),
-        }
+            Gives::Items => self.array_of(item),
+            Gives::Folded => self.block,
+            Gives::Groups => self.types.hash(self.block, self.array_of(item)),
+            Gives::Two => {
+                let part = self.array_of(item);
+                self.types.tuple(vec![part, part])
+            }
+            Gives::Flat => match self.block {
+                Ty::Never => Ty::EMPTY,
+                ty @ (Ty::Array(_) | Ty::Unknown) => ty,
+                ty => {
+                    let ty = self.name(ty);
+                    let message = format!(
+                        "the block for `{name}` must give an array, but this one gives `{ty}`"
+                    );
+                    return Err(message.into());
+                }
+            },
+        })
     }
 
     /// Whether two values of this type can be compared with their own `<=>`.
@@ -1052,21 +1241,33 @@ impl Known<'_> {
     }
 
     /// `sum` and `sort` do not work with every type.
-    fn check_items(&self, name: &str, item: Ty) -> Result<(), Problem> {
-        let (fits, what) = match name {
-            "sum" => (item.is_number(), "adds numbers"),
-            "sort" | "sort_in_place" | "max" | "min" => (
-                item.is_number() || item == Ty::Text || self.has_order(item),
-                "works with numbers, strings and types that have `<=>`",
-            ),
-            _ => return Ok(()),
-        };
-        if fits || !item.is_known() {
+    fn check_items(&self, receiver: Ty, name: &str, item: Ty) -> Result<(), Problem> {
+        if !is_enumerable(receiver) {
             return Ok(());
         }
-        let any = self.any_type(&[item]);
-        let item = self.name(item);
-        Err(format!("`{name}` {what}, but the elements here are `{item}`{any}").into())
+        let has_order = |ty: Ty| ty.is_number() || ty == Ty::Text || self.has_order(ty);
+        let order = "works with numbers, strings and types that have `<=>`";
+        let (ty, fits, what, who) = match name {
+            "sum" => (
+                item,
+                item.is_number(),
+                "adds numbers",
+                "the elements here are",
+            ),
+            "sort" | "sort_in_place" | "max" | "min" => {
+                (item, has_order(item), order, "the elements here are")
+            }
+            "sort_by" | "max_by" | "min_by" => {
+                (self.block, has_order(self.block), order, "the block gives")
+            }
+            _ => return Ok(()),
+        };
+        if fits || !ty.is_known() || ty == Ty::Never {
+            return Ok(());
+        }
+        let any = self.any_type(&[ty]);
+        let ty = self.name(ty);
+        Err(format!("`{name}` {what}, but {who} `{ty}`{any}").into())
     }
 
     /// A call with a block.
@@ -1081,7 +1282,11 @@ impl Known<'_> {
                 Err(format!("`{name}` cannot have named arguments").into())
             }
             // How many arguments there will be is seen only when the program runs.
-            Some(true) if call.spread.is_some() => self.row_method(receiver, name, &[]),
+            Some(true) if let Some(spread) = call.spread => {
+                let (min, types, result) = self.row_takes(receiver, name, call.args.len())?;
+                self.spread_row(name, min, &types, spread)?;
+                Ok(result)
+            }
             Some(true) => self.row_method(receiver, name, call.args),
             Some(false) => Err(no_block(name).into()),
         }

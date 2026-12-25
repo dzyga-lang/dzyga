@@ -35,8 +35,9 @@ use dzyga_syntax::ast::{
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
 use crate::borrow;
-use crate::builtins::builtins;
+use crate::builtins::{self, builtins};
 use crate::changes;
+use crate::methods::without_super;
 use crate::names::{SELF, SUPER, names_in_lambdas};
 use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told};
@@ -176,7 +177,7 @@ fn lower_in(
             }
         }
     }
-    let items = cx.collect(files, library, main);
+    let items = cx.collect(files, library, main, Program::FIRST_OWN);
     if let Some((sources, _)) = project {
         cx.name_other_places(sources);
     }
@@ -224,6 +225,24 @@ fn lower_in(
     };
     cx.check_changes(&program, 0);
     Ok(program)
+}
+
+/// The functions of `std/methods.dzg` and their blocks. It is a dynamic file on its own: the program
+/// does not see its names.
+pub fn lower_library(body: &[Expr]) -> Vec<Function> {
+    let mut cx = Context::new(Rc::default());
+    cx.files = vec![0];
+    cx.dynamic = HashSet::from([0]);
+    let items = cx.collect(&[body], &[], None, Program::FIRST_METHOD);
+    // Nobody runs this one, it only holds its place.
+    let mut main = Builder::new(&mut cx, Place::File, Owner::FILE, Program::MAIN, &[]);
+    let nil = main.emit(InstrKind::Nil, end_of(body));
+    main.end(End::Return(nil));
+    let mut functions = vec![main.finish("<main>".into(), 0)];
+    functions.extend(builtins::own());
+    lower_items(&mut cx, items, &mut functions, &mut Vec::new());
+    assert_eq!(cx.check(), Ok(()), "the library is written without errors");
+    functions.split_off(Program::FIRST_METHOD)
 }
 
 /// Adds the functions of everything `collect` gathered, and after them the block bodies.
@@ -657,6 +676,7 @@ impl Context {
         files: &[&'a [Expr]],
         library: &[TextId],
         main: Option<usize>,
+        mut next_id: FuncId,
     ) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
         let args = self.array_of(Ty::Text);
@@ -667,7 +687,6 @@ impl Context {
             ty: args,
         });
         let mut items = Vec::new();
-        let mut next_id = Program::FIRST_OWN;
         for (file, body) in files.iter().enumerate() {
             self.in_main = Some(file) == main;
             if !self.in_main {
@@ -2763,6 +2782,26 @@ impl<'a> Builder<'a> {
         }
         let object = receiver;
         let receiver = self.before_dot(receiver, safe);
+        self.object_call(
+            Some(object),
+            receiver,
+            (written_name, args, block),
+            hint,
+            span,
+        )
+    }
+
+    /// The same when the value before the dot is ready. `object` is how it is written, `None` for
+    /// the object whose method the code is in.
+    fn object_call(
+        &mut self,
+        object: Option<&Expr>,
+        receiver: VarId,
+        (written_name, args, block): (&str, &[Arg], Option<&BlockArg>),
+        hint: Ty,
+        span: Span,
+    ) -> VarId {
+        let (name, bang) = split_bang(written_name);
         if name == "with"
             && let Some(splat) = args.iter().find(|arg| arg.is_splat())
         {
@@ -2774,6 +2813,7 @@ impl<'a> Builder<'a> {
         let mut signature = signature.map(|signature| self.seen(name, &signature));
         if matches!(name, "as" | "to")
             && signature.is_none()
+            && let Some(object) = object
             && let Some(ty) = self.cast_type(args, block)
         {
             let value = self.cast(object, receiver, name, &ty, span);
@@ -2800,7 +2840,7 @@ impl<'a> Builder<'a> {
                 self.hinted(args, hints.into_iter())
             }
             _ => {
-                let place = self.wanted_place(receiver, name, span);
+                let place = self.wanted_place(receiver, name, hint, span);
                 let args = args.iter();
                 args.map(|arg| self.value_as(&arg.value, place)).collect()
             }
@@ -2825,14 +2865,16 @@ impl<'a> Builder<'a> {
                 self.block_arg(name, block, &BlockPlace::default().loose(true))
             }
             (_, Some(block)) => {
-                let place = self.builtin_place(receiver, name, block, hint, span);
-                self.block_arg(name, block, &place)
+                let place = self.builtin_place(receiver, name, &values, block, hint, span);
+                let source = self.block_arg(name, block, &place);
+                self.check_ready_key(receiver, name, span);
+                source
             }
             (_, None) => None,
         };
-        let is_sum = name == "sum" && !bang && args.is_empty() && block.is_none();
-        let call = if is_sum && self.has_floats(receiver, span) {
-            InstrKind::Sum(receiver)
+        let is_sum = without_super(name) == "sum" && !bang && args.is_empty() && block.is_none();
+        let call = if is_sum && self.has_floats(receiver, name, span) {
+            self.float_sum(receiver, span)
         } else {
             self.method_call(receiver, name, bang, values, args, block)
         };
@@ -2847,10 +2889,36 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Whether this is `Array(Float)` in a file with checked types.
-    fn has_floats(&self, items: VarId, span: Span) -> bool {
-        let is_array = matches!(self.f.vars[items].ty, Ty::Array(_));
-        is_array && !self.cx.is_dynamic(span) && self.item_place(self.f.vars[items].ty) == Ty::Float
+    /// Whether these are elements of type `Float` in a file with checked types.
+    fn has_floats(&self, items: VarId, name: &str, span: Span) -> bool {
+        let ty = self.f.vars[items].ty;
+        !self.cx.is_dynamic(span)
+            && self.has_ready(ty, name)
+            && self.ready_items(ty) == Some(Ty::Float)
+    }
+
+    /// The sum of an empty collection of `Float` is `0.0`, and the collection itself does not know
+    /// what could lie in it.
+    fn float_sum(&mut self, items: VarId, span: Span) -> InstrKind {
+        if matches!(self.f.vars[items].ty, Ty::Array(_)) {
+            return InstrKind::Sum(items);
+        }
+        let all = self.method_call(items, "to_a", false, Vec::new(), &[], None);
+        InstrKind::Sum(self.emit_typed_call(all, None, None, span))
+    }
+
+    /// What the block of `group_by` gives must fit as a key.
+    fn check_ready_key(&mut self, receiver: VarId, name: &str, span: Span) {
+        if without_super(name) != "group_by"
+            || self.cx.is_dynamic(span)
+            || !self.has_ready(self.f.vars[receiver].ty, name)
+        {
+            return;
+        }
+        let gives = self.f.ready.as_ref().map(|ready| ready.gives);
+        if let Some(message) = gives.and_then(|key| self.cx.key_problem(key)) {
+            self.type_error(span, message);
+        }
     }
 
     /// Values of arguments with what is known about them.
@@ -2872,7 +2940,7 @@ impl<'a> Builder<'a> {
             let value = self.read_field(&field, span);
             return self.banged(written, field.bang, value, span);
         }
-        if self.own_method(name).is_some() || written == "super!" {
+        if self.own_method(name).is_some() || self.own_library(name) || written == "super!" {
             return self.call(written, &[], None, span);
         }
         let known = self.class_rule(name).is_some()
@@ -2929,6 +2997,9 @@ impl<'a> Builder<'a> {
         }
         if let Some(signature) = self.own_method(name) {
             return self.call_method(written, &signature, args, block, span);
+        }
+        if self.own_library(name) {
+            return self.library_call(written, args, block, span);
         }
         match self.class_rule(name) {
             Some(ClassRule::Call(id)) => return self.class_call(id, written, args, block, span),

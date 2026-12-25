@@ -13,10 +13,11 @@ use dzyga_syntax::{Error, Span};
 
 pub use self::collections::{
     Parts, block_methods, block_of, builtin_methods, changes_literals, common, compared_place,
-    has_empty, is_complete, join, key_problem, parts_after_star,
+    has_empty, is_complete, join, key_problem, library_kind, parts_after_star,
 };
 use crate::generics::as_ancestor;
 use crate::ir::{have_common, inherits, related};
+use crate::methods::{SUPER_LIBRARY, without_super};
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
     Bang, BinaryOp, Class, ClassId, Classes, ConstId, EnumId, Enums, FieldId, FuncId, FunctionType,
@@ -260,6 +261,7 @@ pub fn accepts(classes: &Classes, types: &Types, want: Ty, got: Ty) -> bool {
             inherits(classes, got, want)
         }
         (Ty::Mixin(want), Ty::Int | Ty::Float | Ty::Text) => classes[want].is_comparable(),
+        (Ty::Mixin(want), Ty::Array(_) | Ty::Set(_) | Ty::Range) => classes[want].is_enumerable(),
         (Ty::Error(None), Ty::Error(_)) => true,
         (Ty::Tuple(want), Ty::Tuple(got)) => {
             let (want, got) = (types.parts(want), types.parts(got));
@@ -1054,6 +1056,13 @@ impl Known<'_> {
     fn dotted(&self, object: VarId, call: &Dotted) -> Outcome {
         let receiver = self.ty(object);
         match (receiver.class(), receiver) {
+            (Some(id), _)
+                if self.classes[id].has_library(call.name)
+                    || call.name.starts_with(SUPER_LIBRARY) =>
+            {
+                let name = without_super(call.name);
+                self.ready_method(receiver, &Dotted { name, ..*call })
+            }
             (Some(id), _) => self.method(id, call),
             (None, Ty::Optional(_)) => Err(self.dot_after_nil(object, call)),
             (None, Ty::Error(None)) if (self.errors)(object).is_some() => {
@@ -1071,18 +1080,21 @@ impl Known<'_> {
                 let ty = self.types.function_type(id);
                 self.call_lambda(&ty, call.args, call.written, call.spread)
             }
-            (None, _) => {
-                if call.bang {
-                    self.check_bang(receiver, call.name)?;
-                }
-                if call.block {
-                    self.with_block(receiver, call)
-                } else if let Some(spread) = call.spread {
-                    self.spread_builtin(receiver, call.name, spread)
-                } else {
-                    self.builtin(receiver, call.name, call.args, call.written)
-                }
-            }
+            (None, _) => self.ready_method(receiver, call),
+        }
+    }
+
+    /// A method that the language has by itself.
+    fn ready_method(&self, receiver: Ty, call: &Dotted) -> Outcome {
+        if call.bang {
+            self.check_bang(receiver, call.name, call.args.len())?;
+        }
+        if call.block {
+            self.with_block(receiver, call)
+        } else if let Some(spread) = call.spread {
+            self.spread_builtin(receiver, call.name, spread)
+        } else {
+            self.builtin(receiver, call.name, call.args, call.written)
         }
     }
 
@@ -1372,7 +1384,7 @@ impl Known<'_> {
             }
         }
         if call.bang {
-            self.check_bang(self.ty(object), name)?;
+            self.check_bang(self.ty(object), name, 0)?;
         }
         Ok(found.map_or_else(told, |(ty, _)| ty))
     }
@@ -1601,11 +1613,11 @@ impl Known<'_> {
     }
 
     /// `!` only changes something after a method that can give `nil`.
-    fn check_bang(&self, receiver: Ty, name: &str) -> Result<(), Problem> {
+    fn check_bang(&self, receiver: Ty, name: &str, args: usize) -> Result<(), Problem> {
         let optional = match receiver {
             Ty::Never | Ty::Unknown => true,
             Ty::Text => text_method(name).is_none_or(|(.., gives)| matches!(gives, Gives::Maybe)),
-            _ => self.may_give_nil(receiver, name),
+            _ => self.may_give_nil(receiver, name, args),
         };
         if optional || self.builtin_names(receiver, name).is_none() {
             return Ok(());
@@ -1632,22 +1644,32 @@ impl Known<'_> {
                         let (min, types, gives) = text_method(name).expect("there is one");
                         (min, types.to_vec(), self.text_result(name, &gives))
                     }
-                    _ => self.row_takes(receiver, name),
+                    _ => self.row_takes(receiver, name, spread.args.len())?,
                 };
-                let params = types.iter().enumerate().map(|(i, ty)| MethodParam {
-                    name: (i + 1).to_string().into(),
-                    wanted: None,
-                    ty: *ty,
-                    // Only whether there is one matters here.
-                    default: (i >= min).then_some(0),
-                    borrow: None,
-                    rest: false,
-                });
-                let params: Vec<MethodParam> = params.collect();
-                self.spread_fits(&params, &format!("`{name}`"), spread, "")?;
+                self.spread_row(name, min, &types, spread)?;
                 Ok(result)
             }
         }
+    }
+
+    fn spread_row(
+        &self,
+        name: &str,
+        min: usize,
+        types: &[Ty],
+        spread: &Spread,
+    ) -> Result<(), Problem> {
+        let params = types.iter().enumerate().map(|(i, ty)| MethodParam {
+            name: (i + 1).to_string().into(),
+            wanted: None,
+            ty: *ty,
+            // Only whether there is one matters here.
+            default: (i >= min).then_some(0),
+            borrow: None,
+            rest: false,
+        });
+        let params: Vec<MethodParam> = params.collect();
+        self.spread_fits(&params, &format!("`{name}`"), spread, "")
     }
 
     fn builtin(&self, receiver: Ty, name: &str, args: &[VarId], written: &Written) -> Outcome {

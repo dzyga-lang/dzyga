@@ -960,7 +960,7 @@ fn arrays_made_from_others() {
 }
 
 /// All built-in methods: how to call them, the type of the result in an ordinary file and in a
-/// dynamic one. Both are empty if the result is not a collection.
+/// dynamic one. It is empty if nothing can be told about the result.
 const METHODS: &[(&str, &str, &str, &str)] = &[
     ("[1, 2]", "size", "", ""),
     ("[1, 2]", "empty?", "", ""),
@@ -981,6 +981,127 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
         "Array(Dynamic)",
     ),
     ("[1, 2]", "select { |n| true }", "Array(Int)", "Array(Int)"),
+    ("[1, 2]", "first(1)", "Array(Int)", "Array(Int)"),
+    ("[1, 2]", "reject { |n| true }", "Array(Int)", "Array(Int)"),
+    ("[1, 2]", "find { |n| true }", "", ""),
+    ("[1, 2]", "any? { |n| true }", "", ""),
+    ("[1, 2]", "all? { |n| true }", "", ""),
+    ("[1, 2]", "none? { |n| true }", "", ""),
+    ("[1, 2]", "count { |n| true }", "", ""),
+    ("[1, 2]", "to_a", "Array(Int)", "Array(Int)"),
+    (
+        "[1, 2]",
+        "flat_map { |n| [\"a\"] }",
+        "Array(String)",
+        "Array(Dynamic)",
+    ),
+    ("[1, 2]", "reduce(0) { |a, n| a + n }", "", ""),
+    (
+        "[1, 2]",
+        "each_with_index { |n, i| n }",
+        "Array(Int)",
+        "Array(Int)",
+    ),
+    (
+        "[1, 2]",
+        "each_slice(1) { |p| p }",
+        "Array(Int)",
+        "Array(Int)",
+    ),
+    ("[1, 2]", "group_by { |n| n }", "Hash(Int, Array(Int))", ""),
+    (
+        "[1, 2]",
+        "partition { |n| true }",
+        "(Array(Int), Array(Int))",
+        "(Array(Dynamic), Array(Dynamic))",
+    ),
+    ("[1, 2]", "sort_by { |n| n }", "Array(Int)", "Array(Int)"),
+    ("[1, 2]", "max_by { |n| n }", "", ""),
+    ("[1, 2]", "min_by { |n| n }", "", ""),
+    ("Set[1]", "first", "", ""),
+    ("Set[1]", "first(1)", "Array(Int)", "Array(Int)"),
+    (
+        "Set[1]",
+        "map { |n| \"a\" }",
+        "Array(String)",
+        "Array(Dynamic)",
+    ),
+    ("Set[1]", "select { |n| true }", "Array(Int)", "Array(Int)"),
+    ("Set[1]", "reject { |n| true }", "Array(Int)", "Array(Int)"),
+    ("Set[1]", "find { |n| true }", "", ""),
+    ("Set[1]", "any? { |n| true }", "", ""),
+    ("Set[1]", "all? { |n| true }", "", ""),
+    ("Set[1]", "none? { |n| true }", "", ""),
+    ("Set[1]", "count { |n| true }", "", ""),
+    ("Set[1]", "to_a", "Array(Int)", "Array(Int)"),
+    (
+        "Set[1]",
+        "flat_map { |n| [\"a\"] }",
+        "Array(String)",
+        "Array(Dynamic)",
+    ),
+    ("Set[1]", "reduce(0) { |a, n| a + n }", "", ""),
+    ("Set[1]", "sum", "", ""),
+    (
+        "Set[1]",
+        "each_with_index { |n, i| n }",
+        "Set(Int)",
+        "Set(Int)",
+    ),
+    ("Set[1]", "each_slice(1) { |p| p }", "Set(Int)", "Set(Int)"),
+    ("Set[1]", "group_by { |n| n }", "Hash(Int, Array(Int))", ""),
+    (
+        "Set[1]",
+        "partition { |n| true }",
+        "(Array(Int), Array(Int))",
+        "(Array(Dynamic), Array(Dynamic))",
+    ),
+    ("Set[1]", "sort", "Array(Int)", "Array(Int)"),
+    ("Set[1]", "sort_by { |n| n }", "Array(Int)", "Array(Int)"),
+    ("Set[1]", "max", "", ""),
+    ("Set[1]", "min", "", ""),
+    ("Set[1]", "max_by { |n| n }", "", ""),
+    ("Set[1]", "min_by { |n| n }", "", ""),
+    ("(1..2)", "first", "", ""),
+    ("(1..2)", "first(1)", "Array(Int)", "Array(Dynamic)"),
+    (
+        "(1..2)",
+        "reject { |n| true }",
+        "Array(Int)",
+        "Array(Dynamic)",
+    ),
+    ("(1..2)", "find { |n| true }", "", ""),
+    ("(1..2)", "any? { |n| true }", "", ""),
+    ("(1..2)", "all? { |n| true }", "", ""),
+    ("(1..2)", "none? { |n| true }", "", ""),
+    ("(1..2)", "count { |n| true }", "", ""),
+    (
+        "(1..2)",
+        "flat_map { |n| [\"a\"] }",
+        "Array(String)",
+        "Array(Dynamic)",
+    ),
+    ("(1..2)", "reduce(0) { |a, n| a + n }", "", ""),
+    ("(1..2)", "each_with_index { |n, i| n }", "", ""),
+    ("(1..2)", "each_slice(1) { |p| p }", "", ""),
+    ("(1..2)", "group_by { |n| n }", "Hash(Int, Array(Int))", ""),
+    (
+        "(1..2)",
+        "partition { |n| true }",
+        "(Array(Int), Array(Int))",
+        "(Array(Dynamic), Array(Dynamic))",
+    ),
+    ("(1..2)", "sort", "Array(Int)", "Array(Dynamic)"),
+    (
+        "(1..2)",
+        "sort_by { |n| n }",
+        "Array(Int)",
+        "Array(Dynamic)",
+    ),
+    ("(1..2)", "max", "", ""),
+    ("(1..2)", "min", "", ""),
+    ("(1..2)", "max_by { |n| n }", "", ""),
+    ("(1..2)", "min_by { |n| n }", "", ""),
     ("{1 => \"a\"}", "size", "", ""),
     ("{1 => \"a\"}", "empty?", "", ""),
     ("{1 => \"a\"}", "key?(1)", "", ""),
@@ -1041,10 +1162,78 @@ fn every_method_gives_a_marked_collection() {
         }
         let main = format!("x = {value}\ny = x.{call}\nputs (try give(y)).as({ordinary}) == y");
         check(ADD, &main, "true\n");
+        if dynamic.is_empty() {
+            continue;
+        }
         let lib = format!("# dynamic\ndef hit(x) : Dynamic\n  x.{call}\nend");
         let main = format!("x = {value}\ny = (try hit(x)).as({dynamic})\nputs 1");
         check(&lib, &main, "1\n");
     }
+}
+
+/// A class whose `each` is in a dynamic file.
+fn dynamic_bag(items: &str) -> String {
+    format!(
+        "# dynamic\nclass Bag\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    \
+         try {items}.each {{ |n| try block.call(n) }}\n    nil\n  end\nend"
+    )
+}
+
+#[test]
+fn library_methods_of_a_dynamic_class() {
+    check(
+        &dynamic_bag("[3, 1]"),
+        "bag = try Bag.new
+items : Array(Int) = try bag.sort
+items << 5
+puts items, try bag.map { |n| n + 1 }, try bag.partition { |n| n > 1 }
+puts try bag.group_by { |n| n > 1 }, (try bag.max)
+try bag.each_slice(1) { |part| puts part }",
+        "[1, 3, 5]\n[4, 2]\n([3], [1])\n{true => [3], false => [1]}\n3\n[3]\n[1]\n",
+    );
+}
+
+#[test]
+fn wrong_element_from_a_dynamic_class() {
+    let lib = dynamic_bag("[1, \"a\"]");
+    let wrong = "expected Int, got String \"a\"";
+    for (call, place) in [
+        ("bag.to_a", "result of `to_a`"),
+        ("bag.sort_by { |n| 1 }", "argument `n`"),
+        ("bag.map { |n| n }", "argument `n`"),
+        ("bag.partition { |n| true }", "argument `n`"),
+        ("bag.group_by { |n| 1 }", "argument `n`"),
+        ("bag.find { |n| n > 5 }", "argument `n`"),
+        ("bag.each_slice(2) { |part| puts part }", "argument `part`"),
+        ("bag.reduce(0) { |sum, n| sum + n }", "argument `n`"),
+        (
+            "bag.each_with_index { |n, i| puts i if i > 5 }",
+            "argument `n`",
+        ),
+    ] {
+        let main = format!("bag = try Bag.new\ntry {call}");
+        check_panic(&lib, &main, "", call, &[place, wrong]);
+    }
+}
+
+#[test]
+fn library_methods_in_a_dynamic_file() {
+    let lib = "class Bag
+  include Enumerable(Int)
+  def each(&block : Int -> nil)
+    try [3, 1].each { |n| try block.call(n) }
+  end
+end";
+    let main = "# dynamic
+bag = Bag.new
+puts bag.sort, bag.map { |n| \"a#{n}\" }, bag.partition { |n| n > 1 }, bag.first(1)
+bag.each_with_index { |n, i| puts \"#{i} #{n}\" }
+puts bag.group_by { |n| n > 1 }.size";
+    check(
+        lib,
+        main,
+        "[1, 3]\n[\"a3\", \"a1\"]\n([3], [1])\n[3]\n0 3\n1 1\n2\n",
+    );
 }
 
 #[test]

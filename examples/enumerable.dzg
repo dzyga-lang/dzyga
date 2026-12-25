@@ -1,0 +1,36 @@
+struct Song
+  title : String
+  minutes : Int
+end
+
+# Enumerable needs only each, the rest comes from it.
+class Playlist
+  include Enumerable(Song)
+  private songs : Array(Song) = []
+
+  def <<(song : Song) : Playlist
+    songs << song
+    self
+  end
+
+  def each(&block : Song -> nil)
+    try songs.each { |song| try block.call(song) }
+  end
+end
+
+list = Playlist.new
+list << Song.new(title: "Rain", minutes: 3)
+list << Song.new(title: "Road", minutes: 7)
+list << Song.new(title: "River", minutes: 4)
+
+puts list.map(&:title)
+puts list.sort_by { |song| -song.minutes }.map(&:title)
+puts list.find { |song| song.minutes > 3 }?.title
+
+long, short = list.partition { |song| song.minutes > 3 }
+puts long.size, short.size
+
+# Arrays, sets and ranges have the same methods.
+puts [1, 2, 3, 4].group_by { |n| n % 2 == 0 }
+puts Set[1, 2, 3].reduce(0) { |sum, n| sum + n }
+(1..5).each_slice(2) { |part| puts part }

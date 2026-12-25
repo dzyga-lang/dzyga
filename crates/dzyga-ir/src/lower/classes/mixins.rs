@@ -26,8 +26,8 @@ pub struct Link {
 
 #[derive(Clone, Copy)]
 pub struct Include {
-    mixin: ClassId,
-    place: Span,
+    pub(super) mixin: ClassId,
+    pub(super) place: Span,
 }
 
 /// How many errors there were at some moment.
@@ -109,8 +109,13 @@ impl Context {
     ) -> (Vec<Vec<Include>>, Vec<ClassId>) {
         let mut all: Vec<Vec<Include>> = vec![Vec::new(); classes.len()];
         for id in first_new..classes.len() {
-            for path in &classes[id].includes {
+            for include in &classes[id].includes {
+                let path = &include.mixin;
                 match self.find_mixin(id, &path.path) {
+                    Ok(mixin) if let Some(message) = self.wrong_args(mixin, include) => {
+                        broken[id] = true;
+                        self.error(path.span, message);
+                    }
                     Ok(mixin) => all[id].push(Include {
                         mixin,
                         place: path.span,
@@ -235,7 +240,13 @@ impl Context {
             self.check_in_struct(text);
         }
         let own = if kind == ClassKind::Mixin {
-            info.own_text()
+            let mut own = info.own_text();
+            if info.library == Some(Library::Enumerable) {
+                own.methods
+                    .iter_mut()
+                    .for_each(|each| self.type_each(host, each));
+            }
+            own
         } else {
             self.own_parts(text, kind, mixin, next_id)
         };
@@ -252,6 +263,7 @@ impl Context {
             link: Some(link.clone()),
             include: None,
             library: None,
+            items: info.items.filter(|_| info.library.is_none()),
             broken: false,
             fields: own.fields,
             methods: own.methods,
@@ -341,9 +353,13 @@ impl Context {
 
     /// The method that a type has to have.
     fn needed(&self, id: ClassId, mixin: ClassId, need: &Method) -> String {
-        if self.classes[mixin].library == Some(Library::Comparable) {
-            let name = &self.classes[id].name;
-            return format!("`def <=>(other : {name}) : Int`");
+        match self.classes[mixin].library {
+            Some(Library::Comparable) => {
+                let name = &self.classes[id].name;
+                return format!("`def <=>(other : {name}) : Int`");
+            }
+            Some(Library::Enumerable) => return self.right_each(id),
+            None => {}
         }
         format!("`{}`", show_signature(need))
     }
@@ -354,6 +370,10 @@ impl Context {
         let info = self.classes[id].clone();
         let mixin = &self.classes[link.mixin];
         let (title, need_scope) = (mixin.title(), mixin.scope);
+        if mixin.library == Some(Library::Enumerable) {
+            // See `check_enumerable`.
+            return info.method(name).is_some();
+        }
         if let Some(method) = info.method(name) {
             let mut written = classes[method.from].methods.iter();
             let written = written.find(|one| !one.on_class && one.def.name == name);

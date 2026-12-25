@@ -6,14 +6,16 @@ use std::rc::Rc;
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{
-    Arg, BlockArg, Borrow, Class, ClassKind, Def, Field, Method, Param, Type, TypeKind,
+    Arg, BlockArg, Borrow, Class, ClassKind, Def, Expr, ExprKind, Field, Method, Param, Type,
+    TypeKind,
 };
 
 use super::{ClassInfo, FieldInfo, MethodInfo, is_operator, setter_name};
 use crate::lower::generic::give_types;
 use crate::lower::scopes::{Missing, ScopeId};
 use crate::lower::{Builder, Context, Item, LocalKind, Ty, super_params};
-use crate::{Access, Bang, BlockSource, ClassId, FieldId, FuncId, InstrKind, VarId};
+use crate::methods::{SUPER_LIBRARY, library_method};
+use crate::{Access, Bang, BlockSource, ClassId, FieldId, FuncId, InstrKind, Library, VarId};
 
 impl Context {
     /// Completes the class descriptions with what they get from their parents. We go without
@@ -76,6 +78,7 @@ impl Context {
         }
         for id in order.iter().filter(|id| !broken[**id]) {
             self.find_kin(*id, classes[*id]);
+            self.find_items(*id, classes[*id], &includes[*id]);
         }
         self.fill_hints(items);
         // Mixins go before the types that have them.
@@ -86,6 +89,7 @@ impl Context {
             let (includes, parent) = (&includes[id], parents[id]);
             let parent = self.add_mixins(id, parent, includes, &mut classes, &texts, next_id);
             self.add_inherited(id, parent, &classes);
+            self.check_enumerable(id, &classes);
             if classes[id].kind != ClassKind::Mixin {
                 self.check_abstract(id, &classes);
             } else if self.has_errors_since(before) {
@@ -196,6 +200,7 @@ impl Context {
             link: link.clone(),
             include: own.include,
             library: own.library,
+            items: own.items,
             broken: false,
             fields: Vec::new(),
             methods: Vec::new(),
@@ -203,6 +208,7 @@ impl Context {
             overridden: HashSet::new(),
         };
         if let Some(parent) = &parent {
+            self.join_items(&mut info, parent);
             let fields = parent.fields.iter().cloned();
             info.fields = fields.map(|f| FieldInfo { own: false, ..f }).collect();
             info.methods = parent.methods.clone();
@@ -516,6 +522,10 @@ impl Context {
     ) {
         let name = &method.def.name;
         let from = &self.classes[known.from];
+        if from.library == Some(Library::Enumerable) {
+            // See `check_enumerable`.
+            return;
+        }
         let (owner, from_scope) = (from.title(), from.scope);
         if method.private.is_some() {
             let message =
@@ -911,6 +921,14 @@ impl Builder<'_> {
             return self.emit_typed_call(call, Some(gives), found, span);
         }
 
+        if self.object
+            && field.is_none()
+            && class.items.is_some()
+            && library_method(name, 0).is_some()
+        {
+            return self.super_library(def, args, block, span);
+        }
+
         if !self.object {
             let title = from.title();
             let message = format!("{title} and its ancestors have no method `self.{name}`");
@@ -997,6 +1015,35 @@ impl Builder<'_> {
         };
         let read = self.read(level, id, cell, span);
         self.emit(read, span)
+    }
+
+    /// `super` in the own method of a class with `Enumerable`: the ready method of the mixin.
+    fn super_library(
+        &mut self,
+        def: &Def,
+        args: Option<&[Arg]>,
+        block: Option<&BlockArg>,
+        span: Span,
+    ) -> VarId {
+        let name = format!("{SUPER_LIBRARY}{}", def.name);
+        let object = self.object(span);
+        let hint = std::mem::take(&mut self.f.call_place);
+        if let Some(args) = args {
+            return self.object_call(None, object, (&name, args, block), hint, span);
+        }
+        let mut args = Vec::new();
+        let mut block = None;
+        for (param, local) in def.params.iter().zip(super_params(def)) {
+            let kind = ExprKind::Local(local);
+            let value = Expr { kind, span };
+            if param.block {
+                let value = Box::new(value);
+                block = Some(BlockArg::Value { value, span });
+            } else {
+                args.push(Arg { name: None, value });
+            }
+        }
+        self.object_call(None, object, (&name, &args, block.as_ref()), hint, span)
     }
 
     /// `&block` of the method.

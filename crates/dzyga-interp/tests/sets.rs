@@ -72,8 +72,7 @@ ids << 2\nputs ids"
 #[test]
 fn unknown_method() {
     for (code, name) in [
-        ("ids.first", "first"),
-        ("ids.map { |id| id }", "map"),
+        ("ids.last", "last"),
         ("ids.keys", "keys"),
         ("ids.key?(1)", "key?"),
     ] {

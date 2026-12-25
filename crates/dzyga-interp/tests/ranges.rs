@@ -283,7 +283,10 @@ fn numbers_have_run_out() {
 #[test]
 fn wrong_calls() {
     for (code, message) in [
-        ("(1..3).sort", "`Range` has no method `sort`"),
+        (
+            "(1..3).sort_in_place",
+            "`Range` has no method `sort_in_place`",
+        ),
         ("(1..3).map", "method `map` needs a block"),
         (
             "(1..3).size { |n| n }",

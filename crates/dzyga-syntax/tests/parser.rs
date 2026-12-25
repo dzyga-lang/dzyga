@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Def, Enum, Expr, ExprKind, Group,
-    GroupItemKind, GroupName, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
-    Type, TypeKind, TypeParam, TypePath,
+    GroupItemKind, GroupName, Include, Let, Mark, Param, Pattern, PatternKind, Slot, SlotKind,
+    StrPiece, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Sources, lex, parse};
 
@@ -347,9 +347,14 @@ fn show_class(class: &Class) -> String {
         }
         lines.push((field.span.start, line + "\n"));
     }
-    let include = |path: &TypePath| {
-        let line = format!("  include {}\n", path.path.join("::"));
-        (path.span.start, line)
+    let include = |Include { mixin, args }: &Include| {
+        let args = if args.is_empty() {
+            String::new()
+        } else {
+            format!("({})", args.iter().map(ty).collect::<Vec<_>>().join(", "))
+        };
+        let line = format!("  include {}{args}\n", mixin.path.join("::"));
+        (mixin.span.start, line)
     };
     lines.extend(class.includes.iter().map(include));
     for method in &class.methods {
@@ -1467,10 +1472,6 @@ fn names_what_it_cannot_do_yet() {
         (
             "case a\n  in (a, b) then 1\nend",
             "unpacking tuples in an `in` branch",
-        ),
-        (
-            "class A\n  include Cache(Int)\nend",
-            "types in parentheses after the name of a mixin",
         ),
         (
             "mixin Cache(T)\nend",
@@ -3578,7 +3579,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 27] = [
+const EXAMPLES: [&str; 28] = [
     "hello",
     "variables",
     "functions",
@@ -3606,6 +3607,7 @@ const EXAMPLES: [&str; 27] = [
     "generics",
     "mixins",
     "comparable",
+    "enumerable",
 ];
 
 fn example(name: &str) -> String {

@@ -474,7 +474,7 @@ pub struct Class {
     /// `String` in `class Names < Stack(String)`.
     pub parent_args: Vec<Type>,
     /// The mixins from the `include` lines, in the order of the file.
-    pub includes: Vec<TypePath>,
+    pub includes: Vec<Include>,
     /// In the order of the file, names do not repeat.
     pub fields: Vec<Field>,
     /// Empty for `error`, and so is `items`.
@@ -492,6 +492,13 @@ pub struct TypePath {
     /// `Http::Client` is two names.
     pub path: Vec<String>,
     pub span: Span,
+}
+
+/// `include Enumerable(Song)`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Include {
+    pub mixin: TypePath,
+    pub args: Vec<Type>,
 }
 
 /// The name of a type that is not known yet: `T` in `class Stack(T)` and in `forall T`.

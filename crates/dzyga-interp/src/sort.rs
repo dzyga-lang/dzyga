@@ -22,6 +22,9 @@ pub struct Sorting {
     place: Option<Rc<Array>>,
     /// Whether we are waiting for the result of an own `<=>`.
     waits: bool,
+    /// Whether the elements are pairs of a key and a value: only keys are compared, and only values
+    /// stay in the result.
+    by_keys: bool,
 }
 
 enum Task {
@@ -70,13 +73,7 @@ pub fn start(program: &Program, array: &Rc<Array>, name: &str) -> Result<Called,
     let mut copies = copies.collect::<Result<Vec<_>, _>>()?;
     drop(items);
     let task = if is_sort {
-        Task::Merge(Merge {
-            done: Vec::with_capacity(copies.len()),
-            items: copies,
-            width: 1,
-            left: 0,
-            right: 1,
-        })
+        Task::Merge(Merge::new(copies))
     } else {
         copies.reverse();
         Task::Best(Best {
@@ -89,12 +86,17 @@ pub fn start(program: &Program, array: &Rc<Array>, name: &str) -> Result<Called,
             },
         })
     };
-    let mut sorting = Sorting {
+    let sorting = Sorting {
         task,
         walk: Some(Walk::array(array)),
         place: (name == "sort_in_place").then(|| array.clone()),
         waits: false,
+        by_keys: false,
     };
+    run(program, sorting)
+}
+
+fn run(program: &Program, mut sorting: Sorting) -> Result<Called, String> {
     Ok(match sorting.next(program, &Value::Nil)? {
         Step::Done(value) => Called::Value(value),
         Step::Call(first) => {
@@ -106,6 +108,39 @@ pub fn start(program: &Program, array: &Rc<Array>, name: &str) -> Result<Called,
         }
         Step::Last(_) | Step::Fail(_) => unreachable!("a comparison is always a call"),
     })
+}
+
+/// The elements of `array` in the order of the keys that stand at the same places in `keys`.
+pub fn by_keys(program: &Program, array: &Array, keys: &Array) -> Result<Called, String> {
+    let (items, keys) = (array.items.borrow(), keys.items.borrow());
+    let is_own = |first| steps::own_operator(program, first, "<=>").is_some();
+    if !keys.first().is_some_and(is_own) {
+        check(&keys)?;
+        let mut places: Vec<usize> = (0..items.len()).collect();
+        places.sort_by(|a, b| order(&keys[*a], &keys[*b]));
+        let sorted = places.into_iter().map(|place| items[place].clone());
+        return Ok(Called::Value(Value::array(sorted.collect())));
+    }
+    let pairs = keys.iter().zip(&*items);
+    let pairs = pairs.map(|(key, item)| Value::tuple(vec![key.clone(), item.clone()]));
+    run(
+        program,
+        Sorting {
+            task: Task::Merge(Merge::new(pairs.collect())),
+            walk: None,
+            place: None,
+            waits: false,
+            by_keys: true,
+        },
+    )
+}
+
+/// What is compared in a pair of a key and a value.
+fn key(item: &Value, by_keys: bool) -> &Value {
+    match item {
+        Value::Tuple(pair) if by_keys => &pair.parts[0],
+        _ => item,
+    }
 }
 
 fn finish(items: Vec<Value>, place: Option<&Rc<Array>>) -> Value {
@@ -175,13 +210,24 @@ impl Sorting {
         // The array is not walked any more.
         self.walk = None;
         Ok(Step::Done(match &mut self.task {
-            Task::Merge(merge) => finish(std::mem::take(&mut merge.items), self.place.as_ref()),
+            Task::Merge(merge) => {
+                let mut items = std::mem::take(&mut merge.items);
+                if self.by_keys {
+                    for item in &mut items {
+                        if let Value::Tuple(pair) = item {
+                            *item = pair.parts[1].clone();
+                        }
+                    }
+                }
+                finish(items, self.place.as_ref())
+            }
             Task::Best(best) => best.best.clone(),
         }))
     }
 
     /// What to compare now. `None` when everything is ready.
     fn question(&mut self) -> Option<(BinaryOp, &Value, &Value)> {
+        let by_keys = self.by_keys;
         match &mut self.task {
             Task::Best(best) => {
                 let item = best.rest.last()?;
@@ -190,7 +236,8 @@ impl Sorting {
             Task::Merge(merge) => {
                 let (left, right) = merge.pair()?;
                 // The left one goes first if they are equal.
-                Some((BinaryOp::Less, &merge.items[right], &merge.items[left]))
+                let of = |place: usize| key(&merge.items[place], by_keys);
+                Some((BinaryOp::Less, of(right), of(left)))
             }
         }
     }
@@ -210,6 +257,16 @@ impl Sorting {
 }
 
 impl Merge {
+    fn new(items: Vec<Value>) -> Self {
+        Self {
+            done: Vec::with_capacity(items.len()),
+            items,
+            width: 1,
+            left: 0,
+            right: 1,
+        }
+    }
+
     /// The start of the right part and the end of both.
     fn parts(&self) -> (usize, usize) {
         let start = self.done.len() / (2 * self.width) * (2 * self.width);

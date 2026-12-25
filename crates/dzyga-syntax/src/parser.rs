@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Arg, Begin, BlockArg, Body, Borrow, Branch, Class, ClassKind, CodeBlock, Def, Enum, Expr,
-    ExprKind, Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Label, Lambda, Let,
-    Mark, Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot, SlotKind,
-    StrPiece, Test, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
+    ExprKind, Field, FieldPattern, Group, GroupItem, GroupItemKind, GroupName, Include, Label,
+    Lambda, Let, Mark, Method, MethodName, Module, Param, Pattern, PatternKind, RescuePart, Slot,
+    SlotKind, StrPiece, Test, Type, TypeKind, TypeParam, TypePath, Variant, VariantData,
 };
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, lex_at, ruby_hint};
 
@@ -2262,7 +2262,7 @@ impl Parser<'_> {
         let is_method = |name: &str| class.methods.iter().any(|m| m.def.name == name);
         let mixins = class.includes.iter();
         let mixins: Vec<String> = mixins
-            .filter_map(|path| path.path.last().cloned())
+            .filter_map(|include| include.mixin.path.last().cloned())
             .collect();
         for mut read in reads {
             if !(read.in_class && is_method(&read.name)) {
@@ -3116,18 +3116,20 @@ impl Parser<'_> {
     /// `include Shop::Named`
     fn include(&mut self, class: &mut Class) -> Parsed<()> {
         self.pos += 1;
-        let path = self.declared_path(
+        let mixin = self.declared_path(
             "mixin name",
             "the name of a mixin starts with a capital letter: `include Named`",
         )?;
-        if self.at_op(Op::LParen) {
-            return self.unsupported("types in parentheses after the name of a mixin");
-        }
+        let args = if self.at_op(Op::LParen) {
+            self.type_list()?
+        } else {
+            Vec::new()
+        };
         if self.at_op(Op::Comma) {
             let message = "one `include` takes one mixin, write the next one on its own line";
             return fail(self.span(), message);
         }
-        class.includes.push(path);
+        class.includes.push(Include { mixin, args });
         Ok(())
     }
 
@@ -5516,7 +5518,8 @@ fn is_inherited(classes: &HashMap<&str, Vec<&Class>>, read: &GoneRead) -> bool {
             {
                 return true;
             }
-            let ancestors = class.parent.iter().chain(&class.includes);
+            let mixins = class.includes.iter().map(|include| &include.mixin);
+            let ancestors = class.parent.iter().chain(mixins);
             let ancestors = ancestors.filter_map(|path| path.path.last());
             next.extend(ancestors.map(String::as_str));
         }

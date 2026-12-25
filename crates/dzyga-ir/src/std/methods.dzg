@@ -1,0 +1,200 @@
+# Methods of everything that has `each`. The first parameter is what stands before the dot.
+# The checks before the run are in `types/collections.rs`. `native_` methods are written in Rust.
+
+def map(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  result = []
+  try items.each { |item| result << (try block.call(item)) }
+  result
+end
+
+def select(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  result = []
+  try items.each { |item| result << item if try block.call(item) }
+  result
+end
+
+def reject(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  result = []
+  try items.each { |item| result << item if !(try block.call(item)) }
+  result
+end
+
+def find(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  try items.each { |item| return item if try block.call(item) }
+  nil
+end
+
+def any?(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  try items.each { |item| return true if try block.call(item) }
+  false
+end
+
+def all?(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  try items.each { |item| return false if !(try block.call(item)) }
+  true
+end
+
+def none?(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  try items.each { |item| return false if try block.call(item) }
+  true
+end
+
+def count(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  count = 0
+  try items.each { |item| count += 1 if try block.call(item) }
+  count
+end
+
+def include?(items : Dynamic, wanted : Dynamic) : Dynamic
+  try items.each { |item| return true if item == wanted }
+  false
+end
+
+def first(items : Dynamic) : Dynamic
+  try items.each { |item| return item }
+  nil
+end
+
+# `items.first(2)`
+def first_some(items : Dynamic, count : Dynamic) : Dynamic
+  result = []
+  return result if count == 0
+  try items.each do |item|
+    result << item
+    return result if result.size == count
+  end
+  result
+end
+
+def to_a(items : Dynamic) : Dynamic
+  result = []
+  try items.each { |item| result << item }
+  result
+end
+
+def flat_map(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  result = []
+  try items.each { |item| result.native_append(try block.call(item)) }
+  result
+end
+
+def reduce(items : Dynamic, start : Dynamic, &block : (Dynamic, Dynamic) -> Dynamic) : Dynamic
+  result = start
+  try items.each { |item| result = try block.call(result, item) }
+  result
+end
+
+def sum(items : Dynamic) : Dynamic
+  all = []
+  try items.each { |item| all << item }
+  all.sum
+end
+
+def each_with_index(items : Dynamic, &block : (Dynamic, Dynamic) -> Dynamic) : Dynamic
+  index = 0
+  try items.each do |item|
+    try block.call(item, index)
+    index += 1
+  end
+  items
+end
+
+def each_slice(items : Dynamic, size : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  part = []
+  try items.each do |item|
+    part << item
+    if part.size == size
+      full = part
+      part = []
+      try block.call(full)
+    end
+  end
+  try block.call(part) if !part.empty?
+  items
+end
+
+def group_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  groups = {}
+  try items.each do |item|
+    key = try block.call(item)
+    group = groups[key]
+    if group == nil
+      groups[key] = [item]
+    else
+      group << item
+    end
+  end
+  groups
+end
+
+def partition(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  yes = []
+  no = []
+  try items.each do |item|
+    if try block.call(item)
+      yes << item
+    else
+      no << item
+    end
+  end
+  (yes, no)
+end
+
+def sort(items : Dynamic) : Dynamic
+  all = []
+  try items.each { |item| all << item }
+  all.sort
+end
+
+def sort_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  all = []
+  keys = []
+  try items.each do |item|
+    key = try block.call(item)
+    all << item
+    keys << key
+  end
+  all.native_sort_by(keys)
+end
+
+def max(items : Dynamic) : Dynamic
+  all = []
+  try items.each { |item| all << item }
+  all.max
+end
+
+def min(items : Dynamic) : Dynamic
+  all = []
+  try items.each { |item| all << item }
+  all.min
+end
+
+def max_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  best = nil
+  best_key = nil
+  is_first = true
+  try items.each do |item|
+    key = try block.call(item)
+    if is_first || key > best_key
+      best = item
+      best_key = key
+      is_first = false
+    end
+  end
+  best
+end
+
+def min_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+  best = nil
+  best_key = nil
+  is_first = true
+  try items.each do |item|
+    key = try block.call(item)
+    if is_first || key < best_key
+      best = item
+      best_key = key
+      is_first = false
+    end
+  end
+  best
+end

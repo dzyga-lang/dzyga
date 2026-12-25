@@ -665,6 +665,21 @@ fn comparable() {
     );
 }
 
+#[test]
+fn enumerable() {
+    let bag = "class Bag\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    \
+               try block.call(4)\n    try block.call(2)\n  end\nend\nbag = Bag.new\n";
+    let (out, errors, code) = run(&format!(
+        "{bag}bag.sort\nbag.map {{ |n| n + 1 }}\nbag.nope\nbag.group_by\n\
+         [1, 2].partition {{ |n| n > 1 }}\n(1..3).first(2)\nSet[2].max\n"
+    ));
+    let out: Vec<_> = out.lines().skip(1).collect();
+    let expected = ["[2, 4]", "[5, 3]", "([2], [1])", "[1, 2]", "2"];
+    let expected: Vec<_> = expected.iter().map(|text| format!("=> {text}")).collect();
+    assert_eq!((out, code), (expected.iter().map(|x| &**x).collect(), 0));
+    assert_eq!(first_lines(&errors).len(), 2, "{errors}");
+}
+
 /// An own declaration goes first from then on, and an input with an error takes nothing.
 #[test]
 fn own_comparable() {

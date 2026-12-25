@@ -5,12 +5,20 @@ use std::rc::Rc;
 
 use dzyga_syntax::Span;
 
+use crate::methods::methods;
 use crate::{
     BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Kept, Ty, Var, VarId, Written,
 };
 
-/// In the order of their numbers: `LOOP`, `EACH`, `MAP`, `SELECT`, `EACH_PAIR`.
+/// Everything before `Program::FIRST_OWN`, except `MAIN`.
 pub fn builtins() -> Vec<Function> {
+    let mut functions = own();
+    functions.extend(methods());
+    functions
+}
+
+/// In the order of their numbers: `LOOP`, `EACH`, `MAP`, `SELECT`, `EACH_PAIR`.
+pub fn own() -> Vec<Function> {
     vec![loop_forever(), each(), map(), select(), each_pair()]
 }
 

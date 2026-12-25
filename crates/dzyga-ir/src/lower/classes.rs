@@ -1,6 +1,7 @@
 //! Classes, structs and `error`: description, name checks, creating an object, and own fields and
 //! methods inside a class.
 
+mod enumerable;
 mod groups;
 mod inherit;
 mod mixins;
@@ -20,6 +21,7 @@ use super::{
 };
 use crate::generics::Generic;
 use crate::ir::title;
+use crate::methods::library_method;
 use crate::names::SELF;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
@@ -64,6 +66,8 @@ pub struct ClassInfo {
     /// The first `include` of this type.
     include: Option<Span>,
     pub(super) library: Option<Library>,
+    /// `Song` in `include Enumerable(Song)`, also from an ancestor.
+    pub items: Option<Ty>,
     /// An error with the parent of this class or its ancestor: what the object has is unknown.
     pub broken: bool,
     /// Parent fields go first.
@@ -125,6 +129,19 @@ impl ClassInfo {
     fn knows(&self, name: &str) -> bool {
         let link = self.link.as_ref();
         link.is_none_or(|link| link.names.contains(name))
+    }
+
+    /// Whether this is `Enumerable` itself.
+    pub fn is_library_enumerable(&self) -> bool {
+        self.library == Some(Library::Enumerable)
+    }
+
+    /// Whether a call of `name` runs a method that comes with `Enumerable`.
+    pub fn has_library(&self, name: &str) -> bool {
+        self.items.is_some()
+            && self.method(name).is_none()
+            && self.field(name).is_none()
+            && library_method(name, 0).is_some()
     }
 
     /// Whether a field or a method with this name is visible in the text of the class.
@@ -330,6 +347,7 @@ impl ClassInfo {
             mixin: self.link.as_ref().map(|link| link.mixin),
             include: self.include,
             library: self.library,
+            items: self.items,
             params: self.params.clone(),
             kin: self.kin,
             fields: fields.collect(),
@@ -368,6 +386,7 @@ impl Generic for Rc<ClassInfo> {
             link: self.link.clone(),
             include: self.include,
             library: self.library,
+            items: self.items.map(ty),
             broken: self.broken,
             fields: fields.collect(),
             methods: methods(&self.methods),
@@ -417,6 +436,9 @@ pub fn lower_class(cx: &mut Context, id: ClassId, class: &Class, functions: &mut
         cx.check_params(scope, &class.name, &class.params);
         cx.visible = cx.classes[id].params.to_vec();
         cx.check_kin(id, class);
+        for arg in class.includes.iter().flat_map(|include| &include.args) {
+            cx.check_type(scope, arg);
+        }
     }
     let owner = |object| Owner {
         scope,
@@ -539,6 +561,7 @@ impl Context {
             link: None,
             include: None,
             library: None,
+            items: None,
             broken: false,
             fields: own.fields,
             methods: own.methods,
@@ -1545,6 +1568,9 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
+        if self.own_library(name) {
+            return self.library_call(written, args, block, span);
+        }
         let plain = args.is_empty() && block.is_none();
         let field = self.own_field(name);
         if let (Some(field), true) = (&field, plain) {
@@ -1586,6 +1612,35 @@ impl Builder<'_> {
         self.cx.error(span, message);
         self.check_rest(name, args, block);
         self.emit(InstrKind::Nil, span)
+    }
+
+    /// Whether the object has this method from `Enumerable`.
+    pub fn own_library(&self, name: &str) -> bool {
+        let class = self.class.filter(|_| self.object);
+        class.is_some_and(|id| self.cx.classes[id].has_library(name))
+    }
+
+    /// `map { ... }` or `self.map { ... }` in a class with `Enumerable`.
+    pub fn library_call(
+        &mut self,
+        written: &str,
+        args: &[Arg],
+        block: Option<&BlockArg>,
+        span: Span,
+    ) -> VarId {
+        let (name, _) = split_bang(written);
+        if self.default_of.is_some() {
+            let message = format!(
+                "method `{name}` cannot be called in the value of a field: the object is not ready \
+                 yet"
+            );
+            self.cx.error(span, message);
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
+        let hint = std::mem::take(&mut self.f.call_place);
+        let object = self.object(span);
+        self.object_call(None, object, (written, args, block), hint, span)
     }
 
     /// `self.with(x: 5)`: the names of fields are checked before the run.

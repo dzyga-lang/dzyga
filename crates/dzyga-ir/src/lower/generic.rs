@@ -315,7 +315,7 @@ impl Context {
     }
 
     /// The name of a type while classes are not described yet.
-    fn early_name(&self, ty: Ty) -> String {
+    pub fn early_name(&self, ty: Ty) -> String {
         let (classes, enums) = (self.program_classes(), self.program_enums());
         types::type_name(&classes, &enums, &self.types, ty)
     }

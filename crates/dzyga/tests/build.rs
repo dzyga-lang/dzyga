@@ -3507,6 +3507,14 @@ fn mixins_are_not_supported() {
         "def f(x : Comparable) : Bool\n  x > x\nend\nputs f(2)",
         &[("1:11", "not supported yet: type `Comparable`")],
     );
+    check_errors(
+        "enumerable",
+        "puts [1, 2].reject { |n| n > 1 }\nputs [1, 2].first(1)",
+        &[
+            ("1:6", "not supported yet: a call with a block"),
+            ("2:6", "not supported yet: method `first` of an array"),
+        ],
+    );
     // A mixin that nobody uses is not in the way.
     same("mixin_alone", &format!("{shape}puts 1"));
 }

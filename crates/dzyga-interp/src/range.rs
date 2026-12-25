@@ -181,6 +181,29 @@ impl Range {
         }
     }
 
+    /// An error if there is nothing to begin with.
+    pub fn check_start(&self, name: &str) -> Result<(), String> {
+        match self.start {
+            Some(_) => Ok(()),
+            None => Err(format!("`{name}`: range `{self}` has no start")),
+        }
+    }
+
+    /// `sort`, `max` or `min`: the numbers already stand in order.
+    pub fn best(&self, name: &str) -> Outcome {
+        self.check_start(name)?;
+        let Some(end) = self.end else {
+            return Err(format!("`{name}`: range `{self}` has no end"));
+        };
+        let edges = self.edges(self.first(), end);
+        Ok(match (name, edges) {
+            ("sort", _) => return self.method("to_a", &[]),
+            (_, None) => Value::Nil,
+            ("max", Some((_, last))) => Value::Int(last),
+            (_, Some((first, _))) => Value::Int(first),
+        })
+    }
+
     /// Whether the number is between the bounds.
     pub fn include(&self, wanted: &Value) -> Outcome {
         let compare = |bound: i64| match wanted {

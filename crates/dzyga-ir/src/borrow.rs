@@ -382,8 +382,13 @@ impl<'a> View<'a> {
                 name,
                 ..
             } if self.is_array(*receiver) => match &**name {
-                "each" | "sort_in_place" => self.paths(*receiver),
-                "first" | "last" | "max" | "min" => deeper(self.paths(*receiver), &Step::Item),
+                "each" | "each_with_index" | "each_slice" | "sort_in_place" => {
+                    self.paths(*receiver)
+                }
+                "first" if has_args(inner(kind)) => return None,
+                "first" | "last" | "max" | "min" | "find" | "max_by" | "min_by" => {
+                    deeper(self.paths(*receiver), &Step::Item)
+                }
                 _ => return None,
             },
             InstrKind::Method { receiver, name, .. } => self.field(*receiver, name)?,
@@ -862,4 +867,8 @@ fn twice(name: &str, is_element: bool) -> String {
         "this call uses {what}`{name}` twice and changes it: an array that is being changed cannot \
          be used in another way at the same time{note}"
     )
+}
+
+fn has_args(kind: &InstrKind) -> bool {
+    matches!(kind, InstrKind::Method { args, .. } if !args.is_empty())
 }

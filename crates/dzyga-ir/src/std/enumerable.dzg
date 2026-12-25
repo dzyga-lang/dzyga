@@ -1,0 +1,4 @@
+# The other methods are in `methods.dzg`: arrays, `Set` and ranges have them without a mixin.
+mixin Enumerable
+  abstract def each(&block : Dynamic -> nil) : Dynamic
+end

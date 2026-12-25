@@ -209,6 +209,9 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
         (Ty::Mixin(id), Value::Int(_) | Value::Float(_) | Value::Str(_)) => {
             program.classes[id].is_comparable()
         }
+        (Ty::Mixin(id), Value::Array(_) | Value::Set(_) | Value::Range(_)) => {
+            program.classes[id].is_enumerable()
+        }
         (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
         (Ty::Tuple(id), Value::Tuple(tuple)) => {
             let known = types.parts(id);

@@ -8,6 +8,7 @@ mod cover;
 mod generics;
 mod ir;
 mod lower;
+mod methods;
 mod names;
 mod purity;
 mod structs;
@@ -20,6 +21,7 @@ pub use lower::{
     Added, Console, Lowered, Opened, lower, lower_file_tests, lower_files, lower_project_tests,
     lower_tests, split_bang,
 };
+pub use methods::{LibraryMethod, SUPER_LIBRARY, library_method, library_names, without_super};
 pub use structs::{Misfit, Use, arrange, is_exact};
 pub use types::{
     SEND, Unsupported, accepts, block_methods, builtin_methods, is_by_name, is_complete,

@@ -1,0 +1,157 @@
+//! Methods that everything with `each` has: arrays, `Set`, ranges and types with `Enumerable`. They
+//! are written in Dzyga, in `std/methods.dzg`, and stand right after the built-in functions. For
+//! everybody else they are built-in too: a `panic` inside is shown at the call in the program.
+
+use std::cell::OnceCell;
+
+use dzyga_syntax::{Span, parse_one};
+
+use crate::lower::lower_library;
+use crate::{FuncId, Function, InstrKind, Kept, Program, Ty};
+
+const TEXT: &str = include_str!("std/methods.dzg");
+
+/// The name of `first` with a number in the text.
+const FIRST_SOME: &str = "first_some";
+/// The names of methods from Rust start like this in the text. In a program they have a space, so
+/// nobody else can call them.
+const NATIVE: &str = "native_";
+
+/// The name, how many arguments it takes and whether it needs a block. In the order of the text.
+/// Each function has one language block inside.
+pub(crate) const METHODS: [(&str, usize, bool); 25] = [
+    ("map", 0, true),
+    ("select", 0, true),
+    ("reject", 0, true),
+    ("find", 0, true),
+    ("any?", 0, true),
+    ("all?", 0, true),
+    ("none?", 0, true),
+    ("count", 0, true),
+    ("include?", 1, false),
+    ("first", 0, false),
+    (FIRST_SOME, 1, false),
+    ("to_a", 0, false),
+    ("flat_map", 0, true),
+    ("reduce", 1, true),
+    ("sum", 0, false),
+    ("each_with_index", 0, true),
+    ("each_slice", 1, true),
+    ("group_by", 0, true),
+    ("partition", 0, true),
+    ("sort", 0, false),
+    ("sort_by", 0, true),
+    ("max", 0, false),
+    ("min", 0, false),
+    ("max_by", 0, true),
+    ("min_by", 0, true),
+];
+
+/// `super` in the own method of a type calls the ready one. A program cannot write such a name.
+pub const SUPER_LIBRARY: &str = "super ";
+
+/// The name of the method without `super`.
+pub fn without_super(name: &str) -> &str {
+    name.strip_prefix(SUPER_LIBRARY).unwrap_or(name)
+}
+
+pub struct LibraryMethod {
+    pub func: FuncId,
+    pub args: usize,
+    pub needs_block: bool,
+}
+
+/// The method of the library with this name. `args` is how many arguments the call has: it chooses
+/// one of the two `first`.
+pub fn library_method(name: &str, args: usize) -> Option<LibraryMethod> {
+    let name = without_super(name);
+    let name = match (name, args) {
+        (FIRST_SOME, _) => return None,
+        ("first", 1..) => FIRST_SOME,
+        _ => name,
+    };
+    let place = METHODS.iter().position(|(known, ..)| *known == name)?;
+    let (_, args, needs_block) = METHODS[place];
+    Some(LibraryMethod {
+        func: Program::FIRST_METHOD + place,
+        args,
+        needs_block,
+    })
+}
+
+/// The names of all these methods and whether each one needs a block.
+pub fn library_names() -> impl Iterator<Item = (&'static str, bool)> {
+    let known = METHODS.iter().filter(|(name, ..)| *name != FIRST_SOME);
+    known.map(|(name, _, needs_block)| (*name, *needs_block))
+}
+
+/// The functions from the text, and after them their blocks.
+pub(crate) fn methods() -> Vec<Function> {
+    thread_local! {
+        static READY: OnceCell<Vec<Function>> = const { OnceCell::new() };
+    }
+    READY.with(|ready| ready.get_or_init(compile).clone())
+}
+
+fn compile() -> Vec<Function> {
+    let tree = parse_one(TEXT, 0).expect("the library is written without errors");
+    let mut functions = lower_library(&tree.body);
+    assert_eq!(
+        functions.len(),
+        Program::FIRST_OWN - Program::FIRST_METHOD,
+        "`METHODS` has all functions of the library"
+    );
+    for function in &mut functions {
+        prepare(function);
+    }
+    functions
+}
+
+/// The types of the library mean nothing in the program, and its places are not in any file.
+fn prepare(function: &mut Function) {
+    if function.name == FIRST_SOME {
+        function.name = "first".into();
+    }
+    function.is_dynamic = false;
+    function.kept = Kept::Always;
+    function.block = None;
+    function.result = Ty::Unknown;
+    function.made.clear();
+    function.given.clear();
+    function.raises.clear();
+    for var in &mut function.vars {
+        var.ty = Ty::Unknown;
+    }
+    for instr in function
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.instrs)
+    {
+        instr.span = Span { start: 0, end: 0 };
+        if let InstrKind::Method { name, .. } = &mut instr.kind
+            && let Some(native) = name.strip_prefix(NATIVE)
+        {
+            *name = format!("{native} in Rust").into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_matches_the_text() {
+        let functions = methods();
+        for (i, (name, args, needs_block)) in METHODS.iter().enumerate() {
+            let function = &functions[i];
+            let name = if *name == FIRST_SOME { "first" } else { name };
+            assert_eq!(function.name, name);
+            assert_eq!(function.params, args + 1, "{name}");
+            assert_eq!(function.block_params.is_some(), *needs_block, "{name}");
+            assert_eq!(function.outer, None, "{name}");
+            let block = &functions[METHODS.len() + i];
+            assert_eq!(block.outer, Some(Program::FIRST_METHOD + i), "{name}");
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 use dzyga_syntax::ast::ClassKind;
 
-use dzyga_ir::{BinaryOp, ClassId, Program};
+use dzyga_ir::{BinaryOp, Class, ClassId, Program};
 
 use crate::equal::equal;
 use crate::ops::Outcome;
@@ -66,17 +66,27 @@ pub fn is_class(program: &Program, value: &Value, class: ClassId) -> Outcome {
             program.inherits(object.class, class)
         }
         Value::Int(_) | Value::Float(_) | Value::Str(_) if need.is_comparable() => true,
+        Value::Array(_) | Value::Set(_) | Value::Range(_) if need.is_enumerable() => true,
         _ if need.kind == ClassKind::Mixin => false,
         // A value of type `Comparable` can be a number too.
-        Value::Int(_) | Value::Float(_) | Value::Str(_) if has_order(program, class) => false,
+        Value::Int(_) | Value::Float(_) | Value::Str(_)
+            if has_mixin(program, class, Class::is_comparable) =>
+        {
+            false
+        }
+        Value::Array(_) | Value::Set(_) | Value::Range(_)
+            if has_mixin(program, class, Class::is_enumerable) =>
+        {
+            false
+        }
         _ => return Err(wrong_type(&format!("`{}`", need.name), value)),
     }))
 }
 
-/// Whether the class has the mixin of numbers and strings.
-fn has_order(program: &Program, class: ClassId) -> bool {
+/// Whether the class has the mixin that built-in values have too.
+fn has_mixin(program: &Program, class: ClassId, is_it: fn(&Class) -> bool) -> bool {
     let mut classes = program.classes.iter().enumerate();
-    classes.any(|(id, about)| about.is_comparable() && program.inherits(class, id))
+    classes.any(|(id, about)| is_it(about) && program.inherits(class, id))
 }
 
 fn wrong_type(need: &str, value: &Value) -> String {

@@ -558,7 +558,7 @@ pub fn parse_float(text: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use dzyga_ir::{Ty, Types, block_methods, builtin_methods};
+    use dzyga_ir::{Ty, Types, block_methods, builtin_methods, library_names};
 
     use super::*;
     use crate::table::Kind;
@@ -586,14 +586,26 @@ mod tests {
             (tuple, Value::tuple(vec![Value::Int(1)])),
             (Ty::Range, Value::Range(Rc::new(range))),
         ] {
+            let ready = |with_block| {
+                let names = library_names().filter(|_| crate::ready::has_methods(&value));
+                names.filter(move |(_, needs)| *needs == with_block)
+            };
+            let ready = |with_block| ready(with_block).map(|(name, _)| name);
             let mut known = builtin_methods(ty);
             let mut real = methods(&value).to_vec();
+            real.extend(ready(false));
             known.sort_unstable();
             real.sort_unstable();
+            real.dedup();
             assert_eq!(known, real, "{value:?}");
             let has = |name: &&str| crate::run::block_function(&value, name).is_some();
             let real = ["each", "map", "select"].into_iter().filter(has);
-            assert_eq!(block_methods(ty), real.collect::<Vec<_>>(), "{value:?}");
+            let mut real: Vec<_> = real.chain(ready(true)).collect();
+            let mut known = block_methods(ty);
+            known.sort_unstable();
+            real.sort_unstable();
+            real.dedup();
+            assert_eq!(known, real, "{value:?}");
         }
     }
 }

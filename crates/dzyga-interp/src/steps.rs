@@ -16,6 +16,7 @@ use crate::hash::Mixer;
 use crate::keys::{self, Action, Keys};
 use crate::lazy;
 use crate::ops;
+use crate::ready;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
 use crate::sort::Sorting;
 use crate::strings;
@@ -256,6 +257,10 @@ pub fn call_method(
 ) -> Result<Called, String> {
     let class = &program.classes[object.class];
     let name = call.name;
+    if let Some(ready) = ready::find(program, call.receiver, name, call.args.len()) {
+        call.check_bang(ready::bang(name, call.args.len()), program)?;
+        return ready::call(program, &ready, call);
+    }
     if let Some(method) = class.method(name) {
         check_method(program, method, call.class)?;
         call.check_bang(method.bang, program)?;
@@ -731,6 +736,9 @@ pub fn find_name(
         return check_read(program, field, from)
             .is_ok()
             .then_some(field.bang);
+    }
+    if class.has_library(name) {
+        return Some(ready::bang(name, 0));
     }
     let is_common = matches!(name, "to_s" | "hash") || name == "with" && class.is_struct();
     is_common.then_some(Bang::Useless)

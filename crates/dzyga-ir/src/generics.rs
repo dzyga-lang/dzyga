@@ -152,6 +152,7 @@ impl Generic for Class {
             // The type is too big.
             _ => types.base(kin),
         });
+        made.items = self.items.map(ty);
         for field in &mut made.fields {
             field.ty = ty(field.ty);
             field.wanted = types.wanted(field.ty);

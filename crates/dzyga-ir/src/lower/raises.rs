@@ -294,12 +294,11 @@ impl Builder<'_> {
     fn method_faults(&self, receiver: Ty, name: &str) -> (Rc<str>, Vec<Fault>) {
         let receiver = self.cx.without_nil(receiver);
         let faults = match (receiver.class(), receiver) {
+            // Nobody knows what kind of collection it is.
+            (Some(id), _) if self.cx.classes[id].is_library_enumerable() => vec![Fault::Unknown],
             (Some(id), _) => {
-                let method = self
-                    .cx
-                    .described
-                    .get(id)
-                    .and_then(|class| class.method(name));
+                let class = self.cx.described.get(id);
+                let method = class.and_then(|class| class.method(class.runs(name)));
                 let found = method.and_then(|method| self.function_faults(method.func));
                 found.map_or_else(Vec::new, |(_, faults)| faults)
             }

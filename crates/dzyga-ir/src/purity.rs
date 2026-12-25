@@ -8,6 +8,7 @@ use dzyga_syntax::{Error, Span};
 
 use crate::changes::inner;
 use crate::lower::split_bang;
+use crate::methods::without_super;
 use crate::names::SELF;
 use crate::types::{SEND, own_operator};
 use crate::{
@@ -409,6 +410,7 @@ impl<'a> Purity<'a> {
             },
             _ => {}
         }
+        self.keys_of_block(&mut step, id, kind);
         match kind.block() {
             Some(BlockSource::Code(func)) => step.calls.push((*func, false)),
             Some(BlockSource::Value { value, .. }) => match self.maker(id, *value).map(inner) {
@@ -419,6 +421,34 @@ impl<'a> Purity<'a> {
             None => {}
         }
         step
+    }
+
+    /// `sort_by` compares what the block gives, and `group_by` makes keys of it.
+    fn keys_of_block(&self, step: &mut Step, id: FuncId, kind: &InstrKind) {
+        let InstrKind::Method { name, .. } = kind else {
+            return;
+        };
+        let name = without_super(name);
+        if !matches!(name, "sort_by" | "max_by" | "min_by" | "group_by") {
+            return;
+        }
+        let functions = &self.program.functions;
+        let key = match kind.block() {
+            Some(BlockSource::Code(func)) => functions[*func].result,
+            Some(BlockSource::Value { value, .. }) => {
+                let ty = self.program.types.lambda(functions[id].vars[*value].ty);
+                ty.map_or(Ty::Unknown, |ty| ty.result)
+            }
+            _ => return,
+        };
+        if name == "group_by" {
+            self.ask_key(step, key);
+            return;
+        }
+        for id in self.classes(key) {
+            let own = self.program.classes[id].method("<=>");
+            step.calls.extend(own.map(|method| (method.func, false)));
+        }
     }
 
     fn binary(&self, step: &mut Step, node: Node, op: BinaryOp, left: VarId, right: VarId) {
@@ -466,6 +496,7 @@ impl<'a> Purity<'a> {
             step.does = Some(calls_unknown("a lambda"));
         }
         self.method(step, ty, name);
+        let name = without_super(name);
         if matches!(name, "sort" | "sort_in_place" | "max" | "min") {
             for id in self.classes(self.item(ty)) {
                 let own = self.program.classes[id].method("<=>");
@@ -516,7 +547,7 @@ impl<'a> Purity<'a> {
     fn method(&self, step: &mut Step, ty: Ty, name: &str) {
         for id in self.classes(ty) {
             let class = &self.program.classes[id];
-            if let Some(method) = class.method(name) {
+            if let Some(method) = class.method(class.runs(name)) {
                 let defaults = method.params.iter().filter_map(|param| param.default);
                 let funcs = defaults.chain([method.func]);
                 step.calls.extend(funcs.map(|func| (func, false)));
@@ -551,6 +582,7 @@ impl<'a> Purity<'a> {
         match self.program.types.without_nil(collection) {
             Ty::Hash(_) | Ty::Set(_) | Ty::Unknown => self.ask_key(step, arg),
             Ty::Array(_) => self.ask(step, arg, Asked::Equal),
+            ty if ty.class().is_some() => self.ask(step, arg, Asked::Equal),
             _ => {}
         }
     }
@@ -563,7 +595,11 @@ impl<'a> Purity<'a> {
     fn item(&self, ty: Ty) -> Ty {
         match ty {
             Ty::Array(id) | Ty::Set(id) => self.program.types.item(id),
-            _ => Ty::Unknown,
+            Ty::Range => Ty::Int,
+            _ => {
+                let class = ty.class().and_then(|id| self.program.classes.get(id));
+                class.and_then(|class| class.items).unwrap_or_default()
+            }
         }
     }
 

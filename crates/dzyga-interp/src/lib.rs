@@ -15,6 +15,7 @@ mod lazy;
 mod ops;
 mod output;
 mod range;
+mod ready;
 mod run;
 mod sort;
 mod spread;

@@ -9,7 +9,7 @@ use dzyga_syntax::{Span, parse_one};
 
 use super::scopes::{Scope, ScopeId};
 use super::{Context, Item};
-use crate::{FuncId, Library};
+use crate::{FuncId, Library, Ty};
 
 /// The places of the library are after any file.
 const START: usize = 1 << 40;
@@ -23,12 +23,20 @@ struct Text {
     body: OnceLock<Vec<Expr>>,
 }
 
-static TEXTS: [Text; 1] = [Text {
-    name: "Comparable",
-    kind: Library::Comparable,
-    code: include_str!("../std/comparable.dzg"),
-    body: OnceLock::new(),
-}];
+static TEXTS: [Text; 2] = [
+    Text {
+        name: "Comparable",
+        kind: Library::Comparable,
+        code: include_str!("../std/comparable.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        name: "Enumerable",
+        kind: Library::Enumerable,
+        code: include_str!("../std/enumerable.dzg"),
+        body: OnceLock::new(),
+    },
+];
 
 /// The number of a text.
 pub type TextId = usize;
@@ -62,7 +70,11 @@ impl Context {
             let scope = self.library_scope();
             let first = self.classes.len();
             self.collect_body(scope, body(*id), items, next_id);
-            self.class_mut(first).library = Some(TEXTS[*id].kind);
+            let kind = TEXTS[*id].kind;
+            let class = self.class_mut(first);
+            class.library = Some(kind);
+            // Any collection fits, so nothing is known about its elements.
+            class.items = (kind == Library::Enumerable).then_some(Ty::Dynamic);
             self.library.push(*id);
         }
     }

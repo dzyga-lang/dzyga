@@ -88,6 +88,7 @@ pub fn method<'a>(
         _ => return None,
     };
     let (id, class) = class(program, function.vars[*object].ty)?;
+    let name = class.runs(name);
     let found = Class::find(&program.classes, id, name, function.class).ok()?;
     Some((id, class, found))
 }

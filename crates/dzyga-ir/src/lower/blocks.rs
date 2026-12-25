@@ -9,6 +9,7 @@ use super::flow::place_of;
 use super::raises::Thrown;
 use super::unpack::{is_group, slot_text};
 use super::{Builder, Code, Local, LocalKind, Place, Signature, super_params};
+use crate::methods::without_super;
 use crate::names::{SELF, SUPER, names};
 use crate::types::{self, Mixed, Wants, told};
 use crate::{
@@ -504,18 +505,31 @@ impl Builder<'_> {
         &mut self,
         receiver: VarId,
         name: &str,
+        args: &[VarId],
         block: &BlockArg,
         hint: Ty,
         span: Span,
     ) -> BlockPlace {
         let ty = self.f.vars[receiver].ty;
-        let known = types::block_of(&self.cx.types, ty, name);
+        let is_ready = ty.class().is_none() || self.has_ready(ty, name);
+        let name = without_super(name);
+        let start = args.first().map(|start| match name {
+            "reduce" => self.start_type(*start, hint),
+            _ => self.f.vars[*start].ty,
+        });
+        let known = types::block_of(self.classes(), &self.cx.types, ty, name, start);
+        let known = known.filter(|_| is_ready);
         let Some((params, wants)) = known.filter(|_| !self.cx.is_dynamic(span)) else {
             return BlockPlace::default();
         };
         self.check_block_params(name, params.len(), block);
         let wants = match wants {
-            Wants::Any(_) => Wants::Any(self.item_place(hint)),
+            Wants::Any(_) => Wants::Any(match name {
+                "map" => self.item_place(hint),
+                "flat_map" => hint,
+                "group_by" => self.pair_place(hint).0,
+                _ => Ty::Unknown,
+            }),
             wants => wants,
         };
         BlockPlace {

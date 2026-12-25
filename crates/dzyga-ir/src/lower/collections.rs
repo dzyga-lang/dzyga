@@ -7,6 +7,7 @@ use dzyga_syntax::ast::{Expr, ExprKind};
 
 use super::spread::has_splat;
 use super::{Builder, LocalKind};
+use crate::methods::{SUPER_LIBRARY, library_method, without_super};
 use crate::types::{self, told};
 use crate::{BinaryOp, Instr, InstrKind, Ty, VarId};
 
@@ -225,17 +226,60 @@ impl Builder<'_> {
     }
 
     /// The place for an argument of a built-in method that looks for an element or a key.
-    pub fn wanted_place(&mut self, receiver: VarId, name: &str, span: Span) -> Ty {
-        if self.cx.is_dynamic(span) || !matches!(name, "include?" | "key?" | "delete") {
+    /// `hint` is the place of the call.
+    pub fn wanted_place(&mut self, receiver: VarId, name: &str, hint: Ty, span: Span) -> Ty {
+        let ty = self.cx.without_nil(self.f.vars[receiver].ty);
+        if self.cx.is_dynamic(span) {
             return Ty::Unknown;
         }
-        let ty = self.cx.without_nil(self.f.vars[receiver].ty);
+        let is_ready = self.has_ready(ty, name);
+        let name = without_super(name);
+        if name == "reduce" && is_ready {
+            return match self.whole_place(hint) {
+                Ty::Dynamic => Ty::Unknown,
+                place => place,
+            };
+        }
+        if !matches!(name, "include?" | "key?" | "delete") {
+            return Ty::Unknown;
+        }
         let item = match ty {
+            _ if ty.class().is_some() => self.ready_items(ty).unwrap_or_default(),
             Ty::Array(_) => self.item_place(ty),
             Ty::Set(_) => self.set_place(ty),
             _ => self.pair_place(ty).0,
         };
         self.compared_place(item)
+    }
+
+    /// The type of an element for the methods of `Enumerable`.
+    pub fn ready_items(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Array(id) | Ty::Set(id) => Some(self.cx.types.item(id)),
+            Ty::Range => Some(Ty::Int),
+            _ => self.cx.classes.get(ty.class()?)?.items,
+        }
+    }
+
+    /// Whether `name` for a value of this type is a method that comes with `Enumerable`.
+    pub fn has_ready(&self, ty: Ty, name: &str) -> bool {
+        library_method(name, 0).is_some()
+            && self.ready_items(ty).is_some()
+            && ty.class().is_none_or(|id| {
+                name.starts_with(SUPER_LIBRARY) || self.cx.classes[id].has_library(name)
+            })
+    }
+
+    /// The type of the first value for `reduce`. If the value itself says too little, the place of
+    /// the call helps: `found : Song? = list.reduce(nil) { ... }`.
+    pub fn start_type(&self, start: VarId, hint: Ty) -> Ty {
+        let ty = self.f.vars[start].ty;
+        let is_poor = ty == Ty::Nil || self.cx.has_empty(ty);
+        if is_poor && hint != Ty::Dynamic && hint.is_known() && self.cx.accepts(hint, ty) {
+            hint
+        } else {
+            ty
+        }
     }
 
     /// Whether something is known about the collection from its place.
