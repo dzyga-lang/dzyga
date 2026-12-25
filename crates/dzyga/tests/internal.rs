@@ -305,6 +305,10 @@ fn every_place_of_a_name() {
             ),
             name("x : Dynamic = 1\nputs x.as(Http::Parser)\n", "Http"),
             name("extend Http::Parser as X\nend\n", "Http"),
+            name(
+                "def none(type : Type(T)) : Array(T) forall T\n  []\nend\nx = none(Http::Parser)\n",
+                "Http",
+            ),
             name("x = Http::Parser.new\n", "Http"),
             name("x = ::Http::Parser.new\n", "::Http"),
         ],
