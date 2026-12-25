@@ -14,6 +14,8 @@ use crate::value::{Value, release};
 pub enum Kind {
     Hash,
     Set,
+    /// `shared Name : Table(K, V)`: a `Hash` among the constants, code never gets the table itself.
+    Table,
 }
 
 impl Kind {
@@ -21,6 +23,7 @@ impl Kind {
         match self {
             Self::Hash => "Hash",
             Self::Set => "Set",
+            Self::Table => "Table",
         }
     }
 }
@@ -154,7 +157,7 @@ impl Table {
 
     pub fn value(self: Rc<Self>) -> Value {
         match self.kind {
-            Kind::Hash => Value::Hash(self),
+            Kind::Hash | Kind::Table => Value::Hash(self),
             Kind::Set => Value::Set(self),
         }
     }

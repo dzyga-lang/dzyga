@@ -13,7 +13,8 @@ use dzyga_syntax::{Error, Span};
 
 pub use self::collections::{
     Parts, block_methods, block_of, builtin_methods, changes_literals, common, compared_place,
-    has_empty, is_complete, join, key_problem, library_kind, parts_after_star, ready_names,
+    has_empty, has_lambda, is_complete, join, key_problem, library_kind, parts_after_star,
+    ready_names,
 };
 use crate::generics::as_ancestor;
 use crate::ir::{Target, have_common, inherits, is_extended, related};

@@ -199,6 +199,7 @@ fn runs_examples() {
         "auditable",
         "json",
         "actors",
+        "shared_table",
         "contracts",
         "constructors",
     ] {

@@ -577,3 +577,13 @@ fn errors_come_before_remarks() {
     assert!(errors.starts_with("a.dzg:3:6: "), "{errors}");
     assert!(!errors.contains("description"), "{errors}");
 }
+
+#[test]
+fn shared_table() {
+    let text = "# Visits by address.\nshared Hits : Table(String, Int)\n";
+    let folder = save("shared_table", &[("hits.dzg", text)]);
+    let (code, out, errors) = dzyga(&folder, &["doc", "Hits"], "");
+    assert_eq!((code, &*errors), (Some(0), ""));
+    assert!(out.contains("Hits : Table(String, Int)"), "{out}");
+    assert!(out.contains("Visits by address."), "{out}");
+}

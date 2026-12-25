@@ -96,6 +96,7 @@ impl Builder<'_> {
             Some(Named::Class(id)) => ("a type", self.cx.classes[id].name.clone()),
             Some(Named::Enum(id)) => ("a type", self.cx.enums[id].about.name.clone()),
             Some(Named::Module(id)) => ("a module", self.cx.scopes[id].name.clone()),
+            Some(Named::Table(id)) => ("a shared table", self.cx.constants[id].name.clone().into()),
             Some(Named::Const(_)) | None => return false,
         };
         let message = format!(

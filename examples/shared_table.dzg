@@ -1,0 +1,68 @@
+# A shared table is one for the whole program: every function and every actor sees it. It keeps
+# copies, so nobody can change somebody else's data by accident.
+
+class User
+  writable name : String
+  writable visits : Int = 0
+end
+
+# Who is on the site now, by the key from the browser.
+shared Sessions : Table(String, User)
+
+module Shop
+  # What is left in the shop.
+  shared Stock : Table(String, Int)
+end
+
+actor Door
+  def enter(key : String, name : String)
+    Sessions[key] = User.new(name: name)
+  end
+
+  def leave(key : String) : String
+    user = Sessions.delete(key)
+    if user
+      "bye, #{user.name}"
+    else
+      "nobody is here"
+    end
+  end
+end
+
+# Reading and writing are two operations: what is read is a copy, it must be written back.
+def visit(key : String)
+  user = Sessions[key]
+  return if user == nil
+  user.visits += 1
+  Sessions[key] = user
+end
+
+door = Door.spawn
+door.enter("k1", "Anna")
+door.enter("k2", "Boris")
+visit("k1")
+visit("k1")
+
+# There may be no such key, so the type of a read is `User?`.
+puts Sessions["k1"]?.visits ?? 0
+puts Sessions["k3"]?.visits ?? 0
+
+# A change of a copy is not seen in the table.
+copy = Sessions["k1"]
+if copy
+  copy.name = "Victor"
+end
+puts Sessions["k1"]?.name
+
+# `keys` and `values` give new arrays, the table can be changed on the way.
+for key in Sessions.keys
+  puts "#{key}: #{Sessions[key]?.name}"
+end
+
+puts door.leave("k2")
+puts door.leave("k2")
+puts Sessions.size, Sessions.key?("k1"), Sessions.empty?
+
+Shop::Stock["tea"] = 3
+Shop::Stock["tea"] = (Shop::Stock["tea"] ?? 0) - 1
+puts Shop::Stock["tea"]

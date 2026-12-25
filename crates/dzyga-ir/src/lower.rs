@@ -31,6 +31,7 @@ mod scopes;
 mod shared;
 mod spread;
 mod stubs;
+mod tables;
 mod typing;
 #[cfg(debug_assertions)]
 mod unknown;
@@ -42,7 +43,7 @@ use std::rc::Rc;
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
-    Matcher, Param, Slot, StrPiece, Test, TestSetup, Type, TypeKind,
+    Matcher, Param, SharedTable, Slot, StrPiece, Test, TestSetup, Type, TypeKind,
 };
 use dzyga_syntax::{Error, Op, Sources, Span, Tree, ruby_hint};
 
@@ -79,6 +80,7 @@ use nil::Chain;
 pub use nil::split_bang;
 use raises::{Note, Raises, Thrown};
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
+use tables::{no_assignment, not_a_value};
 use typing::{ConstCode, Late, LetCode};
 use unpack::{is_group, slot_text, slot_texts};
 
@@ -350,7 +352,7 @@ fn lower_items(
             Item::Test(func, test, _) => lower_test(cx, func, test, None, functions),
             Item::Setup(setup) => lower_setup(cx, setup, functions),
             Item::Group(id, group) => lower_group(cx, id, group, functions),
-            Item::OwnClass(_) => {}
+            Item::OwnClass(_) | Item::Table(..) => {}
         }
     }
     cx.check_let_needs();
@@ -433,6 +435,8 @@ enum Item<'a> {
     /// The hidden class of one test, see `collect_test_classes`.
     OwnClass(&'a Class),
     Setup(&'a TestSetup),
+    /// A shared table has no code, only types.
+    Table(ScopeId, ConstId, &'a SharedTable),
 }
 
 /// Where the code is written.
@@ -834,6 +838,7 @@ impl Context {
             span: None,
             func: None,
             ty: args,
+            is_shared: false,
         });
         let mut items = Vec::new();
         for (file, body) in files.iter().enumerate() {
@@ -873,6 +878,7 @@ impl Context {
         self.described = Rc::new(self.program_classes());
         self.described_enums = Rc::new(self.program_enums());
         self.describe_outside();
+        self.find_table_types(items);
         self.first_block = next_id;
     }
 
@@ -1088,7 +1094,11 @@ impl Context {
                 Item::Class(id, class) => self.fill_class(*id, class),
                 Item::Enum(id, declared) => self.fill_enum(*id, declared),
                 Item::Group(id, group) => self.fill_class(*id, &group.class),
-                Item::Const(..) | Item::Test(..) | Item::OwnClass(_) | Item::Setup(_) => {}
+                Item::Const(..)
+                | Item::Table(..)
+                | Item::Test(..)
+                | Item::OwnClass(_)
+                | Item::Setup(_) => {}
             }
         }
     }
@@ -1825,6 +1835,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Shared(_)
             | ExprKind::Matcher(_)
             | ExprKind::Factory(_)
+            | ExprKind::Table(_)
             | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
@@ -2294,6 +2305,16 @@ impl<'a> Builder<'a> {
     ) -> VarId {
         let name = match &target.kind {
             ExprKind::Local(name) | ExprKind::Name(name) => name,
+            ExprKind::Const(_) if self.shared_table(target).is_some() => {
+                let message = no_assignment(&path(target));
+                // Directly in a file it has been reported as a name that is declared twice.
+                let start = target.span.start;
+                let mut errors = self.cx.errors.iter();
+                if !errors.any(|error| error.span.start == start && error.message == message) {
+                    self.cx.error(target.span, message);
+                }
+                return self.value(value);
+            }
             ExprKind::Const(name) => {
                 let hint = self.hint(ty);
                 let place = value.span;
@@ -2462,10 +2483,21 @@ impl<'a> Builder<'a> {
         value: &Expr,
         span: Span,
     ) -> VarId {
-        let target = self.place(array);
+        let table = self.shared_table(array);
+        if table.is_some() && op != Op::Assign {
+            return self.no_compound(array, op, place, value);
+        }
+        let target = match table {
+            Some(id) => self.table_place(id, array.span),
+            None => self.place(array),
+        };
+        self.check_table_copy(array, target, place);
         let written = self.indexes(args);
         let literal = self.literal(value);
-        let (key, item) = self.index_places(target, array);
+        let (key, item) = match table {
+            Some(id) => self.table_places(id),
+            None => self.index_places(target, array),
+        };
         let last = args.len();
         let args = args.iter().enumerate().map(|(i, arg)| {
             let own = self.operand_place(target, (None, "[]="), i, arg);
@@ -2478,6 +2510,10 @@ impl<'a> Builder<'a> {
             let (mut args, mut written) = (args.clone(), written.clone());
             written.add(args.len(), literal);
             args.push(new);
+            if table.is_some() {
+                let sent = b.sent_all(args.into_iter().map(Some).collect(), value.span);
+                args = sent.into_iter().flatten().collect();
+            }
             let write = InstrKind::SetIndex {
                 target,
                 args,
@@ -2700,6 +2736,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Shared(_)
             | ExprKind::Matcher(_)
             | ExprKind::Factory(_)
+            | ExprKind::Table(_)
             | ExprKind::Group(_) => {
                 self.statement(expr);
                 InstrKind::Nil
@@ -2709,7 +2746,10 @@ impl<'a> Builder<'a> {
             ExprKind::Hash(pairs) => return self.new_hash(pairs, hint, span),
             ExprKind::Set(items) => return self.new_set(items, hint, span),
             ExprKind::Tuple(parts) => return self.new_tuple(parts, hint, span),
-            ExprKind::Index { target, args } => self.index(target, args),
+            ExprKind::Index { target, args } => match self.shared_table(target) {
+                Some(id) => return self.read_table(id, target, args, span),
+                None => self.index(target, args),
+            },
             ExprKind::Range {
                 start,
                 end,
@@ -2783,6 +2823,7 @@ impl<'a> Builder<'a> {
                     "`{name}` is a module, not a value. Call a function like this: `{name}.name`"
                 )
             }
+            Ok(Named::Table(id)) => not_a_value(&self.cx.constants[id].name),
             Err(Missing::Error(message)) => message,
             Err(Missing::Told | Missing::Parent(_)) => return InstrKind::Nil,
         };
@@ -2847,7 +2888,10 @@ impl<'a> Builder<'a> {
                 }
                 None => return self.value(expr),
             },
-            ExprKind::Index { target, args } => self.index(target, args),
+            ExprKind::Index { target, args } => match self.shared_table(target) {
+                Some(id) => return self.read_table(id, target, args, span),
+                None => self.index(target, args),
+            },
             ExprKind::Call {
                 receiver: Some(receiver),
                 safe,
@@ -2982,6 +3026,7 @@ impl<'a> Builder<'a> {
         let literal = self.literal(right);
         let (left, hint) = if op == BinaryOp::Push {
             let place = self.place(left);
+            self.check_table_copy(left, place, span);
             (place, self.pushed_place(place, Some(left), span))
         } else {
             let value = self.value(left);
@@ -3111,6 +3156,10 @@ impl<'a> Builder<'a> {
             Some(Named::Enum(id)) => return self.variant_call(id, written_name, args, block, span),
             Some(Named::Module(scope)) => {
                 return self.module_call(scope, written_name, args, block, span);
+            }
+            Some(Named::Table(id)) => {
+                let call = (written_name, args, block);
+                return self.table_call(id, receiver, call, hint, span);
             }
             Some(Named::Const(_)) | None => {}
         }
@@ -3877,6 +3926,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Shared(_)
         | ExprKind::Matcher(_)
         | ExprKind::Factory(_)
+        | ExprKind::Table(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),
         _ => false,

@@ -3657,3 +3657,13 @@ fn own_new_does_not_compile() {
     let expected = [("3:18", "type `P`"), ("4:5", "an object of `P`")];
     check_errors("own_new", &format!("{class}p = P.new"), &expected);
 }
+
+#[test]
+fn shared_table() {
+    let text = "shared Hits : Table(String, Int)\nHits[\"a\"] = 1\n";
+    let folder = save_project("build_shared_table", &[("a.dzg", text.as_bytes())]);
+    let (code, out, errors) = dzyga(&folder, &["build", "a.dzg"]);
+    assert_eq!((code, &*out), (Some(1), ""), "{errors}");
+    assert!(errors.contains("not supported yet"), "{errors}");
+    assert!(errors.contains("shared table `Hits`"), "{errors}");
+}

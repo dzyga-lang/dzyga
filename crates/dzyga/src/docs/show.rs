@@ -142,6 +142,7 @@ impl<'a> Docs<'a> {
             }
             DeclaredKind::Const(expr) => match &expr.kind {
                 ExprKind::Assign { ty: Some(ty), .. } => format!(" : {}", self.code(ty.span)),
+                ExprKind::Table(table) => format!(" : {}", self.code(table.ty)),
                 _ => String::new(),
             },
             _ => String::new(),

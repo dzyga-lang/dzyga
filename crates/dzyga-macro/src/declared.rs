@@ -152,6 +152,7 @@ impl Declared {
                     continue;
                 }
                 ExprKind::Enum(declared) => &declared.name,
+                ExprKind::Table(table) => &table.name,
                 ExprKind::Assign { target, .. } => match &target.kind {
                     ExprKind::Const(name) => name,
                     _ => continue,

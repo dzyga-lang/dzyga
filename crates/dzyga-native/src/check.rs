@@ -394,6 +394,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
         InstrKind::Hash(value) => quiet(value, "method `hash`"),
         // The file being run gives values to its own constants, and `SetConst` is checked there.
         InstrKind::Const(id) => match program.constants[*id] {
+            ref read if read.is_shared => Some(format!("shared table `{}`", read.name)),
             ref read if *id != Program::ARGS && read.func.is_none() => None,
             _ => Some(constant(id)),
         },

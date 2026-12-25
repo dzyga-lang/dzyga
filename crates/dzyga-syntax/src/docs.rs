@@ -106,6 +106,7 @@ impl<'a> Finder<'a> {
                 ExprKind::Const(name) => (name, DeclaredKind::Const(expr)),
                 _ => return,
             },
+            ExprKind::Table(table) => (&table.name, DeclaredKind::Const(expr)),
             _ => return,
         };
         self.add((outer, "::", name), kind, (at, at), hidden);

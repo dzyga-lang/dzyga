@@ -175,6 +175,9 @@ impl Builder<'_> {
             Ok(Named::Const(_)) => {
                 format!("`{owner}` is a constant, it has no functions to replace")
             }
+            Ok(Named::Table(_)) => {
+                format!("`{owner}` is a shared table, it has no functions to replace")
+            }
             Err(_)
                 if path.len() == 1
                     && (BUILTIN_MODULES.contains(&path[0]) || BUILTIN_TYPES.contains(&path[0])) =>
