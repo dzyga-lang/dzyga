@@ -20,7 +20,7 @@ pub struct Flow {
     /// Variables with a type `T?` that hold `T` here.
     sure: HashSet<Key>,
     /// The code does not get here: before it there is `raise`, `panic` or another exit.
-    dead: bool,
+    pub dead: bool,
 }
 
 impl Flow {

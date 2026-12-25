@@ -143,6 +143,7 @@ impl<'a> Builder<'a> {
     ) -> OpenLambda<'a> {
         let index = self.cx.blocks.len();
         self.cx.blocks.push(None);
+        self.note_dead_block(self.cx.first_block + index);
         let in_lambdas = self.cx.for_cells(body, self.class);
         let in_lambdas_all = in_lambdas.all;
         let mut code = Code::new(self.cx.first_block + index, in_lambdas);
@@ -799,6 +800,7 @@ impl Builder<'_> {
         // The place is taken at once: there may be other blocks inside.
         let index = self.cx.blocks.len();
         self.cx.blocks.push(None);
+        self.note_dead_block(self.cx.first_block + index);
         let names = self.f.in_lambdas.clone();
         let mut code = Code::new(self.cx.first_block + index, names);
         code.wants = place.wants;
@@ -949,6 +951,17 @@ impl Builder<'_> {
                 self.type_error(given[second].span, message);
                 told()
             }
+        }
+    }
+
+    /// A block written after `exit` never runs, and nothing is known about its parameters.
+    fn note_dead_block(&mut self, id: FuncId) {
+        let is_dead = self.flow_now().dead;
+        if is_dead || self.cx.dead_blocks.contains(&self.f.id) {
+            self.cx.dead_blocks.insert(id);
+        } else {
+            // The number may be left from code that was lowered only to find a type.
+            self.cx.dead_blocks.remove(&id);
         }
     }
 

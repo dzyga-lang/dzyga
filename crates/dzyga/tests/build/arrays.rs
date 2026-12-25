@@ -204,8 +204,8 @@ fn elements_that_are_not_supported() {
         "Car.new",
         &["not supported yet", "`Car`"],
     );
-    let found = array_errors("x : Array(Int?) = [nil]");
-    assert!(found.iter().any(|(place, _)| place == "nil"), "{found:?}");
+    let found = array_errors("x : Array(String?) = [nil]");
+    assert!(found.iter().any(|(place, _)| place == "[nil]"), "{found:?}");
     assert!(found.iter().all(yet), "{found:?}");
     let named = "struct Name\n  x : Int = 0\n  def to_s : String\n    \"a\"\n  end\nend\n";
     let code = format!("{named}names = [Name.new]\nputs names");
