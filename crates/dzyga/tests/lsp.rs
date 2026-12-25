@@ -1088,9 +1088,9 @@ fn timers_and_events() {
     let changed = ["a.dzg:1:7-14"];
     assert_eq!(editor.definition(&path, "on §Changed"), changed);
     assert_eq!(editor.definition(&path, "publish(§Changed"), changed);
-    assert_eq!(editor.definition(&path, "§go(1)"), ["a.dzg:11:7-9"]);
-    assert_eq!(editor.definition(&path, "§event.rate"), ["a.dzg:8:18-23"]);
-    assert_eq!(editor.definition(&path, "puts §sum"), ["a.dzg:11:10-13"]);
+    assert_eq!(editor.definition(&path, "§go(1)"), ["a.dzg:11:6-8"]);
+    assert_eq!(editor.definition(&path, "§event.rate"), ["a.dzg:8:17-22"]);
+    assert_eq!(editor.definition(&path, "puts §sum"), ["a.dzg:11:9-12"]);
 }
 
 // While the text has an error in the syntax

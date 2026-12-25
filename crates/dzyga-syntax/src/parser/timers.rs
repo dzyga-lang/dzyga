@@ -178,16 +178,16 @@ impl Parser<'_> {
             return fail(ty.span, message);
         }
         let (param, body, span) = self.as_method(|p| {
-            let start = p.span();
             let mut param = "_".to_string();
+            let mut span = ty.span;
             if p.eat_op(Op::Pipe) {
+                span = p.span();
                 param = p.new_param("event")?;
                 if !p.eat_op(Op::Pipe) {
                     let message = format!("`on` gives one event, {ON_FORM}");
                     return fail(p.span(), message);
                 }
             }
-            let span = if param == "_" { ty.span } else { start };
             p.macros.params.clone_from(&p.locals);
             let body = p.handler_body(word, "the code of `on`")?;
             Ok(((param, span), body, p.span_from(word.start)))
