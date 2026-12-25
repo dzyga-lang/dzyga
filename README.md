@@ -290,10 +290,11 @@ For now it compiles:
 - `Int`, `Float`, `Bool`, all their operators, `to_f`, `to_i`, `floor`, `round` and `abs`
 - functions with types of parameters and results
 - `if`, `?:`, `while`, `for` over a range, `break`, `next`, `return`
+- `enum`, `case` and `in` branches, tuples, symbols and ranges as values. An `enum` that contains itself is not supported yet
 - `puts` and `panic`, strings only right inside them
 - `struct` with fields of these types and of other such structs: `new`, default values, methods, `def self.`, `with`, operators, `==` and printing. It has no own `to_s`, `hash` or setters yet
-- constants with numbers, `Bool` and structs, only in the file you run
-- arrays of numbers, `Bool` and such structs: `[1, 2]`, `[]`, reading and writing by index, `<<`, `size`, `empty?`, `for` and printing. Parameters with an array need `borrow` or `borrow mut`
+- constants with these values, only in the file you run
+- arrays of these values: `[1, 2]`, `[]`, reading and writing by index, `<<`, `size`, `empty?`, `for` and printing. Parameters with an array need `borrow` or `borrow mut`
 
 `borrow Array(Int)` lets a function read an array of the caller, `borrow mut Array(Int)` lets it change the array too:
 
