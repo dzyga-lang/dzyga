@@ -15,6 +15,11 @@ dzyga-macro = { path = "../dzyga-macro" }
 dzyga-native = { path = "../dzyga-native" }
 dzyga-runtime = { path = "../dzyga-runtime" }
 dzyga-syntax = { path = "../dzyga-syntax" }
+rustyline = { version = "19.0.0", features = ["buffer-redux"] }
+signal-hook = "0.4.6"
 
 [dev-dependencies]
 dzyga-fuzz = { path = "../dzyga-fuzz" }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.31", default-features = false, features = ["process", "signal", "term"] }

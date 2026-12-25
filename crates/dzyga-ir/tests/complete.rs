@@ -1,0 +1,69 @@
+//! What Tab offers after a dot is exactly what the compiler lets to call.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use dzyga_ir::Console;
+use dzyga_syntax::{Part, Sources, Tree};
+
+/// Each text has its own place, as in the console.
+fn parse(text: &str) -> Tree {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let start = NEXT.fetch_add(text.len() + 1, Ordering::Relaxed);
+    let read = Part::new(text, start).read();
+    read.unwrap_or_else(|broken| panic!("{text}: {:?}", broken.errors))
+        .tree
+}
+
+const VALUES: [&str; 17] = [
+    "1",
+    "1.5",
+    "true",
+    "nil",
+    "\"a\"",
+    ":a",
+    "(1..2)",
+    "[1]",
+    "[\"a\"]",
+    "{\"a\" => 1}",
+    "Set[1]",
+    "(1, 2)",
+    "->(x : Int) { x }",
+    "E.one",
+    "S.new(x: 1)",
+    "C.new",
+    "L.new",
+];
+
+#[test]
+fn all_methods_and_only_them() {
+    let code = "enum E\n  one\nend\nstruct S\n  x : Int\nend\n\
+                class C\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    try block.call(1)\n  end\n  private def own : Int\n    1\n  end\nend\n\
+                error L\n  y : Int = 1\nend\nextend Int\n  def twice : Int\n    self * 2\n  end\nend\n";
+    let mut console = Console::open(&[], &Sources::default()).console.unwrap();
+    let added = console.add(&parse(code)).func;
+    added.unwrap_or_else(|errors| panic!("{errors:?}"));
+    let mut offered = Vec::new();
+    for value in VALUES {
+        let names = console.members(&parse(value), false, None);
+        assert!(names.contains(&"to_s".to_string()), "{value}: {names:?}");
+        offered.push(names);
+    }
+    let all: BTreeSet<String> = offered.iter().flatten().cloned().collect();
+    assert!(all.len() > 50 && all.contains("twice"), "{all:?}");
+    for (value, names) in VALUES.iter().zip(&offered) {
+        for name in &all {
+            let tree = parse(&format!("{value}.{name}"));
+            let errors = console.add(&tree).func.err().unwrap_or_default();
+            let is_missing = errors.iter().any(|error| {
+                let message = &error.message;
+                message.contains("no method") || message.contains("`private`")
+            });
+            assert_eq!(
+                names.contains(name),
+                !is_missing,
+                "{value}.{name}: {errors:?}"
+            );
+        }
+    }
+}

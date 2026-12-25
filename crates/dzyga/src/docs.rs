@@ -341,6 +341,12 @@ impl<'a> Docs<'a> {
     }
 
     /// Whether the program has its own function `doc` directly in a file.
+    /// Everything that `describe` can tell about.
+    pub fn names(&self) -> Vec<String> {
+        let open = self.entries.iter().filter(|entry| !entry.is_closed());
+        open.map(Entry::full_name).collect()
+    }
+
     pub fn has_own_doc(&self) -> bool {
         self.named("doc").next().is_some()
     }

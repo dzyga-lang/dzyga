@@ -69,6 +69,10 @@ pub fn find(name: &str) -> Option<TextId> {
     TEXTS.iter().position(|text| text.name == name)
 }
 
+pub fn names() -> impl Iterator<Item = &'static str> {
+    TEXTS.iter().map(|text| text.name)
+}
+
 fn body(id: TextId) -> &'static [Expr] {
     let text = &TEXTS[id];
     text.body.get_or_init(|| {

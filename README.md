@@ -343,17 +343,29 @@ cargo run -- console
 
 ```
 dzyga 1> def twice(x : Int) : Int
-dzyga 1*   x * 2
-dzyga 1* end
+  x * 2
+end
 dzyga 2> twice(4)
 => 8
 ```
 
-`*` in the prompt means that the input is not finished yet. Ctrl+D cancels such input, and on an empty prompt it closes the console. `exit` closes it too. Ctrl+C stops the console completely, and everything you entered is lost.
+The console waits until the input is finished, indents new lines itself and colors the code. `NO_COLOR` turns the colors off.
+
+| Keys | What they do |
+|---|---|
+| Up, Down | earlier inputs, and lines inside an input of several lines |
+| Ctrl+R | search in the earlier inputs |
+| Tab | completes a name, a method after a dot or a name after `doc`. The second Tab shows all of them |
+| Ctrl+C | cancels what is typed or stops the input that is running. If it does not stop, the second one closes the console with the code 130 |
+| Ctrl+D | closes the console on an empty prompt, as `exit` does |
+
+The last 1000 inputs are kept in `~/.dzyga_history`. Do not type passwords into the code: they get there too. What you answer to `gets` does not.
+
+`debugger` in `dzyga run` has the same keys and the same history, but there Ctrl+C stops the whole program when it is running.
+
+In a simple terminal (`TERM=dumb`) and with input from a file the console works without these keys and colors, and so does `debugger` under `dzyga run --watch`. In a simple terminal `*` in the prompt means that the input is not finished yet, and Ctrl+C closes the console.
 
 A function, class or constant can be declared again, the new declaration works for the following inputs. In a project directory all project names are visible, and the commands in its files are not executed.
-
-There are no arrow keys or history yet. The console gets them with `rlwrap` if it is installed: `rlwrap dzyga console`.
 
 ## What is where
 

@@ -155,6 +155,14 @@ pub struct Fall {
 }
 
 impl Fall {
+    /// The whole program has to stop.
+    pub fn of_program() -> Self {
+        Self {
+            until: Some(0),
+            ..Self::default()
+        }
+    }
+
     pub fn is_held(&self) -> bool {
         self.until.is_some()
     }

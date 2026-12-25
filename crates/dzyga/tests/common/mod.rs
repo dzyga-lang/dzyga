@@ -1,6 +1,9 @@
 //! Shared by the tests of the command. Each test file takes only a part of this.
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod terminal;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;

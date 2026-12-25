@@ -1370,9 +1370,10 @@ pub enum Level {
 }
 
 impl Level {
+    pub const ALL: [Self; 4] = [Self::Debug, Self::Info, Self::Warn, Self::Error];
+
     pub fn from_name(name: &str) -> Option<Self> {
-        let all = [Self::Debug, Self::Info, Self::Warn, Self::Error];
-        all.into_iter().find(|level| level.name() == name)
+        Self::ALL.into_iter().find(|level| level.name() == name)
     }
 
     pub fn name(self) -> &'static str {

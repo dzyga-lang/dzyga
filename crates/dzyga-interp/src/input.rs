@@ -1,15 +1,31 @@
 //! The input of the program: lines for `gets` and for the console.
 
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ops::Outcome;
 use crate::value::Value;
 
-const NOT_TEXT: &str = "the input line is not UTF-8 text";
+pub const NOT_TEXT: &str = "the input line is not UTF-8 text";
+
+/// The text of the `panic` after Ctrl+C.
+pub const STOPPED: &str = "stopped by Ctrl+C";
+
+/// Gives lines for `gets` instead of the stream: the one who edits text in the terminal can
+/// already hold what is typed ahead.
+pub trait Lines {
+    /// The next line without the line break at the end. `None` if the input has ended. The error
+    /// is a text for `panic`.
+    fn line(&self) -> Result<Option<String>, String>;
+}
 
 /// Input that is read line by line.
 pub struct Input<'a> {
     from: BufReader<&'a mut dyn Read>,
+    lines: Option<Rc<dyn Lines>>,
+    stop: Arc<AtomicBool>,
     /// The input has ended. A terminal can give more lines after that, but `gets` does not read
     /// them.
     ended: bool,
@@ -19,8 +35,30 @@ impl<'a> Input<'a> {
     pub fn new(from: &'a mut dyn Read) -> Self {
         Self {
             from: BufReader::new(from),
+            lines: None,
+            stop: Arc::default(),
             ended: false,
         }
+    }
+
+    /// From now on `gets` takes lines from here.
+    pub fn read_from(&mut self, lines: Rc<dyn Lines>) {
+        self.lines = Some(lines);
+    }
+
+    /// When somebody sets this flag, the code that is running stops with a `panic`, and the flag
+    /// is cleared.
+    pub fn stop_with(&mut self, flag: Arc<AtomicBool>) {
+        self.stop = flag;
+    }
+
+    pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    /// Ctrl+C that came when nothing was running stops nothing.
+    pub fn forget_stop(&self) {
+        self.stop.store(false, Ordering::Relaxed);
     }
 
     /// Keep reading even if the input has ended: Ctrl+D in a terminal ends only one
@@ -31,11 +69,23 @@ impl<'a> Input<'a> {
 
     /// Whether the next `gets` may wait: there is no whole line yet.
     pub fn may_wait(&self) -> bool {
-        !self.ended && !self.from.buffer().contains(&b'\n')
+        !self.ended && (self.lines.is_some() || !self.from.buffer().contains(&b'\n'))
     }
 
     /// The next line without the line break at the end, or `nil`. The error is a text for `panic`.
     pub fn line(&mut self) -> Outcome {
+        if let Some(lines) = &self.lines {
+            if self.ended {
+                return Ok(Value::Nil);
+            }
+            // It could have come right before this `gets`.
+            if self.stop.swap(false, Ordering::Relaxed) {
+                return Err(STOPPED.into());
+            }
+            let line = lines.line()?;
+            self.ended = line.is_none();
+            return Ok(line.map_or(Value::Nil, |line| Value::Str(line.into())));
+        }
         let line = self.bytes();
         let line = line.map_err(|error| format!("could not read the input: {}", reason(&error)))?;
         let Some(line) = line else {

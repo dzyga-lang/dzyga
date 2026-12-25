@@ -3,7 +3,9 @@ mod check;
 mod console;
 mod debugger;
 mod docs;
+mod editor;
 mod expand;
+mod helper;
 mod project;
 mod test;
 mod watch;
@@ -19,6 +21,7 @@ use debugger::Talker;
 use dzyga_interp::{Env, Stop, run_with};
 use dzyga_ir::{Lowered, Program, lower_files};
 use dzyga_syntax::{Error, Tree};
+use editor::Keyboard;
 use project::Project;
 
 const HELP: &str = "\
@@ -47,8 +50,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   doc NAME         show the description of a name from the project: Account, Account.deposit
   expand FILE.dzg  show the code of a file after macros. It is for reading: variables of a macro have
                    the names from its text, though they never mix with yours
-  console          type code line by line and see the answer at once. Project names are visible,
-                   to leave: exit, Ctrl+D or Ctrl+C
+  console          type code line by line and see the answer at once. Project names are visible.
+                   Up and Ctrl+R find earlier inputs, they are kept in ~/.dzyga_history. Tab completes
+                   names. Ctrl+C stops what is running, to leave: exit or Ctrl+D
 
   -V, --version    show the version
   -h, --help       show this help
@@ -331,11 +335,12 @@ fn wrong_output(error: io::Error) {
 
 /// Runs the program and returns its exit code. Reports a problem itself.
 fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
-    run_to(&mut BufWriter::new(io::stdout().lock()), path, args)
+    run_to(&mut BufWriter::new(io::stdout().lock()), path, args, true)
 }
 
-/// The same, but the output of the program goes to `out`.
-fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>) -> Result<u8, ()> {
+/// The same, but the output of the program goes to `out`. `has_editor`: a person can type at a
+/// `debugger` in the editor.
+fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>, has_editor: bool) -> Result<u8, ()> {
     let (mut project, main) = Project::read(path)?;
     let opened = project.open(&mut io::stderr());
     let (mut trees, macros) = opened.map_err(|errors| project.show(errors))?;
@@ -343,6 +348,8 @@ fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>) -> Result<u8, ()>
     let mut debug = lowered.debug.take();
     let program = finish(&project, lowered, Show::All)?;
     let mut number = 1;
+    let can_edit = has_editor && debug.is_some() && editor::is_possible();
+    let mut keyboard = Keyboard::new(can_edit, true);
     let mut talker = debug.as_mut().map(|ir| Talker {
         ir,
         sources: Rc::new(project.sources.clone()),
@@ -351,6 +358,7 @@ fn run_to(out: &mut dyn Write, path: &Path, args: Vec<String>) -> Result<u8, ()>
         files: &project.files,
         number: &mut number,
         is_terminal: io::stdin().is_terminal(),
+        keyboard: &mut keyboard,
         stopped: Vec::new(),
     });
     let env = Env {

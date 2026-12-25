@@ -3,20 +3,28 @@
 use std::collections::HashMap;
 use std::io::{self, BufWriter, IsTerminal, Read, Write};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-use dzyga_interp::{Input, Session, Stop, Streams};
+use dzyga_interp::{Input, NOT_TEXT, Session, Stop, Streams};
 use dzyga_ir::Added;
 use dzyga_macro::{Around, Env, Expander, Files};
 use dzyga_syntax::docs::Comment;
 use dzyga_syntax::{Error, Sources, Span, Tree, check_last};
+use signal_hook::{consts::SIGINT, flag};
 
 use crate::debugger::Talker;
 use crate::docs::{Docs, Inputs};
+use crate::editor::{self, Edited, Editor, Keyboard};
+use crate::helper::Helper;
 use crate::project::{self, Project};
 use crate::{as_warnings, wrong_output};
 
 #[cfg(test)]
 mod tests;
+
+/// The exit code when Ctrl+C closes the console, the same as in a shell.
+const CLOSED: i32 = 130;
 
 /// Opens the console, returns the exit code. Reports a problem itself.
 pub fn console() -> Result<u8, ()> {
@@ -31,17 +39,33 @@ pub fn console() -> Result<u8, ()> {
     let stdin = io::stdin();
     let is_terminal = stdin.is_terminal();
     let out = &mut BufWriter::new(io::stdout().lock());
-    talk(
+    let keyboard = Keyboard::new(editor::is_possible(), false);
+    let input = &mut stdin.lock();
+    talk_with(
+        keyboard,
         project,
-        &mut stdin.lock(),
+        input,
         is_terminal,
         out,
         &mut io::stderr(),
     )
 }
 
-/// The same, but reads from and writes to where it is told.
+/// The same without the editor, but reads from and writes to where it is told.
+#[cfg(test)]
 fn talk(
+    project: Project,
+    input: &mut dyn Read,
+    is_terminal: bool,
+    out: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> Result<u8, ()> {
+    let keyboard = Keyboard::default();
+    talk_with(keyboard, project, input, is_terminal, out, errors)
+}
+
+fn talk_with(
+    mut keyboard: Keyboard,
     mut project: Project,
     input: &mut dyn Read,
     is_terminal: bool,
@@ -66,6 +90,7 @@ fn talk(
         files: &project.files,
         number: &mut debug_number,
         is_terminal,
+        keyboard: &mut keyboard,
         stopped: Vec::new(),
     });
     let streams = Streams {
@@ -110,10 +135,11 @@ fn talk(
         debug_number,
         input,
         is_terminal,
+        keyboard,
         out,
         errors,
     };
-    console.talk()
+    console.start()
 }
 
 /// Unfinished input.
@@ -146,11 +172,81 @@ struct Console<'a> {
     debug_number: usize,
     input: Input<'a>,
     is_terminal: bool,
+    keyboard: Keyboard,
     out: &'a mut dyn Write,
     errors: &'a mut dyn Write,
 }
 
 impl Console<'_> {
+    fn start(mut self) -> Result<u8, ()> {
+        let Some(editor) = self.keyboard.editor(&mut self.input, self.errors) else {
+            return self.talk();
+        };
+        // Until now Ctrl+C has closed the console.
+        self.input.stop_with(stop_on_ctrl_c());
+        self.edit(&editor)
+    }
+
+    /// Reads inputs from the editor. Prompts and what is typed go to the terminal, even if the
+    /// output goes to a file.
+    fn edit(mut self, editor: &Editor) -> Result<u8, ()> {
+        loop {
+            // `gets` could have seen the end of input here.
+            self.input.reopen();
+            // First the person sees everything that is already printed.
+            flush(self.out)?;
+            let typed = self.typed(editor);
+            self.input.forget_stop();
+            editor.report(self.errors);
+            let typed = typed.map_err(|reason| {
+                let _ = writeln!(self.errors, "dzyga: could not read the input: {reason}");
+            })?;
+            match typed {
+                Edited::End => return Ok(0),
+                Edited::Cancelled => {}
+                Edited::NotText => {
+                    self.number += 1;
+                    let _ = writeln!(self.errors, "dzyga: {NOT_TEXT}");
+                }
+                Edited::Text(text) => {
+                    let mut pending = Pending {
+                        text: text + "\n",
+                        errors: Vec::new(),
+                    };
+                    if let Some(code) = self.read(&mut pending)? {
+                        return Ok(code);
+                    }
+                    if !pending.text.is_empty() {
+                        self.refuse(pending.text, pending.errors)?;
+                    }
+                }
+            }
+        }
+    }
+
+    fn typed(&mut self, editor: &Editor) -> Result<Edited, String> {
+        let vars = self.ir.vars();
+        let inputs = Inputs {
+            start: self.first_input,
+            comments: &self.comments,
+        };
+        let docs = || {
+            let docs = Docs::new(&self.sources, &self.trees, &self.macros, Some(inputs));
+            (!docs.has_own_doc()).then(|| docs.names())
+        };
+        let mut helper = Helper {
+            ir: &mut self.ir,
+            macros: &self.macros,
+            vars,
+            stopped: None,
+            start: self.sources.next_start(),
+            command: None,
+            docs: Some(&docs),
+        };
+        let prompt = format!("dzyga {}> ", self.number);
+        editor.code(&prompt, &mut |question| helper.answer(question))
+    }
+
     fn talk(mut self) -> Result<u8, ()> {
         let mut pending = Pending::default();
         loop {
@@ -332,6 +428,7 @@ impl Console<'_> {
             files: &self.files,
             number: &mut self.debug_number,
             is_terminal: self.is_terminal,
+            keyboard: &mut self.keyboard,
             stopped: Vec::new(),
         });
         let streams = Streams {
@@ -376,8 +473,21 @@ impl Console<'_> {
     }
 }
 
+/// The flag that Ctrl+C sets while an input is running. If nobody has looked at it, the next Ctrl+C
+/// closes the console.
+fn stop_on_ctrl_c() -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    // The first one must see the flag as it was before this Ctrl+C.
+    let closes = flag::register_conditional_shutdown(SIGINT, CLOSED, stop.clone());
+    // If the system has refused, Ctrl+C closes the console as before.
+    if closes.is_ok() {
+        let _ = flag::register(SIGINT, stop.clone());
+    }
+    stop
+}
+
 /// The name in `doc Account.deposit` and where it is. Nothing else can be in the input.
-fn doc_command(text: &str) -> Option<(usize, &str)> {
+pub fn doc_command(text: &str) -> Option<(usize, &str)> {
     let rest = text.trim_start().strip_prefix("doc")?;
     let name = rest.trim();
     let is_name = rest.starts_with([' ', '\t'])
