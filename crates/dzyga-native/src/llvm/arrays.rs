@@ -254,6 +254,38 @@ impl Module<'_> {
 }
 
 impl Code<'_, '_> {
+    /// Everything that is done with an array.
+    pub fn with_array(&mut self, target: VarId, kind: &InstrKind, span: Span) -> bool {
+        match kind {
+            InstrKind::Index {
+                target: x, args, ..
+            } => self.array_index(target, *x, args[0], span),
+            InstrKind::SetIndex {
+                target: x, args, ..
+            } => self.set_array_index(*x, args[0], args[1], span),
+            InstrKind::Array(items) => self.new_array(target, items, span),
+            InstrKind::Walk { items, .. } => self.walk(target, *items),
+            InstrKind::Item { items, index, .. } => self.walk_item(target, *items, *index),
+            InstrKind::EndWalk => self.end_walk(span),
+            InstrKind::Binary { left, right, .. } => self.push(target, *left, *right, span),
+            InstrKind::Method {
+                receiver: array,
+                name,
+                ..
+            }
+            | InstrKind::Member {
+                object: array,
+                name,
+                ..
+            } => {
+                let value = self.array_method(*array, name);
+                self.store(target, self.ty(target), &value);
+            }
+            _ => unreachable!("only arrays get here"),
+        }
+        false
+    }
+
     fn item_ty(&self, array: VarId) -> Ty {
         let Ty::Array(id) = self.ty(array) else {
             unreachable!("only arrays get here");
@@ -402,7 +434,7 @@ impl Code<'_, '_> {
     // Values
 
     /// `[a, b]`.
-    pub fn new_array(&mut self, target: VarId, items: &[VarId], span: Span) {
+    fn new_array(&mut self, target: VarId, items: &[VarId], span: Span) {
         let item = self.item_ty(target);
         let count = items.len();
         let mut data = "null".to_string();
@@ -515,7 +547,7 @@ impl Code<'_, '_> {
     }
 
     /// `items[i]`, both for a value and for a place before a dot.
-    pub fn array_index(&mut self, target: VarId, array: VarId, index: VarId, span: Span) {
+    fn array_index(&mut self, target: VarId, array: VarId, index: VarId, span: Span) {
         let header = self.header(array);
         let index = self.load(index);
         self.check_index(&header, &index, span);
@@ -528,7 +560,7 @@ impl Code<'_, '_> {
     }
 
     /// `items[i] = value`.
-    pub fn set_array_index(&mut self, array: VarId, index: VarId, value: VarId, span: Span) {
+    fn set_array_index(&mut self, array: VarId, index: VarId, value: VarId, span: Span) {
         let header = self.header(array);
         let index = self.load(index);
         self.check_index(&header, &index, span);
@@ -538,7 +570,7 @@ impl Code<'_, '_> {
     }
 
     /// `items << value`.
-    pub fn push(&mut self, target: VarId, array: VarId, value: VarId, span: Span) {
+    fn push(&mut self, target: VarId, array: VarId, value: VarId, span: Span) {
         let header = self.header(array);
         let item = self.item_ty(array);
         let walks = self.get(&header, WALKS);
@@ -573,7 +605,7 @@ impl Code<'_, '_> {
     }
 
     /// `size` and `empty?`.
-    pub fn array_method(&mut self, array: VarId, name: &str) -> String {
+    fn array_method(&mut self, array: VarId, name: &str) -> String {
         let header = self.header(array);
         let size = self.get(&header, SIZE);
         match name {
@@ -613,7 +645,7 @@ impl Code<'_, '_> {
         }
     }
 
-    pub fn walk(&mut self, target: VarId, array: VarId) {
+    fn walk(&mut self, target: VarId, array: VarId) {
         let header = self.header(array);
         if self.is_counted(array) {
             let walks = self.get(&header, WALKS);
@@ -624,7 +656,7 @@ impl Code<'_, '_> {
         self.store(target, Ty::Int, &size);
     }
 
-    pub fn end_walk(&mut self, span: Span) {
+    fn end_walk(&mut self, span: Span) {
         let array = self.arrays.walks[&(span.start, span.end)];
         if self.is_counted(array) {
             let header = self.header(array);
@@ -635,7 +667,7 @@ impl Code<'_, '_> {
     }
 
     /// The next element for the variable of `for`. The size cannot change, so there is no check.
-    pub fn walk_item(&mut self, target: VarId, array: VarId, index: VarId) {
+    fn walk_item(&mut self, target: VarId, array: VarId, index: VarId) {
         let header = self.header(array);
         let index = self.load(index);
         let item = self.item_ty(array);
