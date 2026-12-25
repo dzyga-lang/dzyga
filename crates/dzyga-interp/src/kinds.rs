@@ -61,6 +61,7 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
         | (Ty::Range, Value::Range(_))
         | (Ty::Function(_), Value::Lambda(_))
         | (Ty::Future(_), Value::Future(_))
+        | (Ty::Type(_), Value::Type(_))
         | (Ty::Class(_), Value::Post(_))
         | (Ty::Error(None), Value::Error(_)) => true,
         (Ty::Enum(id), Value::Variant(variant)) => {

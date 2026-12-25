@@ -185,7 +185,7 @@ pub fn early_reads(program: &Program) -> HashSet<(FuncId, ConstId)> {
 }
 
 pub fn is_compiled(types: &Types, ty: Ty) -> bool {
-    !is_unknown(types, ty) && ty != Ty::Text
+    !is_unknown(types, ty)
 }
 
 /// Whether a field can have this type. An array in a struct needs an owner, we cannot do it yet.
@@ -251,6 +251,7 @@ pub fn is_unknown(types: &Types, ty: Ty) -> bool {
             | Ty::Set(_)
             | Ty::Function(_)
             | Ty::Future(_)
+            | Ty::Type(_)
             | Ty::Param(_)
     );
     matches!(ty, Ty::Unknown | Ty::Dynamic) || is_object
@@ -265,15 +266,10 @@ pub fn unsupported(span: Span, what: &str) -> Error {
 fn part_place(function: &Function, parts: &[VarId]) -> Option<Span> {
     let part = parts
         .iter()
-        .find(|part| is_heap(function.vars[**part].ty))?;
+        .find(|part| matches!(function.vars[**part].ty, Ty::Array(_)))?;
     let mut instrs = function.blocks.iter().flat_map(|block| &block.instrs);
     let made = instrs.find(|instr| instr.target == *part)?;
     function.vars[*part].name.is_none().then_some(made.span)
-}
-
-/// Whether a tuple with such a part needs the heap, and nobody has told about it yet.
-pub fn is_heap(ty: Ty) -> bool {
-    matches!(ty, Ty::Text | Ty::Array(_))
 }
 
 fn is_table(program: &Program, kind: &InstrKind) -> bool {
@@ -443,15 +439,7 @@ fn check_data(program: &Program, id: EnumId, errors: &mut Vec<Error>) {
 fn first_unknown(program: &Program, function: &Function) -> Option<Error> {
     let strange = |end: &End| !matches!(end, End::Jump(_) | End::Branch { .. } | End::Return(_));
     function.blocks.iter().find_map(|block| {
-        // Only these make a text that `puts` and `panic` can print by pieces.
-        let printed = |kind: &InstrKind| {
-            matches!(
-                kind,
-                InstrKind::Str(_) | InstrKind::Text(_) | InstrKind::Concat(_)
-            )
-        };
         let unknown = |instr: &Instr| match function.vars[instr.target].ty {
-            Ty::Text => !printed(&instr.kind),
             Ty::Array(id) => !is_item(&program.types, program.types.item(id)),
             ty => !is_compiled(&program.types, ty),
         };

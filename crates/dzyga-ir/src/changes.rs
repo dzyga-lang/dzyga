@@ -111,6 +111,9 @@ fn defaults<'a>(
 pub fn calls(program: &Program, function: &Function, kind: &InstrKind) -> Vec<FuncId> {
     let ty = |id: &VarId| function.vars[*id].ty;
     let kind = inner(kind);
+    if let Some(value) = shown(program, function, kind) {
+        return texts(program, function.vars[value].ty);
+    }
     match kind {
         InstrKind::Call { func, .. } if !Program::is_builtin(*func) => vec![*func],
         InstrKind::Method { .. } | InstrKind::Member { .. } => {
@@ -118,8 +121,8 @@ pub fn calls(program: &Program, function: &Function, kind: &InstrKind) -> Vec<Fu
                 return Vec::new();
             };
             let found = &class.methods[found];
-            // These two are not supported yet, whatever their code is.
-            if ["to_s", "hash"].contains(&&*found.name) {
+            // It is not supported yet, whatever its code is.
+            if &*found.name == "hash" {
                 return Vec::new();
             }
             let none = Written::default();
@@ -154,14 +157,53 @@ fn operator(program: &Program, ty: Ty, name: &str) -> Vec<FuncId> {
     method.map(|method| method.func).into_iter().collect()
 }
 
+/// The value whose text the instruction makes: for `#{}`, `to_s` and `join`. A struct can have a
+/// field with the name `to_s`, that is only a read.
+pub fn shown(program: &Program, function: &Function, kind: &InstrKind) -> Option<VarId> {
+    match kind {
+        InstrKind::Text(value) => Some(*value),
+        InstrKind::Method {
+            receiver: value,
+            name,
+            ..
+        }
+        | InstrKind::Member {
+            object: value,
+            name,
+            ..
+        } => {
+            let is_array = matches!(function.vars[*value].ty, Ty::Array(_));
+            let is_field =
+                || matches!(method(program, function, kind), Some((_, _, Use::Field(_))));
+            let is_text = &**name == "to_s" && !is_field() || &**name == "join" && is_array;
+            is_text.then_some(*value)
+        }
+        _ => None,
+    }
+}
+
+/// Every own `to_s` that making the text of such a value can call.
+pub fn texts(program: &Program, ty: Ty) -> Vec<FuncId> {
+    let ty = match ty {
+        Ty::Array(id) => program.types.item(id),
+        ty => ty,
+    };
+    own_methods(program, ty, "to_s")
+}
+
 /// Every own `==` that comparing two such values can call.
-fn equalities(program: &Program, ty: Ty) -> Vec<FuncId> {
+pub fn equalities(program: &Program, ty: Ty) -> Vec<FuncId> {
+    own_methods(program, ty, "==")
+}
+
+/// The method with this name of every struct in the value. Nobody looks inside a struct that has it.
+fn own_methods(program: &Program, ty: Ty, name: &str) -> Vec<FuncId> {
     let mut found = Vec::new();
     visit(program, ty, |ty| {
         let Some((_, class)) = class(program, ty) else {
             return true;
         };
-        match class.method("==") {
+        match class.method(name) {
             Some(method) => {
                 found.push(method.func);
                 false

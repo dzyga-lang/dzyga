@@ -351,7 +351,7 @@ fn any_inside(types: &Types, ty: Ty, wanted: &dyn Fn(Ty) -> bool) -> bool {
     wanted(ty)
         || match ty {
             _ if ty.is_empty() => false,
-            Ty::Array(id) | Ty::Set(id) | Ty::Optional(id) => {
+            Ty::Array(id) | Ty::Set(id) | Ty::Optional(id) | Ty::Type(id) => {
                 any_inside(types, types.item(id), wanted)
             }
             Ty::Hash(id) => {
@@ -629,6 +629,7 @@ pub fn key_problem(
             | Ty::Set(_)
             | Ty::Function(_)
             | Ty::Future(_)
+            | Ty::Type(_)
             | Ty::Dynamic => {
                 let ty = type_name(classes, enums, types, ty);
                 return Some(format!(

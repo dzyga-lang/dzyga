@@ -1,0 +1,44 @@
+# Short and long strings: most of them are needed only for a moment.
+
+struct User
+  name : String
+  city : String
+
+  def line : String
+    "#{name};#{city}"
+  end
+end
+
+def words(count : Int) : Int
+  size = 0
+  for i in 0...count
+    text = "user #{i % 1000}"
+    size += text.size if text.end_with?("7")
+    size += 1 if text.upcase == "USER 500"
+  end
+  size
+end
+
+def records(count : Int) : Int
+  users : Array(User) = []
+  found = 0
+  for i in 0...count
+    user = User.new(name: "name#{i}", city: "city#{i % 10}")
+    parts = user.line.split(";")
+    found += 1 if parts[1] == "city3"
+    users << user if i % 100 == 0
+  end
+  found + users.size
+end
+
+def pages(count : Int) : Int
+  page = "0123456789" * 20
+  size = 0
+  for i in 0...count
+    text = "#{page}#{i % 10}"
+    size += text.size
+  end
+  size
+end
+
+puts words(2_000_000), records(500_000), pages(1_000_000)

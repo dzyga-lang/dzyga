@@ -275,9 +275,8 @@ fn conditions_that_are_not_supported() {
         check_errors(&name, &source, &[(place, &handling)]);
     }
     for (i, (code, place)) in [
-        ("requires (n > 0 ? \"a\" : \"b\") == \"a\"", "2:21"),
-        ("requires n > 0 && [\"a\"].size > 0", "2:22"),
-        ("ensures old(\"a\") == \"a\"", "2:11"),
+        ("requires n > 0 && {n => 1}.size > 0", "2:21"),
+        ("ensures old({n => 1}.size) == 1", "2:15"),
     ]
     .into_iter()
     .enumerate()

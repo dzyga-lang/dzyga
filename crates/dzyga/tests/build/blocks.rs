@@ -575,12 +575,16 @@ fn blocks_that_are_not_supported() {
 
 #[test]
 fn elements_that_the_build_cannot_keep() {
-    let source = "xs = [1]\nputs xs.map { |x| \"a\" }\nputs xs.map { |x| [x] }\nputs xs.map { |x| nil }\n\
-                  puts xs.flat_map { |x| [\"a\"] }";
+    let source = "xs = [1]\nputs xs.map { |x| {1 => x} }\nputs xs.map { |x| [x] }\nputs xs.map { |x| nil }\n\
+                  puts xs.flat_map { |x| [[x]] }";
     let folder = save("blocks_elements", source);
     let (code, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
     assert_eq!(code, Some(1), "{errors}");
-    for (place, ty) in [("2:6", "String"), ("3:6", "Array(Int)"), ("4:6", "nil")] {
+    for (place, ty) in [
+        ("2:6", "Hash(Int, Int)"),
+        ("3:6", "Array(Int)"),
+        ("4:6", "nil"),
+    ] {
         let start = format!("a.dzg:{place}: not supported yet: elements of type `{ty}`");
         assert!(errors.contains(&start), "{errors}");
     }

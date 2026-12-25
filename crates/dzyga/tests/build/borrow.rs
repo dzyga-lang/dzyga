@@ -119,14 +119,15 @@ fn rules_of_borrow_are_the_same_everywhere() {
 }
 
 #[test]
-fn borrowed_strings_only_run() {
+fn borrowed_strings_work_in_both() {
     let code = "def f(names : borrow Array(String))\n  puts names.size\nend\nf([\"a\"])";
-    let folder = save("borrow_strings", code);
-    let (status, output, _) = dzyga(&folder, &["run", "a.dzg"]);
-    assert_eq!((status, &*output), (Some(0), "1\n"));
+    assert_eq!(same_done("borrow_strings", code), "1\n");
+    let code = "def f(rows : borrow Array(Array(Int)))\n  puts rows.size\nend\nf([[1]])";
+    let folder = save("borrow_rows", code);
+    assert_eq!(dzyga(&folder, &["run", "a.dzg"]), done("1\n"));
     let (status, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
     assert_eq!(status, Some(1));
-    assert!(errors.contains("a.dzg:1:22: not supported yet"), "{errors}");
+    assert!(errors.contains("a.dzg:1:21: not supported yet"), "{errors}");
 }
 
 #[test]

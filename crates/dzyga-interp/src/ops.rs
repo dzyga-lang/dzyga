@@ -9,7 +9,7 @@ use dzyga_runtime::{
     neg_overflow, negative_shift, no_element, shift_overflow,
 };
 
-use crate::range::{Owner, Range};
+use crate::range::Range;
 use crate::strings;
 use crate::table::Table;
 use crate::value::{Array, Value, Variant, Walk};
@@ -47,9 +47,9 @@ pub fn binary(op: BinaryOp, left: &Value, right: &Value) -> Outcome {
         (Value::Str(_), Value::Str(_)) if op == BinaryOp::Add => {
             Err("`+` does not join `String` and `String`, write `\"#{a}#{b}\"`".into())
         }
-        (Value::Str(text), Value::Int(count)) if op == BinaryOp::Mul => {
-            strings::repeat(text, *count)
-        }
+        (Value::Str(text), Value::Int(count)) if op == BinaryOp::Mul => Ok(Value::Str(
+            dzyga_runtime::strings::repeat(text, *count)?.into(),
+        )),
         (Value::Int(count), Value::Str(_)) if op == BinaryOp::Mul => Err(format!(
             "{}, write the string first: `\"...\" * {count}`",
             mismatch(op, left, right)
@@ -432,9 +432,7 @@ pub fn index(target: &Value, args: &[Value]) -> Outcome {
 /// A new array of the elements whose numbers are in the range.
 pub fn slice(array: &Array, part: &Range) -> Outcome {
     let items = array.items.borrow();
-    let items = items[part.slice(items.len(), Owner::Array)?]
-        .iter()
-        .map(Value::copy);
+    let items = items[part.slice(items.len())?].iter().map(Value::copy);
     items.collect::<Result<_, _>>().map(Value::array)
 }
 
@@ -524,26 +522,6 @@ fn to_int(whole: f64, source: f64, name: &str) -> Outcome {
     } else {
         Err(int_out_of_range(name, source))
     }
-}
-
-/// Only digits, there can be a sign before them.
-pub fn parse_int(text: &str) -> Option<i64> {
-    text.parse().ok()
-}
-
-/// The number is written as in a program: `42`, `1.5`, `1e5`. There can be a sign before it.
-pub fn parse_float(text: &str) -> Option<f64> {
-    let number = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let (number, power) = match number.split_once(['e', 'E']) {
-        Some((number, power)) => (number, power.strip_prefix(['+', '-']).unwrap_or(power)),
-        None => (number, "0"),
-    };
-    let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    if !(digits(whole) && digits(fraction) && digits(power)) {
-        return None;
-    }
-    text.parse().ok().filter(|value: &f64| value.is_finite())
 }
 
 #[cfg(test)]

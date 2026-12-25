@@ -7,6 +7,7 @@ use std::rc::Rc;
 use dzyga_ir::{
     Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Known, Program, SlotId, Ty,
 };
+use dzyga_runtime::strings;
 use dzyga_syntax::Span;
 
 use crate::actors::State;
@@ -58,6 +59,8 @@ pub enum Value {
     Tuple(Rc<Tuple>),
     /// A piece of code. Only macros have them.
     Code(Rc<Code>),
+    /// A type in the place of `Type(T)`. The program can only pass it on.
+    Type(Ty),
     /// A struct, an array or `Hash` before a dot, `[ ]` or `<<`, and `self` of a struct. It does
     /// not reach the program either.
     Place(Rc<Place>),
@@ -134,6 +137,7 @@ impl Value {
             Self::Variant(variant) => &variant.enum_name,
             Self::Tuple(_) => "tuple",
             Self::Code(_) => "a piece of code",
+            Self::Type(_) => "a type",
             Self::Place(place) => place.value.type_name(),
             Self::Cell(_) => unreachable!("{NOT_A_VALUE}"),
         }
@@ -424,7 +428,7 @@ impl<'a> Writer<'a> {
                 out.push(':');
                 out.push_str(name);
             }
-            Value::Str(text) => write_quoted(text, out),
+            Value::Str(text) => out.push_str(&strings::quoted(text)),
             Value::Array(array) => {
                 check_nesting(depth, "arrays")?;
                 self.list("[", &array.items.borrow(), "]", depth)?;
@@ -446,6 +450,7 @@ impl<'a> Writer<'a> {
             Value::Post(_) => out.push_str("<message>"),
             Value::Future(_) => out.push_str("<future>"),
             Value::Code(_) => return Err(NO_TEXT.into()),
+            Value::Type(_) => out.push_str("<type>"),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
             Value::Error(error) => self.error(value, &error.object, depth)?,
             Value::Variant(variant) => self.variant(variant, depth)?,
@@ -614,25 +619,8 @@ pub fn check_nesting(depth: usize, what: &str) -> Result<(), String> {
 
 /// How this text looks inside quotes.
 pub fn quoted(text: &str) -> String {
-    let mut out = String::new();
-    write_quoted(text, &mut out);
-    out[1..out.len() - 1].to_string()
-}
-
-fn write_quoted(text: &str, out: &mut String) {
-    out.push('"');
-    for (i, c) in text.char_indices() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '#' if text[i..].starts_with("#{") => out.push_str("\\#"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    let text = strings::quoted(text);
+    text[1..text.len() - 1].to_string()
 }
 
 #[derive(Debug)]

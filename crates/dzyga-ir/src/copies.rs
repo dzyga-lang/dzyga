@@ -14,7 +14,7 @@ use std::rc::Rc;
 use dzyga_syntax::{Error, Span};
 
 use self::plan::{Loaded, Shape};
-use crate::changes::{method, visit};
+use crate::changes::{method, shown, visit};
 use crate::structs::Use;
 use crate::types::{Unsupported, own_operator, type_name};
 use crate::{
@@ -181,6 +181,16 @@ impl<'a> Copies<'a> {
     }
 
     fn look_at(&mut self, caller: &Caller, kind: &mut InstrKind) {
+        if let Some(value) = shown(self.program, caller.function, kind) {
+            let ty = match caller.function.vars[value].ty {
+                Ty::Array(id) => self.types().item(id),
+                ty => ty,
+            };
+            for class in self.structs_inside([ty], Some("to_s")) {
+                self.operator(caller, class, |class| class.method("to_s"));
+            }
+            return;
+        }
         match kind {
             InstrKind::New(id) => {
                 let (class, args) = (
@@ -224,7 +234,7 @@ impl<'a> Copies<'a> {
                 ..
             } => {
                 let ty = caller.function.vars[*left].ty;
-                for class in self.structs_inside([ty], true) {
+                for class in self.structs_inside([ty], Some("==")) {
                     self.operator(caller, class, |class| class.method("=="));
                 }
             }
@@ -312,8 +322,8 @@ impl<'a> Copies<'a> {
             return;
         };
         let method = &class.methods[found];
-        // Their code does not matter: they are not supported yet.
-        if ["to_s", "hash"].contains(&&*method.name) {
+        // Its code does not matter: it is not supported yet.
+        if &*method.name == "hash" {
             return;
         }
         let Some(mut known) = self.known_in_method(id, method.func) else {
@@ -539,11 +549,11 @@ impl<'a> Copies<'a> {
     }
 
     /// Structs of these types and of everything that lies in them. An array cannot be there.
-    /// `for_equal` does not go into a struct with its own `==`.
+    /// It does not go into a struct that has its own method `until`.
     fn structs_inside(
         &self,
         types: impl IntoIterator<Item = Ty>,
-        for_equal: bool,
+        until: Option<&str>,
     ) -> BTreeSet<ClassId> {
         let mut found = BTreeSet::new();
         let types: HashSet<Ty> = types.into_iter().collect();
@@ -553,7 +563,7 @@ impl<'a> Copies<'a> {
                     return true;
                 };
                 found.insert(id);
-                !(for_equal && self.program.classes[id].method("==").is_some())
+                until.is_none_or(|name| self.program.classes[id].method(name).is_none())
             });
         }
         found
@@ -577,7 +587,7 @@ impl<'a> Copies<'a> {
             Ty::Array(id) => self.types().item(id),
             ty => ty,
         });
-        let used = self.structs_inside(all, false);
+        let used = self.structs_inside(all, None);
         let mut all = unsupported.to_vec();
         for (i, copy) in self.made.iter().enumerate() {
             let own = unsupported.iter().filter(|found| found.func == copy.from);

@@ -5,10 +5,10 @@ use dzyga_ir::{InstrKind, Ty};
 use super::Around;
 
 pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
-    let object = match kind {
-        InstrKind::Method { receiver, .. } => receiver,
-        InstrKind::Member { object, .. } => object,
+    let (object, name) = match kind {
+        InstrKind::Method { receiver, name, .. } => (receiver, name),
+        InstrKind::Member { object, name, .. } => (object, name),
         _ => return None,
     };
-    (around.ty(*object) == Ty::Nil).then(|| "a method of `nil`".into())
+    (around.ty(*object) == Ty::Nil && &**name != "to_s").then(|| "a method of `nil`".into())
 }

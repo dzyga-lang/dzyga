@@ -242,6 +242,8 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
         }
         // `await` checks the answer itself.
         (Ty::Future(_), Value::Future(_)) => true,
+        // `T` was found by this type.
+        (Ty::Type(_), Value::Type(_)) => true,
         (Ty::Function(_), Value::Lambda(lambda)) => lambda_fits(program, want, lambda),
         _ => false,
     }
