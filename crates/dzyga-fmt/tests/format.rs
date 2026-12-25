@@ -54,7 +54,6 @@ fn spaces_with_a_meaning_stay() {
         check_same(&format!("{line}\n"));
     }
     check("x = 5\nputs(x -1)\n", "x = 5\nputs(x - 1)\n");
-    check_same("def f(x : Int, name: String) : Int?\n  x\nend\n");
 }
 
 #[test]
@@ -253,6 +252,103 @@ fn signs() {
     ] {
         check(&format!("{source}\n"), &format!("{expected}\n"));
     }
+}
+
+#[test]
+fn colon_before_a_type() {
+    for (source, expected) in [
+        (
+            "def a(n:Int, m: Int, k : Int):Int",
+            "def a(n : Int, m : Int, k : Int) : Int",
+        ),
+        ("def a:Int", "def a : Int"),
+        ("def a: Int?", "def a : Int?"),
+        (
+            "def a(*xs:Int, &f:(Int)->Int)",
+            "def a(*xs : Int, &f : (Int) -> Int)",
+        ),
+        (
+            "def a(x: borrow Array(Int))",
+            "def a(x : borrow Array(Int))",
+        ),
+        ("def a(x:T?):T? forall T", "def a(x : T?) : T? forall T"),
+        ("def if:Int", "def if : Int"),
+        ("def end(n:Int):Int", "def end(n : Int) : Int"),
+        // Names of arguments and conditions in default values.
+        (
+            "def a(n: Int = b(c: 1), m:Int = x ? 1 : 2)",
+            "def a(n : Int = b(c: 1), m : Int = x ? 1 : 2)",
+        ),
+        (
+            "def a(\nn:Int,\nlong: Int\n):Int",
+            "def a(\n  n : Int,\n  long : Int\n) : Int",
+        ),
+    ] {
+        check(&format!("{source}\nend\n"), &format!("{expected}\nend\n"));
+    }
+    check(
+        "class A\n  def ==(o:A):Bool\n    true\n  end\n  def x=(v:Int)\n  end\n  \
+         def [](i:Int):Int\n    i\n  end\n  def self.b:Int\n    1\n  end\n  \
+         def ok?:Bool\n    b(n: 1)\n  end\nend\n",
+        "class A\n  def ==(o : A) : Bool\n    true\n  end\n  def x=(v : Int)\n  end\n  \
+         def [](i : Int) : Int\n    i\n  end\n  def self.b : Int\n    1\n  end\n  \
+         def ok? : Bool\n    b(n: 1)\n  end\nend\n",
+    );
+    check(
+        "mixin M\n  abstract def a(n:Int):Int\n  abstract def b: Int\nend\n",
+        "mixin M\n  abstract def a(n : Int) : Int\n  abstract def b : Int\nend\n",
+    );
+    check(
+        "f = ->(n:Int, m: Int) { g(n: m) }\n",
+        "f = ->(n : Int, m : Int) { g(n: m) }\n",
+    );
+    check(
+        "enum S\n  circle(r:Float, name: String)\n  dot\nend\n",
+        "enum S\n  circle(r : Float, name : String)\n  dot\nend\n",
+    );
+    check(
+        "shared Hits: Table(String, Int)\n",
+        "shared Hits : Table(String, Int)\n",
+    );
+    check(
+        "decorator d(n:Int)\n  around do |call|\n    call.run\n  end\nend\n",
+        "decorator d(n : Int)\n  around do |call|\n    call.run\n  end\nend\n",
+    );
+    check(
+        "matcher near(n:Int)\n  match do |v|\n    true\n  end\nend\n",
+        "matcher near(n : Int)\n  match do |v|\n    true\n  end\nend\n",
+    );
+    check(
+        "test \"a\" do\n  stub Http.get(url:String):String\n    \"a\"\n  end\nend\n",
+        "test \"a\" do\n  stub Http.get(url : String) : String\n    \"a\"\n  end\nend\n",
+    );
+    check(
+        "macro m(name)\n  quote\n    def $name(n:Int): Int\n      f(a: 1)\n    end\n  end\nend\n",
+        "macro m(name)\n  quote\n    def $name(n : Int) : Int\n      f(a: 1)\n    end\n  end\nend\n",
+    );
+}
+
+#[test]
+fn colon_after_the_name_of_an_argument() {
+    for line in [
+        "a(n: 1, m: X)",
+        "a n: 1",
+        "User.new(name: \"a\", role: :guest)",
+        "x = a(b: c(d: 1))",
+        "x = y ? A : B",
+        "f = ->() { a(n: X) }",
+        "raise Failed.new(code: 1) if x",
+    ] {
+        check_same(&format!("{line}\n"));
+    }
+    check_same("def f\n  a(n: 1)\nend\n");
+    // Words of declarations can be ordinary names.
+    check_same("matcher = 1\nstub = 2\na(matcher: 1, stub: 2)\n");
+}
+
+#[test]
+fn types_in_a_column() {
+    check_same("def a(\n  n    : Int,\n  long : Int\n)\nend\n");
 }
 
 #[test]

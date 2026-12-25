@@ -27,8 +27,8 @@ pub fn between(left: Place, right: Place, hash_spaces: bool) -> usize {
 /// `None`: as it is.
 fn rule(left: Place, right: Place, hash_spaces: usize) -> Option<usize> {
     use Role::{
-        Between, BlockClose, BlockOpen, HashClose, HashOpen, Lambda, ParamsClose, ParamsOpen,
-        Prefix, Range,
+        BeforeType, Between, BlockClose, BlockOpen, HashClose, HashOpen, Lambda, ParamsClose,
+        ParamsOpen, Prefix, Range,
     };
     let (before, after) = (sign(left), sign(right));
     match (before, after) {
@@ -43,6 +43,7 @@ fn rule(left: Place, right: Place, hash_spaces: usize) -> Option<usize> {
         (_, BlockOpen | BlockClose | ParamsOpen) if after != Some(Op::Comma) => return Some(1),
         (BlockOpen | ParamsClose, _) => return Some(1),
         (ParamsOpen, _) | (_, ParamsClose) => return Some(0),
+        (BeforeType, _) | (_, BeforeType) => return Some(1),
         _ => {}
     }
     match (before, after) {
@@ -54,7 +55,7 @@ fn rule(left: Place, right: Place, hash_spaces: usize) -> Option<usize> {
         (_, Some(Op::ColonColon)) if left.role == Between || is_word(left) => return Some(1),
         (Some(Op::Dot | Op::SafeDot | Op::ColonColon | Op::At), _)
         | (_, Some(Op::Dot | Op::SafeDot)) => return Some(0),
-        // `name: 1` and `name : String` differ.
+        // Outside of parameters `name: 1` and `name : String` differ.
         (_, Some(Op::Colon | Op::ColonColon | Op::Question)) => return None,
         (Some(Op::Colon), _) => return Some(1),
         (Some(Op::Question), _) if left.token.space_before => return Some(1),

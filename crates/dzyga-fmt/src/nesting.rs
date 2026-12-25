@@ -25,6 +25,8 @@ pub enum Role {
     /// `|` before the parameters of a block.
     ParamsOpen,
     ParamsClose,
+    /// `:` between the name of a parameter or a function and its type.
+    BeforeType,
 }
 
 pub struct Line {
@@ -61,6 +63,8 @@ pub fn read(
         indent_branches,
         frames: Vec::new(),
         roles: vec![Role::Plain; tokens.len()],
+        header: None,
+        after_params: None,
         is_clear: true,
     };
     let mut quoted = vec![false; tokens.len()];
@@ -135,6 +139,8 @@ struct Frame {
     level: usize,
     /// We are after an `in` directly in it.
     in_branch: bool,
+    /// Parentheses with names and their types: `def f(n : Int)`.
+    has_types: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -162,6 +168,11 @@ struct Reader<'a> {
     indent_branches: bool,
     frames: Vec<Frame>,
     roles: Vec<Role>,
+    /// We are after the word of a declaration like `def`, before its parameters. The number is how
+    /// much is open there: the name can have its own parentheses, `def $("a#{b}")(n : Int)`.
+    header: Option<usize>,
+    /// The `)` of the last parameters with types.
+    after_params: Option<usize>,
     is_clear: bool,
 }
 
@@ -263,7 +274,9 @@ impl Reader<'_> {
             Some(TokenKind::Op(Op::Comma)) => !in_values,
             Some(TokenKind::Op(Op::Dot | Op::SafeDot)) => true,
             // `a ?` and `b :` of a condition, not the type `Int?` and not `name:`.
-            Some(TokenKind::Op(Op::Question | Op::Colon)) => self.space_before(last),
+            Some(TokenKind::Op(Op::Question | Op::Colon)) => {
+                self.space_before(last) || self.roles[last] == Role::BeforeType
+            }
             _ => self.roles[last] == Role::Between,
         }
     }
@@ -281,6 +294,7 @@ impl Reader<'_> {
         } else {
             self.declaration(code)
         };
+        self.header = None;
         for (i, &at) in code.iter().enumerate() {
             let before = i.checked_sub(1).map(|i| code[i]);
             quoted[at] = self.frames.iter().any(|frame| frame.kind == Kind::Quote);
@@ -289,11 +303,19 @@ impl Reader<'_> {
             } else if word == Some(at) || self.at_stub(at) {
                 let is_config = self.is_name(at, "config");
                 self.open(if is_config { Kind::Config } else { Kind::Body }, at, level);
+                let words = ["decorator", "matcher", "stub"];
+                if words.iter().any(|word| self.is_name(at, word)) {
+                    self.header = Some(self.frames.len());
+                }
             } else if self.keyword(at) == Some(Keyword::End) {
                 level = self.close(Kind::has_end, level, start == at);
                 quoted[at] = self.frames.iter().any(|frame| frame.kind == Kind::Quote);
             } else {
                 self.sign(at, before, &mut level, start);
+            }
+            // `abstract def` opens nothing.
+            if self.keyword(at) == Some(Keyword::Def) {
+                self.header = Some(self.frames.len());
             }
         }
     }
@@ -304,6 +326,7 @@ impl Reader<'_> {
             start,
             level,
             in_branch: false,
+            has_types: false,
         });
     }
 
@@ -451,7 +474,11 @@ impl Reader<'_> {
         let is_first = start == at;
         self.roles[at] = match op {
             Op::LParen | Op::LBracket => {
+                let has_types = op == Op::LParen && self.starts_types(at, before, start);
                 self.open(Kind::Values, at, *level);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.has_types = has_types;
+                }
                 Role::Plain
             }
             Op::LBrace => {
@@ -464,6 +491,9 @@ impl Reader<'_> {
                 role
             }
             Op::RParen | Op::RBracket => {
+                if self.frames.last().is_some_and(|frame| frame.has_types) {
+                    self.after_params = Some(at);
+                }
                 *level = self.close(|kind| kind == Kind::Values, *level, is_first);
                 Role::Plain
             }
@@ -496,6 +526,15 @@ impl Reader<'_> {
                     Role::Prefix
                 }
             }
+            Op::Colon if self.is_before_type(at, before) => {
+                self.header = None;
+                Role::BeforeType
+            }
+            // `def f = g(a: 1)`
+            Op::Assign => {
+                self.header = None;
+                Role::Between
+            }
             Op::Comma
             | Op::Dot
             | Op::SafeDot
@@ -506,6 +545,45 @@ impl Reader<'_> {
             | Op::At => Role::Plain,
             _ => Role::Between,
         };
+    }
+
+    fn at_header(&self) -> bool {
+        self.header == Some(self.frames.len())
+    }
+
+    /// Whether there are names with types in these parentheses: parameters or the data of a variant
+    /// of an `enum`.
+    fn starts_types(&mut self, at: usize, before: Option<usize>, start: usize) -> bool {
+        let Some(before) = before else {
+            return false;
+        };
+        if self.at_header() {
+            if self.is_op(before, Op::Dollar) {
+                return false;
+            }
+            self.header = None;
+            return true;
+        }
+        let in_enum = self.frames.last().is_some_and(|frame| {
+            self.kind(frame.start) == Some(&TokenKind::Keyword(Keyword::Enum))
+        });
+        let is_variant = in_enum
+            && before == start
+            && !self.space_before(at)
+            && matches!(self.kind(before), Some(TokenKind::Name(_)));
+        is_variant || self.is_op(before, Op::Arrow)
+    }
+
+    /// In these places both `n: Int` and `n : Int` are a name and its type. In others a colon without
+    /// a space is a mistake or the name of an argument: `f(n: 1)`.
+    fn is_before_type(&self, at: usize, before: Option<usize>) -> bool {
+        let is_table = at >= 2
+            && self.is_name(at - 2, "shared")
+            && matches!(self.kind(at - 1), Some(TokenKind::Const(_)));
+        self.at_header()
+            || is_table
+            || before.is_some() && before == self.after_params
+            || self.frames.last().is_some_and(|frame| frame.has_types)
     }
 
     /// `puts -x` and `each &block`: the sign is glued only to what is after it, and the name before
