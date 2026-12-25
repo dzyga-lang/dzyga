@@ -147,9 +147,9 @@ impl Renewer for Renewal {
             return Next::Nothing;
         };
         self.number = number;
-        let (mut project, main) = bundle.project();
         // The command has already checked this version and has shown its warnings.
-        let new = compile(&mut project, main).ok();
+        let project = bundle.project().ok();
+        let new = project.and_then(|(mut project, main)| compile(&mut project, main).ok());
         match new.and_then(|new| self.current.reload(&new.version)) {
             Some(reload) => Next::New(Box::new(reload)),
             None => {

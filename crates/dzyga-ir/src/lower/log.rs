@@ -2,9 +2,8 @@
 //! declaration with this name hides them.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind};
+use dzyga_syntax::ast::{Arg, BlockArg, Expr};
 
-use super::scopes::Missing;
 use super::{Builder, split_bang};
 use crate::{Bang, InstrKind, Level, LogValue, VarId};
 
@@ -16,11 +15,7 @@ pub const NOT_A_VALUE: &str =
 impl Builder<'_> {
     /// Whether this is the built-in `Log`.
     pub fn is_log(&self, receiver: &Expr) -> bool {
-        matches!(&receiver.kind, ExprKind::Const(name) if name == "Log")
-            && matches!(
-                self.cx.find_path(self.scope, &["Log"]),
-                Err(Missing::Error(_))
-            )
+        self.cx.is_builtin(self.scope, receiver, "Log")
     }
 
     pub fn log(

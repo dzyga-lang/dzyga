@@ -208,3 +208,26 @@ fn example() {
     assert!(!output.contains("\nmacro "), "{output}");
     assert!(!output.contains("quote"), "{output}");
 }
+
+#[test]
+fn name_from_the_top() {
+    let source = "module Http\n  MAX = 1\nend\nmacro max\n  quote\n    ::Http::MAX\n  end\nend\n\
+                  module Shop\n  module Http\n    MAX = 2\n  end\n  def show\n    puts max\n  end\n\
+                  end\nShop.show\n";
+    let output = expand("top", source);
+    assert!(output.contains("puts ::Http::MAX\n"), "{output}");
+    let folder = save_project("expand_top_run", &[("a.dzg", source.as_bytes())]);
+    let done = (Some(0), "1\n".to_string(), String::new());
+    assert_eq!(dzyga_in(&folder, &["run", "a.dzg"]), done);
+}
+
+#[test]
+fn mixin_from_the_top() {
+    let source = "module Http\n  mixin Named\n    macro named(x)\n      quote\n        def title : \
+                  String\n          $x\n        end\n      end\n    end\n  end\nend\nmodule Shop\n  \
+                  module Http\n  end\n  class Item\n    include ::Http::Named\n    named \"tea\"\n  \
+                  end\nend\nputs Shop::Item.new.title\n";
+    let folder = save_project("expand_top_mixin", &[("a.dzg", source.as_bytes())]);
+    let done = (Some(0), "tea\n".to_string(), String::new());
+    assert_eq!(dzyga_in(&folder, &["run", "a.dzg"]), done);
+}

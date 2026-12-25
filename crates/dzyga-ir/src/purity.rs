@@ -127,6 +127,68 @@ pub fn check(
     errors
 }
 
+/// Looks for code that talks to the world outside or to actors.
+pub struct Outside<'a>(Purity<'a>);
+
+impl<'a> Outside<'a> {
+    pub fn new(program: &'a Program) -> Self {
+        Self(Purity::new(program))
+    }
+
+    /// What these functions do outside, themselves or through others: "it prints". What an unknown
+    /// lambda does is not known. `dbg` does not count, it is only for looking.
+    pub fn find(&self, first: impl IntoIterator<Item = FuncId>) -> Option<&'static str> {
+        let mut queue: VecDeque<Node> = first.into_iter().map(|func| (func, false)).collect();
+        let mut seen = HashSet::new();
+        while let Some(node) = queue.pop_front() {
+            if !seen.insert(node) {
+                continue;
+            }
+            for instr in instrs(&self.0.program.functions[node.0]) {
+                if let Some(what) = self.does(node.0, instr) {
+                    return Some(what);
+                }
+                if let InstrKind::Lambda { func, .. } = inner(&instr.kind) {
+                    queue.push_back((*func, false));
+                }
+                queue.extend(self.0.step(node, instr).calls);
+            }
+        }
+        None
+    }
+
+    fn does(&self, id: FuncId, instr: &Instr) -> Option<&'static str> {
+        let actor = "it uses an actor";
+        let receiver = match inner(&instr.kind) {
+            InstrKind::Puts(_) => return Some("it prints"),
+            InstrKind::Log { .. } => return Some("it writes to the log"),
+            InstrKind::Gets { .. } => return Some("it reads input"),
+            InstrKind::Exit(_) => return Some("it ends the program"),
+            InstrKind::Debugger { .. } => return Some("it stops at `debugger`"),
+            InstrKind::Timer { .. }
+            | InstrKind::Publish(_)
+            | InstrKind::Spawn { .. }
+            | InstrKind::Single(_)
+            | InstrKind::Pool(_)
+            | InstrKind::StartPool(_) => return Some(actor),
+            InstrKind::Method { receiver, .. } => *receiver,
+            InstrKind::Member { object, .. } => *object,
+            InstrKind::Spread(spread) => match &spread.call {
+                SpreadCall::Method { receiver, .. } => *receiver,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let ty = self.0.program.functions[id].vars[receiver].ty;
+        let is_actor = match self.0.program.types.without_nil(ty) {
+            Ty::Class(class) => self.0.program.classes[class].is_actor(),
+            Ty::Future(_) => true,
+            _ => false,
+        };
+        is_actor.then_some(actor)
+    }
+}
+
 fn contains(outer: Span, inner: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }

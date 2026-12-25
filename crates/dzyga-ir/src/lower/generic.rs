@@ -8,6 +8,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, Class, Def, Expr, ExprKind, Type, TypeKind, TypeParam};
 
 use super::classes::{BUILTIN_TYPES, is_inexact};
+use super::kernel::KERNEL;
 use super::scopes::{Named, ScopeId};
 use super::{Builder, Context, Order, ParamInfo, Signature, path_names};
 use crate::types::{self, Parts, told};
@@ -119,6 +120,9 @@ impl Context {
     }
 
     fn taken_name(&self, scope: ScopeId, name: &str) -> Option<String> {
+        if name == KERNEL {
+            return Some("`Kernel` is the built-in functions of the language".into());
+        }
         let path = [name.to_string()];
         let taken =
             BUILTIN_TYPES.contains(&name) || self.find_type(scope, &path).is_some_and(is_type);

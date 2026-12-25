@@ -241,6 +241,31 @@ impl Editor {
         code.split_once("\n```").unwrap().0.to_string()
     }
 
+    /// The new text of the document. `None` if the server changes nothing.
+    fn formatted(&mut self, path: &Path) -> Option<String> {
+        let document = object([("uri", uri(path).into())]);
+        let options = object([("tabSize", 2.into()), ("insertSpaces", true.into())]);
+        let params = object([("textDocument", document), ("options", options)]);
+        let answer = self.request("textDocument/formatting", params);
+        let Json::List(edits) = answer.get("result") else {
+            panic!("{answer}");
+        };
+        let [edit] = &edits[..] else {
+            assert!(edits.is_empty(), "{answer}");
+            return None;
+        };
+        // One edit for the whole text.
+        let text = &self.texts[&uri(path)];
+        let last = text.rsplit('\n').next().unwrap();
+        let place = |line: usize, character: usize| {
+            object([("line", line.into()), ("character", character.into())])
+        };
+        let (range, line) = (edit.get("range"), text.matches('\n').count());
+        assert_eq!(*range.get("start"), place(0, 0));
+        assert_eq!(*range.get("end"), place(line, last.encode_utf16().count()));
+        edit.get("newText").text().map(String::from)
+    }
+
     fn finish(mut self) -> Option<i32> {
         drop(self.server.0.stdin.take());
         self.server.0.wait().unwrap().code()
@@ -277,6 +302,8 @@ fn start_and_end() {
     let abilities = answer.get("result").get("capabilities");
     assert_eq!(*abilities.get("definitionProvider"), Json::Bool(true));
     assert_eq!(*abilities.get("hoverProvider"), Json::Bool(true));
+    let formatting = abilities.get("documentFormattingProvider");
+    assert_eq!(*formatting, Json::Bool(true));
     let sync = abilities.get("textDocumentSync");
     assert_eq!(sync.get("change").index(), Some(1));
     editor.notify("initialized", object([]));
@@ -404,6 +431,19 @@ fn a_warning() {
         problems[0].starts_with("warning 1:0-13 `n` already exists"),
         "{problems:?}"
     );
+}
+
+#[test]
+fn full_name_of_a_builtin_function() {
+    let (mut editor, path) = one("lsp_kernel", "x = Kernel.dbg(5)\nputs x\n");
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(editor.code(&path, "§x ="), "x : Int");
+    let text = "Kernel.put \"a\"\n";
+    let (mut editor, path) = one("lsp_kernel_typo", text);
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let advice = "maybe you meant `Kernel.puts`";
+    assert!(problems[0].contains(advice), "{problems:?}");
 }
 
 /// The first line of each error and warning of `dzyga check`.
@@ -1385,4 +1425,177 @@ fn environments_from_spinfile() {
     let text = "dzyga \"0.1\"\nenvironments :development, :test, :staging, :production\n";
     editor.open(&spinfile, text);
     assert_eq!(editor.problems(&main), [""; 0]);
+}
+
+#[test]
+fn names_from_the_top() {
+    let text = "\
+module Http
+  def get : Int
+    1
+  end
+end
+module Shop
+  module Http
+    def get : Int
+      2
+    end
+  end
+  def show
+    puts Http.get, ::Http.get
+  end
+end
+";
+    let pairs = [
+        ("::§Http.get", "1:7-11"),
+        ("::Http.§get", "2:6-9"),
+        ("puts §Http.get", "7:9-13"),
+        ("puts Http.§get", "8:8-11"),
+    ];
+    check_places("lsp_top", text, &pairs);
+}
+
+// Formatting
+
+#[test]
+fn formats_an_unsaved_file() {
+    let root = project("lsp_format", &[("a.dzg", "y = 2\n")]);
+    let path = root.join("a.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, "x=1\nputs \"γ\"+x.to_s  # γ");
+    let expected = "x = 1\nputs \"γ\" + x.to_s  # γ\n";
+    assert_eq!(editor.formatted(&path).as_deref(), Some(expected));
+    assert_eq!(read(&path), "y = 2\n");
+}
+
+#[test]
+fn formats_in_the_style_of_the_project() {
+    let root = project(
+        "lsp_format_style",
+        &[
+            ("a.dzg", ""),
+            ("m.dzg", "macro twice(x)\n  quote\n    1\n  end\nend\n"),
+        ],
+    );
+    let path = root.join("a.dzg");
+    fs::write(root.join("Spinfile"), "format do\n  indent 4\nend\n").unwrap();
+    let mut editor = Editor::new();
+    editor.open(&path, "def f\n  twice  :a\nend\n");
+    let new = editor.formatted(&path);
+    assert_eq!(new.as_deref(), Some("def f\n    twice :a\nend\n"));
+    // The style can be in the editor too.
+    let spinfile = root.join("Spinfile");
+    editor.open(&spinfile, "format do\nindent   3\nend\n");
+    let new = editor.formatted(&path);
+    assert_eq!(new.as_deref(), Some("def f\n   twice :a\nend\n"));
+    let new = editor.formatted(&spinfile);
+    assert_eq!(new.as_deref(), Some("format do\n   indent 3\nend\n"));
+}
+
+#[test]
+fn nothing_to_format() {
+    let root = project("lsp_format_nothing", &[]);
+    let path = root.join("a.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, "x = 1\n");
+    assert_eq!(editor.formatted(&path), None);
+    editor.open(&path, "x=1\ndef f\n");
+    assert_eq!(editor.formatted(&path), None);
+    editor.open(&path, "x=1\n");
+    assert!(editor.formatted(&path).is_some());
+    editor.open(&root.join("Spinfile"), "format do\nindent 100\nend\n");
+    assert_eq!(editor.formatted(&path), None);
+    // The server has never heard of this one.
+    let document = object([("uri", uri(&root.join("b.dzg")).into())]);
+    let params = object([("textDocument", document)]);
+    let answer = editor.request("textDocument/formatting", params);
+    assert_eq!(*answer.get("result"), Json::List(Vec::new()));
+}
+
+// Spins
+
+const HTTP: &str =
+    "module Http\n  # Gets a page.\n  def get(url : String) : String\n    url\n  end\nend\n";
+
+fn with_spin(name: &str, main: &str) -> (PathBuf, PathBuf) {
+    let uses = "spin \"http\", path: \"../http\"\n";
+    let files = [
+        ("app/Spinfile", uses),
+        ("app/main.dzg", main),
+        ("http/Spinfile", ""),
+        ("http/http.dzg", HTTP),
+    ];
+    let files = files.map(|(name, text)| (name, text.as_bytes()));
+    let folder = fs::canonicalize(save_project(name, &files)).unwrap();
+    (folder.join("app/main.dzg"), folder.join("http/http.dzg"))
+}
+
+#[test]
+fn names_of_a_spin() {
+    let text = "puts Http.get(\"a\")\n";
+    let (main, http) = with_spin("lsp_spin_names", text);
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    assert_eq!(editor.definition(&main, "Http.§get"), ["http.dzg:3:6-9"]);
+    assert_eq!(editor.definition(&main, "§Http.get"), ["http.dzg:1:7-11"]);
+    let hover = editor.hover(&main, "Http.§get");
+    assert!(hover.contains("Gets a page."), "{hover}");
+    assert_eq!(editor.problems(&main), [""; 0]);
+    // A file of the spin on its own is a project too.
+    editor.open(&http, HTTP);
+    assert_eq!(editor.definition(&http, "    §url"), ["http.dzg:3:10-13"]);
+}
+
+#[test]
+fn an_edit_of_a_spin() {
+    let text = "puts Http.get(\"a\")\n";
+    let (main, http) = with_spin("lsp_spin_edit", text);
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    editor.open(&http, HTTP);
+    assert_eq!(editor.problems(&main), [""; 0]);
+    // Not saved: the project of the spin has no error, the program with it does.
+    editor.change(&http, &HTTP.replace("def get", "def load"));
+    let problems = editor.problems(&main);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`get`"), "{problems:?}");
+    assert_eq!(editor.problems(&http), [""; 0]);
+    // Both programs have this error, it is shown once.
+    editor.change(&http, &HTTP.replace("    url\n", "    5\n"));
+    let problems = editor.problems(&http);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    editor.close(&main);
+    assert_eq!(editor.problems(&http).len(), 1);
+    editor.change(&http, HTTP);
+    assert_eq!(editor.problems(&http), [""; 0]);
+}
+
+#[test]
+fn a_spin_without_a_folder() {
+    let text = "puts 1\n";
+    let (main, _) = with_spin("lsp_spin_folder", text);
+    let spinfile = main.with_file_name("Spinfile");
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    editor.open(&spinfile, "spin \"web\", path: \"../web\"\n");
+    let problems = editor.problems(&spinfile);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("error 0:18-"), "{problems:?}");
+    editor.change(&spinfile, &read(&spinfile));
+    assert_eq!(editor.problems(&spinfile), [""; 0]);
+}
+
+/// The project from `programs/` with two spins.
+#[test]
+fn shop_from_programs() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs/shop");
+    let folder = fs::canonicalize(folder).unwrap();
+    let cart = folder.join("lib/cart.dzg");
+    let mut editor = Editor::new();
+    editor.open(&cart, &read(&cart));
+    assert_eq!(editor.problems(&cart), [""; 0]);
+    let place = editor.definition(&cart, "Invoice.§delivery(goods)");
+    assert!(place[0].starts_with("cart.dzg:"), "{place:?}");
+    let place = editor.definition(&cart, "::Invoice.§goods(lines)");
+    assert!(place[0].starts_with("invoice.dzg:"), "{place:?}");
 }

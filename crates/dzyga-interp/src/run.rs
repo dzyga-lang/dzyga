@@ -749,6 +749,7 @@ fn run_all<'a>(
         team: Team::default(),
         living: Living::default(),
         timers: Timers::default(),
+        watch: None,
         is_whole: true,
     };
     let mut constants = no_constants(program, env.args, env.settings);
@@ -857,6 +858,10 @@ fn go(
     let mut frames = Stack::new(first, output);
     let result = go_to_end(program, &mut frames, constants, input, output);
     output.mail = std::mem::take(&mut frames.mail);
+    if let Some(watch) = &mut output.watch {
+        // Endless recursion never comes to the end of a block. The list does not get smaller.
+        watch.spend(frames.frames.capacity());
+    }
     result
 }
 
@@ -1107,6 +1112,14 @@ fn go_on(
                 let exit = panic_on_stop(program, frames);
                 leave(program, frames, exit)?;
                 continue;
+            }
+            if !is_branch
+                && let Some(watch) = &mut output.watch
+                && !watch.step()
+            {
+                let span = near(&program.functions[frame.func], frame.block);
+                let span = span.unwrap_or(Span { start: 0, end: 0 });
+                return Err(Stop::Exit { code: 1, span });
             }
             if !is_branch && renews() && !std::mem::take(&mut frames.has_asked) {
                 frames.has_asked = true;
@@ -1801,6 +1814,9 @@ fn go_on(
             InstrKind::Broken(kind) => {
                 let sources = output.sources();
                 let exit = contracts::broken(program, frames, *kind, instr.span, sources);
+                if let Some(watch) = &mut output.watch {
+                    watch.note(instr.span, contracts::is_of_method(frames, *kind));
+                }
                 leave(program, frames, exit)?;
                 continue;
             }

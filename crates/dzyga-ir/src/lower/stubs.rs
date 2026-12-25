@@ -6,6 +6,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Def, GroupItemKind, Hook, Param, Stub, StubTypes};
 
 use super::classes::BUILTIN_TYPES;
+use super::kernel::KERNEL;
 use super::raises::Fault;
 use super::scopes::{Missing, Named, Scope};
 use super::{Builder, Context, Item, Local, LocalKind, Signature, borrows};
@@ -15,7 +16,7 @@ use crate::{Borrow, End, FuncId, InstrKind, Kept, Ty, VarId};
 use std::rc::Rc;
 
 /// They look like modules, but their functions are built into the language.
-const BUILTIN_MODULES: &[&str] = &["Log", "Events", "JSON", "File"];
+const BUILTIN_MODULES: &[&str] = &["Log", "Events", "JSON", "File", KERNEL];
 
 impl Context {
     pub fn collect_stubs<'a>(
@@ -134,9 +135,13 @@ impl Builder<'_> {
                     None => {
                         let known = module.functions.keys();
                         let known = similar(name, known);
-                        let advice = known.map_or(String::new(), |known| {
-                            format!(", maybe you meant `{known}`")
+                        let known = known.map(|known| format!(", maybe you meant `{known}`"));
+                        let near = Named::Module(scope);
+                        let advice = known.or_else(|| {
+                            let from = self.scope;
+                            self.cx.function_from_top(from, near, &path, name)
                         });
+                        let advice = advice.unwrap_or_default();
                         format!("module `{}` has no function `{name}`{advice}", module.name)
                     }
                 }
@@ -168,7 +173,14 @@ impl Builder<'_> {
                     None if class.knows_on_object(name) => {
                         "not supported yet: `stub` of an object method".into()
                     }
-                    None => format!("{} has no method `self.{name}`", class.title()),
+                    None => {
+                        let advice = {
+                            let near = Named::Class(id);
+                            self.cx.function_from_top(self.scope, near, &path, name)
+                        };
+                        let advice = advice.unwrap_or_default();
+                        format!("{} has no method `self.{name}`{advice}", class.title())
+                    }
                 }
             }
             Ok(Named::Enum(_)) => format!("`{owner}` is an `enum`, it has no functions to replace"),

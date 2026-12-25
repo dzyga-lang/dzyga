@@ -6,6 +6,7 @@ use super::classes::BUILTIN_TYPES;
 use super::config::{DZYGA, ENV};
 use super::console::Console;
 use super::debugger::Stopped;
+use super::kernel::{FUNCTIONS, KERNEL};
 use super::scopes::{ARGS, Named, Scope, ScopeId};
 use super::tables::METHODS;
 use super::{BUILTINS, Context, library};
@@ -36,7 +37,7 @@ impl Console {
         let ready = BUILTINS.iter().chain(BUILTIN_TYPES).copied();
         let ready = ready
             .chain(library::names())
-            .chain([ARGS, "Log", EVENTS, "JSON", ENV, DZYGA]);
+            .chain([ARGS, "Log", EVENTS, "JSON", ENV, DZYGA, KERNEL]);
         let ready = ready.chain(Keyword::ALL.iter().map(|word| word.text()));
         names.extend(ready.map(String::from));
         sorted(names)
@@ -54,6 +55,16 @@ impl Console {
         let owner = stopped.map(|stopped| stopped.point.owner());
         let scope = owner.as_ref().map_or(Scope::FILE, |owner| owner.scope);
         let class = owner.and_then(|owner| owner.class);
+        if path == [""] {
+            // After `::` come the names that are directly in a file.
+            let names = is_path.then(|| {
+                let ready = BUILTIN_TYPES.iter().copied();
+                let ready = ready.chain(["Log", EVENTS, "JSON", ENV, DZYGA]);
+                let ready = ready.map(String::from);
+                sorted(cx.inside(Scope::FILE).chain(ready).collect())
+            });
+            return names;
+        }
         let names: Vec<String> = match cx.find_path(scope, path) {
             Ok(Named::Const(_)) if !is_path => return None,
             // It is a value, so `members` knows its names.
@@ -74,11 +85,12 @@ impl Console {
                 let variants = cx.enums[id].about.variants.iter();
                 variants.map(|variant| variant.name.to_string()).collect()
             }
-            Err(_) if !is_path => match path {
+            Err(_) if !is_path => match path.strip_prefix(&[""]).unwrap_or(path) {
                 ["Log"] => Level::ALL.iter().map(|level| level.name().into()).collect(),
                 [EVENTS] => vec!["publish".into()],
                 ["JSON"] => vec!["parse".into()],
                 [DZYGA] => vec!["env".into()],
+                [KERNEL] => FUNCTIONS.iter().map(|name| (*name).into()).collect(),
                 ["Root"] => vec!["spawn".into()],
                 _ => Vec::new(),
             },

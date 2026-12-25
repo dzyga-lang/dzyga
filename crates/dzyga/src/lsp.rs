@@ -15,8 +15,10 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
 
+use dzyga_fmt::Formatted;
 use dzyga_syntax::Span;
 
+use crate::fmt::Around;
 use crate::project::find_root;
 use json::{Json, object};
 use program::{Answer, Problem, Program};
@@ -115,8 +117,9 @@ struct Server<W> {
     programs: BTreeMap<Key, Program>,
     /// Programs to check.
     stale: BTreeSet<Key>,
-    /// Addresses of files with problems by the program that has found them.
-    shown: BTreeMap<Key, BTreeSet<String>>,
+    /// What every program has found, by the addresses of files. A file of a spin can have problems
+    /// from several programs.
+    shown: BTreeMap<Key, BTreeMap<String, Vec<Json>>>,
 }
 
 impl<W: Write> Server<W> {
@@ -225,6 +228,10 @@ impl<W: Write> Server<W> {
                 });
                 self.send(vec![("id", id), ("result", hover.unwrap_or(Json::Null))])?;
             }
+            (Stage::Works, "textDocument/formatting") => {
+                let edits = self.format(params).unwrap_or_default();
+                self.send(vec![("id", id), ("result", Json::List(edits))])?;
+            }
             _ => {
                 let text = format!("the server does not know `{method}`");
                 self.fail(id, METHOD_NOT_FOUND, &text)?;
@@ -287,15 +294,25 @@ impl<W: Write> Server<W> {
     }
 
     fn changed(&mut self, uri: &str) {
-        if let Some(document) = self.documents.get(uri) {
-            self.stale.insert(document.key());
+        let Some(document) = self.documents.get(uri) else {
+            return;
+        };
+        let key = document.key();
+        if let Key::Project(root) = &key {
+            let users = self.programs.iter();
+            let users = users.filter(|(_, program)| program.needs(root));
+            self.stale.extend(users.map(|(user, _)| user.clone()));
         }
+        self.stale.insert(key);
     }
 
     /// Checks everything that has changed and shows what is wrong there.
     fn check(&mut self) -> io::Result<()> {
         while let Some(key) = self.stale.pop_first() {
-            let open = self.documents.values().filter(|one| one.key() == key);
+            // Files of spins can be open too, `Project` knows its own ones.
+            let is_project = matches!(key, Key::Project(_));
+            let open = self.documents.values();
+            let open = open.filter(|one| is_project && one.is_file || one.key() == key);
             let open: BTreeMap<PathBuf, String> = open
                 .map(|one| (one.path.clone(), one.text.clone()))
                 .collect();
@@ -318,18 +335,14 @@ impl<W: Write> Server<W> {
     }
 
     /// Sends the problems of one program. Files that had them and do not have now get an empty
-    /// list.
+    /// list, if no other program has found something there.
     fn show(&mut self, key: Key, problems: Vec<Problem>) -> io::Result<()> {
-        let mut files: BTreeMap<String, Vec<Json>> = BTreeMap::new();
-        for uri in self.shown.remove(&key).unwrap_or_default() {
-            files.insert(uri, Vec::new());
-        }
+        let old = self.shown.remove(&key).unwrap_or_default();
+        let mut uris: BTreeSet<String> = old.into_keys().collect();
         // The editor may have shown something for them before.
-        for (uri, document) in &self.documents {
-            if document.key() == key {
-                files.insert(uri.clone(), Vec::new());
-            }
-        }
+        let own = self.documents.iter().filter(|(_, one)| one.key() == key);
+        uris.extend(own.map(|(uri, _)| uri.clone()));
+        let mut files: BTreeMap<String, Vec<Json>> = BTreeMap::new();
         for problem in problems {
             let severity = if problem.is_warning { 2 } else { 1 };
             let shown = object([
@@ -341,12 +354,19 @@ impl<W: Write> Server<W> {
             let uri = self.uri(&problem.path);
             files.entry(uri).or_default().push(shown);
         }
-        let wrong = files.iter().filter(|(_, problems)| !problems.is_empty());
-        let wrong: BTreeSet<String> = wrong.map(|(uri, _)| uri.clone()).collect();
-        if !wrong.is_empty() {
-            self.shown.insert(key, wrong);
+        uris.extend(files.keys().cloned());
+        if !files.is_empty() {
+            self.shown.insert(key.clone(), files);
         }
-        for (uri, problems) in files {
+        for uri in uris {
+            let own = self.shown.get(&key).and_then(|files| files.get(&uri));
+            let mut problems = own.cloned().unwrap_or_default();
+            let others = self.shown.iter().filter(|(other, _)| **other != key);
+            for problem in others.filter_map(|(_, files)| files.get(&uri)).flatten() {
+                if !problems.contains(problem) {
+                    problems.push(problem.clone());
+                }
+            }
             let params = object([("uri", uri.into()), ("diagnostics", problems.into())]);
             self.send(vec![
                 ("method", "textDocument/publishDiagnostics".into()),
@@ -398,6 +418,35 @@ impl<W: Write> Server<W> {
             word: answer.word,
             text: answer.text,
         })
+    }
+
+    /// Changes that put the document in the style of its project. The size of the indent that the
+    /// editor asks for means nothing: `dzyga fmt` does not know it. `None` if nothing can be done,
+    /// the errors are shown already.
+    fn format(&self, params: &Json) -> Option<Vec<Json>> {
+        let uri = params.get("textDocument").get("uri").text()?;
+        let document = self.documents.get(uri)?;
+        let around = match document.key() {
+            Key::File(_) => Around::default(),
+            Key::Project(root) => {
+                let mut read = |path: &Path| {
+                    let mut open = self.documents.values();
+                    match open.find(|one| one.path == path) {
+                        Some(one) => Ok(one.text.clone()),
+                        None => fs::read_to_string(path),
+                    }
+                };
+                Around::new(&root, &mut read).ok()?
+            }
+        };
+        let text = &document.text;
+        match around.format(&document.path, text) {
+            Ok(Formatted::Text(new)) if new != *text => {
+                let range = place::range(text, 0, text.len());
+                Some(vec![object([("range", range), ("newText", new.into())])])
+            }
+            _ => None,
+        }
     }
 }
 
@@ -455,6 +504,7 @@ fn abilities() -> Json {
         ("textDocumentSync", sync),
         ("definitionProvider", true.into()),
         ("hoverProvider", true.into()),
+        ("documentFormattingProvider", true.into()),
     ]);
     let info = object([
         ("name", "dzyga".into()),

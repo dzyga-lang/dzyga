@@ -632,3 +632,53 @@ fn shared_table() {
     assert!(out.contains("Hits : Table(String, Int)"), "{out}");
     assert!(out.contains("Visits by address."), "{out}");
 }
+
+/// Two modules with one name.
+const TWO_HTTP: &str = "# The top one.
+module Http
+  # Gets it.
+  def get : Int
+    1
+  end
+end
+# A shop.
+module Shop
+  # The near one.
+  module Http
+  end
+  # Uses [::Http.get].
+  def load
+  end
+end
+";
+
+#[test]
+fn name_from_the_top() {
+    let folder = save("top", &[("lib/a.dzg", TWO_HTTP)]);
+    for name in ["Http.get", "Http"] {
+        let (code, out, _) = dzyga(&folder, &["doc", name], "");
+        assert_eq!(code, Some(0));
+        check_doc(&folder, &format!("::{name}"), &out);
+    }
+    check_no_doc(&folder, "::Http.post", &["Http.post"]);
+}
+
+#[test]
+fn link_from_the_top() {
+    let folder = save("top_link", &[("lib/a.dzg", TWO_HTTP)]);
+    let clean = (Some(0), String::new(), String::new());
+    assert_eq!(dzyga(&folder, &["check", "--docs"], ""), clean);
+    let wrong = TWO_HTTP.replace("[::Http.get]", "[::Http.post]");
+    let folder = save("top_no_link", &[("lib/a.dzg", &wrong)]);
+    let (code, out, _) = dzyga(&folder, &["check", "--docs"], "");
+    assert_eq!((code, &*out), (Some(1), "lib/a.dzg:13: no ::Http.post\n"));
+}
+
+#[test]
+fn error_from_the_top_in_an_example() {
+    let source = "module Http\n  # ```\n  # Http.get # => raises ::Http::Timeout\n  # ```\n  \
+                  def get raises Timeout\n    raise Timeout.new\n  end\n  error Timeout\n  end\nend\n";
+    let folder = save("top_raises", &[("lib/a.dzg", source)]);
+    let (code, out, errors) = dzyga(&folder, &["test"], "");
+    assert_eq!(code, Some(0), "{out}{errors}");
+}

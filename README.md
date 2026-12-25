@@ -281,9 +281,11 @@ cargo run -- build examples/numbers.dzg
 ./numbers
 ```
 
-`dzyga build [-o PATH] FILE.dzg` makes an executable file, by default in the current folder. It does not need `dzyga` or the source to run. The build itself needs `clang` 15 or newer: `xcode-select --install` on macOS, the package `clang` on Linux. To use another one, write its path in `DZYGA_CLANG`. The tests of this repository need it too.
+`dzyga build [--only-requires] [-o PATH] FILE.dzg` makes an executable file, by default in the current folder. It does not need `dzyga` or the source to run. The build itself needs `clang` 15 or newer: `xcode-select --install` on macOS, the package `clang` on Linux. To use another one, write its path in `DZYGA_CLANG`. The tests of this repository need it too.
 
 The compiled program works the same as in `dzyga run`: the same output, the same `panic`, the same limit of recursion. Speed next to Rust is in [bench](bench/README.md).
+
+With `--only-requires` the program checks `requires`, but not `ensures` and `invariant`: this is for code where these checks cost too much. A mistake in a condition is still an error of the build.
 
 For now it compiles:
 
@@ -344,9 +346,18 @@ The rest gives the error `not supported yet`, and so does code from a dynamic fi
 cargo run -- run examples/project/main.dzg
 ```
 
-The project root is the directory with a `Spinfile`, which for now can only contain the language version, `dzyga "0.1"`, and the list of `environments`. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
+The project root is the directory with a `Spinfile`, with the language version, `dzyga "0.1"`, the list of `environments`, the spins the project needs and the style of the code, `format`. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
 
 Commands are executed only from the file you run, the others can contain declarations, constants and tests. Without a `Spinfile` a file works on its own.
+
+A spin is a library: a directory with its own `Spinfile` and all its code in one module. `Spinfile` names the directory, for now only a local one:
+
+```ruby
+spin "http", path: "../http"
+spin "json_api", path: "libs/json_api"
+```
+
+The program sees `Http` and `JsonApi`, and a spin sees only what its own `Spinfile` names. See [programs/shop](programs/shop), a project with two spins.
 
 ## Settings
 
@@ -371,6 +382,8 @@ cargo run -- test examples/tests.dzg
 ```
 
 `dzyga test file.dzg` runs the tests from the file and prints a report. `dzyga test` without a file runs the tests of the whole project and can be started from any of its directories. The exit code is 0 if all tests passed, 1 if at least one failed or the program has an error.
+
+It also calls functions with `ensures` and methods of classes with `invariant` with random arguments and shows the simplest ones that break a contract: `broken by: cut(42)`. The arguments are the same every time, `dzyga test --seed 7` takes others.
 
 ## Console
 
@@ -406,9 +419,25 @@ In a simple terminal (`TERM=dumb`) and with input from a file the console works 
 
 A function, class or constant can be declared again, the new declaration works for the following inputs. In a project directory all project names are visible, and the commands in its files are not executed.
 
+## Formatting
+
+`dzyga fmt` writes all files of the project again in one style and names the ones that changed, `dzyga fmt file.dzg lib` only these files and folders. `dzyga fmt --check` changes nothing and exits with code 1 if something would change. Line breaks and comments stay where they are, and the code means the same: if it could change, the file is left as it was. The style is in `Spinfile`:
+
+```ruby
+format do
+  indent 2              # from 1 to 8
+  indent_branches true  # `in` is deeper than `case`
+  max_blank_lines 1     # from 1 to 8
+  hash_spaces false     # `{"a" => 1}`, with `true` it is `{ "a" => 1 }`
+  align_columns true    # columns that you aligned with spaces stay aligned
+end
+```
+
+These are the usual values, write only what differs.
+
 ## Editors
 
-`dzyga lsp` is a language server: an editor starts it and talks to it through stdin and stdout. It shows errors and warnings of `dzyga check` for the text in the editor, also before it is saved, goes to the definition by types, and shows types and comments on hover. In a project all its files are checked. The program does not run, except its macros, and a macro that works for more than 5 seconds is stopped.
+`dzyga lsp` is a language server: an editor starts it and talks to it through stdin and stdout. It shows errors and warnings of `dzyga check` for the text in the editor, also before it is saved, goes to the definition by types, shows types and comments on hover, and formats files. In a project all its files are checked. The program does not run, except its macros, and a macro that works for more than 5 seconds is stopped.
 
 [dzyga-vscode](https://github.com/dzyga-lang/dzyga-vscode) starts it by itself. In another editor set the command `dzyga lsp` for `.dzg` files and `Spinfile`.
 
@@ -417,6 +446,7 @@ A function, class or constant can be declared again, the new declaration works f
 - `crates/dzyga`: the `dzyga` command
 - `crates/dzyga-syntax`: parsing of program text: the lexer and parser of stage 1a
 - `crates/dzyga-ir`: intermediate code (IR), checks of names and arguments
+- `crates/dzyga-fmt`: the formatter
 - `crates/dzyga-macro`: runs macros and puts the code they give into the program
 - `crates/dzyga-interp`: the interpreter, runs the IR
 - `crates/dzyga-native`: compiles IR through LLVM and `clang`

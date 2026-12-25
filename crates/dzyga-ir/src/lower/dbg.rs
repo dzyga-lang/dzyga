@@ -7,13 +7,15 @@ use dzyga_syntax::ast::{Arg, Expr, ExprKind};
 use dzyga_syntax::{Op, Span};
 
 use super::Builder;
+use super::kernel::is_kernel;
 use crate::{InstrKind, Literal, Ty, VarId, Written};
 
 impl Builder<'_> {
     /// `x` from `dbg(x)`. `None` if it is another expression, a wrong call or an own `dbg` method.
     pub fn inside_dbg<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let ExprKind::Call {
-            receiver: None,
+            receiver,
+            safe: false,
             name,
             args,
             block: None,
@@ -27,6 +29,9 @@ impl Builder<'_> {
         };
         if name != "dbg" || arg.name.is_some() || arg.is_splat() {
             return None;
+        }
+        if let Some(receiver) = receiver {
+            return is_kernel(receiver).then_some(&arg.value);
         }
         let own = self.own_method(name).is_some()
             || self.class_rule(name).is_some()

@@ -21,6 +21,7 @@ mod flow;
 mod futures;
 mod generic;
 mod json;
+mod kernel;
 mod lent;
 pub mod library;
 mod log;
@@ -50,7 +51,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     Matcher, Param, SharedTable, Slot, StrPiece, Supervisor, Test, TestSetup, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Sources, Span, Spinfile, Tree, is_hidden, ruby_hint};
+use dzyga_syntax::{Error, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, ruby_hint};
 
 use crate::borrow;
 use crate::builtins::{self, builtins};
@@ -79,6 +80,7 @@ use decorators::{DecoratorInfo, Wrapped, only_calls};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
 use generic::{Found, Infer, give_types, named_by};
+use kernel::is_kernel;
 use library::{TextId, is_library};
 use macros::is_file;
 pub use macros::{MacroProgram, lower_macros};
@@ -176,6 +178,7 @@ pub fn is_builtin(name: &str) -> bool {
             "ARGS",
             config::ENV,
             config::DZYGA,
+            kernel::KERNEL,
         ]
         .contains(&name)
 }
@@ -249,6 +252,9 @@ fn with_library(
         cx.outside_text.clone_from(&merged.outside);
         if let Some((sources, _)) = project {
             cx.files = sources.files().iter().map(|file| file.start).collect();
+            cx.file_spins = sources.files().iter().map(|file| file.spin).collect();
+            cx.spins.clone_from(&sources.spins);
+            cx.spin_uses.clone_from(&sources.uses);
             cx.note_expanded(sources);
         }
         cx.note_shared(&shared);
@@ -574,6 +580,9 @@ fn lower_method(
     function.keep_params();
     function.f.passes = function.cx.def_misses(owner.scope, def);
     function.check_signature(def);
+    if owner.scope != Scope::FILE {
+        function.check_first_call(def);
+    }
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);
     let result = if is_abstract {
@@ -636,6 +645,7 @@ fn lower_method(
 fn sign(cx: &Context, def: &Def, owner: Owner, first: FuncId, function: &mut Function) {
     let own = owner.hidden_params(cx, def);
     let params: Vec<_> = def.params.iter().filter(|p| !p.block).collect();
+    function.place = Some(def.name_span);
     function.borrows = borrows(&params, own);
     let block = def.params.iter().find(|p| p.block);
     let block_type = block.and_then(|p| cx.block_type(owner.scope, p.ty.as_ref()));
@@ -765,6 +775,14 @@ struct Context {
     copies: Vec<ClassId>,
     /// Starts of the program files. Empty if there is only one.
     files: Vec<usize>,
+    /// The spin of each of these files.
+    file_spins: Vec<Option<usize>>,
+    spins: Vec<Spin>,
+    /// Numbers of the spins that the project itself names in its `Spinfile`.
+    spin_uses: Vec<usize>,
+    /// Bodies with the names that code of each spin sees: its own module and the modules of the
+    /// spins it needs. They stand where a file of the project has `Scope::FILE`.
+    spin_scopes: Vec<ScopeId>,
     /// Numbers of texts that are the same file as another one.
     same_files: HashMap<usize, usize>,
     /// The texts of the library that are already here, and the ones the program needs too.
@@ -910,6 +928,7 @@ impl Context {
         mut next_id: FuncId,
     ) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
+        self.collect_spins();
         let args = self.array_of(Ty::Text);
         self.constants.push(Constant {
             name: ARGS.into(),
@@ -922,12 +941,15 @@ impl Context {
         for (file, body) in files.iter().enumerate() {
             self.in_main = Some(file) == main;
             if !self.in_main {
-                self.collect_body(Scope::FILE, body, &mut items, &mut next_id);
+                let first = body.first();
+                let scope = first.map_or(Scope::FILE, |first| self.top_at(first.span));
+                self.collect_body(scope, body, &mut items, &mut next_id);
                 self.other_constants.append(&mut self.body_constants);
                 continue;
             }
             self.collect_main(body, &mut items, &mut next_id);
         }
+        self.link_spins();
         self.collect_library(library, &mut items, &mut next_id);
         self.collect_test_classes(&mut items, &mut next_id);
         self.finish_collect(&items, next_id);
@@ -1481,6 +1503,8 @@ struct Code {
     ready: Option<Ready>,
     /// The type of the place the next call without a dot goes to.
     call_place: Ty,
+    /// Whether the built-in function is called as `Kernel.name`, for the advice in an error.
+    by_full_name: bool,
     /// The type of the call that is being built, if its signature says more than the function.
     gives: Option<Ty>,
     /// What `T` from `forall` is in this call.
@@ -1552,6 +1576,7 @@ impl Code {
             breaks: Vec::new(),
             ready: None,
             call_place: Ty::Unknown,
+            by_full_name: false,
             gives: None,
             found: None,
             maybe_nil: HashMap::new(),
@@ -1598,6 +1623,7 @@ impl Code {
         });
         Function {
             name,
+            place: None,
             class,
             wraps: None,
             file,
@@ -3364,6 +3390,9 @@ impl<'a> Builder<'a> {
         if self.cx.in_macro && is_file(receiver) {
             return self.read_file(written_name, args, block, span);
         }
+        if is_kernel(receiver) && !safe {
+            return self.kernel(written_name, args, block, span);
+        }
         if self.is_log(receiver) {
             return self.log(written_name, args, block, span);
         }
@@ -3414,10 +3443,14 @@ impl<'a> Builder<'a> {
         }
         match named {
             _ if self.calls_own_actor(named, name) => {}
-            Some(Named::Class(id)) => return self.class_call(id, written_name, args, block, span),
+            Some(Named::Class(id)) => {
+                let call = (written_name, args, block);
+                return self.class_call(id, Some(receiver), call, span);
+            }
             Some(Named::Enum(id)) => return self.variant_call(id, written_name, args, block, span),
             Some(Named::Module(scope)) => {
-                return self.module_call(scope, written_name, args, block, span);
+                let call = (written_name, args, block);
+                return self.module_call(scope, receiver, call, span);
             }
             Some(Named::Table(id)) => {
                 let call = (written_name, args, block);
@@ -3688,7 +3721,9 @@ impl<'a> Builder<'a> {
             return self.object_call(None, object, (written, args, block), hint, span);
         }
         match self.class_rule(name) {
-            Some(ClassRule::Call(id)) => return self.class_call(id, written, args, block, span),
+            Some(ClassRule::Call(id)) => {
+                return self.class_call(id, None, (written, args, block), span);
+            }
             Some(ClassRule::Wrong(message)) => {
                 self.cx.error(span, message);
                 self.check_rest(name, args, block);
@@ -3710,6 +3745,19 @@ impl<'a> Builder<'a> {
         if name == "compile_error" {
             return self.compile_error(args, block, span);
         }
+        self.builtin_call(written, args, block, span)
+    }
+
+    /// A call of a built-in function: no function of the program has this name, or it does not
+    /// matter. Any other name is an error.
+    fn builtin_call(
+        &mut self,
+        written: &str,
+        args: &[Arg],
+        block: Option<&BlockArg>,
+        span: Span,
+    ) -> VarId {
+        let (name, bang) = split_bang(written);
         if bang
             && BUILTINS.contains(&name)
             && name != "gets"
@@ -3839,9 +3887,8 @@ impl<'a> Builder<'a> {
     fn module_call(
         &mut self,
         scope: ScopeId,
-        written: &str,
-        args: &[Arg],
-        block: Option<&BlockArg>,
+        receiver: &Expr,
+        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
         span: Span,
     ) -> VarId {
         let (name, _) = split_bang(written);
@@ -3852,7 +3899,8 @@ impl<'a> Builder<'a> {
             let value = self.call_function(&full_name, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);
         }
-        let message = format!("module `{}` has no function `{name}`", module.name);
+        let advice = self.advice_from_top(Named::Module(scope), Some(receiver), name);
+        let message = format!("module `{}` has no function `{name}`{advice}", module.name);
         self.cx.error(span, message);
         self.check_rest(name, args, block);
         self.emit(InstrKind::Nil, span)

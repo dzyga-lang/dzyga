@@ -68,6 +68,12 @@ pub fn no_borrow(ty: &str) -> String {
     )
 }
 
+/// Nobody can take these names.
+pub const BUILTIN_TYPES: &[&str] = &[
+    "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error",
+    "Dynamic", "Future",
+];
+const ONLY_CAPITAL: &str = "only a name with a capital letter can come after `::`: `::Http`";
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
 
@@ -130,6 +136,7 @@ pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
 }
 
 /// The tree of one of the project files. When all are parsed, `check_together` checks them.
+#[derive(Clone)]
 pub struct Tree {
     /// The start of the file among the others.
     pub start: usize,
@@ -313,7 +320,7 @@ pub fn check_last(trees: &[Tree]) -> Result<(), Vec<Error>> {
 }
 
 /// `first` is the number of the first tree that is not checked yet.
-fn check_from(trees: &[Tree], first: usize) -> Result<(), Vec<Error>> {
+pub fn check_from(trees: &[Tree], first: usize) -> Result<(), Vec<Error>> {
     if trees[first..].iter().all(|tree| tree.gone_reads.is_empty()) {
         return Ok(());
     }
@@ -476,6 +483,7 @@ struct Parser<'a> {
 }
 
 /// A read of a variable that is no longer here, or `assert(...)`.
+#[derive(Clone)]
 struct GoneRead {
     name: String,
     /// Modules around, from outer to inner.
@@ -1142,7 +1150,7 @@ impl Parser<'_> {
             }
             let span = self.bump_span();
             self.pos += 1;
-            if let Some(TokenKind::Const(_)) = self.peek() {
+            if let Some(TokenKind::Const(_) | TokenKind::Op(Op::ColonColon)) = self.peek() {
                 types.push(self.type_path("error name")?);
             }
             let name = name.unwrap_or(self.text(span));
@@ -1858,7 +1866,8 @@ impl Parser<'_> {
         let Some(next) = self.tokens.get(self.pos + 1).filter(|t| t.space_before) else {
             return false;
         };
-        let titled = matches!(next.kind, TokenKind::Str { .. } | TokenKind::Const(_));
+        let titled = matches!(next.kind, TokenKind::Str { .. } | TokenKind::Const(_))
+            || self.at_root(self.pos + 1);
         let opens = |kind: &TokenKind| {
             [TokenKind::Keyword(Keyword::Do), TokenKind::Op(Op::LBrace)].contains(kind)
         };
@@ -1904,10 +1913,23 @@ impl Parser<'_> {
             && next.is_some_and(|t| t.kind == TokenKind::Op(Op::Colon) && !t.space_before)
     }
 
+    /// Whether `::Http` starts at this token.
+    fn at_root(&self, at: usize) -> bool {
+        self.after_root(at) != at
+    }
+
+    /// The number of the token after `::` that stands before a name.
+    fn after_root(&self, at: usize) -> usize {
+        let is_root = matches!(self.tokens.get(at..at + 2), Some([dots, name])
+            if dots.kind == TokenKind::Op(Op::ColonColon)
+                && matches!(name.kind, TokenKind::Const(_)));
+        at + usize::from(is_root)
+    }
+
     /// Whether there is a name or a string after `describe` and `do` or `tags:` right after them.
     fn at_group(&self) -> bool {
         let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
-        let mut at = self.pos + 1;
+        let mut at = self.after_root(self.pos + 1);
         match kind(at) {
             Some(TokenKind::Str { tag: None, .. }) => {}
             Some(TokenKind::Const(_)) => {
@@ -2010,7 +2032,7 @@ impl Parser<'_> {
         {
             return false;
         }
-        at += 1;
+        at = self.after_root(at + 1);
         match kind(at) {
             Some(TokenKind::Const(_)) => {
                 while kind(at + 1) == Some(&TokenKind::Op(Op::ColonColon))
@@ -2390,8 +2412,9 @@ impl Parser<'_> {
     fn group(&mut self) -> Parsed<Group> {
         self.enter()?;
         let word = self.bump_span();
-        let (name, name_span) = if let Some(TokenKind::Const(_)) = self.peek() {
-            let path = self.type_path("name with a capital letter")?;
+        let is_path = matches!(self.peek(), Some(TokenKind::Const(_))) || self.at_root(self.pos);
+        let (name, name_span) = if is_path {
+            let path = self.type_path("name with a capital letter")?.in_file();
             (GroupName::Path(path.path), path.span)
         } else {
             let (name, span) = self.title(word)?;
@@ -3031,6 +3054,7 @@ impl Parser<'_> {
         matches!(word, "extend" | "use" | "decorator")
             && next.is_some_and(|t| {
                 t.space_before && matches!(t.kind, TokenKind::Const(_) | TokenKind::Name(_))
+                    || word == "extend" && t.space_before && self.at_root(self.pos + 1)
             })
             && !self.in_def
             && !self.in_module
@@ -3053,7 +3077,7 @@ impl Parser<'_> {
             return self.decorator(word);
         }
         let small = "the name of a type starts with a capital letter: `extend Int`";
-        let ty = self.declared_path("type name", small)?;
+        let ty = self.declared_path("type name", small)?.in_file();
         let of_part = self.at_op(Op::LParen) || self.at_op(Op::Question);
         if of_part && !self.space_before() {
             let what = if self.at_op(Op::LParen) {
@@ -3581,7 +3605,7 @@ impl Parser<'_> {
     /// `Shop::Named`. `what` is what must be here, `small` is the error about a small letter.
     fn declared_path(&mut self, what: &str, small: &str) -> Parsed<TypePath> {
         let start = self.start();
-        let mut path = Vec::new();
+        let mut path = self.path_start()?;
         loop {
             match self.peek() {
                 Some(TokenKind::Const(name)) => path.push(name.clone()),
@@ -3901,7 +3925,9 @@ impl Parser<'_> {
                 let data = self.data_patterns(&name, names)?;
                 PatternKind::Variant { name, data }
             }
-            Some(TokenKind::Const(_)) => self.struct_pattern(names)?,
+            Some(TokenKind::Const(_) | TokenKind::Op(Op::ColonColon)) => {
+                self.struct_pattern(names)?
+            }
             Some(TokenKind::Str { tag: None, parts }) => {
                 if parts.iter().any(|part| matches!(part, StrPart::Code(_))) {
                     return fail(self.span(), "a string after `in` cannot have `#{}`");
@@ -4099,10 +4125,43 @@ impl Parser<'_> {
         Ok(PatternKind::Struct { path, fields })
     }
 
+    /// The start of a path. `::Http` looks from the top: such a path has an empty name first. Nobody
+    /// can take the name of a built-in type, so `::Int` is just `Int`.
+    fn path_start(&mut self) -> Parsed<Vec<String>> {
+        if !self.at_op(Op::ColonColon) {
+            return Ok(Vec::new());
+        }
+        self.pos += 1;
+        match self.peek() {
+            Some(TokenKind::Const(name)) if BUILTIN_TYPES.contains(&name.as_str()) => {
+                Ok(Vec::new())
+            }
+            Some(TokenKind::Const(_)) => Ok(vec![String::new()]),
+            Some(TokenKind::Name(_)) => fail(self.span(), ONLY_CAPITAL),
+            _ => self.expected("name with a capital letter"),
+        }
+    }
+
+    /// `::Http` in an expression, we are at `::`.
+    fn root_name(&mut self, start: usize) -> Parsed<Expr> {
+        if self.path_start()?.is_empty() {
+            return self.primary();
+        }
+        if let Some(TokenKind::Const(name)) = self.peek() {
+            self.note_outside(name.clone().as_str(), self.span());
+        }
+        let scope = Expr {
+            kind: ExprKind::Const(String::new()),
+            span: Span { start, end: start },
+        };
+        self.pos -= 1;
+        self.path(start, scope)
+    }
+
     /// A name that starts with a capital letter, `::` is allowed.
     fn type_path(&mut self, what: &str) -> Parsed<TypePath> {
         let start = self.start();
-        let mut path = Vec::new();
+        let mut path = self.path_start()?;
         loop {
             let Some(TokenKind::Const(name)) = self.peek() else {
                 return self.expected(what);
@@ -4850,7 +4909,9 @@ impl Parser<'_> {
                 .iter()
                 .skip(1)
                 .find(|t| t.kind != TokenKind::Newline)
-                .is_some_and(|t| matches!(t.kind, TokenKind::Const(_)));
+                .is_some_and(|t| {
+                    matches!(t.kind, TokenKind::Const(_) | TokenKind::Op(Op::ColonColon))
+                });
             if !(more && self.eat_op(Op::Comma)) {
                 return Ok(errors);
             }
@@ -4989,7 +5050,7 @@ impl Parser<'_> {
                 ),
             };
         }
-        let mut path = Vec::new();
+        let mut path = self.path_start()?;
         loop {
             let Some(TokenKind::Const(name)) = self.peek() else {
                 return self.expected("type");
@@ -5421,7 +5482,10 @@ impl Parser<'_> {
                 *safe_chain |= safe;
                 self.after_dot(start, expr, safe).map(More)
             }
-            Some(TokenKind::Op(Op::ColonColon)) => self.path(start, expr).map(More),
+            // `puts ::Http::MAX` is a call.
+            Some(TokenKind::Op(Op::ColonColon)) if !(bare && spaced && !self.space_after()) => {
+                self.path(start, expr).map(More)
+            }
             Some(TokenKind::Op(Op::LBracket)) if !(bare && spaced) => {
                 self.index(start, expr).map(More)
             }
@@ -6097,7 +6161,7 @@ impl Parser<'_> {
 
     /// Whether a name with a capital letter comes next with `(` or `?` right after it.
     fn at_whole_type(&self) -> bool {
-        let mut at = self.pos;
+        let mut at = self.after_root(self.pos);
         let op = |at: usize| match self.tokens.get(at) {
             Some(Token {
                 kind: TokenKind::Op(op),
@@ -6321,6 +6385,7 @@ impl Parser<'_> {
                 self.note_outside(&name, self.span());
                 ExprKind::Const(name)
             }
+            TokenKind::Op(Op::ColonColon) => return self.root_name(start),
             TokenKind::Keyword(Keyword::Nil) => ExprKind::Nil,
             TokenKind::Keyword(Keyword::True) => ExprKind::Bool(true),
             TokenKind::Keyword(Keyword::False) => ExprKind::Bool(false),
@@ -7215,6 +7280,7 @@ fn starts_expression(kind: &TokenKind) -> bool {
                 | Op::Tilde
                 | Op::Arrow
                 | Op::Dollar
+                | Op::ColonColon
         ),
         TokenKind::Comment(_) | TokenKind::Newline => false,
     }

@@ -12,3 +12,10 @@ puts(Shop::CURRENCY)
 puts(Shop.format(50))
 puts(Shop::Item.new(name: <"Tea">, price: 120))
 puts(Shop::Item.free(<"Bag">))
+module Bank
+  module Shop
+    CURRENCY = <"EUR">
+  end
+  def report() { puts(Shop::CURRENCY, ::Shop::CURRENCY) }
+end
+Bank.report()

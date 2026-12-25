@@ -26,3 +26,16 @@ puts Shop::CURRENCY
 puts Shop.format(50)
 puts Shop::Item.new(name: "Tea", price: 120)
 puts Shop::Item.free("Bag")
+
+module Bank
+  module Shop
+    CURRENCY = "EUR"
+  end
+
+  # Names are looked up from the nearest module, and `::` starts from the top.
+  def report
+    puts Shop::CURRENCY, ::Shop::CURRENCY
+  end
+end
+
+Bank.report

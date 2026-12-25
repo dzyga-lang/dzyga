@@ -137,12 +137,23 @@ impl Word {
                 return None;
             };
             names.push(name.as_str());
-            let has_scope = at >= 1 && self.tokens[at - 1].kind == TokenKind::Op(Op::ColonColon);
-            if !has_scope {
+            let scope = at.checked_sub(1).map(|at| &self.tokens[at]);
+            let scope = scope.filter(|scope| scope.kind == TokenKind::Op(Op::ColonColon));
+            let Some(scope) = scope else {
                 names.reverse();
                 return Some((names.join("::"), token.span.start));
+            };
+            let outer = at.checked_sub(2).map(|at| &self.tokens[at]);
+            let is_outer = |outer: &&Token| {
+                matches!(outer.kind, TokenKind::Const(_)) && outer.span.end == scope.span.start
+            };
+            if outer.filter(is_outer).is_none() {
+                // `::Http`
+                names.push("");
+                names.reverse();
+                return Some((names.join("::"), scope.span.start));
             }
-            at = at.checked_sub(2)?;
+            at -= 2;
         }
     }
 }

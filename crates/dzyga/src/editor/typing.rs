@@ -266,6 +266,11 @@ pub fn at_cursor(before: &str) -> (Around, usize) {
     };
     last -= 1;
     match receiver(&tokens[..last]) {
+        // `::` with nothing before it: names from the top.
+        _ if op == Op::ColonColon && is_root(tokens, last) => {
+            let receiver = dot.span.start..dot.span.start;
+            (Around::After { dot: op, receiver }, start)
+        }
         Some(first) => {
             let receiver = tokens[first].span.start..dot.span.start;
             (Around::After { dot: op, receiver }, start)
@@ -274,12 +279,23 @@ pub fn at_cursor(before: &str) -> (Around, usize) {
     }
 }
 
+/// Whether this `::` starts a path: `::Http`, `puts ::Http`.
+fn is_root(tokens: &[Token], at: usize) -> bool {
+    let before = at.checked_sub(1).map(|before| &tokens[before]);
+    !before.is_some_and(|before| {
+        matches!(before.kind, TokenKind::Const(_)) && !tokens[at].space_before
+    })
+}
+
 /// The first token of the expression that these tokens end with.
 fn receiver(tokens: &[Token]) -> Option<usize> {
     let mut first = tokens.len();
     loop {
         first = operand(&tokens[..first])?;
         let before = first.checked_sub(1).map(|before| &tokens[before]);
+        if is_op(before, &[Op::ColonColon]) && is_root(tokens, first - 1) {
+            return Some(first - 1);
+        }
         if !is_op(before, &[Op::Dot, Op::SafeDot, Op::ColonColon]) {
             return Some(first);
         }

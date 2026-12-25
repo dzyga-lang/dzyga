@@ -7,6 +7,7 @@ use crate::debugger::Debugger;
 use crate::falls::Clock;
 use crate::futures::Mail;
 use crate::json;
+use crate::random::Watch;
 use crate::renew::{Held, Renewer};
 use crate::settings::{HIDDEN, Settings};
 use crate::stopping::Living;
@@ -46,6 +47,8 @@ pub struct Output<'a> {
     pub team: Team,
     pub living: Living,
     pub timers: Timers,
+    /// Only a random test of a contract has it.
+    pub watch: Option<Watch>,
     /// This is `dzyga run`: the end of the code is not the end while there are timers.
     pub is_whole: bool,
 }

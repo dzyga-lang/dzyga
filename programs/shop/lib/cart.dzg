@@ -1,0 +1,20 @@
+# The part of the shop itself. Its own `Invoice` is not the spin, that one is `::Invoice`.
+module Shop
+  # Delivery on the bill of the shop.
+  module Invoice
+    # The delivery is free for big orders.
+    def delivery(goods : Money::Amount) : Money::Amount
+      if goods.cents >= 5000
+        Money.zero
+      else
+        Money.of(4, 90)
+      end
+    end
+  end
+
+  # Everything that the customer pays.
+  def total(lines : borrow Array(::Invoice::Line)) : Money::Amount
+    goods = ::Invoice.goods(lines)
+    goods + ::Invoice.tax(goods) + Invoice.delivery(goods)
+  end
+end

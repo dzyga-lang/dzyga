@@ -1,0 +1,14 @@
+module Log
+  def puts(text : String) { Kernel.puts(<"[log] " #{$text}>) }
+  def start() { puts(<"start">); Kernel.puts(<"plain">) }
+end
+Log.start()
+puts(<"outside">)
+class Door
+  def exit() : String { <"to the street"> }
+  def show() { Kernel.puts(exit) }
+end
+Door.new().show()
+n = 0
+Kernel.loop() {|| $n += 1; if ($n == 3) { break } }
+Kernel.puts($n, Kernel.dbg(($n * 2)))

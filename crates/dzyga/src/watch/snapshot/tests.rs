@@ -322,6 +322,7 @@ fn snapshot(files: &[(&str, u64)]) -> Snapshot {
         given: state(0),
         real: Some("main".into()),
         root: Some("".into()),
+        spins: Vec::new(),
         files: files.collect(),
         read: BTreeMap::new(),
     }
@@ -440,7 +441,7 @@ fn quiet(changes: &mut Changes, watched: &mut Watched) -> Vec<String> {
 fn read(folder: &Folder, names: &[&str]) -> Files {
     let files = Files::new(&folder.0);
     for name in names {
-        let _ = files.read(name);
+        let _ = files.read(None, name);
     }
     files
 }
