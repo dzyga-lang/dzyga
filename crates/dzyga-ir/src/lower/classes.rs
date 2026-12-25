@@ -8,6 +8,7 @@ pub mod factories;
 mod groups;
 mod inherit;
 mod json;
+mod keyed;
 mod mixins;
 mod singles;
 
@@ -35,11 +36,12 @@ use crate::structs::closed_field;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
-    InstrKind, Library, Literal, Params, Ty, Types, VarId, Written,
+    InstrKind, Keyed, Library, Literal, Params, Ty, Types, VarId, Written,
 };
 pub use constructors::AddedFields;
 pub use groups::{Hidden, LetNeed, SetupInfo, list_tests, lower_group, lower_setup, lower_test};
 pub use inherit::{no_text, show_type};
+use keyed::keyed;
 pub use mixins::{Before, Link, lower_copies};
 
 /// Types the language has by itself.
@@ -61,6 +63,7 @@ pub struct ClassInfo {
     id: ClassId,
     pub kind: ClassKind,
     pub single: Option<crate::Single>,
+    pub keyed: Option<Keyed>,
     /// Set for classes that only tests have.
     pub(super) hidden: Hidden,
     /// The class of the only object of a `config`.
@@ -584,6 +587,7 @@ impl ClassInfo {
         crate::Class {
             kind: self.kind,
             single: self.single,
+            keyed: self.keyed,
             group: self.hidden != Hidden::No,
             is_config: self.is_config,
             is_dynamic: self.is_dynamic,
@@ -622,6 +626,7 @@ impl Generic for Rc<ClassInfo> {
             id: self.id,
             kind: self.kind,
             single: self.single,
+            keyed: self.keyed,
             hidden: self.hidden,
             is_config: self.is_config,
             code: self.code,
@@ -839,6 +844,7 @@ impl Context {
             id,
             kind: class.kind,
             single: None,
+            keyed: keyed(class),
             hidden: Hidden::No,
             is_config: false,
             code: own.code,
@@ -1198,6 +1204,9 @@ impl Context {
             self.error(method.span, message);
         } else if method.on_class && def.name == "spawn" && class.kind == ClassKind::Actor {
             let message = "an actor already has `spawn`, it is created automatically";
+            self.error(method.span, message);
+        } else if method.on_class && def.name == "at" && info.keyed.is_some() {
+            let message = "an actor with a `key` already has `at`, it is created automatically";
             self.error(method.span, message);
         } else if method.on_class {
             // Other names do not clash with fields and methods of the object.
@@ -1788,6 +1797,7 @@ impl Builder<'_> {
     }
 
     fn write_field(&mut self, field: &OwnField, value: VarId, span: Span) {
+        self.check_key_write(field, span);
         let write = InstrKind::SetField {
             object: self.object(span),
             class: field.class,
@@ -2120,7 +2130,7 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        if let Some(message) = self.closed_start(name) {
+        if let Some(message) = self.closed_hook(name) {
             self.check_rest(name, args, block);
             if self.is_dynamic {
                 let text = self.emit(InstrKind::Str(message.into()), span);
@@ -2227,6 +2237,14 @@ impl Builder<'_> {
                 class.name
             );
             self.cx.error(span, message);
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
+        if class.keyed.is_some() && name == "at" {
+            return self.at(id, &class, written, args, block, span);
+        }
+        if class.keyed.is_some() && ["new", "spawn"].contains(&name) {
+            self.cx.error(span, class.only_by_key());
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }

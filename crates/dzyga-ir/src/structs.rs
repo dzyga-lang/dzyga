@@ -5,7 +5,7 @@ use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::is_hidden;
 
 use crate::ir::inherits;
-use crate::names::{ON_START, similar};
+use crate::names::{ON_START, is_hook, similar};
 use crate::{
     Access, Class, ClassId, Classes, Field, FieldId, Literal, Method, MethodParam, Written,
     missing_argument, rest_by_name,
@@ -55,8 +55,8 @@ impl Class {
         let own = &classes[id];
         let found = own.methods.iter().position(|method| &*method.name == name);
         if let Some(found) = found {
-            if own.is_actor() && name == ON_START {
-                return Err(closed_start(&own.name));
+            if own.is_actor() && is_hook(name) {
+                return Err(closed_hook(&own.name, name));
             }
             see_method(classes, &own.methods[found], from)?;
             return Ok(Use::Method(found));
@@ -205,10 +205,11 @@ fn see_method(classes: &Classes, method: &Method, from: Option<ClassId>) -> Resu
     ))
 }
 
-pub fn closed_start(actor: &str) -> String {
+pub fn closed_hook(actor: &str, name: &str) -> String {
+    let when = if name == ON_START { "starts" } else { "stops" };
     format!(
-        "`on_start` of actor `{actor}` cannot be called: the language calls it itself when the \
-         actor starts"
+        "`{name}` of actor `{actor}` cannot be called: the language calls it itself when the \
+         actor {when}"
     )
 }
 

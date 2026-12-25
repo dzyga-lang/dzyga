@@ -591,8 +591,8 @@ fn lower_method(
         function.emit(InstrKind::Nil, end)
     };
     function.end(End::Return(result));
-    // An error that leaves `on_start` is a fall of the actor.
-    if !is_abstract && !function.is_on_start(def) && !is_hidden(&def.name) {
+    // An error that leaves `on_start` or `on_stop` is a fall of the actor.
+    if !is_abstract && !function.is_hook(def) && !is_hidden(&def.name) {
         function.check_declared(def);
     }
     let mut function = function.finish(full_name.clone(), own + params.len());

@@ -833,6 +833,10 @@ pub struct Class {
     pub kind: ClassKind,
     /// Set for `single actor` and `main actor`.
     pub single: Option<Single>,
+    /// Only an actor has it.
+    pub key: Option<Key>,
+    /// Only an actor has it.
+    pub idle_stop: Option<IdleStop>,
     pub name: String,
     pub name_span: Span,
     /// `T` in `class Stack(T)`. An `error` and a mixin never have them.
@@ -856,6 +860,23 @@ pub struct Class {
     pub items: Body,
     /// Where the lines with only `private` are, in the order of the file.
     pub privates: Vec<Span>,
+}
+
+/// `key user_id : Int`. It is also one of the fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Key {
+    pub name: String,
+    /// The word `key`.
+    pub span: Span,
+}
+
+/// `idle_stop 10.minutes`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleStop {
+    /// More than zero.
+    pub seconds: u64,
+    /// The word `idle_stop`.
+    pub span: Span,
 }
 
 /// `config App ... end`

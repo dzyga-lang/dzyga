@@ -1,7 +1,8 @@
 use std::io::{self, Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dzyga_ir::parallel::PARALLEL_MAP;
@@ -27,6 +28,7 @@ use crate::futures::{self, Answer, Future, Mail, Message, Turn};
 use crate::hash;
 use crate::input::{Input, STOPPED};
 use crate::json;
+use crate::keyed::At;
 use crate::keys;
 use crate::lazy::{self, Pending};
 use crate::lent;
@@ -46,6 +48,7 @@ use crate::steps::{
     Param, Steps, arrange, binary, call_method, index, join, member, plain, set_index, set_name,
     shown, text,
 };
+use crate::stopping::{self, Asked, Living, Stopping};
 use crate::supervisors::{self, Charge, Picked, Team};
 use crate::table::{Kind, Table};
 use crate::tags::{self, Call};
@@ -305,7 +308,7 @@ impl Frame {
     }
 
     /// The actor whose earlier messages have to go before this call.
-    fn is_after(&self, program: &Program) -> Option<Rc<Object>> {
+    fn is_after(&self, program: &Program, frames: &Stack) -> Option<Rc<Object>> {
         let (func, first) = match self.steps.as_deref() {
             None => (self.func, self.vars.first()),
             Some(Steps::Method { func, ready, .. }) => (*func, ready.first()),
@@ -314,15 +317,21 @@ impl Frame {
         let Some(Value::Object(object)) = first else {
             return None;
         };
+        let has_to_look = object.actor().is_some() && frames.has_to_look(object);
         let has_mail = object.actor().is_some_and(|actor| !actor.queue.is_empty());
-        if !has_mail && !object.is_parked() {
+        if !has_mail && !object.is_parked() && !has_to_look {
             return None;
         }
         let args = match self.steps.as_deref() {
             Some(Steps::Method { ready, .. }) => ready,
             _ => &self.vars,
         };
-        actors::receiver(program, func, args).ok().flatten()
+        match actors::receiver(program, func, args) {
+            Ok(receiver) => receiver,
+            // The message wakes it.
+            Err(Closed::Down(actor, _)) if actor.is_asleep() => Some(actor),
+            Err(_) => None,
+        }
     }
 
     /// The check of an object after an instruction of this code.
@@ -384,7 +393,23 @@ impl Frame {
         self.steps.as_deref()
     }
 
-    fn serving(&self) -> Option<&Serving> {
+    pub fn stopping(stopping: Stopping) -> Self {
+        Self::steps(Steps::Stopping(stopping))
+    }
+
+    pub fn as_stopping(&mut self) -> Option<&mut Stopping> {
+        match self.steps.as_deref_mut() {
+            Some(Steps::Stopping(stopping)) => Some(stopping),
+            _ => None,
+        }
+    }
+
+    /// Whether this call starts fallen actors again.
+    pub fn restarts(&self) -> bool {
+        matches!(self.as_steps(), Some(Steps::Restart(_)))
+    }
+
+    pub fn serving(&self) -> Option<&Serving> {
         match self.as_steps() {
             Some(Steps::Serve(serving)) => Some(serving),
             _ => None,
@@ -565,6 +590,7 @@ impl Frame {
                     Some(serving.catch(exit))
                 }
                 Steps::Guard(guard) => guard.catch(exit),
+                Steps::Stopping(stopping) => stopping.catch(program, exit, caught),
                 _ => Some(exit),
             };
         }
@@ -668,10 +694,22 @@ pub fn run_at<'a>(
     debugger: Option<&'a mut dyn Debugger>,
     clock: Clock<'a>,
 ) -> Result<(), Stop> {
-    run_all(program, env, debugger, clock, None)
+    run_until(program, env, debugger, clock, Arc::default())
 }
 
-/// The same, and `renewer` can change the code while the program runs.
+/// The same, and when somebody writes a number to `signal`, the actors stop, and the program ends
+/// with this code.
+pub fn run_until<'a>(
+    program: &Program,
+    env: Env<'a>,
+    debugger: Option<&'a mut dyn Debugger>,
+    clock: Clock<'a>,
+    signal: Arc<AtomicUsize>,
+) -> Result<(), Stop> {
+    run_all(program, env, debugger, clock, signal, None)
+}
+
+/// The same, and `renewer` can change the code while the program runs. Nobody asks it to stop.
 pub fn run_renewed<'a>(
     program: &Program,
     env: Env<'a>,
@@ -679,7 +717,8 @@ pub fn run_renewed<'a>(
     renewer: &'a mut dyn Renewer,
 ) -> Result<(), Stop> {
     let _noting = Noting::start();
-    run_all(program, env, None, clock, Some(renewer))
+    let signal = Arc::default();
+    run_all(program, env, None, clock, signal, Some(renewer))
 }
 
 fn run_all<'a>(
@@ -687,9 +726,11 @@ fn run_all<'a>(
     env: Env<'a>,
     debugger: Option<&'a mut dyn Debugger>,
     clock: Clock<'a>,
+    signal: Arc<AtomicUsize>,
     renewer: Option<&'a mut dyn Renewer>,
 ) -> Result<(), Stop> {
     let mut input = Input::new(env.input);
+    input.end_with(signal);
     let mut output = Output {
         out: env.out,
         errors: env.errors,
@@ -706,6 +747,7 @@ fn run_all<'a>(
         fallen: None,
         mail: Mail::default(),
         team: Team::default(),
+        living: Living::default(),
         timers: Timers::default(),
         is_whole: true,
     };
@@ -790,6 +832,20 @@ pub fn start_again(
     go(program, first, constants, input, output).map(|_| ())
 }
 
+/// Stops the actors after a test or at the end of the console.
+pub fn stop_actors(
+    program: &Program,
+    constants: &mut [Option<Value>],
+    input: &mut Input,
+    output: &mut Output,
+) -> Result<(), Stop> {
+    if !output.living.have_on_stop(program) {
+        return Ok(());
+    }
+    let first = Frame::stopping(Stopping::new(Value::Nil, None));
+    go(program, first, constants, input, output).map(|_| ())
+}
+
 /// Goes on until this call ends.
 fn go(
     program: &Program,
@@ -824,20 +880,32 @@ fn go_to_end(
                 fallen.append(&mut frames.fallen);
             }
         }
-        match halt? {
+        let is_whole = output.is_whole;
+        let halt = match halt {
+            Err(Stop::Exit { code, span }) if is_whole && frames.needs_stopping(program) => {
+                frames.stop_actors(program, Value::Nil, Some((code, span)));
+                continue;
+            }
+            halt => halt?,
+        };
+        match halt {
             Halt::Done(value) => {
-                if output.is_whole || !std::mem::replace(&mut frames.has_ended, true) {
+                if is_whole || !std::mem::replace(&mut frames.has_ended, true) {
                     frames.note_due(program);
                 }
                 let mut woken = Woken::Due;
                 if frames.mail.is_over() {
-                    if !output.is_whole {
+                    if !is_whole || frames.is_stopping {
                         return Ok(value);
                     }
                     woken = due::wait(program, frames, input, output)?;
                 }
                 if matches!(woken, Woken::Never) {
-                    return Ok(value);
+                    if !frames.needs_stopping(program) {
+                        return Ok(value);
+                    }
+                    frames.stop_actors(program, value, None);
+                    continue;
                 }
                 frames.push(Frame::steps(Steps::Finish(Some(value))));
                 if matches!(woken, Woken::Renews) {
@@ -850,6 +918,12 @@ fn go_to_end(
                 let added = debugger::ask(program, frames, input, output)?;
                 frames.timers.pause(frames.now().saturating_sub(start));
                 newer = added.or(newer);
+            }
+            Halt::Late => {
+                frames.give_up_stopping(program);
+                frames.print_records(program, output)?;
+                let span = Span { start: 0, end: 0 };
+                return Err(Stop::Exit { code: 1, span });
             }
             Halt::Renews => {
                 let version = renew::renew(frames, output);
@@ -865,6 +939,8 @@ enum Halt {
     Done(Value),
     /// On the top there is `Steps::Debug`: the next thing to run comes from a person.
     Asks,
+    /// The time to stop the actors is over.
+    Late,
     /// There is a new version of the code.
     Renews,
 }
@@ -880,6 +956,10 @@ fn go_on(
     let renews = output.renewer.as_ref().map(|renewer| renewer.flag());
     let renews = || (renews.as_ref()).is_some_and(|flag| flag.load(Ordering::Relaxed));
     loop {
+        if let Some(exit) = frames.interrupted() {
+            leave(program, frames, exit)?;
+            continue;
+        }
         let top = frames.len() - 1;
         let frame = &mut frames[top];
         if let Some(steps) = &mut frame.steps {
@@ -894,6 +974,35 @@ fn go_on(
                 }
                 continue;
             }
+            if matches!(**steps, Steps::Stopping(_)) {
+                let is_end = frames.is_stopping;
+                frames.note_lost(program, is_end);
+                if let Some(code) = input.signal().filter(|_| !frames.asked.is_noted()) {
+                    frames.note_signal(code);
+                }
+                if frames.is_late() {
+                    return Ok(Halt::Late);
+                }
+                let next = frames.next_to_stop(program);
+                frames.print_records(program, output)?;
+                match next {
+                    stopping::Next::Take(actor) => {
+                        take_message(program, frames, &actor)?;
+                    }
+                    stopping::Next::Stop(actor, called) => {
+                        serve(frames, actor, false);
+                        push(program, frames, called)?;
+                    }
+                    stopping::Next::Slept => {
+                        frames.pop();
+                    }
+                    stopping::Next::End(value, None) => return Ok(Halt::Done(value)),
+                    stopping::Next::End(_, Some((code, span))) => {
+                        return Err(Stop::Exit { code, span });
+                    }
+                }
+                continue;
+            }
             if matches!(
                 **steps,
                 Steps::Post(_)
@@ -905,6 +1014,9 @@ fn go_on(
             ) {
                 frames.note_lost(program, false);
                 frames.print_records(program, output)?;
+                if frames.looks_after_idle(program) {
+                    continue;
+                }
                 match take_turn(program, frames)? {
                     Some(value) => return Ok(Halt::Done(value)),
                     None => continue,
@@ -925,6 +1037,9 @@ fn go_on(
             let target = frame.target;
             if let Steps::Serve(serving) = &mut **steps {
                 let answer = serving.answer(result);
+                let actor = serving.actor().clone();
+                let is_timer = serving.is_timer;
+                frames.note_end(program, &actor, is_timer);
                 answer_message(program, frames, answer)?;
                 // The version could have been waiting for this very actor.
                 if renews() {
@@ -998,11 +1113,20 @@ fn go_on(
                 return Ok(Halt::Renews);
             }
             if !is_branch
-                && frames.looks_at_clock()
-                && let Some(call) = frames.expired()
+                && let Some(code) = input.signal()
+                && !frames.asked.is_noted()
             {
-                time_out(program, frames, call)?;
+                frames.note_signal(code);
                 continue;
+            }
+            if !is_branch && frames.looks_at_clock() {
+                if frames.is_late() {
+                    return Ok(Halt::Late);
+                }
+                if let Some(call) = frames.expired() {
+                    time_out(program, frames, call)?;
+                    continue;
+                }
             }
             let frame = &mut frames[top];
             match &block.end {
@@ -1270,6 +1394,31 @@ fn go_on(
             } => {
                 let maker = frame.maker(program, instr.target);
                 match maker.spawn(*class, values) {
+                    Ok((actor, values)) if program.classes[*class].keyed.is_some() => {
+                        if frames.puts_to_sleep(program, None) {
+                            // The same instruction will run again after it.
+                            frames[top].next -= 1;
+                            continue;
+                        }
+                        match frames.living.by_key().at(program, actor, values) {
+                            Err(message) => Err(message),
+                            Ok(At::Known(actor)) => {
+                                // In the code of an actor only this one could sleep.
+                                if frames.puts_to_sleep(program, Some(&actor)) {
+                                    frames[top].next -= 1;
+                                    continue;
+                                }
+                                frames.touch(program, &actor);
+                                Ok(Value::Object(actor))
+                            }
+                            Ok(At::Start(actor, values)) => {
+                                actor.note_spawn(&values, None, instr.span);
+                                actor.note_root(Charge::Keyed);
+                                start(program, frames, (actor, values), Some(instr.target))?;
+                                continue;
+                            }
+                        }
+                    }
                     Ok((actor, values)) => {
                         let owner = frames.server().filter(|_| !under_root);
                         actor.note_spawn(&values, owner, instr.span);
@@ -1495,7 +1644,6 @@ fn go_on(
                     of: Alive::new(vars[*actor].as_object()),
                     word: *word,
                     code,
-                    holds: true,
                     setter: frame.sender_place(),
                     target: instr.target,
                 };
@@ -1524,12 +1672,27 @@ fn go_on(
                     frames.push(Frame::steps(Steps::Finish(None)));
                     continue;
                 }
+                if frames.puts_to_sleep(program, None) {
+                    frames[top].next -= 1;
+                    continue;
+                }
                 // Otherwise the question would appear after the answer. Flushing on every line is
                 // expensive.
                 if input.may_wait() {
                     output.out.flush()?;
                 }
-                match input.line() {
+                let line = input.line();
+                if let Some(code) = input.signal()
+                    && !frames.asked.is_noted()
+                {
+                    // The code of the file gets no answer.
+                    frames.note_signal(code);
+                    if let Some(exit) = frames.interrupted() {
+                        leave(program, frames, exit)?;
+                        continue;
+                    }
+                }
+                match line {
                     Err(reason) if reason == STOPPED => {
                         let exit = panic_on_stop(program, frames);
                         leave(program, frames, exit)?;
@@ -1834,6 +1997,13 @@ pub struct Stack<'a> {
     limits: Vec<(usize, Duration)>,
     /// How many times we could have looked at the clock.
     passes: u32,
+    pub living: Living,
+    /// Set if a signal has come.
+    pub asked: Asked,
+    /// The program has ended, and its actors stop.
+    pub is_stopping: bool,
+    /// When the time to stop is over.
+    pub stop_until: Option<Duration>,
 }
 
 impl Deref for Stack<'_> {
@@ -1866,6 +2036,10 @@ impl<'a> Stack<'a> {
             timers: output.timers.clone(),
             limits: Vec::new(),
             passes: 0,
+            living: output.living.clone(),
+            asked: Asked::default(),
+            is_stopping: false,
+            stop_until: None,
         }
     }
 
@@ -1896,7 +2070,7 @@ impl<'a> Stack<'a> {
     }
 
     /// The actor whose code is running now.
-    fn server(&self) -> Option<Rc<Object>> {
+    pub fn server(&self) -> Option<Rc<Object>> {
         let mut servings = self.iter().rev().filter_map(Frame::serving);
         servings.next().map(|serving| serving.actor().clone())
     }
@@ -2048,6 +2222,9 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
             let fall = exit.take_fall();
             exit = panic(program, frames, reason);
             exit.add_fall(fall);
+        }
+        if let Some(serving) = frame.serving().filter(|serving| !serving.is_timer) {
+            frames.touch(program, serving.actor());
         }
         if let Some(serving) = frame.serving().filter(|serving| serving.has_fallen)
             && let Exit::Panic(error, mut fall) = exit
@@ -2449,6 +2626,16 @@ fn send_later(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
         sender: caller.sender(future.clone()),
     };
     caller.write(program, frame.target, Value::Future(future.clone()));
+    // Otherwise an actor that always sends itself the next message would never stop.
+    if frames.asked.is_noted()
+        && frames
+            .server()
+            .is_some_and(|server| Rc::ptr_eq(&server, &post.actor))
+    {
+        future.set(futures::missed(&future, "the program is stopping".into()));
+        frames.mail.note_failed(future);
+        return Ok(());
+    }
     futures::queue(&post.actor).add(message);
     frames.mail.add(&future);
     Ok(())
@@ -3272,7 +3459,7 @@ fn push_limited(
     if !frames.timers.is_empty() && called.is_message() {
         frames.note_due(program);
     }
-    if let Some(actor) = called.is_after(program) {
+    if let Some(actor) = called.is_after(program, frames) {
         frames.push(Frame::steps(Steps::Turn(Turn::new(actor, called, limit))));
         return Ok(());
     }
@@ -3387,7 +3574,9 @@ fn send(
     let mut serving = Serving::new(actor, frames.server(), false);
     serving.limit = is_direct.then_some(limit);
     let reply = frames.last().and_then(|sender| sender.reply.as_ref());
-    serving.is_hook = reply.is_some_and(|reply| reply.hook.is_some());
+    let hook = reply.and_then(|reply| reply.hook.as_ref());
+    serving.is_hook = hook.is_some();
+    serving.is_timer = hook.is_some_and(|hook| hook.timer.is_some());
     let mut serving = Frame::steps(Steps::Serve(serving));
     serving.target = std::mem::replace(&mut called.target, 0);
     serving.func = called.func;
@@ -3409,14 +3598,20 @@ fn start(
     target: Option<VarId>,
 ) -> Result<(), Stop> {
     let is_new = target.is_some();
-    let is_dynamic = frames.last().is_some_and(|caller| caller.is_dynamic);
-    let serving = Serving::new(actor.clone(), frames.server(), is_new);
-    let mut serving = Frame::steps(Steps::Serve(serving));
+    let serving = serve(frames, actor.clone(), is_new);
     serving.target = target.unwrap_or(0);
-    serving.is_dynamic = is_dynamic;
-    frames.push(serving);
     let start = Start::new(program, actor, values, is_new);
     push(program, frames, Frame::steps(Steps::Start(start)))
+}
+
+/// Puts under the next call that this actor runs its own code.
+fn serve<'f>(frames: &'f mut Stack, actor: Rc<Object>, is_new: bool) -> &'f mut Frame {
+    let is_dynamic = frames.last().is_some_and(|caller| caller.is_dynamic);
+    let serving = Serving::new(actor, frames.server(), is_new);
+    let mut serving = Frame::steps(Steps::Serve(serving));
+    serving.is_dynamic = is_dynamic;
+    frames.push(serving);
+    frames.last_mut().expect("it was just added")
 }
 
 /// The top call is `Steps::Restart`: starts its next actor, or goes on with what was before.
@@ -3534,9 +3729,14 @@ fn panic_error(program: &Program, frames: &[Frame], reason: String) -> Error {
     };
     while !frames[place].is_own_code() || span(place).is_none_or(is_library) {
         // Nobody has called an actor that starts again, so the place is its `spawn`.
-        if let Some(Steps::Restart(Restart {
-            place: Some(span), ..
-        })) = frames[place].as_steps()
+        if let Some(
+            Steps::Restart(Restart {
+                place: Some(span), ..
+            })
+            | Steps::Stopping(Stopping {
+                place: Some(span), ..
+            }),
+        ) = frames[place].as_steps()
         {
             let span = *span;
             return Error { span, message };

@@ -10,18 +10,19 @@ mod helper;
 mod lsp;
 mod project;
 mod settings;
+mod signals;
 mod test;
 mod watch;
 
 use std::ffi::OsString;
-use std::io::{self, BufWriter, IsTerminal, Write};
+use std::io::{self, BufWriter, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::thread;
 
 use debugger::Talker;
-use dzyga_interp::{Env, Stop, run_renewed, run_with};
+use dzyga_interp::{Env, Stop, run_renewed, run_until};
 use dzyga_ir::reload::Version;
 use dzyga_ir::{Lowered, Program, lower_files};
 use dzyga_syntax::{Error, Tree};
@@ -371,13 +372,14 @@ fn run(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     run_to(out, path, args, true, None)
 }
 
-/// The same, but the output of the program goes to `out`. `has_editor`: a person can type at a
-/// `debugger` in the editor. New versions of the program come to `desk`.
+/// The same, but the output of the program goes to `out`. `is_alone`: no other command looks after
+/// this process, so a person can type at a `debugger` in the editor, and actors stop after a signal.
+/// New versions of the program come to `desk`.
 fn run_to(
     out: &mut dyn Write,
     path: &Path,
     args: Vec<String>,
-    has_editor: bool,
+    is_alone: bool,
     desk: Option<Desk>,
 ) -> Result<u8, ()> {
     let (mut project, main) = Project::read(path)?;
@@ -387,7 +389,7 @@ fn run_to(
     let mut debug = lowered.debug.take();
     let program = finish(&project, lowered, Show::All)?;
     let mut number = 1;
-    let can_edit = has_editor && debug.is_some() && editor::is_possible();
+    let can_edit = is_alone && debug.is_some() && editor::is_possible();
     let mut keyboard = Keyboard::new(can_edit, true);
     let mut talker = debug.as_mut().map(|ir| Talker {
         ir,
@@ -401,11 +403,22 @@ fn run_to(
         stopped: Vec::new(),
     });
     let settings = project.settings(&program, settings::DEVELOPMENT)?;
+    let has_actors = program.classes.iter().any(|class| class.is_actor());
+    let signal = if is_alone && has_actors {
+        let signal = signals::catch();
+        Some(signal.map_err(|error| eprintln!("dzyga: could not start: {error}"))?)
+    } else {
+        None
+    };
+    let input: &mut dyn Read = match &signal {
+        Some(signal) => &mut signals::Input::new(signal.clone()),
+        None => &mut io::stdin().lock(),
+    };
     let env = Env {
         sources: &project.sources,
         settings: &settings,
         args,
-        input: &mut io::stdin().lock(),
+        input,
         out,
         errors: &mut io::stderr(),
     };
@@ -420,7 +433,10 @@ fn run_to(
             project.sources = renewal.sources().clone();
             result
         }
-        None => run_with(&program, env, talker.as_mut().map(|talker| talker as _)),
+        None => {
+            let debugger = talker.as_mut().map(|talker| talker as _);
+            run_until(&program, env, debugger, None, signal.unwrap_or_default())
+        }
     };
     if let Some(talker) = talker {
         project.sources = Rc::unwrap_or_clone(talker.sources);

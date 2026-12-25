@@ -9,6 +9,7 @@ use crate::futures::Mail;
 use crate::json;
 use crate::renew::{Held, Renewer};
 use crate::settings::{HIDDEN, Settings};
+use crate::stopping::Living;
 use crate::supervisors::Team;
 use crate::test::{Example, Sequences};
 use crate::timers::Timers;
@@ -43,6 +44,7 @@ pub struct Output<'a> {
     pub mail: Mail,
     /// Whom `supervisor Root` looks after.
     pub team: Team,
+    pub living: Living,
     pub timers: Timers,
     /// This is `dzyga run`: the end of the code is not the end while there are timers.
     pub is_whole: bool,

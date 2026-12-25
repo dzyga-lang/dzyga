@@ -223,6 +223,7 @@ impl Context {
             id,
             kind: own.kind,
             single: own.single,
+            keyed: own.keyed,
             hidden: own.hidden,
             is_config: own.is_config,
             code: own.code,
@@ -346,6 +347,7 @@ impl Context {
         if link.is_none() {
             self.check_equality(class);
             self.check_single(class, &info);
+            self.check_key(class, &info);
         }
         for (method, written) in own_class_methods.into_iter().zip(on_class) {
             let errors = self.errors.len();
@@ -1214,6 +1216,8 @@ pub fn no_text(kind: ClassKind) -> Class {
     Class {
         kind,
         single: None,
+        key: None,
+        idle_stop: None,
         name: String::new(),
         name_span: Span { start: 0, end: 0 },
         params: Vec::new(),
