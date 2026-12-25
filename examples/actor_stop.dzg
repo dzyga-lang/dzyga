@@ -1,0 +1,44 @@
+# `on_stop` runs when the program stops: at its end, after `exit`, SIGTERM and Ctrl+C. It is the place
+# to save what the actor has.
+
+shared Saved : Table(String, Int)
+
+actor Db
+  rows : Int = 0
+
+  def save(name : String, value : Int)
+    Saved[name] = value
+    self.rows += 1
+  end
+
+  def on_stop
+    puts "Db saved #{rows} rows"
+  end
+end
+
+actor Counter
+  db : Db
+  name : String
+  value : Int = 0
+
+  def add(n : Int)
+    self.value += n
+  end
+
+  def on_stop
+    puts "#{name} stops with #{value}"
+    db.save(name, value)
+  end
+end
+
+db = Db.spawn
+cats = Counter.spawn(db:, name: "cats")
+dogs = Counter.spawn(db:, name: "dogs")
+
+cats.add(2)
+dogs.async.add(1)
+dogs.async.add(1)
+
+# The messages that are already sent go first. The actor that has started last stops first, so `Db` is
+# still there when the counters need it.
+puts "end"

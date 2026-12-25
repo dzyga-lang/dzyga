@@ -420,6 +420,8 @@ pub struct Class {
     pub kind: ClassKind,
     /// Set for `single actor` and `main actor`.
     pub single: Option<Single>,
+    /// Set for an actor with a `key`.
+    pub keyed: Option<Keyed>,
     /// The hidden class of a test group: its name is the group name, its fields are the `let`s.
     pub group: bool,
     /// The class of the only object of a `config`: it is never changed.
@@ -453,6 +455,14 @@ pub struct Class {
     pub invariants: Vec<FuncId>,
     /// `def self.`: they are called directly, here they are only for the hint in `panic`.
     pub class_methods: Vec<ClassMethod>,
+}
+
+/// `key user_id : Int`: `Wallet.at(5)` is always the same actor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keyed {
+    pub key: FieldId,
+    /// `idle_stop`, in seconds.
+    pub idle: Option<u64>,
 }
 
 /// A type of the standard library.
@@ -1845,7 +1855,7 @@ pub enum InstrKind {
     Spawn {
         class: ClassId,
         values: Vec<(FieldId, VarId)>,
-        /// `Root.spawn`: its owner is the supervisor and not the actor whose code this is.
+        /// `Root.spawn` and `Wallet.at(5)`: its owner is the supervisor and not the actor whose code this is.
         under_root: bool,
     },
     /// The reference to this `single actor`. If it has not started yet, starts it.

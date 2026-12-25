@@ -18,6 +18,7 @@ mod config;
 mod contracts;
 mod factories;
 mod helpers;
+mod keyed;
 mod macros;
 mod singles;
 mod supervisors;
@@ -3075,6 +3076,8 @@ impl Parser<'_> {
         let mut class = Class {
             kind: ClassKind::Class,
             single: None,
+            key: None,
+            idle_stop: None,
             name: ty.path.join("::"),
             name_span: ty.span,
             params: params.collect(),
@@ -3498,6 +3501,8 @@ impl Parser<'_> {
         let mut class = Class {
             kind,
             single: None,
+            key: None,
+            idle_stop: None,
             name,
             name_span,
             params,
@@ -4136,7 +4141,7 @@ impl Parser<'_> {
                         names.push(name.clone());
                     } else if self.is_error(i) || self.is_actor(i) || self.single(i).is_some() {
                         open += 1;
-                    } else if mark(name).is_some() || name == "lazy" {
+                    } else if mark(name).is_some() || name == "lazy" || self.at_key(i) {
                         continue;
                     }
                 }
@@ -4253,6 +4258,14 @@ impl Parser<'_> {
             let message = "a field of an actor cannot be `writable`: from outside there are only \
                            methods";
             return fail(span, message);
+        }
+        if self.at_key(self.pos) {
+            self.no_mark(mark, "`key`")?;
+            return self.key(class);
+        }
+        if self.at_idle_stop() {
+            self.no_mark(mark, "`idle_stop`")?;
+            return self.idle_stop(class);
         }
         if class.kind == ClassKind::Mixin && self.at_abstract() {
             return self.abstract_method(mark, class);
@@ -7155,6 +7168,8 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
     let class = |name: String, fields: Vec<Field>, methods: Vec<Method>| Class {
         kind: ClassKind::Class,
         single: None,
+        key: None,
+        idle_stop: None,
         name,
         name_span: place,
         params: Vec::new(),

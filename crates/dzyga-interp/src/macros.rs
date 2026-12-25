@@ -12,6 +12,7 @@ use crate::input::Input;
 use crate::output::{Output, ReadFile};
 use crate::run::{Stop, execute, no_constants};
 use crate::settings::Settings;
+use crate::stopping::Living;
 use crate::supervisors::Team;
 use crate::timers::Timers;
 use crate::value::{Asked, Code, Value};
@@ -57,6 +58,7 @@ pub fn run_macro(
         fallen: None,
         mail: Mail::default(),
         team: Team::default(),
+        living: Living::default(),
         timers: Timers::default(),
         is_whole: false,
     };

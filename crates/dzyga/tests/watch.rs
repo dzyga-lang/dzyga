@@ -535,6 +535,10 @@ fn ctrl_c() {
             "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"closed\"\nend",
         ),
         ("ctrl_c_gets", "puts \"a\"\ngets"),
+        (
+            "ctrl_c_actor",
+            "actor A\n  def on_stop\n    puts \"stop\"\n  end\nend\nA.spawn\nputs \"a\"\nloop { }",
+        ),
     ] {
         let mut watch = Watch::one(name, text);
         watch.out.expect(&["a"]);

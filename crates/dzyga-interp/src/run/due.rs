@@ -63,6 +63,9 @@ impl Frame {
 impl Stack<'_> {
     /// Timers whose time has come put their messages into the queues.
     pub fn note_due(&mut self, program: &Program) {
+        if self.is_stopping || self.asked.is_noted() {
+            return;
+        }
         while !self.timers.is_empty()
             && let Some((id, timer)) = self.timers.take(self.now())
         {
@@ -268,9 +271,16 @@ pub(super) fn wait(
     let renews = output.renewer.as_ref().map(|renewer| renewer.flag());
     let mut is_flushed = false;
     loop {
+        if let Some(code) = input.signal().filter(|_| !frames.asked.is_noted()) {
+            frames.note_signal(code);
+        }
+        if frames.asked.is_noted() {
+            return Ok(Woken::Never);
+        }
         let Some((due, timer)) = frames.timers.next() else {
             return Ok(Woken::Never);
         };
+        let due = due.min(frames.living.by_key().nearest());
         if stop.swap(false, Ordering::Relaxed) {
             return Err(Stop::Panic(Error {
                 span: timer.borrow().setter.place(program),

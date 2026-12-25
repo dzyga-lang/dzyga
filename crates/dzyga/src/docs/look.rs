@@ -387,7 +387,7 @@ impl<'a> Docs<'a> {
             }
         }
         let found = self.members(&owner.ty, name, owner.on_class);
-        if found.is_empty() && owner.on_class && matches!(name, "new" | "spawn") {
+        if found.is_empty() && owner.on_class && matches!(name, "new" | "spawn" | "at") {
             return self.named(&owner.ty).collect();
         }
         // Outside the class a method with the name of a field hides it.

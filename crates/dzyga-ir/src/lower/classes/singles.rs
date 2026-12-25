@@ -42,7 +42,12 @@ impl Context {
             return;
         };
         let word = class.single.map_or("single", ast::Single::word);
-        for field in class.fields.iter().filter(|field| field.default.is_none()) {
+        // `check_key` tells about a `key`.
+        let is_key = |name: &str| class.key.as_ref().is_some_and(|key| key.name == name);
+        for field in &class.fields {
+            if field.default.is_some() || is_key(&field.name) {
+                continue;
+            }
             let message = format!(
                 "field `{}` of `{word} actor {}` needs a default value: the language starts the \
                  actor itself",

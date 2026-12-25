@@ -152,8 +152,6 @@ pub struct Timer {
     pub of: Alive,
     pub word: TimerWord,
     pub code: Code,
-    /// The program does not end before it.
-    pub holds: bool,
     /// The code that has set the timer, see `Frame::sender`: the place and the types come from it.
     pub setter: Frame,
     /// The variable of the timer in that code.
@@ -215,7 +213,7 @@ impl Timers {
         let due = schedule.next_due(|timer| {
             let timer = timer.borrow();
             let of = &timer.of;
-            timer.holds && of.is_alive() && of.actor.state() == Some(State::Idle)
+            of.is_alive() && of.actor.state() == Some(State::Idle)
         });
         due.map(|(due, timer)| (due, timer.clone()))
     }

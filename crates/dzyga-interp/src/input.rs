@@ -3,7 +3,7 @@
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::ops::Outcome;
 use crate::value::Value;
@@ -26,6 +26,7 @@ pub struct Input<'a> {
     from: BufReader<&'a mut dyn Read>,
     lines: Option<Rc<dyn Lines>>,
     stop: Arc<AtomicBool>,
+    signal: Arc<AtomicUsize>,
     /// The input has ended. A terminal can give more lines after that, but `gets` does not read
     /// them.
     ended: bool,
@@ -37,6 +38,7 @@ impl<'a> Input<'a> {
             from: BufReader::new(from),
             lines: None,
             stop: Arc::default(),
+            signal: Arc::default(),
             ended: false,
         }
     }
@@ -50,6 +52,20 @@ impl<'a> Input<'a> {
     /// is cleared.
     pub fn stop_with(&mut self, flag: Arc<AtomicBool>) {
         self.stop = flag;
+    }
+
+    /// When somebody writes a number here, the program has to stop its actors and end with this
+    /// code.
+    pub(crate) fn end_with(&mut self, code: Arc<AtomicUsize>) {
+        self.signal = code;
+    }
+
+    /// The code after a signal, if it has come.
+    pub(crate) fn signal(&self) -> Option<u8> {
+        match self.signal.load(Ordering::Relaxed) {
+            0 => None,
+            code => Some(code as u8),
+        }
     }
 
     pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
