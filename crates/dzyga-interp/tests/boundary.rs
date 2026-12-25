@@ -1689,6 +1689,19 @@ fn wrong_field_of_an_actor() {
 }
 
 #[test]
+fn key_of_an_actor() {
+    let lib = "actor Wallet\n  key user_id : Int\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  \
+               end\nend\n";
+    let main = "# dynamic\nWallet.at(5).add\nputs Wallet.at(5).add";
+    check(lib, main, "2\n");
+    let main = "# dynamic\nWallet.at(\"a\")";
+    let words = ["`user_id`", "Int", "String"];
+    check_panic(lib, main, "", "Wallet.at(\"a\")", &words);
+    let main = "# dynamic\nw = Wallet.at(5)\nw.user_id = 6";
+    check_panic(lib, main, "", "w.user_id", &["`user_id`"]);
+}
+
+#[test]
 fn ordinary_code_calls_a_dynamic_actor() {
     let lib = "# dynamic\nactor A\n  def good : Int\n    1\n  end\n  def bad : Int\n    \"x\"\n  \
                end\nend\n";

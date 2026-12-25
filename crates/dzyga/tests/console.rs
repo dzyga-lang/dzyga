@@ -852,6 +852,14 @@ fn actors_stop_at_the_end() {
     assert_eq!(run(&quits).2, 4);
 }
 
+#[test]
+fn actor_with_a_key_lives_until_the_end() {
+    let actor =
+        "actor A\n  key id : Int\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  end\nend\n";
+    let (out, errors, code) = run(&format!("{actor}A.at(5).add\nA.at(5).add\nA.at(6).add\n"));
+    assert_eq!((&*out, &*errors, code), ("=> 1\n=> 2\n=> 1\n", "", 0));
+}
+
 const METRICS: &str = "single actor Metrics\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  \
                        end\n  def fail : Int\n    1 / 0\n  end\nend\n";
 

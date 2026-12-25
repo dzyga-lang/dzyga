@@ -15,6 +15,7 @@ mod futures;
 mod hash;
 mod input;
 mod json;
+mod keyed;
 mod keys;
 #[cfg(debug_assertions)]
 mod kinds;

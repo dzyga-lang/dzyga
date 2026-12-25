@@ -141,7 +141,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn number(&mut self, before: Span, message: &str) -> Parsed<u64> {
+    pub(super) fn number(&mut self, before: Span, message: &str) -> Parsed<u64> {
         let Some(TokenKind::Int(number)) = self.peek() else {
             return fail(self.here_or(before), message);
         };
@@ -151,7 +151,7 @@ impl Parser<'_> {
     }
 
     /// This place, or the word before it if the line has ended.
-    fn here_or(&self, before: Span) -> Span {
+    pub(super) fn here_or(&self, before: Span) -> Span {
         match self.peek() {
             None | Some(TokenKind::Newline) => before,
             Some(_) => self.span(),

@@ -129,7 +129,7 @@ pub fn renew(frames: &mut Stack, output: &mut Output) -> Option<Rc<Program>> {
 }
 
 fn is_busy(actor: &Object) -> bool {
-    !actor.is_stopped() && actor.state() != Some(State::Idle)
+    !actor.is_stopped() && !actor.is_asleep() && actor.state() != Some(State::Idle)
 }
 
 fn apply(reload: Reload, frames: &mut Stack, actors: Vec<Rc<Object>>) {
@@ -154,10 +154,13 @@ fn apply(reload: Reload, frames: &mut Stack, actors: Vec<Rc<Object>>) {
             object.forget(&reload.memoized);
         }
     }
+    frames.living.hold(program);
     for actor in &actors {
         actor.change_fields(&reload.actors[&actor.class]);
     }
-    let live = actors.into_iter().filter(|actor| !actor.is_stopped());
+    let live = actors
+        .into_iter()
+        .filter(|actor| !actor.is_stopped() && !actor.is_asleep());
     let live: Vec<Rc<Object>> = live.collect();
     for actor in &live {
         // It has not fallen, so nobody counts this.

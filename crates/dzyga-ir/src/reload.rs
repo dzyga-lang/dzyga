@@ -319,6 +319,11 @@ impl Merge<'_> {
             let Some(place) = self.known_class(id) else {
                 continue;
             };
+            // The actors are found by their keys.
+            let key = |class: &Class| Some(class.fields[class.keyed?.key].name.clone());
+            if key(class) != key(&self.old.classes[place]) {
+                return None;
+            }
             let fields = self.old.classes[place].fields.iter();
             let fields = fields.map(|field| class.field(&field.name)).collect();
             self.fields.insert(place, fields);

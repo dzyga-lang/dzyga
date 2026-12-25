@@ -10,6 +10,8 @@ use dzyga_syntax::{Error, Span};
 
 use crate::actors::State;
 use crate::falls::Record;
+use crate::futures::queue;
+use crate::keyed::ByKey;
 use crate::run::{Exit, Frame, Stack};
 use crate::value::{Object, Value};
 
@@ -22,58 +24,99 @@ const NOT_ENDED: &str = "its message has not ended";
 /// The place of an `exit` that is not in the code.
 const NOWHERE: Span = Span { start: 0, end: 0 };
 
-/// All actors in the order they have started. They are new in each test and stay between the inputs
-/// of the console.
+/// All actors of the program. They are new in each test and stay between the inputs of the console.
 #[derive(Clone, Default)]
-pub struct Living(Rc<RefCell<Vec<Alive>>>);
+pub struct Living(Rc<Actors>);
 
-struct Alive {
-    actor: Weak<Object>,
-    /// An actor with `on_stop` lives until it stops, even if nobody has it.
-    _held: Option<Rc<Object>>,
+#[derive(Default)]
+struct Actors {
+    /// In the order they have started.
+    started: RefCell<Vec<Started>>,
+    /// The number of the last one.
+    count: Cell<u64>,
+    by_key: ByKey,
 }
 
-fn has_on_stop(program: &Program, actor: &Object) -> bool {
+struct Started {
+    actor: Weak<Object>,
+    /// An actor that has slept and started again has a new number, then this place is empty.
+    number: u64,
+    /// An actor with `on_stop` lives until it stops, even if nobody has it.
+    held: Option<Rc<Object>>,
+}
+
+impl Started {
+    fn is_gone(&self) -> bool {
+        let number = self.actor.upgrade().map(|actor| actor.start_number());
+        number != Some(self.number)
+    }
+}
+
+pub fn has_on_stop(program: &Program, actor: &Object) -> bool {
     program.classes[actor.class].method(ON_STOP).is_some()
 }
 
 impl Living {
-    /// `on_start` of this new actor has just ended.
-    pub fn add(&self, program: &Program, actor: &Rc<Object>) {
-        let mut living = self.0.borrow_mut();
-        if living.len() == living.capacity() {
-            living.retain(|one| one.actor.strong_count() > 0);
+    pub fn by_key(&self) -> &ByKey {
+        &self.0.by_key
+    }
+
+    /// `on_start` of this actor has just ended for the first time or after a sleep.
+    fn add(&self, program: &Program, actor: &Rc<Object>) {
+        let mut started = self.0.started.borrow_mut();
+        if started.len() == started.capacity() {
+            started.retain(|one| !one.is_gone());
             // Otherwise a full list would be cleaned for every actor.
-            let size = living.len().max(64);
-            living.reserve(size);
+            let size = started.len().max(64);
+            started.reserve(size);
         }
-        living.push(Alive {
+        let number = self.0.count.get() + 1;
+        self.0.count.set(number);
+        actor.set_start_number(number);
+        started.push(Started {
             actor: Rc::downgrade(actor),
-            _held: has_on_stop(program, actor).then(|| actor.clone()),
+            number,
+            held: has_on_stop(program, actor).then(|| actor.clone()),
         });
+    }
+
+    /// The new version of the program could have added `on_stop` to those that already run.
+    pub fn hold(&self, program: &Program) {
+        for one in self.0.started.borrow_mut().iter_mut() {
+            let actor = one.actor.upgrade();
+            let actor = actor.filter(|actor| actor.start_number() == one.number);
+            one.held = actor.filter(|actor| has_on_stop(program, actor));
+        }
     }
 
     /// Whether somebody has something to do before the end.
     pub fn have_on_stop(&self, program: &Program) -> bool {
-        let living = self.0.borrow();
-        let mut living = living.iter().filter_map(|one| one.actor.upgrade());
-        living.any(|actor| has_on_stop(program, &actor))
+        let started = self.0.started.borrow();
+        let mut living = started.iter().filter(|one| !one.is_gone());
+        living.any(|one| {
+            let actor = one.actor.upgrade();
+            actor.is_some_and(|actor| has_on_stop(program, &actor))
+        })
     }
 
     /// The one that has to stop now. An actor that has fallen or stopped is out.
     fn next(&self, program: &Program) -> Option<Rc<Object>> {
-        let mut living = self.0.borrow_mut();
-        while let Some(one) = living.pop() {
-            if let Some(actor) = one.actor.upgrade()
-                && has_on_stop(program, &actor)
-                && !actor.is_stopped()
-                && actor.state() != Some(State::Down)
-            {
+        let mut started = self.0.started.borrow_mut();
+        while let Some(one) = started.pop() {
+            let Some(actor) = one.held.or_else(|| one.actor.upgrade()) else {
+                continue;
+            };
+            if actor.start_number() == one.number && can_stop(program, &actor) {
                 return Some(actor);
             }
         }
         None
     }
+}
+
+/// Whether the actor has `on_stop` and is still there to run it.
+fn can_stop(program: &Program, actor: &Object) -> bool {
+    has_on_stop(program, actor) && !actor.is_stopped() && actor.state() != Some(State::Down)
 }
 
 /// What a signal asks for.
@@ -92,8 +135,10 @@ impl Asked {
     }
 }
 
-/// The end of the program or of a test.
+/// The end of the program or of a test, or the sleep of an actor with `idle_stop`.
 pub struct Stopping {
+    /// Set for the sleep.
+    sleep: Option<Sleep>,
     /// The actor whose `on_stop` is running now.
     current: Option<Rc<Object>>,
     /// The `spawn` of it.
@@ -107,11 +152,19 @@ pub struct Stopping {
 impl Stopping {
     pub fn new(value: Value, exit: Option<(u8, Span)>) -> Self {
         Self {
+            sleep: None,
             current: None,
             place: None,
             value,
             exit,
             records: Vec::new(),
+        }
+    }
+
+    pub fn sleep(sleep: Sleep) -> Self {
+        Self {
+            sleep: Some(sleep),
+            ..Self::new(Value::Nil, None)
         }
     }
 
@@ -138,7 +191,7 @@ impl Stopping {
                 self.records
                     .push(Record::new("actor down", name, Error { span, message }));
             }
-            Exit::Quit { code, span } => self.exit = Some((code, span)),
+            Exit::Quit { code, span } if self.sleep.is_none() => self.exit = Some((code, span)),
             exit => return Some(exit),
         }
         None
@@ -152,6 +205,15 @@ pub enum Next {
     /// This actor takes the next message.
     Take(Rc<Object>),
     End(Value, Option<(u8, Span)>),
+    /// The actor sleeps, and the code below goes on.
+    Slept,
+}
+
+/// Who stops when an actor with a `key` falls asleep.
+pub struct Sleep {
+    pub actor: Rc<Object>,
+    /// It and the actors that it owns, the last started one is at the end.
+    pub left: Vec<Rc<Object>>,
 }
 
 fn not_stopped(program: &Program, actor: &Object, reason: &str) -> Record {
@@ -164,6 +226,14 @@ fn not_stopped(program: &Program, actor: &Object, reason: &str) -> Record {
 }
 
 impl Stack<'_> {
+    /// The actor has just ended its message or its start.
+    pub fn note_end(&mut self, program: &Program, actor: &Rc<Object>) {
+        if actor.start_number() == 0 && !actor.is_stopped() {
+            self.living.add(program, actor);
+        }
+        self.touch(program, actor);
+    }
+
     /// Whether actors have to stop before the program ends.
     pub fn needs_stopping(&self, program: &Program) -> bool {
         !self.is_stopping && (self.asked.is_noted() || self.living.have_on_stop(program))
@@ -218,7 +288,11 @@ impl Stack<'_> {
         let stopping = self.stopping();
         stopping.current = None;
         let records = std::mem::take(&mut stopping.records);
+        let is_sleep = stopping.sleep.is_some();
         self.records.extend(records);
+        if is_sleep {
+            return self.next_to_sleep(program);
+        }
         if let Some(actor) = self.mail.next() {
             return Next::Take(actor);
         }
@@ -226,20 +300,14 @@ impl Stack<'_> {
             if actor.is_cut() || actor.is_parked() {
                 if actor.is_cut() {
                     actor.close();
+                    actor.end();
                 }
                 self.records.push(not_stopped(program, &actor, NOT_ENDED));
                 continue;
             }
             self.start_stop_clock();
-            // From now on it takes nothing.
-            actor.close();
-            let stopping = self.stopping();
-            stopping.current = Some(actor.clone());
-            stopping.place = actor.place();
-            let method = program.classes[actor.class].method(ON_STOP);
-            let func = method.expect("only such actors are here").func;
-            let called = Frame::new(program, func, vec![Value::Object(actor.clone())], 0);
-            return Next::Stop(actor, called);
+            actor.end();
+            return self.stop_one(program, actor);
         }
         let code = self.asked.code.get();
         let stopping = self.stopping();
@@ -249,6 +317,40 @@ impl Stack<'_> {
             self.note_unanswered(program);
         }
         Next::End(value, exit)
+    }
+
+    fn stop_one(&mut self, program: &Program, actor: Rc<Object>) -> Next {
+        // From now on it takes nothing.
+        actor.close();
+        let stopping = self.stopping();
+        stopping.current = Some(actor.clone());
+        stopping.place = actor.place();
+        let method = program.classes[actor.class].method(ON_STOP);
+        let func = method.expect("only such actors are here").func;
+        let called = Frame::new(program, func, vec![Value::Object(actor.clone())], 0);
+        Next::Stop(actor, called)
+    }
+
+    fn next_to_sleep(&mut self, program: &Program) -> Next {
+        loop {
+            let sleep = self.stopping().sleep.as_mut();
+            let sleep = sleep.expect("this is a sleep");
+            let Some(actor) = sleep.left.last().cloned() else {
+                let actor = sleep.actor.clone();
+                self.living.by_key().let_go(program, &actor);
+                actor.fall_asleep();
+                return Next::Slept;
+            };
+            // The one that has stopped before could have sent it something.
+            if actor.is_free() && !queue(&actor).is_empty() {
+                return Next::Take(actor);
+            }
+            sleep.left.pop();
+            if can_stop(program, &actor) {
+                return self.stop_one(program, actor);
+            }
+            actor.close();
+        }
     }
 
     fn stopping(&mut self) -> &mut Stopping {

@@ -832,6 +832,8 @@ impl Parser<'_> {
         let mut class = Class {
             kind,
             single: None,
+            key: None,
+            idle_stop: None,
             name: String::new(),
             name_span: nowhere,
             params: Vec::new(),

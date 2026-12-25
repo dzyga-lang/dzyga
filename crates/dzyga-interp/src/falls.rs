@@ -40,6 +40,16 @@ pub struct Actor {
     pub state: Cell<State>,
     /// It will never start again.
     is_stopped: Cell<bool>,
+    /// The program has stopped it, so not even `at` starts it again.
+    is_over: Cell<bool>,
+    /// `idle_stop` has stopped it, the next message starts it again. It is also `Down`.
+    is_asleep: Cell<bool>,
+    /// Its place among all actors that have started. 0 before that and in a sleep.
+    number: Cell<u64>,
+    /// When the last message has ended.
+    touched: Cell<Duration>,
+    /// Nobody looks whether its `idle_stop` has come.
+    is_unwatched: Cell<bool>,
     /// `exit` has interrupted its message.
     pub is_cut: Cell<bool>,
     /// The actor whose code has called `spawn`. `None` for the program itself.
@@ -65,6 +75,11 @@ impl Actor {
         Self {
             state: State::Down.into(),
             is_stopped: false.into(),
+            is_over: false.into(),
+            is_asleep: false.into(),
+            number: 0.into(),
+            touched: Cell::default(),
+            is_unwatched: true.into(),
             is_cut: false.into(),
             owner: RefCell::default(),
             owned: RefCell::default(),
@@ -126,6 +141,75 @@ impl Object {
     /// The call of `spawn`.
     pub fn place(&self) -> Option<Span> {
         self.actor()?.place.get()
+    }
+
+    /// See `Actor::number`. 0 if this is not an actor.
+    pub fn start_number(&self) -> u64 {
+        self.actor().map_or(0, |actor| actor.number.get())
+    }
+
+    pub fn set_start_number(&self, number: u64) {
+        self.as_actor().number.set(number);
+    }
+
+    pub fn touched(&self) -> Duration {
+        self.as_actor().touched.get()
+    }
+
+    pub fn set_touched(&self, now: Duration) {
+        self.as_actor().touched.set(now);
+    }
+
+    pub fn take_unwatched(&self) -> bool {
+        self.as_actor().is_unwatched.replace(false)
+    }
+
+    pub fn owned(&self) -> Vec<Rc<Self>> {
+        let owned = self.as_actor().owned.borrow();
+        owned.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The program stops, and this actor will not start any more.
+    pub fn end(&self) {
+        self.as_actor().is_over.set(true);
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        self.actor().is_some_and(|actor| actor.is_asleep.get())
+    }
+
+    /// Its `on_stop` has ended. The next message starts it again.
+    pub fn fall_asleep(&self) {
+        let actor = self.as_actor();
+        actor.owned.take();
+        actor.state.set(State::Down);
+        actor.is_stopped.set(false);
+        actor.is_asleep.set(true);
+        actor.number.set(0);
+        actor.is_unwatched.set(true);
+        self.clear();
+    }
+
+    /// It is about to start again after a sleep.
+    pub fn wake(&self) {
+        self.as_actor().is_asleep.set(false);
+    }
+
+    /// `at` starts an actor that sleeps or has fallen too many times: gives the values of its fields.
+    /// `None` if there is nothing to do.
+    pub fn revive(&self) -> Option<Vec<Option<Value>>> {
+        let actor = self.as_actor();
+        let is_stopped = actor.is_stopped.get() && actor.state.get() == State::Down;
+        if actor.is_over.get() || !(is_stopped || actor.is_asleep.get()) {
+            return None;
+        }
+        actor.is_stopped.set(false);
+        actor.is_cut.set(false);
+        actor.falls.take();
+        actor.number.set(0);
+        actor.is_unwatched.set(true);
+        self.wake();
+        Some(self.start_again())
     }
 
     /// It takes no more messages, but the actors that it owns do.
@@ -354,16 +438,20 @@ pub fn fell(
         actor.stop_actor();
         let (limit_of, seconds) = rules;
         let times = if limit_of == 0 { "time" } else { "times" };
+        let until = match actor.charge() {
+            Some(Charge::Keyed) => format!(" until the next `{}.at`", name(&actor)),
+            _ => String::new(),
+        };
         last = Error {
             span: last.span,
             message: format!(
-                "panic: `{}` has fallen {} {times} in {seconds} seconds and will not start again: {}",
+                "panic: `{}` has fallen {} {times} in {seconds} seconds and will not start again{until}: {}",
                 name(&actor),
                 limit_of.saturating_add(1),
                 plain(&last)
             ),
         };
-        if actor.charge() == Some(Charge::Spawned) {
+        if matches!(actor.charge(), Some(Charge::Spawned | Charge::Keyed)) {
             // The program goes on, so only this fall can tell that there will be no other start.
             actor.put_down(program, plain(&last).into(), &mut stack.mail);
             let record = stack.records.last_mut();

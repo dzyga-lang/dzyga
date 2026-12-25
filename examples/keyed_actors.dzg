@@ -1,0 +1,39 @@
+# `key` gives an actor a name of its own: `Wallet.at(5)` is always the same actor. The first `at`
+# starts it, and `idle_stop` stops it when nobody has called it for that long.
+
+shared Balances : Table(Int, Int)
+
+actor Wallet
+  key user_id : Int
+  idle_stop 10.minutes
+
+  balance : Int = 0
+
+  def on_start
+    self.balance = Balances[user_id] ?? 0
+    puts "wallet #{user_id} starts with #{balance}"
+  end
+
+  def add(n : Int) : Int
+    self.balance += n
+  end
+
+  def share(count : Int) : Int
+    balance / count
+  end
+
+  # Runs after `idle_stop` too, so the next start finds the balance.
+  def on_stop
+    Balances[user_id] = balance
+    puts "wallet #{user_id} saved #{balance}"
+  end
+end
+
+Wallet.at(5).add(10)
+Wallet.at(6).add(1)
+puts Wallet.at(5).add(20)
+
+# After a fall the actor starts again with the same key, and what it has not saved is lost.
+puts (Wallet.at(5).share(0) rescue -1)
+puts Wallet.at(5).add(1)
+puts "end"

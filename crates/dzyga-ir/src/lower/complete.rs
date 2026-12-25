@@ -174,7 +174,10 @@ fn object_names(class: &Class, from: Option<ClassId>) -> Vec<String> {
 fn class_names(class: &Class, from: Option<ClassId>) -> Vec<String> {
     let methods = class.class_methods.iter();
     let methods = methods.filter(|method| !method.private || from == Some(method.owner));
-    let maker = (class.kind != ClassKind::Mixin).then(|| class.maker());
+    let maker = (class.kind != ClassKind::Mixin).then(|| {
+        let is_keyed = class.keyed.is_some();
+        if is_keyed { "at" } else { class.maker() }
+    });
     let names = methods.map(|method| &*method.name).chain(maker);
     names.map(String::from).collect()
 }

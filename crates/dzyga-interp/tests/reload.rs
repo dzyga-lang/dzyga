@@ -1223,5 +1223,36 @@ fn on_stop_of_a_running_actor() {
     let (none, old, new) = (lib(""), lib(&on_stop("old")), lib(&on_stop("new")));
     check(main, &[&none, &new], "1\n2\nnew 2\n");
     check(main, &[&old, &new], "1\n2\nnew 2\n");
-    check(main, &[&old, &none], "1\n2\n");
+    // Without a method the program starts again.
+    let main = ("main.dzg", main);
+    check_answer(
+        &[main, ("lib.dzg", &old)],
+        &[main, ("lib.dzg", &none)],
+        "again",
+    );
+}
+
+#[test]
+fn actors_with_a_key() {
+    let lib = |add: &str, idle: &str| {
+        format!(
+            "actor Wallet\n  key id : Int\n{idle}  n : Int = 0\n  def add : Int\n    {add}\n  end\n  def \
+             on_start\n    puts \"start\"\n  end\nend\n"
+        )
+    };
+    let main = "while gets\n  puts Wallet.at(5).add\nend\n";
+    // The same actor goes on with the new method.
+    let (old, new) = (lib("self.n += 1", ""), lib("self.n += 10", ""));
+    check(main, &[&old, &new], "start\n1\n11\n");
+
+    let old = lib("self.n += 1", "  idle_stop 5.minutes\n");
+    let edit = |from: &str, to: &str, answer: &str| check_edit(&old, from, to, answer);
+    edit("+= 1", "+= 2", "done");
+    edit("5.minutes", "6.minutes", "again");
+    edit("key id : Int", "key user : Int", "again");
+    edit(
+        "key id : Int\n  idle_stop 5.minutes",
+        "id : Int = 1",
+        "again",
+    );
 }
