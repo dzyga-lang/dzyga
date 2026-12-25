@@ -1025,3 +1025,23 @@ calc.done
     assert_eq!(out, "=> Calc\n=> -1\n=> 5\n=> true\n=> 1\n", "{errors}");
     assert_eq!(errors, "");
 }
+
+#[test]
+fn name_from_the_top() {
+    let input = "module Http
+  MAX = 1
+end
+module Shop
+  module Http
+    MAX = 2
+  end
+  def max : Int
+    ::Http::MAX
+  end
+end
+Shop.max
+";
+    let (out, errors, code) = run(input);
+    assert_eq!((&*errors, code), ("", 0));
+    assert!(out.ends_with("1\n"), "{out}");
+}

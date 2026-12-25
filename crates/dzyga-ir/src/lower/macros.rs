@@ -7,6 +7,7 @@ use dzyga_syntax::ast::{Arg, BlockArg, Def, Expr, ExprKind, Macro, Param, Quote,
 use dzyga_syntax::{Error, MARK, Span};
 
 use super::library::TextId;
+use super::scopes::path_names;
 use super::{Builder, Context, Lowered, Owner, Place, builtins, end_of, lower_items};
 use crate::{End, FuncId, InstrKind, Program, Ty, VarId};
 
@@ -130,7 +131,7 @@ pub(super) const NO_FILE: &str =
 
 /// `File` in the code of a macro.
 pub(super) fn is_file(receiver: &Expr) -> bool {
-    matches!(&receiver.kind, ExprKind::Const(name) if name == "File")
+    path_names(receiver).is_some_and(|path| matches!(path[..], ["File"] | ["", "File"]))
 }
 
 impl Builder<'_> {

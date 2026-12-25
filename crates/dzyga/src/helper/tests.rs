@@ -261,3 +261,16 @@ fn macros_on_the_left_are_not_run() {
     typed.check("text.upc", &[]);
     typed.check("text().upc", &[]);
 }
+
+#[test]
+fn names_from_the_top() {
+    let mut typed = after(&[
+        "module Httpd\n  MAX = 1\n  def get : Int\n    1\n  end\nend",
+        "module Shop\n  module Httpd\n    MIN = 1\n  end\nend",
+    ]);
+    typed.check("puts ::Ht", &["Httpd"]);
+    typed.check("puts ::Httpd::M", &["MAX"]);
+    typed.check("puts ::Httpd.g", &["get"]);
+    typed.check("::Log.inf", &["info"]);
+    typed.check("puts Shop::Httpd::M", &["MIN"]);
+}

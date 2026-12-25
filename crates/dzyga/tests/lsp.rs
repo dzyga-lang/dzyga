@@ -1399,3 +1399,31 @@ fn environments_from_spinfile() {
     editor.open(&spinfile, text);
     assert_eq!(editor.problems(&main), [""; 0]);
 }
+
+#[test]
+fn names_from_the_top() {
+    let text = "\
+module Http
+  def get : Int
+    1
+  end
+end
+module Shop
+  module Http
+    def get : Int
+      2
+    end
+  end
+  def show
+    puts Http.get, ::Http.get
+  end
+end
+";
+    let pairs = [
+        ("::§Http.get", "1:7-11"),
+        ("::Http.§get", "2:6-9"),
+        ("puts §Http.get", "7:9-13"),
+        ("puts Http.§get", "8:8-11"),
+    ];
+    check_places("lsp_top", text, &pairs);
+}

@@ -279,9 +279,17 @@ impl<'s, 'd, 'a> Site<'s, 'd, 'a> {
         while i < tokens.len() {
             let first = i;
             i += 1;
-            if !matches!(tokens[first].kind, TokenKind::Const(_)) {
+            // `::Http`
+            let is_root = tokens[first].kind == TokenKind::Op(Op::ColonColon);
+            let name = if is_root {
+                tokens.get(i)
+            } else {
+                tokens.get(first)
+            };
+            if !name.is_some_and(|name| matches!(name.kind, TokenKind::Const(_))) {
                 continue;
             }
+            i += usize::from(is_root);
             while let [dots, name, ..] = &tokens[i..]
                 && dots.kind == TokenKind::Op(Op::ColonColon)
                 && matches!(name.kind, TokenKind::Const(_))
