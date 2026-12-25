@@ -414,7 +414,7 @@ fn compute(program: &Program, object: &Rc<Object>, field: FieldId) -> Result<Cal
 }
 
 /// `self` for a method: a struct stays where it is stored.
-fn as_self(receiver: &Value) -> Value {
+pub fn as_self(receiver: &Value) -> Value {
     receiver.clone().at(receiver.lock())
 }
 
@@ -789,7 +789,11 @@ pub fn set_name(
 // is the class whose text contains the code.
 
 /// A `private` method is called only from the text of its class.
-fn check_method(program: &Program, method: &Method, from: Option<ClassId>) -> Result<(), String> {
+pub fn check_method(
+    program: &Program,
+    method: &Method,
+    from: Option<ClassId>,
+) -> Result<(), String> {
     if !method.private || from == Some(method.owner) {
         return Ok(());
     }
