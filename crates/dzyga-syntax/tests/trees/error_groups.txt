@@ -1,0 +1,21 @@
+module Http
+  error Failed
+    url : String
+    message : String = <"no answer from " #{url}>
+  end
+  error BadCertificate < Failed
+  end
+  error Timeout < Failed
+    message : String = <#{url} ": no answer in " #{seconds} " seconds">
+    seconds : Int
+  end
+end
+def load(url : String) : String raises Http::Failed { if ($url == <"/slow">) { raise Http::Timeout.new(url: $url, seconds: 5) }; if ($url == <"/old">) { raise Http::BadCertificate.new(url: $url) }; if ($url == <"/none">) { raise Http::Failed.new(url: $url) }; <"page " #{$url}> }
+def show(url : String) { begin { puts((try load($url))) } rescue $e : Http::Timeout { puts(<"waited " #{$e.seconds()} " seconds for " #{$e.url()}>) } rescue $e : Http::Failed { puts(<"failed: " #{$e.message()}>) } }
+show(<"/home">)
+show(<"/slow">)
+show(<"/old">)
+show(<"/none">)
+begin { puts((try load(<"/slow">))) } rescue $e : Http::Failed { puts($e) }
+def report(e : Http::Failed) { puts(<"report: " #{$e.url()}>) }
+report(Http::BadCertificate.new(url: <"/old">))

@@ -567,32 +567,39 @@ impl Context {
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
         let error = |message| Err(Missing::Error(message));
         let first = path[0];
+        let kind = self.classes[class].kind;
+        let (word, only) = match kind {
+            ClassKind::Error => ("error", "an error can only inherit from another error"),
+            _ => ("class", "only a class can be inherited from"),
+        };
         if BUILTIN_TYPES.contains(&first) {
-            return error(format!(
-                "`{first}` is a built-in type, only a class can be inherited from"
-            ));
+            return error(format!("`{first}` is a built-in type, {only}"));
         }
         let outer = self.scopes[self.classes[class].scope].outer;
         let Some(found) = self.find_around(outer, first) else {
             return error(if path.len() == 1 {
-                format!("there is no class `{first}`")
+                format!("there is no {word} `{first}`")
             } else {
                 format!("there is no module or class `{first}`")
             });
         };
         let what = match self.follow(found, &path[1..], parent)? {
-            Named::Class(id) if self.classes[id].kind == ClassKind::Class => return Ok(id),
+            Named::Class(id) if kind == ClassKind::Error && self.is_miss(id) => {
+                return error(format!(
+                    "`{first}` is raised by the program itself when an actor does not answer, it \
+                     cannot be inherited from"
+                ));
+            }
+            Named::Class(id) if self.classes[id].kind == kind => return Ok(id),
             named => self.with_article(named),
         };
         let name = path.join("::");
-        if what == "a mixin" {
+        if what == "a mixin" && kind != ClassKind::Error {
             return error(format!(
                 "`{name}` is a mixin, not a class. Write `include {name}` inside the class"
             ));
         }
-        error(format!(
-            "`{name}` is {what}, only a class can be inherited from"
-        ))
+        error(format!("`{name}` is {what}, {only}"))
     }
 
     /// The mixin from `include` in a type. Looked up around the type, like a parent. `is_outside` is

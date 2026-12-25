@@ -158,6 +158,18 @@ puts find(1)
      ^^^^^^^
 ```
 
+Errors can have a common parent, the fields of the parent come first. `rescue` and `raises` with the parent are for its heirs too, see `examples/error_groups.dzg`:
+
+```ruby
+error HttpError
+  url : String
+end
+
+error Timeout < HttpError
+  seconds : Int
+end
+```
+
 A class, a struct and an `enum` can have types in parentheses, and a function has them after `forall`. For a class the types are written before `new`, for a function they are found by its arguments:
 
 ```ruby
