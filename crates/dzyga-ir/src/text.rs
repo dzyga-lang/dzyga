@@ -406,7 +406,7 @@ impl Program {
                     }
                 }
                 InstrKind::Publish(event) => write!(f, "publish {}", var(event)),
-                InstrKind::Gets => write!(f, "gets()"),
+                InstrKind::Gets { .. } => write!(f, "gets()"),
                 InstrKind::EnvVar(name) => write!(f, "env {}", var(name)),
                 InstrKind::Environment => write!(f, "environment"),
                 InstrKind::Sequence(func) => write!(f, "sequence {func}"),

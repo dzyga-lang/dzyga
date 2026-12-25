@@ -322,6 +322,9 @@ fn wrong_names() {
     assert_eq!(errors, "dzyga: there is no `Account.chek`\n");
     check_no_doc(&folder, "", &["there is no ``"]);
     check_no_doc(&folder, "Account.", &["there is no `Account.`"]);
+    // They are in the language, not in the project.
+    check_no_doc(&folder, "gets", &["there is no `gets`"]);
+    check_no_doc(&folder, "InputError", &["a part of the language"]);
 }
 
 #[track_caller]

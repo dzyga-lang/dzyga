@@ -1994,7 +1994,10 @@ pub enum InstrKind {
     /// `Events.publish(event)`. If this is not an object of a class or a struct, a `panic`.
     Publish(VarId),
     /// The next line of input or `nil`.
-    Gets,
+    Gets {
+        /// `InputError`
+        error: ClassId,
+    },
     /// `ENV["HOME"]`: the variable or `nil`. If the name is not a string, a `panic`.
     EnvVar(VarId),
     /// `Dzyga.env`
@@ -2139,7 +2142,7 @@ impl InstrKind {
             | Self::Broken(_)
             | Self::Accept
             | Self::Environment
-            | Self::Gets => Vec::new(),
+            | Self::Gets { .. } => Vec::new(),
             Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],
             Self::Build { seed, values, .. } => {

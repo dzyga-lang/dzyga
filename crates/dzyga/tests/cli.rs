@@ -327,7 +327,7 @@ fn argument_that_is_not_utf8() {
 fn question_is_seen_before_the_answer() {
     let path = save(
         "question",
-        "puts \"Name?\"\nname = gets\nputs \"Hello, #{name}\"",
+        "puts \"Name?\"\nname = try gets\nputs \"Hello, #{name}\"",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")
@@ -360,7 +360,7 @@ fn question_is_seen_before_the_answer() {
 #[cfg(unix)]
 #[test]
 fn folder_instead_of_input() {
-    let path = save("folder_input", "puts 1\nputs gets");
+    let path = save("folder_input", "puts 1\nputs try gets");
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")
         .arg("run")
@@ -372,7 +372,7 @@ fn folder_instead_of_input() {
     assert_eq!(out.stdout, b"1\n");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains(":2:6: panic: could not read the input: it is a directory"),
+        stderr.contains(":2:10: InputError: could not read the input: it is a directory"),
         "{stderr}"
     );
 }
@@ -1725,10 +1725,28 @@ fn long_output_is_cut() {
 }
 
 #[test]
+fn gets_in_a_test_needs_try() {
+    let path = save("test_gets", "test \"a\" do\n  puts gets\nend");
+    let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
+        .arg("test")
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(":2:8: `gets` can raise `InputError`: write `try gets`"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn tests_do_not_read_the_input() {
     let path = save(
         "test_input",
-        "test \"a\" do\n  assert gets == nil && ARGS.empty?\nend",
+        "test \"a\" do\n  assert try gets == nil && ARGS.empty?\nend",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")

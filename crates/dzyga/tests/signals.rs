@@ -12,7 +12,7 @@ use common::{Running, kill, save_project};
 const ACTOR: &str = "actor A
   def ask : String
     Log.info(\"ready\")
-    line = gets
+    line = gets rescue nil
     puts \"got #{line}\"
     \"a\"
   end
@@ -75,7 +75,7 @@ impl Program {
 fn gets_in_the_file() {
     for (signal, code) in [("TERM", 143), ("INT", 130)] {
         let text = format!(
-            "{ACTOR}begin\n  Log.info(\"ready\")\n  gets\n  puts \"never\"\nfinally\n  \
+            "{ACTOR}begin\n  Log.info(\"ready\")\n  try gets\n  puts \"never\"\nfinally\n  \
              puts \"finally\"\nend"
         );
         let program = Program::start(&format!("signal_gets_{signal}"), &text);

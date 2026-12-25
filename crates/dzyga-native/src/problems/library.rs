@@ -15,7 +15,7 @@ pub fn problem(_: Around, kind: &InstrKind) -> Option<String> {
         } => "`every`",
         InstrKind::Timer { .. } => "`after`",
         InstrKind::Publish(_) => "`Events.publish`",
-        InstrKind::Gets => "`gets`",
+        InstrKind::Gets { .. } => "`gets`",
         InstrKind::EnvVar(_) => "`ENV`",
         InstrKind::Environment => "`Dzyga.env`",
         InstrKind::ReadFile(_) => "`File`",

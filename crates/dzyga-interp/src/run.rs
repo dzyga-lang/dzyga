@@ -26,7 +26,7 @@ use crate::extensions;
 use crate::falls::{self, Clock, Fall, Record, Restart, Start};
 use crate::futures::{self, Answer, Future, Mail, Message, Turn};
 use crate::hash;
-use crate::input::{Input, STOPPED};
+use crate::input::{Input, NoLine, STOPPED};
 use crate::json;
 use crate::keyed::At;
 use crate::keys;
@@ -1658,7 +1658,7 @@ fn go_on(
                     sent => sent.map(|_| Value::Nil),
                 }
             }
-            InstrKind::Gets => {
+            InstrKind::Gets { error } => {
                 // The messages that are already sent go before the question.
                 let is_outside = frames.server().is_none();
                 // Their code can set new timers again and again, so this happens once.
@@ -1693,8 +1693,14 @@ fn go_on(
                     }
                 }
                 match line {
-                    Err(reason) if reason == STOPPED => {
+                    Err(NoLine::Stopped) => {
                         let exit = panic_on_stop(program, frames);
+                        leave(program, frames, exit)?;
+                        continue;
+                    }
+                    Err(NoLine::Failed(message)) => {
+                        let error = json::error(program, *error, message);
+                        let exit = Exit::raise(Raised::value(error, Some(instr.span)));
                         leave(program, frames, exit)?;
                         continue;
                     }
@@ -1703,7 +1709,7 @@ fn go_on(
                         frames[top].write(program, instr.target, line);
                         return Ok(Halt::Renews);
                     }
-                    line => line,
+                    Ok(line) => Ok(line),
                 }
             }
             InstrKind::EnvVar(name) => match vars[*name].inner() {

@@ -108,13 +108,15 @@ class Human < Player
   end
 
   def choose(board : Board) : Int raises WrongMove
-    line = gets
+    line = try gets
     raise WrongMove.new(message: "the input has ended") if line == nil
     number = line.strip.to_i
     raise WrongMove.new(message: "`#{line}` is not a number") if number == nil
     raise WrongMove.new(message: "#{number} is not from 1 to 9") if !(1..9).include?(number)
     raise WrongMove.new(message: "#{number} is taken") if board[number - 1] != :empty
     number - 1
+  rescue e : InputError
+    raise WrongMove.new(message: e.message)
   end
 end
 

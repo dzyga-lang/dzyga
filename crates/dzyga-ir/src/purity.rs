@@ -302,7 +302,7 @@ impl<'a> Purity<'a> {
                 step.does = Some(format!("starts `{}`", word.text()));
             }
             InstrKind::Publish(_) => step.does = Some("publishes an event".into()),
-            InstrKind::Gets => step.does = Some("reads input".into()),
+            InstrKind::Gets { .. } => step.does = Some("reads input".into()),
             InstrKind::Sequence(_) => {
                 step.does = Some("takes the next number of `sequence`".into())
             }

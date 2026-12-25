@@ -531,7 +531,7 @@ fn exit_does_not_wait() {
 
 #[test]
 fn messages_go_before_gets() {
-    let source = format!("{ACTORS}acc.async.say(1)\nname = gets\nputs name\n");
+    let source = format!("{ACTORS}acc.async.say(1)\nname = try gets\nputs name\n");
     let ran = ran(&source, "Anya\n");
     assert_eq!((&*ran.out, ran.stop), ("start\n1\nAnya\n", None));
 }

@@ -291,7 +291,7 @@ calculator = Calculator.new
 number = 0
 while true
   # workaround: no `while line = gets`
-  line = gets
+  line = try gets
   break if line == nil
   number += 1
   line = line.strip

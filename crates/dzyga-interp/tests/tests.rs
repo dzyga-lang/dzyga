@@ -374,7 +374,7 @@ fn constants_are_new_for_each_test() {
 #[test]
 fn input_and_arguments_are_empty() {
     check_passed(
-        "test \"a\" do\n  assert gets == nil\n  assert ARGS.empty?\nend",
+        "test \"a\" do\n  assert try gets == nil\n  assert ARGS.empty?\nend",
         &[""],
     );
     let (_, failures) = launch_all("test \"a\" do\n  puts gets!\nend").swap_remove(0);

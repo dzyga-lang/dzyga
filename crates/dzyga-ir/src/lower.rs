@@ -3777,8 +3777,16 @@ impl<'a> Builder<'a> {
             for arg in args.iter().filter(|arg| arg.name.is_none()) {
                 self.cx.error(arg.value.span, "`gets` takes no arguments");
             }
-            let line = self.emit(InstrKind::Gets, span);
-            return self.banged(written, Bang::Optional, line, span);
+            let Some(error) = self.cx.library_class("InputError") else {
+                // Everything is done once more together with `InputError`.
+                return self.emit(InstrKind::Nil, span);
+            };
+            let line = self.guarded(bang, span, |b| b.emit(InstrKind::Gets { error }, span));
+            return if bang {
+                self.not_nil(written, line, None, span)
+            } else {
+                line
+            };
         }
         // A correct `dbg` call has already been taken by `value_as`.
         if name == "dbg" {
