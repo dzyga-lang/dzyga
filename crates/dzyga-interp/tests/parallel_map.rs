@@ -469,3 +469,28 @@ fn self_of_an_actor_in_a_dynamic_file() {
     let source = format!("{}worker.run(Counter.spawn)", worker(call));
     check_dynamic_panic(&source, call, &["`self`", "variable"]);
 }
+
+#[test]
+fn actor_falls_in_its_block_and_starts_again() {
+    let code = "[1, 0].parallel_map(limit: 2) { |n| other.add(10 / n) * own }";
+    let source = format!(
+        "{}worker.add(1)\nputs (worker.run(Counter.spawn) rescue [0]), worker.add(1)",
+        worker(code)
+    );
+    // The fall is caught, the field is back to 3, and the actor takes messages.
+    check_both(&source, "[0]\n4\n");
+}
+
+#[test]
+fn called_actor_falls_in_the_block() {
+    let source = "actor Calc
+  def div(n : Int) : Int
+    10 / n
+  end
+end
+calc = Calc.spawn
+puts [0, 5].parallel_map(limit: 2) { |n| calc.div(n) rescue -1 }
+puts ([5, 0].parallel_map(limit: 2) { |n| calc.div(n) } rescue [])
+puts calc.div(2)";
+    check_both(source, "[-1, 2]\n[]\n5\n");
+}
