@@ -79,6 +79,7 @@ fn lower_in(cx: &mut Context, body: &[Expr], library: &[TextId]) -> Result<Progr
         unsupported: Vec::new(),
         debuggers: Vec::new(),
         debug: None,
+        seen: Vec::new(),
         program: Ok(program),
     };
     lowered.checked()

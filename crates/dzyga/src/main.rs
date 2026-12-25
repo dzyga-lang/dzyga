@@ -7,6 +7,7 @@ mod docs;
 mod editor;
 mod expand;
 mod helper;
+mod lsp;
 mod project;
 mod settings;
 mod test;
@@ -38,6 +39,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga doc NAME
        dzyga expand FILE.dzg
        dzyga console
+       dzyga lsp
        dzyga [OPTION]
 
   run FILE.dzg     run a program, it gets the arguments after the file in ARGS
@@ -59,6 +61,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   console          type code line by line and see the answer at once. Project names are visible.
                    Up and Ctrl+R find earlier inputs, they are kept in ~/.dzyga_history. Tab completes
                    names. Ctrl+C stops what is running, to leave: exit or Ctrl+D
+  lsp              a language server for editors: errors while you type, go to definition, hover
 
   -V, --version    show the version
   -h, --help       show this help
@@ -174,6 +177,15 @@ fn main() -> ExitCode {
                 format!("unknown option `{extra}`")
             } else {
                 format!("`dzyga console` takes no arguments, `{extra}` is extra")
+            };
+            return wrong_usage(&problem);
+        }
+        ["lsp"] => return in_thread(lsp::serve),
+        ["lsp", extra, ..] => {
+            let problem = if extra.starts_with('-') {
+                format!("unknown option `{extra}`")
+            } else {
+                format!("`dzyga lsp` takes no arguments, `{extra}` is extra")
             };
             return wrong_usage(&problem);
         }

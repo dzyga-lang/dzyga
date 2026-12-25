@@ -1,6 +1,8 @@
 //! Runs the body of a macro.
 
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use dzyga_ir::{FuncId, Program};
 use dzyga_syntax::Sources;
@@ -18,6 +20,8 @@ pub struct MacroEnv<'a> {
     /// The error stream for `dbg`.
     pub errors: &'a mut dyn Write,
     pub files: ReadFile<'a>,
+    /// When somebody sets this flag, the macro stops with the `panic` `STOPPED`.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// Runs the macro with these arguments and gives its result.
@@ -33,6 +37,7 @@ pub fn run_macro(
     // A macro has neither input nor output, only `dbg`.
     let mut nothing = std::io::empty();
     let mut input = Input::new(&mut nothing);
+    input.stop_with(env.stop);
     let mut output = Output {
         out: &mut std::io::sink(),
         errors: env.errors,
