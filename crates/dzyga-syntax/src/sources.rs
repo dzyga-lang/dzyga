@@ -9,6 +9,25 @@ pub struct Sources {
     files: Vec<SourceFile>,
     /// Environments the program can start in, from `Spinfile`.
     pub environments: Vec<String>,
+    /// All spins of the program. The ones that a spin needs stand before it.
+    pub spins: Vec<Spin>,
+    /// Numbers of the spins from the `Spinfile` of the project itself.
+    pub uses: Vec<usize>,
+}
+
+/// A package that the program takes from another folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spin {
+    /// `http_client`
+    pub name: String,
+    /// `HttpClient`, all its code is there.
+    pub module: String,
+    /// The name in the first `Spinfile` that needs it.
+    pub place: Span,
+    /// Environments from its own `Spinfile`.
+    pub environments: Vec<String>,
+    /// Numbers of the spins from its own `Spinfile`.
+    pub uses: Vec<usize>,
 }
 
 impl Default for Sources {
@@ -16,6 +35,8 @@ impl Default for Sources {
         Self {
             files: Vec::new(),
             environments: Spinfile::default().environments,
+            spins: Vec::new(),
+            uses: Vec::new(),
         }
     }
 }
@@ -31,6 +52,8 @@ pub struct SourceFile {
     pub dynamic: Option<Span>,
     /// Set for the text of a file after its macros were expanded. It is shown as the file itself.
     pub expansion: Option<Expansion>,
+    /// The number of the spin that the file is from. `None` for a file of the project itself.
+    pub spin: Option<usize>,
 }
 
 /// How the text of a file was made from the file.
@@ -201,6 +224,16 @@ impl Sources {
 
     /// Puts a file after the others.
     pub fn add(&mut self, name: impl Into<String>, text: impl Into<String>) {
+        self.add_of(None, name, text);
+    }
+
+    /// Puts a file of this spin after the others.
+    pub fn add_of(
+        &mut self,
+        spin: Option<usize>,
+        name: impl Into<String>,
+        text: impl Into<String>,
+    ) {
         let start = self.next_start();
         let text = text.into();
         let dynamic = dynamic_line(&text).map(|line| Span {
@@ -213,6 +246,7 @@ impl Sources {
             start,
             dynamic,
             expansion: None,
+            spin,
         });
     }
 
@@ -227,6 +261,7 @@ impl Sources {
             start,
             dynamic: file.dynamic,
             expansion: Some(expansion),
+            spin: file.spin,
         });
     }
 
@@ -255,6 +290,16 @@ impl Sources {
         }
         error.message = without_marks(&error.message).into_owned();
         error
+    }
+
+    /// Tells that the file with this number is from this spin.
+    pub fn set_spin(&mut self, file: usize, spin: usize) {
+        self.files[file].spin = Some(spin);
+    }
+
+    /// The spin whose code is at this place.
+    pub fn spin(&self, at: usize) -> Option<usize> {
+        self.file(at).spin
     }
 
     /// Where the next file will start.

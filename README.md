@@ -340,9 +340,18 @@ The rest gives the error `not supported yet`, and so does code from a dynamic fi
 cargo run -- run examples/project/main.dzg
 ```
 
-The project root is the directory with a `Spinfile`, which for now can only contain the language version, `dzyga "0.1"`, and the list of `environments`. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
+The project root is the directory with a `Spinfile`, with the language version, `dzyga "0.1"`, the list of `environments` and the spins the project needs. The command looks for it from the directory of the file upwards. All `.dzg` files in this directory and nested ones see each other's functions, constants, classes and modules, nothing needs to be imported.
 
 Commands are executed only from the file you run, the others can contain declarations, constants and tests. Without a `Spinfile` a file works on its own.
+
+A spin is a library: a directory with its own `Spinfile` and all its code in one module. `Spinfile` names the directory, for now only a local one:
+
+```ruby
+spin "http", path: "../http"
+spin "json_api", path: "libs/json_api"
+```
+
+The program sees `Http` and `JsonApi`, and a spin sees only what its own `Spinfile` names. See [programs/shop](programs/shop), a project with two spins.
 
 ## Settings
 

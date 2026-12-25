@@ -2211,7 +2211,7 @@ impl Builder<'_> {
     /// The hint for `Http.get` when the nearest `Http` has no `get` and the one at the top has.
     pub fn advice_from_top(&self, near: Named, receiver: Option<&Expr>, name: &str) -> String {
         let path = receiver.and_then(path_names);
-        path.and_then(|path| self.cx.function_from_top(near, &path, name))
+        path.and_then(|path| self.cx.function_from_top(self.scope, near, &path, name))
             .unwrap_or_default()
     }
 

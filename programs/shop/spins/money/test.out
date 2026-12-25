@@ -1,0 +1,9 @@
+money.dzg
+  ✓ doc Money.of
+  ✓ doc Money.percent
+tests/money_test.dzg
+  Money
+    ✓ adds
+    ✓ repeats
+
+Tests: 4, all passed

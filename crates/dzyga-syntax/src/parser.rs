@@ -136,6 +136,7 @@ pub fn parse_at(source: &str, base: usize) -> Result<Body, Vec<Error>> {
 }
 
 /// The tree of one of the project files. When all are parsed, `check_together` checks them.
+#[derive(Clone)]
 pub struct Tree {
     /// The start of the file among the others.
     pub start: usize,
@@ -319,7 +320,7 @@ pub fn check_last(trees: &[Tree]) -> Result<(), Vec<Error>> {
 }
 
 /// `first` is the number of the first tree that is not checked yet.
-fn check_from(trees: &[Tree], first: usize) -> Result<(), Vec<Error>> {
+pub fn check_from(trees: &[Tree], first: usize) -> Result<(), Vec<Error>> {
     if trees[first..].iter().all(|tree| tree.gone_reads.is_empty()) {
         return Ok(());
     }
@@ -482,6 +483,7 @@ struct Parser<'a> {
 }
 
 /// A read of a variable that is no longer here, or `assert(...)`.
+#[derive(Clone)]
 struct GoneRead {
     name: String,
     /// Modules around, from outer to inner.

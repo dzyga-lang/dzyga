@@ -129,7 +129,9 @@ impl Context {
         }
         let scope = self.scopes.len();
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
-        self.scope_mut(Scope::FILE).outer = Some(scope);
+        for file in [Scope::FILE].into_iter().chain(self.spin_scopes.clone()) {
+            self.scope_mut(file).outer = Some(scope);
+        }
         scope
     }
 
