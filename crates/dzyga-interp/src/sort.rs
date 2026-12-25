@@ -106,7 +106,9 @@ fn run(program: &Program, mut sorting: Sorting) -> Result<Called, String> {
             };
             Called::Frame(Box::new(Frame::steps(steps)))
         }
-        Step::Last(_) | Step::Fail(_) => unreachable!("a comparison is always a call"),
+        Step::Last(_) | Step::Fail(_) | Step::Block(_) => {
+            unreachable!("a comparison is always a call")
+        }
     })
 }
 

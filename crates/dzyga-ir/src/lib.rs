@@ -24,16 +24,17 @@ mod types;
 pub use copies::{Copied, copy_generic};
 pub use generics::{Classes, Enums, Params, Table};
 pub use ir::*;
-pub use lower::is_builtin;
 pub use lower::library::is_library;
 pub use lower::{
     Added, Console, Lowered, MacroProgram, Opened, Stopped, lower, lower_file_tests, lower_files,
     lower_macros, lower_project_tests, lower_seeing, lower_tests, split_bang,
 };
+pub use lower::{UPDATE, is_builtin};
 pub use methods::{
     LibraryMethod, SUPER_LIBRARY, library_method, library_names, typed_methods, without_super,
 };
 pub use names::{ASYNC, AWAIT, ON_START, ON_STOP, WITHIN, is_hook, similar};
+pub use purity::{in_update, uses_table};
 pub use root::{Line, Pool, Restart, Root};
 pub use structs::{Misfit, Use, arrange, closed_hook, is_exact};
 pub use types::{

@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use dzyga_ir::Program;
 
+use crate::actors;
+use crate::boundary;
 use crate::equal::same_key;
 use crate::hash::hash;
 use crate::run::{Called, Frame, Step, read};
@@ -31,6 +33,8 @@ pub enum Action {
         result: Value,
     },
     Delete,
+    /// Calls the block with a copy of the old value and writes what it gives.
+    Update,
 }
 
 pub struct Keys {
@@ -56,6 +60,12 @@ enum State {
         /// The entry whose key is being compared now.
         waits: Option<EntryId>,
     },
+    /// The block of `update` is running. Nobody can change the table now, so the entry stays where
+    /// it was found.
+    Block {
+        hash: i64,
+        found: Option<EntryId>,
+    },
 }
 
 /// Does `action` with this key. Right away if there are no own `hash` and `==`.
@@ -79,7 +89,24 @@ pub fn start(
             keys.first = Some(frame);
             Called::Frame(Box::new(Frame::steps(Steps::Keys(keys))))
         }
-        Step::Last(_) | Step::Fail(_) => unreachable!("a lookup calls nobody instead of itself"),
+        Step::Last(_) | Step::Fail(_) | Step::Block(_) => {
+            unreachable!("a lookup calls nobody instead of itself")
+        }
+    })
+}
+
+/// `Hits.update(key) { |old| ... }`: the frame of this service call has the block.
+pub fn update(program: &Program, table: &Rc<Table>, key: Value) -> Result<Keys, String> {
+    if program.has_boundary {
+        boundary::check_key(program, &table.clone().value(), &key)?;
+    }
+    Ok(Keys {
+        table: table.clone(),
+        key,
+        action: Action::Update,
+        state: State::Start,
+        searching: None,
+        first: None,
     })
 }
 
@@ -134,6 +161,11 @@ pub fn method(kind: Kind, name: &str) -> Option<Action> {
 }
 
 impl Keys {
+    /// Whether the block of `update` is running.
+    pub fn is_updating(&self) -> bool {
+        matches!(self.state, State::Block { .. })
+    }
+
     /// `result` is the result of the previous call.
     pub fn next(&mut self, program: &Program, mut result: Value) -> Result<Step, String> {
         if let Some(first) = self.first.take() {
@@ -175,17 +207,55 @@ impl Keys {
                         }
                     }
                     self.searching = None;
+                    if let Action::Update = self.action {
+                        let old = match found {
+                            Some(id) => actors::copy(&self.table.get(hash, id))?,
+                            None => Value::Nil,
+                        };
+                        self.state = State::Block { hash, found };
+                        return Ok(Step::Block(old));
+                    }
                     if let Some(done) = self.finish(hash, found)? {
                         return Ok(Step::Done(done));
                     }
                     self.state = State::Start;
                 }
+                State::Block { hash, found } => {
+                    let (hash, found) = (*hash, *found);
+                    if program.has_boundary {
+                        let table = self.table.clone().value();
+                        boundary::check_write(program, &table, Some(&self.key), &result)?;
+                    }
+                    self.write(hash, found, actors::copy(&result)?)?;
+                    return Ok(Step::Done(result));
+                }
             }
         }
     }
 
+    fn write(&mut self, hash: i64, found: Option<EntryId>, value: Value) -> Result<(), String> {
+        let table = &self.table;
+        if let Some(id) = found {
+            // Drop the old value when the table is already free.
+            drop(table.replace(hash, id, value));
+            return Ok(());
+        }
+        let what = match table.kind {
+            Kind::Hash | Kind::Table => "a new key",
+            Kind::Set => "`<<`",
+        };
+        check_size(table, what)?;
+        let key = std::mem::replace(&mut self.key, Value::Nil);
+        table.add(hash, key, value);
+        Ok(())
+    }
+
     /// `None` if the next key must be looked up.
     fn finish(&mut self, hash: i64, found: Option<EntryId>) -> Result<Option<Value>, String> {
+        if let Action::Put { value, .. } = &mut self.action {
+            let value = std::mem::replace(value, Value::Nil);
+            self.write(hash, found, value)?;
+        }
         let table = &self.table;
         let value = match &mut self.action {
             Action::Get { place, lock } => match found {
@@ -199,25 +269,13 @@ impl Keys {
                 rest,
                 result,
             } => {
-                let value = std::mem::replace(next, Value::Nil);
-                if let Some(id) = found {
-                    // Drop the old value when the table is already free.
-                    drop(table.replace(hash, id, value));
-                } else {
-                    let what = match table.kind {
-                        Kind::Hash | Kind::Table => "a new key",
-                        Kind::Set => "`<<`",
-                    };
-                    check_size(table, what)?;
-                    let key = std::mem::replace(&mut self.key, Value::Nil);
-                    table.add(hash, key, value);
-                }
                 if let Some(pair) = rest.pop() {
                     (self.key, *next) = pair;
                     return Ok(None);
                 }
                 std::mem::replace(result, Value::Nil)
             }
+            Action::Update => unreachable!("`next` calls its block"),
             Action::Delete => {
                 let removed = match found {
                     Some(id) => {
