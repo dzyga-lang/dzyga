@@ -3788,7 +3788,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 44] = [
+const EXAMPLES: [&str; 45] = [
     "actors",
     "hello",
     "variables",
@@ -3832,6 +3832,7 @@ const EXAMPLES: [&str; 44] = [
     "macros",
     "auditable",
     "json",
+    "parallel_map",
     "shared_table",
 ];
 

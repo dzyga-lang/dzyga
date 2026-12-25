@@ -276,6 +276,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("[1].sort_by { |x| ", " }"),
     ("Set[1].reduce(1) { |x, y| ", " }"),
     ("(1..3).each_slice(2) { |x| ", " }"),
+    ("(1..3).parallel_map(limit: 2) { |x| ", " }"),
     ("a ? ", " : 1"),
     ("(if a then ", " else 1 end)"),
     ("if a\n", "\nend\n"),

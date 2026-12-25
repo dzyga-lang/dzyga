@@ -52,6 +52,7 @@ use crate::builtins::{self, builtins};
 use crate::changes;
 use crate::methods::without_super;
 use crate::names::{SELF, SUPER, has_debugger, names_in_lambdas};
+use crate::parallel::{self, no_leaving};
 use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told};
 use crate::{
@@ -938,6 +939,9 @@ impl Context {
         for error in borrow::check(program, first, &changing) {
             self.type_error(error.span, error.message);
         }
+        for error in parallel::check(program, first, &changing) {
+            self.type_error(error.span, error.message);
+        }
         for error in purity::check(program, first, &self.conditions, &self.getters) {
             self.type_error(error.span, error.message);
         }
@@ -1360,6 +1364,8 @@ struct Code {
     errors: HashMap<VarId, Rc<[ClassId]>>,
     /// Whether there is a `try` or a `raise` here whose error nobody catches.
     raises: bool,
+    /// Whether this is the block of `parallel_map`.
+    is_parallel: bool,
     /// The last language block inside this code, if an error leaves it this way.
     raising_block: Option<Span>,
     /// What the value of this language block or lambda must be.
@@ -1430,6 +1436,7 @@ impl Code {
             try_with_rescue: None,
             errors: HashMap::new(),
             raises: false,
+            is_parallel: false,
             raising_block: None,
             wants: Wants::Unknown,
             values: Vec::new(),
@@ -1809,6 +1816,9 @@ impl<'a> Builder<'a> {
                 let end = match self.f.loops.last() {
                     Some(around) => self.jump(around.after),
                     None => {
+                        if self.f.is_parallel {
+                            self.type_error(expr.span, no_leaving("break"));
+                        }
                         let value = self.optional(value.as_deref(), Ty::Unknown, expr.span);
                         self.note_break_value(value, expr.span);
                         End::Break(value)
@@ -2256,6 +2266,10 @@ impl<'a> Builder<'a> {
             self.cx.error(span, message);
         } else if self.leaves_check() {
             self.no_leaving_check("return", span);
+        } else if !self.outer.is_empty()
+            && (self.f.is_parallel || self.outer.iter().any(|code| code.is_parallel))
+        {
+            self.type_error(span, no_leaving("return"));
         }
         let result = self.optional(value, hint, span);
         if let (Place::Def(def), Some(value)) = (&self.place, value) {

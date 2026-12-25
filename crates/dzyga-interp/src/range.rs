@@ -189,6 +189,14 @@ impl Range {
         }
     }
 
+    /// An error if the iteration never ends.
+    pub fn check_end(&self, name: &str) -> Result<(), String> {
+        match self.end {
+            Some(_) => Ok(()),
+            None => Err(format!("`{name}`: range `{self}` has no end")),
+        }
+    }
+
     /// `sort`, `max` or `min`: the numbers already stand in order.
     pub fn best(&self, name: &str) -> Outcome {
         self.check_start(name)?;

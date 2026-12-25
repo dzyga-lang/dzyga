@@ -144,6 +144,8 @@ impl Program {
     pub const EACH_PAIR: FuncId = 5;
     /// The functions of the library that is written in Dzyga: `methods::METHODS` and their blocks.
     pub const FIRST_METHOD: FuncId = 6;
+    /// The last one of them.
+    pub const PARALLEL_MAP: FuncId = Self::FIRST_METHOD + methods::METHODS.len() - 1;
     /// Code from the file starts from this number.
     pub const FIRST_OWN: FuncId = Self::FIRST_METHOD + 2 * methods::METHODS.len();
 

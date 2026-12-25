@@ -11,6 +11,7 @@ use super::unpack::{is_group, slot_text};
 use super::{Builder, Code, Context, Local, LocalKind, Place, Signature, super_params};
 use crate::methods::without_super;
 use crate::names::{SELF, SUPER, names};
+use crate::parallel::PARALLEL_MAP;
 use crate::types::{self, Mixed, Wants, told};
 use crate::{
     Bang, BlockSource, ClassId, End, FuncId, Function, FunctionType, InstrKind, Kept, Program,
@@ -32,6 +33,8 @@ pub struct BlockPlace {
     pub raises: Vec<Option<ClassId>>,
     /// Whether the block goes to a function from a dynamic file: any lambda fits there.
     pub is_loose: bool,
+    /// Whether this is the block of `parallel_map`.
+    pub is_parallel: bool,
 }
 
 impl Context {
@@ -49,6 +52,7 @@ impl BlockPlace {
             written: true,
             raises: ty.raises.clone(),
             is_loose: false,
+            is_parallel: false,
         }
     }
 
@@ -658,7 +662,7 @@ impl Builder<'_> {
         self.check_block_params(name, params.len(), block);
         let wants = match wants {
             Wants::Any(_) => Wants::Any(match name {
-                "map" => self.item_place(hint),
+                "map" | PARALLEL_MAP => self.item_place(hint),
                 "flat_map" => hint,
                 "group_by" => self.pair_place(hint).0,
                 _ => Ty::Unknown,
@@ -668,6 +672,7 @@ impl Builder<'_> {
         BlockPlace {
             params: Some(params),
             wants,
+            is_parallel: name == PARALLEL_MAP,
             ..BlockPlace::default()
         }
     }
@@ -795,6 +800,7 @@ impl Builder<'_> {
         let mut code = Code::new(self.cx.first_block + index, names);
         code.wants = place.wants;
         code.tries = usize::from(is_free);
+        code.is_parallel = place.is_parallel;
         let around = self.enter_repeated(place_of(&block.body));
         let known = self.flow_now();
         self.outer.push(std::mem::replace(&mut self.f, code));
