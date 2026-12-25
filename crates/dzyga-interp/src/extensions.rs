@@ -88,13 +88,20 @@ mod tests {
     use dzyga_ir::{Ty, Types, block_methods, builtin_methods};
 
     use crate::ops;
+    use crate::range::Range;
     use crate::run::is_builtin;
+    use crate::table::{Kind, Table};
     use crate::value::Value;
 
     /// `extend` asks the table of types which names are taken, a dynamic call asks the interpreter.
     #[test]
     fn both_tables_have_the_same_methods() {
         let types = Types::default();
+        let range = Range {
+            start: Some(1),
+            end: Some(2),
+            exclusive: false,
+        };
         for (value, ty) in [
             (Value::Int(1), Ty::Int),
             (Value::Float(1.0), Ty::Float),
@@ -102,6 +109,9 @@ mod tests {
             (Value::Str("a".into()), Ty::Text),
             (Value::Symbol("a".into()), Ty::Symbol),
             (Value::array(Vec::new()), types.array(Ty::Int)),
+            (Value::Range(range.into()), Ty::Range),
+            (Table::new(Kind::Set).value(), types.set(Ty::Int)),
+            (Table::new(Kind::Hash).value(), types.hash(Ty::Int, Ty::Int)),
         ] {
             let mut known = builtin_methods(ty);
             known.extend(block_methods(ty));

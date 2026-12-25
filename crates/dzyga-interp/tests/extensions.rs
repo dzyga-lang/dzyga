@@ -183,6 +183,11 @@ fn collections() {
         &format!("{source}puts({{\"a\" => 1}}.flip, Set[1, 2].items)"),
         "{1 => \"a\"}\n[1, 2]\n",
     );
+    // `T` of the array hides a type of the file.
+    check(
+        &format!("class T\nend\n{second}puts [5, 7].second + 1"),
+        "8\n",
+    );
     let add = one("Array", "add(item : T) : Array(T)", "self << item\nself");
     check_error(
         &format!("{add}[1].add(\"a\")"),
@@ -627,6 +632,10 @@ fn order_of_another_type() {
     );
     let soon = "not supported yet";
     check_error("extend Int\ninclude Comparable\nend", "Comparable", &[soon]);
+    let color = "enum Color\n  red\nend\nextend Color\ninclude Comparable\nend";
+    check_error(color, "Comparable", &[soon]);
+    let array = "extend Array\ninclude Enumerable(Int)\nend";
+    check_error(array, "Enumerable", &[soon]);
 }
 
 #[test]

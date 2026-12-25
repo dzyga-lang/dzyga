@@ -49,7 +49,12 @@ pub fn check(
                 } else if program.functions[func].is_dynamic {
                     // `first_dynamic` has told about it.
                 } else if is_from_mixin(program, func) {
-                    // `check_structs` has told about it.
+                    // `check_structs` tells about a struct with a mixin. A built-in type gets it
+                    // from an `extend`.
+                    let first = program.functions[func].vars.first();
+                    if !first.is_some_and(|object| matches!(object.ty, Ty::Struct(_))) {
+                        errors.push(self::unsupported(instr.span, "a method of a mixin"));
+                    }
                 } else if found.insert(func) {
                     queue.push(func);
                 }
