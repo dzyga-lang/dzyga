@@ -579,6 +579,22 @@ fn errors_come_before_remarks() {
     assert!(!errors.contains("description"), "{errors}");
 }
 
+const SINGLE: &str = "# Counts everything.\nsingle actor Metrics\n  n : Int = 0\n\n  def on_start\n    \
+                      puts \"start\"\n  end\n\n  # Adds one.\n  def add : Int\n    self.n += 1\n  \
+                      end\nend\n\nmain actor Ui\nend\n";
+
+#[test]
+fn single_actor() {
+    let folder = save("single_actor", &[("lib/a.dzg", SINGLE)]);
+    let metrics = "single actor Metrics\n\nCounts everything.\n\nn : Int\n\non_start\n\
+                   add : Int\n  Adds one.\n\nFile:     lib/a.dzg:2\n";
+    check_doc(&folder, "Metrics", metrics);
+    check_doc(&folder, "Ui", "main actor Ui\n\nFile:     lib/a.dzg:15\n");
+    // In a project it starts at the first call.
+    let started = "=> 1\nstart\n=> 1\n=> 2\n";
+    check_console(&folder, "1\nMetrics.add\nMetrics.add\n", started);
+}
+
 #[test]
 fn shared_table() {
     let text = "# Visits by address.\nshared Hits : Table(String, Int)\n";

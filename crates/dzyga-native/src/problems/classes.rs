@@ -9,7 +9,7 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     match kind {
         // `structs` tells about structs.
         InstrKind::New(id) if classes[*id].is_struct() => None,
-        InstrKind::Spawn { class, .. } => Some(classes[*class].title()),
+        InstrKind::Spawn { class, .. } | InstrKind::Single(class) => Some(classes[*class].title()),
         InstrKind::New(id)
         | InstrKind::Build { class: id, .. }
         | InstrKind::Seed { class: id, .. } => {

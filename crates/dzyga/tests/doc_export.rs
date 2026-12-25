@@ -782,3 +782,21 @@ fn error_in_a_file() {
     assert!(errors.starts_with("lib/b.dzg:1:5: "), "{errors}");
     assert!(!folder.join("doc").exists());
 }
+
+#[test]
+fn single_actor() {
+    let text = "# Counts.\nsingle actor Metrics\nend\nmain actor Ui\nend\n";
+    let folder = save("single_actor", &[("a.dzg", text)]);
+    let json = json(&folder);
+    let actor = "\"kind\":\"actor\"";
+    let signature = "\"signature\":\"single actor Metrics\"";
+    check_has(line(&json, "Metrics"), &[actor, signature]);
+    check_has(
+        line(&json, "Ui"),
+        &[actor, "\"signature\":\"main actor Ui\""],
+    );
+    let site = site(&folder);
+    check_has(&site["index.html"], &["<h2>Types</h2>", "Metrics.html"]);
+    let title = "<h1><code>single actor Metrics</code></h1>";
+    check_has(&site["Metrics.html"], &[title, "Counts."]);
+}

@@ -9,6 +9,7 @@ mod groups;
 mod inherit;
 mod json;
 mod mixins;
+mod singles;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -58,6 +59,7 @@ pub fn is_operator(name: &str) -> bool {
 pub struct ClassInfo {
     id: ClassId,
     pub kind: ClassKind,
+    pub single: Option<crate::Single>,
     /// Set for classes that only tests have.
     pub(super) hidden: Hidden,
     /// The class of the only object of a `config`.
@@ -516,6 +518,7 @@ impl ClassInfo {
         });
         crate::Class {
             kind: self.kind,
+            single: self.single,
             group: self.hidden != Hidden::No,
             is_config: self.is_config,
             is_dynamic: self.is_dynamic,
@@ -553,6 +556,7 @@ impl Generic for Rc<ClassInfo> {
         Rc::new(ClassInfo {
             id: self.id,
             kind: self.kind,
+            single: self.single,
             hidden: self.hidden,
             is_config: self.is_config,
             code: self.code,
@@ -758,6 +762,7 @@ impl Context {
         self.classes.own_mut().push(Rc::new(ClassInfo {
             id,
             kind: class.kind,
+            single: None,
             hidden: Hidden::No,
             is_config: false,
             code: own.code,
@@ -2109,6 +2114,16 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         if class.broken {
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
+        if class.single.is_some() {
+            let message = format!(
+                "`{0}` is a `single actor`, the language starts it itself. Call its methods: \
+                 `{0}.name(...)`",
+                class.name
+            );
+            self.cx.error(span, message);
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }

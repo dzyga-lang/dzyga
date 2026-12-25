@@ -36,6 +36,7 @@ use crate::parallel::Isolated;
 use crate::range::Range;
 use crate::ready;
 use crate::settings::Settings;
+use crate::singles;
 use crate::sort;
 use crate::spread;
 use crate::steps::{
@@ -1114,6 +1115,14 @@ fn go_on(
                     Err(reason) => Err(reason),
                 }
             }
+            InstrKind::Single(class) => match singles::known(program, *class, constants) {
+                Some(actor) => Ok(actor),
+                None => {
+                    let new = singles::add(program, *class, constants);
+                    start(program, frames, new, Some(instr.target))?;
+                    continue;
+                }
+            },
             InstrKind::Seed {
                 class,
                 from,

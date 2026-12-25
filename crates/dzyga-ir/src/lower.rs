@@ -282,6 +282,12 @@ fn lower_in(
     let mut main = Builder::new(cx, Place::File, Owner::FILE, Program::MAIN, body);
     // Reading a constant without a value calls its function by itself.
     for constant in others {
+        if let Some(id) = constant.single {
+            if !only_constants {
+                main.start_single(id, constant.span);
+            }
+            continue;
+        }
         let read = InstrKind::Const(constant.id);
         main.emit(InstrKind::Place(Box::new(read)), constant.span);
     }
@@ -1958,19 +1964,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Config(_)
             | ExprKind::Table(_)
             | ExprKind::Group(_) => {}
-            ExprKind::Class(_) | ExprKind::Module(_) => {
-                let constants = self.cx.constants_at.remove(&expr.span.start);
-                for constant in constants.unwrap_or_default() {
-                    self.prepare_constant(&constant, expr);
-                    let call = InstrKind::Call {
-                        func: constant.func,
-                        args: Vec::new(),
-                        block: None,
-                    };
-                    let value = self.emit(call, constant.span);
-                    self.emit(InstrKind::SetConst(constant.id, value), constant.span);
-                }
-            }
+            ExprKind::Class(_) | ExprKind::Module(_) => self.body_constants(expr, true),
             ExprKind::Assign {
                 target,
                 ty,
@@ -1992,6 +1986,28 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Computes the constants from the body of this class or module and starts what has to start
+    /// here.
+    fn body_constants(&mut self, declared: &Expr, starts: bool) {
+        let constants = self.cx.constants_at.remove(&declared.span.start);
+        for constant in constants.unwrap_or_default() {
+            if let Some(id) = constant.single {
+                if starts {
+                    self.start_single(id, constant.span);
+                }
+                continue;
+            }
+            self.prepare_constant(&constant, declared);
+            let call = InstrKind::Call {
+                func: constant.func,
+                args: Vec::new(),
+                block: None,
+            };
+            let value = self.emit(call, constant.span);
+            self.emit(InstrKind::SetConst(constant.id, value), constant.span);
+        }
+    }
+
     /// Lowers the value of a constant from the body of this module or class.
     fn prepare_constant(&mut self, constant: &BodyConst, around: &Expr) {
         // The wrong parent has been reported.
@@ -2008,7 +2024,8 @@ impl<'a> Builder<'a> {
     /// A command of a file when tests are run: constants are computed, the rest is skipped.
     fn only_constant(&mut self, expr: &Expr) {
         match &expr.kind {
-            ExprKind::Class(_) | ExprKind::Module(_) => self.statement(expr),
+            // As in a project, nobody runs the file, so its actors start at the first call.
+            ExprKind::Class(_) | ExprKind::Module(_) => self.body_constants(expr, false),
             ExprKind::Assign { target, .. } if matches!(target.kind, ExprKind::Const(_)) => {
                 // Commands with variables will not run, so the value does not see them.
                 let locals = std::mem::take(&mut self.f.locals);
@@ -2955,6 +2972,9 @@ impl<'a> Builder<'a> {
         };
         let message = match self.cx.find_path(self.scope, &path) {
             Ok(Named::Const(id)) => return self.read_constant(id, expr.span),
+            Ok(Named::Class(id)) if self.cx.classes[id].single.is_some() => {
+                return InstrKind::Single(id);
+            }
             Ok(Named::Class(id)) => self.cx.classes[id].not_a_value(),
             Ok(Named::Enum(id)) => self.cx.enums[id].not_a_value(),
             Ok(Named::Module(scope)) => {
@@ -3098,7 +3118,8 @@ impl<'a> Builder<'a> {
                     && self.own_field(name).is_some()
             }
             ExprKind::Const(_) | ExprKind::Path { .. } | ExprKind::Applied(_) => {
-                matches!(self.named(receiver), Some(Named::Const(_)))
+                let named = self.named(receiver);
+                matches!(named, Some(Named::Const(_))) || self.is_single(named)
             }
             _ => name != "call",
         }
@@ -3313,6 +3334,7 @@ impl<'a> Builder<'a> {
             return self.emit(InstrKind::Nil, span);
         }
         match named {
+            _ if self.is_single(named) && !self.starts_single(named, name) => {}
             Some(Named::Class(id)) => return self.class_call(id, written_name, args, block, span),
             Some(Named::Enum(id)) => return self.variant_call(id, written_name, args, block, span),
             Some(Named::Module(scope)) => {

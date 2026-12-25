@@ -1051,6 +1051,16 @@ fn shared_table() {
     );
 }
 
+#[test]
+fn single_actor() {
+    let text = "# Counts.\nsingle actor Metrics\n  def add : Int\n    1\n  end\nend\nMetrics.add\n";
+    let (mut editor, path) = one("lsp_single_actor", text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(editor.code(&path, "§Metrics.add"), "single actor Metrics");
+    assert_eq!(editor.definition(&path, "§Metrics.add"), ["a.dzg:2:13-20"]);
+    assert_eq!(editor.definition(&path, "Metrics.§add"), ["a.dzg:3:6-9"]);
+}
+
 // While the text has an error in the syntax
 
 #[test]

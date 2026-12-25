@@ -152,9 +152,8 @@ impl<'s, 'd, 'a> Site<'s, 'd, 'a> {
         match ty.parts.first() {
             Some(first) => {
                 // A link to this same page would lead nowhere.
-                let own = format!("{} {name}", first.kind);
-                let rest = first.signature.strip_prefix(&own).unwrap_or_default();
-                escape(&own) + &self.code(rest, first.outer.unwrap_or(""))
+                let (word, rest) = first.signature.split_once(name).unwrap_or_default();
+                format!("{word}{}", escape(name)) + &self.code(rest, first.outer.unwrap_or(""))
             }
             None => format!("extend {}", escape(name)),
         }

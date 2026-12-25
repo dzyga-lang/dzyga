@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
-use dzyga_syntax::ast::{Contract, ContractKind};
+use dzyga_syntax::ast::{ClassKind, Contract, ContractKind};
 use dzyga_syntax::docs::{Comment, DeclaredKind};
 
 use super::show::word_of;
@@ -278,6 +278,8 @@ fn word(kind: DeclaredKind) -> &'static str {
     match kind {
         DeclaredKind::Function(_) => "function",
         DeclaredKind::Method(_) => "method",
+        // `single actor` is in the signature.
+        DeclaredKind::Class(class) if class.kind == ClassKind::Actor => "actor",
         DeclaredKind::Class(class) => word_of(class),
         DeclaredKind::Enum(_) => "enum",
         DeclaredKind::Module(_) => "module",

@@ -228,6 +228,14 @@ fn wrong_calls_in_a_dynamic_file() {
     }
 }
 
+#[test]
+fn single_actor() {
+    let code = "single actor Metrics\n  total : Int = 0\n  def add(n : Int) : Int\n    \
+                self.total += n\n  end\nend\nMetrics.async.add(1)\n\
+                puts Metrics.async.add(2).await\nputs Metrics.add(3)";
+    check(code, "3\n6\n");
+}
+
 // `await`
 
 #[test]

@@ -1,0 +1,37 @@
+LIMIT = 3
+single actor Metrics
+  counts : Hash(String, Int) = hash{}
+  def on_start() { puts(<"metrics are ready">) }
+  def increment(name : String) : Int { counts[$name] = ((counts[$name] ?? 0) + 1) }
+  def [](name : String) : Int { (counts[$name] ?? 0) }
+  def average(name : String, parts : Int) : Int { (self[$name] / $parts) }
+end
+def login(name : String) : String { count = Metrics.increment(<"login">); (($count > LIMIT) ? <#{$name} ", come back later"> : <"hello, " #{$name}>) }
+actor Worker
+  def work() { Metrics.increment(<"work">) }
+end
+puts(login(<"Anya">))
+puts(login(<"Petro">))
+worker = Worker.spawn()
+$worker.work()
+$worker.work()
+puts(Metrics[<"login">])
+puts(Metrics[<"work">])
+def report(metrics : Metrics) { puts(<#{$metrics} ": " #{$metrics[<"login">]} " logins">) }
+report(Metrics)
+puts((Metrics.average(<"work">, parts: 0) rescue (-1)))
+puts(Metrics[<"login">])
+module Shop
+  single actor Stock
+    left : Int = 5
+    def take(n : Int) : Int { self.left() -= $n }
+  end
+  def sell() : Int { Stock.take(2) }
+end
+puts(Shop.sell())
+puts(Shop::Stock.take(1))
+main actor Ui
+  lines : Array(String) = []
+  def show(line : String) : Int { (lines << $line); lines.size() }
+end
+puts(Ui.show(<"ready">))

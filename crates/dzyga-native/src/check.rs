@@ -165,6 +165,7 @@ fn first_dynamic(program: &Program, function: &Function) -> Vec<Error> {
         let is_code = |func: FuncId| program.functions[func].is_dynamic;
         match kind {
             InstrKind::New(class)
+            | InstrKind::Single(class)
             | InstrKind::Build { class, .. }
             | InstrKind::Spawn { class, .. } => program.classes[*class].is_dynamic,
             InstrKind::Variant { of, .. } => program.enums[*of].is_dynamic,

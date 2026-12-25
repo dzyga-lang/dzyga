@@ -518,6 +518,8 @@ fn show_class(class: &Class) -> String {
         ClassKind::Mixin => "mixin",
         ClassKind::Actor => "actor",
     };
+    let single = class.single.map(|single| single.word().to_string() + " ");
+    let word = single.unwrap_or_default() + word;
     let parent = class.parent.as_ref();
     let parent = parent.map_or(String::new(), |parent| {
         let args = match class.parent_args.as_slice() {
@@ -1725,8 +1727,6 @@ fn names_what_it_cannot_do_yet() {
             "mixin Cache(T)\nend",
             "types in parentheses after the name of a mixin",
         ),
-        ("single actor Cache\nend", "`single`"),
-        ("main actor App\nend", "`main`"),
         (
             "actor Cache(T)\nend",
             "types in parentheses after the name of an actor",
@@ -3859,6 +3859,7 @@ const EXAMPLES: [&str; 47] = [
     "contracts",
     "constructors",
     "actor_restarts",
+    "single_actors",
     "memoized",
     "macros",
     "auditable",
@@ -6037,6 +6038,62 @@ fn wrong_contracts() {
         let message = error(source);
         assert!(message.contains(place), "{source}\n{message}");
         assert!(message.contains(words), "{source}\n{message}");
+    }
+}
+
+#[test]
+fn single_and_main_are_ordinary_names_elsewhere() {
+    check(
+        "single = 1\nmain = 2\nputs single\nputs main + single",
+        "single = 1; main = 2; puts($single); puts(($main + $single))",
+    );
+    check("single 5\nmain(5)", "single(5); main(5)");
+    parse("class A\n  main : Int = 1\n  single : Int\nend").unwrap();
+    parse("internal single actor Cache\nend\nmodule A\n  main actor Ui\n  end\nend").unwrap();
+}
+
+#[test]
+fn wrong_single_actor() {
+    for (source, place, words) in [
+        (
+            "single actor cache\nend",
+            "1:14",
+            "starts with a capital letter",
+        ),
+        (
+            "single main actor Cache\nend",
+            "1:8",
+            "only one of these words",
+        ),
+        (
+            "main single actor Cache\nend",
+            "1:6",
+            "only one of these words",
+        ),
+        ("single class Cache\nend", "1:1", "`single actor Cache`"),
+        ("single actor A < B\nend", "1:16", "no inheritance"),
+    ] {
+        check_error(source, place, &[words]);
+    }
+}
+
+#[test]
+fn single_actor_only_in_a_file_and_a_module() {
+    let place = "is only allowed directly in a file or a module";
+    for (source, at) in [
+        ("def f\n  single actor A\n  end\nend", "2:3"),
+        ("if true\n  main actor A\n  end\nend", "2:3"),
+        (
+            "class B\n  x : Int = 1\n  single actor A\n  end\nend",
+            "3:3",
+        ),
+        ("actor B\n  main actor A\n  end\nend", "2:3"),
+        (
+            "module M\n  class B\n    single actor A\n    end\n  end\nend",
+            "3:5",
+        ),
+    ] {
+        check_error(source, at, &[place]);
     }
 }
 

@@ -835,6 +835,38 @@ fn limit_in_the_console() {
     assert!(lines[4].contains("Calc has stopped"), "{errors}");
 }
 
+const METRICS: &str = "single actor Metrics\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  \
+                       end\n  def fail : Int\n    1 / 0\n  end\nend\n";
+
+#[test]
+fn single_actor_lives_until_the_end() {
+    let twice = "def twice : Int\n  Metrics.add\n  Metrics.add\nend\n";
+    let input = format!("{METRICS}{twice}Metrics.add\nMetrics.add\n{METRICS}Metrics.add\ntwice\n");
+    let (out, errors, code) = run(&input);
+    // The code from an earlier input keeps the old one.
+    let expected = ("=> 1\n=> 2\n=> 1\n=> 4\n", "", 0);
+    assert_eq!((&*out, &*errors, code), expected);
+
+    let (out, errors, code) = run(&format!(
+        "{METRICS}Metrics.add\nMetrics.fail\nMetrics.add\n"
+    ));
+    assert_eq!((&*out, code), ("=> 1\n=> 1\n", 0), "{errors}");
+    let panic = "(console 1):7:5: panic: division by zero";
+    assert_eq!(first_lines(&errors), [panic]);
+}
+
+#[test]
+fn second_main_actor_in_the_console() {
+    let input = "main actor Ui\nend\nmain actor Ui\nend\nmain actor Menu\nend\nputs Ui\n";
+    let (out, errors, code) = run(input);
+    assert_eq!((&*out, code), ("Ui\n=> nil\n", 0), "{errors}");
+    let lines = first_lines(&errors);
+    assert!(
+        lines.len() == 1 && lines[0].contains("`main actor Ui`"),
+        "{errors}"
+    );
+}
+
 // Settings
 
 #[test]

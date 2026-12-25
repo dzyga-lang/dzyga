@@ -1,0 +1,90 @@
+# `single actor` is one for the whole program. Nobody creates it: the language starts it in the
+# place where it is declared, and everybody calls it by its name.
+
+LIMIT = 3
+
+single actor Metrics
+  counts : Hash(String, Int) = {}
+
+  def on_start
+    puts "metrics are ready"
+  end
+
+  def increment(name : String) : Int
+    counts[name] = (counts[name] ?? 0) + 1
+  end
+
+  def [](name : String) : Int
+    counts[name] ?? 0
+  end
+
+  def average(name : String, parts : Int) : Int
+    self[name] / parts
+  end
+end
+
+# Functions and other actors see the same one.
+def login(name : String) : String
+  count = Metrics.increment("login")
+  count > LIMIT ? "#{name}, come back later" : "hello, #{name}"
+end
+
+actor Worker
+  def work
+    Metrics.increment("work")
+  end
+end
+
+puts login("Anya")
+puts login("Petro")
+
+worker = Worker.spawn
+worker.work
+worker.work
+puts Metrics["login"]
+puts Metrics["work"]
+
+# The name is a reference to the actor, like any other.
+def report(metrics : Metrics)
+  puts "#{metrics}: #{metrics["login"]} logins"
+end
+
+report(Metrics)
+
+# After a fall it starts again from the first state, like any actor.
+puts (Metrics.average("work", parts: 0) rescue -1)
+puts Metrics["login"]
+
+# There can be one in a module too.
+module Shop
+  single actor Stock
+    left : Int = 5
+
+    def take(n : Int) : Int
+      self.left -= n
+    end
+  end
+
+  def sell : Int
+    Stock.take(2)
+  end
+end
+
+puts Shop.sell
+puts Shop::Stock.take(1)
+
+# `main actor` is the same, but a program has only one. It is meant for the interface.
+main actor Ui
+  lines : Array(String) = []
+
+  def show(line : String) : Int
+    lines << line
+    lines.size
+  end
+end
+
+puts Ui.show("ready")
+
+# This will not compile:
+# Metrics.spawn          the language starts it itself
+# Metrics.counts         from outside there are only methods
