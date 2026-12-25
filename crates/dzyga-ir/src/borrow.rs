@@ -552,6 +552,7 @@ impl<'a> View<'a> {
             | InstrKind::NoBranch { .. }
             | InstrKind::Assert { .. }
             | InstrKind::Dbg { .. }
+            | InstrKind::Log { .. }
             | InstrKind::Call { .. }
             | InstrKind::Method { .. }
             | InstrKind::Member { .. }

@@ -775,3 +775,9 @@ fn errors_with_macros_in_the_console() {
         ],
     );
 }
+
+#[test]
+fn log_in_the_console() {
+    let (out, errors, code) = run("Log.info(\"a\")\n");
+    assert_eq!((&*out, &*errors, code), ("=> nil\n", "[info] a\n", 0));
+}

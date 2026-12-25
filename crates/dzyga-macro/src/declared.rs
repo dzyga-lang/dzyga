@@ -34,7 +34,7 @@ const TAKEN: &[&str] = &[
     "decorator",
 ];
 /// A macro runs before the program, so it has nobody to talk to.
-const ONLY_IN_PROGRAM: &[&str] = &["puts", "gets", "exit", "ARGS"];
+const ONLY_IN_PROGRAM: &[&str] = &["puts", "gets", "exit", "ARGS", "Log"];
 
 /// Everything that the files declare.
 #[derive(Clone, Default)]

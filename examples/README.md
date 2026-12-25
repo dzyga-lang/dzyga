@@ -1,12 +1,12 @@
 # Examples
 
-Each example is a pair of files: the program `name.dzg` and its expected output `name.out`. If the program reads input, there is a `name.in` next to it.
+Each example is a pair of files: the program `name.dzg` and its expected output `name.out`. If the program reads input, there is a `name.in` next to it. If it writes to the log, the log is in `name.err`.
 
 We agree on the syntax using the examples, then they become tests for the interpreter and the compiler.
 
 An example with several files is a directory with a `Spinfile`, for now there is one: `project`.
 
-These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `strings`, `numbers`, `structs`, `arrays`, `generics`, `mixins`, `comparable`, `enumerable`, `extensions`, `decorators`, `memoized`, `macros`, `script` and `tests`, `cargo test` compares their output with `.out`:
+These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `strings`, `numbers`, `structs`, `arrays`, `generics`, `mixins`, `comparable`, `enumerable`, `extensions`, `decorators`, `memoized`, `macros`, `auditable`, `script` and `tests`, `cargo test` compares their output with `.out`:
 
 ```bash
 cargo run -- run examples/hello.dzg

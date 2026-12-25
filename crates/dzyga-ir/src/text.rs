@@ -319,6 +319,16 @@ impl Program {
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
                 InstrKind::Dbg { text, .. } => write!(f, "dbg({})", var(text)),
+                InstrKind::Log {
+                    level,
+                    text,
+                    values,
+                } => {
+                    write!(f, "log {} {}", level.name(), var(text))?;
+                    values
+                        .iter()
+                        .try_for_each(|(name, value)| write!(f, ", {name}: {}", var(value)))
+                }
                 InstrKind::Gets => write!(f, "gets()"),
                 InstrKind::ReadFile(path) => write!(f, "read {}", var(path)),
                 InstrKind::Method {

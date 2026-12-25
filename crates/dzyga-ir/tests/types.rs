@@ -222,7 +222,10 @@ fn examples_become_ir() {
         }
         let source = std::fs::read_to_string(&path).unwrap();
         // Macros are expanded before the IR, the test of `dzyga run` checks this example.
-        if source.contains("\nmacro ") {
+        if source
+            .lines()
+            .any(|line| line.trim_start().starts_with("macro "))
+        {
             continue;
         }
         let lowered = lower(&parse(&source).unwrap());

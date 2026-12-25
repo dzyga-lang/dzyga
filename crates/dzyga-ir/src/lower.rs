@@ -15,6 +15,7 @@ mod extensions;
 mod flow;
 mod generic;
 mod library;
+mod log;
 mod macros;
 mod nil;
 mod outside;
@@ -2869,6 +2870,9 @@ impl<'a> Builder<'a> {
     ) -> VarId {
         if self.cx.in_macro && is_file(receiver) {
             return self.read_file(written_name, args, block, span);
+        }
+        if self.is_log(receiver) {
+            return self.log(written_name, args, block, span);
         }
         let (name, bang) = split_bang(written_name);
         if self.is_around_call(receiver) {

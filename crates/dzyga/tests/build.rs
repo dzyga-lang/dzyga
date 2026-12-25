@@ -364,6 +364,7 @@ fn not_supported_yet() {
         ("puts (1, 2)", "1:6", "a tuple"),
         ("puts gets()", "1:6", "`gets`"),
         ("puts dbg(1)", "1:6", "`dbg`"),
+        ("Log.info(\"a\")", "1:1", "`Log`"),
         ("a, b = nil", "1:1", "unpacking"),
         ("x = 5 ?? 2", "1:5", "a check for `nil`"),
         ("x = 1\nx.name = 2", "2:1", "changing a field"),

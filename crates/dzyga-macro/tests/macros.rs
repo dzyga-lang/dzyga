@@ -236,7 +236,7 @@ fn names_of_the_program_in_a_macro() {
     let limit: &[&str] = &["not supported yet", "`LIMIT`"];
     let foo: &[&str] = &["not supported yet", "`Foo`"];
     check_errors(&[("main.dzg", source)], &[("LIMIT", limit), ("Foo", foo)]);
-    for word in ["puts", "gets", "exit", "ARGS"] {
+    for word in ["puts", "gets", "exit", "ARGS", "Log"] {
         let source = format!("macro m()\n  x = {word}\n  nil\nend");
         check_error(&source, word, &["not allowed in a macro", word]);
     }

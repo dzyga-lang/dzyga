@@ -297,6 +297,7 @@ impl<'a> Purity<'a> {
         let kind = inner(&instr.kind);
         match kind {
             InstrKind::Puts(_) | InstrKind::Dbg { .. } => step.does = Some("prints".into()),
+            InstrKind::Log { .. } => step.does = Some("writes to the log".into()),
             InstrKind::Gets => step.does = Some("reads input".into()),
             InstrKind::ReadFile(_) => step.does = Some("reads a file".into()),
             InstrKind::Exit(_) => step.does = Some("ends the program".into()),

@@ -9,6 +9,7 @@ use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
 
 use super::classes::{BUILTIN_TYPES, count_functions};
 use super::enums::EnumInfo;
+use super::log::NOT_A_VALUE;
 use super::macros::NO_FILE;
 use super::typing::ConstCode;
 use super::{BUILTINS, Context, Item, Signature};
@@ -454,6 +455,8 @@ impl Context {
                 "`Error` is any error, it cannot be created. Declare your own, for example \
                  `error NotFound`, and create `NotFound.new(...)`"
                     .into()
+            } else if rest.is_empty() && *first == "Log" {
+                NOT_A_VALUE.into()
             } else if *first == "File" {
                 if self.in_macro {
                     NO_FILE.into()

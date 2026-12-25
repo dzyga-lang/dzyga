@@ -747,6 +747,16 @@ impl Known<'_> {
                     return Err(self.wrong_place(*code, message));
                 }
             },
+            InstrKind::Log { level, text, .. } => match ty(text) {
+                got if Ty::Text.accepts(got) => Ty::Nil,
+                got => {
+                    let name = format!("`Log.{}`", level.name());
+                    self.not_nil(*text, &name)?;
+                    let got = self.name(got);
+                    let message = format!("expected `String` as the text of {name}, found `{got}`");
+                    return Err(self.wrong_place(*text, message));
+                }
+            },
             // The type of a cell is the type of the value in it.
             InstrKind::Copy(from)
             | InstrKind::Move(from)
@@ -1027,6 +1037,7 @@ impl Known<'_> {
             InstrKind::Unary(UnaryOp::Neg | UnaryOp::BitNot, value) => one(*value),
             InstrKind::Bound(value)
             | InstrKind::Exit(value)
+            | InstrKind::Log { text: value, .. }
             | InstrKind::Raised(value)
             | InstrKind::Splat(value)
             | InstrKind::Elements(value)

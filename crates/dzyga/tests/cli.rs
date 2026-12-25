@@ -196,6 +196,7 @@ fn runs_examples() {
         "decorators",
         "memoized",
         "macros",
+        "auditable",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);
@@ -205,7 +206,12 @@ fn runs_examples() {
             out.stdout == expected,
             "{name}: the output differs from .out"
         );
-        assert!(out.stderr.is_empty(), "{name}");
+        // The log of the program, if it has one.
+        let log = fs::read(examples.join(format!("{name}.err"))).unwrap_or_default();
+        assert!(
+            out.stderr == log,
+            "{name}: the error stream differs from .err"
+        );
     }
 }
 
@@ -379,6 +385,45 @@ fn dbg_with_a_panic_prints_nothing() {
         "{stderr}"
     );
     assert_eq!(stderr.lines().count(), 3, "{stderr}");
+}
+
+#[test]
+fn log_keeps_the_order_in_one_file() {
+    let path = save("log_order", "puts \"a\"\nLog.error(\"b\")\nputs \"c\"");
+    let both = Path::new(env!("CARGO_TARGET_TMPDIR")).join("log_order.txt");
+    let file = fs::File::create(&both).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("run")
+        .arg(&path)
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(fs::read_to_string(both).unwrap(), "a\n[error] b\nc\n");
+}
+
+/// The record is not printed if something stops its arguments.
+#[test]
+fn log_with_a_panic_prints_nothing() {
+    let to_s = "class A\n  def to_s : String\n    panic \"no\"\n  end\nend\n";
+    for (name, source, place) in [
+        (
+            "log_panic",
+            "Log.info(\"a\", x: 1 / 0)".to_string(),
+            ":1:18: panic: division by zero",
+        ),
+        (
+            "log_to_s",
+            format!("{to_s}Log.info(\"a\", x: A.new)"),
+            ":3:5: panic: no",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_source(name, &source);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""));
+        assert!(stderr.contains(place), "{stderr}");
+        assert!(!stderr.contains("[info]"), "{stderr}");
+    }
 }
 
 /// Like `dzyga run a.dzg | head -1`: an error message, not a Rust panic.
@@ -1420,6 +1465,17 @@ fn puts_and_dbg_keep_the_order() {
         0,
         "a\n  ✓ b\n    | a\n    | FILE:4:5: 1 = 1\n    | b\n    | \n    | \n\n\
          Tests: 1, all passed\n",
+    );
+}
+
+#[test]
+fn log_goes_to_the_report() {
+    let source = "test \"a\" do\n  puts \"x\"\n  Log.info(\"a\", n: 1)\n  puts \"y\"\nend";
+    check_report(
+        "test_log",
+        source,
+        0,
+        "✓ a\n  | x\n  | [info] a n=1\n  | y\n\nTests: 1, all passed\n",
     );
 }
 

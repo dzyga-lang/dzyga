@@ -1,4 +1,4 @@
-//! The output of the program and the `dbg` records.
+//! The output of the program and the records of `dbg` and `Log`.
 
 use std::io::{self, Write};
 
@@ -28,9 +28,29 @@ impl Output<'_> {
         };
         let code = without_marks(code);
         let text = format!("{file}:{line}:{col}: {code}{more} = {value}\n");
+        self.record(&text);
+        Ok(())
+    }
+
+    /// Prints a record of `Log`. It is always one line.
+    pub fn log<'v>(
+        &mut self,
+        level: &str,
+        text: &str,
+        values: impl Iterator<Item = (&'v str, &'v str)>,
+    ) -> io::Result<()> {
+        self.out.flush()?;
+        let mut line = format!("[{level}] {text}");
+        for (name, value) in values {
+            line.push_str(&format!(" {name}={value}"));
+        }
+        self.record(&(line.replace('\n', "\\n") + "\n"));
+        Ok(())
+    }
+
+    fn record(&mut self, text: &str) {
         // Without this record the program works the same way.
         let _ = self.errors.write_all(text.as_bytes());
         let _ = self.errors.flush();
-        Ok(())
     }
 }

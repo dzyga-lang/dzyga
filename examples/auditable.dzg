@@ -1,0 +1,32 @@
+mixin Auditable
+  # Creates a field with a setter that writes every change to the log.
+  macro audited(name, type, start)
+    field = name.value
+    stored = "#{field}_value"
+    quote
+      private $(stored) : $type = $start
+
+      def $(field) : $type
+        $(stored)
+      end
+
+      def $("#{field}=")(value : $type)
+        Log.info("#{$field}: #{$(stored)} -> #{value}")
+        $(stored) = value
+      end
+    end
+  end
+end
+
+class Settings
+  include Auditable
+  audited :theme, String, "light"
+  audited :size, Int, 12
+end
+
+settings = Settings.new
+settings.theme = "dark"
+settings.size += 2
+puts settings.theme, settings.size
+
+Log.warn("not saved", theme: settings.theme, size: settings.size)

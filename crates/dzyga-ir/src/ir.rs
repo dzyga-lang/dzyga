@@ -1292,6 +1292,31 @@ pub struct SlotId {
     pub index: usize,
 }
 
+/// The level of a record in the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    pub fn from_name(name: &str) -> Option<Self> {
+        let all = [Self::Debug, Self::Info, Self::Warn, Self::Error];
+        all.into_iter().find(|level| level.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstrKind {
     Nil,
@@ -1610,6 +1635,13 @@ pub enum InstrKind {
         expr: Span,
         text: VarId,
     },
+    /// `Log.info(text, name: value)`. `values` are ready strings. If `text` is not a string, a
+    /// `panic`.
+    Log {
+        level: Level,
+        text: VarId,
+        values: Vec<(Rc<str>, VarId)>,
+    },
     /// The next line of input or `nil`.
     Gets,
     /// `File.read!(path)` in a macro: the text of the file.
@@ -1766,6 +1798,10 @@ impl InstrKind {
             | Self::Member { object: value, .. }
             | Self::Field { object: value, .. }
             | Self::ParentPlace { object: value, .. } => vec![*value],
+            Self::Log { text, values, .. } => {
+                let values = values.iter().map(|(_, value)| *value);
+                std::iter::once(*text).chain(values).collect()
+            }
             Self::Place(read) => read.uses(),
             Self::Store { cell: a, value: b }
             | Self::Same(a, b)

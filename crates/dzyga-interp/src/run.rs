@@ -769,6 +769,24 @@ pub fn execute(
                 output.dbg(instr.span, *expr, vars[*text].as_str())?;
                 Ok(Value::Nil)
             }
+            InstrKind::Log {
+                level,
+                text,
+                values,
+            } => match vars[*text].inner() {
+                Value::Str(text) => {
+                    let values = values.iter();
+                    let values = values.map(|(name, value)| (&**name, vars[*value].as_str()));
+                    output.log(level.name(), text, values)?;
+                    Ok(Value::Nil)
+                }
+                other => {
+                    let (level, ty) = (level.name(), other.type_name());
+                    Err(format!(
+                        "the text of `Log.{level}` must be `String`, not `{ty}`"
+                    ))
+                }
+            },
             InstrKind::Gets => {
                 // Otherwise the question would appear after the answer. Flushing on every line is
                 // expensive.
