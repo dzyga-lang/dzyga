@@ -161,3 +161,57 @@ fn arrays_from_blocks_are_freed() {
     let many = memory("blocks_many", &source(1_000_000), "100000000\n");
     assert!(many <= few + 2, "{few} MB and {many} MB");
 }
+
+/// A block can leave while the new array is not ready yet.
+#[test]
+fn arrays_are_freed_when_a_block_leaves() {
+    let source = |passes: usize| {
+        format!(
+            r##"
+def pick(items : borrow Array(Int), n : Int) : Int
+  items.select do |x|
+    return x if x == n % 100
+    true
+  end
+  0
+end
+def keyed(items : borrow Array(Int), n : Int) : Int
+  items.map {{ |x| x + 1 }}.sort_by do |x|
+    return x if x == n % 100
+    -x
+  end
+  0
+end
+items = (0...100).to_a
+sum = 0
+for n in 0...{passes}
+  items.map do |x|
+    break if x == 50
+    x + n
+  end
+  sum += pick(items, n) + keyed(items, n)
+  items.each_slice(7) do |part|
+    break if part[0] > 40
+    sum += part.size
+  end
+  items.map {{ |x| x + n }}.each {{ |x| break if x > n + 30 }}
+  items.flat_map do |x|
+    break if x == 60
+    [x, x]
+  end
+  loop do
+    more = items.map {{ |x| x * 2 }}
+    sum += more.size
+    break if n % 2 == 0
+    more << 1
+    break
+  end
+end
+puts sum
+"##
+        )
+    };
+    let few = memory("leaving_few", &source(1000), "241000\n");
+    let many = memory("leaving_many", &source(200_000), "48200000\n");
+    assert!(many <= few + 2, "{few} MB and {many} MB");
+}
