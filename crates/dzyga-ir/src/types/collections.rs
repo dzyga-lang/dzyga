@@ -8,6 +8,7 @@ use super::{
 };
 use crate::ir::{extended_types, have_common, inherits, related};
 use crate::names::similar;
+use crate::parallel::{LIMIT, NEEDS_LIMIT, PARALLEL_MAP};
 use crate::{
     BinaryOp, Classes, Enums, ItemPart, Literal, MethodParam, Misfit, ParamId, Spread, SpreadCall,
     Ty, Types, VarId, Written, arrange,
@@ -38,13 +39,15 @@ enum Takes {
     /// A value to start with and a block that gets it together with an element and gives the next
     /// one.
     Fold,
+    /// How many blocks can run at once, by name, and a block.
+    Limit,
 }
 
 impl Takes {
     fn needs_block(self) -> bool {
         matches!(
             self,
-            Self::Block(_) | Self::Indexed | Self::Parts | Self::Fold
+            Self::Block(_) | Self::Indexed | Self::Parts | Self::Fold | Self::Limit
         )
     }
 }
@@ -202,6 +205,7 @@ const ENUMERABLE: &[Row] = &[
     ("min", Takes::Nothing, Gives::MaybeItem),
     ("max_by", VALUE, Gives::MaybeItem),
     ("min_by", VALUE, Gives::MaybeItem),
+    (PARALLEL_MAP, Takes::Limit, Gives::Mapped),
 ];
 
 /// `items.first(2)`
@@ -322,6 +326,7 @@ pub fn block_of(
             };
             (vec![start, item], wants)
         }
+        Takes::Limit => (vec![item], Wants::Any(Ty::Unknown)),
         _ => return None,
     })
 }
@@ -1217,7 +1222,7 @@ impl Known<'_> {
             (Takes::Item, [wanted]) => {
                 self.looks_for(item, *wanted, &format!("`{name}`"), receiver)?;
             }
-            (Takes::Count | Takes::Parts, [count]) => {
+            (Takes::Count | Takes::Parts | Takes::Limit, [count]) => {
                 self.not_nil(*count, &format!("`{name}`"))?;
                 let got = self.ty(*count);
                 if !Ty::Int.accepts(got) {
@@ -1232,7 +1237,7 @@ impl Known<'_> {
             (Takes::Nothing | Takes::Block(_) | Takes::Indexed, _) => {
                 return Err(wrong_count(name, 0, 0).into());
             }
-            (Takes::Count | Takes::Parts | Takes::Fold, _) => {
+            (Takes::Count | Takes::Parts | Takes::Fold | Takes::Limit, _) => {
                 return Err(wrong_count(name, 1, 1).into());
             }
             (Takes::MaybeText, _) => return Err(wrong_count(name, 0, 1).into()),
@@ -1258,7 +1263,7 @@ impl Known<'_> {
             Takes::Nothing | Takes::Block(_) | Takes::Indexed => (0, Vec::new(), result),
             Takes::MaybeText => (0, vec![Ty::Text], result),
             Takes::Item => (1, vec![pair.0], result),
-            Takes::Count | Takes::Parts => (1, vec![Ty::Int], result),
+            Takes::Count | Takes::Parts | Takes::Limit => (1, vec![Ty::Int], result),
             Takes::Fold => (1, vec![Ty::Unknown], result),
         })
     }
@@ -1350,6 +1355,13 @@ impl Known<'_> {
         }
         match self.builtin_names(receiver, name) {
             None => self.unknown_name(receiver, name),
+            // The number after `*` cannot have a name.
+            Some(true) if name == PARALLEL_MAP => match (&call.written.labels[..], call.spread) {
+                ([label], None) if call.args.len() == 1 && **label == *LIMIT => {
+                    self.row_method(receiver, name, call.args)
+                }
+                _ => Err(NEEDS_LIMIT.to_string().into()),
+            },
             Some(true) if !call.written.labels.is_empty() => {
                 Err(format!("`{name}` cannot have named arguments").into())
             }

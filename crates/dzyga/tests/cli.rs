@@ -199,6 +199,7 @@ fn runs_examples() {
         "auditable",
         "json",
         "actors",
+        "parallel_map",
         "contracts",
         "constructors",
     ] {

@@ -22,6 +22,7 @@ mod making;
 mod memo;
 mod ops;
 mod output;
+mod parallel;
 mod range;
 mod ready;
 mod run;

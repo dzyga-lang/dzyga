@@ -11,6 +11,7 @@ mod json;
 mod lower;
 mod methods;
 mod names;
+pub mod parallel;
 mod purity;
 mod structs;
 mod text;

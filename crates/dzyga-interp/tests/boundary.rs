@@ -1139,6 +1139,24 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
     ("\"a b\"", "chars", "Array(String)", "Array(Dynamic)"),
     ("\"a b\"", "lines", "Array(String)", "Array(Dynamic)"),
     ("\"a b\"", "split", "Array(String)", "Array(Dynamic)"),
+    (
+        "[1]",
+        "parallel_map(limit: 2) { |n| [n] }",
+        "Array(Array(Int))",
+        "Array(Dynamic)",
+    ),
+    (
+        "Set[1]",
+        "parallel_map(limit: 2) { |n| [n] }",
+        "Array(Array(Int))",
+        "Array(Dynamic)",
+    ),
+    (
+        "(1..2)",
+        "parallel_map(limit: 2) { |n| [n] }",
+        "Array(Array(Int))",
+        "Array(Dynamic)",
+    ),
 ];
 
 #[test]

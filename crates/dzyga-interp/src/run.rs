@@ -2,10 +2,11 @@ use std::io::{self, Read, Write};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
+use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
     Bang, BinaryOp, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
-    Function, InstrKind, Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written,
-    is_library, library_method,
+    Function, InstrKind, Known, OuterVar, Program, RegionKind, Spread, SpreadCall, Ty, VarId,
+    Written, is_library, library_method,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
@@ -28,6 +29,7 @@ use crate::making::Maker;
 use crate::memo;
 use crate::ops;
 use crate::output::Output;
+use crate::parallel::Isolated;
 use crate::range::Range;
 use crate::ready;
 use crate::sort;
@@ -119,7 +121,7 @@ enum PassedCode {
 }
 
 impl Passed {
-    fn func(&self) -> FuncId {
+    pub fn func(&self) -> FuncId {
         match &self.code {
             PassedCode::Block { func, .. } => *func,
             PassedCode::Lambda(lambda) => lambda.func,
@@ -167,6 +169,8 @@ pub struct Frame {
     waiting: Vec<Exit>,
     /// Present for a call of a `lazy` expression and of a constant's function: what it computes.
     pending: Option<Box<Pending>>,
+    /// Present for a call of the block of `parallel_map`.
+    isolated: Option<Box<Isolated>>,
 }
 
 impl Frame {
@@ -189,6 +193,7 @@ impl Frame {
             walks: Vec::new(),
             waiting: Vec::new(),
             pending: None,
+            isolated: None,
         }
     }
 
@@ -220,6 +225,7 @@ impl Frame {
             walks: Vec::new(),
             waiting: Vec::new(),
             pending: None,
+            isolated: None,
         }
     }
 
@@ -712,10 +718,7 @@ fn go_on(
                 }
                 value => value.clone(),
             }),
-            InstrKind::Outer(from) => {
-                let owner = home(frames, top, from.level);
-                read(frames[owner].vars[from.var].clone(), place, None)
-            }
+            InstrKind::Outer(from) => read(outer(frames, top, *from).clone(), place, None),
             InstrKind::SetOuter(to, value) => {
                 let value = vars[*value].clone();
                 let owner = home(frames, top, to.level);
@@ -1686,10 +1689,41 @@ fn call_block(
         }
         PassedCode::Lambda(lambda) => Frame::lambda(program, lambda, args, written, 0)?,
     };
+    if frames[owner].func == Program::PARALLEL_MAP {
+        isolate(program, frames, &mut called)?;
+    }
     called.discard = passed.discard;
     called.wants = passed.wants;
     called.is_crossed = passed.is_crossed;
     Ok(called)
+}
+
+/// The call of the block of `parallel_map` gets copies of everything it can see.
+#[inline(never)]
+fn isolate(program: &Program, frames: &[Frame], called: &mut Frame) -> Result<(), String> {
+    let function = &program.functions[called.func];
+    let given = &mut called.vars[..function.cells + function.params];
+    let seen = called.home.map_or(Vec::new(), |home| {
+        let reads = dzyga_ir::parallel::reads(program, called.func).into_iter();
+        let value = |from: OuterVar| {
+            let around = OuterVar {
+                level: from.level - 1,
+                ..from
+            };
+            (from, outer(frames, home, around).clone())
+        };
+        reads.map(value).collect()
+    });
+    let actor = frames.iter().rev().find_map(|frame| match &frame.steps {
+        Some(steps) => match &**steps {
+            Steps::Serve(serving) => Some(serving.actor().clone()),
+            _ => None,
+        },
+        None => None,
+    });
+    let isolated = Isolated::new(program, called.func, given, seen, actor)?;
+    called.isolated = Some(Box::new(isolated));
+    Ok(())
 }
 
 /// A call that has `*items`.
@@ -1809,7 +1843,7 @@ impl MethodCall<'_> {
         if let Some(called) = ready::from_rust(program, &self) {
             return called;
         }
-        if !self.written.labels.is_empty() && is_builtin(receiver, name) {
+        if !self.written.labels.is_empty() && is_builtin(receiver, name) && name != PARALLEL_MAP {
             return Err(format!("`{name}` cannot have named arguments"));
         }
         if let Some(func) = block_function(receiver, name) {
@@ -2129,6 +2163,18 @@ pub fn passed_around(frames: &[Frame]) -> Option<Passed> {
         place = home;
     }
     frames[place].passed.clone()
+}
+
+/// The variable around the language block of the call `top`. A block of `parallel_map` sees copies.
+fn outer(frames: &[Frame], top: usize, from: OuterVar) -> &Value {
+    let mut place = top;
+    for level in (1..=from.level).rev() {
+        if let Some(isolated) = &frames[place].isolated {
+            return isolated.get(OuterVar { level, ..from });
+        }
+        place = home(frames, place, 1);
+    }
+    &frames[place].vars[from.var]
 }
 
 fn home(frames: &[Frame], from: usize, level: usize) -> usize {

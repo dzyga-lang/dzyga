@@ -6,7 +6,7 @@ We agree on the syntax using the examples, then they become tests for the interp
 
 An example with several files is a directory with a `Spinfile`, for now there is one: `project`.
 
-These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `strings`, `numbers`, `structs`, `arrays`, `generics`, `mixins`, `comparable`, `enumerable`, `extensions`, `decorators`, `memoized`, `macros`, `auditable`, `json`, `actors`, `contracts`, `constructors`, `script` and `tests`, `cargo test` compares their output with `.out`:
+These already run: `hello`, `variables`, `functions`, `control_flow`, `blocks`, `lambdas`, `fields`, `classes`, `inheritance`, `modules`, `matching`, `enums`, `nil`, `collections`, `errors`, `short_forms`, `ruby_syntax`, `ruby_operators`, `strings`, `numbers`, `structs`, `arrays`, `generics`, `mixins`, `comparable`, `enumerable`, `extensions`, `decorators`, `memoized`, `macros`, `auditable`, `json`, `actors`, `parallel_map`, `contracts`, `constructors`, `script` and `tests`, `cargo test` compares their output with `.out`:
 
 ```bash
 cargo run -- run examples/hello.dzg
