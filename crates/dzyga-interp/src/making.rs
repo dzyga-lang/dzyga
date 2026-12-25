@@ -86,6 +86,17 @@ impl Maker<'_> {
         Ok(Value::Object(object))
     }
 
+    /// See `InstrKind::Spawn`. Gives a new actor and values for some of its fields.
+    pub fn spawn(
+        &self,
+        class: ClassId,
+        given: &[(FieldId, VarId)],
+    ) -> Result<(Rc<Object>, Vec<Option<Value>>), String> {
+        let (object, _) = self.object(class, None);
+        let values = self.values(&object, None, given)?;
+        Ok((object, values))
+    }
+
     /// See `InstrKind::Build`.
     pub fn build(
         &self,

@@ -10,6 +10,7 @@ use dzyga_ir::{
 use dzyga_syntax::Span;
 
 use crate::actors::State;
+use crate::falls::Actor;
 use crate::ops;
 use crate::range::Range;
 use crate::table::Table;
@@ -744,8 +745,7 @@ pub struct Object {
     printing: std::cell::Cell<u32>,
     /// Fields of decorators, each value is a cell.
     slots: RefCell<Vec<(SlotId, Value)>>,
-    /// Only an actor has it.
-    state: Option<std::cell::Cell<State>>,
+    actor: Option<Box<Actor>>,
     /// `new` has not finished yet, or a method of an object with `invariant` is running: nobody
     /// checks it until the end.
     is_open: std::cell::Cell<bool>,
@@ -789,7 +789,7 @@ impl Object {
             fields: RefCell::new(vec![Slot::Empty; info.fields.len()]),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
-            state: info.is_actor().then(|| State::Making.into()),
+            actor: info.is_actor().then(|| Box::new(Actor::new())),
             is_open: true.into(),
             copy_of: None,
         }
@@ -797,13 +797,25 @@ impl Object {
 
     /// What an actor is doing. `None` if it is not an actor.
     pub fn state(&self) -> Option<State> {
-        Some(self.state.as_ref()?.get())
+        Some(self.actor()?.state.get())
     }
 
     pub fn set_state(&self, state: State) {
-        if let Some(old) = &self.state {
-            old.set(state);
+        if let Some(actor) = &self.actor {
+            actor.state.set(state);
         }
+    }
+
+    pub fn actor(&self) -> Option<&Actor> {
+        self.actor.as_deref()
+    }
+
+    /// Takes away all the values, together with those of `lazy` and of decorators.
+    pub fn clear(&self) {
+        let count = self.fields.borrow().len();
+        let old = self.fields.replace(vec![Slot::Empty; count]);
+        let slots = self.slots.take();
+        drop((old, slots));
     }
 
     pub fn is_open(&self) -> bool {
@@ -838,7 +850,7 @@ impl Object {
             fields: RefCell::new(vec![Slot::Empty; self.fields.borrow().len()]),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
-            state: None,
+            actor: None,
             is_open: false.into(),
             copy_of: Some(self.number()),
         }
@@ -927,7 +939,7 @@ impl Object {
             fields: RefCell::new(copies.collect::<Result<_, String>>()?),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
-            state: None,
+            actor: None,
             is_open: true.into(),
             copy_of: None,
         })
@@ -991,7 +1003,8 @@ impl Drop for Object {
         let slots = std::mem::take(self.slots.get_mut());
         let slots = slots.into_iter().map(|(_, value)| value);
         let fields = fields.into_iter().filter_map(Slot::into_value);
-        release(fields.chain(slots).collect());
+        let own = self.actor.iter_mut().flat_map(|actor| actor.take());
+        release(fields.chain(slots).chain(own).collect());
     }
 }
 
@@ -1117,6 +1130,7 @@ pub fn release(mut values: Vec<Value>) {
                 if let Some(mut object) = Rc::into_inner(object) {
                     let fields = object.fields.get_mut().drain(..);
                     values.extend(fields.filter_map(Slot::into_value));
+                    values.extend(object.actor.iter_mut().flat_map(|actor| actor.take()));
                 }
             }
             Value::Error(error) => {

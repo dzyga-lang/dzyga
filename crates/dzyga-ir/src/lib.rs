@@ -26,8 +26,8 @@ pub use lower::{
     lower_macros, lower_project_tests, lower_tests, split_bang,
 };
 pub use methods::{LibraryMethod, SUPER_LIBRARY, library_method, library_names, without_super};
-pub use names::similar;
-pub use structs::{Misfit, Use, arrange, is_exact};
+pub use names::{ON_START, similar};
+pub use structs::{Misfit, Use, arrange, closed_start, is_exact};
 pub use types::{
     SEND, Unsupported, accepts, block_methods, builtin_methods, is_by_name, is_complete,
     own_operator, same, type_name,

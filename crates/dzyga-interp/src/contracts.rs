@@ -8,7 +8,7 @@ use std::rc::Rc;
 use dzyga_ir::{ContractKind, FuncId, Program};
 use dzyga_syntax::{Error, Sources, Span, without_marks};
 
-use crate::actors::State;
+use crate::falls::Fall;
 use crate::run::{Exit, Frame, panic};
 use crate::steps::Steps;
 use crate::value::{Object, Value};
@@ -108,21 +108,22 @@ impl Guard {
             self.outcome = Some(outcome);
             return Next::Check(*func, Value::Object(self.object.clone()));
         }
-        if self.object.state() == Some(State::Making) {
-            self.object.set_state(State::Idle);
-        }
         self.end();
         Next::Give(outcome)
     }
 
     /// `None` if the exit has to wait for the checks.
-    pub fn catch(&mut self, exit: Exit) -> Option<Exit> {
-        let waits = matches!(exit, Exit::Raise(_) | Exit::Result { .. });
+    pub fn catch(&mut self, mut exit: Exit) -> Option<Exit> {
+        let waits = matches!(exit, Exit::Raise(..) | Exit::Result { .. });
         if waits && !self.is_over && self.outcome.is_none() {
             self.outcome = Some(Outcome::Exit(exit));
             return None;
         }
         self.end();
+        // The check has replaced the exit that was waiting.
+        if let Some(Outcome::Exit(old)) = &mut self.outcome {
+            exit.add_fall(old.take_fall());
+        }
         Some(exit)
     }
 
@@ -165,7 +166,7 @@ pub fn broken(
     let own = name(top.func());
     let here = |message: String| {
         let message = format!("panic: {message}");
-        Exit::Panic(Error { span, message })
+        Exit::Panic(Error { span, message }, Fall::default())
     };
     if kind != ContractKind::Invariant {
         let message = format!("contract of `{own}` is broken: {text}");

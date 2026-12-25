@@ -199,12 +199,17 @@ fn runs_examples() {
         "auditable",
         "json",
         "actors",
+        "actor_restarts",
         "parallel_map",
         "contracts",
         "constructors",
     ] {
-        let program = examples.join(format!("{name}.dzg"));
-        let out = dzyga(&["run", program.to_str().unwrap()]);
+        // The log can have the name of the file as it was in the command.
+        let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+            .args(["run", &format!("{name}.dzg")])
+            .current_dir(&examples)
+            .output()
+            .unwrap();
         let expected = fs::read(examples.join(format!("{name}.out"))).unwrap();
         assert_eq!(out.status.code(), Some(0), "{name}");
         assert!(
@@ -1633,6 +1638,43 @@ fn log_goes_to_the_report() {
         source,
         0,
         "✓ a\n  | x\n  | [info] a n=1\n  | y\n\nTests: 1, all passed\n",
+    );
+}
+
+#[test]
+fn fall_of_an_actor_goes_to_the_report() {
+    let source = "actor A\n  def go(n : Int) : Int\n    10 / n\n  end\nend\n\
+                  test \"a\" do\n  assert (A.spawn.go(0) rescue 1) == 1\nend\n\
+                  test \"b\" do\n  puts \"x\"\nend";
+    check_report(
+        "test_actor_fall",
+        source,
+        0,
+        "✓ a\n  | [error] actor down name=\"A\" error=\"division by zero\" at=\"FILE:3:5\"\n\
+         ✓ b\n  | x\n\nTests: 2, all passed\n",
+    );
+}
+
+#[test]
+fn fall_that_nobody_caught() {
+    let source = "actor A\n  def go(n : Int) : Int\n    10 / n\n  end\nend\nA.spawn.go(0)";
+    let out = dzyga(&["run", save("actor_fall", source).to_str().unwrap()]);
+    let errors = String::from_utf8(out.stderr).unwrap();
+    let mut lines = errors.lines();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("[error] actor down name=\"A\""),
+        "{errors}"
+    );
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .ends_with(":3:5: panic: division by zero"),
+        "{errors}"
     );
 }
 

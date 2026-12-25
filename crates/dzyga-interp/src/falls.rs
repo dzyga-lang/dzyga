@@ -1,0 +1,450 @@
+//! Falls of actors. An actor falls when a `panic` leaves its method. A `rescue` around the call gets
+//! `ActorDown`, and before its first command the actor starts again. Without a `rescue` the one who
+//! waits falls too. Who is waiting to be started again goes up the stack together with the exit.
+
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use dzyga_ir::{ON_START, Program};
+use dzyga_syntax::{Error, Span};
+
+use crate::actors::{Serving, State};
+use crate::contracts::Guard;
+use crate::json::{self, Building, Unfinished};
+use crate::output::Output;
+use crate::run::{Exit, Frame, Stack, Step};
+use crate::value::{Object, Raised, Value};
+
+/// How many times an actor starts again within `PERIOD`.
+const LIMIT: usize = 3;
+const PERIOD: Duration = Duration::from_secs(5);
+
+/// The time since some moment, always the same one. Tests have their own.
+pub type Clock<'a> = Option<&'a dyn Fn() -> Duration>;
+
+pub fn now(clock: Clock) -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    match clock {
+        Some(clock) => clock(),
+        None => START.get_or_init(Instant::now).elapsed(),
+    }
+}
+
+/// What an actor has besides an ordinary object.
+#[derive(Debug)]
+pub struct Actor {
+    pub state: Cell<State>,
+    /// It will never start again.
+    is_stopped: Cell<bool>,
+    /// The actor whose code has called `spawn`. `None` for the program itself.
+    owner: RefCell<Option<Rc<Object>>>,
+    owned: RefCell<Vec<Weak<Object>>>,
+    /// Copies of what `spawn` gave for the fields.
+    given: RefCell<Vec<Option<Value>>>,
+    /// The call of `spawn`.
+    place: Cell<Option<Span>>,
+    /// The times of the last falls.
+    falls: RefCell<Vec<Duration>>,
+    /// The `panic` of the last fall.
+    reason: RefCell<Rc<str>>,
+}
+
+impl Actor {
+    pub fn new() -> Self {
+        Self {
+            state: State::Down.into(),
+            is_stopped: false.into(),
+            owner: RefCell::default(),
+            owned: RefCell::default(),
+            given: RefCell::default(),
+            place: Cell::new(None),
+            falls: RefCell::default(),
+            reason: RefCell::new("".into()),
+        }
+    }
+
+    /// Everything the actor keeps besides its fields.
+    pub fn take(&mut self) -> impl Iterator<Item = Value> {
+        let owner = self.owner.take().map(Value::Object);
+        let given = std::mem::take(self.given.get_mut());
+        owner.into_iter().chain(given.into_iter().flatten())
+    }
+
+    /// Whether it may start again after the fall at this moment.
+    fn count_fall(&self, now: Duration) -> bool {
+        let mut falls = self.falls.borrow_mut();
+        falls.retain(|fall| now.saturating_sub(*fall) <= PERIOD);
+        falls.push(now);
+        falls.len() <= LIMIT
+    }
+}
+
+impl Object {
+    fn as_actor(&self) -> &Actor {
+        self.actor().expect("only actors fall and start")
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.actor().is_some_and(|actor| actor.is_stopped.get())
+    }
+
+    /// It will not answer any more, and neither will the actors that it owns.
+    pub fn stop_actor(&self) {
+        self.as_actor().is_stopped.set(true);
+        self.stop_owned();
+    }
+
+    fn stop_owned(&self) {
+        let mut left = self.as_actor().owned.take();
+        while let Some(owned) = left.pop() {
+            if let Some(owned) = owned.upgrade() {
+                let actor = owned.as_actor();
+                actor.is_stopped.set(true);
+                left.append(&mut actor.owned.borrow_mut());
+            }
+        }
+    }
+
+    /// Remembers what is needed to start the actor again. `values` are already copies.
+    pub fn note_spawn(
+        self: &Rc<Self>,
+        values: &[Option<Value>],
+        owner: Option<Rc<Self>>,
+        place: Span,
+    ) {
+        let actor = self.as_actor();
+        if let Some(owner) = &owner {
+            let mut owned = owner.as_actor().owned.borrow_mut();
+            // An actor that nobody has any more cannot be called.
+            if owned.len() == owned.capacity() {
+                owned.retain(|one| one.strong_count() > 0);
+            }
+            owned.push(Rc::downgrade(self));
+        }
+        actor.owner.replace(owner);
+        actor.place.set(Some(place));
+        actor.given.replace(copies(values));
+    }
+
+    /// The fields become empty again. Gives new values for some of them.
+    fn start_again(&self) -> Vec<Option<Value>> {
+        self.clear();
+        copies(&self.as_actor().given.borrow())
+    }
+}
+
+fn copies(values: &[Option<Value>]) -> Vec<Option<Value>> {
+    let given = values.iter().flatten().cloned().collect();
+    let given = crate::actors::copy_all(given).expect("`spawn` has already copied it once");
+    let mut given = given.into_iter();
+    let copies = values.iter().map(|value| value.as_ref().and(given.next()));
+    copies.collect()
+}
+
+/// The actors that have fallen on the way of this exit.
+#[derive(Default)]
+pub struct Fall {
+    /// From the first one. They start again when the exit is caught.
+    actors: Vec<Rc<Object>>,
+    /// Set if an actor has fallen too many times: the number of the call that serves its owner. The
+    /// owner has to fall too, no `rescue` before it can catch this. For the program it is 0.
+    until: Option<usize>,
+}
+
+impl Fall {
+    /// The whole program has to stop.
+    pub fn of_program() -> Self {
+        Self {
+            until: Some(0),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.until.is_some()
+    }
+
+    pub fn add(&mut self, other: Self) {
+        self.actors.extend(other.actors);
+        self.hold(other.until);
+    }
+
+    /// The call that is farther down.
+    fn hold(&mut self, until: Option<usize>) {
+        self.until = self.until.into_iter().chain(until).min();
+    }
+
+    pub fn into_actors(self) -> Vec<Rc<Object>> {
+        self.actors
+    }
+}
+
+/// A record about a fall that is not printed yet.
+pub struct Record {
+    actor: Rc<str>,
+    error: Error,
+}
+
+impl Record {
+    pub fn print(&self, program: &Program, output: &mut Output) -> io::Result<()> {
+        let shown = |text: &str| Value::Str(text.into()).shown(program);
+        let sources = output.sources();
+        let start = self.error.span.start;
+        let (line, col) = sources.line_col(start);
+        let at = shown(&format!("{}:{line}:{col}", sources.file(start).name));
+        let (name, error) = (shown(&self.actor), shown(plain(&self.error)));
+        let values = [("name", &*name), ("error", &*error), ("at", &*at)];
+        output.log("error", "actor down", values.into_iter())
+    }
+}
+
+/// The text of a `panic` without this word.
+fn plain(error: &Error) -> &str {
+    let text = &error.message;
+    text.strip_prefix("panic: ").unwrap_or(text)
+}
+
+/// The message of this actor has ended with a `panic`, and its call is no longer on the stack.
+/// Gives what its sender gets, and the actors that have fallen too, though nobody waited for them.
+pub fn fell(
+    program: &Program,
+    stack: &mut Stack,
+    serving: &Serving,
+    error: Error,
+    mut fall: Fall,
+) -> (Exit, Vec<Rc<Object>>) {
+    if fall.until == Some(stack.len()) {
+        fall.until = None;
+    }
+    let name = |actor: &Object| program.classes[actor.class].name.clone();
+    let first = serving.actor();
+    let (mut actor, mut last) = (first.clone(), error.clone());
+    let mut idle = Vec::new();
+    let mut limit = None;
+    loop {
+        stack.records.push(Record {
+            actor: name(&actor),
+            error: last.clone(),
+        });
+        let about = actor.as_actor();
+        about.state.set(State::Down);
+        about.reason.replace(plain(&last).into());
+        actor.stop_owned();
+        let is_first = Rc::ptr_eq(&actor, first);
+        if is_first && serving.is_new {
+            actor.stop_actor();
+        }
+        if actor.is_stopped() {
+            break;
+        }
+        if about.count_fall(now(stack.clock)) {
+            let list = if is_first {
+                &mut fall.actors
+            } else {
+                &mut idle
+            };
+            list.push(actor);
+            break;
+        }
+        actor.stop_actor();
+        last = Error {
+            span: last.span,
+            message: format!(
+                "panic: `{}` has fallen {} times in {} seconds and will not start again: {}",
+                name(&actor),
+                LIMIT + 1,
+                PERIOD.as_secs(),
+                plain(&last)
+            ),
+        };
+        let owner = actor.as_actor().owner.borrow().clone();
+        let place = match &owner {
+            None => Some(0),
+            Some(owner) => stack.server_of(owner),
+        };
+        if place.is_some() {
+            fall.hold(place);
+            limit = Some(last);
+            break;
+        }
+        match owner.filter(|owner| owner.state() == Some(State::Idle) && !owner.is_stopped()) {
+            Some(owner) => actor = owner,
+            None => break,
+        }
+    }
+    let error = limit.unwrap_or(error);
+    let exit = if !fall.is_held() && stack.takes_down(program, first) {
+        Exit::Raise(down(program, first, error.span), fall)
+    } else {
+        Exit::Panic(error, fall)
+    };
+    (exit, idle)
+}
+
+/// The text about an actor that does not answer.
+fn why_down(program: &Program, actor: &Object) -> String {
+    let name = &program.classes[actor.class].name;
+    if actor.is_stopped() && !matches!(actor.state(), Some(State::Down)) {
+        return format!("{name} has stopped");
+    }
+    format!("{name} is down: {}", actor.as_actor().reason.borrow())
+}
+
+/// `ActorDown` about this actor.
+fn down(program: &Program, actor: &Object, place: Span) -> Value {
+    error(program, why_down(program, actor), place)
+}
+
+fn error(program: &Program, message: String, place: Span) -> Value {
+    let class = program.actor_down.expect("the program has actors");
+    Raised::value(json::error(program, class, message), Some(place))
+}
+
+/// What a call of an actor that is down or has stopped gives. `error` is its `panic`.
+pub fn closed(program: &Program, stack: &Stack, actor: &Rc<Object>, mut panic: Error) -> Exit {
+    let text = if actor.is_stopped() {
+        let text = format!("{} has stopped", program.classes[actor.class].name);
+        panic.message = format!("panic: {text}");
+        text
+    } else {
+        why_down(program, actor)
+    };
+    if stack.takes_down(program, actor) {
+        Exit::Raise(error(program, text, panic.span), Fall::default())
+    } else {
+        Exit::Panic(panic, Fall::default())
+    }
+}
+
+/// Gives a new actor its values and runs `on_start`.
+pub struct Start {
+    actor: Rc<Object>,
+    building: Building,
+    stage: Stage,
+    is_new: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Fields,
+    OnStart,
+    Check,
+    Ready,
+}
+
+impl Start {
+    pub fn new(
+        program: &Program,
+        actor: Rc<Object>,
+        values: Vec<Option<Value>>,
+        is_new: bool,
+    ) -> Self {
+        let fields = Unfinished::in_new(program, actor.clone(), values);
+        Self {
+            actor,
+            building: Building::object(fields),
+            stage: Stage::Fields,
+            is_new,
+        }
+    }
+
+    pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, String> {
+        let object = Value::Object(self.actor.clone());
+        if self.stage == Stage::Fields {
+            match self.building.next(program, result)? {
+                Step::Done(_) => self.stage = Stage::OnStart,
+                step => return Ok(step),
+            }
+        }
+        if self.stage == Stage::OnStart {
+            self.stage = Stage::Check;
+            if let Some(method) = program.classes[self.actor.class].method(ON_START) {
+                let called = Frame::new(program, method.func, vec![object], 0);
+                return Ok(Step::Call(Box::new(called)));
+            }
+        }
+        if self.stage == Stage::Check {
+            self.stage = Stage::Ready;
+            if let Some(guard) = Guard::of_new(program, &object) {
+                return Ok(Step::Call(Box::new(Frame::guarded_by(guard))));
+            }
+        }
+        Ok(Step::Done(object))
+    }
+
+    /// An error from `on_start` goes to nobody, so the actor falls. An error from a value of a field
+    /// goes to the one who has called `spawn`.
+    pub fn catch(&self, program: &Program, exit: Exit) -> Exit {
+        match exit {
+            Exit::Raise(Value::Error(error), fall)
+                if self.stage != Stage::Fields || !self.is_new =>
+            {
+                let name = &program.classes[self.actor.class].name;
+                let message = format!(
+                    "panic: `{name}` could not start because of error `{}`",
+                    error.title(program)
+                );
+                let span = error.place.expect("`raise` has recorded the place");
+                Exit::Panic(Error { span, message }, fall)
+            }
+            exit => exit,
+        }
+    }
+}
+
+/// Starts fallen actors again one by one.
+pub struct Restart {
+    /// In reverse order.
+    left: Vec<Rc<Object>>,
+    /// The `spawn` of the one that is starting now.
+    pub place: Option<Span>,
+    /// What goes on after that. `None` if the exit is caught.
+    pub then: Option<Exit>,
+}
+
+impl Restart {
+    pub fn new(mut actors: Vec<Rc<Object>>, then: Option<Exit>) -> Self {
+        actors.reverse();
+        Self {
+            left: actors,
+            place: None,
+            then,
+        }
+    }
+
+    /// The next actor and values for its fields.
+    pub fn next(&mut self) -> Option<(Rc<Object>, Vec<Option<Value>>)> {
+        while let Some(actor) = self.left.pop() {
+            // Its owner could have fallen too.
+            if actor.is_stopped() || actor.state() != Some(State::Down) {
+                continue;
+            }
+            self.place = actor.as_actor().place.get();
+            let values = actor.start_again();
+            return Some((actor, values));
+        }
+        None
+    }
+
+    /// The actor has fallen again while it was starting.
+    pub fn catch(&mut self, exit: Exit) -> Option<Exit> {
+        match exit {
+            Exit::Panic(_, fall) if !fall.is_held() => {
+                self.left.splice(0..0, fall.actors.into_iter().rev());
+                None
+            }
+            // The owner falls, so nobody else will catch what was here.
+            Exit::Panic(error, mut fall) => {
+                fall.actors.extend(self.left.drain(..).rev());
+                if let Some(mut then) = self.then.take() {
+                    fall.add(then.take_fall());
+                }
+                Some(Exit::Panic(error, fall))
+            }
+            exit => Some(exit),
+        }
+    }
+}

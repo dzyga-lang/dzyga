@@ -44,6 +44,8 @@ pub struct Program {
     /// `before_worker` parts of `test_setup` and the places of these words. They may have the number
     /// of the process as a parameter.
     pub before_worker: Vec<(FuncId, Span)>,
+    /// `ActorDown` of the language, if the program has actors.
+    pub actor_down: Option<ClassId>,
     /// Whether types are checked in every file of the program.
     pub is_checked: bool,
     /// Whether ordinary files are correct and there are dynamic ones too: then a value that comes
@@ -706,6 +708,9 @@ pub struct Function {
     pub is_default: bool,
     /// It checks `requires` before `Accept`: a `panic` until then is not the fault of the method.
     pub refuses: bool,
+    /// Whether `ActorDown` of the language can leave it by its `raises`: without a `rescue` the fall
+    /// of an actor that is called here goes on as an error.
+    pub passes_down: bool,
     /// Numbers of the lambda parameters that have `Float` or an `enum` written.
     pub wanted_params: Vec<(usize, Wanted)>,
     /// Parameters with `borrow` and `borrow mut`.
@@ -1210,6 +1215,9 @@ pub struct Region {
     /// How many iterations of this call were started before the region. The rest are ended on the
     /// jump.
     pub walks: usize,
+    /// Whether this `rescue` catches `ActorDown` of the language: then the fall of an actor that is
+    /// called here comes as an error.
+    pub catches_down: bool,
 }
 
 /// What the region catches and which block to go to after that.
@@ -1634,6 +1642,12 @@ pub enum InstrKind {
         seed: VarId,
         values: Vec<(FieldId, VarId)>,
     },
+    /// A new actor: its own code gives it default values and runs `on_start`. The values are already
+    /// copies.
+    Spawn {
+        class: ClassId,
+        values: Vec<(FieldId, VarId)>,
+    },
     /// What a subclass tells the own `new` of an ancestor: its class and values of the fields it
     /// adds. It is an object that is never seen by the program. `from` is set in an own `new`: its
     /// hidden parameter, it can come from a subclass of this one.
@@ -1819,6 +1833,7 @@ impl InstrKind {
             }
             Self::New(id)
             | Self::Build { class: id, .. }
+            | Self::Spawn { class: id, .. }
             | Self::Seed { class: id, .. }
             | Self::Variant { of: id, .. }
             | Self::IsClass { class: id, .. }
@@ -1868,6 +1883,7 @@ impl InstrKind {
                 let values = values.iter().map(|(_, value)| *value);
                 std::iter::once(*seed).chain(values).collect()
             }
+            Self::Spawn { values, .. } => values.iter().map(|(_, value)| *value).collect(),
             Self::Seed { from, values, .. } => {
                 let values = values.iter().map(|(_, value)| *value);
                 from.iter().copied().chain(values).collect()
