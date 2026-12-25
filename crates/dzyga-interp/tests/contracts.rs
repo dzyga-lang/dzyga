@@ -966,3 +966,20 @@ end
     run_test(&program, 0, env).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), "5\n");
 }
+
+/// A `lazy` field by its bare name, also one from a parent.
+#[test]
+fn lazy_field_that_changes_data() {
+    let start = "class Counter\n  hits : Int = 0\n  def hit : Int\n    hits += 1\n    hits\n  end\nend\n\
+                 class A\n  counter : Counter = Counter.new\n  lazy total : Int = counter.hit\n  \
+                 lazy fine : Int = 5\n";
+    let go = |field: &str| format!("  def go : Int\n    requires {field} > 0\n    1\n  end\nend\n");
+    let wrong = ["`requires` must change nothing", "`Counter.hit`"];
+    check_error(&format!("{start}{}", go("total")), "total", &wrong);
+    check_error(
+        &format!("{start}end\nclass B < A\n{}", go("total")),
+        "total",
+        &wrong,
+    );
+    check(&format!("{start}{}puts A.new.go", go("fine")), "1\n");
+}

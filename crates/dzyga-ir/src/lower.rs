@@ -3974,6 +3974,7 @@ impl<'a> Builder<'a> {
         }
         let mut rest = Some(given.rest);
         let mut ready: Vec<VarId> = object.into_iter().collect();
+        let mut defaults = Vec::new();
         for (param, value) in signature.params.iter().zip(given.params) {
             let value = match (value, param.default) {
                 _ if param.rest => {
@@ -3994,7 +3995,9 @@ impl<'a> Builder<'a> {
                         } else {
                             param.ty
                         };
-                        b.emit_typed_call(call, Some(ty), None, span)
+                        let value = b.emit_typed_call(call, Some(ty), None, span);
+                        defaults.push(value);
+                        value
                     })
                 }
                 // This has already been reported.
@@ -4008,6 +4011,18 @@ impl<'a> Builder<'a> {
             block: self.passed_block(name, signature, block, any, span),
         };
         let found = infer.map(|infer| self.finish_infer(infer, whole, place, span));
+        // The value by default is computed with the same `T`.
+        if of_class.is_some() || found.is_some() {
+            let forall = found.as_ref();
+            let forall = forall.map(|found| (found.params.clone(), found.types.as_slice().into()));
+            let known = Rc::new(Known {
+                of: of_class,
+                class: None,
+                forall,
+            });
+            let known = defaults.into_iter().map(|value| (value, known.clone()));
+            self.f.given_types.extend(known);
+        }
         let gives = give_types(found.as_ref(), &self.cx.types, whole).gives;
         self.guarded(bang, span, |b| {
             b.f.of_class = of_class;
