@@ -5,6 +5,7 @@
 
 mod arrays;
 mod constants;
+mod contracts;
 mod floats;
 mod numbers;
 mod structs;
@@ -82,6 +83,7 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         slow_count: 0,
         early: early_reads(program),
         changing: changing(program),
+        blaming: contracts::blaming(program, functions),
         sizes: HashMap::new(),
         shown: HashSet::new(),
         shown_arrays: HashSet::new(),
@@ -127,6 +129,8 @@ struct Module<'a> {
     early: HashSet<(FuncId, ConstId)>,
     /// Methods that change their struct, see `structs::changing`.
     changing: HashSet<FuncId>,
+    /// Functions with a parameter for the place of their call, see `contracts::blaming`.
+    blaming: HashSet<FuncId>,
     sizes: HashMap<ClassId, Size>,
     /// Structs that already have a function for printing and for comparing in `helpers`.
     shown: HashSet<ClassId>,
@@ -384,6 +388,9 @@ impl<'a, 'm> Code<'a, 'm> {
             };
             write!(params, "{written} {from}, ").unwrap();
         }
+        if self.module.blaming.contains(&self.id) {
+            params.push_str("ptr %site, ");
+        }
         params
     }
 
@@ -447,11 +454,17 @@ impl<'a, 'm> Code<'a, 'm> {
             return true;
         }
         match kind {
-            InstrKind::Nil => false,
+            // Only an actor needs `Accept`.
+            InstrKind::Nil | InstrKind::Accept => false,
+            InstrKind::Broken(kind) => {
+                self.broken(*kind, span);
+                true
+            }
             InstrKind::Copy(from)
             | InstrKind::Move(from)
             | InstrKind::Bound(from)
-            | InstrKind::Ready(from) => {
+            | InstrKind::Ready(from)
+            | InstrKind::Old(from) => {
                 self.move_value(*from, target);
                 false
             }
@@ -500,6 +513,7 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Unary(_, id)
             | InstrKind::Text(id)
             | InstrKind::Bound(id)
+            | InstrKind::Old(id)
             | InstrKind::Member { object: id, .. }
             | InstrKind::SetConst(_, id)
             | InstrKind::SetField { value: id, .. } => never(id),

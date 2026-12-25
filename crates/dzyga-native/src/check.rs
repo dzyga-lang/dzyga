@@ -4,7 +4,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_ir::changes;
 use dzyga_ir::{
-    ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, Unsupported, VarId,
+    ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, RegionId, RegionKind, Ty,
+    Unsupported, VarId,
 };
 use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
@@ -231,10 +232,30 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
         }
     }
     // One error for a function is enough.
-    let mut instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-    let has_contract = instrs.any(|instr| matches!(instr.kind, InstrKind::Broken(_)));
-    let region = function.regions.first().filter(|_| !has_contract);
-    errors.extend(region.map(|region| unsupported(region.span, "handling errors here")));
+    let guards = guards(function);
+    let mut regions = function.regions.iter().enumerate();
+    let region = regions.find(|(id, _)| !guards.contains(id));
+    errors.extend(region.map(|(_, region)| unsupported(region.span, "handling errors here")));
+}
+
+/// The regions around the conditions of contracts. They are for errors from code without types, and
+/// types let no error out of a condition. The code of a condition can have its own regions inside,
+/// and `old(...)` in it is computed separately, so the region we need is the biggest one.
+fn guards(function: &Function) -> HashSet<RegionId> {
+    let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let contracts = instrs.filter(|instr| matches!(instr.kind, InstrKind::Broken(_)));
+    let guard = |contract: Span| {
+        let regions = function.regions.iter().enumerate();
+        let own = regions.filter(|(_, region)| {
+            region.kind == RegionKind::Bang
+                && region.outer.is_none()
+                && contract.start <= region.span.start
+                && region.span.end <= contract.end
+        });
+        own.max_by_key(|(_, region)| region.span.end - region.span.start)
+    };
+    let found = contracts.filter_map(|instr| guard(instr.span));
+    found.map(|(id, _)| id).collect()
 }
 
 /// Structs of this function: types of their fields and their size.

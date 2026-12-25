@@ -168,6 +168,9 @@ impl Module<'_> {
                 write!(args, "ptr %{side}, ").unwrap();
             }
         }
+        if self.blaming.contains(&func) {
+            args.push_str("ptr %site, ");
+        }
         writeln!(
             body,
             "  %same = call i1 @f{func}({args}i32 %inside)\n  ret i1 %same"
@@ -475,6 +478,10 @@ impl Code<'_, '_> {
                 (Ty::Struct(_), _) => write!(values, "ptr {code}, ").unwrap(),
                 _ => write!(values, "{} {code}, ", llvm(*ty)).unwrap(),
             }
+        }
+        if self.module.blaming.contains(&func) {
+            let site = self.module.site(span);
+            write!(values, "{site}, ").unwrap();
         }
         let calls = self.value(&format!("add nuw i32 %calls, {calls}"));
         let result = if is_big { "void".into() } else { llvm(ty) };
