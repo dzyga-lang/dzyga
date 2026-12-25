@@ -1,6 +1,6 @@
 //! Structs. `check_values` looks at the types of their fields.
 
-use dzyga_ir::{Class, InstrKind, Program, Ty, Use};
+use dzyga_ir::{Class, InstrKind, Ty, Use};
 
 use super::Around;
 use crate::structs;
@@ -8,14 +8,10 @@ use crate::structs;
 pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
     let Around { program, function } = around;
     match kind {
-        InstrKind::Text(value) => match around.ty(*value) {
-            Ty::Array(id) => own_to_s(program, program.types.item(id)),
-            ty => own_to_s(program, ty),
-        },
         InstrKind::Method { name, .. } | InstrKind::Member { name, .. } => {
             let (_, class, found) = structs::method(program, function, kind)?;
-            let common = matches!(found, Use::Common) || matches!(&**name, "to_s" | "hash");
-            common.then(|| format!("method `{name}` of {}", class.title()))
+            let common = matches!(found, Use::Common) || &**name == "hash";
+            (common && &**name != "to_s").then(|| format!("method `{name}` of {}", class.title()))
         }
         InstrKind::New(id) if program.types.params_of(Ty::Struct(*id)).is_some() => {
             let name = &program.classes[*id].name;
@@ -42,20 +38,6 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// The own `to_s` that printing such a value would call.
-fn own_to_s(program: &Program, ty: Ty) -> Option<String> {
-    let mut found = None;
-    structs::visit(program, ty, |ty| {
-        if let Some((_, class)) = structs::class(program, ty)
-            && class.method("to_s").is_some()
-        {
-            found = Some(format!("own `to_s` of {}", class.title()));
-        }
-        true
-    });
-    found
 }
 
 /// `name` is the name of the setter: `x=`.

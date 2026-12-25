@@ -1180,11 +1180,11 @@ impl Types {
         }
     }
 
-    /// Whether `dzyga build` can keep `ty?`: a value that needs no heap. In a struct and an `enum`
-    /// every type in parentheses must be like this too.
+    /// Whether `dzyga build` can keep `ty?`. In a struct and an `enum` every type in parentheses must
+    /// be like this too.
     pub fn is_plain(&self, ty: Ty) -> bool {
         match ty {
-            Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Range => true,
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::Symbol | Ty::Range => true,
             Ty::Struct(_) | Ty::Enum(_) => {
                 let args = self.args(ty).unwrap_or_default();
                 args.iter().all(|arg| self.is_argument(*arg))

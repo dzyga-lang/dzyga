@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::ptr::null_mut;
 use std::sync::Arc;
 
-use super::{Site, output, panic, range};
+use super::{Site, numbers, output, panic, range};
 use crate::heap::{Heap, Object, Shape};
 use crate::strings::{at, chars, index, pad, quoted, repeat, size, slice, split, strip};
 use crate::strings::{parse_float, parse_int};
@@ -182,12 +182,14 @@ pub unsafe extern "C" fn dzyga_text_quoted(text: *const Head) {
     output().line.extend_from_slice(text.as_bytes());
 }
 
+/// One of the strings can be null if it is not there: then nobody needs the result.
+///
 /// # Safety
 /// See above.
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub unsafe extern "C" fn dzyga_string_equal(a: *const Head, b: *const Head) -> bool {
     // SAFETY: the caller promises this.
-    a == b || unsafe { get(a) == get(b) }
+    a == b || !a.is_null() && !b.is_null() && unsafe { get(a) == get(b) }
 }
 
 /// -1, 0 or 1. The order of UTF-8 bytes is the same as the order of character codes.
@@ -252,6 +254,16 @@ pub unsafe extern "C" fn dzyga_string_end_with(text: *const Head, part: *const H
 pub unsafe extern "C" fn dzyga_string_index(text: *const Head, part: *const Head) -> i64 {
     // SAFETY: the caller promises this.
     unsafe { index(get(text), get(part)) }.unwrap_or(-1)
+}
+
+/// Puts the elements of an array in order.
+///
+/// # Safety
+/// There must be `size` good strings in a row at `items`, or `size` is 0.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_sort_text(items: *mut *mut Head, size: usize) {
+    // SAFETY: the caller promises this.
+    unsafe { numbers(items, size).sort_by(|a, b| get(*a).cmp(get(*b))) };
 }
 
 /// Whether there is a number in the string. The number goes to `result`.

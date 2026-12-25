@@ -39,6 +39,7 @@ pub fn add_value(ty: Ty, value: &str) -> String {
         Ty::Int => ("dzyga_text_int", "i64"),
         Ty::Float => ("dzyga_text_float", "double"),
         Ty::Symbol => ("show_symbol", "i64"),
+        Ty::Text => ("dzyga_text_quoted", "ptr"),
         _ => ("dzyga_text_bool", "i1 zeroext"),
     };
     format!("call void @{name}({arg} {value})")
@@ -161,9 +162,10 @@ impl Module<'_> {
                   call void @dzyga_text_range(i64 %s, i64 %e, i64 %k)\n  ret void\n"
                 .into(),
         };
+        let [params, _] = self.show_context(ty);
         writeln!(
             self.helpers,
-            "define internal void {name}(ptr %x) nounwind {{\n{body}}}"
+            "define internal void {name}({params}ptr %x) nounwind {{\n{body}}}"
         )
         .unwrap();
         name
@@ -175,7 +177,8 @@ impl Module<'_> {
             return format!("  call void @dzyga_text({})\n", self.text("nil"));
         }
         if in_memory(ty) {
-            return format!("  call void {}(ptr {pointer})\n", self.show(ty));
+            let [_, args] = self.show_context(ty);
+            return format!("  call void {}({args}ptr {pointer})\n", self.show(ty));
         }
         let add = add_value(ty, name);
         format!("  {name} = load {}, ptr {pointer}\n  {add}\n", llvm(ty))
@@ -213,6 +216,16 @@ impl Module<'_> {
 
     fn show_struct(&mut self, id: ClassId) -> String {
         let class = &self.program.classes[id];
+        if let Some(method) = class.method("to_s") {
+            // It can print something itself.
+            let to_s = self.own_to_s(id, method.func);
+            return format!(
+                "  %line = call ptr @dzyga_text_save()\n  \
+                 %text = call ptr {to_s}(ptr %heap, ptr %site, i32 %calls, ptr %x)\n  \
+                 call void @dzyga_text_saved(ptr %line)\n  \
+                 call void @dzyga_text_string(ptr %text)\n  ret void\n"
+            );
+        }
         let fields = class.fields.iter().enumerate();
         let visible = fields.filter(|(_, field)| field.access != Access::Private);
         let fields = visible.map(|(i, field)| (i, format!("{}: ", field.name), field.ty));
@@ -220,6 +233,26 @@ impl Module<'_> {
             Ty::Struct(id),
             &format!("{}(", class.name),
             fields.collect(),
+        )
+    }
+
+    /// Adds the `T?` at this pointer to the line as in `#{}`: `nil` is an empty text. Goes to the
+    /// block `shown` or falls through.
+    pub fn show_there(&mut self, ty: Ty, pointer: &str) -> String {
+        let bare = self.bare(ty);
+        let show = match bare {
+            Ty::Text => {
+                format!("  %x = load ptr, ptr {pointer}\n  call void @dzyga_text_string(ptr %x)\n")
+            }
+            Ty::Symbol => {
+                format!("  %x = load i64, ptr {pointer}\n  call void @text_symbol(i64 %x)\n")
+            }
+            _ => self.show_part(bare, pointer, "%x"),
+        };
+        format!(
+            "  %f = getelementptr inbounds {}, ptr {pointer}, i32 0, i32 1\n  \
+             %there = load i1, ptr %f\n  br i1 %there, label %some, label %shown\nsome:\n{show}",
+            llvm(ty)
         )
     }
 
@@ -292,9 +325,10 @@ impl Module<'_> {
                 }
             }
         };
+        let heap = self.equal_context(a);
         writeln!(
             self.helpers,
-            "define internal i1 {name}(ptr %a, ptr %b, ptr %site, i32 %calls) nounwind {{\n{body}}}"
+            "define internal i1 {name}({heap}ptr %a, ptr %b, ptr %site, i32 %calls) nounwind {{\n{body}}}"
         )
         .unwrap();
         name
@@ -319,10 +353,14 @@ impl Module<'_> {
     fn equal_part(&mut self, [a, b]: [Ty; 2], i: &str, body: &mut String) -> String {
         if in_memory(a) || in_memory(b) {
             let equal = self.equal(a, b);
-            return format!("call i1 {equal}(ptr %a{i}, ptr %b{i}, ptr %site, i32 %calls)");
+            let heap = self.equal_context(a);
+            return format!("call i1 {equal}({heap}ptr %a{i}, ptr %b{i}, ptr %site, i32 %calls)");
         }
         if is_empty(a) || is_empty(b) {
             return format!("icmp eq i1 {}, {}", is_empty(a), is_empty(b));
+        }
+        if a != b && [a, b].contains(&Ty::Text) {
+            return "icmp eq i1 true, false".into();
         }
         let wide = if a == b { a } else { Ty::Float };
         let mut values = Vec::new();
@@ -335,6 +373,12 @@ impl Module<'_> {
                 writeln!(body, "  {value}f = sitofp i64 {value} to double").unwrap();
                 values.push(value + "f");
             }
+        }
+        if wide == Ty::Text {
+            let [a, b] = &values[..] else {
+                unreachable!("there are two sides");
+            };
+            return format!("call zeroext i1 @dzyga_string_equal(ptr {a}, ptr {b})");
         }
         let (compare, ty) = (same_values(wide), llvm(wide));
         format!("{compare} {ty} {}, {}", values[0], values[1])
@@ -411,7 +455,7 @@ impl Code<'_, '_> {
                 self.convert(from, source, bare, target);
                 self.set_there(to, target, &there);
             }
-            (from, Ty::Optional(_)) if is_empty(from) => self.set_there(to, target, "false"),
+            (from, Ty::Optional(_)) if is_empty(from) => self.clear(to, target),
             (from, to) if is_empty(from) || is_empty(to) => {}
             (_, Ty::Optional(_)) => {
                 self.convert(from, source, self.module.bare(to), target);
@@ -583,7 +627,9 @@ impl Code<'_, '_> {
             self.line(&format!("call void @dzyga_text({text})"));
             before = ", ".into();
             let ty = self.stored[*value];
-            if is_compiled(&self.module.program.types, ty) && !matches!(ty, Ty::Array(_)) {
+            // An own `to_s` could end the program with another reason, so `run` does not call it.
+            let is_shown = !matches!(ty, Ty::Array(_)) && !self.module.calls_to_s(ty);
+            if is_shown && is_compiled(&self.module.program.types, ty) {
                 let pointer = self.pointer(*value);
                 let name = format!("%n{}", self.name());
                 let show = self.module.show_part(ty, &pointer, &name);

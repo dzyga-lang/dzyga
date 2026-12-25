@@ -101,6 +101,9 @@ impl Module<'_> {
         if self.blaming.contains(&func) {
             args.push_str("ptr %site, ");
         }
+        if self.allocating.contains(&func) {
+            args.push_str("ptr %heap, ");
+        }
         writeln!(
             body,
             "  %same = call i1 @f{func}({args}i32 %inside)\n  ret i1 %same"
@@ -111,7 +114,7 @@ impl Module<'_> {
 
     /// Reads a small struct number by number: `clang` understands this better than one big read.
     /// `prefix` makes the names different.
-    fn small_value(&self, whole: Ty, from: &str, prefix: &str, body: &mut String) -> String {
+    pub fn small_value(&self, whole: Ty, from: &str, prefix: &str, body: &mut String) -> String {
         let mut value = "undef".to_string();
         let whole_ty = llvm(whole);
         for (i, (path, ty)) in self.leaves(whole).into_iter().enumerate() {
@@ -275,7 +278,7 @@ impl Code<'_, '_> {
     /// Room for a value that is not in a variable of the function.
     pub fn room(&mut self, ty: Ty) -> String {
         let name = format!("%n{}", self.name());
-        writeln!(self.rooms, "  {name} = alloca {}", llvm(ty)).unwrap();
+        self.place_for(&name, ty);
         self.count(ty);
         name
     }
@@ -421,6 +424,9 @@ impl Code<'_, '_> {
             let site = self.module.site(span);
             write!(values, "{site}, ").unwrap();
         }
+        if self.module.allocating.contains(&func) {
+            values.push_str(self.heap());
+        }
         let calls = self.value(&format!("add nuw i32 %calls, {calls}"));
         let result = if is_big { "void".into() } else { llvm(ty) };
         let call = format!("call {result} @f{func}({values}i32 {calls})");
@@ -526,6 +532,11 @@ impl Code<'_, '_> {
                 let default = param.default.expect("types do not let it through");
                 // The default value is computed inside the call of the method.
                 let value = self.call_ready(default, &ready, 2, None, span);
+                if let Some(Given { ty: Ty::Text, code }) = &value {
+                    // The next default values can take memory.
+                    let room = self.room(Ty::Text);
+                    self.line(&format!("store ptr {code}, ptr {room}"));
+                }
                 self.ready_optional(value, param.ty)
             };
             ready.push(value);
@@ -595,12 +606,10 @@ impl Code<'_, '_> {
         self.compared_frame = self.compared_frame.max(frame);
         let [a, b] = sides.map(|side| self.pointer(side));
         let site = self.module.site(span);
-        let calls = match self.depth() {
-            0 => "%calls".into(),
-            depth => self.value(&format!("add nuw i32 %calls, {depth}")),
-        };
+        let calls = self.calls();
+        let heap = self.module.equal_context(types[0]);
         self.value(&format!(
-            "call i1 {equal}(ptr {a}, ptr {b}, {site}, i32 {calls})"
+            "call i1 {equal}({heap}ptr {a}, ptr {b}, {site}, i32 {calls})"
         ))
     }
 
