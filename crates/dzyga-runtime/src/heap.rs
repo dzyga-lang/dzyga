@@ -93,12 +93,15 @@ struct Root {
 #[derive(Default)]
 pub struct Marks {
     rest: Vec<*mut Object>,
+    /// How many references the GC has looked at.
+    seen: usize,
 }
 
 impl Marks {
     /// # Safety
     /// `object` must be good or null.
     pub unsafe fn add(&mut self, object: *mut Object) {
+        self.seen += 1;
         if object.is_null() {
             return;
         }
@@ -232,6 +235,7 @@ impl Heap {
     #[cold]
     unsafe fn clean(&mut self) {
         let mut marks = std::mem::take(&mut self.marks);
+        marks.seen = 0;
         let mut root = self.roots.as_mut_ptr();
         // SAFETY: the program has filled the entries before `top`, and all the references in them
         // are good.
@@ -247,6 +251,8 @@ impl Heap {
                 }
             }
         }
+        // A big array of the same string takes no memory in the heap, but going over it is not free.
+        let seen = marks.seen * size_of::<*mut Object>();
         self.marks = marks;
 
         let mut live = 0;
@@ -266,7 +272,7 @@ impl Heap {
             // SAFETY: everything reachable is marked.
             live += unsafe { places.sweep(&mut spare) };
         }
-        self.limit = live.max(LEAST);
+        self.limit = live.max(seen).max(LEAST);
         self.taken = 0;
     }
 }
