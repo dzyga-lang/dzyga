@@ -549,3 +549,14 @@ fn borrow_in_the_console() {
         assert_eq!(added.func.is_ok(), is_right, "{input}");
     }
 }
+
+/// Values without a name in a block and around it have the same numbers.
+#[test]
+fn new_array_in_a_block_is_not_the_borrowed_one() {
+    let over = "def over(list : borrow Array(Int), &block : Int -> nil) : nil\n  nil\nend\n";
+    for count in 0..6 {
+        let before: String = (0..count).map(|i| format!("  a{i} = n + {i}\n")).collect();
+        let call = "  over([n, 2]) { |x| [x, 5] << 3 }\n";
+        fine(&format!("{over}def f(n : Int)\n{before}{call}end"));
+    }
+}

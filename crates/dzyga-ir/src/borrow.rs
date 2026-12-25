@@ -25,8 +25,8 @@ enum Start {
     /// A variable of the program and the function it is in: a block sees the ones around it.
     Var(FuncId, VarId),
     Const(ConstId),
-    /// A value without a name: a new array or the result of a call.
-    Value(VarId),
+    /// A value without a name: a new array or the result of a call. A block has its own numbers.
+    Value(FuncId, VarId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -492,7 +492,7 @@ impl<'a> View<'a> {
             let own = self.made_by(&instr.kind);
             paths.extend(own.unwrap_or_else(|| {
                 Paths::from([Path {
-                    start: Start::Value(id),
+                    start: Start::Value(self.id, id),
                     steps: Vec::new(),
                 }])
             }));
@@ -774,7 +774,7 @@ impl Check<'_> {
         let start = match path.start {
             Start::Var(function, var) => self.program.functions[function].vars[var].name.clone(),
             Start::Const(id) => Some(self.program.constants[id].name.clone()),
-            Start::Value(_) => None,
+            Start::Value(..) => None,
         };
         let fields = path.steps.iter().map_while(|step| match step {
             Step::Field { name, .. } => Some(name.to_string()),
