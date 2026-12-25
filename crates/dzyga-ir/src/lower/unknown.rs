@@ -12,7 +12,9 @@ impl Context {
             return;
         }
         for (id, function) in functions.iter().enumerate() {
-            if function.is_dynamic || Program::is_builtin(first + id) {
+            let id = first + id;
+            let never_runs = self.dead_blocks.contains(&id);
+            if function.is_dynamic || never_runs || Program::is_builtin(id) {
                 continue;
             }
             for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
