@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method, MethodParam,
-    Program, Written, missing_argument, rest_by_name,
+    ON_START, Program, Written, closed_start, missing_argument, rest_by_name,
 };
 
 use crate::actors::Serving;
@@ -16,6 +16,7 @@ use crate::contracts::Guard;
 use crate::debugger::Asking;
 use crate::equal::{Search, equal};
 use crate::extensions;
+use crate::falls::{Restart, Start};
 use crate::hash::Mixer;
 use crate::json::Building;
 use crate::keys::{self, Action, Keys};
@@ -86,9 +87,13 @@ pub enum Steps {
     Debug(Asking),
     /// Builds the text of a failed `assert`.
     Assert(Failed),
-    /// Creates what `JSON.parse` has read.
     /// Checks `invariant` after the method above it.
     Guard(Guard),
+    /// Creates an actor.
+    Start(Start),
+    /// Starts fallen actors again.
+    Restart(Restart),
+    /// Creates what `JSON.parse` has read.
     Json {
         /// The first call, until it is made.
         first: Option<Box<Frame>>,
@@ -110,6 +115,8 @@ impl Steps {
             Self::Debug(_) => unreachable!("`ask` drives it"),
             Self::Serve(_) => unreachable!("`go_on` sends the answer itself"),
             Self::Guard(_) => unreachable!("`go_on` starts the checks itself"),
+            Self::Restart(_) => unreachable!("`go_on` starts the actors itself"),
+            Self::Start(start) => start.next(program, result),
             Self::Method {
                 func,
                 ready,
@@ -286,6 +293,9 @@ pub fn call_method(
         return ready::call(program, &ready, call);
     }
     if let Some(method) = class.method(name) {
+        if class.is_actor() && name == ON_START {
+            return Err(closed_start(&class.name));
+        }
         check_method(program, method, call.class)?;
         call.check_bang(method.bang, program)?;
         if name == "to_s" {
@@ -759,7 +769,8 @@ pub fn find_name(
 ) -> Option<Bang> {
     let class = &program.classes[object.class];
     if let Some(method) = class.method(name) {
-        let is_open = check_method(program, method, from).is_ok();
+        let is_open =
+            check_method(program, method, from).is_ok() && !(class.is_actor() && name == ON_START);
         return is_open.then_some(method.bang);
     }
     if let Some(id) = class.field(name) {

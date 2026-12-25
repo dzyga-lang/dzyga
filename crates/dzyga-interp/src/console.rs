@@ -8,7 +8,7 @@ use dzyga_syntax::Sources;
 use crate::debugger::Debugger;
 use crate::input::Input;
 use crate::output::Output;
-use crate::run::{Stop, add_shared_tables, execute, no_constants};
+use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again};
 use crate::value::Value;
 
 /// Where a console input writes.
@@ -93,15 +93,15 @@ impl Session {
             example: None,
             sequences: None,
             debugger: streams.debugger,
+            clock: None,
+            fallen: Some(Vec::new()),
         };
         let cells = self.cells.clone();
-        execute(
-            program,
-            func,
-            cells,
-            &mut self.constants,
-            input,
-            &mut output,
-        )
+        let constants = &mut self.constants;
+        let result = execute(program, func, cells, constants, input, &mut output);
+        // The next input will see them alive.
+        let fallen = output.fallen.take().unwrap_or_default();
+        start_again(program, fallen, constants, input, &mut output)?;
+        result
     }
 }

@@ -9,13 +9,15 @@ use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
 use super::outside::is_silent;
 use super::rescue::Caught;
-use super::scopes::{Missing, Named, ScopeId, with_article};
-use super::{Builder, Context};
-use crate::names::SUPER;
+use super::scopes::{Missing, Named, Scope, ScopeId, with_article};
+use super::{Builder, Code, Context};
+use crate::names::{SELF, SUPER};
 use crate::types::own_operator;
 use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Program, SpreadCall, Ty, VarId,
 };
+
+const ACTOR_DOWN: &str = "ActorDown";
 
 /// An error that can leave some code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,12 +30,15 @@ pub enum Fault {
     /// Maybe there is an error, but we know nothing about it: the code is in a dynamic file or its
     /// types are not known. It can be caught, but this is not required.
     Unknown,
+    /// The actor that is called here can fall. A `rescue` around gets `ActorDown`, and without it
+    /// the one who waits falls too, so this is not an error that has to be named.
+    Down,
 }
 
 impl Fault {
     /// Whether we know that there can be an error.
     pub fn is_sure(self) -> bool {
-        self != Self::Unknown
+        !matches!(self, Self::Unknown | Self::Down)
     }
 }
 
@@ -212,13 +217,41 @@ impl Context {
             let name = match fault {
                 Fault::Any => "`Error`".to_string(),
                 Fault::Only(id) => format!("`{}`", self.classes[*id].name),
-                Fault::Block | Fault::Unknown => continue,
+                Fault::Block | Fault::Unknown | Fault::Down => continue,
             };
             if !names.contains(&name) {
                 names.push(name);
             }
         }
         names.join(", ")
+    }
+}
+
+impl Context {
+    /// `ActorDown` of the language, if the program has actors.
+    pub fn actor_down(&self) -> Option<ClassId> {
+        let library = self.scopes[Scope::FILE].outer?;
+        match self.scopes[library].own(ACTOR_DOWN) {
+            Some(Named::Class(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// A fall of an actor gives `ActorDown` of the language even if nobody names it.
+    pub fn want_actor_down(&self) {
+        if self.classes.iter().any(|class| class.is_actor()) {
+            self.library_error(ACTOR_DOWN);
+        }
+    }
+
+    /// Whether the fall of an actor can go on as an error from the code with this `raises`.
+    pub fn lets_down(&self, raises: &[Option<ClassId>]) -> bool {
+        let down = self.actor_down();
+        down.is_some() && raises.iter().any(|one| one.is_none() || *one == down)
+    }
+
+    pub fn def_lets_down(&self, scope: ScopeId, def: &Def) -> bool {
+        self.lets_down(&self.lambda_raises(scope, &def.raises))
     }
 }
 
@@ -269,6 +302,10 @@ impl Builder<'_> {
                 (maker.into(), self.new_faults(*class))
             }
             InstrKind::Build { class, .. } => (SUPER.into(), self.new_faults(*class)),
+            InstrKind::Spawn { class, .. } => {
+                let maker = self.classes()[*class].maker();
+                (maker.into(), self.new_faults(*class))
+            }
             InstrKind::Spread(spread) => match &spread.call {
                 SpreadCall::Function { func, .. } => {
                     self.function_faults(*func).unwrap_or_else(nothing)
@@ -279,6 +316,69 @@ impl Builder<'_> {
             },
             _ => nothing(),
         }
+    }
+
+    /// The name of the method of another actor that `kind` calls.
+    fn message_of(&self, kind: &InstrKind) -> Option<Rc<str>> {
+        let actor = |var: &VarId| {
+            let id = self.cx.without_nil(self.f.vars[*var].ty).class()?;
+            let class = self.cx.described.get(id).filter(|class| class.is_actor());
+            class.filter(|_| !self.is_self(*var))
+        };
+        let method = |var: &VarId, name: &str| Some(actor(var)?.method(name)?.name.clone());
+        match kind {
+            InstrKind::Place(read) => self.message_of(read),
+            InstrKind::Spawn { class, .. } => Some(self.classes()[*class].maker().into()),
+            InstrKind::Method { receiver, name, .. }
+            | InstrKind::Member {
+                object: receiver,
+                name,
+                ..
+            } => method(receiver, name),
+            InstrKind::Spread(spread) => match &spread.call {
+                SpreadCall::Method { receiver, name, .. } => method(receiver, name),
+                _ => None,
+            },
+            InstrKind::Index { target, .. } => method(target, "[]"),
+            InstrKind::SetIndex { target, .. } => method(target, "[]="),
+            InstrKind::SetName { object, name, .. } => method(object, &format!("{name}=")),
+            InstrKind::Binary { op, left, .. } => {
+                Some(own_operator(actor(left)?, *op)?.name.clone())
+            }
+            InstrKind::Text(value) | InstrKind::Shown(value) => method(value, "to_s"),
+            InstrKind::Hash(value) => method(value, "hash"),
+            _ => None,
+        }
+    }
+
+    /// Whether this is `self`, maybe read from a cell of a lambda or from the code around a block.
+    fn is_self(&self, var: VarId) -> bool {
+        let is_named = |code: &Code, var: VarId| code.vars[var].name.as_deref() == Some(SELF);
+        if is_named(&self.f, var) {
+            return true;
+        }
+        let blocks = self.f.blocks.iter().rev();
+        let mut instrs = blocks.flat_map(|block| block.instrs.iter().rev());
+        let made = instrs.find(|instr| instr.target == var);
+        made.is_some_and(|instr| match &instr.kind {
+            InstrKind::Load(from) => is_named(&self.f, *from),
+            InstrKind::Outer(from) => {
+                is_named(&self.outer[self.outer.len() - from.level], from.var)
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether a `rescue` around this place catches `ActorDown`. A block is a part of the function
+    /// it is written in.
+    fn catches_down(&self) -> bool {
+        let codes = self.outer.iter().chain([&self.f]);
+        codes.into_iter().any(|code| code.down_rescues > 0)
+    }
+
+    /// Whether `ActorDown` is in `raises` of the function around this place.
+    fn passes_down(&self) -> bool {
+        self.outer.first().unwrap_or(&self.f).passes_down
     }
 
     fn function_faults(&self, func: FuncId) -> Option<(Rc<str>, Vec<Fault>)> {
@@ -356,13 +456,22 @@ impl Builder<'_> {
     /// The call is about to get into the IR: remembers what it can raise and checks that there is a
     /// `try`.
     pub fn note_faults(&mut self, target: VarId, kind: &InstrKind, span: Span) {
-        let (name, faults) = self.faults_of(kind);
+        let (mut name, mut faults) = self.faults_of(kind);
+        if let Some(called) = self.message_of(kind) {
+            let leaves = self.passes_down() && !self.catches_down() && !is_silent(&called);
+            name = called;
+            faults.push(match self.cx.actor_down().filter(|_| leaves) {
+                Some(down) => Fault::Only(down),
+                None => Fault::Down,
+            });
+        }
         if self.f.is_making {
             // A setter inside `new` of a dynamic class: the error goes through `new`.
             self.f.raises_of.push((target, vec![None]));
         } else if !self.is_dynamic && !self.cx.dynamic.is_empty() && !faults.is_empty() {
             let raises = faults.iter().map(|fault| match fault {
                 Fault::Only(id) => Some(*id),
+                Fault::Down => self.cx.actor_down(),
                 Fault::Any | Fault::Block | Fault::Unknown => None,
             });
             self.f
@@ -513,6 +622,7 @@ impl Builder<'_> {
         is_known: bool,
     ) -> Vec<Thrown> {
         let mut found = Vec::new();
+        let down = self.cx.actor_down();
         let any = types
             .iter()
             .any(|(caught, _)| matches!(caught, Caught::Any));
@@ -541,6 +651,7 @@ impl Builder<'_> {
             } else {
                 let fits = |one: &Thrown| match (one.fault, id) {
                     (Fault::Only(got), Some(id)) => got == id,
+                    (Fault::Down, Some(id)) => Some(id) == down,
                     _ => true,
                 };
                 (!left.iter().any(fits))
@@ -560,11 +671,12 @@ impl Builder<'_> {
             above.classes.push(id);
             let mut caught = false;
             left.retain(|one| {
-                let fits = one.fault == Fault::Only(id);
+                let fits =
+                    one.fault == Fault::Only(id) || one.fault == Fault::Down && Some(id) == down;
                 if fits {
                     found.push(one.clone());
                 }
-                caught |= fits || !matches!(one.fault, Fault::Only(_));
+                caught |= fits || !matches!(one.fault, Fault::Only(_) | Fault::Down);
                 !fits
             });
             // Any error may be this one too.
@@ -576,6 +688,10 @@ impl Builder<'_> {
                     told: false,
                 });
             }
+        }
+        // `raise e` will raise it as any other error.
+        for one in found.iter_mut().filter(|one| one.fault == Fault::Down) {
+            one.fault = down.map_or(Fault::Unknown, Fault::Only);
         }
         found
     }
@@ -606,7 +722,11 @@ impl Builder<'_> {
 
     /// Whether there is nothing to the right of `try` that could raise an error.
     pub fn check_useless_try(&mut self, start: usize, told: usize, word: Span) {
-        if self.f.thrown.len() == start && self.told_now() == told && self.is_reachable() {
+        // Without a `rescue` or `raises` the fall of an actor goes past any `try`.
+        let is_caught = self.catches_down();
+        let mut thrown = self.f.thrown[start..].iter();
+        let is_needed = thrown.any(|one| one.fault != Fault::Down || is_caught);
+        if !is_needed && self.told_now() == told && self.is_reachable() {
             let message = "nothing here can raise an error, `try` is not needed";
             self.type_error(word, message.into());
         }
@@ -678,7 +798,7 @@ impl Builder<'_> {
     fn tell_thrown(&mut self, allowed: &[Fault], why: impl Fn(&Context, &[Fault]) -> String) {
         let mut places: Vec<(Span, Option<Rc<str>>, Vec<Fault>)> = Vec::new();
         for one in &mut self.f.thrown {
-            let is_fine = matches!(one.fault, Fault::Block | Fault::Unknown);
+            let is_fine = matches!(one.fault, Fault::Block | Fault::Unknown | Fault::Down);
             if one.told || is_fine || allowed.contains(&one.fault) {
                 continue;
             }
@@ -705,14 +825,15 @@ impl Builder<'_> {
         let raises = self.f.thrown.iter().filter_map(|one| match one.fault {
             Fault::Any => Some(None),
             Fault::Only(id) => Some(Some(id)),
-            Fault::Block | Fault::Unknown => None,
+            Fault::Block | Fault::Unknown | Fault::Down => None,
         });
         error_list(raises.collect())
     }
 
     /// An error in the condition of an `in` branch: where it comes from and the text about it.
     pub fn thrown_in_condition(&self, start: usize) -> Option<(Span, String)> {
-        let one = self.f.thrown[start..].iter().find(|one| !one.told)?;
+        let mut thrown = self.f.thrown[start..].iter();
+        let one = thrown.find(|one| !one.told && one.fault != Fault::Down)?;
         let what = match (one.fault, &one.name) {
             (Fault::Only(_) | Fault::Any, Some(name)) => {
                 format!("`{name}` can raise {}", self.cx.fault_names(&[one.fault]))

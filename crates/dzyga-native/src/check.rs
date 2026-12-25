@@ -163,9 +163,9 @@ fn first_dynamic(program: &Program, function: &Function) -> Vec<Error> {
         let kind = structs::inner(&instr.kind);
         let is_code = |func: FuncId| program.functions[func].is_dynamic;
         match kind {
-            InstrKind::New(class) | InstrKind::Build { class, .. } => {
-                program.classes[*class].is_dynamic
-            }
+            InstrKind::New(class)
+            | InstrKind::Build { class, .. }
+            | InstrKind::Spawn { class, .. } => program.classes[*class].is_dynamic,
             InstrKind::Variant { of, .. } => program.enums[*of].is_dynamic,
             InstrKind::Const(id) => program.constants[*id].func.is_some_and(is_code),
             kind => structs::calls(program, function, kind)
@@ -210,8 +210,7 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
     let new = instrs.filter(|instr| matches!(instr.kind, InstrKind::New(_)));
     let new: HashSet<VarId> = new.map(|instr| instr.target).collect();
     let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-    let actors = instrs
-        .filter(|instr| matches!(instr.kind, InstrKind::New(id) if program.classes[id].is_actor()));
+    let actors = instrs.filter(|instr| matches!(instr.kind, InstrKind::Spawn { .. }));
     let actors: Vec<Span> = actors.map(|instr| instr.span).collect();
     for block in &function.blocks {
         for instr in &block.instrs {
@@ -224,7 +223,7 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
                 }
                 // `new` gives the fields their values, and `New` has already told about it.
                 InstrKind::SetField { object, .. } if new.contains(object) => None,
-                // `spawn` copies its arguments together, and `New` has already told about it.
+                // `spawn` copies its arguments together, and `Spawn` tells about it.
                 InstrKind::Tuple(_) if actors.contains(&instr.span) => None,
                 kind => problem(program, function, kind),
             };
@@ -435,7 +434,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             });
             setter.map(|setter| own_setter(class, &setter.name))
         }
-        InstrKind::New(id) if program.classes[*id].is_actor() => Some(program.classes[*id].title()),
+        InstrKind::Spawn { class, .. } => Some(program.classes[*class].title()),
         InstrKind::New(id)
         | InstrKind::Build { class: id, .. }
         | InstrKind::Seed { class: id, .. } => {

@@ -4,7 +4,7 @@
 use dzyga_syntax::ast::ClassKind;
 
 use crate::ir::inherits;
-use crate::names::similar;
+use crate::names::{ON_START, similar};
 use crate::{
     Access, Class, ClassId, Classes, Field, FieldId, Literal, Method, MethodParam, Written,
     missing_argument, rest_by_name,
@@ -54,6 +54,9 @@ impl Class {
         let own = &classes[id];
         let found = own.methods.iter().position(|method| &*method.name == name);
         if let Some(found) = found {
+            if own.is_actor() && name == ON_START {
+                return Err(closed_start(&own.name));
+            }
             see_method(classes, &own.methods[found], from)?;
             return Ok(Use::Method(found));
         }
@@ -194,6 +197,13 @@ fn see_method(classes: &Classes, method: &Method, from: Option<ClassId>) -> Resu
     Err(format!(
         "`{name}` is a `private` method of {class}, it cannot be called from outside"
     ))
+}
+
+pub fn closed_start(actor: &str) -> String {
+    format!(
+        "`on_start` of actor `{actor}` cannot be called: the language calls it itself when the \
+         actor starts"
+    )
 }
 
 pub(crate) fn closed_field(name: &str, actor: &str) -> String {

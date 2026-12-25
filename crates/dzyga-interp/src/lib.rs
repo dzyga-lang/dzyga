@@ -10,6 +10,7 @@ mod contracts;
 mod debugger;
 mod equal;
 mod extensions;
+mod falls;
 mod hash;
 mod input;
 mod json;
@@ -36,8 +37,9 @@ mod value;
 
 pub use console::{Session, Streams};
 pub use debugger::{Debugger, Talk, Typed};
+pub use falls::Clock;
 pub use input::{Input, Lines, NOT_TEXT, STOPPED};
 pub use macros::{MacroEnv, run_macro};
-pub use run::{Env, Stop, run, run_with};
+pub use run::{Env, Stop, run, run_at, run_with};
 pub use test::{Sequences, TestEnv, run_before_worker, run_test};
 pub use value::{Asked, Code, TextParts, Value};

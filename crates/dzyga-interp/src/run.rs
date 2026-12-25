@@ -1,4 +1,5 @@
 use std::io::{self, Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
@@ -10,7 +11,7 @@ use dzyga_ir::{
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
 
-use crate::actors::{self, Serving, State};
+use crate::actors::{self, Closed, Serving};
 use crate::assert::{Failed, Sides, wrong_result};
 use crate::boundary;
 use crate::branches;
@@ -19,6 +20,7 @@ use crate::contracts::{self, Guard, Next, Outcome};
 use crate::debugger::{self, Debugger};
 use crate::equal;
 use crate::extensions;
+use crate::falls::{self, Clock, Fall, Record, Restart, Start};
 use crate::hash;
 use crate::input::{Input, STOPPED};
 use crate::json;
@@ -274,9 +276,31 @@ impl Frame {
         self.steps.as_deref()
     }
 
+    fn serving(&self) -> Option<&Serving> {
+        match self.as_steps() {
+            Some(Steps::Serve(serving)) => Some(serving),
+            _ => None,
+        }
+    }
+
+    /// Whether the instruction that is running now is about this actor itself and not about a value
+    /// that has it inside.
+    fn is_about(&self, program: &Program, actor: &Rc<Object>) -> bool {
+        if !self.is_own_code() {
+            return false;
+        }
+        let block = &program.functions[self.func].blocks[self.block];
+        let instr = self.next.checked_sub(1).map(|at| &block.instrs[at]);
+        let first = instr.and_then(|instr| instr.kind.uses().first().copied());
+        first.is_some_and(|first| match self.vars[first].inner() {
+            Value::Object(object) => Rc::ptr_eq(object, actor),
+            _ => false,
+        })
+    }
+
     /// What has to stand under this call: the actor that gets a message with it and the check of
     /// `invariant`.
-    fn below(&self, program: &Program) -> Result<(Option<Rc<Object>>, Option<Guard>), String> {
+    fn below(&self, program: &Program) -> Result<(Option<Rc<Object>>, Option<Guard>), Closed> {
         let (func, args) = match self.steps.as_deref() {
             None => (self.func, &self.vars),
             Some(Steps::Method { func, ready, .. }) => (*func, ready),
@@ -395,12 +419,33 @@ impl Frame {
     /// Looks from the inner region to the outer one for a region that catches this exit, and goes
     /// into it.
     /// If there is none, gives the exit for the call below: it could have changed in `finally`.
-    fn catch(&mut self, program: &Program, mut exit: Exit) -> Option<Exit> {
+    /// `caught` gets the actors that have fallen on the way of an exit that is over.
+    fn catch(
+        &mut self,
+        program: &Program,
+        mut exit: Exit,
+        caught: &mut Vec<Rc<Object>>,
+    ) -> Option<Exit> {
         // A service call has no code of its own, so it has no regions either.
         if let Some(steps) = &mut self.steps {
             return match &mut **steps {
-                Steps::Assert(failed) => Some(broken_assert(program, failed, &exit)),
-                Steps::Debug(asking) => asking.catch(program, exit),
+                Steps::Assert(failed) => {
+                    let fall = exit.take_fall();
+                    let mut broken = broken_assert(program, failed, &exit);
+                    broken.add_fall(fall);
+                    Some(broken)
+                }
+                Steps::Debug(asking) => {
+                    let fall = exit.take_fall();
+                    let mut further = asking.catch(program, exit);
+                    match &mut further {
+                        Some(exit) => exit.add_fall(fall),
+                        None => caught.extend(fall.into_actors()),
+                    }
+                    further
+                }
+                Steps::Start(start) => Some(start.catch(program, exit)),
+                Steps::Restart(restart) => restart.catch(exit),
                 Steps::Serve(serving) => Some(serving.catch(exit)),
                 Steps::Guard(guard) => guard.catch(exit),
                 _ => Some(exit),
@@ -420,17 +465,20 @@ impl Frame {
             };
             let region = &function.regions[id];
             match (region.kind, exit) {
-                (RegionKind::Rescue { error, handler }, Exit::Raise(value)) => {
+                (RegionKind::Rescue { error, handler }, Exit::Raise(value, fall))
+                    if region.catches_down || !is_down(program, &value) =>
+                {
+                    caught.extend(fall.into_actors());
                     self.vars[error] = value;
                     self.walks.truncate(region.walks);
                     self.go(handler);
                     return None;
                 }
-                (RegionKind::Bang, Exit::Raise(Value::Error(error))) => {
+                (RegionKind::Bang, Exit::Raise(Value::Error(error), fall)) => {
                     // The region has only the call itself, and it is running now.
                     let span = function.blocks[self.block].instrs[self.next - 1].span;
                     let message = format!("panic: {}", error.title(program));
-                    exit = Exit::Panic(Error { span, message });
+                    exit = Exit::Panic(Error { span, message }, fall);
                 }
                 (RegionKind::Rescue { .. } | RegionKind::Bang, other) => exit = other,
                 (RegionKind::Finally { body }, exit) => {
@@ -439,15 +487,22 @@ impl Frame {
                     self.go(body);
                     return None;
                 }
-                (RegionKind::FinallyBody, new) => {
+                (RegionKind::FinallyBody, mut new) => {
                     let old = self.waiting.pop();
-                    let old = old.expect("`finally` is entered only with an exit");
+                    let mut old = old.expect("`finally` is entered only with an exit");
+                    let mut fall = old.take_fall();
+                    fall.add(new.take_fall());
                     exit = match (&old, &new) {
-                        (Exit::Panic(_), _) | (_, Exit::Resume) => old,
-                        (Exit::Quit { .. }, Exit::Panic(_) | Exit::Quit { .. }) => new,
+                        (Exit::Panic(..), _) | (_, Exit::Resume) => old,
+                        (Exit::Quit { .. }, Exit::Panic(..) | Exit::Quit { .. }) => new,
                         (Exit::Quit { .. }, _) => old,
                         _ => new,
                     };
+                    match exit {
+                        // `return` and `break` in `finally` cancel the error.
+                        Exit::Result { .. } | Exit::Jump(_) => caught.extend(fall.into_actors()),
+                        _ => exit.add_fall(fall),
+                    }
                 }
             }
             next = region.outer;
@@ -486,6 +541,16 @@ pub fn run_with<'a>(
     env: Env<'a>,
     debugger: Option<&'a mut dyn Debugger>,
 ) -> Result<(), Stop> {
+    run_at(program, env, debugger, None)
+}
+
+/// The same, and `clock` says when actors fall.
+pub fn run_at<'a>(
+    program: &Program,
+    env: Env<'a>,
+    debugger: Option<&'a mut dyn Debugger>,
+    clock: Clock<'a>,
+) -> Result<(), Stop> {
     let mut input = Input::new(env.input);
     let mut output = Output {
         out: env.out,
@@ -496,6 +561,8 @@ pub fn run_with<'a>(
         example: None,
         sequences: None,
         debugger,
+        clock,
+        fallen: None,
     };
     let mut constants = no_constants(program, env.args);
     let main = Program::MAIN;
@@ -552,13 +619,43 @@ pub fn execute(
     input: &mut Input,
     output: &mut Output,
 ) -> Result<Value, Stop> {
-    // Our own stack instead of the Rust stack: deep recursion does not crash the process.
-    let mut frames = vec![Frame::new(program, func, args, 0)];
+    let first = Frame::new(program, func, args, 0);
+    go(program, first, constants, input, output)
+}
+
+/// Starts these actors again after an input of the console.
+pub fn start_again(
+    program: &Program,
+    fallen: Vec<Rc<Object>>,
+    constants: &mut [Option<Value>],
+    input: &mut Input,
+    output: &mut Output,
+) -> Result<(), Stop> {
+    let first = Frame::steps(Steps::Restart(Restart::new(fallen, None)));
+    go(program, first, constants, input, output).map(|_| ())
+}
+
+/// Goes on until this call ends.
+fn go(
+    program: &Program,
+    first: Frame,
+    constants: &mut [Option<Value>],
+    input: &mut Input,
+    output: &mut Output,
+) -> Result<Value, Stop> {
+    let mut frames = Stack::new(first, output.clock);
     // Code typed at a `debugger` adds functions, and values with them can stay in the program.
     let mut newer: Option<Rc<Program>> = None;
     loop {
         let program = newer.as_deref().unwrap_or(program);
-        match go_on(program, &mut frames, constants, input, output)? {
+        let halt = go_on(program, &mut frames, constants, input, output);
+        if halt.is_err() {
+            frames.print_records(program, output)?;
+            if let Some(fallen) = &mut output.fallen {
+                fallen.append(&mut frames.fallen);
+            }
+        }
+        match halt? {
             Halt::Done(value) => return Ok(value),
             Halt::Asks => {
                 let added = debugger::ask(program, &mut frames, input, output)?;
@@ -578,7 +675,7 @@ enum Halt {
 
 fn go_on(
     program: &Program,
-    frames: &mut Vec<Frame>,
+    frames: &mut Stack,
     constants: &mut [Option<Value>],
     input: &mut Input,
     output: &mut Output,
@@ -590,6 +687,14 @@ fn go_on(
         if let Some(steps) = &mut frame.steps {
             if matches!(**steps, Steps::Debug(_)) {
                 return Ok(Halt::Asks);
+            }
+            if matches!(**steps, Steps::Restart(_)) {
+                frames.print_records(program, output)?;
+                restart(program, frames)?;
+                if frames.is_empty() {
+                    return Ok(Halt::Done(Value::Nil));
+                }
+                continue;
             }
             let result = std::mem::replace(&mut frame.vars[0], Value::Nil);
             let target = frame.target;
@@ -634,7 +739,7 @@ fn go_on(
                 }
                 Ok(Step::Fail(error)) => {
                     frames.pop();
-                    leave(program, frames, Exit::Panic(error))?;
+                    leave(program, frames, Exit::panic(error))?;
                 }
                 Err(reason) => {
                     let exit = panic(program, frames, reason);
@@ -701,7 +806,7 @@ fn go_on(
                     leave(program, frames, Exit::Result { last, value })?;
                 }
                 End::Raise(error) => {
-                    let exit = Exit::Raise(frame.vars[*error].clone());
+                    let exit = Exit::raise(frame.vars[*error].clone());
                     leave(program, frames, exit)?;
                 }
             }
@@ -912,10 +1017,18 @@ fn go_on(
                     push(program, frames, frame.check(guard, instr.target))?;
                     continue;
                 }
-                ready.map(|()| {
-                    value.as_object().set_state(State::Idle);
-                    value.clone()
-                })
+                ready.map(|()| value.clone())
+            }
+            InstrKind::Spawn { class, values } => {
+                let maker = frame.maker(program, instr.target);
+                match maker.spawn(*class, values) {
+                    Ok((actor, values)) => {
+                        actor.note_spawn(&values, frames.server(), instr.span);
+                        start(program, frames, (actor, values), Some(instr.target))?;
+                        continue;
+                    }
+                    Err(reason) => Err(reason),
+                }
             }
             InstrKind::Seed {
                 class,
@@ -946,7 +1059,7 @@ fn go_on(
                     Value::Str(text) => match json::run(program, text, *ty, *error, instr.span) {
                         Ok(building) => building.start(program),
                         Err(error) => {
-                            leave(program, frames, Exit::Raise(error))?;
+                            leave(program, frames, Exit::raise(error))?;
                             continue;
                         }
                     },
@@ -1080,7 +1193,14 @@ fn go_on(
                 if input.may_wait() {
                     output.out.flush()?;
                 }
-                input.line()
+                match input.line() {
+                    Err(reason) if reason == STOPPED => {
+                        let exit = panic_on_stop(program, frames);
+                        leave(program, frames, exit)?;
+                        continue;
+                    }
+                    line => line,
+                }
             }
             InstrKind::Stub {
                 func,
@@ -1152,7 +1272,7 @@ fn go_on(
                 let message =
                     wrong_result(program, output.sources(), instr.span, (what, expected), got);
                 let span = instr.span;
-                leave(program, frames, Exit::Panic(Error { span, message }))?;
+                leave(program, frames, Exit::panic(Error { span, message }))?;
                 continue;
             }
             InstrKind::Broken(kind) => {
@@ -1306,8 +1426,8 @@ pub enum Exit {
         value: Value,
     },
     /// An error of the program.
-    Raise(Value),
-    Panic(Error),
+    Raise(Value, Fall),
+    Panic(Error, Fall),
     /// `exit` with this code.
     Quit {
         code: u8,
@@ -1315,41 +1435,201 @@ pub enum Exit {
     },
 }
 
+impl Exit {
+    pub fn panic(error: Error) -> Self {
+        Self::Panic(error, Fall::default())
+    }
+
+    fn raise(error: Value) -> Self {
+        Self::Raise(error, Fall::default())
+    }
+
+    pub fn take_fall(&mut self) -> Fall {
+        match self {
+            Self::Raise(_, fall) | Self::Panic(_, fall) => std::mem::take(fall),
+            _ => Fall::default(),
+        }
+    }
+
+    pub fn add_fall(&mut self, other: Fall) {
+        if let Self::Raise(_, fall) | Self::Panic(_, fall) = self {
+            fall.add(other);
+        }
+    }
+}
+
+/// The calls that are running now, the first one is at the bottom.
+pub struct Stack<'a> {
+    frames: Vec<Frame>,
+    pub clock: Clock<'a>,
+    /// Falls that are not in the log yet.
+    pub records: Vec<Record>,
+    /// The actors that have fallen together with the first call.
+    fallen: Vec<Rc<Object>>,
+}
+
+impl Deref for Stack<'_> {
+    type Target = Vec<Frame>;
+
+    fn deref(&self) -> &Vec<Frame> {
+        &self.frames
+    }
+}
+
+impl DerefMut for Stack<'_> {
+    fn deref_mut(&mut self) -> &mut Vec<Frame> {
+        &mut self.frames
+    }
+}
+
+impl<'a> Stack<'a> {
+    fn new(first: Frame, clock: Clock<'a>) -> Self {
+        Self {
+            // Our own stack instead of the Rust stack: deep recursion does not crash the process.
+            frames: vec![first],
+            clock,
+            records: Vec::new(),
+            fallen: Vec::new(),
+        }
+    }
+
+    fn print_records(&mut self, program: &Program, output: &mut Output) -> io::Result<()> {
+        for record in self.records.drain(..) {
+            record.print(program, output)?;
+        }
+        Ok(())
+    }
+
+    /// The exit is over. Before the next command the log gets the falls, and the actors start again.
+    fn start_caught(&mut self, caught: Vec<Rc<Object>>) {
+        if !caught.is_empty() || !self.records.is_empty() {
+            let restart = Restart::new(caught, None);
+            self.push(Frame::steps(Steps::Restart(restart)));
+        }
+    }
+
+    /// The actor whose code is running now.
+    fn server(&self) -> Option<Rc<Object>> {
+        let mut servings = self.iter().rev().filter_map(Frame::serving);
+        servings.next().map(|serving| serving.actor().clone())
+    }
+
+    /// The number of the call that serves this actor.
+    pub fn server_of(&self, actor: &Rc<Object>) -> Option<usize> {
+        self.iter().rposition(|frame| {
+            let serving = frame.serving();
+            serving.is_some_and(|serving| Rc::ptr_eq(serving.actor(), actor))
+        })
+    }
+
+    /// Whether the code that has called this actor gets its fall as an error: it has a `rescue` for
+    /// that or `raises`.
+    pub fn takes_down(&self, program: &Program, actor: &Rc<Object>) -> bool {
+        if program.actor_down.is_none() {
+            return false;
+        }
+        // `"#{calc}"`, `a == b` and others call the method from a service call.
+        let through = self.iter().rev().take_while(|frame| {
+            matches!(
+                frame.as_steps(),
+                Some(
+                    Steps::Text { .. }
+                        | Steps::Equal(_)
+                        | Steps::Hash(_)
+                        | Steps::Order { .. }
+                        | Steps::Bang { .. }
+                )
+            )
+        });
+        let through = through.count();
+        let mut place = self.len() - through;
+        if through > 0 {
+            let caller = place.checked_sub(1).map(|caller| &self[caller]);
+            if !caller.is_some_and(|caller| caller.is_about(program, actor)) {
+                return false;
+            }
+        }
+        // Where the block that we are in is written.
+        let mut home = None;
+        while place > 0 {
+            place -= 1;
+            let frame = &self[place];
+            match frame.as_steps() {
+                Some(
+                    Steps::Serve(_)
+                    | Steps::Start(_)
+                    | Steps::Restart(_)
+                    | Steps::Debug(_)
+                    | Steps::Assert(_)
+                    | Steps::Bang { .. },
+                ) => return false,
+                Some(_) => continue,
+                None => {}
+            }
+            let function = &program.functions[frame.func];
+            let mut next = function.blocks[frame.block].region;
+            while let Some(id) = next {
+                let region = &function.regions[id];
+                match region.kind {
+                    RegionKind::Bang => return false,
+                    RegionKind::Rescue { .. } if region.catches_down => return true,
+                    _ => next = region.outer,
+                }
+            }
+            // An error from a block goes through the function that has called it.
+            home = frame.home.or(home.filter(|home| *home < place));
+            if home.is_none() {
+                return function.passes_down;
+            }
+        }
+        false
+    }
+}
+
+/// Whether this is `ActorDown` of the language.
+fn is_down(program: &Program, error: &Value) -> bool {
+    matches!(error, Value::Error(error) if Some(error.object.class) == program.actor_down)
+}
+
 /// Program code interrupted showing the values: the check has failed anyway.
 fn broken_assert(program: &Program, failed: &Failed, exit: &Exit) -> Exit {
     let reason = match exit {
-        Exit::Panic(error) => error.message.clone(),
+        Exit::Panic(error, _) => error.message.clone(),
         Exit::Quit { code, .. } => format!("`exit {code}` was called"),
-        Exit::Raise(Value::Error(error)) => error.title(program),
-        Exit::Raise(_) | Exit::Result { .. } | Exit::Jump(_) | Exit::Resume => {
+        Exit::Raise(Value::Error(error), _) => error.title(program),
+        Exit::Raise(..) | Exit::Result { .. } | Exit::Jump(_) | Exit::Resume => {
             unreachable!("only `panic`, `exit` and an error leave their own call")
         }
     };
-    Exit::Panic(failed.broken(&reason))
+    Exit::panic(failed.broken(&reason))
 }
 
 /// Removes calls one by one until the exit reaches its place or a region catches it.
 /// After that the program goes on from the top call. `Err` is the end of the program.
-fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(), Stop> {
+fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), Stop> {
     // The function from a dynamic file that has given the error to ordinary code.
     let mut foreign = None;
+    let mut caught = Vec::new();
     while let Some(frame) = frames.last_mut() {
-        if let Exit::Raise(Value::Error(error)) = &exit
+        if let Exit::Raise(Value::Error(error), fall) = &mut exit
             && let Some(func) = foreign
             && frame.is_own_code()
         {
             foreign = None;
             if !frame.may_raise(program, error) {
+                let fall = std::mem::take(fall);
                 exit = unexpected(program, frames, func, error);
+                exit.add_fall(fall);
                 continue;
             }
         }
-        let Some(further) = frame.catch(program, exit) else {
+        let Some(further) = frame.catch(program, exit, &mut caught) else {
+            frames.start_caught(caught);
             return Ok(());
         };
         exit = match (further, &frame.pending) {
-            (Exit::Raise(Value::Error(error)), Some(pending)) => {
-                Exit::Panic(pending.escaped(program, &error))
+            (Exit::Raise(Value::Error(error), fall), Some(pending)) => {
+                Exit::Panic(pending.escaped(program, &error), fall)
             }
             (further, _) => further,
         };
@@ -1358,9 +1638,24 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
         if let Some(steps) = &frame.steps
             && let Some(reason) = by_name::stopped(program, steps, &exit, frames.len())
         {
+            let fall = exit.take_fall();
             exit = panic(program, frames, reason);
+            exit.add_fall(fall);
         }
-        if let Exit::Raise(Value::Error(error)) = &exit
+        if let Some(serving) = frame.serving().filter(|serving| serving.has_fallen)
+            && let Exit::Panic(error, fall) = exit
+        {
+            let idle;
+            (exit, idle) = falls::fell(program, frames, serving, error, fall);
+            if !idle.is_empty() {
+                caught.extend(idle);
+                let restart = Restart::new(caught, Some(exit));
+                frames.push(Frame::steps(Steps::Restart(restart)));
+                return Ok(());
+            }
+            continue;
+        }
+        if let Exit::Raise(Value::Error(error), fall) = &mut exit
             && program.has_boundary
             && let Some(caller) = frames.last()
             && frame.is_foreign_to(caller)
@@ -1374,7 +1669,9 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
                         .lambda(ty)
                         .expect("this is a type of a lambda");
                     if !boundary::is_among(&ty.raises, error) {
+                        let fall = std::mem::take(fall);
                         exit = unexpected(program, frames, frame.func, error);
+                        exit.add_fall(fall);
                     }
                 }
                 None => foreign = Some(frame.func),
@@ -1398,20 +1695,23 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
             match value {
                 Ok(value) => {
                     caller.write(program, frame.target, value);
+                    frames.start_caught(caught);
                     return Ok(());
                 }
                 Err(reason) => exit = panic(program, frames, reason),
             }
         }
     }
+    caught.extend(exit.take_fall().into_actors());
+    frames.fallen = caught;
     Err(match exit {
-        Exit::Panic(error) => Stop::Panic(error),
+        Exit::Panic(error, _) => Stop::Panic(error),
         Exit::Quit { code, span } => Stop::Exit { code, span },
-        Exit::Raise(Value::Error(error)) => Stop::Raised(Error {
+        Exit::Raise(Value::Error(error), _) => Stop::Raised(Error {
             span: error.place.expect("`raise` has recorded the place"),
             message: error.title(program),
         }),
-        Exit::Raise(_) => unreachable!("only an error is raised: `Raised` has already checked"),
+        Exit::Raise(..) => unreachable!("only an error is raised: `Raised` has already checked"),
         Exit::Result { .. } => unreachable!("the call being interrupted is on the stack"),
         Exit::Jump(_) | Exit::Resume => unreachable!("they do not leave their own call"),
     })
@@ -1420,7 +1720,7 @@ fn leave(program: &Program, frames: &mut Vec<Frame>, mut exit: Exit) -> Result<(
 /// The end of a call in a program that has dynamic files: the result can go from one to an ordinary
 /// file.
 #[inline(never)]
-fn give_back(program: &Program, frames: &mut Vec<Frame>, value: Value) -> Result<(), Stop> {
+fn give_back(program: &Program, frames: &mut Stack, value: Value) -> Result<(), Stop> {
     let mut called = frames.pop().expect("it is running now");
     let caller = frames.last_mut().expect("somebody has called it");
     let result = if let Some(pending) = called.pending.take() {
@@ -1458,7 +1758,7 @@ fn give_back(program: &Program, frames: &mut Vec<Frame>, value: Value) -> Result
 #[inline(never)]
 fn answer_message(
     program: &Program,
-    frames: &mut Vec<Frame>,
+    frames: &mut Stack,
     answer: Result<Value, String>,
 ) -> Result<(), Stop> {
     match answer {
@@ -2135,7 +2435,6 @@ pub fn block_function(receiver: &Value, name: &str) -> Option<FuncId> {
     }
 }
 
-/// The number of the call `level` language blocks above.
 /// The block that was passed to the function whose code is on the top, also when it is code of its
 /// own block.
 pub fn passed_around(frames: &[Frame]) -> Option<Passed> {
@@ -2146,6 +2445,7 @@ pub fn passed_around(frames: &[Frame]) -> Option<Passed> {
     frames[place].passed.clone()
 }
 
+/// The number of the call `level` language blocks above.
 fn home(frames: &[Frame], from: usize, level: usize) -> usize {
     (0..level).fold(from, |frame, _| {
         frames[frame]
@@ -2155,15 +2455,20 @@ fn home(frames: &[Frame], from: usize, level: usize) -> usize {
 }
 
 /// Starts a call. If there is no room for it, this is a `panic`.
-fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result<(), Stop> {
+fn push(program: &Program, frames: &mut Stack, mut called: Frame) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
         let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
     }
     let (receiver, guard) = match called.below(program) {
         Ok(below) => below,
-        Err(reason) => {
+        Err(Closed::Busy(reason)) => {
             let exit = panic(program, frames, reason);
+            return leave(program, frames, exit);
+        }
+        Err(Closed::Down(actor, reason)) => {
+            let error = panic_error(program, frames, reason);
+            let exit = falls::closed(program, frames, &actor, error);
             return leave(program, frames, exit);
         }
     };
@@ -2238,21 +2543,49 @@ fn refuse(frames: &mut [Frame]) {
 
 /// Puts a message under the call of a method of this actor.
 #[inline(never)]
-fn send(frames: &mut Vec<Frame>, actor: Rc<Object>, called: &mut Frame) -> Result<(), String> {
+fn send(frames: &mut Stack, actor: Rc<Object>, called: &mut Frame) -> Result<(), String> {
     called.copy_args()?;
-    let sender = frames.iter().rev().find_map(|frame| match &frame.steps {
-        Some(steps) => match &**steps {
-            Steps::Serve(serving) => Some(serving.actor().clone()),
-            _ => None,
-        },
-        None => None,
-    });
-    let mut serving = Frame::steps(Steps::Serve(Serving::new(actor, sender)));
+    let serving = Serving::new(actor, frames.server(), false);
+    let mut serving = Frame::steps(Steps::Serve(serving));
     serving.target = std::mem::replace(&mut called.target, 0);
     serving.func = called.func;
     serving.is_dynamic = called.is_dynamic;
     frames.push(serving);
     Ok(())
+}
+
+/// Starts an actor with these values of its fields. `target` is for the result of `spawn`, `None`
+/// if the actor starts again.
+#[inline(never)]
+fn start(
+    program: &Program,
+    frames: &mut Stack,
+    (actor, values): (Rc<Object>, Vec<Option<Value>>),
+    target: Option<VarId>,
+) -> Result<(), Stop> {
+    let is_new = target.is_some();
+    let is_dynamic = frames.last().is_some_and(|caller| caller.is_dynamic);
+    let serving = Serving::new(actor.clone(), frames.server(), is_new);
+    let mut serving = Frame::steps(Steps::Serve(serving));
+    serving.target = target.unwrap_or(0);
+    serving.is_dynamic = is_dynamic;
+    frames.push(serving);
+    let start = Start::new(program, actor, values, is_new);
+    push(program, frames, Frame::steps(Steps::Start(start)))
+}
+
+/// The top call is `Steps::Restart`: starts its next actor, or goes on with what was before.
+fn restart(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
+    let frame = frames.last_mut().expect("it is running now");
+    let Some(Steps::Restart(restart)) = frame.steps.as_deref_mut() else {
+        unreachable!("this is the call that starts actors again");
+    };
+    if let Some(next) = restart.next() {
+        return start(program, frames, next, None);
+    }
+    let then = restart.then.take();
+    frames.pop();
+    then.map_or(Ok(()), |exit| leave(program, frames, exit))
 }
 
 /// Checks what comes to an ordinary function from dynamic code.
@@ -2320,9 +2653,11 @@ fn enter(
     Ok(())
 }
 
+/// Ctrl+C is for the whole program, so no `rescue` around an actor catches it.
 #[cold]
 fn panic_on_stop(program: &Program, frames: &[Frame]) -> Exit {
-    panic(program, frames, STOPPED.into())
+    let error = panic_error(program, frames, STOPPED.into());
+    Exit::Panic(error, Fall::of_program())
 }
 
 /// The place of a block without instructions, like the body of `loop { }`: the closest code before
@@ -2338,6 +2673,11 @@ fn near(function: &Function, block: BlockId) -> Option<Span> {
 /// The place is the instruction that is running now. Built-in functions have no place in a file,
 /// so for them we take the place of the call. The same for service calls.
 pub fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
+    Exit::panic(panic_error(program, frames, reason))
+}
+
+fn panic_error(program: &Program, frames: &[Frame], reason: String) -> Error {
+    let message = format!("panic: {reason}");
     let mut place = frames.len() - 1;
     let span = |place: usize| {
         let frame = &frames[place];
@@ -2348,6 +2688,14 @@ pub fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
         }
     };
     while !frames[place].is_own_code() || span(place).is_none_or(is_library) {
+        // Nobody has called an actor that starts again, so the place is its `spawn`.
+        if let Some(Steps::Restart(Restart {
+            place: Some(span), ..
+        })) = frames[place].as_steps()
+        {
+            let span = *span;
+            return Error { span, message };
+        }
         // A block of the library can be called from another `each`, and the place of its method is
         // what the program knows about.
         let home = frames[place].home.filter(|_| frames[place].steps.is_none());
@@ -2355,6 +2703,5 @@ pub fn panic(program: &Program, frames: &[Frame], reason: String) -> Exit {
         place = below.expect("the first call is code from a file");
     }
     let span = span(place).expect("this is checked");
-    let message = format!("panic: {reason}");
-    Exit::Panic(Error { span, message })
+    Error { span, message }
 }

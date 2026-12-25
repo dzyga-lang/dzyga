@@ -1811,3 +1811,45 @@ end
         "{message}"
     );
 }
+
+// Falls of actors
+
+const CALC: &str = "actor Calc
+  n : Int = 0
+  def div(n : Int) : Int
+    10 / n
+  end
+end
+";
+
+#[test]
+fn wrong_argument_of_a_message_is_not_a_fall() {
+    let main = "# dynamic\ncalc = Calc.spawn\ncalc.div(\"a\") rescue 0";
+    let End::Output(_, Some((code, message))) = launch(CALC, main) else {
+        panic!("it has not stopped");
+    };
+    assert_eq!(code, "calc.div(\"a\")");
+    assert!(message.contains("Int"), "{message}");
+    // The same for a value of a field.
+    let main = "# dynamic\na = Calc.spawn(n: \"a\") rescue nil\nputs 1";
+    let End::Output(out, Some((code, _))) = launch(CALC, main) else {
+        panic!("it has not stopped");
+    };
+    assert_eq!((out.as_str(), code.as_str()), ("", "Calc.spawn(n: \"a\")"));
+}
+
+#[test]
+fn fall_of_an_actor_goes_through_the_boundary() {
+    let main = "calc = Calc.spawn\nputs (calc.div(0) rescue 7)\nputs calc.div(5)";
+    check(CALC, &format!("# dynamic\n{main}"), "7\n2\n");
+    let main = "calc = try Calc.spawn\nputs (calc.div(0) rescue 7)\nputs try calc.div(5)";
+    check(&format!("# dynamic\n{CALC}"), main, "7\n2\n");
+    let half = "def half(calc : Calc) : Int raises ActorDown\n  try calc.div(0)\nend\n";
+    let main = "puts (half(Calc.spawn) rescue 7)";
+    check(&format!("# dynamic\n{CALC}{half}"), main, "7\n");
+    check(
+        &format!("{CALC}{half}"),
+        &format!("# dynamic\n{main}"),
+        "7\n",
+    );
+}

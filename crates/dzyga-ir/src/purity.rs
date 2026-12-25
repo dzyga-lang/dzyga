@@ -12,7 +12,7 @@ use crate::changes::inner;
 use crate::ir::extended_types;
 use crate::lower::split_bang;
 use crate::methods::without_super;
-use crate::names::SELF;
+use crate::names::{ON_START, SELF};
 use crate::types::{SEND, own_operator};
 use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, Function, Instr, InstrKind, OuterVar, Program,
@@ -312,6 +312,12 @@ impl<'a> Purity<'a> {
             // An own `new` of an ancestor will create an object of this class.
             InstrKind::Build { class, .. } | InstrKind::Seed { class, .. } => {
                 self.fill(&mut step, *class);
+            }
+            InstrKind::Spawn { class, .. } => {
+                self.fill(&mut step, *class);
+                let on_start = self.program.classes[*class].method(ON_START);
+                step.calls
+                    .extend(on_start.map(|method| (method.func, true)));
             }
             InstrKind::Stub { .. } => step.does = Some("replaces a function".into()),
             InstrKind::RunExample(_) => step.does = Some("runs a test".into()),

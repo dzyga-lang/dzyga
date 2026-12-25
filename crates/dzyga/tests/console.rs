@@ -798,3 +798,36 @@ fn shared_table() {
     check(&start, "=> 1\n=> 1\n");
     check(&format!("{start}{table}Hits.size\n"), "=> 1\n=> 1\n=> 0\n");
 }
+
+// Actors
+
+const LOUD: &str = "actor Calc\n  def on_start\n    puts \"start\"\n  end\n  \
+                    def div(n : Int) : Int\n    10 / n\n  end\nend\ncalc = Calc.spawn\n";
+
+#[test]
+fn actor_starts_again_after_the_input() {
+    let input = format!("{LOUD}calc.div(0)\ncalc.div(5)\ncalc.div(0) rescue 1\n");
+    let (out, errors, code) = run(&input);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out, "start\n=> Calc\nstart\n=> 2\nstart\n=> 1\n",
+        "{errors}"
+    );
+    assert_eq!(
+        first_lines(&errors),
+        ["(console 1):6:5: panic: division by zero"]
+    );
+    assert_eq!(errors.matches("actor down").count(), 2);
+}
+
+#[test]
+fn limit_in_the_console() {
+    let falls = "calc.div(0)\n".repeat(4);
+    let (out, errors, code) = run(&format!("{LOUD}{falls}calc.div(5)\n"));
+    assert_eq!(code, 0);
+    assert_eq!(out, "start\n=> Calc\nstart\nstart\nstart\n", "{errors}");
+    let lines = first_lines(&errors);
+    assert_eq!(lines.len(), 5, "{errors}");
+    assert!(lines[3].contains("4 times in 5 seconds"), "{errors}");
+    assert!(lines[4].contains("Calc has stopped"), "{errors}");
+}
