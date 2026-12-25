@@ -367,7 +367,7 @@ impl Target {
         };
         let object = plan.code_before_dot(ty, at);
         let name = name
-            .rsplit_once(|c| c == '.')
+            .rsplit_once('.')
             .map_or(&*name, |(_, name)| name);
         match (name, &codes[..]) {
             ("[]", _) => format!("{object}[{}]", codes.join(", ")),
