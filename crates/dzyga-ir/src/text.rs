@@ -279,7 +279,7 @@ impl Program {
                 InstrKind::IsError { value, class } => {
                     write!(f, "{} is error {}", var(value), self.classes[*class].name)
                 }
-                InstrKind::Data { value, index } => write!(f, "data {} {index}", var(value)),
+                InstrKind::Data { value, index, .. } => write!(f, "data {} {index}", var(value)),
                 InstrKind::NoBranch { values, .. } => {
                     write!(f, "no branch for {}", list(function, values))
                 }

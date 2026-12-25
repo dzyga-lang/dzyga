@@ -1355,7 +1355,7 @@ fn go_on(
                 let got = vars[*value].as_object().class;
                 Ok(Value::Bool(program.inherits(got, *class)))
             }
-            InstrKind::Data { value, index } => match &vars[*value] {
+            InstrKind::Data { value, index, .. } => match &vars[*value] {
                 Value::Variant(variant) => variant.data[*index].copy(),
                 _ => unreachable!("this is a variant: the branch has already checked it"),
             },

@@ -7,6 +7,7 @@ use std::process::exit;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use crate::range::{Range, int_with_float};
 use crate::{
     STACK_SIZE, TOO_DEEP, ZERO_DIVISION, abs_overflow, float_overflow, float_text,
     int_out_of_range, int_overflow, neg_overflow, negative_shift, no_element, no_memory,
@@ -102,6 +103,57 @@ pub extern "C" fn dzyga_text_float(value: f64) {
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub extern "C" fn dzyga_text_bool(value: bool) {
     let _ = write!(output().line, "{value}");
+}
+
+/// Which bounds a range has: these bits are in the third number.
+const HAS_START: i64 = 1;
+const HAS_END: i64 = 2;
+const EXCLUSIVE: i64 = 4;
+
+/// A range as it lies in a compiled program. A bound that is not there is 0.
+fn range(start: i64, end: i64, kind: i64) -> Range {
+    Range {
+        start: (kind & HAS_START != 0).then_some(start),
+        end: (kind & HAS_END != 0).then_some(end),
+        exclusive: kind & EXCLUSIVE != 0,
+    }
+}
+
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_text_range(start: i64, end: i64, kind: i64) {
+    let _ = write!(output().line, "{}", range(start, end, kind));
+}
+
+/// How many times `for` goes over the range.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_range_passes(site: &Site, start: i64, end: i64, kind: i64) -> i64 {
+    let passes = range(start, end, kind).passes();
+    passes.unwrap_or_else(|reason| panic(site, &reason))
+}
+
+/// The methods `size` and `sum`.
+///
+/// # Safety
+/// `name` must be a constant of the program.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_range_number(
+    site: &Site,
+    name: *const u8,
+    len: usize,
+    start: i64,
+    end: i64,
+    kind: i64,
+) -> i64 {
+    // SAFETY: the caller promises this.
+    let name = unsafe { Text { start: name, len }.get() };
+    let number = range(start, end, kind).number(name);
+    number.unwrap_or_else(|reason| panic(site, &reason))
+}
+
+/// Whether a `Float` is between the bounds. The program itself looks for an `Int`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_range_float(start: i64, end: i64, kind: i64, value: f64) -> bool {
+    range(start, end, kind).has(|bound| int_with_float(bound, value))
 }
 
 /// Takes away the line that is ready: it will be a part of another one. The program gives it to

@@ -4,16 +4,14 @@
 use std::fmt::Write;
 
 use dzyga_ir::{
-    Access, BinaryOp, ClassId, FieldId, FuncId, InstrKind, Ty, Use, VarId, Written, arrange,
-    own_operator,
+    BinaryOp, ClassId, FieldId, FuncId, InstrKind, Ty, Use, VarId, Written, arrange, own_operator,
 };
 use dzyga_runtime::MAX_CALLS;
 use dzyga_syntax::Span;
 
-use super::nil::in_memory;
+use super::parts::{in_memory, is_empty};
 use super::{Code, EQUAL_FRAME, Module, is_stored, llvm};
-use crate::check::is_field;
-use crate::structs::{Size, has_self, measure, method, size_of, visit};
+use crate::structs::{Size, class, has_self, method, size_of, visit};
 
 /// Structs up to this many numbers go to functions and back by value, the others by pointer.
 const BY_VALUE: u64 = 16;
@@ -38,12 +36,7 @@ pub struct Given {
 
 impl Module<'_> {
     pub fn size(&mut self, ty: Ty) -> Size {
-        size_of(&self.program.types, ty, |id| {
-            if !self.sizes.contains_key(&id) {
-                measure(self.program, id, &mut self.sizes);
-            }
-            self.sizes[&id]
-        })
+        size_of(self.program, ty, &mut self.sizes)
     }
 
     fn is_small(&mut self, ty: Ty) -> bool {
@@ -73,92 +66,7 @@ impl Module<'_> {
         in_memory(ty) && !self.is_small(ty)
     }
 
-    /// Descriptions of all structs. A type that nobody uses costs nothing.
-    pub fn layouts(&self) -> String {
-        let mut text = String::new();
-        for (id, class) in self.program.classes.numbered() {
-            // Only `Pair(Int, Float)` has a place for its values, `Pair` has none.
-            let types = &self.program.types;
-            let is_generic = types.params_of(Ty::Struct(id)).is_some();
-            let known = class.fields.iter().all(|field| is_field(types, field.ty));
-            if class.is_struct() && known && !is_generic {
-                let fields: Vec<_> = class.fields.iter().map(|field| llvm(field.ty)).collect();
-                writeln!(text, "%s{id} = type {{ {} }}", fields.join(", ")).unwrap();
-            } else {
-                writeln!(text, "%s{id} = type opaque").unwrap();
-            }
-        }
-        text
-    }
-
-    /// The function that adds this struct to the line being printed.
-    pub fn show(&mut self, id: ClassId) -> String {
-        let name = format!("@show{id}");
-        if !self.shown.insert(id) {
-            return name;
-        }
-        let class = &self.program.classes[id];
-        let mut body = String::new();
-        let mut before = format!("{}(", class.name);
-        let visible = class.fields.iter().enumerate();
-        let visible = visible.filter(|(_, field)| field.access != Access::Private);
-        for (i, field) in visible {
-            let text = self.text(&format!("{before}{}: ", field.name));
-            before = ", ".into();
-            writeln!(
-                body,
-                "  call void @dzyga_text({text})\n  \
-                 %p{i} = getelementptr inbounds %s{id}, ptr %x, i32 0, i32 {i}"
-            )
-            .unwrap();
-            if let Ty::Struct(inner) = field.ty {
-                let show = self.show(inner);
-                writeln!(body, "  call void {show}(ptr %p{i})").unwrap();
-            } else if let Ty::Optional(inner) = field.ty {
-                let show = self.show_optional(inner);
-                writeln!(body, "  call void {show}(ptr %p{i})").unwrap();
-            } else {
-                let add = add_value(field.ty, &format!("%v{i}"));
-                let ty = llvm(field.ty);
-                writeln!(body, "  %v{i} = load {ty}, ptr %p{i}\n  {add}").unwrap();
-            }
-        }
-        let end = if before == ", " {
-            ")"
-        } else {
-            &*(before + ")")
-        };
-        let end = self.text(end);
-        writeln!(
-            self.helpers,
-            "define internal void {name}(ptr %x) nounwind {{\n{body}  \
-             call void @dzyga_text({end})\n  ret void\n}}"
-        )
-        .unwrap();
-        name
-    }
-
-    /// The function that compares two structs. `%site` is the place of the comparison, for a
-    /// `panic` about deep recursion.
-    pub fn equal(&mut self, id: ClassId) -> String {
-        let name = format!("@equal{id}");
-        if !self.compared.insert(id) {
-            return name;
-        }
-        let class = &self.program.classes[id];
-        let body = match class.method("==") {
-            Some(own) => self.own_equal(id, own.func),
-            None => self.equal_fields(id),
-        };
-        writeln!(
-            self.helpers,
-            "define internal i1 {name}(ptr %a, ptr %b, ptr %site, i32 %calls) nounwind {{\n{body}}}"
-        )
-        .unwrap();
-        name
-    }
-
-    fn own_equal(&mut self, id: ClassId, func: FuncId) -> String {
+    pub fn own_equal(&mut self, id: ClassId, func: FuncId) -> String {
         // The comparison itself takes a call too.
         let limit = MAX_CALLS - 1;
         let mut body = format!(
@@ -201,44 +109,6 @@ impl Module<'_> {
         body
     }
 
-    /// Compares the fields left to right until the first difference.
-    fn equal_fields(&mut self, id: ClassId) -> String {
-        let mut body = String::new();
-        let fields = &self.program.classes[id].fields;
-        for (i, field) in fields.iter().enumerate() {
-            for side in ["a", "b"] {
-                writeln!(
-                    body,
-                    "  %{side}{i} = getelementptr inbounds %s{id}, ptr %{side}, i32 0, i32 {i}"
-                )
-                .unwrap();
-            }
-            let ty = llvm(field.ty);
-            let same = if let Ty::Struct(inner) = field.ty {
-                let equal = self.equal(inner);
-                format!("call i1 {equal}(ptr %a{i}, ptr %b{i}, ptr %site, i32 %calls)")
-            } else if let Ty::Optional(inner) = field.ty {
-                let equal = self.equal_optionals(inner);
-                format!("call i1 {equal}(ptr %a{i}, ptr %b{i}, ptr %site, i32 %calls)")
-            } else {
-                for side in ["a", "b"] {
-                    writeln!(body, "  %{side}v{i} = load {ty}, ptr %{side}{i}").unwrap();
-                }
-                format!("{} {ty} %av{i}, %bv{i}", same_values(field.ty))
-            };
-            writeln!(
-                body,
-                "  %same{i} = {same}\n  br i1 %same{i}, label %next{i}, label %differ\nnext{i}:"
-            )
-            .unwrap();
-        }
-        body.push_str("  ret i1 true\n");
-        if !fields.is_empty() {
-            body.push_str("differ:\n  ret i1 false\n");
-        }
-        body
-    }
-
     /// Reads a small struct number by number: `clang` understands this better than one big read.
     /// `prefix` makes the names different.
     fn small_value(&self, whole: Ty, from: &str, prefix: &str, body: &mut String) -> String {
@@ -262,16 +132,17 @@ impl Module<'_> {
 
     /// The way to every number in a small struct.
     fn leaves(&self, ty: Ty) -> Vec<(Vec<FieldId>, Ty)> {
-        let parts = match ty {
-            // There can be a great many empty structs inside each other.
-            Ty::Struct(id) if self.sizes[&id].values == 0 => Vec::new(),
-            Ty::Struct(id) => {
-                let fields = self.program.classes[id].fields.iter();
-                fields.map(|field| field.ty).collect()
-            }
-            Ty::Optional(id) => vec![self.program.types.item(id), Ty::Bool],
-            ty => return vec![(Vec::new(), ty)],
-        };
+        if !in_memory(ty) {
+            return match is_empty(ty) {
+                true => Vec::new(),
+                false => vec![(Vec::new(), ty)],
+            };
+        }
+        // There can be a great many empty structs inside each other.
+        if self.sizes.get(&ty).is_some_and(|size| size.values == 0) {
+            return Vec::new();
+        }
+        let parts = self.fields(ty);
         let mut found = Vec::new();
         for (i, part) in parts.into_iter().enumerate() {
             let inner = self.leaves(part).into_iter();
@@ -286,24 +157,6 @@ fn path_text(path: &[FieldId]) -> (String, String) {
     let steps = path.iter().map(|step| format!(", i32 {step}"));
     let places = path.iter().map(|step| format!(", {step}"));
     (steps.collect(), places.collect())
-}
-
-/// The instruction that compares two numbers or `Bool`s.
-pub fn same_values(ty: Ty) -> &'static str {
-    match ty {
-        Ty::Float => "fcmp oeq",
-        _ => "icmp eq",
-    }
-}
-
-/// The call that adds a number or a `Bool` to the line being printed.
-pub fn add_value(ty: Ty, value: &str) -> String {
-    let (name, arg) = match ty {
-        Ty::Int => ("int", "i64"),
-        Ty::Float => ("float", "double"),
-        _ => ("bool", "i1 zeroext"),
-    };
-    format!("call void @dzyga_text_{name}({arg} {value})")
 }
 
 impl Code<'_, '_> {
@@ -382,7 +235,7 @@ impl Code<'_, '_> {
         }
     }
 
-    /// Copies a struct or a `T?`.
+    /// Copies a value that lies in memory.
     pub fn copy_memory(&mut self, ty: Ty, from: &str, to: &str) {
         let ty = llvm(ty);
         self.line(&format!(
@@ -397,9 +250,7 @@ impl Code<'_, '_> {
     }
 
     pub fn field_of(&mut self, class: ClassId, object: &str, field: FieldId) -> String {
-        self.value(&format!(
-            "getelementptr inbounds %s{class}, ptr {object}, i32 0, i32 {field}"
-        ))
+        self.part_of(Ty::Struct(class), object, field)
     }
 
     pub fn small_value(&mut self, ty: Ty, from: &str) -> String {
@@ -407,7 +258,7 @@ impl Code<'_, '_> {
         self.module.small_value(ty, from, &prefix, &mut self.text)
     }
 
-    /// Writes a struct or a `T?` that came by value to memory.
+    /// Writes a value of parts that came by value to memory.
     pub fn unpack(&mut self, whole: Ty, value: &str, to: &str) {
         let leaves = self.module.leaves(whole);
         let whole = llvm(whole);
@@ -448,13 +299,13 @@ impl Code<'_, '_> {
         }
         if let (Ty::Optional(_), Ty::Optional(_)) = (from, stored) {
             self.known.remove(&target);
-            return self.copy_memory(stored, pointer, &format!("%v{target}"));
+            return self.convert(from, pointer, stored, &format!("%v{target}"));
         }
         // From here on there certainly is a value.
         match self.module.bare(stored) {
-            ty @ Ty::Struct(_) => {
+            ty if in_memory(ty) => {
                 let to = self.pointer(target);
-                self.copy_memory(ty, pointer, &to);
+                self.convert(from, pointer, ty, &to);
                 self.is_written(target);
             }
             ty => {
@@ -466,14 +317,17 @@ impl Code<'_, '_> {
 
     /// The value for a parameter or a field of type `want`.
     pub fn given(&mut self, id: VarId, want: Ty) -> Given {
+        let stored = self.stored[id];
         let code = match (self.ty(id), want) {
-            (_, Ty::Optional(_)) if self.stored[id] == want => self.pointer(id),
-            (_, Ty::Optional(_)) => {
+            // A pointer to `T?` is also a pointer to `T`.
+            _ if in_memory(want) && (stored == want || self.module.bare(stored) == want) => {
+                self.pointer(id)
+            }
+            _ if in_memory(want) => {
                 let room = self.room(want);
-                self.write_optional(id, want, &room);
+                self.write_value(id, want, &room);
                 room
             }
-            (Ty::Struct(_), _) => self.pointer(id),
             (Ty::Array(_), _) => self.header(id),
             // An integer from the code.
             (Ty::Int, Ty::Float) => self.load_float(id),
@@ -484,16 +338,30 @@ impl Code<'_, '_> {
 
     /// Writes the value of a variable to this pointer.
     pub fn write_value(&mut self, value: VarId, ty: Ty, pointer: &str) {
-        if let Ty::Optional(_) = ty {
-            return self.write_optional(value, ty, pointer);
-        }
-        if ty == Ty::Nil {
+        if is_empty(ty) {
             return;
         }
-        let value = self.given(value, ty).code;
-        match ty {
-            Ty::Struct(_) => self.copy_memory(ty, &value, pointer),
-            ty => self.line(&format!("store {} {value}, ptr {pointer}", llvm(ty))),
+        if !in_memory(ty) {
+            let value = self.given(value, ty).code;
+            return self.line(&format!("store {} {value}, ptr {pointer}", llvm(ty)));
+        }
+        match self.stored[value] {
+            stored if in_memory(stored) => {
+                let from = self.pointer(value);
+                self.convert(stored, &from, ty, pointer);
+            }
+            stored if is_empty(stored) => self.convert(stored, "", ty, pointer),
+            _ => match (self.module.bare(ty), ty) {
+                // It becomes a variant.
+                (Ty::Enum(_), _) => {
+                    let symbol = self.load(value);
+                    self.put(Ty::Symbol, &symbol, ty, pointer);
+                }
+                (bare, _) => {
+                    self.write_value(value, bare, pointer);
+                    self.set_there(ty, pointer, "true");
+                }
+            },
         }
     }
 
@@ -533,11 +401,11 @@ impl Code<'_, '_> {
         }
         for (i, Given { ty, code }) in args.iter().enumerate() {
             match (ty, self.module.passing(func, i)) {
-                (Ty::Struct(_) | Ty::Optional(_), Passing::Value) => {
+                (ty, Passing::Value) if in_memory(*ty) => {
                     let value = self.small_value(*ty, code);
                     write!(values, "{} {value}, ", llvm(*ty)).unwrap();
                 }
-                (Ty::Struct(_) | Ty::Optional(_), _) => write!(values, "ptr {code}, ").unwrap(),
+                (ty, _) if in_memory(*ty) => write!(values, "ptr {code}, ").unwrap(),
                 _ => write!(values, "{} {code}, ", llvm(*ty)).unwrap(),
             }
         }
@@ -663,7 +531,7 @@ impl Code<'_, '_> {
         span: Span,
     ) {
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
-            let mut same = self.equal_structs(id, sides, span);
+            let mut same = self.equal_in_memory([Ty::Struct(id); 2], sides, span);
             if op == BinaryOp::NotEq {
                 same = self.value(&format!("xor i1 {same}, true"));
             }
@@ -689,11 +557,11 @@ impl Code<'_, '_> {
     }
 
     /// How much stack the copies for `def ==(other : T?)` take, see `own_equal`.
-    fn optional_sides(&mut self, id: ClassId) -> u64 {
+    fn optional_sides(&mut self, ty: Ty) -> u64 {
         let program = self.module.program;
         let mut sides = Vec::new();
-        visit(program, id, |class| {
-            let own = class.method("==");
+        visit(program, ty, |ty| {
+            let own = class(program, ty).and_then(|(_, class)| class.method("=="));
             let vars = own.map(|own| &program.functions[own.func].vars[..2]);
             let types = vars.into_iter().flatten().map(|var| var.ty);
             sides.extend(types.filter(|ty| matches!(ty, Ty::Optional(_))));
@@ -703,13 +571,15 @@ impl Code<'_, '_> {
         sizes.fold(0, u64::saturating_add)
     }
 
-    /// Whether two structs are equal.
-    pub fn equal_structs(&mut self, id: ClassId, sides: [VarId; 2], span: Span) -> String {
+    /// Whether two values in memory are equal, these are their types without `?`.
+    pub fn equal_in_memory(&mut self, types: [Ty; 2], sides: [VarId; 2], span: Span) -> String {
         self.flush();
-        let equal = self.module.equal(id);
-        // Comparing goes as deep as the structs are nested, and an own `==` can call us again.
-        let depth = self.module.size(Ty::Struct(id)).depth as u64;
-        let frame = self.optional_sides(id).saturating_add(EQUAL_FRAME * depth);
+        let equal = self.module.equal(types[0], types[1]);
+        // Comparing goes as deep as the values are nested, and an own `==` can call us again.
+        let depth = self.module.size(types[0]).depth as u64;
+        let frame = self
+            .optional_sides(types[0])
+            .saturating_add(EQUAL_FRAME * depth);
         self.compared_frame = self.compared_frame.max(frame);
         let [a, b] = sides.map(|side| self.pointer(side));
         let site = self.module.site(span);
@@ -733,11 +603,5 @@ impl Code<'_, '_> {
         let method = self.module.program.classes[id].method(name);
         let func = method.expect("types do not let it through").func;
         self.call(target, func, &[&[object], args].concat(), span);
-    }
-
-    /// Adds a struct to the line being printed.
-    pub fn show_struct(&mut self, id: ClassId, pointer: &str) {
-        let show = self.module.show(id);
-        self.line(&format!("call void {show}(ptr {pointer})"));
     }
 }

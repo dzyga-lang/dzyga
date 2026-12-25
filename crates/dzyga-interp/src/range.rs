@@ -1,8 +1,9 @@
 //! A range of integers: `1..3`, `1...3`, `1..` without an end and `..3` without a start.
 
-use std::cmp::Ordering;
 use std::fmt;
 use std::rc::Rc;
+
+use dzyga_runtime::range;
 
 use crate::ops::{self, Outcome, int_with_float};
 use crate::value::Value;
@@ -20,9 +21,7 @@ pub struct Range {
 
 impl fmt::Display for Range {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let dots = if self.exclusive { "..." } else { ".." };
-        let bound = |bound: Option<i64>| bound.map_or(String::new(), |bound| bound.to_string());
-        write!(f, "{}{dots}{}", bound(self.start), bound(self.end))
+        self.plain().fmt(f)
     }
 }
 
@@ -64,14 +63,18 @@ impl Range {
         }))
     }
 
+    /// The same range as compiled programs have it.
+    fn plain(&self) -> range::Range {
+        range::Range {
+            start: self.start,
+            end: self.end,
+            exclusive: self.exclusive,
+        }
+    }
+
     /// The first and the last number when counting from `start` to `end`. `None` if there are none.
     fn edges(&self, start: i64, end: i64) -> Option<(i64, i64)> {
-        let last = if self.exclusive {
-            end.checked_sub(1)?
-        } else {
-            end
-        };
-        (start <= last).then_some((start, last))
+        self.plain().edges(start, end)
     }
 
     /// The start. A range without one never gets here: it cannot be iterated.
@@ -79,16 +82,21 @@ impl Range {
         self.start.expect("iteration always begins from a start")
     }
 
+    /// An error if a loop cannot go over the range.
+    pub fn check_walk(&self) -> Result<(), String> {
+        self.plain().passes().map(drop)
+    }
+
     /// How many times the loop will run. A number that does not fit in `Int` cannot be reached.
     pub fn passes(&self) -> i64 {
-        let count = self.end.map(|end| count(self.edges(self.first(), end)));
-        count.map_or(i64::MAX, |count| i64::try_from(count).unwrap_or(i64::MAX))
+        let passes = self.plain().passes();
+        passes.expect("iteration always begins from a start")
     }
 
     /// The number at this position in the iteration. Without an end they can run out.
     pub fn item(&self, index: i64) -> Outcome {
         let item = self.first().checked_add(index).map(Value::Int);
-        item.ok_or_else(|| format!("`Int` overflow: {} + 1", i64::MAX))
+        item.ok_or_else(range::no_next)
     }
 
     /// The numbers of the elements that get into a slice of an array or a string of this size.
@@ -147,26 +155,11 @@ impl Range {
         if let [wanted] = args {
             return self.include(wanted);
         }
-        let Some(start) = self.start else {
-            return Err(format!("`{name}`: range `{self}` has no start"));
-        };
-        let Some(end) = self.end else {
-            return Err(format!("`{name}`: range `{self}` has no end"));
-        };
-        let edges = self.edges(start, end);
-        let count = count(edges);
-        let int = |value: i128| {
-            let value = i64::try_from(value).map(Value::Int);
-            value.map_err(|_| format!("`{name}`: the result for `{self}` does not fit in `Int`"))
-        };
         match name {
-            "size" => int(count),
-            // The biggest product here is about 2^126.
-            "sum" => int(edges.map_or(0, |(first, last)| {
-                count * (i128::from(first) + i128::from(last)) / 2
-            })),
+            "size" | "sum" => self.plain().number(name).map(Value::Int),
             "to_a" => {
-                let size = usize::try_from(count).ok();
+                let edges = self.plain().both_edges(name)?;
+                let size = usize::try_from(range::count(edges)).ok();
                 let Some(mut items) = size.and_then(ops::list) else {
                     return Err(format!(
                         "`to_a`: not enough memory for the numbers of `{self}`"
@@ -229,16 +222,6 @@ impl Range {
                 ));
             }
         }
-        let after_start = self.start.is_none_or(|start| compare(start).is_le());
-        let before_end = match self.end.map(compare) {
-            None | Some(Ordering::Greater) => true,
-            Some(Ordering::Equal) => !self.exclusive,
-            Some(Ordering::Less) => false,
-        };
-        Ok(Value::Bool(after_start && before_end))
+        Ok(Value::Bool(self.plain().has(compare)))
     }
-}
-
-fn count(edges: Option<(i64, i64)>) -> i128 {
-    edges.map_or(0, |(first, last)| i128::from(last) - i128::from(first) + 1)
 }

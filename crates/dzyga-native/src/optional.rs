@@ -11,7 +11,7 @@ use dzyga_ir::{BlockId, ClassId, End, FuncId, Function, InstrKind, Program, Ty, 
 use dzyga_syntax::Error;
 
 use crate::check::unsupported;
-use crate::structs::{calls, has_self, inner, method, visit};
+use crate::structs::{calls, has_self, inner, method, parts, visit};
 
 /// What lies in each variable: `T?` also where the IR says `T`, if `nil` gets there.
 pub fn stored(program: &Program, function: &Function) -> Vec<Ty> {
@@ -22,11 +22,18 @@ pub fn stored(program: &Program, function: &Function) -> Vec<Ty> {
         for instr in instrs() {
             let target = instr.target;
             // The type of a variable of the program is its own type.
-            if function.vars[target].name.is_some() || !program.types.is_plain(stored[target]) {
+            let never = stored[target] == Ty::Never;
+            if function.vars[target].name.is_some()
+                || !never && !program.types.is_plain(stored[target])
+            {
                 continue;
             }
             let given = given(program, function, &instr.kind, &stored);
-            if matches!(given, Some(Ty::Nil | Ty::Optional(_))) {
+            // After `in nil` nothing is left of `nil` for the type, but it lies there.
+            if never && given == Some(Ty::Nil) {
+                stored[target] = Ty::Nil;
+                changed = true;
+            } else if !never && matches!(given, Some(Ty::Nil | Ty::Optional(_))) {
                 stored[target] = program.types.optional(stored[target]);
                 changed = true;
             }
@@ -34,6 +41,35 @@ pub fn stored(program: &Program, function: &Function) -> Vec<Ty> {
         if !changed {
             return stored;
         }
+    }
+}
+
+/// The type of the data with this number in a variant.
+pub fn data(program: &Program, ty: Ty, name: &str, index: usize) -> Option<Ty> {
+    let Ty::Enum(id) = program.types.without_nil(ty) else {
+        return None;
+    };
+    let about = &program.enums[id];
+    let variant = about.variant(name).ok()?;
+    about.variants[variant].types.get(index).copied()
+}
+
+/// The type of a part of a tuple.
+fn part(program: &Program, ty: Ty, index: usize, from_end: bool) -> Option<Ty> {
+    let Ty::Tuple(id) = program.types.without_nil(ty) else {
+        return None;
+    };
+    let parts = program.types.parts(id);
+    let index = part_number(parts.len(), index, from_end)?;
+    parts.get(index).copied()
+}
+
+/// The number of a part from the start.
+pub fn part_number(count: usize, index: usize, from_end: bool) -> Option<usize> {
+    if from_end {
+        count.checked_sub(index + 1)
+    } else {
+        Some(index)
     }
 }
 
@@ -57,6 +93,12 @@ fn given(program: &Program, function: &Function, kind: &InstrKind, stored: &[Ty]
         InstrKind::Field { class, field, .. } => Some(program.classes[*class].fields[*field].ty),
         InstrKind::Index { target, .. } => operator(ty(target), "[]"),
         InstrKind::Item { items, .. } => operator(ty(items), ""),
+        InstrKind::Data { value, name, index } => data(program, stored[*value], name, *index),
+        InstrKind::Part {
+            value,
+            index,
+            from_end,
+        } => part(program, stored[*value], *index, *from_end),
         InstrKind::Binary { op, left, .. } => {
             let Ty::Struct(id) = ty(left) else {
                 return None;
@@ -318,12 +360,9 @@ fn written(program: &Program, function: &Function, kind: &InstrKind, target: Var
 fn holds(program: &Program, ty: Ty, class: ClassId) -> bool {
     let types = &program.types;
     let is_place = |ty| matches!(ty, Ty::Optional(_)) && types.without_nil(ty) == Ty::Struct(class);
-    let Ty::Struct(id) = types.without_nil(ty) else {
-        return false;
-    };
     let mut found = is_place(ty);
-    visit(program, id, |class| {
-        found |= class.fields.iter().any(|field| is_place(field.ty));
+    visit(program, ty, |ty| {
+        found |= parts(program, ty).into_iter().any(is_place);
         !found
     });
     found

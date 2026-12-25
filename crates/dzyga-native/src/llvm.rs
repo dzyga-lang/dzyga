@@ -9,6 +9,8 @@ mod contracts;
 mod floats;
 mod nil;
 mod numbers;
+mod parts;
+mod ranges;
 mod structs;
 mod texts;
 
@@ -18,19 +20,19 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 use dzyga_ir::{
-    BlockId, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, TypeId, VarId,
+    BinaryOp, BlockId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, VarId,
 };
 use dzyga_syntax::{Error, Sources, Span};
 
 use self::arrays::Layout;
 use self::floats::FloatOp;
-use self::nil::in_memory;
+use self::parts::in_memory;
 use self::structs::Passing;
 use self::texts::Piece;
 use crate::check::early_reads;
 use crate::frames::{Body, plan};
 use crate::optional;
-use crate::structs::{Size, changing, inner};
+use crate::structs::{Sizes, changing, inner};
 
 /// Functions of `dzyga-runtime/src/native.rs` and LLVM.
 const DECLARED: &str = "\
@@ -41,6 +43,10 @@ declare void @dzyga_text_bool(i1 zeroext)
 declare ptr @dzyga_text_save()
 declare void @dzyga_text_saved(ptr)
 declare void @dzyga_text_drop(ptr)
+declare void @dzyga_text_range(i64, i64, i64)
+declare i64 @dzyga_range_passes(ptr, i64, i64, i64)
+declare i64 @dzyga_range_number(ptr, ptr, i64, i64, i64, i64)
+declare zeroext i1 @dzyga_range_float(i64, i64, i64, double)
 declare void @dzyga_puts()
 declare ptr @dzyga_grow(ptr, ptr, i64, i64) #1
 declare void @free(ptr)
@@ -68,9 +74,10 @@ declare double @llvm.round.f64(double)
 attributes #0 = { cold noreturn nounwind }
 attributes #1 = { cold nounwind }
 %array = type { ptr, i64, i64, i64 }
+%range = type { i64, i64, i64 }
 ";
 
-/// How much stack one level of comparing two structs takes, with a reserve.
+/// How much stack one level of comparing two values takes, with a reserve.
 const EQUAL_FRAME: u64 = 80;
 
 /// The whole module: these functions of the program and `dzyga_main`, which runs its commands. An
@@ -87,13 +94,13 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         early: early_reads(program),
         changing: changing(program),
         blaming: contracts::blaming(program, functions),
-        sizes: HashMap::new(),
+        sizes: Sizes::new(),
         shown: HashSet::new(),
         shown_arrays: HashSet::new(),
-        shown_optionals: HashSet::new(),
-        compared: HashSet::new(),
-        compared_optionals: HashSet::new(),
-        optionals: BTreeSet::new(),
+        compared: HashMap::new(),
+        used: HashSet::new(),
+        layouts: String::new(),
+        symbols: Vec::new(),
         helpers: String::new(),
     };
     module.globals();
@@ -111,14 +118,16 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         writeln!(bodies, "{header} nounwind{inline} {{\n{text}}}\n").unwrap();
     }
     let main = Program::MAIN;
+    let code = [&module.helpers, &bodies, &module.slow];
+    let prints_symbols = code.iter().any(|code| code.contains("_symbol(i64 "));
+    let symbols = if prints_symbols {
+        module.symbol_table()
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "{DECLARED}\n{}{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
-        module.optional_layouts(),
-        module.layouts(),
-        module.constants,
-        module.helpers,
-        bodies,
-        module.slow
+        "{DECLARED}\n{}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
+        module.layouts, module.constants, symbols, module.helpers, bodies, module.slow
     ))
 }
 
@@ -138,17 +147,18 @@ struct Module<'a> {
     changing: HashSet<FuncId>,
     /// Functions with a parameter for the place of their call, see `contracts::blaming`.
     blaming: HashSet<FuncId>,
-    sizes: HashMap<ClassId, Size>,
-    /// Structs that already have a function for printing and for comparing in `helpers`.
-    shown: HashSet<ClassId>,
+    sizes: Sizes,
+    /// Types that already have a function for printing in `helpers`.
+    shown: HashSet<Ty>,
     /// The same for arrays, here are the names of the functions.
     shown_arrays: HashSet<String>,
-    /// The same for `T?`.
-    shown_optionals: HashSet<TypeId>,
-    compared: HashSet<ClassId>,
-    compared_optionals: HashSet<TypeId>,
-    /// `T?` that the code has.
-    optionals: BTreeSet<TypeId>,
+    /// The functions that compare values of two types.
+    compared: HashMap<(Ty, Ty), String>,
+    /// Types that already have their description in `layouts`.
+    used: HashSet<Ty>,
+    layouts: String,
+    /// Names of the symbols, a symbol is its number here.
+    symbols: Vec<Rc<str>>,
     helpers: String,
 }
 
@@ -232,24 +242,24 @@ struct Code<'a, 'm> {
 fn llvm(ty: Ty) -> Cow<'static, str> {
     let name = match ty {
         Ty::Struct(id) => return format!("%s{id}").into(),
-        Ty::Int => "i64",
+        // A symbol is a number, see `Module::symbols`.
+        Ty::Int | Ty::Symbol => "i64",
         Ty::Float => "double",
         Ty::Bool => "i1",
         Ty::Never | Ty::Nil => "void",
         Ty::Array(_) => "ptr",
         Ty::Optional(id) => return format!("%o{id}").into(),
+        Ty::Enum(id) => return format!("%e{id}").into(),
+        Ty::Tuple(id) => return format!("%t{id}").into(),
+        Ty::Range => "%range",
         Ty::Unknown
         | Ty::Dynamic
         | Ty::Text
-        | Ty::Symbol
-        | Ty::Range
         | Ty::Class(_)
         | Ty::Mixin(_)
-        | Ty::Enum(_)
         | Ty::Error(_)
         | Ty::Hash(_)
         | Ty::Set(_)
-        | Ty::Tuple(_)
         | Ty::Function(_)
         | Ty::Future(_)
         | Ty::Param(_) => {
@@ -259,9 +269,9 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
     name.into()
 }
 
-/// Whether it is a number or a `Bool`.
+/// Whether it is a number, a `Bool` or a symbol: such values are not in memory.
 fn is_stored(ty: Ty) -> bool {
-    matches!(ty, Ty::Int | Ty::Float | Ty::Bool)
+    matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol)
 }
 
 /// Whether this line is an instruction that computes something. Reads, writes and jumps do not count:
@@ -343,9 +353,9 @@ impl<'a, 'm> Code<'a, 'm> {
                 Some([Piece::Value(own, ty)]) if *own == id => *ty,
                 _ => ty,
             };
-            let is_struct =
+            let is_whole =
                 in_memory(stored) && !self.places.contains(&id) && !self.borrowed.contains(&id);
-            if is_stored(stored) || is_struct {
+            if is_stored(stored) || is_whole {
                 writeln!(rooms, "  %v{id} = alloca {}", llvm(stored)).unwrap();
                 self.count(stored);
             }
@@ -384,15 +394,15 @@ impl<'a, 'm> Code<'a, 'm> {
             let ty = self.ty(id);
             let (from, to) = (format!("%p{id}"), format!("%v{id}"));
             let written = match (ty, self.module.passing(self.id, id)) {
-                (Ty::Struct(_) | Ty::Optional(_), Passing::Value) => {
+                (ty, Passing::Value) if in_memory(ty) => {
                     self.unpack(ty, &from, &to);
                     llvm(ty)
                 }
-                (Ty::Struct(_) | Ty::Optional(_), Passing::Copied) => {
+                (ty, Passing::Copied) if in_memory(ty) => {
                     self.copy_memory(ty, &from, &to);
                     "ptr noalias".into()
                 }
-                (Ty::Struct(_) | Ty::Optional(_), Passing::Place) => {
+                (ty, Passing::Place) if in_memory(ty) => {
                     self.borrowed.insert(id);
                     "ptr noalias".into()
                 }
@@ -479,9 +489,38 @@ impl<'a, 'm> Code<'a, 'm> {
             }
             // Only an actor needs `Accept`.
             InstrKind::Accept => false,
-            // Other literals are only in `case`.
-            InstrKind::IsLiteral { value, .. } => {
+            // This is `??` and `?.` too.
+            InstrKind::IsLiteral { value, literal } if self.ty(*literal) == Ty::Nil => {
                 self.check_nil(target, *value);
+                false
+            }
+            InstrKind::IsLiteral { .. }
+            | InstrKind::InRange { .. }
+            | InstrKind::IsVariant { .. }
+            | InstrKind::IsClass { .. } => {
+                self.matches(target, kind, span);
+                false
+            }
+            InstrKind::NoBranch { def, values } => {
+                self.no_branch(def.as_deref(), values, span);
+                true
+            }
+            InstrKind::Symbol(name) => {
+                let number = self.module.symbol(name).to_string();
+                self.store(target, Ty::Symbol, &number);
+                false
+            }
+            // Types have checked the number of parts.
+            InstrKind::CheckTuple { .. } | InstrKind::CheckParts { .. } => false,
+            InstrKind::Tuple(_)
+            | InstrKind::Variant { .. }
+            | InstrKind::Part { .. }
+            | InstrKind::Data { .. } => {
+                self.with_parts(target, kind);
+                false
+            }
+            InstrKind::Range { .. } => {
+                self.with_range(target, kind, span);
                 false
             }
             InstrKind::NotNil { value, name, .. } => {
@@ -492,6 +531,18 @@ impl<'a, 'm> Code<'a, 'm> {
                 op, left, right, ..
             } if self.compares_nil(*op, [*left, *right]) => {
                 self.equal_optional(target, *op, [*left, *right], span);
+                false
+            }
+            InstrKind::Binary {
+                op, left, right, ..
+            } if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                && self.compares_parts([*left, *right]) =>
+            {
+                let mut same = self.equal_values([*left, *right], span);
+                if *op == BinaryOp::NotEq {
+                    same = self.value(&format!("xor i1 {same}, true"));
+                }
+                self.store(target, Ty::Bool, &same);
                 false
             }
             InstrKind::Broken(kind) => {
@@ -523,6 +574,12 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Field { .. }
             | InstrKind::SetField { .. }
             | InstrKind::SetName { .. } => self.with_struct(target, kind, span),
+            InstrKind::Walk { items, .. } | InstrKind::Item { items, .. }
+                if self.ty(*items) == Ty::Range =>
+            {
+                self.with_range(target, kind, span);
+                false
+            }
             InstrKind::Array(_)
             | InstrKind::Walk { .. }
             | InstrKind::Item { .. }
@@ -536,6 +593,10 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Member { object, .. } => match self.module.bare(self.ty(*object)) {
                 Ty::Struct(_) => self.with_struct(target, kind, span),
                 Ty::Array(_) => self.with_array(target, kind, span),
+                Ty::Range => {
+                    self.with_range(target, kind, span);
+                    false
+                }
                 _ => self.number(target, kind, span),
             },
             _ => unreachable!("`check` does not let it through"),
@@ -553,13 +614,25 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Bound(id)
             | InstrKind::Old(id)
             | InstrKind::NotNil { value: id, .. }
-            | InstrKind::IsLiteral { value: id, .. }
+            | InstrKind::Data { value: id, .. }
+            | InstrKind::Part { value: id, .. }
+            | InstrKind::CheckTuple { value: id, .. }
+            | InstrKind::CheckParts { value: id, .. }
+            | InstrKind::Walk { items: id, .. }
             | InstrKind::Member { object: id, .. }
             | InstrKind::SetConst(_, id)
             | InstrKind::SetField { value: id, .. } => never(id),
+            // The type is the one after the branches.
+            InstrKind::IsLiteral { value: id, .. }
+            | InstrKind::InRange { value: id, .. }
+            | InstrKind::IsVariant { value: id, .. }
+            | InstrKind::IsClass { value: id, .. } => self.stored[*id] == Ty::Never,
             InstrKind::Binary { left, right, .. } => never(left) || never(right),
             InstrKind::SetName { object, value, .. } => never(object) || never(value),
-            InstrKind::Call { args, .. } => args.iter().any(never),
+            InstrKind::Call { args, .. }
+            | InstrKind::Tuple(args)
+            | InstrKind::Variant { data: args, .. } => args.iter().any(never),
+            InstrKind::Range { start, end, .. } => start.iter().chain(end).any(never),
             InstrKind::Method {
                 receiver: first,
                 args,
@@ -589,6 +662,10 @@ impl<'a, 'm> Code<'a, 'm> {
             self.move_array(from, target);
         } else if ty == Ty::Nil {
             self.set_nil(target);
+        } else if in_memory(self.module.bare(self.stored[target])) {
+            // A symbol where a variant is wanted.
+            let ty = self.stored[target];
+            self.write_value(from, ty, &format!("%v{target}"));
         } else if is_stored(ty) {
             let value = self.load(from);
             self.store(target, self.module.bare(self.ty(target)), &value);

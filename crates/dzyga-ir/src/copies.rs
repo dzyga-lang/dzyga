@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use dzyga_syntax::{Error, Span};
 
-use crate::changes::method;
+use crate::changes::{method, visit};
 use crate::structs::Use;
 use crate::types::{Unsupported, own_operator, type_name};
 use crate::{
@@ -148,6 +148,12 @@ impl<'a> Copies<'a> {
                 InstrKind::Place(read) => &mut **read,
                 kind => kind,
             };
+            if let InstrKind::Variant { of, .. } = kind {
+                if let Some(Ty::Enum(id)) = made.get(&instr.target) {
+                    *of = *id;
+                }
+                continue;
+            }
             let (class, ty) = match kind {
                 InstrKind::New(class) => (class, made.get(&instr.target).copied()),
                 InstrKind::Field { object, class, .. }
@@ -175,6 +181,14 @@ impl<'a> Copies<'a> {
                 if class.is_struct()
                     && let Some(what) = self.wrong_type(parts)
                 {
+                    self.error(caller.span, &what);
+                }
+            }
+            InstrKind::Variant { of, .. } => {
+                let args = self.types().args(Ty::Enum(*of)).unwrap_or_default();
+                let params = &self.program.enums[*of].params;
+                let parts = params.iter().copied().zip(args.iter().copied());
+                if let Some(what) = self.wrong_type(parts) {
                     self.error(caller.span, &what);
                 }
             }
@@ -513,7 +527,7 @@ impl<'a> Copies<'a> {
         chain >= MAX_CHAIN
     }
 
-    /// Structs of these types and everything in their fields. An array cannot be in a field.
+    /// Structs of these types and of everything that lies in them. An array cannot be there.
     /// `for_equal` does not go into a struct with its own `==`.
     fn structs_inside(
         &self,
@@ -521,15 +535,15 @@ impl<'a> Copies<'a> {
         for_equal: bool,
     ) -> BTreeSet<ClassId> {
         let mut found = BTreeSet::new();
-        let mut queue: Vec<Ty> = types.into_iter().collect();
-        while let Some(ty) = queue.pop() {
-            let Ty::Struct(id) = self.types().without_nil(ty) else {
-                continue;
-            };
-            let class = &self.program.classes[id];
-            if found.insert(id) && !(for_equal && class.method("==").is_some()) {
-                queue.extend(class.fields.iter().map(|field| field.ty));
-            }
+        let types: HashSet<Ty> = types.into_iter().collect();
+        for ty in types {
+            visit(self.program, ty, |ty| {
+                let Ty::Struct(id) = ty else {
+                    return true;
+                };
+                found.insert(id);
+                !(for_equal && self.program.classes[id].method("==").is_some())
+            });
         }
         found
     }
@@ -620,6 +634,7 @@ fn learn(types: &Types, want: Ty, got: Ty, found: &mut HashMap<usize, Ty>) {
         (Ty::Array(a), Ty::Array(b)) | (Ty::Set(a), Ty::Set(b)) => {
             all(&[types.item(a)], &[types.item(b)]);
         }
+        (Ty::Tuple(a), Ty::Tuple(b)) => all(&types.parts(a), &types.parts(b)),
         _ if types.base_type(want) == types.base_type(got) => {
             if let (Some(a), Some(b)) = (types.args(want), types.args(got)) {
                 all(&a, &b);

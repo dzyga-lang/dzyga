@@ -1,0 +1,98 @@
+//! Ranges of integers: `1..3`, `1...3`, `1..` without an end and `..3` without a start.
+
+use std::cmp::Ordering;
+use std::fmt;
+
+/// Ranges are equal when they are written the same way, not when they have the same numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Range {
+    /// `None` for `..3`
+    pub start: Option<i64>,
+    /// `None` for `1..`
+    pub end: Option<i64>,
+    /// `1...3`
+    pub exclusive: bool,
+}
+
+impl fmt::Display for Range {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let dots = if self.exclusive { "..." } else { ".." };
+        let bound = |bound: Option<i64>| bound.map_or(String::new(), |bound| bound.to_string());
+        write!(f, "{}{dots}{}", bound(self.start), bound(self.end))
+    }
+}
+
+impl Range {
+    /// The first and the last number when counting from `start` to `end`. `None` if there are none.
+    pub fn edges(&self, start: i64, end: i64) -> Option<(i64, i64)> {
+        let last = if self.exclusive {
+            end.checked_sub(1)?
+        } else {
+            end
+        };
+        (start <= last).then_some((start, last))
+    }
+
+    /// How many times a loop over the range will run. A number that does not fit in `Int` cannot
+    /// be reached.
+    pub fn passes(&self) -> Result<i64, String> {
+        let Some(start) = self.start else {
+            return Err(format!(
+                "range `{self}` has no start, it cannot be iterated"
+            ));
+        };
+        let count = self.end.map(|end| count(self.edges(start, end)));
+        Ok(count.map_or(i64::MAX, |count| i64::try_from(count).unwrap_or(i64::MAX)))
+    }
+
+    /// The first and the last number for the method `name`, which needs both bounds.
+    pub fn both_edges(&self, name: &str) -> Result<Option<(i64, i64)>, String> {
+        let Some(start) = self.start else {
+            return Err(format!("`{name}`: range `{self}` has no start"));
+        };
+        let Some(end) = self.end else {
+            return Err(format!("`{name}`: range `{self}` has no end"));
+        };
+        Ok(self.edges(start, end))
+    }
+
+    /// The methods `size` and `sum`.
+    pub fn number(&self, name: &str) -> Result<i64, String> {
+        let edges = self.both_edges(name)?;
+        let count = count(edges);
+        let value = match (name, edges) {
+            // The biggest product here is about 2^126.
+            ("sum", Some((first, last))) => count * (i128::from(first) + i128::from(last)) / 2,
+            _ => count,
+        };
+        i64::try_from(value)
+            .map_err(|_| format!("`{name}`: the result for `{self}` does not fit in `Int`"))
+    }
+
+    /// Whether the number is between the bounds. `compare` compares a bound with it.
+    pub fn has(&self, compare: impl Fn(i64) -> Ordering) -> bool {
+        let after_start = self.start.is_none_or(|start| compare(start).is_le());
+        let before_end = match self.end.map(&compare) {
+            None | Some(Ordering::Greater) => true,
+            Some(Ordering::Equal) => !self.exclusive,
+            Some(Ordering::Less) => false,
+        };
+        after_start && before_end
+    }
+}
+
+/// How many numbers there are from the first one to the last one.
+pub fn count(edges: Option<(i64, i64)>) -> i128 {
+    edges.map_or(0, |(first, last)| i128::from(last) - i128::from(first) + 1)
+}
+
+/// The next number after the last one that fits in `Int`.
+pub fn no_next() -> String {
+    format!("`Int` overflow: {} + 1", i64::MAX)
+}
+
+/// The exact order: `a as f64` can round.
+pub fn int_with_float(a: i64, b: f64) -> Ordering {
+    let rough = (a as f64).partial_cmp(&b).unwrap_or(Ordering::Equal);
+    rough.then_with(|| i128::from(a).cmp(&(b as i128)))
+}

@@ -359,19 +359,12 @@ pub fn size(count: usize) -> Value {
 
 /// Big `Int` values lose precision in `Float`, and two different numbers can be equal to the same
 /// `Float`. So we compare equal ones once more, now exactly.
-pub fn int_with_float(a: i64, b: f64) -> Ordering {
-    let rough = (a as f64).partial_cmp(&b).unwrap_or(Ordering::Equal);
-    rough.then_with(|| i128::from(a).cmp(&(b as i128)))
-}
+pub use dzyga_runtime::range::int_with_float;
 
 /// Starts iterating with `for`. `pair` is two places if they are written without parentheses.
 pub fn walk(value: &Value, pair: Option<&str>) -> Result<Walk, String> {
-    if let Value::Range(range) = value
-        && range.start.is_none()
-    {
-        return Err(format!(
-            "range `{range}` has no start, it cannot be iterated"
-        ));
+    if let Value::Range(range) = value {
+        range.check_walk()?;
     }
     match (value, pair) {
         (Value::Array(array), None) => Ok(Walk::array(array)),

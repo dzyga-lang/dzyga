@@ -132,8 +132,7 @@ pub fn calls(program: &Program, function: &Function, kind: &InstrKind) -> Vec<Fu
         }
         InstrKind::Binary { op, left, .. } => {
             if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
-                let class = class(program, program.types.without_nil(ty(left)));
-                return class.map_or(Vec::new(), |(id, _)| equalities(program, id));
+                return equalities(program, ty(left));
             }
             let Some((_, class)) = class(program, ty(left)) else {
                 return Vec::new();
@@ -154,34 +153,60 @@ fn operator(program: &Program, ty: Ty, name: &str) -> Vec<FuncId> {
     method.map(|method| method.func).into_iter().collect()
 }
 
-/// Every own `==` that comparing two such structs can call.
-fn equalities(program: &Program, id: ClassId) -> Vec<FuncId> {
+/// Every own `==` that comparing two such values can call.
+fn equalities(program: &Program, ty: Ty) -> Vec<FuncId> {
     let mut found = Vec::new();
-    visit(program, id, |class| match class.method("==") {
-        Some(method) => {
-            found.push(method.func);
-            false
+    visit(program, ty, |ty| {
+        let Some((_, class)) = class(program, ty) else {
+            return true;
+        };
+        match class.method("==") {
+            Some(method) => {
+                found.push(method.func);
+                false
+            }
+            None => true,
         }
-        None => true,
     });
     found
 }
 
-/// Goes over this struct and the structs in its fields, each one once. `see` tells whether to look
-/// at the fields.
-pub fn visit<'a>(program: &'a Program, id: ClassId, mut see: impl FnMut(&'a Class) -> bool) {
-    let mut seen = HashSet::from([id]);
-    let mut queue = vec![id];
-    while let Some(id) = queue.pop() {
-        let class = &program.classes[id];
-        if !see(class) {
+/// The types of the values that lie right in a value of this type.
+pub fn parts(program: &Program, ty: Ty) -> Vec<Ty> {
+    match ty {
+        Ty::Struct(id) => {
+            let fields = program.classes[id].fields.iter();
+            fields.map(|field| field.ty).collect()
+        }
+        Ty::Enum(id) => {
+            let variants = program.enums[id].variants.iter();
+            let types = variants.flat_map(|variant| &variant.types);
+            types.copied().collect()
+        }
+        Ty::Tuple(id) => program.types.parts(id).to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// How many types `visit` can meet before it stops looking at types with parentheses.
+pub const MAX_SEEN: usize = 1000;
+
+/// Goes over this type and the types of everything that lies in such a value, each one once and
+/// without `?`. `see` tells whether to look inside.
+pub fn visit(program: &Program, ty: Ty, mut see: impl FnMut(Ty) -> bool) {
+    let ty = program.types.without_nil(ty);
+    let mut seen = HashSet::from([ty]);
+    let mut queue = vec![ty];
+    while let Some(ty) = queue.pop() {
+        if !see(ty) {
             continue;
         }
-        for field in &class.fields {
-            if let Ty::Struct(inner) = program.types.without_nil(field.ty)
-                && seen.insert(inner)
-            {
-                queue.push(inner);
+        for part in parts(program, ty) {
+            let part = program.types.without_nil(part);
+            // `enum Tree(T)` with data of type `Tree(Array(T))` has no end.
+            let has_end = seen.len() < MAX_SEEN || program.types.args(part).is_none();
+            if has_end && seen.insert(part) {
+                queue.push(part);
             }
         }
     }
