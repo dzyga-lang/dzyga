@@ -1,4 +1,4 @@
-//! `File.read!` in macros. `macros`, «Файлы при сборке».
+//! `File.read!` in macros. `macros`.
 
 mod common;
 
