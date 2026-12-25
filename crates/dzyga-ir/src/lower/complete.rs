@@ -57,6 +57,13 @@ impl Console {
             Ok(Named::Const(_)) if !is_path => return None,
             // It is a value, so `members` knows its names.
             Ok(Named::Class(id)) if !is_path && cx.classes[id].single.is_some() => return None,
+            Ok(Named::Root) if !is_path => vec!["spawn".into()],
+            Ok(Named::Class(id)) if !is_path && cx.pool(id).is_some() => {
+                let class = &self.program().classes[id];
+                let mut names = object_names(class, None);
+                names.extend(class_names(class, None));
+                names
+            }
             Ok(Named::Table(_)) if !is_path => METHODS.map(String::from).to_vec(),
             Ok(Named::Class(id)) if is_path => cx.inside(cx.classes[id].scope).collect(),
             Ok(Named::Module(id)) if is_path => cx.inside(id).collect(),
@@ -70,6 +77,7 @@ impl Console {
                 ["Log"] => Level::ALL.iter().map(|level| level.name().into()).collect(),
                 ["JSON"] => vec!["parse".into()],
                 [DZYGA] => vec!["env".into()],
+                ["Root"] => vec!["spawn".into()],
                 _ => Vec::new(),
             },
             _ => Vec::new(),

@@ -149,6 +149,9 @@ impl Context {
             Ok(Named::Table(_)) => {
                 format!("`factory` is for a class or a struct, and `{name}` is a shared table")
             }
+            Ok(Named::Root) => {
+                format!("`factory` is for a class or a struct, and `{name}` is a supervisor")
+            }
             Err(Missing::Error(message)) => message,
             Err(Missing::Told | Missing::Parent(_)) => return None,
         };
