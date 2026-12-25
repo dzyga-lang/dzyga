@@ -5,6 +5,7 @@ mod check;
 mod frames;
 mod link;
 mod llvm;
+mod optional;
 mod problems;
 mod structs;
 

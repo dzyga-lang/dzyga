@@ -7,6 +7,7 @@ mod arrays;
 mod constants;
 mod contracts;
 mod floats;
+mod nil;
 mod numbers;
 mod structs;
 mod texts;
@@ -17,16 +18,18 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 use dzyga_ir::{
-    BlockId, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, VarId,
+    BlockId, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, TypeId, VarId,
 };
 use dzyga_syntax::{Error, Sources, Span};
 
 use self::arrays::Layout;
 use self::floats::FloatOp;
+use self::nil::in_memory;
 use self::structs::Passing;
 use self::texts::Piece;
 use crate::check::early_reads;
 use crate::frames::{Body, plan};
+use crate::optional;
 use crate::structs::{Size, changing, inner};
 
 /// Functions of `dzyga-runtime/src/native.rs` and LLVM.
@@ -87,7 +90,10 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         sizes: HashMap::new(),
         shown: HashSet::new(),
         shown_arrays: HashSet::new(),
+        shown_optionals: HashSet::new(),
         compared: HashSet::new(),
+        compared_optionals: HashSet::new(),
+        optionals: BTreeSet::new(),
         helpers: String::new(),
     };
     module.globals();
@@ -106,7 +112,8 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
     }
     let main = Program::MAIN;
     Ok(format!(
-        "{DECLARED}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
+        "{DECLARED}\n{}{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n  call void @f{main}(i32 1)\n  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
+        module.optional_layouts(),
         module.layouts(),
         module.constants,
         module.helpers,
@@ -136,7 +143,12 @@ struct Module<'a> {
     shown: HashSet<ClassId>,
     /// The same for arrays, here are the names of the functions.
     shown_arrays: HashSet<String>,
+    /// The same for `T?`.
+    shown_optionals: HashSet<TypeId>,
     compared: HashSet<ClassId>,
+    compared_optionals: HashSet<TypeId>,
+    /// `T?` that the code has.
+    optionals: BTreeSet<TypeId>,
     helpers: String,
 }
 
@@ -203,6 +215,8 @@ struct Code<'a, 'm> {
     /// Operations with `Float` since the last check, see `flush`.
     group: Vec<FloatOp>,
     arrays: Layout,
+    /// What lies in each variable, see `optional::stored`.
+    stored: Vec<Ty>,
     /// Variables that hold a pointer to a struct and not a value.
     places: HashSet<VarId>,
     /// Parameters that are pointers to a struct of the caller.
@@ -211,8 +225,8 @@ struct Code<'a, 'm> {
     rooms: String,
     frame: u64,
     slow_args: usize,
-    /// The deepest nesting of structs that this function compares.
-    compared_depth: u64,
+    /// How much stack the biggest comparison of structs in this function takes.
+    compared_frame: u64,
 }
 
 fn llvm(ty: Ty) -> Cow<'static, str> {
@@ -223,6 +237,7 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         Ty::Bool => "i1",
         Ty::Never | Ty::Nil => "void",
         Ty::Array(_) => "ptr",
+        Ty::Optional(id) => return format!("%o{id}").into(),
         Ty::Unknown
         | Ty::Dynamic
         | Ty::Text
@@ -237,8 +252,7 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         | Ty::Tuple(_)
         | Ty::Function(_)
         | Ty::Future(_)
-        | Ty::Param(_)
-        | Ty::Optional(_) => {
+        | Ty::Param(_) => {
             unreachable!("`check` does not let it through")
         }
     };
@@ -271,6 +285,9 @@ impl<'a, 'm> Code<'a, 'm> {
         let function = &module.program.functions[id];
         let arrays = Layout::new(module, function);
         let places = arrays::places(module, function, &arrays);
+        let stored = optional::stored(module.program, function);
+        stored.iter().for_each(|ty| module.use_type(*ty));
+        module.use_type(function.result);
         Self {
             module,
             function,
@@ -282,12 +299,13 @@ impl<'a, 'm> Code<'a, 'm> {
             known: HashMap::new(),
             group: Vec::new(),
             arrays,
+            stored,
             places,
             borrowed: HashSet::new(),
             rooms: String::new(),
             frame: 0,
             slow_args: 0,
-            compared_depth: 0,
+            compared_frame: 0,
         }
     }
 
@@ -317,17 +335,16 @@ impl<'a, 'm> Code<'a, 'm> {
         }
         self.array_end();
 
-        let vars = self.function.vars.iter().enumerate();
+        let vars = std::mem::take(&mut self.stored);
         let mut rooms = std::mem::take(&mut self.rooms);
-        for (id, var) in vars {
+        for (id, ty) in vars.into_iter().enumerate() {
             let stored = match self.pieces.get(&id).map(Vec::as_slice) {
                 // The text of a value keeps the value.
                 Some([Piece::Value(own, ty)]) if *own == id => *ty,
-                _ => var.ty,
+                _ => ty,
             };
-            let is_struct = matches!(stored, Ty::Struct(_))
-                && !self.places.contains(&id)
-                && !self.borrowed.contains(&id);
+            let is_struct =
+                in_memory(stored) && !self.places.contains(&id) && !self.borrowed.contains(&id);
             if is_stored(stored) || is_struct {
                 writeln!(rooms, "  %v{id} = alloca {}", llvm(stored)).unwrap();
                 self.count(stored);
@@ -345,17 +362,15 @@ impl<'a, 'm> Code<'a, 'm> {
             instrs: code.lines().filter(|line| is_work(line)).count(),
             frame: self
                 .frame
-                .saturating_add(8 * self.slow_args as u64 + EQUAL_FRAME * self.compared_depth),
+                .saturating_add(8 * self.slow_args as u64)
+                .saturating_add(self.compared_frame),
         };
         (header, format!("entry:\n{rooms}{code}"), body)
     }
 
     /// Counts a new place on the stack.
     fn count(&mut self, ty: Ty) {
-        let bytes = match ty {
-            Ty::Struct(id) => self.module.size(id).bytes,
-            _ => 8,
-        };
+        let bytes = self.module.size(ty).bytes;
         self.frame = self.frame.saturating_add(bytes);
     }
 
@@ -369,15 +384,15 @@ impl<'a, 'm> Code<'a, 'm> {
             let ty = self.ty(id);
             let (from, to) = (format!("%p{id}"), format!("%v{id}"));
             let written = match (ty, self.module.passing(self.id, id)) {
-                (Ty::Struct(class), Passing::Value) => {
-                    self.unpack(class, &from, &to);
+                (Ty::Struct(_) | Ty::Optional(_), Passing::Value) => {
+                    self.unpack(ty, &from, &to);
                     llvm(ty)
                 }
-                (Ty::Struct(class), Passing::Copied) => {
-                    self.copy_struct(class, &from, &to);
+                (Ty::Struct(_) | Ty::Optional(_), Passing::Copied) => {
+                    self.copy_memory(ty, &from, &to);
                     "ptr noalias".into()
                 }
-                (Ty::Struct(_), Passing::Place) => {
+                (Ty::Struct(_) | Ty::Optional(_), Passing::Place) => {
                     self.borrowed.insert(id);
                     "ptr noalias".into()
                 }
@@ -416,18 +431,21 @@ impl<'a, 'm> Code<'a, 'm> {
         name
     }
 
+    /// The number in the variable. If it can be `nil`, only a check says whether it is there.
     fn load(&mut self, id: VarId) -> String {
         if let Some(value) = self.known.get(&id) {
             return value.clone();
         }
-        let ty = llvm(self.ty(id));
-        let value = self.value(&format!("load {ty}, ptr %v{id}"));
+        let ty = llvm(self.module.bare(self.ty(id)));
+        let place = self.pointer(id);
+        let value = self.value(&format!("load {ty}, ptr {place}"));
         self.known.insert(id, value.clone());
         value
     }
 
     fn store(&mut self, id: VarId, ty: Ty, value: &str) {
         self.line(&format!("store {} {value}, ptr %v{id}", llvm(ty)));
+        self.is_written(id);
         self.known.insert(id, value.into());
     }
 
@@ -455,8 +473,27 @@ impl<'a, 'm> Code<'a, 'm> {
             return true;
         }
         match kind {
+            InstrKind::Nil => {
+                self.set_nil(target);
+                false
+            }
             // Only an actor needs `Accept`.
-            InstrKind::Nil | InstrKind::Accept => false,
+            InstrKind::Accept => false,
+            // Other literals are only in `case`.
+            InstrKind::IsLiteral { value, .. } => {
+                self.check_nil(target, *value);
+                false
+            }
+            InstrKind::NotNil { value, name, .. } => {
+                self.not_nil(target, *value, name, span);
+                false
+            }
+            InstrKind::Binary {
+                op, left, right, ..
+            } if self.compares_nil(*op, [*left, *right]) => {
+                self.equal_optional(target, *op, [*left, *right], span);
+                false
+            }
             InstrKind::Broken(kind) => {
                 self.broken(*kind, span);
                 true
@@ -496,7 +533,7 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Method {
                 receiver: object, ..
             }
-            | InstrKind::Member { object, .. } => match self.ty(*object) {
+            | InstrKind::Member { object, .. } => match self.module.bare(self.ty(*object)) {
                 Ty::Struct(_) => self.with_struct(target, kind, span),
                 Ty::Array(_) => self.with_array(target, kind, span),
                 _ => self.number(target, kind, span),
@@ -515,6 +552,8 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Text(id)
             | InstrKind::Bound(id)
             | InstrKind::Old(id)
+            | InstrKind::NotNil { value: id, .. }
+            | InstrKind::IsLiteral { value: id, .. }
             | InstrKind::Member { object: id, .. }
             | InstrKind::SetConst(_, id)
             | InstrKind::SetField { value: id, .. } => never(id),
@@ -542,15 +581,17 @@ impl<'a, 'm> Code<'a, 'm> {
 
     /// Copies a value from one variable to another.
     fn move_value(&mut self, from: VarId, target: VarId) {
-        let ty = self.ty(from);
-        if let Ty::Struct(_) = ty {
+        let ty = self.stored[from];
+        if in_memory(ty) {
             let from = self.pointer(from);
-            self.read(target, &from);
+            self.read(target, ty, &from);
         } else if let Ty::Array(_) = ty {
             self.move_array(from, target);
+        } else if ty == Ty::Nil {
+            self.set_nil(target);
         } else if is_stored(ty) {
             let value = self.load(from);
-            self.store(target, self.ty(target), &value);
+            self.store(target, self.module.bare(self.ty(target)), &value);
         }
     }
 
@@ -573,7 +614,7 @@ impl<'a, 'm> Code<'a, 'm> {
                 if self.ty(*condition) == Ty::Never {
                     return self.line("unreachable");
                 }
-                let condition = self.load(*condition);
+                let condition = self.condition(*condition);
                 self.line(&format!("br i1 {condition}, label %b{yes}, label %b{no}"));
             }
             End::Return(value) if self.function.result == Ty::Nil => {
@@ -588,18 +629,18 @@ impl<'a, 'm> Code<'a, 'm> {
                 if self.return_through_end(*value) {
                     return;
                 }
-                let value = match self.function.result {
-                    Ty::Struct(id) => {
-                        let from = self.pointer(*value);
-                        if self.module.is_big(Ty::Struct(id)) {
-                            self.copy_struct(id, &from, "%r");
-                            return self.line("ret void");
-                        }
-                        self.small_value(id, &from)
+                let ty = self.function.result;
+                let value = if in_memory(ty) {
+                    let from = self.given(*value, ty).code;
+                    if self.module.is_big(ty) {
+                        self.copy_memory(ty, &from, "%r");
+                        return self.line("ret void");
                     }
-                    _ => self.load(*value),
+                    self.small_value(ty, &from)
+                } else {
+                    self.load(*value)
                 };
-                let ty = llvm(self.function.result);
+                let ty = llvm(ty);
                 self.line(&format!("ret {ty} {value}"));
             }
             _ => unreachable!("`check` does not let it through"),

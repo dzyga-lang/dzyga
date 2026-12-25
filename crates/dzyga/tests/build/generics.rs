@@ -198,6 +198,98 @@ fn arrays() {
 }
 
 #[test]
+fn nil() {
+    let source = "\
+struct Pair(A, B)
+  left : A
+  right : B?
+  def has : Bool
+    right != nil
+  end
+  def fill(other : B)
+    right ??= other
+  end
+  def clear
+    right = nil
+  end
+end
+struct Unused
+  p : Pair(Int, Float)
+  q : Pair(Bool, Bool)?
+end
+struct Point
+  x : Int
+  y : Int? = nil
+  def move(by : Int)
+    x += by
+  end
+end
+struct Holder(T)
+  at : T? = nil
+  def go(x : T)
+    at ??= x
+  end
+end
+def none(x : T) : T? forall T
+  nil
+end
+def some(x : T) : T? forall T
+  x
+end
+def or(x : T?, y : T) : T forall T
+  x ?? y
+end
+def same(a : T, b : T) : Bool forall T
+  a == b
+end
+def last_of(items : borrow Array(T)) : T? forall T
+  return nil if items.size == 0
+  items[items.size - 1]
+end
+puts none(1), some(1), some(1.5), some(Point.new(x: 1)), none(Point.new(x: 2))
+puts or(some(3), 4), or(none(3), 4), or(nil, 2.5)
+a : Pair(Int, Int) = Pair(Int, Int).new(left: 1, right: nil)
+puts a, a.has
+a.fill(5)
+a.fill(6)
+puts a, a.has
+b = Pair(Point, Point).new(left: Point.new(x: 1), right: Point.new(x: 2, y: 3))
+b.right?.move(5)
+puts b, b == b, same(b, b), b == Pair(Point, Point).new(left: b.left, right: nil)
+b.clear
+puts b
+c : Pair(Int, Int)? = a
+puts c, c?.has, c?.left
+c?.fill(9)
+c?.clear
+puts c
+c = nil
+puts c?.left, c
+h = Holder(Point).new
+h.go(Point.new(x: 3))
+h.at?.move(3)
+puts h
+k = Holder(Int?).new
+k.go(3)
+k.go(nil)
+puts k
+x : Int? = 4
+puts same(x, nil), same(x, x), some(x), some(none(1))
+i = [1, 2]
+e : Array(Int?) = [1, nil]
+puts last_of(i), last_of(e), last_of([Point.new(x: 1)]), last_of([a])
+puts or(none(1.5), 2)
+";
+    let output = same_done("generics_nil", source);
+    assert!(
+        output.starts_with("\n1\n1.5\nPoint(x: 1, y: nil)\n\n3\n4\n2.5\n"),
+        "{output}"
+    );
+    let source = format!("{source}puts some!(3), none!(1)\n");
+    same_panic("generics_nil_panic", &source, "80:16", "`none!` got `nil`");
+}
+
+#[test]
 fn panics() {
     let common = "\
 def checked(x : T, n : Int) : T forall T

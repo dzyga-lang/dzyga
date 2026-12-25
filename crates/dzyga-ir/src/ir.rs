@@ -1140,7 +1140,10 @@ impl Types {
 
     /// Whether `dzyga build` can put this type instead of `T`.
     pub fn is_argument(&self, ty: Ty) -> bool {
-        self.is_plain(ty)
+        match ty {
+            Ty::Optional(id) => self.is_plain(self.item(id)),
+            ty => self.is_plain(ty),
+        }
     }
 
     /// The types right inside this one. A lambda has no values of its types.

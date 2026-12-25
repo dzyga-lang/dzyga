@@ -18,7 +18,98 @@ impl Ty {
             Self::Bool => "Bool",
         }
     }
+
+    /// The field of `Cell` with such a type, and the end of `pick_...`.
+    fn field(self) -> &'static str {
+        match self {
+            Self::Int => "i",
+            Self::Float => "f",
+            Self::Bool => "b",
+        }
+    }
 }
+
+/// Structs with fields that can be `nil`. The compiler does not remember checks of fields, so a
+/// random program can read them in any order.
+const PRELUDE: &str = "\
+struct Cell
+  i : Int? = nil
+  f : Float? = nil
+  b : Bool? = nil
+
+  def move(n : Int?) : Int?
+    old = i
+    i = n
+    f ??= 0.5
+    old
+  end
+end
+struct Pair
+  at : Cell? = nil
+  to : Cell = Cell.new
+
+  def self.make(b : Bool, i : Int?) : Pair?
+    b ? Pair.new(at: Cell.new(i: i)) : nil
+  end
+end
+def pick_i(b : Bool, x : Int?) : Int?
+  b ? x : nil
+end
+def pick_f(b : Bool, x : Float?) : Float?
+  return x if b
+end
+def pick_b(b : Bool, x : Bool? = nil) : Bool?
+  b ? x : nil
+end";
+
+/// Generic code. It prints nothing, so contracts can use it.
+const GENERICS: &str = "\
+struct Box(T)
+  value : T
+
+  def get : T
+    value
+  end
+
+  def put(other : T)
+    value = other
+  end
+
+  def keep(b : Bool, other : U, last : U = other) : U forall U
+    b ? other : last
+  end
+end
+struct Two(A, B)
+  left : A
+  right : B
+
+  def self.of(left : A, right : B) : Two(A, B)
+    Two(A, B).new(left: left, right: right)
+  end
+
+  def swap : Two(B, A)
+    Two(B, A).new(left: right, right: left)
+  end
+end
+def choose(b : Bool, x : T, y : T = x) : T forall T
+  b ? x : y
+end
+def alike(x : T, y : T) : Bool forall T
+  x == y
+end
+def second(x : T, y : U) : U forall T, U
+  Two(T, U).of(x, y).swap.left
+end
+def last_of(items : borrow Array(T), start : T) : T forall T
+  found = start
+  for item in items
+    found = item
+  end
+  found
+end
+def maybe(b : Bool, x : T) : T? forall T
+  b ? x : nil
+end";
 
 #[derive(Clone)]
 struct Var {
@@ -47,6 +138,14 @@ struct Gen {
     lines: Vec<String>,
     indent: usize,
     vars: Vec<Var>,
+    /// Variables of type `Pair` from `PRELUDE`.
+    pairs: Vec<String>,
+    /// Whether the program has `PRELUDE`.
+    nils: bool,
+    /// Variables with `Box(T)` from `GENERICS`.
+    boxes: Vec<(String, Ty)>,
+    /// Whether the program has `GENERICS`.
+    generics: bool,
     funcs: Vec<Func>,
     names: usize,
     /// Any numbers at all: such a program soon ends with a `panic`.
@@ -67,6 +166,10 @@ pub fn generate(rng: Rng) -> String {
         lines: Vec::new(),
         indent: 0,
         vars: Vec::new(),
+        pairs: Vec::new(),
+        nils: false,
+        boxes: Vec::new(),
+        generics: false,
         funcs: Vec::new(),
         names: 0,
         wild: false,
@@ -91,6 +194,14 @@ const COMPARE: &[&str] = &["==", "!=", "<", "<=", ">", ">="];
 impl Gen {
     fn program(&mut self) {
         self.wild = self.rng.percent(25);
+        self.nils = self.rng.percent(60);
+        if self.nils {
+            self.line(PRELUDE);
+        }
+        self.generics = self.rng.percent(50);
+        if self.generics {
+            self.line(GENERICS);
+        }
         for _ in 0..self.rng.below(6) {
             self.function();
         }
@@ -117,6 +228,12 @@ impl Gen {
         let vars = self.vars.clone();
         for var in vars {
             self.line(&format!("puts {}", var.name));
+        }
+        for pair in self.pairs.clone() {
+            self.line(&format!("puts {pair}"));
+        }
+        for (name, _) in self.boxes.clone() {
+            self.line(&format!("puts {name}, {name}.get"));
         }
         if self.rng.percent(10) {
             let deep = *self
@@ -168,6 +285,8 @@ impl Gen {
         }
         let mut texts = Vec::new();
         let outside = std::mem::take(&mut self.vars);
+        let pairs = std::mem::take(&mut self.pairs);
+        let boxes = std::mem::take(&mut self.boxes);
         let mut optional = false;
         if recursive {
             texts.push(format!("{} : Int", params[0].0));
@@ -195,6 +314,12 @@ impl Gen {
                 ty,
                 fixed: false,
             });
+        }
+        if self.nils && self.rng.percent(30) {
+            // The arguments always have it.
+            let name = self.name("q");
+            texts.push(format!("{name} : Pair = Pair.new"));
+            self.pairs.push(name);
         }
         let head = match result {
             Some(ty) => format!("def {name}({}) : {}", texts.join(", "), ty.name()),
@@ -240,6 +365,8 @@ impl Gen {
             cost,
         });
         self.vars = outside;
+        self.pairs = pairs;
+        self.boxes = boxes;
         (self.cost, self.times, self.budget) = (0, 1, MAIN_BUDGET);
     }
 
@@ -282,16 +409,25 @@ impl Gen {
     }
 
     fn inside(&mut self, count: usize) {
-        let visible = self.vars.len();
+        let (visible, pairs) = (self.vars.len(), self.pairs.len());
+        let boxes = self.boxes.len();
         self.indent += 1;
         self.block(count);
         self.indent -= 1;
         self.vars.truncate(visible);
+        self.pairs.truncate(pairs);
+        self.boxes.truncate(boxes);
     }
 
     fn statement(&mut self) {
         self.cost += self.times;
         let nested = self.indent > 4;
+        if self.nils && self.rng.percent(20) {
+            return self.with_nil();
+        }
+        if self.generics && self.rng.percent(15) {
+            return self.with_box();
+        }
         match self.rng.below(if nested { 9 } else { 16 }) {
             0..=2 => self.new_variable(),
             3 | 4 => self.change(),
@@ -302,6 +438,159 @@ impl Gen {
             12 | 13 => self.for_loop(),
             14 => self.while_loop(),
             _ => self.long_value(),
+        }
+    }
+
+    /// A statement with a variable of type `Box(T)`.
+    fn with_box(&mut self) {
+        if self.boxes.is_empty() || self.rng.percent(30) {
+            let (name, ty) = (self.name("g"), self.ty());
+            let (of, value) = (ty.name(), self.expr(ty, 2));
+            self.line(&format!("{name} = Box({of}).new(value: {value})"));
+            self.boxes.push((name, ty));
+            return;
+        }
+        let (name, ty) = self.rng.pick(&self.boxes).clone();
+        let value = self.expr(ty, 2);
+        let line = match self.rng.below(5) {
+            0 => format!("{name}.put({value})"),
+            1 => format!("{name}.value = {value}"),
+            2 => format!("puts {name} == Box({}).new(value: {value})", ty.name()),
+            3 => {
+                let copy = self.name("g");
+                self.line(&format!("{copy} = choose({value} == {value}, {name})"));
+                self.boxes.push((copy.clone(), ty));
+                format!("{copy}.put({value})")
+            }
+            _ => {
+                let of = ty.name();
+                let two = format!("Two(Box({of}), {of}).of({name}, {value})");
+                format!("puts {two}.swap, last_of([{name}], {name})")
+            }
+        };
+        self.line(&line);
+    }
+
+    /// A value of type `ty` that goes through generic code.
+    fn generic(&mut self, ty: Ty, depth: usize) -> String {
+        let of = ty.name();
+        let own = self.boxes.iter().filter(|(_, own)| *own == ty);
+        let own: Vec<String> = own.map(|(name, _)| name.clone()).collect();
+        if !own.is_empty() && self.rng.percent(40) {
+            return format!("{}.get", self.rng.pick(&own));
+        }
+        let (a, b) = (self.expr(ty, depth), self.expr(ty, depth));
+        let condition = self.expr(Ty::Bool, depth);
+        let other = self.ty();
+        let (kind, value) = (other.name(), self.expr(other, depth));
+        match self.rng.below(8) {
+            0 => format!("choose({condition}, {a}, {b})"),
+            1 => format!("choose({condition}, {a})"),
+            2 => format!("Box({of}).new(value: {a}).get"),
+            3 => format!("Box({kind}).new(value: {value}).keep({condition}, {a}, {b})"),
+            4 => format!("second({value}, {a})"),
+            5 => format!("last_of([{a}, {b}], {b})"),
+            6 if ty == Ty::Bool => format!("alike({value}, {value})"),
+            6 => format!("Two({of}, {kind}).of({a}, {value}).left"),
+            _ => format!("(maybe({condition}, {a}) ?? {b})"),
+        }
+    }
+
+    /// A statement with `T?`.
+    fn with_nil(&mut self) {
+        let ty = self.ty();
+        if self.pairs.is_empty() || self.rng.percent(15) {
+            let name = self.name("s");
+            let (at, to) = (self.cell(), self.maybe(ty, 1));
+            let field = ty.field();
+            self.line(&format!(
+                "{name} = Pair.new(at: {at}, to: Cell.new({field}: {to}))"
+            ));
+            self.pairs.push(name);
+            return;
+        }
+        let pair = self.rng.pick(&self.pairs).clone();
+        match self.rng.below(9) {
+            0 => {
+                let (field, value) = (ty.field(), self.maybe(ty, 2));
+                self.line(&format!("{pair}.to.{field} = {value}"));
+            }
+            1 => {
+                let (field, value) = (ty.field(), self.expr(ty, 2));
+                self.line(&format!("{pair}.to.{field} ??= {value}"));
+            }
+            2 => {
+                let cell = self.cell();
+                self.line(&format!("{pair}.at = {cell}"));
+            }
+            3 => {
+                let (pick, value) = (self.expr(Ty::Bool, 1), self.maybe(Ty::Int, 1));
+                self.line(&format!("{pair}.at ??= Cell.new(i: {value}, b: {pick})"));
+            }
+            4 => {
+                let value = self.maybe(Ty::Int, 2);
+                let place = self.rng.pick(&["at?.move", "to.move"]);
+                self.line(&format!("puts {pair}.{place}({value})"));
+            }
+            5 => {
+                let other = self.rng.pick(&self.pairs).clone();
+                let part = self.rng.pick(&["", ".at", ".to"]);
+                self.line(&format!("{pair}{part} = {other}{part}"));
+            }
+            6 => {
+                let value = self.maybe(ty, 2);
+                self.line(&format!("puts({pair}, {value}, \"<#{{{value}}}>\")"));
+            }
+            7 => {
+                let (name, value) = (self.name("m"), self.maybe(Ty::Int, 2));
+                self.line(&format!("{name} : Int? = {value}"));
+                self.line(&format!("if {name}"));
+                self.line(&format!("  puts {name} % 7"));
+                self.line("else");
+                self.line(&format!("  puts {name} == nil"));
+                self.line("end");
+            }
+            _ => {
+                // Without a value this is a `panic`.
+                let (pick, value) = (self.expr(Ty::Bool, 1), self.expr(ty, 1));
+                let pick = if self.wild { pick } else { "true".into() };
+                self.line(&format!("puts pick_{}!({pick}, {value})", ty.field()));
+            }
+        }
+    }
+
+    /// A value of type `Cell?`.
+    fn cell(&mut self) -> String {
+        if !self.pairs.is_empty() && self.rng.percent(30) {
+            return format!("{}.at", self.rng.pick(&self.pairs));
+        }
+        if self.rng.percent(40) {
+            return "nil".into();
+        }
+        let ty = self.ty();
+        let value = self.maybe(ty, 1);
+        format!("Cell.new({}: {value})", ty.field())
+    }
+
+    /// A value of type `ty?`.
+    fn maybe(&mut self, ty: Ty, depth: usize) -> String {
+        let field = ty.field();
+        if !self.pairs.is_empty() && self.rng.percent(50) {
+            let pair = self.rng.pick(&self.pairs);
+            let part = if self.rng.percent(50) { "at?" } else { "to" };
+            return format!("{pair}.{part}.{field}");
+        }
+        if depth == 0 || self.rng.percent(20) {
+            return "nil".into();
+        }
+        let condition = self.expr(Ty::Bool, depth - 1);
+        let value = self.small(ty, depth - 1);
+        if ty == Ty::Int && self.rng.percent(20) {
+            return format!("Pair.make({condition}, {value})?.at?.i");
+        }
+        match self.rng.below(2) {
+            0 => format!("pick_{field}({condition}, {value})"),
+            _ => format!("({condition} ? {value} : nil)"),
         }
     }
 
@@ -326,12 +615,15 @@ impl Gen {
         let (name, ty) = (self.name("v"), self.ty());
         let condition = self.expr(Ty::Bool, 2);
         self.line(&format!("{name} = if {condition}"));
+        let mut exits = false;
         for branch in 0..2 {
             if branch == 1 {
                 self.line("else");
             }
             self.inside(2);
-            let value = if self.rng.percent(20) {
+            // If both branches leave, code below does not run, and `T` is not known there.
+            let value = if self.rng.percent(20) && !(self.generics && exits) {
+                exits = true;
                 self.exit()
             } else {
                 self.small(ty, 2)
@@ -658,6 +950,17 @@ impl Gen {
             return self.simple(ty);
         }
         let deeper = depth - 1;
+        if self.nils && self.rng.percent(12) {
+            let maybe = self.maybe(ty, deeper);
+            // The type of a bare `nil` is not known.
+            if maybe != "nil" {
+                let other = self.expr(ty, deeper);
+                return format!("({maybe} ?? {other})");
+            }
+        }
+        if self.generics && self.rng.percent(12) {
+            return self.generic(ty, deeper);
+        }
         // What works for every type.
         match self.rng.below(20) {
             0 | 1 if !self.in_contract => {
@@ -768,6 +1071,20 @@ impl Gen {
     }
 
     fn bool(&mut self, depth: usize) -> String {
+        if self.nils && self.rng.percent(15) {
+            let ty = self.ty();
+            let maybe = self.maybe(ty, depth);
+            if maybe != "nil" {
+                let other = match self.rng.below(3) {
+                    0 => self.maybe(ty, depth),
+                    1 => self.expr(ty, depth),
+                    _ if ty == Ty::Bool => "nil".into(),
+                    _ => return format!("(!{maybe})"),
+                };
+                let op = self.rng.pick(&["==", "!="]);
+                return format!("({maybe} {op} {other})");
+            }
+        }
         match self.rng.below(8) {
             0..=3 => {
                 let ((a, _), (b, _)) = (self.number(depth), self.number(depth));

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 pub use dzyga_ir::changes::{Origins, calls, changing, class, has_self, inner, method, visit};
-use dzyga_ir::{ClassId, Program, Ty};
+use dzyga_ir::{ClassId, Program, Ty, Types};
 
 /// How much place a struct takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,7 +21,9 @@ pub fn measure(program: &Program, id: ClassId, sizes: &mut HashMap<ClassId, Size
     let mut path = vec![id];
     while let Some(id) = path.last().copied() {
         let fields = &program.classes[id].fields;
-        let inner = fields.iter().filter_map(|field| match field.ty {
+        let types = &program.types;
+        let inner = fields.iter();
+        let inner = inner.filter_map(|field| match types.without_nil(field.ty) {
             Ty::Struct(inner) => Some(inner),
             _ => None,
         });
@@ -37,18 +39,30 @@ pub fn measure(program: &Program, id: ClassId, sizes: &mut HashMap<ClassId, Size
             depth: 1,
         };
         for field in fields {
-            let (values, bytes, depth) = match field.ty {
-                Ty::Struct(inner) => {
-                    let inner = sizes[&inner];
-                    (inner.values, inner.bytes, inner.depth)
-                }
-                // `Bool` takes less only next to another one, but a bit more is fine here.
-                _ => (1, 8, 0),
-            };
-            size.values = size.values.saturating_add(values);
-            size.bytes = size.bytes.saturating_add(bytes);
-            size.depth = size.depth.max(depth + 1);
+            let inner = size_of(&program.types, field.ty, |id| sizes[&id]);
+            size.values = size.values.saturating_add(inner.values);
+            size.bytes = size.bytes.saturating_add(inner.bytes);
+            size.depth = size.depth.max(inner.depth + 1);
         }
         sizes.insert(id, size);
     }
+}
+
+/// The size of a value of this type, `size` knows it for structs.
+pub fn size_of(types: &Types, ty: Ty, size: impl FnOnce(ClassId) -> Size) -> Size {
+    let mut found = match types.without_nil(ty) {
+        Ty::Struct(id) => size(id),
+        // `Bool` takes less only next to another one, but a bit more is fine here.
+        _ => Size {
+            values: 1,
+            bytes: 8,
+            depth: 0,
+        },
+    };
+    if let Ty::Optional(_) = ty {
+        // Whether there is a value.
+        found.values = found.values.saturating_add(1);
+        found.bytes = found.bytes.saturating_add(8);
+    }
+    found
 }

@@ -541,13 +541,18 @@ impl<'a> Copies<'a> {
         let vars = reached.flat_map(|id| {
             let function = &self.functions[id];
             let vars = function.vars.iter().map(|var| var.ty);
-            vars.chain([function.result]).map(|ty| match ty {
-                Ty::Array(id) => self.types().item(id),
-                ty => ty,
-            })
+            vars.chain([function.result])
         });
         let constants = self.program.constants.iter().map(|constant| constant.ty);
-        let used = self.structs_inside(vars.chain(constants), false);
+        // LLVM gets a description of every struct, even if nobody uses it.
+        let written = self.program.classes.iter();
+        let written = written.filter(|class| class.is_struct() && class.params.is_empty());
+        let fields = written.flat_map(|class| class.fields.iter().map(|field| field.ty));
+        let all = vars.chain(constants).chain(fields).map(|ty| match ty {
+            Ty::Array(id) => self.types().item(id),
+            ty => ty,
+        });
+        let used = self.structs_inside(all, false);
         let mut all = unsupported.to_vec();
         for (i, copy) in self.made.iter().enumerate() {
             let own = unsupported.iter().filter(|found| found.func == copy.from);

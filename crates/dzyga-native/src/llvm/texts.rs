@@ -6,6 +6,7 @@ use std::rc::Rc;
 use dzyga_ir::{InstrKind, Ty, VarId};
 use dzyga_syntax::Span;
 
+use super::nil::in_memory;
 use super::structs::add_value;
 use super::{Code, is_stored, llvm};
 
@@ -25,9 +26,8 @@ impl Code<'_, '_> {
             InstrKind::Str(_) | InstrKind::Concat(_) => {}
             InstrKind::Text(value) => {
                 let ty = self.ty(*value);
-                if let Ty::Struct(id) = ty {
-                    let from = self.pointer(*value);
-                    self.copy_struct(id, &from, &format!("%v{target}"));
+                if in_memory(ty) {
+                    self.write_value(*value, ty, &format!("%v{target}"));
                 } else if let Ty::Array(_) = ty {
                     self.array_text(target, *value);
                 } else if is_stored(ty) {
@@ -72,6 +72,8 @@ impl Code<'_, '_> {
         match texts[&id] {
             InstrKind::Str(text) => vec![Piece::Text(text.clone())],
             InstrKind::Text(value) if self.ty(*value) == Ty::Text => self.pieces_of(*value, texts),
+            // `nil` is an empty text.
+            InstrKind::Text(value) if self.ty(*value) == Ty::Nil => Vec::new(),
             // A value that never exists: the code does not get here.
             InstrKind::Text(value) if self.ty(*value) == Ty::Never => Vec::new(),
             InstrKind::Text(value) => vec![Piece::Value(id, self.ty(*value))],
@@ -92,15 +94,19 @@ impl Code<'_, '_> {
                     let text = self.module.text(&text);
                     self.line(&format!("call void @dzyga_text({text})"));
                 }
-                Piece::Value(id, Ty::Struct(class)) => {
-                    self.show_struct(class, &format!("%v{id}"));
-                }
                 Piece::Value(id, Ty::Array(_)) => self.add_array_text(id),
-                Piece::Value(id, ty) => {
-                    let value = self.value(&format!("load {}, ptr %v{id}", llvm(ty)));
-                    self.line(&add_value(ty, &value));
-                }
+                Piece::Value(id, ty @ Ty::Optional(_)) => self.show_text(id, ty),
+                Piece::Value(id, ty) => self.show_value(id, ty),
             }
         }
+    }
+
+    /// Adds a number or a struct from the place of this variable to the line.
+    pub fn show_value(&mut self, id: VarId, ty: Ty) {
+        if let Ty::Struct(class) = ty {
+            return self.show_struct(class, &format!("%v{id}"));
+        }
+        let value = self.value(&format!("load {}, ptr %v{id}", llvm(ty)));
+        self.line(&add_value(ty, &value));
     }
 }

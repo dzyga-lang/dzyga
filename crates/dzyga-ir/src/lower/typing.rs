@@ -540,6 +540,21 @@ fn is_value(ty: Ty) -> bool {
     ty != Ty::Nil && !is_optional(ty)
 }
 
+/// The same as `Types::is_plain`, but nobody knows yet what `T` is.
+fn could_be_plain(types: &crate::Types, ty: Ty) -> bool {
+    match ty {
+        Ty::Param(_) => true,
+        Ty::Struct(_) => {
+            let args = types.args(ty).unwrap_or_default();
+            args.iter().all(|arg| match *arg {
+                Ty::Optional(id) => could_be_plain(types, types.item(id)),
+                arg => could_be_plain(types, arg),
+            })
+        }
+        ty => types.is_plain(ty),
+    }
+}
+
 impl Builder<'_> {
     pub fn type_error(&mut self, span: Span, message: String) {
         self.cx.type_error(span, message);
@@ -659,16 +674,17 @@ impl Builder<'_> {
 
     /// Whether `dzyga build` can have such a variable.
     fn is_compiled(&self, ty: Ty) -> bool {
+        let types = &self.cx.types;
         // `T` is checked in the call that gives the type.
-        let simple = |ty| {
-            matches!(
-                ty,
-                Ty::Int | Ty::Float | Ty::Bool | Ty::Struct(_) | Ty::Param(_)
-            )
+        let simple = |ty| match ty {
+            Ty::Optional(id) => could_be_plain(types, types.item(id)),
+            // `new` tells about the types in its parentheses.
+            Ty::Struct(_) => true,
+            ty => could_be_plain(types, ty),
         };
         match ty {
             ty if ty.is_empty() => matches!(ty, Ty::Array(_)),
-            Ty::Array(id) => simple(self.cx.types.item(id)),
+            Ty::Array(id) => simple(types.item(id)),
             ty => simple(ty),
         }
     }
@@ -1290,7 +1306,6 @@ impl Builder<'_> {
             let shown = self.cx.type_name(self.cx.without_nil(joined));
             self.f.vars[id].ty = joined;
             if is_optional(joined) && !is_optional(old) {
-                self.cannot_build(span, "a value that can be `nil`");
                 let message = format!(
                     "this can be `nil`: not every branch gives `{shown}`. Add `else` with a value"
                 );
