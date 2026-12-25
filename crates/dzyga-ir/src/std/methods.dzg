@@ -1,63 +1,65 @@
 # Methods of everything that has `each`. The first parameter is what stands before the dot.
 # The checks before the run are in `types/collections.rs`. `native_` methods are written in Rust.
+# `dzyga run` does not look at the types here: `items` can be anything with `each`. They are for
+# `dzyga build`.
 
-def map(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
-  result = []
+def map(items : Array(T), &block : T -> U) : Array(U) forall T, U
+  result : Array(U) = []
   try items.each { |item| result << (try block.call(item)) }
   result
 end
 
-def select(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
-  result = []
+def select(items : Array(T), &block : T -> Bool) : Array(T) forall T
+  result : Array(T) = []
   try items.each { |item| result << item if try block.call(item) }
   result
 end
 
-def reject(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
-  result = []
+def reject(items : Array(T), &block : T -> Bool) : Array(T) forall T
+  result : Array(T) = []
   try items.each { |item| result << item if !(try block.call(item)) }
   result
 end
 
-def find(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+def find(items : Array(T), &block : T -> Bool) : T? forall T
   try items.each { |item| return item if try block.call(item) }
   nil
 end
 
-def any?(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+def any?(items : Array(T), &block : T -> Bool) : Bool forall T
   try items.each { |item| return true if try block.call(item) }
   false
 end
 
-def all?(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+def all?(items : Array(T), &block : T -> Bool) : Bool forall T
   try items.each { |item| return false if !(try block.call(item)) }
   true
 end
 
-def none?(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+def none?(items : Array(T), &block : T -> Bool) : Bool forall T
   try items.each { |item| return false if try block.call(item) }
   true
 end
 
-def count(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
+def count(items : Array(T), &block : T -> Bool) : Int forall T
   count = 0
   try items.each { |item| count += 1 if try block.call(item) }
   count
 end
 
-def include?(items : Dynamic, wanted : Dynamic) : Dynamic
+def include?(items : Array(T), wanted : T) : Bool forall T
   try items.each { |item| return true if item == wanted }
   false
 end
 
-def first(items : Dynamic) : Dynamic
+def first(items : Array(T)) : T? forall T
   try items.each { |item| return item }
   nil
 end
 
 # `items.first(2)`
-def first_some(items : Dynamic, count : Dynamic) : Dynamic
-  result = []
+def first_some(items : Array(T), count : Int) : Array(T) forall T
+  result : Array(T) = []
   return result if count == 0
   try items.each do |item|
     result << item
@@ -66,8 +68,8 @@ def first_some(items : Dynamic, count : Dynamic) : Dynamic
   result
 end
 
-def to_a(items : Dynamic) : Dynamic
-  result = []
+def to_a(items : Array(T)) : Array(T) forall T
+  result : Array(T) = []
   try items.each { |item| result << item }
   result
 end
@@ -78,7 +80,7 @@ def flat_map(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
   result
 end
 
-def reduce(items : Dynamic, start : Dynamic, &block : (Dynamic, Dynamic) -> Dynamic) : Dynamic
+def reduce(items : Array(T), start : U, &block : (U, T) -> U) : U forall T, U
   result = start
   try items.each { |item| result = try block.call(result, item) }
   result
@@ -90,7 +92,7 @@ def sum(items : Dynamic) : Dynamic
   all.sum
 end
 
-def each_with_index(items : Dynamic, &block : (Dynamic, Dynamic) -> Dynamic) : Dynamic
+def each_with_index(items : Array(T), &block : (T, Int) -> nil) : Array(T) forall T
   index = 0
   try items.each do |item|
     try block.call(item, index)
@@ -99,8 +101,8 @@ def each_with_index(items : Dynamic, &block : (Dynamic, Dynamic) -> Dynamic) : D
   items
 end
 
-def each_slice(items : Dynamic, size : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
-  part = []
+def each_slice(items : Array(T), size : Int, &block : Array(T) -> nil) : Array(T) forall T
+  part : Array(T) = []
   try items.each do |item|
     part << item
     if part.size == size
@@ -113,8 +115,8 @@ def each_slice(items : Dynamic, size : Dynamic, &block : Dynamic -> Dynamic) : D
   items
 end
 
-def group_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
-  groups = {}
+def group_by(items : Array(T), &block : T -> U) : Hash(U, Array(T)) forall T, U
+  groups : Hash(U, Array(T)) = {}
   try items.each do |item|
     key = try block.call(item)
     group = groups[key]
@@ -127,9 +129,9 @@ def group_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
   groups
 end
 
-def partition(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
-  yes = []
-  no = []
+def partition(items : Array(T), &block : T -> Bool) : (Array(T), Array(T)) forall T
+  yes : Array(T) = []
+  no : Array(T) = []
   try items.each do |item|
     if try block.call(item)
       yes << item
@@ -201,10 +203,10 @@ end
 
 # `items.parallel_map(limit: 10)`. Each call of the block gets copies of everything it reads. The
 # calls go one after another for now, so nobody looks at the limit here.
-def parallel_map(items : Dynamic, limit : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
-  all = []
+def parallel_map(items : Array(T), limit : Int, &block : T -> U) : Array(U) forall T, U
+  all : Array(T) = []
   try items.each { |item| all << item }
-  result = []
+  result : Array(U) = []
   for item in all
     result << (try block.call(item))
   end

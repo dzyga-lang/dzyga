@@ -1145,13 +1145,24 @@ impl Types {
         }
     }
 
-    /// Whether `dzyga build` can keep `ty?`: a number, a `Bool` or a struct without types in
-    /// parentheses.
+    /// Whether `dzyga build` can keep `ty?`: a number, a `Bool` or a struct where every type in
+    /// parentheses is like this too.
     pub fn is_plain(&self, ty: Ty) -> bool {
         match ty {
             Ty::Int | Ty::Float | Ty::Bool => true,
-            Ty::Struct(_) => self.args(ty).is_none(),
+            Ty::Struct(_) => {
+                let args = self.args(ty).unwrap_or_default();
+                args.iter().all(|arg| self.is_argument(*arg))
+            }
             _ => false,
+        }
+    }
+
+    /// Whether `dzyga build` can put this type instead of `T`.
+    pub fn is_argument(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Optional(id) => self.is_plain(self.item(id)),
+            ty => self.is_plain(ty),
         }
     }
 

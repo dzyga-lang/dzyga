@@ -42,7 +42,11 @@ impl Module<'_> {
     /// Descriptions of all `T?`.
     pub fn optional_layouts(&mut self) -> String {
         let program = self.program;
-        for class in program.classes.iter().filter(|class| class.is_struct()) {
+        for (_, class) in program
+            .classes
+            .numbered()
+            .filter(|(_, class)| class.is_struct())
+        {
             class
                 .fields
                 .iter()

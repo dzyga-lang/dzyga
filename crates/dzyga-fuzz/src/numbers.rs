@@ -62,6 +62,55 @@ def pick_b(b : Bool, x : Bool? = nil) : Bool?
   b ? x : nil
 end";
 
+/// Generic code. It prints nothing, so contracts can use it.
+const GENERICS: &str = "\
+struct Box(T)
+  value : T
+
+  def get : T
+    value
+  end
+
+  def put(other : T)
+    value = other
+  end
+
+  def keep(b : Bool, other : U, last : U = other) : U forall U
+    b ? other : last
+  end
+end
+struct Two(A, B)
+  left : A
+  right : B
+
+  def self.of(left : A, right : B) : Two(A, B)
+    Two(A, B).new(left: left, right: right)
+  end
+
+  def swap : Two(B, A)
+    Two(B, A).new(left: right, right: left)
+  end
+end
+def choose(b : Bool, x : T, y : T = x) : T forall T
+  b ? x : y
+end
+def alike(x : T, y : T) : Bool forall T
+  x == y
+end
+def second(x : T, y : U) : U forall T, U
+  Two(T, U).of(x, y).swap.left
+end
+def last_of(items : borrow Array(T), start : T) : T forall T
+  found = start
+  for item in items
+    found = item
+  end
+  found
+end
+def maybe(b : Bool, x : T) : T? forall T
+  b ? x : nil
+end";
+
 #[derive(Clone)]
 struct Var {
     name: String,
@@ -93,6 +142,10 @@ struct Gen {
     pairs: Vec<String>,
     /// Whether the program has `PRELUDE`.
     nils: bool,
+    /// Variables with `Box(T)` from `GENERICS`.
+    boxes: Vec<(String, Ty)>,
+    /// Whether the program has `GENERICS`.
+    generics: bool,
     funcs: Vec<Func>,
     names: usize,
     /// Any numbers at all: such a program soon ends with a `panic`.
@@ -115,6 +168,8 @@ pub fn generate(rng: Rng) -> String {
         vars: Vec::new(),
         pairs: Vec::new(),
         nils: false,
+        boxes: Vec::new(),
+        generics: false,
         funcs: Vec::new(),
         names: 0,
         wild: false,
@@ -142,6 +197,10 @@ impl Gen {
         self.nils = self.rng.percent(60);
         if self.nils {
             self.line(PRELUDE);
+        }
+        self.generics = self.rng.percent(50);
+        if self.generics {
+            self.line(GENERICS);
         }
         for _ in 0..self.rng.below(6) {
             self.function();
@@ -172,6 +231,9 @@ impl Gen {
         }
         for pair in self.pairs.clone() {
             self.line(&format!("puts {pair}"));
+        }
+        for (name, _) in self.boxes.clone() {
+            self.line(&format!("puts {name}, {name}.get"));
         }
         if self.rng.percent(10) {
             let deep = *self
@@ -224,6 +286,7 @@ impl Gen {
         let mut texts = Vec::new();
         let outside = std::mem::take(&mut self.vars);
         let pairs = std::mem::take(&mut self.pairs);
+        let boxes = std::mem::take(&mut self.boxes);
         let mut optional = false;
         if recursive {
             texts.push(format!("{} : Int", params[0].0));
@@ -303,6 +366,7 @@ impl Gen {
         });
         self.vars = outside;
         self.pairs = pairs;
+        self.boxes = boxes;
         (self.cost, self.times, self.budget) = (0, 1, MAIN_BUDGET);
     }
 
@@ -346,11 +410,13 @@ impl Gen {
 
     fn inside(&mut self, count: usize) {
         let (visible, pairs) = (self.vars.len(), self.pairs.len());
+        let boxes = self.boxes.len();
         self.indent += 1;
         self.block(count);
         self.indent -= 1;
         self.vars.truncate(visible);
         self.pairs.truncate(pairs);
+        self.boxes.truncate(boxes);
     }
 
     fn statement(&mut self) {
@@ -358,6 +424,9 @@ impl Gen {
         let nested = self.indent > 4;
         if self.nils && self.rng.percent(20) {
             return self.with_nil();
+        }
+        if self.generics && self.rng.percent(15) {
+            return self.with_box();
         }
         match self.rng.below(if nested { 9 } else { 16 }) {
             0..=2 => self.new_variable(),
@@ -369,6 +438,61 @@ impl Gen {
             12 | 13 => self.for_loop(),
             14 => self.while_loop(),
             _ => self.long_value(),
+        }
+    }
+
+    /// A statement with a variable of type `Box(T)`.
+    fn with_box(&mut self) {
+        if self.boxes.is_empty() || self.rng.percent(30) {
+            let (name, ty) = (self.name("g"), self.ty());
+            let (of, value) = (ty.name(), self.expr(ty, 2));
+            self.line(&format!("{name} = Box({of}).new(value: {value})"));
+            self.boxes.push((name, ty));
+            return;
+        }
+        let (name, ty) = self.rng.pick(&self.boxes).clone();
+        let value = self.expr(ty, 2);
+        let line = match self.rng.below(5) {
+            0 => format!("{name}.put({value})"),
+            1 => format!("{name}.value = {value}"),
+            2 => format!("puts {name} == Box({}).new(value: {value})", ty.name()),
+            3 => {
+                let copy = self.name("g");
+                self.line(&format!("{copy} = choose({value} == {value}, {name})"));
+                self.boxes.push((copy.clone(), ty));
+                format!("{copy}.put({value})")
+            }
+            _ => {
+                let of = ty.name();
+                let two = format!("Two(Box({of}), {of}).of({name}, {value})");
+                format!("puts {two}.swap, last_of([{name}], {name})")
+            }
+        };
+        self.line(&line);
+    }
+
+    /// A value of type `ty` that goes through generic code.
+    fn generic(&mut self, ty: Ty, depth: usize) -> String {
+        let of = ty.name();
+        let own = self.boxes.iter().filter(|(_, own)| *own == ty);
+        let own: Vec<String> = own.map(|(name, _)| name.clone()).collect();
+        if !own.is_empty() && self.rng.percent(40) {
+            return format!("{}.get", self.rng.pick(&own));
+        }
+        let (a, b) = (self.expr(ty, depth), self.expr(ty, depth));
+        let condition = self.expr(Ty::Bool, depth);
+        let other = self.ty();
+        let (kind, value) = (other.name(), self.expr(other, depth));
+        match self.rng.below(8) {
+            0 => format!("choose({condition}, {a}, {b})"),
+            1 => format!("choose({condition}, {a})"),
+            2 => format!("Box({of}).new(value: {a}).get"),
+            3 => format!("Box({kind}).new(value: {value}).keep({condition}, {a}, {b})"),
+            4 => format!("second({value}, {a})"),
+            5 => format!("last_of([{a}, {b}], {b})"),
+            6 if ty == Ty::Bool => format!("alike({value}, {value})"),
+            6 => format!("Two({of}, {kind}).of({a}, {value}).left"),
+            _ => format!("(maybe({condition}, {a}) ?? {b})"),
         }
     }
 
@@ -491,12 +615,15 @@ impl Gen {
         let (name, ty) = (self.name("v"), self.ty());
         let condition = self.expr(Ty::Bool, 2);
         self.line(&format!("{name} = if {condition}"));
+        let mut exits = false;
         for branch in 0..2 {
             if branch == 1 {
                 self.line("else");
             }
             self.inside(2);
-            let value = if self.rng.percent(20) {
+            // If both branches leave, code below does not run, and `T` is not known there.
+            let value = if self.rng.percent(20) && !(self.generics && exits) {
+                exits = true;
                 self.exit()
             } else {
                 self.small(ty, 2)
@@ -830,6 +957,9 @@ impl Gen {
                 let other = self.expr(ty, deeper);
                 return format!("({maybe} ?? {other})");
             }
+        }
+        if self.generics && self.rng.percent(12) {
+            return self.generic(ty, deeper);
         }
         // What works for every type.
         match self.rng.below(20) {

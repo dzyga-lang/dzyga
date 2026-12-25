@@ -330,7 +330,7 @@ fn holds(program: &Program, ty: Ty, class: ClassId) -> bool {
 }
 
 fn find_clearing(program: &Program) -> Clearing {
-    let structs = program.classes.iter().enumerate();
+    let structs = program.classes.numbered();
     let structs = structs.filter(|(_, class)| class.is_struct());
     let structs: Vec<ClassId> = structs.map(|(id, _)| id).collect();
     let mut found = Clearing::new();

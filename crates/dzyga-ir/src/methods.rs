@@ -3,12 +3,13 @@
 //! everybody else they are built-in too: a `panic` inside is shown at the call in the program.
 
 use std::cell::OnceCell;
+use std::rc::Rc;
 
 use dzyga_syntax::{Span, parse_one};
 
 use crate::lower::lower_library;
 use crate::parallel::PARALLEL_MAP;
-use crate::{FuncId, Function, InstrKind, Kept, Program, Ty};
+use crate::{FuncId, Function, InstrKind, Kept, Program, Ty, Types};
 
 const TEXT: &str = include_str!("std/methods.dzg");
 
@@ -95,9 +96,18 @@ pub(crate) fn methods() -> Vec<Function> {
     READY.with(|ready| ready.get_or_init(compile).clone())
 }
 
+/// The same functions with their types, for `dzyga build`: `map` has `forall T, U` there. The text
+/// says `Array(T)`, but the code only calls `each`, so it fits everything with `each`. Methods that
+/// need an operation written in Rust or `<` for `T` still have `Dynamic`: `flat_map`, `sum`,
+/// `sort`, `sort_by`, `max`, `min`, `max_by` and `min_by`.
+pub fn typed_methods(types: &Rc<Types>) -> Vec<Function> {
+    let tree = parse_one(TEXT, 0).expect("the library is written without errors");
+    lower_library(&tree.body, Some(types.clone()))
+}
+
 fn compile() -> Vec<Function> {
     let tree = parse_one(TEXT, 0).expect("the library is written without errors");
-    let mut functions = lower_library(&tree.body);
+    let mut functions = lower_library(&tree.body, None);
     assert_eq!(
         functions.len(),
         Program::FIRST_OWN - Program::FIRST_METHOD,
@@ -154,6 +164,34 @@ mod tests {
             assert_eq!(function.outer, None, "{name}");
             let block = &functions[METHODS.len() + i];
             assert_eq!(block.outer, Some(Program::FIRST_METHOD + i), "{name}");
+        }
+    }
+
+    /// The build needs a real type for every value, and it must be the same code as in `run`.
+    #[test]
+    fn types_are_known() {
+        const UNTYPED: [&str; 8] = [
+            "flat_map", "sum", "sort", "sort_by", "max", "min", "max_by", "min_by",
+        ];
+        let types = Rc::new(Types::default());
+        let typed = typed_methods(&types);
+        let functions = methods();
+        assert_eq!(typed.len(), functions.len());
+        for (i, (function, same)) in typed.iter().zip(&functions).enumerate() {
+            let (name, ..) = METHODS[i % METHODS.len()];
+            let mut vars = function.vars.iter();
+            let is_known = |ty| types.walk(ty, &mut |ty| !matches!(ty, Ty::Unknown | Ty::Dynamic));
+            let knows = vars.all(|var| is_known(var.ty)) && is_known(function.result);
+            assert_eq!(knows, !UNTYPED.contains(&name), "{name}");
+            let code = |function: &Function| {
+                let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+                let kinds = instrs.map(|instr| (instr.target, instr.kind.clone()));
+                kinds.collect::<Vec<_>>()
+            };
+            if knows {
+                assert_eq!(code(function), code(same), "{name}");
+                assert_eq!(function.outer, same.outer, "{name}");
+            }
         }
     }
 }

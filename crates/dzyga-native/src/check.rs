@@ -4,8 +4,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_ir::changes;
 use dzyga_ir::{
-    ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, RegionKind, Ty, Types,
-    Unsupported, VarId, is_library, type_name,
+    ClassId, ConstId, Copied, End, FuncId, Function, Instr, InstrKind, Program, RegionKind, Ty,
+    Types, VarId, is_library, type_name,
 };
 use dzyga_syntax::ast::ClassKind;
 use dzyga_syntax::{Error, Span};
@@ -21,17 +21,15 @@ const MAX_STRUCT: u64 = 16 << 20;
 const MAX_DEPTH: usize = 500;
 
 /// Functions to compile, or everything that is in the way.
-pub fn check(
-    program: &Program,
-    type_errors: &[Error],
-    unsupported: &[Unsupported],
-) -> Result<Vec<FuncId>, Vec<Error>> {
+pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<Error>> {
+    let (program, unsupported) = (&copied.program, &copied.unsupported);
     let mut found = BTreeSet::from([Program::MAIN]);
     let mut queue = vec![Program::MAIN];
     // Where the code of the program calls each function of the library.
     let mut places: HashMap<FuncId, Span> = HashMap::new();
     // A type error in a function that nobody calls is an error too, as in `dzyga run`.
     let mut errors = type_errors.to_vec();
+    errors.extend(copied.errors.iter().cloned());
     let changing = structs::changing(program);
     let mut clearing = None;
     let mut sizes = HashMap::new();
@@ -52,7 +50,7 @@ pub fn check(
         let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
         for instr in instrs {
             for func in structs::calls(program, function, &instr.kind) {
-                if is_generic(program, func) {
+                if func < copied.first_copy && is_generic(program, func) {
                     skipped.push(self::unsupported(instr.span, "types in parentheses here"));
                 } else if program.functions[func].is_dynamic {
                     // `first_dynamic` has told about it.
@@ -175,6 +173,9 @@ pub fn is_compiled(types: &Types, ty: Ty) -> bool {
 
 /// Whether a field can have this type. An array in a struct needs an owner, we cannot do it yet.
 pub fn is_field(types: &Types, ty: Ty) -> bool {
+    if let Ty::Struct(_) = ty {
+        return types.is_plain(ty);
+    }
     is_compiled(types, ty) && !matches!(ty, Ty::Array(_))
 }
 
@@ -310,11 +311,14 @@ fn check_structs(
         let Ty::Struct(id) = types.without_nil(ty) else {
             continue;
         };
-        if !seen.insert(id) {
+        // The place that gives the types has told about `Pair(String, Int)`.
+        if !seen.insert(id) || !types.is_plain(Ty::Struct(id)) {
             continue;
         }
         let mut known = true;
         structs::visit(program, id, |class| {
+            // `Pair(String, Int)` in a field: the error is about the field and not about `A`.
+            let mut is_whole = true;
             if let Some(include) = class.include {
                 if !is_library(include) {
                     errors.push(unsupported(include, "`include`"));
@@ -331,8 +335,9 @@ fn check_structs(
                 let (ty, span) = &field.written;
                 errors.push(unsupported(*span, &format!("type `{ty}`")));
                 known = false;
+                is_whole &= !matches!(field.ty, Ty::Struct(_));
             }
-            true
+            is_whole
         });
         if !known {
             continue;

@@ -348,11 +348,12 @@ fn lower_in(
 }
 
 /// The functions of `std/methods.dzg` and their blocks. It is a dynamic file on its own: the program
-/// does not see its names.
-pub fn lower_library(body: &[Expr]) -> Vec<Function> {
-    let mut cx = Context::new(Rc::default());
+/// does not see its names. With `types` it is an ordinary file, its types go there.
+pub fn lower_library(body: &[Expr], types: Option<Rc<Types>>) -> Vec<Function> {
+    let is_dynamic = types.is_none();
+    let mut cx = Context::new(types.unwrap_or_default());
     cx.files = vec![0];
-    cx.dynamic = HashSet::from([0]);
+    cx.dynamic.extend(is_dynamic.then_some(0));
     let items = cx.collect(&[body], &[], None, Program::FIRST_METHOD);
     // Nobody runs this one, it only holds its place.
     let mut main = Builder::new(&mut cx, Place::File, Owner::FILE, Program::MAIN, &[]);
