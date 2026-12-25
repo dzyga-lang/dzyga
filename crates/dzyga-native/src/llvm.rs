@@ -437,7 +437,8 @@ impl<'a, 'm> Code<'a, 'm> {
             return value.clone();
         }
         let ty = llvm(self.module.bare(self.ty(id)));
-        let value = self.value(&format!("load {ty}, ptr %v{id}"));
+        let place = self.pointer(id);
+        let value = self.value(&format!("load {ty}, ptr {place}"));
         self.known.insert(id, value.clone());
         value
     }

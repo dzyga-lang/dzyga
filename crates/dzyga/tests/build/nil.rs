@@ -1236,6 +1236,16 @@ fn bang_with_raises_is_not_supported() {
         ),
         &[("10:6", "not supported yet: `load!`")],
     );
+    for (i, call) in ["load!(1)", "self.load!(1)"].into_iter().enumerate() {
+        check_errors(
+            &format!("nil_bang_raises_inside_{i}"),
+            &format!(
+                "error Bad\nend\nstruct Repo\n  x : Int = 0\n  {load}  def go : Int\n    {call}\n  \
+                 end\nend\nputs Repo.new.go"
+            ),
+            &[("9:5", "not supported yet: handling errors here")],
+        );
+    }
 }
 
 const PLACES: &str = "\
@@ -1292,4 +1302,150 @@ fn struct_replaced_before_a_call() {
     );
     let output = same_done("nil_other_replaced", &source);
     assert_eq!(output, "Line(at: Point(x: 8))\n");
+}
+
+/// Every `return` of such a function goes through one block.
+#[test]
+fn results_of_functions_with_arrays() {
+    let source = "\
+struct P
+  x : Int
+end
+struct Big
+  f0 : Int = 0
+  f1 : Int = 1
+  f2 : Int = 2
+  f3 : Int = 3
+  f4 : Int = 4
+  f5 : Int = 5
+  f6 : Int = 6
+  f7 : Int = 7
+  f8 : Int = 8
+  f9 : Int = 9
+  f10 : Int = 10
+  f11 : Int = 11
+  f12 : Int = 12
+  f13 : Int = 13
+  f14 : Int = 14
+  f15 : Int = 15
+  f16 : Int = 16
+  f17 : Int = 17
+  f18 : Int = 18
+  f19 : Int = 19
+end
+def last(n : Int) : Int?
+  a = [1, 2]
+  a << n
+  return nil if n == 0
+  a[a.size - 1]
+end
+def point(n : Int) : P?
+  a : Array(P?) = [P.new(x: n), nil]
+  return a[1] if n == 0
+  a[0]
+end
+def big(n : Int) : Big?
+  a : Array(Big?) = [Big.new(f0: n), nil]
+  return a[1] if n == 0
+  a[0]
+end
+def flag(n : Int) : Bool?
+  a : Array(Bool?) = [n > 1, nil]
+  n == 0 ? a[1] : a[0]
+end
+def plain(n : Int) : Int?
+  a = [n]
+  a[0]
+end
+for i in 0..2
+  puts last(i), point(i), big(i), flag(i), plain(i)
+end";
+    let expected = "\n\n\n\n\
+0
+1
+P(x: 1)
+Big(f0: 1, f1: 1, f2: 2, f3: 3, f4: 4, f5: 5, f6: 6, f7: 7, f8: 8, f9: 9, f10: 10, f11: 11, f12: 12, f13: 13, f14: 14, f15: 15, f16: 16, f17: 17, f18: 18, f19: 19)
+false
+1
+2
+P(x: 2)
+Big(f0: 2, f1: 1, f2: 2, f3: 3, f4: 4, f5: 5, f6: 6, f7: 7, f8: 8, f9: 9, f10: 10, f11: 11, f12: 12, f13: 13, f14: 14, f15: 15, f16: 16, f17: 17, f18: 18, f19: 19)
+true
+2
+";
+    assert_eq!(
+        same_done("nil_results_of_functions_with_arrays", source),
+        expected
+    );
+}
+
+/// A default value sees the parameters before it.
+#[test]
+fn default_values() {
+    let source = "\
+struct P
+  x : Int
+end
+def f(a : Int? = nil, b : Int = a ?? 3, c : Bool = a == nil) : Int
+  puts \"#{a} #{b} #{c}\"
+  b
+end
+def g(a : Bool? = nil, b : Bool = a ?? true, n : Int? = a == nil ? nil : 4) : Bool
+  puts \"#{a} #{b} #{n}\"
+  b
+end
+def h(p : P? = nil, q : P = p ?? P.new(x: 7), r : P? = p, s : Int? = p?.x) : Int
+  puts \"#{p} #{q} #{r} #{s}\"
+  q.x
+end
+def k(a : Float? = 2, b : Float = (if a then a + 1 else 0.5 end), t : Int = a ? 1 : 2) : Float
+  puts \"#{a} #{b} #{t}\"
+  b
+end
+def same(a : Int? = 5, b : Int? = a, c : Int? = b) : Int?
+  c
+end
+struct S
+  v : Int? = 1
+  def m(a : Int? = v, b : Int = a ?? 3, c : Int = pick(a, b), p : P? = nil, x : Int = p?.x ?? 0) : Int
+    puts \"#{a} #{b} #{c} #{p} #{x}\"
+    b
+  end
+  def pick(a : Int?, b : Int) : Int
+    (a ?? 0) + b
+  end
+end
+f
+f(1)
+f(b: 9)
+g
+g(false)
+h
+h(P.new(x: 1))
+k
+k(nil)
+puts same
+puts same(nil)
+puts same(a: 4)
+S.new.m
+S.new(v: nil).m
+S.new.m(8, p: P.new(x: 5))";
+    let expected = "\
+ 3 true
+1 1 false
+ 9 true
+ true 
+false false 4
+ P(x: 7)  
+P(x: 1) P(x: 1) P(x: 1) 1
+2.0 3.0 1
+ 0.5 2
+5
+
+4
+1 1 2  0
+ 3 3  0
+8 8 16 P(x: 5) 5
+";
+    assert_eq!(same_done("nil_default_values", source), expected);
 }
