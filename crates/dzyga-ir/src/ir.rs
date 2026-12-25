@@ -1002,6 +1002,7 @@ impl Function {
                 instrs,
                 end: End::Return(last),
             }],
+            inlined: Vec::new(),
         }
     }
 
