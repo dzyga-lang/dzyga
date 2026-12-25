@@ -15,7 +15,7 @@ use crate::{Borrow, End, FuncId, InstrKind, Kept, Ty, VarId};
 use std::rc::Rc;
 
 /// They look like modules, but their functions are built into the language.
-const BUILTIN_MODULES: &[&str] = &["Log", "JSON", "File"];
+const BUILTIN_MODULES: &[&str] = &["Log", "Events", "JSON", "File"];
 
 impl Context {
     pub fn collect_stubs<'a>(

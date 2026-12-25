@@ -17,7 +17,7 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{
     Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Method, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Span};
+use dzyga_syntax::{Error, Op, Span, is_hidden};
 
 use super::debugger::Point;
 use super::extensions::{ExtensionInfo, TextName};
@@ -327,7 +327,8 @@ impl ClassInfo {
     /// Fields and methods that code of this class can name without a dot.
     pub fn bare_names(&self) -> impl Iterator<Item = &str> {
         let methods = self.methods.iter().map(|method| &*method.name);
-        let methods = methods.filter(|name| self.visible_method(name).is_some());
+        let methods =
+            methods.filter(|name| !is_hidden(name) && self.visible_method(name).is_some());
         let fields = self.fields.iter().map(|field| &*field.name);
         methods.chain(fields.filter(|name| self.visible_field(name).is_some()))
     }
@@ -1099,6 +1100,7 @@ impl Context {
         if class.kind == ClassKind::Actor && !method.on_class {
             self.check_actor_params(def);
             self.check_hook(def);
+            self.check_event(self.classes[info.id].scope, def);
         }
         let rest = def.params.iter().find(|param| param.rest);
         let fixed = is_operator(&def.name)

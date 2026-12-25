@@ -12,6 +12,7 @@ use crate::output::Output;
 use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again};
 use crate::settings::Settings;
 use crate::supervisors::Team;
+use crate::timers::Timers;
 use crate::value::Value;
 
 /// Where a console input writes.
@@ -32,6 +33,7 @@ pub struct Session {
     /// The cells of the console variables in order.
     cells: Vec<Value>,
     team: Team,
+    timers: Timers,
 }
 
 impl Session {
@@ -41,6 +43,7 @@ impl Session {
             constants: no_constants(program, Vec::new(), streams.settings),
             cells: Vec::new(),
             team: Team::default(),
+            timers: Timers::default(),
         };
         session.execute(program, Program::MAIN, input, streams)?;
         Ok(session)
@@ -106,6 +109,8 @@ impl Session {
             fallen: Some(Vec::new()),
             mail: Mail::default(),
             team: self.team.clone(),
+            timers: self.timers.clone(),
+            is_whole: false,
         };
         let cells = self.cells.clone();
         let constants = &mut self.constants;

@@ -11,6 +11,7 @@ use crate::renew::{Held, Renewer};
 use crate::settings::{HIDDEN, Settings};
 use crate::supervisors::Team;
 use crate::test::{Example, Sequences};
+use crate::timers::Timers;
 use crate::value::{Object, Value};
 use dzyga_syntax::{Sources, Span, without_marks};
 
@@ -42,6 +43,9 @@ pub struct Output<'a> {
     pub mail: Mail,
     /// Whom `supervisor Root` looks after.
     pub team: Team,
+    pub timers: Timers,
+    /// This is `dzyga run`: the end of the code is not the end while there are timers.
+    pub is_whole: bool,
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;

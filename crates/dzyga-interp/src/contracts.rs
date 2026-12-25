@@ -178,7 +178,11 @@ pub fn broken(
     let guard = below.last().and_then(Frame::guard);
     match guard.and_then(|guard| guard.method) {
         Some(method) => {
-            let method = contracts::shown_name(program, method);
+            let method = if program.functions[method].lambda.is_some() {
+                format!("{class}.after")
+            } else {
+                contracts::shown_name(program, method)
+            };
             here(format!(
                 "contract of `{class}` is broken after `{method}`: {text}"
             ))

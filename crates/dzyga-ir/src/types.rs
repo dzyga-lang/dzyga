@@ -904,6 +904,27 @@ impl Known<'_> {
                 Ty::Nil => Ty::Nil,
                 ty => self.without_nil(ty),
             },
+            InstrKind::Timer { .. } => Ty::Nil,
+            InstrKind::Publish(event) => {
+                let got = ty(event);
+                self.not_nil(*event, "`Events.publish`")?;
+                let is_event = match got {
+                    Ty::Class(id) | Ty::Struct(id) => self.classes.get(id).is_none_or(|class| {
+                        !class.is_config
+                            && matches!(class.kind, ClassKind::Class | ClassKind::Struct)
+                    }),
+                    Ty::Unknown | Ty::Dynamic | Ty::Param(_) | Ty::Never => true,
+                    _ => false,
+                };
+                if !is_event {
+                    let got = self.name(got);
+                    let message = format!(
+                        "`Events.publish` takes an object of a class or a struct, found `{got}`"
+                    );
+                    return Err(self.wrong_place(*event, message));
+                }
+                Ty::Nil
+            }
             InstrKind::Gets => self.optional(Ty::Text),
             InstrKind::EnvVar(name) => match ty(name) {
                 got if Ty::Text.accepts(got) => self.optional(Ty::Text),

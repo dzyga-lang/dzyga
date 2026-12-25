@@ -414,25 +414,25 @@ fn every_file_has_its_own() {
 
 #[test]
 fn name_and_use() {
-    let int = one("Int as TimeUnits", "minutes : Int", "self * 60");
-    let float = one("Float as TimeUnits", "minutes : Float", "self * 60.0");
+    let int = one("Int as TimeUnits", "weeks : Int", "self * 7");
+    let float = one("Float as TimeUnits", "weeks : Float", "self * 7.0");
     let time = format!("{int}{float}");
     check_files(
         &[&time],
-        "puts 5.minutes, 1.5.minutes\nuse TimeUnits",
-        "300\n90.0\n",
+        "puts 5.weeks, 1.5.weeks\nuse TimeUnits",
+        "35\n10.5\n",
     );
     check_files(
         &[&time, "use TimeUnits"],
-        "# dynamic\nuse TimeUnits\nputs 5.minutes, 1.5.minutes",
-        "300\n90.0\n",
+        "# dynamic\nuse TimeUnits\nputs 5.weeks, 1.5.weeks",
+        "35\n10.5\n",
     );
     // `use` of another file does not help this one.
     check_both(
         &[&time, "use TimeUnits"],
-        "5.minutes",
-        "5.minutes",
-        &["minutes", "`use TimeUnits`"],
+        "5.weeks",
+        "5.weeks",
+        &["weeks", "`use TimeUnits`"],
     );
 }
 

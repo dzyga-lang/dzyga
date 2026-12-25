@@ -604,8 +604,8 @@ fn many_actors_of_one_owner() {
 
 #[test]
 fn long_chain_of_owners() {
-    let source = "actor Node\n  after : Node? = nil\n  def grow : Node\n    self.after = Node.spawn\n    \
-                  after!\n  end\n  def fail : Int\n    1 / 0\n  end\nend\nfirst = Node.spawn\n\
+    let source = "actor Node\n  child : Node? = nil\n  def grow : Node\n    self.child = Node.spawn\n    \
+                  child!\n  end\n  def fail : Int\n    1 / 0\n  end\nend\nfirst = Node.spawn\n\
                   last = first\n(1..50000).each { |i| last = last.grow }\nfirst.fail rescue 0\n\
                   last.fail rescue 0\nputs 1";
     check(source, "1\n");
