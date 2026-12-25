@@ -9,6 +9,7 @@ use super::debugger::Stopped;
 use super::scopes::{ARGS, Named, Scope, ScopeId};
 use super::tables::METHODS;
 use super::{BUILTINS, Context, library};
+use crate::names::EVENTS;
 use crate::types::ready_names;
 use crate::{Access, ClassId, ClassKind, FuncId, InstrKind, Level, Program, Target, Ty};
 use crate::{ir::Class, library_names};
@@ -35,7 +36,7 @@ impl Console {
         let ready = BUILTINS.iter().chain(BUILTIN_TYPES).copied();
         let ready = ready
             .chain(library::names())
-            .chain([ARGS, "Log", "JSON", ENV, DZYGA]);
+            .chain([ARGS, "Log", EVENTS, "JSON", ENV, DZYGA]);
         let ready = ready.chain(Keyword::ALL.iter().map(|word| word.text()));
         names.extend(ready.map(String::from));
         sorted(names)
@@ -75,6 +76,7 @@ impl Console {
             }
             Err(_) if !is_path => match path {
                 ["Log"] => Level::ALL.iter().map(|level| level.name().into()).collect(),
+                [EVENTS] => vec!["publish".into()],
                 ["JSON"] => vec!["parse".into()],
                 [DZYGA] => vec!["env".into()],
                 ["Root"] => vec!["spawn".into()],

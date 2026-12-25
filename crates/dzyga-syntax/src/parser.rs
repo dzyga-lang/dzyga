@@ -23,6 +23,7 @@ mod macros;
 mod singles;
 mod supervisors;
 mod tables;
+pub mod timers;
 
 pub use config::not_literal;
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
@@ -58,6 +59,14 @@ const TEST_WORDS: &[&str] = &[
     "it_behaves_like",
     "factory",
 ];
+
+/// The error about `borrow` before a type that cannot have it.
+pub fn no_borrow(ty: &str) -> String {
+    format!(
+        "not supported yet: `borrow` with type `{ty}`, for now only with `Array(T)`, `Hash(K, V)`, \
+         `Set(T)` and a `struct`"
+    )
+}
 
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
@@ -245,6 +254,7 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         can_stub: false,
         stubs: Vec::new(),
         on_class: false,
+        in_actor: false,
         modules: Vec::new(),
         in_module: false,
         level: 1,
@@ -420,6 +430,8 @@ struct Parser<'a> {
     stubs: Vec<StubTypes>,
     /// Inside `def self.`: there is no object there.
     on_class: bool,
+    /// Directly in an actor, not in a class inside it.
+    in_actor: bool,
     /// Names of the modules around, from outer to inner.
     modules: Vec<String>,
     /// Directly in a module. A class inside a module has `class_fields` instead.
@@ -1838,6 +1850,7 @@ impl Parser<'_> {
         let is_local = || self.locals.iter().any(|name| name == word);
         let is_free = || !is_local() && !self.own_words.contains(&word);
         match word {
+            "after" if self.sets_timers() => false,
             "test" => starts_expression(&next.kind) && !is_local(),
             "stub" => self.at_stub(self.pos),
             "assert" => {
@@ -3474,6 +3487,7 @@ impl Parser<'_> {
         let outer_parent = std::mem::replace(&mut self.parent, last.cloned());
         let fields = self.find_fields();
         let outer_fields = self.class_fields.replace(fields);
+        let outer_actor = std::mem::replace(&mut self.in_actor, kind == ClassKind::Actor);
         let outer_level = std::mem::replace(&mut self.level, self.depth + 1);
         let outer = std::mem::take(&mut self.locals);
         let outer_gone = std::mem::take(&mut self.gone);
@@ -3510,6 +3524,7 @@ impl Parser<'_> {
         self.close(word)?;
         self.locals = outer;
         self.gone = outer_gone;
+        self.in_actor = outer_actor;
         self.class_fields = outer_fields;
         self.parent = outer_parent;
         self.level = outer_level;
@@ -4280,6 +4295,9 @@ impl Parser<'_> {
             field.secret = Some(secret);
             return self.setting(field);
         }
+        if self.timer_member(mark, class)? {
+            return Ok(());
+        }
         let lazy = class.kind != ClassKind::Struct && self.lazy_mark(mark)?;
         self.reject_declaration()?;
         if self.at_config() {
@@ -4864,7 +4882,8 @@ impl Parser<'_> {
         Ok(ty)
     }
 
-    /// `borrow Array(T)` and `borrow mut Array(T)` of a parameter.
+    /// `borrow Array(T)` and `borrow mut Array(T)` of a parameter. A name can be a `struct` or
+    /// something else: only the check of types knows this.
     fn borrowed_type(&mut self) -> Parsed<(Borrow, Type)> {
         self.pos += 1;
         let borrow = if self.eat_word("mut") {
@@ -4873,16 +4892,20 @@ impl Parser<'_> {
             Borrow::Read
         };
         let ty = self.ty()?;
-        let is_array = matches!(
-            &ty.kind,
-            TypeKind::Named { path, args } if *path == ["Array"] && args.len() == 1
-        );
-        if !is_array {
-            let message = format!(
-                "not supported yet: `borrow` with type `{}`, for now only with `Array(T)`",
-                self.text(ty.span)
-            );
-            return fail(ty.span, message);
+        let is_right = match &ty.kind {
+            TypeKind::Named { path, args } => match path.as_slice() {
+                [name] => match name.as_str() {
+                    "Array" | "Set" => args.len() == 1,
+                    "Hash" => args.len() == 2,
+                    "Int" | "Float" | "Bool" | "String" | "Symbol" | "Range" => false,
+                    _ => true,
+                },
+                _ => true,
+            },
+            _ => false,
+        };
+        if !is_right {
+            return fail(ty.span, no_borrow(self.text(ty.span)));
         }
         Ok((borrow, ty))
     }
@@ -5700,6 +5723,7 @@ impl Parser<'_> {
         } = &call.kind
         {
             self.note_contract_word(name, start);
+            self.note_timer_word(name, start);
         }
         match &mut call.kind {
             ExprKind::Call {
@@ -6354,6 +6378,12 @@ impl Parser<'_> {
         }
         if let Some(call) = self.macro_call(&name)? {
             return Ok(call);
+        }
+        if name == "after"
+            && !self.locals.contains(&name)
+            && let Some(timer) = self.after(start)?
+        {
+            return Ok(timer);
         }
         let kind = if let Some(args) = self.call_args()? {
             let end = start + name.len();

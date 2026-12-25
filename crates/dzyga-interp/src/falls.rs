@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use dzyga_ir::{FieldId, Miss, ON_START, Program};
-use dzyga_syntax::{Error, Span};
+use dzyga_syntax::{Error, START_TIMERS, Span};
 
 use crate::actors::{Serving, State};
 use crate::contracts::Guard;
@@ -52,6 +52,8 @@ pub struct Actor {
     is_unwatched: Cell<bool>,
     /// `exit` has interrupted its message.
     pub is_cut: Cell<bool>,
+    /// How many times it has fallen: timers live only until a fall.
+    life: Cell<u64>,
     /// The actor whose code has called `spawn`. `None` for the program itself.
     owner: RefCell<Option<Rc<Object>>>,
     owned: RefCell<Vec<Weak<Object>>>,
@@ -81,6 +83,7 @@ impl Actor {
             touched: Cell::default(),
             is_unwatched: true.into(),
             is_cut: false.into(),
+            life: Cell::default(),
             owner: RefCell::default(),
             owned: RefCell::default(),
             charge: Cell::default(),
@@ -134,6 +137,10 @@ impl Object {
         self.actor().is_some_and(|actor| actor.is_stopped.get())
     }
 
+    pub fn life(&self) -> u64 {
+        self.as_actor().life.get()
+    }
+
     pub fn is_cut(&self) -> bool {
         self.actor().is_some_and(|actor| actor.is_cut.get())
     }
@@ -185,6 +192,7 @@ impl Object {
         actor.state.set(State::Down);
         actor.is_stopped.set(false);
         actor.is_asleep.set(true);
+        actor.life.set(actor.life.get() + 1);
         actor.number.set(0);
         actor.is_unwatched.set(true);
         self.clear();
@@ -206,6 +214,7 @@ impl Object {
         actor.is_stopped.set(false);
         actor.is_cut.set(false);
         actor.falls.take();
+        actor.life.set(actor.life.get() + 1);
         actor.number.set(0);
         actor.is_unwatched.set(true);
         self.wake();
@@ -278,6 +287,7 @@ impl Object {
     pub fn put_down(&self, program: &Program, reason: Rc<str>, mail: &mut Mail) {
         let about = self.as_actor();
         about.reason.replace(reason);
+        about.life.set(about.life.get() + 1);
         drop_parked(program, self, mail);
         about.state.set(State::Down);
         // If it has fallen in `on_stop`, the others still stop in their turn.
@@ -523,6 +533,7 @@ pub struct Start {
 enum Stage {
     Fields,
     OnStart,
+    Timers,
     Check,
     Ready,
 }
@@ -552,10 +563,15 @@ impl Start {
             }
         }
         if self.stage == Stage::OnStart {
+            self.stage = Stage::Timers;
+            if let Some(called) = self.own(program, ON_START) {
+                return Ok(called);
+            }
+        }
+        if self.stage == Stage::Timers {
             self.stage = Stage::Check;
-            if let Some(method) = program.classes[self.actor.class].method(ON_START) {
-                let called = Frame::new(program, method.func, vec![object], 0);
-                return Ok(Step::Call(Box::new(called)));
+            if let Some(called) = self.own(program, START_TIMERS) {
+                return Ok(called);
             }
         }
         if self.stage == Stage::Check {
@@ -565,6 +581,14 @@ impl Start {
             }
         }
         Ok(Step::Done(object))
+    }
+
+    /// The call of a method without parameters, if there is one.
+    fn own(&self, program: &Program, name: &str) -> Option<Step> {
+        let method = program.classes[self.actor.class].method(name)?;
+        let object = Value::Object(self.actor.clone());
+        let called = Frame::new(program, method.func, vec![object], 0);
+        Some(Step::Call(Box::new(called)))
     }
 
     /// An error from `on_start` goes to nobody, so the actor falls. An error from a value of a field

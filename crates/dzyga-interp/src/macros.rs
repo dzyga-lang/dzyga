@@ -14,6 +14,7 @@ use crate::run::{Stop, execute, no_constants};
 use crate::settings::Settings;
 use crate::stopping::Living;
 use crate::supervisors::Team;
+use crate::timers::Timers;
 use crate::value::{Asked, Code, Value};
 
 /// What a macro needs from outside.
@@ -58,7 +59,8 @@ pub fn run_macro(
         mail: Mail::default(),
         team: Team::default(),
         living: Living::default(),
-        stops_actors: false,
+        timers: Timers::default(),
+        is_whole: false,
     };
     execute(program, func, args, &mut constants, &mut input, &mut output)
 }

@@ -17,6 +17,7 @@ use crate::renew::Moved;
 use crate::run::{Called, Exit, Frame, MethodCall, no_args, no_block};
 use crate::steps::Steps;
 use crate::timeouts::{Address, Limit};
+use crate::timers::Hook;
 use crate::value::{Object, Value};
 
 /// How many messages can wait in one queue.
@@ -48,6 +49,8 @@ pub struct Future {
     answer: RefCell<Option<Answer>>,
     /// Somebody has got the answer from `await`.
     is_seen: Cell<bool>,
+    /// Set for a message from a timer or from `Events`: no code has its `Future`.
+    pub hook: Option<Hook>,
 }
 
 impl fmt::Debug for Future {
@@ -69,6 +72,10 @@ impl Future {
         let answer = self.answer.borrow().clone();
         self.is_seen.set(self.is_seen.get() || answer.is_some());
         answer
+    }
+
+    fn is_timer(&self) -> bool {
+        self.hook.as_ref().is_some_and(|hook| hook.timer.is_some())
     }
 
     pub fn mark_seen(&self) {
@@ -373,7 +380,7 @@ impl Mail {
     /// time, so nobody waits for them.
     pub fn unanswered(&mut self, program: &Program) -> Vec<Record> {
         let sent = self.sent.drain(..).filter_map(|sent| sent.upgrade());
-        let left = sent.filter(|future| !future.is_ready());
+        let left = sent.filter(|future| !future.is_ready() && !future.is_timer());
         let error = |span| Error {
             span,
             message: "the program has ended before the answer".into(),
@@ -425,7 +432,20 @@ impl Future {
     }
 
     pub fn of(actor: Rc<Object>, name: Rc<str>, bang: Bang, limit: Limit, span: Span) -> Rc<Self> {
+        Rc::new(Self::plain(actor, name, bang, limit, span))
+    }
+
+    /// For a message that the language itself sends.
+    pub fn of_hook(actor: Rc<Object>, name: Rc<str>, span: Span, hook: Hook) -> Rc<Self> {
+        let plain = Self::plain(actor, name, Bang::Useless, Limit::default(), span);
         Rc::new(Self {
+            hook: Some(hook),
+            ..plain
+        })
+    }
+
+    fn plain(actor: Rc<Object>, name: Rc<str>, bang: Bang, limit: Limit, span: Span) -> Self {
+        Self {
             actor,
             name,
             bang,
@@ -433,7 +453,14 @@ impl Future {
             span,
             answer: RefCell::default(),
             is_seen: Cell::default(),
-        })
+            hook: None,
+        }
+    }
+
+    /// The actor has started a new life, and this message is from a timer of the old one.
+    pub fn is_outdated(&self) -> bool {
+        let timer = self.hook.as_ref().and_then(|hook| hook.timer);
+        timer.is_some_and(|(_, life)| self.actor.is_stopped() || self.actor.life() != life)
     }
 }
 

@@ -536,3 +536,80 @@ fn before_worker() {
     ));
     assert_eq!(out, "ready\nstop A 0\n");
 }
+
+const TICKER: &str = "actor Ticker
+  n : Int = 0
+  every 1.seconds do
+    self.n += 1
+    puts n == 2 ? \"now\" : \"tick\"
+  end
+  def on_stop
+    (1..200).each { |i| puts \"!\" if i > 200 }
+    puts \"stop Ticker #{n}\"
+  end
+end
+";
+
+/// Timers do not fire any more, even if `on_stop` is longer than their time.
+#[test]
+fn signal_while_waiting_for_a_timer() {
+    check_silent(
+        &format!("{TICKER}A.spawn\nTicker.spawn\nputs \"end\""),
+        &["end", "tick", "now", "stop Ticker 2", "stop A 0"],
+        143,
+    );
+}
+
+#[test]
+fn exit_from_a_timer() {
+    let b = "actor B\n  after 1.seconds do\n    exit 3\n  end\n  def on_stop\n    puts \"b\"\n  end\nend\n";
+    let log = check(&format!("{b}A.spawn\nB.spawn"), &["stop A 0"], 3);
+    assert!(
+        log.contains("name=\"B\" error=\"its message has not ended\""),
+        "{log}"
+    );
+}
+
+#[test]
+fn end_after_the_last_timer() {
+    let b = "actor B\n  after 1.seconds do\n    puts \"after\"\n  end\n  def on_stop\n    puts \"b\"\n  end\nend\n";
+    check_silent(
+        &format!("{b}B.spawn\nputs \"end\""),
+        &["end", "after", "b"],
+        0,
+    );
+}
+
+/// The timers of the actor itself do not keep it awake, and in its sleep there are none.
+#[test]
+fn idle_stop_with_timers() {
+    let keyed = "actor Keyed\n  key id : Int\n  idle_stop 5.seconds\n  n : Int = 0\n  every 2.seconds do\n    \
+                 self.n += 1\n    puts \"tick #{n}\"\n  end\n  def on_stop\n    puts \"sleep #{n}\"\n  end\n  def \
+                 hi\n    puts \"hi #{n}\"\n  end\nend\nw = Keyed.at(1)\n";
+    // The program does not wait for it after that.
+    check_silent(keyed, &["tick 1", "tick 2", "sleep 2"], 0);
+    let other = "actor Other\n  w : Keyed\n  after 20.seconds do\n    puts \"other\"\n    w.hi\n  end\nend\n\
+                 Other.spawn(w:)\n";
+    check_silent(
+        &format!("{keyed}{other}"),
+        &[
+            "tick 1", "tick 2", "sleep 2", "other", "hi 0", "tick 1", "tick 2", "sleep 2",
+        ],
+        0,
+    );
+    let signal = other.replace("\"other\"", "\"now\"");
+    check_silent(
+        &format!("{keyed}{signal}"),
+        &["tick 1", "tick 2", "sleep 2", "now", "hi 0", "sleep 0"],
+        143,
+    );
+}
+
+/// Nobody needs the actor, but the program waits for another one.
+#[test]
+fn idle_stop_while_waiting_for_a_timer() {
+    let code = "actor Keyed\n  key id : Int\n  idle_stop 2.seconds\n  def on_stop\n    puts \"sleep #{id}\"\n  \
+                end\nend\nactor Other\n  after 5.seconds do\n    puts \"after\"\n  end\nend\nKeyed.at(1)\n\
+                Keyed.at(2)\nOther.spawn\n";
+    check_silent(code, &["sleep 1", "sleep 2", "after"], 0);
+}

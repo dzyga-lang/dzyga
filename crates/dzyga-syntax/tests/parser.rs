@@ -5,7 +5,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Config, Contract, Decorated, Decorator, Def,
     Enum, Expr, ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook,
     Include, Let, Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
-    Supervisor, Test, TestOptions, TestSetup, Type, TypeKind, TypeParam,
+    Supervisor, Test, TestOptions, TestSetup, TimerCode, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
@@ -168,6 +168,13 @@ fn expr(e: &Expr) -> String {
             let def = show_def(&stub.def);
             let def = def.strip_prefix("def ").unwrap();
             format!("stub {}.{def}", stub.path.join("::"))
+        }
+        ExprKind::Timer(timer) => {
+            let code = match &timer.code {
+                TimerCode::Method(name) => name.clone(),
+                TimerCode::Lambda(code) => expr(code),
+            };
+            format!("{} {} {code}", timer.word.text(), expr(&timer.time))
         }
         ExprKind::Lambda(lambda) => {
             let params = list(&lambda.params, param);
@@ -1772,7 +1779,7 @@ fn names_what_it_cannot_do_yet() {
         ),
         (
             "def f(a : borrow Int)\nend",
-            "`borrow` with type `Int`, for now only with `Array(T)`",
+            "`borrow` with type `Int`, for now only with `Array(T)`, `Hash(K, V)`, `Set(T)` and a `struct`",
         ),
         ("f(move a)", "`move`"),
         ("a = 1\nf(mut a)", "`mut`"),
@@ -3847,13 +3854,14 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 52] = [
+const EXAMPLES: [&str; 54] = [
     "actors",
     "hello",
     "variables",
     "functions",
     "control_flow",
     "blocks",
+    "borrow",
     "lambdas",
     "fields",
     "classes",
@@ -3900,6 +3908,7 @@ const EXAMPLES: [&str; 52] = [
     "actor_timeouts",
     "actor_stop",
     "keyed_actors",
+    "timers",
 ];
 
 fn example(name: &str) -> String {
@@ -5143,7 +5152,10 @@ fn borrow_only_of_a_parameter() {
 #[test]
 fn borrow_of_other_types() {
     let cases = [
-        ("def f(p : borrow Point)\nend", "1:18", "`Point`"),
+        ("def f(s : borrow String)\nend", "1:18", "`String`"),
+        ("def f(s : borrow Set)\nend", "1:18", "`Set`"),
+        ("def f(h : borrow Hash(Int))\nend", "1:18", "`Hash(Int)`"),
+        ("def f(t : borrow (Int, Int))\nend", "1:18", "`(Int, Int)`"),
         ("def f(n : borrow mut Int)\nend", "1:22", "`Int`"),
         (
             "def f(a : borrow Array(Int)?)\nend",
@@ -5155,6 +5167,15 @@ fn borrow_of_other_types() {
     for (source, place, ty) in cases {
         check_error(source, place, &["not supported yet", ty]);
     }
+}
+
+#[test]
+fn borrow_of_a_struct_a_hash_and_a_set() {
+    parse(
+        "def f(a : borrow Point, b : borrow mut Shop::Size, c : borrow Pair(Int, Int),\n  \
+         d : borrow Hash(String, Int), e : borrow mut Set(Int))\nend",
+    )
+    .unwrap();
 }
 
 #[test]

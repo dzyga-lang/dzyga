@@ -1,9 +1,8 @@
 //! Actors with a `key`: `Wallet.at(5)` is always the same one. `idle_stop` puts it to sleep, and the
 //! next message or `at` starts it again.
 
-use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -16,6 +15,7 @@ use crate::futures::queue;
 use crate::run::{Frame, Stack};
 use crate::steps::Steps;
 use crate::stopping::{Sleep, Stopping};
+use crate::timers::Schedule;
 use crate::value::{Object, Value};
 
 /// When to look again at an actor that is busy after its time.
@@ -46,35 +46,18 @@ struct Known {
 #[derive(Default)]
 pub struct ByKey {
     actors: RefCell<HashMap<(ClassId, Key), Known>>,
-    /// When to look whether an actor has to sleep, the nearest time is on the top.
-    idle: RefCell<BinaryHeap<Reverse<Watch>>>,
+    /// When to look whether an actor has to sleep.
+    idle: RefCell<Schedule<Watch>>,
+    /// The nearest time there. `None` if there is nothing to look at.
+    nearest: Cell<Option<Duration>>,
 }
 
+/// An actor that will have to sleep.
+#[derive(Clone)]
 struct Watch {
-    at: Duration,
     /// See `Object::start_number`.
     number: u64,
     actor: Weak<Object>,
-}
-
-impl PartialEq for Watch {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for Watch {}
-
-impl PartialOrd for Watch {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Watch {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        (self.at, self.number).cmp(&(other.at, other.number))
-    }
 }
 
 /// What `at` gives.
@@ -141,27 +124,37 @@ impl ByKey {
         }
     }
 
-    fn has_idle(&self) -> bool {
-        !self.idle.borrow().is_empty()
+    /// When the program has to look here, if it only waits.
+    pub fn nearest(&self) -> Duration {
+        self.nearest.get().unwrap_or(Duration::MAX)
     }
 
-    fn watch(&self, actor: &Rc<Object>, at: Duration) {
-        self.idle.borrow_mut().push(Reverse(Watch {
-            at,
+    fn has_idle(&self) -> bool {
+        self.nearest.get().is_some()
+    }
+
+    fn watch(&self, actor: &Rc<Object>, now: Duration, time: Duration) {
+        let watch = Watch {
             number: actor.start_number(),
             actor: Rc::downgrade(actor),
-        }));
+        };
+        self.idle.borrow_mut().after(now, time, watch);
+        let at = now.saturating_add(time);
+        self.nearest.set(Some(self.nearest().min(at)));
     }
 
     /// An actor that nobody has called for too long and that is not busy now.
     fn next_idle(&self, program: &Program, now: Duration) -> Option<Sleep> {
+        if self.nearest() > now {
+            return None;
+        }
         loop {
-            let watch = {
-                let mut idle = self.idle.borrow_mut();
-                if idle.peek()?.0.at > now {
-                    return None;
-                }
-                idle.pop()?.0
+            let watch = self.idle.borrow_mut().take(now);
+            let Some((_, watch)) = watch else {
+                let idle = self.idle.borrow();
+                let next = idle.next_due(|_| true);
+                self.nearest.set(next.map(|(due, _)| due));
+                return None;
             };
             let Some(actor) = watch.actor.upgrade() else {
                 continue;
@@ -173,15 +166,15 @@ impl ByKey {
             let Some(limit) = self::idle(program, &actor) else {
                 continue;
             };
-            let until = actor.touched() + limit;
-            if until > now {
-                self.watch(&actor, until);
+            let left = (actor.touched() + limit).saturating_sub(now);
+            if !left.is_zero() {
+                self.watch(&actor, now, left);
                 continue;
             }
             match sleep(&actor) {
                 Some(sleep) => return Some(sleep),
                 None if actor.is_stopped() => {}
-                None => self.watch(&actor, now + LATER),
+                None => self.watch(&actor, now, LATER),
             }
         }
     }
@@ -217,7 +210,7 @@ impl Stack<'_> {
         let now = self.now();
         actor.set_touched(now);
         if actor.take_unwatched() {
-            self.living.by_key().watch(actor, now + limit);
+            self.living.by_key().watch(actor, now, limit);
         }
     }
 

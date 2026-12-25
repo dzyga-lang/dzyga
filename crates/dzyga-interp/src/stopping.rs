@@ -227,11 +227,13 @@ fn not_stopped(program: &Program, actor: &Object, reason: &str) -> Record {
 
 impl Stack<'_> {
     /// The actor has just ended its message or its start.
-    pub fn note_end(&mut self, program: &Program, actor: &Rc<Object>) {
+    pub fn note_end(&mut self, program: &Program, actor: &Rc<Object>, is_timer: bool) {
         if actor.start_number() == 0 && !actor.is_stopped() {
             self.living.add(program, actor);
         }
-        self.touch(program, actor);
+        if !is_timer {
+            self.touch(program, actor);
+        }
     }
 
     /// Whether actors have to stop before the program ends.

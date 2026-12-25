@@ -78,11 +78,21 @@ fn method_with_a_block() {
 
 #[test]
 fn method_with_borrow() {
-    check_program(
-        "actor List\n  def add(items : borrow mut Array(Int))\n  end\nend",
+    for param in [
         "items : borrow mut Array(Int)",
-        &["`borrow`", "copied"],
-    );
+        "point : borrow Point",
+        "point : borrow mut Point",
+        "ages : borrow Hash(String, Int)",
+        "ids : borrow mut Set(Int)",
+    ] {
+        check_program(
+            &format!(
+                "struct Point\n  x : Int = 0\nend\nactor List\n  def add({param})\n  end\nend"
+            ),
+            param,
+            &["`borrow`", "copied"],
+        );
+    }
 }
 
 #[test]

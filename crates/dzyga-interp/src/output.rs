@@ -12,6 +12,7 @@ use crate::settings::{HIDDEN, Settings};
 use crate::stopping::Living;
 use crate::supervisors::Team;
 use crate::test::{Example, Sequences};
+use crate::timers::Timers;
 use crate::value::{Object, Value};
 use dzyga_syntax::{Sources, Span, without_marks};
 
@@ -44,8 +45,9 @@ pub struct Output<'a> {
     /// Whom `supervisor Root` looks after.
     pub team: Team,
     pub living: Living,
-    /// The end of the code is the end of the program: actors have to stop.
-    pub stops_actors: bool,
+    pub timers: Timers,
+    /// This is `dzyga run`: the end of the code is not the end while there are timers.
+    pub is_whole: bool,
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;

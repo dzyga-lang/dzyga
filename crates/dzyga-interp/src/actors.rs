@@ -48,6 +48,10 @@ pub struct Serving {
     pub is_refused: bool,
     /// This is `spawn`.
     pub is_new: bool,
+    /// The message is from a timer or from `Events`: an error in its code goes to nobody.
+    pub is_hook: bool,
+    /// The message is from a timer of the actor itself, `idle_stop` does not count it.
+    pub is_timer: bool,
     /// The actor has fallen while it was processing it.
     pub has_fallen: bool,
 }
@@ -63,6 +67,8 @@ impl Serving {
             limit: None,
             is_refused: false,
             is_new,
+            is_hook: false,
+            is_timer: false,
             has_fallen: false,
         };
         serving.attach(sender);

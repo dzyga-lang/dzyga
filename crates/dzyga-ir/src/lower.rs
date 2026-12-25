@@ -21,6 +21,7 @@ mod flow;
 mod futures;
 mod generic;
 mod json;
+mod lent;
 pub mod library;
 mod log;
 mod macros;
@@ -35,6 +36,7 @@ mod spread;
 mod stubs;
 mod supervisors;
 mod tables;
+mod timers;
 mod typing;
 #[cfg(debug_assertions)]
 mod unknown;
@@ -48,7 +50,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     Matcher, Param, SharedTable, Slot, StrPiece, Supervisor, Test, TestSetup, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Sources, Span, Spinfile, Tree, ruby_hint};
+use dzyga_syntax::{Error, Op, Sources, Span, Spinfile, Tree, is_hidden, ruby_hint};
 
 use crate::borrow;
 use crate::builtins::{self, builtins};
@@ -166,7 +168,16 @@ pub fn lower_seeing(trees: &[Tree], is_project: bool, sources: &Sources) -> Lowe
 pub fn is_builtin(name: &str) -> bool {
     classes::BUILTIN_TYPES.contains(&name)
         || library::find(name).is_some()
-        || ["Log", "JSON", "File", "ARGS", config::ENV, config::DZYGA].contains(&name)
+        || [
+            "Log",
+            "Events",
+            "JSON",
+            "File",
+            "ARGS",
+            config::ENV,
+            config::DZYGA,
+        ]
+        .contains(&name)
 }
 
 fn bodies(trees: &[Tree]) -> Vec<&[Expr]> {
@@ -581,7 +592,7 @@ fn lower_method(
     };
     function.end(End::Return(result));
     // An error that leaves `on_start` or `on_stop` is a fall of the actor.
-    if !is_abstract && !function.is_hook(def) {
+    if !is_abstract && !function.is_hook(def) && !is_hidden(&def.name) {
         function.check_declared(def);
     }
     let mut function = function.finish(full_name.clone(), own + params.len());
@@ -649,6 +660,8 @@ fn borrows(params: &[&Param], first: VarId) -> Vec<(VarId, Borrow)> {
 /// What is known about the whole program.
 #[derive(Default)]
 struct Context {
+    /// Names of the functions and methods that have a parameter with `borrow`.
+    lending: HashSet<String>,
     /// The classes of each `stub` by its place: of one call and of the value.
     stubs: HashMap<usize, (ClassId, ClassId)>,
     factories: classes::factories::Factories,
@@ -1121,6 +1134,9 @@ impl Context {
                     self.error(default.span, message);
                 }
                 continue;
+            }
+            if param.borrow.is_some() {
+                self.lending.insert(def.name.clone());
             }
             if param.borrow.is_some() && self.is_dynamic(param.span) {
                 let span = param.borrow_span;
@@ -2677,7 +2693,7 @@ impl<'a> Builder<'a> {
         let last = args.len();
         let args = args.iter().enumerate().map(|(i, arg)| {
             let own = self.operand_place(target, (None, "[]="), i, arg);
-            self.value_as(arg, own.unwrap_or(key))
+            self.operand_value(target, (None, "[]="), i, (arg, own.unwrap_or(key)))
         });
         let args: Vec<VarId> = args.collect();
         let own = self.operand_place(target, (None, "[]="), last, value);
@@ -2699,7 +2715,7 @@ impl<'a> Builder<'a> {
             new
         };
         if op == Op::Assign {
-            let new = self.value_as(value, item);
+            let new = self.operand_value(target, (None, "[]="), last, (value, item));
             return write(self, new, literal);
         }
         let read = InstrKind::Index {
@@ -2745,7 +2761,8 @@ impl<'a> Builder<'a> {
             Ty::Unknown
         };
         let own = self.operand_place(left, (Some(op), ""), 0, value);
-        let right = self.value_as(value, own.unwrap_or(hint));
+        let hint = own.unwrap_or(hint);
+        let right = self.operand_value(left, (Some(op), ""), 0, (value, hint));
         let left = if op == BinaryOp::Push {
             // An own `<<` changes the struct. A copy that was read is fine: the result is written
             // back.
@@ -2956,6 +2973,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Quote(quote) => return self.quote(quote, span),
             ExprKind::Stub(stub) => return self.stub(stub, span),
+            ExprKind::Timer(timer) => return self.timer(timer, span),
             ExprKind::Lambda(lambda) => {
                 let ty = self.cx.types.lambda(hint);
                 if let Some(ty) = &ty {
@@ -3042,7 +3060,7 @@ impl<'a> Builder<'a> {
                 .enumerate()
                 .map(|(i, arg)| {
                     let own = self.operand_place(place, (None, "[]"), i, arg);
-                    self.value_as(arg, own.unwrap_or(key))
+                    self.operand_value(place, (None, "[]"), i, (arg, own.unwrap_or(key)))
                 })
                 .collect(),
             written: self.indexes(args),
@@ -3052,14 +3070,19 @@ impl<'a> Builder<'a> {
     /// What stands before a dot, `[ ]` or `<<`. A struct is not copied here: it may be changed
     /// right in place. The result of a call and of other expressions is already a copy.
     fn place(&mut self, expr: &Expr) -> VarId {
-        let value = self.place_itself(expr);
+        self.place_as(expr, Ty::Unknown)
+    }
+
+    /// `hint` is for a value that has no place.
+    fn place_as(&mut self, expr: &Expr, hint: Ty) -> VarId {
+        let value = self.place_itself(expr, hint);
         self.f.places.entry(value).or_insert(expr.span);
         self.see(expr.span, value);
         self.note_source(expr, value);
         value
     }
 
-    fn place_itself(&mut self, expr: &Expr) -> VarId {
+    fn place_itself(&mut self, expr: &Expr, hint: Ty) -> VarId {
         let span = expr.span;
         let read = match &expr.kind {
             ExprKind::SelfRef if self.has_self() => return self.object(span),
@@ -3068,13 +3091,13 @@ impl<'a> Builder<'a> {
                     let (id, cell) = (*id, *cell);
                     self.read(level, id, cell, span)
                 }
-                _ => return self.value(expr),
+                _ => return self.value_as(expr, hint),
             },
             ExprKind::Const(_) | ExprKind::Path { .. } => match self.named(expr) {
                 Some(Named::Const(id)) => self.read_constant(id, span),
                 named => match self.pool_of(named) {
                     Some(id) => return self.emit(InstrKind::Pool(id), span),
-                    None => return self.value(expr),
+                    None => return self.value_as(expr, hint),
                 },
             },
             ExprKind::Name(name) => match self.own_field(name) {
@@ -3089,7 +3112,7 @@ impl<'a> Builder<'a> {
                     };
                     return self.emit(member, span);
                 }
-                None => return self.value(expr),
+                None => return self.value_as(expr, hint),
             },
             ExprKind::Index { target, args } => match self.shared_table(target) {
                 Some(id) => return self.read_table(id, target, args, span),
@@ -3133,9 +3156,9 @@ impl<'a> Builder<'a> {
             // `try` changes nothing, so the struct stays in place.
             ExprKind::Try { word, value } => {
                 self.may_raise();
-                return self.checked_try(span, *word, |b| b.place(value));
+                return self.checked_try(span, *word, |b| b.place_as(value, hint));
             }
-            _ => return self.value(expr),
+            _ => return self.value_as(expr, hint),
         };
         self.emit(InstrKind::Place(Box::new(read)), span)
     }
@@ -3255,7 +3278,8 @@ impl<'a> Builder<'a> {
             }
         };
         let own = self.operand_place(left, (Some(op), ""), 0, right);
-        let right = self.value_as(right, own.unwrap_or(hint));
+        let hint = own.unwrap_or(hint);
+        let right = self.operand_value(left, (Some(op), ""), 0, (right, hint));
         let binary = InstrKind::Binary {
             op,
             left,
@@ -3338,6 +3362,9 @@ impl<'a> Builder<'a> {
         }
         if self.is_log(receiver) {
             return self.log(written_name, args, block, span);
+        }
+        if self.is_events(receiver) {
+            return self.events(written_name, args, block, span);
         }
         if self.is_dzyga(receiver) {
             return self.dzyga(receiver, written_name, args, block, span);
@@ -3463,9 +3490,10 @@ impl<'a> Builder<'a> {
             (Some(signature), _) => {
                 let mut order = Order::new(&signature.params);
                 let hint = |(index, known)| signature.params.get(index).filter(|_| known);
-                let hints = args.iter().map(|arg| hint(order.next(arg)));
-                let hints = hints.map(|param| param.map(|param| param.ty));
-                self.hinted(args, hints)
+                let params = args.iter().map(|arg| hint(order.next(arg)));
+                let args = args.iter().zip(params);
+                args.map(|(arg, param)| self.param_value(&arg.value, param))
+                    .collect()
             }
             (None, Some(class)) if name == "with" => {
                 let label = |arg: &Arg| self.written_to(class, &arg.name.as_ref()?.name);
@@ -3475,7 +3503,8 @@ impl<'a> Builder<'a> {
             _ => {
                 let place = self.wanted_place(receiver, name, hint, span);
                 let args = args.iter();
-                args.map(|arg| self.value_as(&arg.value, place)).collect()
+                args.map(|arg| self.looked_up_value(&arg.value, place, name))
+                    .collect()
             }
         };
         let is_loose = signature
@@ -3958,10 +3987,8 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let to_rest = rest == Some(index);
-            let hint = params.get(index).filter(|_| known);
-            let hint = hint.map(|param| param.ty);
-            let value =
-                known_value.unwrap_or_else(|| self.value_as(&arg.value, hint.unwrap_or_default()));
+            let param = params.get(index).filter(|_| known);
+            let value = known_value.unwrap_or_else(|| self.param_value(&arg.value, param));
             if let Some(param) = params.get(index).filter(|_| known) {
                 let what = ready
                     .as_ref()

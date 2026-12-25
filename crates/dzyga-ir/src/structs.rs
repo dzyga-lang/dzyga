@@ -2,6 +2,7 @@
 //! parameters. The interpreter looks the same up at run time, here it is known before the run.
 
 use dzyga_syntax::ast::ClassKind;
+use dzyga_syntax::is_hidden;
 
 use crate::ir::inherits;
 use crate::names::{ON_START, is_hook, similar};
@@ -98,6 +99,7 @@ impl Class {
         }
         let methods = self.methods.iter();
         let methods = methods.filter(|method| sees(method.private, method.owner));
+        let methods = methods.filter(|method| !is_hidden(&method.name));
         let fields = self.fields.iter().filter(|_| !self.is_actor());
         let fields = fields.filter(|field| sees(field.access == Access::Private, field.owner));
         let names = methods.map(|method| &*method.name);

@@ -9,7 +9,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use dzyga_syntax::Sources;
+use dzyga_syntax::{START_TIMERS, Sources, is_hidden};
 
 use crate::generics::Table;
 use crate::lower::library;
@@ -40,7 +40,7 @@ pub struct Reload {
     pub classes: Vec<ClassId>,
     /// The functions of `@memoized`, see `SlotId::func`.
     pub memoized: HashSet<FuncId>,
-    /// Actors with other fields. For each new field it is the number of the old one whose value
+    /// Actors with other fields, timers or types after `on`. For each new field it is the number of the old one whose value
     /// from `spawn` fits.
     pub actors: HashMap<ClassId, Vec<Option<FieldId>>>,
 }
@@ -92,6 +92,9 @@ struct Merge<'a> {
 
 /// A name and what tells the same names apart.
 type Key<T> = (T, usize);
+
+/// See `Merge::match_functions`.
+type Matched = (HashMap<FuncId, FuncId>, Vec<FuncId>, Vec<FuncId>);
 
 /// Numbers by names. The same names are told apart by their order.
 fn numbered<T: Clone + Eq + std::hash::Hash>(
@@ -176,7 +179,7 @@ impl Merge<'_> {
         self.match_constants()?;
         self.declare_params(&new_classes, &new_enums)?;
 
-        let (pairs, added) = self.match_functions()?;
+        let (pairs, added, gone) = self.match_functions()?;
         let changed = self.changed(&pairs);
         let actors = self.compare_classes(&changed)?;
         self.compare_enums()?;
@@ -201,6 +204,11 @@ impl Merge<'_> {
             functions.push(body);
             dead.insert(archive);
             moved.insert(place, archive);
+        }
+        for id in &gone {
+            let body = functions[*id].clone();
+            self.bury(&mut functions, &body, *id, *id, &mut dead);
+            dead.insert(*id);
         }
         for id in changed.iter().chain(&added) {
             self.number_codes(*id, &mut functions, hole);
@@ -420,8 +428,9 @@ impl Merge<'_> {
         Some(())
     }
 
-    /// The old number of each new function that has one, and the functions without it.
-    fn match_functions(&mut self) -> Option<(HashMap<FuncId, FuncId>, Vec<FuncId>)> {
+    /// The old number of each new function that has one, the functions without it, and timers and
+    /// `on` that are not there any more.
+    fn match_functions(&mut self) -> Option<Matched> {
         let names = |program: &Program, class: &dyn Fn(ClassId) -> Option<ClassId>| {
             let codes = all_codes(program);
             let tests = test_classes(program);
@@ -459,11 +468,15 @@ impl Merge<'_> {
             }
         }
         // Values of fields are compared together with the fields.
-        let is_gone = known.values().any(|id| {
+        let gone = known.into_values().filter(|id| {
             let function = &self.old.functions[*id];
             !is_library(function) && !is_field(function)
         });
-        (!is_gone).then_some((pairs, added))
+        let gone: Vec<FuncId> = gone.collect();
+        let mut names = gone.iter().map(|id| &self.old.functions[*id].name);
+        names
+            .all(|name| is_hidden(name))
+            .then_some((pairs, added, gone))
     }
 
     // Comparison
@@ -512,7 +525,7 @@ impl Merge<'_> {
         changed
     }
 
-    /// Actors whose fields have changed.
+    /// Actors whose fields, timers or types after `on` have changed.
     fn compare_classes(
         &mut self,
         changed: &BTreeSet<FuncId>,
@@ -527,6 +540,9 @@ impl Merge<'_> {
             let values = class.fields.iter();
             let mut values = values.flat_map(|field| [field.default, field.lazy]);
             let has_new_value = values.any(|func| func.is_some_and(|func| changed.contains(&func)));
+            let timers = class.method(START_TIMERS);
+            let has_new_timers = timers.is_some_and(|timers| changed.contains(&timers.func))
+                || hidden_names(&known) != hidden_names(&class);
             for one in [&mut known, &mut class] {
                 forget_functions(one);
             }
@@ -538,7 +554,8 @@ impl Merge<'_> {
                 &mut known,
             );
             ids::class(&mut Plain(&mut self.map), &mut class);
-            if class.is_actor() && (has_new_value || class.fields != known.fields) {
+            if class.is_actor() && (has_new_value || has_new_timers || class.fields != known.fields)
+            {
                 actors.insert(place, given(&known, &class)?);
                 known.fields.clone_from(&class.fields);
             }
@@ -835,14 +852,20 @@ fn forget_functions(class: &mut Class) {
     class.invariants.fill(Program::MAIN);
 }
 
+fn hidden_names(class: &Class) -> BTreeSet<Rc<str>> {
+    let names = class.methods.iter().map(|method| method.name.clone());
+    names.filter(|name| is_hidden(name)).collect()
+}
+
 /// Every old method must be there with the same first line. A mixin gives its methods to others, so
-/// it cannot have new ones. After that the lists are the same.
+/// it cannot have new ones. After that the lists are the same. Timers and `on` can go: nobody calls them by name.
 fn compare_methods(known: &mut Class, class: &mut Class) -> Option<()> {
     let old = std::mem::take(&mut known.methods);
     let new = std::mem::take(&mut class.methods);
+    let mut old_named = old.iter().filter(|method| !is_hidden(&method.name));
     let old_own = std::mem::take(&mut known.class_methods);
     let new_own = std::mem::take(&mut class.class_methods);
-    let is_same = old.iter().all(|method| new.contains(method))
+    let is_same = old_named.all(|method| new.contains(method))
         && old_own.iter().all(|method| new_own.contains(method));
     let has_more = new.len() > old.len() || new_own.len() > old_own.len();
     (is_same && !(has_more && is_mixin(known))).then_some(())

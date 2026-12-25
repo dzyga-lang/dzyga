@@ -210,6 +210,7 @@ fn runs_examples() {
         "actor_timeouts",
         "actor_stop",
         "keyed_actors",
+        "timers",
         "contracts",
         "constructors",
     ] {

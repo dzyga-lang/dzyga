@@ -1,0 +1,62 @@
+# borrow gives a function the value of the caller itself and not a copy. With borrow a function
+# only reads it, with borrow mut it can change it too.
+struct Point
+  x : Int = 0
+  y : Int = 0
+end
+
+struct Line
+  from : Point = Point.new
+  to : Point = Point.new
+end
+
+def move_right(point : borrow mut Point, by : Int)
+  point.x += by
+end
+
+def length(line : borrow Line) : Int
+  (line.to.x - line.from.x).abs + (line.to.y - line.from.y).abs
+end
+
+start = Point.new(x: 1, y: 2)
+move_right(start, 4)
+puts start
+
+# A struct changes where it lies: in a field, in an array.
+line = Line.new(to: Point.new(x: 3))
+move_right(line.to, 7)
+puts line.to, length(line)
+
+points = [Point.new, Point.new]
+move_right(points[1], 5)
+puts points
+
+# A borrowed struct belongs to the caller, with makes a copy that can be kept.
+def moved(point : borrow Point, by : Int) : Point
+  copy = point.with
+  copy.x += by
+  copy
+end
+
+puts moved(start, 10), start
+
+def count_words(text : String, counts : borrow mut Hash(String, Int))
+  for word in text.split(" ")
+    counts[word] = (counts[word] ?? 0) + 1
+  end
+end
+
+counts : Hash(String, Int) = {}
+count_words("tea milk tea", counts)
+count_words("milk sugar", counts)
+puts counts
+
+def add_even(ids : borrow mut Set(Int), upto : Int)
+  for n in 1..upto
+    ids << n if n % 2 == 0
+  end
+end
+
+ids = Set[1]
+add_even(ids, 6)
+puts ids

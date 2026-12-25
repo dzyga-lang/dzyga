@@ -50,6 +50,18 @@ pub struct Address {
     pub is_async: bool,
 }
 
+/// How many seconds are in this `Duration`. `None` if it is something else.
+pub fn seconds(program: &Program, time: &Value) -> Result<Option<i64>, String> {
+    let time = match time.inner() {
+        Value::Struct(time) if Some(time.class) == program.duration => time.get(0, program)?,
+        _ => return Ok(None),
+    };
+    let Value::Int(seconds) = time else {
+        unreachable!("`Duration` checks its field");
+    };
+    Ok(Some(seconds))
+}
+
 /// `acc.within(30.seconds)`
 pub fn within(program: &Program, actor: &Rc<Object>, call: &MethodCall) -> Result<Value, String> {
     call.check_bang(Bang::Useless, program)?;
@@ -60,18 +72,10 @@ pub fn within(program: &Program, actor: &Rc<Object>, call: &MethodCall) -> Resul
         [time] if call.written.labels.is_empty() => time.inner(),
         _ => return Err("`within` takes the time: `acc.within(30.seconds).name(...)`".into()),
     };
-    let seconds = match time {
-        Value::Struct(time) if Some(time.class) == program.duration => time.get(0, program)?,
-        other => {
-            let ty = other.type_name();
-            return Err(format!(
-                "`within` takes `Duration`, found `{ty}`: `acc.within(30.seconds).name(...)`"
-            ));
-        }
-    };
-    let Value::Int(seconds) = seconds else {
-        unreachable!("`Duration` checks its field");
-    };
+    let seconds = seconds(program, time)?.ok_or_else(|| {
+        let ty = time.type_name();
+        format!("`within` takes `Duration`, found `{ty}`: `acc.within(30.seconds).name(...)`")
+    })?;
     match u64::try_from(seconds) {
         Ok(seconds) if seconds > 0 => Ok(Value::Post(Rc::new(Address {
             actor: actor.clone(),

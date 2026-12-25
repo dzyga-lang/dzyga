@@ -18,7 +18,7 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{
     Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Method, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Span};
+use dzyga_syntax::{Error, Op, Span, is_hidden};
 
 use super::debugger::Point;
 use super::extensions::{ExtensionInfo, TextName};
@@ -330,7 +330,8 @@ impl ClassInfo {
     /// Fields and methods that code of this class can name without a dot.
     pub fn bare_names(&self) -> impl Iterator<Item = &str> {
         let methods = self.methods.iter().map(|method| &*method.name);
-        let methods = methods.filter(|name| self.visible_method(name).is_some());
+        let methods =
+            methods.filter(|name| !is_hidden(name) && self.visible_method(name).is_some());
         let fields = self.fields.iter().map(|field| &*field.name);
         methods.chain(fields.filter(|name| self.visible_field(name).is_some()))
     }
@@ -1105,6 +1106,7 @@ impl Context {
         if class.kind == ClassKind::Actor && !method.on_class {
             self.check_actor_params(def);
             self.check_hook(def);
+            self.check_event(self.classes[info.id].scope, def);
         }
         let rest = def.params.iter().find(|param| param.rest);
         let fixed = is_operator(&def.name)
@@ -1766,7 +1768,12 @@ impl Builder<'_> {
         // Such an integer stays as it is, and then its type is wrong.
         let hint = hint.filter(|_| !is_inexact(value)).unwrap_or_default();
         if op == Op::Assign {
-            let new = self.value_as(value, hint);
+            let setter = class.and_then(|id| self.cx.classes[id].setter(name));
+            let new = if setter.is_some_and(|setter| setter.lends_first()) {
+                self.lent_value(value, hint, true)
+            } else {
+                self.looked_up_value(value, hint, &setter_name(name))
+            };
             return write(self, new, literal);
         }
         let read = InstrKind::Method {
@@ -1816,7 +1823,8 @@ impl Builder<'_> {
         };
         let hint = hint.unwrap_or_default();
         if op == Op::Assign {
-            let value = self.value_as(value, hint);
+            let lent = setter.as_ref().is_some_and(|setter| setter.lends_first());
+            let value = self.lent_value(value, hint, lent);
             return self.write_self(name, setter.as_deref(), field.as_ref(), value, place);
         }
         let why = self.f.compound.clone();

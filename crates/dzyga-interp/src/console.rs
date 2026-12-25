@@ -13,6 +13,7 @@ use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again, st
 use crate::settings::Settings;
 use crate::stopping::Living;
 use crate::supervisors::Team;
+use crate::timers::Timers;
 use crate::value::Value;
 
 /// Where a console input writes.
@@ -34,6 +35,7 @@ pub struct Session {
     cells: Vec<Value>,
     team: Team,
     living: Living,
+    timers: Timers,
 }
 
 impl Session {
@@ -44,6 +46,7 @@ impl Session {
             cells: Vec::new(),
             team: Team::default(),
             living: Living::default(),
+            timers: Timers::default(),
         };
         session.execute(program, Program::MAIN, input, streams)?;
         Ok(session)
@@ -115,7 +118,8 @@ impl Session {
             mail: Mail::default(),
             team: self.team.clone(),
             living: self.living.clone(),
-            stops_actors: false,
+            timers: self.timers.clone(),
+            is_whole: false,
         }
     }
 

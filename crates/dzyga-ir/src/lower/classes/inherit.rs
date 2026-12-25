@@ -13,7 +13,7 @@ use dzyga_syntax::ast::{
 use super::{ClassInfo, FieldInfo, Hidden, MethodInfo, is_operator, setter_name};
 use crate::lower::generic::give_types;
 use crate::lower::scopes::{Missing, ScopeId};
-use crate::lower::{Builder, Context, Item, LocalKind, Ty, super_params};
+use crate::lower::{Builder, Context, Item, LocalKind, ParamInfo, Ty, super_params};
 use crate::methods::{SUPER_LIBRARY, library_method};
 use crate::{Access, Bang, BlockSource, ClassId, FieldId, FuncId, InstrKind, Library, VarId};
 
@@ -958,11 +958,13 @@ impl Builder<'_> {
             }
             let mut values: Vec<VarId> = object.into_iter().collect();
             let mut block = None;
-            for (param, local) in def.params.iter().zip(super_params(def)) {
+            // The block is the last parameter.
+            for (i, (param, local)) in def.params.iter().zip(super_params(def)).enumerate() {
                 if param.block {
                     block = self.super_block(&local, span);
                 } else {
-                    let value = self.super_param(&local, span);
+                    let is_lent = signature.params.get(i).is_some_and(ParamInfo::is_lent);
+                    let value = self.super_param(&local, is_lent, span);
                     // The parent gets the elements, not the array itself, so it has its own array.
                     values.push(if param.rest {
                         self.emit(InstrKind::Splat(value), span)
@@ -1028,7 +1030,7 @@ impl Builder<'_> {
         let value = match (args, param) {
             (None, None) => None,
             (Some([]), None) if block.is_none() => None,
-            (None, Some(_)) => Some(self.super_param(&super_params(def)[0], span)),
+            (None, Some(_)) => Some(self.super_param(&super_params(def)[0], false, span)),
             (Some([arg]), Some(param))
                 if block.is_none()
                     && !arg.is_splat()
@@ -1070,12 +1072,15 @@ impl Builder<'_> {
     }
 
     /// The current value of a method parameter.
-    fn super_param(&mut self, local: &str, span: Span) -> VarId {
+    fn super_param(&mut self, local: &str, is_lent: bool, span: Span) -> VarId {
         let (level, id, cell) = match self.local(local) {
             Some((level, LocalKind::Var { id, cell, .. })) => (level, *id, *cell),
             _ => unreachable!("the parameters of a method are visible everywhere inside it"),
         };
-        let read = self.read(level, id, cell, span);
+        let mut read = self.read(level, id, cell, span);
+        if is_lent {
+            read = InstrKind::Place(Box::new(read));
+        }
         self.emit(read, span)
     }
 

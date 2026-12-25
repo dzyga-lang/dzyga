@@ -24,6 +24,7 @@ use crate::keys::{self, Action, Keys};
 use crate::lazy;
 use crate::ops;
 use crate::ready;
+use crate::run::Publish;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
 use crate::sort::Sorting;
 use crate::stopping::Stopping;
@@ -98,6 +99,8 @@ pub enum Steps {
     Restart(Restart),
     /// Sends a message that nobody waits for yet.
     Post(Post),
+    /// Sends an event to those who listen to it.
+    Publish(Publish),
     /// Waits for the answer: `await`.
     Wait(Wait),
     /// Calls a method with its own time to wait.
@@ -132,7 +135,12 @@ impl Steps {
             Self::Guard(_) => unreachable!("`go_on` starts the checks itself"),
             Self::Restart(_) => unreachable!("`go_on` starts the actors itself"),
             Self::Stopping(_) => unreachable!("`go_on` stops the actors itself"),
-            Self::Post(_) | Self::Wait(_) | Self::Limited(_) | Self::Turn(_) | Self::Finish(_) => {
+            Self::Publish(_)
+            | Self::Post(_)
+            | Self::Wait(_)
+            | Self::Limited(_)
+            | Self::Turn(_)
+            | Self::Finish(_) => {
                 unreachable!("`go_on` looks at the queues itself")
             }
             Self::Start(start) => start.next(program, result),

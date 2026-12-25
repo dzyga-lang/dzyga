@@ -112,3 +112,16 @@ fn program_without_actors() {
     let (out, status) = program.end();
     assert_eq!((&*out, status.signal()), ("", Some(15)));
 }
+
+#[test]
+fn waiting_for_a_timer() {
+    for (signal, code) in [("TERM", 143), ("INT", 130)] {
+        let text = "actor A\n  after 1.seconds do\n    Log.info(\"ready\")\n  end\n  \
+                    every 1000.seconds do\n    puts \"never\"\n  end\n  def on_stop\n    \
+                    puts \"stop\"\n  end\nend\nA.spawn\nputs \"end\"";
+        let program = Program::start(&format!("signal_timer_{signal}"), text);
+        program.kill(signal);
+        let (out, status) = program.end();
+        assert_eq!((&*out, status.code()), ("end\nstop\n", Some(code)));
+    }
+}
