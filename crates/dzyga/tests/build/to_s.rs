@@ -120,6 +120,43 @@ puts i == i"##;
     same_with_gc("to_s_own", source);
 }
 
+/// The same for a `to_s` that takes no memory, and `String` next to `nil`.
+#[test]
+fn own_to_s_gives_a_literal() {
+    let source = r##"struct Point
+  x : Int = 0
+  def to_s : String
+    "p"
+  end
+end
+struct Box
+  point : Point
+end
+enum E
+  a(p : Point)
+end
+t = "a#{1}"
+puts "a" == nil, nil == "a", "a" != nil, nil != "a", t == nil, nil == t, t != nil
+p = Point.new
+puts p, "#{p}", p.to_s, p.to_s.size
+box = Box.new(point: p)
+puts "#{box}", box
+q : Point? = nil
+puts q, [q]
+q = p
+puts q, "[#{q}]"
+ps : Array(Point?) = [nil, p]
+puts ps, ps.join("-")
+e = E.a(p)
+puts e, (p, 2), [e]
+def some(b : Bool) : String?
+  b ? "s" : nil
+end
+puts some(true) == nil, nil == some(false), "s" == some(true), some(false) != "s"
+puts (t, nil) == ("a1", nil)"##;
+    same_with_gc("to_s_literal", source);
+}
+
 #[test]
 fn panic_in_own_to_s() {
     let own = "struct Z\n  n : Int\n  def to_s : String\n    \"#{10 / n}\"\n  end\nend\n";
