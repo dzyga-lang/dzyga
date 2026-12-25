@@ -1,24 +1,31 @@
-//! The `dzyga run --watch` command: watches the files and runs the program again after a change.
+//! The `dzyga run --watch` command: watches the files and gives every change to the program, or runs
+//! it again if that is not possible.
 //! The program itself runs in another process, otherwise an endless loop could not be stopped.
 
+mod link;
 mod snapshot;
+pub mod version;
 
 use std::env;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command};
+use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dzyga_macro::Files;
 
 use crate::project::{Project, check_can_reread};
-use crate::{Show, check_program, run_to};
+use crate::run_to;
+pub use link::Desk;
+use link::{Answer, Link};
 use snapshot::{Changes, Snapshot, Watched};
+use version::Checked;
 
 /// Hidden command: the process that runs the program. It is followed by the process number of
-/// `dzyga run --watch` itself, the file and the arguments.
+/// `dzyga run --watch` itself, the path of the link, the file and the arguments.
 pub const PROCESS: &str = "__run";
 
 /// Files must stay unchanged this long before the check starts.
@@ -38,6 +45,9 @@ pub fn watch(path: &Path, args: Vec<String>) -> Result<u8, ()> {
         args,
         input: InputFile::new(),
         program: None,
+        last: None,
+        is_broken: false,
+        is_stale: false,
     };
     let mut watched = Watched::new(path);
     // A snapshot always comes before the check: the next one will show a change made during it.
@@ -47,10 +57,11 @@ pub fn watch(path: &Path, args: Vec<String>) -> Result<u8, ()> {
     changes.follow(watched.follow(&read));
     loop {
         thread::sleep(pause);
-        runner.look()?;
+        runner.follow()?;
         let (next, next_pause) = look(&mut watched);
         pause = next_pause;
         if let Some(changed) = changes.next(next) {
+            runner.is_stale |= changed.needs_start();
             let read = runner.update(Some(&watched.names(&changed)))?;
             changes.follow(watched.follow(&read));
         }
@@ -76,13 +87,23 @@ fn say(text: &str) -> Result<(), ()> {
     io::stderr().write_all(line.as_bytes()).map_err(|_| ())
 }
 
-fn changed_text(names: &[String]) -> String {
+/// What the command does with the changes.
+#[derive(Clone, Copy)]
+enum Way {
+    Reloaded,
+    Restarting,
+}
+
+fn changed_text(names: &[String], way: Way) -> String {
     let shown = names.len().min(3);
     let mut text = format!("changed {}", names[..shown].join(", "));
     if names.len() > shown {
         text += &format!(" and {} more", names.len() - shown);
     }
-    text + ", restarting"
+    text + match way {
+        Way::Reloaded => ", reloaded",
+        Way::Restarting => ", restarting",
+    }
 }
 
 /// Starts and stops the program.
@@ -94,71 +115,131 @@ struct Runner<'a> {
     input: Option<InputFile>,
     /// The program if it is still running.
     program: Option<Running>,
+    /// The last version without errors.
+    last: Option<Rc<Checked>>,
+    /// Whether the files have errors now.
+    is_broken: bool,
+    /// Something has changed that only a new process will see.
+    is_stale: bool,
+}
+
+/// What is known about the program.
+#[derive(PartialEq)]
+enum State {
+    /// It is running, or it has ended and the command has said so.
+    Fine,
+    /// It has not taken the last version and never will.
+    Behind,
 }
 
 impl Runner<'_> {
     /// If the program has ended, says so.
-    fn look(&mut self) -> Result<(), ()> {
+    fn look(&mut self) -> Result<State, ()> {
         let Some(program) = &mut self.program else {
-            return Ok(());
+            return Ok(State::Fine);
         };
-        let reason = match program.0.try_wait() {
-            Ok(None) => return Ok(()),
+        program.hear();
+        let reason = match program.child.try_wait() {
+            Ok(None) if program.has_refused => return Ok(State::Behind),
+            Ok(None) => return Ok(State::Fine),
             Ok(Some(status)) => match status.code() {
                 Some(code) => format!("exit code {code}"),
                 None => "program was stopped".to_string(),
             },
             Err(error) => format!("could not find out if the program is running: {error}"),
         };
+        program.hear_last();
+        if program.is_behind() && !self.is_broken {
+            return Ok(State::Behind);
+        }
         self.program = None;
-        say(&format!("{reason}, {WAITING}"))
+        say(&format!("{reason}, {WAITING}"))?;
+        Ok(State::Fine)
     }
 
-    /// Checks the new version and, if it is fine, starts it instead of the old one. `names` are
-    /// the changed files, there are none on the first start. The answer is the files that macros
-    /// have read.
+    /// The same between changes: starts the program that has not taken the last version.
+    fn follow(&mut self) -> Result<(), ()> {
+        if self.look()? == State::Behind && !self.is_broken {
+            self.start(Some(&[]))?;
+        }
+        Ok(())
+    }
+
+    /// Checks the new version and, if it is fine, gives it to the program or starts it instead of
+    /// the old one. `names` are the changed files, there are none on the first start. The answer is
+    /// the files that macros have read.
     fn update(&mut self, names: Option<&[String]>) -> Result<Files, ()> {
         let project = check_can_reread(self.path).and_then(|()| Project::read(self.path));
-        let (is_good, files) = match project {
-            Err(()) => (false, Files::default()),
+        let (new, files) = match project {
+            Err(()) => (None, Files::default()),
             Ok((mut project, main)) => {
-                // The program itself will report warnings.
-                let checked = check_program(&mut project, main, Show::IfBroken);
-                (checked.is_ok(), project.files)
+                let checked = Checked::new(&mut project, main);
+                (checked.ok(), project.files)
             }
         };
-        self.start(is_good, names)?;
+        // The old one could have ended during the check.
+        let state = self.look()?;
+        self.is_broken = new.is_none();
+        let Some(new) = new else {
+            match self.program {
+                Some(_) => say("error, the old version is still running")?,
+                None => say(&format!("error, {WAITING}"))?,
+            }
+            return Ok(files);
+        };
+        let new = Rc::new(new);
+        self.last = Some(new.clone());
+        let can_take = state == State::Fine && !self.is_stale;
+        if let (Some(program), Some(names), true) = (&mut self.program, names, can_take)
+            && program.give(&new, names)
+        {
+            say(&changed_text(names, Way::Reloaded))?;
+            new.show_warnings();
+            return Ok(files);
+        }
+        self.start(names)?;
         Ok(files)
     }
 
-    fn start(&mut self, is_good: bool, names: Option<&[String]>) -> Result<(), ()> {
-        // The old one could have ended during the check.
-        self.look()?;
-        if !is_good {
-            return match self.program {
-                Some(_) => say("error, the old version is still running"),
-                None => say(&format!("error, {WAITING}")),
-            };
-        }
+    /// Starts the last version. The files that the old program has not seen are named too.
+    fn start(&mut self, names: Option<&[String]>) -> Result<(), ()> {
         // The new one starts when the old one is already gone.
-        self.program = None;
+        let old = self.program.take();
+        let mut late = old.map_or(Vec::new(), Running::into_late);
         if let Some(names) = names {
-            say(&changed_text(names))?;
+            add_names(&mut late, names);
+            say(&changed_text(&late, Way::Restarting))?;
         }
+        self.is_stale = false;
         if let Some(input) = &mut self.input {
             input.rewind();
         }
+        let link = Link::new().ok();
+        let path = link.as_ref().map_or(link::NONE.into(), Link::path);
         let started = Command::new(&self.dzyga)
             .arg(PROCESS)
             .arg(process::id().to_string())
+            .arg(path)
             .arg(self.path)
             .args(&self.args)
             .spawn();
         match started {
-            Ok(child) => self.program = Some(Running(child)),
+            Ok(child) => {
+                let version = self.last.clone().expect("it starts only without errors");
+                self.program = Some(Running::new(child, link, version));
+            }
             Err(error) => say(&format!("could not start the program: {error}, {WAITING}"))?,
         }
         Ok(())
+    }
+}
+
+/// Every name once.
+fn add_names(names: &mut Vec<String>, new: &[String]) {
+    for name in new {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
     }
 }
 
@@ -191,23 +272,115 @@ impl InputFile {
 }
 
 /// The process with the program. It stops together with this value.
-struct Running(Child);
+struct Running {
+    child: Child,
+    link: Option<Link>,
+    /// What it runs, or will run when it takes everything it was given.
+    version: Rc<Checked>,
+    /// The number of the last version that was given.
+    given: u64,
+    /// The number of the last one that it has taken.
+    taken: u64,
+    has_refused: bool,
+    /// The files whose changes it has not taken yet.
+    late: Vec<String>,
+}
+
+impl Running {
+    fn new(child: Child, link: Option<Link>, version: Rc<Checked>) -> Self {
+        Self {
+            child,
+            link,
+            version,
+            given: 0,
+            taken: 0,
+            has_refused: false,
+            late: Vec::new(),
+        }
+    }
+
+    /// `false` if the program has to start again.
+    fn give(&mut self, new: &Rc<Checked>, names: &[String]) -> bool {
+        let Some(link) = &mut self.link else {
+            return false;
+        };
+        let Some(reload) = self.version.reload(new) else {
+            return false;
+        };
+        let number = self.given + 1;
+        let child = &mut self.child;
+        let mut others = Vec::new();
+        let has_got = link.send(
+            number,
+            &new.bundle,
+            &mut || matches!(child.try_wait(), Ok(None)),
+            &mut |answer| others.push(answer),
+        );
+        // After that it could have taken the one before.
+        others.into_iter().for_each(|answer| self.note(answer));
+        self.given = number;
+        add_names(&mut self.late, names);
+        if has_got && !self.has_refused {
+            self.version = Rc::new(new.running(reload.version));
+        }
+        has_got && !self.has_refused
+    }
+
+    fn note(&mut self, answer: Answer) {
+        match answer {
+            Answer::Got(_) => {}
+            Answer::Done(number) => {
+                self.taken = number;
+                if !self.is_behind() {
+                    self.late.clear();
+                }
+            }
+            // A newer one that it has not looked at yet can be fine.
+            Answer::Refused(number) => self.has_refused |= number == self.given,
+        }
+    }
+
+    fn hear(&mut self) {
+        let answers = self.link.as_mut().map(Link::answers);
+        for answer in answers.into_iter().flatten() {
+            self.note(answer);
+        }
+    }
+
+    /// The process has ended.
+    fn hear_last(&mut self) {
+        let answers = self.link.take().map(Link::last_answers);
+        for answer in answers.into_iter().flatten() {
+            self.note(answer);
+        }
+    }
+
+    fn is_behind(&self) -> bool {
+        self.taken < self.given
+    }
+
+    fn into_late(mut self) -> Vec<String> {
+        std::mem::take(&mut self.late)
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
         // It could have ended by itself.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
-/// Runs the program for the command whose process has this number.
-pub fn process(command: u32, path: &Path, args: Vec<String>) -> Result<u8, ()> {
+/// Runs the program for the command whose process has this number. New versions come through
+/// `link`.
+pub fn process(command: u32, link: &Path, path: &Path, args: Vec<String>) -> Result<u8, ()> {
     end_with(command).map_err(|error| eprintln!("dzyga: could not start: {error}"))?;
+    let desk = version::desk(link);
     // This output passes on every line at once: the program may be stopped.
     // The program can be killed at any moment, and nobody would give the terminal back after the
     // editor.
-    run_to(&mut io::stdout().lock(), path, args, false)
+    run_to(&mut io::stdout().lock(), path, args, false, desk)
 }
 
 /// Ends this process when the command is gone: the program may be endless.
@@ -251,7 +424,9 @@ mod tests {
             ),
         ] {
             let names: Vec<String> = names.iter().map(ToString::to_string).collect();
-            assert_eq!(changed_text(&names), expected);
+            assert_eq!(changed_text(&names, Way::Restarting), expected);
+            let expected = expected.replace("restarting", "reloaded");
+            assert_eq!(changed_text(&names, Way::Reloaded), expected);
         }
     }
 

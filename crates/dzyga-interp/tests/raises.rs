@@ -10,7 +10,7 @@ use dzyga_ir::{Program, lower, lower_files};
 use dzyga_syntax::{Error, Sources, parse, parse_one};
 
 const PROGRAMS: u64 = 2000;
-const THREADS: u64 = 4;
+const THREADS: u64 = 2;
 const ERRORS: [&str; 3] = ["A", "B", "C"];
 
 const START: &str = "\

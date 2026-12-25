@@ -10,6 +10,7 @@ use dzyga_syntax::Span;
 
 use crate::actors::State;
 use crate::futures::queue;
+use crate::renew;
 use crate::run::Stack;
 use crate::value::{Object, Value};
 
@@ -158,7 +159,7 @@ fn add(
     span: Span,
 ) -> Picked {
     let place = about(program, class).place;
-    let actor = Rc::new(Object::new(program, class, Ty::Class(class)));
+    let actor = renew::note(Object::new(program, class, Ty::Class(class)));
     let values = vec![None; program.classes[class].fields.len()];
     actor.note_spawn(&values, None, span);
     actor.note_root(Charge::Own);

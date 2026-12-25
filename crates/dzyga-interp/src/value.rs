@@ -14,6 +14,7 @@ use crate::falls::Actor;
 use crate::futures::Future;
 use crate::ops;
 use crate::range::Range;
+use crate::renew;
 use crate::settings::HIDDEN;
 use crate::table::Table;
 use crate::timeouts::Address;
@@ -162,7 +163,7 @@ impl Value {
 
     fn copy_at(&self, depth: usize) -> Result<Self, String> {
         match self {
-            Self::Struct(object) => Ok(Self::Struct(Rc::new(object.copy(depth)?))),
+            Self::Struct(object) => Ok(Self::Struct(renew::note(object.copy(depth)?))),
             Self::Place(place) => place.value.copy_at(depth),
             _ => Ok(self.clone()),
         }
@@ -796,19 +797,21 @@ enum Slot {
     /// The `lazy` expression is running now.
     Computing,
     Ready(Value),
+    /// What the `lazy` expression has given.
+    Computed(Value),
 }
 
 impl Slot {
     fn value(&self) -> Option<&Value> {
         match self {
-            Self::Ready(value) => Some(value),
+            Self::Ready(value) | Self::Computed(value) => Some(value),
             Self::Empty | Self::Computing => None,
         }
     }
 
     fn into_value(self) -> Option<Value> {
         match self {
-            Self::Ready(value) => Some(value),
+            Self::Ready(value) | Self::Computed(value) => Some(value),
             Self::Empty | Self::Computing => None,
         }
     }
@@ -849,9 +852,29 @@ impl Object {
     /// Takes away all the values, together with those of `lazy` and of decorators.
     pub fn clear(&self) {
         let count = self.fields.borrow().len();
+        self.clear_to(count);
+    }
+
+    /// The same, and then the object has so many fields.
+    pub fn clear_to(&self, count: usize) {
         let old = self.fields.replace(vec![Slot::Empty; count]);
         let slots = self.slots.take();
         drop((old, slots));
+    }
+
+    /// What the expressions of `lazy` and `@memoized` have given will be computed again. `memoized`
+    /// is the functions of `@memoized`.
+    pub fn forget(&self, memoized: &HashSet<FuncId>) {
+        let mut old = Vec::new();
+        for slot in self.fields.borrow_mut().iter_mut() {
+            if matches!(slot, Slot::Computed(_)) {
+                old.extend(std::mem::replace(slot, Slot::Empty).into_value());
+            }
+        }
+        let gone = |(slot, _): &mut (SlotId, Value)| memoized.contains(&slot.func);
+        let slots: Vec<_> = self.slots.borrow_mut().extract_if(.., gone).collect();
+        old.extend(slots.into_iter().map(|(_, value)| value));
+        release(old);
     }
 
     pub fn is_open(&self) -> bool {
@@ -900,6 +923,7 @@ impl Object {
             if old.value().is_some() {
                 let value = parts.next().expect("there is a copy of each field");
                 self.set(field, value);
+                self.keep_mark(field, old);
             }
         }
         for ((slot, _), cell) in from.slots.borrow().iter().zip(parts) {
@@ -910,6 +934,26 @@ impl Object {
     pub fn get(&self, field: FieldId, program: &Program) -> Result<Value, String> {
         self.value(field)
             .ok_or_else(|| self.no_value(field, program))
+    }
+
+    /// The value of a `lazy` field from its expression.
+    pub fn set_computed(&self, field: FieldId, value: Value) {
+        self.set(field, value);
+        self.mark_computed(field);
+    }
+
+    fn mark_computed(&self, field: FieldId) {
+        let slot = &mut self.fields.borrow_mut()[field];
+        if let Slot::Ready(value) = std::mem::replace(slot, Slot::Empty) {
+            *slot = Slot::Computed(value);
+        }
+    }
+
+    /// The value has just been written, and `from` is where it was copied from.
+    fn keep_mark(&self, field: FieldId, from: &Slot) {
+        if matches!(from, Slot::Computed(_)) {
+            self.mark_computed(field);
+        }
     }
 
     /// The cell of a field of a decorator, if it is already there.
@@ -967,6 +1011,7 @@ impl Object {
         let fields = self.fields.borrow();
         let copies = fields.iter().map(|field| match field {
             Slot::Ready(value) => value.copy_at(depth + 1).map(Slot::Ready),
+            Slot::Computed(value) => value.copy_at(depth + 1).map(Slot::Computed),
             Slot::Empty | Slot::Computing => Ok(Slot::Empty),
         });
         Ok(Self {
@@ -1005,7 +1050,9 @@ impl Object {
     fn is_shared(self: &Rc<Self>) -> bool {
         Rc::strong_count(self) > 1
             || self.fields.borrow().iter().any(|field| match field {
-                Slot::Ready(Value::Struct(inner)) => inner.is_shared(),
+                Slot::Ready(Value::Struct(inner)) | Slot::Computed(Value::Struct(inner)) => {
+                    inner.is_shared()
+                }
                 _ => false,
             })
     }
@@ -1014,7 +1061,10 @@ impl Object {
     fn refill(&self, new: &Self) {
         for (id, field) in new.fields.borrow().iter().enumerate() {
             match field {
-                Slot::Ready(value) => self.set(id, value.clone()),
+                Slot::Ready(value) | Slot::Computed(value) => {
+                    self.set(id, value.clone());
+                    self.keep_mark(id, field);
+                }
                 Slot::Empty | Slot::Computing => {
                     let old = std::mem::replace(&mut self.fields.borrow_mut()[id], Slot::Empty);
                     drop(old);

@@ -185,6 +185,14 @@ pub struct Changed {
 }
 
 impl Changed {
+    /// Whether only a new process will see it: a program that is running can get only code.
+    pub fn needs_start(&self) -> bool {
+        self.files.iter().any(|(kind, path)| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            *kind != Kind::Code || name.starts_with(".env")
+        })
+    }
+
     fn is_empty(&self) -> bool {
         !self.given && self.files.is_empty()
     }

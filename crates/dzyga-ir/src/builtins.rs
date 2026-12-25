@@ -128,6 +128,7 @@ impl Code {
                 lambda: None,
                 is_dynamic: false,
                 raises: Vec::new(),
+                leaves: Vec::new(),
                 forall: Rc::default(),
                 given: Vec::new(),
                 made: Vec::new(),

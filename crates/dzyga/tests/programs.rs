@@ -71,7 +71,7 @@ fn runs_programs() {
     // An empty list would pass without checking anything.
     assert!(names.len() >= 20, "found only {names:?}");
     // One thread takes every few names: all at once would be too many processes.
-    let threads = thread::available_parallelism().map_or(1, |count| count.get().min(4));
+    let threads = thread::available_parallelism().map_or(1, |count| count.get().min(2));
     thread::scope(|scope| {
         for first in 0..threads {
             let (names, folder) = (&names, &folder);
