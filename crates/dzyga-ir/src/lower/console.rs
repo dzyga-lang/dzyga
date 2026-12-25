@@ -7,8 +7,10 @@ use dzyga_syntax::ast::{ClassKind, Expr, ExprKind};
 use dzyga_syntax::{Error, Sources, Span, Tree};
 
 use super::classes::no_text;
+use super::library::TextId;
 use super::{
-    Builder, Context, Item, LocalKind, Owner, Place, bodies, is_declaration, lower_in, lower_items,
+    Builder, Context, Item, LocalKind, Owner, Place, bodies, is_declaration, lower_items,
+    with_library,
 };
 use crate::{ConstId, End, FuncId, InstrKind, Program, Ty};
 
@@ -49,12 +51,12 @@ impl Console {
     /// A console that sees the names of the project. Commands of its files are checked but not run.
     /// `Program::MAIN` computes the constants.
     pub fn open(trees: &[Tree], sources: &Sources) -> Opened {
-        let mut cx = Context {
+        let new = || Context {
             in_console: true,
             ..Context::new(Rc::default())
         };
         let project = Some((sources, None));
-        let program = lower_in(&mut cx, &bodies(trees), None, project, true);
+        let (mut cx, program) = with_library(new, &bodies(trees), None, project, true);
         let program = program.and_then(|program| cx.check_types().map(|()| program));
         let warnings = std::mem::take(&mut cx.warnings);
         let console = program.map(|program| {
@@ -83,11 +85,23 @@ impl Console {
 
     /// Appends an input. If it has errors, everything stays as it was.
     pub fn add(&mut self, tree: &Tree) -> Added {
+        let mut library = Vec::new();
+        loop {
+            match self.add_with(tree, &library) {
+                Ok(added) => return added,
+                Err(wanted) => library.extend(wanted),
+            }
+        }
+    }
+
+    /// Or the texts of the library this input needs, then everything stays as it was.
+    fn add_with(&mut self, tree: &Tree, library: &[TextId]) -> Result<Added, Vec<TextId>> {
         let mut cx = self.cx.for_input(tree.start);
         let first = self.program.functions.len();
         let mut items = Vec::new();
         let mut next_id = first + 1;
         cx.collect_main(&tree.body, &mut items, &mut next_id);
+        cx.collect_library(library, &mut items, &mut next_id);
         cx.finish_collect(&items, next_id);
         let span = Span {
             start: tree.start,
@@ -141,6 +155,10 @@ impl Console {
                 cx.no_unknown_types(&program.functions[first..], first);
             }
         }
+        let wanted = cx.wanted.take();
+        if !wanted.is_empty() {
+            checked = Err(Vec::new());
+        }
         if let Err(errors) = checked {
             program.functions.truncate(first);
             program.classes.own_mut().truncate(known.0);
@@ -149,16 +167,19 @@ impl Console {
             program.enums.set_types(types.clone());
             program.types = types;
             program.constants.truncate(known.2);
+            if !wanted.is_empty() {
+                return Err(wanted);
+            }
             let func = Err(errors);
-            return Added { func, warnings };
+            return Ok(Added { func, warnings });
         }
         self.cx = cx;
         self.vars = vars;
         self.own_check = own_check;
-        Added {
+        Ok(Added {
             func: Ok(first),
             warnings,
-        }
+        })
     }
 
     /// After an input has run, keeps what the run got to. `vars` says for each variable in order
@@ -200,6 +221,7 @@ impl Context {
             input: start,
             old_classes: self.old_classes.clone(),
             mixins: self.mixins.clone(),
+            library: self.library.clone(),
             files,
             ..Self::new(types)
         }

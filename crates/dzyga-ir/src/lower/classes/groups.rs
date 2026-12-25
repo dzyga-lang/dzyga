@@ -92,6 +92,7 @@ pub fn lower_group<'a>(
         kin: None,
         link: None,
         include: None,
+        library: None,
         broken: false,
         fields,
         methods: Vec::new(),

@@ -9,6 +9,7 @@ use dzyga_syntax::{Error, Span};
 use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
 use super::generic::find_param;
+use super::library::is_library;
 use super::scopes::Missing;
 use super::{Builder, Context, LocalKind, Named, Owner, Place, ScopeId, path};
 use crate::names::similar;
@@ -58,7 +59,7 @@ impl Context {
 
     pub fn is_dynamic(&self, span: Span) -> bool {
         let file = self.file(span);
-        file > 0 && self.dynamic.contains(&self.files[file - 1])
+        file > 0 && !is_library(span) && self.dynamic.contains(&self.files[file - 1])
     }
 
     /// The type of a value that nobody asks about.

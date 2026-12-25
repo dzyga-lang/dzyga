@@ -383,7 +383,7 @@ impl<'a> View<'a> {
                 ..
             } if self.is_array(*receiver) => match &**name {
                 "each" | "sort_in_place" => self.paths(*receiver),
-                "first" | "last" => deeper(self.paths(*receiver), &Step::Item),
+                "first" | "last" | "max" | "min" => deeper(self.paths(*receiver), &Step::Item),
                 _ => return None,
             },
             InstrKind::Method { receiver, name, .. } => self.field(*receiver, name)?,

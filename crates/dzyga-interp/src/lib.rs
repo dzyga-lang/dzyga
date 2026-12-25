@@ -16,6 +16,7 @@ mod ops;
 mod output;
 mod range;
 mod run;
+mod sort;
 mod spread;
 mod steps;
 mod strings;

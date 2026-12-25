@@ -65,9 +65,18 @@ pub fn is_class(program: &Program, value: &Value, class: ClassId) -> Outcome {
         {
             program.inherits(object.class, class)
         }
+        Value::Int(_) | Value::Float(_) | Value::Str(_) if need.is_comparable() => true,
         _ if need.kind == ClassKind::Mixin => false,
+        // A value of type `Comparable` can be a number too.
+        Value::Int(_) | Value::Float(_) | Value::Str(_) if has_order(program, class) => false,
         _ => return Err(wrong_type(&format!("`{}`", need.name), value)),
     }))
+}
+
+/// Whether the class has the mixin of numbers and strings.
+fn has_order(program: &Program, class: ClassId) -> bool {
+    let mut classes = program.classes.iter().enumerate();
+    classes.any(|(id, about)| about.is_comparable() && program.inherits(class, id))
 }
 
 fn wrong_type(need: &str, value: &Value) -> String {

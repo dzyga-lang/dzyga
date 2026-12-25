@@ -649,3 +649,30 @@ fn wrong_mixin_changes_nothing() {
     assert_eq!((&*out, code), ("=> 1\n", 0), "{errors}");
     assert_eq!(first_lines(&errors).len(), 1, "{errors}");
 }
+
+const VERSION: &str = "class Version\n  include Comparable\n  n : Int\n  \
+                       def <=>(other : Version) : Int\n    n <=> other.n\n  end\nend\n";
+
+#[test]
+fn comparable() {
+    let later = "def later?(a : Comparable, b : Comparable) : Bool\n  a > b\nend\n";
+    check(
+        &format!(
+            "x = 1\n{VERSION}{later}later?(2, x)\nlater?(Version.new(n: 1), Version.new(n: 2))\n\
+             [Version.new(n: 5), Version.new(n: 3)].min!.n\n"
+        ),
+        "=> 1\n=> true\n=> false\n=> 3\n",
+    );
+}
+
+/// An own declaration goes first from then on, and an input with an error takes nothing.
+#[test]
+fn own_comparable() {
+    let own = "mixin Comparable\n  def hi : Int\n    7\n  end\nend\n";
+    let user = "class User\n  include Comparable\nend\n";
+    let (out, errors, code) = run(&format!(
+        "{VERSION}{user}{own}{user}User.new.hi\nVersion.new(n: 1).n\n"
+    ));
+    assert_eq!((&*out, code), ("=> 7\n=> 1\n", 0), "{errors}");
+    assert_eq!(first_lines(&errors).len(), 1, "{errors}");
+}

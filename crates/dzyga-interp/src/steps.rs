@@ -17,6 +17,7 @@ use crate::keys::{self, Action, Keys};
 use crate::lazy;
 use crate::ops;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
+use crate::sort::Sorting;
 use crate::strings;
 use crate::value::{Array, Lock, Object, Piece, Printing, Value};
 
@@ -52,6 +53,12 @@ pub enum Steps {
         call: Option<Box<Frame>>,
         class: ClassId,
         op: BinaryOp,
+    },
+    /// Calls the own `<=>` methods to put elements in order.
+    Sort {
+        /// The first call, until it is made.
+        first: Option<Box<Frame>>,
+        sorting: Sorting,
     },
     /// Writes the fields of the copy for `with`.
     With {
@@ -148,6 +155,10 @@ impl Steps {
                     Value::Bool(ops::compare(*op, Some(order.cmp(&0))))
                 }))
             }
+            Self::Sort { first, sorting } => match first.take() {
+                Some(call) => Ok(Step::Call(call)),
+                None => sorting.next(program, &result),
+            },
             Self::With { copy, rest } => {
                 let class = &program.classes[copy.class];
                 while let Some((field, value)) = rest.pop() {
@@ -408,7 +419,7 @@ pub fn member(
 // Operators
 
 /// The own operator of the left value.
-fn own_operator<'a>(program: &'a Program, target: &Value, name: &str) -> Option<&'a Method> {
+pub fn own_operator<'a>(program: &'a Program, target: &Value, name: &str) -> Option<&'a Method> {
     program.classes[target.object()?.class].method(name)
 }
 
@@ -442,6 +453,9 @@ pub fn binary(
         left.inner().clone().at(Some(Lock::Operator(name.into())))
     };
     let right = for_param(program, &method.params[0], right.clone(), literal)?;
+    if order {
+        check_other(program, method, left, &right)?;
+    }
     let called = Box::new(Frame::new(program, method.func, vec![receiver, right], 0));
     if !order {
         return Ok(Called::Frame(called));
@@ -452,6 +466,30 @@ pub fn binary(
         op,
     };
     Ok(Called::Frame(Box::new(Frame::steps(steps))))
+}
+
+/// `a < b` with `a : Comparable` can get two different types.
+fn check_other(
+    program: &Program,
+    method: &Method,
+    left: &Value,
+    right: &Value,
+) -> Result<(), String> {
+    let ty = |value: &Value| value.object().map(|object| object.ty);
+    if ty(left) == ty(right) || program.functions[method.func].is_dynamic {
+        return Ok(());
+    }
+    let param = &method.params[0];
+    match boundary::misfit(program, param.ty, right) {
+        Some(reason) => {
+            let class = program.classes[left.as_object().class].title();
+            Err(format!(
+                "argument `{}` of `<=>` of {class}: {reason}",
+                param.name
+            ))
+        }
+        None => Ok(()),
+    }
 }
 
 /// `target[args]`. When the result is not from an own `[]`, a struct is copied, or stays in

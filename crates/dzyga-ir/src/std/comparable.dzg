@@ -1,0 +1,4 @@
+# Comparison itself works without it: `<` calls `<=>`, and so do `sort`, `max` and `min`.
+mixin Comparable
+  abstract def <=>(other : Comparable) : Int
+end

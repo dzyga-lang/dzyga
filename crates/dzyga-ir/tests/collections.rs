@@ -232,6 +232,26 @@ fn sort_and_sum() {
         "users.sort",
         &["`sort`", "`User`"],
     );
+    let missing = ["`max`", "`<=>`", "`User`"];
+    wrong(&format!("{users}users.max"), "users.max", &missing);
+    wrong("[1].min(1)", "[1].min(1)", &["`min`"]);
+    wrong("x : Int = [1].max", "[1].max", &["`Int?`"]);
+    right("x : Int? = [1].max\ny : Int = [1].min!\nputs [\"a\"].max ?? \"\"");
+    // The elements must fit the parameter of their `<=>`.
+    let cent = "class Money\n  n : Int\n  def <=>(other : CLASS) : Int\n    1\n  end\nend\n\
+                class Cent < Money\nend\ncents = [Cent.new(n: 1)]\n";
+    for (class, code) in [
+        ("Money", "x : Array(Cent) = cents.sort"),
+        ("Money", "x : Cent? = cents.min"),
+    ] {
+        right(&format!("{}{code}", cent.replace("CLASS", class)));
+    }
+    let other = cent.replace("CLASS", "User");
+    wrong(
+        &format!("{other}cents.sort"),
+        "cents.sort",
+        &["`sort`", "`<=>`", "`Cent`"],
+    );
     right("x : Int = [1].sum\ny : Float = [1.5].sum\nz : Array(String) = [\"a\"].sort");
 }
 

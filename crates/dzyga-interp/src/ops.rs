@@ -226,6 +226,8 @@ pub fn methods(receiver: &Value) -> &'static [&'static str] {
             "sum",
             "sort",
             "sort_in_place",
+            "max",
+            "min",
             "join",
         ],
         Value::Hash(_) => &["size", "empty?", "key?", "keys", "values", "delete"],
@@ -322,12 +324,7 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
         "include?" => unreachable!("`include?` is run by `equal`"),
         "join" => unreachable!("`join` is run by `steps`"),
         "sum" => sum(Value::Int(0), &items),
-        "sort" => sorted(&items).map(Value::array),
-        _ => sorted(&items).map(|sorted| {
-            drop(items);
-            *array.items.borrow_mut() = sorted;
-            Value::Array(array.clone())
-        }),
+        _ => unreachable!("the rest is run by `sort`"),
     }
 }
 
@@ -358,33 +355,6 @@ pub fn list(size: usize) -> Option<Vec<Value>> {
 
 pub fn size(count: usize) -> Value {
     Value::Int(i64::try_from(count).expect("memory cannot hold that many elements"))
-}
-
-fn sorted(items: &[Value]) -> Result<Vec<Value>, String> {
-    // We check in advance: sorting in Rust can crash if the order is inconsistent.
-    if let Some((first, rest)) = items.split_first() {
-        for item in rest {
-            binary(BinaryOp::Less, first, item)?;
-        }
-    }
-    let mut items = items
-        .iter()
-        .map(Value::copy)
-        .collect::<Result<Vec<_>, _>>()?;
-    items.sort_by(order);
-    Ok(items)
-}
-
-/// The order of numbers or strings for sorting.
-fn order(left: &Value, right: &Value) -> Ordering {
-    match (left, right) {
-        (Value::Int(a), Value::Int(b)) => a.cmp(b),
-        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
-        (Value::Int(a), Value::Float(b)) => int_with_float(*a, *b),
-        (Value::Float(a), Value::Int(b)) => int_with_float(*b, *a).reverse(),
-        (Value::Str(a), Value::Str(b)) => a.cmp(b),
-        _ => unreachable!("`sorted` does not let anything else through"),
-    }
 }
 
 /// Big `Int` values lose precision in `Float`, and two different numbers can be equal to the same

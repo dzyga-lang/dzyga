@@ -165,6 +165,8 @@ pub struct Class {
     pub parent: Option<ClassId>,
     /// Set for such a copy: the mixin itself.
     pub mixin: Option<ClassId>,
+    /// Set if the language knows this type by itself.
+    pub library: Option<Library>,
     /// The `include` that brought the first mixin to this class or to its ancestor.
     pub include: Option<Span>,
     /// `T` in `class Stack(T)`.
@@ -180,7 +182,18 @@ pub struct Class {
     pub class_methods: Vec<ClassMethod>,
 }
 
+/// A type of the standard library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Library {
+    Comparable,
+}
+
 impl Class {
+    /// Whether numbers and strings have this mixin.
+    pub fn is_comparable(&self) -> bool {
+        self.library == Some(Library::Comparable)
+    }
+
     pub fn is_struct(&self) -> bool {
         self.kind == ClassKind::Struct
     }

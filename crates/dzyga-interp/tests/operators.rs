@@ -266,18 +266,6 @@ fn own_order() {
     }
 }
 
-#[test]
-fn sort_does_not_use_own_order() {
-    for method in ["sort", "sort_in_place"] {
-        let code = format!("[b, a].{method}");
-        check_panic(
-            &format!("{VERSION}{code}"),
-            &code,
-            "`<` does not work with `Version` and `Version`",
-        );
-    }
-}
-
 // Own [] and []=
 
 const GRID: &str = "class Grid

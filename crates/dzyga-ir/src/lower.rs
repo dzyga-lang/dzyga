@@ -12,6 +12,7 @@ mod dbg;
 mod enums;
 mod flow;
 mod generic;
+mod library;
 mod nil;
 mod outside;
 mod raises;
@@ -23,6 +24,7 @@ mod typing;
 mod unknown;
 mod unpack;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -50,6 +52,7 @@ pub use console::{Added, Console, Opened};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
 use generic::{Found, Infer, give_types, named_by};
+use library::{TextId, is_library};
 use nil::Chain;
 pub use nil::split_bang;
 use raises::{Note, Raises, Thrown};
@@ -123,8 +126,8 @@ fn lower_as(
     project: Option<(&Sources, Option<&str>)>,
     only_constants: bool,
 ) -> Lowered {
-    let mut cx = Context::new(Rc::default());
-    let program = lower_in(&mut cx, files, main, project, only_constants);
+    let new = || Context::new(Rc::default());
+    let (mut cx, program) = with_library(new, files, main, project, only_constants);
     Lowered {
         program,
         warnings: std::mem::take(&mut cx.warnings),
@@ -133,10 +136,31 @@ fn lower_as(
     }
 }
 
-/// The same, but the names of the program stay in `cx`.
+/// Takes from the library everything the program names.
+fn with_library(
+    new: impl Fn() -> Context,
+    files: &[&[Expr]],
+    main: Option<usize>,
+    project: Option<(&Sources, Option<&str>)>,
+    only_constants: bool,
+) -> (Context, Result<Program, Vec<Error>>) {
+    let mut texts = Vec::new();
+    loop {
+        let mut cx = new();
+        let program = lower_in(&mut cx, files, &texts, main, project, only_constants);
+        let wanted = cx.wanted.take();
+        if wanted.is_empty() {
+            return (cx, program);
+        }
+        texts.extend(wanted);
+    }
+}
+
+/// `library` is the numbers of its texts.
 fn lower_in(
     cx: &mut Context,
     files: &[&[Expr]],
+    library: &[TextId],
     main: Option<usize>,
     project: Option<(&Sources, Option<&str>)>,
     only_constants: bool,
@@ -152,7 +176,7 @@ fn lower_in(
             }
         }
     }
-    let items = cx.collect(files, main);
+    let items = cx.collect(files, library, main);
     if let Some((sources, _)) = project {
         cx.name_other_places(sources);
     }
@@ -520,6 +544,9 @@ struct Context {
     copies: Vec<ClassId>,
     /// Starts of the program files. Empty if there is only one.
     files: Vec<usize>,
+    /// The texts of the library that are already here, and the ones the program needs too.
+    library: Vec<TextId>,
+    wanted: RefCell<Vec<TextId>>,
     /// Whether we are collecting names from the file being run.
     in_main: bool,
     /// Constants of the other files in the order they are computed.
@@ -625,7 +652,12 @@ impl Context {
     }
 
     /// Collects functions, classes and constants: they can be used above their description too.
-    fn collect<'a>(&mut self, files: &[&'a [Expr]], main: Option<usize>) -> Vec<Item<'a>> {
+    fn collect<'a>(
+        &mut self,
+        files: &[&'a [Expr]],
+        library: &[TextId],
+        main: Option<usize>,
+    ) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
         let args = self.array_of(Ty::Text);
         self.constants.push(Constant {
@@ -645,6 +677,7 @@ impl Context {
             }
             self.collect_main(body, &mut items, &mut next_id);
         }
+        self.collect_library(library, &mut items, &mut next_id);
         self.finish_collect(&items, next_id);
         items
     }
@@ -731,6 +764,9 @@ impl Context {
 
     /// The number of the file this place is in.
     fn file(&self, span: Span) -> usize {
+        if is_library(span) {
+            return usize::MAX;
+        }
         self.files.partition_point(|start| *start <= span.start)
     }
 

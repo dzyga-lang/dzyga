@@ -60,6 +60,10 @@ struct Point
     Point.new(x: x +% other.x, y: y +% other.y)
   end
 
+  def <=>(other : Point) : Int
+    x <=> other.x
+  end
+
   def moved(by : Int) : Point
     self.with(x: x +% by)
   end
@@ -223,6 +227,11 @@ pub fn generate(seed: u64, twists: Twists) -> (String, usize) {
         }
     }
     (generator.lines.join("\n") + "\n", generator.twist)
+}
+
+/// Whether `sort` works with these values.
+fn has_order(ty: &Ty) -> bool {
+    matches!(ty, Ty::Int | Ty::Str | Ty::Float | Ty::Point)
 }
 
 fn boxed(ty: Ty) -> Box<Ty> {
@@ -820,7 +829,12 @@ impl Gen<'_> {
                 0 => "nil".into(),
                 1 if depth > 0 => {
                     let items = self.expr(&Ty::Arr(of.clone()), deeper);
-                    format!("{items}.{}", self.rng.pick(&["first", "last"]))
+                    let ends: &[&str] = if has_order(of) {
+                        &["first", "last", "max", "min"]
+                    } else {
+                        &["first", "last"]
+                    };
+                    format!("{items}.{}", self.rng.pick(ends))
                 }
                 2 if depth > 0 => {
                     let table = self.expr(&Ty::Hash(boxed(Ty::Int), of.clone()), deeper);
@@ -928,7 +942,7 @@ impl Gen<'_> {
                 let block = self.short_block(&[&from], of);
                 format!("{items}.map {block}")
             }
-            2 if matches!(of, Ty::Int | Ty::Str | Ty::Float) => {
+            2 if has_order(of) => {
                 format!("{}.sort", self.expr(&ty, deeper))
             }
             3 => {

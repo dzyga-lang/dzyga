@@ -946,6 +946,17 @@ fn arrays_made_from_others() {
         "a << \"x\"",
         &["Array(Int)"],
     );
+    // An own `<=>` gives the result later than the call.
+    let task = "# dynamic\nclass Task\n  id : Int\n  def <=>(other : Task) : Int\n    \
+                id <=> other.id\n  end\nend\n";
+    let sort = "a = [Task.new(id: 2), Task.new(id: 1)].to(Array(Task)).sort\n";
+    check_panic(
+        "",
+        &format!("{task}{sort}puts a[0].id\na << \"x\""),
+        "1\n",
+        "a << \"x\"",
+        &["Array(Task)"],
+    );
 }
 
 /// All built-in methods: how to call them, the type of the result in an ordinary file and in a
@@ -960,6 +971,8 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
     ("[1, 2]", "sum", "", ""),
     ("[1, 2]", "sort", "Array(Int)", "Array(Int)"),
     ("[1, 2]", "sort_in_place", "", ""),
+    ("[1, 2]", "max", "", ""),
+    ("[1, 2]", "min", "", ""),
     ("[1, 2]", "each { |n| n }", "Array(Int)", "Array(Int)"),
     (
         "[1, 2]",

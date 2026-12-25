@@ -195,6 +195,7 @@ impl Context {
             kin,
             link: link.clone(),
             include: own.include,
+            library: own.library,
             broken: false,
             fields: Vec::new(),
             methods: Vec::new(),

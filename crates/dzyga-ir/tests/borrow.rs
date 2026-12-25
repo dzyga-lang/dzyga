@@ -190,7 +190,7 @@ fn nothing_changes_through_borrow() {
 #[test]
 fn what_reading_is() {
     for code in [
-        "puts list, \"#{list}\", list.first, list.sum, list.sort, list.include?(1)",
+        "puts list, \"#{list}\", list.first, list.sum, list.sort, list.max, list.include?(1)",
         "puts list == [1], [1] == list, list != list",
         "puts list.map { |n| n + 1 }, list.select { |n| n > 1 }, list.join(\" \")",
         "x = [*list]\nx << 1",

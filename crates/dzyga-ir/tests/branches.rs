@@ -536,6 +536,24 @@ fn condition_and_hidden_calls() {
         &words,
     );
     changes(start, "a : Loud", "\"#{a}\" == \"\"", "", &[]);
+    let start = "class Loud\n  def <=>(other : Loud) : Int\n    puts 1\n    0\n  end\nend\n";
+    for call in ["items.sort", "items.max", "items.min"] {
+        let words = ["`Loud.<=>`", "prints"];
+        changes(
+            start,
+            "items : Array(Loud)",
+            &format!("{call} == nil"),
+            call,
+            &words,
+        );
+        changes(
+            start,
+            "items : Array(Int)",
+            &format!("{call} == nil"),
+            "",
+            &[],
+        );
+    }
     let params = "items : Array(Int), g : Int -> Int";
     let words = ["calls a lambda"];
     changes("", params, "items.map(&g).empty?", "items.map(&g)", &words);

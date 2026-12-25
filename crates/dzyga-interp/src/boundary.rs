@@ -206,6 +206,9 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
         | (Ty::Mixin(_), Value::Object(object) | Value::Struct(object)) => {
             tags::is_kind_of(program, want, object)
         }
+        (Ty::Mixin(id), Value::Int(_) | Value::Float(_) | Value::Str(_)) => {
+            program.classes[id].is_comparable()
+        }
         (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
         (Ty::Tuple(id), Value::Tuple(tuple)) => {
             let known = types.parts(id);

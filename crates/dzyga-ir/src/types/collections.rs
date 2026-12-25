@@ -80,6 +80,8 @@ const ARRAY: &[Row] = &[
     ("sum", Takes::Nothing, Gives::Item),
     ("sort", Takes::Nothing, Gives::Same),
     ("sort_in_place", Takes::Nothing, Gives::Same),
+    ("max", Takes::Nothing, Gives::MaybeItem),
+    ("min", Takes::Nothing, Gives::MaybeItem),
     ("join", Takes::MaybeText, Gives::Type(Ty::Text)),
     EACH,
     MAP,
@@ -404,6 +406,8 @@ fn comparable(classes: &Classes, types: &Types, a: Ty, b: Ty) -> bool {
             Ty::Class(a) | Ty::Struct(a) | Ty::Mixin(a),
             Ty::Class(b) | Ty::Struct(b) | Ty::Mixin(b),
         ) => related(classes, a, b) || have_common(classes, a, b),
+        (Ty::Mixin(_), Ty::Int | Ty::Float | Ty::Text) => accepts(classes, types, a, b),
+        (Ty::Int | Ty::Float | Ty::Text, Ty::Mixin(_)) => accepts(classes, types, b, a),
         (Ty::Error(_), Ty::Error(_)) => true,
         (a, b) => same(types, a, b),
     }
@@ -1040,13 +1044,20 @@ impl Known<'_> {
         }
     }
 
+    /// Whether two values of this type can be compared with their own `<=>`.
+    fn has_order(&self, ty: Ty) -> bool {
+        let class = ty.class().and_then(|id| self.classes.get(id));
+        let method = class.and_then(|class| class.method("<=>"));
+        method.is_some_and(|method| self.accepts(method.takes(), ty))
+    }
+
     /// `sum` and `sort` do not work with every type.
     fn check_items(&self, name: &str, item: Ty) -> Result<(), Problem> {
         let (fits, what) = match name {
             "sum" => (item.is_number(), "adds numbers"),
-            "sort" | "sort_in_place" => (
-                item.is_number() || item == Ty::Text,
-                "works with numbers and strings",
+            "sort" | "sort_in_place" | "max" | "min" => (
+                item.is_number() || item == Ty::Text || self.has_order(item),
+                "works with numbers, strings and types that have `<=>`",
             ),
             _ => return Ok(()),
         };

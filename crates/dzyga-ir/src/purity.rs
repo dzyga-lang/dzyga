@@ -466,6 +466,12 @@ impl<'a> Purity<'a> {
             step.does = Some(calls_unknown("a lambda"));
         }
         self.method(step, ty, name);
+        if matches!(name, "sort" | "sort_in_place" | "max" | "min") {
+            for id in self.classes(self.item(ty)) {
+                let own = self.program.classes[id].method("<=>");
+                step.calls.extend(own.map(|method| (method.func, false)));
+            }
+        }
         match name {
             "delete" | "sort_in_place" => {
                 self.look_up(step, ty, arg);

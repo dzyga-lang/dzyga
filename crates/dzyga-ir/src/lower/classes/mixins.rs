@@ -12,7 +12,7 @@ use super::inherit::{field_name, show_signature, show_type};
 use super::{ClassInfo, FieldInfo, MethodInfo, OwnParts, lower_class};
 use crate::lower::scopes::Missing;
 use crate::lower::{Builder, Context, Function, Signature};
-use crate::{Access, Bang, ClassId, FuncId};
+use crate::{Access, Bang, ClassId, FuncId, Library};
 
 /// The copy of a mixin for one type.
 pub struct Link {
@@ -251,6 +251,7 @@ impl Context {
             kin,
             link: Some(link.clone()),
             include: None,
+            library: None,
             broken: false,
             fields: own.fields,
             methods: own.methods,
@@ -318,7 +319,7 @@ impl Context {
             let mut missing = Vec::new();
             for need in text.methods.iter().filter(|method| method.is_abstract) {
                 if !self.check_need(id, &link, need, classes) {
-                    missing.push(format!("`{}`", show_signature(need)));
+                    missing.push(self.needed(id, link.mixin, need));
                 }
             }
             if missing.is_empty() {
@@ -338,6 +339,15 @@ impl Context {
         }
     }
 
+    /// The method that a type has to have.
+    fn needed(&self, id: ClassId, mixin: ClassId, need: &Method) -> String {
+        if self.classes[mixin].library == Some(Library::Comparable) {
+            let name = &self.classes[id].name;
+            return format!("`def <=>(other : {name}) : Int`");
+        }
+        format!("`{}`", show_signature(need))
+    }
+
     /// `false` if there is no such method at all.
     fn check_need(&mut self, id: ClassId, link: &Link, need: &Method, classes: &[&Class]) -> bool {
         let name = need.def.name.as_str();
@@ -350,7 +360,9 @@ impl Context {
             let written = written.expect("the method is written in this class");
             let before = self.before();
             let from = self.classes[method.from].title();
-            if method.private {
+            if mixin.library == Some(Library::Comparable) {
+                // The rules for operators have already checked it.
+            } else if method.private {
                 let message = format!("{title} needs `{name}`, it cannot be `private`");
                 self.error(written.span, message);
             } else {

@@ -3578,7 +3578,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 26] = [
+const EXAMPLES: [&str; 27] = [
     "hello",
     "variables",
     "functions",
@@ -3605,6 +3605,7 @@ const EXAMPLES: [&str; 26] = [
     "tests",
     "generics",
     "mixins",
+    "comparable",
 ];
 
 fn example(name: &str) -> String {

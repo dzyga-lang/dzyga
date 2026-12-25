@@ -343,7 +343,11 @@ impl Context {
         let next = |scope: &ScopeId| self.scopes[*scope].outer;
         let mut around = std::iter::successors(scope, next);
         let found = around.find_map(|scope| self.scopes[scope].own(name));
-        found.or_else(|| (name == ARGS).then_some(Named::Const(Program::ARGS)))
+        let found = found.or_else(|| (name == ARGS).then_some(Named::Const(Program::ARGS)));
+        if found.is_none() {
+            self.want_from_library(name);
+        }
+        found
     }
 
     /// A name by the rules of code written right in this body: the body itself, the ancestors of

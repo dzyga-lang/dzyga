@@ -259,6 +259,7 @@ pub fn accepts(classes: &Classes, types: &Types, want: Ty, got: Ty) -> bool {
         (Ty::Mixin(want), Ty::Class(got) | Ty::Struct(got) | Ty::Mixin(got)) => {
             inherits(classes, got, want)
         }
+        (Ty::Mixin(want), Ty::Int | Ty::Float | Ty::Text) => classes[want].is_comparable(),
         (Ty::Error(None), Ty::Error(_)) => true,
         (Ty::Tuple(want), Ty::Tuple(got)) => {
             let (want, got) = (types.parts(want), types.parts(got));
@@ -1436,6 +1437,8 @@ impl Known<'_> {
                 Ty::Class(a) | Ty::Struct(a) | Ty::Mixin(a),
                 Ty::Class(b) | Ty::Struct(b) | Ty::Mixin(b),
             ) if related(self.classes, a, b) || have_common(self.classes, a, b) => {}
+            (Ty::Mixin(_), Ty::Int | Ty::Float | Ty::Text) if self.accepts(left_ty, right_ty) => {}
+            (Ty::Int | Ty::Float | Ty::Text, Ty::Mixin(_)) if self.accepts(right_ty, left_ty) => {}
             (Ty::Enum(a), Ty::Enum(b)) if a == b => {}
             (Ty::Enum(id), Ty::Symbol) => self.compared_symbol(op, id, right)?,
             (Ty::Symbol, Ty::Enum(id)) => self.compared_symbol(op, id, left)?,

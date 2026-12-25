@@ -20,6 +20,7 @@ use crate::lazy::{self, Pending};
 use crate::ops;
 use crate::output::Output;
 use crate::range::Range;
+use crate::sort;
 use crate::spread;
 use crate::steps::{
     Steps, arrange, binary, call_method, index, join, member, plain, set_index, set_name, shown,
@@ -1392,6 +1393,12 @@ impl MethodCall<'_> {
             }
             return equal::include(program, array, wanted);
         }
+        if let Value::Array(array) = receiver
+            && sort::METHODS.contains(&name)
+        {
+            self.check_empty()?;
+            return sort::start(program, array, name);
+        }
         if let (Value::Array(array), "join") = (receiver, name) {
             if self.block.is_some() {
                 return Err(no_block(name));
@@ -1460,7 +1467,7 @@ fn check_bang(receiver: &Value, name: &str) -> Result<(), String> {
 /// What `!` does after a built-in method.
 pub fn usual_bang(receiver: &Value, name: &str) -> Bang {
     match (receiver, name) {
-        (Value::Array(_), "first" | "last")
+        (Value::Array(_), "first" | "last" | "max" | "min")
         | (Value::Str(_), "to_i" | "to_f" | "index")
         | (Value::Hash(_), "delete") => Bang::Optional,
         _ => Bang::Useless,

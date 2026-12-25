@@ -1,0 +1,29 @@
+# Comparable needs <=>, comparisons, sort, max and min follow it.
+struct Version
+  include Comparable
+  major : Int
+  minor : Int
+
+  def <=>(other : Version) : Int
+    return major <=> other.major if major != other.major
+    minor <=> other.minor
+  end
+
+  def to_s : String
+    "#{major}.#{minor}"
+  end
+end
+
+versions = [
+  Version.new(major: 1, minor: 10),
+  Version.new(major: 0, minor: 9),
+  Version.new(major: 1, minor: 2),
+]
+
+puts versions.sort
+puts versions.max, versions.min
+puts versions[0] > versions[2]
+puts [3, 1, 2].max!
+
+empty : Array(Int) = []
+puts empty.max ?? 0

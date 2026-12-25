@@ -190,6 +190,7 @@ fn runs_examples() {
         "arrays",
         "generics",
         "mixins",
+        "comparable",
     ] {
         let program = examples.join(format!("{name}.dzg"));
         let out = dzyga(&["run", program.to_str().unwrap()]);

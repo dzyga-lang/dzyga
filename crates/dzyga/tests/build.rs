@@ -3502,6 +3502,11 @@ fn mixins_are_not_supported() {
         &source,
         &[("8:11", "not supported yet: `include`")],
     );
+    check_errors(
+        "comparable",
+        "def f(x : Comparable) : Bool\n  x > x\nend\nputs f(2)",
+        &[("1:11", "not supported yet: type `Comparable`")],
+    );
     // A mixin that nobody uses is not in the way.
     same("mixin_alone", &format!("{shape}puts 1"));
 }

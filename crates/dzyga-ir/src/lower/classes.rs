@@ -24,7 +24,7 @@ use crate::names::SELF;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
-    InstrKind, Literal, Params, Ty, Types, VarId, Written,
+    InstrKind, Library, Literal, Params, Ty, Types, VarId, Written,
 };
 pub use groups::{Around, count_functions, lower_group, lower_test};
 pub use inherit::no_text;
@@ -63,6 +63,7 @@ pub struct ClassInfo {
     pub link: Option<Rc<Link>>,
     /// The first `include` of this type.
     include: Option<Span>,
+    pub(super) library: Option<Library>,
     /// An error with the parent of this class or its ancestor: what the object has is unknown.
     pub broken: bool,
     /// Parent fields go first.
@@ -328,6 +329,7 @@ impl ClassInfo {
             parent: self.parent,
             mixin: self.link.as_ref().map(|link| link.mixin),
             include: self.include,
+            library: self.library,
             params: self.params.clone(),
             kin: self.kin,
             fields: fields.collect(),
@@ -365,6 +367,7 @@ impl Generic for Rc<ClassInfo> {
                 .map(|kin| ty(Ty::Class(kin)).class().unwrap_or(types.base(kin))),
             link: self.link.clone(),
             include: self.include,
+            library: self.library,
             broken: self.broken,
             fields: fields.collect(),
             methods: methods(&self.methods),
@@ -535,6 +538,7 @@ impl Context {
             kin: None,
             link: None,
             include: None,
+            library: None,
             broken: false,
             fields: own.fields,
             methods: own.methods,

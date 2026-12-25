@@ -542,3 +542,65 @@ fn equality_without_hash() {
     let source = format!("mixin Shape\n  {equal}\nend\nstruct Point\n  include Shape\nend");
     check_error(&source, equal, &["`hash`"]);
 }
+
+// `Comparable`
+
+#[test]
+fn no_order() {
+    let source = "class User\n  include Comparable\nend";
+    let words = [
+        "class `User`",
+        "mixin `Comparable`",
+        "`def <=>(other : User) : Int`",
+    ];
+    check_error(source, "Comparable", &words);
+    check_ok("class User\n  include Comparable\n  def <=>(other : User) : Int\n    0\n  end\nend");
+}
+
+#[test]
+fn comparable_as_a_type() {
+    let start = "def max(a : Comparable, b : Comparable) : Comparable\n  a > b ? a : b\nend\n";
+    check_ok(&format!("{start}max(1, 2.5)\nmax(\"a\", \"b\")"));
+    check_ok(&format!(
+        "{start}items : Array(Comparable) = [1, 2]\nitems.sort\nitems.max"
+    ));
+    for value in ["true", "nil", "[1]", ":a", "(1, 2)"] {
+        check_error(&format!("{start}max(1, {value})"), value, &["`Comparable`"]);
+    }
+    let user = "class User\nend\n";
+    check_error(
+        &format!("{start}{user}max(1, User.new)"),
+        "User.new",
+        &["`Comparable`"],
+    );
+    // Only a number and a string have it, and only this mixin.
+    let named = "mixin Named\nend\ndef show(x : Named)\nend\n";
+    check_error(&format!("{named}show(1)"), "1", &["`Named`", "`Int`"]);
+}
+
+#[test]
+fn own_comparable() {
+    let own = "mixin Comparable\nend\ndef show(x : Comparable)\nend\n";
+    check_error(&format!("{own}show(1)"), "1", &["`Comparable`", "`Int`"]);
+    check_ok(&format!(
+        "{own}class User\n  include Comparable\nend\nshow(User.new)"
+    ));
+    // The name is free for anything.
+    check_ok("Comparable = 5\nputs Comparable");
+    check_ok("class Comparable\nend\nputs Comparable.new");
+}
+
+/// The library is taken only by a program that names it.
+#[test]
+fn library_on_demand() {
+    let names = |source: &str| {
+        let program = lower(&parse(source).unwrap()).program.unwrap();
+        let names = program.classes.iter().map(|class| class.name.to_string());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names("class User\nend"), ["User"]);
+    assert_eq!(
+        names("class User\nend\ndef f(x : Comparable)\nend"),
+        ["User", "Comparable"]
+    );
+}

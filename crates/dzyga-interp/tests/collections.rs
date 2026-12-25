@@ -113,8 +113,8 @@ fn empty_collection_without_a_type() {
 #[test]
 fn array_operations_that_need_the_same_type() {
     stops("[1, \"a\"].sort", "[1, \"a\"].sort", &["`Int`", "`String`"]);
-    let points = "items = [Point.new(x: 2), Point.new(x: 1)]\nitems.sort";
-    stops(points, "items.sort", &["`Point`"]);
+    let users = "items = [Status.ok, Status.bad]\nitems.sort";
+    stops(users, "items.sort", &["`Status`"]);
     stops("a = [1]\na << a\nputs a", "puts a", &["deep"]);
     let hash = "a = {\"x\" => 1}\na[\"a\"] = a\nputs a";
     stops(hash, "puts a", &["deep"]);
