@@ -637,7 +637,7 @@ impl io::Read for Pause<'_> {
 #[test]
 fn falls_far_from_each_other() {
     // Three falls at once, then the rest after a pause.
-    let source = calc("(1..5).each { |i|\n  try gets if i == 4\n  puts (calc.div(0) rescue 0)\n}");
+    let source = calc("(1..5).each { |i|\n  (gets rescue nil) if i == 4\n  puts (calc.div(0) rescue 0)\n}");
     let program = lower(&parse(&source).unwrap()).checked().unwrap();
     let after = |millis| {
         let now = Cell::new(Duration::ZERO);
