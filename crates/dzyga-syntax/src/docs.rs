@@ -330,7 +330,8 @@ pub(crate) fn error_path(text: &str, start: usize) -> Result<Vec<String>, Error>
         name.starts_with(|c: char| c.is_ascii_uppercase())
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
-    if text.split("::").all(is_name) {
+    let from_top = text.strip_prefix("::").unwrap_or(text);
+    if from_top.split("::").all(is_name) {
         return Ok(text.split("::").map(String::from).collect());
     }
     Err(Error {

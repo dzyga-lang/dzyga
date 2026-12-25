@@ -183,7 +183,7 @@ impl Builder<'_> {
     fn new_error(&mut self, id: ClassId, name: &Expr) -> VarId {
         let empty = self.cx.classes[id].fields_without_default();
         if empty.is_empty() {
-            return self.class_call(id, "new", &[], None, name.span);
+            return self.class_call(id, None, ("new", &[], None), name.span);
         }
         let written = path(name);
         let fields: Vec<String> = empty.iter().map(|name| format!("{name}: ...")).collect();
