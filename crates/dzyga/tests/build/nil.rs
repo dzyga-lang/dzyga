@@ -1443,3 +1443,28 @@ P(x: 1) P(x: 1) P(x: 1) 1
 ";
     assert_eq!(same_done("nil_default_values", source), expected);
 }
+
+/// An integer that can be `nil` next to a fraction.
+#[test]
+fn integer_or_nil_and_float() {
+    let source = "\
+struct Point
+  x : Int?
+end
+def opt(n : Int) : Int?
+  n > 0 ? n : nil
+end
+def half(n : Int) : Float?
+  n > 0 ? 0.5 : nil
+end
+def checked(n : Int?) : Int
+  requires n != 2.5
+  1
+end
+x = opt(1)
+puts x == 1.0, 1.0 == x, x != 2.5, opt(0) == 1.0, opt(0) != 1.0
+puts opt(1) == half(1), opt(0) == half(0), Point.new(x: 3).x == 3.0
+puts checked(2)";
+    let expected = "true\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\n1\n";
+    assert_eq!(same_done("integer_or_nil_and_float", source), expected);
+}
