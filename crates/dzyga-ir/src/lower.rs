@@ -50,7 +50,7 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     Matcher, Param, SharedTable, Slot, StrPiece, Supervisor, Test, TestSetup, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Sources, Span, Spinfile, Tree, is_hidden, ruby_hint};
+use dzyga_syntax::{Error, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, ruby_hint};
 
 use crate::borrow;
 use crate::builtins::{self, builtins};
@@ -250,6 +250,9 @@ fn with_library(
         cx.outside_text.clone_from(&merged.outside);
         if let Some((sources, _)) = project {
             cx.files = sources.files().iter().map(|file| file.start).collect();
+            cx.file_spins = sources.files().iter().map(|file| file.spin).collect();
+            cx.spins.clone_from(&sources.spins);
+            cx.spin_uses.clone_from(&sources.uses);
             cx.note_expanded(sources);
         }
         cx.note_shared(&shared);
@@ -766,6 +769,14 @@ struct Context {
     copies: Vec<ClassId>,
     /// Starts of the program files. Empty if there is only one.
     files: Vec<usize>,
+    /// The spin of each of these files.
+    file_spins: Vec<Option<usize>>,
+    spins: Vec<Spin>,
+    /// Numbers of the spins that the project itself names in its `Spinfile`.
+    spin_uses: Vec<usize>,
+    /// Bodies with the names that code of each spin sees: its own module and the modules of the
+    /// spins it needs. They stand where a file of the project has `Scope::FILE`.
+    spin_scopes: Vec<ScopeId>,
     /// Numbers of texts that are the same file as another one.
     same_files: HashMap<usize, usize>,
     /// The texts of the library that are already here, and the ones the program needs too.
@@ -911,6 +922,7 @@ impl Context {
         mut next_id: FuncId,
     ) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
+        self.collect_spins();
         let args = self.array_of(Ty::Text);
         self.constants.push(Constant {
             name: ARGS.into(),
@@ -923,12 +935,15 @@ impl Context {
         for (file, body) in files.iter().enumerate() {
             self.in_main = Some(file) == main;
             if !self.in_main {
-                self.collect_body(Scope::FILE, body, &mut items, &mut next_id);
+                let first = body.first();
+                let scope = first.map_or(Scope::FILE, |first| self.top_at(first.span));
+                self.collect_body(scope, body, &mut items, &mut next_id);
                 self.other_constants.append(&mut self.body_constants);
                 continue;
             }
             self.collect_main(body, &mut items, &mut next_id);
         }
+        self.link_spins();
         self.collect_library(library, &mut items, &mut next_id);
         self.collect_test_classes(&mut items, &mut next_id);
         self.finish_collect(&items, next_id);

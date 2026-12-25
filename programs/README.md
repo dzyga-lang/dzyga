@@ -30,6 +30,7 @@ Bigger programs than in [`examples`](../examples): they show how the language fe
 | `vm` | an assembler and a stack machine |
 | `warehouse` | goods, orders and expiry days |
 | [`library`](library) | a project: books, readers and fines |
+| [`shop`](shop) | a project with two spins, `invoice` needs `money` |
 | [`todo`](todo) | a project: a list of tasks, commands come from the input |
 
 Files of one program:
@@ -42,6 +43,6 @@ Files of one program:
 | `name.out` | the expected output |
 | `name.code` | the expected exit code, if it is not 0 |
 
-A directory with a `Spinfile` is a project: `main.out` is the output of `dzyga run main.dzg`, and `test.out` is the output of `dzyga test`.
+A directory with a `Spinfile` is a project: `main.out` is the output of `dzyga run main.dzg`, and `test.out` is the output of `dzyga test`. Its spins are in `spins/`, and each one has its own `test.out`.
 
 A comment `# workaround:` marks a place where something is missing in the language or in its library.

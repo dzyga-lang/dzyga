@@ -1,0 +1,6 @@
+tests/cart_test.dzg
+  Shop
+    ✓ adds the tax and the delivery
+    ✓ delivers big orders for free
+
+Tests: 2, all passed

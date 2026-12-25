@@ -7,8 +7,11 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 use dzyga_macro::{Expander, Files};
-use dzyga_syntax::{Error, SourceFile, Sources, Tree, parse_spinfile};
+use dzyga_syntax::{Error, SourceFile, Sources, Tree};
 
+use spins::find_spins;
+
+pub mod spins;
 #[cfg(test)]
 pub mod tests;
 
@@ -17,14 +20,18 @@ pub const SPINFILE: &str = "Spinfile";
 
 /// The texts the command works with.
 pub struct Project {
-    /// `Spinfile`, if there is one, comes first, then the code files in order.
+    /// `Spinfile`, if there is one, comes first, then the ones of its spins, then the code files in
+    /// order. The code of a spin is before the code of everybody who needs it.
     pub sources: Sources,
     /// Number of the first code file. Zero if there is no project: `Spinfile` comes before code.
+    /// The code of spins is code too, `SourceFile::spin` tells about it.
     pub code: usize,
     /// Files for macros.
     pub files: Files,
     /// Where its `.env` files are. `None` if there is no such place, like for `/dev/stdin`.
     pub folder: Option<PathBuf>,
+    /// The folders of the spins by their numbers.
+    pub spins: Vec<PathBuf>,
 }
 
 /// The number of the file whose tests and commands are needed, and more often the texts of files
@@ -71,6 +78,7 @@ impl Project {
             code: 0,
             files: folder.map(Files::new).unwrap_or_default(),
             folder: folder.map(PathBuf::from),
+            spins: Vec::new(),
         };
         Ok((project, 0))
     }
@@ -88,44 +96,57 @@ impl Project {
         current: Option<&Path>,
         mut given: Option<Given>,
     ) -> Result<(Self, usize), ()> {
-        let mut sources = Sources::default();
         let shown = |path: &Path| shown_path(path, current);
-        read_spinfile(&mut sources, root, shown)?;
-        let (files, problems) = find_files(root, given.as_ref().map(|given| given.real));
-        for (path, error) in &problems {
+        let found = find_spins(root, &shown, &mut |path| fs::read_to_string(path));
+        let mut sources = found.sources;
+        for (path, error) in &found.unread {
             cannot_read(&shown(path), error);
         }
-        let mut all_read = problems.is_empty();
+        show(&sources, found.errors.clone());
+        if !found.unread.is_empty() || !found.errors.is_empty() {
+            return Err(());
+        }
+        let main = given.as_ref().map(|given| given.real);
+        let mut all_read = true;
+        let mut files: Vec<(Option<usize>, PathBuf)> = Vec::new();
+        for (spin, folder) in all_folders(&found.folders, root) {
+            let (own, problems) = find_files(folder, main.filter(|_| spin.is_none()));
+            files.extend(own.into_iter().map(|path| (spin, path)));
+            for (path, error) in &problems {
+                cannot_read(&shown(path), error);
+                all_read = false;
+            }
+        }
         let code = sources.files().len();
         let mut main = 0;
-        for path in &files {
+        for (spin, path) in &files {
             // Not read a second time: the file could have been changed.
             if let Some(given) = given.take_if(|given| given.real == path) {
                 main = sources.files().len() - code;
-                sources.add(given.name, given.text);
+                sources.add_of(*spin, given.name, given.text);
                 continue;
             }
             let name = shown(path);
             match read_text(path, &name) {
-                Ok(text) => sources.add(name, text),
+                Ok(text) => sources.add_of(*spin, name, text),
                 Err(()) => all_read = false,
             }
         }
         if !all_read {
             return Err(());
         }
-        let files = Files::new(root);
         let project = Self {
             sources,
             code,
-            files,
+            files: Files::new(root).with_spins(found.folders.clone()),
             folder: Some(root.to_path_buf()),
+            spins: found.folders,
         };
         Ok((project, main))
     }
 
     /// The same for an editor: files from `open` are taken from there and not from the disk, and
-    /// new ones are added. Without a root the first of them is the whole program. Files are named by
+    /// new ones are added. Files that the program does not have can be there too. Without a root the first of them is the whole program. Files are named by
     /// their full paths. Nothing is printed: the second value is what is wrong with files that could
     /// not be read and with `Spinfile`.
     pub fn read_open(root: Option<&Path>, open: &BTreeMap<PathBuf, String>) -> (Self, Vec<Wrong>) {
@@ -139,50 +160,55 @@ impl Project {
                 code: 0,
                 files: path.parent().map(Files::new).unwrap_or_default(),
                 folder: path.parent().map(PathBuf::from),
+                spins: Vec::new(),
             };
             return (project, wrong);
         };
-        let mut read = |path: &Path, wrong: &mut Vec<Wrong>| {
+        let read = |path: &Path| {
             let is_link = fs::symlink_metadata(path).is_ok_and(|data| data.is_symlink());
             let real = is_link.then(|| fs::canonicalize(path).ok()).flatten();
-            let text = match open.get(real.as_deref().unwrap_or(path)) {
+            match open.get(real.as_deref().unwrap_or(path)) {
                 Some(text) => Ok(text.clone()),
                 None => fs::read_to_string(path),
-            };
-            match text {
-                Ok(text) => sources.add(path.display().to_string(), text),
-                Err(error) => {
-                    // Its place among the files stays: `Spinfile` is always the first one.
-                    sources.add(path.display().to_string(), "");
-                    wrong.push(Wrong::File(path.to_path_buf(), reason(&error)));
-                }
             }
         };
-        let spinfile = root.join(SPINFILE);
-        read(&spinfile, &mut wrong);
-        let (mut files, problems) = find_files(root, None);
-        for (path, error) in &problems {
-            wrong.push(Wrong::File(path.clone(), reason(error)));
+        let full = |path: &Path| path.display().to_string();
+        let found = find_spins(root, &full, &mut |path| read(path));
+        sources = found.sources;
+        let unread = |(path, error): (PathBuf, io::Error)| Wrong::File(path, reason(&error));
+        wrong.extend(found.unread.into_iter().map(unread));
+        let code = sources.files().len();
+        for (spin, folder) in all_folders(&found.folders, root) {
+            let (mut files, problems) = find_files(folder, None);
+            wrong.extend(problems.into_iter().map(unread));
+            let known = files.iter().cloned();
+            let known: HashSet<PathBuf> = known
+                .map(|path| fs::canonicalize(&path).unwrap_or(path))
+                .collect();
+            let new = open.keys().filter(|path| {
+                let is_code = path.file_name().is_some_and(|name| name != SPINFILE);
+                let own = path.parent().and_then(find_root);
+                is_code && !known.contains(*path) && own.as_deref() == Some(folder)
+            });
+            files.extend(new.cloned());
+            files.sort();
+            for path in files {
+                let text = read(&path).unwrap_or_else(|error| {
+                    wrong.push(unread((path.clone(), error)));
+                    String::new()
+                });
+                sources.add_of(spin, full(&path), text);
+            }
         }
-        let new = open.keys().filter(|path| **path != spinfile);
-        let known = files.iter().cloned();
-        let known: HashSet<PathBuf> = known
-            .map(|path| fs::canonicalize(&path).unwrap_or(path))
-            .collect();
-        files.extend(new.filter(|path| !known.contains(*path)).cloned());
-        files.sort();
-        for path in &files {
-            read(path, &mut wrong);
-        }
-        match parse_spinfile(&sources.files()[0].text) {
-            Ok(spinfile) => sources.environments = spinfile.environments,
-            Err(errors) => wrong.push(Wrong::Spinfile(errors)),
+        if !found.errors.is_empty() {
+            wrong.push(Wrong::Spinfile(found.errors));
         }
         let project = Self {
             sources,
-            code: 1,
-            files: Files::new(root),
+            code,
+            files: Files::new(root).with_spins(found.folders.clone()),
             folder: Some(root.to_path_buf()),
+            spins: found.folders,
         };
         (project, wrong)
     }
@@ -245,19 +271,14 @@ fn show(sources: &Sources, errors: Vec<Error>) {
     }
 }
 
-fn read_spinfile(
-    sources: &mut Sources,
-    root: &Path,
-    shown: impl Fn(&Path) -> String,
-) -> Result<(), ()> {
-    let path = root.join(SPINFILE);
-    let name = shown(&path);
-    let text = read_text(&path, &name)?;
-    let checked = parse_spinfile(&text);
-    sources.add(name, text);
-    let spinfile = checked.map_err(|errors| show(sources, errors))?;
-    sources.environments = spinfile.environments;
-    Ok(())
+/// Folders with code in the order of the files: spins with their numbers, then the project.
+fn all_folders<'a>(
+    spins: &'a [PathBuf],
+    root: &'a Path,
+) -> impl Iterator<Item = (Option<usize>, &'a Path)> {
+    let spins = spins.iter().enumerate();
+    let spins = spins.map(|(number, folder)| (Some(number), &**folder));
+    spins.chain([(None, root)])
 }
 
 fn read_text(path: &Path, name: &str) -> Result<String, ()> {

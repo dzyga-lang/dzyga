@@ -43,7 +43,9 @@ struct Found {
 
 /// Puts the examples of each file before the declarations they belong to.
 fn add(project: &mut Project, trees: &mut Vec<Tree>, macros: &Expander, log: &mut dyn Write) {
-    for file in 0..trees.len() {
+    // Files of spins stand before the files of the project.
+    let own = project.code().position(|file| file.spin.is_none());
+    for file in own.unwrap_or(trees.len())..trees.len() {
         let mut names: HashMap<String, usize> = HashMap::new();
         let mut tests = Vec::new();
         for found in find(project, &trees[file], file, macros) {

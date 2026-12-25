@@ -1,0 +1,33 @@
+# Counts what a customer has to pay.
+module Invoice
+  # Taxes in percent.
+  # workaround: `dzyga build` knows only constants of the file that is run
+  def rate : Int
+    20
+  end
+
+  # Goods of one kind.
+  struct Line
+    price : Money::Amount
+    count : Int
+
+    # The price of all of them.
+    def total : Money::Amount
+      price.times(count)
+    end
+  end
+
+  # What is paid for the goods without the tax.
+  def goods(lines : borrow Array(Line)) : Money::Amount
+    sum = Money.zero
+    for line in lines
+      sum = sum + line.total
+    end
+    sum
+  end
+
+  # The tax for this amount.
+  def tax(amount : Money::Amount) : Money::Amount
+    Money.percent(amount, rate)
+  end
+end
