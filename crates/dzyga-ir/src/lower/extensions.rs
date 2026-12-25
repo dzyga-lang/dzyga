@@ -10,6 +10,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Extend, TypeParam};
 
 use super::classes::{BUILTIN_TYPES, ClassInfo, is_operator};
+use super::library::{self, is_library};
 use super::scopes::{Named, Scope, ScopeId};
 use super::{Builder, Context, FuncId, Infer, Item, Signature, split_bang, told};
 use crate::types::{block_methods, builtin_methods};
@@ -17,6 +18,9 @@ use crate::{
     ClassId, Extension, InstrKind, Library, Params, Target, Ty, VarId, closed_extension,
     extension_method,
 };
+
+/// The method of `Int` that gives a `Duration`.
+const SECONDS: &str = "seconds";
 
 /// What the program knows about an `extend`.
 pub struct ExtensionInfo {
@@ -119,7 +123,12 @@ impl Context {
         for method in &class.methods {
             self.note_own_check(&method.def.name, class.name_span);
         }
-        let inner = Scope::new(Some(Scope::FILE), Some(id), name.clone());
+        let around = if is_library(place) {
+            self.library_scope()
+        } else {
+            Scope::FILE
+        };
+        let inner = Scope::new(Some(around), Some(id), name.clone());
         self.scopes.push(Rc::new(inner));
         self.collect_class(class, name, scope, next_id);
         let file = self.unit(place);
@@ -134,6 +143,7 @@ impl Context {
                 name: None,
                 files: vec![file],
                 is_global: !class.includes.is_empty(),
+                is_library: is_library(place),
             },
             name: extend.name.clone(),
             start: place.start,
@@ -552,7 +562,8 @@ impl Context {
         let extensions: Vec<ClassId> = extensions
             .filter(|id| {
                 let start = self.extension(*id).expect("it is an extension").start;
-                !self.classes[*id].broken && !self.is_old_place(start)
+                let is_own = start < library::START;
+                is_own && !self.classes[*id].broken && !self.is_old_place(start)
             })
             .collect();
         for (i, second) in extensions.iter().enumerate() {
@@ -762,6 +773,7 @@ impl Builder<'_> {
     /// The hidden class with the method `name` of this type, if some extension has it: `Err` is the
     /// reason why it cannot be called here.
     fn extension_of(&self, ty: Ty, name: &str) -> Option<Result<ClassId, String>> {
+        self.want_ready_extension(ty, name);
         if self.cx.extensions.is_empty() {
             return None;
         }
@@ -775,6 +787,13 @@ impl Builder<'_> {
         }
         let ty = self.cx.type_name(ty);
         closed_extension(classes, &ty, target, name, self.file).map(Err)
+    }
+
+    /// The library has methods for `Int` that only programs with these names need.
+    fn want_ready_extension(&self, ty: Ty, name: &str) {
+        if name == SECONDS && (ty == Ty::Int || self.is_dynamic) {
+            self.cx.want_from_library(library::DURATION);
+        }
     }
 
     /// Whether `x.name` is a call of a method from an extension.
@@ -791,11 +810,12 @@ impl Builder<'_> {
         hint: Ty,
         span: Span,
     ) -> Option<VarId> {
-        if self.is_dynamic {
-            return None;
-        }
         let (name, _) = split_bang(written);
         let ty = self.f.vars[object].ty;
+        if self.is_dynamic {
+            self.want_ready_extension(ty, name);
+            return None;
+        }
         let id = match self.extension_of(ty, name)? {
             Ok(id) => id,
             Err(message) => {

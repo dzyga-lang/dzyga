@@ -234,3 +234,41 @@ fn a_future_is_not_a_key() {
     let code = "f = users.async.total\nh = {f => 1}";
     check_error(code, "f", &["`Future(Int)`", "key"]);
 }
+
+// `within`
+
+#[test]
+fn within_is_checked_as_the_call_after_it() {
+    check_ok("puts users.within(9.seconds).total, users.within(9.seconds).async.total.await");
+    let call = "users.within(9.seconds).find(1)";
+    check_error(call, call, &["`NotFound`", "`try`"]);
+    let call = "users.within(9.seconds).nope";
+    check_error(call, call, &["`nope`"]);
+    check_error("users.within(9).total", "9", &["`Duration`", "`Int`"]);
+    let words = &["acc.within(30.seconds).name(...)"];
+    check_error("users.within.total", "users.within", words);
+    let code = "users.within(1.seconds, 2.seconds).total";
+    check_error(code, "users.within(1.seconds, 2.seconds)", words);
+}
+
+#[test]
+fn no_call_after_within() {
+    let words = &["acc.within(30.seconds).name(...)"];
+    let within = "users.within(9.seconds)";
+    check_error(&format!("x = {within}"), within, words);
+    let code = "users.async.within(9.seconds)";
+    check_error(&format!("{code}.total"), code, words);
+    let twice = format!("{within}.within(1.seconds)");
+    check_error(&format!("{twice}.total"), &twice, words);
+}
+
+#[test]
+fn own_within() {
+    let method = "actor A\n  def within : Int\n    1\n  end\nend";
+    check_error(method, "within", &["already has `within`"]);
+    let field = "actor A\n  within : Int = 1\nend";
+    let lowered = lower(&parse(field).unwrap());
+    let error = &lowered.program.unwrap_err()[0];
+    assert!(error.message.contains("already has `within`"), "{error:?}");
+    check_ok("class A\n  def within : Int\n    1\n  end\nend\nputs A.new.within");
+}

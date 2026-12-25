@@ -14,8 +14,8 @@ use crate::names::{SELF, SUPER, names};
 use crate::parallel::PARALLEL_MAP;
 use crate::types::{self, Mixed, Wants, told};
 use crate::{
-    Bang, BlockSource, ClassId, End, FuncId, Function, FunctionType, InstrKind, Kept, Program,
-    SpreadCall, Ty, Var, VarId,
+    Bang, BlockSource, ClassId, End, FuncId, Function, FunctionType, InstrKind, Kept, Misses,
+    Program, SpreadCall, Ty, Var, VarId,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -701,7 +701,7 @@ impl Builder<'_> {
         };
         let types = self.lambda_params(lambda, place);
         let opened = self.open_lambda(&lambda.body, &[], wants, span);
-        self.f.passes_down = self.cx.lets_down(&place.raises);
+        self.f.passes = self.cx.misses_in(place.raises.iter().copied());
         let params = &lambda.params;
         for param in params {
             let (start, end) = (param.span.start, param.span.start + param.name.len());
@@ -730,7 +730,8 @@ impl Builder<'_> {
         let name = format!("<lambda{}>", index + 1);
         let (func, cells, mut function) = self.close_lambda(opened, name, params.len(), span);
         function.wanted_params = wanted;
-        function.passes_down |= self.cx.lets_down(&raises);
+        let (named, raised) = (function.passes, self.cx.misses_in(raises.iter().copied()));
+        function.passes = Misses::of(|miss| named.has(miss) || raised.has(miss));
         let ty = if self.is_dynamic {
             told()
         } else {

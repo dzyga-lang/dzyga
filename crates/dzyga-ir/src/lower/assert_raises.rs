@@ -112,11 +112,11 @@ impl Builder<'_> {
         let after = self.block();
         let nothing = self.block();
         let other = self.block();
-        let down = caught.iter().any(|caught| match caught {
-            Caught::Any => true,
-            Caught::Only(id) => Some(*id) == self.cx.actor_down(),
-        });
-        let (error, _, _) = self.rescued(nothing, down, place, span, |b| {
+        let misses = self.cx.misses_in(caught.iter().map(|caught| match caught {
+            Caught::Any => None,
+            Caught::Only(id) => Some(*id),
+        }));
+        let (error, _, _) = self.rescued(nothing, misses, place, span, |b| {
             // A `try` before the check itself does not apply to the code in the block.
             let tries = std::mem::take(&mut b.f.tries);
             b.f.loops.push(Loop {
