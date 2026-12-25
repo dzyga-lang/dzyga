@@ -138,6 +138,7 @@ impl Project {
                 sources,
                 code: 0,
                 files: path.parent().map(Files::new).unwrap_or_default(),
+                folder: path.parent().map(PathBuf::from),
             };
             return (project, wrong);
         };
@@ -173,13 +174,15 @@ impl Project {
         for path in &files {
             read(path, &mut wrong);
         }
-        if let Err(errors) = parse_spinfile(&sources.files()[0].text) {
-            wrong.push(Wrong::Spinfile(errors));
+        match parse_spinfile(&sources.files()[0].text) {
+            Ok(spinfile) => sources.environments = spinfile.environments,
+            Err(errors) => wrong.push(Wrong::Spinfile(errors)),
         }
         let project = Self {
             sources,
             code: 1,
             files: Files::new(root),
+            folder: Some(root.to_path_buf()),
         };
         (project, wrong)
     }

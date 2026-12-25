@@ -1239,3 +1239,19 @@ fn the_same_as_check() {
     }
     assert!(wrong > 10);
 }
+
+#[test]
+fn environments_from_spinfile() {
+    let code =
+        "config App\n  size : Int = 1\n  on :staging\n    size = 2\n  end\nend\nputs App.size\n";
+    let folder = project("lsp_environments", &[("main.dzg", code)]);
+    let (main, spinfile) = (folder.join("main.dzg"), folder.join("Spinfile"));
+    let mut editor = Editor::new();
+    editor.open(&main, code);
+    let problems = editor.problems(&main);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`:staging`"), "{problems:?}");
+    let text = "dzyga \"0.1\"\nenvironments :development, :test, :staging, :production\n";
+    editor.open(&spinfile, text);
+    assert_eq!(editor.problems(&main), [""; 0]);
+}
