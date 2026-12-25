@@ -19,6 +19,7 @@ mod spread;
 mod steps;
 mod strings;
 mod table;
+mod tags;
 mod test;
 mod value;
 

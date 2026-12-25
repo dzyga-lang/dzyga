@@ -3,15 +3,17 @@
 
 use std::convert::Infallible;
 
-use dzyga_ir::{FuncId, Program, Ty, VarId, type_name};
+use dzyga_ir::{FuncId, Known, Program, Ty, VarId, is_complete, type_name};
 
+use crate::boundary;
+use crate::tags;
 use crate::value::Value;
 
 /// How deep we look into collections: every instruction does this.
 const DEPTH: usize = 3;
 
 /// Stops the test if a value of another kind gets into the variable.
-pub fn check(program: &Program, func: FuncId, var: VarId, value: &Value) {
+pub fn check(program: &Program, func: FuncId, env: Option<&Known>, var: VarId, value: &Value) {
     // In a program with dynamic files only the kinds of values are checked, and only in the others.
     let depth = if program.is_checked {
         DEPTH
@@ -21,7 +23,7 @@ pub fn check(program: &Program, func: FuncId, var: VarId, value: &Value) {
         return;
     };
     let var_of = &program.functions[func].vars[var];
-    let ty = var_of.ty;
+    let ty = tags::resolve(program, var_of.ty, env);
     // `x?.name` reads `x` first, and the type says what is there after the check for `nil`.
     if matches!(value.inner(), Value::Nil) && var_of.name.is_none() {
         return;
@@ -62,11 +64,19 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
         (Ty::Enum(id), Value::Variant(variant)) => {
             let known = &program.enums[id].variants[variant.variant].types;
             let mut data = known.iter().zip(&variant.data);
-            types.base(id) == variant.of && data.all(|(ty, value)| inside(*ty, value))
+            fits_mark(program, ty, value) && data.all(|(ty, value)| inside(*ty, value))
         }
-        (Ty::Struct(id), Value::Struct(object)) => types.base(id) == object.class,
-        (Ty::Class(id), Value::Object(object)) => program.inherits(object.class, id),
+        (Ty::Struct(_), Value::Struct(_)) | (Ty::Class(_), Value::Object(_)) => {
+            fits_mark(program, ty, value)
+        }
         (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
+        (Ty::Array(_), Value::Array(_))
+        | (Ty::Hash(_), Value::Hash(_))
+        | (Ty::Set(_), Value::Set(_))
+            if is_complete(types, ty) && !tags::is_same(program, ty, value) =>
+        {
+            false
+        }
         (Ty::Array(id), Value::Array(array)) => {
             // The first and the last one: going over all of them would be too slow.
             let Ok(items) = array.items.try_borrow() else {
@@ -87,6 +97,11 @@ fn fits(program: &Program, ty: Ty, value: &Value, depth: usize) -> bool {
         (Ty::Set(id), Value::Set(table)) => all(table, |item, _| inside(types.item(id), item)),
         _ => false,
     }
+}
+
+/// The same check that values from a dynamic file go through.
+fn fits_mark(program: &Program, ty: Ty, value: &Value) -> bool {
+    boundary::misfit(program, ty, value).is_none()
 }
 
 /// Goes over a table that is not too big.

@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use dzyga_ir::{FuncId, Program};
+use dzyga_ir::{FuncId, Program, Ty};
 use dzyga_syntax::{Error, Sources};
 
 use crate::input::Input;
@@ -37,7 +37,8 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
     let mut constants = no_constants(program, Vec::new());
     // The object of the group: all parts of the test share the `let` values.
     let object = test.groups.last();
-    let object = object.map(|group| Value::Object(Rc::new(Object::new(program, *group))));
+    let object =
+        object.map(|group| Value::Object(Rc::new(Object::new(program, *group, Ty::Class(*group)))));
     let around = Vec::from_iter(object);
     // A failure ends only its own part of the test. All parts share the same constants.
     let mut passes = |func: FuncId, args: &[Value]| -> io::Result<bool> {

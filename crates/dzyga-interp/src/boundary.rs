@@ -1,26 +1,181 @@
-//! Checks of values that come from a dynamic file to an ordinary one. What is inside collections
-//! is not checked: the price must not depend on the size.
+//! Checks of values that come from a dynamic file to an ordinary one. A collection remembers its
+//! type, and only this type is checked: the price must not depend on the size.
 
 use std::rc::Rc;
 
-use dzyga_ir::{Borrow, Class, ClassId, Field, FuncId, Program, Ty, accepts, type_name};
+use dzyga_ir::{Borrow, ClassId, EnumId, FieldId, FuncId, Known, Program, Ty, accepts, type_name};
 
 use crate::ops::Outcome;
+use crate::tags;
 use crate::value::{Lambda, Object, Raised, Value};
 
 /// "expected Int, got String "a"" if the value has another type.
 pub fn misfit(program: &Program, want: Ty, value: &Value) -> Option<String> {
     (!fits(program, want, value)).then(|| {
-        let want = type_name(&program.classes, &program.enums, &program.types, want);
-        format!("expected {want}, got {}", describe(program, value))
+        let advice = advice(program, want, value);
+        let want = name(program, want);
+        format!("expected {want}, got {}{advice}", describe(program, value))
     })
 }
 
-/// `x.as(T)`
-pub fn cast(program: &Program, want: Ty, value: &Value) -> Outcome {
+fn name(program: &Program, ty: Ty) -> String {
+    type_name(&program.classes, &program.enums, &program.types, ty)
+}
+
+/// How to get the wanted type if there is only `Dynamic` inside the value.
+fn advice(program: &Program, want: Ty, value: &Value) -> String {
+    let types = &program.types;
+    let want = match want {
+        Ty::Optional(id) => types.item(id),
+        want => want,
+    };
+    let Some(got) = tags::remembered(program, value) else {
+        return String::new();
+    };
+    if types.walk(got, &mut |ty| ty != Ty::Dynamic) {
+        return String::new();
+    }
+    match (want, got) {
+        (Ty::Array(_), Ty::Array(_)) | (Ty::Hash(_), Ty::Hash(_)) | (Ty::Set(_), Ty::Set(_)) => {
+            format!(". Convert it: `.to({})`", name(program, want))
+        }
+        _ if types.base_type(want) == types.base_type(got) => {
+            let how = match value.inner() {
+                Value::Variant(variant) => {
+                    &program.enums[variant.of].variants[variant.variant].name
+                }
+                _ => "new",
+            };
+            format!(". Create it as `{}.{how}`", name(program, want))
+        }
+        _ => String::new(),
+    }
+}
+
+/// `x.as(T)`, and with `copy` it is `x.to(T)`.
+pub fn cast(program: &Program, want: Ty, value: &Value, copy: bool) -> Outcome {
+    if copy {
+        return convert(program, want, value).map_err(|misfit| {
+            let place = misfit
+                .place
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let colon = if place.is_empty() { "" } else { ": " };
+            format!("{place}{colon}{}", misfit.reason)
+        });
+    }
     match misfit(program, want, value) {
         None => Ok(value.clone()),
         Some(reason) => Err(reason),
+    }
+}
+
+/// Why `.to` has failed.
+struct Misfit {
+    /// Where the element is, from the inside out.
+    place: Vec<String>,
+    reason: String,
+}
+
+impl Misfit {
+    fn inside(mut self, place: String) -> Self {
+        self.place.push(place);
+        self
+    }
+}
+
+/// A copy where everything has the type from `want`. The type ends somewhere, so an array inside
+/// itself does not go on forever.
+fn convert(program: &Program, want: Ty, value: &Value) -> Result<Value, Misfit> {
+    let types = &program.types;
+    let convert = |want, value: &Value| convert(program, want, value);
+    let fail = |reason| Misfit {
+        place: Vec::new(),
+        reason,
+    };
+    match (want, value.inner()) {
+        (Ty::Optional(_), Value::Nil) => Ok(Value::Nil),
+        (Ty::Optional(id), value) => convert(types.item(id), value),
+        (Ty::Array(id), Value::Array(array)) => {
+            let item = types.item(id);
+            let items = array.items.borrow();
+            let items = items.iter().enumerate().map(|(i, value)| {
+                let value = convert(item, value);
+                value.map_err(|misfit| misfit.inside(format!("element {i}")))
+            });
+            let array = Value::array(items.collect::<Result<_, _>>()?);
+            tags::mark(program, want, &array, None);
+            Ok(array)
+        }
+        (Ty::Hash(id), Value::Hash(table)) => {
+            let (key_type, value_type) = types.pair(id);
+            let table = table.converted(want, |key, value| {
+                let place = |misfit: Misfit| misfit.inside(format!("key {}", key.shown(program)));
+                if let Some(reason) = misfit(program, key_type, key) {
+                    return Err(place(fail(reason)));
+                }
+                convert(value_type, value).map_err(place)
+            });
+            Ok(table?.value())
+        }
+        (Ty::Set(id), Value::Set(table)) => {
+            let mut index = 0;
+            let table = table.converted(want, |item, _| {
+                if let Some(reason) = misfit(program, types.item(id), item) {
+                    return Err(fail(reason).inside(format!("element {index}")));
+                }
+                index += 1;
+                Ok(Value::Nil)
+            });
+            Ok(table?.value())
+        }
+        (Ty::Tuple(id), Value::Tuple(tuple)) if types.parts(id).len() == tuple.parts.len() => {
+            let parts = types.parts(id);
+            let parts = parts.iter().zip(&tuple.parts).enumerate();
+            let parts = parts.map(|(i, (want, value))| {
+                let value = convert(*want, value);
+                value.map_err(|misfit| misfit.inside(format!("part {i}")))
+            });
+            Ok(Value::tuple(parts.collect::<Result<_, _>>()?))
+        }
+        (_, value) => match misfit(program, want, value) {
+            // A struct in two places is two structs.
+            None => value.copy().map_err(fail),
+            Some(reason) => Err(fail(reason)),
+        },
+    }
+}
+
+/// Dynamic code puts `value` into a collection: `key` is present for `[]=`.
+pub fn check_write(
+    program: &Program,
+    target: &Value,
+    key: Option<&Value>,
+    value: &Value,
+) -> Result<(), String> {
+    let Some((first, second)) = tags::inside(program, target) else {
+        return Ok(());
+    };
+    let of = || {
+        name(
+            program,
+            tags::remembered(program, target).unwrap_or_default(),
+        )
+    };
+    if let (Value::Hash(_), Some(key)) = (target.inner(), key) {
+        if let Some(reason) = misfit(program, first, key) {
+            return Err(format!("a key of `{}`: {reason}", of()));
+        }
+        return match misfit(program, second, value) {
+            None => Ok(()),
+            Some(reason) => Err(format!("a value of `{}`: {reason}", of())),
+        };
+    }
+    match misfit(program, first, value) {
+        None => Ok(()),
+        Some(reason) => Err(format!("an element of `{}`: {reason}", of())),
     }
 }
 
@@ -37,13 +192,17 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
         | (Ty::Symbol, Value::Symbol(_))
         | (Ty::Text, Value::Str(_))
         | (Ty::Range, Value::Range(_))
-        | (Ty::Array(_), Value::Array(_))
-        | (Ty::Hash(_), Value::Hash(_))
-        | (Ty::Set(_), Value::Set(_))
         | (Ty::Error(None), Value::Error(_)) => true,
-        (Ty::Enum(id), Value::Variant(variant)) => types.base(id) == variant.of,
-        (Ty::Struct(id), Value::Struct(object)) => types.base(id) == object.class,
-        (Ty::Class(id), Value::Object(object)) => program.inherits(object.class, types.base(id)),
+        (Ty::Array(_), Value::Array(_))
+        | (Ty::Hash(_), Value::Hash(_))
+        | (Ty::Set(_), Value::Set(_)) => tags::is_same(program, want, value),
+        // A symbol has become this variant, there is nothing in it.
+        (Ty::Enum(id), Value::Variant(variant)) if variant.ty == Ty::Never => {
+            types.base(id) == variant.of
+        }
+        (Ty::Enum(_), Value::Variant(_)) => tags::is_same(program, want, value),
+        (Ty::Struct(_), Value::Struct(_)) => tags::is_same(program, want, value),
+        (Ty::Class(_), Value::Object(object)) => tags::is_kind_of(program, want, object),
         (Ty::Error(Some(id)), Value::Error(error)) => id == error.object.class,
         (Ty::Tuple(id), Value::Tuple(tuple)) => {
             let known = types.parts(id);
@@ -62,7 +221,10 @@ fn lambda_fits(program: &Program, want: Ty, lambda: &Lambda) -> bool {
     let types = &program.types;
     let has_no_params = types.walk(want, &mut |ty| !matches!(ty, Ty::Param(_)));
     match function.lambda {
-        Some(got) if has_no_params => accepts(&program.classes, types, want, got),
+        Some(got) if has_no_params => {
+            let got = tags::resolve(program, got, lambda.env.as_deref());
+            accepts(&program.classes, types, want, got)
+        }
         _ => {
             let want = types.lambda(want).expect("this is a type of a lambda");
             want.params.len() == function.params
@@ -81,7 +243,7 @@ fn describe(program: &Program, value: &Value) -> String {
         Value::Lambda(lambda) => {
             let function = &program.functions[lambda.func];
             match function.lambda {
-                Some(ty) => type_name(&program.classes, &program.enums, &program.types, ty),
+                Some(ty) => name(program, tags::resolve(program, ty, lambda.env.as_deref())),
                 None => format!("a lambda, its parameters: {}", function.params),
             }
         }
@@ -89,18 +251,26 @@ fn describe(program: &Program, value: &Value) -> String {
             let parts = tuple.parts.iter().map(|part| describe(program, part));
             format!("({})", parts.collect::<Vec<_>>().join(", "))
         }
-        _ => value.type_name().into(),
+        value => match tags::remembered(program, value) {
+            Some(ty) => name(program, ty),
+            None => value.type_name().into(),
+        },
     }
 }
 
 /// Arguments of an ordinary function that dynamic code calls. The first variables are cells of a
 /// lambda, then parameters go.
-pub fn check_args(program: &Program, func: FuncId, vars: &[Value]) -> Result<(), String> {
+pub fn check_args(
+    program: &Program,
+    func: FuncId,
+    vars: &[Value],
+    env: Option<&Known>,
+) -> Result<(), String> {
     let function = &program.functions[func];
     let params = function.cells..function.cells + function.params;
     for (id, value) in params.clone().zip(&vars[params]) {
         let var = &function.vars[id];
-        let reason = match (var.ty, value.inner()) {
+        let reason = match (tags::resolve(program, var.ty, env), value.inner()) {
             // The array was made for the call, its elements are the arguments.
             (Ty::Array(item), Value::Array(array)) if function.rest == Some(id) => {
                 let item = program.types.item(item);
@@ -158,10 +328,13 @@ pub fn title(program: &Program, func: FuncId) -> String {
 /// Dynamic code writes this value to a field from an ordinary file.
 pub fn check_field(
     program: &Program,
-    class: &Class,
-    field: &Field,
+    object: &Object,
+    field: FieldId,
     value: &Value,
 ) -> Result<(), String> {
+    // Here the types of the fields are ready: `Int` and not `T`.
+    let class = &program.classes[object.ty.class().unwrap_or(object.class)];
+    let field = &class.fields[field];
     if field.is_dynamic {
         return Ok(());
     }
@@ -178,11 +351,14 @@ pub fn check_field(
 /// Dynamic code creates a variant of an `enum` from an ordinary file.
 pub fn check_data(
     program: &Program,
-    of: usize,
+    (of, ty): (EnumId, Ty),
     variant: usize,
     data: &[Value],
 ) -> Result<(), String> {
-    let about = &program.enums[of];
+    let about = match ty {
+        Ty::Enum(id) => &program.enums[id],
+        _ => &program.enums[of],
+    };
     if about.is_dynamic {
         return Ok(());
     }
@@ -198,8 +374,7 @@ pub fn check_data(
 
 /// The value of a `lazy` field that dynamic code has computed.
 pub fn check_lazy(program: &Program, object: &Object, id: usize, value: &Value) -> Option<String> {
-    let class = &program.classes[object.class];
-    check_field(program, class, &class.fields[id], value).err()
+    check_field(program, object, id, value).err()
 }
 
 /// Whether the error is in this list from a type or a signature. `None` is any error.

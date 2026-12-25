@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use dzyga_ir::{BinaryOp, ItemPart, Literal, Program, UnaryOp, Wanted};
+use dzyga_ir::{BinaryOp, ItemPart, Literal, Program, Ty, UnaryOp, Wanted};
 use dzyga_runtime::{
     PUSH_IN_WALK, ZERO_DIVISION, abs_overflow, float_overflow, int_out_of_range, int_overflow,
     neg_overflow, negative_shift, no_element, shift_overflow,
@@ -537,7 +537,12 @@ pub fn typed(program: &Program, wanted: Option<Wanted>, value: Value, literal: L
         (Some(Wanted::Float), Literal::Int, _) => Ok(exact_float(&value)),
         (Some(Wanted::Enum(id)), Literal::Symbol, Value::Symbol(name)) => {
             let variant = program.enums[id].by_symbol(name)?;
-            Ok(Variant::value(program, id, variant, Vec::new()))
+            Ok(Variant::value(
+                program,
+                (id, Ty::Never),
+                variant,
+                Vec::new(),
+            ))
         }
         _ => Ok(value),
     }

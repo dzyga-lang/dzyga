@@ -3,7 +3,7 @@
 use std::io;
 
 use dzyga_interp::{Env, Stop, run};
-use dzyga_ir::lower_files;
+use dzyga_ir::{Ty, Types, block_methods, builtin_methods, lower_files};
 use dzyga_syntax::{Sources, check_together, parse_one};
 
 /// What happened: the errors before the run, each with its code, or the output and the reason why
@@ -334,7 +334,7 @@ fn right_types() {
     check(
         "class User\nend\nclass Admin < User\nend\nenum Color\n  red\nend\nerror Lost\nend",
         "# dynamic\nputs 5.as(Int)\nputs nil.as(String?)\nputs (1, \"a\").as((Int, String))\n\
-         puts Admin.new.as(User)\nputs [1].as(Array(Int))\nputs Color.red.as(Color)\n\
+         puts Admin.new.as(User)\nputs [1].to(Array(Int)).as(Array(Int))\nputs Color.red.as(Color)\n\
          puts Lost.new.as(Error)\nputs Lost.new.as(Lost)\nputs nil.as(nil)\n\
          puts ->(a) { a }.as(Int -> Int).call(5)\nputs :a.as(Symbol), 1.5.as(Float), true.as(Bool)",
         "5\n\n(1, \"a\")\nAdmin()\n[1]\nred\nLost\nLost\n\n5\na\n1.5\ntrue\n",
@@ -570,17 +570,6 @@ fn error_of_an_ordinary_block() {
     let lib = "# dynamic\ndef twice(&block) : Dynamic\n  try block.call(1)\nend";
     let main = "error Mine\nend\nbegin\n  try twice { |n| raise Mine }\nrescue Mine\n  puts 1\nend";
     check(lib, main, "1\n");
-}
-
-/// There is no `.to` yet, but it is an error and not a crash.
-#[test]
-fn type_that_is_not_in_as() {
-    check_error(
-        ADD,
-        "puts (try add(1, 2)).to(Array(Int))",
-        "Array(Int)",
-        &["is a type, not a value"],
-    );
 }
 
 // Implicit calls
@@ -842,14 +831,514 @@ fn one_array_twice() {
                puts a == b\nend";
     check_panic(
         lib,
-        "# dynamic\na = [1]\nb = a\ncopy(a, b)",
+        "# dynamic\na = [1].to(Array(Int))\nb = a\ncopy(a, b)",
         "",
         "copy(a, b)",
         &["`from`", "`to`"],
     );
     check(
         lib,
-        "# dynamic\na = [1]\nb = [1]\ncopy(a, b)\nputs b\nsame(a, a)",
+        "# dynamic\na = [1].to(Array(Int))\nb = [1].to(Array(Int))\ncopy(a, b)\nputs b\nsame(a, a)",
         "body\n[1, 1]\ntrue\n",
+    );
+}
+
+// What is inside collections
+
+/// `code` is a dynamic function that gets `x`, `value` is what an ordinary file gives to it.
+#[track_caller]
+fn check_given(types: &str, value: &str, code: &str, place: &str, parts: &[&str]) {
+    let lib = format!("# dynamic\ndef hit(x) : Dynamic\n  {code}\nend");
+    let main = format!("{types}\nx = {value}\ntry hit(x)");
+    if place.is_empty() {
+        let End::Output(_, None) = launch(&lib, &main) else {
+            panic!("{code}: {:?}", launch(&lib, &main));
+        };
+    } else {
+        check_panic(&lib, &main, "", place, parts);
+    }
+}
+
+/// An error about an assignment points at its left side.
+fn left(code: &str) -> &str {
+    code.split(" = ").next().unwrap()
+}
+
+#[test]
+fn array_remembers_its_type() {
+    for code in ["x << \"x\"", "x[0] = \"x\""] {
+        let parts = &["Array(Int)", "expected Int, got String \"x\""];
+        check_given("", "[1]", code, left(code), parts);
+    }
+    // The array stays the same.
+    check(
+        "# dynamic\nerror E\nend\ndef hit(x) : Dynamic\n  x << 5\n  x[0] = 7\n  x\nend",
+        "items = [1, 2]\nsame = (try hit(items)).as(Array(Int))\nputs items\nputs same.sum",
+        "[7, 2, 5]\n14\n",
+    );
+    check_given(
+        "",
+        "[1.5]",
+        "x << 3",
+        "x << 3",
+        &["expected Float, got Int 3"],
+    );
+    check_given("", "[[1]]", "x << [2]", "x << [2]", &["`.to(Array(Int))`"]);
+    check_given(
+        "",
+        "[[1]]",
+        "x[0] << \"a\"",
+        "x[0] << \"a\"",
+        &["Array(Int)"],
+    );
+    check_given("", "[1]", "x[0] += \"a\".size\n  x[0]", "", &[]);
+}
+
+#[test]
+fn hash_and_set_remember_their_types() {
+    for code in ["x[5] = 1", "x[\"a\"] = \"b\""] {
+        check_given("", "{\"a\" => 1}", code, left(code), &["Hash(String, Int)"]);
+    }
+    check_given(
+        "",
+        "{\"a\" => 1}",
+        "x[\"b\"] ??= \"c\"",
+        "x[\"b\"]",
+        &["String"],
+    );
+    check_given("", "{\"a\" => 1}", "x[\"b\"] ??= 2", "", &[]);
+    check_given(
+        "",
+        "Set[1]",
+        "x << \"x\"",
+        "x << \"x\"",
+        &["Set(Int)", "String"],
+    );
+    check_given("", "Set[1]", "x << 2", "", &[]);
+}
+
+/// A part of an array has the same type, and `map` gives a new array.
+#[test]
+fn arrays_made_from_others() {
+    for part in ["x.select { |n| n > 1 }", "x.sort", "x[0..1]", "x[1..]"] {
+        let code = format!("part = {part}\n  part << \"x\"");
+        check_given("", "[1, 2, 3]", &code, "part << \"x\"", &["Array(Int)"]);
+    }
+    let rest = "a, *part = x\n  part << \"x\"";
+    check_given("", "[1, 2]", rest, "part << \"x\"", &["Array(Int)"]);
+    check_given(
+        "",
+        "[1, 2]",
+        "part = x.map { |n| n }\n  part << \"x\"",
+        "",
+        &[],
+    );
+    for part in ["keys", "values"] {
+        let code = format!("part = x.{part}\n  part << :b");
+        check_given("", "{\"a\" => 1}", &code, "part << :b", &["Array("]);
+    }
+    // The marks of `.to` work without ordinary files too.
+    let start = "# dynamic\na = [2, 1].to(Array(Int)).sort\n";
+    check_panic(
+        "",
+        &format!("{start}a << \"x\""),
+        "",
+        "a << \"x\"",
+        &["Array(Int)"],
+    );
+}
+
+/// All built-in methods: how to call them, the type of the result in an ordinary file and in a
+/// dynamic one. Both are empty if the result is not a collection.
+const METHODS: &[(&str, &str, &str, &str)] = &[
+    ("[1, 2]", "size", "", ""),
+    ("[1, 2]", "empty?", "", ""),
+    ("[1, 2]", "first", "", ""),
+    ("[1, 2]", "last", "", ""),
+    ("[1, 2]", "include?(1)", "", ""),
+    ("[1, 2]", "join", "", ""),
+    ("[1, 2]", "sum", "", ""),
+    ("[1, 2]", "sort", "Array(Int)", "Array(Int)"),
+    ("[1, 2]", "sort_in_place", "", ""),
+    ("[1, 2]", "each { |n| n }", "Array(Int)", "Array(Int)"),
+    (
+        "[1, 2]",
+        "map { |n| \"a\" }",
+        "Array(String)",
+        "Array(Dynamic)",
+    ),
+    ("[1, 2]", "select { |n| true }", "Array(Int)", "Array(Int)"),
+    ("{1 => \"a\"}", "size", "", ""),
+    ("{1 => \"a\"}", "empty?", "", ""),
+    ("{1 => \"a\"}", "key?(1)", "", ""),
+    ("{1 => \"a\"}", "delete(1)", "", ""),
+    ("{1 => \"a\"}", "keys", "Array(Int)", "Array(Int)"),
+    ("{1 => \"a\"}", "values", "Array(String)", "Array(String)"),
+    (
+        "{1 => \"a\"}",
+        "each { |k, v| k }",
+        "Hash(Int, String)",
+        "Hash(Int, String)",
+    ),
+    ("Set[1]", "size", "", ""),
+    ("Set[1]", "empty?", "", ""),
+    ("Set[1]", "include?(1)", "", ""),
+    ("Set[1]", "delete(1)", "", ""),
+    ("Set[1]", "each { |n| n }", "Set(Int)", "Set(Int)"),
+    ("(1..2)", "size", "", ""),
+    ("(1..2)", "sum", "", ""),
+    ("(1..2)", "to_a", "Array(Int)", "Array(Dynamic)"),
+    ("(1..2)", "include?(1)", "", ""),
+    ("(1..2)", "each { |n| n }", "", ""),
+    (
+        "(1..2)",
+        "map { |n| [n] }",
+        "Array(Array(Int))",
+        "Array(Dynamic)",
+    ),
+    (
+        "(1..2)",
+        "select { |n| true }",
+        "Array(Int)",
+        "Array(Dynamic)",
+    ),
+    ("\"a b\"", "chars", "Array(String)", "Array(Dynamic)"),
+    ("\"a b\"", "split", "Array(String)", "Array(Dynamic)"),
+];
+
+#[test]
+fn every_method_gives_a_marked_collection() {
+    let types = Types::default();
+    for (start, ty) in [
+        ("[", types.array(Ty::Int)),
+        ("{", types.hash(Ty::Int, Ty::Text)),
+        ("S", types.set(Ty::Int)),
+        ("(", Ty::Range),
+    ] {
+        for name in builtin_methods(ty).into_iter().chain(block_methods(ty)) {
+            let is_it = |call: &str| call.split(['(', ' ']).next() == Some(name);
+            let mut known = METHODS.iter();
+            let known = known.any(|(value, call, ..)| value.starts_with(start) && is_it(call));
+            assert!(known || matches!(name, "to_s" | "hash"), "{start} {name}");
+        }
+    }
+    for (value, call, ordinary, dynamic) in METHODS {
+        if ordinary.is_empty() {
+            continue;
+        }
+        let main = format!("x = {value}\ny = x.{call}\nputs (try give(y)).as({ordinary}) == y");
+        check(ADD, &main, "true\n");
+        let lib = format!("# dynamic\ndef hit(x) : Dynamic\n  x.{call}\nend");
+        let main = format!("x = {value}\ny = (try hit(x)).as({dynamic})\nputs 1");
+        check(&lib, &main, "1\n");
+    }
+}
+
+#[test]
+fn own_array_of_a_dynamic_file() {
+    check(
+        "",
+        "# dynamic\na = [1]\na << \"x\"\nputs a\nx : Array(Int) = [1]\nx << \"x\"\nputs x",
+        "[1, \"x\"]\n[1, \"x\"]\n",
+    );
+    check(&giving("[1]"), "x = try value\nputs (try same(x, [1]))\ndef same(a : Dynamic, b : Array(Int)) : Bool\n  a.to(Array(Int)) == b\nend".replace("try same", "same").as_str(), "true\n");
+    check(
+        "X = [1]",
+        "# dynamic\nputs X == [1], [1] == X",
+        "true\ntrue\n",
+    );
+}
+
+const TOTAL: &str = "def total(items : Array(Int)) : Int\n  items.sum\nend\n\
+                     def log(*parts : Int) : Int\n  parts << 1\n  parts.sum\nend";
+
+#[test]
+fn collection_from_a_dynamic_file() {
+    for call in ["total([1, 2])", "total([])"] {
+        let main = format!("# dynamic\nputs {call}");
+        check_panic(
+            TOTAL,
+            &main,
+            "",
+            call,
+            &["Array(Dynamic)", ".to(Array(Int))"],
+        );
+    }
+    let main = "# dynamic\nputs log(1, 2)\nputs log(*[1, 2])\nputs log(1, \"a\")";
+    check_panic(TOTAL, main, "4\n4\n", "log(1, \"a\")", &["Int", "String"]);
+    check(TOTAL, "# dynamic\nputs total([1, 2].to(Array(Int)))", "3\n");
+}
+
+#[test]
+fn collection_there_and_back() {
+    let start = "items = [1, 2]\nx = try give(items)\n";
+    let main = format!("{start}y = x.as(Array(Int))\nputs y.sum");
+    check(ADD, &main, "3\n");
+    let main = format!("{start}y = x.as(Array(String))\nputs y");
+    let types = ["Array(Int)", "Array(String)"];
+    check_panic(ADD, &main, "", "x.as(Array(String))", &types);
+    for (value, ty) in [
+        ("{1 => \"a\"}", "Hash(Int, String)"),
+        ("Set[1]", "Set(Int)"),
+    ] {
+        let main = format!("x = {value}\ny = (try give(x)).as({ty})\nputs y == x");
+        check(ADD, &main, "true\n");
+    }
+}
+
+#[test]
+fn to_copies_and_checks() {
+    check(
+        TOTAL,
+        "# dynamic\na = [1, 2]\nb = a.to(Array(Int))\na << \"x\"\nputs b, total(b)\nputs a",
+        "[1, 2]\n3\n[1, 2, \"x\"]\n",
+    );
+    let main = "# dynamic\na = []\nloop do\n  break if a.size == 600\n  a << a.size\nend\n\
+                a[517] = \"abc\"\na.to(Array(Int))";
+    let text = "element 517: expected Int, got String \"abc\"";
+    check_panic("", main, "", "a.to(Array(Int))", &[text]);
+    for (value, ty, parts) in [
+        (
+            "{\"a\" => nil}",
+            "Hash(String, Int)",
+            ["key \"a\"", "expected Int, got nil"],
+        ),
+        (
+            "{5 => 1}",
+            "Hash(String, Int)",
+            ["key 5", "expected String, got Int 5"],
+        ),
+        (
+            "[[1], [\"b\"]]",
+            "Array(Array(Int))",
+            ["element 1, element 0: ", "String"],
+        ),
+        ("Set[1]", "Set(String)", ["element 0: ", "Int"]),
+        (
+            "(1, [:a])",
+            "(Int, Array(Int))",
+            ["part 1, element 0: ", "Symbol"],
+        ),
+        ("[1]", "Int", ["expected Int, got Array(Dynamic)", ""]),
+        ("5", "Array(Int)", ["expected Array(Int), got Int 5", ""]),
+    ] {
+        let code = format!("{value}.to({ty})");
+        check_panic("", &format!("# dynamic\nx = {code}"), "", &code, &parts);
+    }
+    let main = "# dynamic\na = [1]\na << a\na.to(Array(Int))";
+    check_panic("", main, "", "a.to(Array(Int))", &["element 1"]);
+    check(
+        "def show(x : (Int, Array(Int)))\n  puts x\nend\ndef names(x : Hash(String, Array(Int?)))\n  \
+         puts x\nend",
+        "# dynamic\nx = (1, [1]).to((Int, Array(Int)))\nputs x\nshow(x)\nputs 5.to(Int), nil.to(Int?)\n\
+         names({\"a\" => [nil, 1]}.to(Hash(String, Array(Int?))))",
+        "(1, [1])\n(1, [1])\n5\n\n{\"a\" => [nil, 1]}\n",
+    );
+}
+
+/// The copy has its own arrays and its own structs.
+#[test]
+fn nothing_is_shared_after_to() {
+    check(
+        "",
+        "# dynamic\nstruct P\n  x : Int = 0\nend\na = [[1]]\nb = a.to(Array(Array(Int)))\n\
+         a[0] << 2\nputs b\nc = [P.new]\nd = c.to(Array(P))\nc[0].x = 5\nputs d\nputs c",
+        "[[1]]\n[P(x: 0)]\n[P(x: 5)]\n",
+    );
+}
+
+#[test]
+fn to_in_an_ordinary_file() {
+    let main = "items : Array(Dynamic) = [1]\nids : Array(Int) = [1]\nputs items.to(Array(Int)).sum\n\
+                x = ids.to(Array(Int))";
+    check_error("", main, "ids", &["`.to`", "Dynamic"]);
+    let main = main.replace("x = ids.to(Array(Int))", "puts (try give(5)).to(Int) + 1");
+    check(ADD, &main, "1\n6\n");
+    let own = "class Money\n  def to(name : String) : String\n    name\n  end\nend\n\
+               puts Money.new.to(\"USD\")";
+    check("", own, "USD\n");
+    check("", &format!("# dynamic\n{own}"), "USD\n");
+}
+
+// Own types with parameters
+
+const TYPES: &str = "class Stack(T)\n  private items : Array(T) = []\n  def push(item : T)\n    \
+                     items << item\n  end\n  def all : Array(T)\n    items\n  end\nend\n\
+                     struct Pair(A, B)\n  left : A\n  right : B\nend\n\
+                     enum Option(T)\n  none\n  some(value : T)\nend\n\
+                     class Names < Stack(String)\nend\n\
+                     def show(s : Stack(Int))\n  puts s.all.sum\nend\n\
+                     def take(s : Stack(String))\n  puts s.all\nend\n\
+                     def open(o : Option(Int))\n  puts o\nend";
+
+#[test]
+fn own_type_remembers_its_types() {
+    check_given(
+        TYPES,
+        "Stack(Int).new",
+        "x.push(\"a\")",
+        "x.push(\"a\")",
+        &["Int", "String"],
+    );
+    check_given(TYPES, "Stack(Int).new", "x.push(1)\n  x.all << 2", "", &[]);
+    let all = "x.all << \"a\"";
+    check_given(TYPES, "Stack(Int).new", all, all, &["Array(Int)"]);
+    check_given(
+        TYPES,
+        "Names.new",
+        "x.push(5)",
+        "x.push(5)",
+        &["String", "Int"],
+    );
+    let field = "x.left = \"a\"";
+    check_given(
+        &TYPES.replace(
+            "struct Pair(A, B)\n  left",
+            "class Pair(A, B)\n  writable left",
+        ),
+        "Pair(Int, String).new(left: 1, right: \"a\")",
+        field,
+        left(field),
+        &["field `left`", "expected Int, got String"],
+    );
+}
+
+#[test]
+fn own_type_from_a_dynamic_file() {
+    let main = "# dynamic\ns = Stack(Int).new\ns.push(5)\nshow(s)\nn = Names.new\nn.push(\"a\")\n\
+                take(n)\nopen(:none)\nopen(Option(Int).some(1))\nshow(Stack.new)";
+    let output = "5\n[\"a\"]\nnone\nsome(value: 1)\n";
+    let parts = ["Stack(Dynamic)", "Stack(Int).new"];
+    check_panic(TYPES, main, output, "show(Stack.new)", &parts);
+    let main = "# dynamic\nopen(Option.none)";
+    check_panic(TYPES, main, "", "open(Option.none)", &["Option(Int).none"]);
+    let main = "# dynamic\nopen(Option.some(1))";
+    check_panic(
+        TYPES,
+        main,
+        "",
+        "open(Option.some(1))",
+        &["Option(Int).some"],
+    );
+    let main = "# dynamic\ns = Stack.new\ns.push(1)\ns.push(\"a\")\nputs s.all\nx = Stack(Int).new\n\
+                x.push(\"a\")";
+    check_panic(
+        TYPES,
+        main,
+        "[1, \"a\"]\n",
+        "x.push(\"a\")",
+        &["expected Int"],
+    );
+    let main = "# dynamic\nx = Option(Int).some(\"a\")";
+    check_panic(
+        TYPES,
+        main,
+        "",
+        "Option(Int).some(\"a\")",
+        &["expected Int"],
+    );
+    let main = "# dynamic\nx = Pair(Int, Int).new(left: 1, right: \"a\")";
+    let place = "Pair(Int, Int).new(left: 1, right: \"a\")";
+    check_panic(TYPES, main, "", place, &["field `right`", "expected Int"]);
+}
+
+#[test]
+fn struct_and_variant_there_and_back() {
+    for (value, right, wrong) in [
+        (
+            "Pair(Int, String).new(left: 1, right: \"a\")",
+            "Pair(Int, String)",
+            "Pair(Int, Int)",
+        ),
+        (
+            "Option(String).some(\"a\")",
+            "Option(String)",
+            "Option(Int)",
+        ),
+        ("Stack(Int).new", "Stack(Int)", "Stack(String)"),
+        ("Names.new", "Stack(String)", "Stack(Int)"),
+    ] {
+        let main = |ty| format!("{TYPES}\nx = try give({value})\ny = x.as({ty})\nputs 1");
+        check(ADD, &main(right), "1\n");
+        check_panic(ADD, &main(wrong), "", &format!("x.as({wrong})"), &[wrong]);
+    }
+    let main = format!(
+        "{TYPES}\nx = Pair(Int, String).new(left: 1, right: \"a\").with(left: 2)\n\
+         puts (try give(x)).as(Pair(Int, String)).left"
+    );
+    check(ADD, &main, "2\n");
+}
+
+const GENERIC: &str = "def add(items : Array(T), item : T) forall T\n  items << item\nend\n\
+                       def convert(items : Array(T), &block : T -> U) : Array(U) forall T, U\n  \
+                       result : Array(U) = []\n  try items.each { |item| result << (try block.call(item)) }\n  \
+                       result\nend\n\
+                       def twice(items : Array(T)) : Array(Array(T)) forall T\n  \
+                       make = ->() { [items, items] }\n  make.call\nend\n\
+                       def deep(items : Array(T)) : Array(Array(T)) forall T\n  twice(items)\nend\n\
+                       def first(x : Option(T), y : Array(T) = []) : Array(T) forall T\n  y\nend";
+
+#[test]
+fn forall_from_a_dynamic_file() {
+    let main = "# dynamic\nMINE = [1]\nadd(MINE, \"a\")\nputs MINE\nadd(NUMBERS, 5)\nputs NUMBERS\n\
+                add(NUMBERS, \"a\")";
+    let lib = format!("{GENERIC}\n{TYPES}\nNUMBERS = [1]");
+    let output = "[1, \"a\"]\n[1, 5]\n";
+    check_panic(
+        &lib,
+        main,
+        output,
+        "add(NUMBERS, \"a\")",
+        &["expected Int", "String"],
+    );
+    // Nobody knows what `U` is, so the array takes everything.
+    let main = "# dynamic\nx = try convert(NUMBERS) { |n| \"a\" }\nx << 5\nputs x\n\
+                y = twice(NUMBERS)\ny[0] << \"a\"";
+    check_panic(&lib, main, "[\"a\", 5]\n", "y[0] << \"a\"", &["Array(Int)"]);
+    let main = "# dynamic\nz = first(Option(Int).some(1))\nz << \"a\"";
+    check_panic(&lib, main, "", "z << \"a\"", &["Array(Int)"]);
+}
+
+#[test]
+fn arrays_made_inside_forall() {
+    let types = format!("{GENERIC}\n{TYPES}");
+    let names = "convert([1]) { |n| \"a\" }";
+    check_given(&types, names, "x << 5", "x << 5", &["Array(String)"]);
+    for call in [
+        "twice([1])",
+        "deep([1])",
+        "deep(convert([\"a\"]) { |s| s.size })",
+    ] {
+        check_given(&types, call, "x << 5", "x << 5", &["Array(Array(Int))"]);
+        check_given(
+            &types,
+            call,
+            "x << [\"a\"]",
+            "x << [\"a\"]",
+            &["Array(Int)"],
+        );
+    }
+    let made = "class Box(T)\n  writable value : T\n  def self.of(value : T) : Box(T)\n    make(value)\n  end\n  \
+                def self.make(value : T) : Box(T)\n    Box(T).new(value: value)\n  end\n  \
+                def pair(other : U) : (Array(T), Array(U)) forall U\n    ([value], [other])\n  end\nend\n\
+                class Chars < Box(String)\nend";
+    let value = "Box(Int).of(1)";
+    check_given(made, value, "x.value = \"a\"", "x.value", &["expected Int"]);
+    let value = "Chars.of(\"a\")";
+    check_given(made, value, "x.value = 5", "x.value", &["expected String"]);
+    let value = "Box(Int).of(1).pair(\"a\")";
+    check_given(
+        made,
+        value,
+        "a, b = x\n  a << \"a\"",
+        "a << \"a\"",
+        &["Array(Int)"],
+    );
+    check_given(
+        made,
+        value,
+        "a, b = x\n  b << 1",
+        "b << 1",
+        &["Array(String)"],
     );
 }

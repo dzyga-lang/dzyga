@@ -2,8 +2,8 @@ use std::io::{self, Read, Write};
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Bang, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind, Program,
-    RegionKind, Spread, SpreadCall, Ty, VarId, Written,
+    Bang, BinaryOp, BlockId, BlockSource, ClassId, ClassKind, ConstId, End, FuncId, InstrKind,
+    Known, Program, RegionKind, Spread, SpreadCall, Ty, VarId, Written,
 };
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, Sources, Span};
@@ -25,6 +25,7 @@ use crate::steps::{
     text,
 };
 use crate::table::Kind;
+use crate::tags::{self, Call};
 use crate::value::{Lambda, Lock, Object, Raised, Value, Variant, Walk};
 
 /// What the program gets from outside and where it writes.
@@ -125,6 +126,8 @@ pub struct Frame {
     /// For a call of a block or a lambda, see `Passed`.
     wants: Option<Ty>,
     is_crossed: bool,
+    /// What stands for `T` here.
+    env: Option<Rc<Known>>,
     /// The collections that this call is iterating now.
     walks: Vec<Walk>,
     /// The exits that wait for the end of their `finally`. The last one waits for the innermost.
@@ -149,6 +152,7 @@ impl Frame {
             is_dynamic: program.functions[func].is_dynamic,
             wants: None,
             is_crossed: false,
+            env: None,
             walks: Vec::new(),
             waiting: Vec::new(),
             pending: None,
@@ -179,6 +183,7 @@ impl Frame {
             is_dynamic: false,
             wants: None,
             is_crossed: false,
+            env: None,
             walks: Vec::new(),
             waiting: Vec::new(),
             pending: None,
@@ -202,7 +207,8 @@ impl Frame {
             return wants.expect("this is a type of a lambda").result;
         }
         if caller.is_own_code() {
-            program.functions[caller.func].vars[self.target].ty
+            let ty = program.functions[caller.func].vars[self.target].ty;
+            tags::resolve(program, ty, caller.env.as_deref())
         } else {
             // A service call checks the results itself.
             Ty::Dynamic
@@ -230,18 +236,37 @@ impl Frame {
             args[*i] = ops::typed(program, Some(*wanted), value, written.literal(*i))?;
         }
         let vars = lambda.cells.iter().cloned().chain(args).collect();
-        Ok(Self::new(program, lambda.func, vars, target))
+        let mut called = Self::new(program, lambda.func, vars, target);
+        called.env.clone_from(&lambda.env);
+        Ok(called)
     }
 
     /// Puts the result of an instruction or of a call into its variable.
     fn write(&mut self, program: &Program, target: VarId, value: Value) {
+        if let Value::Array(_) | Value::Hash(_) | Value::Set(_) = &value {
+            self.mark(program, target, &value);
+        }
         #[cfg(debug_assertions)]
         if self.steps.is_none() {
-            crate::kinds::check(program, self.func, target, &value);
+            crate::kinds::check(program, self.func, self.env.as_deref(), target, &value);
         }
-        #[cfg(not(debug_assertions))]
-        let _ = program;
         self.vars[target] = value;
+    }
+
+    /// The collection can be new, then it remembers the type of the variable.
+    fn mark(&self, program: &Program, target: VarId, value: &Value) {
+        if !self.is_own_code() {
+            return;
+        }
+        let function = &program.functions[self.func];
+        if self.is_dynamic {
+            // Parameters are not here, so some instruction is running.
+            let instr = &function.blocks[self.block].instrs[self.next - 1];
+            tags::mark_part(program, as_read(&instr.kind).0, &self.vars, value);
+        } else if tags::are_needed(program) {
+            let ty = function.vars[target].ty;
+            tags::mark(program, ty, value, self.env.as_deref());
+        }
     }
 
     /// What the calling function will get.
@@ -353,7 +378,11 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
 pub fn no_constants(program: &Program, args: Vec<String>) -> Vec<Option<Value>> {
     let mut constants = vec![None; program.constants.len()];
     let args = args.into_iter().map(|arg| Value::Str(arg.into()));
-    constants[Program::ARGS] = Some(Value::array(args.collect()));
+    let args = Value::array(args.collect());
+    if tags::are_needed(program) {
+        tags::mark(program, program.types.array(Ty::Text), &args, None);
+    }
+    constants[Program::ARGS] = Some(args);
     constants
 }
 
@@ -494,9 +523,12 @@ pub fn execute(
             }
             InstrKind::Lambda { func, cells } => {
                 let (func, cells) = (*func, frame.all(cells));
-                Ok(Value::Lambda(Rc::new(Lambda { func, cells })))
+                let env = frame.env.clone();
+                Ok(Value::Lambda(Rc::new(Lambda { func, cells, env })))
             }
-            InstrKind::Cast { value, ty } => boundary::cast(program, *ty, &vars[*value]),
+            InstrKind::Cast { value, ty, copy } => {
+                boundary::cast(program, *ty, &vars[*value], *copy)
+            }
             InstrKind::Snapshot(value) => {
                 vars[*value].copy().map(|copy| copy.at(Some(Lock::Lambda)))
             }
@@ -582,12 +614,19 @@ pub fn execute(
             }
             InstrKind::Variant { of, variant, data } => {
                 let data = frame.all(data);
+                let ty = if program.enums[*of].params.is_empty() {
+                    Ty::Enum(*of)
+                } else {
+                    let function = &program.functions[frame.func];
+                    let ty = tags::made(program, function, instr.target, frame.env.as_deref());
+                    ty.unwrap_or(Ty::Never)
+                };
                 let checked = if program.has_boundary && frame.is_dynamic {
-                    boundary::check_data(program, *of, *variant, &data)
+                    boundary::check_data(program, (*of, ty), *variant, &data)
                 } else {
                     Ok(())
                 };
-                checked.map(|()| Variant::value(program, *of, *variant, data))
+                checked.map(|()| Variant::value(program, (*of, ty), *variant, data))
             }
             InstrKind::IsLiteral { value, literal } => {
                 branches::is_literal(program, &vars[*value], &vars[*literal])
@@ -612,7 +651,10 @@ pub fn execute(
                 &frame.all(values),
             )),
             InstrKind::New(class) => {
-                let object = Rc::new(Object::new(program, *class));
+                let function = &program.functions[frame.func];
+                let env = frame.env.as_deref();
+                let ty = tags::of_new(program, function, instr.target, *class, env);
+                let object = Rc::new(Object::new(program, *class, ty));
                 Ok(match program.classes[*class].kind {
                     // Until `new` has finished, the struct is changed in place, also by setters.
                     ClassKind::Struct => Value::Struct(object).at(None),
@@ -677,8 +719,7 @@ pub fn execute(
                 let checked = match place.lock() {
                     Some(lock) => Err(lock.message(program, object.class, *field)),
                     None if program.has_boundary && frame.is_dynamic => {
-                        let class = &program.classes[object.class];
-                        boundary::check_field(program, class, &class.fields[*field], &value)
+                        boundary::check_field(program, object, *field, &value)
                     }
                     None => Ok(()),
                 };
@@ -779,7 +820,9 @@ pub fn execute(
             | InstrKind::SetName { .. }
             | InstrKind::Member { .. }
             | InstrKind::Spread(_)
-            | InstrKind::Method { .. } => match call(program, &frames, kind, place) {
+            | InstrKind::Method { .. } => match written(program, frame, kind)
+                .and_then(|()| call(program, &frames, kind, place))
+            {
                 Ok(Called::Value(value)) if program.has_boundary => {
                     check_message(program, frame, kind, value)
                 }
@@ -825,6 +868,29 @@ pub fn execute(
                 leave(program, &mut frames, exit)?;
             }
         }
+    }
+}
+
+/// Checks what dynamic code puts into a collection.
+fn written(program: &Program, frame: &Frame, kind: &InstrKind) -> Result<(), String> {
+    if !frame.is_dynamic {
+        return Ok(());
+    }
+    match kind {
+        InstrKind::Binary {
+            op: BinaryOp::Push,
+            left,
+            right,
+            ..
+        } => boundary::check_write(program, &frame.vars[*left], None, &frame.vars[*right]),
+        InstrKind::SetIndex { target, args, .. } => match &args[..] {
+            [key, value] => {
+                let (key, value) = (&frame.vars[*key], &frame.vars[*value]);
+                boundary::check_write(program, &frame.vars[*target], Some(key), value)
+            }
+            _ => Ok(()),
+        },
+        _ => Ok(()),
     }
 }
 
@@ -1173,6 +1239,7 @@ fn call_block(
         PassedCode::Block { func, home } => {
             let mut called = Frame::new(program, *func, args, 0);
             called.home = Some(*home);
+            called.env.clone_from(&frames[*home].env);
             called
         }
         PassedCode::Lambda(lambda) => Frame::lambda(program, lambda, args, written, 0)?,
@@ -1469,7 +1536,8 @@ fn known_type(program: &Program, frame: &Frame, value: VarId) -> Option<Ty> {
         return None;
     }
     let ty = program.functions[frame.func].vars[value].ty;
-    program.types.lambda(ty).map(|_| ty)
+    program.types.lambda(ty)?;
+    Some(tags::resolve(program, ty, frame.env.as_deref()))
 }
 
 /// Whether the block fits the function `func` by the number of parameters.
@@ -1568,7 +1636,7 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
         let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
     }
-    if program.has_boundary {
+    if tags::are_needed(program) {
         let caller = frames.last().expect("somebody calls it");
         if let Err(reason) = enter(program, caller, &mut called) {
             let exit = panic(program, frames, reason);
@@ -1582,20 +1650,49 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
 /// Checks what comes to an ordinary function from dynamic code.
 #[inline(never)]
 fn enter(program: &Program, caller: &Frame, called: &mut Frame) -> Result<(), String> {
+    let caller_env = caller.env.as_ref();
+    let is_code = caller.steps.is_none();
+    let call = Call {
+        func: &program.functions[called.func],
+        args: &called.vars,
+        target: called.target,
+        caller: is_code.then(|| &program.functions[caller.func]),
+        caller_env,
+    };
     if !called.is_own_code() {
         called.is_dynamic = caller.is_dynamic;
+        if called.steps.is_some() {
+            called.env = call.given(program);
+        }
         return Ok(());
     }
-    if called.is_dynamic || !caller.is_dynamic && !called.is_crossed {
+    if called.is_dynamic {
+        return Ok(());
+    }
+    // A block and a lambda already have the types of the code around.
+    if called.home.is_none() && call.func.lambda.is_none() {
+        called.env = call.env(program);
+    }
+    let env = called.env.as_deref();
+    let is_foreign = caller.is_dynamic || called.is_crossed;
+    if is_foreign {
+        boundary::check_args(program, called.func, &called.vars, env)?;
+    }
+    let function = &program.functions[called.func];
+    if let Some(rest) = function.rest {
+        tags::mark(program, function.vars[rest].ty, &called.vars[rest], env);
+    }
+    if !is_foreign {
         return Ok(());
     }
     if let Some(passed) = &mut called.passed
         && caller.is_dynamic
     {
-        passed.wants = program.functions[called.func].block;
+        let block = function.block;
+        passed.wants = block.map(|ty| tags::resolve(program, ty, called.env.as_deref()));
         passed.is_crossed = true;
     }
-    boundary::check_args(program, called.func, &called.vars)
+    Ok(())
 }
 
 /// The place is the instruction that is running now. Built-in functions have no place in a file,

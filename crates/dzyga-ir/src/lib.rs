@@ -21,4 +21,7 @@ pub use lower::{
     lower_tests,
 };
 pub use structs::{Misfit, Use, arrange, is_exact};
-pub use types::{Unsupported, accepts, block_methods, builtin_methods, own_operator, type_name};
+pub use types::{
+    Unsupported, accepts, block_methods, builtin_methods, is_complete, own_operator, same,
+    type_name,
+};

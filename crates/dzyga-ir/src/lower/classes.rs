@@ -1619,6 +1619,7 @@ impl Builder<'_> {
                 Some(method) if !method.private || self.class == Some(method.owner) => {
                     let name = format!("{}.{written}", class.name);
                     let signature = &self.seen(&method.name, &method.signature);
+                    self.f.of_class = Some(id);
                     let value = self.call_function(&name, signature, None, args, block, span);
                     return self.banged(written, signature.bang, value, span);
                 }

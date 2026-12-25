@@ -40,9 +40,9 @@ use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, text, told};
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
-    FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Literal, OuterVar,
-    ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types, UnaryOp, Var, VarId,
-    missing_argument, rest_by_name,
+    FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Known, Literal,
+    OuterVar, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types, UnaryOp,
+    Var, VarId, missing_argument, rest_by_name,
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{Around, ClassInfo, ClassRule, lower_class, lower_group, lower_test};
@@ -389,6 +389,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     function.block = block_type.map(|ty| cx.types.function_of(&ty));
     function.rest = params.iter().position(|p| p.rest).map(|rest| own + rest);
     function.is_dynamic = cx.is_dynamic(def.name_span);
+    function.forall = forall.clone().unwrap_or_default();
     function.result = cx.result_type(owner.scope, def);
     if def.result.is_none() {
         function.kept = Kept::Never;
@@ -417,6 +418,7 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         let mut function = function.finish(format!("{full_name}.{}", param.name), own + i);
         function.result = ty;
         function.is_default = true;
+        function.forall = forall.clone().unwrap_or_default();
         function.kept = param.borrow.map_or(Kept::Always, Kept::Borrowed);
         function.borrows = borrows(&params[..i], own);
         functions.push(function);
@@ -1002,6 +1004,12 @@ struct Code {
     thrown: Vec<Thrown>,
     /// See `Function::raises`.
     raises_of: Vec<(VarId, Vec<Option<ClassId>>)>,
+    /// See `Function::given`.
+    given_types: Vec<(VarId, Rc<Known>)>,
+    /// See `Function::made`.
+    made: Vec<(VarId, Ty)>,
+    /// The class before the dot in the call that is being built.
+    of_class: Option<ClassId>,
     /// Whether `new` of a class with dynamic code is being lowered now.
     is_making: bool,
     /// What stands to the left of `+=` and how it is written.
@@ -1073,6 +1081,9 @@ impl Code {
             rescues: 0,
             thrown: Vec::new(),
             raises_of: Vec::new(),
+            given_types: Vec::new(),
+            made: Vec::new(),
+            of_class: None,
             is_making: false,
             compound_target: None,
             no_try: None,
@@ -1144,6 +1155,9 @@ impl Code {
             lambda: None,
             is_dynamic,
             raises: self.raises_of,
+            forall: Rc::default(),
+            given: self.given_types,
+            made: self.made,
             outer,
             // Set by the builder if the type is written.
             result: Ty::Never,
@@ -1249,6 +1263,7 @@ impl<'a> Builder<'a> {
             self.set_type(target, &kind, span);
             self.note_faults(target, &kind, span);
             self.add_breaks(target, &kind);
+            self.note_types(target, &kind);
             let block = &mut self.f.blocks[self.f.current];
             let stops = matches!(
                 kind,
@@ -1261,6 +1276,29 @@ impl<'a> Builder<'a> {
             if stops {
                 self.stop_flow();
             }
+        }
+    }
+
+    /// Types with parameters that the program needs while it runs.
+    fn note_types(&mut self, target: VarId, kind: &InstrKind) {
+        let made = match kind {
+            InstrKind::New(id) => {
+                let class = self.classes().get(*id);
+                class.map(|class| Ty::of_class(class.kind, *id))
+            }
+            InstrKind::Variant { of, .. } => Some(Ty::Enum(*of)),
+            _ => None,
+        };
+        if let Some(ty) = made.filter(|ty| self.cx.types.args(*ty).is_some()) {
+            self.f.made.push((target, ty));
+        }
+        let of = self.f.of_class.take();
+        let forall = self.f.found.as_ref();
+        let forall = forall.map(|found| (found.params.clone(), found.types.as_slice().into()));
+        if of.is_some() || forall.is_some() {
+            let class = None;
+            let known = Rc::new(Known { of, class, forall });
+            self.f.given_types.push((target, known));
         }
     }
 
@@ -2655,11 +2693,11 @@ impl<'a> Builder<'a> {
         let class = class.map(|id| self.cx.classes[id].clone());
         let signature = class.as_ref().and_then(|class| class.signature(name));
         let mut signature = signature.map(|signature| self.seen(name, &signature));
-        if name == "as"
+        if matches!(name, "as" | "to")
             && signature.is_none()
             && let Some(ty) = self.cast_type(args, block)
         {
-            let value = self.cast(object, receiver, &ty, span);
+            let value = self.cast(object, receiver, name, &ty, span);
             return self.banged(written_name, Bang::Useless, value, span);
         }
         let whole = signature.clone();
@@ -2974,6 +3012,7 @@ impl<'a> Builder<'a> {
     ) -> VarId {
         let (name, bang) = split_bang(written);
         let place = std::mem::take(&mut self.f.call_place);
+        let of_class = self.f.of_class.take();
         let whole = signature;
         let mut infer = Infer::new(whole);
         let values = infer
@@ -3004,6 +3043,7 @@ impl<'a> Builder<'a> {
             let found = infer.map(|infer| self.finish_infer(infer, whole, place, span));
             let gives = give_types(found.as_ref(), &self.cx.types, whole).gives;
             return self.guarded(bang, span, |b| {
+                b.f.of_class = of_class;
                 b.emit_typed_call(call, Some(gives), found, span)
             });
         }
@@ -3045,6 +3085,7 @@ impl<'a> Builder<'a> {
         let found = infer.map(|infer| self.finish_infer(infer, whole, place, span));
         let gives = give_types(found.as_ref(), &self.cx.types, whole).gives;
         self.guarded(bang, span, |b| {
+            b.f.of_class = of_class;
             b.emit_typed_call(call, Some(gives), found, span)
         })
     }

@@ -445,6 +445,13 @@ pub struct Function {
     /// and a call that is not here gives none. Only in an ordinary file of a program that has
     /// dynamic ones.
     pub raises: Vec<(VarId, Vec<Option<ClassId>>)>,
+    /// `T` in `forall T`.
+    pub forall: Params,
+    /// What stands for the parameters of types in calls, by the variable of the result.
+    pub given: Vec<(VarId, Rc<Known>)>,
+    /// Types with parameters of the values made here, by the variable of the result. In a dynamic
+    /// file `Stack.new` has the type `Stack(T)`.
+    pub made: Vec<(VarId, Ty)>,
     /// Set for the body of a language block: the function in whose text it is written.
     pub outer: Option<FuncId>,
     /// The type of the result. Types of parameters are in `vars`.
@@ -454,6 +461,25 @@ pub struct Function {
     pub regions: Vec<Region>,
     /// Execution starts from the first block.
     pub blocks: Vec<Block>,
+}
+
+/// What stands for the parameters of types in the code that is running, or what a call gives to the
+/// function.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    /// Only in a call: the class before the dot, `Stack(Int)` in `Stack(Int).load`.
+    pub of: Option<ClassId>,
+    /// The parameters of the class and the types instead of them. It is not here in a call.
+    pub class: Option<(Params, Rc<[Ty]>)>,
+    /// The same for `forall`.
+    pub forall: Option<(Params, Rc<[Ty]>)>,
+}
+
+impl Known {
+    pub fn replace(&self, types: &Types, ty: Ty) -> Ty {
+        let parts = self.class.iter().chain(&self.forall);
+        parts.fold(ty, |ty, (params, args)| types.replace(ty, params, args))
+    }
 }
 
 /// What happens to the result of a function: an array from `borrow` cannot be there if it is kept.
@@ -1051,6 +1077,8 @@ pub enum InstrKind {
     Cast {
         value: VarId,
         ty: Ty,
+        /// `x.to(Array(Int))`: looks into collections and copies them.
+        copy: bool,
     },
     /// A copy of `self` of a struct for a lambda. It cannot be changed.
     Snapshot(VarId),

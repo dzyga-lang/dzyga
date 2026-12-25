@@ -350,7 +350,11 @@ impl<'a> View<'a> {
             InstrKind::Copy(from)
             | InstrKind::Move(from)
             | InstrKind::Snapshot(from)
-            | InstrKind::Cast { value: from, .. }
+            | InstrKind::Cast {
+                value: from,
+                copy: false,
+                ..
+            }
             | InstrKind::Load(from)
             | InstrKind::NotNil { value: from, .. }
             | InstrKind::SetOuter(_, from)

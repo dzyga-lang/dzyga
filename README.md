@@ -201,7 +201,23 @@ sum = (try add(1, 2)).as(Int)
 puts sum + 1    # 4
 ```
 
-If the value has another type, `.as` is a `panic`: `expected Int, got String "a"`. When a dynamic file calls a function from an ordinary one, the arguments are checked in the same way, so a wrong value never gets into checked code. What is inside arrays, `Hash` and `Set` is not checked.
+If the value has another type, `.as` is a `panic`: `expected Int, got String "a"`. When a dynamic file calls a function from an ordinary one, the arguments are checked in the same way, so a wrong value never gets into checked code.
+
+Arrays, `Hash` and `Set` remember what can lie in them. A string does not get into `Array(Int)` even in a dynamic file: `items << "a"` is a `panic` there. An array made in a dynamic file has the type `Array(Dynamic)` and does not fit `Array(Int)`. `.to` checks every element and makes a copy. For example, `lib/load.dzg` has a function without types:
+
+```ruby
+# dynamic
+def load : Dynamic
+  [1, 2, 3]
+end
+```
+
+```ruby
+numbers = (try load).to(Array(Int))
+puts numbers.sum    # 6
+```
+
+If something does not fit, the text of the `panic` tells where it is: `element 1: expected Int, got String "a"`.
 
 ## Compiling a program
 

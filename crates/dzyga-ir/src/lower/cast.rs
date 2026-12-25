@@ -1,4 +1,5 @@
-//! `x.as(Int)`: tells the type of a value from a dynamic file.
+//! `x.as(Int)`: tells the type of a value from a dynamic file. `x.to(Array(Int))` also checks and
+//! copies what is inside.
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Type, TypeKind};
@@ -29,25 +30,40 @@ impl Builder<'_> {
         Some(Type { kind, span })
     }
 
-    /// The same value with this type, or a `panic`. `written` is how the value is written.
-    pub fn cast(&mut self, written: &Expr, value: VarId, ty: &Type, span: Span) -> VarId {
+    /// The value with this type, or a `panic`. `written` is how the value is written, `name` is
+    /// `as` or `to`.
+    pub fn cast(
+        &mut self,
+        written: &Expr,
+        value: VarId,
+        name: &str,
+        ty: &Type,
+        span: Span,
+    ) -> VarId {
+        let copy = name == "to";
         // A wrong type is an error in a dynamic file too: there is nothing to check at run time.
         let dynamic = std::mem::take(&mut self.cx.dynamic);
         let told = self.cx.type_errors.len();
         self.cx.check_type(self.scope, ty);
         let want = self.cx.written(self.scope, ty);
         if self.cx.type_errors.len() == told
-            && let Some(name) = self.type_param_in(ty)
+            && let Some(param) = self.type_param_in(ty)
         {
             let message = format!(
-                "`{name}` is not known while the program runs, `.as` needs a type like `Int`"
+                "`{param}` is not known while the program runs, `.{name}` needs a type like `Int`"
             );
             self.type_error(ty.span, message);
         }
         self.cx.dynamic = dynamic;
 
         let got = self.f.vars[value].ty;
-        if !matches!(got, Ty::Dynamic | Ty::Unknown | Ty::Never) {
+        let is_useful = |ty| matches!(ty, Ty::Dynamic | Ty::Unknown | Ty::Never);
+        let is_useless = if copy {
+            self.cx.types.walk(got, &mut |ty| !is_useful(ty))
+        } else {
+            !is_useful(got)
+        };
+        if is_useless {
             let text = path(written);
             let what = if text.contains("...") {
                 "this value".into()
@@ -55,10 +71,16 @@ impl Builder<'_> {
                 format!("`{text}`")
             };
             let got = self.cx.type_name(got);
-            let message = format!("{what} is already `{got}`, `.as` is only needed for `Dynamic`");
+            let why = if copy {
+                "`.to` is only needed if there is `Dynamic` in the type"
+            } else {
+                "`.as` is only needed for `Dynamic`"
+            };
+            let message = format!("{what} is already `{got}`, {why}");
             self.type_error(written.span, message);
         }
-        self.emit(InstrKind::Cast { value, ty: want }, span)
+        let ty = want;
+        self.emit(InstrKind::Cast { value, ty, copy }, span)
     }
 
     /// The first `T` in the type.

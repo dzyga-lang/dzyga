@@ -328,7 +328,8 @@ fn with(program: &Program, call: MethodCall, class: &Class) -> Result<Called, St
         let literal = call.written.literal(i);
         let value = ops::typed(program, field.wanted, value, literal)?;
         if program.has_boundary && call.is_dynamic && class.setter(name).is_none() {
-            boundary::check_field(program, class, field, &value)?;
+            let object = call.receiver.as_object();
+            boundary::check_field(program, object, id, &value)?;
         }
         values[id] = Some(value);
     }
@@ -635,7 +636,7 @@ pub fn set_name(
     }
     let value = ops::typed(program, field.wanted, value.clone(), literal)?;
     if program.has_boundary && is_dynamic {
-        boundary::check_field(program, class, field, &value)?;
+        boundary::check_field(program, object, id, &value)?;
     }
     object.set(id, value.clone());
     Ok(Called::Value(value))

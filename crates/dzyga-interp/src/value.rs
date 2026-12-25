@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use dzyga_ir::{Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Program};
+use dzyga_ir::{Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Known, Program, Ty};
 use dzyga_syntax::Span;
 
 use crate::ops;
@@ -146,6 +146,7 @@ impl Value {
     pub fn array(items: Vec<Value>) -> Self {
         Self::Array(Rc::new(Array {
             items: RefCell::new(items),
+            ty: std::cell::Cell::new(Ty::Never),
             walks: std::cell::Cell::new(0),
         }))
     }
@@ -541,6 +542,8 @@ fn write_quoted(text: &str, out: &mut String) {
 #[derive(Debug)]
 pub struct Array {
     pub items: RefCell<Vec<Value>>,
+    /// See `tags`: `Never` is no mark.
+    pub ty: std::cell::Cell<Ty>,
     /// How many times the array is being iterated now. While it is not 0, the size cannot be
     /// changed.
     walks: std::cell::Cell<usize>,
@@ -563,6 +566,8 @@ pub struct Lambda {
     pub func: FuncId,
     /// The cells of the variables that the lambda sees from outside.
     pub cells: Vec<Value>,
+    /// What stands for `T` in the code around.
+    pub env: Option<Rc<Known>>,
 }
 
 impl Drop for Lambda {
@@ -574,6 +579,9 @@ impl Drop for Lambda {
 #[derive(Debug)]
 pub struct Variant {
     pub of: EnumId,
+    /// The type together with the types in parentheses. `Never` if they are not known: a symbol
+    /// has become a variant.
+    pub ty: Ty,
     /// The name of the `enum`, to name it in `panic` without the program.
     enum_name: Rc<str>,
     /// The number of the variant.
@@ -582,9 +590,15 @@ pub struct Variant {
 }
 
 impl Variant {
-    pub fn value(program: &Program, of: EnumId, variant: usize, data: Vec<Value>) -> Value {
+    pub fn value(
+        program: &Program,
+        (of, ty): (EnumId, Ty),
+        variant: usize,
+        data: Vec<Value>,
+    ) -> Value {
         Value::Variant(Rc::new(Self {
             of,
+            ty,
             enum_name: program.enums[of].name.clone(),
             variant,
             data,
@@ -651,6 +665,8 @@ impl Raised {
 #[derive(Debug)]
 pub struct Object {
     pub class: ClassId,
+    /// The type together with the types in parentheses.
+    pub ty: Ty,
     /// The name of the class, to name it in `panic` without the program.
     class_name: Rc<str>,
     fields: RefCell<Vec<Slot>>,
@@ -685,10 +701,11 @@ impl Slot {
 }
 
 impl Object {
-    pub fn new(program: &Program, class: ClassId) -> Self {
+    pub fn new(program: &Program, class: ClassId, ty: Ty) -> Self {
         let info = &program.classes[class];
         Self {
             class,
+            ty,
             class_name: info.name.clone(),
             fields: RefCell::new(vec![Slot::Empty; info.fields.len()]),
             printing: std::cell::Cell::new(0),
@@ -748,6 +765,7 @@ impl Object {
         });
         Ok(Self {
             class: self.class,
+            ty: self.ty,
             class_name: self.class_name.clone(),
             fields: RefCell::new(copies.collect::<Result<_, String>>()?),
             printing: std::cell::Cell::new(0),

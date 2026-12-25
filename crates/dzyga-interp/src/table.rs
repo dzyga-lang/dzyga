@@ -5,6 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use dzyga_ir::Ty;
+
 use crate::value::{Value, release};
 
 /// What collection this is. `Set` always has `nil` instead of values.
@@ -26,6 +28,8 @@ impl Kind {
 #[derive(Debug)]
 pub struct Table {
     pub kind: Kind,
+    /// See `tags`: `Never` is no mark.
+    pub ty: Cell<Ty>,
     data: RefCell<Data>,
     /// How many times the collection is being iterated now. While it is not 0, the size cannot be
     /// changed.
@@ -126,10 +130,26 @@ impl Table {
     pub fn new(kind: Kind) -> Rc<Self> {
         Rc::new(Self {
             kind,
+            ty: Cell::new(Ty::Never),
             data: RefCell::default(),
             walks: Cell::new(0),
             searches: Cell::new(0),
         })
+    }
+
+    /// A new table of this type with other values. The keys stay the same.
+    pub fn converted<E>(
+        &self,
+        ty: Ty,
+        mut change: impl FnMut(&Value, &Value) -> Result<Value, E>,
+    ) -> Result<Rc<Self>, E> {
+        let new = Self::new(self.kind);
+        new.ty.set(ty);
+        for entry in self.data.borrow().live() {
+            let value = change(&entry.key, &entry.value)?;
+            new.add(entry.hash, entry.key.clone(), value);
+        }
+        Ok(new)
     }
 
     pub fn value(self: Rc<Self>) -> Value {

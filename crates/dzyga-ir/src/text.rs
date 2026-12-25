@@ -76,10 +76,11 @@ impl Program {
                 InstrKind::Member { object, name, .. } => {
                     write!(f, "place {}.{name}", var(object))
                 }
-                InstrKind::Cast { value, ty } => write!(
+                InstrKind::Cast { value, ty, copy } => write!(
                     f,
-                    "{} as {}",
+                    "{} {} {}",
                     var(value),
+                    if *copy { "to" } else { "as" },
                     crate::type_name(&self.classes, &self.enums, &self.types, *ty)
                 ),
                 InstrKind::Snapshot(value) => write!(f, "snapshot {}", var(value)),

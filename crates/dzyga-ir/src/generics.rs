@@ -198,5 +198,13 @@ pub(crate) fn as_ancestor(classes: &Classes, class: ClassId, ancestor: ClassId) 
     line(classes, class).find(|id| types.base(*id) == ancestor)
 }
 
+impl Classes {
+    /// The ancestor with this number among the ancestors of the class and the class itself,
+    /// together with its types.
+    pub fn as_ancestor(&self, class: ClassId, ancestor: ClassId) -> Option<ClassId> {
+        as_ancestor(self, class, ancestor)
+    }
+}
+
 /// `T` and `U` in `class Pair(T, U)` or `forall T, U`.
 pub type Params = Rc<[ParamId]>;
