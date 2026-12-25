@@ -184,6 +184,15 @@ impl Table {
             .try_for_each(|entry| action(&entry.key, &entry.value))
     }
 
+    /// The `hash`, the key and the value of each entry in order.
+    pub fn entries(&self) -> Vec<(i64, Value, Value)> {
+        let data = self.data.borrow();
+        let entries = data.live();
+        entries
+            .map(|entry| (entry.hash, entry.key.clone(), entry.value.clone()))
+            .collect()
+    }
+
     /// The first key that is not `nil`: the types of the others are checked against it.
     pub fn sample(&self) -> Option<Value> {
         let data = self.data.borrow();

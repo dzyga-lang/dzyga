@@ -84,6 +84,7 @@ impl Program {
                     crate::types::type_name(&self.classes, &self.enums, &self.types, *ty)
                 ),
                 InstrKind::Snapshot(value) => write!(f, "snapshot {}", var(value)),
+                InstrKind::Message(value) => write!(f, "message {}", var(value)),
                 InstrKind::Nil => write!(f, "nil"),
                 InstrKind::Bool(value) => write!(f, "{value}"),
                 InstrKind::Int(value) => write!(f, "{value}"),

@@ -227,7 +227,7 @@ impl Ty {
     /// The type of objects of this class, of this struct or of this `error`.
     pub fn of_class(kind: ClassKind, id: ClassId) -> Self {
         match kind {
-            ClassKind::Class => Self::Class(id),
+            ClassKind::Class | ClassKind::Actor => Self::Class(id),
             ClassKind::Struct => Self::Struct(id),
             ClassKind::Error => Self::Error(Some(id)),
             ClassKind::Mixin => Self::Mixin(id),
@@ -526,7 +526,7 @@ pub fn object_inside(classes: &Classes, ty: Ty) -> Option<(ClassId, Option<(Clas
         Ty::Mixin(mixin) => {
             let mut real = classes.iter().enumerate();
             let has = |(id, class): &(ClassId, &Class)| {
-                class.kind == ClassKind::Class
+                matches!(class.kind, ClassKind::Class | ClassKind::Actor)
                     && class.has_objects()
                     && inherits(classes, *id, mixin)
             };
@@ -783,6 +783,7 @@ impl Known<'_> {
             | InstrKind::Move(from)
             | InstrKind::SetConst(_, from)
             | InstrKind::Snapshot(from)
+            | InstrKind::Message(from)
             | InstrKind::NewCell(from)
             | InstrKind::Load(from) => ty(from),
             InstrKind::Cast { ty, .. } => *ty,

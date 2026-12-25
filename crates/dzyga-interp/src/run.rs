@@ -9,6 +9,7 @@ use dzyga_ir::{
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
 
+use crate::actors::{self, Serving, State};
 use crate::assert::{Failed, Sides, wrong_result};
 use crate::boundary;
 use crate::branches;
@@ -29,8 +30,8 @@ use crate::ready;
 use crate::sort;
 use crate::spread;
 use crate::steps::{
-    Steps, arrange, binary, call_method, index, join, member, plain, set_index, set_name, shown,
-    text,
+    Param, Steps, arrange, binary, call_method, index, join, member, plain, set_index, set_name,
+    shown, text,
 };
 use crate::table::Kind;
 use crate::tags::{self, Call};
@@ -244,6 +245,38 @@ impl Frame {
         self.steps.is_none() && !Program::is_builtin(self.func)
     }
 
+    fn is_serving(&self) -> bool {
+        matches!(self.steps.as_deref(), Some(Steps::Serve(_)))
+    }
+
+    /// The actor that has to get a message with this call.
+    fn receiver(&self, program: &Program) -> Result<Option<Rc<Object>>, String> {
+        match self.steps.as_deref() {
+            None => actors::receiver(program, self.func, &self.vars),
+            Some(Steps::Method { func, ready, .. }) => actors::receiver(program, *func, ready),
+            Some(_) => Ok(None),
+        }
+    }
+
+    /// Everything except `self` is replaced with copies.
+    fn copy_args(&mut self) -> Result<(), String> {
+        let mut args: Vec<&mut Value> = match self.steps.as_deref_mut() {
+            Some(Steps::Method { ready, rest, .. }) => {
+                let given = rest.iter_mut().filter_map(|param| match param {
+                    Param::Given(value) => Some(value),
+                    Param::Default(_) => None,
+                });
+                ready.iter_mut().skip(1).chain(given).collect()
+            }
+            _ => self.vars.iter_mut().skip(1).collect(),
+        };
+        let copies = actors::copy_all(args.iter().map(|arg| (**arg).clone()).collect())?;
+        for (arg, copy) in args.iter_mut().zip(copies) {
+            **arg = copy;
+        }
+        Ok(())
+    }
+
     /// Whether the value or the error it gives to this caller has to be checked.
     fn is_foreign_to(&self, caller: &Self) -> bool {
         !caller.is_dynamic && (self.is_dynamic || self.is_crossed)
@@ -336,6 +369,7 @@ impl Frame {
             return match &mut **steps {
                 Steps::Assert(failed) => Some(broken_assert(program, failed, &exit)),
                 Steps::Debug(asking) => asking.catch(program, exit),
+                Steps::Serve(serving) => Some(serving.catch(exit)),
                 _ => Some(exit),
             };
         }
@@ -499,6 +533,11 @@ fn go_on(
             }
             let result = std::mem::replace(&mut frame.vars[0], Value::Nil);
             let target = frame.target;
+            if let Steps::Serve(serving) = &mut **steps {
+                let answer = serving.answer(result);
+                answer_message(program, frames, answer)?;
+                continue;
+            }
             match steps.next(program, result) {
                 Ok(Step::Call(called)) => push(program, frames, *called)?,
                 Ok(Step::Last(mut called)) => {
@@ -618,6 +657,7 @@ fn go_on(
                 *place = place.replaced(value.clone());
                 Ok(value)
             }
+            InstrKind::Message(value) => actors::copy(&vars[*value]),
             InstrKind::NewCell(value) => Ok(Value::cell(vars[*value].clone())),
             InstrKind::HasSlot { object, slot } => {
                 Ok(Value::Bool(vars[*object].as_object().slot(*slot).is_some()))
@@ -779,13 +819,16 @@ fn go_on(
                     // Until `new` has finished, the struct is changed in place, also by setters.
                     ClassKind::Struct => Value::Struct(object).at(None),
                     ClassKind::Error => Raised::draft(object),
-                    ClassKind::Class | ClassKind::Mixin => Value::Object(object),
+                    ClassKind::Class | ClassKind::Mixin | ClassKind::Actor => Value::Object(object),
                 })
             }
             InstrKind::Ready(object) => {
                 let value = vars[*object].inner();
                 let ready = value.as_object().check_ready(program);
-                ready.map(|()| value.clone())
+                ready.map(|()| {
+                    value.as_object().set_state(State::Idle);
+                    value.clone()
+                })
             }
             InstrKind::ToJson(value) => json::write(program, &vars[*value]),
             InstrKind::ParseJson { text, ty, error } => {
@@ -1272,6 +1315,29 @@ fn give_back(program: &Program, frames: &mut Vec<Frame>, value: Value) -> Result
         let exit = panic(program, frames, reason);
         leave(program, frames, exit)
     })
+}
+
+/// The end of a message to an actor. What the sender gets goes through the same checks as the result
+/// of an ordinary call.
+#[inline(never)]
+fn answer_message(
+    program: &Program,
+    frames: &mut Vec<Frame>,
+    answer: Result<Value, String>,
+) -> Result<(), Stop> {
+    match answer {
+        Ok(value) if tags::are_needed(program) => give_back(program, frames, value),
+        Ok(value) => {
+            let served = frames.pop().expect("it is running now");
+            let sender = frames.last_mut().expect("somebody has sent the message");
+            sender.write(program, served.target, value);
+            Ok(())
+        }
+        Err(reason) => {
+            let exit = panic(program, frames, reason);
+            leave(program, frames, exit)
+        }
+    }
 }
 
 /// What ordinary code gets from a call of dynamic code.
@@ -1958,17 +2024,63 @@ fn push(program: &Program, frames: &mut Vec<Frame>, mut called: Frame) -> Result
         let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
     }
+    let receiver = match called.receiver(program) {
+        Ok(receiver) => receiver,
+        Err(reason) => {
+            let exit = panic(program, frames, reason);
+            return leave(program, frames, exit);
+        }
+    };
+    // The method of an actor right after the default values of its parameters.
+    let is_served = called.is_own_code() && frames.last().is_some_and(Frame::is_serving);
     if tags::are_needed(program) {
-        let caller = frames.last().expect("somebody calls it");
+        // Types are known to the one who has sent the message.
+        let caller = &frames[frames.len() - 1 - usize::from(is_served)];
+        if is_served {
+            called.target = frames[frames.len() - 1].target;
+        }
         // A block of the library works like the method that it is written in.
         let home = called.home.filter(|_| !called.is_own_code());
         let is_dynamic = home.map_or(caller, |home| &frames[home]).is_dynamic;
         if let Err(reason) = enter(program, caller, &mut called, is_dynamic) {
+            if let Some(Steps::Serve(serving)) = frames.last_mut().unwrap().steps.as_deref_mut() {
+                serving.is_refused = is_served;
+            }
             let exit = panic(program, frames, reason);
             return leave(program, frames, exit);
         }
     }
+    if let Some(actor) = receiver {
+        if let Err(reason) = send(frames, actor, &mut called) {
+            let exit = panic(program, frames, reason);
+            return leave(program, frames, exit);
+        }
+    } else if is_served {
+        called.target = 0;
+        let serving = frames.last_mut().expect("this is checked");
+        serving.func = called.func;
+        serving.is_dynamic = called.is_dynamic;
+    }
     frames.push(called);
+    Ok(())
+}
+
+/// Puts a message under the call of a method of this actor.
+#[inline(never)]
+fn send(frames: &mut Vec<Frame>, actor: Rc<Object>, called: &mut Frame) -> Result<(), String> {
+    called.copy_args()?;
+    let sender = frames.iter().rev().find_map(|frame| match &frame.steps {
+        Some(steps) => match &**steps {
+            Steps::Serve(serving) => Some(serving.actor().clone()),
+            _ => None,
+        },
+        None => None,
+    });
+    let mut serving = Frame::steps(Steps::Serve(Serving::new(actor, sender)));
+    serving.target = std::mem::replace(&mut called.target, 0);
+    serving.func = called.func;
+    serving.is_dynamic = called.is_dynamic;
+    frames.push(serving);
     Ok(())
 }
 

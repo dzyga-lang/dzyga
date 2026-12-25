@@ -1,0 +1,95 @@
+# An actor lives by itself: nobody touches its fields, everybody sends it messages.
+
+error NotEnoughMoney
+  balance : Int
+  message : String = "not enough money"
+end
+
+actor Account
+  owner : String
+  balance : Int = 0
+  history : Array(Int) = []
+
+  def self.gift(owner : String) : Account
+    Account.spawn(owner: owner, balance: 50)
+  end
+
+  def deposit(sum : Int) : Int
+    history << sum
+    balance += sum
+    balance
+  end
+
+  def withdraw(sum : Int) : Int raises NotEnoughMoney
+    raise NotEnoughMoney.new(balance: balance) if sum > balance
+    # It is its own method, so this is an ordinary call and not a message.
+    deposit(-sum)
+  end
+
+  # From outside there are only methods, so the balance needs one too.
+  def balance : Int
+    balance
+  end
+
+  def history : Array(Int)
+    history
+  end
+end
+
+# One actor can call another one. It waits for the answer, like everybody else.
+actor Bank
+  accounts : Hash(String, Account) = {}
+
+  def add(name : String, account : Account)
+    accounts[name] = account
+  end
+
+  def transfer(from : String, to : String, sum : Int) : Bool
+    source = accounts[from]
+    target = accounts[to]
+    return false if source == nil || target == nil
+    begin
+      try source.withdraw(sum)
+      target.deposit(sum)
+      true
+    rescue NotEnoughMoney
+      false
+    end
+  end
+end
+
+anya = Account.spawn(owner: "Anya", balance: 100)
+puts anya.deposit(20)
+puts try anya.withdraw(95)
+
+begin
+  try anya.withdraw(500)
+rescue error : NotEnoughMoney
+  puts "#{error.message}: #{error.balance}"
+end
+
+# The answer is a copy: the actor does not notice the change.
+seen = anya.history
+seen << 1000
+puts seen
+puts anya.history
+
+petro = Account.gift("Petro")
+bank = Bank.spawn
+bank.add("anya", anya)
+bank.add("petro", petro)
+puts bank.transfer("anya", "petro", 15)
+puts bank.transfer("anya", "petro", 15)
+puts anya.balance
+puts petro.balance
+
+# A reference to an actor always leads to the same actor.
+same = [petro][0]
+same.deposit(1)
+puts petro.balance
+puts petro
+puts petro == same
+
+# This will not compile:
+# petro.balance = 0      from outside there are only methods
+# Account.new            an actor is started with spawn

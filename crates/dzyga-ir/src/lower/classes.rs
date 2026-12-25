@@ -24,9 +24,10 @@ use super::{
     lower_method, no_field_args, path, split_bang,
 };
 use crate::generics::Generic;
-use crate::ir::title;
+use crate::ir::{maker, title};
 use crate::methods::library_method;
 use crate::names::SELF;
+use crate::structs::closed_field;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
@@ -357,10 +358,21 @@ impl ClassInfo {
             ClassKind::Struct => ("a struct", "a new one"),
             ClassKind::Class => ("a class", "an object"),
             ClassKind::Error => ("an error", "a new one"),
+            ClassKind::Actor => ("an actor type", "an actor"),
             ClassKind::Mixin => return self.not_an_object(),
         };
-        let name = &self.name;
-        format!("`{name}` is {what}, not a value. Create {create} like this: `{name}.new(...)`")
+        let (name, maker) = (&self.name, self.maker());
+        format!("`{name}` is {what}, not a value. Create {create} like this: `{name}.{maker}(...)`")
+    }
+
+    /// The method of the class itself that gives a new object.
+    pub fn maker(&self) -> &'static str {
+        maker(self.kind)
+    }
+
+    /// The error about a field in code that has only a reference to the actor.
+    fn closed_field(&self, name: &str) -> Option<String> {
+        (self.kind == ClassKind::Actor).then(|| closed_field(name, &self.name))
     }
 
     /// The error when a mixin is used like a class.
@@ -396,6 +408,9 @@ impl ClassInfo {
                 (getter.private, getter.owner, hint, "`private` getter")
             }
             None => {
+                if let Some(message) = self.closed_field(name) {
+                    return Err(message);
+                }
                 let private = field.access == Access::Private;
                 let ty = if is_outside && field.is_dynamic {
                     Ty::Dynamic
@@ -1015,6 +1030,9 @@ impl Context {
             );
             self.type_error(raised.span, message);
         }
+        if class.kind == ClassKind::Actor && !method.on_class {
+            self.check_actor_params(def);
+        }
         let rest = def.params.iter().find(|param| param.rest);
         let fixed = is_operator(&def.name)
             || def.name.ends_with('=')
@@ -1034,11 +1052,15 @@ impl Context {
             self.check_operator(method);
         } else if def.name == "new" {
             let message = match class.kind {
+                ClassKind::Actor => "an actor has no `new`, it is started with `spawn`",
                 ClassKind::Struct => "a struct already has `new`, it is created automatically",
                 ClassKind::Class | ClassKind::Error | ClassKind::Mixin => {
                     "a class already has `new`, it is created automatically"
                 }
             };
+            self.error(method.span, message);
+        } else if method.on_class && def.name == "spawn" && class.kind == ClassKind::Actor {
+            let message = "an actor already has `spawn`, it is created automatically";
             self.error(method.span, message);
         } else if method.on_class {
             // Other names do not clash with fields and methods of the object.
@@ -1083,6 +1105,21 @@ impl Context {
         } else if info.visible_field(&def.name).is_some() && !def.params.is_empty() {
             let message = format!("`{0}` is a field, its getter has no parameters", def.name);
             self.error(method.span, message);
+        }
+    }
+
+    /// Only copies come to an actor, and neither a block nor a `borrow` can be copied.
+    fn check_actor_params(&mut self, def: &Def) {
+        for param in &def.params {
+            let message = if param.block {
+                "a method of an actor cannot take a block, take a lambda: `f : (Int) -> Int`"
+            } else if param.borrow.is_some() {
+                "a method of an actor cannot have `borrow`: everything that comes to an actor is \
+                 copied"
+            } else {
+                continue;
+            };
+            self.error(param.span, message);
         }
     }
 
@@ -1332,7 +1369,7 @@ impl Builder<'_> {
             let method = method.filter(|_| !field)?;
             return Some(ClassRule::Wrong(self.through_class(method)));
         }
-        if name == "new" || method.is_some() {
+        if name == "new" || name == info.maker() || method.is_some() {
             return Some(ClassRule::Call(id));
         }
         let what = if field {
@@ -2013,7 +2050,14 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        if name != "new" {
+        if name == "new" && class.kind == ClassKind::Actor {
+            let name = &class.name;
+            let message = format!("an actor has no `new`, start it like this: `{name}.spawn(...)`");
+            self.cx.error(span, message);
+            self.check_rest("new", args, block);
+            return self.emit(InstrKind::Nil, span);
+        }
+        if name != class.maker() {
             let message = match class.class_method(name) {
                 Some(method) if !method.private || self.text_class() == Some(method.owner) => {
                     let name = format!("{}.{written}", class.name);
@@ -2049,7 +2093,7 @@ impl Builder<'_> {
         }
         let values = self.new_args(&class, args);
         if let Some(block) = block {
-            let new = format!("{}.new", class.name);
+            let new = format!("{}.{}", class.name, class.maker());
             self.method_block(&new, Some(block));
             self.no_block(&new, block);
         }
@@ -2058,7 +2102,7 @@ impl Builder<'_> {
 
     /// Values of fields by their names, and whether there are wrong ones.
     pub fn new_args(&mut self, class: &ClassInfo, args: &[Arg]) -> (Vec<Option<VarId>>, bool) {
-        let new = format!("{}.new", class.name);
+        let new = format!("{}.{}", class.name, class.maker());
         let mut values: Vec<Option<VarId>> = vec![None; class.fields.len()];
         let mut wrong_args = false;
         for arg in args {
@@ -2117,6 +2161,40 @@ impl Builder<'_> {
         self.banged(written, bang, ready, span)
     }
 
+    /// What an actor gets instead of these values: one copy for all of them, so what was shared
+    /// stays shared.
+    fn sent(&mut self, values: Vec<Option<VarId>>, span: Span) -> Vec<Option<VarId>> {
+        let given: Vec<VarId> = values.iter().flatten().copied().collect();
+        let mut copies = match given[..] {
+            [] => Vec::new(),
+            [one] => vec![self.emit(InstrKind::Message(one), span)],
+            _ => {
+                let count = given.len();
+                let types = given.iter().map(|value| self.f.vars[*value].ty).collect();
+                let ty = self.cx.types.tuple(types);
+                let all = self.emit_typed(InstrKind::Tuple(given), ty, span);
+                let all = self.emit(InstrKind::Message(all), span);
+                let parts = (0..count).map(|index| InstrKind::Part {
+                    value: all,
+                    index,
+                    from_end: false,
+                });
+                let parts: Vec<_> = parts.collect();
+                parts
+                    .into_iter()
+                    .map(|part| self.emit(part, span))
+                    .collect()
+            }
+        }
+        .into_iter();
+        let values = values.into_iter();
+        let copied = values.map(|value| {
+            value?;
+            copies.next()
+        });
+        copied.collect()
+    }
+
     /// The object itself. `values` are what the call gives for its fields.
     fn create(
         &mut self,
@@ -2126,7 +2204,12 @@ impl Builder<'_> {
         wrong_args: bool,
         span: Span,
     ) -> VarId {
-        let new = format!("{}.new", class.name);
+        let new = format!("{}.{}", class.name, class.maker());
+        let values = if class.kind == ClassKind::Actor {
+            self.sent(values, span)
+        } else {
+            values
+        };
         let object = self.emit(InstrKind::New(id), span);
         for (field, value) in values.into_iter().enumerate() {
             let info = &class.fields[field];

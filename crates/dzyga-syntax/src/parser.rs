@@ -27,7 +27,6 @@ const MAX_CHAIN: usize = 1000;
 
 /// Words that start a declaration if a name comes next.
 const DECLARATIONS: &[&str] = &[
-    "actor",
     "single",
     "main",
     "config",
@@ -66,8 +65,9 @@ const TEST_WORDS: &[&str] = &[
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
 
-const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum` \
-                        and `def`, directly in a file, a module or a type and never with `private`";
+const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
+                        `actor` and `def`, directly in a file, a module or a type and never with `private`";
+const ACTOR_NAME: &str = "the name of an actor starts with a capital letter: `actor Account`";
 const ONLY_IN_MIXIN: &str = "`abstract def` is only allowed in a `mixin`";
 const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct`, `mixin`, `extend`, a group \
                           of tests and `test_setup`";
@@ -793,9 +793,10 @@ impl Parser<'_> {
                 Keyword::Class | Keyword::Struct | Keyword::Enum | Keyword::Module | Keyword::Mixin
             ))
         ) || self.is_error(self.pos)
+            || self.is_actor(self.pos)
     }
 
-    /// `class`, `struct`, `enum`, `module`, `mixin` or `error`.
+    /// `class`, `struct`, `enum`, `module`, `mixin`, `actor` or `error`.
     fn type_declaration(&mut self) -> Parsed<Expr> {
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
@@ -803,15 +804,26 @@ impl Parser<'_> {
             Some(TokenKind::Keyword(Keyword::Enum)) => self.enumeration(),
             Some(TokenKind::Keyword(Keyword::Module)) => self.module(),
             Some(TokenKind::Keyword(Keyword::Mixin)) => self.class(ClassKind::Mixin),
+            _ if self.is_actor(self.pos) => self.class(ClassKind::Actor),
             _ => self.class(ClassKind::Error),
         }
+    }
+
+    /// Whether `actor Account` starts at this token. In other places `actor` is an ordinary name.
+    fn is_actor(&self, at: usize) -> bool {
+        self.declares(at, "actor")
     }
 
     /// Whether `error NotFound` starts at this token. In other places `error` is an ordinary
     /// name, also in `error NotFound.new` and `error LIMIT, 5`.
     fn is_error(&self, at: usize) -> bool {
+        self.declares(at, "error")
+    }
+
+    /// Whether this is `word`, and then the name of a type that is being declared.
+    fn declares(&self, at: usize, word: &str) -> bool {
         let kind = |at: usize| self.tokens.get(at).map(|t| &t.kind);
-        matches!(kind(at), Some(TokenKind::Name(word)) if word == "error")
+        matches!(kind(at), Some(TokenKind::Name(name)) if name == word)
             && matches!(kind(at + 1), Some(TokenKind::Const(_)))
             && self.tokens[at + 1].space_before
             && !matches!(
@@ -1699,7 +1711,7 @@ impl Parser<'_> {
         let Some(next) = next.filter(|next| {
             let kind = &next.kind;
             next.space_before
-                && matches!(
+                && (matches!(
                     kind,
                     TokenKind::Keyword(
                         Keyword::Def
@@ -1709,7 +1721,7 @@ impl Parser<'_> {
                             | Keyword::Module
                             | Keyword::Mixin
                     )
-                )
+                ) || self.is_actor(self.pos + 1))
         }) else {
             // Another declaration is refused below, and everything else is an ordinary name.
             return Ok(());
@@ -1722,7 +1734,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Without this `actor Account` would be read as the call `actor(Account)`.
+    /// Without this `supervisor App` would be read as the call `supervisor(App)`.
     fn reject_declaration(&self) -> Parsed<()> {
         let Some(TokenKind::Name(word)) = self.peek() else {
             return Ok(());
@@ -1735,6 +1747,13 @@ impl Parser<'_> {
                 span,
                 "the name of an error starts with a capital letter: `error NotFound`",
             );
+        }
+        if word == "actor"
+            && !self.locals.iter().any(|name| name == word)
+            && let Some(next) = next.filter(|t| t.space_before)
+            && matches!(next.kind, TokenKind::Name(_))
+        {
+            return fail(next.span, ACTOR_NAME);
         }
         let name_follows = next.is_some_and(|t| {
             t.space_before
@@ -2921,7 +2940,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, mixins, `enum`, `error` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error` and modules",
             ),
         }
     }
@@ -3366,6 +3385,7 @@ impl Parser<'_> {
                     ClassKind::Mixin => {
                         "the name of a mixin starts with a capital letter: `mixin Named`"
                     }
+                    ClassKind::Actor => ACTOR_NAME,
                 };
                 return fail(name_span, message);
             }
@@ -3375,6 +3395,7 @@ impl Parser<'_> {
                     ClassKind::Struct => "struct name",
                     ClassKind::Error => "error name",
                     ClassKind::Mixin => "mixin name",
+                    ClassKind::Actor => "actor name",
                 });
             }
         };
@@ -3400,6 +3421,14 @@ impl Parser<'_> {
             }
             if self.at_op(Op::LParen) {
                 return self.unsupported("types in parentheses after the name of a mixin");
+            }
+        }
+        if kind == ClassKind::Actor {
+            if self.at_op(Op::Less) {
+                return fail(self.span(), "an actor has no inheritance");
+            }
+            if self.at_op(Op::LParen) {
+                return self.unsupported("types in parentheses after the name of an actor");
             }
         }
         let params = self.type_params(&name)?;
@@ -4062,7 +4091,7 @@ impl Parser<'_> {
                     in_value = false;
                     if colon {
                         names.push(name.clone());
-                    } else if self.is_error(i) {
+                    } else if self.is_error(i) || self.is_actor(i) {
                         open += 1;
                     } else if mark(name).is_some() || name == "lazy" {
                         continue;
@@ -4175,6 +4204,13 @@ impl Parser<'_> {
                 return fail(self.span(), message);
             }
         }
+        if class.kind == ClassKind::Actor
+            && let Some((Mark::Writable, span)) = mark
+        {
+            let message = "a field of an actor cannot be `writable`: from outside there are only \
+                           methods";
+            return fail(span, message);
+        }
         if class.kind == ClassKind::Mixin && self.at_abstract() {
             return self.abstract_method(mark, class);
         }
@@ -4217,6 +4253,9 @@ impl Parser<'_> {
             }
             Some(TokenKind::Keyword(Keyword::Include)) => {
                 self.no_mark(mark, "`include`")?;
+                if class.kind == ClassKind::Actor {
+                    return self.unsupported("`include` in an actor");
+                }
                 let include = self.include()?;
                 class.includes.push(include);
                 Ok(())
@@ -4484,13 +4523,16 @@ impl Parser<'_> {
         }
         let message = match kind {
             ClassKind::Class => {
-                "directly in a class there can only be fields, `def`, `include`, constants, classes, structs, `enum` and `error`"
+                "directly in a class there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum` and `error`"
             }
             ClassKind::Struct => {
-                "directly in a struct there can only be fields, `def`, `include`, constants, classes, structs, `enum` and `error`"
+                "directly in a struct there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum` and `error`"
             }
             ClassKind::Error => "`error` can only have fields, for example `id : Int`",
             ClassKind::Mixin => IN_MIXIN,
+            ClassKind::Actor => {
+                "directly in an actor there can only be fields, `def`, constants, classes, structs, actors, `enum` and `error`"
+            }
         };
         fail(self.span(), message)
     }

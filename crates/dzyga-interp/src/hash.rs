@@ -2,7 +2,6 @@
 //! the number, and then a service call calls the own ones one by one.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::rc::Rc;
 
 use dzyga_ir::{ClassId, Program};
 
@@ -51,7 +50,7 @@ pub fn plain(program: &Program, value: &Value) -> Result<Called, String> {
         }
         value => {
             let object = value.object().expect("only an object has `super`");
-            parts.found.push(Part::Ready(address(object)));
+            parts.found.push(Part::Ready(object.number()));
         }
     }
     Ok(mix(parts.found))
@@ -116,11 +115,6 @@ fn number(state: &DefaultHasher) -> Value {
     Value::Int(state.finish().cast_signed())
 }
 
-/// While the object is stored somewhere, its address will not be taken.
-fn address(object: &Rc<Object>) -> u64 {
-    Rc::as_ptr(object).addr() as u64
-}
-
 struct Parts<'a> {
     program: &'a Program,
     found: Vec<Part>,
@@ -156,7 +150,7 @@ impl Parts<'_> {
                 if self.has_own(object) {
                     self.found.push(Part::Own(value.clone()));
                 } else {
-                    self.found.push(Part::Ready(address(object)));
+                    self.found.push(Part::Ready(object.number()));
                 }
             }
             Value::Struct(object) => {

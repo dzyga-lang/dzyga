@@ -120,6 +120,9 @@ impl Context {
                             class.title()
                         )
                     }
+                    ClassKind::Actor => {
+                        format!("not supported yet: `factory` of {}", class.title())
+                    }
                     ClassKind::Error | ClassKind::Mixin => {
                         format!(
                             "`factory` is for a class or a struct, and this is {}",

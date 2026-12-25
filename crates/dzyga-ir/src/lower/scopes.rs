@@ -324,6 +324,7 @@ impl Context {
                     ClassKind::Struct => "struct",
                     ClassKind::Error => "error",
                     ClassKind::Mixin => "mixin",
+                    ClassKind::Actor => "actor",
                 };
                 (span, format!("{what} `{name}` already exists"))
             }
@@ -431,6 +432,7 @@ impl Context {
                         ClassKind::Struct => "struct",
                         ClassKind::Error => "error",
                         ClassKind::Mixin => "mixin",
+                        ClassKind::Actor => "actor",
                     };
                     (next, format!("{what} `{}`", self.classes[id].name))
                 }
@@ -601,6 +603,7 @@ fn accusative(kind: ClassKind) -> &'static str {
         ClassKind::Struct => "the struct",
         ClassKind::Error => "the error",
         ClassKind::Mixin => "the mixin",
+        ClassKind::Actor => "the actor",
     }
 }
 
@@ -610,6 +613,7 @@ pub fn with_article(kind: ClassKind) -> &'static str {
         ClassKind::Struct => "a struct",
         ClassKind::Error => "an error",
         ClassKind::Mixin => "a mixin",
+        ClassKind::Actor => "an actor",
     }
 }
 

@@ -3630,3 +3630,13 @@ fn panic_in_the_code_of_a_macro() {
     let source = source.replace("1 / $x", "$x.foo");
     check_errors("macro_type", &source, &[("7:3", "macro `part`")]);
 }
+
+#[test]
+fn an_actor_is_not_supported_yet() {
+    let source = "actor Account\n  a : Int = 0\n  b : Int = 0\nend\nAccount.spawn(a: 1, b: 2)\n";
+    check_errors(
+        "actor",
+        source,
+        &[("5:1", "not supported yet: actor `Account`")],
+    );
+}

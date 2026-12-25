@@ -256,6 +256,12 @@ impl Context {
                     }
                     _ => None,
                 };
+                if let Named::Class(id) = named
+                    && self.classes[id].kind == ClassKind::Actor
+                {
+                    let actor = self.classes[id].title();
+                    return Err(format!("not supported yet: `extend` of {actor}"));
+                }
                 let Some(ty) = ty else {
                     let what = self.with_article(named);
                     return Err(format!("`{path}` is {what}: {only}"));

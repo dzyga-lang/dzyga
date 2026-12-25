@@ -489,7 +489,9 @@ impl Builder<'_> {
         let types = &self.cx.types;
         match (&instr.kind, ty) {
             _ if ty.is_empty() => {}
-            (InstrKind::Copy(from) | InstrKind::Move(from), ty) => known.push((*from, ty)),
+            (InstrKind::Copy(from) | InstrKind::Move(from) | InstrKind::Message(from), ty) => {
+                known.push((*from, ty));
+            }
             (
                 InstrKind::Binary {
                     op: BinaryOp::Push,

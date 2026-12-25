@@ -410,6 +410,15 @@ impl Class {
         self.kind == ClassKind::Struct
     }
 
+    pub fn is_actor(&self) -> bool {
+        self.kind == ClassKind::Actor
+    }
+
+    /// The method of the class itself that gives a new object.
+    pub fn maker(&self) -> &'static str {
+        maker(self.kind)
+    }
+
     /// For the text of `panic`: class `User`.
     pub fn title(&self) -> String {
         let is_copy = self.mixin.is_some();
@@ -454,6 +463,7 @@ pub(crate) fn title(kind: ClassKind, name: &str) -> String {
         ClassKind::Struct => format!("struct `{name}`"),
         ClassKind::Error => format!("error `{name}`"),
         ClassKind::Mixin => format!("mixin `{name}`"),
+        ClassKind::Actor => format!("actor `{name}`"),
     }
 }
 
@@ -1396,6 +1406,8 @@ pub enum InstrKind {
     },
     /// A copy of `self` of a struct for a lambda. It cannot be changed.
     Snapshot(VarId),
+    /// What gets from one actor to another instead of this value: a full copy of the data.
+    Message(VarId),
     /// Changes an outer variable, the result is its new value.
     SetOuter(OuterVar, VarId),
     /// A new cell in the heap with this value. Both the function and the lambdas see it.
@@ -1837,6 +1849,7 @@ impl InstrKind {
             | Self::Move(value)
             | Self::Cast { value, .. }
             | Self::Snapshot(value)
+            | Self::Message(value)
             | Self::SetOuter(_, value)
             | Self::NewCell(value)
             | Self::Load(value)
@@ -2054,4 +2067,12 @@ pub fn rest_by_name(param: &str) -> String {
     format!(
         "`*{param}` cannot be passed by name, write the values or an array with a star: `*list`"
     )
+}
+
+/// The method of the type itself that gives a new object.
+pub(crate) fn maker(kind: ClassKind) -> &'static str {
+    match kind {
+        ClassKind::Actor => "spawn",
+        _ => "new",
+    }
 }

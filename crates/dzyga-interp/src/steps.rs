@@ -8,6 +8,7 @@ use dzyga_ir::{
     Program, Written, missing_argument, rest_by_name,
 };
 
+use crate::actors::Serving;
 use crate::assert::Failed;
 use crate::boundary;
 use crate::by_name;
@@ -78,6 +79,8 @@ pub enum Steps {
         /// Whether `nil` is allowed.
         keeps_nil: bool,
     },
+    /// An actor processes a message.
+    Serve(Serving),
     /// The program is stopped at a `debugger`: runs what is typed there.
     Debug(Asking),
     /// Builds the text of a failed `assert`.
@@ -102,6 +105,7 @@ impl Steps {
     pub fn next(&mut self, program: &Program, result: Value) -> Result<Step, String> {
         match self {
             Self::Debug(_) => unreachable!("`ask` drives it"),
+            Self::Serve(_) => unreachable!("`go_on` sends the answer itself"),
             Self::Method {
                 func,
                 ready,
@@ -769,6 +773,10 @@ pub fn find_name(
 
 /// A `private` field is visible only in the text of its class.
 fn check_read(program: &Program, field: &Field, from: Option<ClassId>) -> Result<(), String> {
+    // The code of the actor itself reads its fields without a name after a dot.
+    if let Some(message) = program.classes[field.owner].closed_field(&field.name) {
+        return Err(message);
+    }
     if field.access != Access::Private || from == Some(field.owner) {
         return Ok(());
     }

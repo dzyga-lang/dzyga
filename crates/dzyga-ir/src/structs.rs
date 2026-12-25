@@ -95,7 +95,7 @@ impl Class {
         }
         let methods = self.methods.iter();
         let methods = methods.filter(|method| sees(method.private, method.owner));
-        let fields = self.fields.iter();
+        let fields = self.fields.iter().filter(|_| !self.is_actor());
         let fields = fields.filter(|field| sees(field.access == Access::Private, field.owner));
         let names = methods.map(|method| &*method.name);
         let names = names.chain(fields.map(|field| &*field.name));
@@ -141,6 +141,11 @@ impl Class {
     pub fn never_changes(&self, name: &str) -> String {
         let class = self.title();
         format!("field `{name}` of {class} cannot be changed: errors never change")
+    }
+
+    /// The error about a field in code that has only a reference to the actor.
+    pub fn closed_field(&self, name: &str) -> Option<String> {
+        self.is_actor().then(|| closed_field(name, &self.name))
     }
 
     /// The fields `x.with(...)` changes and the numbers of the arguments for them.
@@ -191,7 +196,17 @@ fn see_method(classes: &Classes, method: &Method, from: Option<ClassId>) -> Resu
     ))
 }
 
+pub(crate) fn closed_field(name: &str, actor: &str) -> String {
+    format!(
+        "`{name}` is a field of actor `{actor}`, and from outside an actor has only methods: \
+         write a method for it"
+    )
+}
+
 fn see_field(classes: &Classes, field: &Field, from: Option<ClassId>) -> Result<(), String> {
+    if let Some(message) = classes[field.owner].closed_field(&field.name) {
+        return Err(message);
+    }
     if field.access != Access::Private || from == Some(field.owner) {
         return Ok(());
     }

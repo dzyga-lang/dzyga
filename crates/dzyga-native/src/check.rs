@@ -207,6 +207,10 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
     let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
     let new = instrs.filter(|instr| matches!(instr.kind, InstrKind::New(_)));
     let new: HashSet<VarId> = new.map(|instr| instr.target).collect();
+    let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    let actors = instrs
+        .filter(|instr| matches!(instr.kind, InstrKind::New(id) if program.classes[id].is_actor()));
+    let actors: Vec<Span> = actors.map(|instr| instr.span).collect();
     for block in &function.blocks {
         for instr in &block.instrs {
             let target = &function.vars[instr.target];
@@ -218,6 +222,8 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
                 }
                 // `new` gives the fields their values, and `New` has already told about it.
                 InstrKind::SetField { object, .. } if new.contains(object) => None,
+                // `spawn` copies its arguments together, and `New` has already told about it.
+                InstrKind::Tuple(_) if actors.contains(&instr.span) => None,
                 kind => problem(program, function, kind),
             };
             errors.extend(what.map(|what| unsupported(instr.span, &what)));
@@ -424,6 +430,7 @@ fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Option<S
             });
             setter.map(|setter| own_setter(class, &setter.name))
         }
+        InstrKind::New(id) if program.classes[*id].is_actor() => Some(program.classes[*id].title()),
         InstrKind::New(id) => Some(format!("an object of `{}`", program.classes[*id].name)),
         InstrKind::Raised(_) => Some("`raise`".into()),
         InstrKind::Exit(_) => Some("`exit`".into()),

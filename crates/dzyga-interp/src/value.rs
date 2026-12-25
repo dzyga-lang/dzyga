@@ -9,6 +9,7 @@ use dzyga_ir::{
 };
 use dzyga_syntax::Span;
 
+use crate::actors::State;
 use crate::ops;
 use crate::range::Range;
 use crate::table::Table;
@@ -530,6 +531,10 @@ impl<'a> Writer<'a> {
     fn fields(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
         let class = &self.program.classes[object.class];
         self.text.push_str(&class.name);
+        // What is inside an actor is seen only by its methods.
+        if class.is_actor() {
+            return Ok(());
+        }
         let printing = self.own_to_s && object.printing.get() > 0;
         if printing || self.around.contains(&Rc::as_ptr(object)) {
             self.text.push_str("(...)");
@@ -658,6 +663,17 @@ impl Variant {
             data,
         }))
     }
+
+    /// The same variant with other data of the same types.
+    pub fn with_data(&self, data: Vec<Value>) -> Value {
+        Value::Variant(Rc::new(Self {
+            of: self.of,
+            ty: self.ty,
+            enum_name: self.enum_name.clone(),
+            variant: self.variant,
+            data,
+        }))
+    }
 }
 
 impl Drop for Variant {
@@ -728,6 +744,10 @@ pub struct Object {
     printing: std::cell::Cell<u32>,
     /// Fields of decorators, each value is a cell.
     slots: RefCell<Vec<(SlotId, Value)>>,
+    /// Only an actor has it.
+    state: Option<std::cell::Cell<State>>,
+    /// The number of the object that this one is a copy of, see `number`.
+    copy_of: Option<u64>,
 }
 
 /// The place of a field in an object.
@@ -766,6 +786,62 @@ impl Object {
             fields: RefCell::new(vec![Slot::Empty; info.fields.len()]),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
+            state: info.is_actor().then(|| State::Making.into()),
+            copy_of: None,
+        }
+    }
+
+    /// What an actor is doing. `None` if it is not an actor.
+    pub fn state(&self) -> Option<State> {
+        Some(self.state.as_ref()?.get())
+    }
+
+    pub fn set_state(&self, state: State) {
+        if let Some(old) = &self.state {
+            old.set(state);
+        }
+    }
+
+    /// What tells objects apart in `hash`. While the object is stored somewhere, its address will
+    /// not be taken. A copy for another actor has the number of the first object: then the keys in
+    /// the copy of a `Hash` stay in their places.
+    pub fn number(&self) -> u64 {
+        let address = std::ptr::from_ref(self).addr() as u64;
+        self.copy_of.unwrap_or(address)
+    }
+
+    /// The values of the fields and then the cells of decorators, without what is not there yet.
+    pub fn parts(&self) -> Vec<Value> {
+        let slots = self.slots.borrow();
+        let slots = slots.iter().map(|(_, cell)| cell.clone());
+        self.values().into_iter().chain(slots).collect()
+    }
+
+    /// A new object of the same class. Its parts are added by `fill`.
+    pub fn without_parts(&self) -> Self {
+        Self {
+            class: self.class,
+            ty: self.ty,
+            class_name: self.class_name.clone(),
+            fields: RefCell::new(vec![Slot::Empty; self.fields.borrow().len()]),
+            printing: std::cell::Cell::new(0),
+            slots: RefCell::default(),
+            state: None,
+            copy_of: Some(self.number()),
+        }
+    }
+
+    /// Puts here the copies of what `parts` gives for `from`.
+    pub fn fill(&self, from: &Self, parts: Vec<Value>) {
+        let mut parts = parts.into_iter();
+        for (field, old) in from.fields.borrow().iter().enumerate() {
+            if old.value().is_some() {
+                let value = parts.next().expect("there is a copy of each field");
+                self.set(field, value);
+            }
+        }
+        for ((slot, _), cell) in from.slots.borrow().iter().zip(parts) {
+            self.set_slot(*slot, cell);
         }
     }
 
@@ -838,6 +914,8 @@ impl Object {
             fields: RefCell::new(copies.collect::<Result<_, String>>()?),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
+            state: None,
+            copy_of: None,
         })
     }
 
@@ -886,9 +964,9 @@ impl Object {
             return Ok(());
         };
         let class = &program.classes[self.class];
-        let (name, class) = (&class.fields[field].name, &class.name);
+        let (name, maker, class) = (&class.fields[field].name, class.maker(), &class.name);
         Err(format!(
-            "field `{name}` has no value after `{class}.new`: the setter did not write it"
+            "field `{name}` has no value after `{class}.{maker}`: the setter did not write it"
         ))
     }
 }

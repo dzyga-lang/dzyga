@@ -727,11 +727,11 @@ pub struct VariantData {
 pub struct Module {
     pub name: String,
     pub name_span: Span,
-    /// Only functions, constants, classes, structs, `enum`, `error` and modules.
+    /// Only functions, constants, classes, structs, actors, `enum`, `error` and modules.
     pub body: Body,
 }
 
-/// A class, a struct, an `error` or a mixin.
+/// A class, a struct, an `error`, a mixin or an actor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub kind: ClassKind,
@@ -798,6 +798,7 @@ pub enum ClassKind {
     Struct,
     Error,
     Mixin,
+    Actor,
 }
 
 /// `private name : String = ""`

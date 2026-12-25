@@ -55,6 +55,7 @@ const EXTRA: &[&str] = &[
     "private",
     "writable",
     "error",
+    "actor",
     "message",
     "to_s",
     "hash",

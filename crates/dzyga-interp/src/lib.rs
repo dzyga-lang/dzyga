@@ -1,5 +1,6 @@
 //! Runs the IR.
 
+mod actors;
 mod assert;
 mod boundary;
 mod branches;

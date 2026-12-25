@@ -216,6 +216,7 @@ fn word_of(class: &Class) -> &'static str {
         ClassKind::Struct => "struct",
         ClassKind::Error => "error",
         ClassKind::Mixin => "mixin",
+        ClassKind::Actor => "actor",
     }
 }
 

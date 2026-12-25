@@ -1639,3 +1639,46 @@ fn value_of_a_dynamic_file_has_a_mixin() {
     };
     assert_eq!(message, "panic: expected Shape, got Int 5");
 }
+
+// Actors
+
+const COUNTER: &str = "actor Counter\n  count : Int = 0\n  def add(n : Int) : Int\n    \
+                       self.count += n\n    count\n  end\n  def all : Array(Int)\n    [count]\n  \
+                       end\nend\n";
+
+#[test]
+fn dynamic_code_calls_an_actor() {
+    let main = "# dynamic\na = Counter.spawn\na.add(2)\nputs a.add(3)\nputs a.all";
+    check(COUNTER, main, "5\n[5]\n");
+    let main = "# dynamic\na = Counter.spawn\na.count = 1";
+    check_panic(COUNTER, main, "", "a.count", &["`count`"]);
+}
+
+/// The code of the actor has not started, so the actor works on.
+#[test]
+fn wrong_argument_does_not_stop_an_actor() {
+    let main = "# dynamic\na = Counter.spawn\na.add(1)\nbegin\n  a.add(\"x\")\nfinally\n  \
+                puts a.add(1)\nend";
+    check_panic(COUNTER, main, "2\n", "a.add(\"x\")", &["Int", "String"]);
+}
+
+#[test]
+fn wrong_field_of_an_actor() {
+    let main = "# dynamic\nCounter.spawn(count: \"x\")";
+    let code = "Counter.spawn(count: \"x\")";
+    check_panic(COUNTER, main, "", code, &["`count`", "Int"]);
+}
+
+#[test]
+fn ordinary_code_calls_a_dynamic_actor() {
+    let lib = "# dynamic\nactor A\n  def good : Int\n    1\n  end\n  def bad : Int\n    \"x\"\n  \
+               end\nend\n";
+    check(lib, "a = try A.spawn\nputs try a.good", "1\n");
+    check_panic(
+        lib,
+        "a = try A.spawn\nx = (try a.bad).as(Int)",
+        "",
+        "(try a.bad).as(Int)",
+        &["Int", "String"],
+    );
+}

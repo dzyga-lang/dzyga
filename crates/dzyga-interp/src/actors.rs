@@ -1,0 +1,287 @@
+//! Messages to actors. While the one who calls always waits for the answer, a message is a service
+//! call on the same stack: under it is the code that waits, above it is the method of the actor.
+//! Only copies of data go through it in both directions.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use dzyga_ir::{FuncId, Program};
+use dzyga_syntax::Error;
+
+use crate::run::Exit;
+use crate::table::Table;
+use crate::value::{Object, Raised, Value};
+
+const NO_LAMBDA: &str = "not supported yet: a lambda in a message to an actor or in its answer";
+
+/// What an actor is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// `spawn` has not finished yet, nobody else has a reference to it.
+    Making,
+    Idle,
+    /// Its code is running now.
+    Running,
+    /// Its code waits for an answer of another actor.
+    Waiting,
+    /// It has stopped with a `panic`.
+    Down,
+}
+
+/// A message that is being processed.
+pub struct Serving {
+    actor: Rc<Object>,
+    /// The actor whose code has sent the message.
+    sender: Option<Rc<Object>>,
+    is_over: bool,
+    /// The arguments do not fit, so the code of the actor has not started.
+    pub is_refused: bool,
+}
+
+impl Serving {
+    pub fn new(actor: Rc<Object>, sender: Option<Rc<Object>>) -> Self {
+        if let Some(sender) = &sender {
+            sender.set_state(State::Waiting);
+        }
+        actor.set_state(State::Running);
+        Self {
+            actor,
+            sender,
+            is_over: false,
+            is_refused: false,
+        }
+    }
+
+    pub fn actor(&self) -> &Rc<Object> {
+        &self.actor
+    }
+
+    fn end(&mut self, state: State) {
+        self.is_over = true;
+        self.actor.set_state(state);
+        if let Some(sender) = &self.sender
+            && sender.state() == Some(State::Waiting)
+        {
+            sender.set_state(State::Running);
+        }
+    }
+
+    /// The method has given this result.
+    pub fn answer(&mut self, result: Value) -> Result<Value, String> {
+        self.end(State::Idle);
+        copy(&result)
+    }
+
+    /// The method has ended with this exit. Gives what the sender gets.
+    pub fn catch(&mut self, exit: Exit) -> Exit {
+        if self.is_over {
+            return exit;
+        }
+        let is_down = matches!(exit, Exit::Panic(_)) && !self.is_refused;
+        self.end(if is_down { State::Down } else { State::Idle });
+        match exit {
+            Exit::Raise(error) => match copy(&error) {
+                Ok(error) => Exit::Raise(error),
+                Err(reason) => {
+                    let Value::Error(error) = error else {
+                        unreachable!("only an error is raised: `Raised` has already checked");
+                    };
+                    Exit::Panic(Error {
+                        span: error.place.expect("`raise` has recorded the place"),
+                        message: format!("panic: {reason}"),
+                    })
+                }
+            },
+            exit => exit,
+        }
+    }
+}
+
+/// The interpreter can stop in the middle of a message, and its values can live longer.
+impl Drop for Serving {
+    fn drop(&mut self) {
+        if !self.is_over {
+            self.end(State::Down);
+        }
+    }
+}
+
+/// The actor that this call is for, if it is a method of an actor and not its own code calls it.
+/// `args` are `self` and the arguments. An error if it will never answer.
+pub fn receiver(
+    program: &Program,
+    func: FuncId,
+    args: &[Value],
+) -> Result<Option<Rc<Object>>, String> {
+    let Some(Value::Object(object)) = args.first() else {
+        return Ok(None);
+    };
+    let Some(state) = object.state() else {
+        return Ok(None);
+    };
+    let first = program.functions[func].vars.first();
+    if first.is_none_or(|var| var.name.as_deref() != Some("self")) {
+        return Ok(None);
+    }
+    let title = || program.classes[object.class].title();
+    match state {
+        State::Making | State::Running => Ok(None),
+        State::Idle => Ok(Some(object.clone())),
+        State::Waiting => Err(format!(
+            "{} is busy: it waits for the answer to this very call, so it will never take the \
+             message",
+            title()
+        )),
+        State::Down => Err(format!(
+            "{} is down: it has stopped with a `panic`",
+            title()
+        )),
+    }
+}
+
+/// What gets to another actor instead of this value.
+pub fn copy(value: &Value) -> Result<Value, String> {
+    let mut copies = copy_all(vec![value.clone()])?;
+    Ok(copies.pop().expect("there is a copy of each value"))
+}
+
+enum Task {
+    Copy(Value),
+    /// The copies of so many parts of this value are ready.
+    Join(Value, usize),
+}
+
+/// Copies of the values with everything inside. What was shared between them stays shared. We go
+/// without recursion: data can be of any depth.
+pub fn copy_all(values: Vec<Value>) -> Result<Vec<Value>, String> {
+    let mut known: HashMap<*const (), Value> = HashMap::new();
+    let mut ready: Vec<Value> = Vec::with_capacity(values.len());
+    let mut tasks: Vec<Task> = values.into_iter().rev().map(Task::Copy).collect();
+    while let Some(task) = tasks.pop() {
+        let value = match task {
+            Task::Copy(value) => value,
+            Task::Join(value, count) => {
+                let parts = ready.split_off(ready.len() - count);
+                if let Some(copy) = join(&value, parts, ready.last()) {
+                    known.extend(place(&value).map(|place| (place, copy.clone())));
+                    ready.push(copy);
+                }
+                continue;
+            }
+        };
+        if let Some(copy) = place(&value).and_then(|place| known.get(&place)) {
+            ready.push(copy.clone());
+            continue;
+        }
+        let parts = match &value {
+            Value::Nil
+            | Value::Bool(_)
+            | Value::Int(_)
+            | Value::Float(_)
+            | Value::Symbol(_)
+            | Value::Str(_)
+            | Value::Range(_) => {
+                ready.push(value);
+                continue;
+            }
+            Value::Object(object) if object.state().is_some() => {
+                if object.state() == Some(State::Making) {
+                    return Err("an actor cannot be sent until its `spawn` has finished".into());
+                }
+                ready.push(value);
+                continue;
+            }
+            Value::Place(_) => {
+                tasks.push(Task::Copy(value.inner().clone()));
+                continue;
+            }
+            Value::Lambda(_) => return Err(NO_LAMBDA.into()),
+            Value::Code(_) => unreachable!("a macro has no actors"),
+            Value::Array(array) => array.items.borrow().clone(),
+            Value::Hash(table) | Value::Set(table) => {
+                let entries = table.entries().into_iter();
+                entries.flat_map(|(_, key, value)| [key, value]).collect()
+            }
+            Value::Object(object) | Value::Struct(object) => object.parts(),
+            Value::Error(error) => error.object.parts(),
+            Value::Variant(variant) => variant.data.clone(),
+            Value::Tuple(tuple) => tuple.parts.clone(),
+            Value::Cell(cell) => vec![cell.get()],
+        };
+        // What can be changed can also be inside itself, so its copy is known before the parts.
+        if let Some(copy) = empty(&value) {
+            known.extend(place(&value).map(|place| (place, copy.clone())));
+            ready.push(copy);
+        }
+        tasks.push(Task::Join(value, parts.len()));
+        tasks.extend(parts.into_iter().rev().map(Task::Copy));
+    }
+    Ok(ready)
+}
+
+/// What tells that it is the same value. A struct has none: it is in one place only.
+fn place(value: &Value) -> Option<*const ()> {
+    Some(match value {
+        Value::Array(array) => Rc::as_ptr(array).cast(),
+        Value::Hash(table) | Value::Set(table) => Rc::as_ptr(table).cast(),
+        Value::Object(object) => Rc::as_ptr(object).cast(),
+        Value::Error(error) => Rc::as_ptr(error).cast(),
+        Value::Variant(variant) => Rc::as_ptr(variant).cast(),
+        Value::Tuple(tuple) => Rc::as_ptr(tuple).cast(),
+        Value::Cell(cell) => Rc::as_ptr(cell).cast(),
+        _ => return None,
+    })
+}
+
+/// The copy without its parts. `None` if it is made at once.
+fn empty(value: &Value) -> Option<Value> {
+    Some(match value {
+        Value::Array(array) => {
+            let copy = Value::array(Vec::new());
+            if let Value::Array(copy) = &copy {
+                copy.ty.set(array.ty.get());
+            }
+            copy
+        }
+        Value::Hash(table) | Value::Set(table) => {
+            let copy = Table::new(table.kind);
+            copy.ty.set(table.ty.get());
+            copy.value()
+        }
+        Value::Object(object) => Value::Object(Rc::new(object.without_parts())),
+        Value::Struct(object) => Value::Struct(Rc::new(object.without_parts())),
+        Value::Cell(_) => Value::cell(Value::Nil),
+        _ => return None,
+    })
+}
+
+/// Puts the parts into the copy that is already there, or gives a new copy.
+fn join(value: &Value, parts: Vec<Value>, copy: Option<&Value>) -> Option<Value> {
+    match (value, copy) {
+        (Value::Tuple(_), _) => return Some(Value::tuple(parts)),
+        (Value::Variant(variant), _) => return Some(variant.with_data(parts)),
+        (Value::Error(error), _) => {
+            let object = error.object.without_parts();
+            object.fill(&error.object, parts);
+            return Some(Raised::value(Rc::new(object), error.place));
+        }
+        (Value::Array(_), Some(Value::Array(copy))) => *copy.items.borrow_mut() = parts,
+        (Value::Hash(table) | Value::Set(table), Some(Value::Hash(copy) | Value::Set(copy))) => {
+            let mut parts = parts.into_iter();
+            for (hash, ..) in table.entries() {
+                let mut next = || parts.next().expect("each entry is a key and a value");
+                let key = next();
+                copy.add(hash, key, next());
+            }
+        }
+        (
+            Value::Object(object) | Value::Struct(object),
+            Some(Value::Object(copy) | Value::Struct(copy)),
+        ) => copy.fill(object, parts),
+        (Value::Cell(_), Some(Value::Cell(copy))) => {
+            parts.into_iter().for_each(|part| copy.set(part));
+        }
+        _ => unreachable!("`empty` has put a copy of the same kind here"),
+    }
+    None
+}

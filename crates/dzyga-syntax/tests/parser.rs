@@ -480,6 +480,7 @@ fn show_class(class: &Class) -> String {
         ClassKind::Struct => "struct",
         ClassKind::Error => "error",
         ClassKind::Mixin => "mixin",
+        ClassKind::Actor => "actor",
     };
     let parent = class.parent.as_ref();
     let parent = parent.map_or(String::new(), |parent| {
@@ -1679,9 +1680,14 @@ fn names_what_it_cannot_do_yet() {
             "mixin Cache(T)\nend",
             "types in parentheses after the name of a mixin",
         ),
-        ("module A\n  actor Account\n  end\nend", "`actor`"),
+        ("single actor Cache\nend", "`single`"),
+        ("main actor App\nend", "`main`"),
+        (
+            "actor Cache(T)\nend",
+            "types in parentheses after the name of an actor",
+        ),
+        ("actor Cache\n  include Named\nend", "`include` in an actor"),
         ("module A\n  patch Http::Url\n  end\nend", "`patch`"),
-        ("actor Account\nend", "`actor`"),
         ("private def f\nend", "`private`"),
         (
             "->((a, b)) { a }",
@@ -2940,7 +2946,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "directly in a module there can only be `def`, constants, classes, structs, mixins, `enum`, `error` and modules";
+    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error` and modules";
     let cases = [
         (
             "module shop\nend",
@@ -3771,7 +3777,8 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 39] = [
+const EXAMPLES: [&str; 40] = [
+    "actors",
     "hello",
     "variables",
     "functions",
@@ -5723,8 +5730,8 @@ fn internal() {
     check_internal(body, &["A.a", "A.b", "A::C"]);
     check_internal("extend Int\n  internal def a\n  end\nend", &["Int.a"]);
 
-    let only = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum` and \
-                `def`, directly in a file, a module or a type and never with `private`";
+    let only = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
+                `actor` and `def`, directly in a file, a module or a type and never with `private`";
     for (source, place) in [
         ("class A\n  internal private def a\n  end\nend", "2:3"),
         ("class A\n  private internal def a\n  end\nend", "2:11"),
@@ -5775,4 +5782,38 @@ fn debugger() {
     );
     check_error("for debugger in f()\nend", "1:5", &["another name"]);
     check_error("f { |debugger| 1 }", "1:6", &["another name"]);
+}
+
+#[test]
+fn actor_is_an_ordinary_name() {
+    let source = "actor = 1\nputs actor\nclass Film\n  actor : String\nend";
+    let tree = parse(source).unwrap();
+    assert!(matches!(tree[0].kind, ExprKind::Assign { .. }), "{tree:?}");
+    let ExprKind::Class(film) = &tree[2].kind else {
+        panic!("{tree:?}");
+    };
+    assert_eq!(film.fields[0].name, "actor");
+}
+
+#[test]
+fn wrong_actors() {
+    let capital = &["the name of an actor starts with a capital letter"];
+    check_error("actor account\nend", "1:7", capital);
+    check_error("module A\n  actor account\n  end\nend", "2:9", capital);
+    check_error("actor Bank::Account\nend", "1:11", &["module Bank"]);
+    check_error("actor A < B\nend", "1:9", &["an actor has no inheritance"]);
+    check_error("if true\n  actor Account\n  end\nend", "2:3", &["`actor`"]);
+    check_error("actor Account\n  def f\n  end\n", "1:1", &["`end`"]);
+    let source = "actor Account\n  writable balance : Int\nend";
+    check_error(source, "2:3", &["`writable`", "only methods"]);
+}
+
+#[test]
+fn actor_can_be_internal() {
+    for source in [
+        "internal actor A\nend",
+        "class B\n  internal actor A\n  end\nend",
+    ] {
+        parse(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    }
 }

@@ -403,6 +403,9 @@ impl Builder<'_> {
             Some(ClassKind::Mixin) => {
                 format!("a mixin is checked in a branch like this: `in _ : {name}`")
             }
+            Some(ClassKind::Actor) => {
+                format!("an actor is checked in a branch like this: `in _ : {name}`")
+            }
             Some(ClassKind::Class) => {
                 format!("a class is checked in a branch like this: `in _ : {name}`")
             }
