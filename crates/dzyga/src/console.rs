@@ -192,16 +192,44 @@ struct Console<'a> {
 impl Console<'_> {
     fn start(mut self) -> Result<u8, ()> {
         let Some(editor) = self.keyboard.editor(&mut self.input, self.errors) else {
-            return self.talk();
+            let code = self.talk()?;
+            return self.stop(code);
         };
         // Until now Ctrl+C has closed the console.
         self.input.stop_with(stop_on_ctrl_c());
-        self.edit(&editor)
+        let code = self.edit(&editor)?;
+        self.stop(code)
+    }
+
+    /// Stops the actors, the console ends with this code.
+    fn stop(mut self, code: u8) -> Result<u8, ()> {
+        let program = self.ir.program().clone();
+        let streams = Streams {
+            sources: &self.sources,
+            settings: &self.settings,
+            out: self.out,
+            errors: self.errors,
+            debugger: None,
+        };
+        let result = self.session.stop(&program, &mut self.input, streams);
+        flush(self.out)?;
+        match result {
+            Ok(()) => Ok(code),
+            Err(Stop::Exit { code, .. }) => Ok(code),
+            Err(Stop::Panic(error) | Stop::Raised(error)) => {
+                show(self.errors, &self.sources, vec![error]);
+                Err(())
+            }
+            Err(Stop::Output(error)) => {
+                wrong_output(error);
+                Err(())
+            }
+        }
     }
 
     /// Reads inputs from the editor. Prompts and what is typed go to the terminal, even if the
     /// output goes to a file.
-    fn edit(mut self, editor: &Editor) -> Result<u8, ()> {
+    fn edit(&mut self, editor: &Editor) -> Result<u8, ()> {
         loop {
             // `gets` could have seen the end of input here.
             self.input.reopen();
@@ -259,7 +287,7 @@ impl Console<'_> {
         editor.code(&prompt, &mut |question| helper.answer(question))
     }
 
-    fn talk(mut self) -> Result<u8, ()> {
+    fn talk(&mut self) -> Result<u8, ()> {
         let mut pending = Pending::default();
         loop {
             let is_new = pending.text.is_empty();

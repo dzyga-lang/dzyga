@@ -17,6 +17,11 @@ fn an_actor_is_not_supported_yet() {
         &[("1:14", "not supported yet: actor `Metrics`")],
     );
     // The supervisor starts it even when nobody calls it.
+    check_errors(
+        "keyed_actor",
+        "actor Wallet\n  key id : Int\n  idle_stop 5.seconds\n  def on_stop\n    puts 1\n  end\nend\nWallet.at(5)\n",
+        &[("8:1", "not supported yet: actor `Wallet`")],
+    );
     let pool = "actor Mailer\nend\nsupervisor Root\n  pool Mailer, size: 2\nend\nputs 1\n";
     check_errors(
         "pool",

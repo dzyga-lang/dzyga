@@ -208,6 +208,8 @@ fn runs_examples() {
         "shared_table",
         "futures",
         "actor_timeouts",
+        "actor_stop",
+        "keyed_actors",
         "timers",
         "contracts",
         "constructors",

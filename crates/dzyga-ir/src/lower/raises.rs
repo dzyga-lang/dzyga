@@ -341,7 +341,11 @@ impl Builder<'_> {
         };
         match kind {
             InstrKind::Place(read) => self.message_of(read),
-            InstrKind::Spawn { class, .. } => Some(self.classes()[*class].maker().into()),
+            InstrKind::Spawn { class, .. } => {
+                let class = &self.classes()[*class];
+                let is_keyed = class.keyed.is_some();
+                Some(if is_keyed { "at" } else { class.maker() }.into())
+            }
             InstrKind::Method { receiver, name, .. }
             | InstrKind::Member {
                 object: receiver,

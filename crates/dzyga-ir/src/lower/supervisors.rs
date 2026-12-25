@@ -119,6 +119,9 @@ impl Context {
     fn misfit(&self, id: ClassId, is_pool: bool) -> Option<String> {
         let class = &self.classes[id];
         let name = &class.name;
+        if class.keyed.is_some() {
+            return Some(class.only_by_key());
+        }
         if !is_pool {
             return class.single.is_none().then(|| {
                 format!(
@@ -248,6 +251,9 @@ impl Builder<'_> {
                 let class = &self.cx.classes[id];
                 if class.broken {
                     return Err(None);
+                }
+                if class.keyed.is_some() {
+                    return Err(Some((value.span, class.only_by_key())));
                 }
                 match class.kind {
                     ClassKind::Actor if class.single.is_some() => "a `single actor`",

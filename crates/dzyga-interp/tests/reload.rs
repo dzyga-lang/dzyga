@@ -1216,30 +1216,50 @@ fn supervisor() {
     }
 }
 
-/// `lazy` is also reset in a copy that has come from an actor.
 #[test]
-fn lazy_of_a_copy() {
-    let old = "class Note
-  lazy size : Int = count
-  def count : Int
-    10
-  end
-end
-actor Desk
-  def back(note : Note) : Note
-    note
-  end
-end
-";
-    let main = "note = Note.new
-note.size
-other = Desk.spawn.back(note)
-while gets
-  puts [note.size, other.size]
-end
-";
-    let new = old.replace("    10\n", "    20\n");
-    check(main, &[old, &new], "[10, 10]\n[20, 20]\n");
+fn on_stop_of_a_running_actor() {
+    let lib = |stop: &str| {
+        format!(
+            "actor Counter\n  n : Int = 0\n  def add : Int\n    self.n += 1\n  end\n{stop}end\n"
+        )
+    };
+    let on_stop = |word: &str| format!("  def on_stop\n    puts \"{word} #{{n}}\"\n  end\n");
+    let main = "c = Counter.spawn\nwhile gets\n  puts c.add\nend\n";
+    let (none, old, new) = (lib(""), lib(&on_stop("old")), lib(&on_stop("new")));
+    check(main, &[&none, &new], "1\n2\nnew 2\n");
+    check(main, &[&old, &new], "1\n2\nnew 2\n");
+    // Without a method the program starts again.
+    let main = ("main.dzg", main);
+    check_answer(
+        &[main, ("lib.dzg", &old)],
+        &[main, ("lib.dzg", &none)],
+        "again",
+    );
+}
+
+#[test]
+fn actors_with_a_key() {
+    let lib = |add: &str, idle: &str| {
+        format!(
+            "actor Wallet\n  key id : Int\n{idle}  n : Int = 0\n  def add : Int\n    {add}\n  end\n  def \
+             on_start\n    puts \"start\"\n  end\nend\n"
+        )
+    };
+    let main = "while gets\n  puts Wallet.at(5).add\nend\n";
+    // The same actor goes on with the new method.
+    let (old, new) = (lib("self.n += 1", ""), lib("self.n += 10", ""));
+    check(main, &[&old, &new], "start\n1\n11\n");
+
+    let old = lib("self.n += 1", "  idle_stop 5.minutes\n");
+    let edit = |from: &str, to: &str, answer: &str| check_edit(&old, from, to, answer);
+    edit("+= 1", "+= 2", "done");
+    edit("5.minutes", "6.minutes", "again");
+    edit("key id : Int", "key user : Int", "again");
+    edit(
+        "key id : Int\n  idle_stop 5.minutes",
+        "id : Int = 1",
+        "again",
+    );
 }
 
 const TICKER: &str = "class Changed
@@ -1347,4 +1367,30 @@ fn events() {
         &[&old, &more, &old, &old.replace("old", "last")],
         "old 1\nnew 1\nclosed 2\nold 1\nlast 2\n",
     );
+}
+
+/// `lazy` is also reset in a copy that has come from an actor.
+#[test]
+fn lazy_of_a_copy() {
+    let old = "class Note
+  lazy size : Int = count
+  def count : Int
+    10
+  end
+end
+actor Desk
+  def back(note : Note) : Note
+    note
+  end
+end
+";
+    let main = "note = Note.new
+note.size
+other = Desk.spawn.back(note)
+while gets
+  puts [note.size, other.size]
+end
+";
+    let new = old.replace("    10\n", "    20\n");
+    check(main, &[old, &new], "[10, 10]\n[20, 20]\n");
 }

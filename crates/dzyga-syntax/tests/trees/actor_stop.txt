@@ -1,0 +1,20 @@
+shared(Saved String Int)
+actor Db
+  rows : Int = 0
+  def save(name : String, value : Int) { Saved[$name] = $value; self.rows() += 1 }
+  def on_stop() { puts(<"Db saved " #{rows} " rows">) }
+end
+actor Counter
+  db : Db
+  name : String
+  value : Int = 0
+  def add(n : Int) { self.value() += $n }
+  def on_stop() { puts(<#{name} " stops with " #{value}>); db.save(name, value) }
+end
+db = Db.spawn()
+cats = Counter.spawn(db: $db, name: <"cats">)
+dogs = Counter.spawn(db: $db, name: <"dogs">)
+$cats.add(2)
+$dogs.async().add(1)
+$dogs.async().add(1)
+puts(<"end">)
