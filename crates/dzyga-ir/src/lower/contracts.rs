@@ -137,7 +137,6 @@ impl Builder<'_> {
     /// Goes on only if the condition is true.
     fn contract(&mut self, contract: &Contract) {
         let word = contract.kind.word();
-        self.cannot_build(contract.span, &format!("`{word}`"));
         let condition = &contract.condition;
         let tested = self.guarded(true, condition.span, |b| {
             let thrown = b.thrown_now();

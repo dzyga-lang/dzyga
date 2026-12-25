@@ -4,6 +4,7 @@
 pub mod borrow;
 mod builtins;
 pub mod changes;
+pub mod contracts;
 mod cover;
 mod generics;
 mod ir;
