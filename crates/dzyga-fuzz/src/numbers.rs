@@ -1039,7 +1039,7 @@ impl Gen {
     }
 
     /// A value of this type from a method with a block.
-    fn from_block(&mut self, ty: Ty, depth: usize) -> String {
+    fn with_method(&mut self, ty: Ty, depth: usize) -> String {
         let one = [("x", Ty::Int)];
         if self.rng.percent(20) {
             let n = self.expr(Ty::Int, depth);
@@ -1116,7 +1116,7 @@ impl Gen {
             }
             3 => {
                 let ty = self.ty();
-                let value = self.from_block(ty, 1);
+                let value = self.with_method(ty, 1);
                 self.line(&format!("puts({value})"));
             }
             4 => {
@@ -1569,7 +1569,7 @@ impl Gen {
             return self.generic(ty, deeper);
         }
         if self.blocks && !self.in_contract && self.rng.percent(12) {
-            return self.from_block(ty, deeper);
+            return self.with_method(ty, deeper);
         }
         // What works for every type.
         match self.rng.below(20) {

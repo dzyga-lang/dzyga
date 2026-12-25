@@ -295,6 +295,10 @@ For now it compiles:
 - `struct` with fields of these types and of other such structs: `new`, default values, methods, `def self.`, `with`, operators, `==` and printing. It has no own `to_s`, `hash` or setters yet
 - constants with these values, only in the file you run
 - arrays of these values: `[1, 2]`, `[]`, reading and writing by index, `<<`, `size`, `empty?`, `for` and printing. Parameters with an array need `borrow` or `borrow mut`
+- blocks: own functions and methods of a `struct` with `&block`, `loop`, `break`, `next` and `return` from a block
+- methods of arrays and ranges: `each`, `map`, `select`, `reject`, `find`, `any?`, `all?`, `none?`, `count`, `include?`, `first`, `to_a`, `flat_map`, `reduce`, `sum`, `each_with_index`, `each_slice`, `sort`, `sort_by`, `max`, `min`, `max_by`, `min_by`
+
+`dzyga build` puts the code of a block in the place of the call, so `each` is as fast as `for`. A function that calls itself with a block has no end this way, and for now it is not supported.
 
 `borrow Array(Int)` lets a function read an array of the caller, `borrow mut Array(Int)` lets it change the array too:
 
@@ -324,7 +328,7 @@ In `run` one array can have two names, and `b = a`, then `copy(a, b)` is not an 
 
 A `struct`, a `Hash` and a `Set` can be borrowed too, by the same rules. A borrowed struct is not a copy: `borrow mut Point` changes the struct in the variable, the field or the array of the caller. It must be a place that can change, so the result of a function or a constant cannot be passed there. See [examples/borrow.dzg](examples/borrow.dzg). For now `dzyga build` compiles `borrow` only with an array, for other types it answers `not supported yet`.
 
-An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. So a second name (`b = a`), an array as a result of a function, in a field, in a constant or in another array is not supported yet. Neither are the other methods (`map`, `sum`, `first`), `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
+An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. A new array from `map` or `select` belongs to the variable that got it or to the next call in a chain. So a second name (`b = a`), an array as a result of a function without a block, in a field, in a constant or in another array is not supported yet. Neither are `partition`, `group_by`, `parallel_map`, `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
 
 Structs lie on the stack. A function that calls itself can have 48 KB of variables, all the others 16 MB together, for more there is an error before the build.
 
