@@ -343,6 +343,10 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
     };
     let own = usize::from(owner.object);
     let params: Vec<_> = def.params.iter().filter(|p| !p.block).collect();
+    let around = cx.visible.len();
+    let forall = cx.forall.get(&functions.len()).cloned();
+    cx.visible
+        .extend(forall.iter().flat_map(|params| params.iter()));
     let mut function = Builder::with_params(cx, def, owner, functions.len(), &params, &def.body);
     if let Some(block) = def.params.iter().find(|p| p.block) {
         let kind = LocalKind::Block {
@@ -353,12 +357,6 @@ fn lower_def(cx: &mut Context, def: &Def, owner: Owner, functions: &mut Vec<Func
         function.f.locals.push(Local { name, kind });
     }
     function.keep_params();
-    let around = function.cx.visible.len();
-    let forall = function.cx.forall.get(&function.f.id).cloned();
-    function
-        .cx
-        .visible
-        .extend(forall.iter().flat_map(|params| params.iter()));
     function.check_signature(def);
     // The body can be empty, then the error is about the function itself.
     let end = def.body.last().map_or(def.name_span, |last| last.span);

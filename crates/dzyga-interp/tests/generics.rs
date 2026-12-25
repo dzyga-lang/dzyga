@@ -390,3 +390,175 @@ puts try attempt { try risky(5) } ?? 7
 "##,
     );
 }
+
+#[test]
+fn integers_become_floats_everywhere() {
+    typed(
+        r##"enum Option(T)
+  none
+  some(value : T)
+end
+class Stack(T)
+  items : Array(T) = []
+  def push(item : T) : Stack(T)
+    items << item
+    self
+  end
+  def all(*more : T) : Int
+    more.each { |x| items << x }
+    items.size
+  end
+  def fill(x : T, y : T = x)
+    items << x << y
+  end
+end
+class Prices < Stack(Float)
+  def one
+    push(1)
+    items << 2
+    self.push(3)
+  end
+  def push(item : Float) : Stack(Float)
+    super(4)
+    super
+  end
+end
+class Box(T)
+  writable value : T
+  writable other : T? = nil
+  def set=(x : T)
+    value = x
+  end
+end
+puts Option(Float).some(1)
+o : Option(Float) = Option(Float).some(1)
+puts o
+def show(o : Option(Float))
+  puts o
+end
+show(Option(Float).some(2))
+p = Prices.new
+p.one
+puts p
+s = Stack(Float).new
+puts s.all(1, 2)
+puts s.all(*[1.5])
+s.fill(3)
+s.fill(3, y: 4)
+puts s
+s.items << 9
+s.items[0] = 8
+puts s.items
+b = Box(Float).new(value: 1)
+b.value += 1
+b.other ??= 1
+puts b
+b.other = 5
+b.set = 6
+puts b
+def id(x : T) : T forall T
+  x
+end
+x : Float = id(1.0)
+puts x
+def wrap(x : T) : Array(T) forall T
+  [x]
+end
+z : Array(Float) = wrap(1.0)
+puts z
+def both(a : T, b : T?) : Array(T?) forall T
+  [a, b]
+end
+puts both(1, 2.5)
+puts both(1.5, nil)
+class Fn(T)
+  f : (T) -> T
+  def call_it(x : T) : T
+    f.call(x)
+  end
+end
+g = Fn(Float).new(f: ->(v) { v + 1 })
+puts g.call_it(3)
+puts g.f.call(4)
+n = Stack(Stack(Float)).new
+n.push(Stack(Float).new(items: [1, 2]))
+puts n
+h = Stack(Hash(String, Float)).new
+h.push({"a" => 1})
+puts h
+k = Stack((Int, Float)).new
+k.push((1, 2))
+puts k
+q = Stack(Float?).new
+q.push(1).push(nil)
+puts q
+w : Float = Stack(Float).new.items.last ?? 1
+puts w
+"##,
+        r##"some(value: 1.0)
+some(value: 1.0)
+some(value: 2.0)
+Prices(items: [4.0, 1.0, 2.0, 4.0, 3.0])
+2
+3
+Stack(items: [1.0, 2.0, 1.5, 3.0, 3.0, 3.0, 4.0])
+[8.0, 2.0, 1.5, 3.0, 3.0, 3.0, 4.0, 9.0]
+Box(value: 2.0, other: 1.0)
+Box(value: 6.0, other: 5.0)
+1.0
+[1.0]
+[1.0, 2.5]
+[1.5, nil]
+4.0
+5.0
+Stack(items: [Stack(items: [1.0, 2.0])])
+Stack(items: [{"a" => 1.0}])
+Stack(items: [(1, 2.0)])
+Stack(items: [1.0, nil])
+1.0
+"##,
+    );
+}
+
+/// Every next type is bigger than the one before, and it never ends.
+#[test]
+fn a_type_that_grows_does_not_hang() {
+    typed(
+        "class Node(T)
+  value : T
+  seen : Set(T) = Set[]
+  counts : Hash(T, Int) = {}
+  more : Node((T, T))? = nil
+  def grow : Node((T, T))
+    Node((T, T)).new(value: (value, value))
+  end
+end
+n = Node(Int).new(value: 1)
+puts n
+puts n == n
+puts n.grow.grow.value",
+        "Node(value: 1, seen: Set[], counts: {}, more: nil)\ntrue\n((1, 1), (1, 1))\n",
+    );
+    typed(
+        "def f(x : T, n : Int) : Int forall T
+  s : Set(T) = Set[x]
+  return s.size if n == 0
+  f((x, x), n - 1)
+end
+puts f(1, 3)",
+        "1\n",
+    );
+    typed(
+        "enum E(T)
+  one(value : T)
+  more(value : E((T, T)))
+end
+def f(e : E(Int)) : Int
+  in :one(v)         then v
+  in :more(:one(_))  then 2
+  in :more(:more(_)) then 3
+end
+puts f(E(Int).one(4))",
+        "4\n",
+    );
+}
