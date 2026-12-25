@@ -93,7 +93,7 @@ pub fn array_ok(code: &str) -> Outcome {
 pub fn array_panic(code: &str, output: &str, reason: &str) {
     let (code_, printed, errors) = array_ok(code);
     assert_eq!((code_, &*printed), (Some(1), output), "{code}\n{errors}");
-    assert!(errors.contains(&format!("panic: {reason}")), "{errors}");
+    assert!(errors.contains(&format!("Error: {reason}")), "{errors}");
 }
 
 /// Exactly one error with this place and these words.

@@ -69,19 +69,23 @@ puts apply_twice(5, double)",
 
 #[test]
 fn wrong_arguments() {
-    let count = |given| format!("the lambda expects arguments: 1, got: {given}");
+    let count = |given| format!("CallError: the lambda expects arguments: 1, got: {given}");
     check_common_panic("double.call(1, 2)", "double.call(1, 2)", &count(2));
     check_common_panic("double.call", "double.call", &count(0));
     check_common_panic(
         "double.call(x: 5)",
         "double.call(x: 5)",
-        "`call` cannot have named arguments",
+        "CallError: `call` cannot have named arguments",
     );
-    let block = "method `call` does not take a block";
+    let block = "CallError: method `call` does not take a block";
     let call = "double.call(1) { |n| n }";
     check_common_panic(call, call, block);
     check_common_panic("double.call(1, &double)", "double.call(1, &double)", block);
-    check_panic("x = 5\nx.call", "x.call", "`Int` has no method `call`");
+    check_panic(
+        "x = 5\nx.call",
+        "x.call",
+        "NoMethodError: `Int` has no method `call`",
+    );
 }
 
 // Written type
@@ -121,7 +125,7 @@ fn written_type_with_nil() {
     check_panic(
         &format!("{f}  change.call(1)\nend\nf(nil)"),
         "change.call(1)",
-        "`nil` has no method `call`",
+        "NoMethodError: `nil` has no method `call`",
     );
     check(
         &format!(
@@ -435,16 +439,16 @@ puts [say(3), 4].map(&make)",
 
 #[test]
 fn wrong_value_after_ampersand() {
-    let not_lambda = "expected a lambda after `&`, found `Int`";
+    let not_lambda = "TypeError: expected a lambda after `&`, found `Int`";
     check_panic("x = 5\n[1].map(&x)", "[1].map(&x)", not_lambda);
     // The function may never call the block, the error is still there.
     check_panic("def f(&block)\nend\nf(&5)", "f(&5)", not_lambda);
     check_panic(
         "f = ->(a : Int, b : Int) { a }\n[1].each(&f)",
         "[1].each(&f)",
-        "the lambda for `each` must have one parameter, got: 2",
+        "CallError: the lambda for `each` must have one parameter, got: 2",
     );
-    let message = "the lambda for `repeat` must have one parameter, got: 0";
+    let message = "CallError: the lambda for `repeat` must have one parameter, got: 0";
     check_common_panic(
         "f = ->() { 1 }\nrepeat(3, 1, &f)",
         "repeat(3, 1, &f)",
@@ -454,12 +458,12 @@ fn wrong_value_after_ampersand() {
     check_panic(
         "[1].each(&->() { 1 })",
         "[1].each(&->() { 1 })",
-        "the lambda for `each` must have one parameter, got: 0",
+        "CallError: the lambda for `each` must have one parameter, got: 0",
     );
     check_common_panic(
         "[1].size(&double)",
         "[1].size(&double)",
-        "method `size` does not take a block",
+        "CallError: method `size` does not take a block",
     );
 }
 
@@ -540,12 +544,12 @@ fn wrong_block_passed_on() {
     check_panic(
         "def f(&block)\n  [1].each(&block)\nend\nf { |a, b| a }",
         "[1].each(&block)",
-        "the block for `each` must have one parameter, got: 2",
+        "CallError: the block for `each` must have one parameter, got: 2",
     );
     check_panic(
         "def f(&block)\n  loop(&block)\nend\nf { |a| a }",
         "loop(&block)",
-        "the block for `loop` must have no parameters, got: 1",
+        "CallError: the block for `loop` must have no parameters, got: 1",
     );
 }
 
@@ -556,7 +560,7 @@ fn endless_recursion_through_a_lambda() {
     check_panic(
         "f = ->() { 0 }\nf = ->() { f.call }\nf.call",
         "f.call",
-        "recursion is too deep",
+        "RecursionError: recursion is too deep",
     );
 }
 

@@ -669,15 +669,13 @@ fn stopped(
             return now.error(call.head, format!("macro `{name}` has stopped"));
         }
     };
-    if let Some(text) = error.message.strip_prefix("panic: ") {
-        if let Some(text) = text.strip_prefix(MARK) {
-            return now.error(call.head, text);
-        }
-        // See `Files::stop_with`.
-        if text == STOPPED {
-            let text = format!("macro `{name}` was stopped: it works for too long");
-            return now.error(call.head, text);
-        }
+    if let Some(text) = error.message.strip_prefix(MARK) {
+        return now.error(call.head, text);
+    }
+    // See `Files::stop_with`.
+    if error.message == STOPPED {
+        let text = format!("macro `{name}` was stopped: it works for too long");
+        return now.error(call.head, text);
     }
     if let Some((id, needs)) = asked(args) {
         let needs = match needs {

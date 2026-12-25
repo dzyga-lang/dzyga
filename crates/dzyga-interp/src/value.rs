@@ -7,11 +7,13 @@ use std::rc::Rc;
 use dzyga_ir::{
     Access, ClassId, ClassKind, ConstId, EnumId, FieldId, FuncId, Known, Program, SlotId, Ty,
 };
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::strings;
 use dzyga_syntax::Span;
 
 use crate::actors::State;
 use crate::falls::Actor;
+use crate::fault::Fault;
 use crate::futures::Future;
 use crate::ops;
 use crate::quick;
@@ -162,11 +164,11 @@ impl Value {
     }
 
     /// The value for another place: a struct is copied together with the structs inside it.
-    pub fn copy(&self) -> Result<Self, String> {
+    pub fn copy(&self) -> Result<Self, Fault> {
         self.copy_at(0)
     }
 
-    fn copy_at(&self, depth: usize) -> Result<Self, String> {
+    fn copy_at(&self, depth: usize) -> Result<Self, Fault> {
         match self {
             Self::Struct(object) => Ok(Self::Struct(renew::note(object.copy(depth)?))),
             Self::Place(place) => place.value.copy_at(depth),
@@ -280,7 +282,7 @@ impl Value {
     }
 
     /// The text for `puts`, `to_s` and `#{}`. The error is a text for `panic`.
-    pub fn text(&self, program: &Program) -> Result<Vec<Piece>, String> {
+    pub fn text(&self, program: &Program) -> Result<Vec<Piece>, Fault> {
         let mut writer = Writer::new(program);
         match self {
             Self::Nil => {}
@@ -291,14 +293,14 @@ impl Value {
     }
 
     /// The text of the value as it is written in code: this is how it looks inside an array.
-    pub fn code_text(&self, program: &Program) -> Result<Vec<Piece>, String> {
+    pub fn code_text(&self, program: &Program) -> Result<Vec<Piece>, Fault> {
         let mut writer = Writer::new(program);
         writer.code(self, 0)?;
         Ok(writer.finish())
     }
 
     /// The usual look of this object. For the values inside it we call their own `to_s` as always.
-    pub fn plain_text(&self, program: &Program) -> Result<Vec<Piece>, String> {
+    pub fn plain_text(&self, program: &Program) -> Result<Vec<Piece>, Fault> {
         let mut writer = Writer::new(program);
         let object = self.object().expect("only an object has `super`");
         writer.fields(self, object, 0)?;
@@ -417,7 +419,7 @@ impl<'a> Writer<'a> {
     }
 
     /// The value as it is written in code. This is how it looks inside an array.
-    fn code(&mut self, value: &Value, depth: usize) -> Result<(), String> {
+    fn code(&mut self, value: &Value, depth: usize) -> Result<(), Fault> {
         let out = &mut self.text;
         match value {
             Value::Nil => out.push_str("nil"),
@@ -449,7 +451,7 @@ impl<'a> Writer<'a> {
             Value::Lambda(_) => out.push_str("<lambda>"),
             Value::Post(_) => out.push_str("<message>"),
             Value::Future(_) => out.push_str("<future>"),
-            Value::Code(_) => return Err(NO_TEXT.into()),
+            Value::Code(_) => return Err(Fault::new(ErrorKind::Type, NO_TEXT)),
             Value::Type(_) => out.push_str("<type>"),
             Value::Object(object) | Value::Struct(object) => self.object(value, object, depth)?,
             Value::Error(error) => self.error(value, &error.object, depth)?,
@@ -467,7 +469,7 @@ impl<'a> Writer<'a> {
         items: &[Value],
         close: &str,
         depth: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), Fault> {
         self.text.push_str(open);
         for (i, item) in items.iter().enumerate() {
             if i > 0 {
@@ -480,7 +482,7 @@ impl<'a> Writer<'a> {
     }
 
     /// `{"a" => 1}`
-    fn hash(&mut self, table: &Table, depth: usize) -> Result<(), String> {
+    fn hash(&mut self, table: &Table, depth: usize) -> Result<(), Fault> {
         let mut before = "{";
         table.each(|key, value| {
             self.text.push_str(std::mem::replace(&mut before, ", "));
@@ -494,7 +496,7 @@ impl<'a> Writer<'a> {
     }
 
     /// `Set[1, 2]`
-    fn set(&mut self, table: &Table, depth: usize) -> Result<(), String> {
+    fn set(&mut self, table: &Table, depth: usize) -> Result<(), Fault> {
         let mut before = "";
         self.text.push_str("Set[");
         table.each(|key, _| {
@@ -506,7 +508,7 @@ impl<'a> Writer<'a> {
     }
 
     /// `pending` or `paid(sum: 100)`
-    fn variant(&mut self, variant: &Variant, depth: usize) -> Result<(), String> {
+    fn variant(&mut self, variant: &Variant, depth: usize) -> Result<(), Fault> {
         let about = &self.program.enums[variant.of].variants[variant.variant];
         self.text.push_str(&about.name);
         if variant.data.is_empty() {
@@ -522,7 +524,7 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn object(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
+    fn object(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), Fault> {
         let class = &self.program.classes[object.class];
         if self.own_to_s && class.method("to_s").is_some() {
             let text = std::mem::take(&mut self.text);
@@ -538,7 +540,7 @@ impl<'a> Writer<'a> {
 
     /// The text from `message`, without quotes even inside an array. Without `to_s` it is the name
     /// and the fields.
-    fn error(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
+    fn error(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), Fault> {
         if !self.own_to_s {
             return self.fields(value, object, depth);
         }
@@ -558,7 +560,7 @@ impl<'a> Writer<'a> {
     }
 
     /// `User(name: "Anya")`
-    fn fields(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), String> {
+    fn fields(&mut self, value: &Value, object: &Rc<Object>, depth: usize) -> Result<(), Fault> {
         let class = &self.program.classes[object.class];
         self.text.push_str(&class.name);
         // What is inside an actor is seen only by its methods.
@@ -571,11 +573,14 @@ impl<'a> Writer<'a> {
             return Ok(());
         }
         if depth >= MAX_NESTING {
-            return Err(match value {
-                Value::Struct(_) => DEEP_STRUCTS.into(),
-                Value::Error(_) => "errors nested too deep".into(),
-                _ => "objects nested too deep".into(),
-            });
+            return Err(Fault::new(
+                ErrorKind::Recursion,
+                match value {
+                    Value::Struct(_) => DEEP_STRUCTS,
+                    Value::Error(_) => "errors nested too deep",
+                    _ => "objects nested too deep",
+                },
+            ));
         }
         self.around.push(Rc::as_ptr(object));
         let of_class = matches!(value.inner(), Value::Object(_));
@@ -609,11 +614,14 @@ impl<'a> Writer<'a> {
 }
 
 /// `what` is what is nested.
-pub fn check_nesting(depth: usize, what: &str) -> Result<(), String> {
+pub fn check_nesting(depth: usize, what: &str) -> Result<(), Fault> {
     if depth < MAX_NESTING {
         Ok(())
     } else {
-        Err(format!("{what} nested too deep"))
+        Err(Fault::new(
+            ErrorKind::Recursion,
+            format!("{what} nested too deep"),
+        ))
     }
 }
 
@@ -735,18 +743,23 @@ impl Raised {
     /// The name and `message`, or just one of them if they are the same.
     pub fn title(&self, program: &Program) -> String {
         let class = &program.classes[self.object.class];
-        let message = class.field("message");
-        let message = message.expect("every error has `message`");
-        let message = match self.object.get(message, program) {
-            Ok(Value::Str(text) | Value::Symbol(text)) => text,
-            // Until types are checked, anything can be there.
-            Ok(other) => other.shown(program).into(),
-            Err(_) => class.name.clone(),
-        };
-        if message == class.name {
-            return message.to_string();
+        let message = self.message(program);
+        if *message == *class.name {
+            return message;
         }
         format!("{}: {message}", class.name)
+    }
+
+    pub fn message(&self, program: &Program) -> String {
+        let class = &program.classes[self.object.class];
+        let message = class.field("message");
+        let message = message.expect("every error has `message`");
+        match self.object.get(message, program) {
+            Ok(Value::Str(text) | Value::Symbol(text)) => text.to_string(),
+            // Until types are checked, anything can be there.
+            Ok(other) => other.shown(program),
+            Err(_) => class.name.to_string(),
+        }
     }
 
     /// An error inside `new`: a place without `lock`, so its fields can still be written.
@@ -921,9 +934,9 @@ impl Object {
         }
     }
 
-    pub fn get(&self, field: FieldId, program: &Program) -> Result<Value, String> {
+    pub fn get(&self, field: FieldId, program: &Program) -> Result<Value, Fault> {
         self.value(field)
-            .ok_or_else(|| self.no_value(field, program))
+            .ok_or_else(|| Fault::new(ErrorKind::NoValue, self.no_value(field, program)))
     }
 
     /// The value of a `lazy` field from its expression.
@@ -1002,9 +1015,9 @@ impl Object {
         }
     }
 
-    fn copy(&self, depth: usize) -> Result<Self, String> {
+    fn copy(&self, depth: usize) -> Result<Self, Fault> {
         if depth >= MAX_NESTING {
-            return Err(DEEP_STRUCTS.into());
+            return Err(Fault::new(ErrorKind::Recursion, DEEP_STRUCTS));
         }
         let fields = self.fields.borrow();
         let copies = fields.iter().map(|field| match field {
@@ -1016,7 +1029,7 @@ impl Object {
             class: self.class,
             ty: self.ty,
             class_name: self.class_name.clone(),
-            fields: RefCell::new(copies.collect::<Result<_, String>>()?),
+            fields: RefCell::new(copies.collect::<Result<_, Fault>>()?),
             printing: std::cell::Cell::new(0),
             slots: RefCell::default(),
             is_config: self.is_config,
@@ -1079,14 +1092,17 @@ impl Object {
     }
 
     /// Whether `new` can give the object away.
-    pub fn check_ready(&self, program: &Program) -> Result<(), String> {
+    pub fn check_ready(&self, program: &Program) -> Result<(), Fault> {
         let Some(field) = self.missing(program) else {
             return Ok(());
         };
         let class = &program.classes[self.class];
         let (name, maker, class) = (&class.fields[field].name, class.maker(), &class.name);
-        Err(format!(
-            "field `{name}` has no value after `{class}.{maker}`: the setter did not write it"
+        Err(Fault::new(
+            ErrorKind::NoValue,
+            format!(
+                "field `{name}` has no value after `{class}.{maker}`: the setter did not write it"
+            ),
         ))
     }
 }

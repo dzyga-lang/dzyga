@@ -92,19 +92,19 @@ fn different_types_with_an_order() {
     for (call, message) in [
         (
             "later?(1, \"a\")",
-            "`>` does not work with `Int` and `String`",
+            "TypeError: `>` does not work with `Int` and `String`",
         ),
         (
             "later?(1, v(1))",
-            "`>` does not work with `Int` and `Version`",
+            "TypeError: `>` does not work with `Int` and `Version`",
         ),
         (
             "later?(v(1), 2)",
-            "argument `other` of `<=>` of struct `Version`: expected Version, got Int 2",
+            "TypeError: argument `other` of `<=>` of struct `Version`: expected Version, got Int 2",
         ),
         (
             "later?(Task.new(id: 1), v(1))",
-            "argument `other` of `<=>` of class `Task`: expected Task, got Version",
+            "TypeError: argument `other` of `<=>` of class `Task`: expected Task, got Version",
         ),
     ] {
         check_panic(&format!("{start}{call}"), "a > b", message);
@@ -113,7 +113,7 @@ fn different_types_with_an_order() {
     check_panic(
         &format!("{VERSION}{compare}"),
         "a <=> b",
-        "argument `other` of `<=>` of struct `Version`: expected Version, got Int 2",
+        "TypeError: argument `other` of `<=>` of struct `Version`: expected Version, got Int 2",
     );
 }
 
@@ -136,7 +136,7 @@ fn equality_of_different_types() {
         check_panic(
             &source,
             "a == b",
-            &format!("`==` does not work with `Int` and `{name}`"),
+            &format!("TypeError: `==` does not work with `Int` and `{name}`"),
         );
     }
 }
@@ -318,7 +318,11 @@ fn panic_inside() {
          def <=>(other : Task) : Int\n{body}\n  end\nend\ncount = Count.new\n\
          items = (1..10).map {{ |n| Task.new(count: count) }}\nitems.sort_in_place"
     );
-    check_panic(&source, "1 / (3 - count.calls)", "division by zero");
+    check_panic(
+        &source,
+        "1 / (3 - count.calls)",
+        "ZeroDivisionError: division by zero",
+    );
 }
 
 #[test]

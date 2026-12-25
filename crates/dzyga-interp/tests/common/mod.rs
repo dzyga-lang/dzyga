@@ -120,10 +120,11 @@ pub fn check_dynamic_panic(source: &str, place: &str, words: &[&str]) {
     }
 }
 
+/// Nobody catches the error of the code at `place`. `message` begins with its name.
 #[track_caller]
 pub fn check_panic(source: &str, place: &str, message: &str) {
     let panic = execute(source).1;
-    assert_eq!(panic, Some((place, format!("panic: {message}"))));
+    assert_eq!(panic, Some((place, message.to_string())));
 }
 
 /// The program prints `expected` and ends through `exit` with this code.

@@ -324,7 +324,7 @@ fn one_needs_another() {
 fn circle_at_the_start() {
     let body = |other: &str| format!("  def on_start\n    {other}.add\n  end");
     let source = loud("A", &body("B")) + &loud("B", &body("A"));
-    check_stops(&source, "", "A.add", &["panic: ", "`A` is busy"]);
+    check_stops(&source, "", "A.add", &["DeadlockError: ", "`A` is busy"]);
 }
 
 // It has not started
@@ -361,7 +361,7 @@ fn error_from_the_value_of_a_field() {
     let program = common::dynamic(source);
     let (_, _, stop) = launch(&program, source);
     let (_, message) = stop.unwrap();
-    assert!(message.starts_with("panic: "), "{message}");
+    assert!(message.starts_with("ActorError: "), "{message}");
     assert!(message.contains("NotFound"), "{message}");
 }
 
@@ -490,7 +490,7 @@ fn starts_only_in_a_test_that_needs_it() {
     let source = loud("Metrics", BROKEN)
         + "test \"a\" do\n  Metrics.add\nend\ntest \"b\" do\n  puts \"b\"\nend";
     let found = tests(&source);
-    assert_eq!(found[0].2, ["panic: division by zero"]);
+    assert_eq!(found[0].2, ["ZeroDivisionError: division by zero"]);
     assert_eq!(found[1], ("b\n".into(), String::new(), Vec::new()));
 }
 
@@ -509,7 +509,7 @@ fn fall_does_not_get_to_the_next_test() {
         "test \"0\" do\n  Metrics.add\n  Metrics.fail\nend\n{ONE}"
     ));
     let found = tests(&source);
-    assert_eq!(found[0].2, ["panic: division by zero"]);
+    assert_eq!(found[0].2, ["ActorDown: Metrics is down: division by zero"]);
     assert!(found[1].2.is_empty() && found[2].2.is_empty(), "{found:?}");
 }
 

@@ -15,7 +15,7 @@ const POINT: &str = "struct Point
 end
 ";
 
-const DEEP: &str = "tuples nested too deep";
+const DEEP: &str = "RecursionError: tuples nested too deep";
 
 // Creation, output, comparison
 
@@ -72,12 +72,12 @@ fn equality_of_other_types() {
     check_panic(
         "(1, 2) == (1, 2, 3)",
         "(1, 2) == (1, 2, 3)",
-        "`==` does not work: the tuple on the left has parts: 2, on the right: 3",
+        "TypeError: `==` does not work: the tuple on the left has parts: 2, on the right: 3",
     );
     check_panic(
         "(1, 2) == 5",
         "(1, 2) == 5",
-        "`==` does not work with `tuple` and `Int`",
+        "TypeError: `==` does not work with `tuple` and `Int`",
     );
 }
 
@@ -107,7 +107,7 @@ fn no_order() {
     check_panic(
         "(1, 2) < (1, 3)",
         "(1, 2) < (1, 3)",
-        "`<` does not work with `tuple` and `tuple`",
+        "TypeError: `<` does not work with `tuple` and `tuple`",
     );
 }
 
@@ -237,7 +237,7 @@ fn group_captured_by_a_lambda() {
 
 #[test]
 fn block_without_parentheses() {
-    let each = "the block for `each` must have one parameter, got: 2";
+    let each = "CallError: the block for `each` must have one parameter, got: 2";
     for (code, hint) in [
         (
             "[(\"Anya\", 30)].each { |name, age| puts name }",
@@ -255,7 +255,7 @@ fn block_without_parentheses() {
     check_panic(
         "def f(&block)\n  try block.call((1, 2))\nend\nf { |a, b| puts a }",
         "block.call((1, 2))",
-        "the block expects arguments: 2, got: 1. \
+        "CallError: the block expects arguments: 2, got: 1. \
          Unpack a tuple in parentheses: `|(a, b)|`",
     );
 }
@@ -287,17 +287,17 @@ fn for_with_two_names() {
     check_panic(
         &format!("{PAIRS}for name, age in pairs\n  puts name\nend"),
         "pairs",
-        "an array gives one element at a time, unpack a tuple in parentheses: `for (name, age) in`",
+        "TypeError: an array gives one element at a time, unpack a tuple in parentheses: `for (name, age) in`",
     );
     check_panic(
         "for (a, _), b in [1]\nend",
         "[1]",
-        "an array gives one element at a time, unpack a tuple in parentheses: `for ((a, _), b) in`",
+        "TypeError: an array gives one element at a time, unpack a tuple in parentheses: `for ((a, _), b) in`",
     );
     check_panic(
         "for a, b in 1..3\n  puts a\nend",
         "1..3",
-        "a range gives one number at a time, the second name in `for` is extra",
+        "TypeError: a range gives one number at a time, the second name in `for` is extra",
     );
 }
 
@@ -307,7 +307,7 @@ fn for_over_a_tuple() {
         check_panic(
             &format!("for {slots} in (1, 2)\nend"),
             "(1, 2)",
-            "`for` iterates over a range, an array, `Hash` or `Set`, found `tuple`",
+            "TypeError: `for` iterates over a range, an array, `Hash` or `Set`, found `tuple`",
         );
     }
 }
@@ -316,7 +316,7 @@ fn for_over_a_tuple() {
 
 #[test]
 fn nothing_to_unpack() {
-    let need = |count, given| format!("expected a tuple with parts: {count}, {given}");
+    let need = |count, given| format!("TypeError: expected a tuple with parts: {count}, {given}");
     for (code, place, message) in [
         ("a, b = (1, 2, 3)", "a, b = (1, 2, 3)", need(2, "got: 3")),
         ("a, b, c = (1, 2)", "a, b, c = (1, 2)", need(3, "got: 2")),
@@ -350,14 +350,17 @@ fn nothing_to_unpack() {
 fn no_index_and_no_methods() {
     let hint = ", get the parts of a tuple like this: `a, b = t`";
     for (code, message) in [
-        ("t[0]", "`[]` does not work with `tuple`"),
-        ("t[0] = 5", "`[]=` does not work with `tuple`"),
-        ("t.size", "`tuple` has no method `size`"),
-        ("t.each { |n| puts n }", "`tuple` has no method `each`"),
+        ("t[0]", "TypeError: `[]` does not work with `tuple`"),
+        ("t[0] = 5", "TypeError: `[]=` does not work with `tuple`"),
+        ("t.size", "NoMethodError: `tuple` has no method `size`"),
+        (
+            "t.each { |n| puts n }",
+            "NoMethodError: `tuple` has no method `each`",
+        ),
     ] {
         let source = format!("t = (1, 2)\n{code}");
         let (_, text) = execute(&source).1.unwrap();
-        assert_eq!(text, format!("panic: {message}{hint}"), "{code}");
+        assert_eq!(text, format!("{message}{hint}"), "{code}");
     }
 }
 
@@ -402,7 +405,7 @@ fn object_does_not_get_into_a_constant() {
     check_panic(
         &format!("{user}USERS = (1, (User.new, 1))"),
         "USERS = (1, (User.new, 1))",
-        "constant `USERS` cannot hold an object of class `User`",
+        "TypeError: constant `USERS` cannot hold an object of class `User`",
     );
     check(
         "PAIR = (1, [2])\na, _ = PAIR\nputs a, PAIR",
@@ -550,7 +553,7 @@ fn rest_and_the_written_type() {
 fn nothing_for_the_rest() {
     let few = |need, what, given| {
         format!(
-            "the left side of `=` needs at least this many values: {need}, the {what} has: {given}"
+            "TypeError: the left side of `=` needs at least this many values: {need}, the {what} has: {given}"
         )
     };
     check_panic(
@@ -573,7 +576,7 @@ fn nothing_for_the_rest() {
     ] {
         let code = format!("a, *rest = {value}");
         let message = format!(
-            "expected an array or a tuple to unpack with `*` on the left of `=`, found `{name}`"
+            "TypeError: expected an array or a tuple to unpack with `*` on the left of `=`, found `{name}`"
         );
         check_panic(&code, &code, &message);
     }

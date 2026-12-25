@@ -382,6 +382,7 @@ impl Program {
                 InstrKind::Inline(inline) => write!(f, "{inline:?}"),
                 InstrKind::Old(value) => write!(f, "old {}", var(value)),
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
+                InstrKind::Wrong(text, _) => write!(f, "wrong({})", var(text)),
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
                 InstrKind::Dbg { text, .. } => write!(f, "dbg({})", var(text)),
                 InstrKind::Log {

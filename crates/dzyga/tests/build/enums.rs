@@ -203,7 +203,10 @@ puts f(S.a(1), (1, 2), :z)
 puts f(S.a(1), (1, 2), :y)"##;
     let (code, output, errors) = same("variant_contracts", source);
     assert_eq!((code, &*output), (Some(1), "(a(n: 1), 3)\n"));
-    assert!(errors.starts_with("a.dzg:13:6: panic: "), "{errors}");
+    assert!(
+        errors.starts_with("a.dzg:13:6: RequiresError: "),
+        "{errors}"
+    );
 }
 
 #[test]

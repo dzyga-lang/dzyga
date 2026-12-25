@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use dzyga_ir::{ConstId, InstrKind, Ty, VarId};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::no_constant;
 use dzyga_syntax::Span;
 
@@ -76,6 +77,6 @@ impl Code<'_, '_> {
         let constant = &self.module.program.constants[id];
         let place = constant.other_place(self.module.sources, read);
         let reason = no_constant(&constant.name, place);
-        self.module.text(&reason)
+        self.module.text(&ErrorKind::NoValue.title(&reason))
     }
 }

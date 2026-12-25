@@ -1,0 +1,12 @@
+there is no element with index 6, the array size is 3
+division by zero
+`Int` overflow: -9223372036854775808 / -1
+there is no page 0
+0
+-1
+contract of `Account.withdraw` is broken: `requires sum > 0`
+-400: contract of `Account` is broken after `Account.withdraw`: `invariant balance >= 0`
+closed
+no way
+recursion is too deep
+Report is down: division by zero

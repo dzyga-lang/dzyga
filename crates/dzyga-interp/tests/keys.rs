@@ -33,7 +33,7 @@ c = User.new(id: 2)
 ";
 
 fn not_a_key(ty: &str) -> String {
-    format!("`{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`")
+    format!("TypeError: `{ty}` has no `hash`, it cannot be a key of `Hash` or a value of `Set`")
 }
 
 // What can be a key
@@ -129,7 +129,7 @@ fn hash_of_a_collection() {
     check_panic(
         "puts 5.hash!",
         "5.hash!",
-        "`!` after `hash` changes nothing: the type there is not `T?`. Write `hash`",
+        "CallError: `!` after `hash` changes nothing: the type there is not `T?`. Write `hash`",
     );
 }
 
@@ -183,7 +183,7 @@ all : Set(Payment) = Set[:pending]\nputs all.include?(Payment.pending)"
 
 #[test]
 fn search_with_another_type() {
-    let message = "the key does not fit: `Hash` has `String`, found `Int`";
+    let message = "TypeError: the key does not fit: `Hash` has `String`, found `Int`";
     for code in ["ages[5]", "ages.key?(5)", "ages.delete(5)"] {
         check_panic(
             &format!("ages = {{\"Anya\" => 30}}\nputs {code}"),
@@ -199,23 +199,23 @@ fn creation_with_another_type() {
     check_panic(
         "x = Set[1, \"a\"]",
         "Set[1, \"a\"]",
-        "the key does not fit: `Set` has `Int`, found `String`",
+        "TypeError: the key does not fit: `Set` has `Int`, found `String`",
     );
     check_panic(
         "x = {\"a\" => 1, 2 => 3}",
         "{\"a\" => 1, 2 => 3}",
-        "the key does not fit: `Hash` has `String`, found `Int`",
+        "TypeError: the key does not fit: `Hash` has `String`, found `Int`",
     );
     // The first key is `nil`, so we compare with the second one.
     check_panic(
         "s = Set[nil, 1]\ns << \"a\"",
         "s << \"a\"",
-        "the key does not fit: `Set` has `Int`, found `String`",
+        "TypeError: the key does not fit: `Set` has `Int`, found `String`",
     );
     check_panic(
         &format!("{PAYMENT}x = Set[Payment.pending, :other]"),
         "Set[Payment.pending, :other]",
-        "`enum Payment` has no variant `other`",
+        "TypeError: `enum Payment` has no variant `other`",
     );
 }
 
@@ -234,17 +234,17 @@ fn tuple_of_another_type() {
     check_panic(
         &format!("{points}puts points[(\"a\", 1)]"),
         "points[(\"a\", 1)]",
-        "the key does not fit: `Hash` has `Int` in a tuple part, found `String`",
+        "TypeError: the key does not fit: `Hash` has `Int` in a tuple part, found `String`",
     );
     check_panic(
         &format!("{points}puts points[(0, 1, 2)]"),
         "points[(0, 1, 2)]",
-        "the key does not fit: tuples in `Hash` have parts: 2, this one has: 3",
+        "TypeError: the key does not fit: tuples in `Hash` have parts: 2, this one has: 3",
     );
     check_panic(
         &format!("{points}puts points[5]"),
         "points[5]",
-        "the key does not fit: `Hash` has `tuple`, found `Int`",
+        "TypeError: the key does not fit: `Hash` has `tuple`, found `Int`",
     );
     check(&format!("{points}puts points[(nil, 1)] == nil"), "true\n");
 }
@@ -295,7 +295,7 @@ fn own_hash_is_not_int() {
     check_panic(
         "class A\n  def hash : Int\n    \"a\"\n  end\nend\nx = Set[A.new]",
         "Set[A.new]",
-        "`hash` of class `A` returned `String`, expected `Int`",
+        "TypeError: `hash` of class `A` returned `String`, expected `Int`",
     );
 }
 
@@ -458,7 +458,7 @@ fn removal_during_a_search() {
     check_panic(
         &format!("{}puts box.h.key?(two)", busy(equal, "")),
         "box.h.delete(Key.new(id: 1, box: box))",
-        &format!("`delete` changes the size of `Hash`, {FIND}"),
+        &format!("ChangedWhileReadError: `delete` changes the size of `Hash`, {FIND}"),
     );
 }
 
@@ -468,13 +468,13 @@ fn new_key_during_a_search() {
     check_panic(
         &format!("{}puts box.h.key?(two)", busy(equal, "")),
         "box.h[Key.new(id: 3, box: box)]",
-        &format!("a new key changes the size of `Hash`, {FIND}"),
+        &format!("ChangedWhileReadError: a new key changes the size of `Hash`, {FIND}"),
     );
     let hash = "if id == 2\n      box.h[Key.new(id: 3, box: box)] = 1\n    end";
     check_panic(
         &format!("{}puts box.h.key?(two)", busy("", hash)),
         "box.h[Key.new(id: 3, box: box)]",
-        &format!("a new key changes the size of `Hash`, {FIND}"),
+        &format!("ChangedWhileReadError: a new key changes the size of `Hash`, {FIND}"),
     );
 }
 
@@ -515,7 +515,7 @@ fn panic_in_own_code() {
     check_panic(
         &format!("{source}puts box.h[two]"),
         "panic \"stop\"",
-        "stop",
+        "PanicError: stop",
     );
 }
 
@@ -523,7 +523,7 @@ fn panic_in_own_code() {
 fn recursion_in_own_hash() {
     let source = "class A\n  def hash : Int\n    Set[self].size\n  end\nend\nx = Set[A.new]";
     let (_, panic) = execute(source);
-    let message = "panic: recursion is too deep".to_string();
+    let message = "RecursionError: recursion is too deep".to_string();
     assert_eq!(panic, Some(("Set[self]", message)));
 }
 
@@ -534,7 +534,7 @@ fn own_equality_does_not_return_bool() {
     check_panic(
         source,
         "Set[A.new, A.new]",
-        "`==` of class `A` returned `Int`, expected `Bool`",
+        "TypeError: `==` of class `A` returned `Int`, expected `Bool`",
     );
 }
 
@@ -547,6 +547,6 @@ fn range_as_a_key() {
     check_panic(
         "Set[1..3].include?(2)",
         "Set[1..3].include?(2)",
-        "the key does not fit: `Set` has `Range`, found `Int`",
+        "TypeError: the key does not fit: `Set` has `Range`, found `Int`",
     );
 }

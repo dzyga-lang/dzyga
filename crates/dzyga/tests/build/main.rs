@@ -182,8 +182,13 @@ fn comparison_shows_the_difference() {
 fn same_panic(name: &str, source: &str, place: &str, reason: &str) {
     let (code, _, errors) = same(name, source);
     assert_eq!(code, Some(1), "{source}");
-    let start = format!("a.dzg:{place}: panic: {reason}");
-    assert!(errors.starts_with(&start), "{errors}");
+    let error = errors.strip_prefix(&format!("a.dzg:{place}: "));
+    // Both ways the name is the same, `same` has checked this.
+    let (name, text) = error
+        .and_then(|error| error.split_once(": "))
+        .expect(&errors);
+    assert!(name.ends_with("Error"), "{errors}");
+    assert!(text.starts_with(reason), "{errors}");
 }
 
 /// The build fails with exactly these errors: a place and a part of the text.

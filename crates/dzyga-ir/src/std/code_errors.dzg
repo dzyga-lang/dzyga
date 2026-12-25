@@ -1,0 +1,63 @@
+# Errors in the code itself. The same names are in `dzyga-runtime/src/error_kind.rs`.
+error CodeError
+end
+
+error IndexError < CodeError
+end
+
+error MathError < CodeError
+end
+
+error ZeroDivisionError < MathError
+end
+
+error OverflowError < MathError
+end
+
+error CallError < CodeError
+end
+
+error NoMethodError < CallError
+end
+
+error TypeError < CallError
+end
+
+error ContractError < CodeError
+end
+
+error RequiresError < ContractError
+end
+
+error EnsuresError < ContractError
+end
+
+error InvariantError < ContractError
+end
+
+error ChangedWhileReadError < CodeError
+end
+
+error EmptyError < CodeError
+end
+
+error ParseError < CodeError
+end
+
+error PanicError < CodeError
+end
+
+error MatchError < CodeError
+end
+
+error RecursionError < CodeError
+end
+
+error ReadOnlyError < CodeError
+end
+
+error NoValueError < CodeError
+end
+
+error DeadlockError < CodeError
+end
