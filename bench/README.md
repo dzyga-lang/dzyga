@@ -52,3 +52,72 @@ Known weak places, they are not in the table:
 
 - A sum of `Int` in an array of 100 000 numbers is 3.5 times slower than plain Rust, and the same as Rust with checks. Plain Rust adds several numbers at once, and with a check of overflow after every addition this is impossible.
 - `nbody` with the ready square root, see above: 2.18.
+
+# Next to Ruby and Python
+
+The same programs in Ruby (`*.rb`) and Python (`*.py`), and every language in several modes:
+
+```bash
+cargo build --release && python3 bench/compare.py
+```
+
+They do less work here than in the table above: the slowest modes would need minutes. The script checks that all answers are the same, runs every program at least 3 times and takes the smallest number. The time has the start of the process in it, and for JIT the compilation too. `RUBY=...` and `PYTHON=...` choose other interpreters, `--full` does all the work and leaves only compiled programs.
+
+2026-12-25, Apple M1 Max, macOS 27.3.1, Rust 1.96.0, Apple clang 21.0.0, Ruby 4.0.10, Python 3.14.5. The computer was busy with other work, so small differences mean nothing:
+
+Processor time, ms:
+
+| | `fib` | `collatz` | `mandelbrot` | `nbody` | `sieve` | `matrix` |
+|---|---|---|---|---|---|---|
+| Dzyga `run` | 645 | 523 | 704 | 4320 | 2715 | 1015 |
+| Dzyga `build`, `-O0` | 21 | 93 | 56 | 95 | 71 | 76 |
+| Dzyga `build` (`-O2`) | 11 | 19 | 23 | 13 | 13 | 9 |
+| Dzyga `build`, `-O3 -mcpu=native` | 11 | 19 | 23 | 13 | 13 | 9 |
+| Rust, no optimization | 18 | 50 | 53 | 59 | 97 | 52 |
+| Rust `-O` | 9 | 14 | 21 | 10 | 12 | 8 |
+| Rust `-O`, overflow checks | 11 | 19 | 21 | 10 | 17 | 8 |
+| Rust `-O3`, native, LTO | 9 | 13 | 21 | 10 | 12 | 9 |
+| Ruby | 233 | 550 | 815 | 793 | 774 | 779 |
+| Ruby `--yjit` | 72 | 117 | 319 | 355 | 678 | 389 |
+| Ruby `--zjit` | 213 | 178 | 502 | 423 | 691 | 447 |
+| Python | 183 | 613 | 553 | 647 | 512 | 512 |
+| Python, JIT | 186 | 599 | 500 | 642 | 508 | 642 |
+
+Time on the clock, ms:
+
+| | `fib` | `collatz` | `mandelbrot` | `nbody` | `sieve` | `matrix` |
+|---|---|---|---|---|---|---|
+| Dzyga `run` | 650 | 530 | 709 | 4344 | 2741 | 1020 |
+| Dzyga `build`, `-O0` | 23 | 95 | 58 | 98 | 72 | 78 |
+| Dzyga `build` (`-O2`) | 12 | 21 | 25 | 14 | 14 | 10 |
+| Dzyga `build`, `-O3 -mcpu=native` | 13 | 21 | 25 | 14 | 14 | 10 |
+| Rust, no optimization | 19 | 52 | 54 | 61 | 99 | 54 |
+| Rust `-O` | 10 | 15 | 23 | 11 | 13 | 10 |
+| Rust `-O`, overflow checks | 12 | 20 | 23 | 11 | 19 | 10 |
+| Rust `-O3`, native, LTO | 11 | 15 | 23 | 11 | 13 | 10 |
+| Ruby | 236 | 556 | 826 | 798 | 781 | 785 |
+| Ruby `--yjit` | 74 | 120 | 323 | 359 | 683 | 395 |
+| Ruby `--zjit` | 217 | 181 | 507 | 427 | 697 | 451 |
+| Python | 186 | 619 | 557 | 653 | 516 | 517 |
+| Python, JIT | 189 | 602 | 505 | 647 | 512 | 648 |
+
+Memory at the peak, MB:
+
+| | `fib` | `collatz` | `mandelbrot` | `nbody` | `sieve` | `matrix` |
+|---|---|---|---|---|---|---|
+| Dzyga `run` | 7.7 | 7.8 | 7.8 | 8.4 | 123.8 | 11.9 |
+| Dzyga `build`, `-O0` | 1.5 | 1.5 | 1.5 | 1.6 | 8.4 | 2.9 |
+| Dzyga `build` (`-O2`) | 1.5 | 1.5 | 1.5 | 1.5 | 8.4 | 3.0 |
+| Dzyga `build`, `-O3 -mcpu=native` | 1.5 | 1.5 | 1.5 | 1.5 | 8.4 | 3.0 |
+| Rust, no optimization | 1.5 | 1.5 | 1.5 | 1.6 | 8.4 | 3.1 |
+| Rust `-O` | 1.5 | 1.5 | 1.5 | 1.6 | 8.4 | 3.1 |
+| Rust `-O`, overflow checks | 1.5 | 1.5 | 1.5 | 1.6 | 8.4 | 3.1 |
+| Rust `-O3`, native, LTO | 1.5 | 1.5 | 1.5 | 1.5 | 8.4 | 3.0 |
+| Ruby | 16.5 | 16.6 | 16.7 | 16.8 | 56.3 | 17.9 |
+| Ruby `--yjit` | 17.1 | 17.0 | 17.3 | 17.6 | 56.9 | 18.5 |
+| Ruby `--zjit` | 17.2 | 17.2 | 17.9 | 21.6 | 57.1 | 18.8 |
+| Python | 13.8 | 13.8 | 13.9 | 14.8 | 54.2 | 19.2 |
+| Python, JIT | 13.8 | 14.0 | 14.0 | 14.9 | 54.4 | 19.0 |
+
+- `dzyga build` always uses `-O2`. The other levels are here only to compare: the script puts another `clang` in `DZYGA_CLANG`.
+- One processor core is enough for all these programs, so the time on the clock is almost the processor time.

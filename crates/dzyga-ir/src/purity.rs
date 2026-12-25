@@ -1,6 +1,8 @@
 //! Code that must change nothing: a condition after `if` in an `in` branch, a contract and everything
 //! they call.
 //! It does not matter whether the program gets to a change.
+//!
+//! The same walk finds what the block of `update` of a shared table cannot do, see `updates`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -10,9 +12,9 @@ use dzyga_syntax::{Error, Span};
 
 use crate::changes::inner;
 use crate::ir::extended_types;
-use crate::lower::split_bang;
+use crate::lower::{UPDATE, split_bang};
 use crate::methods::without_super;
-use crate::names::{AWAIT, ON_START, SELF};
+use crate::names::{ASYNC, AWAIT, ON_START, SELF, WITHIN};
 use crate::types::{SEND, own_operator};
 use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, Function, Instr, InstrKind, OuterVar, Program,
@@ -45,12 +47,23 @@ struct Calls {
 
 struct Purity<'a> {
     program: &'a Program,
+    rule: Rule,
     /// The instructions that write each variable of each function.
     made: Vec<HashMap<VarId, Vec<&'a Instr>>>,
     /// Where each language block and lambda is created.
     created: HashMap<FuncId, Vec<Span>>,
     /// Variables that language blocks inside a function change.
     outer_writes: HashSet<(FuncId, VarId)>,
+}
+
+/// What to look for.
+#[derive(Clone, Copy, PartialEq)]
+enum Rule {
+    /// Any change. If it is not known what is called, that is also an answer.
+    Pure,
+    /// Something the block of `update` cannot do. Only what is known for sure: the interpreter
+    /// checks the rest.
+    Update,
 }
 
 /// Which of its own methods an object can be asked for without a call in the code.
@@ -71,7 +84,7 @@ pub fn check(
     if conditions.is_empty() && getters.is_empty() {
         return Vec::new();
     }
-    let purity = Purity::new(program);
+    let purity = Purity::new(program, Rule::Pure);
     let mut found = Vec::new();
     for id in first..program.functions.len() {
         for instr in instrs(&program.functions[id]) {
@@ -103,23 +116,7 @@ pub fn check(
     for (id, span, step, condition) in steps {
         let getter = "a branch reads this field through its getter, and it must change nothing";
         let what = condition.unwrap_or(getter);
-        let mut called = step.calls.iter();
-        let reason = step.does.map(|does| format!("it {does}")).or_else(|| {
-            called.find_map(|node| {
-                let (guilty, does) = calls.does.get(node)?;
-                let (first, last) = (purity.around(node.0), purity.around(*guilty));
-                let name = |id: FuncId| program.functions[id].name.replace('@', "");
-                let (own, first, last) = (last == purity.around(id), name(first), name(last));
-                Some(if own {
-                    format!("it {does}")
-                } else if first == last {
-                    format!("`{last}` {does}")
-                } else {
-                    format!("`{first}` calls `{last}`, and it {does}")
-                })
-            })
-        });
-        if let Some(reason) = reason {
+        if let Some(reason) = purity.reason(id, step, &calls) {
             let message = format!("{what}, but {reason}");
             errors.push(Error { span, message });
         }
@@ -127,12 +124,57 @@ pub fn check(
     errors
 }
 
+/// Errors in the blocks of `update` of shared tables, in the functions from `first`.
+pub fn check_updates(program: &Program, first: FuncId) -> Vec<Error> {
+    let functions = &program.functions[first..];
+    let has_updates = program.constants.iter().any(|known| known.is_shared)
+        && functions.iter().flat_map(instrs).any(is_update);
+    if !has_updates {
+        return Vec::new();
+    }
+    let purity = Purity::new(program, Rule::Update);
+    let mut steps = Vec::new();
+    for id in first..program.functions.len() {
+        for instr in instrs(&program.functions[id]).filter(|instr| is_update(instr)) {
+            if purity.updated(id, &instr.kind).is_some()
+                && let Some(block) = purity.block_code(id, &instr.kind)
+            {
+                purity.steps_in(block, &mut steps);
+            }
+        }
+    }
+    let calls = purity.follow(steps.iter().flat_map(|(_, _, step)| step.calls.clone()));
+    let found = steps.into_iter().filter_map(|(id, span, step)| {
+        let message = in_update(&purity.reason(id, step, &calls)?);
+        Some(Error { span, message })
+    });
+    found.collect()
+}
+
+/// The error about the block of `update`. `reason` is what is wrong: "it reads input".
+pub fn in_update(reason: &str) -> String {
+    format!(
+        "the block of `update` cannot do this: {reason}. Everyone else waits for the table until the \
+         block ends, so it cannot use shared tables and other actors or call `gets`. Do it before \
+         or after `update`"
+    )
+}
+
+/// What code does when it uses this table.
+pub fn uses_table(name: &str) -> String {
+    format!("uses shared table `{name}`")
+}
+
+fn is_update(instr: &Instr) -> bool {
+    matches!(&instr.kind, InstrKind::Method { name, .. } if &**name == UPDATE)
+}
+
 /// Looks for code that talks to the world outside or to actors.
 pub struct Outside<'a>(Purity<'a>);
 
 impl<'a> Outside<'a> {
     pub fn new(program: &'a Program) -> Self {
-        Self(Purity::new(program))
+        Self(Purity::new(program, Rule::Pure))
     }
 
     /// What these functions do outside, themselves or through others: "it prints". What an unknown
@@ -198,7 +240,7 @@ fn instrs(function: &Function) -> impl Iterator<Item = &Instr> {
 }
 
 impl<'a> Purity<'a> {
-    fn new(program: &'a Program) -> Self {
+    fn new(program: &'a Program, rule: Rule) -> Self {
         let mut made = Vec::new();
         let mut outer_writes = HashSet::new();
         let mut created: HashMap<FuncId, Vec<Span>> = HashMap::new();
@@ -220,9 +262,125 @@ impl<'a> Purity<'a> {
         }
         Self {
             program,
+            rule,
             made,
             created,
             outer_writes,
+        }
+    }
+
+    /// What is wrong with a step of the code in `id`, if something is.
+    fn reason(&self, id: FuncId, step: Step, calls: &Calls) -> Option<String> {
+        if let Some(does) = step.does {
+            return Some(format!("it {does}"));
+        }
+        step.calls.iter().find_map(|node| {
+            let (guilty, does) = calls.does.get(node)?;
+            let (first, last) = (self.around(node.0), self.around(*guilty));
+            let name = |id: FuncId| self.program.functions[id].name.replace('@', "");
+            let (own, first, last) = (last == self.around(id), name(first), name(last));
+            Some(if own {
+                format!("it {does}")
+            } else if first == last {
+                format!("`{last}` {does}")
+            } else {
+                format!("`{first}` calls `{last}`, and it {does}")
+            })
+        })
+    }
+
+    /// The name of the shared table that this call of `update` changes.
+    fn updated(&self, id: FuncId, kind: &InstrKind) -> Option<&'a str> {
+        let InstrKind::Method { receiver, name, .. } = kind else {
+            return None;
+        };
+        match self.maker(id, *receiver).map(inner) {
+            Some(InstrKind::Const(table)) if &**name == UPDATE => {
+                let table = &self.program.constants[*table];
+                table.is_shared.then_some(&*table.name)
+            }
+            _ => None,
+        }
+    }
+
+    /// The code of the block or of the lambda that is written right in the call.
+    fn block_code(&self, id: FuncId, kind: &InstrKind) -> Option<FuncId> {
+        match kind.block()? {
+            BlockSource::Code(func) => Some(*func),
+            BlockSource::Value { value, .. } => match self.maker(id, *value).map(inner) {
+                Some(InstrKind::Lambda { func, .. }) => Some(*func),
+                _ => None,
+            },
+            BlockSource::Own { .. } => None,
+        }
+    }
+
+    /// The steps of this block and of the blocks inside it, each with its own place.
+    fn steps_in(&self, block: FuncId, steps: &mut Vec<(FuncId, Span, Step)>) {
+        for instr in instrs(&self.program.functions[block]) {
+            let mut step = self.step((block, false), instr);
+            if let Some(BlockSource::Code(inside)) = instr.kind.block() {
+                step.calls.retain(|(func, _)| func != inside);
+                self.steps_in(*inside, steps);
+            }
+            steps.push((block, instr.span, step));
+        }
+    }
+
+    /// What the block of `update` cannot do itself.
+    fn waits(&self, id: FuncId, kind: &InstrKind) -> Option<String> {
+        let vars = &self.program.functions[id].vars;
+        let (receiver, name) = match kind {
+            InstrKind::Const(table) => {
+                let table = &self.program.constants[*table];
+                return table.is_shared.then(|| uses_table(&table.name));
+            }
+            InstrKind::Gets { .. } => return Some("calls `gets`".into()),
+            InstrKind::Publish(_) => return Some("publishes an event".into()),
+            InstrKind::Spawn { class, .. } => {
+                return Some(format!("starts {}", self.program.classes[*class].title()));
+            }
+            InstrKind::Call { func, args, .. } => {
+                let first = self.program.functions[*func].vars.first();
+                let is_method = first.is_some_and(|first| first.name.as_deref() == Some(SELF));
+                (*args.first().filter(|_| is_method)?, "")
+            }
+            InstrKind::Method { receiver, name, .. } => (*receiver, &**name),
+            InstrKind::Member { object, name, .. } => (*object, &**name),
+            InstrKind::Spread(spread) => match &spread.call {
+                SpreadCall::Method { receiver, name, .. } => (*receiver, &**name),
+                SpreadCall::Function { object, .. } => ((*object)?, ""),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let ty = self.program.types.without_nil(vars[receiver].ty);
+        if name == AWAIT && matches!(ty, Ty::Future(_)) {
+            return Some("waits for an actor".into());
+        }
+        // `actor.async` alone sends nothing.
+        if name == ASYNC || name == WITHIN {
+            return None;
+        }
+        let class = &self.program.classes[ty.class()?];
+        let is_message = class.kind == ClassKind::Actor && !self.is_self(id, receiver);
+        is_message.then(|| format!("calls {}", class.title()))
+    }
+
+    /// Whether this is `self` of the method that the code is written in.
+    fn is_self(&self, id: FuncId, var: VarId) -> bool {
+        if let Some(name) = &self.program.functions[id].vars[var].name {
+            return **name == *SELF;
+        }
+        match self.maker(id, var).map(inner) {
+            Some(InstrKind::Copy(from) | InstrKind::Move(from) | InstrKind::Load(from)) => {
+                self.is_self(id, *from)
+            }
+            Some(InstrKind::Outer(var)) => {
+                let (id, var) = owner(self.program, id, *var);
+                self.is_self(id, var)
+            }
+            _ => false,
         }
     }
 
@@ -425,6 +583,8 @@ impl<'a> Purity<'a> {
                     step.does = Some(format!("changes variable `{name}`"));
                 }
             }
+            // Its value can be ready long before the block of `update`.
+            InstrKind::Const(_) if self.rule == Rule::Update => {}
             InstrKind::Const(id) => {
                 let func = self.program.constants[*id].func;
                 step.calls.extend(func.map(|func| (func, false)));
@@ -494,6 +654,10 @@ impl<'a> Purity<'a> {
             } => {
                 self.by_name(&mut step, id, *receiver, name, args);
                 self.dotted(&mut step, id, *receiver, name, args.first().map(ty));
+                if let Some(table) = self.updated(id, kind) {
+                    self.look_up(&mut step, ty(receiver), args.first().map(ty));
+                    step.does = Some(format!("changes shared table `{table}`"));
+                }
             }
             InstrKind::Member { object, name, .. } => {
                 self.dotted(&mut step, id, *object, name, None);
@@ -523,6 +687,9 @@ impl<'a> Purity<'a> {
             },
             Some(BlockSource::Own { .. }) => step.does = Some(calls_unknown("a block")),
             None => {}
+        }
+        if self.rule == Rule::Update {
+            step.does = self.waits(id, kind);
         }
         step
     }
@@ -667,7 +834,7 @@ impl<'a> Purity<'a> {
                 let defaults = method.params.iter().filter_map(|param| param.default);
                 let funcs = defaults.chain([method.func]);
                 step.calls.extend(funcs.map(|func| (func, false)));
-            } else if let Some(field) = class.field(name) {
+            } else if let Some(field) = class.field(name).filter(|_| self.rule == Rule::Pure) {
                 let lazy = class.fields[field].lazy;
                 step.calls.extend(lazy.map(|func| (func, false)));
             }
@@ -688,6 +855,7 @@ impl<'a> Purity<'a> {
                 let is_error = |class: &ClassId| classes[*class].kind == ClassKind::Error;
                 all.filter(is_error).collect()
             }
+            Ty::Unknown | Ty::Param(_) if self.rule == Rule::Update => Vec::new(),
             Ty::Unknown | Ty::Param(_) => all.collect(),
             _ => Vec::new(),
         }

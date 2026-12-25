@@ -42,7 +42,7 @@ impl Parked {
     }
 
     fn future(&self) -> &Rc<Future> {
-        let reply = self.frames[0].reply.as_ref();
+        let reply = self.frames[0].reply();
         reply.expect("the first call stands for the sender")
     }
 }
@@ -127,7 +127,7 @@ impl Frame {
     /// Whether this call can be put aside. An actor that is only starting cannot, and neither can an
     /// exit on its way: it knows its place on the stack.
     fn can_park(&self) -> bool {
-        let is_constant = matches!(self.pending.as_deref(), Some(Pending::Constant(_)));
+        let is_constant = matches!(self.pending(), Some(Pending::Constant(_)));
         let is_free = match self.as_steps() {
             Some(
                 Steps::Start(_)
@@ -137,9 +137,16 @@ impl Frame {
                 | Steps::Stopping(_),
             ) => false,
             Some(Steps::Guard(guard)) => !guard.holds_exit(),
+            // Whoever waits would see the table before the write, and then lose its own one.
+            Some(Steps::Keys(keys)) => !keys.is_updating(),
             _ => true,
         };
-        is_free && !is_constant && self.waiting.is_empty()
+        is_free
+            && !is_constant
+            && self
+                .rare
+                .as_ref()
+                .is_none_or(|rare| rare.waiting.is_empty())
     }
 
     /// The call moves from one place of the stack to another together with those around it.
@@ -271,12 +278,12 @@ fn park(program: &Program, frames: &mut Stack, above: Vec<Frame>) {
     let mut parts: Vec<(usize, Vec<Frame>)> = Vec::new();
     let bottom = frames.len();
     for (at, mut frame) in (bottom..).zip(above) {
-        if frame.reply.is_some() {
+        if frame.reply().is_some() {
             parts.push((at, vec![frame]));
             continue;
         }
         let is_first = match parts.last() {
-            Some((_, part)) => part.len() > 1 || part[0].reply.is_none(),
+            Some((_, part)) => part.len() > 1 || part[0].reply().is_none(),
             None => true,
         };
         if let Some(Steps::Serve(serving)) = frame.steps.as_deref_mut()
@@ -325,7 +332,7 @@ fn park(program: &Program, frames: &mut Stack, above: Vec<Frame>) {
         let actor = serving.actor().clone();
         if is_over {
             let answer = serving.answer(result);
-            let future = part[0].reply.clone().expect("it stands for the sender");
+            let future = part[0].reply().cloned().expect("it stands for the sender");
             match answer {
                 Ok(value) => {
                     future.set(Answer::Value(value));

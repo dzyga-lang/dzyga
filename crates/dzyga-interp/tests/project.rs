@@ -829,3 +829,18 @@ fn shared_table_from_a_dynamic_file() {
     ];
     check(&files, "1\n");
 }
+
+#[test]
+fn constant_that_is_first_needed_in_the_block_of_update() {
+    let table = "shared Hits : Table(String, Int)\nFIRST = Hits.update(\"a\") { |old| LIMIT }";
+    let limit = "LIMIT = Hits.size + 10";
+    let main = ("main.dzg", "puts FIRST");
+    // Ready before the block.
+    let files = [("lib/a.dzg", limit), ("lib/b.dzg", table), main];
+    check(&files, "10\n");
+    let files = [("lib/a.dzg", table), ("lib/b.dzg", limit), main];
+    let (out, stop) = launch(&files, "main.dzg");
+    let (place, code, message) = stop.unwrap();
+    assert_eq!((&*out, &*place, &*code), ("", "lib/b.dzg:1", "Hits"));
+    assert!(message.contains("the block of `update` cannot do this: it uses shared table `Hits`"));
+}

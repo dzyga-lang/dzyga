@@ -14,6 +14,7 @@ use crate::actors::State;
 use crate::falls::Actor;
 use crate::futures::Future;
 use crate::ops;
+use crate::quick;
 use crate::range::Range;
 use crate::renew;
 use crate::settings::HIDDEN;
@@ -950,6 +951,14 @@ impl Object {
 
     pub fn set_slot(&self, slot: SlotId, cell: Value) {
         self.slots.borrow_mut().push((slot, cell));
+    }
+
+    /// The value of the field, if it is a number or a `Bool`.
+    pub fn plain_value(&self, field: FieldId) -> Option<Value> {
+        match &self.fields.borrow()[field] {
+            Slot::Ready(value) => quick::number(value),
+            _ => None,
+        }
     }
 
     /// The value of the field, if there is one already.

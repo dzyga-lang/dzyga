@@ -4,13 +4,17 @@
 use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, ExprKind, SharedTable, Type};
 use dzyga_syntax::{Op, Span};
 
+use super::blocks::BlockPlace;
 use super::scopes::{Named, ScopeId, TAKEN_CONSTANTS};
 use super::{Builder, Context, Item, path, split_bang};
-use crate::types;
-use crate::{ConstId, Constant, InstrKind, Ty, VarId};
+use crate::types::{self, Wants};
+use crate::{Bang, ConstId, Constant, InstrKind, Ty, VarId, Written};
 
 /// What a shared table can do besides `[ ]`.
-pub const METHODS: [&str; 6] = ["size", "empty?", "key?", "keys", "values", "delete"];
+pub const METHODS: [&str; 7] = ["size", "empty?", "key?", "keys", "values", "delete", UPDATE];
+
+/// Reads and writes a key as one operation. A usual `Hash` has no such method.
+pub const UPDATE: &str = "update";
 
 pub const NOT_A_TYPE: &str = "`Table` is only written in the declaration of a shared table: `shared \
                               Sessions : Table(String, User)`. The type of a usual one is `Hash`";
@@ -145,6 +149,9 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
+        if name == UPDATE {
+            return self.update_table(id, table, (written, args, block), span);
+        }
         let object = self.table_place(id, table.span);
         let value = self.object_call(None, object, (written, args, block), hint, span);
         match name {
@@ -154,13 +161,72 @@ impl Builder<'_> {
         }
     }
 
+    /// `Sessions.update(key) { |old| ... }`
+    fn update_table(
+        &mut self,
+        id: ConstId,
+        table: &Expr,
+        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
+        span: Span,
+    ) -> VarId {
+        let example = || format!("`{}.update(key) {{ |old| ... }}`", path(table));
+        let is_right = |arg: &Arg| arg.name.is_none() && !arg.is_splat();
+        let key = match args {
+            [key] if is_right(key) => &key.value,
+            _ => {
+                let message = format!("`update` takes one key: {}", example());
+                self.cx.error(span, message);
+                self.check_rest(UPDATE, args, block);
+                return self.emit(InstrKind::Nil, span);
+            }
+        };
+        let Some(block) = block else {
+            let message = format!("method `update` needs a block: {}", example());
+            self.cx.error(span, message);
+            self.value(key);
+            return self.emit(InstrKind::Nil, span);
+        };
+        let target = self.table_place(id, table.span);
+        let (key_type, value_type) = self.table_places(id);
+        let place = key.span;
+        let key = self.value_as(key, key_type);
+        self.expect(key_type, key, place);
+        // The block can change the object of the key.
+        let key = self.emit(InstrKind::Message(key), place);
+        self.check_block_params(UPDATE, 1, block);
+        let place = BlockPlace {
+            params: Some(vec![self.cx.types.optional(value_type)]),
+            wants: Wants::Type(value_type),
+            ..BlockPlace::default()
+        };
+        let block = self.block_arg(UPDATE, block, &place);
+        let (_, bang) = split_bang(written);
+        let raises = self.f.ready.as_ref().is_some_and(|r| !r.thrown.is_empty());
+        if bang
+            && !raises
+            && let Err(message) = Bang::Useless.check(UPDATE)
+        {
+            self.type_error(span, message);
+        }
+        let update = InstrKind::Method {
+            receiver: target,
+            name: UPDATE.into(),
+            bang: false,
+            args: vec![key],
+            written: Written::default(),
+            block,
+        };
+        self.guarded(bang, span, |b| {
+            b.emit_typed_call(update, Some(value_type), None, span)
+        })
+    }
+
     /// `Sessions[key] += x`
     pub fn no_compound(&mut self, table: &Expr, op: Op, place: Span, value: &Expr) -> VarId {
         let (table, op) = (path(table), op.text());
         let message = format!(
             "a shared table has no `{op}`: it is a read and a write, and between them another \
-             actor can write its own value. Write them apart: `old = {table}[key]`, then \
-             `{table}[key] = ...`"
+             actor can write its own value. Do both at once: `{table}.update(key) {{ |old| ... }}`"
         );
         self.cx.error(place, message);
         self.value(value)

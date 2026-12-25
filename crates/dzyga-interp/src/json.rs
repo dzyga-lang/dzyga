@@ -649,7 +649,9 @@ impl Building {
                 };
                 Ok(Called::Frame(Box::new(Frame::steps(steps))))
             }
-            Step::Last(_) | Step::Fail(_) => unreachable!("only calls are needed here"),
+            Step::Last(_) | Step::Fail(_) | Step::Block(_) => {
+                unreachable!("only calls are needed here")
+            }
         }
     }
 
