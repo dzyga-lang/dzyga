@@ -168,7 +168,7 @@ fn links(text: &str) -> Vec<(usize, &str)> {
 }
 
 /// `Account`, `Shop::Cart.total`, `User.self.find`, `Money.+`
-fn is_name(text: &str) -> bool {
+pub(super) fn is_name(text: &str) -> bool {
     let is_word = |word: &str| word.chars().all(|c| c.is_alphanumeric() || c == '_');
     let (path, member) = match text.split_once('.') {
         Some((path, member)) => (path, Some(member)),

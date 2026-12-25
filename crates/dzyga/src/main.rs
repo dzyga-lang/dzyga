@@ -33,6 +33,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga check [FILE.dzg]
        dzyga check --docs [FILE.dzg]
        dzyga doc NAME
+       dzyga doc --html [-o PATH]
+       dzyga doc --json
        dzyga expand FILE.dzg
        dzyga console
        dzyga [OPTION]
@@ -48,6 +50,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
       --docs       list declarations without a description and broken links in descriptions
   doc NAME         show the description of a name from the project: Account, Account.deposit
+      --html       make a site about everything the project declares, it opens without a server
+      -o PATH      where to put the site, by default the folder `doc` in the project root
+      --json       print the same as JSON, for editors and other programs
   expand FILE.dzg  show the code of a file after macros. It is for reading: variables of a macro have
                    the names from its text, though they never mix with yours
   console          type code line by line and see the answer at once. Project names are visible.
@@ -109,20 +114,13 @@ fn main() -> ExitCode {
             };
             return in_project("check --docs", rest, &args[2..], run);
         }
-        ["doc", ref rest @ ..] => {
-            if let Some(option) = rest.iter().find(|word| word.starts_with('-')) {
-                return wrong_usage(&format!("unknown option `{option}`"));
-            }
-            let name = match rest {
-                [] => return wrong_usage("no name given, for example `dzyga doc Account.deposit`"),
-                [name] => *name,
-                [_, extra, ..] => {
-                    let problem = format!("`dzyga doc` takes one name, `{extra}` is extra");
-                    return wrong_usage(&problem);
-                }
+        ["doc", ..] => {
+            let request = match docs::export::request(&args[1..]) {
+                Ok(request) => request,
+                Err(problem) => return wrong_usage(&problem),
             };
             return match project::current_root() {
-                Some(root) => in_thread(|| docs::doc(&root, name)),
+                Some(root) => in_thread(|| docs::export::run(&root, &request)),
                 None => wrong_usage("there is no `Spinfile` here or above"),
             };
         }

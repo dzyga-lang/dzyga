@@ -14,7 +14,7 @@ impl<'a> Docs<'a> {
     pub(super) fn member_text(&self, entry: &Entry<'a>) -> String {
         let comment = self.comment(entry);
         let mut parts = vec![self.signature(entry, &entry.full_name())];
-        parts.extend(comment.as_ref().and_then(text_of));
+        parts.extend(comment.as_ref().and_then(|one| text_of(&one.parts())));
         let mut labels = String::new();
         let def = match entry.declared.kind {
             DeclaredKind::Function(def) => Some(def),
@@ -35,7 +35,12 @@ impl<'a> Docs<'a> {
     pub(super) fn type_text(&self, parts: &[&Entry<'a>]) -> String {
         let mut texts = vec![self.title(parts[0])];
         let comments: Vec<Option<Comment>> = parts.iter().map(|one| self.comment(one)).collect();
-        texts.extend(comments.iter().flatten().filter_map(text_of));
+        texts.extend(
+            comments
+                .iter()
+                .flatten()
+                .filter_map(|one| text_of(&one.parts())),
+        );
         let name = &parts[0].declared.name;
         let members = self.entries.iter().filter(|entry| {
             entry.declared.outer == *name && !entry.is_closed() && self.is_inside(entry, parts)
@@ -97,7 +102,7 @@ impl<'a> Docs<'a> {
             };
             self.signature(entry, &name)
         };
-        let description = self.comment(entry).as_ref().and_then(text_of);
+        let description = self.comment(entry).and_then(|one| text_of(&one.parts()));
         if let Some(line) = description.as_ref().and_then(|text| text.lines().next()) {
             text += &format!("\n  {line}");
         }
@@ -105,7 +110,7 @@ impl<'a> Docs<'a> {
     }
 
     /// `class Shop::Cart(T) < Basket`
-    fn title(&self, entry: &Entry) -> String {
+    pub(super) fn title(&self, entry: &Entry) -> String {
         let (word, params): (_, &[TypeParam]) = match entry.declared.kind {
             DeclaredKind::Class(class) => (word_of(class), &class.params),
             DeclaredKind::Enum(one) => ("enum", &one.params),
@@ -128,7 +133,7 @@ impl<'a> Docs<'a> {
     }
 
     /// `name` with the parameters and the type of the result.
-    fn signature(&self, entry: &Entry, name: &str) -> String {
+    pub(super) fn signature(&self, entry: &Entry, name: &str) -> String {
         let after = |span: Span| self.header(span.end);
         let rest = match entry.declared.kind {
             DeclaredKind::Function(def) => after(def.name_span),
@@ -195,7 +200,7 @@ impl<'a> Docs<'a> {
     }
 
     /// The code in one line.
-    fn code(&self, span: Span) -> String {
+    pub(super) fn code(&self, span: Span) -> String {
         one_line(self.sources.text(span))
     }
 
@@ -210,7 +215,7 @@ impl<'a> Docs<'a> {
     }
 }
 
-fn word_of(class: &Class) -> &'static str {
+pub(super) fn word_of(class: &Class) -> &'static str {
     match class.kind {
         ClassKind::Class => "class",
         ClassKind::Struct => "struct",
@@ -273,15 +278,23 @@ fn add_label(labels: &mut String, label: &str, text: &str) {
 }
 
 fn add_examples(labels: &mut String, comment: Option<&Comment>) {
-    for part in comment.map(Comment::parts).unwrap_or_default() {
-        if let CommentPart::Code(lines) = part {
-            add_label(labels, "Example:", &flat(&lines));
-        }
+    let parts = comment.map(Comment::parts).unwrap_or_default();
+    for example in examples_of(&parts) {
+        add_label(labels, "Example:", &example);
     }
 }
 
+/// The code of each example.
+pub(super) fn examples_of(parts: &[CommentPart]) -> Vec<String> {
+    let examples = parts.iter().filter_map(|part| match part {
+        CommentPart::Code(lines) => Some(flat(lines)),
+        CommentPart::Text(_) => None,
+    });
+    examples.collect()
+}
+
 /// The lines without their common indentation.
-fn flat(lines: &[CommentLine]) -> String {
+pub(super) fn flat(lines: &[CommentLine]) -> String {
     let indent = |text: &str| text.len() - text.trim_start().len();
     let full = lines.iter().filter(|line| !line.text.is_empty());
     let common = full.map(|line| indent(&line.text)).min().unwrap_or(0);
@@ -292,8 +305,8 @@ fn flat(lines: &[CommentLine]) -> String {
 }
 
 /// The description without examples.
-fn text_of(comment: &Comment) -> Option<String> {
-    let parts = comment.parts().into_iter().filter_map(|part| match part {
+pub(super) fn text_of(parts: &[CommentPart]) -> Option<String> {
+    let parts = parts.iter().filter_map(|part| match part {
         CommentPart::Text(lines) => {
             let lines: Vec<&str> = lines.iter().map(|line| &*line.text).collect();
             Some(lines.join("\n"))
