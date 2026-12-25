@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 pub use dzyga_ir::changes::{
-    Origins, calls, changing, class, has_self, inner, method, parts, visit,
+    Origins, calls, changing, class, equalities, has_self, inner, method, parts, shown, texts,
+    visit,
 };
 use dzyga_ir::{Program, Ty};
 

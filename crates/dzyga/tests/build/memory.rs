@@ -4,7 +4,7 @@ use super::*;
 
 /// Builds the program and gives how much memory it takes at most, in MB.
 #[track_caller]
-fn memory(name: &str, source: &str, expected: &str) -> usize {
+pub fn memory(name: &str, source: &str, expected: &str) -> usize {
     let folder = save(name, source);
     assert_eq!(dzyga(&folder, &["build", "a.dzg"]), done(""), "{source}");
     // It prints what `getrusage` tells about the program.

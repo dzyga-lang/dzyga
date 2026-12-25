@@ -164,20 +164,18 @@ puts r, a, (x, 2)"##;
 
 #[test]
 fn tuples_that_are_not_supported() {
-    let source = "def f(pair : (Int, String))\nend\nputs (1, \"a\")\nitems = [1]\n\
-                  pair = (items, 1)\nf((1, \"b\"))";
+    let source = "def f(pair : (Int, Array(Int)))\nend\nf((1, [2]))\nitems = [1]\n\
+                  pair = (items, 1)";
     let expected = [
-        ("1:14", "not supported yet: type `(Int, String)`"),
-        ("3:10", "not supported yet: a string in a tuple"),
+        ("1:14", "not supported yet: type `(Int, Array(Int))`"),
+        ("3:7", "not supported yet: an array in a tuple"),
         ("5:9", "not supported yet: an array in a tuple"),
-        ("6:7", "not supported yet: a string in a tuple"),
     ];
     check_errors("tuple_types", source, &expected);
-    let source = "a, *rest = (1, 2)\nputs (1, 2).hash\nputs (1, 2).to_s";
+    let source = "a, *rest = (1, 2)\nputs (1, 2).hash";
     let expected = [
         ("1:4", "not supported yet: unpacking with `*`"),
         ("2:6", "not supported yet: method `hash`"),
-        ("3:6", "not supported yet: method `to_s`"),
     ];
     check_errors("tuple_methods", source, &expected);
 }

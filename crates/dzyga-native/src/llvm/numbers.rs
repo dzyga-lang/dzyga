@@ -67,6 +67,7 @@ impl Code<'_, '_> {
     pub fn binary(&mut self, op: BinaryOp, left: VarId, right: VarId, span: Span) -> String {
         let types = [left, right].map(|side| self.module.bare(self.ty(side)));
         match (types[0], types[1]) {
+            (Ty::Text, _) => self.strings(op, left, right, span),
             (Ty::Bool, _) => {
                 let (a, b) = (self.load(left), self.load(right));
                 let op = if op == BinaryOp::Eq { "eq" } else { "ne" };

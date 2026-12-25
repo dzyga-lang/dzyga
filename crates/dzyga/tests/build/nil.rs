@@ -1171,13 +1171,12 @@ fn constants_that_change_or_are_not_ready() {
 #[test]
 fn other_types_are_not_supported() {
     for (i, (before, ty)) in [
-        ("", "String"),
         ("class User\nend\n", "User"),
         ("", "Array(Int)"),
-        ("", "(Int, String)"),
+        ("", "(Int, Array(Int))"),
         ("", "Hash(Int, Int)"),
         ("", "(Int -> Int)"),
-        ("struct Pair(T)\n  a : T\nend\n", "Pair(String)"),
+        ("struct Pair(T)\n  a : T\nend\n", "Pair(Array(String))"),
     ]
     .into_iter()
     .enumerate()
@@ -1199,20 +1198,8 @@ fn other_types_are_not_supported() {
             assert!(errors.contains(&expected), "{expected}\n{errors}");
         }
     }
-    let field = "struct Box\n  name : String\nend\nx : Box? = nil\nputs x";
-    check_errors("nil_type_field", field, &[("2:10", "type `String`")]);
-    let own = "struct P\n  x : Int = 0\n  def to_s : String\n    \"p\"\n  end\nend\n";
-    let reason = "own `to_s` of struct `P`";
-    check_errors(
-        "nil_own_to_s",
-        &format!("{own}p : P? = nil\nputs p"),
-        &[("8:1", reason)],
-    );
-    check_errors(
-        "nil_own_to_s_in_an_array",
-        &format!("{own}p : Array(P?) = [nil]\nputs p"),
-        &[("8:1", reason)],
-    );
+    let field = "struct Box\n  name : Array(Int)\nend\nx : Box? = nil\nputs x";
+    check_errors("nil_type_field", field, &[("2:10", "type `Array(Int)`")]);
 }
 
 #[test]

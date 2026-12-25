@@ -363,22 +363,21 @@ def down(n : Int, x : T) : T forall T
 fn other_types() {
     let source = "def id(x : T) : T forall T\n  x\nend\n\
                   struct Pair(A, B)\n  left : A\n  right : B\nend\n\
-                  puts id(\"a\")\nputs id([1])\np = Pair(String, Int).new(left: \"a\", right: 1)\n";
+                  puts id(\"a\")\nputs id([1])\np = Pair(Array(String), Int).new(left: [\"a\"], right: 1)\n";
     check_errors(
         "generics_types",
         source,
         &[
-            ("8:6", "not supported yet: `T` is `String` here"),
             ("9:6", "not supported yet: `T` is `Array(Int)` here"),
-            ("10:5", "not supported yet: `A` is `String` here"),
+            ("10:5", "not supported yet: `A` is `Array(String)` here"),
         ],
     );
     let source = "def inner(x : T) : T forall T\n  x\nend\n\
-                  def outer(x : T) : T forall T\n  inner(x)\nend\nouter(\"a\")\n";
+                  def outer(x : T) : T forall T\n  inner(x)\nend\nouter([\"a\"])\n";
     check_errors(
         "generics_types_through",
         source,
-        &[("7:1", "not supported yet: `T` is `String` here")],
+        &[("7:1", "not supported yet: `T` is `Array(String)` here")],
     );
     let source = "def f(x : T) : T forall T\n  {1 => 2}\n  x\nend\nputs f(1), f(1.5)\n";
     check_errors("generics_inside", source, &[("2:3", "not supported yet: ")]);
@@ -419,8 +418,8 @@ fn not_supported_yet() {
         ),
         (
             "block",
-            "def f(x : T, &block : T -> T) : T forall T\n  try block.call(x)\nend\nputs f(\"a\") { |x| x }",
-            "4:6",
+            "def f(x : T, &block : T -> T) : T forall T\n  try block.call(x)\nend\nputs f({1 => 2}) { |x| x }",
+            "4:8",
         ),
         (
             "extend_array",
