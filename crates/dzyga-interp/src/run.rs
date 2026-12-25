@@ -12,7 +12,7 @@ use dzyga_ir::{
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 use dzyga_syntax::{Error, MARK, Sources, Span};
 
-use crate::actors::{self, Closed, Serving};
+use crate::actors::{self, Closed, Serving, State};
 use crate::assert::{Failed, Sides, wrong_result};
 use crate::boundary;
 use crate::branches;
@@ -22,6 +22,7 @@ use crate::debugger::{self, Debugger};
 use crate::equal;
 use crate::extensions;
 use crate::falls::{self, Clock, Fall, Record, Restart, Start};
+use crate::futures::{self, Answer, Future, Mail, Message, Turn};
 use crate::hash;
 use crate::input::{Input, STOPPED};
 use crate::json;
@@ -176,6 +177,9 @@ pub struct Frame {
     pending: Option<Box<Pending>>,
     /// Present for a call of the block of `parallel_map`.
     isolated: Option<Box<Isolated>>,
+    /// Set if this only stands for the code that has sent a message with `async`: here the answer
+    /// goes. The code itself is not running here.
+    reply: Option<Rc<Future>>,
 }
 
 impl Frame {
@@ -199,6 +203,7 @@ impl Frame {
             waiting: Vec::new(),
             pending: None,
             isolated: None,
+            reply: None,
         }
     }
 
@@ -231,7 +236,44 @@ impl Frame {
             waiting: Vec::new(),
             pending: None,
             isolated: None,
+            reply: None,
         }
+    }
+
+    /// What stands under a message that this code sends: the place and the types come from it.
+    fn sender(&self, reply: Rc<Future>) -> Self {
+        Self {
+            steps: None,
+            func: self.func,
+            vars: Vec::new(),
+            block: self.block,
+            next: self.next,
+            is_dynamic: self.is_dynamic,
+            env: self.env.clone(),
+            reply: Some(reply),
+            ..Self::steps(Steps::Finish(None))
+        }
+    }
+
+    /// The actor whose earlier messages have to go before this call.
+    fn is_after(&self, program: &Program) -> Option<Rc<Object>> {
+        let (func, first) = match self.steps.as_deref() {
+            None => (self.func, self.vars.first()),
+            Some(Steps::Method { func, ready, .. }) => (*func, ready.first()),
+            Some(_) => return None,
+        };
+        let Some(Value::Object(object)) = first else {
+            return None;
+        };
+        let has_mail = object.actor().is_some_and(|actor| !actor.queue.is_empty());
+        if !has_mail {
+            return None;
+        }
+        let args = match self.steps.as_deref() {
+            Some(Steps::Method { ready, .. }) => ready,
+            _ => &self.vars,
+        };
+        actors::receiver(program, func, args).ok().flatten()
     }
 
     /// The check of an object after an instruction of this code.
@@ -355,7 +397,11 @@ impl Frame {
         }
         if caller.is_own_code() {
             let ty = program.functions[caller.func].vars[self.target].ty;
-            tags::resolve(program, ty, caller.env.as_deref())
+            let ty = tags::resolve(program, ty, caller.env.as_deref());
+            match &caller.reply {
+                Some(_) => program.types.answer(ty).map_or(ty, |answer| answer.result),
+                None => ty,
+            }
         } else {
             // A service call checks the results itself.
             Ty::Dynamic
@@ -573,6 +619,7 @@ pub fn run_at<'a>(
         debugger,
         clock,
         fallen: None,
+        mail: Mail::default(),
     };
     let mut constants = no_constants(program, env.args, env.settings);
     let main = Program::MAIN;
@@ -658,22 +705,36 @@ fn go(
     input: &mut Input,
     output: &mut Output,
 ) -> Result<Value, Stop> {
-    let mut frames = Stack::new(first, output.clock);
+    let mut frames = Stack::new(first, output);
+    let result = go_to_end(program, &mut frames, constants, input, output);
+    output.mail = std::mem::take(&mut frames.mail);
+    result
+}
+
+fn go_to_end(
+    program: &Program,
+    frames: &mut Stack,
+    constants: &mut [Option<Value>],
+    input: &mut Input,
+    output: &mut Output,
+) -> Result<Value, Stop> {
     // Code typed at a `debugger` adds functions, and values with them can stay in the program.
     let mut newer: Option<Rc<Program>> = None;
     loop {
         let program = newer.as_deref().unwrap_or(program);
-        let halt = go_on(program, &mut frames, constants, input, output);
+        let halt = go_on(program, frames, constants, input, output);
         if halt.is_err() {
+            frames.note_lost(program, true);
             frames.print_records(program, output)?;
             if let Some(fallen) = &mut output.fallen {
                 fallen.append(&mut frames.fallen);
             }
         }
         match halt? {
-            Halt::Done(value) => return Ok(value),
+            Halt::Done(value) if frames.mail.is_over() => return Ok(value),
+            Halt::Done(value) => frames.push(Frame::steps(Steps::Finish(Some(value)))),
             Halt::Asks => {
-                let added = debugger::ask(program, &mut frames, input, output)?;
+                let added = debugger::ask(program, frames, input, output)?;
                 newer = added.or(newer);
             }
         }
@@ -710,6 +771,17 @@ fn go_on(
                     return Ok(Halt::Done(Value::Nil));
                 }
                 continue;
+            }
+            if matches!(
+                **steps,
+                Steps::Post(_) | Steps::Wait(_) | Steps::Turn(_) | Steps::Finish(_)
+            ) {
+                frames.note_lost(program, false);
+                frames.print_records(program, output)?;
+                match take_turn(program, frames)? {
+                    Some(value) => return Ok(Halt::Done(value)),
+                    None => continue,
+                }
             }
             let result = std::mem::replace(&mut frame.vars[0], Value::Nil);
             let target = frame.target;
@@ -1152,6 +1224,13 @@ fn go_on(
                 name,
                 receiver,
             } => match (&vars[*value], receiver) {
+                (Value::Nil, Some(object)) if let Value::Future(future) = &vars[*object] => {
+                    if future.bang.keeps_nil() {
+                        Ok(Value::Nil)
+                    } else {
+                        Err(format!("`{}!` got `nil` instead of a value", future.name))
+                    }
+                }
                 (Value::Nil, Some(object)) if keeps_nil(program, frame, &vars[*object], name) => {
                     Ok(Value::Nil)
                 }
@@ -1203,6 +1282,13 @@ fn go_on(
                 Ok(Value::Int(sequences.next(*func)))
             }
             InstrKind::Gets => {
+                // The messages that are already sent go before the question.
+                if frames.server().is_none() && frames.mail.next().is_some() {
+                    // The same instruction will run again after them.
+                    frames[top].next -= 1;
+                    frames.push(Frame::steps(Steps::Finish(None)));
+                    continue;
+                }
                 // Otherwise the question would appear after the answer. Flushing on every line is
                 // expensive.
                 if input.may_wait() {
@@ -1241,7 +1327,10 @@ fn go_on(
                 Ok(example.stub(program, *func, code, (*call, *result)))
             }
             InstrKind::RunExample(around) => {
-                run_example(program, *around, constants, input, output)?
+                output.mail = std::mem::take(&mut frames.mail);
+                let ran = run_example(program, *around, constants, input, output);
+                frames.mail = std::mem::take(&mut output.mail);
+                ran?
             }
             InstrKind::ReadFile(path) => match vars[*path].inner() {
                 Value::Str(path) => {
@@ -1491,6 +1580,7 @@ pub struct Stack<'a> {
     pub records: Vec<Record>,
     /// The actors that have fallen together with the first call.
     fallen: Vec<Rc<Object>>,
+    pub mail: Mail,
 }
 
 impl Deref for Stack<'_> {
@@ -1508,13 +1598,14 @@ impl DerefMut for Stack<'_> {
 }
 
 impl<'a> Stack<'a> {
-    fn new(first: Frame, clock: Clock<'a>) -> Self {
+    fn new(first: Frame, output: &mut Output<'a>) -> Self {
         Self {
             // Our own stack instead of the Rust stack: deep recursion does not crash the process.
             frames: vec![first],
-            clock,
+            clock: output.clock,
             records: Vec::new(),
             fallen: Vec::new(),
+            mail: std::mem::take(&mut output.mail),
         }
     }
 
@@ -1523,6 +1614,17 @@ impl<'a> Stack<'a> {
             record.print(program, output)?;
         }
         Ok(())
+    }
+
+    /// Records about the answers with an error that nobody will ask for.
+    fn note_lost(&mut self, program: &Program, all: bool) {
+        self.records.extend(self.mail.records(program, all));
+    }
+
+    /// Whether `await` of this very answer is on the top.
+    fn awaits(&self, future: &Rc<Future>) -> bool {
+        let steps = self.last().and_then(Frame::as_steps);
+        matches!(steps, Some(Steps::Wait(wanted)) if Rc::ptr_eq(wanted, future))
     }
 
     /// The exit is over. Before the next command the log gets the falls, and the actors start again.
@@ -1579,6 +1681,9 @@ impl<'a> Stack<'a> {
         while place > 0 {
             place -= 1;
             let frame = &self[place];
+            if frame.reply.is_some() {
+                return false;
+            }
             match frame.as_steps() {
                 Some(
                     Steps::Serve(_)
@@ -1648,6 +1753,19 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
                 continue;
             }
         }
+        if let Some(future) = frame.reply.clone() {
+            frames.pop();
+            match reply_with(frames, future, exit, &mut caught) {
+                Some(further) => {
+                    exit = further;
+                    continue;
+                }
+                None => {
+                    frames.start_caught(caught);
+                    return Ok(());
+                }
+            }
+        }
         let Some(further) = frame.catch(program, exit, &mut caught) else {
             frames.start_caught(caught);
             return Ok(());
@@ -1668,10 +1786,32 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
             exit.add_fall(fall);
         }
         if let Some(serving) = frame.serving().filter(|serving| serving.has_fallen)
-            && let Exit::Panic(error, fall) = exit
+            && let Exit::Panic(error, mut fall) = exit
         {
             let idle;
-            (exit, idle) = falls::fell(program, frames, serving, error, fall);
+            if let Some(future) = frames.last().and_then(|sender| sender.reply.clone()) {
+                fall.reach(frames.len());
+                frames.pop();
+                let is_awaited = frames.awaits(&future);
+                if is_awaited {
+                    future.mark_seen();
+                    frames.pop();
+                }
+                (exit, idle) = falls::fell(program, frames, serving, error.clone(), fall);
+                let text = falls::why_down(program, &future.actor);
+                future.set(Answer::Down(error, text));
+                let mut fall = exit.take_fall();
+                if !is_awaited && !fall.is_held() {
+                    // Nobody waits for it, so it is like a fall that somebody has caught.
+                    caught.extend(std::mem::take(&mut fall).into_actors());
+                    caught.extend(idle);
+                    frames.start_caught(caught);
+                    return Ok(());
+                }
+                exit.add_fall(fall);
+            } else {
+                (exit, idle) = falls::fell(program, frames, serving, error, fall);
+            }
             if !idle.is_empty() {
                 caught.extend(idle);
                 let restart = Restart::new(caught, Some(exit));
@@ -1786,6 +1926,10 @@ fn answer_message(
     frames: &mut Stack,
     answer: Result<Value, String>,
 ) -> Result<(), Stop> {
+    let sender = frames.len().checked_sub(2).map(|sender| &frames[sender]);
+    if let Some(future) = sender.and_then(|sender| sender.reply.clone()) {
+        return reply(program, frames, &future, answer);
+    }
     match answer {
         Ok(value) if tags::are_needed(program) => give_back(program, frames, value),
         Ok(value) => {
@@ -1799,6 +1943,232 @@ fn answer_message(
             leave(program, frames, exit)
         }
     }
+}
+
+/// The end of a message that was sent with `async`: the answer goes to its `Future`.
+fn reply(
+    program: &Program,
+    frames: &mut Stack,
+    future: &Future,
+    answer: Result<Value, String>,
+) -> Result<(), Stop> {
+    let served = frames.pop().expect("it is running now");
+    let sender = frames.last().expect("the sender is under its message");
+    let answer = match answer {
+        Ok(value) if program.has_boundary && served.is_foreign_to(sender) => {
+            accept_result(program, &served, sender, value)
+        }
+        answer => answer,
+    };
+    match answer {
+        Ok(value) => {
+            frames.pop();
+            future.set(Answer::Value(value));
+            Ok(())
+        }
+        Err(reason) => {
+            let exit = panic(program, frames, reason);
+            leave(program, frames, exit)
+        }
+    }
+}
+
+/// The message has ended with this exit, but its actor has not fallen. Gives the exit for the code
+/// below, `None` if nobody waits for this answer now.
+fn reply_with(
+    frames: &mut Stack,
+    future: Rc<Future>,
+    mut exit: Exit,
+    caught: &mut Vec<Rc<Object>>,
+) -> Option<Exit> {
+    let Some(answer) = futures::answer_of(&exit) else {
+        return Some(exit);
+    };
+    future.set(answer);
+    if frames.awaits(&future) {
+        future.mark_seen();
+        frames.pop();
+        return Some(exit);
+    }
+    let fall = exit.take_fall();
+    if fall.is_held() {
+        exit.add_fall(fall);
+        return Some(exit);
+    }
+    caught.extend(fall.into_actors());
+    frames.mail.note_failed(future);
+    None
+}
+
+/// The top call sends a message or waits for an actor. Gives the value of the whole code if it has
+/// ended.
+#[inline(never)]
+fn take_turn(program: &Program, frames: &mut Stack) -> Result<Option<Value>, Stop> {
+    let frame = frames.last_mut().expect("it is running now");
+    let target = frame.target;
+    match frame.steps.as_deref_mut() {
+        Some(Steps::Post(post)) => {
+            let actor = post.actor.clone();
+            if futures::queue(&actor).is_full() && !actor.is_stopped() {
+                match actor.state() {
+                    Some(State::Idle) => return take_message(program, frames, &actor),
+                    Some(State::Running | State::Waiting) => {
+                        let reason = format!(
+                            "the queue of {} is full, there are {} messages in it, and it waits \
+                             for this very call",
+                            program.classes[actor.class].title(),
+                            futures::LIMIT
+                        );
+                        let exit = panic(program, frames, reason);
+                        return leave(program, frames, exit).map(|()| None);
+                    }
+                    // It will start again and take them.
+                    Some(State::Down) | None => {}
+                }
+            }
+            send_later(program, frames)?;
+        }
+        Some(Steps::Wait(future)) => {
+            let future = future.clone();
+            if let Some(answer) = future.see() {
+                frames.pop();
+                receive(program, frames, (&future, target), answer)?;
+                return Ok(None);
+            }
+            let actor = &future.actor;
+            if actor.is_stopped() || actor.state() == Some(State::Idle) {
+                return take_message(program, frames, actor);
+            }
+            let exit = if actor.state() == Some(State::Down) {
+                frames.pop();
+                let text = falls::why_down(program, actor);
+                let error = panic_error(program, frames, text);
+                falls::closed(program, frames, actor, error)
+            } else {
+                panic(program, frames, actors::busy(program, actor))
+            };
+            leave(program, frames, exit)?;
+        }
+        Some(Steps::Turn(turn)) if turn.waits() => {
+            let actor = turn.actor.clone();
+            return take_message(program, frames, &actor);
+        }
+        Some(Steps::Turn(turn)) => {
+            let called = turn.called.take().expect("it is called once");
+            frames.pop();
+            push_now(program, frames, *called)?;
+        }
+        Some(Steps::Finish(value)) => {
+            let value = value.take();
+            if let Some(actor) = frames.mail.next() {
+                let frame = frames.last_mut().expect("it is still there");
+                if let Some(Steps::Finish(place)) = frame.steps.as_deref_mut() {
+                    *place = value;
+                }
+                return take_message(program, frames, &actor);
+            }
+            frames.pop();
+            if value.is_some() {
+                frames.note_lost(program, true);
+                // The records are printed before the next turn.
+                if !frames.records.is_empty() {
+                    frames.push(Frame::steps(Steps::Finish(value)));
+                    return Ok(None);
+                }
+            }
+            return Ok(value);
+        }
+        _ => unreachable!("only these calls look at the queues"),
+    }
+    Ok(None)
+}
+
+/// The actor starts to process the first message of its queue.
+fn take_message(
+    program: &Program,
+    frames: &mut Stack,
+    actor: &Rc<Object>,
+) -> Result<Option<Value>, Stop> {
+    let Some(Message { called, sender }) = futures::queue(actor).take() else {
+        return Ok(None);
+    };
+    if actor.is_stopped() {
+        let future = sender.reply.expect("it has the place for the answer");
+        future.set(futures::stopped(program, &future));
+        frames.mail.note_failed(future);
+        return Ok(None);
+    }
+    frames.push(sender);
+    push_now(program, frames, called)?;
+    Ok(None)
+}
+
+/// The top call is `Steps::Post`: puts its message into the queue, and the sender gets a `Future`.
+fn send_later(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
+    let mut frame = frames.pop().expect("it is running now");
+    let Some(Steps::Post(post)) = frame.steps.as_deref_mut() else {
+        unreachable!("this is the call that sends a message");
+    };
+    let mut called = post.called.take().expect("it is sent once");
+    called.target = frame.target;
+    if let Err(reason) = called.copy_args() {
+        let exit = panic(program, frames, reason);
+        return leave(program, frames, exit);
+    }
+    let place = panic_error(program, frames, String::new());
+    let future = Future::new(post, place.span);
+    let caller = frames.last_mut().expect("somebody sends the message");
+    let message = Message {
+        called: *called,
+        sender: caller.sender(future.clone()),
+    };
+    caller.write(program, frame.target, Value::Future(future.clone()));
+    futures::queue(&post.actor).add(message);
+    frames.mail.add(&future);
+    Ok(())
+}
+
+/// The code on the top gets the answer from `await`.
+fn receive(
+    program: &Program,
+    frames: &mut Stack,
+    (future, target): (&Future, VarId),
+    answer: Answer,
+) -> Result<(), Stop> {
+    let exit = match answer {
+        Answer::Value(value) => {
+            let caller = frames.last_mut().expect("somebody waits for it");
+            let value = actors::copy(&value).expect("the actor has already copied it once");
+            // The type of a `Future` from a dynamic file is not known.
+            let reason = if program.has_boundary && caller.is_own_code() && !caller.is_dynamic {
+                let ty = program.functions[caller.func].vars[target].ty;
+                let ty = tags::resolve(program, ty, caller.env.as_deref());
+                boundary::misfit(program, ty, &value)
+            } else {
+                None
+            };
+            match reason {
+                None => {
+                    caller.write(program, target, value);
+                    return Ok(());
+                }
+                Some(reason) => {
+                    let reason = format!("the result of `{}`: {reason}", future.name);
+                    panic(program, frames, reason)
+                }
+            }
+        }
+        Answer::Raise(error) => {
+            let error = actors::copy(&error).expect("the actor has already copied it once");
+            Exit::raise(error)
+        }
+        Answer::Panic(error) => Exit::panic(error),
+        Answer::Down(error, text) if frames.takes_down(program, &future.actor) => {
+            Exit::raise(falls::error(program, text, error.span))
+        }
+        Answer::Down(error, _) => Exit::panic(error),
+    };
+    leave(program, frames, exit)
 }
 
 /// What ordinary code gets from a call of dynamic code.
@@ -2153,6 +2523,11 @@ pub enum Step {
 impl MethodCall<'_> {
     pub fn call(self, program: &Program) -> Result<Called, String> {
         let name = self.name;
+        match self.receiver.inner() {
+            Value::Post(actor) => return futures::post(program, &actor.clone(), self),
+            Value::Future(future) => return futures::on_future(program, &future.clone(), self),
+            _ => {}
+        }
         if self.is_dynamic && by_name::is_call(program, self.receiver, name) {
             return by_name::call(program, self);
         }
@@ -2522,8 +2897,17 @@ fn home(frames: &[Frame], from: usize, level: usize) -> usize {
     })
 }
 
+/// Starts a call. A message to an actor goes after those that are already in its queue.
+fn push(program: &Program, frames: &mut Stack, called: Frame) -> Result<(), Stop> {
+    if let Some(actor) = called.is_after(program) {
+        frames.push(Frame::steps(Steps::Turn(Turn::new(actor, called))));
+        return Ok(());
+    }
+    push_now(program, frames, called)
+}
+
 /// Starts a call. If there is no room for it, this is a `panic`.
-fn push(program: &Program, frames: &mut Stack, mut called: Frame) -> Result<(), Stop> {
+fn push_now(program: &Program, frames: &mut Stack, mut called: Frame) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
         let exit = panic(program, frames, TOO_DEEP.into());
         return leave(program, frames, exit);
@@ -2612,7 +2996,9 @@ fn refuse(frames: &mut [Frame]) {
 /// Puts a message under the call of a method of this actor.
 #[inline(never)]
 fn send(frames: &mut Stack, actor: Rc<Object>, called: &mut Frame) -> Result<(), String> {
-    called.copy_args()?;
+    if frames.last().is_none_or(|sender| sender.reply.is_none()) {
+        called.copy_args()?;
+    }
     let serving = Serving::new(actor, frames.server(), false);
     let mut serving = Frame::steps(Steps::Serve(serving));
     serving.target = std::mem::replace(&mut called.target, 0);

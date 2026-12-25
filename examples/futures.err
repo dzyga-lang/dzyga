@@ -1,0 +1,2 @@
+[error] actor down name="Account" error="division by zero" at="futures.dzg:28:5"
+[error] async failed name="Account.withdraw" error="NotEnoughMoney" at="futures.dzg:18:5"

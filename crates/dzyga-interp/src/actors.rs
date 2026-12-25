@@ -15,6 +15,9 @@ use crate::value::{Lambda, Object, Raised, Value};
 const NO_LAMBDA: &str =
     "not supported yet: a lambda in a message to an actor, in its answer or in a shared table";
 
+const NO_FUTURE: &str = "not supported yet: `Future` in a message to an actor, in its answer, in a \
+                         shared table or in the block of `parallel_map`";
+
 /// What an actor is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -149,20 +152,24 @@ pub fn receiver(
     if first.is_none_or(|var| var.name.as_deref() != Some("self")) {
         return Ok(None);
     }
-    let title = || program.classes[object.class].title();
     match state {
         State::Running => Ok(None),
         State::Idle if !object.is_stopped() => Ok(Some(object.clone())),
-        State::Waiting => Err(Closed::Busy(format!(
-            "{} is busy: it waits for the answer to this very call, so it will never take the \
-             message",
-            title()
-        ))),
+        State::Waiting => Err(Closed::Busy(busy(program, object))),
         State::Down | State::Idle => {
-            let message = format!("{} is down: it has stopped with a `panic`", title());
+            let title = program.classes[object.class].title();
+            let message = format!("{title} is down: it has stopped with a `panic`");
             Err(Closed::Down(object.clone(), message))
         }
     }
+}
+
+/// The text about an actor that can take nothing while this call waits.
+pub fn busy(program: &Program, actor: &Object) -> String {
+    format!(
+        "{} is busy: it waits for the answer to this very call, so it will never take the message",
+        program.classes[actor.class].title()
+    )
 }
 
 /// What gets to another actor instead of this value.
@@ -230,6 +237,7 @@ pub fn copy_with(
                 tasks.push(Task::Copy(value.inner().clone()));
                 continue;
             }
+            Value::Future(_) | Value::Post(_) => return Err(NO_FUTURE.into()),
             Value::Lambda(lambda) => {
                 check(lambda)?;
                 lambda.cells.clone()

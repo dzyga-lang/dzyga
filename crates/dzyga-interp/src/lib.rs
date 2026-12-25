@@ -11,6 +11,7 @@ mod debugger;
 mod equal;
 mod extensions;
 mod falls;
+mod futures;
 mod hash;
 mod input;
 mod json;

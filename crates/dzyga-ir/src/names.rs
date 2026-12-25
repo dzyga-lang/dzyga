@@ -13,6 +13,10 @@ pub const SELF: &str = "self";
 pub const SUPER: &str = "super";
 /// The language itself calls this method of an actor.
 pub const ON_START: &str = "on_start";
+/// `acc.async.name(...)` sends a message and does not wait for the answer.
+pub const ASYNC: &str = "async";
+/// `f.await` waits for the answer.
+pub const AWAIT: &str = "await";
 
 /// Names inside the lambdas written in this code. An extra name does no harm: the variable will
 /// just have a cell. `is_own` says whether it is a field or a method of the same class: such a name

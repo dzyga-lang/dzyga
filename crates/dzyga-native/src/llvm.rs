@@ -283,6 +283,7 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         | Ty::Set(_)
         | Ty::Tuple(_)
         | Ty::Function(_)
+        | Ty::Future(_)
         | Ty::Param(_)
         | Ty::Optional(_) => {
             unreachable!("`check` does not let it through")

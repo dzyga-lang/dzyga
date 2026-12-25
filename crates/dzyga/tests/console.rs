@@ -855,3 +855,25 @@ fn config_is_only_in_files() {
     let (out, _, code) = run_in(&folder, "App.size\nDzyga.env\n");
     assert_eq!((&*out, code), ("=> 7\n=> :development\n", 0));
 }
+
+// Messages without waiting
+
+const LIST: &str =
+    "actor A\n  def say(n : Int) : Int\n    puts n\n    10 / n\n  end\nend\na = A.spawn\n";
+
+#[test]
+fn an_input_waits_for_messages() {
+    let (out, errors, _) = run(&format!("{LIST}a.async.say(1)\nputs 5\n"));
+    assert_eq!(out, "=> A\n1\n=> <future>\n5\n=> nil\n", "{errors}");
+}
+
+/// A failed input leaves its messages, and they go before the next input.
+#[test]
+fn messages_after_a_failed_input() {
+    let (out, errors, _) = run(&format!(
+        "{LIST}[a.async.say(1).to_s, [1][5].to_s]\nputs 5\n"
+    ));
+    assert_eq!(out, "=> A\n1\n5\n=> nil\n", "{errors}");
+    let (out, errors, _) = run(&format!("{LIST}f = a.async.say(0)\nf.await rescue 7\n"));
+    assert_eq!(out, "=> A\n0\n=> <future>\n=> 7\n", "{errors}");
+}

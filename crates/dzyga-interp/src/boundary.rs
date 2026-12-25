@@ -227,6 +227,8 @@ fn fits(program: &Program, want: Ty, value: &Value) -> bool {
             let mut parts = known.iter().zip(&tuple.parts);
             known.len() == tuple.parts.len() && parts.all(|(ty, value)| fits(program, *ty, value))
         }
+        // `await` checks the answer itself.
+        (Ty::Future(_), Value::Future(_)) => true,
         (Ty::Function(_), Value::Lambda(lambda)) => lambda_fits(program, want, lambda),
         _ => false,
     }

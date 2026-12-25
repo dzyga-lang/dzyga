@@ -7,6 +7,7 @@ use std::rc::Rc;
 use dzyga_ir::{ClassId, FuncId, Program, Test, Ty};
 use dzyga_syntax::{Error, Sources};
 
+use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
@@ -140,6 +141,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         debugger: None,
         clock: None,
         fallen: None,
+        mail: Mail::default(),
     };
     let mut constants = no_constants(program, Vec::new(), env.settings);
     let mut run = Run {
@@ -170,6 +172,7 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         debugger: None,
         clock: None,
         fallen: None,
+        mail: Mail::default(),
     };
     let mut constants = no_constants(program, Vec::new(), env.settings);
     let workers = program.before_worker.iter().map(|(func, _)| *func);

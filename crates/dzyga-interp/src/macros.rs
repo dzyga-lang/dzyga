@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use dzyga_ir::{FuncId, Program};
 use dzyga_syntax::Sources;
 
+use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::{Output, ReadFile};
 use crate::run::{Stop, execute, no_constants};
@@ -50,6 +51,7 @@ pub fn run_macro(
         debugger: None,
         clock: None,
         fallen: None,
+        mail: Mail::default(),
     };
     execute(program, func, args, &mut constants, &mut input, &mut output)
 }

@@ -11,7 +11,7 @@ use super::outside::is_silent;
 use super::rescue::Caught;
 use super::scopes::{Missing, Named, Scope, ScopeId, with_article};
 use super::{Builder, Code, Context};
-use crate::names::{SELF, SUPER};
+use crate::names::{AWAIT, SELF, SUPER};
 use crate::types::own_operator;
 use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Program, SpreadCall, Ty, VarId,
@@ -281,7 +281,7 @@ impl Builder<'_> {
     // Calls
 
     /// What `kind` itself can raise, without its block, and the name of what it calls.
-    fn faults_of(&self, kind: &InstrKind) -> (Rc<str>, Vec<Fault>) {
+    pub fn faults_of(&self, kind: &InstrKind) -> (Rc<str>, Vec<Fault>) {
         let nothing = || ("".into(), Vec::new());
         let ty = |var: &VarId| self.f.vars[*var].ty;
         match kind {
@@ -325,7 +325,12 @@ impl Builder<'_> {
             let class = self.cx.described.get(id).filter(|class| class.is_actor());
             class.filter(|_| !self.is_self(*var))
         };
-        let method = |var: &VarId, name: &str| Some(actor(var)?.method(name)?.name.clone());
+        let method = |var: &VarId, name: &str| {
+            if name == AWAIT && self.cx.types.answer(self.f.vars[*var].ty).is_some() {
+                return Some(AWAIT.into());
+            }
+            Some(actor(var)?.method(name)?.name.clone())
+        };
         match kind {
             InstrKind::Place(read) => self.message_of(read),
             InstrKind::Spawn { class, .. } => Some(self.classes()[*class].maker().into()),
@@ -417,6 +422,7 @@ impl Builder<'_> {
                 found.map_or_else(Vec::new, |(_, faults)| faults)
             }
             (None, Ty::Function(id)) if name == "call" => in_type(&self.cx.types.function_type(id)),
+            (None, Ty::Future(id)) if name == AWAIT => in_type(&self.cx.types.function_type(id)),
             (None, Ty::Unknown) => vec![Fault::Unknown],
             _ => Vec::new(),
         };

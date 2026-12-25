@@ -195,6 +195,7 @@ fn is_unknown(ty: Ty) -> bool {
             | Ty::Set(_)
             | Ty::Tuple(_)
             | Ty::Function(_)
+            | Ty::Future(_)
             | Ty::Param(_)
     );
     matches!(ty, Ty::Unknown | Ty::Dynamic) || is_object

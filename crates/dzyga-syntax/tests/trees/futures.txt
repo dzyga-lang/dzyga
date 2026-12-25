@@ -1,0 +1,31 @@
+error NotEnoughMoney
+  need : Int
+end
+actor Account
+  name : String
+  balance : Int = 0
+  def deposit(sum : Int) { puts(<#{name} ": +" #{$sum}>); self.balance() += $sum }
+  def withdraw(sum : Int) : Int raises NotEnoughMoney { if ($sum > balance) { raise NotEnoughMoney.new(need: ($sum - balance)) }; self.balance() -= $sum; balance }
+  def balance() : Int { balance }
+  def split(parts : Int) : Int { (balance / $parts) }
+end
+anya = Account.spawn(name: <"Anya">)
+oleh = Account.spawn(name: <"Oleh">)
+$anya.async().deposit(100)
+$anya.async().deposit(50)
+puts(<"sent">)
+puts($anya.balance())
+first = $anya.async().balance()
+second = $oleh.async().balance()
+puts(($first.await() + $second.await()))
+answer = $oleh.async().withdraw(10)
+begin { (try $answer.await()) } rescue $e : NotEnoughMoney { puts(<"need " #{$e.need()} " more">) }
+broken = $anya.async().split(0)
+$anya.async().deposit(7)
+puts(($broken.await() rescue (-1)))
+puts($anya.balance())
+def sum(answers : Array(Future(Int))) : Int raises Error { (try $answers.map() {|answer| (try $answer.await()) }.sum()) }
+puts((try sum([$anya.async().balance(), $oleh.async().balance()])))
+$oleh.async().withdraw(1000)
+$oleh.async().deposit(5)
+puts(<"end">)

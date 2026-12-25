@@ -204,6 +204,7 @@ fn runs_examples() {
         "actor_restarts",
         "parallel_map",
         "shared_table",
+        "futures",
         "contracts",
         "constructors",
     ] {

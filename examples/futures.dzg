@@ -1,0 +1,73 @@
+# A call of an actor waits for the answer. With `async` it does not: the message goes to the queue
+# of the actor, and `await` gets the answer later.
+
+error NotEnoughMoney
+  need : Int
+end
+
+actor Account
+  name : String
+  balance : Int = 0
+
+  def deposit(sum : Int)
+    puts "#{name}: +#{sum}"
+    self.balance += sum
+  end
+
+  def withdraw(sum : Int) : Int raises NotEnoughMoney
+    raise NotEnoughMoney.new(need: sum - balance) if sum > balance
+    self.balance -= sum
+    balance
+  end
+
+  def balance : Int
+    balance
+  end
+
+  def split(parts : Int) : Int
+    balance / parts
+  end
+end
+
+anya = Account.spawn(name: "Anya")
+oleh = Account.spawn(name: "Oleh")
+
+# Nobody waits for these answers. The messages of one sender keep their order, and an ordinary call
+# goes after them.
+anya.async.deposit(100)
+anya.async.deposit(50)
+puts "sent"
+puts anya.balance
+
+# Two questions at once, and then both answers.
+first = anya.async.balance
+second = oleh.async.balance
+puts first.await + second.await
+
+# An error comes to `await`, so `try` is there and not at `async`.
+answer = oleh.async.withdraw(10)
+begin
+  try answer.await
+rescue e : NotEnoughMoney
+  puts "need #{e.need} more"
+end
+
+# A fall of the actor comes there too. The next messages wait until the actor starts again.
+broken = anya.async.split(0)
+anya.async.deposit(7)
+puts (broken.await rescue -1)
+puts anya.balance
+
+# The type of an answer. It does not say which errors there can be, so `await` needs `try`.
+def sum(answers : Array(Future(Int))) : Int raises Error
+  try answers.map { |answer| try answer.await }.sum
+end
+
+puts try sum([anya.async.balance, oleh.async.balance])
+
+# Nobody asks for this error, so it goes to the log.
+oleh.async.withdraw(1000)
+
+# The program waits for the messages that are still in the queues.
+oleh.async.deposit(5)
+puts "end"

@@ -175,6 +175,8 @@ impl Parts<'_> {
             | Value::Hash(_)
             | Value::Set(_)
             | Value::Lambda(_)
+            | Value::Future(_)
+            | Value::Post(_)
             | Value::Code(_) => {
                 let ty = value.type_name();
                 return Err(format!(

@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use dzyga_ir::{
-    Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method, MethodParam,
-    ON_START, Program, Written, closed_start, missing_argument, rest_by_name,
+    ASYNC, Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Literal, Method,
+    MethodParam, ON_START, Program, Written, closed_start, missing_argument, rest_by_name,
 };
 
 use crate::actors::Serving;
@@ -17,6 +17,7 @@ use crate::debugger::Asking;
 use crate::equal::{Search, equal};
 use crate::extensions;
 use crate::falls::{Restart, Start};
+use crate::futures::{Future, Post, Turn};
 use crate::hash::Mixer;
 use crate::json::Building;
 use crate::keys::{self, Action, Keys};
@@ -93,6 +94,14 @@ pub enum Steps {
     Start(Start),
     /// Starts fallen actors again.
     Restart(Restart),
+    /// Sends a message that nobody waits for yet.
+    Post(Post),
+    /// Waits for the answer: `await`.
+    Wait(Rc<Future>),
+    /// Waits until an actor has taken its earlier messages.
+    Turn(Turn),
+    /// Waits until all actors have taken all messages. Has the value of the code that has ended.
+    Finish(Option<Value>),
     /// Creates what `JSON.parse` has read.
     Json {
         /// The first call, until it is made.
@@ -116,6 +125,9 @@ impl Steps {
             Self::Serve(_) => unreachable!("`go_on` sends the answer itself"),
             Self::Guard(_) => unreachable!("`go_on` starts the checks itself"),
             Self::Restart(_) => unreachable!("`go_on` starts the actors itself"),
+            Self::Post(_) | Self::Wait(_) | Self::Turn(_) | Self::Finish(_) => {
+                unreachable!("`go_on` looks at the queues itself")
+            }
             Self::Start(start) => start.next(program, result),
             Self::Method {
                 func,
@@ -291,6 +303,13 @@ pub fn call_method(
     if let Some(ready) = ready::find(program, call.receiver, name, call.args.len()) {
         call.check_bang(ready::bang(name, call.args.len()), program)?;
         return ready::call(program, &ready, call);
+    }
+    if class.is_actor() && name == ASYNC {
+        call.check_bang(Bang::Useless, program)?;
+        if !call.args.is_empty() || call.block.is_some() {
+            return Err("`async` takes nothing: `acc.async.name(...)`".into());
+        }
+        return Ok(Called::Value(Value::Post(object.clone())));
     }
     if let Some(method) = class.method(name) {
         if class.is_actor() && name == ON_START {
