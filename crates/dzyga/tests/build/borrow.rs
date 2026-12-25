@@ -130,6 +130,45 @@ fn borrowed_strings_only_run() {
 }
 
 #[test]
+fn borrowed_structs_hashes_and_sets_only_run() {
+    for (name, param, value) in [
+        ("struct", "borrow mut Point", "p"),
+        ("struct_read", "borrow Point", "p"),
+        ("hash", "borrow Hash(String, Int)", "{\"a\" => 1}"),
+        ("set", "borrow Set(Int)", "Set[1]"),
+    ] {
+        let code = format!(
+            "struct Point\n  x : Int = 0\nend\ndef f(value : {param})\n  puts 1\nend\np = Point.new\n\
+             f({value})"
+        );
+        let folder = save(&format!("borrow_only_runs_{name}"), &code);
+        for command in ["run", "check"] {
+            let (status, output, errors) = dzyga(&folder, &[command, "a.dzg"]);
+            assert_eq!(status, Some(0), "{command}: {output}{errors}");
+        }
+        let (status, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
+        assert_eq!(status, Some(1), "{param}");
+        assert!(errors.contains("a.dzg:4:"), "{errors}");
+        assert!(errors.contains("not supported yet"), "{errors}");
+    }
+}
+
+/// The rules for structs, hashes and sets are checked before the build says it cannot do them.
+#[test]
+fn rules_for_a_struct_are_the_same_everywhere() {
+    let code = "struct Point\n  x : Int = 0\nend\ndef swap(a : borrow mut Point, b : borrow mut Point)\nend\n\
+                p = Point.new\nswap(p, p)";
+    let folder = save("borrow_struct_twice", code);
+    for command in ["run", "test", "check", "build"] {
+        let (status, output, errors) = dzyga(&folder, &[command, "a.dzg"]);
+        assert_eq!(status, Some(1), "{command}: {output}");
+        let text = format!("{output}{errors}");
+        assert!(text.contains("a.dzg:7:1: "), "{command}: {text}");
+        assert!(text.contains("uses `p` twice"), "{command}: {text}");
+    }
+}
+
+#[test]
 fn borrowed_array_cannot_be_saved() {
     for param in ["items : borrow Array(Int)", "items : borrow mut Array(Int)"] {
         for (code, place) in [

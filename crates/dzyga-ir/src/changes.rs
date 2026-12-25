@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use dzyga_syntax::Error;
 
+use crate::borrow::{filled_by_star, passed};
 use crate::names::SELF;
 use crate::{
     BinaryOp, Class, ClassId, ConstId, FieldId, FuncId, Function, InstrKind, Method, OuterVar,
@@ -348,6 +349,11 @@ pub fn changing(program: &Program) -> HashSet<FuncId> {
             {
                 queue.push(id);
             }
+            for object in lent(program, function, &instr.kind) {
+                if own(object) {
+                    queue.push(id);
+                }
+            }
             if let Some((object, funcs, _)) = calls_on(program, function, &instr.kind)
                 && own(object)
             {
@@ -363,6 +369,14 @@ pub fn changing(program: &Program) -> HashSet<FuncId> {
         }
     }
     found
+}
+
+/// The structs that this instruction gives to `borrow mut`.
+pub fn lent(program: &Program, function: &Function, kind: &InstrKind) -> Vec<VarId> {
+    let args = passed(program, function, kind).unwrap_or_default().args;
+    let is_struct = |id: &VarId| matches!(function.vars[*id].ty, Ty::Struct(_));
+    let args = args.iter().filter(|arg| arg.is_lent()).map(|arg| arg.var);
+    args.filter(is_struct).collect()
 }
 
 /// The write to a field in this instruction.
@@ -466,47 +480,61 @@ pub fn check(program: &Program, id: FuncId, changing: &HashSet<FuncId>) -> Vec<E
     let mut origins = None;
     let mut errors = Vec::new();
     for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
-        let Some(Change { object, what }) = change(program, function, &instr.kind, changing) else {
-            continue;
-        };
-        let origins = origins.get_or_insert_with(|| Origins::new(program, function));
-        let reason = match origins.of(object) {
-            Origin::Variable | Origin::Unknown => continue,
-            Origin::Itself => {
-                let id = around(program, id);
-                match copying_operator(program, id, &program.functions[id]) {
-                    Some(operator) => format!("`{operator}` works with a copy"),
-                    None => continue,
+        if let Some(name) = filled_by_star(program, function, &instr.kind)
+            && !function.is_dynamic
+        {
+            let message = format!(
+                "`{name}` is `borrow mut`, `*` cannot fill it: it gives a copy, the change would be \
+                 lost"
+            );
+            let span = instr.span;
+            errors.push(Error { span, message });
+        }
+        let lent = lent(program, function, &instr.kind).into_iter();
+        let lent = lent.map(|object| (object, None));
+        let change = change(program, function, &instr.kind, changing);
+        let change = change.map(|change| (change.object, Some(change.what)));
+        for (object, what) in change.into_iter().chain(lent) {
+            let origins = origins.get_or_insert_with(|| Origins::new(program, function));
+            let reason = match origins.of(object) {
+                Origin::Variable | Origin::Unknown => continue,
+                Origin::Itself => {
+                    let id = around(program, id);
+                    match copying_operator(program, id, &program.functions[id]) {
+                        Some(operator) => format!("`{operator}` works with a copy"),
+                        None => continue,
+                    }
                 }
-            }
-            Origin::Constant(id) => {
-                format!("the struct is in constant `{}`", program.constants[id].name)
-            }
-            Origin::Setter(path) => format!("`{path}` has its own setter"),
-            Origin::Copy => "it is a copy, the change would be lost".into(),
-            Origin::Closed(class, field) => {
-                let class = &program.classes[class];
-                let (field, class) = (&class.fields[field], class.title());
-                let (name, why) = (&field.name, field.closed());
-                format!("the struct is in field `{name}` of {class}, and the field is {why}")
-            }
-            Origin::Lambda => "the lambda sees a copy of the struct".into(),
-            Origin::Error => "the struct is in an error, and errors never change".into(),
-        };
-        let message = match what {
-            What::Field(class, field) => {
-                let class = &program.classes[class];
-                let (name, class) = (&class.fields[field].name, class.title());
-                format!("field `{name}` of {class} cannot be changed: {reason}")
-            }
-            What::Method(name) => {
-                format!("`{name}` changes the struct, it cannot be called here: {reason}")
-            }
-        };
-        errors.push(Error {
-            span: instr.span,
-            message,
-        });
+                Origin::Constant(id) => {
+                    format!("the struct is in constant `{}`", program.constants[id].name)
+                }
+                Origin::Setter(path) => format!("`{path}` has its own setter"),
+                Origin::Copy => "it is a copy, the change would be lost".into(),
+                Origin::Closed(class, field) => {
+                    let class = &program.classes[class];
+                    let (field, class) = (&class.fields[field], class.title());
+                    let (name, why) = (&field.name, field.closed());
+                    format!("the struct is in field `{name}` of {class}, and the field is {why}")
+                }
+                Origin::Lambda => "the lambda sees a copy of the struct".into(),
+                Origin::Error => "the struct is in an error, and errors never change".into(),
+            };
+            let message = match what {
+                None => format!("a struct cannot be passed to `borrow mut` here: {reason}"),
+                Some(What::Field(class, field)) => {
+                    let class = &program.classes[class];
+                    let (name, class) = (&class.fields[field].name, class.title());
+                    format!("field `{name}` of {class} cannot be changed: {reason}")
+                }
+                Some(What::Method(name)) => {
+                    format!("`{name}` changes the struct, it cannot be called here: {reason}")
+                }
+            };
+            errors.push(Error {
+                span: instr.span,
+                message,
+            });
+        }
     }
     errors
 }

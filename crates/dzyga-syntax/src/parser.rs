@@ -58,6 +58,14 @@ const TEST_WORDS: &[&str] = &[
     "factory",
 ];
 
+/// The error about `borrow` before a type that cannot have it.
+pub fn no_borrow(ty: &str) -> String {
+    format!(
+        "not supported yet: `borrow` with type `{ty}`, for now only with `Array(T)`, `Hash(K, V)`, \
+         `Set(T)` and a `struct`"
+    )
+}
+
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
 
@@ -4851,7 +4859,8 @@ impl Parser<'_> {
         Ok(ty)
     }
 
-    /// `borrow Array(T)` and `borrow mut Array(T)` of a parameter.
+    /// `borrow Array(T)` and `borrow mut Array(T)` of a parameter. A name can be a `struct` or
+    /// something else: only the check of types knows this.
     fn borrowed_type(&mut self) -> Parsed<(Borrow, Type)> {
         self.pos += 1;
         let borrow = if self.eat_word("mut") {
@@ -4860,16 +4869,20 @@ impl Parser<'_> {
             Borrow::Read
         };
         let ty = self.ty()?;
-        let is_array = matches!(
-            &ty.kind,
-            TypeKind::Named { path, args } if *path == ["Array"] && args.len() == 1
-        );
-        if !is_array {
-            let message = format!(
-                "not supported yet: `borrow` with type `{}`, for now only with `Array(T)`",
-                self.text(ty.span)
-            );
-            return fail(ty.span, message);
+        let is_right = match &ty.kind {
+            TypeKind::Named { path, args } => match path.as_slice() {
+                [name] => match name.as_str() {
+                    "Array" | "Set" => args.len() == 1,
+                    "Hash" => args.len() == 2,
+                    "Int" | "Float" | "Bool" | "String" | "Symbol" | "Range" => false,
+                    _ => true,
+                },
+                _ => true,
+            },
+            _ => false,
+        };
+        if !is_right {
+            return fail(ty.span, no_borrow(self.text(ty.span)));
         }
         Ok((borrow, ty))
     }
