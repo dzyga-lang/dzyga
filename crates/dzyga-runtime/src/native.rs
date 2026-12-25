@@ -3,13 +3,14 @@
 
 pub mod strings;
 
+use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::io::{self, Write};
 use std::process::exit;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use crate::range::{Range, int_with_float};
+use crate::range::{Range, check_count, int_with_float};
 use crate::{
     STACK_SIZE, TOO_DEEP, ZERO_DIVISION, abs_overflow, float_overflow, float_text,
     int_out_of_range, int_overflow, neg_overflow, negative_shift, no_element, no_memory,
@@ -150,6 +151,73 @@ pub unsafe extern "C" fn dzyga_range_number(
     let name = unsafe { Text { start: name, len }.get() };
     let number = range(start, end, kind).number(name);
     number.unwrap_or_else(|reason| panic(site, &reason))
+}
+
+/// Checks a range before a method of the library goes over it.
+///
+/// # Safety
+/// `name` must be a constant of the program.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_check_items(
+    site: &Site,
+    name: *const u8,
+    len: usize,
+    start: i64,
+    end: i64,
+    kind: i64,
+) {
+    // SAFETY: the caller promises this.
+    let name = unsafe { Text { start: name, len }.get() };
+    if let Err(reason) = range(start, end, kind).check(name) {
+        panic(site, &reason);
+    }
+}
+
+/// Checks the argument of `first` and `each_slice`.
+///
+/// # Safety
+/// `name` must be a constant of the program.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_check_count(site: &Site, name: *const u8, len: usize, count: i64) {
+    // SAFETY: the caller promises this.
+    let name = unsafe { Text { start: name, len }.get() };
+    if let Err(reason) = check_count(name, count) {
+        panic(site, &reason);
+    }
+}
+
+/// The last number of a range that has one.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub extern "C" fn dzyga_range_last(start: i64, end: i64, kind: i64) -> i64 {
+    let edges = range(start, end, kind).edges(start, end);
+    edges.map_or(end, |(_, last)| last)
+}
+
+/// # Safety
+/// There must be `size` numbers in a row at `items`, or `size` is 0.
+unsafe fn numbers<'a, T>(items: *mut T, size: usize) -> &'a mut [T] {
+    if size == 0 {
+        return &mut [];
+    }
+    // SAFETY: the caller promises this.
+    unsafe { std::slice::from_raw_parts_mut(items, size) }
+}
+
+/// # Safety
+/// See `numbers`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_sort_int(items: *mut i64, size: usize) {
+    // SAFETY: the caller promises this.
+    unsafe { numbers(items, size) }.sort();
+}
+
+/// # Safety
+/// See `numbers`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_sort_float(items: *mut f64, size: usize) {
+    // SAFETY: the caller promises this.
+    let items = unsafe { numbers(items, size) };
+    items.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
 }
 
 /// Whether a `Float` is between the bounds. The program itself looks for an `Int`.

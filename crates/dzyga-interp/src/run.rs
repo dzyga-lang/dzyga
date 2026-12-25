@@ -1804,6 +1804,7 @@ fn go_on(
                 leave(program, frames, exit)?;
                 continue;
             }
+            InstrKind::Inline(_) => unreachable!("only `dzyga build` makes such code"),
             InstrKind::Accept => {
                 let mut below = frames[..top].iter_mut().rev();
                 let served = below.find(|frame| frame.guard().is_none());

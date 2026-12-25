@@ -1625,6 +1625,7 @@ impl Code {
             vars: self.vars,
             regions: self.regions,
             blocks: blocks.collect(),
+            inlined: Vec::new(),
         }
     }
 }

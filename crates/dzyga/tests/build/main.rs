@@ -18,10 +18,12 @@ mod common;
 
 mod actors;
 mod arrays;
+mod blocks;
 mod borrow;
 mod branches;
 mod checks;
 mod classes;
+mod collections;
 mod command;
 mod constants;
 mod contracts;

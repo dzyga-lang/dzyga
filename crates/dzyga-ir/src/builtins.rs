@@ -137,6 +137,7 @@ impl Code {
                 vars: Vec::new(),
                 regions: Vec::new(),
                 blocks: Vec::new(),
+                inlined: Vec::new(),
             },
         };
         for _ in 0..params {

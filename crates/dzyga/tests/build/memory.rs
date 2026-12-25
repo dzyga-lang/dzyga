@@ -148,3 +148,16 @@ fn sanitizer_finds_memory_that_is_freed_twice() {
     assert_ne!(code, Some(0));
     assert!(errors.contains("attempting double-free"), "{errors}");
 }
+
+#[test]
+fn arrays_from_blocks_are_freed() {
+    let source = |passes: usize| {
+        format!(
+            "items = (0...100).to_a\nsum = 0\nfor n in 0...{passes}\n  \
+             sum += items.map {{ |x| x + n }}.select {{ |x| x >= n }}.size\nend\nputs sum"
+        )
+    };
+    let few = memory("blocks_few", &source(1000), "100000\n");
+    let many = memory("blocks_many", &source(1_000_000), "100000000\n");
+    assert!(many <= few + 2, "{few} MB and {many} MB");
+}

@@ -203,7 +203,8 @@ fn class(program: &Program, ty: Ty) -> Option<(ClassId, &Class)> {
 /// What `x.name` is, if the class of `x` is known.
 fn found(program: &Program, function: &Function, object: VarId, name: &str) -> Option<Use> {
     let (id, _) = class(program, function.vars[object].ty)?;
-    Class::find(&program.classes, id, name, function.class).ok()
+    let from = function.sees(&program.classes, id, name);
+    Class::find(&program.classes, id, name, from).ok()
 }
 
 /// What a function of the program gets in this instruction, `None` if it calls nothing.
@@ -265,7 +266,8 @@ pub fn passed(program: &Program, function: &Function, kind: &InstrKind) -> Optio
             ..
         } => {
             let (id, class) = class(*object)?;
-            match Class::find_write(&program.classes, id, name, function.class) {
+            let from = function.sees(&program.classes, id, name);
+            match Class::find_write(&program.classes, id, name, from) {
                 Ok(Use::Method(method)) => {
                     let params = &class.methods[method].params;
                     (Some(*object), zip(params, &[*value]))
@@ -709,6 +711,7 @@ impl<'a> View<'a> {
             | InstrKind::NoBranch { .. }
             | InstrKind::Broken(_)
             | InstrKind::Accept
+            | InstrKind::Inline(_)
             | InstrKind::Old(_)
             | InstrKind::Assert { .. }
             | InstrKind::Dbg { .. }
