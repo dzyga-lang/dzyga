@@ -7,7 +7,8 @@
 //!
 //! If neighbor lines have something in one column and at least one of them has extra spaces before
 //! it, the column stays, and its place is counted again. For `then` the neighbors are all branches of
-//! one `case`, also when there are long ones between them.
+//! one `case`, also when there are long ones between them. For comments after code they are all lines
+//! up to an empty one.
 
 use std::collections::BTreeMap;
 
@@ -41,7 +42,7 @@ pub struct Row {
 enum Kind {
     /// In branches of this `case`.
     Then(usize),
-    /// In neighbor lines.
+    /// In lines without empty ones between them. Some of them can have no comment.
     Comment,
     /// In neighbor lines of this level. Lines of other levels come to one column by accident, and
     /// another indent would part them.
@@ -79,8 +80,10 @@ pub fn align(rows: &mut [Row]) {
     }
     // A column depends only on the ones to the left of it.
     for ((_, kind), found) in columns {
-        let is_together = |a: &(usize, usize), b: &(usize, usize)| {
-            matches!(kind, Kind::Then(_)) || a.0 + 1 == b.0 && rows[b.0].is_next
+        let is_together = |a: &(usize, usize), b: &(usize, usize)| match kind {
+            Kind::Then(_) => true,
+            Kind::Comment => rows[a.0 + 1..=b.0].iter().all(|row| row.is_next),
+            Kind::Code(_) => a.0 + 1 == b.0 && rows[b.0].is_next,
         };
         let groups: Vec<_> = found.chunk_by(is_together).collect();
         for group in groups {
