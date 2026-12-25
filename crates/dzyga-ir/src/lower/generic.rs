@@ -720,7 +720,6 @@ impl Builder<'_> {
         let given = found.params.iter().zip(&found.types);
         let given = given.map(|(param, ty)| (*param, *ty, span));
         self.cx.given.extend(given);
-        self.cannot_build(span, "a call of a function with `forall`");
         found
     }
 

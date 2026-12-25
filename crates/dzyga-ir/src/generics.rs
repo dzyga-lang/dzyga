@@ -3,6 +3,7 @@
 //! one step is made at a time.
 
 use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, Index};
 use std::rc::Rc;
 
@@ -50,6 +51,8 @@ impl<T> Made<T> {
 pub struct Table<T> {
     own: Vec<T>,
     made: Made<T>,
+    /// Numbers of the made ones that a compiled program uses, see `copies`.
+    used: Vec<usize>,
     types: Rc<Types>,
 }
 
@@ -67,6 +70,7 @@ impl<T> Table<T> {
         Self {
             own,
             made: Made::default(),
+            used: Vec::new(),
             types,
         }
     }
@@ -96,6 +100,30 @@ impl<T: Generic> Table<T> {
         let (base, args) = self.types.made_from(number);
         let base = self.own.get(base)?;
         Some(self.made.get(number, || base.with(&self.types, &args)))
+    }
+}
+
+impl<T: Generic> Table<T> {
+    /// Everything that a compiled program uses, with its number.
+    pub fn numbered(&self) -> impl Iterator<Item = (usize, &T)> {
+        let used = self.used.iter().map(|id| (*id, &self[*id]));
+        self.own.iter().enumerate().chain(used)
+    }
+
+    /// Puts changed classes here. Nobody has asked this table for made ones yet.
+    pub(crate) fn put_copies(&mut self, changed: BTreeMap<usize, T>, used: BTreeSet<usize>) {
+        for (id, class) in changed {
+            match made_number(id) {
+                Some(number) => {
+                    self.made.get(number, || class);
+                }
+                None => self.own[id] = class,
+            }
+        }
+        self.used = used
+            .into_iter()
+            .filter(|id| made_number(*id).is_some())
+            .collect();
     }
 }
 

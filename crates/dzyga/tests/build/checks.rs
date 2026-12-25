@@ -62,30 +62,6 @@ fn not_supported_yet() {
 }
 
 #[test]
-fn types_in_parentheses_are_not_supported() {
-    let class = "class Stack(T)\n  items : Array(T) = []\nend\n";
-    let pair =
-        "struct Pair(A, B)\n  left : A\n  right : B\n  def self.zero : Int\n    0\n  end\nend\n";
-    let id = "def id(x : T) : T forall T\n  x\nend\n";
-    for (i, (before, code, place)) in [
-        (class, "Stack(Int).new", "4:1"),
-        (pair, "Pair(Int, Int).new(left: 1, right: 2)", "8:1"),
-        (pair, "puts Pair(Int, Int).zero", "8:6"),
-        (id, "puts id(3)", "4:6"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let folder = save(&format!("generic_{i}"), &format!("{before}{code}"));
-        let (status, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
-        assert_eq!(status, Some(1), "{code}");
-        let place = format!("a.dzg:{place}: not supported yet: ");
-        assert!(errors.starts_with(&place), "{code}\n{errors}");
-        assert_eq!(errors.matches("not supported yet").count(), 1, "{errors}");
-    }
-}
-
-#[test]
 fn errors_and_objects_are_not_supported() {
     let source = "error Wrong\nend\ndef f : Int raises Wrong\n  raise Wrong.new\nend\n\
                   begin\n  puts try f()\nrescue e : Wrong\n  puts 1\nend";

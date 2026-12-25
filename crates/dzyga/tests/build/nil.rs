@@ -1177,7 +1177,7 @@ fn other_types_are_not_supported() {
         ("", "Array(Int)"),
         (enums, "Status"),
         ("", "(Int -> Int)"),
-        ("struct Pair(T)\n  a : T\nend\n", "Pair(Int)"),
+        ("struct Pair(T)\n  a : T\nend\n", "Pair(String)"),
     ]
     .into_iter()
     .enumerate()
