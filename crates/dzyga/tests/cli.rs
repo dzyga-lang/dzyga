@@ -193,6 +193,7 @@ fn runs_examples() {
         "structs",
         "arrays",
         "generics",
+        "type_arguments",
         "mixins",
         "comparable",
         "enumerable",

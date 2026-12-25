@@ -128,7 +128,7 @@ pub fn function(ids: &mut dyn Ids, function: &mut Function) {
 fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
     match kind {
         InstrKind::Place(read) => instr(ids, read),
-        InstrKind::Cast { ty, .. } => ids.ty(ty),
+        InstrKind::Cast { ty, .. } | InstrKind::Type(ty) => ids.ty(ty),
         InstrKind::ParseJson { ty, error, .. } => {
             ids.ty(ty);
             ids.class(error);

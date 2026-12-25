@@ -38,6 +38,7 @@ mod stubs;
 mod supervisors;
 mod tables;
 mod timers;
+mod type_args;
 mod typing;
 #[cfg(debug_assertions)]
 mod unknown;
@@ -731,6 +732,10 @@ struct Context {
     forall: HashMap<FuncId, Params>,
     /// Which `T` are keys of `Hash` or values of `Set` somewhere.
     key_params: HashSet<ParamId>,
+    /// `T` with a parameter `Type(T)`: while the program runs its type is known.
+    typed_params: HashSet<ParamId>,
+    /// Which `T` are read from JSON somewhere.
+    json_params: HashSet<ParamId>,
     /// Types that were given instead of `T`, with their places.
     given: Vec<(ParamId, Ty, Span)>,
     /// Types of results of functions with a written signature.
@@ -2858,6 +2863,14 @@ impl<'a> Builder<'a> {
             ExprKind::Str(pieces) => self.string(pieces, span),
             // The copy is needed so that an assignment later in the same line does not change the
             // value.
+            ExprKind::Local(name) if self.type_param(expr).is_some() => {
+                let message = format!(
+                    "`{name}` is a type, not a value. It can only be passed on: to a parameter \
+                     `Type(T)` and to `JSON.parse`"
+                );
+                self.cx.error(span, message);
+                InstrKind::Nil
+            }
             ExprKind::Local(name) => match self.local(name) {
                 Some((level, LocalKind::Var { id, cell, .. })) => {
                     let (id, cell) = (*id, *cell);
@@ -3120,6 +3133,10 @@ impl<'a> Builder<'a> {
         let span = expr.span;
         let read = match &expr.kind {
             ExprKind::SelfRef if self.has_self() => return self.object(span),
+            // It is not a value, `value_as` tells about it.
+            ExprKind::Local(name) if self.type_local(name).is_some() => {
+                return self.value_as(expr, hint);
+            }
             ExprKind::Local(name) => match self.local(name) {
                 Some((level, LocalKind::Var { id, cell, .. })) => {
                     let (id, cell) = (*id, *cell);
