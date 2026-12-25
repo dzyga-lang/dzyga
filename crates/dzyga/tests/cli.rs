@@ -171,6 +171,7 @@ fn runs_examples() {
         "variables",
         "functions",
         "control_flow",
+        "unless",
         "blocks",
         "lambdas",
         "fields",
@@ -1048,9 +1049,9 @@ fn file_without_a_project() {
 fn words_of_ruby_in_a_project() {
     for (name, code, text) in [
         (
-            "ruby_unless",
-            "def hello\n  puts 1 unless true\nend",
-            "lib.dzg:2:10: there is no `unless` keyword, write `if !(...)`",
+            "ruby_until",
+            "def hello\n  puts 1 until true\nend",
+            "lib.dzg:2:10: there is no `until` keyword, write `while !(...)`",
         ),
         (
             "ruby_yield",

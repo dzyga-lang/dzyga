@@ -818,6 +818,8 @@ struct Context {
     blocks: Vec<Option<Function>>,
     /// The number of the first of them: they go after all functions.
     first_block: FuncId,
+    /// Blocks that never run: they are written after `exit` or `panic`.
+    dead_blocks: HashSet<FuncId>,
 }
 
 /// Type hints appear here when all names are known, see `fill_hints`.

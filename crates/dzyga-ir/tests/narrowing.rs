@@ -68,6 +68,20 @@ fn inside_if_and_below_it() {
 }
 
 #[test]
+fn unless() {
+    check_ok("unless user\n  puts 1\nelse\n  puts user.name\nend");
+    check_nil(
+        "unless user\n  puts user.name\nelse\n  puts 1\nend",
+        &["user"],
+    );
+    check_ok("unless user == nil\n  puts user.name\nend");
+    check_ok("puts user.name unless user == nil");
+    check_ok("unless user == nil || !ready\n  puts user.name\nend");
+    check_ok("def greet(user : User?) : String\n  return \"guest\" unless user\n  user.name\nend");
+    check_ok("def size(x : Int?) : Int\n  unless x\n    return 0\n  end\n  x + 1\nend");
+}
+
+#[test]
 fn early_exit() {
     let greet = |exit: &str| {
         format!("def greet(user : User?) : String\n  {exit}\n  \"Hello, #{{user.name}}!\"\nend")

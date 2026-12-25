@@ -940,6 +940,10 @@ puts LIMIT
 def run(&block : Int -> Int) : Int
   try block.call(1)
 end
+def size(text : String?) : Int
+  return 0 unless text
+  text.size
+end
 ";
     let (mut editor, path) = one("lsp_types", text);
     assert_eq!(editor.problems(&path), [""; 0]);
@@ -960,6 +964,8 @@ end
         ("{ |§word| ", "word : String"),
         ("puts §word", "word : String"),
         ("try §block.call", "block : Int -> Int"),
+        ("unless §text", "text : String?"),
+        ("  §text.size", "text : String"),
         // Not names.
         ("[§1, 2]", ""),
         ("puts §\"abc\"", ""),

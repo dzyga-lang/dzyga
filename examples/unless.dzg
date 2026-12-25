@@ -1,0 +1,40 @@
+# unless is if with the opposite condition.
+def price(sum : Int, member : Bool) : Int
+  unless member || sum > 1000
+    sum + 50
+  else
+    sum
+  end
+end
+
+puts price(200, false), price(200, true)
+
+# At the end of a line. Below `return` name is not nil.
+def greet(name : String?) : String
+  return "Hello, guest!" unless name
+  "Hello, #{name}! Letters: #{name.size}"
+end
+
+puts greet(nil)
+puts greet("Olena")
+
+# On one line it returns a value.
+ready = false
+status = unless ready then "wait" else "go" end
+puts status
+
+# In a branch of case.
+def amount(n : Int) : String
+  case n
+    in 0 then "none"
+    in n unless n > 9 then "few"
+    in _ then "many"
+  end
+end
+
+puts amount(0), amount(5), amount(50)
+
+for n in 1..5
+  next unless n % 2 == 1
+  puts n
+end

@@ -79,6 +79,9 @@ fn stops_with_a_condition() {
     let text = "for i in 1..3\n  debugger if i == 2\n  puts i\nend\n";
     let errors = "a.dzg:2: debugger if i == 2\n=> 2\n";
     check("condition", text, "i\ncontinue\n", "1\n2\n3\n", errors);
+    let text = "for i in 1..3\n  debugger unless i < 3\n  puts i\nend\n";
+    let errors = "a.dzg:2: debugger unless i < 3\n=> 3\n";
+    check("unless", text, "i\ncontinue\n", "1\n2\n3\n", errors);
 }
 
 #[test]
