@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Decorated, Decorator, Def, Enum, Expr,
-    ExprKind, Extend, Group, GroupItemKind, GroupName, Hook, Include, Let, Macro, Mark, Matcher,
-    Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Test, TestOptions, TestSetup, Type,
-    TypeKind, TypeParam,
+    ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook, Include, Let,
+    Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece, Test, TestOptions,
+    TestSetup, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
@@ -172,12 +172,35 @@ fn expr(e: &Expr) -> String {
         ExprKind::Group(group) => show_group(group),
         ExprKind::Shared(group) => show_group(group).replacen("group", "shared_examples", 1),
         ExprKind::Matcher(matcher) => show_matcher(matcher),
+        ExprKind::Factory(factory) => show_factory(factory),
         ExprKind::Macro(declared) => show_macro(declared),
         ExprKind::Quote(quote) => {
             let lines: Vec<&str> = quote.code.lines().map(str::trim).collect();
             format!("quote {{ {} }}", lines.join("; "))
         }
     }
+}
+
+fn show_factory(factory: &Factory) -> String {
+    let values = |values: &[FactoryValue]| {
+        let shown = values.iter();
+        let shown = shown.map(|one| format!("{} = {}", one.name, expr(&one.value)));
+        shown.collect::<Vec<_>>()
+    };
+    let traits = factory.traits.iter();
+    let traits = traits.map(|one| {
+        format!(
+            "trait :{} {{ {} }}",
+            one.name,
+            values(&one.values).join("; ")
+        )
+    });
+    let items: Vec<String> = values(&factory.values).into_iter().chain(traits).collect();
+    format!(
+        "factory {} {{ {} }}",
+        factory.path.join("::"),
+        items.join("; ")
+    )
 }
 
 fn show_matcher(matcher: &Matcher) -> String {
@@ -3749,7 +3772,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 37] = [
+const EXAMPLES: [&str; 38] = [
     "hello",
     "variables",
     "functions",
@@ -3777,6 +3800,7 @@ const EXAMPLES: [&str; 37] = [
     "test_setup",
     "stub",
     "test_helpers",
+    "factories",
     "generics",
     "mixins",
     "comparable",
@@ -5613,4 +5637,56 @@ fn group_code_in_quotes() {
         "4:11",
         &[],
     );
+}
+
+#[test]
+fn factories() {
+    check(
+        "x = 5\nfactory Shop::User do\n  name = x\n\n  email = sequence { |n| n }\n  \
+         trait :admin do\n    role = :admin\n  end\n  trait = 5\nend\nputs x",
+        "x = 5; factory Shop::User { name = x; email = sequence() {|n| $n }; trait = 5; \
+         trait :admin { role = :admin } }; puts($x)",
+    );
+    check("factory A do a = 5 end", "factory A { a = 5 }");
+    check("factory A do\nend", "factory A {  }");
+    check(
+        "def factory(x : Int) : Int\n  x\nend\nfactory(5)\nfactory 5",
+        "def factory(x : Int) : Int { $x }; factory(5); factory(5)",
+    );
+    check("factory = 5\nputs factory", "factory = 5; puts($factory)");
+}
+
+#[test]
+fn wrong_factories() {
+    let only = "there can only be `field = value`";
+    for (line, place) in [
+        ("puts 1", "2:3"),
+        ("name += \"a\"", "2:3"),
+        ("def helper", "2:3"),
+        ("name", "2:3"),
+        ("NAME = 5", "2:3"),
+        ("trait :a do\n    puts 1\n  end", "3:5"),
+        ("trait :a do\n    trait :b do\n    end\n  end", "3:5"),
+    ] {
+        check_error(&format!("factory A do\n  {line}\nend"), place, &[only]);
+    }
+    for (source, place, words) in [
+        ("factory \"user\" do\nend", "1:9", "class or a struct"),
+        ("factory A, 5 do\nend", "1:10", "expected `do`"),
+        ("factory A do |x|\nend", "1:14", "cannot have parameters"),
+        ("factory A do\n  a = 5", "1:1", "`end`"),
+        ("factory A do\n  a = 5 b = 6\nend", "2:9", "unexpected `b`"),
+        (
+            "test \"a\" do\n  factory A do\n  end\nend",
+            "2:3",
+            "directly in a file",
+        ),
+        (
+            "module A\n  factory A do\n  end\nend",
+            "2:3",
+            "directly in a module",
+        ),
+    ] {
+        check_error(source, place, &[words]);
+    }
 }

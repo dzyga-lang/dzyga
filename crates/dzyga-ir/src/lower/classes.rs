@@ -2,6 +2,7 @@
 //! methods inside a class.
 
 mod enumerable;
+pub mod factories;
 mod groups;
 mod inherit;
 mod json;
@@ -424,6 +425,14 @@ impl ClassInfo {
         }
         let field = &self.fields[self.field(name)?];
         Some((field.ty, field.is_dynamic))
+    }
+
+    /// The type of the field for `new` in an ordinary file.
+    pub fn new_type(&self, name: &str) -> Ty {
+        match self.written_to(name) {
+            Some((ty, false)) => ty,
+            _ => Ty::Dynamic,
+        }
     }
 
     fn setter(&self, field: &str) -> Option<&Rc<Signature>> {
@@ -2035,13 +2044,24 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
+        let values = self.new_args(&class, args);
+        if let Some(block) = block {
+            let new = format!("{}.new", class.name);
+            self.method_block(&new, Some(block));
+            self.no_block(&new, block);
+        }
+        self.make(id, &class, written, values, span)
+    }
+
+    /// Values of fields by their names, and whether there are wrong ones.
+    pub fn new_args(&mut self, class: &ClassInfo, args: &[Arg]) -> (Vec<Option<VarId>>, bool) {
         let new = format!("{}.new", class.name);
         let mut values: Vec<Option<VarId>> = vec![None; class.fields.len()];
         let mut wrong_args = false;
         for arg in args {
             let label = arg.name.as_ref().map(|label| &*label.name);
             let field = label.and_then(|name| class.field(name));
-            let written = label.and_then(|name| self.written_to(&class, name));
+            let written = label.and_then(|name| self.written_to(class, name));
             let is_loose = label.and_then(|name| class.written_to(name));
             let is_loose = is_loose.is_some_and(|(_, is_dynamic)| is_dynamic) && !self.is_dynamic;
             let value = self.value_as(&arg.value, written.unwrap_or_default());
@@ -2054,12 +2074,7 @@ impl Builder<'_> {
                 (None, _) => format!("`{new}` needs the name of a field: `name: value`"),
                 (Some(name), None) => format!("{} has no field `{name}`", class.title()),
                 (Some(name), Some(id)) => {
-                    let field = &class.fields[id];
-                    let what = if field.lazy {
-                        "`lazy`"
-                    } else if field.access == Access::Private && field.default.is_some() {
-                        "`private` with a default value"
-                    } else {
+                    let Some(what) = class.not_for_new(id) else {
                         values[id] = Some(value);
                         continue;
                     };
@@ -2069,18 +2084,25 @@ impl Builder<'_> {
             self.cx.error(arg.value.span, problem);
             wrong_args = true;
         }
-        if let Some(block) = block {
-            self.method_block(&new, Some(block));
-            self.no_block(&new, block);
-        }
+        (values, wrong_args)
+    }
 
+    /// The object with these values. `written` is the name of the call.
+    pub fn make(
+        &mut self,
+        id: ClassId,
+        class: &ClassInfo,
+        written: &str,
+        (values, wrong_args): (Vec<Option<VarId>>, bool),
+        span: Span,
+    ) -> VarId {
         // Any code from a dynamic file can raise an error, so `!` has a sense here.
         let is_foreign =
             !self.is_dynamic && class.kind != ClassKind::Error && self.cx.has_dynamic_code(id);
         let is_bang = is_foreign && split_bang(written).1;
         let ready = self.guarded(is_bang, span, |b| {
             b.f.is_making = is_foreign;
-            let ready = b.create(id, &class, values, wrong_args, span);
+            let ready = b.create(id, class, values, wrong_args, span);
             b.f.is_making = false;
             ready
         });

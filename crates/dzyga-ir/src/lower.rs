@@ -206,6 +206,7 @@ fn lower_in(
         }
     }
     let items = cx.collect(files, library, main, Program::FIRST_OWN);
+    cx.declare_factories();
     if let Some((sources, _)) = project {
         cx.name_other_places(sources);
     }
@@ -281,6 +282,7 @@ fn lower_items(
     functions: &mut Vec<Function>,
     tests: &mut Vec<crate::Test>,
 ) {
+    cx.lower_factories();
     cx.check_decorators();
     cx.check_matchers();
     *tests = list_tests(cx, &items);
@@ -551,6 +553,7 @@ fn borrows(params: &[&Param], first: VarId) -> Vec<(VarId, Borrow)> {
 struct Context {
     /// The classes of each `stub` by its place: of one call and of the value.
     stubs: HashMap<usize, (ClassId, ClassId)>,
+    factories: classes::factories::Factories,
     type_errors: Vec<Error>,
     unsupported: Vec<Unsupported>,
     /// Constants whose types depend on themselves.
@@ -1154,6 +1157,10 @@ struct Builder<'a> {
     def: Option<&'a Def>,
     /// Whether it is the default value of a parameter.
     in_param: bool,
+    /// Whether it is code of tests: `build` works there.
+    in_tests: bool,
+    /// The type of the factory with this value.
+    factory: Option<ClassId>,
     /// Set in the default value of a field: its number. Only the fields above are visible.
     default_of: Option<FieldId>,
     /// New variables whose value is being computed now.
@@ -1397,6 +1404,8 @@ impl<'a> Builder<'a> {
         let changes = Changes::of(body);
         let is_dynamic = body.first().is_some_and(|first| cx.is_dynamic(first.span));
         let file = body.first().map_or(0, |first| cx.unit(first.span));
+        let in_tests = matches!(place, Place::Test | Place::Match);
+        let in_tests = in_tests || cx.is_for_tests(owner.class);
         Self {
             is_dynamic,
             file,
@@ -1407,6 +1416,8 @@ impl<'a> Builder<'a> {
             object: owner.object,
             def: None,
             in_param: false,
+            in_tests,
+            factory: None,
             default_of: None,
             assigned: Vec::new(),
             file_vars: Vec::new(),
@@ -1713,6 +1724,7 @@ impl<'a> Builder<'a> {
             | ExprKind::TestSetup(_)
             | ExprKind::Shared(_)
             | ExprKind::Matcher(_)
+            | ExprKind::Factory(_)
             | ExprKind::Group(_) => {}
             ExprKind::Class(_) | ExprKind::Module(_) => {
                 let constants = self.cx.constants_at.remove(&expr.span.start);
@@ -2583,6 +2595,7 @@ impl<'a> Builder<'a> {
             | ExprKind::TestSetup(_)
             | ExprKind::Shared(_)
             | ExprKind::Matcher(_)
+            | ExprKind::Factory(_)
             | ExprKind::Group(_) => {
                 self.statement(expr);
                 InstrKind::Nil
@@ -3210,6 +3223,10 @@ impl<'a> Builder<'a> {
             format!("there is no variable `{name}` yet, it will appear after this assignment")
         } else if let Some(message) = self.file_var(name) {
             message
+        } else if let Some(class) = self.factory
+            && self.cx.classes[class].field(name).is_some()
+        {
+            format!("`{name}` is a field, values of a factory do not see each other")
         } else if let Some(message) = self.hidden(name).or_else(|| self.through_self(name)) {
             message
         } else if let Some(hint) = ruby_hint(name) {
@@ -3262,6 +3279,9 @@ impl<'a> Builder<'a> {
         }
         if self.is_assert_raises(name, span) {
             return self.assert_raises(bang, args, block, span);
+        }
+        if self.is_factory_word(name) {
+            return self.factory_call(written, args, block, span);
         }
         if name == "compile_error" {
             return self.compile_error(args, block, span);
@@ -3734,6 +3754,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::TestSetup(_)
         | ExprKind::Shared(_)
         | ExprKind::Matcher(_)
+        | ExprKind::Factory(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),
         _ => false,

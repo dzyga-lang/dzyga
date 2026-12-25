@@ -11,6 +11,7 @@ use crate::ast::{
 use crate::lexer::lex_as;
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
 
+mod factories;
 mod helpers;
 mod macros;
 
@@ -56,6 +57,7 @@ const TEST_WORDS: &[&str] = &[
     "matcher",
     "shared_examples",
     "it_behaves_like",
+    "factory",
 ];
 
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
@@ -628,6 +630,7 @@ impl Parser<'_> {
                 | ExprKind::Group(_)
                 | ExprKind::Shared(_)
                 | ExprKind::Matcher(_)
+                | ExprKind::Factory(_)
         );
         if !declaration && self.eat_keyword(Keyword::If) {
             if let ExprKind::Assign {
@@ -1672,6 +1675,7 @@ impl Parser<'_> {
                 (opens || self.is_label(self.pos + 1, &["tag", "tags"])) && is_free()
             }
             "test_setup" => opens(&next.kind) && is_free(),
+            "factory" => (titled || macros::is_hole_name(&next.kind)) && is_free(),
             "let" => self.at_let() && is_free(),
             _ => is_free() && self.at_helper(word),
         }
@@ -1722,7 +1726,7 @@ impl Parser<'_> {
         let kind = match word {
             "assert" => return self.assert(),
             "stub" => return self.stub(),
-            "test" | "describe" | "test_setup" | "shared_examples" | "matcher"
+            "test" | "describe" | "test_setup" | "shared_examples" | "matcher" | "factory"
                 if self.depth > self.top =>
             {
                 return fail(
@@ -1742,6 +1746,7 @@ impl Parser<'_> {
             }
             "shared_examples" => self.shared_examples()?,
             "matcher" => self.matcher()?,
+            "factory" => ExprKind::Factory(Box::new(self.factory()?)),
             _ if self.is_loose() => return self.loose_group_line(),
             _ => {
                 let message = match word {

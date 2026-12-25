@@ -259,6 +259,7 @@ impl Context {
                     | ExprKind::Group(_)
                     | ExprKind::Shared(_)
                     | ExprKind::Matcher(_)
+                    | ExprKind::Factory(_)
             ) {
                 let message = "the console does not run tests. Write them to a file and run: \
                                `dzyga test file.dzg`";

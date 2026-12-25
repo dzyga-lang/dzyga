@@ -232,8 +232,40 @@ fn words_of_tests_are_taken() {
         "it_behaves_like",
         "should",
         "matcher",
+        "factory",
     ] {
         let source = format!("macro {word}(x)\n  quote\n    $x\n  end\nend\n");
         check_error(&source, word, &["word of the language"]);
     }
+}
+
+#[test]
+fn factory_from_a_macro() {
+    let source = r#"macro user(type, name, field)
+  quote
+    factory $type do
+      name = $name
+      $field = sequence { |n| twice(n) }
+      trait :admin do
+        role = :admin
+      end
+    end
+  end
+end
+macro twice(x)
+  quote
+    $x * 2
+  end
+end
+class User
+  name : String
+  number : Int
+  role : Symbol = :guest
+end
+user User, "Anya", number
+test "a" do
+  assert build(User, :admin).name == "Anya"
+end
+"#;
+    check_tests(source, &[("a", 23)]);
 }

@@ -835,6 +835,17 @@ impl Context {
     }
 }
 
+impl Context {
+    /// Whether only tests can have this class or mixin.
+    pub fn is_for_tests(&self, class: Option<ClassId>) -> bool {
+        class.is_some_and(|id| {
+            let class = &self.classes[id];
+            let text = &self.classes[class.home()];
+            class.hidden != Hidden::No || text.fields.iter().any(|field| field.is_let)
+        })
+    }
+}
+
 impl Owner {
     /// Code with an object of this class: of a group, its test or a mixin.
     pub fn of_object(cx: &Context, class: ClassId) -> Self {

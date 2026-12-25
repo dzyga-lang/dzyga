@@ -3,7 +3,7 @@
 
 use std::io;
 
-use dzyga_interp::{TestEnv, run_test};
+use dzyga_interp::{Sequences, TestEnv, run_test};
 use dzyga_ir::{Program, lower, lower_file_tests, lower_project_tests};
 use dzyga_syntax::{Sources, parse_one};
 
@@ -20,6 +20,7 @@ fn launch(source: &str, test: usize) -> (String, Vec<(&str, String)>) {
     let mut out = Vec::new();
     let mut failures = Vec::new();
     let env = TestEnv {
+        sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
         out: &mut out,
         errors: &mut io::sink(),
@@ -99,6 +100,7 @@ fn check_files(files: &[(&str, &str)], expected: Result<&[&str], (&str, &[&str])
             let outputs = (0..program.tests.len()).map(|test| {
                 let mut out = Vec::new();
                 let env = TestEnv {
+                    sequences: &mut Sequences::default(),
                     sources: &sources,
                     out: &mut out,
                     errors: &mut io::sink(),

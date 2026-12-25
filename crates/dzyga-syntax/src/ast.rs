@@ -165,6 +165,8 @@ pub enum ExprKind {
     /// `test "name" do ... end`, only allowed directly in a file.
     Test(Box<Test>),
     TestSetup(Box<TestSetup>),
+    /// `factory User do ... end`
+    Factory(Box<Factory>),
     /// `describe Account do ... end`, only allowed directly in a file.
     Group(Box<Group>),
     /// `shared_examples "list" do ... end`: the body of a group that is not in any group yet.
@@ -382,6 +384,31 @@ pub struct Should {
     pub name_span: Span,
     pub args: Vec<Arg>,
     pub span: Span,
+}
+
+/// `factory User do ... end`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Factory {
+    pub path: Vec<String>,
+    pub path_span: Span,
+    pub values: Vec<FactoryValue>,
+    pub traits: Vec<Trait>,
+}
+
+/// `email = sequence { |n| "user#{n}@test.com" }` in a factory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FactoryValue {
+    pub name: String,
+    pub name_span: Span,
+    pub value: Expr,
+}
+
+/// `trait :admin do ... end` in a factory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trait {
+    pub name: String,
+    pub name_span: Span,
+    pub values: Vec<FactoryValue>,
 }
 
 /// `matcher have_balance(amount : Int)`

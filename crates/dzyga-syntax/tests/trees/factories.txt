@@ -1,0 +1,15 @@
+class User
+  name : String
+  email : String
+  role : Symbol = :guest
+end
+class Order
+  user : User
+  total : Int
+end
+factory User { name = <"Anya">; email = sequence() {|n| <"user" #{$n} "@test.com"> }; trait :admin { role = :admin } }
+factory Order { user = build(User); total = 100 }
+test "builds a user" { user = build(User); assert ($user.name() == <"Anya">); assert ($user.email() != build(User).email()); assert ($user.role() == :guest) }
+test "changes some fields" { admin = build(User, :admin, name: <"Oleg">); assert ($admin.role() == :admin); assert ($admin.name() == <"Oleg">) }
+test "builds a list" { users = build_list(User, 2, role: :guest); assert ($users.size() == 2); assert ($users[0].email() != $users[1].email()) }
+test "builds what the field needs" { assert (build(Order, total: 5).user().name() == <"Anya">) }

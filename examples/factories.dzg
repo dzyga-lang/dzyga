@@ -1,0 +1,49 @@
+# Run: dzyga test examples/factories.dzg
+
+class User
+  name : String
+  email : String
+  role : Symbol = :guest
+end
+
+class Order
+  user : User
+  total : Int
+end
+
+factory User do
+  name = "Anya"
+  email = sequence { |n| "user#{n}@test.com" }
+
+  trait :admin do
+    role = :admin
+  end
+end
+
+factory Order do
+  user = build(User)
+  total = 100
+end
+
+test "builds a user" do
+  user = build(User)
+  assert user.name == "Anya"
+  assert user.email != build(User).email
+  assert user.role == :guest
+end
+
+test "changes some fields" do
+  admin = build(User, :admin, name: "Oleg")
+  assert admin.role == :admin
+  assert admin.name == "Oleg"
+end
+
+test "builds a list" do
+  users = build_list(User, 2, role: :guest)
+  assert users.size == 2
+  assert users[0].email != users[1].email
+end
+
+test "builds what the field needs" do
+  assert build(Order, total: 5).user.name == "Anya"
+end

@@ -36,6 +36,7 @@ pub fn run_macro(
         sources: env.sources,
         files: Some(env.files),
         example: None,
+        sequences: None,
     };
     execute(program, func, args, &mut constants, &mut input, &mut output)
 }

@@ -6,7 +6,7 @@ use std::io::{self, LineWriter, StdoutLock, Write};
 use std::sync::mpsc;
 use std::{process, thread};
 
-use dzyga_interp::{TestEnv, run_before_worker, run_test};
+use dzyga_interp::{Sequences, TestEnv, run_before_worker, run_test};
 
 use super::lower;
 use super::messages::{self, Message};
@@ -39,11 +39,13 @@ pub fn serve() -> Result<u8, ()> {
     let project = &project;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;
+    let mut sequences = Sequences::default();
     if !program.before_worker.is_empty() {
         let Ok(number) = numbers.recv() else {
             return Ok(0);
         };
         let env = TestEnv {
+            sequences: &mut sequences,
             sources: &project.sources,
             out: &mut LineWriter::new(io::stderr()),
             errors: &mut io::stderr(),
@@ -58,6 +60,7 @@ pub fn serve() -> Result<u8, ()> {
     for test in numbers {
         let printed = RefCell::new(Printed::new(&mut out));
         let env = TestEnv {
+            sequences: &mut sequences,
             sources: &project.sources,
             out: &mut Shared(&printed),
             errors: &mut Shared(&printed),

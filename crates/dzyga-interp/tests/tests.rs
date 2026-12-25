@@ -1,6 +1,6 @@
 use std::io;
 
-use dzyga_interp::{Env, TestEnv, run, run_test};
+use dzyga_interp::{Env, Sequences, TestEnv, run, run_test};
 use dzyga_ir::{Program, lower, lower_tests};
 use dzyga_syntax::{Sources, parse};
 
@@ -15,6 +15,7 @@ fn launch<'a>(program: &Program, test: usize, source: &'a str) -> Outcome<'a> {
     let mut out = Vec::new();
     let mut failures = Vec::new();
     let env = TestEnv {
+        sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
         out: &mut out,
         errors: &mut io::sink(),

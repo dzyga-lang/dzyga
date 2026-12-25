@@ -85,7 +85,7 @@ impl Context {
     }
 
     /// The number of a new function after all the known ones.
-    fn take_block(&mut self) -> FuncId {
+    pub fn take_block(&mut self) -> FuncId {
         self.blocks.push(None);
         self.first_block + self.blocks.len() - 1
     }
@@ -138,6 +138,7 @@ impl Context {
         let code = std::slice::from_ref(default);
         let mut function = Builder::new(self, Place::Value, Owner::FILE, func, code);
         function.in_param = true;
+        function.in_tests = true;
         let own = std::iter::once((HIDDEN, ty, default.span));
         let typed = function.typed(before.iter().copied());
         function.params(own.chain(typed));

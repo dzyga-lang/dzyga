@@ -22,6 +22,20 @@ pub struct TestEnv<'a> {
     pub errors: &'a mut dyn Write,
     /// Gets every failure at once: `after` may never finish after it.
     pub failed: &'a mut dyn FnMut(Error) -> io::Result<()>,
+    /// The same for all tests of the process.
+    pub sequences: &'a mut Sequences,
+}
+
+/// The last number that each `sequence` gave.
+#[derive(Default)]
+pub struct Sequences(HashMap<FuncId, i64>);
+
+impl Sequences {
+    pub fn next(&mut self, func: FuncId) -> i64 {
+        let last = self.0.entry(func).or_default();
+        *last += 1;
+        *last
+    }
 }
 
 /// The test that is running.
@@ -115,6 +129,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
             failed: env.failed,
             stubs: HashMap::new(),
         }),
+        sequences: Some(env.sequences),
     };
     let mut constants = no_constants(program, Vec::new());
     let mut run = Run {
@@ -139,6 +154,7 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         sources: env.sources,
         files: None,
         example: None,
+        sequences: Some(env.sequences),
     };
     let mut constants = no_constants(program, Vec::new());
     let workers = program.before_worker.iter().map(|(func, _)| *func);

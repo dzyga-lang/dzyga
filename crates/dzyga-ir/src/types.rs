@@ -867,6 +867,7 @@ impl Known<'_> {
                 ty => self.without_nil(ty),
             },
             InstrKind::Gets => self.optional(Ty::Text),
+            InstrKind::Sequence(_) => Ty::Int,
             InstrKind::ReadFile(_) => Ty::Dynamic,
             InstrKind::RunExample(_) => Ty::Nil,
             InstrKind::Stub { result, .. } => Ty::Class(*result),

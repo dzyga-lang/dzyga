@@ -384,6 +384,7 @@ pub fn run(program: &Program, env: Env) -> Result<(), Stop> {
         sources: env.sources,
         files: None,
         example: None,
+        sequences: None,
     };
     let mut constants = no_constants(program, env.args);
     let main = Program::MAIN;
@@ -836,6 +837,11 @@ pub fn execute(
                     ))
                 }
             },
+            InstrKind::Sequence(func) => {
+                let sequences = output.sequences.as_mut();
+                let sequences = sequences.expect("`sequence` is only in tests");
+                Ok(Value::Int(sequences.next(*func)))
+            }
             InstrKind::Gets => {
                 // Otherwise the question would appear after the answer. Flushing on every line is
                 // expensive.

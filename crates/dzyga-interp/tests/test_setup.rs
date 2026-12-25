@@ -2,7 +2,7 @@
 
 use std::io;
 
-use dzyga_interp::{TestEnv, run_before_worker, run_test};
+use dzyga_interp::{Sequences, TestEnv, run_before_worker, run_test};
 use dzyga_ir::{Program, lower, lower_file_tests, lower_project_tests, lower_tests};
 use dzyga_syntax::{Sources, parse, parse_one};
 
@@ -23,6 +23,7 @@ fn launch<'a>(
     let mut out = Vec::new();
     let mut failures = Vec::new();
     let env = TestEnv {
+        sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
         out: &mut out,
         errors: &mut io::sink(),
@@ -327,6 +328,7 @@ fn setup_in_another_file() {
     let program = lower_project_tests(&trees, &sources).checked().unwrap();
     let mut out = Vec::new();
     let env = TestEnv {
+        sequences: &mut Sequences::default(),
         sources: &sources,
         out: &mut out,
         errors: &mut io::sink(),

@@ -148,6 +148,7 @@ impl Names<'_> {
             | ExprKind::TestSetup(_)
             | ExprKind::Shared(_)
             | ExprKind::Matcher(_)
+            | ExprKind::Factory(_)
             | ExprKind::Group(_) => {}
             ExprKind::Str(pieces) => {
                 for piece in pieces {

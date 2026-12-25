@@ -37,6 +37,7 @@ fn show_bangs(project: &Project, trees: &[Tree], out: &mut dyn Write) -> io::Res
                     | ExprKind::Group(_)
                     | ExprKind::Shared(_)
                     | ExprKind::Matcher(_)
+                    | ExprKind::Factory(_)
             )
         };
         let tests = tree.body.iter().filter(|expr| is_test(&expr.kind));

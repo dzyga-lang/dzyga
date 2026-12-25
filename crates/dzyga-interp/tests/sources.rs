@@ -3,7 +3,7 @@
 
 use std::io;
 
-use dzyga_interp::{Env, Stop, TestEnv, run, run_test};
+use dzyga_interp::{Env, Sequences, Stop, TestEnv, run, run_test};
 use dzyga_ir::{lower, lower_tests};
 use dzyga_syntax::{Sources, parse_at};
 
@@ -99,6 +99,7 @@ fn test_from_another_start() {
     let program = program.program.unwrap();
     let (mut errors, mut failures) = (Vec::new(), Vec::new());
     let env = TestEnv {
+        sequences: &mut Sequences::default(),
         sources: &sources,
         out: &mut io::sink(),
         errors: &mut errors,

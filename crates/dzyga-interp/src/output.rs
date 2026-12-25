@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use crate::test::Example;
+use crate::test::{Example, Sequences};
 use dzyga_syntax::{Sources, Span, without_marks};
 
 pub struct Output<'a> {
@@ -14,6 +14,8 @@ pub struct Output<'a> {
     pub files: Option<ReadFile<'a>>,
     /// The test that `example.run` belongs to.
     pub example: Option<Example<'a>>,
+    /// Only tests have it.
+    pub sequences: Option<&'a mut Sequences>,
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;

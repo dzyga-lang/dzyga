@@ -33,6 +33,7 @@ const TAKEN: &[&str] = &[
     "it_behaves_like",
     "should",
     "matcher",
+    "factory",
     "stub",
     "error",
     "private",

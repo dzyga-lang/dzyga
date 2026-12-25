@@ -1366,6 +1366,51 @@ fn test_helpers_in_a_project() {
     assert_eq!(run, (Some(0), "main\n".into(), String::new()));
 }
 
+#[test]
+fn example_with_factories() {
+    let out = dzyga_in_repo(&["test", "examples/factories.dzg"]);
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let expected = fs::read(examples.join("factories.out")).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout == expected, "the output differs from .out");
+}
+
+/// `sequence` goes on in the next test of the same process.
+#[test]
+fn factories_in_a_project() {
+    let main = "class User\n  number : Int\nend\nputs \"main\"\n";
+    let factory = "factory User do\n  number = sequence { |n| n }\nend\n";
+    let tests: String = (0..200)
+        .map(|i| format!("test \"{i}\" do\n  puts build(User).number\nend\n"))
+        .collect();
+    let folder = save_project(
+        "factories_in_a_project",
+        &[
+            ("Spinfile", b"dzyga \"0.1\"\n"),
+            ("main.dzg", main.as_bytes()),
+            ("tests/a.dzg", tests.as_bytes()),
+            ("tests/factories.dzg", factory.as_bytes()),
+        ],
+    );
+    let (code, out, errors) = test_in(&folder, &[]);
+    assert_eq!((code, &*errors), (Some(0), ""), "{out}");
+    let numbers = out
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("| "));
+    let mut numbers: Vec<usize> = numbers.map(|number| number.parse().unwrap()).collect();
+    numbers.sort_unstable();
+    // Each process counts from 1, there are at most as many processes as numbers 1.
+    let processes = numbers.iter().filter(|number| **number == 1).count();
+    assert_eq!(numbers.len(), 200);
+    assert!(numbers[199] >= 200 / processes, "{numbers:?}");
+    for number in &numbers {
+        let same = numbers.iter().filter(|other| *other == number).count();
+        assert!(same <= processes, "{numbers:?}");
+    }
+    let run = dzyga_in(&folder, &["run", "main.dzg"]);
+    assert_eq!(run, (Some(0), "main\n".into(), String::new()));
+}
+
 /// The real function has a decorator, and code of another file calls it.
 #[test]
 fn stub_in_a_project() {

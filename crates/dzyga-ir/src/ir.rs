@@ -1685,6 +1685,8 @@ pub enum InstrKind {
     },
     /// The next line of input or `nil`.
     Gets,
+    /// The next number of the `sequence` from this function: 1, 2 and so on in one process.
+    Sequence(FuncId),
     /// `File.read!(path)` in a macro: the text of the file.
     ReadFile(VarId),
     /// `example.run` in the `around` of a test with this number.
@@ -1804,6 +1806,7 @@ impl InstrKind {
             | Self::EndWalk
             | Self::New(_)
             | Self::RunExample(_)
+            | Self::Sequence(_)
             | Self::Gets => Vec::new(),
             Self::Lambda { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],

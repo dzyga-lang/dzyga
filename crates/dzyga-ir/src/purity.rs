@@ -299,6 +299,9 @@ impl<'a> Purity<'a> {
             InstrKind::Puts(_) | InstrKind::Dbg { .. } => step.does = Some("prints".into()),
             InstrKind::Log { .. } => step.does = Some("writes to the log".into()),
             InstrKind::Gets => step.does = Some("reads input".into()),
+            InstrKind::Sequence(_) => {
+                step.does = Some("takes the next number of `sequence`".into())
+            }
             // Fields get their values as in `new`.
             InstrKind::ParseJson { ty, .. } => {
                 let (classes, types) = (&self.program.classes, &self.program.types);

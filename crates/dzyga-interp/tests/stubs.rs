@@ -2,7 +2,7 @@
 
 use std::io;
 
-use dzyga_interp::{Env, TestEnv, run, run_test};
+use dzyga_interp::{Env, Sequences, TestEnv, run, run_test};
 use dzyga_ir::{Program, lower, lower_file_tests, lower_project_tests, lower_tests};
 use dzyga_syntax::{Sources, parse, parse_one};
 
@@ -19,6 +19,7 @@ fn launch(source: &str, test: usize) -> (String, Vec<(&str, String)>) {
     let mut out = Vec::new();
     let mut failures = Vec::new();
     let env = TestEnv {
+        sequences: &mut Sequences::default(),
         sources: &Sources::one("a.dzg", source),
         out: &mut out,
         errors: &mut io::sink(),
@@ -45,6 +46,7 @@ fn failure(lib: &str, test: &str) -> (String, String) {
     let program = lowered.checked().unwrap_or_else(|e| panic!("{e:?}"));
     let mut failures = Vec::new();
     let env = TestEnv {
+        sequences: &mut Sequences::default(),
         sources: &sources,
         out: &mut io::sink(),
         errors: &mut io::sink(),

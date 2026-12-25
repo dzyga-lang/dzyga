@@ -49,6 +49,13 @@ cargo run -- test examples/stub.dzg
 cargo run -- test examples/test_helpers.dzg
 ```
 
+`factories` shows ready objects for tests: `factory`, `build` and `build_list`. Its `.out` is a
+report too:
+
+```bash
+cargo run -- test examples/factories.dzg
+```
+
 `project` is a project with several files:
 
 | Files | What is in them |

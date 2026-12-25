@@ -214,6 +214,9 @@ impl Context {
                     self.collect_group(group, None, items, next_id);
                 }
                 ExprKind::Matcher(matcher) => self.collect_matcher(matcher),
+                ExprKind::Factory(factory) => {
+                    self.factories.texts.push(Rc::new((**factory).clone()))
+                }
                 _ => {}
             }
         }

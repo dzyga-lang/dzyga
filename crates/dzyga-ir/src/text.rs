@@ -338,6 +338,7 @@ impl Program {
                         .try_for_each(|(name, value)| write!(f, ", {name}: {}", var(value)))
                 }
                 InstrKind::Gets => write!(f, "gets()"),
+                InstrKind::Sequence(func) => write!(f, "sequence {func}"),
                 InstrKind::ToJson(value) => write!(f, "json of {}", var(value)),
                 InstrKind::ParseJson { text, ty, .. } => write!(
                     f,

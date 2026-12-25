@@ -85,6 +85,7 @@ impl Session {
             sources: streams.sources,
             files: None,
             example: None,
+            sequences: None,
         };
         let cells = self.cells.clone();
         execute(

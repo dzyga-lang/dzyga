@@ -34,5 +34,5 @@ pub use console::{Session, Streams};
 pub use input::Input;
 pub use macros::{MacroEnv, run_macro};
 pub use run::{Env, Stop, run};
-pub use test::{TestEnv, run_before_worker, run_test};
+pub use test::{Sequences, TestEnv, run_before_worker, run_test};
 pub use value::{Asked, Code, TextParts, Value};
