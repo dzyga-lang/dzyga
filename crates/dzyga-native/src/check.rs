@@ -33,11 +33,10 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
     let changing = structs::changing(program);
     let mut clearing = None;
     let mut sizes = Sizes::new();
-    let mut rest = Vec::new();
     let mut skipped = copied.quiet.clone();
     while let Some(id) = queue.pop() {
         let place = places.get(&id).copied();
-        let told = [errors.len(), skipped.len(), rest.len()];
+        let told = [errors.len(), skipped.len()];
         let own = unsupported.iter().filter(|found| found.func == id);
         errors.extend(own.map(|found| found.error.clone()));
         let function = &program.functions[id];
@@ -45,7 +44,7 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
         check_function(program, function, &mut errors);
         check_values(program, function, &mut sizes, &mut errors);
         errors.extend(changes::check(program, id, &changing));
-        arrays::check(program, id, type_errors, &mut errors, &mut rest);
+        arrays::check(program, id, &mut errors);
         optional::check(program, id, &changing, &mut clearing, &mut errors);
         let instrs = function.blocks.iter().flat_map(|block| &block.instrs);
         for instr in instrs {
@@ -75,7 +74,7 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
             }
         }
         // Nobody can see the text of the library, so the place of the call is shown.
-        let lists = [&mut errors, &mut skipped, &mut rest];
+        let lists = [&mut errors, &mut skipped];
         for (list, told) in lists.into_iter().zip(told) {
             for error in list[told..]
                 .iter_mut()
@@ -94,7 +93,6 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
         for id in &found {
             errors.extend(first_unknown(program, &program.functions[*id]));
         }
-        errors.append(&mut rest);
     }
     if errors.is_empty() {
         return Ok(found.into_iter().collect());
@@ -197,12 +195,12 @@ pub fn is_compiled(types: &Types, ty: Ty) -> bool {
     !is_unknown(types, ty)
 }
 
-/// Whether a field can have this type. An array in a struct needs an owner, we cannot do it yet.
+/// Whether a field can have this type.
 pub fn is_field(types: &Types, ty: Ty) -> bool {
     if let Ty::Struct(_) | Ty::Enum(_) = ty {
         return types.is_plain(ty);
     }
-    is_compiled(types, ty) && !matches!(ty, Ty::Array(_))
+    is_compiled(types, ty)
 }
 
 /// Whether elements of an array can have this type.
@@ -248,7 +246,7 @@ pub fn is_unknown(types: &Types, ty: Ty) -> bool {
     if let Ty::Optional(id) = ty {
         return !types.is_plain(types.item(id));
     }
-    if let Ty::Tuple(_) = ty {
+    if let Ty::Tuple(_) | Ty::Array(_) = ty {
         return !types.is_plain(ty);
     }
     let is_object = matches!(
@@ -269,16 +267,6 @@ pub fn is_unknown(types: &Types, ty: Ty) -> bool {
 pub fn unsupported(span: Span, what: &str) -> Error {
     let message = format!("not supported yet: {what}");
     Error { span, message }
-}
-
-/// Where the part of a tuple that we cannot keep is written, if it is not a variable.
-fn part_place(function: &Function, parts: &[VarId]) -> Option<Span> {
-    let part = parts
-        .iter()
-        .find(|part| matches!(function.vars[**part].ty, Ty::Array(_)))?;
-    let mut instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-    let made = instrs.find(|instr| instr.target == *part)?;
-    function.vars[*part].name.is_none().then_some(made.span)
 }
 
 fn is_table(program: &Program, kind: &InstrKind) -> bool {
@@ -329,11 +317,7 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
                 InstrKind::Method { receiver, .. } if tables.contains(receiver) => None,
                 kind => problem(program, function, kind),
             };
-            let span = match &instr.kind {
-                InstrKind::Tuple(parts) => part_place(function, parts).unwrap_or(instr.span),
-                _ => instr.span,
-            };
-            errors.extend(what.map(|what| unsupported(span, &what)));
+            errors.extend(what.map(|what| unsupported(instr.span, &what)));
         }
     }
     // One error for a function is enough.
@@ -358,11 +342,12 @@ fn check_values(
     let params = function.vars[..function.params].iter();
     let types = &program.types;
     for (ty, span) in made.chain(params.map(|var| (var.ty, None))) {
-        let ty = match ty {
-            Ty::Array(id) => types.item(id),
-            ty => ty,
-        };
         let ty = types.without_nil(ty);
+        let ty = std::iter::successors(Some(ty), |ty| match ty {
+            Ty::Array(id) => Some(types.without_nil(types.item(*id))),
+            _ => None,
+        });
+        let ty = ty.last().expect("the first one is always there");
         // The code that makes another tuple or gives the types of `Pair(String, Int)` has told.
         let is_whole =
             matches!(ty, Ty::Struct(_) | Ty::Enum(_) | Ty::Tuple(_)) && types.is_plain(ty);
@@ -435,7 +420,9 @@ fn check_data(program: &Program, id: EnumId, errors: &mut Vec<Error>) {
         for (ty, (text, span)) in variant.types.iter().zip(&variant.written) {
             let what = if !is_field(&program.types, *ty) || *ty == Ty::Nil {
                 format!("type `{text}`")
-            } else if structs::holds_itself(program, Ty::Enum(id), *ty) {
+            } else if structs::holds_itself(program, Ty::Enum(id), *ty)
+                || structs::is_endless(program, *ty)
+            {
                 format!("type `{text}`: `enum {}` contains itself", about.name)
             } else {
                 continue;
@@ -448,10 +435,7 @@ fn check_data(program: &Program, id: EnumId, errors: &mut Vec<Error>) {
 fn first_unknown(program: &Program, function: &Function) -> Option<Error> {
     let strange = |end: &End| !matches!(end, End::Jump(_) | End::Branch { .. } | End::Return(_));
     function.blocks.iter().find_map(|block| {
-        let unknown = |instr: &Instr| match function.vars[instr.target].ty {
-            Ty::Array(id) => !is_item(&program.types, program.types.item(id)),
-            ty => !is_compiled(&program.types, ty),
-        };
+        let unknown = |instr: &Instr| !is_compiled(&program.types, function.vars[instr.target].ty);
         let instr = block.instrs.iter().find(|instr| unknown(instr));
         let instr = instr.or_else(|| block.instrs.last().filter(|_| strange(&block.end)));
         instr.map(|instr| unsupported(instr.span, "this code"))

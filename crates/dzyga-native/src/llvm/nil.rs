@@ -35,13 +35,13 @@ impl Code<'_, '_> {
         }
         let room = self.room(ty);
         match &value {
-            Some(Given { ty: own, code }) if in_memory(*own) => {
+            Some(Given { ty: own, code, .. }) if in_memory(*own) => {
                 self.convert(*own, code, ty, &room);
             }
-            Some(Given { ty: own, code }) => self.put(*own, code, ty, &room),
+            Some(Given { ty: own, code, .. }) => self.put(*own, code, ty, &room),
             None => self.clear(ty, &room),
         }
-        Given { ty, code: room }
+        Given::new(ty, room)
     }
 
     /// Says whether there is a value in the `T?` at this pointer.
@@ -56,7 +56,7 @@ impl Code<'_, '_> {
     /// Writes `nil` to the `T?` at this pointer.
     pub fn clear(&mut self, ty: Ty, pointer: &str) {
         self.set_there(ty, pointer, "false");
-        if self.module.bare(ty) == Ty::Text {
+        if matches!(self.module.bare(ty), Ty::Text | Ty::Array(_)) {
             // Nobody can work with it any more, and the GC can free it.
             self.line(&format!("store ptr null, ptr {pointer}"));
         }
@@ -146,7 +146,10 @@ impl Code<'_, '_> {
         } else if types.contains(&Ty::Nil) {
             let value = if types[0] == Ty::Nil { b } else { a };
             self.value(&format!("xor i1 {value}, true"))
-        } else if types.into_iter().all(in_memory) {
+        } else if types
+            .into_iter()
+            .all(|ty| in_memory(ty) || matches!(ty, Ty::Array(_)))
+        {
             self.flush();
             let result = format!("%n{}", self.name());
             writeln!(self.rooms, "  {result} = alloca i1").unwrap();

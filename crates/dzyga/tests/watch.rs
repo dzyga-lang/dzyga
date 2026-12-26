@@ -1352,3 +1352,79 @@ fn functions_in_rust() {
         "{errors:?}"
     );
 }
+
+// Macros of modules
+
+#[test]
+fn macro_of_a_spin_and_use() {
+    let spec = |times: u8| {
+        format!(
+            "module Spec\n  macro more(x)\n    quote\n      $x * {times}\n    end\n  end\nend\n"
+        )
+    };
+    let main = "use Spec\nputs more(4)\n";
+    let first = spec(2);
+    let files = [
+        ("app/Spinfile", "spin \"spec\", path: \"../spec\"\n"),
+        ("app/main.dzg", main),
+        ("spec/Spinfile", ""),
+        ("spec/spec.dzg", &*first),
+    ];
+    let folder = save_files("module_macro", &files).join("app");
+    let watch = Watch::start_in(folder, &["main.dzg"], Stdio::piped());
+    watch.out.expect(&["8"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("../spec/spec.dzg", &spec(3));
+    watch.expect_run("../spec/spec.dzg", "12");
+    watch.save("main.dzg", "puts more(4)\n");
+    let errors = watch.errors.until(BROKEN);
+    assert!(
+        errors.iter().any(|line| line.contains("`use Spec`")),
+        "{errors:#?}"
+    );
+    watch.save("main.dzg", main);
+    watch.expect_run("main.dzg", "12");
+    watch.end();
+}
+
+// Members of a repository
+
+const MEMBER: [(&str, &str); 3] = [
+    ("Spinfile", "members \"apps/*\"\n"),
+    ("apps/web/Spinfile", ""),
+    ("apps/web/main.dzg", "puts \"web\"\n"),
+];
+
+#[test]
+fn change_in_the_root_of_a_repository() {
+    let watch = Watch::start("root", &MEMBER, &["apps/web/main.dzg"]);
+    watch.out.expect(&["web"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("Spinfile", "members \"apps/*\"\ndzyga \"9.9\"\n");
+    let error = watch.errors.until(BROKEN);
+    assert!(error[0].starts_with("Spinfile:2:7: "), "{error:?}");
+    watch.save("Spinfile", "members \"apps/*\"\n# fixed\n");
+    watch.expect_run("Spinfile", "web");
+    watch.save("Spinfile.lock", "format 1\n");
+    watch.expect_run("Spinfile.lock", "web");
+    // The project is not a member any more, and its own `Spinfile.lock` has always been here.
+    watch.save("Spinfile", "members \"apps/w\"\n");
+    watch.expect_run("Spinfile", "web");
+    watch.end();
+}
+
+#[test]
+fn folder_of_a_member_appears() {
+    let watch = Watch::start("new_member", &MEMBER, &["apps/web/main.dzg"]);
+    watch.out.expect(&["web"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("Spinfile", "members \"apps/*\", \"libs/*\"\n");
+    let error = watch.errors.until(BROKEN);
+    assert!(error[0].starts_with("Spinfile:1:19: "), "{error:?}");
+    let new = watch.folder.join("not ready");
+    fs::create_dir_all(new.join("http")).unwrap();
+    fs::write(new.join("http/Spinfile"), "").unwrap();
+    fs::rename(new, watch.folder.join("libs")).unwrap();
+    watch.expect_run("Spinfile", "web");
+    watch.end();
+}

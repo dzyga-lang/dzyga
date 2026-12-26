@@ -15,13 +15,21 @@ use crate::lock::{Lock, Locked};
 
 /// What to install.
 pub struct Request<'a> {
-    /// The root of the project.
-    pub root: &'a Path,
-    /// Spins from its `Spinfile`.
-    pub spins: &'a [Needed],
+    /// The project, and after it the members of its repository.
+    pub projects: &'a [Asker],
     /// Versions from here come first.
     pub lock: &'a Lock,
     pub update: Update,
+}
+
+/// A project that needs spins.
+pub struct Asker {
+    /// The path from the root of the repository, empty for the root itself.
+    pub name: String,
+    /// The real path.
+    pub folder: PathBuf,
+    /// Spins from its `Spinfile`.
+    pub spins: Vec<Needed>,
 }
 
 /// Which spins take new versions even if the old ones are good.
@@ -42,7 +50,9 @@ pub struct Chosen {
 /// the others do not agree with the newest. Versions from the lock file change only if there is no
 /// other way. The error is for a person.
 pub fn choose(request: &Request, cache: &mut Cache) -> Result<Chosen, String> {
-    let forced = request.spins.iter().filter(|spin| spin.is_forced);
+    let root = request.projects.first();
+    let forced = root.into_iter().flat_map(|root| &root.spins);
+    let forced = forced.filter(|spin| spin.is_forced);
     let is_held = |name: &String| match &request.update {
         Update::Nothing => true,
         Update::All => false,
@@ -58,7 +68,15 @@ pub fn choose(request: &Request, cache: &mut Cache) -> Result<Chosen, String> {
     };
     let state = loop {
         let mut state = State::default();
-        search.ask(&mut state, By::Project, request.root, request.spins);
+        for (i, project) in request.projects.iter().enumerate() {
+            let by = match i {
+                0 if request.projects.len() == 1 => By::Project("the project"),
+                0 => By::Project("the root"),
+                _ => By::Member(project.name.clone()),
+            };
+            search.ask(&mut state, by, &project.folder, &project.spins);
+            state.folders.insert(project.folder.clone());
+        }
         match search.solve(state) {
             Ok(state) => break state,
             Err(Failure::Stop(message)) => return Err(message),
@@ -94,7 +112,10 @@ pub const NO_RUST: &str = "not supported yet: a spin from git with functions in 
 /// Who asks for a spin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum By {
-    Project,
+    /// What to call it.
+    Project(&'static str),
+    /// Another project of the repository.
+    Member(String),
     /// A spin from a folder. The second name is the spin from git that has brought it here.
     Folder(String, Option<String>),
     Git(String, Version),
@@ -104,7 +125,7 @@ impl By {
     /// The spin whose other version could ask for something else.
     fn owner(&self) -> Option<&String> {
         match self {
-            Self::Project => None,
+            Self::Project(_) | Self::Member(_) => None,
             Self::Folder(_, owner) => owner.as_ref(),
             Self::Git(name, _) => Some(name),
         }
@@ -114,8 +135,8 @@ impl By {
 impl fmt::Display for By {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::Project => f.write_str("the project"),
-            Self::Folder(name, _) => write!(f, "`{name}`"),
+            Self::Project(name) => f.write_str(name),
+            Self::Member(name) | Self::Folder(name, _) => write!(f, "`{name}`"),
             Self::Git(name, version) => write!(f, "`{name}` {version}"),
         }
     }
@@ -141,6 +162,8 @@ struct State {
     /// How many of them are already looked at.
     done: usize,
     taken: BTreeMap<String, Taken>,
+    /// Folders whose `Spinfile`s have already asked.
+    folders: BTreeSet<PathBuf>,
 }
 
 impl State {
@@ -174,7 +197,7 @@ struct Search<'a> {
 impl Search<'_> {
     fn ask(&self, state: &mut State, by: By, folder: &Path, spins: &[Needed]) {
         for needed in spins {
-            if by != By::Project && self.forced.contains(&needed.name) {
+            if !matches!(by, By::Project(_)) && self.forced.contains(&needed.name) {
                 continue;
             }
             state.asks.push(Ask {
@@ -194,19 +217,24 @@ impl Search<'_> {
                 (None, Origin::Git(address)) => return self.take(&state, name, address),
                 // The same name for two folders is an error with a place in `Spinfile`. It is found
                 // later, like everything else that is wrong with folders.
-                (Some(Taken::Folder), Origin::Path(_)) => {}
-                (None, Origin::Path(path)) => {
+                (Some(Taken::Folder), Origin::Path(_)) if self.request.projects.len() == 1 => {}
+                (None | Some(Taken::Folder), Origin::Path(path)) => {
                     let owner = self.repos.owner(&folder);
                     let found = fs::canonicalize(folder.join(path)).ok();
                     // A spin from git cannot make this command read other folders.
                     let is_own = |found: &PathBuf| owner.is_none_or(|own| found.starts_with(own));
                     if let Some(folder) = found.filter(is_own) {
+                        state.taken.insert(name.clone(), Taken::Folder);
+                        state.done += 1;
+                        if !state.folders.insert(folder.clone()) {
+                            continue;
+                        }
                         let text = fs::read_to_string(folder.join("Spinfile"));
                         let spins = parse_spinfile(&text.unwrap_or_default());
                         let spins = spins.unwrap_or_default().spins;
                         let by = By::Folder(name.clone(), by.owner().cloned());
                         self.ask(&mut state, by, &folder, &spins);
-                        state.taken.insert(name.clone(), Taken::Folder);
+                        continue;
                     }
                 }
                 (Some(Taken::Git(spin)), Origin::Git(address)) if suits(spin, address, &needed) => {
@@ -354,8 +382,9 @@ impl Search<'_> {
                 };
                 lines.push(format!("  {}: {from}", ask.by));
             }
+            let who = self.who();
             lines.push(format!(
-                "choose one of them for everybody in the `Spinfile` of the project: \
+                "choose one of them for everybody in the `Spinfile` of {who}: \
                  `spin \"{name}\", git: \"{address}\", force: true`"
             ));
             return Ok(lines.join("\n"));
@@ -411,12 +440,22 @@ impl Search<'_> {
             }
             let newest = versions.iter().find(|version| !version.is_pre());
             let newest = newest.expect("it was checked above");
+            let who = self.who();
             lines.push(format!(
-                "the project can choose for everybody in its `Spinfile`: \
+                "{who} can choose for everybody in its `Spinfile`: \
                  `spin \"{name}\", \"{newest}\", git: \"{address}\", force: true`"
             ));
         }
         Ok(lines.join("\n"))
+    }
+
+    /// Whose `Spinfile` chooses for everybody.
+    fn who(&self) -> &'static str {
+        if self.request.projects.len() == 1 {
+            "the project"
+        } else {
+            "the root of the repository"
+        }
     }
 
     /// Whether an update of the one who asks could help.

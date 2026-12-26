@@ -627,24 +627,12 @@ fn types_of_array_operations() {
 #[test]
 fn arrays_in_a_signature() {
     let source = "def f(items : Array(Int)) : Array(Float)\n  [1]\nend\nf([1])";
-    let expected = [
-        (
-            "Array(Int)",
-            "not supported yet: parameter of type `Array(Int)` without `borrow`, write `borrow \
-             Array(Int)`"
-                .to_string(),
-        ),
-        (
-            "Array(Float)",
-            "not supported yet: type `Array(Float)`".to_string(),
-        ),
-    ];
-    assert_eq!(unsupported(source), expected);
-    let source = "def f(items : borrow Array(String))\nend\nf([])";
     assert_eq!(unsupported(source), []);
-    let source = "def f(items : borrow Array(Array(Int)))\nend\nf([])";
-    let message = "not supported yet: type `Array(Array(Int))`";
-    let expected = [("Array(Array(Int))", message.to_string())];
+    let source = "def f(items : borrow Array(Array(String)))\nend\nf([])";
+    assert_eq!(unsupported(source), []);
+    let source = "def f(items : borrow Array(Hash(Int, Int)))\nend\nf([])";
+    let message = "not supported yet: type `Array(Hash(Int, Int))`";
+    let expected = [("Array(Hash(Int, Int))", message.to_string())];
     assert_eq!(unsupported(source), expected);
 }
 

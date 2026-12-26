@@ -1174,11 +1174,11 @@ fn constants_that_change_or_are_not_ready() {
 fn other_types_are_not_supported() {
     for (i, (before, ty)) in [
         ("class User\nend\n", "User"),
-        ("", "Array(Int)"),
-        ("", "(Int, Array(Int))"),
+        ("", "Array(Hash(Int, Int))"),
+        ("", "(Int, Hash(Int, Int))"),
         ("", "Hash(Int, Int)"),
         ("", "(Int -> Int)"),
-        ("struct Pair(T)\n  a : T\nend\n", "Pair(Array(String))"),
+        ("struct Pair(T)\n  a : T\nend\n", "Pair(Hash(Int, Int))"),
     ]
     .into_iter()
     .enumerate()
@@ -1200,8 +1200,12 @@ fn other_types_are_not_supported() {
             assert!(errors.contains(&expected), "{expected}\n{errors}");
         }
     }
-    let field = "struct Box\n  name : Array(Int)\nend\nx : Box? = nil\nputs x";
-    check_errors("nil_type_field", field, &[("2:10", "type `Array(Int)`")]);
+    let field = "struct Box\n  name : Hash(Int, Int)\nend\nx : Box? = nil\nputs x";
+    check_errors(
+        "nil_type_field",
+        field,
+        &[("2:10", "type `Hash(Int, Int)`")],
+    );
 }
 
 #[test]

@@ -13,6 +13,7 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 
 use crate::MAX_CALLS;
+use crate::native::later::Later;
 
 /// Small objects lie in blocks of this size, one block has objects of one size.
 const BLOCK: usize = 64 * 1024;
@@ -36,15 +37,16 @@ const FREE: usize = MARK;
 /// one too. The rest is a reserve.
 const ROOTS: usize = 2 * MAX_CALLS;
 
-/// How to work with the objects of one kind.
+/// How to work with the objects of one kind. The compiler makes them too, see `llvm/heap.rs` of
+/// `dzyga-native`.
 #[repr(C, align(8))]
 pub struct Shape {
     /// Calls `Marks::add` for every reference in the object. `None` if there are none.
-    pub mark: Option<unsafe fn(*mut Object, &mut Marks)>,
-    /// Frees what the object holds outside of the heap and says how many bytes that was.
-    pub drop: Option<unsafe fn(*mut Object)>,
+    pub mark: Option<unsafe extern "C" fn(*mut Marks, *mut Object)>,
+    /// Frees what the object holds outside of the heap.
+    pub drop: Option<unsafe extern "C" fn(*mut Object)>,
     /// How many bytes the object holds outside of the heap.
-    pub outside: Option<unsafe fn(*const Object) -> usize>,
+    pub outside: Option<unsafe extern "C" fn(*const Object) -> usize>,
 }
 
 /// The beginning of every object.
@@ -67,6 +69,24 @@ impl Object {
             lost();
         }
         own == address(shape)
+    }
+
+    /// The shape of the object. `None` if it is a part of the program or lies on the stack.
+    ///
+    /// # Safety
+    /// `object` must be good, and there must be no cleaning now.
+    pub unsafe fn shape(object: *const Self) -> Option<&'static Shape> {
+        // SAFETY: the caller promises this.
+        unsafe { ((*object).shape as *const Shape).as_ref() }
+    }
+
+    /// Gives another shape to an object of the heap.
+    ///
+    /// # Safety
+    /// As above, and the object must fit the shape.
+    pub unsafe fn put_shape(object: *mut Self, shape: &'static Shape) {
+        // SAFETY: the caller promises this.
+        unsafe { (*object).shape = address(shape) };
     }
 }
 
@@ -158,6 +178,8 @@ pub struct Heap {
     taken: usize,
     /// When to clean next time.
     limit: usize,
+    /// Calls of the program that wait for their turn, see `native/later.rs`.
+    pub later: Later,
     /// For tests: clean every time.
     always: bool,
 }
@@ -192,6 +214,7 @@ impl Heap {
             marks: Marks::default(),
             taken: 0,
             limit: LEAST,
+            later: Later::default(),
             always,
         });
         heap.top = heap.roots.as_mut_ptr();
@@ -227,7 +250,7 @@ impl Heap {
         object
     }
 
-    /// The new object holds this many bytes outside of the heap.
+    /// An object holds this many bytes more outside of the heap.
     pub fn note(&mut self, bytes: usize) {
         self.taken += bytes;
     }
@@ -244,10 +267,13 @@ impl Heap {
                 ((*root).mark)(&raw mut marks, (*root).place);
                 root = root.add(1);
             }
+            for object in self.later.objects() {
+                marks.add(object);
+            }
             while let Some(object) = marks.rest.pop() {
                 let shape = ((*object).shape & !MARK) as *const Shape;
                 if let Some(mark) = (*shape).mark {
-                    mark(object, &mut marks);
+                    mark(&raw mut marks, object);
                 }
             }
         }
@@ -408,17 +434,19 @@ mod tests {
     }
 
     static PAIR: Shape = Shape {
-        mark: Some(|object, marks| {
-            let pair: *mut Pair = object.cast();
-            // SAFETY: only pairs have this shape.
-            unsafe {
-                marks.add((*pair).left);
-                marks.add((*pair).right);
-            }
-        }),
+        mark: Some(mark_pair),
         drop: None,
         outside: None,
     };
+    unsafe extern "C" fn mark_pair(marks: *mut Marks, object: *mut Object) {
+        let pair: *mut Pair = object.cast();
+        // SAFETY: only pairs have this shape.
+        unsafe {
+            (*marks).add((*pair).left);
+            (*marks).add((*pair).right);
+        }
+    }
+
     static PLAIN: Shape = Shape {
         mark: None,
         drop: None,

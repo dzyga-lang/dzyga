@@ -2,14 +2,12 @@
 
 use dzyga_ir::{Spread, VarId, Written};
 use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_runtime::range::check_spread;
+use dzyga_runtime::{few_parts, no_memory_for_size};
 
 use crate::fault::Fault;
 use crate::ops::{self, Outcome};
 use crate::value::Value;
-
-/// How many arguments a call with `*` can have. Without a limit `f(*(1..n))` with a huge `n` would
-/// take all the memory.
-const MAX_ARGS: usize = 10_000_000;
 
 /// A new array of the arguments that the collection gives. Structs in it are copies.
 pub fn splat(value: &Value) -> Outcome {
@@ -30,15 +28,9 @@ fn size(value: &Value) -> Result<usize, Fault> {
         Value::Tuple(tuple) => tuple.parts.len(),
         Value::Set(table) => table.size(),
         Value::Range(range) => {
-            let missing = match (range.start, range.end) {
-                (None, _) => "start",
-                (_, None) => "end",
-                _ => return Ok(usize::try_from(range.passes()).unwrap_or(usize::MAX)),
-            };
-            return Err(Fault::new(
-                ErrorKind::Call,
-                format!("range `{range}` has no {missing}, it cannot be spread with `*`"),
-            ));
+            let count = range.plain().spread();
+            let count = count.map_err(|reason| Fault::new(ErrorKind::Call, reason))?;
+            usize::try_from(count).unwrap_or(usize::MAX)
         }
         other => {
             let ty = other.type_name();
@@ -79,10 +71,8 @@ fn copy_all(from: &[Value], to: &mut Vec<Value>) -> Result<(), Fault> {
 
 /// An empty list that already has room for this many elements.
 fn reserved(size: usize) -> Result<Vec<Value>, Fault> {
-    ops::list(size).ok_or_else(|| {
-        let text = format!("not enough memory for an array, its size is {size}");
-        Fault::last(text)
-    })
+    ops::list(size)
+        .ok_or_else(|| Fault::last(no_memory_for_size(i64::try_from(size).unwrap_or(i64::MAX))))
 }
 
 /// One array out of several. They were created only for this, so we take the elements without
@@ -120,9 +110,7 @@ pub fn check_parts(value: &Value, count: usize) -> Outcome {
     if given < count {
         return Err(Fault::new(
             ErrorKind::Type,
-            format!(
-                "the left side of `=` needs at least this many values: {count}, the {what} has: {given}"
-            ),
+            few_parts(number(count), what, number(given)),
         ));
     }
     Ok(Value::Nil)
@@ -185,11 +173,9 @@ pub fn unfold(vars: &[Value], spread: &Spread) -> Result<(Vec<Value>, Written), 
 }
 
 fn check_size(size: usize) -> Result<(), Fault> {
-    if size <= MAX_ARGS {
-        return Ok(());
-    }
-    Err(Fault::new(
-        ErrorKind::Call,
-        format!("too many arguments: {size}, a call with `*` can have at most {MAX_ARGS}"),
-    ))
+    check_spread(number(size)).map_err(|reason| Fault::new(ErrorKind::Call, reason))
+}
+
+fn number(count: usize) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
 }

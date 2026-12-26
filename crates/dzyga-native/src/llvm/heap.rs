@@ -9,38 +9,64 @@
 //! data of other variants too. So all of them are good or null: a place is filled with zeros before
 //! anything is written there.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use dzyga_ir::{BinaryOp, FuncId, InstrKind, Program, Ty, VarId};
 
+use super::arrays::{DATA, SIZE, stored};
 use super::parts::in_memory;
 use super::{Code, Module, llvm};
-use crate::structs::{calls, inner, shown, visit};
+use crate::structs::{calls, equalities, inner, shown, visit, visit_value};
 
 /// The line that goes away or becomes the end of the entry, see `Code::frame`.
 const LEAVE: &str = "  ; leave\n";
 
+/// What lies in a place that the GC looks at.
+#[derive(Clone, Copy)]
+pub enum Spot {
+    Value(Ty),
+    /// The header of an array with such elements.
+    Header(Ty),
+}
+
+impl Spot {
+    fn llvm(self) -> Cow<'static, str> {
+        match self {
+            Spot::Value(ty) => llvm(ty),
+            Spot::Header(_) => "%array".into(),
+        }
+    }
+}
+
 /// Whether there can be a reference in such a value.
-pub fn has_references(program: &Program, ty: Ty) -> bool {
-    let ty = match ty {
-        Ty::Array(id) => program.types.item(id),
-        ty => ty,
-    };
+fn has_references(program: &Program, ty: Ty) -> bool {
     let mut found = false;
-    visit(program, ty, |ty| {
-        found |= ty == Ty::Text;
+    visit_value(program, ty, |ty| {
+        found |= matches!(ty, Ty::Text | Ty::Array(_));
         !found
     });
     found
 }
 
+/// Whether comparing two such values can need copies in the heap: an own `==` that waits.
+fn keeps_pairs(program: &Program, ty: Ty) -> bool {
+    let mut has_arrays = false;
+    visit(program, ty, |ty| {
+        has_arrays |= matches!(ty, Ty::Array(_));
+        !has_arrays
+    });
+    has_arrays && !equalities(program, ty).is_empty()
+}
+
 /// Functions that can take memory in the heap, themselves or through others. `lazy` are the texts
-/// that never become strings.
+/// that never become strings, `own` are the arrays that lie on the stack.
 pub fn allocating(
     program: &Program,
     functions: &[FuncId],
     lazy: &HashMap<FuncId, HashSet<VarId>>,
+    own: &HashMap<FuncId, HashSet<VarId>>,
 ) -> HashSet<FuncId> {
     let mut callers: HashMap<FuncId, Vec<FuncId>> = HashMap::new();
     let mut queue = Vec::new();
@@ -60,7 +86,25 @@ pub fn allocating(
                 left: text,
                 ..
             }
-            | InstrKind::Index { target: text, .. } => ty(text) == Ty::Text,
+            | InstrKind::Index { target: text, .. }
+                if ty(text) == Ty::Text =>
+            {
+                true
+            }
+            InstrKind::Index { target, args, .. } => {
+                matches!(ty(target), Ty::Array(_)) && ty(&args[0]) == Ty::Range
+            }
+            InstrKind::Array(_) => !own[id].contains(&instr.target),
+            InstrKind::Join(_)
+            | InstrKind::Elements(_)
+            | InstrKind::Splat(_)
+            | InstrKind::Spread(_)
+            | InstrKind::Rest { .. } => true,
+            InstrKind::Binary {
+                op: BinaryOp::Eq | BinaryOp::NotEq,
+                left,
+                ..
+            } => keeps_pairs(program, ty(left)),
             InstrKind::Method { receiver, name, .. }
             | InstrKind::Member {
                 object: receiver,
@@ -137,10 +181,6 @@ impl Module<'_> {
     /// Shows the GC what lies at this pointer. `name` is a free name.
     fn mark_part(&mut self, ty: Ty, pointer: &str, name: &str) -> String {
         match ty {
-            Ty::Array(id) => {
-                let mark = self.mark_array(self.program.types.item(id));
-                format!("  call void {mark}(ptr %marks, ptr {pointer})\n")
-            }
             ty if in_memory(ty) => {
                 format!("  call void {}(ptr %marks, ptr {pointer})\n", self.mark(ty))
             }
@@ -151,15 +191,63 @@ impl Module<'_> {
         }
     }
 
-    /// The same for an array with such elements, `%x` is its header.
+    /// The description of an array in the heap, see `ArrayShape` in the runtime.
+    pub fn array_shape(&mut self, item: Ty) -> String {
+        let ty = stored(item);
+        let name = format!("@arrayshape_{}", ty.trim_start_matches('%'));
+        if self.marked.insert(name.clone()) {
+            let mark = match self.has_references(item) {
+                true => self.mark_array(item),
+                false => "null".into(),
+            };
+            writeln!(
+                self.constants,
+                "{name} = private constant {{ ptr, ptr, ptr, i64 }} {{ ptr {mark}, \
+                 ptr @dzyga_array_drop, ptr @dzyga_array_outside, i64 {} }}, align 8",
+                bytes(&ty)
+            )
+            .unwrap();
+        }
+        format!("ptr {name}")
+    }
+
+    /// The description of a copy of a value in the heap, see `native/later.rs` in the runtime.
+    pub fn copy_shape(&mut self, ty: Ty) -> String {
+        let kind = llvm(ty);
+        let kind = kind.trim_start_matches('%');
+        let name = format!("@copyshape_{kind}");
+        if self.marked.insert(name.clone()) {
+            let mut mark = "null".to_string();
+            if self.has_references(ty) {
+                mark = format!("@markcopy_{kind}");
+                let inside = self.mark(ty);
+                // The value lies after the word of the GC.
+                let body = format!(
+                    "  %v = getelementptr inbounds i8, ptr %x, i64 8\n  \
+                     call void {inside}(ptr %marks, ptr %v)\n"
+                );
+                self.mark_helper(&mark, &body);
+            }
+            writeln!(
+                self.constants,
+                "{name} = private constant {{ ptr, ptr, ptr }} {{ ptr {mark}, ptr null, ptr null }}, \
+                 align 8"
+            )
+            .unwrap();
+        }
+        format!("ptr {name}")
+    }
+
+    /// The same as `mark` for an array with such elements, `%x` is its header.
     fn mark_array(&mut self, item: Ty) -> String {
         let ty = llvm(item);
         let name = format!("@markall_{}", ty.trim_start_matches('%'));
         if self.marked.insert(name.clone()) {
             let mark = self.mark_part(item, "%p", "%v");
             let body = format!(
-                "  %data = load ptr, ptr %x\n  \
-                 %s = getelementptr inbounds %array, ptr %x, i32 0, i32 1\n  \
+                "  %d = getelementptr inbounds %array, ptr %x, i32 0, i32 {DATA}\n  \
+                 %data = load ptr, ptr %d\n  \
+                 %s = getelementptr inbounds %array, ptr %x, i32 0, i32 {SIZE}\n  \
                  %size = load i64, ptr %s\n  br label %check\n\
                  check:\n  %i = phi i64 [ 0, %0 ], [ %next, %pass ]\n  \
                  %more = icmp ult i64 %i, %size\n  br i1 %more, label %pass, label %end\n\
@@ -217,16 +305,18 @@ impl Code<'_, '_> {
         "ptr %heap, "
     }
 
-    /// A place on the stack for a value or for the header of an array.
+    /// A place on the stack for a value.
     pub fn place_for(&mut self, name: &str, ty: Ty) {
-        let written = match ty {
-            Ty::Array(_) => "%array".into(),
-            ty => llvm(ty),
-        };
+        self.place(name, Spot::Value(ty));
+    }
+
+    pub fn place(&mut self, name: &str, spot: Spot) {
+        let written = spot.llvm();
+        let (Spot::Value(ty) | Spot::Header(ty)) = spot;
         if !self.module.has_references(ty) {
             writeln!(self.rooms, "  {name} = alloca {written}").unwrap();
         } else if self.is_allocating() {
-            self.references.push((name.into(), ty));
+            self.references.push((name.into(), spot));
         } else {
             // It can get to a function where the GC looks at it.
             writeln!(self.rooms, "  {name} = alloca {written}").unwrap();
@@ -264,11 +354,8 @@ impl Code<'_, '_> {
         let mut types = Vec::new();
         let mut start = format!("  %frame = alloca {whole}\n  {}\n", zero(&whole, "%frame"));
         let mut body = String::new();
-        for (i, (name, ty)) in places.iter().enumerate() {
-            types.push(match ty {
-                Ty::Array(_) => "%array".into(),
-                ty => llvm(*ty),
-            });
+        for (i, (name, spot)) in places.iter().enumerate() {
+            types.push(spot.llvm());
             writeln!(
                 start,
                 "  {name} = getelementptr inbounds {whole}, ptr %frame, i32 0, i32 {i}"
@@ -279,9 +366,14 @@ impl Code<'_, '_> {
                 "  %p{i} = getelementptr inbounds {whole}, ptr %x, i32 0, i32 {i}"
             )
             .unwrap();
-            body += &self
-                .module
-                .mark_part(*ty, &format!("%p{i}"), &format!("%v{i}"));
+            let place = format!("%p{i}");
+            body += &match spot {
+                Spot::Value(ty) => self.module.mark_part(*ty, &place, &format!("%v{i}")),
+                Spot::Header(item) => {
+                    let mark = self.module.mark_array(*item);
+                    format!("  call void {mark}(ptr %marks, ptr {place})\n")
+                }
+            };
         }
         writeln!(
             self.module.layouts,

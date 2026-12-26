@@ -10,7 +10,10 @@ impl Code<'_, '_> {
         match inline {
             // The depth of this code counts the call already.
             Inline::Enter => self.check_depth(self.depth(), span),
-            Inline::Take(from) => self.take_array(target, *from),
+            Inline::Take(from) if self.arrays.has_header(target) => {
+                self.take_array(target, *from);
+            }
+            Inline::Take(from) => self.move_value(*from, target),
             Inline::Check { name, items, count } => self.check_items(name, *items, *count, span),
             Inline::Apart { args, reason } => {
                 let headers = args.map(|arg| self.header(arg));

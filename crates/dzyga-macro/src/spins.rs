@@ -21,13 +21,28 @@ pub fn drop_tests(tree: &mut Tree) {
     tree.body.retain(|expr| !is_for_tests(&expr.kind));
 }
 
-/// All code of a spin is in one module. If not all its files were read, the module can be there.
-pub fn check(spin: &Spin, trees: &[Tree], is_read: bool) -> Vec<Error> {
+/// All code of a spin is in one module. `expanded` are the trees of the same files after macros. If
+/// not all files were read, the module can be there.
+pub fn check(
+    sources: &Sources,
+    spin: &Spin,
+    trees: &[Tree],
+    expanded: &[Tree],
+    is_read: bool,
+) -> Vec<Error> {
     let Spin { name, module, .. } = spin;
     let mut has_module = false;
-    let mut errors = Vec::new();
-    for expr in trees.iter().flat_map(|tree| &tree.body) {
+    let mut errors: Vec<Error> = Vec::new();
+    let written = trees.iter().flat_map(|tree| &tree.body);
+    // What a call has given is seen only after it was expanded.
+    let written = written.filter(|expr| !matches!(expr.kind, ExprKind::Call { .. }));
+    let made = expanded.iter().flat_map(|tree| &tree.body);
+    let made = made.filter(|expr| {
+        matches!(expr.kind, ExprKind::Call { .. }) || sources.place(expr.span).1.is_some()
+    });
+    for expr in written.chain(made) {
         let what = match &expr.kind {
+            ExprKind::Use(_) => continue,
             kind if is_for_tests(kind) => continue,
             ExprKind::Module(own) if own.name == *module => {
                 has_module = true;
@@ -37,10 +52,13 @@ pub fn check(spin: &Spin, trees: &[Tree], is_read: bool) -> Vec<Error> {
             ExprKind::Extend(_) => "an extension with a name cannot be in a spin",
             _ => "this cannot be directly in a file of a spin",
         };
-        errors.push(Error {
+        let error = sources.explain(Error {
             span: expr.span,
             message: format!("{what}: all code of `{name}` must be in `module {module}`"),
         });
+        if !errors.contains(&error) {
+            errors.push(error);
+        }
     }
     if !has_module && errors.is_empty() && is_read {
         errors.push(Error {
@@ -60,7 +78,11 @@ pub fn dynamic_files<'a>(
     files: &'a [usize],
     trees: &'a [Tree],
 ) -> impl Iterator<Item = usize> + 'a {
-    let has_code = |tree: &Tree| tree.body.iter().any(|expr| !is_for_tests(&expr.kind));
+    // Before macros are expanded, a call directly in a file can only give tests or an `extend`.
+    let is_code = |kind: &ExprKind| {
+        !is_for_tests(kind) && !matches!(kind, ExprKind::Use(_) | ExprKind::Call { .. })
+    };
+    let has_code = move |tree: &Tree| tree.body.iter().any(|expr| is_code(&expr.kind));
     let files = files.iter().copied().zip(trees);
     files.filter_map(move |(file, tree)| {
         let is_dynamic = sources.files()[file].dynamic.is_some();

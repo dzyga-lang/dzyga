@@ -386,6 +386,15 @@ The program sees `Http` and `JsonApi`, and a spin sees only what its own `Spinfi
 
 A spin with `# dynamic` files is marked in `Spinfile.lock`. `allow_dynamic false` in the `Spinfile` of the project forbids such spins, `allow_dynamic false, except: ["mocks"]` allows only the named ones.
 
+Several projects of one repository share versions of spins if the `Spinfile` of its root names them:
+
+```
+dzyga "0.1"
+members "apps/*"
+```
+
+Every directory in `apps` with a `Spinfile` is a program or a spin of its own, there is one `Spinfile.lock` in the root. `dzyga install` works for all of them from any directory, and `dzyga test`, `dzyga check` and `dzyga fmt` in the root go through all of them. `environments`, `allow_dynamic` and `force: true` can only be in the root.
+
 ## Settings
 
 ```ruby

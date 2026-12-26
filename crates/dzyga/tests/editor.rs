@@ -816,3 +816,25 @@ fn stop_under_watch() {
             .any(|part| part == PASTE_ON.as_bytes())
     );
 }
+
+/// Macros of a module are offered after its name, without it only after `use`.
+#[test]
+fn tab_and_macros_of_modules() {
+    let macros = b"module Spec\n  macro thrice(x)\n    quote\n      $x * 3\n    end\n  end\n  \
+        internal macro hidden(x)\n    quote\n      $x\n    end\n  end\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"spec\", path: \"../spec\"\n"),
+        ("spec/Spinfile", b""),
+        ("spec/a.dzg", macros),
+    ];
+    let folder = save_project("editor_tab_macros", files);
+    let mut terminal = open_in(&folder.join("app"));
+    check(&mut terminal, "Spec.th\t", "dzyga 1> Spec.thrice");
+    cancel(&mut terminal);
+    check(&mut terminal, "Spec.hid\t|", "dzyga 1> Spec.hid|");
+    cancel(&mut terminal);
+    check(&mut terminal, "thr\t|", "dzyga 1> thr|");
+    cancel(&mut terminal);
+    check(&mut terminal, "use Spec\r", "dzyga 2>");
+    check(&mut terminal, "thr\t", "dzyga 2> thrice");
+}

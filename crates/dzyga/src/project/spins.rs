@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 
 use dzyga_spins::{Cache, Lock};
 use dzyga_syntax::{
-    Error, Needed, Origin, RustFolder, Sources, Span, Spin, Spinfile, module_of, parse_spinfile_at,
+    Error, Needed, Origin, RustFolder, Sources, Span, Spin, Spinfile, module_of, parse_spinfile,
+    parse_spinfile_at,
 };
 
+use super::members::{find_folders, find_top, inside, no_spin};
 use super::{LOCK, SPINFILE, is_root};
 use crate::rust::{CrateFolder, find_crate};
 
@@ -26,6 +28,13 @@ pub struct Found {
     /// What is wrong in `Spinfile`s, in their order.
     pub errors: Vec<Error>,
     pub unread: Vec<(PathBuf, io::Error)>,
+    /// The root of the repository if the project is its member.
+    pub top: Option<PathBuf>,
+    /// What is wrong with `members`: new folders can put it right.
+    pub gaps: Vec<String>,
+    /// Names after `except:` that this program does not have, if another one of the repository can
+    /// have them.
+    pub unknown: Vec<(String, Span)>,
 }
 
 /// Reads `Spinfile` of the project with this root and of all its spins. `shown` gives names to
@@ -35,11 +44,13 @@ pub fn find_spins(
     shown: &dyn Fn(&Path) -> String,
     read: &mut dyn FnMut(&Path) -> io::Result<String>,
 ) -> Found {
+    let top = find_top(root, None, read);
     let mut search = Search {
         found: Found::default(),
         shown,
         read,
-        root,
+        root: top.as_deref().unwrap_or(root),
+        environments: Vec::new(),
         forced: Vec::new(),
         cache: Cache::find(),
         lock: None,
@@ -50,27 +61,42 @@ pub fn find_spins(
             number: None,
         }],
     };
-    let (spinfile, uses, _) = search.look(root);
-    search.rust(None, root, &spinfile);
+    // Its `Spinfile` is the first of the files.
+    let (own, _) = search.open(root);
+    let common = top.as_ref().map(|top| {
+        search.not_here(&own, top);
+        search.open(top).0
+    });
+    // What is said for the whole repository.
+    let common = common.as_ref().unwrap_or(&own);
+    search.members(common);
+    search.environments.clone_from(&common.environments);
+    let forced = common.spins.iter().filter(|spin| spin.is_forced);
+    search.forced = forced.cloned().collect();
+    let uses = search.uses(root, &own);
+    search.rust(None, root, &own);
     let Search { mut found, .. } = search;
-    if let Some(except) = &spinfile.no_dynamic {
+    if let Some(except) = &common.no_dynamic {
         // Without all spins it is not known which names are wrong.
         let is_whole = found.errors.is_empty() && found.unread.is_empty();
         let spins = &found.sources.spins;
-        for (name, span) in except.iter().filter(|_| is_whole) {
-            if !spins.iter().any(|spin| spin.name == *name) {
-                found.errors.push(Error {
-                    span: *span,
-                    message: format!("the program has no spin `{name}`"),
-                });
-            }
+        let unknown = except
+            .iter()
+            .filter(|(name, _)| is_whole && !spins.iter().any(|spin| spin.name == *name));
+        let unknown = unknown.cloned();
+        if common.members.is_some() {
+            found.unknown = unknown.collect();
+        } else {
+            let errors = unknown.map(|(name, span)| no_spin(&name, span));
+            found.errors.extend(errors);
         }
         let is_banned =
             |number: &usize| except.iter().all(|(name, _)| *name != spins[*number].name);
         found.sources.no_dynamic = (0..spins.len()).filter(is_banned).collect();
     }
-    found.sources.environments = spinfile.environments;
+    found.sources.environments.clone_from(&common.environments);
     found.sources.uses = uses;
+    found.top.clone_from(&top);
     found.errors.sort_by_key(|error| error.span.start);
     // A forced spin is looked for in place of several others.
     found.errors.dedup();
@@ -101,7 +127,10 @@ struct Search<'a> {
     found: Found,
     shown: &'a dyn Fn(&Path) -> String,
     read: &'a mut dyn FnMut(&Path) -> io::Result<String>,
+    /// The one of the repository if the project is a member.
     root: &'a Path,
+    /// The ones that the members have too.
+    environments: Vec<String>,
     /// Commands of the project with `force: true`: they stand instead of the same ones of spins.
     forced: Vec<Needed>,
     /// Or why there is no cache.
@@ -115,9 +144,8 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    /// Reads `Spinfile` in this folder. The answer is also the numbers of the spins it needs and its
-    /// own number among the files.
-    fn look(&mut self, folder: &Path) -> (Spinfile, Vec<usize>, usize) {
+    /// Reads `Spinfile` in this folder. The answer is also its number among the files.
+    fn open(&mut self, folder: &Path) -> (Spinfile, usize) {
         let path = folder.join(SPINFILE);
         let text = (self.read)(&path).unwrap_or_else(|error| {
             self.found.unread.push((path.clone(), error));
@@ -130,10 +158,11 @@ impl Search<'_> {
             self.found.errors.extend(errors);
             Spinfile::default()
         });
-        if file == 0 {
-            let forced = spinfile.spins.iter().filter(|spin| spin.is_forced);
-            self.forced = forced.cloned().collect();
-        }
+        (spinfile, file)
+    }
+
+    /// The numbers of the spins that the `Spinfile` in this folder needs.
+    fn uses(&mut self, folder: &Path, spinfile: &Spinfile) -> Vec<usize> {
         let mut uses = Vec::new();
         for needed in &spinfile.spins {
             let forced = self.forced.iter().find(|spin| spin.name == needed.name);
@@ -147,7 +176,41 @@ impl Search<'_> {
                 Err(None) => {}
             }
         }
-        (spinfile, uses, file)
+        uses
+    }
+
+    /// A member cannot have commands about the whole repository.
+    fn not_here(&mut self, spinfile: &Spinfile, top: &Path) {
+        let place = (self.shown)(&top.join(SPINFILE));
+        for (command, span) in &spinfile.for_root {
+            let message = format!(
+                "`{command}` is for the whole repository, only its root can have it: `{place}`"
+            );
+            self.found.errors.push(Error {
+                span: *span,
+                message,
+            });
+        }
+    }
+
+    /// Checks the members of the repository.
+    fn members(&mut self, common: &Spinfile) {
+        let Some(members) = &common.members else {
+            return;
+        };
+        if let Some(top) = find_top(self.root, None, self.read) {
+            let message = format!(
+                "`{}` is a member of another repository, it cannot have own `members`: `{}`",
+                inside(&top, self.root),
+                (self.shown)(&top.join(SPINFILE))
+            );
+            let span = members.span;
+            self.found.errors.push(Error { span, message });
+        }
+        let (_, errors) = find_folders(self.root, members, self.read);
+        let gaps = errors.iter().map(|error| error.message.clone());
+        self.found.gaps = gaps.collect();
+        self.found.errors.extend(errors);
     }
 
     /// The folder that the command asks for.
@@ -313,7 +376,23 @@ impl Search<'_> {
         let place = self.known.len();
         self.known.push(known.clone());
         self.around.push(known);
-        let (spinfile, uses, file) = self.look(&folder);
+        let (mut spinfile, file) = self.open(&folder);
+        // A downloaded spin does not know what is above it.
+        let owner = self
+            .cache
+            .as_ref()
+            .ok()
+            .and_then(|cache| cache.owner(&folder));
+        if let Some(top) = find_top(&folder, owner.as_deref(), self.read) {
+            self.not_here(&spinfile, &top);
+            spinfile.environments = if top == self.root {
+                self.environments.clone()
+            } else {
+                let text = (self.read)(&top.join(SPINFILE)).unwrap_or_default();
+                parse_spinfile(&text).unwrap_or_default().environments
+            };
+        }
+        let uses = self.uses(&folder, &spinfile);
         self.around.pop();
         let number = self.found.folders.len();
         self.rust(Some(number), &folder, &spinfile);

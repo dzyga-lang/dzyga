@@ -279,10 +279,7 @@ pub fn join(program: &Program, array: &Array, args: &[Value]) -> Result<Called, 
     };
     let items = array.items.borrow();
     if items.iter().any(|item| matches!(item, Value::Array(_))) {
-        return Err(Fault::new(
-            ErrorKind::Type,
-            "`join`: there is an `Array` inside the array, join it first",
-        ));
+        return Err(Fault::new(ErrorKind::Type, dzyga_runtime::ARRAY_IN_JOIN));
     }
     let mut pieces = Vec::new();
     let mut text = String::new();

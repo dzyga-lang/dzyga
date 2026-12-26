@@ -24,6 +24,9 @@ pub enum Passing {
     Copied,
     /// A pointer to the struct itself.
     Place,
+    /// The struct can lie in an array that grows while the function runs. So this is two values:
+    /// where the pointer to the elements lies, and how far from there the struct is.
+    Moving,
 }
 
 /// A ready argument or a result.
@@ -32,6 +35,19 @@ pub struct Given {
     pub ty: Ty,
     /// The value, for a struct and for `T?` the pointer to it.
     pub code: String,
+    /// The variable where a method finds its `self`. We look for it right before the call: the
+    /// default values of parameters could move the struct.
+    receiver: Option<VarId>,
+}
+
+impl Given {
+    pub fn new(ty: Ty, code: String) -> Self {
+        Self {
+            ty,
+            code,
+            receiver: None,
+        }
+    }
 }
 
 impl Module<'_> {
@@ -50,14 +66,30 @@ impl Module<'_> {
             return Passing::Value;
         }
         let is_self = param == 0 && has_self(function);
-        if function.is_default || is_self && self.changing.contains(&func) {
-            return Passing::Place;
+        let is_default = function.is_default;
+        let is_small = self.is_small(ty);
+        let (true, Ty::Struct(class)) = (is_self, ty) else {
+            return match is_small {
+                _ if is_default => Passing::Place,
+                true => Passing::Value,
+                false => Passing::Copied,
+            };
+        };
+        let moves = self.touched.moves(self.program, func, class);
+        let is_written = self.touched.writes(self.program, func, class);
+        if self.touched.is_copying(func) && !self.changing.contains(&func) {
+            return match is_small {
+                true => Passing::Value,
+                false if moves || is_written => Passing::Copied,
+                // Nothing changes `self` while such a method runs, so it needs no copy.
+                false => Passing::Place,
+            };
         }
-        match self.is_small(ty) {
+        let is_place = is_default || is_written || self.changing.contains(&func);
+        match is_small && !is_place {
             true => Passing::Value,
-            // Nothing changes `self` while such a method runs, so it needs no copy.
-            false if is_self => Passing::Place,
-            false => Passing::Copied,
+            false if moves => Passing::Moving,
+            false => Passing::Place,
         }
     }
 
@@ -336,7 +368,20 @@ impl Code<'_, '_> {
             (Ty::Int, Ty::Float) => self.load_float(id),
             _ => self.load(id),
         };
-        Given { ty: want, code }
+        Given::new(want, code)
+    }
+
+    /// Where a struct is that can move: the place of the pointer and the number of bytes after it.
+    fn mover(&mut self, id: VarId) -> [String; 2] {
+        if self.arrays.is_step(id) {
+            return self.step_parts(id);
+        }
+        let pointer = self.pointer(id);
+        let room = format!("%n{}", self.name());
+        writeln!(self.rooms, "  {room} = alloca ptr").unwrap();
+        self.frame = self.frame.saturating_add(8);
+        self.line(&format!("store ptr {pointer}, ptr {room}"));
+        [room, "0".into()]
     }
 
     /// Writes the value of a variable to this pointer.
@@ -411,8 +456,18 @@ impl Code<'_, '_> {
         if is_big {
             write!(values, "ptr {room}, ").unwrap();
         }
-        for (i, Given { ty, code }) in args.iter().enumerate() {
-            match (ty, self.module.passing(func, i)) {
+        for (i, Given { ty, code, receiver }) in args.iter().enumerate() {
+            let passing = self.module.passing(func, i);
+            let code = match receiver {
+                Some(id) if passing == Passing::Moving => {
+                    let [holder, offset] = self.mover(*id);
+                    write!(values, "ptr {holder}, i64 {offset}, ").unwrap();
+                    continue;
+                }
+                Some(id) => &self.pointer(*id),
+                None => code,
+            };
+            match (ty, passing) {
                 (ty, Passing::Value) if in_memory(*ty) => {
                     let value = self.small_value(*ty, code);
                     write!(values, "{} {value}, ", llvm(*ty)).unwrap();
@@ -433,16 +488,16 @@ impl Code<'_, '_> {
         let call = format!("call {result} @f{func}({values}i32 {calls})");
         if is_big {
             self.line(&call);
-            return Some(Given { ty, code: room });
+            return Some(Given::new(ty, room));
         }
         if in_memory(ty) {
             let value = self.value(&call);
             self.unpack(ty, &value, &room);
-            return Some(Given { ty, code: room });
+            return Some(Given::new(ty, room));
         }
         if is_stored(ty) {
             let code = self.value(&call);
-            return Some(Given { ty, code });
+            return Some(Given::new(ty, code));
         }
         self.line(&call);
         None
@@ -455,7 +510,7 @@ impl Code<'_, '_> {
         let room = is_same.then(|| format!("%v{target}"));
         let result = self.call_ready(func, args, calls, room, span);
         self.known.remove(&target);
-        let Some(Given { ty, code }) = result else {
+        let Some(Given { ty, code, .. }) = result else {
             return self.set_nil(target);
         };
         let wanted = self.module.bare(self.stored[target]);
@@ -474,8 +529,13 @@ impl Code<'_, '_> {
 
     fn own_args(&mut self, func: FuncId, args: &[VarId]) -> Vec<Given> {
         let function = &self.module.program.functions[func];
+        let self_arg = args.first().copied();
         let args = args.iter().zip(&function.vars);
-        args.map(|(arg, var)| self.given(*arg, var.ty)).collect()
+        let mut given: Vec<Given> = args.map(|(arg, var)| self.given(*arg, var.ty)).collect();
+        if let (true, Some(first), Some(id)) = (has_self(function), given.first_mut(), self_arg) {
+            first.receiver = Some(id);
+        }
+        given
     }
 
     /// `x.name(...)` for a struct.
@@ -523,8 +583,8 @@ impl Code<'_, '_> {
         let places = arrange(&method.params, "", args.len(), written);
         let places = places.expect("types do not let it through");
         let mut ready = vec![Given {
-            ty: Ty::Struct(id),
-            code: receiver,
+            receiver: Some(*object),
+            ..Given::new(Ty::Struct(id), receiver)
         }];
         for (param, place) in method.params.iter().zip(places) {
             let value = if let Some(arg) = place {
@@ -533,9 +593,14 @@ impl Code<'_, '_> {
                 let default = param.default.expect("types do not let it through");
                 // The default value is computed inside the call of the method.
                 let value = self.call_ready(default, &ready, 2, None, span);
-                if let Some(Given { ty: Ty::Text, code }) = &value {
+                if let Some(Given {
+                    ty: ty @ (Ty::Text | Ty::Array(_)),
+                    code,
+                    ..
+                }) = &value
+                {
                     // The next default values can take memory.
-                    let room = self.room(Ty::Text);
+                    let room = self.room(*ty);
                     self.line(&format!("store ptr {code}, ptr {room}"));
                 }
                 self.ready_optional(value, param.ty)
@@ -598,6 +663,13 @@ impl Code<'_, '_> {
     /// Whether two values in memory are equal, these are their types without `?`.
     pub fn equal_in_memory(&mut self, types: [Ty; 2], sides: [VarId; 2], span: Span) -> String {
         self.flush();
+        let places = sides.map(|side| match self.module.bare(self.ty(side)) {
+            Ty::Array(_) => self.header(side),
+            _ => self.pointer(side),
+        });
+        if let Some(same) = self.equal_deep(types, &places, span) {
+            return same;
+        }
         let equal = self.module.equal(types[0], types[1]);
         // Comparing goes as deep as the values are nested, and an own `==` can call us again.
         let depth = self.module.size(types[0]).depth as u64;
@@ -605,7 +677,7 @@ impl Code<'_, '_> {
             .optional_sides(types[0])
             .saturating_add(EQUAL_FRAME * depth);
         self.compared_frame = self.compared_frame.max(frame);
-        let [a, b] = sides.map(|side| self.pointer(side));
+        let [a, b] = places;
         let site = self.module.site(span);
         let calls = self.calls();
         let heap = self.module.equal_context(types[0]);
