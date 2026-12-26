@@ -44,6 +44,7 @@ mod only_requires;
 mod output;
 mod ranges;
 mod settings;
+mod shared_arrays;
 mod shared_tables;
 mod stack;
 mod strings;

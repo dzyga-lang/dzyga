@@ -182,10 +182,7 @@ impl<'a> Copies<'a> {
 
     fn look_at(&mut self, caller: &Caller, kind: &mut InstrKind) {
         if let Some(value) = shown(self.program, caller.function, kind) {
-            let ty = match caller.function.vars[value].ty {
-                Ty::Array(id) => self.types().item(id),
-                ty => ty,
-            };
+            let ty = caller.function.vars[value].ty;
             for class in self.structs_inside([ty], Some("to_s")) {
                 self.operator(caller, class, |class| class.method("to_s"));
             }
@@ -548,7 +545,7 @@ impl<'a> Copies<'a> {
         chain >= MAX_CHAIN
     }
 
-    /// Structs of these types and of everything that lies in them. An array cannot be there.
+    /// Structs of these types and of everything that lies in them.
     /// It does not go into a struct that has its own method `until`.
     fn structs_inside(
         &self,
@@ -583,10 +580,7 @@ impl<'a> Copies<'a> {
         let written = self.program.classes.iter();
         let written = written.filter(|class| class.is_struct() && class.params.is_empty());
         let fields = written.flat_map(|class| class.fields.iter().map(|field| field.ty));
-        let all = vars.chain(constants).chain(fields).map(|ty| match ty {
-            Ty::Array(id) => self.types().item(id),
-            ty => ty,
-        });
+        let all = vars.chain(constants).chain(fields);
         let used = self.structs_inside(all, None);
         let mut all = unsupported.to_vec();
         for (i, copy) in self.made.iter().enumerate() {

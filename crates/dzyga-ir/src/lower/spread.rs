@@ -8,7 +8,7 @@ use dzyga_syntax::ast::{Arg, Expr, ExprKind};
 use super::{Builder, Signature};
 use crate::{
     BinaryOp, BlockSource, End, FunctionType, InstrKind, ItemPart, MethodParam, Spread, SpreadCall,
-    Types, VarId,
+    Ty, Types, VarId,
 };
 
 impl Signature {
@@ -43,6 +43,36 @@ impl Builder<'_> {
             written: self.written(args),
             block,
         }))
+    }
+
+    /// The array for `*parts`, if everything with `*` surely gets there and has its type. Then the
+    /// places of all arguments are known, and the call is an ordinary one. `values` are those of
+    /// `args`.
+    pub fn spread_rest(
+        &self,
+        signature: &Signature,
+        args: &[Arg],
+        values: &[VarId],
+    ) -> Option<InstrKind> {
+        let rest = signature.params.iter().position(|param| param.rest)?;
+        let first = args.iter().position(Arg::is_splat)?;
+        if first < rest || signature.is_loose {
+            return None;
+        }
+        let end = args.iter().position(|arg| arg.name.is_some());
+        let places = rest..end.unwrap_or(args.len());
+        let (args, values) = (&args[places.clone()], &values[places]);
+        let item = signature.params[rest].ty;
+        let fits = args.iter().zip(values).all(|(arg, value)| {
+            let ty = self.f.vars[*value].ty;
+            match ty {
+                Ty::Array(id) if arg.is_splat() => {
+                    [item, Ty::Never].contains(&self.cx.types.item(id))
+                }
+                ty => ty == item && !arg.is_splat(),
+            }
+        });
+        fits.then(|| self.spread(SpreadCall::Array, values.to_vec(), args, None))
     }
 
     /// A call of a method that is looked up at run time.

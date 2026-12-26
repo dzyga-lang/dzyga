@@ -6,9 +6,9 @@
 
 use std::alloc::{Layout, handle_alloc_error};
 use std::cmp::Ordering;
-use std::ptr::null_mut;
 use std::sync::Arc;
 
+use super::arrays::Array;
 use super::{Site, numbers, output, panic, range};
 use crate::error_kind::ErrorKind;
 use crate::heap::{Heap, Object, Shape};
@@ -20,7 +20,7 @@ const SHORT: usize = 64;
 
 #[repr(C)]
 pub struct Head {
-    object: Object,
+    pub object: Object,
     len: usize,
 }
 
@@ -40,11 +40,19 @@ static SHORT_SHAPE: Shape = Shape {
 
 static LONG_SHAPE: Shape = Shape {
     mark: None,
-    // SAFETY: only long strings have this shape.
-    drop: Some(|object| unsafe { drop(Arc::from_raw(shared(object.cast()))) }),
-    // SAFETY: as above.
-    outside: Some(|object| unsafe { (*object.cast::<Head>()).len }),
+    drop: Some(drop_long),
+    outside: Some(outside_long),
 };
+
+unsafe extern "C" fn drop_long(object: *mut Object) {
+    // SAFETY: only long strings have this shape.
+    drop(unsafe { Arc::from_raw(shared(object.cast())) });
+}
+
+unsafe extern "C" fn outside_long(object: *const Object) -> usize {
+    // SAFETY: as above.
+    unsafe { (*object.cast::<Head>()).len }
+}
 
 /// # Safety
 /// It must be a good long string.
@@ -55,7 +63,7 @@ unsafe fn shared(text: *const Long) -> *const [u8] {
 
 /// # Safety
 /// It must be a good string, and the GC must not free it while the result is used.
-unsafe fn get<'a>(text: *const Head) -> &'a str {
+pub unsafe fn get<'a>(text: *const Head) -> &'a str {
     // SAFETY: the caller promises this. There is always UTF-8 in a string.
     unsafe {
         let bytes = if Object::has(text.cast(), &LONG_SHAPE) {
@@ -68,7 +76,7 @@ unsafe fn get<'a>(text: *const Head) -> &'a str {
 }
 
 /// A new string. The caller has already called `Heap::tidy`.
-fn new(heap: &mut Heap, text: &str) -> *mut Head {
+pub fn new(heap: &mut Heap, text: &str) -> *mut Head {
     let len = text.len();
     if len > SHORT {
         let bytes: Arc<[u8]> = Arc::from(text.as_bytes());
@@ -90,42 +98,26 @@ fn new(heap: &mut Heap, text: &str) -> *mut Head {
     object
 }
 
-/// An array as it lies in a compiled program. The program frees `items` itself with `free`.
-#[repr(C)]
-pub struct Items {
-    items: *mut *mut Head,
-    size: i64,
-    room: i64,
-}
-
-unsafe extern "C" {
-    fn malloc(bytes: usize) -> *mut *mut Head;
-}
-
 /// Puts new strings into an array that has nothing yet.
 ///
 /// # Safety
-/// `array` must be a place for the beginning of an array.
-unsafe fn fill(heap: &mut Heap, array: *mut Items, parts: &[&str]) {
-    let place = Layout::array::<*mut Head>(parts.len()).expect("the parts are in memory");
-    let mut items = null_mut();
-    if place.size() > 0 {
-        // SAFETY: `malloc` can be called with any size.
-        items = unsafe { malloc(place.size()) };
-        if items.is_null() {
-            handle_alloc_error(place);
-        }
-    }
-    for (n, part) in parts.iter().enumerate() {
-        // SAFETY: there is a place for every part.
-        unsafe { items.add(n).write(new(heap, part)) };
-    }
+/// `array` must be the header of an array.
+unsafe fn fill(heap: &mut Heap, array: *mut Array, parts: &[&str]) {
     let size = i64::try_from(parts.len()).expect("the parts are in memory");
-    // SAFETY: the caller promises this.
+    // SAFETY: the caller promises this. There is a place for every part.
     unsafe {
-        (*array).items = items;
+        if !(*array).reserve(size, size_of::<*mut Head>()) {
+            let place = Layout::array::<*mut Head>(parts.len());
+            handle_alloc_error(place.expect("the parts are in memory"));
+        }
+        for (n, part) in parts.iter().enumerate() {
+            (*array)
+                .data
+                .cast::<*mut Head>()
+                .add(n)
+                .write(new(heap, part));
+        }
         (*array).size = size;
-        (*array).room = size;
     }
 }
 
@@ -133,7 +125,7 @@ unsafe fn fill(heap: &mut Heap, array: *mut Items, parts: &[&str]) {
 ///
 /// # Safety
 /// It must be the heap of the program, and all its references must be in the stack of references.
-unsafe fn open<'a>(heap: *mut Heap) -> &'a mut Heap {
+pub unsafe fn open<'a>(heap: *mut Heap) -> &'a mut Heap {
     // SAFETY: the caller promises this.
     unsafe {
         (*heap).tidy();
@@ -141,7 +133,7 @@ unsafe fn open<'a>(heap: *mut Heap) -> &'a mut Heap {
     }
 }
 
-fn check<T>(site: &Site, kind: ErrorKind, result: Result<T, String>) -> T {
+pub fn check<T>(site: &Site, kind: ErrorKind, result: Result<T, String>) -> T {
     result.unwrap_or_else(|reason| panic(site, kind, &reason))
 }
 
@@ -431,9 +423,9 @@ pub unsafe extern "C" fn dzyga_string_slice(
 }
 
 /// # Safety
-/// See above. `array` must be a place for the beginning of an array.
+/// See above. `array` must be the header of an array.
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
-pub unsafe extern "C" fn dzyga_string_chars(heap: *mut Heap, text: *const Head, array: *mut Items) {
+pub unsafe extern "C" fn dzyga_string_chars(heap: *mut Heap, text: *const Head, array: *mut Array) {
     // SAFETY: the caller promises this.
     unsafe {
         let parts: Vec<&str> = chars(get(text)).collect();
@@ -444,7 +436,7 @@ pub unsafe extern "C" fn dzyga_string_chars(heap: *mut Heap, text: *const Head, 
 /// # Safety
 /// See `dzyga_string_chars`.
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
-pub unsafe extern "C" fn dzyga_string_lines(heap: *mut Heap, text: *const Head, array: *mut Items) {
+pub unsafe extern "C" fn dzyga_string_lines(heap: *mut Heap, text: *const Head, array: *mut Array) {
     // SAFETY: the caller promises this.
     unsafe {
         let parts: Vec<&str> = get(text).lines().collect();
@@ -461,7 +453,7 @@ pub unsafe extern "C" fn dzyga_string_split(
     heap: *mut Heap,
     text: *const Head,
     separator: *const Head,
-    array: *mut Items,
+    array: *mut Array,
 ) {
     // SAFETY: the caller promises this.
     unsafe {

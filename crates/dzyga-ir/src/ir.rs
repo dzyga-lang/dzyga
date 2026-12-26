@@ -1280,6 +1280,8 @@ impl Types {
                 args.iter().all(|arg| self.is_argument(*arg))
             }
             Ty::Tuple(id) => self.parts(id).iter().all(|part| self.is_part(*part)),
+            // Nobody knows what will lie in `[]`.
+            Ty::Array(id) => self.item(id) == Ty::Never || self.is_argument(self.item(id)),
             _ => false,
         }
     }

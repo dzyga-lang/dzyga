@@ -63,6 +63,21 @@ pub fn no_memory(room: i64) -> String {
     format!("not enough memory for an array: it needs a place for {room} elements")
 }
 
+/// `[[1], [2]].join`
+pub const ARRAY_IN_JOIN: &str = "`join`: there is an `Array` inside the array, join it first";
+
+/// `a, b, *rest = items`. `what` is `array` or `tuple`.
+pub fn few_parts(count: i64, what: &str, given: i64) -> String {
+    format!(
+        "the left side of `=` needs at least this many values: {count}, the {what} has: {given}"
+    )
+}
+
+/// `[*items]` and `f(*items)`
+pub fn no_memory_for_size(size: i64) -> String {
+    format!("not enough memory for an array, its size is {size}")
+}
+
 /// `name` is the method that turns a `Float` into an `Int`.
 pub fn int_out_of_range(name: &str, value: f64) -> String {
     format!("`{name}`: {} does not fit in `Int`", float_text(value))

@@ -14,9 +14,7 @@ fn string_repeated_in_the_wrong_order() {
 #[test]
 fn not_supported_yet() {
     for (i, (source, place, what)) in [
-        ("rows = [[1], [2]]", "1:8", "an array inside an array"),
-        ("LIMIT = [\"a\"]\nputs LIMIT", "1:1", "constant `LIMIT`"),
-        ("x : Array(String)? = nil", "1:5", "type `Array(String)?`"),
+        ("rows = [{1 => 2}]", "1:9", "a hash"),
         ("puts \"a\".hash", "1:6", "method `hash`"),
         ("exit 1", "1:1", "`exit`"),
         ("puts ARGS", "1:6", "`ARGS`"),
@@ -194,16 +192,16 @@ fn several_places() {
 
 #[test]
 fn types_in_the_signature() {
-    let expected = [("1:14", "type `Array(String)?`")];
+    let expected = [("1:14", "type `Hash(String, Int)`"), ("3:3", "a hash")];
     check_errors(
-        "array_param",
-        "def f(name : Array(String)?)\nend\nf(nil)",
+        "hash_param",
+        "def f(ages : Hash(String, Int))\nend\nf({\"a\" => 1})",
         &expected,
     );
-    let expected = [("1:9", "type `Array(String)?`")];
+    let expected = [("1:9", "type `Array(Hash(Int, Int))?`")];
     check_errors(
         "optional_result",
-        "def f : Array(String)?\n  nil\nend\nputs f() == nil",
+        "def f : Array(Hash(Int, Int))?\n  nil\nend\nputs f() == nil",
         &expected,
     );
 }

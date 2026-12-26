@@ -6,6 +6,7 @@
 mod arrays;
 mod constants;
 mod contracts;
+mod deep;
 mod floats;
 mod heap;
 mod inline;
@@ -29,14 +30,18 @@ use dzyga_ir::{
 use dzyga_syntax::{Error, Sources, Span};
 
 use self::arrays::Layout;
+use self::deep::Traits;
 use self::floats::FloatOp;
+use self::heap::Spot;
 use self::parts::in_memory;
 use self::structs::Passing;
 use self::texts::Piece;
+use crate::arrays::on_stack;
 use crate::check::early_reads;
 use crate::frames::{Body, plan};
 use crate::optional;
 use crate::structs::{Sizes, changing, inner};
+use crate::touched::Touched;
 
 /// Functions of `dzyga-runtime/src/native.rs` and LLVM.
 const DECLARED: &str = "\
@@ -86,6 +91,21 @@ declare void @dzyga_string_lines(ptr, ptr, ptr)
 declare void @dzyga_string_split(ptr, ptr, ptr, ptr)
 declare void @dzyga_sort_text(ptr, i64)
 declare ptr @dzyga_grow(ptr, ptr, i64, i64) #1
+declare ptr @dzyga_array(ptr, ptr)
+declare void @dzyga_array_grow(ptr, ptr, i64, ptr) #1
+declare void @dzyga_array_drop(ptr)
+declare i64 @dzyga_array_outside(ptr)
+declare ptr @dzyga_array_slice(ptr, ptr, ptr, ptr, i64, i64, i64)
+declare ptr @dzyga_array_rest(ptr, ptr, ptr, ptr, i64, i64)
+declare void @dzyga_array_add(ptr, ptr, ptr, ptr)
+declare void @dzyga_array_numbers(ptr, ptr, i64, i64, i64, i1 zeroext)
+declare void @dzyga_check_spread(ptr, i64)
+declare void @dzyga_check_parts(ptr, i64, i64)
+declare void @dzyga_show_later(ptr, ptr, ptr, ptr, i64)
+declare void @dzyga_show_waiting(ptr, ptr, i32)
+declare void @dzyga_equal_later(ptr, ptr, ptr, ptr, ptr, i64)
+declare void @dzyga_equal_deep(ptr, ptr, ptr, i64)
+declare zeroext i1 @dzyga_equal_waiting(ptr, ptr, i32, i1 zeroext)
 declare void @free(ptr)
 declare void @dzyga_panic(ptr) #0
 declare void @dzyga_panic_match(ptr) #0
@@ -112,7 +132,7 @@ declare double @llvm.floor.f64(double)
 declare double @llvm.round.f64(double)
 attributes #0 = { cold noreturn nounwind }
 attributes #1 = { cold nounwind }
-%array = type { ptr, i64, i64, i64 }
+%array = type { i64, ptr, i64, i64, i64, ptr }
 %range = type { i64, i64, i64 }
 ";
 
@@ -127,6 +147,9 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         (*id, texts::lazy(program, function))
     });
     let lazy = lazy.collect();
+    let own = functions.iter().map(|id| (*id, on_stack(program, *id)));
+    let own = own.collect();
+    let changing = changing(program);
     let mut module = Module {
         program,
         sources,
@@ -137,22 +160,24 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         slow: String::new(),
         slow_count: 0,
         early: early_reads(program),
-        changing: changing(program),
+        touched: Touched::new(program, functions, &changing),
+        changing,
         blaming: contracts::blaming(program, functions),
         sizes: Sizes::new(),
         shown: HashSet::new(),
-        shown_arrays: HashSet::new(),
+        deep: false,
+        traits: HashMap::new(),
         compared: HashMap::new(),
         used: HashSet::new(),
         layouts: String::new(),
         symbols: Vec::new(),
         helpers: String::new(),
-        allocating: heap::allocating(program, functions, &lazy),
+        allocating: heap::allocating(program, functions, &lazy, &own),
         lazy,
         strings: HashMap::new(),
         references: HashMap::new(),
         marked: HashSet::new(),
-        own_texts: HashMap::new(),
+        own,
     };
     module.globals();
     let mut bodies = BTreeMap::new();
@@ -208,12 +233,16 @@ struct Module<'a> {
     /// Functions with a parameter for the place of their call, see `contracts::blaming`.
     blaming: HashSet<FuncId>,
     sizes: Sizes,
-    /// Types that already have a function for printing in `helpers`.
-    shown: HashSet<Ty>,
-    /// The same for arrays, here are the names of the functions.
-    shown_arrays: HashSet<String>,
+    /// What functions do with arrays and structs that others see too.
+    touched: Touched,
+    /// Functions for printing that are already in `helpers`.
+    shown: HashSet<String>,
     /// The functions that compare values of two types.
-    compared: HashMap<(Ty, Ty), String>,
+    compared: HashMap<(Ty, Ty, bool), String>,
+    /// Whether the functions being written go over the whole value first, see `deep.rs`.
+    deep: bool,
+    /// What is known about arrays in these types.
+    traits: HashMap<Ty, Traits>,
     /// Types that already have their description in `layouts`.
     used: HashSet<Ty>,
     layouts: String,
@@ -228,10 +257,11 @@ struct Module<'a> {
     strings: HashMap<Rc<str>, usize>,
     /// Whether there are references in values of these types.
     references: HashMap<Ty, bool>,
-    /// Functions for the GC and for own `to_s` that are already in `helpers`.
+    /// Descriptions of objects and functions for the GC and for own methods that are already
+    /// written.
     marked: HashSet<String>,
-    /// Whether the text of such a value needs an own `to_s`.
-    own_texts: HashMap<Ty, bool>,
+    /// Arrays that lie on the stack of each function, see `arrays::on_stack`.
+    own: HashMap<FuncId, HashSet<VarId>>,
 }
 
 /// The text for a constant in quotes.
@@ -325,7 +355,7 @@ struct Code<'a, 'm> {
     /// value with an own `to_s`.
     compared_frame: u64,
     /// Places that the GC looks at: their names and types.
-    references: Vec<(String, Ty)>,
+    references: Vec<(String, Spot)>,
     /// Variables that are always the same string from the text of the program.
     literals: HashMap<VarId, String>,
 }
@@ -360,10 +390,13 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
     name.into()
 }
 
-/// Whether it is a number, a `Bool`, a symbol or the address of a string: such values are not in
-/// memory.
+/// Whether it is a number, a `Bool`, a symbol or the address of a string or of an array: such values
+/// are not in memory.
 fn is_stored(ty: Ty) -> bool {
-    matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Text)
+    matches!(
+        ty,
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Text | Ty::Array(_)
+    )
 }
 
 /// Whether this line is an instruction that computes something. Reads, writes and jumps do not count:
@@ -445,6 +478,9 @@ impl<'a, 'm> Code<'a, 'm> {
 
         let vars = std::mem::take(&mut self.stored);
         for (id, ty) in vars.into_iter().enumerate() {
+            if self.arrays.has_room(id) {
+                continue;
+            }
             let stored = match self.pieces.get(&id).map(Vec::as_slice) {
                 // The text of a value keeps the value.
                 Some([Piece::Value(own, ty)]) if *own == id => *ty,
@@ -495,6 +531,10 @@ impl<'a, 'm> Code<'a, 'm> {
             let ty = self.ty(id);
             let (from, to) = (format!("%p{id}"), format!("%v{id}"));
             let written = match (ty, self.module.passing(self.id, id)) {
+                (_, Passing::Moving) => {
+                    params.push_str("ptr %p0, i64 %o0, ");
+                    continue;
+                }
                 (ty, Passing::Value) if in_memory(ty) => {
                     self.unpack(ty, &from, &to);
                     llvm(ty)
@@ -508,7 +548,7 @@ impl<'a, 'm> Code<'a, 'm> {
                     // It can lie in an array that the function gets too, so it is not `noalias`.
                     "ptr".into()
                 }
-                (Ty::Array(_), _) => self.borrowed_array(id).into(),
+                (Ty::Array(_), _) if self.arrays.has_header(id) => self.borrowed_array(id).into(),
                 _ => {
                     self.line(&format!("store {} {from}, ptr {to}", llvm(ty)));
                     llvm(ty)
@@ -551,6 +591,9 @@ impl<'a, 'm> Code<'a, 'm> {
         let literal = self.literals.get(&id);
         if let Some(value) = literal.or_else(|| self.known.get(&id)) {
             return value.clone();
+        }
+        if self.arrays.has_header(id) {
+            return self.header(id);
         }
         let ty = llvm(self.module.bare(self.ty(id)));
         let place = self.pointer(id);
@@ -629,6 +672,11 @@ impl<'a, 'm> Code<'a, 'm> {
                 self.store(target, Ty::Symbol, &number);
                 false
             }
+            InstrKind::CheckParts { value, .. } | InstrKind::Part { value, .. }
+                if matches!(self.module.bare(self.ty(*value)), Ty::Array(_)) =>
+            {
+                self.with_array(target, kind, span)
+            }
             // Types have checked the number of parts.
             InstrKind::CheckTuple { .. } | InstrKind::CheckParts { .. } => false,
             InstrKind::Tuple(_)
@@ -704,6 +752,11 @@ impl<'a, 'm> Code<'a, 'm> {
                 false
             }
             InstrKind::Array(_)
+            | InstrKind::Join(_)
+            | InstrKind::Elements(_)
+            | InstrKind::Splat(_)
+            | InstrKind::Spread(_)
+            | InstrKind::Rest { .. }
             | InstrKind::Walk { .. }
             | InstrKind::Item { .. }
             | InstrKind::EndWalk => self.with_array(target, kind, span),
@@ -741,6 +794,9 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Part { value: id, .. }
             | InstrKind::CheckTuple { value: id, .. }
             | InstrKind::CheckParts { value: id, .. }
+            | InstrKind::Rest { value: id, .. }
+            | InstrKind::Elements(id)
+            | InstrKind::Splat(id)
             | InstrKind::Walk { items: id, .. }
             | InstrKind::Member { object: id, .. }
             | InstrKind::SetConst(_, id)
@@ -752,7 +808,9 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::IsClass { value: id, .. } => self.stored[*id] == Ty::Never,
             InstrKind::Binary { left, right, .. } => never(left) || never(right),
             InstrKind::SetName { object, value, .. } => never(object) || never(value),
+            InstrKind::Spread(spread) => spread.args.iter().any(never),
             InstrKind::Call { args, .. }
+            | InstrKind::Array(args)
             | InstrKind::Tuple(args)
             | InstrKind::Variant { data: args, .. } => args.iter().any(never),
             InstrKind::Range { start, end, .. } => start.iter().chain(end).any(never),
@@ -781,7 +839,7 @@ impl<'a, 'm> Code<'a, 'm> {
         if in_memory(ty) {
             let from = self.pointer(from);
             self.read(target, ty, &from);
-        } else if let Ty::Array(_) = ty {
+        } else if self.arrays.has_header(target) {
             self.move_array(from, target);
         } else if ty == Ty::Nil {
             self.set_nil(target);
@@ -813,6 +871,9 @@ impl<'a, 'm> Code<'a, 'm> {
 
     fn end(&mut self, end: &End) {
         self.flush();
+        if let End::Return(_) = end {
+            self.stop_walks();
+        }
         match end {
             End::Jump(to) => self.line(&format!("br label %b{to}")),
             End::Branch { condition, yes, no } => {
