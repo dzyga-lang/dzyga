@@ -1,10 +1,9 @@
 //! `in` branches. Each becomes checks from left to right: no match, go to the next one.
 
-use dzyga_syntax::Span;
 use dzyga_syntax::ast::{
     Branch, ClassKind, Expr, ExprKind, FieldPattern, Pattern, PatternKind, TypePath,
 };
-use dzyga_syntax::{Error, Op};
+use dzyga_syntax::{Error, Op, Span, VALUE};
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::Flow;
@@ -331,7 +330,8 @@ impl Builder<'_> {
                     self.check(same, next);
                     value = self.narrowed(value, class, span);
                 }
-                for field in fields {
+                let is_wrong = class.is_some_and(|class| self.wrong_fields(class, fields));
+                for field in fields.iter().filter(|_| !is_wrong) {
                     let hint = class.and_then(|class| self.branch_field(class, field));
                     // Like `point.x`: through the getter, if there is one.
                     let read = InstrKind::Method {
@@ -415,6 +415,9 @@ impl Builder<'_> {
             }
             Some(ClassKind::Class) => {
                 format!("a class is checked in a branch like this: `in _ : {name}`")
+            }
+            Some(ClassKind::Struct) if self.is_wrapper(&names) => {
+                format!("a struct is checked in a branch like this: `in {name}(_)`")
             }
             Some(ClassKind::Struct) => {
                 format!("a struct is checked in a branch like this: `in {name}(field: ...)`")
@@ -512,6 +515,29 @@ impl Builder<'_> {
             return None;
         }
         Some(id)
+    }
+
+    fn is_wrapper(&self, names: &[&str]) -> bool {
+        let found = self.cx.find_path(self.scope, names);
+        matches!(found, Ok(Named::Class(id)) if self.cx.classes[id].is_wrapper)
+    }
+
+    /// Whether the fields are written in a wrong way: names are needed for all structs but
+    /// `struct OrderId(Int)`. Tells about it.
+    fn wrong_fields(&mut self, class: ClassId, fields: &[FieldPattern]) -> bool {
+        let class = &self.cx.classes[class];
+        let Some(wrong) = fields.iter().find(|one| one.is_named == class.is_wrapper) else {
+            return false;
+        };
+        let name = &class.name;
+        let message = if class.is_wrapper {
+            format!("`{name}` has one value, its pattern has no name: `{name}({VALUE})`")
+        } else {
+            let field = class.first_field().unwrap_or("x");
+            format!("fields need names: `{name}({field}: ...)`")
+        };
+        self.cx.error(wrong.name_span, message);
+        true
     }
 
     /// Checks that this field is visible here. The result is what is known from its type.

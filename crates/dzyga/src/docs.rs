@@ -233,6 +233,10 @@ impl<'a> Docs<'a> {
         if entry.from_macro {
             return None;
         }
+        // The comment above belongs to the struct.
+        if matches!(entry.declared.kind, DeclaredKind::Field(field) if field.is_unnamed()) {
+            return None;
+        }
         let start = entry.declared.start;
         let (place, _) = self.sources.place(Span {
             start,

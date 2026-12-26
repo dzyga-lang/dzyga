@@ -736,3 +736,17 @@ fn piece_is_whole_after_any_sign() {
     let pattern = "case 5\n      in 1 | $x then puts \"yes\"\n      in _ then puts \"no\"\n    end";
     check(&quote(pattern, "m(5)"), "yes\n");
 }
+
+#[test]
+fn struct_of_one_value() {
+    let ids = "macro ids(name, type)\n  quote\n    struct $name($type)\n    \
+               struct Late($type)\n      def twice : $type\n        value * 2\n      end\n    \
+               end\n  end\nend\n";
+    check(
+        &with(
+            ids,
+            "ids OrderId, Int\nputs [OrderId.new(5)], Late.new(2).twice",
+        ),
+        "[OrderId(5)]\n4\n",
+    );
+}

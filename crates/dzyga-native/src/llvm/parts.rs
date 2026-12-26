@@ -6,7 +6,7 @@
 
 use std::fmt::Write;
 
-use dzyga_ir::{Access, ClassId, EnumId, InstrKind, Ty, VarId};
+use dzyga_ir::{Access, ClassId, EnumId, Field, InstrKind, Ty, VarId};
 use dzyga_runtime::ARRAY_IN_JOIN;
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Span;
@@ -321,7 +321,11 @@ impl Module<'_> {
         }
         let fields = class.fields.iter().enumerate();
         let visible = fields.filter(|(_, field)| field.access != Access::Private);
-        let fields = visible.map(|(i, field)| (i, format!("{}: ", field.name), field.ty));
+        let label = |field: &Field| match class.is_wrapper {
+            true => String::new(),
+            false => format!("{}: ", field.name),
+        };
+        let fields = visible.map(|(i, field)| (i, label(field), field.ty));
         let (fields, ty) = (fields.collect(), Ty::Struct(id));
         if !self.deep {
             return self.show_fields([&llvm(ty), "%x"], &format!("{}(", class.name), fields);
@@ -343,22 +347,51 @@ impl Module<'_> {
     /// Adds the `T?` at this pointer to the line as in `#{}`: `nil` is an empty text. Goes to the
     /// block `shown` or falls through.
     pub fn show_there(&mut self, ty: Ty, pointer: &str) -> String {
-        let bare = self.bare(ty);
-        let show = match bare {
-            Ty::Text => {
-                format!("  %y = load ptr, ptr {pointer}\n  call void @dzyga_text_string(ptr %y)\n")
-            }
-            Ty::Symbol => {
-                format!("  %y = load i64, ptr {pointer}\n  call void @text_symbol(i64 %y)\n")
-            }
+        self.show_some(ty, pointer, "")
+    }
+
+    /// `end` makes the names different when a struct of one value has `T?` inside.
+    fn show_some(&mut self, ty: Ty, pointer: &str, end: &str) -> String {
+        let show = match self.bare(ty) {
             Ty::Array(_) => self.join_inside(),
-            _ => self.show_part(bare, pointer, "%y"),
+            bare => self.show_wrapped(bare, pointer, end),
         };
         format!(
-            "  %f = getelementptr inbounds {}, ptr {pointer}, i32 0, i32 1\n  \
-             %there = load i1, ptr %f\n  br i1 %there, label %some, label %shown\nsome:\n{show}",
+            "  %f{end} = getelementptr inbounds {}, ptr {pointer}, i32 0, i32 1\n  \
+             %there{end} = load i1, ptr %f{end}\n  \
+             br i1 %there{end}, label %some{end}, label %shown\nsome{end}:\n{show}",
             llvm(ty)
         )
+    }
+
+    /// The same for any value: `OrderId` looks like the value inside it.
+    pub fn show_wrapped(&mut self, ty: Ty, pointer: &str, end: &str) -> String {
+        let y = format!("%y{end}");
+        match self.unwrapped(ty) {
+            Ty::Text => {
+                format!(
+                    "  {y} = load ptr, ptr {pointer}\n  call void @dzyga_text_string(ptr {y})\n"
+                )
+            }
+            Ty::Symbol => {
+                format!("  {y} = load i64, ptr {pointer}\n  call void @text_symbol(i64 {y})\n")
+            }
+            inner @ Ty::Optional(_) => self.show_some(inner, pointer, &format!("{end}x")),
+            inner => self.show_part(inner, pointer, &y),
+        }
+    }
+
+    /// The type whose text a value of this type has: `OrderId` by itself looks like `Int`. The
+    /// value inside lies in the same place.
+    pub fn unwrapped(&self, mut ty: Ty) -> Ty {
+        while let Ty::Struct(id) = ty {
+            let class = &self.program.classes[id];
+            match class.wrapped() {
+                Some(inner) if class.method("to_s").is_none() => ty = inner,
+                _ => break,
+            }
+        }
+        ty
     }
 
     /// `join` met an array inside the array.

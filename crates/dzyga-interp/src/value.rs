@@ -283,6 +283,12 @@ impl Value {
 
     /// The text for `puts`, `to_s` and `#{}`. The error is a text for `panic`.
     pub fn text(&self, program: &Program) -> Result<Vec<Piece>, Fault> {
+        if let Self::Struct(object) = self.inner()
+            && program.classes[object.class].method("to_s").is_none()
+            && let Some(value) = object.wrapped(program)
+        {
+            return value.text(program);
+        }
         let mut writer = Writer::new(program);
         match self {
             Self::Nil => {}
@@ -597,7 +603,9 @@ impl<'a> Writer<'a> {
             if !std::mem::take(&mut first) {
                 self.text.push_str(", ");
             }
-            write!(self.text, "{}: ", field.name).expect("writing to a string works");
+            if !class.is_wrapper {
+                write!(self.text, "{}: ", field.name).expect("writing to a string works");
+            }
             if field.is_secret {
                 self.text.push_str(HIDDEN);
                 continue;
@@ -821,6 +829,12 @@ impl Slot {
 }
 
 impl Object {
+    /// The value inside `struct OrderId(Int)`.
+    fn wrapped(&self, program: &Program) -> Option<Value> {
+        let is_wrapper = program.classes[self.class].is_wrapper;
+        is_wrapper.then(|| self.value(0)).flatten()
+    }
+
     pub fn new(program: &Program, class: ClassId, ty: Ty) -> Self {
         let info = &program.classes[class];
         Self {
@@ -1173,6 +1187,9 @@ impl Lock {
             }
             Self::Closed { class, field } => {
                 let class = &program.classes[*class];
+                if class.is_wrapper {
+                    return class.never_written();
+                }
                 let (field, class) = (&class.fields[*field], class.title());
                 let (name, why) = (&field.name, field.closed());
                 format!("the struct is in field `{name}` of {class}, and the field is {why}")

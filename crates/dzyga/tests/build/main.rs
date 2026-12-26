@@ -54,6 +54,7 @@ mod shared_tables;
 mod stack;
 mod strings;
 mod structs;
+mod structs_of_one_value;
 mod symbols;
 mod to_s;
 mod tuples;

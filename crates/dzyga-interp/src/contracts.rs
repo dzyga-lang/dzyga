@@ -16,7 +16,8 @@ use crate::value::{Object, Value};
 
 /// Waits for the method of the object, then checks `invariant`.
 pub struct Guard {
-    object: Rc<Object>,
+    /// An object or a struct of one value.
+    object: Value,
     /// `None` after `new` and after a change of a field.
     method: Option<FuncId>,
     /// How many of the functions with `invariant` lines have been called.
@@ -41,8 +42,8 @@ pub enum Next {
 }
 
 impl Guard {
-    fn new(object: Rc<Object>, method: Option<FuncId>, outcome: Option<Outcome>) -> Self {
-        object.set_open(true);
+    fn new(object: Value, method: Option<FuncId>, outcome: Option<Outcome>) -> Self {
+        object.as_object().set_open(true);
         Self {
             object,
             method,
@@ -54,12 +55,13 @@ impl Guard {
 
     /// For a message to an actor.
     pub fn of_message(program: &Program, actor: &Rc<Object>, func: FuncId) -> Option<Self> {
-        has_invariants(program, actor).then(|| Self::new(actor.clone(), Some(func), None))
+        has_invariants(program, actor)
+            .then(|| Self::new(Value::Object(actor.clone()), Some(func), None))
     }
 
     /// For a call of a method from outside. `args` are `self` and the arguments.
     pub fn of_call(program: &Program, func: FuncId, args: &[Value]) -> Option<Self> {
-        let Some(Value::Object(object)) = args.first() else {
+        let Some(own @ Value::Object(object)) = args.first() else {
             return None;
         };
         if !has_invariants(program, object) || object.is_open() || object.state().is_some() {
@@ -67,7 +69,7 @@ impl Guard {
         }
         let mut methods = program.classes[object.class].methods.iter();
         let method = methods.find(|method| method.func == func)?;
-        let mut guard = Self::new(object.clone(), Some(func), None);
+        let mut guard = Self::new(own.clone(), Some(func), None);
         if method.private {
             // Only another object of the class can call it, and it knows what it does.
             guard.checked = usize::MAX;
@@ -81,18 +83,28 @@ impl Guard {
             return None;
         };
         let outcome = Outcome::Value(value.clone());
-        has_invariants(program, object).then(|| Self::new(object.clone(), None, Some(outcome)))
+        has_invariants(program, object).then(|| Self::new(value.clone(), None, Some(outcome)))
+    }
+
+    /// For a struct of one value that is made without `new`.
+    pub fn of_wrapper(program: &Program, value: &Value) -> Option<Self> {
+        let Value::Struct(object) = value.inner() else {
+            return None;
+        };
+        let value = value.inner().clone();
+        let outcome = Outcome::Value(value.clone());
+        has_invariants(program, object).then(|| Self::new(value, None, Some(outcome)))
     }
 
     /// For a change of a field from outside, `value` is the result of the assignment.
     pub fn of_write(program: &Program, target: &Value, value: &Value) -> Option<Self> {
-        let Value::Object(object) = target.inner() else {
+        let own @ Value::Object(object) = target.inner() else {
             return None;
         };
         let is_checked =
             has_invariants(program, object) && !object.is_open() && object.state().is_none();
         let outcome = Outcome::Value(value.clone());
-        is_checked.then(|| Self::new(object.clone(), None, Some(outcome)))
+        is_checked.then(|| Self::new(own.clone(), None, Some(outcome)))
     }
 
     /// Whether the method has not started or is running now.
@@ -108,11 +120,11 @@ impl Guard {
     /// `result` is what the method has given.
     pub fn next(&mut self, program: &Program, result: Value) -> Next {
         let outcome = self.outcome.take().unwrap_or(Outcome::Value(result));
-        let checks = &program.classes[self.object.class].invariants;
+        let checks = &program.classes[self.object.as_object().class].invariants;
         if let Some(func) = checks.get(self.checked) {
             self.checked += 1;
             self.outcome = Some(outcome);
-            return Next::Check(*func, Value::Object(self.object.clone()));
+            return Next::Check(*func, self.object.clone());
         }
         self.end();
         Next::Give(outcome)
@@ -135,7 +147,7 @@ impl Guard {
 
     fn end(&mut self) {
         if !std::mem::replace(&mut self.is_over, true) {
-            self.object.set_open(false);
+            self.object.as_object().set_open(false);
         }
     }
 }
@@ -197,7 +209,7 @@ pub fn broken(
             here(ErrorKind::Invariant, text)
         }
         None => {
-            let message = format!("contract of `{class}` is broken: {text}");
+            let message = contracts::broken_invariant(program, top.func(), span, sources);
             panic(program, below, Fault::new(ErrorKind::Invariant, message))
         }
     }

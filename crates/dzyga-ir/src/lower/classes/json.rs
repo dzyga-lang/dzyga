@@ -49,6 +49,7 @@ impl Context {
             let json = Json {
                 types: &self.types,
                 has_json: &|id| self.has_json(id),
+                wrapped: &|id| self.classes[id].wrapped(),
                 data: &|id| self.enums[id].about.with_data(),
                 name: &|ty| self.early_name(ty),
                 has_type: &|_| false,

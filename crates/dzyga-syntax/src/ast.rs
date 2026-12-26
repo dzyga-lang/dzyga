@@ -734,6 +734,8 @@ impl Pattern {
 pub struct FieldPattern {
     pub name: String,
     pub name_span: Span,
+    /// `false` for `n` in `OrderId(n)`: the field is `value` there.
+    pub is_named: bool,
     /// For `y:` it is the name `y`.
     pub pattern: Pattern,
 }
@@ -847,6 +849,8 @@ pub struct Class {
     pub idle_stop: Option<IdleStop>,
     pub name: String,
     pub name_span: Span,
+    /// `struct OrderId(Int)`: the only field is `value`, its place is the type in parentheses.
+    pub is_wrapper: bool,
     /// `T` in `class Stack(T)`. An `error` and a mixin never have them.
     pub params: Vec<TypeParam>,
     /// `Animal` in `class Dog < Animal`. Only a class can have it.
@@ -1015,6 +1019,13 @@ pub struct Field {
     pub secret: Option<Span>,
     /// Without a modifier.
     pub span: Span,
+}
+
+impl Field {
+    /// Whether it is the only field of `struct OrderId(Int)`: its name is not written.
+    pub fn is_unnamed(&self) -> bool {
+        self.span == self.ty.span
+    }
 }
 
 /// The word before a field or a method.

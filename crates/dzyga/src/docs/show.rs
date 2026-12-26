@@ -124,6 +124,11 @@ impl<'a> Docs<'a> {
             let params: Vec<&str> = params.iter().map(|param| &*param.name).collect();
             title += &format!("({})", params.join(", "));
         }
+        if let DeclaredKind::Class(class) = entry.declared.kind
+            && class.is_wrapper
+        {
+            title += &format!("({})", self.code(class.fields[0].ty.span));
+        }
         if let DeclaredKind::Class(Class {
             parent: Some(parent),
             ..

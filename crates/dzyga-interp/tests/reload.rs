@@ -1497,6 +1497,27 @@ all(Float)
     check(main, &[load, &format!("{more}{twice}")], "[1.0]\n[2.0]\n");
 }
 
+#[test]
+fn struct_of_one_value() {
+    let source = "struct Id(Int)\nstruct Size(Int)\n  invariant value > 0\n  \
+                  def twice : Int\n    value * 2\n  end\nend\n";
+    for (from, to) in [
+        ("struct Id(Int)", "struct Id(String)"),
+        ("struct Id(Int)", "struct Id\n  value : Int\nend"),
+        ("value > 0", "value >= 0"),
+    ] {
+        check_edit(source, from, to, "again");
+    }
+    check_edit(source, "value * 2", "value * 3", "done");
+    // The value that is already there gets the new method.
+    let lib = |text: &str| format!("struct Id(Int)\n  def shown : String\n    {text}\n  end\nend");
+    check(
+        "id = Id.new(5)\nwhile gets\n  puts id.shown, [id]\nend\n",
+        &[&lib("\"a#{value}\""), &lib("\"b#{value}\"")],
+        "a5\n[Id(5)]\nb5\n[Id(5)]\n",
+    );
+}
+
 /// A list from `marks` cannot learn that an heir has its own method now.
 #[test]
 fn override_of_a_marked_method() {
