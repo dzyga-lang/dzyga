@@ -854,3 +854,495 @@ fn internal_in_tests_of_the_spin() {
     let spec = folder.parent().unwrap().join("spec");
     check_tests(&spec, "tests/a.dzg", &["named a"]);
 }
+
+// Names from `quote`
+
+/// `Spec.pair` calls another macro of the same module.
+const PAIR: &str = "\
+module Spec
+  macro pair
+    quote
+      check(1)
+    end
+  end
+  macro check(x)
+    quote
+      puts \"spec #{$x}\"
+    end
+  end
+end
+";
+
+#[test]
+fn another_macro_of_the_spin() {
+    let files = [("spec/spec.dzg", PAIR), ("app/main.dzg", "Spec.pair()\n")];
+    check_run("pair", &files, "spec 1\n");
+    let spec = spec_with(
+        "  macro pair\n    quote\n      it \"first\" do\n        assert true\n      \
+                          end\n    end\n  end\n",
+    );
+    let files = [("spec/spec.dzg", &*spec), ("app/a.dzg", "Spec.pair()\n")];
+    check_tests(&save("pair_it", &files), "a.dzg", &["first"]);
+    // The program has its own macro.
+    let main = "macro check(x)\n  quote\n    puts \"own\"\n  end\nend\nSpec.pair()\ncheck(1)\n";
+    let files = [("spec/spec.dzg", PAIR), ("app/main.dzg", main)];
+    check_run("pair_own", &files, "spec 1\nown\n");
+}
+
+#[test]
+fn macro_only_in_the_program() {
+    let spec = "module Spec\n  macro pair\n    quote\n      check(1)\n    end\n  end\nend\n";
+    let own = "macro check(x)\n  quote\n    puts \"own #{$x}\"\n  end\nend\n";
+    let main = format!("{own}Spec.pair()\n");
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", &*main)];
+    check_run("only_app", &files, "own 1\n");
+    let bdd = own.replace("own", "bdd").replace('\n', "\n  ");
+    let bdd = format!("module Bdd\n  {}\nend\n", bdd.trim_end());
+    let files = [
+        USES_BOTH,
+        EMPTY_BDD,
+        ("spec/spec.dzg", spec),
+        ("bdd/bdd.dzg", &*bdd),
+        ("app/main.dzg", "use Bdd\nSpec.pair()\n"),
+    ];
+    check_run("only_use", &files, "bdd 1\n");
+}
+
+/// The same code in a macro of a module and in a macro of a mixin.
+const SHOWN: &str = "\
+module Spec
+  MAX = 7
+  class Query
+    def to_s : String
+      \"spec query\"
+    end
+  end
+  error Lost
+  end
+  mixin Named
+    def title : String
+      \"spec title\"
+    end
+  end
+  def format(x : Int) : String
+    \"spec #{x}\"
+  end
+  macro show
+    quote
+      def show : String
+        \"#{format(1)} #{Query.new} #{MAX}\"
+      end
+    end
+  end
+  macro print
+    quote
+      puts format(1)
+    end
+  end
+  macro types
+    quote
+      include Named
+      query : Query = Query.new
+      def find : String
+        raise Lost
+      rescue e : Lost
+        \"lost #{query}\"
+      end
+    end
+  end
+  mixin Dsl
+    macro shown
+      quote
+        def show : String
+          \"#{format(1)} #{Query.new} #{MAX}\"
+        end
+      end
+    end
+  end
+end
+";
+
+#[test]
+fn name_is_taken_in_the_program() {
+    let own = "\
+MAX = 0
+class Query
+end
+error Lost
+end
+mixin Named
+  def title : String
+    \"own title\"
+  end
+end
+class A
+  Spec.show()
+  def format(x : Int) : String
+    \"method\"
+  end
+end
+class B
+  include Spec::Dsl
+  shown()
+  def format(x : Int) : String
+    \"method\"
+  end
+end
+class C
+  Spec.types()
+end
+puts A.new.show, B.new.show, C.new.find, C.new.title
+Spec.print()
+";
+    let expected =
+        "spec 1 spec query 7\nspec 1 spec query 7\nlost spec query\nspec title\nspec 1\n";
+    let function = format!("def format(x : Int) : String\n  \"function\"\nend\n{own}");
+    let files = [("spec/spec.dzg", SHOWN), ("app/main.dzg", &*function)];
+    check_run("taken_function", &files, expected);
+    // A method cannot be called like a macro of the file.
+    let own = own.replace(
+        "  def format(x : Int) : String\n    \"method\"\n  end\n",
+        "",
+    );
+    let with_macro = format!("macro format(x)\n  quote\n    \"macro\"\n  end\nend\n{own}");
+    let files = [("spec/spec.dzg", SHOWN), ("app/main.dzg", &*with_macro)];
+    check_run("taken_macro", &files, expected);
+}
+
+#[test]
+fn type_only_in_the_program() {
+    let spec = "module Spec\n  macro on(x)\n    quote\n      puts Features.enabled?($x), LIMIT, \
+                title(2)\n    end\n  end\nend\n";
+    let main = "LIMIT = 9\nmodule Features\n  def enabled?(x : Int) : Bool\n    x == 1\n  end\nend\n\
+                def title(x : Int) : Int\n  x\nend\nSpec.on(1)\n";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", main)];
+    check_run("type_in_app", &files, "true\n9\n2\n");
+}
+
+#[test]
+fn full_name_of_the_spin_in_a_quote() {
+    let spec = "module Spec\n  class Query\n    def to_s : String\n      \"spec\"\n    end\n  end\n  \
+                macro make\n    quote\n      \"#{Spec::Query.new}\"\n    end\n  end\nend\n";
+    let main = "module Shop\n  module Spec\n    class Query\n    end\n  end\n  def a : String\n    \
+                ::Spec.make()\n  end\nend\nputs Shop.a\n";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", main)];
+    check_run("spin_name", &files, "spec\n");
+}
+
+#[test]
+fn own_project() {
+    let main = "\
+macro show
+  quote
+    puts format(1), Item.new
+  end
+end
+class Item
+  def to_s : String
+    \"file item\"
+  end
+end
+def format(x : Int) : String
+  \"file #{x}\"
+end
+module Shop
+  class Item
+  end
+  def format(x : Int) : String
+    \"shop #{x}\"
+  end
+  def run
+    show()
+  end
+end
+Shop.run
+";
+    let folder = save_own("own_project", &[("main.dzg", main)]);
+    check(&folder, &["run", "main.dzg"], "file 1\nfile item\n");
+}
+
+#[test]
+fn built_in_function() {
+    let spec = "module Spec\n  macro say\n    quote\n      puts \"a\"\n    end\n  end\nend\n";
+    let main = "module Out\n  def puts(x : String)\n    Kernel.puts \"own #{x}\"\n  end\n  \
+                def run\n    Spec.say()\n    puts \"b\"\n  end\nend\nOut.run\n";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", main)];
+    check_run("builtin", &files, "a\nown b\n");
+}
+
+#[test]
+fn method_of_the_class() {
+    let spec = "module Spec\n  macro show\n    quote\n      def show : String\n        title + title()\n      \
+                end\n    end\n  end\nend\n"
+        .replace("title + title()", "\"#{title} #{self.title}\"");
+    let main =
+        "class A\n  Spec.show()\n  def title : String\n    \"mine\"\n  end\nend\nputs A.new.show\n";
+    let files = [("spec/spec.dzg", &*spec), ("app/main.dzg", main)];
+    check_run("method", &files, "mine mine\n");
+}
+
+#[test]
+fn name_is_nowhere() {
+    let spec = "module Spec\n  macro pair\n    quote\n      check(1)\n    end\n  end\nend\n";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", "Spec.pair()\n")];
+    check_wrong("nowhere", &files, "main.dzg:1:1", &["`check`", "`pair`"]);
+}
+
+#[test]
+fn spin_over_a_spin() {
+    let mut files = BILLING.to_vec();
+    files.push(("app/a.dzg", "Billing.checks()\n"));
+    check_tests(&save("over", &files), "a.dzg", &["works"]);
+}
+
+#[test]
+fn macro_calls_itself() {
+    let spec = "module Spec\n  macro it(name, &body)\n    quote\n      it \"a\" do\n      end\n    \
+                end\n  end\nend\n";
+    let main = "Spec.it \"b\" do\nend\n";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", main)];
+    check_wrong("itself", &files, "main.dzg:1:1", &["`it`", "does not end"]);
+}
+
+// Pieces from `$`
+
+#[test]
+fn pieces_belong_to_the_call() {
+    let spec = "\
+module Spec
+  class Query
+    def to_s : String
+      \"spec\"
+    end
+  end
+  macro make(type)
+    quote
+      puts $type.new, Query.new
+    end
+  end
+  macro deep(type, name, &body)
+    quote
+      make($type)
+      puts $(name)(1)
+      $body
+    end
+  end
+  macro check(x)
+    quote
+      puts \"spec check\"
+    end
+  end
+  def format(x : Int) : String
+    \"spec format\"
+  end
+end
+";
+    let main = "\
+class Query
+  def to_s : String
+    \"own\"
+  end
+end
+macro check(x)
+  quote
+    puts \"own check\"
+  end
+end
+def format(x : Int) : String
+  \"own format\"
+end
+Spec.make(Query)
+Spec.deep(Query, :format) do
+  check(1)
+  puts \"#{Query.new} #{format(1)}\"
+end
+";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", main)];
+    let expected = "own\nspec\nown\nspec\nown format\nown check\nown own format\n";
+    check_run("pieces", &files, expected);
+}
+
+// Declarations from a `quote`
+
+#[test]
+fn class_from_a_macro() {
+    let spec = "\
+module Spec
+  class Row
+    def to_s : String
+      \"spec row\"
+    end
+  end
+  macro table(name)
+    quote
+      class $(name)
+        def row : Row
+          Row.new
+        end
+      end
+      class Row
+        def to_s : String
+          \"own row\"
+        end
+      end
+      puts Row.new
+    end
+  end
+end
+";
+    let main = "Spec.table(:Point)\nputs Point.new.row, Row.new, Spec::Row.new\n";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", main)];
+    check_run(
+        "made_class",
+        &files,
+        "own row\nown row\nown row\nspec row\n",
+    );
+}
+
+#[test]
+fn constant_in_a_class() {
+    let main = "\
+MAX = 1
+def twice(x : Int) : Int
+  0
+end
+macro limited
+  quote
+    MAX = 2
+    def limit : Int
+      twice(MAX)
+    end
+    def twice(x : Int) : Int
+      x * 2
+    end
+  end
+end
+class A
+  limited()
+end
+puts A.new.limit, MAX
+";
+    let folder = save_own("made_const", &[("main.dzg", main)]);
+    check(&folder, &["run", "main.dzg"], "4\n1\n");
+}
+
+#[test]
+fn internal_names_in_a_quote() {
+    let spec = "\
+module Spec
+  macro pair
+    quote
+      puts secret(1)
+    end
+  end
+  macro parse
+    quote
+      puts Parser.new
+    end
+  end
+  internal def secret(x : Int) : Int
+    x
+  end
+  internal class Parser
+  end
+end
+";
+    for (call, name) in [
+        ("Spec.pair()", "`Spec.secret`"),
+        ("Spec.parse()", "`Spec::Parser`"),
+    ] {
+        let main = format!("def secret(x : Int) : Int\n  0\nend\nclass Parser\nend\n{call}\n");
+        let files = [("spec/spec.dzg", spec), ("app/main.dzg", &*main)];
+        check_wrong(
+            "closed_quote",
+            &files,
+            "main.dzg:6:1",
+            &[name, "`internal`", "`spec`"],
+        );
+    }
+}
+
+#[test]
+fn field_of_the_class_is_written() {
+    let main = "\
+def count(x : Int) : Int
+  0
+end
+macro more
+  quote
+    count += 1
+    self.count = self.count + 1
+  end
+end
+class A
+  writable count : Int = 0
+  def add
+    more()
+  end
+end
+a = A.new
+a.add
+puts a.count
+";
+    let folder = save_own("written_field", &[("main.dzg", main)]);
+    check(&folder, &["run", "main.dzg"], "2\n");
+}
+
+// Files of a spin
+
+const USES_HTTP: (&str, &str) = ("app/Spinfile", "spin \"http\", path: \"../http\"\n");
+const HTTP_USES_SPEC: (&str, &str) = ("http/Spinfile", "spin \"spec\", path: \"../spec\"\n");
+
+#[test]
+fn tests_of_a_spin_with_macros() {
+    let http = "use Spec\nmodule Http\n  def get(x : Int) : Int\n    twice(x)\n  end\nend\n\
+                it \"works\" do\n  assert Http.get(1) == 2\nend\n";
+    let files = [
+        USES_HTTP,
+        HTTP_USES_SPEC,
+        ("http/http.dzg", http),
+        ("app/main.dzg", "puts Http.get(4)\n"),
+        ("app/a.dzg", "test \"own\" do\nend\n"),
+    ];
+    let folder = save("spin_tests", &files);
+    check(&folder, &["run", "main.dzg"], "8\n");
+    let (out, errors, code) = run_with(&folder, &["test"], "");
+    assert_eq!((errors.as_str(), code), ("", 0), "{out}");
+    assert!(out.contains("Tests: 1, all passed"), "{out}");
+    let http = folder.parent().unwrap().join("http");
+    check_tests(&http, "http.dzg", &["works"]);
+}
+
+#[test]
+fn macro_of_a_spin_with_other_code() {
+    let spec = spec_with(
+        "  macro make\n    quote\n      def get : Int\n        1\n      end\n    \
+                          end\n  end\n",
+    );
+    let files = [
+        USES_HTTP,
+        HTTP_USES_SPEC,
+        ("spec/spec.dzg", &*spec),
+        ("http/http.dzg", "module Http\nend\nSpec.make()\n"),
+        ("app/main.dzg", "puts 1\n"),
+    ];
+    let folder = save("spin_other", &files);
+    let errors = errors(&folder, &["check", "main.dzg"]);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let is_right = errors[0].contains("http.dzg:3:1") && errors[0].contains("`module Http`");
+    assert!(is_right, "{errors:?}");
+}
+
+#[test]
+fn macro_of_a_spin_goes_through_its_own_use() {
+    // The application has neither `spec` in its `Spinfile` nor `use`.
+    let http = "use Spec\nmodule Http\n  macro check(x)\n    quote\n      puts twice($x), \
+                format2(1)\n    end\n  end\n  def format2(x : Int) : Int\n    x\n  end\nend\n";
+    let files = [
+        USES_HTTP,
+        HTTP_USES_SPEC,
+        ("http/http.dzg", http),
+        ("app/main.dzg", "use Http\ncheck(4)\n"),
+    ];
+    check_run("own_use", &files, "8\n1\n");
+}
