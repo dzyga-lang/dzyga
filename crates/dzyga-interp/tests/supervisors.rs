@@ -253,9 +253,15 @@ fn calls_of_a_pool() {
     let code = "puts Mailer[\"abc\"]\nMailer.limit = 5\nputs Mailer.limit, Mailer + 1\n\
                 puts (try Mailer.find(\"a\"))\nputs Mailer.async.limit.await";
     check(&format!("{MAILER}{code}"), "3\n5\n6\n7\n5\n");
-    let (_, program) = compile(&[("main.dzg", &format!("{MAILER}Mailer.find(\"a\")"))]);
+    let (_, program) = compile(&[(
+        "main.dzg",
+        &format!("{MAILER}def f\n  Mailer.find(\"a\")\nend"),
+    )]);
     let errors = program.unwrap_err();
-    assert!(errors[0].message.contains("NotFound"), "{errors:?}");
+    assert!(
+        errors[0].message.contains("`raises NotFound`"),
+        "{errors:?}"
+    );
 }
 
 #[test]

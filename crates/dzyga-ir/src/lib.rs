@@ -17,6 +17,7 @@ pub mod parallel;
 mod purity;
 pub mod reload;
 mod root;
+mod rust;
 mod shorten;
 mod structs;
 mod text;
@@ -37,6 +38,7 @@ pub use methods::{
 pub use names::{ASYNC, AWAIT, ON_START, ON_STOP, WITHIN, is_hook, similar};
 pub use purity::{Outside, in_update, uses_table};
 pub use root::{Line, Pool, Restart, Root};
+pub use rust::{RustFunction, RustType, rust_functions};
 pub use shorten::shorten;
 pub use structs::{Misfit, Use, arrange, closed_hook, is_exact};
 pub use types::{

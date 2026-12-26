@@ -206,6 +206,7 @@ impl<'a> Outside<'a> {
             InstrKind::Log { .. } => return Some("it writes to the log"),
             InstrKind::Gets { .. } => return Some("it reads input"),
             InstrKind::Exit(_) => return Some("it ends the program"),
+            InstrKind::Rust { .. } => return Some("it calls Rust"),
             InstrKind::Debugger { .. } => return Some("it stops at `debugger`"),
             InstrKind::Timer { .. }
             | InstrKind::Publish(_)
@@ -526,6 +527,7 @@ impl<'a> Purity<'a> {
             InstrKind::Sequence(_) => {
                 step.does = Some("takes the next number of `sequence`".into())
             }
+            InstrKind::Rust { .. } => step.does = Some("calls Rust".into()),
             // Fields get their values as in `new`.
             InstrKind::ParseJson { ty, .. } => {
                 let (classes, types) = (&self.program.classes, &self.program.types);

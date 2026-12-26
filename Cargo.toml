@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Crates there belong to programs in Dzyga.
+exclude = ["programs"]
 
 [workspace.package]
 version = "0.2.0"

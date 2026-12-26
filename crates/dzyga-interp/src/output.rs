@@ -9,6 +9,7 @@ use crate::futures::Mail;
 use crate::json;
 use crate::random::Watch;
 use crate::renew::{Held, Renewer};
+use crate::rust::Running;
 use crate::settings::{HIDDEN, Settings};
 use crate::stopping::Living;
 use crate::supervisors::Team;
@@ -46,6 +47,7 @@ pub struct Output<'a> {
     /// Whom `supervisor Root` looks after.
     pub team: Team,
     pub living: Living,
+    pub rust: Running,
     pub timers: Timers,
     /// Only a random test of a contract has it.
     pub watch: Option<Watch>,

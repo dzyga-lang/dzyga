@@ -31,6 +31,7 @@ mod nil;
 mod outside;
 mod raises;
 mod rescue;
+mod rust;
 mod scopes;
 mod shared;
 mod spread;
@@ -592,6 +593,8 @@ fn lower_method(
         let text = InstrKind::Str(format!("`{}` has no body", def.name).into());
         let text = function.emit(text, end);
         function.emit(InstrKind::Panic(text), end)
+    } else if let Some(word) = def.rust() {
+        function.rust_call(def, word)
     } else if def.result.is_some() {
         let hint = function.hint(def.result.as_ref());
         let result = function.tail(&def.body, hint, end);
@@ -2932,6 +2935,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Assert(_)
             | ExprKind::Expect(_)
             | ExprKind::Debugger(_)
+            | ExprKind::RustCode
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
             | ExprKind::Shared(_)

@@ -183,6 +183,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Assert(condition) => format!("assert {}", expr(condition)),
         // `parse` does not read examples from comments.
         ExprKind::Expect(expect) => unreachable!("{expect:?}"),
+        ExprKind::RustCode => "rust".into(),
         ExprKind::Debugger(_) => "debugger".into(),
         ExprKind::Test(test) => show_test("test", test),
         ExprKind::TestSetup(setup) => show_setup(setup),
@@ -6446,4 +6447,84 @@ fn root_path_in_a_declaration() {
     check_error("class ::User\nend", "1:7", &["class name", "`::`"]);
     check_error("module ::Shop\nend", "1:8", &["module name", "`::`"]);
     check_error("::MAX = 5", "1:1", &["`::MAX`"]);
+}
+
+// `rust def`
+
+#[test]
+fn rust_def() {
+    let source = "rust def one(a : Int, b : String = \"x\") : Int raises RustError
+internal rust def two
+module A
+  # Text.
+  rust def three : Bool
+  internal rust def four(a : (Int, String?))
+end
+puts 1
+";
+    let tree = dzyga_syntax::parse_one(source, 0).unwrap_or_else(|errors| panic!("{errors:?}"));
+    let declared = dzyga_syntax::docs::declarations(&tree);
+    let names: Vec<_> = declared
+        .iter()
+        .map(|one| (&*one.name, one.is_internal))
+        .collect();
+    let expected = [
+        ("one", false),
+        ("two", true),
+        ("A", false),
+        ("A.three", false),
+        ("A.four", true),
+    ];
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn rust_is_an_ordinary_name() {
+    check("rust = 1\nputs rust", "rust = 1; puts($rust)");
+    check("class A\n  rust : Int\nend", "class A\n  rust : Int\nend");
+}
+
+#[test]
+fn rust_def_in_a_wrong_place() {
+    let only = "`rust def` is only allowed directly in a file or a module";
+    for (source, place) in [
+        ("class A\n  rust def f\nend", "2:3"),
+        ("struct A\n  rust def f\nend", "2:3"),
+        ("mixin A\n  rust def f\nend", "2:3"),
+        ("actor A\n  rust def f\nend", "2:3"),
+        ("extend Int\n  rust def f\nend", "2:3"),
+        ("class A\n  private rust def f\nend", "2:11"),
+        ("class A\n  internal rust def f\nend", "2:12"),
+        ("def f\n  rust def g\nend", "2:3"),
+        ("if true\n  rust def g\nend", "2:3"),
+    ] {
+        check_error(source, place, &[only]);
+    }
+}
+
+#[test]
+fn wrong_rust_def() {
+    for (source, place, words) in [
+        ("rust def ready? : Bool", "1:10", "`ready?`"),
+        ("rust def go!", "1:10", "`go!`"),
+        ("rust def match(a : Int) : Int", "1:10", "keyword in Rust"),
+        ("rust def f(a : T) : T forall T", "1:30", "`forall`"),
+        ("rust def f(&block)", "1:12", "`&block`"),
+        ("rust def f(*rest : Int)", "1:12", "`*rest`"),
+        ("rust def f(a, b) : Int", "1:12", "needs a type: `a : Int`"),
+        ("rust def f(a : Int)\n  requires a > 1", "2:3", "one line"),
+        ("rust def f : Int\n  ensures result > 1", "2:3", "one line"),
+        ("rust def f : Int\n  1\nend", "3:1", "`end`"),
+    ] {
+        check_error(source, place, &[words]);
+    }
+}
+
+#[test]
+fn cut_rust_def() {
+    let source = "internal rust def f(a : (Int, String?) = 1, b : Int) : Int raises RustError\n";
+    for end in 0..=source.len() {
+        let _ = parse(&source[..end]);
+        let _ = parse(&source[end..]);
+    }
 }

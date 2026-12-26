@@ -13,6 +13,7 @@ use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, execute, no_constants, stop_actors};
+use crate::rust::Running;
 use crate::settings::Settings;
 use crate::stopping::Living;
 use crate::supervisors::Team;
@@ -153,6 +154,7 @@ pub fn run_test(program: &Program, test: usize, env: TestEnv) -> io::Result<()> 
         mail: Mail::default(),
         team: Team::default(),
         living: Living::default(),
+        rust: Running::default(),
         timers: Timers::default(),
         watch: None,
         is_whole: false,
@@ -197,6 +199,7 @@ pub fn run_before_worker(program: &Program, number: i64, env: TestEnv) -> io::Re
         mail: Mail::default(),
         team: Team::default(),
         living: Living::default(),
+        rust: Running::default(),
         timers: Timers::default(),
         watch: None,
         is_whole: false,
