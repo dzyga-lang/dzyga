@@ -378,6 +378,11 @@ fn messages_that_are_not_understood() {
     assert_eq!(code(answer), "-32700");
     editor.raw("[1]");
     assert_eq!(code(editor.next()), "-32600");
+    // There is no such number, and an answer with `inf` would not be JSON.
+    editor.raw(r#"{"id":1e999,"method":"shutdown"}"#);
+    let answer = editor.next();
+    assert_eq!(*answer.get("id"), Json::Null);
+    assert_eq!(code(answer), "-32700");
     editor.notify("$/something", Json::Null);
     editor.notify("textDocument/didOpen", Json::from("wrong"));
     editor.notify("textDocument/didChange", object([]));
@@ -606,6 +611,30 @@ fn a_closed_file() {
     assert_eq!(editor.problems(&path).len(), 1);
     editor.close(&path);
     assert_eq!(editor.problems(&path), [""; 0]);
+}
+
+/// One of two projects stops being a project. Files of the other one are still not separate.
+#[test]
+fn spinfile_of_another_project_goes_away() {
+    let files: [(&str, &[u8]); 5] = [
+        ("other/Spinfile", SPINFILE.1),
+        ("other/main.dzg", b"puts 1\n"),
+        ("kept/Spinfile", SPINFILE.1),
+        ("kept/lib.dzg", b"def one : Int\n  1\nend\n"),
+        ("kept/main.dzg", b"puts one\n"),
+    ];
+    let folder = save_project("lsp_two_projects", &files);
+    let (other, kept) = (folder.join("other/main.dzg"), folder.join("kept/main.dzg"));
+    let mut editor = Editor::new();
+    editor.open(&other, "puts 1\n");
+    editor.open(&kept, "puts one\n");
+    assert_eq!(editor.problems(&kept), [""; 0]);
+    fs::remove_file(folder.join("other/Spinfile")).unwrap();
+    editor.notify("workspace/didChangeWatchedFiles", object([]));
+    assert_eq!(editor.problems(&kept), [""; 0]);
+    assert_eq!(editor.problems(&other), [""; 0]);
+    editor.change(&other, "puts nope\n");
+    assert_eq!(editor.problems(&other).len(), 1);
 }
 
 /// A folder becomes a project and stops being one.

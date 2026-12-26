@@ -218,7 +218,11 @@ impl Parser<'_> {
         let rest = &self.text[self.at..];
         let is_part = |c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E');
         let end = rest.find(|c| !is_part(c)).unwrap_or(rest.len());
-        let number = rest[..end].parse().ok()?;
+        // `1e999` would become `inf`, and there is no such number in JSON.
+        let number: f64 = rest[..end].parse().ok()?;
+        if !number.is_finite() {
+            return None;
+        }
         self.at += end;
         Some(Json::Number(number))
     }
@@ -317,6 +321,8 @@ mod tests {
             "\"\\u12",
             "\"\\u+123\"",
             "--1",
+            "1e999",
+            "[-1e999]",
             "[1",
             "{\"a\":1",
             "\"\\",

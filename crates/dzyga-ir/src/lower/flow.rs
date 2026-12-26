@@ -8,6 +8,7 @@ use dzyga_syntax::ast::{Begin, Expr, ExprKind};
 use dzyga_syntax::{Op, Span};
 
 use super::{Builder, LocalKind};
+pub use crate::names::place_of;
 use crate::names::{Change, changes};
 use crate::{End, FuncId, InstrKind, Ty, UnaryOp, VarId};
 
@@ -84,17 +85,6 @@ struct Seen {
     loose: bool,
 }
 
-/// The place of the code together with everything in it. Empty code takes no place.
-pub fn place_of(body: &[Expr]) -> Span {
-    match (body.first(), body.last()) {
-        (Some(first), Some(last)) => Span {
-            start: first.span.start,
-            end: last.span.end,
-        },
-        _ => Span { start: 0, end: 0 },
-    }
-}
-
 impl Builder<'_> {
     /// What is known right now.
     pub fn flow_now(&self) -> Flow {
@@ -151,11 +141,17 @@ impl Builder<'_> {
     /// Assignments in this place of the code: a variable that is already visible and the start of
     /// the closest lambda around.
     fn changed(&mut self, place: Span) -> Vec<(Key, Option<usize>)> {
+        self.changed_from(place.start, place)
+    }
+
+    /// The same, but the names are those that are visible at `from`.
+    fn changed_from(&mut self, from: usize, place: Span) -> Vec<(Key, Option<usize>)> {
         let all = self.changes.all.clone();
         let first = all.partition_point(|change| change.at < place.start);
         let inside = all[first..]
             .iter()
-            .take_while(|change| change.at < place.end);
+            .take_while(|change| change.at < place.end)
+            .filter(|change| change.is_seen_at(from));
         inside
             .filter_map(|change| Some((self.key(&change.name)?, change.lambda)))
             .collect()
@@ -182,8 +178,13 @@ impl Builder<'_> {
 
     /// The code at `place` can run many times or not at all. The result is for `leave_repeated`.
     pub fn enter_repeated(&mut self, place: Span) -> HashSet<Key> {
+        self.enter_loop(place.start, place)
+    }
+
+    /// The same for the body of the `for` that starts at `start`: its variables are not visible yet.
+    pub fn enter_loop(&mut self, start: usize, place: Span) -> HashSet<Key> {
         let around = self.changes.moving.clone();
-        for (key, lambda) in self.changed(place) {
+        for (key, lambda) in self.changed_from(start, place) {
             self.flow.sure.remove(&key);
             self.changes.moving.insert(key);
             if lambda.is_some_and(|start| start >= place.start) {
@@ -208,7 +209,8 @@ impl Builder<'_> {
                 continue;
             };
             let all = self.changes.all.iter();
-            let mut changes = all.filter(|change| change.name == *name);
+            let mut changes =
+                all.filter(|change| change.name == *name && change.is_seen_at(place.start));
             let own = self.changes.lambda;
             let in_other = |change: &Change| match own {
                 None => change.lambda.is_some(),
