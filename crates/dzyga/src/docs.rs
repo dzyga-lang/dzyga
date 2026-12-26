@@ -14,7 +14,7 @@ use std::path::Path;
 
 use dzyga_ir::{is_builtin, similar};
 use dzyga_macro::Expander;
-use dzyga_syntax::ast::{Class, ExprKind, Extend, Include};
+use dzyga_syntax::ast::{Class, Expr, ExprKind, Extend, Include};
 use dzyga_syntax::docs::{Comment, Declared, DeclaredKind, declarations};
 use dzyga_syntax::{Sources, Span, Tree};
 
@@ -54,6 +54,8 @@ pub struct Docs<'a> {
     index: HashMap<String, Vec<usize>>,
     /// Mixins that `extend` adds to a type.
     extensions: Vec<&'a Extend>,
+    /// Names after `use` by the start of the file.
+    uses: HashMap<usize, Vec<String>>,
 }
 
 struct Entry<'a> {
@@ -130,20 +132,32 @@ impl<'a> Docs<'a> {
             }
         }
         // They are not in the trees after macros.
-        for one in macros.macros() {
+        for (id, one) in macros.macros().iter().enumerate() {
             let at = one.span.start;
             if entries.iter().any(|entry| entry.place == at) {
                 continue;
             }
+            let (outer, is_internal) = macros.module_of(id).unwrap_or_default();
+            let name = match &*outer {
+                "" => one.name.clone(),
+                outer => format!("{outer}.{}", one.name),
+            };
+            // The part of the module with the macro.
+            let has = |expr: &Expr| {
+                let place = sources.place(expr.span).0;
+                (place.start..place.end).contains(&at)
+            };
+            let mut tops = trees.iter().map(|tree| tree.body.iter().position(has));
+            let top = tops.find_map(|top| top).unwrap_or(0);
             entries.push(Entry {
                 declared: Declared {
-                    name: one.name.clone(),
+                    name,
                     kind: DeclaredKind::Macro(one),
                     start: at,
                     at,
-                    outer: String::new(),
-                    is_internal: false,
-                    top: 0,
+                    outer,
+                    is_internal,
+                    top,
                 },
                 place: at,
                 from_macro: false,
@@ -155,10 +169,18 @@ impl<'a> Docs<'a> {
             ExprKind::Extend(extend) => Some(&**extend),
             _ => None,
         });
+        let mut uses: HashMap<usize, Vec<String>> = HashMap::new();
+        for expr in trees.iter().flat_map(|tree| &tree.body) {
+            if let ExprKind::Use(path) = &expr.kind {
+                let file = sources.file(sources.place(expr.span).0.start).start;
+                uses.entry(file).or_default().push(path.path.join("::"));
+            }
+        }
         let mut docs = Self {
             sources,
             inputs,
             entries,
+            uses,
             index: HashMap::new(),
             extensions: extensions.collect(),
         };

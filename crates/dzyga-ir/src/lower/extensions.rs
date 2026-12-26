@@ -7,12 +7,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Extend, TypeParam};
+use dzyga_syntax::ast::{
+    Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Extend, TypeParam, TypePath,
+};
 
 use super::classes::{BUILTIN_TYPES, ClassInfo, is_operator};
 use super::kernel::KERNEL;
 use super::library::{self, is_library};
-use super::scopes::{Named, Scope, ScopeId};
+use super::scopes::{Missing, Named, Scope, ScopeId};
 use super::{Builder, Context, FuncId, Infer, Item, Signature, split_bang, told};
 use crate::types::{block_methods, builtin_methods};
 use crate::{
@@ -153,17 +155,18 @@ impl Context {
         self.extensions.push(id);
     }
 
-    pub fn collect_use(&mut self, name: &TypeParam) {
-        let file = self.unit(name.span);
+    pub fn collect_use(&mut self, path: &TypePath) {
+        let (name, span) = (path.path.join("::"), path.span);
+        let file = self.unit(span);
         let mut known = self.uses.iter();
-        let twice = known
-            .any(|(at, known, span)| *at == file && *known == name.name && !self.is_old(*span));
+        let twice =
+            known.any(|(at, known, span)| *at == file && *known == name && !self.is_old(*span));
         if twice {
-            let message = format!("`use {}` is already in this file", name.name);
-            self.error(name.span, message);
+            let message = format!("`use {name}` is already in this file");
+            self.error(span, message);
             return;
         }
-        self.uses.push((file, name.name.clone(), name.span));
+        self.uses.push((file, name, span));
     }
 
     pub fn extension(&self, id: ClassId) -> Option<&ExtensionInfo> {
@@ -343,12 +346,26 @@ impl Context {
             if known.contains(&name) || self.is_old_place(span.start) {
                 continue;
             }
-            let message = match self.scopes[Scope::FILE].own(&name) {
+            let path: Vec<&str> = name.split("::").collect();
+            let found = match self.find_path(self.top_at(span), &path) {
+                Ok(found) => Some(found),
+                Err(Missing::Error(message)) if path.len() > 1 => {
+                    self.error(span, message);
+                    continue;
+                }
+                Err(Missing::Told) => continue,
+                Err(_) => None,
+            };
+            let message = match found {
+                // Its macros are already gone, and a module without them has got its error.
+                Some(Named::Module(_)) => continue,
                 Some(named) => {
                     let what = self.with_article(named);
-                    format!("`{name}` is {what}, `use` needs the name of an extension")
+                    format!(
+                        "`{name}` is {what}, `use` needs the name of an extension or a module with macros"
+                    )
                 }
-                None => format!("there is no extension `{name}`"),
+                None => format!("there is no extension and no module `{name}`"),
             };
             self.error(span, message);
         }

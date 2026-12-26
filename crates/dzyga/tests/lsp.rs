@@ -1052,6 +1052,70 @@ puts x, hello
     check_places("lsp_macros", text, &pairs);
 }
 
+const SPEC: &str = "\
+module Spec
+  macro describe(name, &body)
+    quote
+      $body
+    end
+  end
+  macro it(name, &body)
+    quote
+      test \"#{$name}\" do
+        $body
+      end
+    end
+  end
+end
+";
+
+fn with_spec(name: &str, main: &str) -> PathBuf {
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"spec\", path: \"../spec\"\n"),
+        ("app/main.dzg", main.as_bytes()),
+        ("spec/Spinfile", b""),
+        ("spec/spec.dzg", SPEC.as_bytes()),
+    ];
+    save_project(name, files)
+}
+
+#[test]
+fn macros_of_modules() {
+    let main = "use Spec\nSpec.describe Int do\n  it \"works\" do\n    assert 1 == 1\n  end\nend\n\
+                it \"too\" do\nend\n";
+    let path = with_spec("lsp_module_macros", main).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, main);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    for (part, place) in [
+        ("§it \"too\"", "spec.dzg:7:8-10"),
+        ("§it \"works\"", "spec.dzg:7:8-10"),
+        ("Spec.§describe", "spec.dzg:2:8-16"),
+        ("§Spec.describe", "spec.dzg:1:7-11"),
+        ("use §Spec", "spec.dzg:1:7-11"),
+    ] {
+        assert_eq!(editor.definition(&path, part), [place], "{part}");
+    }
+    assert_eq!(editor.code(&path, "§it \"too\""), "Spec.it(name, &body)");
+}
+
+#[test]
+fn renamed_macro_of_a_spin_is_not_saved() {
+    let main = "use Spec\nSpec.it \"works\" do\n  assert 1 == 1\nend\n";
+    let folder = with_spec("lsp_module_unsaved", main);
+    let (path, spin) = (folder.join("app/main.dzg"), folder.join("spec/spec.dzg"));
+    let mut editor = Editor::new();
+    editor.open(&path, main);
+    editor.open(&spin, SPEC);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    editor.change(&spin, &SPEC.replace("macro it(", "macro example("));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("error 1:"), "{problems:?}");
+    editor.change(&spin, SPEC);
+    assert_eq!(editor.problems(&path), [""; 0]);
+}
+
 // Hover
 
 #[test]

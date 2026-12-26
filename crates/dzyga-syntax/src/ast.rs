@@ -160,7 +160,7 @@ pub enum ExprKind {
     Quote(Arc<Quote>),
     Extend(Box<Extend>),
     /// `use TimeUnits`
-    Use(TypeParam),
+    Use(TypePath),
     Lambda(Box<Lambda>),
     /// `assert a == b`, the condition is inside. Always a separate statement.
     Assert(Box<Expr>),
@@ -292,6 +292,12 @@ pub struct Stop {
     pub parent: Option<String>,
     /// Modules around, from outer to inner.
     pub modules: Vec<String>,
+    /// Types around, from outer to inner.
+    pub types: Vec<String>,
+    /// Where the file starts, for its `use`.
+    pub file: usize,
+    /// The spin of the file.
+    pub spin: Option<usize>,
     /// Inside `def self.`
     pub on_class: bool,
     /// Which words of tests the file declares with `def`.

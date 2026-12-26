@@ -12,6 +12,7 @@ use crate::ast::{
 };
 use crate::docs::Written;
 use crate::lexer::lex_as;
+use crate::names::Origins;
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind, ast, ruby_hint};
 
 mod config;
@@ -20,6 +21,7 @@ mod factories;
 mod helpers;
 mod keyed;
 mod macros;
+mod meaning;
 mod rust;
 mod singles;
 mod supervisors;
@@ -28,6 +30,7 @@ pub mod timers;
 
 pub use config::not_literal;
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
+pub use meaning::WORDS_FOR_MACROS;
 use rust::is_without_body;
 
 /// How many expressions can be nested in each other.
@@ -43,7 +46,7 @@ const MODIFIERS: &[&str] = &[
 ];
 /// Words of tests. An own function with such a name stays a function, except in the word's own
 /// place.
-const TEST_WORDS: &[&str] = &[
+pub(crate) const TEST_WORDS: &[&str] = &[
     "assert",
     "describe",
     "context",
@@ -80,7 +83,8 @@ const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the t
                                 parameter. Pass the array itself";
 
 const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
-                        `actor` and `def`, directly in a file, a module or a type and never with `private`";
+                        `actor` and `def`, directly in a file, a module or a type and never with `private`, \
+                        and before `macro` directly in a file or a module";
 const ACTOR_NAME: &str = "the name of an actor starts with a capital letter: `actor Account`";
 const ONLY_IN_MIXIN: &str = "`abstract def` is only allowed in a `mixin`";
 const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct`, `mixin`, `extend`, a group \
@@ -187,6 +191,49 @@ pub fn macro_names(source: &str) -> HashSet<String> {
     pairs.collect()
 }
 
+/// Whether the text can have `use` with a module.
+pub fn has_use(source: &str) -> bool {
+    source
+        .lines()
+        .any(|line| line.trim_start().starts_with("use "))
+}
+
+/// Reads a text when it is not known yet which macros it sees, `macros` are the names of all of
+/// them. A word of tests that some package has made a macro can still be the word here: it is more
+/// likely a macro if `is_used`.
+pub fn read_unsure<'a>(
+    macros: &HashSet<String>,
+    is_used: bool,
+    part: impl Fn() -> Part<'a>,
+) -> Result<Read, Broken> {
+    let read = |names: &HashSet<String>| {
+        let part = part();
+        let macros = if macros.is_empty() {
+            Macros::None
+        } else {
+            Macros::Any(names)
+        };
+        Part { macros, ..part }.read()
+    };
+    let is_word = |name: &&String| WORDS_FOR_MACROS.contains(&name.as_str());
+    if !macros.iter().any(|name| is_word(&name)) {
+        return read(macros);
+    }
+    let others: HashSet<String> = macros
+        .iter()
+        .filter(|name| !is_word(name))
+        .cloned()
+        .collect();
+    let (first, second) = if is_used {
+        (macros, &others)
+    } else {
+        (&others, macros)
+    };
+    read(first).or_else(|broken| {
+        read(second).map_err(|other| if other.unfinished { other } else { broken })
+    })
+}
+
 /// A text to parse and what is known about it.
 pub struct Part<'a> {
     pub source: &'a str,
@@ -201,6 +248,12 @@ pub struct Part<'a> {
     pub is_example: bool,
     /// Set for code typed while the program is stopped at a `debugger`: what is around it.
     pub stop: Option<&'a Stop>,
+    /// The names that macros wrote in the text.
+    pub origins: Option<Origins>,
+    /// Where the file itself starts: its `use` is there.
+    pub file: usize,
+    /// The spin of the file.
+    pub spin: Option<usize>,
 }
 
 /// What was read from a text.
@@ -208,6 +261,8 @@ pub struct Read {
     pub tree: Tree,
     /// In the order of the text. If there are any, the tree is not whole.
     pub calls: Vec<MacroCall>,
+    /// Names from `quote` that mean something else at their places, and their full names.
+    pub full: Vec<(Span, String)>,
 }
 
 impl<'a> Part<'a> {
@@ -220,6 +275,9 @@ impl<'a> Part<'a> {
             is_expanded: false,
             is_example: false,
             stop: None,
+            origins: None,
+            file: base,
+            spin: None,
         }
     }
 
@@ -237,6 +295,9 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         is_expanded,
         is_example,
         stop,
+        origins,
+        file,
+        spin,
     } = part;
     let lexed = lex_as(source, base, is_expanded);
     if !lexed.errors.is_empty() {
@@ -248,6 +309,12 @@ fn read_part(part: Part) -> Result<Read, Broken> {
     let mut state = macros::State::default();
     state.known = macros;
     let tokens = macros::fold(without_comments(&lexed.tokens), &mut state.holes);
+    if let Some(origins) = &origins {
+        state.made = meaning::made(&tokens, origins);
+    }
+    state.origins = origins;
+    state.file = file;
+    state.spin = spin;
     let mut parser = Parser {
         source,
         base,
@@ -301,6 +368,7 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         Ok(tree) => Ok(Read {
             tree,
             calls: std::mem::take(&mut parser.macros.calls),
+            full: std::mem::take(&mut parser.macros.full),
         }),
         Err(error) => Err(Broken {
             // An error at the very end of the code means that something else was expected next.
@@ -747,6 +815,9 @@ impl Parser<'_> {
         self.class_fields.clone_from(&stop.fields);
         self.parent.clone_from(&stop.parent);
         self.modules.clone_from(&stop.modules);
+        self.macros.types.clone_from(&stop.types);
+        self.macros.file = stop.file;
+        self.macros.spin = stop.spin;
         self.on_class = stop.on_class;
         self.own_words.extend(&stop.own_words);
     }
@@ -773,6 +844,9 @@ impl Parser<'_> {
             fields: self.class_fields.clone(),
             parent: self.parent.clone(),
             modules: self.modules.clone(),
+            types: self.macros.types.clone(),
+            file: self.macros.file,
+            spin: self.macros.spin,
             on_class: self.on_class,
             own_words: self.own_words.clone(),
         };
@@ -1771,7 +1845,10 @@ impl Parser<'_> {
                     )
                 ) || self.is_actor(self.pos + 1)
                     || self.at_rust(self.pos + 1)
-                    || self.single(self.pos + 1).is_some())
+                    || self.single(self.pos + 1).is_some()
+                    || *kind == TokenKind::Keyword(Keyword::Macro)
+                        && self.class_fields.is_none()
+                        && !self.is_loose())
         }) else {
             // Another declaration is refused below, and everything else is an ordinary name.
             return Ok(());
@@ -1877,6 +1954,9 @@ impl Parser<'_> {
         };
         let is_local = || self.locals.iter().any(|name| name == word);
         let is_free = || !is_local() && !self.own_words.contains(&word);
+        if self.is_macro_word(word) {
+            return false;
+        }
         match word {
             "after" if self.sets_timers() => false,
             "test" => starts_expression(&next.kind) && !is_local(),
@@ -1989,7 +2069,7 @@ impl Parser<'_> {
                         format!("`{word}` is only allowed inside `describe`, directly in the group")
                     }
                 };
-                return fail(self.span(), message);
+                return fail(self.span(), self.with_macros(message, word));
             }
         };
         Ok(self.expr(start, kind))
@@ -2520,7 +2600,7 @@ impl Parser<'_> {
             self.pos += 1;
             return Ok(None);
         }
-        let ordinary = self.is_ordinary();
+        let ordinary = self.is_ordinary() || self.is_macro_word(word);
         let item = match word {
             "test" if !ordinary => {
                 let message = format!("{IN_GROUP}. Write a test here with `it`");
@@ -3011,7 +3091,7 @@ impl Parser<'_> {
             _ if self.at_type_declaration() => self.type_declaration(),
             _ if self.at_config() => self.config(),
             Some(TokenKind::Keyword(Keyword::Include)) => fail(self.span(), NO_INCLUDE),
-            Some(TokenKind::Keyword(Keyword::Macro)) => self.unsupported("`macro` inside a module"),
+            Some(TokenKind::Keyword(Keyword::Macro)) => self.macro_line(),
             _ if self.at_constant() => self.assignment(),
             _ if self.at_macro_line() => self.macro_body_line(),
             _ if self.at_contract("invariant") => fail(self.span(), contracts::NO_INVARIANT),
@@ -3021,7 +3101,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro` and modules",
             ),
         }
     }
@@ -3059,7 +3139,7 @@ impl Parser<'_> {
         matches!(word, "extend" | "use" | "decorator")
             && next.is_some_and(|t| {
                 t.space_before && matches!(t.kind, TokenKind::Const(_) | TokenKind::Name(_))
-                    || word == "extend" && t.space_before && self.at_root(self.pos + 1)
+                    || word != "decorator" && t.space_before && self.at_root(self.pos + 1)
             })
             && !self.in_def
             && !self.in_module
@@ -3070,8 +3150,9 @@ impl Parser<'_> {
     fn extension(&mut self) -> Parsed<Expr> {
         let word = self.bump_span();
         if self.text(word) == "use" {
-            let small = "the name of an extension starts with a capital letter: `use TimeUnits`";
-            let name = self.extension_name(small)?;
+            let small = "the name of an extension or a module starts with a capital letter: \
+                         `use TimeUnits`";
+            let name = self.type_path_or(small, "name of an extension or a module")?;
             if self.at_op(Op::Comma) {
                 let message = "one `use` takes one name, write the next one on its own line";
                 return fail(self.span(), message);
@@ -3152,6 +3233,13 @@ impl Parser<'_> {
         self.settle_reads(outer_reads, &methods, &class.includes);
         let extend = Extend { ty, name, class };
         Ok(self.expr(word.start, ExprKind::Extend(Box::new(extend))))
+    }
+
+    fn type_path_or(&mut self, small: &str, what: &str) -> Parsed<TypePath> {
+        match self.peek() {
+            Some(TokenKind::Name(_)) => fail(self.span(), small),
+            _ => self.declared_path(what, small),
+        }
     }
 
     fn extension_name(&mut self, small: &str) -> Parsed<TypeParam> {
@@ -3624,6 +3712,7 @@ impl Parser<'_> {
             }
         }
         let span = self.span_from(start);
+        let path = self.rooted(start, path);
         Ok(TypePath { path, span })
     }
 
@@ -4154,7 +4243,10 @@ impl Parser<'_> {
             return self.primary();
         }
         if let Some(TokenKind::Const(name)) = self.peek() {
-            self.note_outside(name.clone().as_str(), self.span());
+            let name = name.clone();
+            if let Some(found) = self.rooted_top(start, name) {
+                return Ok(found);
+            }
         }
         let scope = Expr {
             kind: ExprKind::Const(String::new()),
@@ -4178,6 +4270,7 @@ impl Parser<'_> {
                 break;
             }
         }
+        let path = self.rooted(start, path);
         Ok(TypePath {
             path,
             span: self.span_from(start),
@@ -5069,6 +5162,7 @@ impl Parser<'_> {
                 break;
             }
         }
+        let path = self.rooted(start, path);
         let args = if self.at_op(Op::LParen) && !self.space_before() {
             self.type_list()?
         } else {
@@ -5488,7 +5582,7 @@ impl Parser<'_> {
             Some(TokenKind::Op(op @ (Op::Dot | Op::SafeDot))) => {
                 let safe = *op == Op::SafeDot;
                 *safe_chain |= safe;
-                self.after_dot(start, expr, safe).map(More)
+                self.after_dot(first, start, expr, safe).map(More)
             }
             // `puts ::Http::MAX` is a call.
             Some(TokenKind::Op(Op::ColonColon)) if !(bare && spaced && !self.space_after()) => {
@@ -5579,9 +5673,37 @@ impl Parser<'_> {
     }
 
     // Separate from `postfix`, so that nested expressions take less stack.
-    fn after_dot(&mut self, start: usize, receiver: Expr, safe: bool) -> Parsed<Expr> {
+    /// The call of a function that a name from a `quote` means, the name is already read.
+    fn full_function_call(&mut self, start: usize, name: &str) -> Parsed<Option<Expr>> {
+        let span = self.tokens[self.pos - 1].span;
+        let Some(module) = self.full_function(name, span) else {
+            return Ok(None);
+        };
+        let args = self.call_args()?.unwrap_or_default();
+        let kind = ExprKind::Call {
+            receiver: Some(Box::new(module)),
+            safe: false,
+            name: name.to_string(),
+            args: args.list,
+            block: args.block,
+        };
+        Ok(Some(self.expr(start, kind)))
+    }
+
+    fn after_dot(
+        &mut self,
+        first: usize,
+        start: usize,
+        receiver: Expr,
+        safe: bool,
+    ) -> Parsed<Expr> {
         self.pos += 1;
         self.skip_newlines();
+        if matches!(receiver.kind, ExprKind::Const(_) | ExprKind::Path { .. })
+            && let Some(call) = self.full_macro_call(first, &receiver)?
+        {
+            return Ok(call);
+        }
         if let Some(TokenKind::Const(name)) = self.peek()
             && matches!(receiver.kind, ExprKind::Const(_) | ExprKind::Path { .. })
         {
@@ -5667,7 +5789,7 @@ impl Parser<'_> {
                 return fail(open, message);
             }
         };
-        let path = text.split("::").map(|name| name.trim().into()).collect();
+        let path = meaning::path_of(&name).expect("it is a name of a type");
         let ty = self.type_from(start, TypeKind::Named { path, args });
         if !self.at_op(Op::Dot) {
             let ty = self.text(ty.span);
@@ -6391,7 +6513,7 @@ impl Parser<'_> {
             TokenKind::Const(name) => {
                 self.no_hole(&name)?;
                 self.note_outside(&name, self.span());
-                ExprKind::Const(name)
+                self.rooted_const(start, name)
             }
             TokenKind::Op(Op::ColonColon) => return self.root_name(start),
             TokenKind::Keyword(Keyword::Nil) => ExprKind::Nil,
@@ -6478,6 +6600,9 @@ impl Parser<'_> {
             return Ok(old);
         }
         if let Some(call) = self.macro_call(&name)? {
+            return Ok(call);
+        }
+        if let Some(call) = self.full_function_call(start, &name)? {
             return Ok(call);
         }
         if name == "after"

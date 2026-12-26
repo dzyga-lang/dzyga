@@ -15,6 +15,8 @@ use crate::shown;
 pub struct Built {
     pub text: String,
     pub copies: Vec<Copied>,
+    /// Names from `$(...)`.
+    pub names: Vec<Span>,
 }
 
 impl Built {
@@ -37,6 +39,11 @@ impl Built {
             ..part
         });
         self.copies.extend(copies);
+        let names = other.names.into_iter().map(|name| Span {
+            start: name.start + shift,
+            end: name.end + shift,
+        });
+        self.names.extend(names);
     }
 }
 
@@ -117,7 +124,10 @@ impl Builder<'_> {
             }
             built.text.push_str(&quote.code[done..start]);
             if hole.is_name {
+                let start = built.text.len();
                 built.text.push_str(&self.name(hole, value)?);
+                let end = built.text.len();
+                built.names.push(Span { start, end });
             } else {
                 let in_type = in_type && hole.place.is_line;
                 self.piece(&mut built, hole, value, in_type)?;

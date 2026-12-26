@@ -9,14 +9,15 @@ use std::sync::Arc;
 use dzyga_interp::{Asked, Code, MacroEnv, STOPPED, Stop, TextParts, Value, run_macro};
 use dzyga_ir::{MacroProgram, lower_macros};
 use dzyga_syntax::ast::{self, ExprKind, Macro, Quote, StrPiece};
+use dzyga_syntax::names::{self, Found, Origins, name_places};
 use dzyga_syntax::{
-    Broken, CallPlace, Error, Expanded, Expansion, Known, Layer, MARK, MacroCall, Macros, Part,
-    Sources, Span, Tree, macro_names,
+    Broken, CallPlace, Error, Expanded, Expansion, Known, Layer, MARK, MacroCall, Macros,
+    ModuleMacro, Part, Sources, Span, Tree, macro_names, read_unsure,
 };
 
 use crate::Env;
 use crate::build::{Builder, Built, Piece, literal};
-use crate::declared::Declared;
+use crate::declared::{Declared, INPUTS, TestsBefore};
 use crate::shown;
 
 /// How deep the code of one macro can call another one.
@@ -48,11 +49,14 @@ pub struct Around<'a> {
 }
 
 /// What to expand.
+#[derive(Clone, Copy)]
 struct Place<'a> {
     text: &'a str,
     /// Where it is among the files.
     start: usize,
     is_example: bool,
+    /// Whether it is an input of the console.
+    is_input: bool,
 }
 
 /// The text of a file at one of the steps.
@@ -89,10 +93,27 @@ impl Expander {
 
     /// Adds what these files declare. `vars` are variables that already exist. After an error
     /// nothing is added.
-    pub fn declare(&mut self, trees: &[Tree], vars: &[String]) -> Result<(), Vec<Error>> {
+    pub fn declare(
+        &mut self,
+        sources: &Sources,
+        trees: &[Tree],
+        vars: &[String],
+    ) -> Result<(), Vec<Error>> {
+        self.declare_from(sources, trees, vars, false)
+    }
+
+    fn declare_from(
+        &mut self,
+        sources: &Sources,
+        trees: &[Tree],
+        vars: &[String],
+        is_input: bool,
+    ) -> Result<(), Vec<Error>> {
         let old = self.declared.clone();
         let first = old.macros.len();
-        let added = self.declared.add(trees, vars).and_then(|()| {
+        self.declared.know_spins(sources);
+        let added = self.declared.add(sources, trees, vars, is_input);
+        let added = added.and_then(|()| {
             if self.declared.macros.len() > first {
                 self.program = Some(Rc::new(lower_macros(&self.declared.macros)?));
             }
@@ -109,23 +130,115 @@ impl Expander {
             self.quotes
                 .extend(quotes.map(|quote| (quote.start, quote.clone())));
         }
+        self.renew();
+        Ok(())
+    }
+
+    fn renew(&mut self) {
         self.known = self.declared.known();
         let macros = self.declared.macros.iter();
         self.known.declared = macros.map(|m| (m.span.start, m.span.end)).collect();
-        Ok(())
+    }
+
+    /// Adds functions, types and constants that macros have made in these files.
+    pub fn add_made(&mut self, trees: &[Tree]) {
+        self.declared.add_made(trees);
+        self.renew();
+    }
+
+    /// How many tests are known now.
+    pub fn tests_before(&self) -> TestsBefore {
+        self.declared.tests_before()
+    }
+
+    /// Some words of tests can be macros. When it is known where, reads the files of the last
+    /// `declare` again: their groups and tests can be other ones. A file with an error stays as it
+    /// was, expanding it will tell about the error.
+    pub fn redo_tests(
+        &mut self,
+        before: TestsBefore,
+        sources: &Sources,
+        files: &[usize],
+        trees: &[Tree],
+    ) {
+        if !self.declared.has_words() {
+            return;
+        }
+        let read = files.iter().zip(trees).map(|(file, tree)| {
+            let file = &sources.files()[*file];
+            let mut part = Part::new(&file.text, file.start);
+            part.macros = Macros::Known(&self.known);
+            part.spin = file.spin;
+            part.read().map_or_else(|_| tree.clone(), |read| read.tree)
+        });
+        let trees: Vec<Tree> = read.collect();
+        self.declared.redo_tests(before, &trees);
+        self.renew();
+    }
+
+    /// Errors in `use` of modules in these files.
+    pub fn wrong_uses(&self, sources: &Sources, trees: &[Tree]) -> Vec<Error> {
+        self.declared.wrong_uses(trees, sources, false)
+    }
+
+    /// The modules around the macro with this number and whether only its package sees it. A macro of
+    /// a mixin or of a file has none.
+    pub fn module_of(&self, id: usize) -> Option<(String, bool)> {
+        let home = &self.known.names.homes[id];
+        let is_there = !home.in_mixin && !home.path.is_empty();
+        is_there.then(|| (home.path.join("::"), home.is_internal))
+    }
+
+    /// The macros that can be called after `Shop.` in the console or at a `debugger`.
+    pub fn names_after(&self, path: &[&str], stop: Option<&ast::Stop>) -> Vec<String> {
+        let names = &self.known.names;
+        let spin = stop.and_then(|stop| stop.spin);
+        let place = names::Place {
+            path: stop.map_or(&[], |stop| &stop.modules),
+            spin,
+            file: INPUTS,
+        };
+        let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+        let Found::Here(module) = names.path(place, &path) else {
+            return Vec::new();
+        };
+        let body = names.bodies.get(&module).filter(|_| !module.is_empty());
+        let macros = body.into_iter().flat_map(|body| &body.macros);
+        let open = macros.filter(|(_, id)| !names.is_closed(**id, spin));
+        open.map(|(name, _)| name.clone()).collect()
+    }
+
+    /// The macros that can be called by the bare name there. The ones of mixins are here too.
+    pub fn bare_names(&self, stop: Option<&ast::Stop>) -> Vec<String> {
+        let names = &self.known.names;
+        let file = stop.map_or(INPUTS, |stop| stop.file);
+        let modules = stop.map_or(&[][..], |stop| &stop.modules);
+        let used = names.used.get(&file).into_iter().flatten();
+        let own = self.macros().iter().zip(&names.homes).filter(|(_, home)| {
+            home.in_mixin || home.path.is_empty() || modules.starts_with(&home.path)
+        });
+        let own = own.map(|(own, _)| own.name.clone());
+        own.chain(used.map(|(name, _)| name.clone())).collect()
+    }
+
+    /// The macros of modules with their full names.
+    pub fn of_modules(&self) -> Vec<ModuleMacro> {
+        self.declared.of_modules()
     }
 
     /// Reads an input of the console as it is, macros are only recognized.
     pub fn parse_input(&self, text: &str, start: usize, around: Around) -> Result<Tree, Broken> {
         let mut names = macro_names(text);
         names.extend(self.declared.macros.iter().map(|known| known.name.clone()));
-        let mut part = Part::new(text, start);
-        part.locals = around.vars;
-        part.stop = around.stop;
-        if !names.is_empty() {
-            part.macros = Macros::Any(&names);
-        }
-        part.read().map(|read| read.tree)
+        let part = || {
+            let mut part = Part::new(text, start);
+            part.locals = around.vars;
+            part.stop = around.stop;
+            part.file = INPUTS;
+            part
+        };
+        let is_used = self.known.names.used.contains_key(&INPUTS) || around.stop.is_some();
+        read_unsure(&names, is_used, part).map(|read| read.tree)
     }
 
     /// Remembers the macros of this input and expands calls in it. It is the last text of
@@ -138,16 +251,38 @@ impl Expander {
         env: &mut Env,
     ) -> Result<Tree, Vec<Error>> {
         let trees = [tree];
-        self.declare(&trees, around.vars)?;
+        let before = self.clone();
+        self.declare_from(sources, &trees, around.vars, true)?;
+        let wrong = self.declared.wrong_uses(&trees, sources, true);
+        if !wrong.is_empty() {
+            *self = before;
+            return Err(wrong);
+        }
         if self.declared.macros.is_empty() {
             let [tree] = trees;
             return Ok(tree);
         }
-        self.expand(sources, sources.files().len() - 1, around, env)
+        sources.macros = self.of_modules();
+        let file = sources.files().len() - 1;
+        let start = sources.files()[file].start;
+        let place = Place {
+            text: &sources.files()[file].text,
+            start,
+            is_example: false,
+            is_input: true,
+        };
+        let (text, expansion, tree) = self.text_of(sources, place, around, env)?;
+        self.add_made(std::slice::from_ref(&tree));
+        if expansion.layers.is_empty() {
+            return Ok(tree);
+        }
+        sources.add_expanded(text, expansion);
+        self.finish(sources, sources.files().len() - 1, around, true)
     }
 
     /// Expands macros in the file with this number and parses the result. If there is nothing to
-    /// expand, this is the tree of the file itself.
+    /// expand, this is the tree of the file itself. Otherwise the new text is the last one of
+    /// `sources`, and `finish` gives its tree when everything that macros have made is known.
     pub fn expand(
         &self,
         sources: &mut Sources,
@@ -155,30 +290,108 @@ impl Expander {
         around: Around,
         env: &mut Env,
     ) -> Result<Tree, Vec<Error>> {
-        let (text, expansion, tree) = self.text(sources, file, around, env, false)?;
+        let file = &sources.files()[file];
+        let place = Place {
+            text: &file.text,
+            start: file.start,
+            is_example: false,
+            is_input: false,
+        };
+        let (text, expansion, tree) = self.text_of(sources, place, around, env)?;
         if !expansion.layers.is_empty() {
             sources.add_expanded(text, expansion);
         }
         Ok(tree)
     }
 
-    /// The text of the file after macros, the way it was made and the tree. `is_shown`: the text
-    /// is for a person, its layers mean nothing.
-    pub fn text(
+    /// Expands an input typed at a `debugger`, it is the last text of `sources`.
+    pub fn expand_input(
+        &self,
+        sources: &mut Sources,
+        around: Around,
+        env: &mut Env,
+    ) -> Result<Tree, Vec<Error>> {
+        let input = sources.files().len() - 1;
+        let tree = self.expand(sources, input, around, env)?;
+        let last = sources.files().len() - 1;
+        if last == input {
+            return Ok(tree);
+        }
+        self.finish(sources, last, around, false)
+    }
+
+    /// The tree of an expanded text where names from `quote` have the meaning that they have next
+    /// to the macro. `file` is the number of the text.
+    pub fn finish(
         &self,
         sources: &Sources,
         file: usize,
         around: Around,
+        is_input: bool,
+    ) -> Result<Tree, Vec<Error>> {
+        let file = &sources.files()[file];
+        let expansion = file.expansion.as_ref().expect("the text is expanded");
+        let mut part = Part::new(&file.text, file.start);
+        part.locals = around.vars;
+        part.stop = around.stop;
+        part.macros = Macros::Known(&self.known);
+        part.is_expanded = true;
+        part.origins = origins(&file.text, file.start, expansion);
+        part.file = file_of(is_input, expansion.origin);
+        part.spin = file.spin;
+        let read = part.read();
+        read.map(|read| read.tree)
+            .map_err(|broken| sources.explain_all(broken.errors))
+    }
+
+    /// The text of the file with this number after macros, for a person.
+    pub fn shown(
+        &self,
+        sources: &Sources,
+        file: usize,
         env: &mut Env,
-        is_shown: bool,
-    ) -> Result<(String, Expansion, Tree), Vec<Error>> {
+    ) -> Result<String, Vec<Error>> {
         let file = &sources.files()[file];
         let place = Place {
             text: &file.text,
             start: file.start,
             is_example: false,
+            is_input: false,
         };
-        self.text_of(sources, place, around, env, is_shown)
+        let mut shown = Some(Shown {
+            text: file.text.clone(),
+            expansion: Expansion {
+                origin: file.start,
+                layers: Vec::new(),
+            },
+        });
+        let around = Around::default();
+        let (text, expansion, _) = self.steps(sources, place, around, env, &mut shown)?;
+        let shown = shown.expect("it is only changed");
+        if expansion.layers.is_empty() {
+            return Ok(shown.text);
+        }
+        let base = sources.next_start();
+        let plain = origins(&text, base, &expansion);
+        let mut part = Part::new(&shown.text, base);
+        part.macros = Macros::Known(&self.known);
+        part.is_expanded = true;
+        part.origins = plain.map(|plain| moved(&plain, &text, &shown.text, base));
+        part.file = file.start;
+        part.spin = file.spin;
+        let read = part.read().map_err(|broken| broken.errors)?;
+        let mut full = read.full;
+        full.sort_by_key(|(span, _)| span.start);
+        full.dedup_by_key(|(span, _)| span.start);
+        let mut result = String::with_capacity(shown.text.len());
+        let mut done = 0;
+        for (span, name) in full {
+            result.push_str(&shown.text[done..span.start - base]);
+            result.push_str(&name);
+            done = span.end - base;
+        }
+        result.push_str(&shown.text[done..]);
+        Ok(result)
     }
 
     /// Expands macros in the example from a comment that `example_code` gave and parses it: the
@@ -194,13 +407,26 @@ impl Expander {
             text,
             start,
             is_example: true,
+            is_input: false,
         };
-        let (text, expansion, tree) =
-            self.text_of(sources, place, Around::default(), env, false)?;
-        if !expansion.layers.is_empty() {
-            sources.add_expanded(text, expansion);
+        let (text, expansion, tree) = self.text_of(sources, place, Around::default(), env)?;
+        if expansion.layers.is_empty() {
+            return Ok(tree);
         }
-        Ok(tree)
+        sources.add_expanded(text, expansion);
+        // An example declares nothing, so everything is known already.
+        let file = &sources.files()[sources.files().len() - 1];
+        let expansion = file.expansion.as_ref().expect("the text is expanded");
+        let mut part = Part::new(&file.text, file.start);
+        part.macros = Macros::Known(&self.known);
+        part.is_expanded = true;
+        part.is_example = true;
+        part.origins = origins(&file.text, file.start, expansion);
+        part.file = sources.file(start).start;
+        part.spin = file.spin;
+        let read = part.read();
+        read.map(|read| read.tree)
+            .map_err(|broken| sources.explain_all(broken.errors))
     }
 
     fn text_of(
@@ -209,7 +435,18 @@ impl Expander {
         written: Place,
         around: Around,
         env: &mut Env,
-        is_shown: bool,
+    ) -> Result<(String, Expansion, Tree), Vec<Error>> {
+        self.steps(sources, written, around, env, &mut None)
+    }
+
+    /// Expands macros while there are calls. `shown` goes through the same steps.
+    fn steps(
+        &self,
+        sources: &Sources,
+        written: Place,
+        around: Around,
+        env: &mut Env,
+        shown: &mut Option<Shown>,
     ) -> Result<(String, Expansion, Tree), Vec<Error>> {
         let start = written.start;
         let mut expansion = Expansion {
@@ -221,6 +458,13 @@ impl Expander {
         let mut total = 0;
         let max_text = text.len() + MAX_TEXT;
         let new_base = sources.next_start();
+        let file = sources.file(start).start;
+        let frame = Frame {
+            written,
+            around,
+            file: file_of(written.is_input, file),
+            spin: sources.spin(start),
+        };
         loop {
             let step = expansion.layers.len();
             let now = Text {
@@ -228,20 +472,17 @@ impl Expander {
                 base,
                 expansion: &expansion,
             };
-            let mut part = Part::new(&text, base);
-            part.locals = around.vars;
-            part.stop = around.stop;
             let known = self.known_after(&expansion.layers, start, written.text.len(), base);
-            part.macros = Macros::Known(&known);
-            part.is_expanded = step > 0;
-            part.is_example = written.is_example;
-            let read = part.read().map_err(|broken| {
+            let mut own = frame.part(&text, base, &known, step);
+            let plain = origins(&text, base, &expansion);
+            own.origins.clone_from(&plain);
+            let read = own.read().map_err(|broken| {
                 let errors = broken.errors.into_iter();
                 errors
                     .map(|error| explained(&now, error))
                     .collect::<Vec<_>>()
             })?;
-            let declared = self.declarations(step, start, text.len());
+            let declared = self.declarations(step, start, &text);
             if read.calls.is_empty() && declared.is_empty() {
                 return Ok((text, expansion, read.tree));
             }
@@ -258,7 +499,27 @@ impl Expander {
                 );
                 return Err(vec![now.error(first.head, message)]);
             }
-            let (new, layer) = self.step(&now, &read.calls, &declared, (sources, is_shown), env)?;
+            let (new, layer) = self.step(&now, &read.calls, &declared, (sources, false), env)?;
+            if let Some(shown) = shown {
+                let layers = &shown.expansion.layers;
+                let known = self.known_after(layers, start, written.text.len(), base);
+                let mut own = frame.part(&shown.text, base, &known, step);
+                own.origins = plain.map(|plain| moved(&plain, &text, &shown.text, base));
+                let read = own.read().map_err(|broken| broken.errors)?;
+                let now = Text {
+                    text: &shown.text,
+                    base,
+                    expansion: &shown.expansion,
+                };
+                // The macros have already said everything.
+                let env = &mut Env {
+                    log: &mut std::io::sink(),
+                    files: env.files,
+                };
+                let (new, layer) = self.step(&now, &read.calls, &declared, (sources, true), env)?;
+                shown.text = new;
+                shown.expansion.layers.push(layer);
+            }
             text = new;
             expansion.layers.push(layer);
             base = new_base;
@@ -295,16 +556,28 @@ impl Expander {
     }
 
     /// Where macros are declared in the file. They are not needed after the first step.
-    fn declarations(&self, step: usize, start: usize, len: usize) -> Vec<Span> {
+    fn declarations(&self, step: usize, start: usize, text: &str) -> Vec<Span> {
         if step > 0 {
             return Vec::new();
         }
         let all = self.known.declared.iter();
-        let own = all.filter(|(at, _)| (start..=start + len).contains(*at));
+        let own = all.filter(|(at, _)| (start..=start + text.len()).contains(*at));
         let mut own: Vec<Span> = own
-            .map(|(start, end)| Span {
-                start: *start,
-                end: *end,
+            .map(|(at, end)| {
+                // `internal` before it goes away too.
+                let before = &text[..at - start];
+                let word = before
+                    .trim_end_matches([' ', '\t'])
+                    .strip_suffix("internal");
+                let is_internal = word.is_some_and(|before| {
+                    self.declared.is_internal(*at) && !before.ends_with(char::is_alphanumeric)
+                });
+                Span {
+                    start: word
+                        .filter(|_| is_internal)
+                        .map_or(*at, |before| start + before.len()),
+                    end: *end,
+                }
             })
             .collect();
         own.sort_by_key(|span| span.start);
@@ -357,6 +630,8 @@ impl Expander {
                     built.append(result);
                     expanded.push(Expanded {
                         name: call.name.clone(),
+                        id: call.id,
+                        names: std::mem::take(&mut built.names),
                         place: Span {
                             start,
                             end: built.text.len(),
@@ -436,7 +711,9 @@ impl Expander {
         let failed = |reason: String| now.error(call.head, format!("{reason} (macro `{name}`)"));
         let mut built = Built::default();
         if is_shown {
-            return self.shown(now, call, &builder, &quotes).map_err(failed);
+            return self
+                .shown_call(now, call, &builder, &quotes)
+                .map_err(failed);
         }
         if call.place == CallPlace::Line {
             for (id, values) in &quotes {
@@ -479,7 +756,7 @@ impl Expander {
     }
 
     /// The result of the call for a person, without its indentation.
-    fn shown(
+    fn shown_call(
         &self,
         now: &Text,
         call: &MacroCall,
@@ -505,7 +782,7 @@ impl Expander {
         };
         Ok(Built {
             text,
-            copies: Vec::new(),
+            ..Built::default()
         })
     }
 
@@ -563,6 +840,60 @@ impl Expander {
         }
         Ok((values, pieces))
     }
+}
+
+/// What is the same at all steps.
+struct Frame<'a> {
+    written: Place<'a>,
+    around: Around<'a>,
+    file: usize,
+    spin: Option<usize>,
+}
+
+impl<'a> Frame<'a> {
+    fn part<'t>(&self, text: &'t str, base: usize, known: &'t Known, step: usize) -> Part<'t>
+    where
+        'a: 't,
+    {
+        let mut part = Part::new(text, base);
+        part.locals = self.around.vars;
+        part.stop = self.around.stop;
+        part.macros = Macros::Known(known);
+        part.is_expanded = step > 0;
+        part.is_example = self.written.is_example;
+        part.file = self.file;
+        part.spin = self.spin;
+        part
+    }
+}
+
+/// The text for a person at one of the steps.
+struct Shown {
+    text: String,
+    expansion: Expansion,
+}
+
+/// The file whose `use` the code sees.
+fn file_of(is_input: bool, file: usize) -> usize {
+    if is_input { INPUTS } else { file }
+}
+
+/// Which macro wrote every name of the text. `None` if there are no such names.
+fn origins(text: &str, base: usize, expansion: &Expansion) -> Option<Origins> {
+    if expansion.layers.iter().all(|layer| layer.calls.is_empty()) {
+        return None;
+    }
+    let places = name_places(text, base).into_iter();
+    let found = places.filter_map(|at| Some((at, expansion.origin(at - base)?)));
+    Some(Rc::new(found.collect()))
+}
+
+/// The same for the text for a person: it has the same names in the same order.
+fn moved(origins: &Origins, text: &str, shown: &str, base: usize) -> Origins {
+    let places = name_places(text, base).into_iter();
+    let places = places.zip(name_places(shown, base));
+    let found = places.filter_map(|(at, new)| Some((new, *origins.get(&at)?)));
+    Rc::new(found.collect())
 }
 
 /// The value for the macro. The code in `#{}` of a string becomes new pieces.

@@ -240,8 +240,7 @@ impl Talker<'_> {
             files: self.files,
         };
         let sources = Rc::make_mut(&mut self.sources);
-        let last = sources.files().len() - 1;
-        self.macros.expand(sources, last, around, env)
+        self.macros.expand_input(sources, around, env)
     }
 
     fn translate(&mut self, tree: Tree, errors: &mut dyn Write) -> Result<Typed, Vec<Error>> {

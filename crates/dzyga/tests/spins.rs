@@ -299,7 +299,6 @@ fn other_names_at_the_top() {
         "extend Int as Units\nend",
         "puts 1",
         "enum Color\n  red\nend",
-        "use Units",
     ] {
         let text = format!("module Http\nend\n{code}\n");
         let folder = save("other_names", &with(&files, &[("http/a.dzg", &text)]));

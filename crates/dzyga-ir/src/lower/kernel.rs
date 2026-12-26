@@ -2,6 +2,7 @@
 //! `Kernel.`, but own functions are not looked at. Nothing in a program can be called `Kernel`.
 
 use dzyga_syntax::ast::{Arg, BlockArg, Def, Expr, ExprKind, StrPiece};
+use dzyga_syntax::names::is_root;
 use dzyga_syntax::{Keyword, Op, Span};
 
 use super::scopes::path_names;
@@ -22,7 +23,11 @@ const NOT_IN_MACRO: &[&str] = &["puts", "gets", "exit"];
 
 /// Whether this is `Kernel`.
 pub fn is_kernel(expr: &Expr) -> bool {
-    matches!(path_names(expr).as_deref(), Some([KERNEL] | ["", KERNEL]))
+    match path_names(expr).as_deref() {
+        Some([name]) => *name == KERNEL,
+        Some([root, name]) => is_root(root) && *name == KERNEL,
+        _ => false,
+    }
 }
 
 fn is_word(name: &str) -> bool {

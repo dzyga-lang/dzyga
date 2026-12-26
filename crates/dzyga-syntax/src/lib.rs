@@ -5,6 +5,7 @@ pub mod ast;
 pub mod docs;
 mod error;
 mod lexer;
+pub mod names;
 mod parser;
 mod ruby;
 mod similar;
@@ -20,12 +21,14 @@ pub use lexer::{Lexed, MARK, lex, lex_at};
 pub use parser::timers::{START_TIMERS, is_hidden, shown_method};
 pub use parser::{
     BUILTIN_TYPES, Broken, CallPlace, Known, MacroArg, MacroCall, Macros, Part, Read, Tree,
-    check_from, check_last, check_together, macro_names, no_borrow, not_literal, parse, parse_at,
-    parse_one, parse_part,
+    WORDS_FOR_MACROS, check_from, check_last, check_together, has_use, macro_names, no_borrow,
+    not_literal, parse, parse_at, parse_one, parse_part, read_unsure,
 };
 pub use ruby::ruby_hint;
 pub use similar::similar;
-pub use sources::{Copied, Expanded, Expansion, Layer, SourceFile, Sources, Spin, without_marks};
+pub use sources::{
+    Copied, Expanded, Expansion, Layer, ModuleMacro, SourceFile, Sources, Spin, without_marks,
+};
 pub use spinfile::{
     MemberPath, Members, Needed, Origin, RustFolder, Spinfile, Spinspec, find_members, module_of,
     parse_spinfile, parse_spinfile_at, parse_spinspec_at, wrong_name,

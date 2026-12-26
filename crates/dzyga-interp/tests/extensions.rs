@@ -437,11 +437,6 @@ fn wrong_use() {
     check_errors(&[&time], "use TimeUnit", &[("TimeUnit", &["TimeUnit"])]);
     check_errors(
         &[&time],
-        "module Shop\nend\nuse Shop",
-        &[("Shop", &["Shop", "module"])],
-    );
-    check_errors(
-        &[&time],
         "use TimeUnits\nuse TimeUnits",
         &[("TimeUnits", &["already"])],
     );

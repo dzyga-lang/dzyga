@@ -253,7 +253,11 @@ impl<'a> Docs<'a> {
             return None;
         }
         let ty = seen.types.from(span.start, span.end);
-        found(self.bare(name, &around), ty)
+        let mut entries = self.bare(name, &around);
+        if entries.is_empty() {
+            entries = self.used_macros(name, file.start);
+        }
+        found(entries, ty)
             // `puts` gives nothing useful.
             .or_else(|| only_type(ty.filter(|ty| *ty != "Nil")))
     }
@@ -468,6 +472,19 @@ impl<'a> Docs<'a> {
             |entry: &&Entry| matches!(entry.declared.kind, DeclaredKind::Decorator(_));
         let found = self.in_modules(name, &around.path);
         found.into_iter().filter(|one| !is_decorator(one)).collect()
+    }
+
+    /// The macros with this name from `use` in this file.
+    fn used_macros(&self, name: &str, file: usize) -> Vec<&Entry<'a>> {
+        let uses = self.uses.get(&file).into_iter().flatten();
+        let found = uses.flat_map(|module| {
+            let full = format!("{}.{name}", module.trim_start_matches("::"));
+            let numbers = self.index.get(&full).into_iter().flatten();
+            numbers.map(|number| &self.entries[*number])
+        });
+        found
+            .filter(|entry| matches!(entry.declared.kind, DeclaredKind::Macro(_)))
+            .collect()
     }
 
     /// Functions, macros and decorators of the closest module around or of a file.
