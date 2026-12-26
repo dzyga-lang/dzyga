@@ -130,7 +130,7 @@ fn hash_of_a_collection() {
         "puts 5.hash!",
         "5.hash!",
         "NoMethodError: `Int` has no method `hash!`, `!` does not come by itself: write \
-         `hash ?? panic(\"...\")`, and an error from `raises` goes further without it",
+         `hash ?? raise ...`, and an error from `raises` goes further without it",
     );
 }
 

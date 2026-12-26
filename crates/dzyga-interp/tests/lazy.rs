@@ -109,7 +109,7 @@ orders = [Order.new(n: 1), Order.new(n: 2)]
         &format!("{class}orders[0].city!"),
         "orders[0].city!",
         "NoMethodError: `Order` has no method `city!`, `!` does not come by itself: write \
-         `city ?? panic(\"...\")`, and an error from `raises` goes further without it",
+         `city ?? raise ...`, and an error from `raises` goes further without it",
     );
 }
 

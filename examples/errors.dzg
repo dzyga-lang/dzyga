@@ -89,11 +89,15 @@ rescue NotFound
 end
 puts users
 
-# A name can end with !. What it means is up to the program: here an error becomes a PanicError.
+# An error with the parent CodeError is a mistake in the code, it needs no raises.
+error UnknownUser < CodeError
+end
+
+# A name can end with !. What it means is up to the program: here it needs no raises.
 def find!(id : Int) : String
   find(id)
 rescue e : NotFound
-  panic(e.message)
+  raise UnknownUser.new(message: e.message)
 end
 
 puts find!(1)

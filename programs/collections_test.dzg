@@ -68,7 +68,7 @@ class Ring
 
   def shift : Int raises EmptyCollection
     raise EmptyCollection.new(name: "the queue") if size == 0
-    value = items[start] ?? panic("an empty place in the queue")
+    value = items[start] ?? raise EmptyCollection.new(name: "a place in the queue")
     items[start] = nil
     start = (start + 1) % limit
     size -= 1

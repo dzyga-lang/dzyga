@@ -11,6 +11,11 @@ error UnknownTask
   message : String = "#{wanted_by} needs an unknown task #{name}"
 end
 
+error NoTask < CodeError
+  name : String
+  message : String = "no task #{name}"
+end
+
 enum State
   waiting
   running(worker : Int, until_time : Int)
@@ -68,7 +73,7 @@ class Plan
   end
 
   def find(name : String) : Task
-    tasks[name] ?? panic("no task #{name}")
+    tasks[name] ?? raise NoTask.new(name:)
   end
 
   # Tasks in such an order that everything a task needs is before it.
