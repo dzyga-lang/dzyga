@@ -80,6 +80,9 @@ struct Copy {
     caller: Option<FuncId>,
 }
 
+/// The name of a method and what stands for its `forall`.
+type Named = (Rc<str>, Rc<[Ty]>);
+
 /// A method in a class or in its copy.
 type Place = (ClassId, usize);
 
@@ -105,7 +108,7 @@ struct Copies<'a> {
     /// Copies of methods with their own `forall` stand in the class under new names.
     named: HashMap<(ClassId, Rc<str>), usize>,
     /// These names: heirs have other functions under the same one.
-    names: HashMap<(Rc<str>, Rc<[Ty]>), Rc<str>>,
+    names: HashMap<Named, Rc<str>>,
     /// Classes whose objects the program makes.
     created: BTreeSet<ClassId>,
     /// What the program does with objects whose class is known only when it runs. A new class in
