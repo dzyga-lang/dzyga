@@ -512,3 +512,42 @@ fn generic_class_with_a_mixin() {
         "true\nfalse\n5\nfalse\n",
     );
 }
+
+#[test]
+fn lambda_calls_an_abstract_method() {
+    check(
+        r#"mixin Sized
+  abstract def size : Int
+  def later : (() -> Int)
+    ->() { size }
+  end
+  def inside : (() -> Int)
+    ->() { [1, 2].map { |x| x + size }.sum }
+  end
+  def local : (() -> Int)
+    ->() {
+      size = 1
+      size
+    }
+  end
+end
+class A
+  include Sized
+  writable count : Int = 0
+  def size : Int
+    count + 5
+  end
+end
+struct B
+  include Sized
+  size : Int
+end
+a = A.new
+later = a.later
+puts later.call
+a.count = 10
+puts later.call, a.inside.call, a.local.call, B.new(size: 7).later.call
+"#,
+        "5\n15\n33\n1\n7\n",
+    );
+}
