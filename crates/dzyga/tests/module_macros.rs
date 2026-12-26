@@ -1465,12 +1465,12 @@ fn fmt() {
 fn fmt_of_words_next_to_macros() {
     // The spin has macros with these names, but this file does not use them.
     let spec = spec_with(
-        "  macro stub(x)\n    quote\n      $x\n    end\n  end\n  macro matcher(x)\n    quote\n      \
+        "  macro factory(x)\n    quote\n      $x\n    end\n  end\n  macro matcher(x)\n    quote\n      \
          $x\n    end\n  end\n",
     );
     let text = "matcher have_size(size : Int)\n  match do |list|\n    \
-                list.size == size\n  end\nend\n\ntest \"own\" do\n  \
-                stub Http.get(url : String) : String\n    \"a\"\n  end\nend\n";
+                list.size == size\n  end\nend\n\nfactory User do\n  name = \"Anya\"\n\n  \
+                trait :admin do\n    role = :admin\n  end\nend\n";
     let files = [("spec/spec.dzg", &*spec), ("app/a.dzg", text)];
     let folder = save("fmt_words", &files);
     let (_, errors, code) = run_with(&folder, &["fmt"], "");
