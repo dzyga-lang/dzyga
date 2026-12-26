@@ -300,7 +300,10 @@ impl<W: Write> Server<W> {
         let key = document.key();
         if let Key::Project(root) = &key {
             let users = self.programs.iter();
-            let users = users.filter(|(_, program)| program.needs(root));
+            // A `Spinfile` above can be about the members of its repository.
+            let is_below =
+                |user: &Key| matches!(user, Key::Project(user) if user.starts_with(root));
+            let users = users.filter(|(user, program)| program.needs(root) || is_below(user));
             self.stale.extend(users.map(|(user, _)| user.clone()));
         }
         self.stale.insert(key);
@@ -437,7 +440,8 @@ impl<W: Write> Server<W> {
                         None => fs::read_to_string(path),
                     }
                 };
-                Around::new(&root, &mut read).ok()?
+                let shown = |path: &Path| path.display().to_string();
+                Around::new(&root, &shown, &mut read).ok()?
             }
         };
         let text = &document.text;

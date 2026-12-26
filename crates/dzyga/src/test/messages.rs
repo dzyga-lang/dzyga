@@ -206,6 +206,7 @@ pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
         folder: None,
         spins: Vec::new(),
         crates: Vec::new(),
+        unknown: Vec::new(),
     })
 }
 
@@ -353,6 +354,7 @@ mod tests {
             folder: None,
             spins: Vec::new(),
             crates: Vec::new(),
+            unknown: Vec::new(),
         };
         let mut bytes = Vec::new();
         write_project(&mut bytes, &sent).unwrap();

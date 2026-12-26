@@ -18,6 +18,7 @@ fn bundle() -> Bundle {
         folder: None,
         spins: Vec::new(),
         crates: Vec::new(),
+        unknown: Vec::new(),
     };
     Bundle::new(&project, 1)
 }

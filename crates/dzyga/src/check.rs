@@ -6,7 +6,7 @@ use std::path::Path;
 use dzyga_syntax::ast::ExprKind;
 use dzyga_syntax::{Keyword, Op, Span, StrPart, Token, TokenKind, Tree, lex_at};
 
-use crate::project::Project;
+use crate::project::{Project, read_each};
 use crate::{Show, compile, install, test, wrong_output};
 
 /// Checks the file together with its project and returns the exit code. Reports a problem itself.
@@ -14,11 +14,15 @@ pub fn check(path: &Path) -> Result<u8, ()> {
     check_project(Project::read(path)?.0)
 }
 
-/// The same for the whole project with this root.
+/// The same for the whole project with this root and for the members of its repository.
 pub fn check_all(root: &Path) -> Result<u8, ()> {
-    let described = install::check_descriptions(root);
-    let code = check_project(Project::read_all(root)?)?;
-    described.map(|()| code)
+    let mut code = 0;
+    let read = read_each(root, |folder, project| {
+        let described = install::check_descriptions(folder);
+        code = code.max(check_project(project?)?);
+        described
+    });
+    read.map(|()| code)
 }
 
 fn check_project(mut project: Project) -> Result<u8, ()> {
