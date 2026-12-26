@@ -1,0 +1,9 @@
+# What a call of an actor raises if there is no answer.
+error ActorError
+end
+
+error ActorDown < ActorError
+end
+
+error ActorTimeout < ActorError
+end

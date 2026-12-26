@@ -86,6 +86,11 @@ pub fn choose(request: &Request, cache: &mut Cache) -> Result<Chosen, String> {
     Ok(Chosen { lock, skipped })
 }
 
+/// Building a crate runs its `build.rs` and macros, so nobody builds what was downloaded.
+pub const NO_RUST: &str = "not supported yet: a spin from git with functions in Rust, building them \
+                           runs the code of other people. Take it from a folder: \
+                           `spin \"http\", path: \"../http\"`";
+
 /// Who asks for a spin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum By {
@@ -484,6 +489,9 @@ fn read(name: &str, version: &Version, folder: &Path) -> Result<Vec<Needed>, Str
     };
     let text = read("Spinfile")?;
     let spinfile = parse_spinfile(&text).map_err(|errors| place("Spinfile", text, errors))?;
+    if spinfile.rust.is_some() {
+        return Err(NO_RUST.to_string());
+    }
     let file = format!("{name}.spinspec");
     let text = read(&file)?;
     let spec = parse_spinspec_at(&text, 0).map_err(|errors| place(&file, text, errors))?;

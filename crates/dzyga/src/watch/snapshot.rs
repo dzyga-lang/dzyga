@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use dzyga_macro::Files;
 
-use crate::project::spins::find_spins;
+use crate::project::spins::{Found, find_spins};
 use crate::project::{LOCK, SPINFILE, current_folder, find_files, find_root, shown_path};
 use crate::settings;
 
@@ -47,6 +47,32 @@ fn mark(path: &Path) -> Mark {
         #[cfg(unix)]
         mode: data.mode(),
     })
+}
+
+/// Whether `cargo` builds the crate again after a change in this file.
+fn is_rust(path: &Path) -> bool {
+    path.extension().is_some_and(|word| word == "rs")
+        || path.ends_with("Cargo.toml")
+        || path.ends_with("Cargo.lock")
+}
+
+/// Adds the files of a crate in Rust. If a folder cannot be read, `cargo` will tell about it.
+fn add_crate(folder: &Path, files: &mut BTreeMap<PathBuf, Mark>) {
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            let kind = entry.file_type();
+            if kind.is_ok_and(|kind| kind.is_dir()) {
+                if name != "target" && !name.as_encoded_bytes().starts_with(b".") {
+                    folders.push(path);
+                }
+            } else if is_rust(&path) {
+                let mark = mark(&path);
+                files.insert(path, mark);
+            }
+        }
+    }
 }
 
 /// All files that `dzyga run` would read at this moment.
@@ -99,10 +125,14 @@ impl Watched {
         let root = real.as_deref().and_then(Path::parent).and_then(find_root);
         let mut files: BTreeMap<PathBuf, Mark> = BTreeMap::new();
         // Errors in `Spinfile`s wait for an edit there or for a new folder.
-        let spins = root.as_ref().map_or(Vec::new(), |root| {
+        let found = root.as_ref().map_or_else(Found::default, |root| {
             let name = |path: &Path| path.display().to_string();
-            find_spins(root, &name, &mut |path| fs::read_to_string(path)).folders
+            find_spins(root, &name, &mut |path| fs::read_to_string(path))
         });
+        let spins = found.folders;
+        for one in &found.crates {
+            add_crate(&one.folder, &mut files);
+        }
         for root in root.iter().chain(&spins) {
             let main = real.as_deref().filter(|real| real.starts_with(root));
             let (code, problems) = find_files(root, main);
@@ -182,7 +212,7 @@ impl Watched {
 enum Kind {
     Spinfile,
     Code,
-    /// It was read by a macro.
+    /// It was read by a macro, or it is a part of a crate in Rust.
     Data,
 }
 
@@ -242,6 +272,8 @@ impl Changed {
             }
             let kind = if path.ends_with(SPINFILE) || path.ends_with(LOCK) {
                 Kind::Spinfile
+            } else if is_rust(path) {
+                Kind::Data
             } else {
                 Kind::Code
             };

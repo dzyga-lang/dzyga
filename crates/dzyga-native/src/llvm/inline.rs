@@ -16,6 +16,7 @@ impl Code<'_, '_> {
                 let items = self.elements(*array);
                 let ty = match self.item_ty(*array) {
                     Ty::Float => "float",
+                    Ty::Text => "text",
                     _ => "int",
                 };
                 self.line(&format!("call void @dzyga_sort_{ty}({items})"));

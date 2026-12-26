@@ -31,6 +31,7 @@ mod nil;
 mod outside;
 mod raises;
 mod rescue;
+mod rust;
 mod scopes;
 mod shared;
 mod spread;
@@ -38,6 +39,7 @@ mod stubs;
 mod supervisors;
 mod tables;
 mod timers;
+mod type_args;
 mod typing;
 #[cfg(debug_assertions)]
 mod unknown;
@@ -346,6 +348,7 @@ fn lower_in(
         before_worker: cx.before_worker(),
         root: cx.root(),
         misses: cx.miss_classes(),
+        code_errors: cx.code_errors(),
         duration: cx.known_library_class(library::DURATION),
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
         has_boundary: !cx.dynamic.is_empty() && cx.type_errors.is_empty(),
@@ -590,6 +593,8 @@ fn lower_method(
         let text = InstrKind::Str(format!("`{}` has no body", def.name).into());
         let text = function.emit(text, end);
         function.emit(InstrKind::Panic(text), end)
+    } else if let Some(word) = def.rust() {
+        function.rust_call(def, word)
     } else if def.result.is_some() {
         let hint = function.hint(def.result.as_ref());
         let result = function.tail(&def.body, hint, end);
@@ -731,6 +736,10 @@ struct Context {
     forall: HashMap<FuncId, Params>,
     /// Which `T` are keys of `Hash` or values of `Set` somewhere.
     key_params: HashSet<ParamId>,
+    /// `T` with a parameter `Type(T)`: while the program runs its type is known.
+    typed_params: HashSet<ParamId>,
+    /// Which `T` are read from JSON somewhere.
+    json_params: HashSet<ParamId>,
     /// Types that were given instead of `T`, with their places.
     given: Vec<(ParamId, Ty, Span)>,
     /// Types of results of functions with a written signature.
@@ -1796,6 +1805,7 @@ impl<'a> Builder<'a> {
             let stops = matches!(
                 kind,
                 InstrKind::Panic(_)
+                    | InstrKind::Wrong(..)
                     | InstrKind::Exit(_)
                     | InstrKind::NoBranch { .. }
                     | InstrKind::Unexpected { .. }
@@ -2306,7 +2316,7 @@ impl<'a> Builder<'a> {
                     let reason =
                         "a range gives one number at a time, the second name in `for` is extra";
                     let reason = self.emit(InstrKind::Str(reason.into()), items.span);
-                    self.emit(InstrKind::Panic(reason), items.span);
+                    self.emit(InstrKind::Wrong(reason, crate::Wrong::Type), items.span);
                 }
                 (None, first, last, *exclusive)
             }
@@ -2858,6 +2868,14 @@ impl<'a> Builder<'a> {
             ExprKind::Str(pieces) => self.string(pieces, span),
             // The copy is needed so that an assignment later in the same line does not change the
             // value.
+            ExprKind::Local(name) if self.type_param(expr).is_some() => {
+                let message = format!(
+                    "`{name}` is a type, not a value. It can only be passed on: to a parameter \
+                     `Type(T)` and to `JSON.parse`"
+                );
+                self.cx.error(span, message);
+                InstrKind::Nil
+            }
             ExprKind::Local(name) => match self.local(name) {
                 Some((level, LocalKind::Var { id, cell, .. })) => {
                     let (id, cell) = (*id, *cell);
@@ -2965,6 +2983,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Assert(_)
             | ExprKind::Expect(_)
             | ExprKind::Debugger(_)
+            | ExprKind::RustCode
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
             | ExprKind::Shared(_)
@@ -3120,6 +3139,10 @@ impl<'a> Builder<'a> {
         let span = expr.span;
         let read = match &expr.kind {
             ExprKind::SelfRef if self.has_self() => return self.object(span),
+            // It is not a value, `value_as` tells about it.
+            ExprKind::Local(name) if self.type_local(name).is_some() => {
+                return self.value_as(expr, hint);
+            }
             ExprKind::Local(name) => match self.local(name) {
                 Some((level, LocalKind::Var { id, cell, .. })) => {
                     let (id, cell) = (*id, *cell);
@@ -3169,7 +3192,7 @@ impl<'a> Builder<'a> {
                     }
                     self.check_sent(object, name, span);
                 }
-                if self.calls_extension(object, name) {
+                if self.calls_extension(object, name) || self.sums_floats(object, name, span) {
                     let hint = Ty::Unknown;
                     return self.object_call(
                         Some(receiver),
@@ -3575,9 +3598,11 @@ impl<'a> Builder<'a> {
             }
             (_, None) => None,
         };
-        let is_sum = without_super(name) == "sum" && !bang && args.is_empty() && block.is_none();
-        let call = if is_sum && self.has_floats(receiver, name, span) {
-            self.float_sum(receiver, span)
+        let is_sum = block.is_none() && self.sums_floats(receiver, name, span);
+        let is_array = matches!(self.f.vars[receiver].ty, Ty::Array(_));
+        let is_ready = is_sum && is_array && !bang && args.is_empty();
+        let call = if is_ready {
+            InstrKind::Sum(receiver)
         } else {
             self.method_call(receiver, name, bang, values, args, block)
         };
@@ -3585,6 +3610,11 @@ impl<'a> Builder<'a> {
         let found = found.map(|(infer, whole)| self.finish_infer(infer, &whole, hint, span));
         self.guarded(bang, span, |b| {
             let value = b.emit_typed_call(call, None, found, span);
+            let value = if is_sum && !is_ready {
+                b.float_from_sum(value, span)
+            } else {
+                value
+            };
             if bang {
                 return b.not_nil(written_name, value, Some(receiver), span);
             }
@@ -3592,22 +3622,30 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Whether these are elements of type `Float` in a file with checked types.
-    fn has_floats(&self, items: VarId, name: &str, span: Span) -> bool {
+    /// Whether this is `sum` of elements of type `Float` in a file with checked types. The sum of
+    /// an empty collection is `0.0` then, and the collection itself does not know what could lie
+    /// in it.
+    fn sums_floats(&self, items: VarId, name: &str, span: Span) -> bool {
         let ty = self.f.vars[items].ty;
-        !self.cx.is_dynamic(span)
+        without_super(name) == "sum"
+            && !self.cx.is_dynamic(span)
             && self.has_ready(ty, name)
             && self.ready_items(ty) == Some(Ty::Float)
     }
 
-    /// The sum of an empty collection of `Float` is `0.0`, and the collection itself does not know
-    /// what could lie in it.
-    fn float_sum(&mut self, items: VarId, span: Span) -> InstrKind {
-        if matches!(self.f.vars[items].ty, Ty::Array(_)) {
-            return InstrKind::Sum(items);
-        }
-        let all = self.method_call(items, "to_a", false, Vec::new(), &[], None);
-        InstrKind::Sum(self.emit_typed_call(all, None, None, span))
+    /// `sum` that is found at run time gives the integer 0 if there are no elements. Minus `0.0`
+    /// makes `0.0` of it, and every `Float` stays the same, `-0.0` too.
+    fn float_from_sum(&mut self, sum: VarId, span: Span) -> VarId {
+        let zero = self.emit(InstrKind::Float(0.0), span);
+        let binary = InstrKind::Binary {
+            op: BinaryOp::Sub,
+            left: sum,
+            right: zero,
+            literal: Literal::Other,
+        };
+        let value = self.emit(binary, span);
+        self.f.vars[sum].ty = Ty::Dynamic;
+        value
     }
 
     /// What the block of `group_by` gives must fit as a key.
@@ -3974,6 +4012,7 @@ impl<'a> Builder<'a> {
         }
         let mut rest = Some(given.rest);
         let mut ready: Vec<VarId> = object.into_iter().collect();
+        let mut defaults = Vec::new();
         for (param, value) in signature.params.iter().zip(given.params) {
             let value = match (value, param.default) {
                 _ if param.rest => {
@@ -3994,7 +4033,9 @@ impl<'a> Builder<'a> {
                         } else {
                             param.ty
                         };
-                        b.emit_typed_call(call, Some(ty), None, span)
+                        let value = b.emit_typed_call(call, Some(ty), None, span);
+                        defaults.push(value);
+                        value
                     })
                 }
                 // This has already been reported.
@@ -4008,6 +4049,18 @@ impl<'a> Builder<'a> {
             block: self.passed_block(name, signature, block, any, span),
         };
         let found = infer.map(|infer| self.finish_infer(infer, whole, place, span));
+        // The value by default is computed with the same `T`.
+        if of_class.is_some() || found.is_some() {
+            let forall = found.as_ref();
+            let forall = forall.map(|found| (found.params.clone(), found.types.as_slice().into()));
+            let known = Rc::new(Known {
+                of: of_class,
+                class: None,
+                forall,
+            });
+            let known = defaults.into_iter().map(|value| (value, known.clone()));
+            self.f.given_types.extend(known);
+        }
         let gives = give_types(found.as_ref(), &self.cx.types, whole).gives;
         self.guarded(bang, span, |b| {
             b.f.of_class = of_class;

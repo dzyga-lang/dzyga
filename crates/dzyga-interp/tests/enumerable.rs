@@ -254,7 +254,7 @@ fn first_with_a_number() {
 
 #[test]
 fn negative_number() {
-    let message = "`first(-1)`: the number of elements cannot be negative";
+    let message = "CallError: `first(-1)`: the number of elements cannot be negative";
     for code in ["[1].first(-1)", "(1..).first(-1)", "Set[1].first(-1)"] {
         check_panic(code, code, message);
     }
@@ -307,7 +307,7 @@ fn parts() {
 #[test]
 fn wrong_size_of_a_part() {
     let code = "[1].each_slice(0) { |part| puts part }";
-    let message = "`each_slice(0)`: the size of a part must be at least 1";
+    let message = "CallError: `each_slice(0)`: the size of a part must be at least 1";
     check_panic(code, code, message);
 }
 
@@ -428,7 +428,11 @@ fn range_without_an_end() {
     );
     for name in ["max", "min", "sort"] {
         let code = format!("(1..).{name}");
-        check_panic(&code, &code, &format!("`{name}`: range `1..` has no end"));
+        check_panic(
+            &code,
+            &code,
+            &format!("CallError: `{name}`: range `1..` has no end"),
+        );
     }
 }
 
@@ -443,7 +447,11 @@ fn range_without_a_start() {
         ("find", "(..5).find { |n| true }"),
         ("each_slice", "(..5).each_slice(2) { |part| puts part }"),
     ] {
-        check_panic(code, code, &format!("`{name}`: range `..5` has no start"));
+        check_panic(
+            code,
+            code,
+            &format!("CallError: `{name}`: range `..5` has no start"),
+        );
     }
 }
 
@@ -479,7 +487,7 @@ fn adding_during_the_walk() {
     check_panic(
         code,
         "items << 1",
-        "`<<` changes the size of the array, but it is being iterated",
+        "ChangedWhileReadError: `<<` changes the size of the array, but it is being iterated",
     );
 }
 
@@ -596,13 +604,67 @@ fn no_block() {
     }
 }
 
+/// The sum of no elements of type `Float`, and `sum` of a subclass is not lost.
+#[test]
+fn sum_of_floats() {
+    let bag = "class Bag
+  include Enumerable(Float)
+  def each(&block : Float -> nil)
+    nil
+  end
+  def total : Float
+    sum
+  end
+  def text : String
+    sum.to_s
+  end
+end
+class Own < Bag
+  def sum : Float
+    -0.0
+  end
+end
+class Super < Bag
+  def sum : Float
+    super - 1
+  end
+end
+";
+    for (class, expected) in [("Bag", "0.0"), ("Own", "-0.0"), ("Super", "-1.0")] {
+        let code = format!(
+            "{bag}def show(bag : Bag)\n  puts bag.sum, bag.sum.to_s\nend\nbag = {class}.new\n\
+             puts bag.sum, bag.sum.to_s, bag.total, bag.text\nshow(bag)"
+        );
+        check(&code, &format!("{expected}\n").repeat(6));
+    }
+    let pile = "class Pile(T)
+  include Enumerable(T)
+  private items : Array(T) = []
+  def add(item : T)
+    items << item
+  end
+  def each(&block : T -> nil)
+    try items.each { |item| try block.call(item) }
+  end
+end
+pile = Pile(Float).new
+puts pile.sum, pile.sum.to_s
+pile.add(1.5)
+puts pile.sum, pile.sum.to_s";
+    check(pile, "0.0\n0.0\n1.5\n1.5\n");
+}
+
 // `!`, `send` and `respond_to?`
 
 #[test]
 fn bang() {
     check_both("puts (1..3).max!, Set[5].first!", "3\n5\n");
     let code = "[1].find! { |n| n > 2 }";
-    check_panic(code, code, "`find!` got `nil` instead of a value");
+    check_panic(
+        code,
+        code,
+        "PanicError: `find!` got `nil` instead of a value",
+    );
 }
 
 #[test]

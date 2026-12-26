@@ -7,9 +7,10 @@ use std::ffi::OsString;
 use std::rc::Rc;
 
 use dzyga_ir::{ConstId, Program, Setting, SettingValue, Ty, type_name};
+use dzyga_runtime::strings;
 use dzyga_syntax::Error;
 
-use crate::ops;
+use crate::rust::RustCrates;
 use crate::value::{Object, Value, Variant, quoted};
 
 /// What is shown instead of a secret.
@@ -130,6 +131,7 @@ pub struct Settings {
     values: Vec<(ConstId, Value)>,
     /// Texts of secrets as they are and as they look in quotes, the longest ones first.
     secrets: Vec<String>,
+    rust: Rc<RustCrates>,
 }
 
 impl Settings {
@@ -174,7 +176,19 @@ impl Settings {
             system,
             values,
             secrets,
+            rust: Rc::default(),
         })
+    }
+
+    /// The program can call functions of these crates.
+    #[must_use]
+    pub fn with_rust(self, crates: RustCrates) -> Self {
+        let rust = Rc::new(crates);
+        Self { rust, ..self }
+    }
+
+    pub fn rust(&self) -> &RustCrates {
+        &self.rust
     }
 
     pub fn environment(&self) -> &str {
@@ -251,8 +265,8 @@ fn read(program: &Program, ty: Ty, text: &str) -> Result<Value, String> {
     let ty = without_nil(program, ty);
     let value = match ty {
         Ty::Text => Some(Value::Str(text.into())),
-        Ty::Int => ops::parse_int(text).map(Value::Int),
-        Ty::Float => ops::parse_float(text).map(Value::Float),
+        Ty::Int => strings::parse_int(text).map(Value::Int),
+        Ty::Float => strings::parse_float(text).map(Value::Float),
         Ty::Bool => match text {
             "true" => Some(Value::Bool(true)),
             "false" => Some(Value::Bool(false)),

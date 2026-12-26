@@ -5,10 +5,11 @@ use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
     Bang, FuncId, Known, LibraryMethod, Program, SUPER_LIBRARY, Ty, library_method, without_super,
 };
-
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::range;
 
 use crate::boundary;
+use crate::fault::Fault;
 use crate::parallel;
 use crate::run::{Called, Frame, MethodCall, accept, items_hint, needs_block, no_args, no_block};
 use crate::sort;
@@ -50,28 +51,38 @@ pub fn bang(name: &str, args: usize) -> Bang {
 }
 
 /// Starts the method. `!` is already checked.
-pub fn call(program: &Program, method: &LibraryMethod, call: MethodCall) -> Result<Called, String> {
+pub fn call(program: &Program, method: &LibraryMethod, call: MethodCall) -> Result<Called, Fault> {
     let name = without_super(call.name);
     if name == PARALLEL_MAP {
         parallel::check_call(program, &call)?;
     } else if !call.written.labels.is_empty() {
-        return Err(format!("`{name}` cannot have named arguments"));
+        return Err(Fault::new(
+            ErrorKind::Call,
+            format!("`{name}` cannot have named arguments"),
+        ));
     }
     if method.needs_block && call.block.is_none() {
-        return Err(needs_block(name));
+        return Err(Fault::new(ErrorKind::Call, needs_block(name)));
     }
     if !method.needs_block && call.block.is_some() {
-        return Err(no_block(name));
+        return Err(Fault::new(ErrorKind::Call, no_block(name)));
     }
     match (method.args, call.args.len()) {
         (need, given) if need == given => {}
-        (0, _) => return Err(no_args(name)),
+        (0, _) => return Err(Fault::new(ErrorKind::Call, no_args(name))),
         (_, 0) if name == "reduce" => {
-            return Err("`reduce` needs a value to start with, for example \
-                        `items.reduce(0) { |sum, n| sum + n }`"
-                .into());
+            return Err(Fault::new(
+                ErrorKind::Call,
+                "`reduce` needs a value to start with, for example \
+                        `items.reduce(0) { |sum, n| sum + n }`",
+            ));
         }
-        _ => return Err(format!("method `{name}` takes one argument")),
+        _ => {
+            return Err(Fault::new(
+                ErrorKind::Call,
+                format!("method `{name}` takes one argument"),
+            ));
+        }
     }
     if let ("first" | "each_slice", [count]) = (name, &call.args[..]) {
         check_number(name, count)?;
@@ -89,24 +100,31 @@ pub fn call(program: &Program, method: &LibraryMethod, call: MethodCall) -> Resu
         }
         _ => String::new(),
     };
-    let block = accept(program, method.func, call.block).map_err(|reason| reason + &hint)?;
+    let block = accept(program, method.func, call.block)
+        .map_err(|fault| fault.told(|text| format!("{text}{hint}")))?;
     let args = [receiver.clone()].into_iter().chain(call.args).collect();
     let called = Frame::new(program, method.func, args, 0).with_block(block);
     Ok(Called::Frame(Box::new(called)))
 }
 
-fn check_number(name: &str, count: &Value) -> Result<(), String> {
+fn check_number(name: &str, count: &Value) -> Result<(), Fault> {
     match count {
-        Value::Int(count) => range::check_count(name, *count),
+        Value::Int(count) => {
+            let checked = range::check_count(name, *count);
+            checked.map_err(Fault::of(ErrorKind::Call))
+        }
         other => {
             let ty = other.type_name();
-            Err(format!("method `{name}` expected `Int`, got `{ty}`"))
+            Err(Fault::new(
+                ErrorKind::Type,
+                format!("method `{name}` expected `Int`, got `{ty}`"),
+            ))
         }
     }
 }
 
 /// Methods that only the library itself can call.
-pub fn from_rust(program: &Program, call: &MethodCall) -> Option<Result<Called, String>> {
+pub fn from_rust(program: &Program, call: &MethodCall) -> Option<Result<Called, Fault>> {
     let (Value::Array(array), [arg]) = (call.receiver.inner(), &call.args[..]) else {
         return None;
     };
@@ -119,9 +137,12 @@ pub fn from_rust(program: &Program, call: &MethodCall) -> Option<Result<Called, 
                 Called::Value(Value::Nil)
             }))
         }
-        (APPEND, other) => Some(Err(format!(
-            "the block for `flat_map` must give an array, but this one gives `{}`",
-            other.type_name()
+        (APPEND, other) => Some(Err(Fault::new(
+            ErrorKind::Type,
+            format!(
+                "the block for `flat_map` must give an array, but this one gives `{}`",
+                other.type_name()
+            ),
         ))),
         (SORT_BY, Value::Array(keys)) => Some(sort::by_keys(program, array, keys)),
         _ => None,
@@ -155,7 +176,7 @@ pub fn claim(
     want: Ty,
     value: &Value,
     check: bool,
-) -> Result<bool, String> {
+) -> Result<bool, Fault> {
     if !is_method(program, func) {
         return Ok(false);
     }
@@ -178,7 +199,7 @@ pub fn claim(
             let (key, group) = types.pair(id);
             table.each(|found, value| {
                 if check && let Some(reason) = boundary::misfit(program, key, found) {
-                    return Err(reason);
+                    return Err(Fault::new(ErrorKind::Type, reason));
                 }
                 claim_array(program, group, value, check)
             })?;
@@ -189,7 +210,7 @@ pub fn claim(
     }
 }
 
-fn claim_array(program: &Program, want: Ty, value: &Value, check: bool) -> Result<(), String> {
+fn claim_array(program: &Program, want: Ty, value: &Value, check: bool) -> Result<(), Fault> {
     let (Value::Array(array), Ty::Array(id)) = (value, want) else {
         return Ok(());
     };
@@ -200,7 +221,7 @@ fn claim_array(program: &Program, want: Ty, value: &Value, check: bool) -> Resul
         let item = program.types.item(id);
         for value in &*array.items.borrow() {
             if let Some(reason) = boundary::misfit(program, item, value) {
-                return Err(reason);
+                return Err(Fault::new(ErrorKind::Type, reason));
             }
         }
     }
@@ -216,7 +237,7 @@ pub fn claim_part(
     args: &[Value],
     env: Option<&Known>,
     check: bool,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let outer = program.functions[caller].outer.unwrap_or(caller);
     if !is_method(program, outer) || &*program.functions[outer].name != "each_slice" {
         return Ok(());
@@ -228,8 +249,8 @@ pub fn claim_part(
         return Ok(());
     };
     let want = tags::resolve(program, var.ty, env);
-    claim_array(program, want, part, check).map_err(|reason| {
+    claim_array(program, want, part, check).map_err(|fault| {
         let name = var.name.as_deref().unwrap_or("_");
-        format!("argument `{name}` of the block: {reason}")
+        fault.told(|text| format!("argument `{name}` of the block: {text}"))
     })
 }

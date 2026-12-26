@@ -21,13 +21,14 @@ pub const NOT_A_VALUE: &str = "`JSON` is not a value, it only has `JSON.parse(te
 
 impl Context {
     /// Why `JSON.parse` cannot give this type.
-    fn no_parse(&self, ty: Ty) -> Option<String> {
+    pub fn no_parse(&self, ty: Ty) -> Option<String> {
         let (classes, enums) = (&self.described, &self.described_enums);
         let json = Json {
             types: &self.types,
             has_json: &|id| classes.has_json(id),
             data: &|id| enums[id].with_data(),
             name: &|ty| self.type_name(ty),
+            has_type: &|param| self.typed_params.contains(&param),
         };
         if let Some(reason) = json.problem(ty, true) {
             return Some(reason);
@@ -118,6 +119,10 @@ impl Builder<'_> {
 
     /// The type from the second argument. Reports what is wrong with it.
     fn parsed_type(&mut self, arg: &Arg) -> Option<Ty> {
+        if let Some(ty) = self.type_param(&arg.value) {
+            self.cx.note_json(ty);
+            return Some(ty);
+        }
         let Some(ty) = self.cast_type(std::slice::from_ref(arg), None) else {
             let message = format!("the second argument of `{PARSE}` is a type, {USE}");
             self.cx.error(arg.value.span, message);
@@ -140,7 +145,11 @@ impl Builder<'_> {
             self.cx.error(place, message);
             return None;
         }
-        (!is_wrong && want.is_known()).then_some(want)
+        if is_wrong || !want.is_known() {
+            return None;
+        }
+        self.cx.note_json(want);
+        Some(want)
     }
 
     /// The smallest part of the type that is wrong by itself.

@@ -71,6 +71,7 @@ fn lower_in(cx: &mut Context, body: &[Expr], library: &[TextId]) -> Result<Progr
         tests: Vec::new(),
         before_worker: Vec::new(),
         root: crate::Root::default(),
+        code_errors: cx.code_errors(),
         misses: [None; 2],
         duration: None,
         is_checked: false,

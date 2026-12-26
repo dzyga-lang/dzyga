@@ -3,6 +3,9 @@
 //!
 //! With `DZYGA_SANITIZE=1` the programs are built with AddressSanitizer: it finds reads of freed
 //! memory and memory that is freed twice.
+//!
+//! With `DZYGA_GC=1` the GC runs before every string: a string that it does not see is lost at once,
+//! and not after a megabyte of others. Both can be set together.
 
 use std::env;
 use std::ffi::OsStr;
@@ -43,8 +46,10 @@ mod ranges;
 mod settings;
 mod shared_tables;
 mod stack;
+mod strings;
 mod structs;
 mod symbols;
+mod to_s;
 mod tuples;
 mod unreachable;
 
@@ -104,14 +109,29 @@ fn save(name: &str, source: &str) -> PathBuf {
 #[track_caller]
 fn same(name: &str, source: &str) -> Outcome {
     let folder = save(name, source);
+    let gc = env::var_os("DZYGA_GC").map_or("", |_| ALWAYS);
     let built = match env::var_os("DZYGA_SANITIZE") {
-        Some(_) => sanitized(&folder, ""),
-        None => dzyga(&folder, &["build", "a.dzg"]),
+        Some(_) => sanitized(&folder, gc),
+        None if gc.is_empty() => dzyga(&folder, &["build", "a.dzg"]),
+        None => changed(&folder, gc, ""),
     };
     assert_eq!(built, done(""), "is `clang` installed?\n{source}");
     let compiled = program(&folder, "a");
     compare(&compiled, &dzyga(&folder, &["run", "a.dzg"]), source);
     compiled
+}
+
+/// The change of the code that turns on the GC before every string.
+const ALWAYS: &str = "s/@dzyga_heap(i1 zeroext false)/@dzyga_heap(i1 zeroext true)/";
+
+/// The same as `same_done`, and one more time with the GC before every string.
+#[track_caller]
+fn same_with_gc(name: &str, source: &str) -> String {
+    let output = same_done(name, source);
+    let folder = save(&format!("{name}_gc"), source);
+    assert_eq!(changed(&folder, ALWAYS, ""), done(""));
+    assert_eq!(program(&folder, "a"), done(&output), "{source}");
+    output
 }
 
 /// Builds `a.dzg` with AddressSanitizer. It looks only at functions with a mark. `sed` is one more
@@ -162,8 +182,13 @@ fn comparison_shows_the_difference() {
 fn same_panic(name: &str, source: &str, place: &str, reason: &str) {
     let (code, _, errors) = same(name, source);
     assert_eq!(code, Some(1), "{source}");
-    let start = format!("a.dzg:{place}: panic: {reason}");
-    assert!(errors.starts_with(&start), "{errors}");
+    let error = errors.strip_prefix(&format!("a.dzg:{place}: "));
+    // Both ways the name is the same, `same` has checked this.
+    let (name, text) = error
+        .and_then(|error| error.split_once(": "))
+        .expect(&errors);
+    assert!(name.ends_with("Error"), "{errors}");
+    assert!(text.starts_with(reason), "{errors}");
 }
 
 /// The build fails with exactly these errors: a place and a part of the text.

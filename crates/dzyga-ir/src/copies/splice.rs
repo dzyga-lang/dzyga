@@ -796,6 +796,7 @@ fn leaves(function: &Function, kind: &InstrKind) -> bool {
     let kind = inner(kind);
     match kind {
         InstrKind::Panic(_)
+        | InstrKind::Wrong(..)
         | InstrKind::Exit(_)
         | InstrKind::Broken(_)
         | InstrKind::NoBranch { .. } => true,

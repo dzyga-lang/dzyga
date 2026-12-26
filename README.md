@@ -33,7 +33,7 @@ cargo test
 cargo run -- run examples/hello.dzg
 ```
 
-The command itself: `dzyga run file.dzg args`. The program gets the arguments in `ARGS`. The exit code is 0 if the program reached the end, the one you give to `exit`, 1 on an error in the program or a `panic`, 2 if the command is called incorrectly.
+The command itself: `dzyga run file.dzg args`. The program gets the arguments in `ARGS`. The exit code is 0 if the program reached the end, the one you give to `exit`, 1 on an error in the program, 2 if the command is called incorrectly.
 
 `dzyga run --watch file.dzg args` watches the project files. After a change in the bodies of methods the program goes on with the new code and keeps its state, after other changes it runs again. If the change has an error, it is shown and the old program keeps running. Stop: Ctrl+C.
 
@@ -137,7 +137,7 @@ def text(payment : Payment) : String
 ^^^
 ```
 
-A function names in `raises` the errors that can leave it. A call that can raise needs `try` before it, which lets the error go further, or `rescue` after it, which catches the error. A `try` or a `rescue` with nothing to do is an error too.
+A function names in `raises` the errors that can leave it. A call that can raise needs `try` before it, which lets the error go further, or `rescue` after it, which catches the error. A `try` with nothing to do is an error too, and so is a `rescue` of an error that the code cannot raise.
 
 ```ruby
 error NotFound
@@ -156,6 +156,26 @@ puts find(1)
 a.dzg:10:6: `find` can raise `NotFound`: write `try` before the call or `rescue` after it
 puts find(1)
      ^^^^^^^
+```
+
+Errors in the code itself have names too: `ZeroDivisionError`, `IndexError`, `TypeError`, `PanicError` for `panic "text"`. Their parent is `CodeError`. Nobody has to write them in `raises`, and `rescue` catches them, see `examples/code_errors.dzg`:
+
+```ruby
+items = [1, 2]
+begin
+  puts items[5]
+rescue e : IndexError
+  puts e.message
+end
+puts (1 / 0 rescue 0)
+```
+
+If nobody catches an error, the program stops:
+
+```
+a.dzg:1:6: ZeroDivisionError: division by zero
+puts 1 / 0
+     ^^^^^
 ```
 
 Errors can have a common parent, the fields of the parent come first. `rescue` and `raises` with the parent are for its heirs too, see `examples/error_groups.dzg`:
@@ -229,7 +249,7 @@ show(5)
      ^
 ```
 
-A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types. In a project with a `Spinfile` ordinary files can use such a file, for example `lib/math.dzg`:
+A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `TypeError` while the program runs, and parameters need no types. In a project with a `Spinfile` ordinary files can use such a file, for example `lib/math.dzg`:
 
 ```ruby
 # dynamic
@@ -245,9 +265,9 @@ sum = (try add(1, 2)).as(Int)
 puts sum + 1    # 4
 ```
 
-If the value has another type, `.as` is a `panic`: `expected Int, got String "a"`. When a dynamic file calls a function from an ordinary one, the arguments are checked in the same way, so a wrong value never gets into checked code.
+If the value has another type, `.as` raises `TypeError`: `expected Int, got String "a"`. When a dynamic file calls a function from an ordinary one, the arguments are checked in the same way, so a wrong value never gets into checked code.
 
-Arrays, `Hash` and `Set` remember what can lie in them. A string does not get into `Array(Int)` even in a dynamic file: `items << "a"` is a `panic` there. An array made in a dynamic file has the type `Array(Dynamic)` and does not fit `Array(Int)`. `.to` checks every element and makes a copy. For example, `lib/load.dzg` has a function without types:
+Arrays, `Hash` and `Set` remember what can lie in them. A string does not get into `Array(Int)` even in a dynamic file: `items << "a"` raises `TypeError` there. An array made in a dynamic file has the type `Array(Dynamic)` and does not fit `Array(Int)`. `.to` checks every element and makes a copy. For example, `lib/load.dzg` has a function without types:
 
 ```ruby
 # dynamic
@@ -261,7 +281,7 @@ numbers = (try load).to(Array(Int))
 puts numbers.sum    # 6
 ```
 
-If something does not fit, the text of the `panic` tells where it is: `element 1: expected Int, got String "a"`.
+If something does not fit, the text of the error tells where it is: `element 1: expected Int, got String "a"`.
 
 In a dynamic file a method can be called by a name from a variable, and `respond_to?` tells whether there is such a method:
 
@@ -272,7 +292,7 @@ for name in [:upcase, :size, :nope]
 end
 ```
 
-It prints `DZYGA` and `5`. `send` works as a call through a dot: a `private` method stays closed, and a wrong name is a `panic`. There is no `send` in ordinary files.
+It prints `DZYGA` and `5`. `send` works as a call through a dot: a `private` method stays closed, and a wrong name raises `NoMethodError`. There is no `send` in ordinary files.
 
 ## Compiling a program
 
@@ -283,7 +303,7 @@ cargo run -- build examples/numbers.dzg
 
 `dzyga build [--only-requires] [-o PATH] FILE.dzg` makes an executable file, by default in the current folder. It does not need `dzyga` or the source to run. The build itself needs `clang` 15 or newer: `xcode-select --install` on macOS, the package `clang` on Linux. To use another one, write its path in `DZYGA_CLANG`. The tests of this repository need it too.
 
-The compiled program works the same as in `dzyga run`: the same output, the same `panic`, the same limit of recursion. Speed next to Rust is in [bench](bench/README.md).
+The compiled program works the same as in `dzyga run`: the same output, the same errors, the same limit of recursion. Speed next to Rust is in [bench](bench/README.md).
 
 With `--only-requires` the program checks `requires`, but not `ensures` and `invariant`: this is for code where these checks cost too much. A mistake in a condition is still an error of the build.
 
@@ -293,8 +313,10 @@ For now it compiles:
 - functions with types of parameters and results
 - `if`, `?:`, `while`, `for` over a range, `break`, `next`, `return`
 - `enum`, `case` and `in` branches, tuples, symbols and ranges as values. An `enum` that contains itself is not supported yet
-- `puts` and `panic`, strings only right inside them
-- `struct` with fields of these types and of other such structs: `new`, default values, methods, `def self.`, `with`, operators, `==` and printing. It has no own `to_s`, `hash` or setters yet
+- strings anywhere a number can be, with all their methods and operators except `hash`, and `#{}`
+- `puts` and `panic`
+- `to_s` of these values, own `to_s` of a `struct` and `join`
+- `struct` with fields of these types and of other such structs: `new`, default values, methods, `def self.`, `with`, operators, `==` and printing. It has no `hash` or own setters yet
 - constants with these values, only in the file you run
 - arrays of these values: `[1, 2]`, `[]`, reading and writing by index, `<<`, `size`, `empty?`, `for` and printing. Parameters with an array need `borrow` or `borrow mut`
 - blocks: own functions and methods of a `struct` with `&block`, `loop`, `break`, `next` and `return` from a block
@@ -330,7 +352,9 @@ In `run` one array can have two names, and `b = a`, then `copy(a, b)` is not an 
 
 A `struct`, a `Hash` and a `Set` can be borrowed too, by the same rules. A borrowed struct is not a copy: `borrow mut Point` changes the struct in the variable, the field or the array of the caller. It must be a place that can change, so the result of a function or a constant cannot be passed there. See [examples/borrow.dzg](examples/borrow.dzg). For now `dzyga build` compiles `borrow` only with an array, for other types it answers `not supported yet`.
 
-An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. A new array from `map` or `select` belongs to the variable that got it or to the next call in a chain. So a second name (`b = a`), an array as a result of a function without a block, in a field, in a constant or in another array is not supported yet. Neither are `partition`, `group_by`, `parallel_map`, `last`, `join`, `sort_in_place`, `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
+An array belongs to one variable, and its memory is freed when the function ends or the variable gets another array. A new array from `map` or `select` belongs to the variable that got it or to the next call in a chain. So a second name (`b = a`), an array as a result of a function without a block, in a field, in a constant or in another array is not supported yet. Neither are `partition`, `group_by`, `parallel_map`, `last`, `sort_in_place`, `==` and parts like `items[1..]`. Arrays in compiled programs have been tested only on macOS so far.
+
+Nobody frees strings by hand: a garbage collector finds those that the program cannot reach any more and uses their memory again. Strings do not move, and a program that only prints strings has no collector at all. How fast it is next to Rust is in [bench](bench/README.md) too.
 
 Structs lie on the stack. A function that calls itself can have 48 KB of variables, all the others 16 MB together, for more there is an error before the build.
 

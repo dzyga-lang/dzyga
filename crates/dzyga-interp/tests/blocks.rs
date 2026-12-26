@@ -41,7 +41,7 @@ fn block_without_type() {
     check_panic(
         &format!("{f}f {{ |a, b| a }}"),
         "block.call(1)",
-        "the block expects arguments: 2, got: 1",
+        "CallError: the block expects arguments: 2, got: 1",
     );
 }
 
@@ -228,16 +228,16 @@ fn loops() {
 
 #[test]
 fn endless_recursion_through_blocks() {
-    let message = "recursion is too deep";
+    let message = "RecursionError: recursion is too deep";
     let (_, panic) = common::execute("def f\n  [1].each { |n| f }\nend\nf");
-    assert_eq!(panic.unwrap().1, format!("panic: {message}"));
+    assert_eq!(panic.unwrap().1, message.to_string());
     // The limit can also be hit inside the built-in `each`: the place is in the file anyway.
     for calls in ["f", "g", "h"] {
         let source = format!(
             "def f\n  [1].each {{ |n| f }}\nend\ndef g\n  f\nend\ndef h\n  g\nend\n{calls}"
         );
         let (place, text) = common::execute(&source).1.unwrap();
-        assert_eq!(text, format!("panic: {message}"));
+        assert_eq!(text, message.to_string());
         assert!(["f", "[1].each { |n| f }"].contains(&place), "{place}");
     }
 }
@@ -434,7 +434,7 @@ fn method_name_with_a_bang() {
     check_panic(
         "[\"1\", \"a\"].map(&:to_i!)",
         "&:to_i!",
-        "`to_i!` got `nil` instead of a value",
+        "ParseError: `to_i!` got `nil` instead of a value",
     );
 }
 
@@ -452,7 +452,7 @@ fn method_name_and_private() {
     check_panic(
         &format!("{USER}users.map(&:secret)"),
         "&:secret",
-        "`secret` is a `private` method of class `User`, it cannot be called from outside",
+        "NoMethodError: `secret` is a `private` method of class `User`, it cannot be called from outside",
     );
 }
 
@@ -497,27 +497,35 @@ end",
 
 #[test]
 fn wrong_method_names() {
-    check_panic("[1].map(&:nope)", "&:nope", "`Int` has no method `nope`");
+    check_panic(
+        "[1].map(&:nope)",
+        "&:nope",
+        "NoMethodError: `Int` has no method `nope`",
+    );
     check_panic(
         "[\"a\", nil].map(&:size)",
         "&:size",
-        "`nil` has no method `size`",
+        "NoMethodError: `nil` has no method `size`",
     );
     check_panic(
         "[[1]].map(&:include?)",
         "&:include?",
-        "method `include?` takes one argument",
+        "CallError: method `include?` takes one argument",
     );
-    check_panic("[[1]].map(&:map)", "&:map", "method `map` needs a block");
+    check_panic(
+        "[[1]].map(&:map)",
+        "&:map",
+        "CallError: method `map` needs a block",
+    );
     check_panic(
         "{\"a\" => 1}.each(&:size)",
         "{\"a\" => 1}.each(&:size)",
-        "the block for `each` must have parameters: 2, got: 1. \
+        "CallError: the block for `each` must have parameters: 2, got: 1. \
          `Hash` gives a key and a value: `|key, value|`",
     );
     check_panic(
         "name = :size\n[[1]].map(&name)",
         "[[1]].map(&name)",
-        "expected a lambda after `&`, found `Symbol`",
+        "TypeError: expected a lambda after `&`, found `Symbol`",
     );
 }

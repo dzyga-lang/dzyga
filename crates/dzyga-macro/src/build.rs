@@ -165,7 +165,12 @@ impl Builder<'_> {
             Value::Code(piece) => match &**piece {
                 Code::Arg { id, .. } => {
                     let (expr, span) = &self.pieces[*id];
-                    let raw = place.is_line || place.in_pattern || is_whole(expr);
+                    let text = &self.text[span.start - self.base..span.end - self.base];
+                    // `puts [1].map do ... end` gives the block to `puts`.
+                    let ends_with_block =
+                        matches!(expr.kind, ExprKind::Call { .. }) && text.ends_with("end");
+                    let raw =
+                        place.is_line || place.in_pattern || is_whole(expr) && !ends_with_block;
                     self.wrapped(to, *span, if raw { ("", "") } else { ("(", ")") });
                 }
                 Code::Block => {
@@ -384,6 +389,7 @@ fn escaped(text: &str) -> String {
     for c in text.chars() {
         match c {
             '\n' => code.push_str("\\n"),
+            '\r' => code.push_str("\\r"),
             '\t' => code.push_str("\\t"),
             '"' | '\\' | '#' => {
                 code.push('\\');

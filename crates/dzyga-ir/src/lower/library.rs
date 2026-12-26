@@ -14,64 +14,99 @@ use crate::{ClassId, FuncId, Library, Ty};
 /// The type of time. The same text has `Int#seconds`.
 pub const DURATION: &str = "Duration";
 
+/// The parent of errors about actors and its heirs.
+pub const ACTOR_ERRORS: [&str; 3] = ["ActorError", "ActorDown", "ActorTimeout"];
+
+/// The parent of errors in the code itself and its heirs.
+pub const CODE_ERRORS: [&str; 21] = [
+    "CodeError",
+    "IndexError",
+    "MathError",
+    "ZeroDivisionError",
+    "OverflowError",
+    "CallError",
+    "NoMethodError",
+    "TypeError",
+    "ContractError",
+    "RequiresError",
+    "EnsuresError",
+    "InvariantError",
+    "ChangedWhileReadError",
+    "EmptyError",
+    "ParseError",
+    "PanicError",
+    "MatchError",
+    "RecursionError",
+    "ReadOnlyError",
+    "NoValueError",
+    "DeadlockError",
+];
+
 /// The places of the library are after any file.
 pub const START: usize = 1 << 40;
 /// The room for one text.
 const STEP: usize = 1 << 20;
 
 struct Text {
-    name: &'static str,
+    /// Every type in it.
+    names: &'static [&'static str],
     /// Set for a mixin that the compiler knows.
     kind: Option<Library>,
     code: &'static str,
     body: OnceLock<Vec<Expr>>,
 }
 
-static TEXTS: [Text; 8] = [
+static TEXTS: [Text; 9] = [
     Text {
-        name: "Comparable",
+        names: &["Comparable"],
         kind: Some(Library::Comparable),
         code: include_str!("../std/comparable.dzg"),
         body: OnceLock::new(),
     },
     Text {
-        name: "Enumerable",
+        names: &["Enumerable"],
         kind: Some(Library::Enumerable),
         code: include_str!("../std/enumerable.dzg"),
         body: OnceLock::new(),
     },
     Text {
-        name: "Json",
+        names: &["Json"],
         kind: Some(Library::Json),
         code: include_str!("../std/json.dzg"),
         body: OnceLock::new(),
     },
     Text {
-        name: "JsonError",
+        names: &["JsonError"],
         kind: None,
         code: include_str!("../std/json_error.dzg"),
         body: OnceLock::new(),
     },
     Text {
-        name: "InputError",
+        names: &["InputError"],
         kind: None,
         code: include_str!("../std/input_error.dzg"),
         body: OnceLock::new(),
     },
     Text {
-        name: "ActorDown",
+        names: &ACTOR_ERRORS,
         kind: None,
-        code: include_str!("../std/actor_down.dzg"),
+        code: include_str!("../std/actor_errors.dzg"),
         body: OnceLock::new(),
     },
     Text {
-        name: "ActorTimeout",
+        names: &CODE_ERRORS,
         kind: None,
-        code: include_str!("../std/actor_timeout.dzg"),
+        code: include_str!("../std/code_errors.dzg"),
         body: OnceLock::new(),
     },
     Text {
-        name: DURATION,
+        names: &["RustError"],
+        kind: None,
+        code: include_str!("../std/rust_error.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        names: &[DURATION],
         kind: None,
         code: include_str!("../std/duration.dzg"),
         body: OnceLock::new(),
@@ -85,13 +120,13 @@ pub fn is_library(span: Span) -> bool {
     span.start >= START
 }
 
-/// The text where this name is.
+/// The text that has this name.
 pub fn find(name: &str) -> Option<TextId> {
-    TEXTS.iter().position(|text| text.name == name)
+    TEXTS.iter().position(|text| text.names.contains(&name))
 }
 
 pub fn names() -> impl Iterator<Item = &'static str> {
-    TEXTS.iter().map(|text| text.name)
+    TEXTS.iter().flat_map(|text| text.names).copied()
 }
 
 fn body(id: TextId) -> &'static [Expr] {

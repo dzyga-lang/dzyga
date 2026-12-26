@@ -93,7 +93,7 @@ pub fn array_ok(code: &str) -> Outcome {
 pub fn array_panic(code: &str, output: &str, reason: &str) {
     let (code_, printed, errors) = array_ok(code);
     assert_eq!((code_, &*printed), (Some(1), output), "{code}\n{errors}");
-    assert!(errors.contains(&format!("panic: {reason}")), "{errors}");
+    assert!(errors.contains(&format!("Error: {reason}")), "{errors}");
 }
 
 /// Exactly one error with this place and these words.
@@ -169,13 +169,11 @@ fn second_owner_of_an_array() {
 fn array_methods_that_are_not_supported() {
     for (code, place) in [
         ("puts a.last", "a.last"),
-        ("puts a.join(\"\")", "a.join(\"\")"),
         ("x = a.partition { |n| n > 1 }", "a.partition { |n| n > 1 }"),
         ("x = a[1..]", "a[1..]"),
         ("r = 0..1\nx = a[r]", "a[r]"),
         ("puts a == b", "a == b"),
         ("puts a.hash", "a.hash"),
-        ("puts a.to_s", "a.to_s"),
         ("x = [0, *a]", "[0, *a]"),
         ("for (x, y) in a\nend", "(x, y)"),
         ("for x, y in a\nend", "a"),
@@ -192,24 +190,17 @@ fn array_methods_that_are_not_supported() {
 
 #[test]
 fn elements_that_are_not_supported() {
-    let found = array_errors("def f(names : borrow Array(String))\nend\nf([])");
-    let places: Vec<&str> = found.iter().map(|(place, _)| &**place).collect();
-    assert_eq!(places, ["Array(String)", "[]"], "{found:?}");
-    let yet = |(_, text): &(String, String)| text.contains("not supported yet");
-    assert!(found.iter().all(yet), "{found:?}");
     array_error(
         "class Car\nend\ncars = [Car.new]",
         "Car.new",
         &["not supported yet", "`Car`"],
     );
-    let found = array_errors("x : Array(String?) = [nil]");
-    assert!(found.iter().any(|(place, _)| place == "[nil]"), "{found:?}");
-    assert!(found.iter().all(yet), "{found:?}");
-    let named = "struct Name\n  x : Int = 0\n  def to_s : String\n    \"a\"\n  end\nend\n";
-    let code = format!("{named}names = [Name.new]\nputs names");
-    array_error(&code, "puts names", &["not supported yet", "`to_s`"]);
-    let field = "struct Name\n  name : String\nend\nx : Array(Name) = []";
-    array_error(field, "String", &["not supported yet", "`String`"]);
+    let field = "struct Name\n  names : Array(String)\nend\nx : Array(Name) = []";
+    array_error(
+        field,
+        "Array(String)",
+        &["not supported yet", "`Array(String)`"],
+    );
 }
 
 #[test]
@@ -509,4 +500,15 @@ fn methods_with_borrow() {
                 def self.first(items : borrow Array(Int)) : Int\n    items[0]\n  end\nend\n\
                 box = Box.new\nputs box.put(a), box.put(a), box, a, Box.first(a)";
     assert_eq!(array_ok(code), done("2\n3\nBox(n: 3)\n[1, 1, 2]\n1\n"));
+}
+
+#[test]
+fn sum_of_no_floats() {
+    let source = "def f(n : Int) : Int
+  (4..3).map { |x| 0.75 }.sum.round
+end
+puts f(1)
+x : Array(Float) = []
+puts x.sum, x.sum.to_s, (4..3).map { |n| 0.75 }.sum.to_s";
+    assert_eq!(same_done("sum_of_no_floats", source), "0\n0.0\n0.0\n0.0\n");
 }

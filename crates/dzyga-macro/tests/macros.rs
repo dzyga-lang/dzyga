@@ -701,3 +701,22 @@ fn full_names_in_a_macro() {
         "macro m()\n  n = Kernel.loop { break 2 }\n  quote\n    Kernel.puts $n\n  end\nend\nm";
     check(source, "2\n");
 }
+
+/// The line above can go on, `|` can end the parameters of a block, and a call can end with a block.
+#[test]
+fn piece_is_whole_after_any_sign() {
+    let quote =
+        |code: &str, call: &str| format!("macro m(x)\n  quote\n    {code}\n  end\nend\n{call}");
+    check(&quote("2 *\n      $x", "puts m(2 + 3)"), "10\n");
+    let block = quote("[1].map { |v| $x * 2 * v }", "puts m(1 + 2)");
+    check(&block, "[6]\n");
+    check(&quote("6 | $x", "puts m(1 < 2 ? 1 : 0)"), "7\n");
+    check(
+        &quote("puts $x", "m([1, 2].map do |v| v + 1 end)"),
+        "[2, 3]\n",
+    );
+    let lines = quote("[1, 2].each do |v|\n      $x\n    end", "m(puts(3))");
+    check(&lines, "3\n3\n");
+    let pattern = "case 5\n      in 1 | $x then puts \"yes\"\n      in _ then puts \"no\"\n    end";
+    check(&quote(pattern, "m(5)"), "yes\n");
+}

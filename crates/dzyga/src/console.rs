@@ -18,6 +18,7 @@ use crate::docs::{Docs, Inputs};
 use crate::editor::{self, Edited, Editor, Keyboard};
 use crate::helper::Helper;
 use crate::project::{self, Project};
+use crate::rust;
 use crate::settings::{self, Problem};
 use crate::{as_warnings, wrong_output};
 
@@ -37,6 +38,7 @@ pub fn console() -> Result<u8, ()> {
             files: project::current().map_or_else(Files::default, |here| Files::new(&here)),
             folder: project::current(),
             spins: Vec::new(),
+            crates: Vec::new(),
         },
     };
     let stdin = io::stdin();
@@ -92,6 +94,7 @@ fn talk_with(
         }),
         Problem::Settings(found) => explain(errors, &project.sources, found),
     })?;
+    let settings = settings.with_rust(rust::start(&project, &program, false)?);
     let mut talker = ir.can_stop().then(|| Talker {
         ir: &mut ir,
         sources: Rc::new(project.sources.clone()),

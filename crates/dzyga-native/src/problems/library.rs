@@ -7,6 +7,7 @@ use super::Around;
 pub fn problem(_: Around, kind: &InstrKind) -> Option<String> {
     let what = match kind {
         InstrKind::Log { .. } => "`Log`",
+        InstrKind::Type(_) => "a type as an argument",
         InstrKind::ToJson(_) => "`to_json`",
         InstrKind::ParseJson { .. } => "`JSON`",
         InstrKind::Timer {
@@ -20,6 +21,7 @@ pub fn problem(_: Around, kind: &InstrKind) -> Option<String> {
         InstrKind::Environment => "`Dzyga.env`",
         InstrKind::ReadFile(_) => "`File`",
         InstrKind::Quote { .. } => "`quote`",
+        InstrKind::Rust { .. } => "`rust def`",
         _ => return None,
     };
     Some(what.into())

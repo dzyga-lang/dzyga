@@ -1,0 +1,3 @@
+# Run from this directory: dzyga run main.dzg, dzyga test
+dzyga "0.1"
+rust "rust"

@@ -1322,6 +1322,81 @@ fn repository_with_long_hashes() {
     world.runs("1.2.0");
 }
 
+/// A crate whose building leaves a file `built` in the world.
+fn crate_files(world: &World) -> [(&'static str, String); 3] {
+    let built = world.path("built").display().to_string();
+    let toml = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let build = format!("fn main() {{\n    std::fs::write({built:?}, \"\").unwrap();\n}}\n");
+    let code = "pub fn one() -> i64 {\n    1\n}\n";
+    [
+        ("rust/Cargo.toml", toml.to_string()),
+        ("rust/build.rs", build),
+        ("rust/src/lib.rs", code.to_string()),
+    ]
+}
+
+const RUST_CODE: &str =
+    "module Calc\n  rust def one : Int\n  def version : Int\n    one\n  end\nend\n";
+
+#[test]
+fn spin_with_rust() {
+    let world = World::new("rust");
+    let own = crate_files(&world);
+    let mut files: Vec<(&str, &str)> = own.iter().map(|(name, text)| (*name, &**text)).collect();
+    files.extend([("Spinfile", "rust \"rust\"\n"), ("calc.dzg", RUST_CODE)]);
+    world.release("calc", "1.0.0", &files);
+    world.release_with("billing", "1.0.0", &[("calc", "")]);
+    let words = ["spin from git with functions in Rust", "path:"];
+    // Named by the project, by a spin from git and by a spin from a folder.
+    world.app(&[("calc", "")]);
+    world.fails(&["install"], &words);
+    world.app(&[("billing", "")]);
+    world.fails(&["install"], &words);
+    world.save("money/Spinfile", &world.spin("billing", ""));
+    world.save("money/money.dzg", "module Money\nend\n");
+    world.save("app/Spinfile", "spin \"money\", path: \"../money\"\n");
+    world.fails(&["install"], &words);
+    // In a folder inside of a spin from git.
+    let mut files: Vec<(String, &str)> = files
+        .iter()
+        .map(|(name, text)| (format!("libs/calc/{name}"), *text))
+        .collect();
+    files.push(("Spinfile".into(), "spin \"calc\", path: \"libs/calc\"\n"));
+    let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (&**name, *text)).collect();
+    world.release("shop", "1.0.0", &files);
+    world.app(&[("shop", "")]);
+    world.fails(&["install"], &words);
+    assert!(!world.path("built").exists());
+}
+
+/// `dzyga install` does not write such a lock file, but the file can be written by hand.
+#[test]
+fn downloaded_spin_with_rust() {
+    let world = World::new("rust_cached");
+    world.release("calc", "1.0.0", &[("calc.dzg", RUST_CODE)]);
+    world.release_with("billing", "1.0.0", &[("calc", "")]);
+    world.app(&[("billing", "")]);
+    world.install("billing 1.0.0\ncalc 1.0.0\n");
+    world.save("app/main.dzg", "puts Billing.all\n");
+    let names = world.cached();
+    let folder = names.iter().find(|name| name.starts_with("calc-")).unwrap();
+    let folder = format!("cache/spins/{folder}");
+    fs::remove_file(world.path(&format!("{folder}/Spinfile"))).unwrap();
+    world.save(&format!("{folder}/Spinfile"), "rust \"rust\"\n");
+    for (name, text) in crate_files(&world) {
+        world.save(&format!("{folder}/{name}"), &text);
+    }
+    for args in [&["run", "main.dzg"][..], &["check"], &["test"]] {
+        let errors = world.fails(args, &["spin from git with functions in Rust"]);
+        assert!(errors.contains("Spinfile:1:6: "), "{errors}");
+    }
+    // The same when the command is started right there.
+    let (_, errors, code) = world.run(&folder, &["test"]);
+    assert_eq!(code, 1, "{errors}");
+    assert!(errors.contains("functions in Rust"), "{errors}");
+    assert!(!world.path("built").exists());
+}
+
 #[test]
 fn token_is_not_shown() {
     let world = World::new("token");

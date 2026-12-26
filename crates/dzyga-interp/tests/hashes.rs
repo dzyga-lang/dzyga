@@ -121,7 +121,7 @@ fn reading() {
 
 #[test]
 fn wrong_number_of_keys() {
-    let message = "`Hash` takes one key in `[]`, got: 2";
+    let message = "CallError: `Hash` takes one key in `[]`, got: 2";
     for (code, place) in [
         (
             "puts ages[\"Anya\", \"Boris\"]",
@@ -210,7 +210,7 @@ fn compound_assignment_without_the_key() {
     check_panic(
         "counts : Hash(String, Int) = {}\ncounts[\"a\"] += 1",
         "counts[\"a\"] += 1",
-        "`+` does not work with `nil` and `Int`",
+        "TypeError: `+` does not work with `nil` and `Int`",
     );
 }
 
@@ -273,7 +273,7 @@ fn removal_with_a_bang() {
         "ages = {\"Anya\" => 30}\nputs ages.delete!(\"Anya\")\nputs ages.delete!(\"Anya\")";
     let (out, panic) = execute(source);
     assert_eq!(out, "30\n");
-    let message = "panic: `delete!` got `nil` instead of a value".to_string();
+    let message = "PanicError: `delete!` got `nil` instead of a value".to_string();
     assert_eq!(panic, Some(("ages.delete!(\"Anya\")", message)));
 }
 
@@ -282,7 +282,7 @@ fn bang_that_changes_nothing() {
     for name in ["size", "keys", "values"] {
         let code = format!("ages.{name}!");
         let message = format!(
-            "`!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`"
+            "CallError: `!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`"
         );
         check_ages_panic(&code, &code, &message);
     }
@@ -296,30 +296,46 @@ fn unknown_method() {
         ("ages.frst", "frst"),
         ("ages.include?(\"Anya\")", "include?"),
     ] {
-        check_ages_panic(code, code, &format!("`Hash` has no method `{name}`"));
+        check_ages_panic(
+            code,
+            code,
+            &format!("NoMethodError: `Hash` has no method `{name}`"),
+        );
     }
 }
 
 #[test]
 fn wrong_arguments() {
     for (code, message) in [
-        ("ages.key?", "method `key?` takes one argument"),
+        ("ages.key?", "CallError: method `key?` takes one argument"),
         (
             "ages.key?(\"a\", \"b\")",
-            "method `key?` takes one argument",
+            "CallError: method `key?` takes one argument",
         ),
-        ("ages.delete", "method `delete` takes one argument"),
-        ("ages.size(1)", "method `size` takes no arguments"),
-        ("ages.keys(1)", "method `keys` takes no arguments"),
+        (
+            "ages.delete",
+            "CallError: method `delete` takes one argument",
+        ),
+        (
+            "ages.size(1)",
+            "CallError: method `size` takes no arguments",
+        ),
+        (
+            "ages.keys(1)",
+            "CallError: method `keys` takes no arguments",
+        ),
         (
             "ages.each(1) { |k, v| k }",
-            "method `each` takes no arguments",
+            "CallError: method `each` takes no arguments",
         ),
-        ("ages.each", "method `each` needs a block"),
-        ("ages.size { 1 }", "method `size` does not take a block"),
+        ("ages.each", "CallError: method `each` needs a block"),
+        (
+            "ages.size { 1 }",
+            "CallError: method `size` does not take a block",
+        ),
         (
             "ages.key?(\"a\") { 1 }",
-            "method `key?` does not take a block",
+            "CallError: method `key?` does not take a block",
         ),
     ] {
         check_ages_panic(code, code, message);
@@ -331,7 +347,7 @@ fn push() {
     check_ages_panic(
         "ages << 5",
         "ages << 5",
-        "`<<` does not work with `Hash` and `Int`",
+        "TypeError: `<<` does not work with `Hash` and `Int`",
     );
 }
 
@@ -370,7 +386,7 @@ fn each_with_another_number_of_parameters() {
     ] {
         let code = format!("ages.each {block}");
         let message = format!(
-            "the block for `each` must have parameters: 2, got: {given}. \
+            "CallError: the block for `each` must have parameters: 2, got: {given}. \
              `Hash` gives a key and a value: `|key, value|`"
         );
         check_panic(&format!("{TWO}{code}"), &code, &message);
@@ -436,7 +452,7 @@ for k, v in make()\n  puts k + v\nend",
 
 #[test]
 fn for_with_one_name() {
-    let message = "`Hash` gives a key and a value together, write `for key, value in`";
+    let message = "TypeError: `Hash` gives a key and a value together, write `for key, value in`";
     for slot in ["pair", "(name, age)", "_"] {
         check_ages_panic(&format!("for {slot} in ages\nend"), "ages", message);
     }
@@ -461,8 +477,10 @@ for k, v in h\n  next if k == 4\n  puts k\nend\nh.each { |k, _| puts k }",
 
 // The size during iteration
 
-const WALKED: &str = "a new key changes the size of `Hash`, but it is being iterated";
-const DELETED: &str = "`delete` changes the size of `Hash`, but it is being iterated";
+const WALKED: &str =
+    "ChangedWhileReadError: a new key changes the size of `Hash`, but it is being iterated";
+const DELETED: &str =
+    "ChangedWhileReadError: `delete` changes the size of `Hash`, but it is being iterated";
 
 #[test]
 fn new_key_during_a_walk() {
@@ -617,23 +635,23 @@ fn comparison_with_another_type() {
     for (code, message) in [
         (
             "{\"a\" => 1} == [1]",
-            "`==` does not work with `Hash` and `Array`",
+            "TypeError: `==` does not work with `Hash` and `Array`",
         ),
         (
             "{\"a\" => 1} < {\"a\" => 2}",
-            "`<` does not work with `Hash` and `Hash`",
+            "TypeError: `<` does not work with `Hash` and `Hash`",
         ),
         (
             "{1 => 1} == Set[1]",
-            "`==` does not work with `Hash` and `Set`",
+            "TypeError: `==` does not work with `Hash` and `Set`",
         ),
         (
             "{1 => 1} == {\"a\" => 1}",
-            "the key does not fit: `Hash` has `String`, found `Int`",
+            "TypeError: the key does not fit: `Hash` has `String`, found `Int`",
         ),
         (
             "{1 => 1} == {1 => \"a\"}",
-            "`==` does not work with `Int` and `String`",
+            "TypeError: `==` does not work with `Int` and `String`",
         ),
     ] {
         check_panic(&format!("puts({code})"), code, message);
@@ -663,7 +681,7 @@ fn field_without_the_key() {
     check_panic(
         &format!("{POINT}points[\"b\"].x = 5"),
         "points[\"b\"].x",
-        "`nil` has no field `x`",
+        "NoMethodError: `nil` has no field `x`",
     );
 }
 
@@ -709,7 +727,7 @@ DEEP = {\"a\" => [{\"b\" => Point.new(x: 0, y: 0)}]}
         ),
     ] {
         let message = format!(
-            "field `x` of struct `Point` cannot be changed: the struct is in constant `{name}`"
+            "ReadOnlyError: field `x` of struct `Point` cannot be changed: the struct is in constant `{name}`"
         );
         check_panic(&format!("{POINT}{constants}{code}"), place, &message);
     }
@@ -728,8 +746,8 @@ POINTS.each {{ |_, q| q.x = 6 }}\nputs p, POINTS"
 #[test]
 fn hash_inside_itself() {
     for (code, message) in [
-        ("puts a", "`Hash` nested too deep"),
-        ("puts a == a", "`Hash` nested too deep"),
+        ("puts a", "RecursionError: `Hash` nested too deep"),
+        ("puts a == a", "RecursionError: `Hash` nested too deep"),
     ] {
         let place = code.strip_prefix("puts ").filter(|c| c.contains('='));
         check_panic(
@@ -745,7 +763,7 @@ fn hash_inside_itself_with_own_keys() {
     check_panic(
         &format!("{USER}k = User.new(id: 1)\na = {{k => 1}}\na[k] = a\nputs a == a"),
         "a == a",
-        "`Hash` nested too deep",
+        "RecursionError: `Hash` nested too deep",
     );
 }
 

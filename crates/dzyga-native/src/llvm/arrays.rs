@@ -12,11 +12,13 @@ use std::fmt::Write;
 
 use dzyga_ir::changes::{Place, ended_walks};
 use dzyga_ir::{
-    BinaryOp, Borrow, ClassId, End, FieldId, Function, Instr, InstrKind, Ty, Use, VarId,
+    BinaryOp, Borrow, ClassId, End, FieldId, FuncId, Function, Instr, InstrKind, Ty, Use, VarId,
 };
 use dzyga_runtime::PUSH_IN_WALK;
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Span;
 
+use super::heap::{bytes, zero};
 use super::parts::{add_value, in_memory};
 use super::{Code, Module, llvm};
 use crate::structs::{Origins, inner, method};
@@ -69,7 +71,8 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(module: &Module, function: &Function) -> Self {
+    pub fn new(module: &Module, id: FuncId) -> Self {
+        let function = &module.program.functions[id];
         let mut layout = Self::default();
         let mut made: HashMap<VarId, Vec<&Instr>> = HashMap::new();
         for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
@@ -116,7 +119,10 @@ impl Layout {
                         layout.walked.push(param);
                     }
                 }
-                InstrKind::Text(value) if matches!(function.vars[*value].ty, Ty::Array(_)) => {
+                InstrKind::Text(value)
+                    if matches!(function.vars[*value].ty, Ty::Array(_))
+                        && module.lazy[&id].contains(&instr.target) =>
+                {
                     layout.texts.push(instr.target);
                 }
                 _ => {}
@@ -218,8 +224,7 @@ fn stored(ty: Ty) -> String {
 
 /// The size of an element in bytes as a constant.
 fn element_size(ty: Ty) -> String {
-    let ty = stored(ty);
-    format!("ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64)")
+    bytes(&stored(ty))
 }
 
 impl Module<'_> {
@@ -235,15 +240,13 @@ impl Module<'_> {
         let (open, comma, close) = (self.text("["), self.text(", "), self.text("]"));
         let ty = stored(item);
         let show = match item {
-            Ty::Bool => format!(
-                "  %b = load i8, ptr %p\n  %x = trunc i8 %b to i1\n  {}\n",
-                add_value(item, "%x")
-            ),
+            Ty::Bool => show_bool(),
             _ => self.show_part(item, "%p", "%x"),
         };
+        let [params, _] = self.show_context(item);
         write!(
             self.helpers,
-            "define internal void {name}(ptr %data, i64 %size) nounwind noinline {{\n\
+            "define internal void {name}({params}ptr %data, i64 %size) nounwind noinline {{\n\
              start:\n  call void @dzyga_text({open})\n  br label %check\n\
              check:\n  %i = phi i64 [ 0, %start ], [ %next, %show ]\n  \
              %more = icmp ult i64 %i, %size\n  br i1 %more, label %pass, label %end\n\
@@ -256,6 +259,48 @@ impl Module<'_> {
         .unwrap();
         name
     }
+
+    /// The same for `join`: elements look as in `#{}`, and there are no brackets.
+    pub fn join_array(&mut self, item: Ty) -> String {
+        let name = match item {
+            Ty::Symbol => "@joinall_symbols".into(),
+            ty => format!("@joinall_{}", llvm(ty).trim_start_matches('%')),
+        };
+        if !self.shown_arrays.insert(name.clone()) {
+            return name;
+        }
+        let ty = stored(item);
+        let show = match item {
+            Ty::Bool => show_bool(),
+            Ty::Symbol => "  %x = load i64, ptr %p\n  call void @text_symbol(i64 %x)\n".into(),
+            Ty::Text => "  %x = load ptr, ptr %p\n  call void @dzyga_text_string(ptr %x)\n".into(),
+            Ty::Optional(_) => self.show_there(item, "%p"),
+            _ => self.show_part(item, "%p", "%x"),
+        };
+        let [params, _] = self.show_context(item);
+        write!(
+            self.helpers,
+            "define internal void {name}({params}ptr %data, i64 %size, ptr %separator) nounwind \
+             noinline {{\n\
+             start:\n  br label %check\n\
+             check:\n  %i = phi i64 [ 0, %start ], [ %next, %shown ]\n  \
+             %more = icmp ult i64 %i, %size\n  br i1 %more, label %pass, label %end\n\
+             pass:\n  %first = icmp eq i64 %i, 0\n  br i1 %first, label %show, label %comma\n\
+             comma:\n  call void @dzyga_text_string(ptr %separator)\n  br label %show\n\
+             show:\n  %p = getelementptr inbounds {ty}, ptr %data, i64 %i\n{show}  \
+             br label %shown\n\
+             shown:\n  %next = add nuw i64 %i, 1\n  br label %check\n\
+             end:\n  ret void\n}}\n"
+        )
+        .unwrap();
+        name
+    }
+}
+
+/// Adds an element that is a `Bool` to the line.
+fn show_bool() -> String {
+    let add = add_value(Ty::Bool, "%x");
+    format!("  %b = load i8, ptr %p\n  %x = trunc i8 %b to i1\n  {add}\n")
 }
 
 impl Code<'_, '_> {
@@ -309,11 +354,11 @@ impl Code<'_, '_> {
 
     /// The type of a parameter with an array. `arrays::check` has made sure that the function gets
     /// this header only once, or that nobody changes it during the call.
-    pub fn borrowed_array(&self, param: VarId) -> &'static str {
+    pub fn borrowed_array(&mut self, param: VarId) -> &'static str {
         let mut borrows = self.function.borrows.iter();
         match borrows.find(|(id, _)| *id == param) {
             Some((_, Borrow::Read)) => "ptr noalias readonly",
-            Some((_, Borrow::Mut)) => "ptr noalias",
+            Some((_, Borrow::Mut)) => self.own_pointer(self.ty(param)),
             None => "ptr",
         }
     }
@@ -345,7 +390,7 @@ impl Code<'_, '_> {
     /// Places on the stack for headers and texts, all of them are empty at first.
     pub fn array_rooms(&mut self) {
         for id in self.arrays.owners.clone() {
-            writeln!(self.rooms, "  %v{id} = alloca %array").unwrap();
+            self.place_for(&format!("%v{id}"), self.ty(id));
             self.frame = self.frame.saturating_add(HEADER);
             self.line(&format!("store %array zeroinitializer, ptr %v{id}"));
             if self.arrays.headers[&id] == Header::Moved {
@@ -424,16 +469,18 @@ impl Code<'_, '_> {
         self.leave();
         let result = self.function.result;
         if result == Ty::Nil || self.module.is_big(result) {
+            self.leave_frame();
             return self.line("ret void");
         }
         let ty = llvm(result);
-        writeln!(self.rooms, "  %result = alloca {ty}").unwrap();
+        self.place_for("%result", result);
         self.count(result);
         let value = if in_memory(result) {
             self.small_value(result, "%result")
         } else {
             self.value(&format!("load {ty}, ptr %result"))
         };
+        self.leave_frame();
         self.line(&format!("ret {ty} {value}"));
     }
 
@@ -452,7 +499,7 @@ impl Code<'_, '_> {
                     "getelementptr inbounds {}, ptr {data}, i64 {i}",
                     stored(item)
                 ));
-                self.write_item(item, *value, &place);
+                self.write_new_item(item, *value, &place);
             }
         }
         let header = format!("%v{target}");
@@ -462,6 +509,15 @@ impl Code<'_, '_> {
         self.set(&header, ROOM, &count.to_string());
         self.set(&header, WALKS, "0");
         self.line(&format!("store ptr {header}, ptr %a{target}"));
+    }
+
+    /// The header of a new array that has nothing yet.
+    pub fn empty_array(&mut self, target: VarId) -> String {
+        let header = format!("%v{target}");
+        self.free(&header);
+        self.line(&format!("store %array zeroinitializer, ptr {header}"));
+        self.line(&format!("store ptr {header}, ptr %a{target}"));
+        header
     }
 
     /// The same elements in a place for `room` of them.
@@ -550,6 +606,15 @@ impl Code<'_, '_> {
         self.write_value(value, item, place);
     }
 
+    /// Writes an element to memory where nobody has written anything yet.
+    fn write_new_item(&mut self, item: Ty, value: VarId, place: &str) {
+        if in_memory(item) && self.module.has_references(item) {
+            // Not everything is always written, and the GC looks at all of it.
+            self.line(&zero(&llvm(item), place));
+        }
+        self.write_item(item, value, place);
+    }
+
     /// The place of an element that certainly exists.
     fn item_place(&mut self, header: &str, item: Ty, index: &str) -> String {
         let data = self.get(header, DATA);
@@ -595,7 +660,9 @@ impl Code<'_, '_> {
         let item = self.item_ty(array);
         let walks = self.get(&header, WALKS);
         let walked = self.value(&format!("icmp ne i64 {walks}, 0"));
-        let reason = self.module.text(PUSH_IN_WALK);
+        let reason = self
+            .module
+            .text(&ErrorKind::ChangedWhileRead.title(PUSH_IN_WALK));
         self.panic_if(&walked, "dzyga_panic_ready", &reason, span);
 
         let size = self.get(&header, SIZE);
@@ -616,7 +683,7 @@ impl Code<'_, '_> {
         writeln!(self.text, "l{ready}:").unwrap();
 
         let place = self.item_place(&header, item, &size);
-        self.write_item(item, value, &place);
+        self.write_new_item(item, value, &place);
         let next = self.value(&format!("add nuw i64 {size}, 1"));
         self.set(&header, SIZE, &next);
         if self.arrays.headers[&target] == Header::Moved {
@@ -701,19 +768,22 @@ impl Code<'_, '_> {
     // Texts
 
     /// The text of the array as it is now: elements can change before the text is printed.
-    pub fn array_text(&mut self, target: VarId, array: VarId) {
+    pub fn array_text(&mut self, target: VarId, array: VarId, span: Span) {
         self.flush();
-        let header = self.header(array);
-        let data = self.get(&header, DATA);
-        let size = self.get(&header, SIZE);
-        let item = self.item_ty(array);
-        let show = self.module.show_array(item);
-        self.line(&format!("call void {show}(ptr {data}, i64 {size})"));
+        self.show_elements(array, span);
         // The text of the previous pass, if nobody has printed it.
         let old = self.value(&format!("load ptr, ptr %v{target}"));
         self.line(&format!("call void @dzyga_text_drop(ptr {old})"));
         let text = self.value("call ptr @dzyga_text_save()");
         self.line(&format!("store ptr {text}, ptr %v{target}"));
+    }
+
+    /// Adds the array to the line.
+    pub fn show_elements(&mut self, array: VarId, span: Span) {
+        let elements = self.elements(array);
+        let args = self.show_args(self.ty(array), span);
+        let show = self.module.show_array(self.item_ty(array));
+        self.line(&format!("call void {show}({args}{elements})"));
     }
 
     /// Adds a text that is ready to the line and frees it.

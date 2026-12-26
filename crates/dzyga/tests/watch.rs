@@ -450,7 +450,7 @@ fn panic_in_the_program() {
     let watch = Watch::one("panic", "puts 1 / 0");
     let code = "dzyga: exit code 1, waiting for changes. Stop: Ctrl+C";
     let error = watch.errors.until(code);
-    assert_eq!(error[0], "a.dzg:1:6: panic: division by zero");
+    assert_eq!(error[0], "a.dzg:1:6: ZeroDivisionError: division by zero");
     watch.save("a.dzg", "puts 10 / 2");
     watch.expect_run("a.dzg", "5");
     watch.end();
@@ -962,7 +962,7 @@ fn error_after_a_swap() {
     watch.say("oops");
     let code = "dzyga: exit code 1, waiting for changes. Stop: Ctrl+C";
     let lines = watch.errors.until(code);
-    assert_eq!(lines[0], "lib/a.dzg:3:3: panic: oops");
+    assert_eq!(lines[0], "lib/a.dzg:3:3: PanicError: oops");
     assert_eq!(lines[1].trim(), "panic(name)");
     watch.end();
 }
@@ -1296,4 +1296,59 @@ fn shop_from_programs() {
     lines.splice(end.., ["41", "87"]);
     watch.out.expect(&lines);
     watch.end();
+}
+
+/// A crate in Rust: a change, an error, and a swap that has nothing to do with it.
+#[cfg(unix)]
+#[test]
+fn functions_in_rust() {
+    let lib = |number: i32| format!("pub fn number() -> i64 {{ {number} }}\n");
+    let code = |word: &str| {
+        format!(
+            "rust def number : Int\ndef greeting(name : String) : String\n  \"{word} #{{name}} \
+             #{{number}}\"\nend\n"
+        )
+    };
+    let (first, old) = (lib(1), code("old"));
+    let files = [
+        ("Spinfile", "rust \"rust\"\n"),
+        ("main.dzg", GREETER),
+        ("lib/a.dzg", old.as_str()),
+        (
+            "rust/Cargo.toml",
+            "[package]\nname = \"numbers\"\nedition = \"2021\"\n",
+        ),
+        ("rust/src/lib.rs", first.as_str()),
+    ];
+    let mut watch = Watch::start("rust", &files, &["main.dzg"]);
+    watch.out.expect(&["ready"]);
+    watch.say("a");
+    watch.out.expect(&["1 old a 1"]);
+    watch.save("lib/a.dzg", &format!("# One more line.\n{}", code("new")));
+    watch.errors.expect(&[&reloaded("lib/a.dzg")]);
+    watch.say("a");
+    watch.out.expect(&["2 new a 1"]);
+    watch.save("rust/src/lib.rs", "pub fn number() -> i64 { x }\n");
+    let errors = watch.errors.until(OLD_WORKS);
+    assert!(
+        errors
+            .iter()
+            .any(|line| line.contains("cannot find value `x`")),
+        "{errors:?}"
+    );
+    watch.say("b");
+    watch.out.expect(&["3 new b 1"]);
+    watch.save("rust/src/lib.rs", &lib(2));
+    watch.errors.expect(&[&changed("rust/src/lib.rs")]);
+    watch.out.expect(&["ready"]);
+    watch.say("c");
+    watch.out.expect(&["1 new c 2"]);
+    // Another function has to be built too.
+    let more = format!("{}rust def number2 : Int\n", code("last"));
+    watch.save("lib/a.dzg", &more);
+    let errors = watch.errors.until(OLD_WORKS);
+    assert!(
+        errors[0].contains("`pub fn number2() -> i64`"),
+        "{errors:?}"
+    );
 }

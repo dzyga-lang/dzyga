@@ -345,7 +345,7 @@ fn gets_after_a_stop() {
 
 #[test]
 fn panic_and_raise_do_not_stop_the_program() {
-    let parts = ["(debug 1):1:", "panic", "=> 5"];
+    let parts = ["(debug 1):1:", "ZeroDivisionError", "=> 5"];
     check_parts("panic", FIVE, "1 / 0\nx\ncontinue\n", "5\n", &parts);
     let text = format!("error Bad\nend\n{FIVE}");
     let parts = ["(debug 1):1:", "Bad", "=> 5"];

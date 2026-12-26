@@ -206,6 +206,7 @@ impl<'a> Outside<'a> {
             InstrKind::Log { .. } => return Some("it writes to the log"),
             InstrKind::Gets { .. } => return Some("it reads input"),
             InstrKind::Exit(_) => return Some("it ends the program"),
+            InstrKind::Rust { .. } => return Some("it calls Rust"),
             InstrKind::Debugger { .. } => return Some("it stops at `debugger`"),
             InstrKind::Timer { .. }
             | InstrKind::Publish(_)
@@ -526,9 +527,13 @@ impl<'a> Purity<'a> {
             InstrKind::Sequence(_) => {
                 step.does = Some("takes the next number of `sequence`".into())
             }
+            InstrKind::Rust { .. } => step.does = Some("calls Rust".into()),
             // Fields get their values as in `new`.
             InstrKind::ParseJson { ty, .. } => {
                 let (classes, types) = (&self.program.classes, &self.program.types);
+                if !types.walk(*ty, &mut |ty| !matches!(ty, Ty::Param(_))) {
+                    step.does = Some("reads a type that is known only in the call".into());
+                }
                 for id in classes.read_from_json(types, *ty) {
                     self.fill(&mut step, id);
                 }
@@ -568,6 +573,15 @@ impl<'a> Purity<'a> {
             InstrKind::Recall(recall) => {
                 for arg in &recall.args {
                     self.ask_key(&mut step, ty(arg));
+                }
+            }
+            InstrKind::Field { object, field, .. }
+            | InstrKind::ParentPlace { object, field, .. }
+                if self.rule == Rule::Pure =>
+            {
+                for id in self.classes(ty(object)) {
+                    let lazy = self.program.classes[id].fields[*field].lazy;
+                    step.calls.extend(lazy.map(|func| (func, false)));
                 }
             }
             // The next call will see this field of a decorator.

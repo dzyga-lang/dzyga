@@ -646,6 +646,6 @@ fn broken_error_of_a_place() {
     check_panic(
         "class User\n  def self.new(n : Int) : User\n    puts 1 / n\n    super()\n  end\nend\nUser.new(0)",
         "1 / n",
-        "division by zero",
+        "ZeroDivisionError: division by zero",
     );
 }

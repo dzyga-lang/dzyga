@@ -11,6 +11,7 @@ mod helper;
 mod install;
 mod lsp;
 mod project;
+mod rust;
 mod settings;
 mod signals;
 mod test;
@@ -452,6 +453,8 @@ fn run_to(
         stopped: Vec::new(),
     });
     let settings = project.settings(&program, settings::DEVELOPMENT)?;
+    // Under `--watch` the command has just built the same crates.
+    let settings = settings.with_rust(rust::start(&project, &program, !is_alone)?);
     let has_actors = program.classes.iter().any(|class| class.is_actor());
     let signal = if is_alone && has_actors {
         let signal = signals::catch();

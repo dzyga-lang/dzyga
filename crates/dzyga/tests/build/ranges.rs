@@ -138,7 +138,7 @@ fn number_in_a_range() {
 
 #[test]
 fn methods_that_are_not_supported() {
-    let source = "r = 1..3\nputs r.to_s";
-    let expected = [("2:6", "not supported yet: method `to_s`")];
+    let source = "r = 1..3\nputs r.hash";
+    let expected = [("2:6", "not supported yet: method `hash`")];
     check_errors("range_methods", source, &expected);
 }

@@ -25,7 +25,7 @@ fn exits(code: &str, expected: &str, status: u8) {
 #[track_caller]
 fn panics(code: &str, expected: &str, place: &str, text: &str) {
     let source = format!("{START}{code}");
-    let panic = Some((place, format!("panic: {text}")));
+    let panic = Some((place, text.to_string()));
     assert_eq!(execute(&source), (expected.to_string(), panic));
 }
 
@@ -79,7 +79,7 @@ fn code_is_a_number() {
         check_panic(
             &format!("exit {code}"),
             &format!("exit {code}"),
-            &format!("expected `Int` as the code in `exit`, found `{ty}`"),
+            &format!("TypeError: expected `Int` as the code in `exit`, found `{ty}`"),
         );
     }
 }
@@ -397,7 +397,7 @@ finally
 end",
         "outside\n",
         "1 / 0",
-        "division by zero",
+        "ZeroDivisionError: division by zero",
     );
 }
 
@@ -472,12 +472,14 @@ fn exit_does_not_cancel_panic() {
   finally
     exit 0
   end
+rescue Error
+  puts \"caught\"
 finally
   puts \"outside\"
 end",
         "outside\n",
         "1 / 0",
-        "division by zero",
+        "ZeroDivisionError: division by zero",
     );
 }
 

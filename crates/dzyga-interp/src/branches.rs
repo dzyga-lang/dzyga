@@ -1,11 +1,13 @@
 //! Checks of `in` branches. `nil` matches only `in nil`, the other branches skip it.
 
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::ast::ClassKind;
 
 use dzyga_ir::{BinaryOp, Class, ClassId, Program};
 
 use crate::equal::equal;
 use crate::extensions;
+use crate::fault::Fault;
 use crate::ops::Outcome;
 use crate::run::Called;
 use crate::value::Value;
@@ -44,12 +46,18 @@ pub fn is_variant(program: &Program, value: &Value, name: &str, count: usize) ->
     Ok(Value::Bool(match value {
         Value::Nil => false,
         Value::Variant(variant) => {
-            program.enums[variant.of].matched(name, count)? == variant.variant
+            program.enums[variant.of]
+                .matched(name, count)
+                .map_err(Fault::of(ErrorKind::Type))?
+                == variant.variant
         }
         Value::Symbol(symbol) if **symbol != *name => false,
         Value::Symbol(_) if count > 0 => {
-            return Err(format!(
-                "`:{name}` is a plain symbol here, it has no data, but the branch has data: {count}"
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!(
+                    "`:{name}` is a plain symbol here, it has no data, but the branch has data: {count}"
+                ),
             ));
         }
         Value::Symbol(_) => true,
@@ -100,16 +108,20 @@ fn has_mixin(program: &Program, class: ClassId, is_it: fn(&Class) -> bool) -> bo
     classes.any(|(id, about)| is_it(about) && program.inherits(class, id))
 }
 
-fn wrong_type(need: &str, value: &Value) -> String {
-    format!(
-        "the `in` branch expects {need}, found `{}`",
-        value.type_name()
+fn wrong_type(need: &str, value: &Value) -> Fault {
+    Fault::new(
+        ErrorKind::Type,
+        format!(
+            "the `in` branch expects {need}, found `{}`",
+            value.type_name()
+        ),
     )
 }
 
-/// The `panic` text when no branches are left. `def` is the name of the function with branches.
-pub fn no_branch(program: &Program, def: Option<&str>, values: &[Value]) -> String {
+/// The error when no branches are left. `def` is the name of the function with branches.
+pub fn no_branch(program: &Program, def: Option<&str>, values: &[Value]) -> Fault {
     let values: Vec<String> = values.iter().map(|value| value.shown(program)).collect();
     let owner = def.map_or("`case`".into(), |name| format!("`{name}`"));
-    format!("no `in` branch matched in {owner}: {}", values.join(", "))
+    let text = format!("no `in` branch matched in {owner}: {}", values.join(", "));
+    Fault::new(ErrorKind::Match, text)
 }

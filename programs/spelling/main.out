@@ -1,0 +1,6 @@
+quikc: quick
+ovr: over
+dgo: dog
+кит: кіт
+{"the" => 3, "fox" => 1, "and" => 2, "dog" => 1, "cat" => 1}
+Error: the limit cannot be -1

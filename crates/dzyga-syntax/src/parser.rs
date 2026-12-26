@@ -20,6 +20,7 @@ mod factories;
 mod helpers;
 mod keyed;
 mod macros;
+mod rust;
 mod singles;
 mod supervisors;
 mod tables;
@@ -27,6 +28,7 @@ pub mod timers;
 
 pub use config::not_literal;
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
+use rust::is_without_body;
 
 /// How many expressions can be nested in each other.
 const MAX_DEPTH: usize = 128;
@@ -71,7 +73,7 @@ pub fn no_borrow(ty: &str) -> String {
 /// Nobody can take these names.
 pub const BUILTIN_TYPES: &[&str] = &[
     "Int", "Float", "Bool", "String", "Symbol", "Array", "Hash", "Set", "Range", "Error",
-    "Dynamic", "Future",
+    "Dynamic", "Future", "Type",
 ];
 const ONLY_CAPITAL: &str = "only a name with a capital letter can come after `::`: `::Http`";
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
@@ -658,6 +660,7 @@ impl Parser<'_> {
                 let kind = ExprKind::Def(Box::new(def));
                 Expr { kind, span }
             }
+            Some(TokenKind::Name(_)) if self.at_rust(self.pos) => self.rust_def()?,
             Some(TokenKind::Keyword(Keyword::While)) => self.while_loop()?,
             Some(TokenKind::Keyword(Keyword::For)) => self.for_loop()?,
             Some(TokenKind::Keyword(
@@ -1767,6 +1770,7 @@ impl Parser<'_> {
                             | Keyword::Mixin
                     )
                 ) || self.is_actor(self.pos + 1)
+                    || self.at_rust(self.pos + 1)
                     || self.single(self.pos + 1).is_some())
         }) else {
             // Another declaration is refused below, and everything else is an ordinary name.
@@ -3003,6 +3007,7 @@ impl Parser<'_> {
                 let kind = ExprKind::Def(Box::new(def));
                 Ok(Expr { kind, span })
             }
+            _ if self.at_rust(self.pos) => self.rust_def(),
             _ if self.at_type_declaration() => self.type_declaration(),
             _ if self.at_config() => self.config(),
             Some(TokenKind::Keyword(Keyword::Include)) => fail(self.span(), NO_INCLUDE),
@@ -3165,6 +3170,7 @@ impl Parser<'_> {
     fn extension_member(&mut self, class: &mut Class) -> Parsed<()> {
         self.decorated()?;
         self.no_public()?;
+        self.no_rust()?;
         self.internal(!class.privates.is_empty())?;
         let start = self.span();
         let mark = match self.mark() {
@@ -3271,7 +3277,7 @@ impl Parser<'_> {
         }
         let is_def = |at: usize| {
             let token = self.tokens.get(at).map(|token| &token.kind);
-            token == Some(&TokenKind::Keyword(Keyword::Def))
+            token == Some(&TokenKind::Keyword(Keyword::Def)) || self.at_rust(at)
         };
         let is_private = matches!(self.peek(), Some(TokenKind::Name(word)) if word == "private" || word == "internal");
         if self.decorators.is_empty() || is_def(self.pos) || is_private && is_def(self.pos + 1) {
@@ -4265,10 +4271,10 @@ impl Parser<'_> {
     /// not.
     fn opens_body(&self, at: usize, word: Keyword) -> bool {
         match word {
-            // `abstract def` has no body.
+            // `abstract def` and `rust def` have no body.
             Keyword::Def => {
                 let before = at.checked_sub(1).map(|before| &self.tokens[before].kind);
-                !matches!(before, Some(TokenKind::Name(word)) if word == "abstract")
+                !matches!(before, Some(TokenKind::Name(word)) if is_without_body(word))
             }
             Keyword::Class
             | Keyword::Struct
@@ -4307,11 +4313,13 @@ impl Parser<'_> {
 
     /// A field or a method together with its modifier, a constant or a type.
     fn member(&mut self, class: &mut Class) -> Parsed<()> {
+        self.no_rust()?;
         if class.kind == ClassKind::Error {
             return self.error_member(class);
         }
         self.decorated()?;
         self.no_public()?;
+        self.no_rust()?;
         self.internal(!class.privates.is_empty())?;
         let mark = self.mark();
         if let Some((kind, first)) = mark {

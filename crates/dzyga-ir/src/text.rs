@@ -382,6 +382,7 @@ impl Program {
                 InstrKind::Inline(inline) => write!(f, "{inline:?}"),
                 InstrKind::Old(value) => write!(f, "old {}", var(value)),
                 InstrKind::Panic(text) => write!(f, "panic({})", var(text)),
+                InstrKind::Wrong(text, _) => write!(f, "wrong({})", var(text)),
                 InstrKind::Exit(code) => write!(f, "exit({})", var(code)),
                 InstrKind::Dbg { text, .. } => write!(f, "dbg({})", var(text)),
                 InstrKind::Log {
@@ -414,6 +415,11 @@ impl Program {
                 InstrKind::EnvVar(name) => write!(f, "env {}", var(name)),
                 InstrKind::Environment => write!(f, "environment"),
                 InstrKind::Sequence(func) => write!(f, "sequence {func}"),
+                InstrKind::Type(ty) => write!(
+                    f,
+                    "type {}",
+                    crate::types::type_name(&self.classes, &self.enums, &self.types, *ty)
+                ),
                 InstrKind::ToJson(value) => write!(f, "json of {}", var(value)),
                 InstrKind::ParseJson { text, ty, .. } => write!(
                     f,
@@ -421,6 +427,13 @@ impl Program {
                     var(text),
                     crate::types::type_name(&self.classes, &self.enums, &self.types, *ty)
                 ),
+                InstrKind::Rust {
+                    function: rust,
+                    args,
+                    ..
+                } => {
+                    write!(f, "rust {}({})", rust.name, list(function, args))
+                }
                 InstrKind::Stub { func, code, .. } => {
                     write!(f, "stub {func} with {}", var(code))
                 }

@@ -29,7 +29,10 @@ fn overflow() {
         let source = format!("puts({code})");
         let (place, message) = execute(&source).1.unwrap();
         assert_eq!(place, code);
-        assert!(message.starts_with("panic: `Int` overflow"), "{message}");
+        assert!(
+            message.starts_with("OverflowError: `Int` overflow"),
+            "{message}"
+        );
     }
 }
 
@@ -69,7 +72,11 @@ fn integer_division() {
 #[test]
 fn division_by_zero() {
     for code in ["5 / 0", "5 % 0", "1.0 / 0", "1 / 0.0", "1.0 % 0"] {
-        check_panic(&format!("puts {code}"), code, "division by zero");
+        check_panic(
+            &format!("puts {code}"),
+            code,
+            "ZeroDivisionError: division by zero",
+        );
     }
 }
 
@@ -83,13 +90,13 @@ fn float_overflow() {
         ("1e308 * 10", "1e308 * 10.0"),
     ];
     for (code, text) in cases {
-        let message = format!("`Float` overflow: {text}");
+        let message = format!("OverflowError: `Float` overflow: {text}");
         check_panic(&format!("puts({code})"), code, &message);
     }
     check_panic(
         "x = 1e300\nx *= 1e300",
         "x *= 1e300",
-        "`Float` overflow: 1e300 * 1e300",
+        "OverflowError: `Float` overflow: 1e300 * 1e300",
     );
     shows(&[("1e300 * 10", "1e301"), ("1e-300 * 1e-300", "0.0")]);
 }
@@ -163,7 +170,7 @@ fn number_conversion() {
 fn absolute_value() {
     shows(&[("-2.abs", "2"), ("2.abs", "2"), ("-2.5.abs", "2.5")]);
     let code = "-9223372036854775808.abs";
-    let message = "`Int` overflow: (-9223372036854775808).abs";
+    let message = "OverflowError: `Int` overflow: (-9223372036854775808).abs";
     check_panic(&format!("puts({code})"), code, message);
 }
 
@@ -171,7 +178,7 @@ fn absolute_value() {
 fn float_too_big_for_integer() {
     for method in ["to_i", "floor", "round"] {
         let code = format!("1e300.{method}");
-        let message = format!("`{method}`: 1e300 does not fit in `Int`");
+        let message = format!("OverflowError: `{method}`: 1e300 does not fit in `Int`");
         check_panic(&format!("puts {code}"), &code, &message);
     }
     // 2^63: one more than the biggest `Int`.
@@ -238,7 +245,7 @@ fn equality_of_lambdas() {
     check_panic(
         "puts(->() { 5 } == 5)",
         "->() { 5 } == 5",
-        "`==` does not work with `lambda` and `Int`",
+        "TypeError: `==` does not work with `lambda` and `Int`",
     );
 }
 
@@ -247,32 +254,50 @@ fn equality_of_different_types() {
     check_panic(
         "puts(:ok == \"ok\")",
         ":ok == \"ok\"",
-        "`==` does not work with `Symbol` and `String`",
+        "TypeError: `==` does not work with `Symbol` and `String`",
     );
     check_panic(
         "puts(1 != true)",
         "1 != true",
-        "`!=` does not work with `Int` and `Bool`",
+        "TypeError: `!=` does not work with `Int` and `Bool`",
     );
 }
 
 #[test]
 fn operation_for_wrong_types() {
     let cases = [
-        ("1 + \"a\"", "`+` does not work with `Int` and `String`"),
-        ("nil < 1", "`<` does not work with `nil` and `Int`"),
-        ("1.5 +% 1", "`+%` does not work with `Float` and `Int`"),
-        (":a < :b", "`<` does not work with `Symbol` and `Symbol`"),
-        ("true > false", "`>` does not work with `Bool` and `Bool`"),
-        ("\"a\" < 1", "`<` does not work with `String` and `Int`"),
+        (
+            "1 + \"a\"",
+            "TypeError: `+` does not work with `Int` and `String`",
+        ),
+        (
+            "nil < 1",
+            "TypeError: `<` does not work with `nil` and `Int`",
+        ),
+        (
+            "1.5 +% 1",
+            "TypeError: `+%` does not work with `Float` and `Int`",
+        ),
+        (
+            ":a < :b",
+            "TypeError: `<` does not work with `Symbol` and `Symbol`",
+        ),
+        (
+            "true > false",
+            "TypeError: `>` does not work with `Bool` and `Bool`",
+        ),
+        (
+            "\"a\" < 1",
+            "TypeError: `<` does not work with `String` and `Int`",
+        ),
         (
             "\"a\" * \"b\"",
-            "`*` does not work with `String` and `String`",
+            "TypeError: `*` does not work with `String` and `String`",
         ),
-        ("-(\"a\")", "`-` does not work with `String`"),
+        ("-(\"a\")", "TypeError: `-` does not work with `String`"),
         (
             "->() { 5 } + 1",
-            "`+` does not work with `lambda` and `Int`",
+            "TypeError: `+` does not work with `lambda` and `Int`",
         ),
     ];
     for (code, message) in cases {
@@ -285,23 +310,31 @@ fn adding_strings() {
     check_panic(
         "puts \"a\" + \"b\"",
         "\"a\" + \"b\"",
-        "`+` does not join `String` and `String`, write `\"#{a}#{b}\"`",
+        "TypeError: `+` does not join `String` and `String`, write `\"#{a}#{b}\"`",
     );
 }
 
 #[test]
 fn unknown_method() {
-    check_panic("puts 5.size", "5.size", "`Int` has no method `size`");
+    check_panic(
+        "puts 5.size",
+        "5.size",
+        "NoMethodError: `Int` has no method `size`",
+    );
     for method in ["round", "floor", "to_i"] {
         let code = format!("7.{method}");
-        let message = format!("`Int` has no method `{method}`");
+        let message = format!("NoMethodError: `Int` has no method `{method}`");
         check_panic(&format!("puts {code}"), &code, &message);
     }
-    check_panic("puts 1.5.to_f", "1.5.to_f", "`Float` has no method `to_f`");
+    check_panic(
+        "puts 1.5.to_f",
+        "1.5.to_f",
+        "NoMethodError: `Float` has no method `to_f`",
+    );
     check_panic(
         "puts 5.to_s(2)",
         "5.to_s(2)",
-        "method `to_s` takes no arguments",
+        "CallError: method `to_s` takes no arguments",
     );
 }
 
@@ -537,8 +570,12 @@ fn strip_and_downcase() {
         "a = \" A \"\nb = a.strip\nc = a.downcase\nputs \"[#{a}]\"",
         "[ A ]\n",
     );
-    check_panic("5.strip", "5.strip", "`Int` has no method `strip`");
-    let message = "method `strip` takes no arguments";
+    check_panic(
+        "5.strip",
+        "5.strip",
+        "NoMethodError: `Int` has no method `strip`",
+    );
+    let message = "CallError: method `strip` takes no arguments";
     check_panic("\"a\".strip(1)", "\"a\".strip(1)", message);
 }
 
@@ -546,7 +583,7 @@ fn strip_and_downcase() {
 fn size_of_a_string() {
     // A flag is two Unicode characters.
     check("puts \"café\".size, \"\".size, \"🇺🇦\".size", "4\n0\n2\n");
-    let message = "method `size` takes no arguments";
+    let message = "CallError: method `size` takes no arguments";
     check_panic("\"a\".size(1)", "\"a\".size(1)", message);
 }
 
@@ -577,30 +614,51 @@ fn bit_operators() {
 #[test]
 fn bit_operators_need_integers() {
     for (code, message) in [
-        ("1 & 2.0", "`&` does not work with `Int` and `Float`"),
+        (
+            "1 & 2.0",
+            "TypeError: `&` does not work with `Int` and `Float`",
+        ),
         (
             "\"a\" | \"b\"",
-            "`|` does not work with `String` and `String`",
+            "TypeError: `|` does not work with `String` and `String`",
         ),
-        ("[1] & [1]", "`&` does not work with `Array` and `Array`"),
-        ("5 ^ nil", "`^` does not work with `Int` and `nil`"),
-        ("~1.5", "`~` does not work with `Float`"),
+        (
+            "[1] & [1]",
+            "TypeError: `&` does not work with `Array` and `Array`",
+        ),
+        (
+            "5 ^ nil",
+            "TypeError: `^` does not work with `Int` and `nil`",
+        ),
+        ("~1.5", "TypeError: `~` does not work with `Float`"),
         (
             "true & false",
-            "`&` does not work with `Bool` and `Bool`, write `&&`",
+            "TypeError: `&` does not work with `Bool` and `Bool`, write `&&`",
         ),
         (
             "true | false",
-            "`|` does not work with `Bool` and `Bool`, write `||`",
+            "TypeError: `|` does not work with `Bool` and `Bool`, write `||`",
         ),
         (
             "true ^ false",
-            "`^` does not work with `Bool` and `Bool`, write `!=`",
+            "TypeError: `^` does not work with `Bool` and `Bool`, write `!=`",
         ),
-        ("~true", "`~` does not work with `Bool`, write `!`"),
-        ("1.5 << 2", "`<<` does not work with `Float` and `Int`"),
-        ("1 << 2.0", "`<<` does not work with `Int` and `Float`"),
-        ("[1] >> 1", "`>>` does not work with `Array` and `Int`"),
+        (
+            "~true",
+            "TypeError: `~` does not work with `Bool`, write `!`",
+        ),
+        (
+            "1.5 << 2",
+            "TypeError: `<<` does not work with `Float` and `Int`",
+        ),
+        (
+            "1 << 2.0",
+            "TypeError: `<<` does not work with `Int` and `Float`",
+        ),
+        (
+            "[1] >> 1",
+            "TypeError: `>>` does not work with `Array` and `Int`",
+        ),
     ] {
         check_panic(&format!("x = {code}"), code, message);
     }
@@ -622,12 +680,14 @@ fn shifts() {
         ("8 >> 4294967296", "0"),
     ]);
     for code in ["1 << 63", "1 << 64", "3 << 62", "1 << 4294967296"] {
-        let message = format!("`Int` overflow: {code}. `*%` drops the extra bits: `a *% (1 << n)`");
+        let message = format!(
+            "OverflowError: `Int` overflow: {code}. `*%` drops the extra bits: `a *% (1 << n)`"
+        );
         check_panic(&format!("x = {code}"), code, &message);
     }
     for op in ["<<", ">>"] {
         let code = format!("8 {op} -1");
-        let message = format!("shift `{op}` by a negative number -1");
+        let message = format!("MathError: shift `{op}` by a negative number -1");
         check_panic(&format!("x = {code}"), &code, &message);
     }
 }

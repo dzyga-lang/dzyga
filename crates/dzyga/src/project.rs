@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use dzyga_macro::{Expander, Files};
 use dzyga_syntax::{Error, SourceFile, Sources, Tree};
 
+use crate::rust::CrateFolder;
 use spins::{Found, find_spins};
 
 pub mod spins;
@@ -34,6 +35,8 @@ pub struct Project {
     pub folder: Option<PathBuf>,
     /// The folders of the spins by their numbers.
     pub spins: Vec<PathBuf>,
+    /// The crates in Rust that `Spinfile`s name.
+    pub crates: Vec<CrateFolder>,
 }
 
 /// The number of the file whose tests and commands are needed, and more often the texts of files
@@ -81,6 +84,7 @@ impl Project {
             files: folder.map(Files::new).unwrap_or_default(),
             folder: folder.map(PathBuf::from),
             spins: Vec::new(),
+            crates: Vec::new(),
         };
         Ok((project, 0))
     }
@@ -136,6 +140,7 @@ impl Project {
             files: Files::new(root).with_spins(found.folders.clone()),
             folder: Some(root.to_path_buf()),
             spins: found.folders,
+            crates: found.crates,
         };
         Ok((project, main))
     }
@@ -156,6 +161,7 @@ impl Project {
                 files: path.parent().map(Files::new).unwrap_or_default(),
                 folder: path.parent().map(PathBuf::from),
                 spins: Vec::new(),
+                crates: Vec::new(),
             };
             return (project, wrong);
         };
@@ -204,6 +210,7 @@ impl Project {
             files: Files::new(root).with_spins(found.folders.clone()),
             folder: Some(root.to_path_buf()),
             spins: found.folders,
+            crates: found.crates,
         };
         (project, wrong)
     }
@@ -416,6 +423,10 @@ impl Walked {
                 continue;
             }
             let path = entry.path();
+            // `cargo` puts there what it builds, it can be thousands of files.
+            if entry.file_name() == "target" && folder.join("Cargo.toml").is_file() {
+                continue;
+            }
             let kind = entry.file_type()?;
             let is_code = path.extension() == Some(OsStr::new("dzg"));
             if kind.is_dir() {

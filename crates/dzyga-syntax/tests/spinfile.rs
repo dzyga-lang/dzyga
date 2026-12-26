@@ -235,6 +235,7 @@ fn wrong_spin_name() {
         ("log", "Log"),
         ("kernel", "Kernel"),
         ("actor_down", "ActorDown"),
+        ("rust_error", "RustError"),
     ] {
         let code = format!("{name:?}");
         let source = format!("spin {code}, path: \"../http\"");
@@ -248,6 +249,44 @@ fn spin_twice() {
     let second = "spin \"http\", path: \"b\"";
     let source = format!("spin \"http\", path: \"a\"\n{second}");
     check_error(&source, (2, 1), second, &["already"]);
+}
+
+// The crate in Rust
+
+const CRATE: &str = "`rust \"rust\"`";
+
+#[test]
+fn crate_in_rust() {
+    assert_eq!(parse_spinfile("").unwrap().rust, None);
+    let source = "dzyga \"0.1\"\nrust \"native/my crate\" # ours\n";
+    let found = parse_spinfile(source).unwrap().rust.unwrap();
+    let place = Sources::one("Spinfile", source)
+        .text(found.span)
+        .to_string();
+    assert_eq!(
+        (&*found.path, &*place),
+        ("native/my crate", "\"native/my crate\"")
+    );
+}
+
+#[test]
+fn wrong_crate_command() {
+    for (source, column, code) in [
+        ("rust", 1, "rust"),
+        ("rust path: \"rust\"", 6, "path: \"rust\""),
+        ("rust \"#{x}\"", 6, "\"#{x}\""),
+        ("rust \"a\", \"b\"", 11, "\"b\""),
+        ("rust \"\"", 6, "\"\""),
+        ("rust 1", 6, "1"),
+    ] {
+        check_error(source, (1, column), code, &[CRATE]);
+    }
+}
+
+#[test]
+fn crate_twice() {
+    let source = "rust \"rust\"\nrust \"rust\"";
+    check_error(source, (2, 1), "rust \"rust\"", &["already"]);
 }
 
 // Spins from git

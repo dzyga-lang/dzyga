@@ -7,5 +7,5 @@ mod git;
 mod lock;
 
 pub use cache::Cache;
-pub use choose::{Chosen, Request, Update, choose};
+pub use choose::{Chosen, NO_RUST, Request, Update, choose};
 pub use lock::{Dynamic, Lock, Locked};

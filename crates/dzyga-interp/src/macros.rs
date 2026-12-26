@@ -5,12 +5,15 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use dzyga_ir::{FuncId, Program};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Sources;
 
+use crate::fault::Fault;
 use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::{Output, ReadFile};
 use crate::run::{Stop, execute, no_constants};
+use crate::rust::Running;
 use crate::settings::Settings;
 use crate::stopping::Living;
 use crate::supervisors::Team;
@@ -59,6 +62,7 @@ pub fn run_macro(
         mail: Mail::default(),
         team: Team::default(),
         living: Living::default(),
+        rust: Running::default(),
         timers: Timers::default(),
         watch: None,
         is_whole: false,
@@ -68,11 +72,14 @@ pub fn run_macro(
 
 impl Code {
     /// `name.value`, `name.parts` and `name.values`.
-    pub fn method(&self, name: &str, args: usize) -> Result<Value, String> {
+    pub fn method(&self, name: &str, args: usize) -> Result<Value, Fault> {
         if !matches!(name, "value" | "parts" | "values") || args > 0 {
-            return Err(format!(
-                "a piece of code has no method `{name}`, only `value`: the value of a literal, \
+            return Err(Fault::new(
+                ErrorKind::NoMethod,
+                format!(
+                    "a piece of code has no method `{name}`, only `value`: the value of a literal, \
                  and `parts` and `values` of a string"
+                ),
             ));
         }
         match self {
@@ -92,11 +99,17 @@ impl Code {
                         Asked::Text
                     };
                     asked.set(needs);
-                    "another argument is needed here".into()
+                    Fault::new(ErrorKind::Call, "another argument is needed here")
                 })
             }
-            Self::Block => Err("a block has no value, insert it with `$` in `quote`".into()),
-            Self::Quote { .. } => Err("a `quote` has no value, insert it with `$`".into()),
+            Self::Block => Err(Fault::new(
+                ErrorKind::Type,
+                "a block has no value, insert it with `$` in `quote`",
+            )),
+            Self::Quote { .. } => Err(Fault::new(
+                ErrorKind::Type,
+                "a `quote` has no value, insert it with `$`",
+            )),
         }
     }
 }

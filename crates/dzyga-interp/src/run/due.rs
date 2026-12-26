@@ -7,11 +7,13 @@ use std::thread;
 use std::time::Duration;
 
 use dzyga_ir::{ClassKind, FuncId, Program, VarId};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::{Error, Span, shown_method};
 
 use super::{Exit, Frame, Stack, Stop, TOO_DEEP, leave, near, panic, send};
 use crate::actors;
 use crate::contracts::Guard;
+use crate::fault::{Broken, Fault, What};
 use crate::futures::{self, Answer, Future, Message};
 use crate::input::{Input, STOPPED};
 use crate::output::Output;
@@ -130,7 +132,7 @@ pub(super) fn push_code(
     mut called: Frame,
 ) -> Result<(), Stop> {
     if frames.len() > MAX_CALLS {
-        let exit = panic(program, frames, TOO_DEEP.into());
+        let exit = panic(program, frames, Fault::new(ErrorKind::Recursion, TOO_DEEP));
         return leave(program, frames, exit);
     }
     let guard = Guard::of_message(program, actor, called.func);
@@ -156,12 +158,12 @@ pub(super) fn no_errors(program: &Program, actor: &Object, func: FuncId, exit: E
                 None => shown_method(name),
             };
             let message = format!(
-                "panic: `{word}` of `{}` has stopped because of error `{}`",
+                "`{word}` of `{}` has stopped because of error `{}`",
                 program.classes[actor.class].name,
                 error.title(program)
             );
             let span = error.place.expect("`raise` has recorded the place");
-            Exit::Panic(Error { span, message }, fall)
+            Exit::Panic(Broken::new(What::Actor, span, message), fall)
         }
         exit => exit,
     }
@@ -173,7 +175,7 @@ pub(super) fn publish(
     frames: &mut Stack,
     event: &Value,
     target: VarId,
-) -> Result<Option<()>, String> {
+) -> Result<Option<()>, Fault> {
     let object = match event.inner() {
         Value::Object(object) | Value::Struct(object)
             if object.state().is_none()
@@ -186,9 +188,12 @@ pub(super) fn publish(
             object
         }
         other => {
-            return Err(format!(
-                "`Events.publish` takes an object of a class or a struct, found `{}`",
-                other.type_name()
+            return Err(Fault::new(
+                ErrorKind::Type,
+                format!(
+                    "`Events.publish` takes an object of a class or a struct, found `{}`",
+                    other.type_name()
+                ),
             ));
         }
     };
@@ -252,11 +257,8 @@ pub(super) fn skip_late(program: &Program, frames: &mut Stack) {
     let text = limit.text(program, &actor);
     let caller = frames[top - 1].sender_place();
     let future = event_future(program, &caller, actor, &name);
-    let error = Error {
-        span: future.span,
-        message: format!("panic: {text}"),
-    };
-    future.set(Answer::Miss(Miss::Late, error, text));
+    let broken = Broken::miss(Miss::Late, future.span, text, None);
+    future.set(Answer::Miss(Miss::Late, broken));
     frames.mail.note_failed(future);
 }
 
@@ -284,7 +286,7 @@ pub(super) fn wait(
         if stop.swap(false, Ordering::Relaxed) {
             return Err(Stop::Panic(Error {
                 span: timer.borrow().setter.place(program),
-                message: format!("panic: {STOPPED}"),
+                message: STOPPED.into(),
             }));
         }
         if renews

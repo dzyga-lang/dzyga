@@ -77,7 +77,7 @@ fn breakage_in_the_condition() {
     let (out, failed) = execute("assert 1 / 0 == 1");
     let (place, message) = failed.unwrap();
     assert_eq!((out.as_str(), place), ("", "1 / 0"));
-    assert_eq!(message, "panic: division by zero");
+    assert_eq!(message, "ZeroDivisionError: division by zero");
     let (_, stop) = launch("def f : Bool\n  exit 3\nend\nassert f");
     assert!(matches!(stop, Some(Stop::Exit { code: 3, .. })), "{stop:?}");
     let (_, stop) = launch("error A\nend\ndef f : Bool raises A\n  raise A\nend\nassert try f");
@@ -312,11 +312,11 @@ fn own_code_finds_the_difference() {
 #[test]
 fn own_to_s_breaks() {
     for (code, reason) in [
-        ("1 / 0", "division by zero"),
+        ("1 / 0", "ZeroDivisionError: division by zero"),
         ("exit 0", "`exit 0` was called"),
-        ("panic \"τέλος\"", "τέλος"),
+        ("panic \"τέλος\"", "PanicError: τέλος"),
         ("assert 1 == 2", "assert failed"),
-        ("to_s", "recursion is too deep"),
+        ("to_s", "RecursionError: recursion is too deep"),
     ] {
         let source = format!(
             "class A\n  n : Int\n  def to_s : String\n    {code}\n    \"a\"\n  end\nend\n\
@@ -339,7 +339,7 @@ fn own_equality_breaks_in_the_search() {
         &[
             "left:  [A(n: 1)]",
             "right: [A(n: 2)]",
-            "could not show the values: division by zero",
+            "could not show the values: ZeroDivisionError: division by zero",
         ],
         "",
     );
@@ -354,7 +354,7 @@ fn failed_deep_in_the_stack() {
         let message = execute(&source).1.unwrap().1;
         assert!(
             message.starts_with("assert failed\n  left:  1")
-                || message == "panic: recursion is too deep",
+                || message == "RecursionError: recursion is too deep",
             "{message}"
         );
     }

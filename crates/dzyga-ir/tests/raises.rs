@@ -335,17 +335,19 @@ fn useless_try() {
 fn nothing_to_catch() {
     let code = |rescue: &str| format!("begin\n  x = 1\nrescue {rescue}\n  puts 1\nend");
     wrong(&code("NotFound"), "rescue NotFound", &["nothing to catch"]);
-    wrong(&code("Error"), "rescue Error", &["nothing to catch"]);
+    for name in ["Error", "CodeError", "IndexError", "ActorDown"] {
+        right(&code(name));
+    }
     let code =
         |body: &str, rescue: &str| format!("begin\n  {body}\nrescue {rescue}\n  puts 1\nend");
     let words = &["nothing to catch", "`Timeout`"];
     wrong(&code("try find(1)", "Timeout"), "rescue Timeout", words);
     wrong(&code("try find(1)", "NotFound, Timeout"), "Timeout", words);
     right(&code("try find(1)", "NotFound"));
-    // A `panic` is not an error.
+    // After `!` it is another error.
+    right(&code("find!(1)", "PanicError"));
     let words = &["nothing to catch"];
-    wrong(&code("puts 1 / 0", "Error"), "rescue Error", words);
-    wrong(&code("find!(1)", "Error"), "rescue Error", words);
+    wrong(&code("find!(1)", "NotFound"), "rescue NotFound", words);
 }
 
 #[test]
@@ -363,8 +365,16 @@ fn caught_above() {
         wrong(&one, "rescue NotFound", above);
         right(&code(body, &["NotFound", "Error"]));
     }
-    let all = code("try find(1)", &["NotFound", "Error"]);
-    wrong(&all, "rescue Error", &["already been caught above"]);
+    right(&code("try find(1)", &["NotFound", "Error"]));
+    for (parent, heir) in [
+        ("MathError", "ZeroDivisionError"),
+        ("ActorError", "ActorDown"),
+        ("CodeError", "PanicError"),
+    ] {
+        let place = format!("rescue {heir}");
+        wrong(&code("puts 1", &[parent, heir]), &place, above);
+        right(&code("puts 1", &[heir, parent]));
+    }
 }
 
 #[test]
@@ -394,11 +404,8 @@ fn any_error_in_the_body() {
 fn rescue_in_one_line() {
     right("left = try find(10) rescue \"a\"");
     right("left = find(10) rescue \"a\"");
-    let words = &["`rescue` is not needed"];
-    wrong("add(1, 2) rescue 0", "add(1, 2) rescue 0", words);
-    // One message about one place.
-    wrong("try add(1, 2) rescue 0", "try add(1, 2) rescue 0", words);
-    wrong("x = find!(1) rescue \"\"", "find!(1) rescue \"\"", words);
+    right("add(1, 2) rescue 0");
+    right("x = find!(1) rescue \"\"");
     // The right part can raise too.
     let code = "def f : String\n  find(1) rescue try find(2)\nend";
     wrong(code, "find(2)", &["`raises NotFound`"]);
@@ -732,8 +739,8 @@ fn errors_in_assert_raises() {
 fn extra_words_are_allowed_in_a_dynamic_file() {
     // `wrong` checks the dynamic file too.
     wrong("puts try add(1, 2)", "try", &["not needed"]);
-    let code = "begin\n  puts 1 / 0\nrescue Error\n  puts 1\nend";
-    wrong(code, "rescue Error", &["nothing to catch"]);
+    let code = "begin\n  puts 1 / 0\nrescue NotFound\n  puts 1\nend";
+    wrong(code, "rescue NotFound", &["nothing to catch"]);
 }
 
 /// What we do not know from a dynamic file can be caught, but this is not required.
@@ -880,25 +887,28 @@ fn raise_after_rescue_of_a_fall() {
 
 #[test]
 fn own_method_of_an_actor() {
-    for call in [
-        "total",
-        "self.total",
-        "[1].map { |n| total rescue 0 }.size",
-        "[1].map { |n| self.total rescue 0 }.size",
-    ] {
-        let call = if call.contains("rescue") {
-            call.to_string()
-        } else {
-            format!("{call} rescue 0")
-        };
-        let code = format!(
-            "actor A\n  def total : Int\n    1\n  end\n  def go : Int\n    {call}\n  end\nend"
-        );
-        let source = format!("{START}{code}");
-        let [(_, message)] = &found(&source)[..] else {
-            panic!("{code}");
-        };
-        assert!(message.contains("nothing"), "{message}");
+    // `try` has nothing to do before it, and before a call of another actor it has.
+    for (call, count) in [("total", 1), ("self.total", 1), ("A.spawn.total", 0)] {
+        for code in [
+            call.to_string(),
+            "[1].map { |n| try CALL }.size".to_string(),
+        ] {
+            let code = code.replace("CALL", call);
+            let code = if code == call {
+                format!("try {call}")
+            } else {
+                code
+            };
+            let source = format!(
+                "{START}actor A\n  def total : Int\n    1\n  end\n  def go : Int\n    {code}\n  \
+                 rescue Error\n    0\n  end\nend"
+            );
+            let errors = found(&source);
+            assert_eq!(errors.len(), count, "{code}: {errors:?}");
+            for (_, message) in errors {
+                assert!(message.contains("not needed"), "{message}");
+            }
+        }
     }
 }
 
@@ -921,16 +931,71 @@ fn actor_timeout() {
         "begin\n  acc.total\nrescue ActorTimeout\n  puts 1\nend\nbegin\n  try acc.total\nrescue \
          ActorTimeout\n  puts 1\nend",
     ));
-    // Nobody waits for `spawn` with a clock.
-    wrong(
-        &with_actor("begin\n  Account.spawn\nrescue ActorTimeout\n  puts 1\nend"),
-        "rescue ActorTimeout",
-        &["nothing to catch", "`ActorTimeout`"],
-    );
+    // It can come from a function inside, so nobody looks at the body.
+    right(&with_actor(
+        "begin\n  Account.spawn\nrescue ActorTimeout\n  puts 1\nend",
+    ));
     let code = "def sum(acc : Account) : Int raises ActorTimeout\n  try acc.total\nend";
     right(&with_actor(code));
     let words = &["`ActorTimeout`", "`try`"];
     wrong(&with_actor(&code.replace("try ", "")), "acc.total", words);
     let code = "error ActorTimeout\nend\nbegin\n  acc.total\nrescue ActorTimeout\n  puts 1\nend";
     wrong(&with_actor(code), "rescue ActorTimeout", &["ActorTimeout"]);
+}
+
+// `rust def`
+
+#[test]
+fn rust_def() {
+    let first = |source: &str| {
+        let sources = Sources::one("a.dzg", source);
+        let tree = parse(source).unwrap();
+        let lowered = lower(&tree);
+        let mut errors = lowered.type_errors;
+        errors.extend(lowered.program.err().unwrap_or_default());
+        assert!(!errors.is_empty(), "{source}");
+        let (line, column) = sources.line_col(errors[0].span.start);
+        (format!("{line}:{column}"), errors[0].message.clone())
+    };
+    for (source, place, words) in [
+        (
+            "class User\nend\nrust def f(a : User)",
+            "3:16",
+            "`User` cannot be passed to Rust",
+        ),
+        (
+            "rust def f(a : Hash(String, Int))",
+            "1:16",
+            "`Array(T)`, `T?` and tuples",
+        ),
+        (
+            "rust def f(a : Array(Symbol))",
+            "1:22",
+            "`Symbol` cannot be passed",
+        ),
+        ("rust def f(a : (Int -> Int))", "1:17", "cannot be passed"),
+        ("rust def f : Set(Int)", "1:14", "cannot be passed"),
+        (
+            "# dynamic\nrust def f(a : Symbol)",
+            "2:16",
+            "cannot be passed",
+        ),
+        (
+            "error NotFound\nend\nrust def f : Int raises NotFound",
+            "3:25",
+            "`raises RustError`",
+        ),
+        (
+            "rust def f : Int raises Error",
+            "1:25",
+            "`raises RustError`",
+        ),
+        ("error RustError\nend", "1:7", "`RustError`"),
+        ("class RustError\nend", "1:7", "`RustError`"),
+        ("rust def f : Int raises RustError\nputs f", "2:6", "`try`"),
+    ] {
+        let (found, message) = first(source);
+        assert_eq!(found, place, "{source}: {message}");
+        assert!(message.contains(words), "{source}: {message}");
+    }
 }

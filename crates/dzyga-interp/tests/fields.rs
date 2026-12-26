@@ -42,28 +42,32 @@ fn closed_fields() {
         (
             "user.name = \"Olya\"",
             "user.name",
-            "field `name` of class `User` cannot be changed from outside: it is not `writable`",
+            "NoMethodError: field `name` of class `User` cannot be changed from outside: it is not `writable`",
         ),
         (
             "puts user.token",
             "user.token",
-            "`token` is a `private` field of class `User`, it is not visible from outside",
+            "NoMethodError: `token` is a `private` field of class `User`, it is not visible from outside",
         ),
         (
             "user.token = \"x\"",
             "user.token",
-            "`token` is a `private` field of class `User`, it is not visible from outside",
+            "NoMethodError: `token` is a `private` field of class `User`, it is not visible from outside",
         ),
         (
             "user.age = 5",
             "user.age",
-            "`User` has no field or setter `age`",
+            "NoMethodError: `User` has no field or setter `age`",
         ),
-        ("x = 1\nx.name = 2", "x.name", "`Int` has no field `name`"),
+        (
+            "x = 1\nx.name = 2",
+            "x.name",
+            "NoMethodError: `Int` has no field `name`",
+        ),
         (
             "user.name(\"x\")",
             "user.name(\"x\")",
-            "`name` is a field of class `User`, it takes no arguments and no block",
+            "CallError: `name` is a field of class `User`, it takes no arguments and no block",
         ),
     ];
     for (code, place, message) in cases {
@@ -149,7 +153,7 @@ puts User.new.token",
         "class User\n  name : String = \"x\"\n  private def name : String\n    \"y\"\n  end\nend
 puts User.new.name",
         "User.new.name",
-        "`name` is a `private` method of class `User`, it cannot be called from outside",
+        "NoMethodError: `name` is a `private` method of class `User`, it cannot be called from outside",
     );
 }
 
@@ -183,13 +187,13 @@ user = User.new
     check_panic(
         &format!("{user}user.password = \"x\"\nputs user.password"),
         "user.password",
-        "`password` is a `private` field of class `User`, it is not visible from outside",
+        "NoMethodError: `password` is a `private` field of class `User`, it is not visible from outside",
     );
     check_panic(
         "class User\n  email : String = \"\"\n  private def email=(value : String)\n    email = value\n  end\nend
 User.new.email = \"a\"",
         "User.new.email",
-        "`email=` is a `private` method of class `User`, it cannot be called from outside",
+        "NoMethodError: `email=` is a `private` method of class `User`, it cannot be called from outside",
     );
 }
 
@@ -290,10 +294,10 @@ end
 User.new(email: \"a\", name: \"Anya\")"
         )
     };
-    let message = "field `name` of class `User` has no value yet";
+    let message = "NoValueError: field `name` of class `User` has no value yet";
     check_panic(&class("puts name"), "name", message);
     check_panic(&class("puts self.name"), "self.name", message);
-    let email = "field `email` of class `User` has no value yet";
+    let email = "NoValueError: field `email` of class `User` has no value yet";
     check_panic(&class("puts self"), "puts self", email);
 }
 
@@ -302,7 +306,7 @@ fn setter_did_not_write_the_field() {
     check_panic(
         "class User\n  email : String\n  def email=(value : String)\n  end\nend\nUser.new(email: \"a\")",
         "User.new(email: \"a\")",
-        "field `email` has no value after `User.new`: the setter did not write it",
+        "NoValueError: field `email` has no value after `User.new`: the setter did not write it",
     );
 }
 

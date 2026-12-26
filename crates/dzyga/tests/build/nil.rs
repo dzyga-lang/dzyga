@@ -360,7 +360,7 @@ true
 "
         )
     );
-    let expected = "a.dzg:59:11: panic: empty";
+    let expected = "a.dzg:59:11: PanicError: empty";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -466,7 +466,7 @@ P(x: 2)
 "
         )
     );
-    let expected = "a.dzg:32:8: panic: no";
+    let expected = "a.dzg:32:8: PanicError: no";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -788,7 +788,7 @@ false
 "
         )
     );
-    let expected = "a.dzg:67:8: panic: `Int` overflow: 9223372036854775807 + 1";
+    let expected = "a.dzg:67:8: OverflowError: `Int` overflow: 9223372036854775807 + 1";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -834,7 +834,8 @@ A(prev: 5)
 "
         )
     );
-    let expected = "a.dzg:5:5: panic: contract of `A.set` is broken: `ensures old(prev) != 5`";
+    let expected =
+        "a.dzg:5:5: EnsuresError: contract of `A.set` is broken: `ensures old(prev) != 5`";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -880,7 +881,8 @@ A(prev: 5)
 "
         )
     );
-    let expected = "a.dzg:24:6: panic: contract of `A.set` is broken: `requires n == nil || n > 0`";
+    let expected =
+        "a.dzg:24:6: RequiresError: contract of `A.set` is broken: `requires n == nil || n > 0`";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -911,7 +913,7 @@ puts forever(nil)";
 "
         )
     );
-    let expected = "a.dzg:11:7: panic: recursion is too deep";
+    let expected = "a.dzg:11:7: RecursionError: recursion is too deep";
     assert!(errors.starts_with(expected), "{errors}");
 }
 
@@ -1113,7 +1115,7 @@ items[at(2)] ??= at(7)";
     let (code, output, errors) = same("nil_after_the_end", source);
     let expected = "at 0\nat 5\nat 1\n[5, 2]\nat 2\n";
     assert_eq!((code, &*output), (Some(1), expected));
-    assert!(errors.starts_with("a.dzg:9:1: panic: "), "{errors}");
+    assert!(errors.starts_with("a.dzg:9:1: IndexError: "), "{errors}");
 }
 
 #[test]
@@ -1171,13 +1173,12 @@ fn constants_that_change_or_are_not_ready() {
 #[test]
 fn other_types_are_not_supported() {
     for (i, (before, ty)) in [
-        ("", "String"),
         ("class User\nend\n", "User"),
         ("", "Array(Int)"),
-        ("", "(Int, String)"),
+        ("", "(Int, Array(Int))"),
         ("", "Hash(Int, Int)"),
         ("", "(Int -> Int)"),
-        ("struct Pair(T)\n  a : T\nend\n", "Pair(String)"),
+        ("struct Pair(T)\n  a : T\nend\n", "Pair(Array(String))"),
     ]
     .into_iter()
     .enumerate()
@@ -1199,20 +1200,8 @@ fn other_types_are_not_supported() {
             assert!(errors.contains(&expected), "{expected}\n{errors}");
         }
     }
-    let field = "struct Box\n  name : String\nend\nx : Box? = nil\nputs x";
-    check_errors("nil_type_field", field, &[("2:10", "type `String`")]);
-    let own = "struct P\n  x : Int = 0\n  def to_s : String\n    \"p\"\n  end\nend\n";
-    let reason = "own `to_s` of struct `P`";
-    check_errors(
-        "nil_own_to_s",
-        &format!("{own}p : P? = nil\nputs p"),
-        &[("8:1", reason)],
-    );
-    check_errors(
-        "nil_own_to_s_in_an_array",
-        &format!("{own}p : Array(P?) = [nil]\nputs p"),
-        &[("8:1", reason)],
-    );
+    let field = "struct Box\n  name : Array(Int)\nend\nx : Box? = nil\nputs x";
+    check_errors("nil_type_field", field, &[("2:10", "type `Array(Int)`")]);
 }
 
 #[test]
@@ -1442,4 +1431,29 @@ P(x: 1) P(x: 1) P(x: 1) 1
 8 8 16 P(x: 5) 5
 ";
     assert_eq!(same_done("nil_default_values", source), expected);
+}
+
+/// An integer that can be `nil` next to a fraction.
+#[test]
+fn integer_or_nil_and_float() {
+    let source = "\
+struct Point
+  x : Int?
+end
+def opt(n : Int) : Int?
+  n > 0 ? n : nil
+end
+def half(n : Int) : Float?
+  n > 0 ? 0.5 : nil
+end
+def checked(n : Int?) : Int
+  requires n != 2.5
+  1
+end
+x = opt(1)
+puts x == 1.0, 1.0 == x, x != 2.5, opt(0) == 1.0, opt(0) != 1.0
+puts opt(1) == half(1), opt(0) == half(0), Point.new(x: 3).x == 3.0
+puts checked(2)";
+    let expected = "true\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\n1\n";
+    assert_eq!(same_done("integer_or_nil_and_float", source), expected);
 }

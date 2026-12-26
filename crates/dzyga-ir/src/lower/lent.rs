@@ -82,6 +82,9 @@ impl Builder<'_> {
 
     /// The place of a struct if it is lent, and the value otherwise.
     pub fn lent_value(&mut self, value: &Expr, hint: Ty, is_lent: bool) -> VarId {
+        if let Ty::Type(_) = hint {
+            return self.type_argument(value);
+        }
         if is_lent && has_place(value) {
             self.place_as(value, hint)
         } else {

@@ -163,6 +163,14 @@ impl<'a> Arrays<'a> {
                     roots.owners.insert(id);
                     continue;
                 }
+                // `text.split(",")`
+                InstrKind::Method { receiver, .. }
+                | InstrKind::Member {
+                    object: receiver, ..
+                } if self.ty(*receiver) == Ty::Text => {
+                    roots.owners.insert(id);
+                    continue;
+                }
                 InstrKind::Copy(from) | InstrKind::Move(from) => self.roots(*from),
                 InstrKind::Binary {
                     op: BinaryOp::Push,
@@ -239,7 +247,7 @@ impl<'a> Arrays<'a> {
 
     // Checks
 
-    /// `[a, b]`: only values that need no heap can lie in an array.
+    /// `[a, b]`: another array cannot lie in an array yet.
     fn check_elements(&self, instr: &Instr, errors: &mut Vec<Error>) {
         let InstrKind::Array(items) = &instr.kind else {
             return;
@@ -251,7 +259,6 @@ impl<'a> Arrays<'a> {
         };
         for item in items {
             let error = match self.ty(*item) {
-                Ty::Text => unsupported(self.span(*item, instr), "a string in an array"),
                 Ty::Nil if matches!(wanted, Ty::Optional(_)) => continue,
                 Ty::Nil => unsupported(self.span(*item, instr), "`nil` in an array"),
                 Ty::Array(_) if self.is_borrowed(&self.roots(*item).owners) => return,

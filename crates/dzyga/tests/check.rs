@@ -186,11 +186,11 @@ fn error_instead_of_a_panic() {
     check_one("instead_of_panic", source, "run", "a.dzg:2:1: ", words);
     let (code, stdout, stderr) = one("dynamic_panic", &format!("# dynamic\n{source}"), "run");
     assert_eq!((code, &*stdout), (Some(1), "a\n"));
-    assert!(stderr.contains("a.dzg:3:1: panic: "), "{stderr}");
+    assert!(stderr.contains("a.dzg:3:1: NoMethodError: "), "{stderr}");
     // A panic because of the value itself stays.
     let (code, _, stderr) = one("value_panic", "zero = 0\nputs 5 / zero", "run");
     assert_eq!(code, Some(1));
-    assert!(stderr.contains("panic: "), "{stderr}");
+    assert!(stderr.contains("Error: "), "{stderr}");
 }
 
 // `# dynamic`
@@ -215,7 +215,7 @@ fn dynamic_file() {
     }
     let (code, _, stderr) = one("dynamic_plus", "# dynamic\nputs 1 + \"a\"", "run");
     assert_eq!(code, Some(1));
-    assert!(stderr.contains("a.dzg:2:6: panic: "), "{stderr}");
+    assert!(stderr.contains("a.dzg:2:6: TypeError: "), "{stderr}");
     let source = "# dynamic\nputs coutn";
     check_one("dynamic_typo", source, "run", "a.dzg:2:6: ", &["`coutn`"]);
 }
@@ -261,7 +261,7 @@ fn ordinary_and_dynamic_answers() {
         let source = format!("# dynamic\n{source}");
         let (code, _, stderr) = one(&format!("dynamic_{name}"), &source, "run");
         assert_eq!(code, Some(1), "{name}");
-        assert!(stderr.contains("panic: "), "{stderr}");
+        assert!(stderr.contains("Error: "), "{stderr}");
     }
 }
 
@@ -410,7 +410,7 @@ fn own_types_in_both_kinds_of_files() {
             let is_dynamic = kind == "dynamic";
             let output = if is_dynamic { "start\n" } else { "" };
             assert_eq!((status, &*stdout), (Some(1), output), "{code}: {stderr}");
-            assert_eq!(stderr.contains("panic: "), is_dynamic, "{code}: {stderr}");
+            assert_eq!(stderr.contains("Error: "), is_dynamic, "{code}: {stderr}");
             assert_eq!(places(&stderr).len(), 1, "{code}: {stderr}");
             let missing = words
                 .iter()
@@ -459,7 +459,7 @@ fn results_of_the_wrong_type() {
         let source = format!("# dynamic\n{source}");
         let (status, _, stderr) = one(&format!("result_dynamic_{i}"), &source, "run");
         assert_eq!(status, Some(1), "{source}");
-        assert!(stderr.contains("panic: "), "{stderr}");
+        assert!(stderr.contains("Error: "), "{stderr}");
     }
 }
 

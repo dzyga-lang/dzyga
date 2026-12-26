@@ -154,6 +154,49 @@ impl State<'_> {
     }
 }
 
+/// Whether the line above is not finished: `2 *`. The last line break is already in `tokens`.
+fn goes_on(tokens: &[Token]) -> bool {
+    let last = tokens.iter().rfind(|t| t.kind != TokenKind::Newline);
+    // `|` here ends the parameters of a block.
+    last.is_some_and(|token| match &token.kind {
+        TokenKind::Op(op) => !matches!(
+            op,
+            Op::RParen
+                | Op::RBracket
+                | Op::RBrace
+                | Op::LBrace
+                | Op::Pipe
+                | Op::Bang
+                | Op::Question
+        ),
+        _ => false,
+    })
+}
+
+/// Whether the end of `tokens` is in a pattern after `in`: `1 | 2`. The same signs are also in
+/// expressions and around the parameters of a block.
+fn is_in_pattern(tokens: &[Token]) -> bool {
+    for (i, token) in tokens.iter().enumerate().rev() {
+        match &token.kind {
+            TokenKind::Keyword(Keyword::In) => {
+                // `for x in 1..$n`
+                let line = tokens[..i].iter().rev();
+                let mut line = line.take_while(|t| t.kind != TokenKind::Newline);
+                return !line.any(|t| t.kind == TokenKind::Keyword(Keyword::For));
+            }
+            TokenKind::Keyword(Keyword::Then | Keyword::If | Keyword::Do) => return false,
+            TokenKind::Newline => {
+                let before = tokens[..i].last().map(|t| &t.kind);
+                if !matches!(before, Some(TokenKind::Op(Op::Pipe) | TokenKind::Newline)) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Puts a name in place of every `$name` and `$(...)`.
 pub(super) fn fold(tokens: Vec<Token>, holes: &mut Vec<Hole>) -> Vec<Token> {
     let has_holes = |token: &Token| match &token.kind {
@@ -197,14 +240,14 @@ pub(super) fn fold(tokens: Vec<Token>, holes: &mut Vec<Hole>) -> Vec<Token> {
         let before = before.map(|token| &token.kind);
         let place = ast::HolePlace {
             in_string: None,
-            is_line: is_edge(folded.last()) && is_edge(after),
-            in_pattern: matches!(
-                before,
-                Some(
-                    TokenKind::Keyword(Keyword::In)
-                        | TokenKind::Op(Op::Pipe | Op::Range | Op::RangeExclusive)
-                )
-            ),
+            is_line: is_edge(folded.last()) && is_edge(after) && !goes_on(&folded),
+            in_pattern: match before {
+                Some(TokenKind::Keyword(Keyword::In)) => true,
+                Some(TokenKind::Op(Op::Pipe | Op::Range | Op::RangeExclusive)) => {
+                    is_in_pattern(&folded)
+                }
+                _ => false,
+            },
             is_declared: after
                 .is_some_and(|t| t.kind == TokenKind::Op(Op::LParen) && !t.space_before),
         };
@@ -312,7 +355,7 @@ pub(super) fn is_hole_name(kind: &TokenKind) -> bool {
     matches!(kind, TokenKind::Name(name) | TokenKind::Const(name) if is_hole(name))
 }
 
-fn is_hole(name: &str) -> bool {
+pub(super) fn is_hole(name: &str) -> bool {
     name.starts_with('$')
 }
 
@@ -538,6 +581,7 @@ impl Parser<'_> {
             | ExprKind::Assert(_)
             | ExprKind::Expect(_)
             | ExprKind::Debugger(_)
+            | ExprKind::RustCode
             | ExprKind::Test(_)
             | ExprKind::TestSetup(_)
             | ExprKind::Group(_)

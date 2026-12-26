@@ -4,6 +4,7 @@
 use std::fmt::Write;
 
 use dzyga_ir::{BinaryOp, Ty, VarId};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::got_nil;
 use dzyga_syntax::Span;
 
@@ -38,7 +39,7 @@ impl Code<'_, '_> {
                 self.convert(*own, code, ty, &room);
             }
             Some(Given { ty: own, code }) => self.put(*own, code, ty, &room),
-            None => self.set_there(ty, &room, "false"),
+            None => self.clear(ty, &room),
         }
         Given { ty, code: room }
     }
@@ -50,6 +51,15 @@ impl Code<'_, '_> {
             "getelementptr inbounds {ty}, ptr {pointer}, i32 0, i32 1"
         ));
         self.line(&format!("store i1 {there}, ptr {place}"));
+    }
+
+    /// Writes `nil` to the `T?` at this pointer.
+    pub fn clear(&mut self, ty: Ty, pointer: &str) {
+        self.set_there(ty, pointer, "false");
+        if self.module.bare(ty) == Ty::Text {
+            // Nobody can work with it any more, and the GC can free it.
+            self.line(&format!("store ptr null, ptr {pointer}"));
+        }
     }
 
     /// Marks that the variable, whose value has just been written, is not `nil`.
@@ -64,7 +74,7 @@ impl Code<'_, '_> {
     pub fn set_nil(&mut self, target: VarId) {
         if let ty @ Ty::Optional(_) = self.stored[target] {
             self.known.remove(&target);
-            self.set_there(ty, &format!("%v{target}"), "false");
+            self.clear(ty, &format!("%v{target}"));
         }
     }
 
@@ -103,11 +113,18 @@ impl Code<'_, '_> {
     }
 
     /// A call with `!`.
-    pub fn not_nil(&mut self, target: VarId, value: VarId, name: &str, span: Span) {
+    pub fn not_nil(
+        &mut self,
+        target: VarId,
+        value: VarId,
+        (name, is_method): (&str, bool),
+        span: Span,
+    ) {
         if let Ty::Optional(_) = self.stored[value] {
             let there = self.is_there(value);
             let empty = self.value(&format!("xor i1 {there}, true"));
-            let reason = self.module.text(&got_nil(name));
+            let kind = ErrorKind::of_nil(name.strip_suffix('!').unwrap_or(name), is_method);
+            let reason = self.module.text(&kind.title(&got_nil(name)));
             self.panic_if(&empty, "dzyga_panic_ready", &reason, span);
         }
         self.move_value(value, target);
@@ -162,17 +179,20 @@ impl Code<'_, '_> {
         self.store(target, Ty::Bool, &same);
     }
 
-    /// Adds `T?` right in a text to the line being printed: `nil` is an empty text there.
-    pub fn show_text(&mut self, id: VarId, ty: Ty) {
+    /// Adds a value right in a text to the line being printed: `nil` is an empty text there.
+    pub fn show_text(&mut self, pointer: &str, ty: Ty, span: Span) {
+        let Ty::Optional(_) = ty else {
+            return self.show_value(pointer, ty, span);
+        };
         let place = self.value(&format!(
-            "getelementptr inbounds {}, ptr %v{id}, i32 0, i32 1",
+            "getelementptr inbounds {}, ptr {pointer}, i32 0, i32 1",
             llvm(ty)
         ));
         let there = self.value(&format!("load i1, ptr {place}"));
         let (some, end) = (self.name(), self.name());
         self.line(&format!("br i1 {there}, label %l{some}, label %l{end}"));
         writeln!(self.text, "l{some}:").unwrap();
-        self.show_value(id, self.module.bare(ty));
+        self.show_value(pointer, self.module.bare(ty), span);
         self.line(&format!("br label %l{end}"));
         writeln!(self.text, "l{end}:").unwrap();
     }
