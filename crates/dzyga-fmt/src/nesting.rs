@@ -360,7 +360,12 @@ impl Reader<'_> {
             | Keyword::For
             | Keyword::Do
             | Keyword::Begin => Kind::Body,
-            Keyword::Def if !before.is_some_and(|at| self.is_name(at, "abstract")) => Kind::Body,
+            Keyword::Def
+                if !before
+                    .is_some_and(|at| self.is_name(at, "abstract") || self.is_name(at, "rust")) =>
+            {
+                Kind::Body
+            }
             Keyword::Quote => Kind::Quote,
             Keyword::Case => Kind::Case,
             Keyword::If | Keyword::Unless if self.starts_value(before) => Kind::Body,

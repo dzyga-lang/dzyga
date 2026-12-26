@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, Read, Write};
 
-use dzyga_interp::{EnvFile, System};
+use dzyga_interp::{EnvFile, RustCrate, System};
 use dzyga_macro::Files;
 use dzyga_syntax::{Sources, Span, Spin};
 
@@ -205,6 +205,7 @@ pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
         files: Files::ready(read),
         folder: None,
         spins: Vec::new(),
+        crates: Vec::new(),
     })
 }
 
@@ -239,6 +240,32 @@ pub fn read_system(from: &mut dyn Read) -> io::Result<System> {
     Ok(System::new(&environment, env::vars_os(), files))
 }
 
+/// The Rust crates that the command has built.
+pub fn write_crates(to: &mut dyn Write, crates: &[RustCrate]) -> io::Result<()> {
+    write_number(to, crates.len())?;
+    for one in crates {
+        write_spin(to, one.spin)?;
+        // `cargo` gives the path as text too.
+        write_text(to, &one.program.to_string_lossy())?;
+        write_texts(to, &one.functions)?;
+    }
+    Ok(())
+}
+
+pub fn read_crates(from: &mut dyn Read) -> io::Result<Vec<RustCrate>> {
+    let mut crates = Vec::new();
+    for _ in 0..read_number(from)? {
+        let spin = read_number(from)?.checked_sub(1);
+        let program = read_text(from)?.into();
+        crates.push(RustCrate {
+            spin,
+            program,
+            functions: read_texts(from)?,
+        });
+    }
+    Ok(crates)
+}
+
 /// The number after `--seed`.
 pub fn write_seed(to: &mut dyn Write, seed: Option<u64>) -> io::Result<()> {
     write_number(to, usize::from(seed.is_some()))?;
@@ -262,6 +289,22 @@ mod tests {
             let mut bytes = Vec::new();
             write_seed(&mut bytes, sent).unwrap();
             assert_eq!(read_seed(&mut &bytes[..]).unwrap(), sent);
+        }
+    }
+
+    #[test]
+    fn crates_arrive_unchanged() {
+        let one = |spin, functions: &[&str]| RustCrate {
+            spin,
+            program: "/a b/é".into(),
+            functions: functions.iter().map(ToString::to_string).collect(),
+        };
+        let sent = [one(None, &["add(i64) -> i64"]), one(Some(0), &[])];
+        let mut bytes = Vec::new();
+        write_crates(&mut bytes, &sent).unwrap();
+        assert_eq!(read_crates(&mut &bytes[..]).unwrap(), sent);
+        for end in 0..bytes.len() {
+            assert!(read_crates(&mut &bytes[..end]).is_err(), "{end}");
         }
     }
 
@@ -309,6 +352,7 @@ mod tests {
             files: Files::ready(read.into()),
             folder: None,
             spins: Vec::new(),
+            crates: Vec::new(),
         };
         let mut bytes = Vec::new();
         write_project(&mut bytes, &sent).unwrap();

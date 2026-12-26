@@ -663,6 +663,26 @@ fn internal_mixin_in_extend() {
 }
 
 #[test]
+fn internal_function_in_rust() {
+    let http = "module Http\n  internal rust def fast(a : Int) : Int\nend\n";
+    let cargo = "[package]\nname = \"native\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let files = [
+        USES_HTTP,
+        ("http/Spinfile", "rust \"native\"\n"),
+        ("http/http.dzg", http),
+        ("http/native/Cargo.toml", cargo),
+        (
+            "http/native/src/lib.rs",
+            "pub fn fast(a: i64) -> i64 { a }\n",
+        ),
+        ("app/main.dzg", "puts Http.fast(1)\n"),
+    ];
+    let folder = save("rust", &files);
+    let words = &["`Http.fast`", "`internal`", "`http`"];
+    check_error(&folder, &["run", "app/main.dzg"], "app/main.dzg:1:6", words);
+}
+
+#[test]
 fn app_without_modules() {
     let main = "internal class Parser\n  n : Int = 5\nend\ndef parse : Parser\n  Parser.new\nend\n\
                 class Page\n  parser : Parser = Parser.new\nend\nputs parse.n, Page.new.parser.n\n";

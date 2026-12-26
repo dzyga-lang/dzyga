@@ -1,0 +1,3 @@
+# What a function in Rust raises when it returns `Err`.
+error RustError
+end

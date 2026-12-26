@@ -951,6 +951,7 @@ impl Known<'_> {
             InstrKind::Stub { result, .. } => Ty::Class(*result),
             InstrKind::Type(of) => self.types.type_of(*of),
             InstrKind::ToJson(_) => Ty::Text,
+            InstrKind::Rust { ty, .. } => *ty,
             InstrKind::ParseJson {
                 text, ty: wanted, ..
             } => match ty(text) {

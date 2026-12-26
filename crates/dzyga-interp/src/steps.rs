@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     ASYNC, Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Function, Literal,
-    Method, MethodParam, Package, Program, WITHIN, Written, closed_hook, is_hook, missing_argument,
+    Method, MethodParam, Program, WITHIN, Written, closed_hook, is_hook, missing_argument,
     rest_by_name,
 };
 use dzyga_runtime::error_kind::ErrorKind;
@@ -783,7 +783,7 @@ pub fn set_name(
     name: &str,
     value: &Value,
     literal: Literal,
-    (from, package, is_dynamic): (Option<ClassId>, &Package, bool),
+    (from, package, is_dynamic): (Option<ClassId>, &dzyga_ir::Package, bool),
 ) -> Result<Called, Fault> {
     let Some(object) = target.object() else {
         let ty = target.type_name();
@@ -851,7 +851,7 @@ pub fn set_name(
 pub fn check_method(
     program: &Program,
     method: &Method,
-    (from, package): (Option<ClassId>, &Package),
+    (from, package): (Option<ClassId>, &dzyga_ir::Package),
 ) -> Result<(), Fault> {
     if let Some(message) = method.closed(&program.classes, package) {
         return Err(Fault::new(ErrorKind::NoMethod, message));
@@ -871,7 +871,7 @@ pub fn find_name(
     program: &Program,
     object: &Object,
     name: &str,
-    (from, package): (Option<ClassId>, &Package),
+    (from, package): (Option<ClassId>, &dzyga_ir::Package),
 ) -> Option<Bang> {
     let class = &program.classes[object.class];
     if let Some(method) = class.method(name) {
