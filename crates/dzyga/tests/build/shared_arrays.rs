@@ -733,6 +733,10 @@ fn long_chain_of_arrays() {
 /// The code of a program whose arrays have one owner knows nothing about the GC.
 #[test]
 fn arrays_with_one_owner_need_no_heap() {
+    // Then every array is in the heap.
+    if env::var_os("DZYGA_SHARED").is_some() {
+        return;
+    }
     for name in ["sieve", "matrix"] {
         let source = fs::read_to_string(repo(&format!("bench/{name}.dzg"))).unwrap();
         let folder = save(&format!("shared_{name}"), &source);
