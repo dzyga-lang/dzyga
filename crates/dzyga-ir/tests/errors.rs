@@ -309,16 +309,14 @@ fn raise_after_an_operator_in_a_block() {
         "ids.each { |id| id > 0 && raise NotFound.new(id: id) }",
         "ids.each { |id| id > 0 ? 1 : raise NotFound.new(id: id) }",
     ] {
-        for before in ["", "try "] {
-            let source = format!("{start}{before}{call}\nend");
-            assert!(lower_dynamic(&source).program.is_ok(), "{source}");
-            let lowered = lower(&parse(&source).unwrap());
-            let [error] = &lowered.type_errors[..] else {
-                panic!("{source}\n{:?}", lowered.type_errors);
-            };
-            let place = &source[error.span.start..error.span.end];
-            assert_eq!(place, "raise NotFound.new(id: id)", "{source}");
-        }
+        let source = format!("{start}{call}\nend");
+        assert!(lower_dynamic(&source).program.is_ok(), "{source}");
+        let lowered = lower(&parse(&source).unwrap());
+        let [error] = &lowered.type_errors[..] else {
+            panic!("{source}\n{:?}", lowered.type_errors);
+        };
+        let place = &source[error.span.start..error.span.end];
+        assert_eq!(place, "raise NotFound.new(id: id)", "{source}");
     }
 }
 
@@ -557,10 +555,10 @@ class Repo
 end
 class Cache < Repo
   def each(&block : Int -> nil)
-    try super() {{ |id| try find(id) }}
+    super() {{ |id| find(id) }}
   end
   def bare
-    try each {{ |id| try find(id) }}
+    each {{ |id| find(id) }}
   end
 end
 def run(ids : Array(Int), rows : Array(Array(Int)), &block : Int -> Int)
@@ -569,57 +567,53 @@ end"
     )
 }
 
-/// The word `try` is allowed before the call and in the block, and is not needed anywhere.
 #[test]
 fn call_with_a_raising_block() {
     for code in [
-        "ids.map { |id| try find(id) }",
-        "puts try ids.map { |id| try find(id) }",
-        "[1, 5].map { |id| try find(id) }",
+        "ids.map { |id| find(id) }",
+        "puts ids.map { |id| find(id) }",
+        "[1, 5].map { |id| find(id) }",
         "ids.each { |n| raise Invalid.new(field: \"n\") if n < 0 }",
-        "x = 1 + (try ids.map { |id| try find(id) }.size)",
-        "try rows.each { |row| try row.each { |id| try find(id) } }",
-        "rows.each { |row| try row.each { |id| try find(id) } }",
-        "try loop do\n    try step()\n  end",
-        "try ids.each { |n| try block.call(n) }",
+        "x = 1 + (ids.map { |id| find(id) }.size)",
+        "rows.each { |row| row.each { |id| find(id) } }",
+        "loop do\n    step()\n  end",
+        "ids.each { |n| block.call(n) }",
         // A function, a module, `def self.` and `?.`.
-        "each_id { |id| try find(id) }",
-        "Shop.each_id { |id| try find(id) }",
-        "Repo.all { |id| try find(id) }",
-        "ids?.map { |id| try find(id) }",
+        "each_id { |id| find(id) }",
+        "Shop.each_id { |id| find(id) }",
+        "Repo.all { |id| find(id) }",
+        "ids?.map { |id| find(id) }",
         // A call with `!`.
-        "find!(ids.map { |id| try find(id) }.size)",
-        "each_id! { |id| try find(id) }",
+        "find!(ids.map { |id| find(id) }.size)",
+        "each_id! { |id| find(id) }",
         // `rescue` around the call and after it.
-        "begin\n    ids.map { |id| try find(id) }\n  rescue Error\n  end",
-        "names = ids.map { |id| try find(id) } rescue []",
+        "begin\n    ids.map { |id| find(id) }\n  rescue Error\n  end",
+        "names = ids.map { |id| find(id) } rescue []",
         // `rescue` and `finally` of the block.
-        "ids.map { |id| (try find(id)) rescue \"guest\" }",
-        "ids.map do |id|\n    try find(id)\n  rescue NotFound\n    \"nobody\"\n  end",
-        "ids.each do |id|\n    1\n  rescue NotFound\n    try find(id)\n  end",
-        "ids.each do |id|\n    1\n  rescue NotFound\n    2\n  finally\n    try find(id)\n  end",
-        "ids.each do |id|\n    try find(id)\n  finally\n    2\n  end",
-        "ids.each do |id|\n    find(id) rescue try find(1)\n  end",
+        "ids.map { |id| find(id) rescue \"guest\" }",
+        "ids.map do |id|\n    find(id)\n  rescue NotFound\n    \"nobody\"\n  end",
+        "ids.each do |id|\n    1\n  rescue NotFound\n    find(id)\n  end",
+        "ids.each do |id|\n    1\n  rescue NotFound\n    2\n  finally\n    find(id)\n  end",
+        "ids.each do |id|\n    find(id)\n  finally\n    2\n  end",
+        "ids.each do |id|\n    find(id) rescue find(1)\n  end",
         "ids.each do |id|\n    1\n  rescue e : NotFound\n    raise e\n  end",
         // A lambda.
-        "ids.each { |id| f = ->() { try find(id) } }",
-        "f = ->(id : Int) { try find(id) }\n  f.call(1)\n  ids.map(&f)",
-        "ids.map(&->(id : Int) { try find(id) })",
+        "ids.each { |id| f = ->() { find(id) } }",
+        "f = ->(id : Int) { find(id) }\n  f.call(1)\n  ids.map(&f)",
+        "ids.map(&->(id : Int) { find(id) })",
         "ids.map(&block)",
     ] {
-        // Without `try` in `super() { ... }` and `each { ... }` of `Cache` too.
-        for source in [with_find(code), with_find(code).replace("try ", "")] {
-            let errors = lower_dynamic(&source).program.err();
-            assert_eq!(errors, None, "{source}");
-        }
+        let source = with_find(code);
+        let errors = lower_dynamic(&source).program.err();
+        assert_eq!(errors, None, "{source}");
     }
 }
 
 #[test]
 fn block_that_is_not_accepted() {
     check_error(
-        &with_find("find(1) { |id| try find(id) }"),
-        "{ |id| try find(id) }",
+        &with_find("find(1) { |id| find(id) }"),
+        "{ |id| find(id) }",
         "`find` does not take a block",
     );
 }
@@ -734,18 +728,14 @@ fn leaving_the_assert_raises_block() {
 
 #[test]
 fn errors_in_the_assert_raises_block() {
-    for before in ["", "try "] {
-        let source = format!(
-            "{NOT_FOUND}def f(&block : () -> nil)\n  {before}assert_raises(NotFound) \
-             {{ {before}block.call }}\nend"
-        );
-        assert!(lower(&parse(&source).unwrap()).program.is_ok());
-        let source = format!(
-            "{NOT_FOUND}assert_raises(NotFound) {{ {before}[1].each {{ |n| raise \
-             NotFound.new(id: n) }} }}"
-        );
-        assert!(lower_dynamic(&source).program.is_ok());
-    }
+    let source = format!(
+        "{NOT_FOUND}def f(&block : () -> nil)\n  assert_raises(NotFound) {{ block.call }}\nend"
+    );
+    assert!(lower(&parse(&source).unwrap()).program.is_ok());
+    let source = format!(
+        "{NOT_FOUND}assert_raises(NotFound) {{ [1].each {{ |n| raise NotFound.new(id: n) }} }}"
+    );
+    assert!(lower_dynamic(&source).program.is_ok());
 }
 
 #[test]

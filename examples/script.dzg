@@ -27,8 +27,8 @@ report = Report.new(limit: ARGS.first?.to_i ?? 0)
 bad = 0
 
 # gets gives nil at the end of input. The line has no line break at the end. A line that is not
-# text is an `InputError`, so `try` is needed.
-line = try gets
+# text is an `InputError`.
+line = gets
 while line
   price = line.to_i
   if price
@@ -37,7 +37,7 @@ while line
     puts "not a number: #{line}"
     bad += 1
   end
-  line = try gets
+  line = gets
 end
 
 begin

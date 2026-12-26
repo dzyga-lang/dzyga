@@ -2,15 +2,15 @@ error NoConnection
   message : String = <"no connection">
 end
 decorator logged()
-  around |call| { puts(<"-> " #{$call.name()}>); result = (try $call.run()); puts(<"<- " #{$call.name()}>); $result }
+  around |call| { puts(<"-> " #{$call.name()}>); result = $call.run(); puts(<"<- " #{$call.name()}>); $result }
 end
 decorator retry(times : Int)
-  around |call| { attempt = 1; while true { begin { return (try $call.run()) } rescue $e : Error { if ($attempt >= $times) { raise $e }; puts(<"attempt " #{$attempt} ": " #{$e.message()}>); $attempt += 1 } } }
+  around |call| { attempt = 1; while true { begin { return $call.run() } rescue $e : Error { if ($attempt >= $times) { raise $e }; puts(<"attempt " #{$attempt} ": " #{$e.message()}>); $attempt += 1 } } }
 end
 class Station
   failures : Int
   @logged @retry(times: 3) def temperature(city : String) : Int raises NoConnection { if (failures > 0) { failures -= 1; raise NoConnection.new() }; $city.size() }
 end
-def report(failures : Int) { begin { station = Station.new(failures: $failures); puts((try $station.temperature(<"Kyiv">))) } rescue $e : NoConnection { puts(<"failed: " #{$e.message()}>) } }
+def report(failures : Int) { begin { station = Station.new(failures: $failures); puts($station.temperature(<"Kyiv">)) } rescue $e : NoConnection { puts(<"failed: " #{$e.message()}>) } }
 report(2)
 report(5)

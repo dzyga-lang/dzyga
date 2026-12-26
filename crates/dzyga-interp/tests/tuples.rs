@@ -216,12 +216,12 @@ fn block_with_groups() {
     );
     check("[((1, 2), 3)].each { |((a, b), _)| puts a + b }", "3\n");
     check(
-        "def apply(&block : ((Int, Int)) -> Int) : Int\n  try block.call((1, 2))\nend
+        "def apply(&block : ((Int, Int)) -> Int) : Int\n  block.call((1, 2))\nend
 puts apply { |(a, b)| a + b }",
         "3\n",
     );
     check(
-        "def apply(&block : ((Int, Int), Int) -> Int) : Int\n  try block.call((1, 2), 3)\nend
+        "def apply(&block : ((Int, Int), Int) -> Int) : Int\n  block.call((1, 2), 3)\nend
 puts apply { |(a, b), c| a * 100 + b * 10 + c }",
         "123\n",
     );
@@ -253,7 +253,7 @@ fn block_without_parentheses() {
         check_panic(code, code, &format!("{each}{hint}"));
     }
     check_panic(
-        "def f(&block)\n  try block.call((1, 2))\nend\nf { |a, b| puts a }",
+        "def f(&block)\n  block.call((1, 2))\nend\nf { |a, b| puts a }",
         "block.call((1, 2))",
         "CallError: the block expects arguments: 2, got: 1. \
          Unpack a tuple in parentheses: `|(a, b)|`",

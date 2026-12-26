@@ -173,18 +173,18 @@ end";
 /// Functions and a method with blocks. They print nothing by themselves.
 const BLOCKS: &str = "\
 def run(n : Int, &block : Int -> T) : T forall T
-  try block.call(n)
+  block.call(n)
 end
 def twice(n : Int, &block : Int -> nil) : nil
-  try block.call(n)
-  try block.call(n +% 1)
+  block.call(n)
+  block.call(n +% 1)
 end
 def over(items : borrow Array(Int), &block : Int -> nil) : nil
-  try items.each(&block)
+  items.each(&block)
   nil
 end
 def pick_first(items : borrow Array(Int), &block : Int -> Bool) : Int
-  try items.each { |item| return item if try block.call(item) }
+  items.each { |item| return item if block.call(item) }
   -7
 end
 struct Step
@@ -192,7 +192,7 @@ struct Step
 
   def go(&block : (Int, Float) -> Int) : Int
     at = at +% 1
-    found = try block.call(at, 0.5)
+    found = block.call(at, 0.5)
     at = found % 100
     at
   end

@@ -96,7 +96,7 @@ fn no_object_inside() {
 
 #[test]
 fn not_supported_yet() {
-    let logged = "decorator logged\n  around do |call|\n    try call.run\n  end\nend\n";
+    let logged = "decorator logged\n  around do |call|\n    call.run\n  end\nend\n";
     for (new, place) in [
         ("private def self.new : User", "private"),
         ("def self.new(*names : String) : User", "*names : String"),
@@ -166,7 +166,7 @@ fn can_raise() {
         "super(1)",
         &["Down"],
     );
-    for call in ["super(1)", "try super(1)"] {
+    for call in ["super(1)", "super(1)"] {
         let own = format!("def self.new : Admin raises Down\n    {call}\n  end");
         fine(&format!("{user}class Admin < User\n  {own}\nend"));
     }
@@ -374,7 +374,7 @@ puts User.new.to_json
         ("Array(User)", "`User`"),
         ("Admin", "`Admin`"),
     ] {
-        let source = format!("{user}begin\n  try JSON.parse(\"\", {ty})\nrescue e : Error\nend");
+        let source = format!("{user}begin\n  JSON.parse(\"\", {ty})\nrescue e : Error\nend");
         let errors = errors_of(&source);
         assert_eq!(errors.len(), 1, "{errors:#?}");
         assert_eq!(errors[0].0, title.replace('`', ""), "{errors:#?}");

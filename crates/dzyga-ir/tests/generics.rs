@@ -57,7 +57,7 @@ def second(items : Array(T)) : T? forall T
 end
 def convert(items : Array(T), &block : T -> U) : Array(U) forall T, U
   result : Array(U) = []
-  try items.each { |item| result << (try block.call(item)) }
+  items.each { |item| result << block.call(item) }
   result
 end
 def pick(a : T, b : T) : T forall T
@@ -495,7 +495,7 @@ fn methods_have_forall_too() {
         ),
         &[("1", &["`T`", "`Int`", "`String`"])],
     );
-    let map = "class List(T)\n  items : Array(T) = []\n  def map(&block : T -> U) : Array(U) forall U\n    result : Array(U) = []\n    try items.each { |item| result << (try block.call(item)) }\n    result\n  end\nend\n";
+    let map = "class List(T)\n  items : Array(T) = []\n  def map(&block : T -> U) : Array(U) forall U\n    result : Array(U) = []\n    items.each { |item| result << block.call(item) }\n    result\n  end\nend\n";
     fine(&format!(
         "{map}x : Array(String) = List(Int).new.map {{ |n| (n + 1).to_s }}"
     ));

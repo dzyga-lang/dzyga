@@ -148,7 +148,7 @@ class Grid
     grid = Grid.new
     row = 0
     for line in lines(text)
-      try grid.add(line, row)
+      grid.add(line, row)
       row += 1
     end
     grid
@@ -159,7 +159,7 @@ class Grid
       raise BadMap.new(row: y, problem: "expected #{cells[0].size} cells, found #{line.size}")
     end
     x = -1
-    row = try line.map do |char|
+    row = line.map do |char|
       x += 1
       case char
         in "\#" then Terrain.wall
@@ -301,16 +301,16 @@ SWAMP = """
   ........
   """
 
-grid = try Grid.parse(SWAMP)
-show("Shortest", grid, try grid.shortest)
-show("Dijkstra", grid, try grid.cheapest)
+grid = Grid.parse(SWAMP)
+show("Shortest", grid, grid.shortest)
+show("Dijkstra", grid, grid.cheapest)
 finish = grid.finish
-show("A*", grid, try grid.cheapest(->(point) { point.distance(finish) }))
-puts "Way: #{join((try grid.shortest).points[..3].map(&:to_s), " -> ")} ..."
+show("A*", grid, grid.cheapest(->(point) { point.distance(finish) }))
+puts "Way: #{join(grid.shortest.points[..3].map(&:to_s), " -> ")} ..."
 
-island = try Grid.parse("S.#.\n..#.\n###F")
+island = Grid.parse("S.#.\n..#.\n###F")
 begin
-  try island.shortest
+  island.shortest
 rescue e : NoPath
   puts e.message
 end
@@ -318,7 +318,7 @@ puts (island.cheapest.to_s rescue "no way at all")
 
 for bad in ["S..\n..F.", "S.\n.x"]
   begin
-    try Grid.parse(bad)
+    Grid.parse(bad)
   rescue e : BadMap
     puts "bad map, #{e.message}"
   end

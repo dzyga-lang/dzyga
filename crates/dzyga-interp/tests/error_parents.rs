@@ -243,11 +243,11 @@ fn message_without_a_declaration() {
 #[test]
 fn rescue_of_an_ancestor() {
     shows(
-        "begin\n  puts try load(4)\nrescue e : HttpError\n  puts e\nend",
+        "begin\n  puts load(4)\nrescue e : HttpError\n  puts e\nend",
         "ReadTimeout\n",
     );
     shows(
-        "begin\n  puts try load(4)\nrescue e : Error\n  puts e\nend",
+        "begin\n  puts load(4)\nrescue e : Error\n  puts e\nend",
         "ReadTimeout\n",
     );
 }
@@ -256,7 +256,7 @@ fn rescue_of_an_ancestor() {
 fn heir_above_its_parent() {
     shows(
         "[1, 2, 3].each do |n|
-  puts try load(n)
+  puts load(n)
 rescue e : Timeout
   puts \"waited #{e.seconds}\"
 rescue e : HttpError
@@ -269,7 +269,7 @@ end",
 #[test]
 fn rescue_of_an_heir_does_not_catch_the_parent() {
     uncaught(
-        "begin\n  puts try load(3)\nrescue Timeout\n  puts \"no\"\nend",
+        "begin\n  puts load(3)\nrescue Timeout\n  puts \"no\"\nend",
         "",
         "raise HttpError.new(url: \"/h\")",
         "HttpError",
@@ -284,10 +284,10 @@ fn several_groups_in_one_rescue() {
 end
 def go(n : Int) raises Other, HttpError
   raise Other if n == 0
-  try load(n)
+  load(n)
 end
 [0, 2].each do |n|
-  try go(n)
+  go(n)
 rescue e : Other, HttpError
   puts \"caught #{{e}}\"
 end"
@@ -301,7 +301,7 @@ fn raised_again() {
     shows(
         "begin
   begin
-    puts try load(1)
+    puts load(1)
   rescue e : HttpError
     raise e
   end
@@ -328,13 +328,13 @@ class Slow < Loader
   end
 end
 def run(n : Int, f : Int -> Int raises HttpError) : Int raises HttpError
-  try f.call(n)
+  f.call(n)
 end
 def twice(&block : Int -> Int raises HttpError) : Int raises HttpError
-  (try block.call(1)) + (try block.call(2))
+  block.call(1) + block.call(2)
 end
 def show(loader : Loader)
-  puts try loader.get
+  puts loader.get
 rescue e : HttpError
   puts e.url
 end
@@ -345,13 +345,13 @@ f = ->(n : Int) do
   n
 end
 begin
-  puts try run(1, f)
-  puts try run(2, f)
+  puts run(1, f)
+  puts run(2, f)
 rescue e : HttpError
   puts e.url
 end
 begin
-  puts try twice { |n| try load(n + 1) }
+  puts twice { |n| load(n + 1) }
 rescue e : HttpError
   puts e.url
 end",
@@ -388,12 +388,12 @@ fn actors_and_futures() {
     shows(
         "actor Loader
   def get(n : Int) : Int raises HttpError
-    try load(n)
+    load(n)
   end
 end
 a = Loader.spawn
 begin
-  puts try a.get(1)
+  puts a.get(1)
 rescue e : Timeout
   puts e.seconds
 rescue e : HttpError
@@ -401,12 +401,12 @@ rescue e : HttpError
 end
 f = a.async.get(2)
 begin
-  puts try f.await
+  puts f.await
 rescue e : HttpError
   puts e.url
 end
 begin
-  puts try [0, 4].parallel_map(limit: 2) { |n| try load(n) }
+  puts [0, 4].parallel_map(limit: 2) { |n| load(n) }
 rescue e : HttpError
   puts e
 end",
@@ -420,12 +420,12 @@ fn fall_of_an_actor_is_not_in_the_group() {
     let source = format!(
         "{ERRORS}actor Loader
   def get(n : Int) : Int raises HttpError
-    try load(10 / n)
+    load(10 / n)
   end
 end
 a = Loader.spawn
 begin
-  puts try a.get(0)
+  puts a.get(0)
 rescue HttpError
   puts \"group\"
 rescue ActorDown
@@ -441,10 +441,10 @@ end"
 #[test]
 fn assert_raises_with_the_parent() {
     shows(
-        "e = assert_raises(HttpError) { try load(1) }\nputs e, e.url",
+        "e = assert_raises(HttpError) { load(1) }\nputs e, e.url",
         "Timeout\n/a\n",
     );
-    let code = "assert_raises(Timeout) { try load(2) }";
+    let code = "assert_raises(Timeout) { load(2) }";
     uncaught(
         code,
         "",
@@ -468,7 +468,7 @@ def show(ready : Bool)
   unless ready
     puts "wait"
   end
-  puts try load(ready)
+  puts load(ready)
 rescue e : Failed
   puts "#{e}: #{e.code}" unless e.code == 0
 end

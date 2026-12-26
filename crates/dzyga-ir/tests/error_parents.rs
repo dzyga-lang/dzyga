@@ -181,7 +181,7 @@ end"
 fn heir_in_raises() {
     check_after("", &[]);
     check_after(
-        "def get : String raises HttpError, Timeout\n  try load(1)\nend",
+        "def get : String raises HttpError, Timeout\n  load(1)\nend",
         &[],
     );
 }
@@ -219,7 +219,7 @@ end";
     let run = |error: &str| {
         format!(
             "def run(f : Int -> String raises {error}) : String raises {error}
-  try f.call(1)
+  f.call(1)
 end
 puts run({lambda}) rescue \"\"
 "
@@ -241,11 +241,11 @@ puts run({lambda}) rescue \"\"
 #[test]
 fn only_an_heir_is_caught() {
     check_after(
-        "def show\n  puts try load(1)\nrescue Timeout\n  puts 1\nend",
+        "def show\n  puts load(1)\nrescue Timeout\n  puts 1\nend",
         &[("load(1)", &["`HttpError`"])],
     );
     check_after(
-        "def show\n  puts try load(1)\nrescue Timeout\n  puts 1\nrescue HttpError\n  puts 2\nend",
+        "def show\n  puts load(1)\nrescue Timeout\n  puts 1\nrescue HttpError\n  puts 2\nend",
         &[],
     );
 }
@@ -254,7 +254,7 @@ fn only_an_heir_is_caught() {
 fn heir_below_its_parent() {
     let second = "rescue Timeout\n  puts 2";
     let source =
-        format!("{ERRORS}begin\n  puts try load(1)\nrescue HttpError\n  puts 1\n{second}\nend");
+        format!("{ERRORS}begin\n  puts load(1)\nrescue HttpError\n  puts 1\n{second}\nend");
     let found = found(&source);
     assert_eq!(found.len(), 1, "{found:?}");
     let (place, text) = &found[0];
@@ -266,12 +266,12 @@ fn heir_below_its_parent() {
 fn heir_and_its_parent_in_one_list() {
     for list in ["Timeout, HttpError", "HttpError, Timeout"] {
         check_after(
-            &format!("begin\n  puts try load(1)\nrescue {list}\n  puts 1\nend"),
+            &format!("begin\n  puts load(1)\nrescue {list}\n  puts 1\nend"),
             &[("Timeout", &["`HttpError` catches `Timeout` too"])],
         );
     }
     check_after(
-        "begin\n  puts try load(1)\nrescue Timeout, SslError\n  puts 1\nrescue HttpError\n  puts 2\nend",
+        "begin\n  puts load(1)\nrescue Timeout, SslError\n  puts 1\nrescue HttpError\n  puts 2\nend",
         &[],
     );
 }
@@ -283,7 +283,7 @@ fn nothing_to_catch() {
   raise Timeout.new(url: \"/a\", seconds: 5)
 end
 begin
-  try slow
+  slow
 rescue SslError
   puts 1
 rescue HttpError
@@ -296,7 +296,7 @@ end",
 #[test]
 fn field_of_an_heir() {
     check_after(
-        "begin\n  puts try load(1)\nrescue e : HttpError\n  puts e.seconds\nend",
+        "begin\n  puts load(1)\nrescue e : HttpError\n  puts e.seconds\nend",
         &[("e.seconds", &["`seconds`", "`HttpError`"])],
     );
 }
@@ -309,7 +309,7 @@ fn raised_again() {
   raise Timeout.new(url: \"/a\", seconds: 5)
 end
 def again raises Timeout
-  try slow
+  slow
 rescue e : HttpError
   raise e
 end",

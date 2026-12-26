@@ -90,7 +90,7 @@ fn wrong_calls() {
 
 #[test]
 fn async_raises_nothing() {
-    check_ok("f = users.async.find(1)\ng = try users.async.find(1)");
+    check_ok("f = users.async.find(1)\ng = users.async.find(1)");
     check_ok("def f(users : Users)\n  x = users.async.find(1)\nend");
 }
 
@@ -155,23 +155,19 @@ fn await_can_raise() {
     let words = &["`NotFound`", "`get` does not say so"];
     let call = "users.async.find(1).await";
     check_error(&code(call), call, words);
-    check_error(&code(&format!("try {call}")), call, words);
     let two = "f = users.async.find(1)\n  f.await";
     check_error(&code(two), "f.await", words);
     check_ok(&code("users.async.find(2).await rescue 0"));
-    check_ok("puts try users.async.find(1).await\nputs users.async.find(1).await");
-    check_ok("puts try users.async.total.await");
+    check_ok("puts users.async.find(1).await\nputs users.async.find(1).await");
+    check_ok("puts users.async.total.await");
 }
 
 #[test]
 fn await_in_a_method_with_raises() {
-    for before in ["", "try "] {
-        for (error, call) in [("NotFound", "find(1)"), ("ActorDown", "total")] {
-            check_ok(&format!(
-                "def get(users : Users) : Int raises {error}\n  \
-                 {before}users.async.{call}.await\nend"
-            ));
-        }
+    for (error, call) in [("NotFound", "find(1)"), ("ActorDown", "total")] {
+        check_ok(&format!(
+            "def get(users : Users) : Int raises {error}\n  users.async.{call}.await\nend"
+        ));
     }
 }
 
@@ -196,11 +192,10 @@ fn written_type_can_raise() {
     let code = |raises: &str, call: &str| {
         format!(
             "def get(f : Future(Int)) : Int{raises}\n  {call}\nend\n\
-             puts get(users.async.total)\nputs try get(users.async.find(1))"
+             puts get(users.async.total)\nputs get(users.async.find(1))"
         )
     };
     check_ok(&code(" raises Error", "f.await"));
-    check_ok(&code(" raises Error", "try f.await"));
     check_error(&code("", "f.await"), "f.await", &["`raises Error`"]);
 }
 

@@ -86,7 +86,7 @@ fn inside_a_class() {
 #[test]
 fn arguments_and_block() {
     let pick = "def pick(from : Float, step : Int = 1, &block : Float -> Bool) : Float?
-  return from if try block.call(from)
+  return from if block.call(from)
   nil
 end
 ";
@@ -546,10 +546,10 @@ end
 #[test]
 fn error_from_a_block() {
     let each_id = "def each_id(&block : Int -> nil) raises NotFound
-  try block.call(5)
+  block.call(5)
 end
 ";
-    let call = "each_id! { |id| try find(id) }";
+    let call = "each_id! { |id| find(id) }";
     check_raised(&format!("{each_id}{call}"), call);
     // `break` and `return` from such a block work as usual.
     check(
@@ -572,11 +572,11 @@ class Repo
     id
   end
   def with_block(&block : Int -> Int) : Int raises NotFound
-    try block.call(1)
+    block.call(1)
   end
 end
 def with_block(&block : Int -> Int) : Int raises NotFound
-  try block.call(1)
+  block.call(1)
 end
 def later : (Int -> Int) raises Invalid
   raise Invalid.new(field: \"block\")
@@ -584,10 +584,10 @@ end
 repo = Repo.new
 ";
     for call in [
-        "find!(try next_id)",
-        "repo.find!(try next_id)",
-        "with_block!(&(try later))",
-        "repo.with_block!(&(try later))",
+        "find!(next_id)",
+        "repo.find!(next_id)",
+        "with_block!(&later)",
+        "repo.with_block!(&later)",
     ] {
         check(
             &format!("{RAISES}{source}begin\n  {call}\nrescue e : Invalid\n  puts \"caught\"\nend"),
@@ -609,7 +609,7 @@ fn error_from_a_default_value() {
 fn finally_runs_before_the_panic() {
     let source = format!(
         "{RAISES}def load : String raises NotFound
-  try find(5)
+  find(5)
 finally
   puts \"closed\"
 end

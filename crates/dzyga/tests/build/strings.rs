@@ -442,7 +442,7 @@ fn place_that_became_nil() {
     text = ""
     for i in 0...100
       text = "#{i}"
-      try block.call(i)
+      block.call(i)
     end
     "#{name} #{text}"
   end
@@ -493,7 +493,7 @@ fn strings_in_blocks() {
   def each_letter(&block : String -> Bool) : Int
     count = 0
     for letter in name.chars
-      count += 1 if try block.call("#{letter}#{count}")
+      count += 1 if block.call("#{letter}#{count}")
     end
     count
   end
@@ -512,7 +512,7 @@ def found(items : borrow Array(String), n : Int) : String
 end
 
 def with(n : Int, &block : String -> T) : T forall T
-  try block.call("n#{n}")
+  block.call("n#{n}")
 end
 
 def many(items : borrow Array(String)) : String?

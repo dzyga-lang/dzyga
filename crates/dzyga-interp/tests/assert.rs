@@ -80,7 +80,7 @@ fn breakage_in_the_condition() {
     assert_eq!(message, "ZeroDivisionError: division by zero");
     let (_, stop) = launch("def f : Bool\n  exit 3\nend\nassert f");
     assert!(matches!(stop, Some(Stop::Exit { code: 3, .. })), "{stop:?}");
-    let (_, stop) = launch("error A\nend\ndef f : Bool raises A\n  raise A\nend\nassert try f");
+    let (_, stop) = launch("error A\nend\ndef f : Bool raises A\n  raise A\nend\nassert f");
     assert!(matches!(stop, Some(Stop::Raised(_))), "{stop:?}");
 }
 
@@ -164,13 +164,13 @@ fn not_a_comparison() {
 fn place_without_try() {
     let find = "error Missing\nend\ndef find : Int raises Missing\n  30\nend\n";
     check_failed(
-        &format!("{find}assert try find == 20"),
+        &format!("{find}assert find == 20"),
         "find == 20",
         &["left:  30", "right: 20"],
         "",
     );
     check_failed(
-        &format!("{find}assert try find > 5 && find < 7"),
+        &format!("{find}assert find > 5 && find < 7"),
         "find < 7",
         &["left:  30", "right: 7"],
         "",

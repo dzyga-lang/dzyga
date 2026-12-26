@@ -33,8 +33,7 @@ fn check_ok(source: &str) {
     assert_eq!(errors(source), [], "{source}");
 }
 
-const EACH: &str =
-    "  def each(&block : Int -> nil)\n    try [1].each { |n| try block.call(n) }\n  end\n";
+const EACH: &str = "  def each(&block : Int -> nil)\n    [1].each { |n| block.call(n) }\n  end\n";
 
 /// The class `Bag` with this inside, and `bag`.
 fn bag(body: &str, code: &str) -> String {
@@ -224,8 +223,7 @@ class Songs
   end
 end
 Songs.new.max";
-    let source = source.replace("    block.call", "    try block.call");
-    check_error(&source, "Songs.new.max", &["`max`", "`<=>`", "`Song`"]);
+    check_error(source, "Songs.new.max", &["`max`", "`<=>`", "`Song`"]);
 }
 
 #[test]
@@ -235,7 +233,7 @@ end
 class Bag
   include Enumerable(Int)
   def each(&block : Int -> nil) raises Broken
-    try block.call(1)
+    block.call(1)
     raise Broken.new
   end
 end

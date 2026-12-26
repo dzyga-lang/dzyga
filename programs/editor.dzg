@@ -114,17 +114,17 @@ class Document
   private group : Array(Change)? = nil
 
   def insert(line : Int, text : String) raises EditError
-    try check(line, lines.size)
+    check(line, lines.size)
     apply(Change.insert(line, text))
   end
 
   def remove(line : Int) raises EditError
-    try check(line, lines.size - 1)
+    check(line, lines.size - 1)
     apply(Change.remove(line, lines[line]))
   end
 
   def replace(line : Int, text : String) raises EditError
-    try check(line, lines.size - 1)
+    check(line, lines.size - 1)
     apply(Change.replace(line, lines[line], text)) if lines[line] != text
   end
 
@@ -135,7 +135,7 @@ class Document
     group = changes
     finished = false
     begin
-      try work.call
+      work.call
       finished = true
     finally
       group = nil
@@ -167,17 +167,17 @@ class Document
   end
 
   def move(line : Int, column : Int) raises EditError
-    try check(line, lines.size - 1)
+    check(line, lines.size - 1)
     cursor.line = line
     cursor.column = column > lines[line].size ? lines[line].size : column
   end
 
   def type(text : String) raises EditError
-    try check(cursor.line, lines.size - 1)
+    check(cursor.line, lines.size - 1)
     letters = chars(lines[cursor.line])
     before = join(letters[...cursor.column], "")
     after = join(letters[cursor.column..], "")
-    try replace(cursor.line, "#{before}#{text}#{after}")
+    replace(cursor.line, "#{before}#{text}#{after}")
     cursor.column += text.size
   end
 
@@ -239,23 +239,23 @@ class Editor
 
   def setup
     commands = {
-      "add" => ->(text) { try document.insert(document.lines.size, text) },
+      "add" => ->(text) { document.insert(document.lines.size, text) },
       "insert" => ->(rest) {
         line, text = head(rest)
-        try document.insert(try number(line), text)
+        document.insert(number(line), text)
       },
-      "delete" => ->(rest) { try document.remove(try number(rest)) },
+      "delete" => ->(rest) { document.remove(number(rest)) },
       "goto" => ->(rest) {
         line, column = head(rest)
-        try document.move(try number(line), try number(column))
+        document.move(number(line), number(column))
       },
-      "type" => ->(text) { try document.type(text) },
+      "type" => ->(text) { document.type(text) },
       "replace" => ->(rest) {
         old, new_text = head(rest)
-        try replace_everywhere(old, new_text)
+        replace_everywhere(old, new_text)
       },
-      "undo" => ->(_) { try document.undo },
-      "redo" => ->(_) { try document.redo },
+      "undo" => ->(_) { document.undo },
+      "redo" => ->(_) { document.redo },
       "print" => ->(_) { puts document },
       "record" => ->(name) {
         recording = name
@@ -263,7 +263,7 @@ class Editor
       },
       "play" => ->(name) {
         steps = macros[name] ?? raise EditError.new(message: "no macro #{name}")
-        try document.together { try steps.each { |step| try execute(step) } }
+        document.together { steps.each { |step| execute(step) } }
       },
     }
   end
@@ -275,7 +275,7 @@ class Editor
     elsif name != nil
       macros[name] = [*(macros[name] ?? []), line]
     else
-      try execute(line)
+      execute(line)
     end
   rescue e : EditError
     puts "#{line}: #{e.message}"
@@ -286,13 +286,13 @@ class Editor
   def execute(line : String) raises EditError
     name, rest = head(line)
     command = commands[name] ?? raise EditError.new(message: "unknown command")
-    try command.call(rest)
+    command.call(rest)
   end
 
   def replace_everywhere(old : String, new_text : String) raises EditError
-    try document.together do
+    document.together do
       for i in 0...document.lines.size
-        try document.replace(i, replace_all(document.lines[i], old, new_text))
+        document.replace(i, replace_all(document.lines[i], old, new_text))
       end
     end
   end

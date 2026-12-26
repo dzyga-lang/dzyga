@@ -19,13 +19,13 @@ first = $anya.async().balance()
 second = $oleh.async().balance()
 puts(($first.await() + $second.await()))
 answer = $oleh.async().withdraw(10)
-begin { (try $answer.await()) } rescue $e : NotEnoughMoney { puts(<"need " #{$e.need()} " more">) }
+begin { $answer.await() } rescue $e : NotEnoughMoney { puts(<"need " #{$e.need()} " more">) }
 broken = $anya.async().split(0)
 $anya.async().deposit(7)
 puts(($broken.await() rescue (-1)))
 puts($anya.balance())
-def sum(answers : Array(Future(Int))) : Int raises Error { (try $answers.map() {|answer| (try $answer.await()) }.sum()) }
-puts((try sum([$anya.async().balance(), $oleh.async().balance()])))
+def sum(answers : Array(Future(Int))) : Int raises Error { $answers.map() {|answer| $answer.await() }.sum() }
+puts(sum([$anya.async().balance(), $oleh.async().balance()]))
 $oleh.async().withdraw(1000)
 $oleh.async().deposit(5)
 puts(<"end">)

@@ -6,22 +6,22 @@ error Invalid
   field : String
 end
 def find(id : Int) : String raises NotFound { if ($id > 2) { raise NotFound.new(id: $id) }; <"user" #{$id}> }
-def title(id : Int) : String raises NotFound { name = (try find($id)); <"Name: " #{$name}> }
-puts((try title(1)))
+def title(id : Int) : String raises NotFound { name = find($id); <"Name: " #{$name}> }
+puts(title(1))
 guest = (title(5) rescue <"guest">)
 puts($guest)
-begin { puts((try title(7))) } rescue $e : NotFound { puts(<"could not find " #{$e.id()} ": " #{$e.message()}>) }
-found = begin { (try find(8)) } rescue NotFound { <"nobody"> }
+begin { puts(title(7)) } rescue $e : NotFound { puts(<"could not find " #{$e.id()} ": " #{$e.message()}>) }
+found = begin { find(8) } rescue NotFound { <"nobody"> }
 puts($found)
-def rename(id : Int, name : String) : String raises NotFound, Invalid { if ($name == <>) { raise Invalid.new(field: <"name">) }; user = (try find($id)); <#{$user} " -> " #{$name}> }
-def report(id : Int, name : String) { begin { puts((try rename($id, $name))) } rescue NotFound { puts(<"not found">) } rescue $e : Error { puts(<"error: " #{$e.message()}>) } finally { puts(<"done">) } }
+def rename(id : Int, name : String) : String raises NotFound, Invalid { if ($name == <>) { raise Invalid.new(field: <"name">) }; user = find($id); <#{$user} " -> " #{$name}> }
+def report(id : Int, name : String) { begin { puts(rename($id, $name)) } rescue NotFound { puts(<"not found">) } rescue $e : Error { puts(<"error: " #{$e.message()}>) } finally { puts(<"done">) } }
 report(1, <"Anya">)
 report(9, <"Anya">)
 report(1, <>)
-def visit(id : Int) : String raises NotFound { begin { puts(<"opened">); return (try find($id)) } finally { puts(<"closed">) } }
-puts((try visit(2)))
-begin { puts((try [1, 5].map() {|id| (try find($id)) })) } rescue $e : NotFound { puts($e.message()) }
+def visit(id : Int) : String raises NotFound { begin { puts(<"opened">); return find($id) } finally { puts(<"closed">) } }
+puts(visit(2))
+begin { puts([1, 5].map() {|id| find($id) }) } rescue $e : NotFound { puts($e.message()) }
 puts([1, 5].map() {|id| (find($id) rescue <"guest">) })
-users = [2, 6].map() {|id| begin { (try find($id)) } rescue NotFound { <"nobody"> } }
+users = [2, 6].map() {|id| begin { find($id) } rescue NotFound { <"nobody"> } }
 puts($users)
 puts(find!(1))

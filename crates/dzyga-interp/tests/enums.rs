@@ -91,7 +91,7 @@ class A\n  s : Status = :ok\nend\nputs [same(:ok), bad, A.new.s]",
             "[ok]\n",
         ),
         (
-            "def f(&b : Status -> Status) : Status\n  try b.call(:ok)\nend\nputs [f { |s| puts [s]\n  :error }]",
+            "def f(&b : Status -> Status) : Status\n  b.call(:ok)\nend\nputs [f { |s| puts [s]\n  :error }]",
             "[ok]\n[error]\n",
         ),
     ] {

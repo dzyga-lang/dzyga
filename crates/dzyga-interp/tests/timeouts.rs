@@ -250,7 +250,7 @@ fn both_errors() {
 
 #[test]
 fn through_raises() {
-    let start = "def ask(calc : Calc) : Int raises ActorTimeout\n  try calc.CALL\nend\n\
+    let start = "def ask(calc : Calc) : Int raises ActorTimeout\n  calc.CALL\nend\n\
                  puts (ask(calc) rescue 7)";
     check(&start.replace("CALL", "spin"), "", "7\n");
     // A fall is another error, nobody has to name it.
@@ -333,7 +333,7 @@ fn own_duration_is_another_type() {
 
 #[test]
 fn time_goes_from_await() {
-    let code = "f = calc.async.count\ntry gets\nputs f.await";
+    let code = "f = calc.async.count\ngets\nputs f.await";
     check(code, "10", "0\n");
     // The messages go before `gets`, so here nothing is sent before the pause.
     let code = "f = calc.async.work\n(1..9000).each { |i| calc }\nputs f.await";
@@ -448,10 +448,10 @@ puts deep(20, one)
 f = one.async.find
 puts (f.await rescue 0)
 def wait(n : Int, f : Future(Int)) : Int raises Error
-  return try wait(n - 1, f) if n > 0
-  try f.await rescue 0
+  return wait(n - 1, f) if n > 0
+  f.await rescue 0
 end
-puts try wait(30, f)
+puts wait(30, f)
 puts f.await rescue 0
 puts one.within(99.seconds).find";
     let ran = ran(source, "");
@@ -570,7 +570,7 @@ fn end_of_the_program() {
 
 #[test]
 fn gets_does_not_wait_for_it() {
-    let code = "calc.spin rescue 0\ncalc.async.add(1)\nputs try gets";
+    let code = "calc.spin rescue 0\ncalc.async.add(1)\nputs gets";
     check(code, "7", "7\n");
 }
 

@@ -307,7 +307,7 @@ fn defaults_of_the_real_function() {
 fn errors_from_the_body() {
     let slow = "Http.slow(url : String) : String raises Timeout";
     let body = "raise Timeout.new(message: url)";
-    let code = "e = assert_raises(Timeout) { try Http.slow(\"b\") }\n\
+    let code = "e = assert_raises(Timeout) { Http.slow(\"b\") }\n\
                 puts e.message\nputs sent.calls.size";
     check(&stubbed(slow, body, code), &["b\n1\n"]);
     // The real function cannot raise it.
@@ -374,7 +374,7 @@ fn stubs_in_blocks_and_hooks() {
     let source = format!(
         "{HTTP}test_setup do\nbefore do\nstub {GET}\n\"setup\"\nend\nend\nend\n\
          describe \"g\" do\naround do |example|\nputs Http.get(\"\")\n\
-         stub {GET}\n\"around\"\nend\ntry example.run\nend\n\
+         stub {GET}\n\"around\"\nend\nexample.run\nend\n\
          it \"a\" do\nputs Http.get(\"\")\n[1, 2].each do |n|\nstub {GET}\n\"#{{n}}\"\nend\nend\n\
          puts Http.get(\"\")\nend\nend\n"
     );
@@ -393,7 +393,7 @@ fn the_list_of_calls() {
 fn the_rest_and_a_block() {
     let source = "module Shop\n  def log(*parts : Int, &block : Int -> nil)\n    puts \"real\"\n  \
                   end\nend\ntest \"a\" do\n  sent = stub Shop.log(*parts : Int, &block : Int -> \
-                  nil)\n    try block.call(parts.size)\n  end\n  Shop.log(1, 2) { |n| puts n }\n  \
+                  nil)\n    block.call(parts.size)\n  end\n  Shop.log(1, 2) { |n| puts n }\n  \
                   items = [3]\n  Shop.log(*items) { |n| puts n }\n  \
                   puts sent.calls\nend\n";
     let output = "2\n1\n[Shop.log(parts: [1, 2]), Shop.log(parts: [3])]\n";
@@ -451,8 +451,7 @@ fn stubs_and_dynamic_files() {
 
     let lib = "# dynamic\nmodule Page\n  def show(x) : Dynamic\n    Shop.price(x)\n  end\nend\n";
     let shop = "module Shop\n  def price(id : Int) : Int\n    1\n  end\nend\n";
-    let test =
-        "test \"a\" do\nstub Shop.price(id : Int) : Int\n2\nend\ntry Page.show(\"b\")\nend\n";
+    let test = "test \"a\" do\nstub Shop.price(id : Int) : Int\n2\nend\nPage.show(\"b\")\nend\n";
     let (place, message) = failure(lib, &format!("{shop}{test}"));
     assert_eq!(place, "Shop.price(x)");
     let expected = "TypeError: argument `id` of `Shop.price`: expected Int, got String \"b\"";

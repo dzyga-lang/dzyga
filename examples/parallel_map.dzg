@@ -12,7 +12,7 @@ end
 
 # The results stand in the order of the elements.
 def download_all(urls : Array(String)) : Array(String) raises NotFound
-  try urls.parallel_map(limit: 10) { |url| try download(url) }
+  urls.parallel_map(limit: 10) { |url| download(url) }
 end
 
 urls = ["/news", "/", "/about"]
@@ -20,7 +20,7 @@ puts download_all!(urls)
 
 # The first error stops everything.
 begin
-  puts try download_all(["/", "/shop", "/about"])
+  puts download_all(["/", "/shop", "/about"])
 rescue e : NotFound
   puts "no page #{e.url}"
 end

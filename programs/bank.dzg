@@ -103,13 +103,13 @@ module Bank
     end
 
     def deposit(sum : Int) raises WrongSum, Frozen
-      try check(sum)
+      check(sum)
       record(Operation.deposit(sum))
     end
 
     def withdraw(sum : Int) raises WrongSum, Frozen, NotEnough
-      try check(sum)
-      try reserve(sum)
+      check(sum)
+      reserve(sum)
       record(Operation.withdrawal(sum))
     end
 
@@ -166,15 +166,15 @@ module Bank
     private opened : Int = 0
 
     def open(owner : String, sum : Int = 0) : Account raises WrongSum, Frozen
-      try add(Account.new(number: next_number, owner:), sum)
+      add(Account.new(number: next_number, owner:), sum)
     end
 
     def open_savings(owner : String, rate : Int, sum : Int = 0) : Account raises WrongSum, Frozen
-      try add(Savings.new(number: next_number, owner:, rate:), sum)
+      add(Savings.new(number: next_number, owner:, rate:), sum)
     end
 
     def open_credit(owner : String, limit : Int) : Account raises WrongSum, Frozen
-      try add(Credit.new(number: next_number, owner:, limit:), 0)
+      add(Credit.new(number: next_number, owner:, limit:), 0)
     end
 
     def find(number : String) : Account raises UnknownAccount
@@ -183,11 +183,11 @@ module Bank
 
     # Either both accounts change or none of them.
     def transfer(from : String, to : String, sum : Int) raises Error
-      source = try find(from)
-      target = try find(to)
-      try source.check(sum)
-      try target.check(sum)
-      try source.reserve(sum)
+      source = find(from)
+      target = find(to)
+      source.check(sum)
+      target.check(sum)
+      source.reserve(sum)
       source.record(Operation.outgoing(sum, target.owner))
       target.record(Operation.incoming(sum, source.owner))
     end
@@ -213,7 +213,7 @@ module Bank
     end
 
     def add(account : Account, sum : Int) : Account raises WrongSum, Frozen
-      try account.deposit(sum) if sum != 0
+      account.deposit(sum) if sum != 0
       accounts[account.number] = account
       account
     end
@@ -232,9 +232,8 @@ def statement(account : Bank::Account)
 end
 
 # Runs the operation and says how it ended.
-# workaround: every call needs `try` because of the block, though no error ever leaves this function
 def attempt(title : String, &operation : () -> nil)
-  try operation.call
+  operation.call
   puts "#{title}: ok"
 rescue e : Bank::NotEnough
   puts "#{title}: #{Bank.money(e.needed - e.available)} short (#{e.message})"
@@ -245,22 +244,22 @@ rescue e : Error
 end
 
 office = Bank::Office.new
-anya = try office.open("Anya", 100_000)
-boris = try office.open_credit("Boris", 50_000)
-vera = try office.open_savings("Vera", rate: 1200, sum: 1_000_000)
+anya = office.open("Anya", 100_000)
+boris = office.open_credit("Boris", 50_000)
+vera = office.open_savings("Vera", rate: 1200, sum: 1_000_000)
 office.report
 
-try attempt("Anya to Boris") { try office.transfer(anya.number, boris.number, 25_050) }
-try attempt("Anya to Boris again") { try office.transfer(anya.number, boris.number, 80_000) }
-try attempt("Boris takes 700") { try boris.withdraw(70_000) }
-try attempt("Boris takes 10") { try boris.withdraw(1_000) }
-try attempt("Boris takes 100") { try boris.withdraw(10_000) }
-try attempt("Nobody") { try office.transfer("UA1", boris.number, 1) }
-try attempt("Zero") { try anya.deposit(0) }
-try attempt("Minus") { try office.transfer(anya.number, vera.number, -5) }
+attempt("Anya to Boris") { office.transfer(anya.number, boris.number, 25_050) }
+attempt("Anya to Boris again") { office.transfer(anya.number, boris.number, 80_000) }
+attempt("Boris takes 700") { boris.withdraw(70_000) }
+attempt("Boris takes 10") { boris.withdraw(1_000) }
+attempt("Boris takes 100") { boris.withdraw(10_000) }
+attempt("Nobody") { office.transfer("UA1", boris.number, 1) }
+attempt("Zero") { anya.deposit(0) }
+attempt("Minus") { office.transfer(anya.number, vera.number, -5) }
 
 anya.freeze
-try attempt("Vera to Anya") { try office.transfer(vera.number, anya.number, 100) }
+attempt("Vera to Anya") { office.transfer(vera.number, anya.number, 100) }
 puts "Vera still has #{Bank.money(vera.balance)}"
 
 office.end_of_month
