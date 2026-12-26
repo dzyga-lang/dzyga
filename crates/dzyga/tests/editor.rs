@@ -201,6 +201,9 @@ fn gets_typed_ahead() {
 fn ctrl_d_in_gets() {
     let mut terminal = open("editor_gets_end");
     check(&mut terminal, "gets\r", "dzyga 1> gets\n");
+    // The editor opens the second time. Ctrl+D pressed before that is lost.
+    terminal.next(PASTE_ON);
+    terminal.next(PASTE_ON);
     check(&mut terminal, CTRL_D, "=> nil\ndzyga 2>");
     check(&mut terminal, "1\r", "=> 1\ndzyga 3>");
     close(terminal);
