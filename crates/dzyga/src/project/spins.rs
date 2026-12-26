@@ -35,6 +35,8 @@ pub struct Found {
     /// Names after `except:` that this program does not have, if another one of the repository can
     /// have them.
     pub unknown: Vec<(String, Span)>,
+    /// There are several projects in the repository.
+    pub is_shared: bool,
 }
 
 /// Reads `Spinfile` of the project with this root and of all its spins. `shown` gives names to
@@ -97,6 +99,7 @@ pub fn find_spins(
     found.sources.environments.clone_from(&common.environments);
     found.sources.uses = uses;
     found.top.clone_from(&top);
+    found.is_shared = common.members.is_some();
     found.errors.sort_by_key(|error| error.span.start);
     // A forced spin is looked for in place of several others.
     found.errors.dedup();
@@ -403,6 +406,7 @@ impl Search<'_> {
             place: *name_span,
             environments: spinfile.environments,
             uses,
+            version: None,
         });
         self.found.sources.set_spin(file, number);
         self.known[place].number = Some(number);

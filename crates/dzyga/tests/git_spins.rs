@@ -564,7 +564,7 @@ fn broken_lock_file() {
         ("spin http", "<<<<<<< HEAD\nspin http", "line 4: "),
         (&*format!("  commit {commit}\n"), "", "line 4: "),
         (&*commit, "../../x", "line 7: "),
-        ("format 1", "format 2", "line 2: "),
+        ("format 1", "format 3", "line 2: "),
     ] {
         world.save("app/Spinfile.lock", &good.replace(old, new));
         let words = ["could not read `Spinfile.lock`", line];
@@ -1759,4 +1759,53 @@ fn repository_from_git() {
     world.install("billing 1.0.0\n");
     world.runs("1.0.0");
     world.check(&["check"], "");
+}
+
+// Patches
+
+/// The code of the method depends on the version.
+#[test]
+fn patch_of_a_spin_from_git() {
+    let world = World::new("patch");
+    world.release("http", "1.2.0", &[]);
+    world.app(&[("http", "~> 1.2")]);
+    let install = |args: &[&str]| {
+        let (_, errors, code) = world.run("app", args);
+        assert_eq!((&*errors, code), ("", 0));
+    };
+    install(&["install"]);
+    let plain = world.read("app/Spinfile.lock");
+    assert!(plain.contains("\nformat 1\n"), "{plain}");
+    let patch = "patch Http, until: \"1.4.0\"\n  def version : String\n    \"patched #{original}\"\n  end\nend\n";
+    world.save("app/patch.dzg", patch);
+    install(&["install"]);
+    let lock = world.read("app/Spinfile.lock");
+    let code = "\npatch Http.version\n  | def version : String\n  |   \"1.2.0\"\n  | end\n";
+    assert_eq!(lock, plain.replace("format 1", "format 2") + code);
+    let run = || world.run("app", &["run", "main.dzg"]);
+    assert_eq!(run(), ("patched 1.2.0\n".into(), String::new(), 0));
+
+    world.release("http", "1.3.0", &[]);
+    install(&["install", "--update"]);
+    let (_, errors, code) = run();
+    assert_eq!(code, 1);
+    assert!(
+        errors.starts_with("patch.dzg:2:7: `Http.version` has changed"),
+        "{errors}"
+    );
+    install(&["patch", "http", "Http.version"]);
+    assert_eq!(run(), ("patched 1.3.0\n".into(), String::new(), 0));
+
+    world.release("http", "1.4.0", &[]);
+    install(&["install", "--update"]);
+    let (_, errors, code) = run();
+    assert_eq!(code, 1);
+    assert!(
+        errors.starts_with("patch.dzg:1:20: spin `http` is already 1.4.0"),
+        "{errors}"
+    );
+    // Without the patch the file is like before.
+    fs::remove_file(world.path("app/patch.dzg")).unwrap();
+    install(&["install"]);
+    assert!(world.read("app/Spinfile.lock").contains("\nformat 1\n"));
 }

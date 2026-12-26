@@ -1,11 +1,13 @@
-//! `Spinfile.lock`: the exact versions of the spins from git.
+//! `Spinfile.lock`: the exact versions of the spins from git and the code of patched methods.
 
 use std::fmt::Write;
 
-use dzyga_syntax::{Version, wrong_address, wrong_name};
+use dzyga_syntax::{LockedPatch, Version, wrong_address, wrong_name};
 
-/// The number of the format that this command writes.
+/// The number of the format without patches. Older versions of Dzyga read it too.
 const FORMAT: u32 = 1;
+/// The one with patches.
+const WITH_PATCHES: u32 = 2;
 
 const HEAD: &str = "# Written by `dzyga install`. Keep it in git and do not edit it.";
 
@@ -13,6 +15,8 @@ const HEAD: &str = "# Written by `dzyga install`. Keep it in git and do not edit
 pub struct Lock {
     /// In the order of names.
     pub spins: Vec<Locked>,
+    /// The code of methods that have a `patch`, in the order of names.
+    pub patches: Vec<LockedPatch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +57,7 @@ impl Lock {
             .ok_or("line 1: there is no `format`".to_string())?;
         let format = first.strip_prefix("format ").and_then(|n| n.parse().ok());
         match format {
-            Some(FORMAT) => {}
+            Some(FORMAT | WITH_PATCHES) => {}
             Some(1..) => {
                 return Err(format!(
                     "line {number}: it was written by a newer version of Dzyga"
@@ -62,9 +66,35 @@ impl Lock {
             _ => return Err(format!("line {number}: `format {FORMAT}` must be here")),
         }
         let mut drafts: Vec<Draft> = Vec::new();
+        // The number is the line of the name.
+        let mut patches: Vec<(usize, LockedPatch)> = Vec::new();
         for (number, line) in lines {
             let (key, value) = line.split_once(' ').unwrap_or((line, ""));
             let fail = |what: &str| Err(format!("line {number}: {what}"));
+            if key == "patch" && format == Some(WITH_PATCHES) {
+                if !value.contains(['#', '.']) {
+                    return fail("`patch Http::Client#read_body` must be here");
+                }
+                if patches.iter().any(|(_, patch)| patch.name == value) {
+                    return fail("this patch is here twice");
+                }
+                let patch = LockedPatch {
+                    name: value.to_string(),
+                    code: String::new(),
+                };
+                patches.push((number, patch));
+                continue;
+            }
+            if let Some((_, patch)) = patches.last_mut() {
+                let Some(code) = line.strip_prefix('|') else {
+                    return fail("this cannot be here");
+                };
+                if !patch.code.is_empty() {
+                    patch.code.push('\n');
+                }
+                patch.code.push_str(code.strip_prefix(' ').unwrap_or(code));
+                continue;
+            }
             if key == "spin" {
                 if wrong_name(value).is_some() {
                     return fail("this is not a name of a spin");
@@ -133,11 +163,26 @@ impl Lock {
             });
         }
         spins.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Self { spins })
+        if let Some((line, patch)) = patches.iter().find(|(_, patch)| patch.code.is_empty()) {
+            return Err(format!("line {line}: patch `{}` has no code", patch.name));
+        }
+        let mut patches: Vec<LockedPatch> = patches.into_iter().map(|(_, patch)| patch).collect();
+        patches.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Self { spins, patches })
+    }
+
+    /// Whether there is nothing to write.
+    pub fn is_empty(&self) -> bool {
+        self.spins.is_empty() && self.patches.is_empty()
     }
 
     pub fn text(&self) -> String {
-        let mut text = format!("{HEAD}\nformat {FORMAT}\n");
+        let format = if self.patches.is_empty() {
+            FORMAT
+        } else {
+            WITH_PATCHES
+        };
+        let mut text = format!("{HEAD}\nformat {format}\n");
         for spin in &self.spins {
             let Locked {
                 name,
@@ -157,6 +202,13 @@ impl Lock {
                 Dynamic::Through(names) => {
                     text += &format!("  dynamic through {}\n", names.join(", "));
                 }
+            }
+        }
+        for patch in &self.patches {
+            text += &format!("\npatch {}\n", patch.name);
+            for line in patch.code.lines() {
+                text += format!("  | {line}").trim_end();
+                text.push('\n');
             }
         }
         text
@@ -206,7 +258,7 @@ mod tests {
         let commit = "0123456789abcdef0123456789abcdef01234567";
         for (old, new, expected) in [
             ("format 1", "", "line 3: `format 1`"),
-            ("format 1", "format 2", "line 1: it was written by a newer"),
+            ("format 1", "format 3", "line 1: it was written by a newer"),
             ("spin http", "<<<<<<< HEAD\nspin http", "line 3: `spin`"),
             ("  version 1.2.0\n", "=======\n", "line 4: this cannot"),
             (
@@ -258,5 +310,46 @@ mod tests {
             assert!(error.starts_with(expected), "{error}");
         }
         assert!(Lock::parse("").is_err());
+    }
+
+    const PATCH: &str =
+        "\npatch Http::Client#read\n  | # Why\n  | def read\n  |\n  |   1\n  | end\n";
+
+    #[test]
+    fn patches() {
+        let text = format!("{HEAD}\n{}{PATCH}", GOOD.replace("format 1", "format 2"));
+        let lock = Lock::parse(&text).unwrap();
+        assert_eq!(lock.patches[0].name, "Http::Client#read");
+        assert_eq!(lock.patches[0].code, "# Why\ndef read\n\n  1\nend");
+        assert_eq!(lock.text(), text);
+        assert_eq!(Lock::parse(&text.replace('\n', "\r\n")), Ok(lock));
+        assert!(Lock::parse(&format!("format 2\n{PATCH}")).is_ok());
+    }
+
+    #[test]
+    fn wrong_patches() {
+        for (text, expected) in [
+            (format!("format 1\n{PATCH}"), "line 3: "),
+            ("format 2\npatch\n  | a".into(), "line 2: `patch Http"),
+            (
+                "format 2\npatch A#b\n".into(),
+                "line 2: patch `A#b` has no code",
+            ),
+            (
+                format!("format 2{PATCH}{PATCH}"),
+                "line 9: this patch is here twice",
+            ),
+            (
+                format!("format 2{PATCH}=======\n"),
+                "line 8: this cannot be here",
+            ),
+            (
+                format!("format 2{PATCH}  version 1.0.0\n"),
+                "line 8: this cannot",
+            ),
+        ] {
+            let error = Lock::parse(&text).expect_err(&text);
+            assert!(error.starts_with(expected), "{text}: {error}");
+        }
     }
 }

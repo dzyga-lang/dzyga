@@ -636,6 +636,7 @@ impl Declared {
         names.used = self.used();
         names.used_decorators = self.used_decorators();
         Known {
+            targets: Rc::default(),
             places: self.places(),
             types,
             declared: HashMap::new(),

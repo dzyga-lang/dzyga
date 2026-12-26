@@ -19,6 +19,7 @@ mod fmt;
 mod helper;
 mod install;
 mod lsp;
+mod patch;
 mod project;
 mod rust;
 mod settings;
@@ -60,6 +61,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga expand FILE.dzg
        dzyga install [--update [NAMES]]
        dzyga add NAME [VERSION] --git ADDRESS
+       dzyga patch SPIN NAME
        dzyga console
        dzyga lsp
        dzyga [OPTION]
@@ -77,6 +79,7 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
       --skip NAME  no tests with this tag. Options go before the file name
       --seed N     other random arguments for functions with contracts, the same ones for the same N
   check [FILE.dzg] find errors without running the code, then list all calls with `!`
+                   and all patches
       --docs       list declarations without a description and broken links in descriptions
   fmt [PATH...]    write files and folders again in one style, by default the whole project. Line
                    breaks and comments stay. The style is set by `format do ... end` in Spinfile
@@ -94,6 +97,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
                    versions to Spinfile.lock. The other commands never use the network
       --update     take new versions of these spins, or of all of them
   add NAME         add a spin to the Spinfile and install it: dzyga add http \"~> 1.2\" --git ADDRESS
+  patch SPIN NAME  write a patch with the code of this method of a spin to the folder `patches`:
+                   dzyga patch http Http::Client#read_body. If the method has a patch already, say
+                   that the patch fits its new code
   console          type code line by line and see the answer at once. Project names are visible.
                    Up and Ctrl+R find earlier inputs, they are kept in ~/.dzyga_history. Tab completes
                    names. Ctrl+C stops what is running, to leave: exit or Ctrl+D
@@ -200,6 +206,13 @@ fn main() -> ExitCode {
                 (Err(problem), _) => wrong_usage(&problem),
                 (_, None) => wrong_usage("there is no `Spinfile` here or above"),
                 (Ok(task), Some(root)) => in_thread(|| install::run(&root, task)),
+            };
+        }
+        ["patch", ..] => {
+            return match (patch::task(&args[1..]), project::current_root()) {
+                (Err(problem), _) => wrong_usage(&problem),
+                (_, None) => wrong_usage("there is no `Spinfile` here or above"),
+                (Ok(task), Some(root)) => in_thread(|| patch::run(&root, &task)),
             };
         }
         ["check", ref rest @ ..] => {

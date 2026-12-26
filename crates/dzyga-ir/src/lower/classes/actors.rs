@@ -1,7 +1,7 @@
 //! What only actors have: `spawn` and the methods the language calls itself.
 
-use dzyga_syntax::Span;
 use dzyga_syntax::ast::{ClassKind, Def};
+use dzyga_syntax::{Span, plain_name};
 
 use super::{ClassInfo, constructors::given};
 use crate::lower::futures::taken;
@@ -22,7 +22,7 @@ impl Context {
         if let Some(message) = taken(&def.name) {
             return self.error(def.name_span, message);
         }
-        if !is_hook(&def.name) {
+        if !is_hook(plain_name(&def.name)) {
             return;
         }
         let name = &def.name;
