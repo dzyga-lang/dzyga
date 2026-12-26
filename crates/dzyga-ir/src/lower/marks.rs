@@ -85,7 +85,9 @@ pub fn lower_mark(
     function.result = ty;
     function.wraps = owner.class.map(|id| cx.classes[id].home());
     cx.blame_decorator(before, info.is_wrong, decorated);
-    if let Some(class) = owner.class {
+    // The method of a spin that a patch has replaced: nobody but `original` calls it.
+    let is_replaced = cx.originals.values().any(|name| *name == def.name);
+    if let Some(class) = owner.class.filter(|_| !is_replaced) {
         let mark = Mark {
             method,
             func: functions.len(),
