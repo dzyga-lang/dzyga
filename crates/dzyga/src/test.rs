@@ -20,12 +20,12 @@ use dzyga_interp::{Check, RustCrate, Settings, System, contract_checks};
 use dzyga_ir::{Lowered, Program, Test, lower_file_tests, lower_project_tests};
 use dzyga_syntax::{Error, Sources, Span, Tree};
 
-use crate::project::Project;
+use crate::project::{Project, read_each};
 use crate::rust;
 use crate::settings;
 use crate::{Show, wrong_output};
 use messages::Message;
-use report::Report;
+use report::{Report, Totals};
 
 /// Hidden command: the process that runs tests.
 pub const PROCESS: &str = "__test";
@@ -54,9 +54,10 @@ impl Choice {
         (self.tags.is_empty() || self.tags.iter().any(has)) && !self.skip.iter().any(has)
     }
 
-    /// Reports a tag that no test of the program has.
-    fn check(&self, program: &Program) -> Result<(), ()> {
-        let known: BTreeSet<&String> = program.tests.iter().flat_map(|test| &test.tags).collect();
+    /// Reports a tag that no test of these programs has.
+    fn check(&self, programs: &[(Project, Program)]) -> Result<(), ()> {
+        let tests = programs.iter().flat_map(|(_, program)| &program.tests);
+        let known: BTreeSet<&String> = tests.flat_map(|test| &test.tags).collect();
         let mut asked = self.tags.iter().chain(&self.skip);
         let Some(unknown) = asked.find(|tag| !known.contains(tag)) else {
             return Ok(());
@@ -154,50 +155,118 @@ pub fn lower(project: &Project, trees: &[Tree]) -> Lowered {
 /// Checks the file together with its project, runs the tests of this file and returns the exit
 /// code. Reports a problem itself.
 pub fn test(path: &Path, choice: &Choice) -> Result<u8, ()> {
-    let (project, main) = Project::read(path)?;
-    run_tests(project, Some(main), choice)
+    let (mut project, main) = Project::read(path)?;
+    let program = examples::compile(&mut project, Show::All)?;
+    run_all(&[(project, program)], Some(main), choice)
 }
 
-/// The same for the tests of the whole project with this root.
+/// The same for the tests of the whole project with this root and of the members of its repository.
+/// If one of the programs has an error, no tests run.
 pub fn test_all(root: &Path, choice: &Choice) -> Result<u8, ()> {
-    run_tests(Project::read_all(root)?, None, choice)
+    let mut programs = Vec::new();
+    read_each(root, |_, project| {
+        let mut project = project?;
+        let program = examples::compile(&mut project, Show::All)?;
+        programs.push((project, program));
+        Ok(())
+    })?;
+    run_all(&programs, None, choice)
 }
 
 /// `only` is the number of the file if only its tests are needed.
-fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Result<u8, ()> {
-    let program = examples::compile(&mut project, Show::All)?;
-    choice.check(&program)?;
-    let project = &project;
+fn run_all(
+    programs: &[(Project, Program)],
+    only: Option<usize>,
+    choice: &Choice,
+) -> Result<u8, ()> {
+    choice.check(programs)?;
+    let mut ready = Vec::new();
+    for (project, program) in programs {
+        // Everything is checked before the first test.
+        ready.extend(prepare(project, program, only, choice)?);
+    }
+    let mut out = BufWriter::new(io::stdout().lock());
+    if ready.is_empty() {
+        let printed = writeln!(out, "No tests").and_then(|()| out.flush());
+        return printed.map(|()| 0).map_err(wrong_output);
+    }
+    let mut totals = Totals::default();
+    for one in &ready {
+        run_tests(one, choice, &mut totals, &mut out)?;
+    }
+    totals.end(&mut out).map_err(wrong_output)?;
+    Ok(u8::from(totals.has_failed()))
+}
+
+/// A program with tests that can run.
+struct Ready<'a> {
+    project: &'a Project,
+    program: &'a Program,
+    jobs: Vec<Job>,
+    system: System,
+    crates: Vec<RustCrate>,
+    /// Whether the tests are from different files.
+    with_files: bool,
+}
+
+/// Chooses tests and checks settings. `None` if there are no tests.
+fn prepare<'a>(
+    project: &'a Project,
+    program: &'a Program,
+    only: Option<usize>,
+    choice: &Choice,
+) -> Result<Option<Ready<'a>>, ()> {
     let only = only.and_then(|file| project.code().nth(file));
     let only = only.map(|file| file.start);
     let is_here = |job: &Job| {
         let file = project.sources.file(job.place(&project.sources).start);
         only.is_none_or(|start| file.start == start)
     };
-    let jobs = jobs(&program, &project.sources, choice);
+    let jobs = jobs(program, &project.sources, choice);
     let jobs: Vec<Job> = jobs.into_iter().filter(is_here).collect();
-    let mut out = BufWriter::new(io::stdout().lock());
     if jobs.is_empty() {
-        let printed = writeln!(out, "No tests").and_then(|()| out.flush());
-        return printed.map(|()| 0).map_err(wrong_output);
+        return Ok(None);
     }
-
     let system = settings::system(project, settings::TEST);
     let system = system.map_err(|problem| project.tell(problem))?;
-    let started = Settings::gather(&program, system.clone());
+    let started = Settings::gather(program, system.clone());
     started.map_err(|errors| project.show(errors))?;
-    let crates = rust::build(project, &program, false)?;
+    let crates = rust::build(project, program, false)?;
+    Ok(Some(Ready {
+        project,
+        program,
+        jobs,
+        system,
+        crates,
+        with_files: only.is_none(),
+    }))
+}
 
+/// Runs the tests of one program and prints them.
+fn run_tests(
+    ready: &Ready,
+    choice: &Choice,
+    totals: &mut Totals,
+    out: &mut dyn Write,
+) -> Result<(), ()> {
+    let Ready {
+        project,
+        program,
+        jobs,
+        system,
+        crates,
+        with_files,
+    } = ready;
     let is_serial = |place: &usize| matches!(&jobs[*place], Job::Test(_, test) if test.serial);
-    let ready = |place: &usize| jobs[*place].skipped().is_none();
-    let (serial, together): (Vec<usize>, _) = (0..jobs.len()).filter(ready).partition(is_serial);
+    let can_run = |place: &usize| jobs[*place].skipped().is_none();
+    let (serial, together): (Vec<usize>, _) = (0..jobs.len()).filter(can_run).partition(is_serial);
     let cores = thread::available_parallelism().map_or(1, usize::from);
     let count = cores.min(together.len()).max(1);
     let run = Run {
         project,
-        system: &system,
-        crates: &crates,
-        jobs: &jobs,
+        system,
+        crates,
+        jobs,
         tests: program.tests.len(),
         seed: choice.seed,
         before_worker: program.before_worker.first().map(|(_, word)| *word),
@@ -248,8 +317,8 @@ fn run_tests(mut project: Project, only: Option<usize>, choice: &Choice) -> Resu
         }
         drop(busy);
         drop(send);
-        let report = Report::new(&program, &project.sources, only.is_none());
-        let result = print(report, &jobs, &outcomes, &mut out);
+        let report = Report::new(program, &project.sources, *with_files, totals);
+        let result = print(report, jobs, &outcomes, out);
         // Processes that are still running are no longer needed.
         run.stopped.store(true, Ordering::Relaxed);
         result
@@ -291,7 +360,7 @@ fn print(
     jobs: &[Job],
     outcomes: &Receiver<Answer>,
     out: &mut dyn Write,
-) -> Result<u8, ()> {
+) -> Result<(), ()> {
     let mut ready = BTreeMap::new();
     let mut next = 0;
     while next < jobs.len() {
@@ -311,8 +380,7 @@ fn print(
         }
         out.flush().map_err(wrong_output)?;
     }
-    report.end(out).map_err(wrong_output)?;
-    Ok(u8::from(report.has_failed()))
+    Ok(())
 }
 
 /// One run: shared by the threads, each of which has its own process.

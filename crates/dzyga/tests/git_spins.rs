@@ -952,9 +952,13 @@ fn slow_git(world: &World) -> PathBuf {
 }
 
 fn start_slow(world: &World, args: &[&str]) -> Child {
+    start_slow_in(world, "app", args)
+}
+
+fn start_slow_in(world: &World, folder: &str, args: &[&str]) -> Child {
     let mut paths = vec![slow_git(world)];
     paths.extend(env::split_paths(&env::var_os("PATH").unwrap()));
-    let mut command = world.dzyga("app", args);
+    let mut command = world.dzyga(folder, args);
     command
         .env("PATH", env::join_paths(paths).unwrap())
         .stdout(Stdio::piped())
@@ -1538,4 +1542,221 @@ fn dynamic_spin_is_not_installed() {
     assert_eq!(world.run("app", &["install"]).2, 0);
     world.save("app/main.dzg", "puts Mocks.version!\n");
     world.runs("mocks");
+}
+
+// Members of a repository. The `spin-members` spec, the rest of it is in `members.rs`
+
+/// The project `app` with the members `web` and `cli`. Every one needs these spins and prints the
+/// version of the first.
+fn members(world: &World, web: &[(&str, &str)], cli: &[(&str, &str)]) {
+    world.save("app/Spinfile", "members \"apps/*\"\n");
+    for (member, spins) in [("web", web), ("cli", cli)] {
+        world.app(spins);
+        for file in ["Spinfile", "main.dzg"] {
+            let text = world.read(&format!("app/{file}"));
+            world.save(&format!("app/apps/{member}/{file}"), &text);
+        }
+        world.save("app/Spinfile", "members \"apps/*\"\n");
+        fs::remove_file(world.path("app/main.dzg")).unwrap();
+    }
+}
+
+#[track_caller]
+fn member_runs(world: &World, member: &str, expected: &str) {
+    let done = world.run(&format!("app/apps/{member}"), &["run", "main.dzg"]);
+    assert_eq!(done, (format!("{expected}\n"), String::new(), 0));
+}
+
+#[test]
+fn install_from_a_member() {
+    let world = World::new("members");
+    world.release("http", "1.2.0", &[]);
+    world.release("money", "1.0.0", &[]);
+    members(&world, &[("http", "")], &[("money", "")]);
+    let words = ["run `dzyga install`", "there is no `Spinfile.lock`"];
+    world.save("app/apps/web/Spinfile.lock", "old");
+    let (_, errors, code) = world.run("app/apps/web", &["run", "main.dzg"]);
+    assert_eq!(code, 1);
+    for word in words {
+        assert!(errors.contains(word), "{errors}");
+    }
+    let done = world.run("app/apps/web", &["install"]);
+    assert_eq!(done, ("http 1.2.0\nmoney 1.0.0\n".into(), String::new(), 0));
+    assert!(world.lock().contains("spin http") && world.lock().contains("spin money"));
+    // Nobody touches the old file.
+    assert_eq!(world.read("app/apps/web/Spinfile.lock"), "old");
+    assert!(!world.path("app/apps/cli/Spinfile.lock").exists());
+    member_runs(&world, "web", "1.2.0");
+    member_runs(&world, "cli", "1.0.0");
+    world.install("all spins are installed\n");
+    // Without one member its spin goes away.
+    world.save("app/apps/cli/Spinfile", "");
+    world.install("money removed\n");
+}
+
+#[test]
+fn one_version_for_members() {
+    let world = World::new("members_version");
+    for version in ["1.2.0", "1.3.0", "1.4.0"] {
+        world.release("http", version, &[]);
+    }
+    members(&world, &[("http", "~> 1.2")], &[("http", "< 1.4")]);
+    world.install("http 1.3.0\n");
+    member_runs(&world, "web", "1.3.0");
+    member_runs(&world, "cli", "1.3.0");
+    world.check(&["check"], "");
+    world.release("http", "1.3.5", &[]);
+    let done = world.run("app/apps/cli", &["install", "--update", "http"]);
+    assert_eq!(done, ("http 1.3.0 → 1.3.5\n".into(), String::new(), 0));
+}
+
+#[test]
+fn members_do_not_agree() {
+    let world = World::new("members_clash");
+    world.release("http", "1.2.0", &[]);
+    world.release("http", "2.0.0", &[]);
+    members(&world, &[("http", "~> 1.0")], &[("http", "~> 2.0")]);
+    world.fails(
+        &["install"],
+        &[
+            "`apps/web` asks for `~> 1.0`",
+            "`apps/cli` asks for `~> 2.0`",
+            "the root of the repository can choose for everybody in its `Spinfile`: `spin \"http\"",
+            "force: true",
+        ],
+    );
+    let forced = world.spin("http", "2.0.0").replace('\n', ", force: true\n");
+    world.save("app/Spinfile", &format!("members \"apps/*\"\n{forced}"));
+    world.install("http 2.0.0\n");
+    member_runs(&world, "web", "2.0.0");
+    member_runs(&world, "cli", "2.0.0");
+}
+
+/// One member takes the spin from a folder and another one from git.
+#[test]
+fn folder_and_git_for_members() {
+    let world = World::new("members_places");
+    world.release("http", "1.2.0", &[]);
+    members(&world, &[("http", "")], &[("http", "")]);
+    world.save(
+        "app/apps/cli/Spinfile",
+        "spin \"http\", path: \"../../../http\"\n",
+    );
+    world.fails(
+        &["install"],
+        &[
+            "`http` is taken from different places",
+            "`apps/cli`: folder",
+            "the `Spinfile` of the root",
+        ],
+    );
+}
+
+/// Two folders with one name, and the second one needs a spin from git itself.
+#[test]
+fn two_folders_with_spins_from_git() {
+    let world = World::new("members_folders");
+    world.release("money", "1.0.0", &[]);
+    members(&world, &[("money", "")], &[("money", "")]);
+    for (member, folder) in [("cli", "one"), ("web", "two")] {
+        let module = "module Http\nend\n";
+        world.save(&format!("app/{folder}/http/http.dzg"), module);
+        let spins = world.spin("money", "");
+        world.save(&format!("app/{folder}/http/Spinfile"), &spins);
+        let spin = format!("spin \"http\", path: \"../../{folder}/http\"\n");
+        world.save(&format!("app/apps/{member}/Spinfile"), &spin);
+        world.save(&format!("app/apps/{member}/main.dzg"), "");
+    }
+    let errors = world.fails(
+        &["install"],
+        &["apps/web/Spinfile:1:6: ", "only one spin `http`"],
+    );
+    assert!(!errors.contains("run `dzyga install`"), "{errors}");
+}
+
+#[test]
+fn add_to_a_member() {
+    let world = World::new("members_add");
+    for version in ["1.3.0", "1.4.0"] {
+        world.release("http", version, &[]);
+    }
+    members(&world, &[("http", "")], &[("http", "< 1.4")]);
+    world.save("app/apps/web/Spinfile", "# Web\n");
+    let (root, cli) = (
+        world.read("app/Spinfile"),
+        world.read("app/apps/cli/Spinfile"),
+    );
+    let add = ["add", "http", "--git", &world.address("http")];
+    let done = world.run("app/apps/web", &add);
+    assert_eq!(done, ("http 1.3.0\n".into(), String::new(), 0));
+    let expected = "# Web\n".to_string() + &world.spin("http", "~> 1.3");
+    assert_eq!(world.read("app/apps/web/Spinfile"), expected);
+    assert_eq!(world.read("app/Spinfile"), root);
+    assert_eq!(world.read("app/apps/cli/Spinfile"), cli);
+    member_runs(&world, "web", "1.3.0");
+    // An error changes nothing.
+    let lock = world.lock();
+    let add = ["add", "money", "--git", &world.address("money")];
+    let (_, _, code) = world.run("app/apps/web", &add);
+    assert_eq!(code, 1);
+    assert_eq!(world.read("app/apps/web/Spinfile"), expected);
+    assert_eq!(world.lock(), lock);
+}
+
+#[test]
+fn add_to_two_members_at_once() {
+    let world = World::new("members_at_once");
+    world.release("http", "1.2.0", &[]);
+    world.release("money", "1.0.0", &[]);
+    members(&world, &[("http", "")], &[("money", "")]);
+    for member in ["web", "cli"] {
+        world.save(&format!("app/apps/{member}/Spinfile"), "");
+    }
+    let http = world.address("http");
+    let first = start_slow_in(&world, "app/apps/web", &["add", "http", "--git", &http]);
+    let money = world.address("money");
+    let mut second = world.dzyga("app/apps/cli", &["add", "money", "--git", &money]);
+    second.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut second = second.spawn().unwrap();
+    let mut said = String::new();
+    let mut errors = BufReader::new(second.stderr.take().unwrap());
+    errors.read_line(&mut said).unwrap();
+    world.save("go", "");
+    assert_eq!(first.wait_with_output().unwrap().stdout, b"http 1.2.0\n");
+    let second = second.wait_with_output().unwrap();
+    assert_eq!(second.stdout, b"money 1.0.0\n");
+    assert!(said.contains("another `dzyga"), "{said}");
+    world.install("all spins are installed\n");
+    member_runs(&world, "web", "1.2.0");
+    member_runs(&world, "cli", "1.0.0");
+}
+
+/// A dynamic spin of a member is marked, and the warning comes once.
+#[test]
+fn dynamic_spin_of_a_member() {
+    let world = World::new("members_dynamic");
+    let code = "# dynamic\nmodule Mocks\n  def version\n    \"1.0.0\"\n  end\nend\n";
+    world.release("mocks", "1.0.0", &[("mocks.dzg", code)]);
+    members(&world, &[("mocks", "")], &[("mocks", "")]);
+    let (out, errors, code) = world.run("app", &["install"]);
+    assert_eq!((&*out, code), ("mocks 1.0.0\n", 0));
+    assert_eq!(errors.matches("`mocks` 1.0.0 is dynamic").count(), 1);
+    assert!(world.lock().contains("dynamic yes"));
+}
+
+/// `members` of a downloaded spin means nothing for the project.
+#[test]
+fn repository_from_git() {
+    let world = World::new("members_repository");
+    let spinfile = "members \"examples/*\"\nenvironments :development, :test, :production, :demo\n";
+    let files = [
+        ("Spinfile", spinfile),
+        ("examples/one/Spinfile", "spin \"no\", path: \"../no\"\n"),
+        ("examples/one/a.dzg", "wrong wrong\n"),
+    ];
+    world.release("billing", "1.0.0", &files);
+    world.app(&[("billing", "")]);
+    world.install("billing 1.0.0\n");
+    world.runs("1.0.0");
+    world.check(&["check"], "");
 }

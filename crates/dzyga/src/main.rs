@@ -105,6 +105,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
 The project root is the directory with a Spinfile. The .dzg files in it and in nested directories
 see each other, and `spin \"http\", path: \"../http\"` in the Spinfile adds the module Http from another
 directory, and `spin \"http\", \"~> 1.2\", git: \"https://example.com/http\"` from a git repository.
+`members \"apps/*\"` names other projects of the same repository: they share Spinfile.lock, and test,
+check and fmt without a file go through all of them.
 The environment is `test` for `dzyga test` and `development` for the others, the variable DZYGA_ENV
 changes it. Variables that the system does not have are taken from .env.<environment>
 and .env in the project root.";

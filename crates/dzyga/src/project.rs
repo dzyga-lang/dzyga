@@ -1,5 +1,6 @@
 //! The file given to the command and the project it belongs to.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -7,11 +8,13 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 use dzyga_macro::{Expander, Files};
-use dzyga_syntax::{Error, SourceFile, Sources, Tree};
+use dzyga_syntax::{Error, SourceFile, Sources, Span, Tree};
 
 use crate::rust::CrateFolder;
+use members::{Together, all_projects};
 use spins::{Found, find_spins};
 
+pub mod members;
 pub mod spins;
 #[cfg(test)]
 pub mod tests;
@@ -37,6 +40,8 @@ pub struct Project {
     pub spins: Vec<PathBuf>,
     /// The crates in Rust that `Spinfile`s name.
     pub crates: Vec<CrateFolder>,
+    /// Names after `except:` that only another project of the repository can have.
+    pub unknown: Vec<(String, Span)>,
 }
 
 /// The number of the file whose tests and commands are needed, and more often the texts of files
@@ -85,6 +90,7 @@ impl Project {
             folder: folder.map(PathBuf::from),
             spins: Vec::new(),
             crates: Vec::new(),
+            unknown: Vec::new(),
         };
         Ok((project, 0))
     }
@@ -141,6 +147,7 @@ impl Project {
             folder: Some(root.to_path_buf()),
             spins: found.folders,
             crates: found.crates,
+            unknown: found.unknown,
         };
         Ok((project, main))
     }
@@ -162,6 +169,7 @@ impl Project {
                 folder: path.parent().map(PathBuf::from),
                 spins: Vec::new(),
                 crates: Vec::new(),
+                unknown: Vec::new(),
             };
             return (project, wrong);
         };
@@ -211,6 +219,7 @@ impl Project {
             folder: Some(root.to_path_buf()),
             spins: found.folders,
             crates: found.crates,
+            unknown: found.unknown,
         };
         (project, wrong)
     }
@@ -265,6 +274,45 @@ impl Project {
     }
 }
 
+/// Reads the project with this root and all members of its repository, and gives them to `work`
+/// together with their folders. Goes on after a failure. Reports what is wrong with all of them
+/// together.
+pub fn read_each(
+    root: &Path,
+    mut work: impl FnMut(&Path, Result<Project, ()>) -> Result<(), ()>,
+) -> Result<(), ()> {
+    let projects = all_projects(root);
+    if let [root] = &projects[..] {
+        return work(root, Project::read_all(root));
+    }
+    show_once();
+    let current = current();
+    let shown = |path: &Path| shown_path(path, current.as_deref());
+    let mut together = Together::default();
+    let mut result = Ok(());
+    let mut first = None;
+    let mut is_whole = true;
+    for folder in &projects {
+        let mut project = Project::read_all(folder);
+        if let Ok(read) = &project {
+            let errors = together.add(&read.sources, &read.spins, &read.unknown, &shown);
+            first.get_or_insert_with(|| read.sources.clone());
+            if !errors.is_empty() {
+                show(&read.sources, errors);
+                project = Err(());
+            }
+        }
+        is_whole &= project.is_ok();
+        result = work(folder, project).and(result);
+    }
+    let errors = together.end();
+    if let Some(sources) = first.filter(|_| is_whole && !errors.is_empty()) {
+        show(&sources, errors);
+        return Err(());
+    }
+    result
+}
+
 /// The same as `find_spins`, but reports problems itself.
 pub fn find_good_spins(
     root: &Path,
@@ -284,7 +332,28 @@ pub fn find_good_spins(
 
 pub fn show(sources: &Sources, errors: Vec<Error>) {
     for error in errors {
-        eprintln!("{}", error.render(sources));
+        tell(&error.render(sources));
+    }
+}
+
+thread_local! {
+    /// What `tell` has shown, if it must not repeat anything.
+    static SHOWN: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
+}
+
+/// From now on this command shows the same problem once, though several projects have it.
+pub fn show_once() {
+    SHOWN.set(Some(HashSet::new()));
+}
+
+/// Shows a problem.
+fn tell(text: &str) {
+    let is_new = SHOWN.with_borrow_mut(|shown| {
+        let shown = shown.as_mut();
+        shown.is_none_or(|shown| shown.insert(text.to_string()))
+    });
+    if is_new {
+        eprintln!("{text}");
     }
 }
 
@@ -326,7 +395,10 @@ pub fn check_can_reread(path: &Path) -> Result<(), ()> {
 }
 
 pub fn cannot_read(name: &str, error: &io::Error) {
-    eprintln!("dzyga: could not read `{name}`: {}", reason(error));
+    tell(&format!(
+        "dzyga: could not read `{name}`: {}",
+        reason(error)
+    ));
 }
 
 fn reason(error: &io::Error) -> String {

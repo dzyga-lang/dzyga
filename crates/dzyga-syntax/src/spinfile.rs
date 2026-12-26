@@ -1,9 +1,11 @@
 use crate::{BUILTIN_TYPES, Error, Op, Span, StrPart, Style, Token, TokenKind, lex_at};
 
 mod dynamic;
+mod members;
 mod needed;
 mod spinspec;
 
+pub use members::{MemberPath, Members, find_members};
 pub use needed::{Needed, Origin};
 pub use spinspec::{Spinspec, parse_spinspec_at};
 
@@ -39,12 +41,16 @@ const TAKEN: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spinfile {
     pub environments: Vec<String>,
-    /// How `dzyga fmt` writes the code.
-    pub format: Style,
+    /// How `dzyga fmt` writes the code, if it is said here.
+    pub format: Option<Style>,
     pub spins: Vec<Needed>,
     /// Set by `allow_dynamic false`: spins that can be dynamic anyway and their places.
     pub no_dynamic: Option<Vec<(String, Span)>>,
     pub rust: Option<RustFolder>,
+    /// Other projects of the repository.
+    pub members: Option<Members>,
+    /// Commands about the whole repository: only its root can have them. In the order of the text.
+    pub for_root: Vec<(&'static str, Span)>,
 }
 
 /// `rust "rust"`: the folder with `Cargo.toml`.
@@ -69,10 +75,12 @@ impl Default for Spinfile {
     fn default() -> Self {
         Self {
             environments: ENVIRONMENTS.map(String::from).to_vec(),
-            format: Style::default(),
+            format: None,
             spins: Vec::new(),
             no_dynamic: None,
             rust: None,
+            members: None,
+            for_root: Vec::new(),
         }
     }
 }
@@ -99,6 +107,8 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
     let mut spins: Vec<Needed> = Vec::new();
     let mut no_dynamic = None;
     let mut rust = None;
+    let mut members = None;
+    let mut for_root = Vec::new();
     while let Some(line) = next_line(&mut rest) {
         let (word, args) = line.split_first().expect("empty lines are skipped");
         let read = match &word.kind {
@@ -106,6 +116,7 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
                 fail(whole(line), "`environments` in `Spinfile` already exist")
             }
             TokenKind::Name(name) if name == "environments" => {
+                for_root.push(("environments", whole(line)));
                 read_environments(word, args).map(|names| environments = Some(names))
             }
             TokenKind::Name(name) if name == "format" && format.is_some() => {
@@ -115,13 +126,24 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
                 Style::read(line, &mut rest).map(|style| format = Some(style))
             }
             TokenKind::Name(name) if name == "spin" => needed::read(line, &spins).map(|spin| {
+                if spin.is_forced {
+                    for_root.push(("force: true", spin.span));
+                }
                 spins.push(spin);
             }),
             TokenKind::Name(name) if name == "allow_dynamic" && no_dynamic.is_some() => {
                 dynamic::again(line)
             }
             TokenKind::Name(name) if name == "allow_dynamic" => {
+                for_root.push(("allow_dynamic", whole(line)));
                 dynamic::read(line).map(|found| no_dynamic = Some(found))
+            }
+            TokenKind::Name(name) if name == "members" && members.is_some() => {
+                fail(whole(line), "`members` in `Spinfile` already exist")
+            }
+            TokenKind::Name(name) if name == "members" => {
+                for_root.push(("members", whole(line)));
+                members::read(line).map(|found| members = Some(found))
             }
             TokenKind::Name(name) if name == "rust" && rust.is_some() => {
                 fail(whole(line), "`rust` in `Spinfile` already exists")
@@ -136,10 +158,12 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
     let default = Spinfile::default();
     Ok(Spinfile {
         environments: environments.unwrap_or(default.environments),
-        format: format.unwrap_or(default.format),
+        format,
         spins,
         no_dynamic: no_dynamic.flatten(),
         rust,
+        members,
+        for_root,
     })
 }
 
@@ -256,7 +280,7 @@ fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     if name != "dzyga" {
         let message = format!(
             "`Spinfile` can only have the language version, `dzyga \"{VERSION}\"`, \
-             `environments`, `spin`, `format`, `rust` and `allow_dynamic`"
+             `environments`, `spin`, `format`, `rust`, `allow_dynamic` and `members`"
         );
         return fail(whole(line), message);
     }
