@@ -249,6 +249,8 @@ impl Merge<'_> {
             duration: self.library_class(new.duration, old.duration),
             is_checked: new.is_checked,
             has_boundary: new.has_boundary,
+            created: Default::default(),
+            tracked: Default::default(),
         };
         if self.map.has_failed {
             return None;

@@ -13,7 +13,7 @@ use crate::changes::{inner, open_walks};
 use crate::methods::{SORT_LIKE, build_methods, library_method, typed_methods};
 use crate::types::type_name;
 use crate::{
-    BlockId, BlockSource, End, FuncId, Function, InstrKind, ItemPart, Known, Program, Ty, Types,
+    BlockId, BlockSource, ClassId, End, FuncId, Function, InstrKind, ItemPart, Known, Program, Ty, Types,
     Use, VarId, Written, arrange,
 };
 
@@ -254,7 +254,7 @@ impl Copies<'_> {
                 Ty::Array(_) | Ty::Range => {
                     self.library(caller, *receiver, name, args, block.as_ref())
                 }
-                Ty::Struct(_) if block.is_some() => {
+                Ty::Struct(_) | Ty::Class(_) if block.is_some() => {
                     self.method_with_block(caller, *receiver, name, args, written, block)
                 }
                 // Who made the value has told about it.
@@ -311,10 +311,14 @@ impl Copies<'_> {
         block: &Option<BlockSource>,
     ) -> Planned {
         let program = self.program;
-        let Ty::Struct(id) = caller.function.vars[receiver].ty else {
-            unreachable!("only structs get here");
+        let ty = caller.function.vars[receiver].ty;
+        let (Ty::Struct(id) | Ty::Class(id)) = ty else {
+            unreachable!("only structs and objects get here");
         };
         let class = &program.classes[id];
+        if matches!(ty, Ty::Class(_)) && !self.is_one_method(id, name) {
+            return Planned::Ordinary;
+        }
         let from = caller.function.class;
         let found = crate::Class::find(&program.classes, id, class.runs(name), from);
         let Ok(Use::Method(found)) = found else {
@@ -347,12 +351,25 @@ impl Copies<'_> {
             given.push(match (place, param.default) {
                 (Some(place), _) => Argument::Given(args[place]),
                 (None, Some(default)) => {
-                    Argument::Default(self.reach(caller, default, known.clone()))
+                    Argument::Default(self.reach(caller.at(), default, known.clone()))
                 }
                 (None, None) => return Planned::Told,
             });
         }
         self.planned(caller, method.func, known, given, block)
+    }
+
+    /// Whether every object of this class has the same method, and nothing is checked around it: only
+    /// then its code can stand in another function.
+    fn is_one_method(&self, id: ClassId, name: &str) -> bool {
+        let classes = &self.program.classes;
+        let func = |class: &crate::Class| class.method(name).map(|method| method.func);
+        let own = func(&classes[id]);
+        let base = self.program.types.base(id);
+        classes.iter().enumerate().all(|(heir, class)| {
+            !crate::ir::inherits(classes, heir, base)
+                || func(class) == own && class.invariants.is_empty()
+        })
     }
 
     /// A method of an array or of a range that is written in Dzyga.

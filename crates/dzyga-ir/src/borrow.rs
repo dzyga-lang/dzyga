@@ -749,6 +749,7 @@ impl<'a> View<'a> {
             | InstrKind::Broken(_)
             | InstrKind::Accept
             | InstrKind::Inline(_)
+            | InstrKind::Object(_)
             | InstrKind::Old(_)
             | InstrKind::Assert { .. }
             | InstrKind::Dbg { .. }

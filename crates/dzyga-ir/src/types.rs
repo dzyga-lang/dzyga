@@ -774,6 +774,7 @@ impl Known<'_> {
             InstrKind::Nil
             | InstrKind::Accept
             | InstrKind::Inline(_)
+            | InstrKind::Object(_)
             | InstrKind::Puts(_)
             | InstrKind::Dbg { .. }
             | InstrKind::Debugger { .. }
