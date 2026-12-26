@@ -205,7 +205,13 @@ impl Code<'_, '_> {
                 class,
                 field,
             } => {
-                let place = self.field_pointer(*class, *object, *field);
+                let place = match self.ty(*object) {
+                    Ty::Class(_) => {
+                        let object = self.kept_object(target, *object);
+                        self.object_field(*class, &object, *field)
+                    }
+                    _ => self.field_pointer(*class, *object, *field),
+                };
                 let ty = self.module.program.classes[*class].fields[*field].ty;
                 self.read(target, ty, &place);
             }
@@ -215,6 +221,10 @@ impl Code<'_, '_> {
                 field,
                 value,
             } => {
+                if let Ty::Class(_) = self.ty(*object) {
+                    self.write_object(*class, *object, *field, *value);
+                    return false;
+                }
                 let object = self.pointer(*object);
                 self.write_field(*class, &object, *field, *value);
             }
@@ -443,8 +453,12 @@ impl Code<'_, '_> {
         room: Option<String>,
         span: Span,
     ) -> Option<Given> {
-        let calls = self.depth() + calls;
-        self.check_depth(calls, span);
+        // `dzyga run` makes no call where there is a bridge.
+        let is_bridge = self.module.program.functions[func].is_bridge;
+        let calls = self.depth() + calls - usize::from(is_bridge);
+        if calls > 0 {
+            self.check_depth(calls, span);
+        }
         self.check_shared(func, args, span);
         let ty = self.module.program.functions[func].result;
         let is_big = self.module.is_big(ty);
@@ -477,7 +491,8 @@ impl Code<'_, '_> {
             }
         }
         if self.module.blaming.contains(&func) {
-            let site = self.module.site(span);
+            let blame = self.blame.take();
+            let site = blame.unwrap_or_else(|| self.site_of(span));
             write!(values, "{site}, ").unwrap();
         }
         if self.module.allocating.contains(&func) {
@@ -501,6 +516,19 @@ impl Code<'_, '_> {
         }
         self.line(&call);
         None
+    }
+
+    /// Checks `invariant` of an object. `blame` is the site for the message, the caller if there is
+    /// none.
+    pub fn call_invariant(
+        &mut self,
+        func: FuncId,
+        object: Given,
+        blame: Option<String>,
+        span: Span,
+    ) {
+        self.blame = blame;
+        self.call_ready(func, &[object], 1, None, span);
     }
 
     /// Calls a function, its result goes to `target`.
@@ -594,7 +622,7 @@ impl Code<'_, '_> {
                 // The default value is computed inside the call of the method.
                 let value = self.call_ready(default, &ready, 2, None, span);
                 if let Some(Given {
-                    ty: ty @ (Ty::Text | Ty::Array(_)),
+                    ty: ty @ (Ty::Text | Ty::Array(_) | Ty::Class(_)),
                     code,
                     ..
                 }) = &value
@@ -665,6 +693,7 @@ impl Code<'_, '_> {
         self.flush();
         let places = sides.map(|side| match self.module.bare(self.ty(side)) {
             Ty::Array(_) => self.header(side),
+            Ty::Class(_) => self.load(side),
             _ => self.pointer(side),
         });
         if let Some(same) = self.equal_deep(types, &places, span) {
@@ -678,7 +707,7 @@ impl Code<'_, '_> {
             .saturating_add(EQUAL_FRAME * depth);
         self.compared_frame = self.compared_frame.max(frame);
         let [a, b] = places;
-        let site = self.module.site(span);
+        let site = self.site_of(span);
         let calls = self.calls();
         let heap = self.module.equal_context(types[0]);
         self.value(&format!(

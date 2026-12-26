@@ -53,7 +53,7 @@ pub fn plan(
 ) -> Result<BTreeMap<FuncId, Inline>, Error> {
     let graph = Graph::new(program, bodies);
     let (order, recursive) = graph.order();
-    check_size(program, bodies, &recursive)?;
+    check_size(program, &with_bridges(program, bodies, &graph), &recursive)?;
 
     let mut plan = BTreeMap::new();
     // Sizes together with what is put inside.
@@ -87,6 +87,22 @@ pub fn plan(
         full.insert(id, Body { instrs, frame });
     }
     Ok(plan)
+}
+
+/// A bridge is not in the count of calls, so its place belongs to those who call it.
+fn with_bridges(
+    program: &Program,
+    bodies: &BTreeMap<FuncId, Body>,
+    graph: &Graph,
+) -> BTreeMap<FuncId, Body> {
+    let full = bodies.iter().map(|(id, body)| {
+        let bridges = graph.calls[id].iter();
+        let bridges = bridges.filter(|func| program.functions[**func].is_bridge);
+        let more = bridges.map(|func| bodies[func].frame).max();
+        let frame = body.frame.saturating_add(more.unwrap_or(0));
+        (*id, Body { frame, ..*body })
+    });
+    full.collect()
 }
 
 fn check_size(

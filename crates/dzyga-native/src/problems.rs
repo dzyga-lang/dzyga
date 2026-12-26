@@ -6,7 +6,6 @@ mod blocks;
 mod classes;
 mod collections;
 mod constants;
-mod contracts;
 mod enums;
 mod errors;
 mod library;
@@ -56,7 +55,6 @@ pub fn problem(program: &Program, function: &Function, kind: &InstrKind) -> Opti
         classes::problem,
         enums::problem,
         constants::problem,
-        contracts::problem,
         library::problem,
         tests::problem,
     ];

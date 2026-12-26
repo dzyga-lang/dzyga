@@ -455,6 +455,7 @@ impl Builder<'_> {
             | InstrKind::Broken(..)
             | InstrKind::Accept
             | InstrKind::Inline(..)
+            | InstrKind::Object(..)
             | InstrKind::Old(..)
             | InstrKind::Quote { .. }
             | InstrKind::Exit(..)
@@ -592,6 +593,7 @@ impl Builder<'_> {
             | InstrKind::Broken(..)
             | InstrKind::Accept
             | InstrKind::Inline(..)
+            | InstrKind::Object(..)
             | InstrKind::Old(..)
             | InstrKind::Quote { .. }
             | InstrKind::Exit(..)

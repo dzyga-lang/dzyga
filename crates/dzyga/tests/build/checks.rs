@@ -47,7 +47,7 @@ fn not_supported_yet() {
 }
 
 #[test]
-fn errors_and_objects_are_not_supported() {
+fn errors_are_not_supported() {
     let source = "error Wrong\nend\ndef f : Int raises Wrong\n  raise Wrong.new\nend\n\
                   begin\n  puts f()\nrescue e : Wrong\n  puts 1\nend";
     let folder = save("raise", source);
@@ -55,15 +55,6 @@ fn errors_and_objects_are_not_supported() {
     assert_eq!(code, Some(1), "{errors}");
     assert!(
         errors.contains("a.dzg:4:3: not supported yet: "),
-        "{errors}"
-    );
-
-    let source = "class Point\n  x : Int\nend\npoint = Point.new(x: 1)";
-    let folder = save("object", source);
-    let (code, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
-    assert_eq!(code, Some(1), "{errors}");
-    assert!(
-        errors.contains("a.dzg:4:9: not supported yet: "),
         "{errors}"
     );
 }
@@ -137,17 +128,6 @@ fn type_error_in_an_empty_body_in_a_project() {
     assert_eq!((code, &*output), (Some(1), ""));
     let expected = "lib/e.dzg:2:5: expected `Int`, but this is `nil`";
     assert!(errors.starts_with(expected), "{errors}");
-}
-
-#[test]
-fn new_of_a_class_is_one_error() {
-    let class = "class P\n  writable x : Int\n  y : Int = 2\nend\n";
-    let object = ("5:5", "an object of `P`");
-    check_errors("one_new", &format!("{class}p = P.new(x: 1)"), &[object]);
-    // A change after `new` is a separate one.
-    let source = format!("{class}p = P.new(x: 1)\np.x = 5");
-    let expected = [object, ("6:1", "changing a field")];
-    check_errors("object_and_a_change", &source, &expected);
 }
 
 /// The place is `begin`, even if there is no code in it.

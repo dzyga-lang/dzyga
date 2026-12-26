@@ -13,12 +13,12 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use dzyga_ir::{BinaryOp, FuncId, InstrKind, Program, Ty, VarId};
+use dzyga_ir::{BinaryOp, EnumId, FuncId, InstrKind, Program, Ty, VarId};
 
 use super::arrays::{DATA, SIZE, stored};
 use super::parts::in_memory;
 use super::{Code, Module, llvm};
-use crate::structs::{calls, equalities, inner, shown, visit, visit_value};
+use crate::structs::{calls, equalities, inner, is_boxed, shown, visit, visit_value};
 
 /// The line that goes away or becomes the end of the entry, see `Code::frame`.
 const LEAVE: &str = "  ; leave\n";
@@ -44,20 +44,30 @@ impl Spot {
 fn has_references(program: &Program, ty: Ty) -> bool {
     let mut found = false;
     visit_value(program, ty, |ty| {
-        found |= matches!(ty, Ty::Text | Ty::Array(_));
+        found |= match ty {
+            Ty::Text | Ty::Array(_) | Ty::Class(_) => true,
+            Ty::Enum(id) => has_boxes(program, id),
+            _ => false,
+        };
         !found
     });
     found
 }
 
+/// Whether some variant keeps its data in the heap.
+pub fn has_boxes(program: &Program, id: EnumId) -> bool {
+    let mut variants = 0..program.enums[id].variants.len();
+    variants.any(|variant| is_boxed(program, id, variant))
+}
+
 /// Whether comparing two such values can need copies in the heap: an own `==` that waits.
 fn keeps_pairs(program: &Program, ty: Ty) -> bool {
-    let mut has_arrays = false;
+    let mut has_references = false;
     visit(program, ty, |ty| {
-        has_arrays |= matches!(ty, Ty::Array(_));
-        !has_arrays
+        has_references |= matches!(ty, Ty::Array(_) | Ty::Class(_));
+        !has_references
     });
-    has_arrays && !equalities(program, ty).is_empty()
+    has_references && !equalities(program, ty).is_empty()
 }
 
 /// Functions that can take memory in the heap, themselves or through others. `lazy` are the texts
@@ -94,6 +104,9 @@ pub fn allocating(
             InstrKind::Index { target, args, .. } => {
                 matches!(ty(target), Ty::Array(_)) && ty(&args[0]) == Ty::Range
             }
+            InstrKind::New(class) => !program.classes[*class].is_struct(),
+            InstrKind::Variant { of, variant, .. } => is_boxed(program, *of, *variant),
+            InstrKind::Plain(_) => true,
             InstrKind::Array(_) => !own[id].contains(&instr.target),
             InstrKind::Join(_)
             | InstrKind::Elements(_)
@@ -170,7 +183,7 @@ impl Module<'_> {
         name
     }
 
-    fn mark_helper(&mut self, name: &str, body: &str) {
+    pub fn mark_helper(&mut self, name: &str, body: &str) {
         writeln!(
             self.helpers,
             "define internal void {name}(ptr %marks, ptr %x) nounwind {{\n{body}  ret void\n}}"
@@ -179,7 +192,7 @@ impl Module<'_> {
     }
 
     /// Shows the GC what lies at this pointer. `name` is a free name.
-    fn mark_part(&mut self, ty: Ty, pointer: &str, name: &str) -> String {
+    pub fn mark_part(&mut self, ty: Ty, pointer: &str, name: &str) -> String {
         match ty {
             ty if in_memory(ty) => {
                 format!("  call void {}(ptr %marks, ptr {pointer})\n", self.mark(ty))
@@ -220,14 +233,40 @@ impl Module<'_> {
             let mut mark = "null".to_string();
             if self.has_references(ty) {
                 mark = format!("@markcopy_{kind}");
-                let inside = self.mark(ty);
+                let inside = self.mark_part(ty, "%v", "%y");
                 // The value lies after the word of the GC.
-                let body = format!(
-                    "  %v = getelementptr inbounds i8, ptr %x, i64 8\n  \
-                     call void {inside}(ptr %marks, ptr %v)\n"
-                );
+                let body = format!("  %v = getelementptr inbounds i8, ptr %x, i64 8\n{inside}");
                 self.mark_helper(&mark, &body);
             }
+            writeln!(
+                self.constants,
+                "{name} = private constant {{ ptr, ptr, ptr }} {{ ptr {mark}, ptr null, ptr null }}, \
+                 align 8"
+            )
+            .unwrap();
+        }
+        format!("ptr {name}")
+    }
+
+    /// The description of the data of a variant that lies in the heap.
+    pub fn box_shape(&mut self, id: EnumId, variant: usize) -> String {
+        let name = format!("@boxshape_{id}_{variant}");
+        if self.marked.insert(name.clone()) {
+            let mark = format!("@markbox_{id}_{variant}");
+            let mut body = String::new();
+            let types = &self.program.enums[id].variants[variant].types;
+            for (i, ty) in types.iter().enumerate() {
+                if self.has_references(*ty) {
+                    let part = i + 1;
+                    writeln!(
+                        body,
+                        "  %p{i} = getelementptr inbounds %b{id}_{variant}, ptr %x, i32 0, i32 {part}"
+                    )
+                    .unwrap();
+                    body += &self.mark_part(*ty, &format!("%p{i}"), &format!("%v{i}"));
+                }
+            }
+            self.mark_helper(&mark, &body);
             writeln!(
                 self.constants,
                 "{name} = private constant {{ ptr, ptr, ptr }} {{ ptr {mark}, ptr null, ptr null }}, \

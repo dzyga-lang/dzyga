@@ -12,7 +12,7 @@ use dzyga_syntax::Error;
 
 use crate::arrays::{borrowed, on_stack};
 use crate::check::unsupported;
-use crate::structs::{calls, has_self, inner, method, parts, visit_value};
+use crate::structs::{calls, has_self, inner, is_new, method, object_change, parts, visit_value};
 
 /// What lies in each variable: `T?` also where the IR says `T`, if `nil` gets there.
 pub fn stored(program: &Program, function: &Function) -> Vec<Ty> {
@@ -120,6 +120,17 @@ fn given(program: &Program, function: &Function, kind: &InstrKind, stored: &[Ty]
             "to_f" => Some(program.types.optional(Ty::Float)),
             _ => None,
         },
+        // The only methods of an array here that give its element.
+        InstrKind::Method { receiver, name, .. }
+        | InstrKind::Member {
+            object: receiver,
+            name,
+            ..
+        } if let Ty::Array(id) = ty(receiver)
+            && matches!(&**name, "first" | "last") =>
+        {
+            Some(program.types.optional(program.types.item(id)))
+        }
         kind @ (InstrKind::Method { .. } | InstrKind::Member { .. }) => {
             let (_, class, found) = method(program, function, kind)?;
             match found {
@@ -260,6 +271,10 @@ impl<'a> Places<'a> {
 
     pub fn root(&self, mut id: VarId) -> Root {
         loop {
+            // Others can have the same object.
+            if let Ty::Class(_) = self.function.vars[id].ty {
+                return Root::Shared;
+            }
             if let Ty::Array(_) = self.function.vars[id].ty {
                 return match self.own.contains(&id) && !self.borrowed.contains(&id) {
                     true => Root::Own,
@@ -388,12 +403,12 @@ fn written(program: &Program, function: &Function, kind: &InstrKind, target: Var
             _ => None,
         },
         kind => {
+            if let Some((_, ty)) = object_change(program, function, kind) {
+                return Some(ty);
+            }
             let (object, class, field) = field_change(program, function, kind)?;
             // `new` writes the fields of a struct that nobody has seen yet.
-            let mut instrs = function.blocks.iter().flat_map(|block| &block.instrs);
-            let is_new = instrs
-                .any(|instr| instr.target == object && matches!(instr.kind, InstrKind::New(_)));
-            (!is_new).then(|| program.classes[class].fields[field].ty)
+            (!is_new(function, object)).then(|| program.classes[class].fields[field].ty)
         }
     }
 }
@@ -431,7 +446,7 @@ fn find_clearing(program: &Program) -> Clearing {
                 InstrKind::SetIndex { target, .. } => places.is_local(*target),
                 kind => match field_change(program, function, kind) {
                     Some((object, ..)) => places.is_local(object),
-                    None => true,
+                    None => object_change(program, function, kind).is_none(),
                 },
             };
             if !is_local && let Some(ty) = written(program, function, &instr.kind, instr.target) {

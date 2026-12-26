@@ -10,7 +10,7 @@ use dzyga_ir::changes::{calls_on, copying_operator, field_change};
 use dzyga_ir::{BinaryOp, ClassId, FuncId, InstrKind, Program, Ty, VarId};
 
 use crate::optional::{Places, Root};
-use crate::structs::{calls, visit_value};
+use crate::structs::{calls, object_change, visit_value};
 
 #[derive(Default)]
 pub struct Touched {
@@ -74,6 +74,10 @@ impl Touched {
                         {
                             written.insert(ty(object));
                         }
+                        // The object itself does not move, but a method can work with a struct in
+                        // its field.
+                        let field = object_change(program, function, kind);
+                        written.extend(field.map(|(_, ty)| ty));
                     }
                 }
                 if let Some((object, funcs, _)) = calls_on(program, function, &instr.kind)
