@@ -1196,3 +1196,18 @@ end
         &["14\n98\n"],
     );
 }
+
+#[test]
+fn variables_of_the_file_stay_after_shared_examples() {
+    check(
+        "total = 5\nshared_examples \"a\" do\n  it \"b\" do\n    puts 1\n  end\nend\nputs total\n\
+         describe \"c\" do\n  it_behaves_like \"a\"\nend\n",
+        &["1\n"],
+    );
+    check_error(
+        "total = 5\nshared_examples \"a\" do\n  it \"b\" do\n    puts total\n  end\nend\n\
+         describe \"c\" do\n  it_behaves_like \"a\"\nend\n",
+        "total",
+        &["there is no variable or function called that"],
+    );
+}
