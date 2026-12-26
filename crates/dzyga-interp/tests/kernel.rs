@@ -166,7 +166,7 @@ fn typo() {
 
 #[test]
 fn no_such_function() {
-    let all = ["`puts`", "`gets`", "`exit`", "`loop`", "`dbg`"];
+    let all = ["`puts`", "`gets`", "`exit`", "`loop`", "`dbg`", "`marks`"];
     wrong("Kernel.sleep 1", "Kernel.sleep 1", &all);
     // Errors in the arguments are shown too.
     assert_eq!(errors("Kernel.sleep(oops)").len(), 2);

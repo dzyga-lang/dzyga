@@ -36,6 +36,7 @@ use crate::keys;
 use crate::lazy::{self, Pending};
 use crate::lent;
 use crate::making::Maker;
+use crate::marks;
 use crate::memo;
 use crate::ops;
 use crate::output::Output;
@@ -1735,6 +1736,14 @@ fn go_on(
                 let ty = tags::resolve(program, *ty, frame.env.as_deref());
                 Ok(Value::Type(ty))
             }
+            InstrKind::Marks { object, ty } => {
+                marks::lambdas(program, &vars[*object], marks::wanted(&vars[*ty]))
+            }
+            InstrKind::OnlyMarks { marks, ty } => Ok(marks::only(
+                program,
+                &vars[*marks],
+                marks::wanted(&vars[*ty]),
+            )),
             InstrKind::ToJson(value) => json::write(program, &vars[*value]),
             InstrKind::Rust { .. } => match call_rust(program, frames, input, output, instr)? {
                 FromRust::Value(value) => Ok(value),

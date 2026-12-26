@@ -1,0 +1,110 @@
+# A small web framework in a module: `@get` and `@post` only mark a method, and the router takes the
+# list of marks with `marks`.
+module Web
+  mixin Reply
+    abstract def body : String
+  end
+
+  class Request
+    path : String
+    params : Hash(String, String) = {}
+  end
+
+  class Route
+    verb : String
+    path : String
+    name : String
+    handler : Request -> Reply raises Error
+
+    def match(verb : String, path : String) : Hash(String, String)?
+      return nil if verb != self.verb
+      mine = self.path.split("/")
+      other = path.split("/")
+      return nil if mine.size != other.size
+      params : Hash(String, String) = {}
+      mine.each_with_index do |part, i|
+        if part.start_with?(":")
+          params[part.sub(":", "")] = other[i]
+        else
+          return nil if part != other[i]
+        end
+      end
+      params
+    end
+  end
+
+  # `method` is a lambda that calls the method below the mark.
+  decorator get(path : String)
+    mark do |method|
+      Route.new(verb: "GET", path: path, name: method.name, handler: method)
+    end
+  end
+
+  decorator post(path : String)
+    mark do |method|
+      Route.new(verb: "POST", path: path, name: method.name, handler: method)
+    end
+  end
+
+  class App
+  end
+
+  class Router
+    apps : Array(App)
+
+    def call(verb : String, path : String) : Reply raises Error
+      for app in apps
+        # The types of handlers are checked before the start, on the lines with `@get`.
+        for route in marks(app, Route)
+          params = route.match(verb, path)
+          return route.handler.call(Request.new(path: path, params: params)) if params
+        end
+      end
+      "404"
+    end
+  end
+end
+
+extend String
+  include Web::Reply
+
+  def body : String
+    self
+  end
+end
+
+use Web
+
+class Site < Web::App
+  @get("/hello/:name")
+  def hello(req : Web::Request) : String
+    "Hi, #{req.params["name"]}"
+  end
+end
+
+class Orders < Web::App
+  count : Int = 0
+
+  @get("/orders")
+  def index(req : Web::Request) : String
+    "orders: #{count}"
+  end
+
+  @post("/orders")
+  def create(req : Web::Request) : String
+    count += 1
+    "created #{count}"
+  end
+end
+
+router = Web::Router.new(apps: [Site.new, Orders.new])
+puts router.call("GET", "/hello/Anya").body
+puts router.call("POST", "/orders").body
+puts router.call("GET", "/orders").body
+puts router.call("GET", "/nope").body
+
+for app in router.apps
+  for route in marks(app, Web::Route)
+    puts "#{route.verb} #{route.path} -> #{route.name}"
+  end
+end

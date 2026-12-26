@@ -187,6 +187,15 @@ pub enum Checked {
 }
 
 impl Program {
+    /// The marks of all methods of an object: of the class itself, then of its mixins and of the
+    /// parent, in the order in which a method is looked up. An overridden method has none.
+    pub fn marks_of(&self, class: ClassId) -> impl Iterator<Item = &Mark> {
+        let methods = &self.classes[class].methods;
+        let line = std::iter::successors(Some(class), |id| self.classes[*id].parent);
+        let marks = line.flat_map(|id| &self.classes[id].marks);
+        marks.filter(|mark| methods.iter().any(|method| method.func == mark.method))
+    }
+
     pub const ARGS: ConstId = 0;
 
     /// Whether this constant is a `config`.
@@ -470,6 +479,22 @@ pub struct Class {
     pub invariants: Vec<FuncId>,
     /// `def self.`: they are called directly, here they are only for the hint in `panic`.
     pub class_methods: Vec<ClassMethod>,
+    /// Marks of its own methods from top to bottom.
+    pub marks: Vec<Mark>,
+}
+
+/// `@get("/")` above a method, where `get` is a decorator with `mark`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    /// The number by which the method is called. A heir that overrides the method does not have its
+    /// marks.
+    pub method: FuncId,
+    /// It creates the mark. It is a lambda, and its only cell is the object itself.
+    pub func: FuncId,
+    /// The type of the mark.
+    pub ty: Ty,
+    /// The line with `@` and the text of the decorator.
+    pub written: [Span; 2],
 }
 
 /// `key user_id : Int`: `Wallet.at(5)` is always the same actor.
@@ -1878,6 +1903,16 @@ pub enum InstrKind {
     /// What `@memoized` has remembered for these arguments: a tuple of one value or `nil`. The
     /// table is in the object.
     Recall(Box<Recall>),
+    /// Lambdas that create the marks of the object, only the ones that can be of this type.
+    Marks {
+        object: VarId,
+        ty: VarId,
+    },
+    /// The ready marks of this type.
+    OnlyMarks {
+        marks: VarId,
+        ty: VarId,
+    },
     /// Remembers the value for these arguments.
     Remember {
         object: VarId,
@@ -2421,6 +2456,7 @@ impl InstrKind {
                 let args = recall.args.iter().copied();
                 std::iter::once(recall.object).chain(args).collect()
             }
+            Self::Marks { object: one, ty } | Self::OnlyMarks { marks: one, ty } => vec![*one, *ty],
             Self::Remember {
                 object,
                 args,
@@ -2621,6 +2657,10 @@ impl InstrKind {
             Self::Recall(recall) => {
                 see(&mut recall.object);
                 recall.args.iter_mut().for_each(see);
+            }
+            Self::Marks { object: one, ty } | Self::OnlyMarks { marks: one, ty } => {
+                see(one);
+                see(ty);
             }
             Self::Remember {
                 object,

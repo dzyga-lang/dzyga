@@ -16,7 +16,7 @@ pub const NOT_A_VALUE: &str = "`Kernel` is not a value, it only has the full nam
                                functions: `Kernel.puts \"text\"`";
 
 /// The functions that have a full name. The other built-in names are words of the language.
-pub const FUNCTIONS: &[&str] = &["puts", "gets", "exit", "loop", "dbg"];
+pub const FUNCTIONS: &[&str] = &["puts", "gets", "exit", "loop", "dbg", "marks"];
 
 /// A macro runs before the program, so it has nobody to talk to.
 const NOT_IN_MACRO: &[&str] = &["puts", "gets", "exit"];
@@ -125,8 +125,8 @@ impl Builder<'_> {
                 format!("`Kernel` has no function `{name}`, maybe you meant `Kernel.{known}`")
             } else {
                 format!(
-                    "`Kernel` has no function `{name}`, there are `puts`, `gets`, `exit`, `loop` \
-                     and `dbg`"
+                    "`Kernel` has no function `{name}`, there are `puts`, `gets`, `exit`, `loop`, \
+                     `dbg` and `marks`"
                 )
             })
         } else if self.cx.in_macro && NOT_IN_MACRO.contains(&name) {

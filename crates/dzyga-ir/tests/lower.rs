@@ -513,7 +513,7 @@ fn return_without_value_in_a_function_with_result() {
 
 #[test]
 fn function_with_a_builtin_name() {
-    for name in ["puts", "panic", "exit", "gets", "loop", "dbg"] {
+    for name in ["puts", "panic", "exit", "gets", "loop", "dbg", "marks"] {
         let def = format!("def {name}(x : Int)\nend");
         let message = format!("`{name}` is a built-in function, choose another name for yours");
         // The call does not give a second error.

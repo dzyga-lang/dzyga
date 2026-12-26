@@ -527,6 +527,44 @@ end
     }
 }
 
+/// The marks of a method are the ones in the patch, as other decorators.
+#[test]
+fn mark_of_the_spin() {
+    let http = "module Http
+  class Route
+    path : String
+    code : Int -> Int
+  end
+  decorator get(path : String)
+    mark do |method|
+      Route.new(path: \"#{path} #{method.name}\", code: method)
+    end
+  end
+  class Page
+    @get(\"/size\")
+    def size(n : Int) : Int
+      n
+    end
+    @get(\"/other\")
+    def other(n : Int) : Int
+      n
+    end
+  end
+end
+";
+    let patch = |decorator: &str| {
+        format!(
+            "patch Http::Page\n{decorator}  def size(n : Int) : Int\n    original + 1\n  end\nend\n"
+        )
+    };
+    let main = "for route in marks(Http::Page.new, Http::Route)\n  puts \"#{route.path} \
+                #{route.code.call(1)}\"\nend\n";
+    let same = "/size size 2\n/other other 1\n";
+    let app = patched("marked", http, &patch("  @get(\"/size\")\n"), main, same);
+    app.save("app/patches/a.dzg", &patch(""));
+    app.runs("/other other 1\n");
+}
+
 #[test]
 fn all_kinds_of_methods() {
     let http = "module Http

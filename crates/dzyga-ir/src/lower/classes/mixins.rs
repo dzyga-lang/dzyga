@@ -300,6 +300,7 @@ impl Context {
             package: info.package.clone(),
             name: info.name.clone(),
             scope: info.scope,
+            marks: Vec::new(),
             parent,
             params: crate::Params::default(),
             kin,
