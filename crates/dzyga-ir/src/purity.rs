@@ -56,6 +56,9 @@ struct Purity<'a> {
     outer_writes: HashSet<(FuncId, VarId)>,
 }
 
+// Every `match` below that asks what an instruction does names all of them, without `_`: a new one
+// has to be put somewhere and is not safe by accident.
+
 /// What to look for.
 #[derive(Clone, Copy, PartialEq)]
 enum Rule {
@@ -219,7 +222,101 @@ impl<'a> Outside<'a> {
                 SpreadCall::Method { receiver, .. } => *receiver,
                 _ => return None,
             },
-            _ => return None,
+            InstrKind::Nil
+            | InstrKind::Bool(..)
+            | InstrKind::Int(..)
+            | InstrKind::Float(..)
+            | InstrKind::Symbol(..)
+            | InstrKind::Str(..)
+            | InstrKind::Copy(..)
+            | InstrKind::Move(..)
+            | InstrKind::Outer(..)
+            | InstrKind::Place(..)
+            | InstrKind::Cast { .. }
+            | InstrKind::Snapshot(..)
+            | InstrKind::Message(..)
+            | InstrKind::SetOuter(..)
+            | InstrKind::NewCell(..)
+            | InstrKind::HasSlot { .. }
+            | InstrKind::Slot { .. }
+            | InstrKind::SetSlot { .. }
+            | InstrKind::Recall(..)
+            | InstrKind::Remember { .. }
+            | InstrKind::Load(..)
+            | InstrKind::Store { .. }
+            | InstrKind::Lambda { .. }
+            | InstrKind::Const(..)
+            | InstrKind::SetConst(..)
+            | InstrKind::Unary(..)
+            | InstrKind::WithInt { .. }
+            | InstrKind::Binary { .. }
+            | InstrKind::Text(..)
+            | InstrKind::Shown(..)
+            | InstrKind::Plain(..)
+            | InstrKind::Hash(..)
+            | InstrKind::PlainHash(..)
+            | InstrKind::Same(..)
+            | InstrKind::Concat(..)
+            | InstrKind::Bound(..)
+            | InstrKind::Range { .. }
+            | InstrKind::Array(..)
+            | InstrKind::NewHash(..)
+            | InstrKind::NewSet(..)
+            | InstrKind::Join(..)
+            | InstrKind::SetFrom(..)
+            | InstrKind::Sum(..)
+            | InstrKind::Tuple(..)
+            | InstrKind::CheckTuple { .. }
+            | InstrKind::CheckParts { .. }
+            | InstrKind::Part { .. }
+            | InstrKind::Rest { .. }
+            | InstrKind::Index { .. }
+            | InstrKind::SetIndex { .. }
+            | InstrKind::Walk { .. }
+            | InstrKind::Item { .. }
+            | InstrKind::EndWalk
+            | InstrKind::Call { .. }
+            | InstrKind::CallBlock { .. }
+            | InstrKind::Splat(..)
+            | InstrKind::Elements(..)
+            | InstrKind::CheckWith(..)
+            | InstrKind::Variant { .. }
+            | InstrKind::IsLiteral { .. }
+            | InstrKind::InRange { .. }
+            | InstrKind::IsVariant { .. }
+            | InstrKind::IsClass { .. }
+            | InstrKind::IsError { .. }
+            | InstrKind::Data { .. }
+            | InstrKind::NoBranch { .. }
+            | InstrKind::New(..)
+            | InstrKind::Ready(..)
+            | InstrKind::Build { .. }
+            | InstrKind::Seed { .. }
+            | InstrKind::Field { .. }
+            | InstrKind::ParentPlace { .. }
+            | InstrKind::SetField { .. }
+            | InstrKind::SetName { .. }
+            | InstrKind::NotNil { .. }
+            | InstrKind::Raised(..)
+            | InstrKind::Assert { .. }
+            | InstrKind::Unexpected { .. }
+            | InstrKind::Panic(..)
+            | InstrKind::Wrong(..)
+            | InstrKind::Broken(..)
+            | InstrKind::Accept
+            | InstrKind::Inline(..)
+            | InstrKind::Old(..)
+            | InstrKind::Quote { .. }
+            | InstrKind::Dbg { .. }
+            | InstrKind::EnvVar(..)
+            | InstrKind::Environment
+            | InstrKind::Sequence(..)
+            | InstrKind::ReadFile(..)
+            | InstrKind::RunExample(..)
+            | InstrKind::Stub { .. }
+            | InstrKind::Type(..)
+            | InstrKind::ToJson(..)
+            | InstrKind::ParseJson { .. } => return None,
         };
         let ty = self.0.program.functions[id].vars[receiver].ty;
         let is_actor = match self.0.program.types.without_nil(ty) {
@@ -352,7 +449,107 @@ impl<'a> Purity<'a> {
                 SpreadCall::Function { object, .. } => ((*object)?, ""),
                 _ => return None,
             },
-            _ => return None,
+            InstrKind::Nil
+            | InstrKind::Bool(..)
+            | InstrKind::Int(..)
+            | InstrKind::Float(..)
+            | InstrKind::Symbol(..)
+            | InstrKind::Str(..)
+            | InstrKind::Copy(..)
+            | InstrKind::Move(..)
+            | InstrKind::Outer(..)
+            | InstrKind::Place(..)
+            | InstrKind::Cast { .. }
+            | InstrKind::Snapshot(..)
+            | InstrKind::Message(..)
+            | InstrKind::SetOuter(..)
+            | InstrKind::NewCell(..)
+            | InstrKind::HasSlot { .. }
+            | InstrKind::Slot { .. }
+            | InstrKind::SetSlot { .. }
+            | InstrKind::Recall(..)
+            | InstrKind::Remember { .. }
+            | InstrKind::Load(..)
+            | InstrKind::Store { .. }
+            | InstrKind::Lambda { .. }
+            | InstrKind::SetConst(..)
+            | InstrKind::Unary(..)
+            | InstrKind::WithInt { .. }
+            | InstrKind::Binary { .. }
+            | InstrKind::Text(..)
+            | InstrKind::Shown(..)
+            | InstrKind::Plain(..)
+            | InstrKind::Hash(..)
+            | InstrKind::PlainHash(..)
+            | InstrKind::Same(..)
+            | InstrKind::Concat(..)
+            | InstrKind::Bound(..)
+            | InstrKind::Range { .. }
+            | InstrKind::Array(..)
+            | InstrKind::NewHash(..)
+            | InstrKind::NewSet(..)
+            | InstrKind::Join(..)
+            | InstrKind::SetFrom(..)
+            | InstrKind::Sum(..)
+            | InstrKind::Tuple(..)
+            | InstrKind::CheckTuple { .. }
+            | InstrKind::CheckParts { .. }
+            | InstrKind::Part { .. }
+            | InstrKind::Rest { .. }
+            | InstrKind::Index { .. }
+            | InstrKind::SetIndex { .. }
+            | InstrKind::Walk { .. }
+            | InstrKind::Item { .. }
+            | InstrKind::EndWalk
+            | InstrKind::CallBlock { .. }
+            | InstrKind::Splat(..)
+            | InstrKind::Elements(..)
+            | InstrKind::CheckWith(..)
+            | InstrKind::Variant { .. }
+            | InstrKind::IsLiteral { .. }
+            | InstrKind::InRange { .. }
+            | InstrKind::IsVariant { .. }
+            | InstrKind::IsClass { .. }
+            | InstrKind::IsError { .. }
+            | InstrKind::Data { .. }
+            | InstrKind::NoBranch { .. }
+            | InstrKind::New(..)
+            | InstrKind::Ready(..)
+            | InstrKind::Build { .. }
+            | InstrKind::Single(..)
+            | InstrKind::Pool(..)
+            | InstrKind::StartPool(..)
+            | InstrKind::Seed { .. }
+            | InstrKind::Field { .. }
+            | InstrKind::ParentPlace { .. }
+            | InstrKind::SetField { .. }
+            | InstrKind::SetName { .. }
+            | InstrKind::NotNil { .. }
+            | InstrKind::Puts(..)
+            | InstrKind::Raised(..)
+            | InstrKind::Assert { .. }
+            | InstrKind::Unexpected { .. }
+            | InstrKind::Panic(..)
+            | InstrKind::Wrong(..)
+            | InstrKind::Broken(..)
+            | InstrKind::Accept
+            | InstrKind::Inline(..)
+            | InstrKind::Old(..)
+            | InstrKind::Quote { .. }
+            | InstrKind::Exit(..)
+            | InstrKind::Dbg { .. }
+            | InstrKind::Debugger { .. }
+            | InstrKind::Log { .. }
+            | InstrKind::Timer { .. }
+            | InstrKind::EnvVar(..)
+            | InstrKind::Environment
+            | InstrKind::Sequence(..)
+            | InstrKind::ReadFile(..)
+            | InstrKind::RunExample(..)
+            | InstrKind::Stub { .. }
+            | InstrKind::Type(..)
+            | InstrKind::ToJson(..)
+            | InstrKind::ParseJson { .. } => return None,
         };
         let ty = self.program.types.without_nil(vars[receiver].ty);
         if name == AWAIT && matches!(ty, Ty::Future(_)) {
@@ -574,12 +771,12 @@ impl<'a> Purity<'a> {
                 }
             }
             InstrKind::Field { object, field, .. }
-            | InstrKind::ParentPlace { object, field, .. }
-                if self.rule == Rule::Pure =>
-            {
-                for id in self.classes(ty(object)) {
-                    let lazy = self.program.classes[id].fields[*field].lazy;
-                    step.calls.extend(lazy.map(|func| (func, false)));
+            | InstrKind::ParentPlace { object, field, .. } => {
+                if self.rule == Rule::Pure {
+                    for id in self.classes(ty(object)) {
+                        let lazy = self.program.classes[id].fields[*field].lazy;
+                        step.calls.extend(lazy.map(|func| (func, false)));
+                    }
                 }
             }
             // The next call will see this field of a decorator.
@@ -688,7 +885,71 @@ impl<'a> Purity<'a> {
                 SpreadCall::Block { .. } => step.does = Some(calls_unknown("a block")),
                 SpreadCall::Array => {}
             },
-            _ => {}
+            InstrKind::Nil
+            | InstrKind::Bool(..)
+            | InstrKind::Int(..)
+            | InstrKind::Float(..)
+            | InstrKind::Symbol(..)
+            | InstrKind::Str(..)
+            | InstrKind::Copy(..)
+            | InstrKind::Move(..)
+            | InstrKind::Outer(..)
+            | InstrKind::Place(..)
+            | InstrKind::Cast { .. }
+            | InstrKind::Snapshot(..)
+            | InstrKind::Message(..)
+            | InstrKind::SetOuter(..)
+            | InstrKind::NewCell(..)
+            | InstrKind::HasSlot { .. }
+            | InstrKind::Slot { .. }
+            | InstrKind::Remember { .. }
+            | InstrKind::Load(..)
+            | InstrKind::Lambda { .. }
+            | InstrKind::SetConst(..)
+            | InstrKind::Unary(..)
+            | InstrKind::WithInt { .. }
+            | InstrKind::Concat(..)
+            | InstrKind::Bound(..)
+            | InstrKind::Range { .. }
+            | InstrKind::Array(..)
+            | InstrKind::Join(..)
+            | InstrKind::Sum(..)
+            | InstrKind::Tuple(..)
+            | InstrKind::CheckTuple { .. }
+            | InstrKind::CheckParts { .. }
+            | InstrKind::Part { .. }
+            | InstrKind::Rest { .. }
+            | InstrKind::Walk { .. }
+            | InstrKind::Item { .. }
+            | InstrKind::EndWalk
+            | InstrKind::Splat(..)
+            | InstrKind::Elements(..)
+            | InstrKind::CheckWith(..)
+            | InstrKind::Variant { .. }
+            | InstrKind::IsLiteral { .. }
+            | InstrKind::InRange { .. }
+            | InstrKind::IsVariant { .. }
+            | InstrKind::IsClass { .. }
+            | InstrKind::IsError { .. }
+            | InstrKind::Data { .. }
+            | InstrKind::NoBranch { .. }
+            | InstrKind::New(..)
+            | InstrKind::Ready(..)
+            | InstrKind::NotNil { .. }
+            | InstrKind::Raised(..)
+            | InstrKind::Assert { .. }
+            | InstrKind::Unexpected { .. }
+            | InstrKind::Panic(..)
+            | InstrKind::Wrong(..)
+            | InstrKind::Broken(..)
+            | InstrKind::Accept
+            | InstrKind::Inline(..)
+            | InstrKind::Old(..)
+            | InstrKind::Quote { .. }
+            | InstrKind::EnvVar(..)
+            | InstrKind::Environment
+            | InstrKind::Type(..)
+            | InstrKind::ToJson(..) => {}
         }
         self.keys_of_block(&mut step, id, kind);
         match kind.block() {
