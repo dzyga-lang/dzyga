@@ -492,6 +492,43 @@ fn stub_of_an_internal_function() {
     }
 }
 
+/// The method of a public actor is closed however it is called, a decorator above it changes nothing.
+#[test]
+fn internal_methods_of_actors_and_with_a_decorator() {
+    let http = "module Http\n  actor Acc\n    internal def drop : Int\n      5\n    end\n  end\n  \
+                single actor Metrics\n    internal def drop : Int\n      6\n    end\n  end\n  \
+                class Client\n    @memoized\n    internal def drop : Int\n      7\n    end\n  end\n  \
+                def all : Array(Int)\n    acc = Acc.spawn\n    \
+                [acc.drop, acc.async.drop.await, acc.within(1.seconds).drop, Metrics.drop, \
+                Client.new.drop]\n  end\nend\n";
+    let files = [
+        USES_HTTP,
+        SPINFILE,
+        ("http/http.dzg", http),
+        ("app/main.dzg", "puts Http.all\n"),
+    ];
+    let folder = save("actors", &files);
+    let run_main = ["run", "app/main.dzg"];
+    check(&folder, &run_main, "[5, 5, 5, 6, 7]\n");
+    for call in [
+        "Http::Acc.spawn.drop",
+        "Http::Acc.spawn.async.drop",
+        "Http::Acc.spawn.within(1.seconds).drop",
+        "Http::Metrics.drop",
+        "Http::Metrics.async.drop",
+        "Http::Client.new.drop",
+    ] {
+        let words = &["`drop`", "`internal`", "`http`"];
+        fs::write(folder.join("app/main.dzg"), format!("{call}\n")).unwrap();
+        check_error(&folder, &run_main, "app/main.dzg:1:1", words);
+        fs::write(folder.join("app/main.dzg"), format!("# dynamic\n{call}\n")).unwrap();
+        let (out, errors, code) = run(&folder, &run_main);
+        assert_eq!((&*out, code), ("", 1), "{errors}");
+        let start = "app/main.dzg:2:1: NoMethodError: `drop` is an `internal` method";
+        assert!(errors.starts_with(start), "{errors}");
+    }
+}
+
 // A subclass in another package
 
 /// `class Mine < Http::Client` with this text inside.
