@@ -158,6 +158,21 @@ pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
     lower_as(&bodies(trees), None, Some((sources, None)), true)
 }
 
+/// The same, and if the file number `file` has commands, it is checked like the one being run. A
+/// file without them is not a program, so other files can have commands.
+pub fn lower_project_check(trees: &[Tree], file: usize, sources: &Sources) -> Lowered {
+    if trees[file].body.iter().all(is_declaration) {
+        return lower_project_tests(trees, sources);
+    }
+    let name = &sources.file(trees[file].start).name;
+    lower_as(
+        &bodies(trees),
+        Some(file),
+        Some((sources, Some(&**name))),
+        true,
+    )
+}
+
 /// The same as `lower_project_tests`, or as `lower_file_tests` if `is_project` is not set, together
 /// with the types of all expressions. For an editor.
 pub fn lower_seeing(trees: &[Tree], is_project: bool, sources: &Sources) -> Lowered {

@@ -3,6 +3,7 @@
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+use dzyga_ir::{Lowered, lower_project_check};
 use dzyga_syntax::ast::ExprKind;
 use dzyga_syntax::{Keyword, Op, Span, StrPart, Token, TokenKind, Tree, lex_at};
 
@@ -11,16 +12,26 @@ use crate::{Show, compile, test, wrong_output};
 
 /// Checks the file together with its project and returns the exit code. Reports a problem itself.
 pub fn check(path: &Path) -> Result<u8, ()> {
-    check_project(Project::read(path)?.0)
+    let (project, file) = Project::read(path)?;
+    check_project(project, |project, trees| {
+        if project.is_real() {
+            lower_project_check(trees, file, &project.sources)
+        } else {
+            test::lower(project, trees)
+        }
+    })
 }
 
 /// The same for the whole project with this root.
 pub fn check_all(root: &Path) -> Result<u8, ()> {
-    check_project(Project::read_all(root)?)
+    check_project(Project::read_all(root)?, test::lower)
 }
 
-fn check_project(mut project: Project) -> Result<u8, ()> {
-    let (trees, _) = compile(&mut project, test::lower, Show::All)?;
+fn check_project(
+    mut project: Project,
+    lower: impl Fn(&Project, &[Tree]) -> Lowered,
+) -> Result<u8, ()> {
+    let (trees, _) = compile(&mut project, lower, Show::All)?;
     let out = &mut BufWriter::new(io::stdout().lock());
     let printed = show_bangs(&project, &trees, out).and_then(|()| out.flush());
     printed.map(|()| 0).map_err(wrong_output)
