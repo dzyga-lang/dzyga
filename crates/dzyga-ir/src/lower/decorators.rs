@@ -7,7 +7,7 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{
     Arg, BlockArg, ClassKind, Decorated, Decorator, Def, Expr, ExprKind, Label, Param,
 };
-use dzyga_syntax::{Error, Span};
+use dzyga_syntax::{Error, Span, plain_name};
 
 use super::classes::{Before, ClassInfo, is_operator};
 use super::contracts::wrappers;
@@ -139,7 +139,7 @@ pub fn lower_wrapper(
         ..signature
     };
     let wrapped = Wrapped {
-        name: def.name.as_str().into(),
+        name: plain_name(&def.name).into(),
         signature: Rc::new(next),
         owner,
         params: names
@@ -553,7 +553,7 @@ impl Builder<'_> {
             object,
             slot,
             args: args.clone(),
-            method: def.name.as_str().into(),
+            method: plain_name(&def.name).into(),
             params: def
                 .params
                 .iter()

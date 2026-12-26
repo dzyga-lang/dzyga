@@ -41,6 +41,13 @@ pub fn check(
         matches!(expr.kind, ExprKind::Call { .. }) || sources.place(expr.span).1.is_some()
     });
     for expr in written.chain(made) {
+        if let ExprKind::Patch(_) = &expr.kind {
+            errors.push(Error {
+                span: expr.span,
+                message: "a spin cannot have `patch`, only the application can".into(),
+            });
+            continue;
+        }
         let what = match &expr.kind {
             ExprKind::Use(_) => continue,
             kind if is_for_tests(kind) => continue,

@@ -431,7 +431,7 @@ impl Reader<'_> {
         ) || self.is_op(at + 2, Op::LParen) && !self.space_before(at + 2);
         let opens = match word.as_str() {
             "actor" | "error" | "supervisor" => is_type && !is_member && !is_list,
-            "config" => is_type && !is_member,
+            "config" | "patch" => is_type && !is_member,
             "extend" => is_type && !is_member && !is_list,
             "decorator" | "matcher" => matches!(next, TokenKind::Name(_)) && is_header,
             "on" => matches!(next, TokenKind::Symbol(_)) && in_def == Some(Kind::Config),

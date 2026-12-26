@@ -1830,3 +1830,39 @@ fn style_from_the_root_of_a_repository() {
     let new = editor.formatted(&main);
     assert_eq!(new.as_deref(), Some("if true\n    puts 1\nend\n"));
 }
+
+#[test]
+fn a_patch_of_a_spin() {
+    let text = "puts Http.get(\"a\")\n";
+    let (main, http) = with_spin("lsp_patch", text);
+    let patch = main.with_file_name("patch.dzg");
+    let lock =
+        "format 2\n\npatch Http.get\n  | def get(url : String) : String\n  |   url\n  | end\n";
+    fs::write(main.with_file_name("Spinfile.lock"), lock).unwrap();
+    let good = "patch Http\n  def get(url : String) : String\n    name = original\n    \"#{name}#{url}\"\n  end\nend\n";
+    let bad = good.replace("url : String", "url : Int");
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    editor.open(&patch, &bad);
+    let problems = editor.problems(&patch);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("error 1:6-9 a patch cannot change"),
+        "{problems:?}"
+    );
+    editor.change(&patch, good);
+    assert_eq!(editor.problems(&patch), [""; 0]);
+    assert_eq!(editor.definition(&patch, "§url}"), ["patch.dzg:2:10-13"]);
+    assert_eq!(editor.definition(&patch, "#{§name}"), ["patch.dzg:3:4-8"]);
+    // The description of the method is in the spin.
+    let hover = editor.hover(&main, "Http.§get");
+    assert!(hover.contains("Gets a page."), "{hover}");
+    // Not saved: the method is not the same any more.
+    editor.open(&http, &HTTP.replace("    url\n", "    url.upcase\n"));
+    let problems = editor.problems(&patch);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("`Http.get` has changed"),
+        "{problems:?}"
+    );
+}

@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 
 use dzyga_interp::{EnvFile, RustCrate, System};
 use dzyga_macro::Files;
-use dzyga_syntax::{Sources, Span, Spin};
+use dzyga_syntax::{LockedPatch, Patches, Sources, Span, Spin, Version};
 
 use crate::project::Project;
 
@@ -130,6 +130,32 @@ fn read_spin(from: &mut dyn Read, count: usize) -> io::Result<Option<usize>> {
     number.map(|number| check_spin(number, count)).transpose()
 }
 
+fn write_patches(to: &mut dyn Write, patches: &Patches) -> io::Result<()> {
+    write_number(to, patches.locked.len())?;
+    for patch in &patches.locked {
+        write_text(to, &patch.name)?;
+        write_text(to, &patch.code)?;
+    }
+    write_number(to, usize::from(patches.is_shared))?;
+    let top: Vec<String> = patches.top.iter().cloned().collect();
+    write_texts(to, &top)
+}
+
+fn read_patches(from: &mut dyn Read) -> io::Result<Patches> {
+    let mut locked = Vec::new();
+    for _ in 0..read_number(from)? {
+        locked.push(LockedPatch {
+            name: read_text(from)?,
+            code: read_text(from)?,
+        });
+    }
+    Ok(Patches {
+        locked,
+        is_shared: read_number(from)? == 1,
+        top: read_texts(from)?.pop(),
+    })
+}
+
 /// Names and texts of files, before them their count, the number of the first one with code and what
 /// `Spinfile`s say. After them the files that macros have read: their code runs in the other process
 /// again.
@@ -147,10 +173,19 @@ pub fn write_project(to: &mut dyn Write, project: &Project) -> io::Result<()> {
         write_number(to, spin.place.end)?;
         write_texts(to, &spin.environments)?;
         write_numbers(to, &spin.uses)?;
+        write_text(
+            to,
+            &spin
+                .version
+                .as_ref()
+                .map_or(String::new(), |own| own.to_string()),
+        )?;
     }
+    write_patches(to, &sources.patches)?;
     write_numbers(to, &sources.uses)?;
     for file in files {
         write_spin(to, file.spin)?;
+        write_number(to, usize::from(file.is_common))?;
         write_text(to, &file.name)?;
         write_text(to, &file.text)?;
     }
@@ -184,13 +219,19 @@ pub fn read_project(from: &mut dyn Read) -> io::Result<Project> {
             },
             environments: read_texts(from)?,
             uses: read_uses(from, number)?,
+            version: Version::parse(&read_text(from)?),
         });
     }
+    sources.patches = read_patches(from)?;
     sources.uses = read_uses(from, spins)?;
     for _ in 0..count {
         let spin = read_spin(from, spins)?;
+        let is_common = read_number(from)? == 1;
         let name = read_text(from)?;
         sources.add_of(spin, name, read_text(from)?);
+        if is_common {
+            sources.set_common();
+        }
     }
     let mut read = BTreeMap::new();
     for _ in 0..read_number(from)? {
@@ -343,6 +384,16 @@ mod tests {
         sources.environments.push("staging".into());
         sources.add("lib/éé.dzg", "puts \"éé\"\r\n");
         sources.add("main.dzg", "x = 1\n");
+        sources.set_common();
+        sources.spins[1].version = Version::parse("1.2.0-beta");
+        sources.patches = Patches {
+            locked: vec![LockedPatch {
+                name: "A#b".into(),
+                code: "def b\nend".into(),
+            }],
+            is_shared: true,
+            top: Some("../..".into()),
+        };
         let read = [
             ((None, "list.txt".to_string()), Ok("a\nb".to_string())),
             ((Some(0), "no".to_string()), Err("no such file".to_string())),

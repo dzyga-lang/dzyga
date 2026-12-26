@@ -594,6 +594,7 @@ impl Declared {
         let mut names = self.names.clone();
         names.used = self.used();
         Known {
+            targets: Rc::default(),
             places: self.places(),
             types,
             declared: HashMap::new(),

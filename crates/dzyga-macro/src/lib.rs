@@ -7,16 +7,21 @@ mod build;
 mod declared;
 mod expand;
 mod files;
+mod patches;
 mod shown;
 mod spins;
 
 use std::collections::HashSet;
 use std::io::Write;
 
-use dzyga_syntax::{Error, Part, Sources, Tree, check_from, has_use, macro_names, read_unsure};
+use dzyga_syntax::ast::ExprKind;
+use dzyga_syntax::{
+    Error, Part, Sources, Tree, check_from, has_patch, has_use, macro_names, read_unsure,
+};
 
 pub use expand::{Around, Expander};
 pub use files::{Asked, Files, Text};
+pub use patches::{Current, Draft, foreign as foreign_patches, list as list_patches, split_name};
 pub use shown::expanded_text;
 pub use spins::banned_dynamic;
 
@@ -123,6 +128,51 @@ pub fn dynamic_files(sources: &Sources, first: usize) -> Vec<(usize, usize)> {
     found
 }
 
+/// The methods of spins that patches in the project fix, as they are written now. Nothing is run.
+pub fn current_patches(sources: &Sources, first: usize) -> Current {
+    let mut errors = Vec::new();
+    let (raw, trees) = apart(read(sources, first, &mut errors));
+    let mut current = patches::current(sources, &raw, &trees);
+    let is_patch = |error: &Error| {
+        let file = sources.file(error.span.start);
+        file.spin.is_none() && has_patch(&file.text)
+    };
+    current.is_broken = errors.iter().any(is_patch);
+    current
+}
+
+/// The code of a method for `dzyga patch`.
+pub fn draft_patch(
+    sources: &Sources,
+    first: usize,
+    spin: usize,
+    name: &str,
+) -> Result<Draft, String> {
+    let mut errors = Vec::new();
+    let (raw, _) = apart(read(sources, first, &mut errors));
+    let draft = patches::draft(sources, &raw, spin, name);
+    let is_of_spin = |error: &Error| sources.file(error.span.start).spin == Some(spin);
+    if draft.is_err() && errors.iter().any(is_of_spin) {
+        let spin = &sources.spins[spin].name;
+        return Err(format!(
+            "spin `{spin}` has an error, `dzyga check` shows it"
+        ));
+    }
+    draft
+}
+
+/// The trees of spins and the ones of the project.
+fn apart(groups: Vec<Group>) -> (Vec<(usize, Vec<Tree>)>, Vec<Tree>) {
+    let (mut raw, mut own) = (Vec::new(), Vec::new());
+    for group in groups {
+        match group.spin {
+            Some(spin) => raw.push((spin, group.trees)),
+            None => own.extend(group.trees),
+        }
+    }
+    (raw, own)
+}
+
 /// If it does not `go_on`, the trees mean nothing after an error.
 fn open(
     sources: &mut Sources,
@@ -135,12 +185,21 @@ fn open(
     let mut all: Vec<Tree> = Vec::new();
     let groups = read(sources, first, &mut errors);
     let is_read = errors.is_empty();
+    let own = groups.iter().filter(|group| group.spin.is_none());
+    let mut own = own.flat_map(|group| &group.trees);
+    let has_patches = own.any(|tree| patches::patches(&tree.body).next().is_some());
+    // Spins as they are written, only for patches.
+    let mut raw = Vec::new();
+    let mut dropped = HashSet::new();
     let with_files: Vec<usize> = groups.iter().filter_map(|group| group.spin).collect();
     for mut group in groups {
         if !go_on && !errors.is_empty() {
             break;
         }
         let start = all.len();
+        if let Some(spin) = group.spin.filter(|_| has_patches) {
+            raw.push((spin, group.trees.clone()));
+        }
         // Tests of a spin and everything for them are only in its own project. Here they are read
         // for the last time.
         let mut with_tests = None;
@@ -161,7 +220,22 @@ fn open(
             Some(_) => group.trees.clone(),
             None => std::mem::take(&mut group.trees),
         };
-        if is_declared && !group.names.is_empty() && (go_on || errors.is_empty()) {
+        if group.spin.is_none() && has_patches && is_read {
+            let found = patches::check(sources, &raw, &all, &group.files, &trees);
+            for (file, spin) in found.fixes {
+                sources.set_fixes(file, spin);
+            }
+            expander.set_targets(found.targets);
+            errors.extend(found.errors);
+            dropped = found.dropped;
+        }
+        let own = if group.spin.is_some() {
+            with_tests.as_mut().expect("it was just made")
+        } else {
+            &mut expander
+        };
+        let is_expanded = !group.names.is_empty() || group.spin.is_none() && has_patches;
+        if is_declared && is_expanded && (go_on || errors.is_empty()) {
             // The numbers of the new texts.
             let mut made = Vec::new();
             for (tree, file) in trees.iter_mut().zip(&group.files) {
@@ -179,6 +253,16 @@ fn open(
                     Some(Err(found)) => errors.extend(found),
                     None => {}
                 }
+            }
+        }
+        if group.spin.is_none() {
+            for (number, tree) in trees.iter_mut().enumerate() {
+                let mut patch = 0;
+                tree.body.retain(|expr| {
+                    let is_patch = matches!(expr.kind, ExprKind::Patch(_));
+                    patch += usize::from(is_patch);
+                    !is_patch || is_read && !dropped.contains(&(number, patch - 1))
+                });
             }
         }
         all.append(&mut trees);

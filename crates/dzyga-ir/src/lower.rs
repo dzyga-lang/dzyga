@@ -30,6 +30,7 @@ mod macros;
 mod matchers;
 mod nil;
 mod outside;
+mod patches;
 mod raises;
 mod rescue;
 mod rust;
@@ -56,7 +57,8 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::names::macro_advice;
 use dzyga_syntax::{
-    Error, ModuleMacro, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, ruby_hint,
+    Error, ModuleMacro, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, plain_name,
+    plain_names, ruby_hint,
 };
 
 use crate::borrow;
@@ -273,15 +275,19 @@ fn with_library(
     } else {
         &unfolded
     };
+    let patched = patches::merge(files).unwrap_or_default();
+    let bodies: Vec<&[Expr]> = patched.files.iter().map(Vec::as_slice).collect();
+    let files = if bodies.is_empty() { files } else { &bodies };
     let merged = extensions::merge(files).unwrap_or_default();
     let bodies: Vec<&[Expr]> = merged.files.iter().map(Vec::as_slice).collect();
     let files = if bodies.is_empty() { files } else { &bodies };
     loop {
         let mut cx = new();
         cx.outside_text.clone_from(&merged.outside);
+        cx.originals.clone_from(&patched.originals);
         if let Some((sources, _)) = project {
             cx.files = sources.files().iter().map(|file| file.start).collect();
-            cx.file_spins = sources.files().iter().map(|file| file.spin).collect();
+            cx.file_spins = sources.files().iter().map(|file| file.home()).collect();
             cx.spins.clone_from(&sources.spins);
             cx.spin_uses.clone_from(&sources.uses);
             cx.macros.clone_from(&sources.macros);
@@ -637,7 +643,7 @@ fn lower_method(
     };
     function.end(End::Return(result));
     // An error that leaves `on_start` or `on_stop` is a fall of the actor.
-    if !is_abstract && !function.is_hook(def) && !is_hidden(&def.name) {
+    if !is_abstract && !function.is_hook(def) && !is_hidden(plain_name(&def.name)) {
         function.check_declared(def);
     }
     let mut function = function.finish(full_name.clone(), own + params.len());
@@ -850,6 +856,9 @@ struct Context {
     /// Methods and mixins that an `extend` adds to a class or a struct, by their places: where the
     /// `extend` is.
     outside_text: HashMap<usize, usize>,
+    /// Methods from patches by the places of their names, and the names of the ones that they stand
+    /// instead of.
+    originals: HashMap<usize, String>,
     /// Where the first input of the console starts.
     first_input: Option<usize>,
     /// Whether we are collecting names from the file being run.
@@ -1351,7 +1360,7 @@ impl Context {
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
-        let message = message.into();
+        let message = plain_names(&message.into()).into_owned();
         self.errors.push(Error { span, message });
     }
 
@@ -2065,6 +2074,7 @@ impl<'a> Builder<'a> {
             ExprKind::Def(_)
             | ExprKind::Enum(_)
             | ExprKind::Extend(_)
+            | ExprKind::Patch(_)
             | ExprKind::Use(_)
             | ExprKind::Decorator(_)
             | ExprKind::Macro(_)
@@ -2989,6 +2999,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Enum(_)
             | ExprKind::Module(_)
             | ExprKind::Extend(_)
+            | ExprKind::Patch(_)
             | ExprKind::Use(_)
             | ExprKind::Decorator(_)
             | ExprKind::Macro(_)
@@ -3384,7 +3395,12 @@ impl<'a> Builder<'a> {
         let span = expr.span;
         self.f.call_place = hint;
         match &expr.kind {
-            ExprKind::Super { args, block } => {
+            ExprKind::Super {
+                args,
+                block,
+                is_original: true,
+            } => self.original_call(args.as_deref(), block.as_ref(), span),
+            ExprKind::Super { args, block, .. } => {
                 self.super_call(args.as_deref(), block.as_ref(), span)
             }
             ExprKind::Call {
@@ -4328,6 +4344,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Enum(_)
         | ExprKind::Module(_)
         | ExprKind::Extend(_)
+        | ExprKind::Patch(_)
         | ExprKind::Use(_)
         | ExprKind::Decorator(_)
         | ExprKind::Macro(_)

@@ -423,6 +423,16 @@ impl ClassInfo {
         field.is_some_and(|field| self.fields[field].access != Access::Private)
     }
 
+    /// The signature of a method of the object or, without one, of the type itself.
+    pub fn signature_of(&self, name: &str, of_object: bool) -> Option<Rc<Signature>> {
+        let method = if of_object {
+            self.method(name)
+        } else {
+            self.class_method(name)
+        };
+        method.map(|method| Rc::clone(&method.signature))
+    }
+
     /// `def self.` of this class or an ancestor, even if it is `private` in the ancestor.
     fn class_method(&self, name: &str) -> Option<&MethodInfo> {
         let mut methods = self.class_methods.iter();
