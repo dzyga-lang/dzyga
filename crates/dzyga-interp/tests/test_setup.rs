@@ -99,7 +99,7 @@ fn group(code: &str) -> String {
 fn says(name: &str, text: &str) -> String {
     match name {
         "around" => format!(
-            "around do |example|\n  puts \"{text}1\"\n  try example.run\n  puts \"{text}2\"\nend\n"
+            "around do |example|\n  puts \"{text}1\"\n  example.run\n  puts \"{text}2\"\nend\n"
         ),
         "t" => format!("it \"{text}\" do\n  puts \"{text}\"\nend\n"),
         _ => format!("{name} do\n  puts \"{text}\"\nend\n"),
@@ -156,13 +156,13 @@ fn shares_let() {
     check(&group(code), &["[1, 2, 3, 4]\n", "[1, 2, 3]\n"]);
 }
 
-/// `example.run` works in blocks of the language and of the program, with `try` and without it.
+/// `example.run` works in blocks of the language and of the program.
 #[test]
 fn in_blocks() {
-    let rollback = "def rollback(&block : () -> nil)\n  puts \"begin\"\n  try block.call\n  \
+    let rollback = "def rollback(&block : () -> nil)\n  puts \"begin\"\n  block.call\n  \
                     puts \"rollback\"\nend\n";
     for run in [
-        "rollback { try example.run }",
+        "rollback { example.run }",
         "rollback { example.run }",
         "rollback do\n  [1].each { |n| example.run if n == 1 }\nend",
     ] {
@@ -182,10 +182,10 @@ fn failed_test() {
     for (code, place, word) in [
         ("panic \"boom\"", "panic \"boom\"", "boom"),
         ("assert 1 == 2", "1 == 2", "assert"),
-        ("puts try find", "raise NotFound", "NotFound"),
+        ("puts find", "raise NotFound", "NotFound"),
         ("exit 3", "exit 3", "test called exit 3"),
     ] {
-        let around = "around do |example|\n  begin\n    try example.run\n  rescue e : Error\n    \
+        let around = "around do |example|\n  begin\n    example.run\n  rescue e : Error\n    \
                       puts \"caught\"\n  end\n  puts \"rollback\"\nend\n";
         let source = find.to_string() + &group(&format!("{around}it \"a\" do\n  {code}\nend"));
         check_failed(&source, "rollback\n", &[(place, word)]);
@@ -379,7 +379,7 @@ fn before_worker() {
 #[test]
 fn own_names() {
     let source = "def test_setup(x : Int) : Int\n  x\nend\ndef around(&block : () -> nil)\n  \
-                  try block.call\nend\ntest_setup(1)\naround do\n  puts 1\nend\n\
+                  block.call\nend\ntest_setup(1)\naround do\n  puts 1\nend\n\
                   timeout = 5\nputs timeout";
     check(source, &[]);
     assert!(lower(&parse(source).unwrap()).checked().is_ok());

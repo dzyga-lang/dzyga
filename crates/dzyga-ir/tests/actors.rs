@@ -71,9 +71,7 @@ fn method_with_a_block() {
         "&block : (Int) -> nil",
         &["cannot take a block", "lambda"],
     );
-    check_ok(
-        "actor List\n  def self.each(&block : (Int) -> nil)\n    try block.call(1)\n  end\nend",
-    );
+    check_ok("actor List\n  def self.each(&block : (Int) -> nil)\n    block.call(1)\n  end\nend");
 }
 
 #[test]
@@ -125,7 +123,7 @@ fn own_spawn() {
 #[test]
 fn method_that_can_raise() {
     check_ok("a = Account.spawn\na.withdraw(5)");
-    check_ok("a = Account.spawn\ntry a.withdraw(5)");
+    check_ok("a = Account.spawn\na.withdraw(5)");
     check_error(
         "def f(a : Account)\n  a.withdraw(5)\nend",
         "a.withdraw(5)",

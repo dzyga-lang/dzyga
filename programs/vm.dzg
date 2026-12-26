@@ -107,7 +107,7 @@ class Assembler
         words << Word.new(line: number, parts:)
       end
     end
-    try words.map { |word| try instruction(word) }
+    words.map { |word| instruction(word) }
   end
 
   private
@@ -137,9 +137,9 @@ class Assembler
         Op.push(value)
       in "load"    then Op.load(slot(argument))
       in "store"   then Op.store(slot(argument))
-      in "jump"    then Op.jump(try target(word.line, argument))
-      in "jump_if" then Op.jump_if(try target(word.line, argument))
-      in "call"    then Op.call(try target(word.line, argument))
+      in "jump"    then Op.jump(target(word.line, argument))
+      in "jump_if" then Op.jump_if(target(word.line, argument))
+      in "call"    then Op.call(target(word.line, argument))
       in name      then raise error(word.line, "unknown instruction #{name}")
     end
   end
@@ -195,7 +195,7 @@ class Machine
       steps += 1
       raise error("too many steps") if steps > limit
       position += 1
-      try execute(op)
+      execute(op)
     end
   end
 
@@ -203,42 +203,42 @@ class Machine
 
   def execute(op : Op) raises VmError
     in :push(value) then stack.push(value)
-    in :pop         then try pop
+    in :pop         then pop
     in :dup
-      value = try pop
+      value = pop
       stack.push(value)
       stack.push(value)
     in :swap
-      top = try pop
-      below = try pop
+      top = pop
+      below = pop
       stack.push(top)
       stack.push(below)
-    in :add   then try binary { |a, b| a + b }
-    in :sub   then try binary { |a, b| a - b }
-    in :mul   then try binary { |a, b| a * b }
-    in :less  then try binary { |a, b| a < b ? 1 : 0 }
-    in :equal then try binary { |a, b| a == b ? 1 : 0 }
+    in :add   then binary { |a, b| a + b }
+    in :sub   then binary { |a, b| a - b }
+    in :mul   then binary { |a, b| a * b }
+    in :less  then binary { |a, b| a < b ? 1 : 0 }
+    in :equal then binary { |a, b| a == b ? 1 : 0 }
     in :div
-      try binary do |a, b|
+      binary do |a, b|
         raise error("division by zero") if b == 0
         a / b
       end
     in :load(slot)  then stack.push(memory[slot] ?? raise error("an empty variable"))
-    in :store(slot) then memory[slot] = try pop
+    in :store(slot) then memory[slot] = pop
     in :jump(to)    then position = to
-    in :jump_if(to) then position = to if (try pop) != 0
+    in :jump_if(to) then position = to if pop != 0
     in :call(to)
       calls.push(position)
       position = to
     in :ret   then position = calls.pop ?? raise error("nowhere to return")
-    in :print then output << (try pop)
+    in :print then output << pop
     in :halt  then nil
   end
 
   def binary(&count : (Int, Int) -> Int) raises VmError
-    right = try pop
-    left = try pop
-    stack.push(try count.call(left, right))
+    right = pop
+    left = pop
+    stack.push(count.call(left, right))
   end
 
   def pop : Int raises VmError
@@ -252,8 +252,8 @@ class Machine
 end
 
 def run(title : String, source : String)
-  machine = Machine.new(code: try Assembler.new.assemble(source))
-  try machine.run
+  machine = Machine.new(code: Assembler.new.assemble(source))
+  machine.run
   puts "#{title}: #{join(machine.output.map(&:to_s), " ")}, steps #{machine.steps}"
 rescue e : AssemblerError
   puts "#{title}: not assembled, #{e.message}"

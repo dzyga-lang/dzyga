@@ -375,7 +375,7 @@ fn usual_hash_has_no_update() {
 
 #[test]
 fn error_in_update_goes_further() {
-    let block = "|x| try find(x ?? 0) }";
+    let block = "|x| find(x ?? 0) }";
     let find = "error Missing\nend\ndef find(id : Int) : Int raises Missing\n  \
                 raise Missing if id == 0\n  id\nend\n";
     let message = |code: &str| {
@@ -392,11 +392,7 @@ fn error_in_update_goes_further() {
     let of_map = message(&format!("[1].map {{ {block}"));
     let of_update = message(&format!("Hits.update(\"a\") {{ {block}"));
     assert_eq!(of_update, of_map);
-    for code in [
-        "try Hits.update(\"a\") { ",
-        "Hits.update(\"a\") { ",
-        "Hits.update!(\"a\") { ",
-    ] {
+    for code in ["Hits.update(\"a\") { ", "Hits.update!(\"a\") { "] {
         check_ok(&format!(
             "{TABLES}{find}def go : Int raises Missing\n  {code}{block}\nend"
         ));

@@ -561,7 +561,7 @@ fn condition_and_hidden_calls() {
     changes("", params, "g.call(1) > 1", "g.call(1)", &words);
     changes("", params, "items.map(&->(x) { x + 1 }).empty?", "", &[]);
     changes("", params, "items.select { |x| x > 1 }.empty?", "", &[]);
-    let start = "def any?(&block : Int -> Bool) : Bool\n  try block.call(1)\nend\n";
+    let start = "def any?(&block : Int -> Bool) : Bool\n  block.call(1)\nend\n";
     let call = "any? { |x| x > n }";
     changes(start, "n : Int", call, call, &["calls a block"]);
 }
@@ -569,11 +569,11 @@ fn condition_and_hidden_calls() {
 #[test]
 fn condition_and_errors() {
     let start = "error Bad\nend\ndef check(n : Int) : Bool raises Bad\n  raise Bad.new if n > 1\n  true\nend\n\
-                 def safe(n : Int) : Bool\n  begin\n    try check(n)\n  rescue Bad\n    false\n  end\nend\n";
+                 def safe(n : Int) : Bool\n  begin\n    check(n)\n  rescue Bad\n    false\n  end\nend\n";
     let words = ["`check` can raise `Bad`", "must change nothing"];
-    changes(start, "n : Int", "(try check(n))", "check(n)", &words);
+    changes(start, "n : Int", "check(n)", "check(n)", &words);
     changes(start, "n : Int", "safe(n)", "", &[]);
-    changes(start, "n : Int", "(try check(n) rescue false)", "", &[]);
+    changes(start, "n : Int", "(check(n) rescue false)", "", &[]);
     changes("", "n : Int", "100 / n > 5", "", &[]);
 }
 

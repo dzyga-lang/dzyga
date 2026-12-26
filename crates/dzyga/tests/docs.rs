@@ -137,7 +137,7 @@ end
 # Writes.
 decorator logged(tag : String)
   around do |call|
-    try call.run
+    call.run
   end
 end
 # Makes nothing.

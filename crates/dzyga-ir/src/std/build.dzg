@@ -7,8 +7,8 @@
 
 def flat_map(items : Array(T), &block : T -> Array(U)) : Array(U) forall T, U
   result : Array(U) = []
-  try items.each do |item|
-    for one in try block.call(item)
+  items.each do |item|
+    for one in block.call(item)
       result << one
     end
   end
@@ -46,8 +46,8 @@ end
 def sort_by(items : Array(T), &block : T -> U) : Array(T) forall T, U
   all : Array(T) = []
   keys : Array(U) = []
-  try items.each do |item|
-    key = try block.call(item)
+  items.each do |item|
+    key = block.call(item)
     all << item
     keys << key
   end
@@ -127,8 +127,8 @@ end
 def max_by(items : Array(T), &block : T -> U) : T? forall T, U
   best : T? = nil
   best_key : U? = nil
-  try items.each do |item|
-    key = try block.call(item)
+  items.each do |item|
+    key = block.call(item)
     if best_key == nil || key > best_key
       best = item
       best_key = key
@@ -140,8 +140,8 @@ end
 def min_by(items : Array(T), &block : T -> U) : T? forall T, U
   best : T? = nil
   best_key : U? = nil
-  try items.each do |item|
-    key = try block.call(item)
+  items.each do |item|
+    key = block.call(item)
     if best_key == nil || key < best_key
       best = item
       best_key = key
@@ -151,11 +151,11 @@ def min_by(items : Array(T), &block : T -> U) : T? forall T, U
 end
 
 def range_max(items : Array(Int)) : Int?
-  try items.each { |_| return items.native_last }
+  items.each { |_| return items.native_last }
   nil
 end
 
 def range_min(items : Array(Int)) : Int?
-  try items.each { |item| return item }
+  items.each { |item| return item }
   nil
 end

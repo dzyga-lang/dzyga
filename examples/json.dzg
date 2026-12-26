@@ -27,11 +27,11 @@ orders = JSON.parse!(text, Array(Order))
 orders.each { |o| puts "#{o.id} #{o.status} #{o.note ?? "no note"}" }
 
 def read(text : String) : Order raises JsonError
-  try JSON.parse(text, Order)
+  JSON.parse(text, Order)
 end
 
 begin
-  try read("{\"id\": \"x\"}")
+  read("{\"id\": \"x\"}")
 rescue e : JsonError
   puts e.message
 end

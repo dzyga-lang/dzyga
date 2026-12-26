@@ -468,8 +468,8 @@ fn errors_in_values() {
              a : Int\nend\nfactory A do\n  a = {value}\nend\ntest \"a\" do\n  puts build(A).a\nend\n"
         )
     };
-    check_error(&source("try load()"), "load()", &["`Bad`", "factory"]);
-    check(&source("(try load() rescue 5)"), &["5\n"]);
+    check_error(&source("load()"), "load()", &["`Bad`", "factory"]);
+    check(&source("(load() rescue 5)"), &["5\n"]);
     check_failed(&source("load!()"), "", "load!()", &["Bad"]);
 }
 
@@ -591,7 +591,7 @@ class A
   end
 end
 def sequence(&block : Int -> Int) : Int
-  try block.call(7)
+  block.call(7)
 end
 factory A do
   n = sequence { |n| n }
@@ -628,7 +628,7 @@ fn dynamic_files() {
     // Any code of a class from a dynamic file can raise an error.
     let class = &["# dynamic\n", class].concat();
     let factory = "factory A do\n  n = 5\nend\n";
-    let tests = "test \"a\" do\n  puts (try build(A)).n, build!(A).n\n  \
+    let tests = "test \"a\" do\n  puts build(A).n, build!(A).n\n  \
                  puts build_list!(A, 2).size\nend\n";
     let files = [("a.dzg", &**class), ("f.dzg", factory), ("t.dzg", tests)];
     check_files(&files, &["5\n5\n2\n"]);

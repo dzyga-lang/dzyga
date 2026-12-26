@@ -19,8 +19,8 @@ class Account
   # Takes money from the account.
   #
   #   acc = Account.new(balance: 100)
-  #   try acc.withdraw(80)   # => 20
-  #   try acc.withdraw(500)  # => raises NotEnoughMoney
+  #   acc.withdraw(80)   # => 20
+  #   acc.withdraw(500)  # => raises NotEnoughMoney
   #
   # The rest stays there:
   #

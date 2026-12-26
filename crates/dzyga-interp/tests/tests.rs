@@ -162,7 +162,7 @@ const FIND: &str = "error NotFound\n  id : Int\n  message : String = \"no user #
 #[test]
 fn rescue_and_finally_without_begin() {
     let source = format!(
-        "{FIND}test \"a\" do\n  try find(9)\n  assert false\nrescue NotFound\n  puts \"no\"\n\
+        "{FIND}test \"a\" do\n  find(9)\n  assert false\nrescue NotFound\n  puts \"no\"\n\
          finally\n  puts \"end\"\nend"
     );
     check_passed(&source, &["no\nend\n"]);
@@ -294,7 +294,7 @@ fn empty_test_passes() {
 #[test]
 fn uncaught_error_fails_the_test() {
     check_failed(
-        &format!("{FIND}test \"a\" do\n  try find(9)\nend"),
+        &format!("{FIND}test \"a\" do\n  find(9)\nend"),
         "",
         "raise NotFound.new(id: id)",
         "NotFound: no user 9",
@@ -341,7 +341,7 @@ fn finally_runs_after_a_failure() {
 fn assert_in_the_code_the_test_calls() {
     let helpers = "def positive(n : Int)\n  assert n > 0\nend\n\
                    class Checker\n  def positive(n : Int)\n    assert n > 0\n  end\nend\n\
-                   def give(n : Int, &block : Int -> nil)\n  try block.call(n)\nend\n";
+                   def give(n : Int, &block : Int -> nil)\n  block.call(n)\nend\n";
     for code in [
         "positive(-1)",
         "Checker.new.positive(-1)",
@@ -374,7 +374,7 @@ fn constants_are_new_for_each_test() {
 #[test]
 fn input_and_arguments_are_empty() {
     check_passed(
-        "test \"a\" do\n  assert try gets == nil\n  assert ARGS.empty?\nend",
+        "test \"a\" do\n  assert gets == nil\n  assert ARGS.empty?\nend",
         &[""],
     );
     let (_, failures) = launch_all("test \"a\" do\n  puts gets!\nend").swap_remove(0);
@@ -609,7 +609,7 @@ fn let_that_reads_itself() {
 
 #[test]
 fn error_from_let_is_a_panic() {
-    let code = "let user = try find(9)\nit \"a\" do\n  puts user\nend";
+    let code = "let user = find(9)\nit \"a\" do\n  puts user\nend";
     let source = format!("{FIND}{}", group(code));
     check_failed(
         &source,
@@ -619,7 +619,7 @@ fn error_from_let_is_a_panic() {
          itself",
     );
     // `panic` and `exit` go through as they are, and its own `rescue` works.
-    let code = "let a = 1 / 0\nlet b = exit 3\nlet c = try find(9) rescue 7\n\
+    let code = "let a = 1 / 0\nlet b = exit 3\nlet c = find(9) rescue 7\n\
                 it \"a\" do\n  puts a\nend\nit \"b\" do\n  puts b\nend\nit \"c\" do\n  puts c\nend";
     let source = format!("{FIND}{}", group(code));
     let failed = |place, message: &str| (String::new(), vec![(place, message.to_string())]);
@@ -837,7 +837,7 @@ fn assert_raises_in_a_group() {
                   describe Account do\n  let balance = 0\n  \
                   let acc = Account.new(balance: balance)\n  \
                   it \"does not withdraw\" do\n    \
-                  assert_raises(Empty) { try acc.withdraw(10) }\n    \
+                  assert_raises(Empty) { acc.withdraw(10) }\n    \
                   assert acc.balance == 0\n  end\nend";
     check_passed(source, &[""]);
 }

@@ -320,7 +320,7 @@ fn overridden_method_with_a_block_and_labels() {
             "  def run(a : Int, b : Int = 1, &block : Int -> nil)\n  end
   def f\n    run(b: 5, a: 2) { |n| puts n }\n    run(3) { |n| puts n }\n  end",
             "  def run(a : Int, b : Int = 7, &block : Int -> nil)
-    try block.call(a)\n    try block.call(b)\n  end",
+    block.call(a)\n    block.call(b)\n  end",
             "B.new.f",
         ),
         "2\n5\n3\n7\n",
@@ -599,11 +599,11 @@ fn super_takes_defaults_of_the_parent() {
 #[test]
 fn super_with_a_block() {
     let each = "  def each(from : Int, &block : Int -> nil)";
-    let a = format!("{each}\n    try block.call(from)\n  end");
+    let a = format!("{each}\n    block.call(from)\n  end");
     let code = "B.new.each(1) { |n| puts n }";
     let b = format!("{each}\n    super(from + 1, &block)\n  end");
     check(&pair(&a, &b, code), "2\n");
-    let b = format!("{each}\n    try super(5) {{ |n| try block.call(n * 2) }}\n  end");
+    let b = format!("{each}\n    super(5) {{ |n| block.call(n * 2) }}\n  end");
     check(&pair(&a, &b, code), "10\n");
 }
 
@@ -613,7 +613,7 @@ fn super_with_its_own_block() {
     check(
         &pair(
             &format!("{each}\n    [1, 2].each(&block)\n  end"),
-            &format!("{each}\n    try super() {{ |n| try block.call(n * 2) }}\n  end"),
+            &format!("{each}\n    super() {{ |n| block.call(n * 2) }}\n  end"),
             "B.new.each { |n| puts n }",
         ),
         "2\n4\n",

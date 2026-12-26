@@ -221,12 +221,12 @@ def best(cards : Array(Card)) : (Score, Array(Card))
 end
 
 def cards(text : String) : Array(Card) raises BadCard
-  try split(text, " ").map { |part| try Card.parse(part) }
+  split(text, " ").map { |part| Card.parse(part) }
 end
 
 def compare(left : String, right : String)
-  a = score(try cards(left))
-  b = score(try cards(right))
+  a = score(cards(left))
+  b = score(cards(right))
   sign = case a <=> b
     in 1  then ">"
     in -1 then "<"
@@ -255,7 +255,7 @@ players = {"Anya" => "As Ks", "Boris" => "Qd Qh", "Vera" => "4h 4s", "Gleb" => "
 winner = ""
 top : Score? = nil
 for name, hand in players
-  result, five = best(try cards("#{hand} #{table}"))
+  result, five = best(cards("#{hand} #{table}"))
   puts "#{name}: #{title(result.hand)} (#{join(five.map(&:to_s), " ")})"
   if top == nil || result > top
     top = result

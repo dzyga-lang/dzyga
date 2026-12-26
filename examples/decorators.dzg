@@ -6,7 +6,7 @@ end
 decorator logged
   around do |call|
     puts "-> #{call.name}"
-    result = try call.run
+    result = call.run
     puts "<- #{call.name}"
     result
   end
@@ -18,7 +18,7 @@ decorator retry(times : Int)
     attempt = 1
     while true
       begin
-        return try call.run
+        return call.run
       rescue e : Error
         raise e if attempt >= times
         puts "attempt #{attempt}: #{e.message}"
@@ -45,7 +45,7 @@ end
 
 def report(failures : Int)
   station = Station.new(failures: failures)
-  puts try station.temperature("Kyiv")
+  puts station.temperature("Kyiv")
 rescue e : NoConnection
   puts "failed: #{e.message}"
 end

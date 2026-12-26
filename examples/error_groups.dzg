@@ -27,7 +27,7 @@ end
 
 # An heir goes above its parent: the first `rescue` that fits runs.
 def show(url : String)
-  puts try load(url)
+  puts load(url)
 rescue e : Http::Timeout
   puts "waited #{e.seconds} seconds for #{e.url}"
 rescue e : Http::Failed
@@ -41,7 +41,7 @@ show("/none")
 
 # One name catches the whole group.
 begin
-  puts try load("/slow")
+  puts load("/slow")
 rescue e : Http::Failed
   puts e
 end

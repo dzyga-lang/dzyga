@@ -44,7 +44,7 @@ class Playlist
     self
   end
   def each(&block : Song -> nil)
-    try songs.each { |song| try block.call(song) }
+    songs.each { |song| block.call(song) }
   end
 end
 list = Playlist.new
@@ -119,7 +119,7 @@ fn numbers_in_an_own_class() {
     let class = |ty: &str, items: &str| {
         format!(
             "class Bag\n  include Enumerable({ty})\n  def each(&block : {ty} -> nil)\n    \
-             try {items}.each {{ |n| try block.call(n) }}\n  end\nend\nbag = Bag.new\n"
+             {items}.each {{ |n| block.call(n) }}\n  end\nend\nbag = Bag.new\n"
         )
     };
     let code = class("Int", "[3, 1, 2]") + "puts bag.sum, bag.sort, bag.max, bag.min, bag.max!";
@@ -159,8 +159,7 @@ fn own_method() {
         &format!("{}puts list.count {{ |s| true }}", own("5")),
         "5\n",
     );
-    let code = own("(try super) + 10") + "puts list.count { |s| s.minutes > 3 }";
-    let code = code.replace("(try super)", "super");
+    let code = own("super + 10") + "puts list.count { |s| s.minutes > 3 }";
     check(&code, "12\n");
 }
 
@@ -174,7 +173,7 @@ fn class_with_parameters_of_types() {
     items << item
   end
   def each(&block : T -> nil)
-    try items.each { |item| try block.call(item) }
+    items.each { |item| block.call(item) }
   end
 end
 pile = Pile(String).new
@@ -197,7 +196,7 @@ end
 class Parent
   include Numbers
   def each(&block : Int -> nil)
-    try [1, 2].each { |n| try block.call(n) }
+    [1, 2].each { |n| block.call(n) }
   end
 end
 class Child < Parent
@@ -474,9 +473,8 @@ puts kind([1]), kind(Set[1]), kind(1..2), kind({1 => 2}), kind(5)",
             "def size(items : Enumerable) : Int
   items.reduce(0) { |sum, _| sum + 1 }
 end
-puts try size([1]), try size(Set[1, 2]), try size(1..4), try size(list)",
-        )
-        .replace("try size", "size"),
+puts size([1]), size(Set[1, 2]), size(1..4), size(list)",
+        ),
         "1\n2\n4\n3\n",
     );
 }
@@ -537,7 +535,7 @@ fn error_from_a_block() {
     let code = "error NotFound
 end
 begin
-  try list.sort_by do |s|
+  list.sort_by do |s|
     raise NotFound.new if s.minutes == 7
     s.minutes
   end
@@ -555,13 +553,13 @@ end
 class Bag
   include Enumerable(Int)
   def each(&block : Int -> nil) raises Broken
-    try block.call(1)
+    block.call(1)
     raise Broken.new
   end
 end
 begin
-  puts try Bag.new.first
-  puts try Bag.new.map { |n| n }
+  puts Bag.new.first
+  puts Bag.new.map { |n| n }
 rescue Broken
   puts \"broken\"
 end",
@@ -644,7 +642,7 @@ end
     items << item
   end
   def each(&block : T -> nil)
-    try items.each { |item| try block.call(item) }
+    items.each { |item| block.call(item) }
   end
 end
 pile = Pile(Float).new

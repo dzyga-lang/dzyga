@@ -92,7 +92,7 @@ class SortedMap
       end
       depth -= 1
       node = path[depth]
-      return if !(try visit.call(Entry.new(key: node.key, value: node.value)))
+      return if !(visit.call(Entry.new(key: node.key, value: node.value)))
       node = node.right
     end
   end

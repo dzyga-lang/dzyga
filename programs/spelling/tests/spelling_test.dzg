@@ -10,6 +10,6 @@ describe Spelling do
   end
 
   it "knows what is wrong" do
-    assert_raises(RustError) { try Spelling.closest("a", [], -1) }
+    assert_raises(RustError) { Spelling.closest("a", [], -1) }
   end
 end

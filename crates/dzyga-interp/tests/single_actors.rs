@@ -215,7 +215,7 @@ fn nobody_starts_it_by_hand() {
 #[test]
 fn calls_by_the_name() {
     let code = "puts Metrics[\"abc\"]\nMetrics.limit = 5\nMetrics.limit += 1\nputs Metrics.limit\n\
-                puts try Metrics.find(\"a\")\nputs Metrics.find(\"a\")\nputs (Metrics.find(\"\") rescue 0)";
+                puts Metrics.find(\"a\")\nputs Metrics.find(\"a\")\nputs (Metrics.find(\"\") rescue 0)";
     check(&metrics(code), "3\n6\n7\n7\n0\n");
     let source = metrics("def f\n  Metrics.find(\"a\")\nend");
     check_error(&source, "Metrics.find(\"a\")", &["`raises NotFound`"]);
@@ -356,7 +356,7 @@ fn rescue_does_not_hide_a_broken_start() {
 #[test]
 fn error_from_the_value_of_a_field() {
     let source = "error NotFound\nend\ndef load(n : Int) : Int raises NotFound\n  raise NotFound\n\
-                  end\nsingle actor A\n  n : Int = try load(1)\n  def n : Int\n    n\n  end\nend";
+                  end\nsingle actor A\n  n : Int = load(1)\n  def n : Int\n    n\n  end\nend";
     // An ordinary file does not let an error out of there at all.
     let program = common::dynamic(source);
     let (_, _, stop) = launch(&program, source);
@@ -473,7 +473,7 @@ fn each_test_has_its_own() {
 #[test]
 fn parts_of_a_test_share_it() {
     let group = "describe \"g\" do\n  around do |example|\n    puts Metrics.add\n    \
-                 try example.run\n  end\n  before do\n    puts Metrics.add\n  end\n  after do\n    \
+                 example.run\n  end\n  before do\n    puts Metrics.add\n  end\n  after do\n    \
                  puts Metrics.add\n  end\n  it \"a\" do\n    puts Metrics.add\n  end\n  \
                  it \"b\" do\n    puts Metrics.add\n  end\nend";
     check_tests(&metrics(group), &["1\n2\n3\n4\n", "1\n2\n3\n4\n"]);

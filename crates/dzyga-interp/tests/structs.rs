@@ -773,7 +773,7 @@ fn write_goes_to_the_replaced_variable() {
         &format!("{start}{lambda}p.move(f.call)\nputs p.x, old.x"),
         "7\n1\n",
     );
-    let block = "def run(&code : () -> Int) : Int\n  try code.call\nend\n";
+    let block = "def run(&code : () -> Int) : Int\n  code.call\nend\n";
     let call = "p.x = run do\n  p = Point.new(x: 0)\n  7\nend\n";
     check_line(&format!("{block}{start}{call}puts p.x, old.x"), "7\n1\n");
 }

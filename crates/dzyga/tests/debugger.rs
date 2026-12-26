@@ -231,7 +231,7 @@ Shop.new.show([1, 2], 10)
 fn block_of_a_method_can_be_called() {
     let text = "def twice(&block : Int -> Int) : Int
   debugger
-  try block.call(2)
+  block.call(2)
 end
 def f : Int
   puts twice { |x|
@@ -241,7 +241,7 @@ def f : Int
 end
 f
 ";
-    let input = "try block.call(3)\ntry block.call(5)\ntry [1].map(&block)\ncontinue\n";
+    let input = "block.call(3)\nblock.call(5)\n[1].map(&block)\ncontinue\n";
     let parts = ["=> 6", "(debug 2):1:1: ", "`break`", "=> [2]"];
     check_parts("own_block", text, input, "4\n", &parts);
 }
@@ -265,7 +265,7 @@ fn call_of_a_decorator() {
     let text = "decorator logged
   around do |call|
     debugger
-    try call.run
+    call.run
   end
 end
 @logged
@@ -338,7 +338,7 @@ fn empty_input() {
 
 #[test]
 fn gets_after_a_stop() {
-    let text = "debugger\nname = try gets\nputs name\n";
+    let text = "debugger\nname = gets\nputs name\n";
     let input = "continue\nAnya\n";
     check("gets", text, input, "Anya\n", "a.dzg:1: debugger\n");
 }

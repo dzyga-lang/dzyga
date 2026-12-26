@@ -100,7 +100,7 @@ fn own_method_of_the_same_name() {
     let class = |def: &str| {
         format!(
             "class Bag\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    \
-             try [1].each {{ |n| try block.call(n) }}\n  end\n  {def}\n    [1]\n  end\nend"
+             [1].each {{ |n| block.call(n) }}\n  end\n  {def}\n    [1]\n  end\nend"
         )
     };
     check_ok(&class(
@@ -137,7 +137,7 @@ fn uncaught_errors() {
     check_ok(&format!(
         "{find}puts [1].parallel_map(limit: 1) {{ |n| find(n) }}
 def all : Array(Int) raises NotFound
-  try [1].parallel_map(limit: 1) {{ |n| try find(n) }}\nend"
+  [1].parallel_map(limit: 1) {{ |n| find(n) }}\nend"
     ));
 }
 
@@ -225,12 +225,12 @@ fn block_of_the_function_around() {
     let source = |code: &str| {
         format!(
             "def f(&block : Int -> Int) : Array(Int)\n  \
-             try [1].parallel_map(limit: 1) {{ |n| {code} }}\nend"
+             [1].parallel_map(limit: 1) {{ |n| {code} }}\nend"
         )
     };
-    check_error(&source("try block.call(n)"), "block.call(n)", &["block"]);
+    check_error(&source("block.call(n)"), "block.call(n)", &["block"]);
     check_error(
-        &source("(try [n].map(&block)).size"),
+        &source("[n].map(&block).size"),
         "[n].map(&block)",
         &["block"],
     );

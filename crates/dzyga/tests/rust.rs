@@ -249,7 +249,7 @@ fn many_calls() {
 #[test]
 fn wrong_value_from_a_dynamic_file() {
     let files = [
-        ("a.dzg", "puts try call_it\n"),
+        ("a.dzg", "puts call_it\n"),
         ("b.dzg", "# dynamic\ndef call_it\n  Calc.texts([1])\nend\n"),
     ];
     let folder = app("dynamic", &files);
@@ -268,13 +268,13 @@ fn check_refused_at_run(folder: &Path, place: &str) {
 #[test]
 fn error() {
     let code = "begin
-  puts try Calc.check(\"12\")
-  puts try Calc.check(\"x\")
+  puts Calc.check(\"12\")
+  puts Calc.check(\"x\")
 rescue error : RustError
   puts error.message
 end
 begin
-  try Calc.nothing
+  Calc.nothing
 rescue error : RustError
   puts 1
 end
@@ -284,9 +284,9 @@ end
 
 #[test]
 fn nobody_caught_the_error() {
-    let code = "puts 1\nputs try Calc.check(\"x\")\n";
+    let code = "puts 1\nputs Calc.check(\"x\")\n";
     let words = ["RustError", "bad pattern"];
-    check_stops("nobody_caught", code, "1\n", "a.dzg:2:10: ", &words);
+    check_stops("nobody_caught", code, "1\n", "a.dzg:2:6: ", &words);
 }
 
 #[test]

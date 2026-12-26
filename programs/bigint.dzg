@@ -251,10 +251,10 @@ show("fib(300)", fibonacci(300))
 show("2^200", BigInt.of(2).power(200))
 puts "Digits of 2^1000 give #{BigInt.of(2).power(1000).digits.sum}"
 
-a = try BigInt.parse("123456789012345678901234567890")
-b = try BigInt.parse("-987654321098765432109876543210")
+a = BigInt.parse("123456789012345678901234567890")
+b = BigInt.parse("-987654321098765432109876543210")
 puts a + b, a - b, a * b, b + a.negate, a - a
-puts a > b, a == (try BigInt.parse("000123456789012345678901234567890"))
+puts a > b, a == BigInt.parse("000123456789012345678901234567890")
 puts BigInt.of(-5) < BigInt.of(-4), BigInt.of(10_000), BigInt.of(-100_000_001)
 
 quotient, rest = a.divide(97)
