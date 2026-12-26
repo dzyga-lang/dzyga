@@ -69,6 +69,7 @@ impl Signature {
             block_name: self.block_name.clone(),
             is_dynamic: true,
             is_loose: true,
+            internal: self.internal.clone(),
         }
     }
 }

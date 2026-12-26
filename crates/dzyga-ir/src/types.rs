@@ -25,8 +25,8 @@ use crate::parallel::PARALLEL_MAP;
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
     Bang, BinaryOp, Class, ClassId, Classes, ConstId, EnumId, Enums, FieldId, FuncId, FunctionType,
-    InstrKind, Literal, Method, MethodParam, OuterVar, ParamId, Spread, SpreadCall, Ty, TypeId,
-    Types, UnaryOp, Var, VarId, Written,
+    InstrKind, Literal, Method, MethodParam, OuterVar, Package, ParamId, Spread, SpreadCall, Ty,
+    TypeId, Types, UnaryOp, Var, VarId, Written,
 };
 
 /// Something in a signature or in a body that `dzyga build` cannot do yet. It does not get in the
@@ -618,6 +618,7 @@ pub struct Known<'a> {
     pub empty: &'a RefCell<Vec<(VarId, Ty)>>,
     /// The class in whose text the code is written.
     pub from: Option<ClassId>,
+    pub package: &'a Package,
     /// The variable of the code around a block.
     pub outer: &'a dyn Fn(OuterVar) -> Ty,
     pub call: &'a dyn Fn(FuncId) -> Ty,
@@ -990,7 +991,13 @@ impl Known<'_> {
                 (Some(id), _) => {
                     let class = &self.classes[id];
                     let want = match Class::find_write(self.classes, id, name, self.from)? {
-                        Use::Method(setter) => class.methods[setter].takes(),
+                        Use::Method(setter) => {
+                            let setter = &class.methods[setter];
+                            if let Some(message) = setter.closed(self.classes, self.package) {
+                                return Err(message.into());
+                            }
+                            setter.takes()
+                        }
                         Use::Field(field) => class.fields[field].ty,
                         Use::With | Use::Common => unreachable!("they are not written to"),
                     };
@@ -1427,7 +1434,13 @@ impl Known<'_> {
             message: misfit.message,
         };
         let method = match Class::find(self.classes, id, name, self.from)? {
-            Use::Method(method) => self.with_found(&class.methods[method]),
+            Use::Method(method) => {
+                let method = &class.methods[method];
+                if let Some(message) = method.closed(self.classes, self.package) {
+                    return Err(message.into());
+                }
+                self.with_found(method)
+            }
             Use::Field(id_there) => {
                 let field = &class.fields[id_there];
                 call.check_bang(field.bang)?;

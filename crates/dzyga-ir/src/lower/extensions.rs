@@ -16,7 +16,7 @@ use super::scopes::{Named, Scope, ScopeId};
 use super::{Builder, Context, FuncId, Infer, Item, Signature, split_bang, told};
 use crate::types::{block_methods, builtin_methods};
 use crate::{
-    ClassId, Extension, InstrKind, Library, Params, Target, Ty, VarId, closed_extension,
+    ClassId, Extension, InstrKind, Library, Package, Params, Target, Ty, VarId, closed_extension,
     extension_method,
 };
 
@@ -256,7 +256,11 @@ impl Context {
                                    language";
                     return Err(message.into());
                 }
-                let found = self.find_path(self.top_at(class.name_span), &names);
+                let top = self.top_at(class.name_span);
+                if let Some(message) = self.closed_in_path(top, &names) {
+                    return Err(message);
+                }
+                let found = self.find_path(top, &names);
                 let Ok(named) = found else {
                     return Err(format!("there is no type `{path}`"));
                 };
@@ -613,17 +617,24 @@ impl Context {
                 let mixin = &self.classes[link.mixin];
                 let names = mixin.open_methods().into_iter();
                 let place = link.place;
-                let ready = names.filter(|(name, _)| !mixin.needs(name));
+                let ready = names.filter(|(name, ..)| !mixin.needs(name));
                 ready
-                    .map(move |(name, _)| (name, place))
+                    .map(move |(name, _, package)| (name, place, package))
                     .collect::<Vec<_>>()
             });
             own.into_iter().chain(mixins).collect::<Vec<_>>()
         };
         let (first_methods, second_methods) = (methods(first), methods(second));
-        let mut pairs = second_methods.iter().filter_map(|(name, place)| {
+        // Nobody sees both methods if each one is `internal` in its own package. A class keeps all
+        // its methods together, so there it is still an error.
+        let is_class = matches!(left, Target::Class(_));
+        let are_apart = |a: &Option<Package>, b: &Option<Package>| {
+            !is_class && a.is_some() && b.is_some() && a != b
+        };
+        let mut pairs = second_methods.iter().filter_map(|(name, place, package)| {
             let mut known = first_methods.iter();
-            let (_, other) = known.find(|(other, _)| other == name)?;
+            let (_, other, _) =
+                known.find(|(other, _, from)| other == name && !are_apart(from, package))?;
             Some((name, *other, *place))
         });
         let (name, one, two) = pairs.next()?;
@@ -786,14 +797,20 @@ impl Builder<'_> {
         }
         let target = Target::of(&self.cx.types, ty)?;
         let classes = &self.cx.described;
-        let found = extension_method(classes, target, name, self.file);
+        let package = self.package();
+        let from = (self.file, &package);
+        let found = extension_method(classes, target, name, from);
+        let closed = found.and_then(|(_, method)| method.closed(classes, &package));
+        if let Some(message) = closed {
+            return Some(Err(message));
+        }
         if let Some((id, _)) =
             found.filter(|(id, method)| !method.private || self.class == Some(*id))
         {
             return Some(Ok(id));
         }
         let ty = self.cx.type_name(ty);
-        closed_extension(classes, &ty, target, name, self.file).map(Err)
+        closed_extension(classes, &ty, target, name, from).map(Err)
     }
 
     /// The library has methods for `Int` that only programs with these names need.

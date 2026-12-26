@@ -10,7 +10,7 @@ use super::classes::no_text;
 use super::debugger::{Point, Stopped};
 use super::library::TextId;
 use super::{
-    Builder, Context, Item, LocalKind, Owner, Place, bodies, extensions, is_declaration,
+    Builder, Context, Item, LocalKind, Owner, Place, bodies, extensions, internals, is_declaration,
     lower_items, with_library,
 };
 use crate::{ConstId, End, FuncId, InstrKind, PointId, Program, Ty};
@@ -58,6 +58,7 @@ impl Console {
     pub fn open(trees: &[Tree], sources: &Sources) -> Opened {
         let new = || Context {
             in_console: true,
+            internals: internals(trees),
             ..Context::new(Rc::default())
         };
         let project = Some((sources, None));
@@ -146,6 +147,7 @@ impl Console {
         look: Option<Look>,
     ) -> Result<Added, Vec<TextId>> {
         let mut cx = self.cx.for_input(tree.start);
+        cx.internals.extend(&tree.internals);
         if let Some(stopped) = &stopped {
             // The input is a part of the file that has the `debugger`.
             cx.same_files
@@ -164,6 +166,7 @@ impl Console {
             start: tree.start,
             end: tree.start,
         };
+        cx.check_exposed(&items);
         let own_check = self.own_check || cx.has_own_check(span);
         if own_check && stopped.is_none() {
             let file = cx.file(span);
@@ -190,6 +193,7 @@ impl Console {
         let functions = &mut Rc::make_mut(&mut self.program).functions;
         functions.push(input);
         lower_items(&mut cx, items, functions, &mut Vec::new());
+        cx.check_exposed_constants();
         let mut checked = cx.check();
         let warnings = std::mem::take(&mut cx.warnings);
 
@@ -322,6 +326,7 @@ impl Context {
             spins: self.spins.clone(),
             spin_uses: self.spin_uses.clone(),
             spin_scopes: self.spin_scopes.clone(),
+            closed: self.closed.clone(),
             ..Self::new(types)
         }
     }

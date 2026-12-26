@@ -164,7 +164,7 @@ fn responds(program: &Program, call: &MethodCall) -> Result<Value, Fault> {
             Bang::Useless
         })
     } else if let Some(object) = call.receiver.object() {
-        find_name(program, object, name, call.class)
+        find_name(program, object, name, (call.class, call.package))
     } else {
         let receiver = call.receiver.inner();
         let is_lambda = matches!((receiver, name), (Value::Lambda(_), "call"));
