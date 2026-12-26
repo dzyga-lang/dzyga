@@ -357,12 +357,13 @@ impl Context {
                 Err(_) => None,
             };
             let message = match found {
-                // Its macros are already gone, and a module without them has got its error.
+                // Its macros are already gone, and a module with nothing to use has got its error.
                 Some(Named::Module(_)) => continue,
                 Some(named) => {
                     let what = self.with_article(named);
                     format!(
-                        "`{name}` is {what}, `use` needs the name of an extension or a module with macros"
+                        "`{name}` is {what}, `use` needs the name of an extension or a module \
+                         with macros or decorators"
                     )
                 }
                 None => format!("there is no extension and no module `{name}`"),

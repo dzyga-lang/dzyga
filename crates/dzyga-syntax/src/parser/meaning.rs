@@ -4,7 +4,9 @@ use std::collections::HashSet;
 
 use super::macros::Macros;
 use super::{Expr, ExprKind, Parsed, Parser, fail, is_assign};
-use crate::names::{ANYWHERE, Found, LANGUAGE, Meaning, Names, Origin, Origins, Place, is_root};
+use crate::names::{
+    ANYWHERE, Found, LANGUAGE, Meaning, Names, Origin, Origins, Place, is_root, several_decorators,
+};
 use crate::{Keyword, Op, Span, Token, TokenKind, similar};
 
 /// The words of tests that a macro of a module can be called.
@@ -370,6 +372,65 @@ impl Parser<'_> {
         };
         self.pos += 1;
         Some(path_expr(path, span))
+    }
+
+    /// Where to look for the decorator `path.name`, and whether a `quote` of its own package wrote
+    /// it. A name from a `quote` is looked up next to the `quote` first. `start` is where the path
+    /// starts.
+    pub(super) fn decorator_path(
+        &mut self,
+        start: usize,
+        path: Vec<String>,
+        name: &str,
+        span: Span,
+    ) -> Parsed<(Vec<String>, bool)> {
+        let is_bare = path.is_empty();
+        let (at, first) = match path.iter().position(|name| !name.is_empty()) {
+            // `::` stands before the name.
+            Some(skipped) => (start + 2 * skipped, &path[skipped]),
+            None => (span.start, &name.to_string()),
+        };
+        let Some(origin) = self.origin(at, first) else {
+            return Ok((path, false));
+        };
+        let Some(names) = self.names() else {
+            return Ok((path, false));
+        };
+        let home = names.home(origin.id);
+        let module = if is_bare {
+            let mut found = names.decorator(home, name);
+            if found.len() > 1 {
+                return fail(span, several_decorators(name, &found));
+            }
+            found.pop()
+        } else {
+            match names.path(home, &path) {
+                Found::Here(module) => Some(module),
+                _ => None,
+            }
+        };
+        let Some(module) = module else {
+            let path = if is_bare {
+                path
+            } else {
+                self.rooted(start, path)
+            };
+            return Ok((path, false));
+        };
+        let spin = module.first().and_then(|first| names.spins.get(first));
+        let is_own = spin.copied() == home.spin;
+        if is_bare {
+            let own = self.body_path();
+            let is_same = names.decorator(self.here(&own), name) == [module.clone()];
+            if !is_same && !module.is_empty() {
+                let text = format!("::{}.{name}", module.join("::"));
+                self.macros.full.push((span, text));
+            }
+        } else {
+            // The full name for a person.
+            self.rooted(start, path);
+        }
+        Ok(([vec![ANYWHERE.to_string()], module].concat(), is_own))
     }
 
     // Calls by the full name

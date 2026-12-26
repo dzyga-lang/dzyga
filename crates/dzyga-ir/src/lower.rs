@@ -837,8 +837,8 @@ struct Context {
     wanted: RefCell<Vec<TextId>>,
     /// The only `test_setup`.
     setup: Option<SetupInfo>,
-    /// Decorators by their names.
-    decorators: HashMap<String, Rc<DecoratorInfo>>,
+    /// Decorators by the module or the file and the name.
+    decorators: HashMap<(ScopeId, String), Rc<DecoratorInfo>>,
     /// How many functions stand around the method and its signature, by the number of the outer one.
     decorated: HashMap<FuncId, (usize, Signature)>,
     /// The hidden classes of all `extend`s.
