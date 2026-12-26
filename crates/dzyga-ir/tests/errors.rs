@@ -29,12 +29,6 @@ fn check_error(source: &str, place: &str, message: &str) {
 }
 
 #[track_caller]
-fn check_dynamic_error(source: &str, place: &str, message: &str) {
-    let errors = errors_of(source, lower_dynamic(source));
-    check_one(source, &errors, place, message);
-}
-
-#[track_caller]
 fn check_one(source: &str, errors: &[(usize, &str, String)], place: &str, message: &str) {
     let found: Vec<_> = errors.iter().map(|(_, p, m)| (*p, m.as_str())).collect();
     assert_eq!(found, [(place, message)], "{source}");
@@ -302,44 +296,29 @@ fn wrong_second_type_in_rescue() {
     }
 }
 
-/// For an outer `try` it is the same `raise` as on a separate line.
+/// `raise` in a block after an operator interrupts the function the block is given to.
 #[test]
-fn raise_after_coalesce_needs_an_outer_try() {
-    let code = "def find(id : Int) : String?\n  nil\nend\nids = [1]\n";
-    let map = "ids.map { |id| find(id) ?? raise NotFound.new(id: id) }";
-    check_dynamic_error(
-        &format!("{NOT_FOUND}{code}{map}"),
-        map,
-        "an error from the block interrupts `map` too, `try` is needed before the call: `try \
-         ids.map`",
+fn raise_after_an_operator_in_a_block() {
+    let start = format!(
+        "{NOT_FOUND}def find(id : Int) : String?\n  nil\nend\ndef run(ids : Array(Int))\n  "
     );
-    let ternary = "ids.map { |id| id > 1 ? \"\" : (nil ?? raise NotFound.new(id: id)) }";
-    check_dynamic_error(
-        &format!("{NOT_FOUND}{code}{ternary}"),
-        ternary,
-        "an error from the block interrupts `map` too, `try` is needed before the call: `try \
-         ids.map`",
-    );
-    let source = format!("{NOT_FOUND}{code}try {map}");
-    assert!(lower_dynamic(&source).program.is_ok());
-}
-
-#[test]
-fn raise_after_logic_needs_an_outer_try() {
-    for value in [
-        "id > 0 || raise NotFound.new(id: id)",
-        "id > 0 && raise NotFound.new(id: id)",
-        "id > 0 ? 1 : raise NotFound.new(id: id)",
+    for call in [
+        "ids.map { |id| find(id) ?? raise NotFound.new(id: id) }",
+        "ids.map { |id| id > 1 ? \"\" : (nil ?? raise NotFound.new(id: id)) }",
+        "ids.each { |id| id > 0 || raise NotFound.new(id: id) }",
+        "ids.each { |id| id > 0 && raise NotFound.new(id: id) }",
+        "ids.each { |id| id > 0 ? 1 : raise NotFound.new(id: id) }",
     ] {
-        let each = format!("ids.each {{ |id| {value} }}");
-        check_dynamic_error(
-            &format!("{NOT_FOUND}ids = [1]\n{each}"),
-            &each,
-            "an error from the block interrupts `each` too, `try` is needed before the call: `try \
-             ids.each`",
-        );
-        let source = format!("{NOT_FOUND}ids = [1]\ntry {each}");
-        assert!(lower_dynamic(&source).program.is_ok());
+        for before in ["", "try "] {
+            let source = format!("{start}{before}{call}\nend");
+            assert!(lower_dynamic(&source).program.is_ok(), "{source}");
+            let lowered = lower(&parse(&source).unwrap());
+            let [error] = &lowered.type_errors[..] else {
+                panic!("{source}\n{:?}", lowered.type_errors);
+            };
+            let place = &source[error.span.start..error.span.end];
+            assert_eq!(place, "raise NotFound.new(id: id)", "{source}");
+        }
     }
 }
 
@@ -368,7 +347,7 @@ fn ruby_words() {
         format!("class A\n  def f : Int\n  {calls}\n  end\nend"),
     ] {
         check_hints(&source, &places, "`&block`");
-        check_hints(&source, &places, "`try block.call(...)`");
+        check_hints(&source, &places, "`block.call(...)`");
     }
     let ready = "ready = true\n";
     check_hints(&format!("{ready}if not ready\nend"), &["not ready"], "`!`");
@@ -390,18 +369,11 @@ fn name_in_rescue_does_not_warn() {
 }
 
 #[test]
-fn right_side_of_rescue_needs_its_own_try() {
-    let f = |code: &str| format!("def f(&block : Int -> Int) : Int\n  {code}\nend");
-    assert!(
-        lower(&parse(&f("block.call(1) rescue 0")).unwrap())
-            .program
-            .is_ok()
-    );
-    check_error(
-        &f("1 rescue block.call(1)"),
-        "block.call(1)",
-        "`try` is needed before `block.call`: `try block.call(...)`",
-    );
+fn block_call_around_rescue() {
+    for code in ["block.call(1) rescue 0", "1 rescue block.call(1)"] {
+        let source = format!("def f(&block : Int -> Int) : Int\n  {code}\nend");
+        assert!(lower(&parse(&source).unwrap()).program.is_ok(), "{code}");
+    }
 }
 
 /// The normal course does not change: regions are seen only in the list and on blocks.
@@ -557,7 +529,7 @@ b12 in r0:
     assert_eq!(blocks(40) - blocks(20), blocks(20) - blocks(0));
 }
 
-// The `blocks` spec: `try` before a call with a block
+// The `blocks` spec: errors of a block
 
 /// `code` in a function with a block and the array `ids`, with `find` and `Invalid` nearby.
 fn with_find(code: &str) -> String {
@@ -597,190 +569,54 @@ end"
     )
 }
 
-fn outer_try(name: &str, written: &str) -> String {
-    format!(
-        "an error from the block interrupts `{name}` too, `try` is needed before the call: `try \
-         {written}`"
-    )
-}
-
+/// The word `try` is allowed before the call and in the block, and is not needed anywhere.
 #[test]
-fn call_with_a_raising_block_needs_try() {
-    for (code, call, name, written) in [
-        // There is no `try`.
-        (
-            "ids.map { |id| try find(id) }",
-            "ids.map { |id| try find(id) }",
-            "map",
-            "ids.map",
-        ),
-        (
-            "puts ids.map { |id| try find(id) }",
-            "ids.map { |id| try find(id) }",
-            "map",
-            "ids.map",
-        ),
-        // `raise` in a block.
-        (
-            "ids.each { |n| raise Invalid.new(field: \"n\") if n < 0 }",
-            "ids.each { |n| raise Invalid.new(field: \"n\") if n < 0 }",
-            "each",
-            "ids.each",
-        ),
-        // A block in a block.
-        (
-            "rows.each { |row| try row.each { |id| try find(id) } }",
-            "rows.each { |row| try row.each { |id| try find(id) } }",
-            "each",
-            "rows.each",
-        ),
-        (
-            "try rows.each { |row| row.each { |id| try find(id) } }",
-            "row.each { |id| try find(id) }",
-            "each",
-            "row.each",
-        ),
-        // `loop`.
-        (
-            "loop do\n    try step()\n  end",
-            "loop do\n    try step()\n  end",
-            "loop",
-            "loop",
-        ),
-        // A block inside a block.
-        (
-            "ids.each { |n| try block.call(n) }",
-            "ids.each { |n| try block.call(n) }",
-            "each",
-            "ids.each",
-        ),
-        // A function, a module, `def self.` and `?.`.
-        (
-            "each_id { |id| try find(id) }",
-            "each_id { |id| try find(id) }",
-            "each_id",
-            "each_id",
-        ),
-        (
-            "Shop.each_id { |id| try find(id) }",
-            "Shop.each_id { |id| try find(id) }",
-            "each_id",
-            "Shop.each_id",
-        ),
-        (
-            "Repo.all { |id| try find(id) }",
-            "Repo.all { |id| try find(id) }",
-            "all",
-            "Repo.all",
-        ),
-        (
-            "ids?.map { |id| try find(id) }",
-            "ids?.map { |id| try find(id) }",
-            "map",
-            "ids?.map",
-        ),
-        // The `!` of a call does not cover its argument.
-        (
-            "find!(ids.map { |id| try find(id) }.size)",
-            "ids.map { |id| try find(id) }",
-            "map",
-            "ids.map",
-        ),
-        // `rescue` around the call does not replace `try`.
-        (
-            "begin\n    ids.map { |id| try find(id) }\n  rescue Error\n  end",
-            "ids.map { |id| try find(id) }",
-            "map",
-            "ids.map",
-        ),
-    ] {
-        check_dynamic_error(&with_find(code), call, &outer_try(name, written));
-    }
-    // We do not repeat how to write a complex expression before a dot.
-    check_dynamic_error(
-        &with_find("[1, 5].map { |id| try find(id) }"),
+fn call_with_a_raising_block() {
+    for code in [
+        "ids.map { |id| try find(id) }",
+        "puts try ids.map { |id| try find(id) }",
         "[1, 5].map { |id| try find(id) }",
-        "an error from the block interrupts `map` too, `try` is needed before the call",
-    );
-}
-
-#[test]
-fn call_of_an_own_method_or_super_needs_try() {
-    for (written, call, code, name) in [
-        (
-            "super",
-            "super() { |id| try find(id) }",
-            "super() {",
-            "super",
-        ),
-        ("each", "each { |id| try find(id) }", "each {", "each"),
-        (
-            "self.each",
-            "self.each { |id| try find(id) }",
-            "self.each {",
-            "each",
-        ),
-    ] {
-        let place = if name == "super" {
-            "try super() {"
-        } else {
-            "try each {"
-        };
-        let source = with_find("nil").replace(place, code);
-        check_dynamic_error(&source, call, &outer_try(name, written));
-    }
-}
-
-// `try` in `rescue` of a block.
-#[test]
-fn rescue_and_finally_of_a_block_are_not_caught() {
-    for call in [
+        "ids.each { |n| raise Invalid.new(field: \"n\") if n < 0 }",
+        "x = 1 + (try ids.map { |id| try find(id) }.size)",
+        "try rows.each { |row| try row.each { |id| try find(id) } }",
+        "rows.each { |row| try row.each { |id| try find(id) } }",
+        "try loop do\n    try step()\n  end",
+        "try ids.each { |n| try block.call(n) }",
+        // A function, a module, `def self.` and `?.`.
+        "each_id { |id| try find(id) }",
+        "Shop.each_id { |id| try find(id) }",
+        "Repo.all { |id| try find(id) }",
+        "ids?.map { |id| try find(id) }",
+        // A call with `!`.
+        "find!(ids.map { |id| try find(id) }.size)",
+        "each_id! { |id| try find(id) }",
+        // `rescue` around the call and after it.
+        "begin\n    ids.map { |id| try find(id) }\n  rescue Error\n  end",
+        "names = ids.map { |id| try find(id) } rescue []",
+        // `rescue` and `finally` of the block.
+        "ids.map { |id| (try find(id)) rescue \"guest\" }",
+        "ids.map do |id|\n    try find(id)\n  rescue NotFound\n    \"nobody\"\n  end",
         "ids.each do |id|\n    1\n  rescue NotFound\n    try find(id)\n  end",
         "ids.each do |id|\n    1\n  rescue NotFound\n    2\n  finally\n    try find(id)\n  end",
         "ids.each do |id|\n    try find(id)\n  finally\n    2\n  end",
         "ids.each do |id|\n    find(id) rescue try find(1)\n  end",
         "ids.each do |id|\n    1\n  rescue e : NotFound\n    raise e\n  end",
-    ] {
-        check_dynamic_error(&with_find(call), call, &outer_try("each", "ids.each"));
-    }
-}
-
-#[test]
-fn outer_try_is_not_needed() {
-    for code in [
-        // There is a `try`.
-        "puts try ids.map { |id| try find(id) }",
-        "try ids.each do |id|\n    puts try find(id)\n  end",
-        "x = 1 + (try ids.map { |id| try find(id) }.size)",
-        "try rows.each { |row| try row.each { |id| try find(id) } }",
-        "try loop do\n    try step()\n  end",
-        "try ids.each { |n| try block.call(n) }",
-        // `rescue` after the call.
-        "names = ids.map { |id| try find(id) } rescue []",
-        // Handled in the block.
-        "ids.map { |id| find(id) rescue \"guest\" }",
-        "ids.map { |id| (try find(id)) rescue \"guest\" }",
-        "ids.map do |id|\n    try find(id)\n  rescue NotFound\n    \"nobody\"\n  end",
-        "ids.each do |id|\n    begin\n      try find(id)\n    rescue NotFound\n    end\n  end",
-        "ids.each do |id|\n    begin\n      1\n    finally\n      try find(id)\n    end\n  rescue NotFound\n  end",
-        // A lambda inside a block.
-        "ids.each { |id| f = ->() { try find(id) } }",
-        // A call with `!`.
-        "each_id! { |id| try find(id) }",
         // A lambda.
+        "ids.each { |id| f = ->() { try find(id) } }",
         "f = ->(id : Int) { try find(id) }\n  f.call(1)\n  ids.map(&f)",
         "ids.map(&->(id : Int) { try find(id) })",
         "ids.map(&block)",
     ] {
-        let source = with_find(code);
-        let errors = lower_dynamic(&source).program.err();
-        assert_eq!(errors, None, "{code}");
+        // Without `try` in `super() { ... }` and `each { ... }` of `Cache` too.
+        for source in [with_find(code), with_find(code).replace("try ", "")] {
+            let errors = lower_dynamic(&source).program.err();
+            assert_eq!(errors, None, "{source}");
+        }
     }
 }
 
-/// When a block is not needed at all, `try` is not mentioned.
 #[test]
-fn block_that_is_not_accepted_does_not_need_try() {
+fn block_that_is_not_accepted() {
     check_error(
         &with_find("find(1) { |id| try find(id) }"),
         "{ |id| try find(id) }",
@@ -897,21 +733,19 @@ fn leaving_the_assert_raises_block() {
 }
 
 #[test]
-fn try_in_the_assert_raises_block() {
+fn errors_in_the_assert_raises_block() {
     for before in ["", "try "] {
         let source = format!(
             "{NOT_FOUND}def f(&block : () -> nil)\n  {before}assert_raises(NotFound) \
-             {{ block.call }}\nend"
+             {{ {before}block.call }}\nend"
         );
-        let message = "`try` is needed before `block.call`: `try block.call(...)`";
-        check_error(&source, "block.call", message);
+        assert!(lower(&parse(&source).unwrap()).program.is_ok());
+        let source = format!(
+            "{NOT_FOUND}assert_raises(NotFound) {{ {before}[1].each {{ |n| raise \
+             NotFound.new(id: n) }} }}"
+        );
+        assert!(lower_dynamic(&source).program.is_ok());
     }
-    let source = format!(
-        "{NOT_FOUND}assert_raises(NotFound) {{ [1].each {{ |n| raise NotFound.new(id: n) }} }}"
-    );
-    let message = "an error from the block interrupts `each` too, `try` is needed before the call";
-    let errors = errors_of(&source, lower_dynamic(&source));
-    assert_eq!(errors[0].2.split(": ").next(), Some(message));
 }
 
 #[test]

@@ -137,7 +137,7 @@ def text(payment : Payment) : String
 ^^^
 ```
 
-A function names in `raises` the errors that can leave it. A call that can raise needs `try` before it, which lets the error go further, or `rescue` after it, which catches the error. A `try` with nothing to do is an error too, and so is a `rescue` of an error that the code cannot raise.
+A function names in `raises` the errors that can leave it. An error of a call goes further by itself, so inside a function it is either caught with `rescue` or named in `raises`. Directly in a file neither is needed. A `rescue` of an error that the code cannot raise is an error too. The word `try` before a call is still allowed and changes nothing.
 
 ```ruby
 error NotFound
@@ -149,13 +149,15 @@ def find(id : Int) : String raises NotFound
   "user#{id}"
 end
 
-puts find(1)
+def title(id : Int) : String
+  "Name: " + find(id)
+end
 ```
 
 ```
-a.dzg:10:6: `find` can raise `NotFound`: write `try` before the call or `rescue` after it
-puts find(1)
-     ^^^^^^^
+a.dzg:11:14: `find` can raise `NotFound`, but `title` does not say so. Catch the error with `rescue` or add it to the first line: `raises NotFound`
+  "Name: " + find(id)
+             ^^^^^^^^
 ```
 
 Errors in the code itself have names too: `ZeroDivisionError`, `IndexError`, `TypeError`, `PanicError` for `panic "text"`. Their parent is `CodeError`. Nobody has to write them in `raises`, and `rescue` catches them, see `examples/code_errors.dzg`:
@@ -258,7 +260,7 @@ def add(a, b) : Dynamic
 end
 ```
 
-Everything that comes from there has the type `Dynamic`, and a call needs `try`: nobody knows which errors it can raise. `Dynamic` can be printed, compared with `nil` and passed further. For anything else say its type with `.as`:
+Everything that comes from there has the type `Dynamic`, and a call can raise any error, so a function that makes it needs `rescue` or `raises Error`. `Dynamic` can be printed, compared with `nil` and passed further. For anything else say its type with `.as`:
 
 ```ruby
 sum = (try add(1, 2)).as(Int)

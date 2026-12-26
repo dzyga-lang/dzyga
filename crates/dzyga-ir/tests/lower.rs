@@ -1031,27 +1031,22 @@ fn arguments_of_block_call() {
 }
 
 #[test]
-fn block_call_needs_try() {
-    let message = "`try` is needed before `block.call`: `try block.call(...)`";
-    check_in_block_function("value = block.call(1)", "block.call(1)", message);
-    // A `try` outside a nested block shows something else: that `each` is interrupted.
-    check_in_block_function(
-        "try [1].each { |n| block.call(n) }",
-        "block.call(n)",
-        message,
-    );
+fn block_call_with_and_without_try() {
     for line in [
+        "value = try block.call(1)",
         "try [1].each { |n| try block.call(n) }",
         "x = try block.call(1) + block.call(2)",
         "x = 1 + (try block.call(1))",
     ] {
-        ir(&format!("def f(&block : Int -> Int)\n  {line}\nend"));
+        for line in [line.to_string(), line.replace("try ", "")] {
+            ir(&format!("def f(&block : Int -> Int)\n  {line}\nend"));
+        }
     }
 }
 
 #[test]
 fn block_is_not_a_value() {
-    let message = "a block cannot be saved, it can only be called, `try block.call(...)`, or \
+    let message = "a block cannot be saved, it can only be called, `block.call(...)`, or \
                    passed on, `&block`";
     for line in [
         "saved = block",

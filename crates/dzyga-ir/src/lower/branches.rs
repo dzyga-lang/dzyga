@@ -343,9 +343,7 @@ impl Builder<'_> {
                         block: None,
                     };
                     self.cx.getters.push(field.name_span);
-                    let why = "but a pattern reads the field silently, `try` has no place there: \
-                               read it in the branch";
-                    let part = self.without_try(why.into(), |b| b.emit(read, field.name_span));
+                    let part = self.emit(read, field.name_span);
                     self.pattern(
                         &field.pattern,
                         &(part, hint.unwrap_or_default()),

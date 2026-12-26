@@ -53,9 +53,7 @@ pub fn only_calls(name: &str, of_test: bool) -> String {
     if of_test {
         return format!("`{name}` is not a value, there is only `{name}.run`");
     }
-    format!(
-        "`{name}` is not a value, there are only `try {name}.run`, `{name}.name` and `{name}.args`"
-    )
+    format!("`{name}` is not a value, there are only `{name}.run`, `{name}.name` and `{name}.args`")
 }
 
 /// `number` of `def.decorators`, and `first` is the number of the outer wrapper.
@@ -698,11 +696,6 @@ impl Builder<'_> {
     }
 
     fn run_wrapped(&mut self, call: &str, wrapped: Option<&Wrapped>, span: Span) -> VarId {
-        self.runs += 1;
-        if self.f.tries == 0 {
-            let message = format!("`try` is needed before `{call}.run`: `try {call}.run`");
-            self.cx.error(span, message);
-        }
         let Some(wrapped) = wrapped else {
             self.note_any_fault(&format!("{call}.run"), span);
             let value = self.emit(InstrKind::Nil, span);

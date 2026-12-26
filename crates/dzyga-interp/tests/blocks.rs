@@ -242,7 +242,7 @@ fn endless_recursion_through_blocks() {
     }
 }
 
-// `try` before a call with a block. `dzyga-ir` checks errors before the start.
+// Errors of a block. `dzyga-ir` checks them before the start.
 
 const FIND: &str = "error NotFound
   id : Int
@@ -255,14 +255,15 @@ end
 
 #[test]
 fn error_leaves_a_call_with_a_block() {
-    // There is `try`.
-    check(
-        &format!(
-            "{FIND}begin\n  puts try [1, 5].map {{ |id| try find(id) }}\n\
-             rescue e : NotFound\n  puts e.id\nend"
-        ),
-        "5\n",
-    );
+    for before in ["", "try "] {
+        check(
+            &format!(
+                "{FIND}begin\n  puts {before}[1, 5].map {{ |id| {before}find(id) }}\n\
+                 rescue e : NotFound\n  puts e.id\nend"
+            ),
+            "5\n",
+        );
+    }
     // `do ... end`.
     check(
         &format!("{FIND}try [1, 2].each do |id|\n  puts try find(id)\nend"),

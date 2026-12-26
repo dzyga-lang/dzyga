@@ -111,7 +111,7 @@ impl Writer {
         self.count
     }
 
-    /// Something that can raise, without `try`.
+    /// Something that can raise.
     fn call(&mut self) -> String {
         let n = format!("{} + {}", self.n, self.random.below(4));
         match self.random.below(24) {
@@ -254,7 +254,12 @@ fn write(seed: u64) -> Vec<Function> {
         writer.body(1);
         writer.body(1);
         writer.line(1, "sum");
-        let (raises, body) = (BTreeSet::new(), writer.text);
+        // `try` changes nothing, so half of the programs are without it.
+        let body = match seed % 2 {
+            0 => writer.text,
+            _ => writer.text.replace("try ", ""),
+        };
+        let raises = BTreeSet::new();
         functions.push(Function { raises, body });
     }
     functions
@@ -339,17 +344,12 @@ fn fix(
         if raises.contains("Error") {
             raises.retain(|name| name == "Error");
         }
-    } else if message.contains("`try` is not needed") {
-        assert_eq!(place, "try", "{message}\n{source}");
-        body.replace_range(at..at + "try ".len(), "");
     } else if message.contains("`rescue` is not needed") {
         let rescue = at + body[at..].find(" rescue mark(").unwrap();
         let found = mark(&body[rescue..]);
         let end = rescue + body[rescue..].find(')').unwrap() + 1;
         body.replace_range(rescue..end, "");
         return found;
-    } else if message.contains("`try` is needed") || message.contains("write `try` before") {
-        body.insert_str(at, "try ");
     } else if message.contains("this block can only raise") {
         // A block that raises too much gets another function.
         // Another error could have changed it already.
@@ -421,7 +421,6 @@ fn check_programs(first: u64) -> [u32; 3] {
                 }
                 // From the end, so the places of the others stay right.
                 errors.sort_by_key(|error| std::cmp::Reverse(error.span.start));
-                // A dynamic file may want a `try` that an ordinary one calls useless.
                 let program = without_types(&source).filter(|_| is_ready);
                 let out = program.map(|program| run(&program, &source).0);
                 for error in &errors {

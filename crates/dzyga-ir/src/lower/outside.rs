@@ -9,8 +9,8 @@ use super::{Builder, Context, ParamInfo, Signature};
 use crate::generics::Table;
 use crate::{Bang, ClassId, Classes, ConstId, Enums, FunctionType, Params, Ty, Types};
 
-/// The language calls these by itself, there is no place for `try` before them. Their results have
-/// the usual types.
+/// The language calls these by itself, nobody expects an error from them. Their results have the
+/// usual types.
 pub fn is_silent(name: &str) -> bool {
     ["to_s", "hash", "==", "<=>", "[]="].contains(&name)
         || name.ends_with('=') && !is_operator(name)

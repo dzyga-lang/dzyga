@@ -275,9 +275,9 @@ fn errors_of_a_method() {
         "2\nbad\n",
     );
     check_error(
-        &format!("{source}puts 2.risky"),
+        &format!("{source}def f\n  puts 2.risky\nend"),
         "2.risky",
-        &["`try`", "Bad"],
+        &["`raises Bad`"],
     );
 }
 

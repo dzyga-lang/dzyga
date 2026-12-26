@@ -1,4 +1,5 @@
-//! Errors before the run: `raises`, `try`, and `rescue` that has nothing to catch.
+//! Errors before the run: `raises`, and `rescue` that has nothing to catch. The word `try` is
+//! allowed and changes nothing, so every piece of code here is also checked without it.
 
 use dzyga_ir::{Console, lower, lower_files, lower_project_tests};
 use dzyga_syntax::{Error, Sources, parse, parse_one, parse_part};
@@ -71,9 +72,25 @@ fn found(source: &str) -> Found {
     lowered.type_errors.into_iter().map(text).collect()
 }
 
+/// The same code without the word `try`.
+fn no_try(code: &str) -> String {
+    code.replace("try ", "")
+}
+
 /// The code has only these errors: the place and the words in the text.
 #[track_caller]
 fn all_wrong(code: &str, expected: &[(&str, &[&str])]) {
+    wrong_as_written(code, expected);
+    if code.contains("try ") {
+        let places: Vec<String> = expected.iter().map(|(place, _)| no_try(place)).collect();
+        let words = expected.iter().map(|(_, words)| *words);
+        let expected: Vec<_> = places.iter().map(String::as_str).zip(words).collect();
+        wrong_as_written(&no_try(code), &expected);
+    }
+}
+
+#[track_caller]
+fn wrong_as_written(code: &str, expected: &[(&str, &[&str])]) {
     let found = found(&format!("{START}{code}"));
     let places: Vec<&str> = found.iter().map(|(place, _)| place.as_str()).collect();
     let wanted: Vec<&str> = expected.iter().map(|(place, _)| *place).collect();
@@ -97,52 +114,65 @@ fn wrong(code: &str, place: &str, words: &[&str]) {
 
 #[track_caller]
 fn right(code: &str) {
-    let source = format!("{START}{code}");
-    assert_eq!(found(&source), [], "{code}");
+    for code in [code.to_string(), no_try(code)] {
+        let source = format!("{START}{code}");
+        assert_eq!(found(&source), [], "{code}");
+    }
 }
 
-// `try`
+/// The code as the body of a function without `raises`.
+fn in_function(body: &str) -> String {
+    format!("def outer\n  {}\nend", body.replace('\n', "\n  "))
+}
+
+/// Directly in a file the error may go further, and in a function without `raises` it may not.
+#[track_caller]
+fn wrong_in_function(start: &str, body: &str, place: &str, words: &[&str]) {
+    right(&format!("{start}{body}"));
+    let mut all = vec!["`outer` does not say so"];
+    all.extend(words);
+    wrong(&format!("{start}{}", in_function(body)), place, &all);
+}
+
+// Calls that can raise
 
 #[test]
-fn call_without_try() {
-    wrong("puts find(1)", "find(1)", &["`NotFound`", "`try`"]);
-    wrong("load(1)", "load(1)", &["`NotFound`, `Invalid`", "`try`"]);
-    wrong("puts any(1)", "any(1)", &["`Error`", "`try`"]);
-    for code in [
-        "puts try find(1)",
-        "x = find(1) rescue \"guest\"",
-        "find!(1)",
-        "puts try any(1)",
-    ] {
+fn call_that_can_raise() {
+    wrong_in_function("", "puts find(1)", "find(1)", &["`raises NotFound`"]);
+    let words = &["`load` can raise `NotFound`, `Invalid`"];
+    wrong_in_function("", "load(1)", "load(1)", words);
+    wrong_in_function("", "puts any(1)", "any(1)", &["`raises Error`"]);
+    for code in ["x = find(1) rescue \"guest\"", "find!(1)"] {
         right(code);
+        right(&in_function(code));
     }
 }
 
 #[test]
-fn try_covers_arguments() {
-    right("try show(find(1))");
-    right("show(try find(1))");
-    right("puts \"#{try find(1)}\"");
+fn argument_that_can_raise() {
+    wrong_in_function("", "show(try find(1))", "find(1)", &["`find`"]);
+    wrong_in_function("", "try show(find(1))", "find(1)", &["`find`"]);
+    wrong_in_function("", "puts \"#{try find(1)}\"", "find(1)", &["`find`"]);
     // The `!` is about the call, not about the argument.
-    wrong("find!(find_number(1))", "find_number(1)", &["`try`"]);
+    let code = "find!(find_number(1))";
+    wrong_in_function("", code, "find_number(1)", &["`find_number`"]);
 }
 
 #[test]
-fn lambda_needs_try() {
+fn call_of_a_lambda() {
     let f = "f = ->(id : Int) { try find(id) }\n";
-    let words = &["`call` can raise `NotFound`", "`try`"];
-    wrong(&format!("{f}f.call(1)"), "f.call(1)", words);
-    right(&format!("{f}try f.call(1)"));
-    right(&format!("{f}f.call(1) rescue \"a\""));
+    let words = &["`call` can raise `NotFound`"];
+    wrong_in_function("", &format!("{f}f.call(1)"), "f.call(1)", words);
+    right(&in_function(&format!("{f}f.call(1) rescue \"a\"")));
     let two = "f = ->(a : Int, b : Int) { try find(a + b) }\nx = (1, 2)\n";
-    wrong(&format!("{two}puts f.call(*x)"), "f.call(*x)", words);
+    wrong_in_function("", &format!("{two}puts f.call(*x)"), "f.call(*x)", words);
     let g = "g = ->(id : Int) { find(id) rescue \"a\" }\n";
-    right(&format!("{g}g.call(1)"));
-    wrong(&format!("{g}try g.call(1)"), "try", &["not needed"]);
+    right(&in_function(&format!("{g}g.call(1)")));
+    right(&in_function(&format!("{g}try g.call(1)")));
 }
 
 #[test]
-fn ampersand_does_not_need_try() {
+fn call_with_an_ampersand() {
     let code = |raises: &str, call: &str| {
         format!(
             "def all(ids : Array(Int)) : Array(String){raises}\n  \
@@ -166,29 +196,30 @@ fn ampersand_does_not_need_try() {
 #[test]
 fn every_kind_of_call() {
     let shop = "module Shop\n  def open raises Timeout\n    raise Timeout\n  end\nend\n";
-    wrong(&format!("{shop}Shop.open"), "Shop.open", &["`Timeout`"]);
+    wrong_in_function(shop, "Shop.open", "Shop.open", &["`Timeout`"]);
     let class = "class A\n  def self.make raises Timeout\n    raise Timeout\n  end\n  \
                  def go raises Timeout\n    raise Timeout\n  end\nend\n";
-    wrong(&format!("{class}A.make"), "A.make", &["`make`"]);
-    wrong(&format!("{class}A.new.go"), "A.new.go", &["`go`"]);
-    let own = |call: &str| {
-        let code = "class B < A\n  def run raises Timeout\n    CALL\n  end\n  \
-                    def go raises Timeout\n    GO\n  end\nend";
-        let call = code.replace("CALL", call).replace("GO", "try super");
-        format!("{class}{call}")
+    wrong_in_function(class, "A.make", "A.make", &["`make`"]);
+    wrong_in_function(class, "A.new.go", "A.new.go", &["`go`"]);
+    let own = |raises: &str, call: &str| {
+        format!("{class}class B < A\n  def run{raises}\n    {call}\n  end\nend")
     };
-    wrong(&own("go"), "go", &["`go`"]);
-    wrong(&own("self.go"), "self.go", &["`go`"]);
-    right(&own("try go"));
-    let code = own("try go").replace("try super", "super");
-    wrong(&code, "super", &["`Timeout`"]);
-    wrong("a = Vec.new\nputs a[0]", "a[0]", &["`[]`"]);
-    wrong("a = Vec.new\nb = a + a", "a + a", &["`+`"]);
-    wrong("b = Box.new\nputs b.n", "b.n", &["`n`"]);
-    wrong("b = Box.new\nputs b.n.to_s", "b.n", &["`n`"]);
-    let two = "def two(a : Int, b : Int) raises Timeout\nend\nx = (1, 2)\ntwo(*x)";
-    wrong(two, "two(*x)", &["`two`"]);
-    wrong("b : Box? = Box.new\nputs b?.n", "b?.n", &["`n`"]);
+    for call in ["go", "self.go"] {
+        wrong(&own("", call), call, &["`go`", "`run`"]);
+        right(&own(" raises Timeout", call));
+        right(&own(" raises Timeout", &format!("try {call}")));
+    }
+    let heir = |raises: &str| own(raises, "super").replace("def run", "def go");
+    wrong(&heir(""), "super", &["`Timeout`"]);
+    right(&heir(" raises Timeout"));
+    wrong_in_function("", "a = Vec.new\nputs a[0]", "a[0]", &["`[]`"]);
+    wrong_in_function("", "a = Vec.new\nb = a + a", "a + a", &["`+`"]);
+    wrong_in_function("", "b = Box.new\nputs b.n", "b.n", &["`n`"]);
+    wrong_in_function("", "b = Box.new\nputs b.n.to_s", "b.n", &["`n`"]);
+    let two = "def two(a : Int, b : Int) raises Timeout\nend\n";
+    wrong_in_function(two, "x = (1, 2)\ntwo(*x)", "two(*x)", &["`two`"]);
+    let safe = "b : Box? = Box.new\nputs b?.n";
+    wrong_in_function("", safe, "b?.n", &["`n`"]);
 }
 
 // `raises`
@@ -208,7 +239,7 @@ fn error_is_not_declared() {
     let body = "try find(id)\n  raise Timeout if id > 5";
     wrong(&code(" raises NotFound", body), "raise Timeout", words);
     // Only one message about one place.
-    wrong(&code("", "find(id)"), "find(id)", &["`try`"]);
+    wrong(&code("", "find(id)"), "find(id)", &["`raises NotFound`"]);
     let words = &["`any` can raise `Error`", "`raises Error`"];
     wrong(&code("", "try any(id)"), "any(id)", words);
     wrong(&code(" raises NotFound", "try any(id)"), "any(id)", words);
@@ -264,9 +295,10 @@ fn uncaught_errors_in_the_console() {
     for (input, errors) in [
         (START, 0),
         ("try find(5)", 0),
-        ("find(5)", 1),
-        ("try add(1, 2)", 1),
+        ("find(5)", 0),
+        ("try add(1, 2)", 0),
         ("def f\n  try find(5)\nend", 1),
+        ("def g\n  find(5)\nend", 1),
     ] {
         let start = sources.next_start();
         sources.add("(console)", input);
@@ -304,31 +336,31 @@ fn declared_but_never_raised() {
     right("def two : Int raises NotFound\n  2\nend\nputs try two");
 }
 
-// Nothing to try and nothing to catch
+// Nothing to catch
 
 #[test]
-fn useless_try() {
-    wrong("try add(1, 2)", "try", &["not needed"]);
-    wrong("puts try add(1, 2)", "try", &["not needed"]);
-    wrong("x = [1]\nputs (try x[0])", "try", &["not needed"]);
-    wrong("try find!(1)", "try", &["not needed"]);
-    wrong("puts try find(add(1, try add(1, 2)))", "try", &[]);
-    wrong(
+fn needless_try_is_allowed() {
+    for code in [
+        "try add(1, 2)",
+        "puts try add(1, 2)",
+        "x = [1]\nputs (try x[0])",
+        "try find!(1)",
+        "puts try find(add(1, try add(1, 2)))",
         "x = try (find(1) rescue \"a\")",
-        "try",
-        &["`try` is not needed"],
-    );
-    let source = format!(
-        "{START}test \"a\" do\n  assert try add(1, 2) == 3\n  assert try find_number(1) == 1\nend"
-    );
-    let tree = parse_one(&source, 0).unwrap();
-    let lowered = lower_project_tests(&[tree], &Sources::one("a.dzg", &source));
-    let errors = lowered.type_errors;
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(errors[0].span.start, source.find("try add(1, 2)").unwrap());
-    // Dead code and code with another error.
-    right("def f : Int\n  return 1\n  try add(1, 2)\nend");
+        "def f : Int\n  return 1\n  try add(1, 2)\nend",
+    ] {
+        right(code);
+    }
     wrong("try add(1, \"a\")", "\"a\"", &["`Int`"]);
+    for body in [
+        "assert try add(1, 2) == 3\n  assert try find_number(1) == 1",
+        "assert add(1, 2) == 3\n  assert find_number(1) == 1",
+    ] {
+        let source = format!("{START}test \"a\" do\n  {body}\nend");
+        let tree = parse_one(&source, 0).unwrap();
+        let lowered = lower_project_tests(&[tree], &Sources::one("a.dzg", &source));
+        assert_eq!(lowered.type_errors, []);
+    }
 }
 
 #[test]
@@ -417,9 +449,7 @@ fn rescue_in_one_line() {
 fn block_catches_not_everything() {
     let block = "do |id|\n  try load(id)\nrescue NotFound\n  \"a\"\nend";
     let call = format!("ids.map {block}");
-    let words = &["`Invalid`", "`map`", "`try`"];
-    wrong(&call, &call, words);
-    right(&format!("try {call}"));
+    right(&call);
     wrong(
         &format!("def f(ids : Array(Int))\n  try {call}\nend"),
         "load(id)",
@@ -429,17 +459,12 @@ fn block_catches_not_everything() {
 
 #[test]
 fn block_catches_everything() {
-    right("ids.map { |id| find(id) rescue \"guest\" }");
-    wrong(
-        "try ids.map { |id| find(id) rescue \"guest\" }",
-        "try",
-        &["not needed"],
-    );
-    wrong(
-        "ids.map { |id| find(id) }",
-        "find(id)",
-        &["`find` can raise"],
-    );
+    let start = "ids = [1]\n";
+    right(&in_function(&format!(
+        "{start}try ids.map {{ |id| find(id) rescue \"guest\" }}"
+    )));
+    let code = format!("{start}ids.map {{ |id| find(id) }}");
+    wrong_in_function("", &code, "find(id)", &["`find` can raise"]);
     right("try loop do\n  try find(1)\n  break\nend");
 }
 
@@ -495,7 +520,7 @@ fn function_catches_errors_of_its_block() {
     // The signature does not say that everything is caught.
     let code = "def f(&block : Int -> Int) : Int\n  try block.call(1)\nrescue Error\n  1\nend\n";
     let call = "f { |x| try find_number(x) }";
-    wrong(&format!("{code}{call}"), call, &["`try`"]);
+    wrong_in_function(code, call, "find_number(x)", &["`find_number`"]);
 }
 
 // The variable after `rescue`
@@ -602,7 +627,6 @@ fn values_no_error_can_leave() {
 fn constants_can_fail() {
     right("module Shop\n  RATE = try load(1)\nend\nputs Shop::RATE");
     right("RATE = try load(1)\nputs RATE");
-    wrong("RATE = load(1)", "load(1)", &["`try`"]);
     let mut sources = Sources::default();
     let mut trees = Vec::new();
     let other = "PRICE = try load(1)\nmodule Shop\n  RATE = try load(1)\nend";
@@ -620,24 +644,26 @@ fn constants_can_fail() {
 fn compound_assignment() {
     let start = "a = Vec.new\nb = Vec.new\nbox = Box.new\n";
     let check = |code: &str, place: &str, words: &[&str]| {
-        wrong(&format!("{start}{code}"), place, words);
+        wrong_in_function("", &format!("{start}{code}"), place, words);
     };
-    check("a += b", "a += b", &["`a = try a + b`"]);
-    check("a[0] += 1", "a[0]", &["`a[...] = try a[...] + ...`"]);
-    check("box.n += 1", "box.n", &["`box.n = try box.n + ...`"]);
-    right(&format!("{start}a = try a + b"));
-    right(&format!("{start}puts try a + b"));
-    right("x = 1\nx += try find_number(1)");
+    check("a += b", "a += b", &["`+` can raise `Invalid`"]);
+    check("a[0] += 1", "a[0]", &["`[]` can raise `NotFound`"]);
+    check("box.n += 1", "box.n", &["`n` can raise `NotFound`"]);
+    check("a = try a + b", "a + b", &["`+`"]);
+    check("x = 1\nx += try find_number(1)", "find_number(1)", &[]);
+    let caught = format!("{start}a += b\nrescue Invalid\n  puts 1");
+    right(&in_function(&caught).replace("\n  rescue", "\nrescue"));
 }
 
 #[test]
 fn getter_in_a_pattern() {
-    let code = "struct P\n  x : Int = 0\n  def x : Int raises NotFound\n    raise NotFound if true\n    \
-                1\n  end\nend\ncase P.new\n  in P(x: 0) then puts 1\n  in _ then puts 2\nend";
-    let found = found(&format!("{START}{code}"));
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "x");
-    assert!(found[0].1.contains("pattern"), "{found:?}");
+    let start = "struct P\n  x : Int = 0\n  def x : Int raises NotFound\n    \
+                 raise NotFound if true\n    1\n  end\nend\n";
+    let case = "case P.new\n  in P(x: 0) then puts 1\n  in _ then puts 2\nend";
+    wrong_in_function(start, case, "x", &["`x` can raise `NotFound`"]);
+    right(&format!(
+        "{start}begin\n  {case}\nrescue NotFound\n  puts 3\nend"
+    ));
 }
 
 // Types of lambdas and subclasses
@@ -721,16 +747,7 @@ fn errors_in_assert_raises() {
     let words = &["`seconds`", "`NotFound`"];
     let one = code("NotFound, Timeout", load, "e.seconds");
     wrong(&one, "e.seconds", words);
-    wrong(
-        "assert_raises(NotFound) { load(1) }",
-        "load(1)",
-        &["`load`", "`try`"],
-    );
-    wrong(
-        "try assert_raises(NotFound) { try load(1) }",
-        "try",
-        &["not needed"],
-    );
+    right("try assert_raises(NotFound) { try load(1) }");
 }
 
 // Other specs
@@ -738,7 +755,6 @@ fn errors_in_assert_raises() {
 #[test]
 fn extra_words_are_allowed_in_a_dynamic_file() {
     // `wrong` checks the dynamic file too.
-    wrong("puts try add(1, 2)", "try", &["not needed"]);
     let code = "begin\n  puts 1 / 0\nrescue NotFound\n  puts 1\nend";
     wrong(code, "rescue NotFound", &["nothing to catch"]);
 }
@@ -764,16 +780,7 @@ fn calls_into_a_dynamic_file() {
     let found: Vec<_> = found.map(|e| (sources.text(e.span), &*e.message)).collect();
     let undeclared = "`risky` can raise `Error`, but `f` does not say so. Catch the error with \
                       `rescue` or add it to the first line: `raises Error`";
-    assert_eq!(
-        found,
-        [
-            (
-                "risky(2)",
-                "`risky` can raise `Error`: write `try` before the call or `rescue` after it"
-            ),
-            ("risky(1)", undeclared),
-        ]
-    );
+    assert_eq!(found, [("risky(1)", undeclared),]);
 }
 
 // Calls of actors
@@ -830,41 +837,25 @@ fn rescue_around_a_call_of_an_actor() {
 }
 
 #[test]
-fn try_where_the_fall_can_go_on() {
-    for class in ["ActorDown", "Error"] {
+fn fall_of_an_actor_can_go_on() {
+    for class in ["ActorDown", "ActorTimeout", "Error"] {
         let start = format!("def sum(acc : Account) : Int raises {class}\n  ");
-        let words = &["`ActorDown`", "`try`"];
-        wrong(
-            &with_actor(&format!("{start}acc.total\nend")),
-            "acc.total",
-            words,
-        );
         right(&with_actor(&format!("{start}try acc.total\nend")));
         right(&with_actor(&format!("{start}acc.total rescue 0\nend")));
-        // Its own `rescue` is nearer.
         let inside = format!("begin\n    acc.total\n  rescue {class}\n    0\n  end\nend");
         right(&with_actor(&format!("{start}{inside}")));
     }
-    // The other error can still go on.
-    let code = "def sum(acc : Account) : Int raises Error\n  begin\n    acc.total\n  rescue \
-                ActorDown\n    0\n  end\nend";
-    wrong(&with_actor(code), "acc.total", &["`ActorTimeout`", "`try`"]);
 }
 
 #[test]
-fn try_where_it_cannot() {
+fn fall_of_an_actor_is_not_named() {
     for start in [
         "",
         "def sum(acc : Account) : Int\n",
         "def sum(acc : Account) : Int raises NotFound\n",
     ] {
         let end = if start.is_empty() { "" } else { "\nend" };
-        right(&with_actor(&format!("{start}acc.total{end}")));
-        wrong(
-            &with_actor(&format!("{start}try acc.total{end}")),
-            "try",
-            &["not needed"],
-        );
+        right(&with_actor(&format!("{start}try acc.total{end}")));
     }
     // Only the errors of the method have to be named.
     let start = "def get(acc : Account) : Int";
@@ -887,27 +878,15 @@ fn raise_after_rescue_of_a_fall() {
 
 #[test]
 fn own_method_of_an_actor() {
-    // `try` has nothing to do before it, and before a call of another actor it has.
-    for (call, count) in [("total", 1), ("self.total", 1), ("A.spawn.total", 0)] {
+    for call in ["total", "self.total", "A.spawn.total"] {
         for code in [
-            call.to_string(),
-            "[1].map { |n| try CALL }.size".to_string(),
+            format!("try {call}"),
+            format!("[1].map {{ |n| try {call} }}.size"),
         ] {
-            let code = code.replace("CALL", call);
-            let code = if code == call {
-                format!("try {call}")
-            } else {
-                code
-            };
-            let source = format!(
-                "{START}actor A\n  def total : Int\n    1\n  end\n  def go : Int\n    {code}\n  \
+            right(&format!(
+                "actor A\n  def total : Int\n    1\n  end\n  def go : Int\n    {code}\n  \
                  rescue Error\n    0\n  end\nend"
-            );
-            let errors = found(&source);
-            assert_eq!(errors.len(), count, "{code}: {errors:?}");
-            for (_, message) in errors {
-                assert!(message.contains("not needed"), "{message}");
-            }
+            ));
         }
     }
 }
@@ -919,10 +898,9 @@ fn own_actor_down() {
 }
 
 #[test]
-fn on_start_catches_nothing_by_itself() {
+fn error_can_leave_on_start() {
     let code = "actor A\n  def on_start\n    puts try find(1)\n  end\nend";
     right(code);
-    wrong(&code.replace("try ", ""), "find(1)", &["`try`"]);
 }
 
 #[test]
@@ -937,8 +915,6 @@ fn actor_timeout() {
     ));
     let code = "def sum(acc : Account) : Int raises ActorTimeout\n  try acc.total\nend";
     right(&with_actor(code));
-    let words = &["`ActorTimeout`", "`try`"];
-    wrong(&with_actor(&code.replace("try ", "")), "acc.total", words);
     let code = "error ActorTimeout\nend\nbegin\n  acc.total\nrescue ActorTimeout\n  puts 1\nend";
     wrong(&with_actor(code), "rescue ActorTimeout", &["ActorTimeout"]);
 }

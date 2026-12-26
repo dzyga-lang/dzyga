@@ -1408,8 +1408,6 @@ struct Builder<'a> {
     changes: Changes,
     /// What `call` in `around` runs.
     wrapped: Option<Rc<Wrapped>>,
-    /// How many `call.run` there were.
-    runs: usize,
     /// Whether there was `call.args`.
     reads_args: bool,
     /// The `debugger` this code was typed at.
@@ -1456,11 +1454,6 @@ struct Code {
     chains: Vec<Chain>,
     /// How many bodies of `if`, `while` and `for` are open.
     nested: usize,
-    /// How many `try` stand to the left of this place. A `try` outside a language block does not
-    /// count.
-    tries: usize,
-    /// How many `rescue` catch errors in this place.
-    rescues: usize,
     /// Which errors about actors each of them catches.
     caught_misses: Vec<Misses>,
     /// Where `acc.async` or `acc.within(...)` stands before the dot of a call.
@@ -1489,20 +1482,10 @@ struct Code {
     is_making: bool,
     /// What stands to the left of `+=` and how it is written.
     compound_target: Option<(Span, String)>,
-    /// Set where a call stands in a place `try` cannot be written before: why it is so.
-    no_try: Option<String>,
-    /// The same text for the parts of the compound assignment that is being built.
-    compound: Option<String>,
-    /// The `try` whose `rescue` in the same line tells that there is nothing to catch.
-    try_with_rescue: Option<Span>,
     /// Values that are one of these errors.
     errors: HashMap<VarId, Rc<[ClassId]>>,
-    /// Whether there is a `try` or a `raise` here whose error nobody catches.
-    raises: bool,
     /// Whether this is the block of `parallel_map`.
     is_parallel: bool,
-    /// The last language block inside this code, if an error leaves it this way.
-    raising_block: Option<Span>,
     /// What the value of this language block or lambda must be.
     wants: Wants,
     /// The values it gives, if their type is not known in advance.
@@ -1556,10 +1539,8 @@ impl Code {
             sources: HashMap::new(),
             chains: Vec::new(),
             nested: 0,
-            tries: 0,
             not_nil: HashSet::new(),
             only_nil: None,
-            rescues: 0,
             caught_misses: Vec::new(),
             limited: HashSet::new(),
             async_at: None,
@@ -1574,13 +1555,8 @@ impl Code {
             added: None,
             is_making: false,
             compound_target: None,
-            no_try: None,
-            compound: None,
-            try_with_rescue: None,
             errors: HashMap::new(),
-            raises: false,
             is_parallel: false,
-            raising_block: None,
             wants: Wants::Unknown,
             values: Vec::new(),
             breaks: Vec::new(),
@@ -1695,7 +1671,6 @@ impl<'a> Builder<'a> {
             flow: Flow::default(),
             changes,
             wrapped: None,
-            runs: 0,
             reads_args: false,
             stop: None,
         }
@@ -2505,21 +2480,9 @@ impl<'a> Builder<'a> {
         value: &Expr,
         span: Span,
     ) -> VarId {
-        let why = (op != Op::Assign).then(|| {
-            let (target, value) = (path(target), path(value));
-            let whole = if op == Op::CoalesceAssign {
-                format!("(try {target}) ?? {value}")
-            } else {
-                format!("try {target} {} {value}", compound(op).text())
-            };
-            let op = op.text();
-            format!("and `try` has no place in `{target} {op} {value}`: write `{target} = {whole}`")
-        });
-        let around = std::mem::replace(&mut self.f.compound, why);
         let outer = self.f.compound_target.replace((target.span, path(target)));
         let result = self.assign_place(target, ty, op, value, span);
         self.f.compound_target = outer;
-        self.f.compound = around;
         result
     }
 
@@ -2764,7 +2727,7 @@ impl<'a> Builder<'a> {
             args: args.clone(),
             written: written.clone(),
         };
-        let old = self.emit_compound(read, place);
+        let old = self.emit(read, place);
         if op == Op::CoalesceAssign {
             // In a dynamic file the value stays as it is.
             let is_dynamic = self.cx.is_dynamic(span);
@@ -2818,15 +2781,7 @@ impl<'a> Builder<'a> {
             right,
             literal,
         };
-        self.emit_compound(binary, span)
-    }
-
-    /// An instruction of `a += b`: there is no place for `try` before it.
-    fn emit_compound(&mut self, kind: InstrKind, span: Span) -> VarId {
-        let around = std::mem::replace(&mut self.f.no_try, self.f.compound.clone());
-        let value = self.emit(kind, span);
-        self.f.no_try = around;
-        value
+        self.emit(binary, span)
     }
 
     // Expressions
@@ -2880,8 +2835,8 @@ impl<'a> Builder<'a> {
                 }
                 Some((_, LocalKind::Block { .. })) => {
                     let message = format!(
-                        "a block cannot be saved, it can only be called, `try {name}.call(...)`, \
-                         or passed on, `&{name}`"
+                        "a block cannot be saved, it can only be called, `{name}.call(...)`, or \
+                         passed on, `&{name}`"
                     );
                     self.cx.error(span, message);
                     InstrKind::Nil
@@ -3010,10 +2965,8 @@ impl<'a> Builder<'a> {
                 end: end.as_ref().map(|end| self.bound(end)),
                 exclusive: *exclusive,
             },
-            ExprKind::Try { word, value } => {
-                self.may_raise();
-                return self.checked_try(span, *word, |b| b.value_as(value, hint));
-            }
+            // It does nothing: an error goes the same way with it and without it.
+            ExprKind::Try { value, .. } => return self.value_as(value, hint),
             ExprKind::Splat(value) => {
                 let value = self.value(value);
                 let array = self.emit(InstrKind::Splat(value), span);
@@ -3207,10 +3160,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Chain(inner) => return self.chain(inner, Self::place, span),
             // `try` changes nothing, so the struct stays in place.
-            ExprKind::Try { word, value } => {
-                self.may_raise();
-                return self.checked_try(span, *word, |b| b.place_as(value, hint));
-            }
+            ExprKind::Try { value, .. } => return self.place_as(value, hint),
             _ => return self.value_as(expr, hint),
         };
         self.emit(InstrKind::Place(Box::new(read)), span)
@@ -3395,9 +3345,6 @@ impl<'a> Builder<'a> {
             }
             _ => unreachable!("only calls get here"),
         };
-        if self.cx.is_dynamic(span) {
-            self.check_outer_try(expr);
-        }
         value
     }
 

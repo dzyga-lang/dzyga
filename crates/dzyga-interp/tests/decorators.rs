@@ -323,13 +323,14 @@ fn name_and_arguments() {
 }
 
 #[test]
-fn no_try() {
-    let words = ["`try` is needed", "`try call.run`"];
-    check_error(
-        &around("a", "result = call.run\nresult"),
-        "call.run",
-        &words,
-    );
+fn run_with_and_without_try() {
+    for run in ["call.run", "try call.run"] {
+        let body = format!("result = {run}\nputs \"after\"\nresult");
+        check(
+            &format!("{}@a\ndef f : Int\n  1\nend\nputs f", around("a", &body)),
+            "after\n1\n",
+        );
+    }
     check(
         &format!(
             "{}error No\nend\n@zero\ndef f : Int raises No\n  raise No.new\nend\nputs try f",
@@ -341,7 +342,7 @@ fn no_try() {
 
 #[test]
 fn call_is_not_a_value() {
-    let words = ["only `try call.run`, `call.name` and `call.args`"];
+    let words = ["only `call.run`, `call.name` and `call.args`"];
     for body in [
         "saved = call\nsaved",
         "puts(call)",

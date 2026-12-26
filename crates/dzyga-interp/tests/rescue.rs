@@ -1029,7 +1029,7 @@ fn place_of_raise_after_coalesce() {
     );
 }
 
-/// An error from a part of `?:` flies as usual, and the `try` around sees it.
+/// An error from a part of `?:` flies as usual, and the `rescue` around sees it.
 #[test]
 fn raise_inside_a_ternary() {
     let map = "[1, 2].map { |n| n == 1 ? \"one\" : (name(9) ?? raise lost(n)) }";
