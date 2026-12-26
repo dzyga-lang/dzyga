@@ -2066,6 +2066,17 @@ fn check_error(source: &str, place: &str, parts: &[&str]) {
 }
 
 #[test]
+fn types_after_a_path_that_is_not_a_name() {
+    for start in ["x", "foo()", "5", "Shop.cart"] {
+        check_error(
+            &format!("puts {start}::Node(Int).new"),
+            "1:6",
+            &["only the name of a module or a class can stand before `::`"],
+        );
+    }
+}
+
+#[test]
 fn hash_is_not_created_like_a_set() {
     for source in ["x = Hash[\"a\" => 1]", "x = Hash[]"] {
         check_error(source, "1:5", &["`{\"a\" => 1}`", "`{}`"]);

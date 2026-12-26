@@ -5868,7 +5868,10 @@ impl Parser<'_> {
                 return fail(open, message);
             }
         };
-        let path = meaning::path_of(&name).expect("it is a name of a type");
+        let Some(path) = meaning::path_of(&name) else {
+            let message = "only the name of a module or a class can stand before `::`";
+            return fail(name.span, message);
+        };
         let ty = self.type_from(start, TypeKind::Named { path, args });
         if !self.at_op(Op::Dot) {
             let ty = self.text(ty.span);
