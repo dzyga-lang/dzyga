@@ -36,10 +36,10 @@ impl Code<'_, '_> {
                 let ty = self.ty(*value);
                 if self.is_lazy(*value) {
                     // It is a part of this text.
+                } else if self.module.traits(ty).has_arrays {
+                    self.array_text(target, *value, span);
                 } else if in_memory(ty) {
                     self.write_value(*value, ty, &format!("%v{target}"));
-                } else if let Ty::Array(_) = ty {
-                    self.array_text(target, *value, span);
                 } else if is_stored(ty) {
                     let value = self.load(*value);
                     self.store(target, ty, &value);
@@ -126,7 +126,9 @@ impl Code<'_, '_> {
                     let text = self.module.text(&text);
                     self.line(&format!("call void @dzyga_text({text})"));
                 }
-                Piece::Value(id, Ty::Array(_)) => self.add_array_text(id),
+                Piece::Value(id, ty) if self.module.traits(ty).has_arrays => {
+                    self.add_array_text(id);
+                }
                 Piece::Value(id, Ty::Text) => {
                     let text = self.load(id);
                     self.line(&format!("call void @dzyga_text_string(ptr {text})"));
@@ -139,13 +141,12 @@ impl Code<'_, '_> {
     /// Adds the value from this place to the line.
     pub fn show_value(&mut self, pointer: &str, ty: Ty, span: Span) {
         if in_memory(ty) {
-            let args = self.show_args(ty, span);
-            let show = self.module.show(ty);
-            return self.line(&format!("call void {show}({args}ptr {pointer})"));
+            return self.show_whole(ty, pointer, span);
         }
         let value = self.value(&format!("load {}, ptr {pointer}", llvm(ty)));
         // Only a symbol by itself has no colon, and a string by itself has no quotes.
         match ty {
+            Ty::Array(_) => self.show_whole(ty, &value, span),
             Ty::Text => self.line(&format!("call void @dzyga_text_string(ptr {value})")),
             Ty::Symbol => self.line(&format!("call void @text_symbol(i64 {value})")),
             ty => self.line(&add_value(ty, &value)),

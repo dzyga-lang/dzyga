@@ -130,39 +130,29 @@ fn arrays_that_pass_the_checks() {
 
 #[test]
 fn parameter_without_borrow() {
-    let source = "def total(items : Array(Int)) : Int\n  1\nend\nputs total([1])";
-    let expected = [("1:19", "not supported yet: parameter of type `Array(Int)`")];
-    check_errors("no_borrow", source, &expected);
-    check_errors(
-        "no_borrow",
-        source,
-        &[("1:19", "write `borrow Array(Int)`")],
+    array_ok(
+        "def grown(items : Array(Int)) : Int\n  items << 1\n  items.size\nend\nputs grown(a), a",
     );
 }
 
 #[test]
 fn second_owner_of_an_array() {
-    let yet = "not supported yet";
-    array_error("x = a", "a", &[yet, "`a`"]);
-    array_error("b = a", "a", &[yet, "`a`"]);
-    array_error("b = a << 3", "a << 3", &[yet, "`a`"]);
-    array_error("a <<= 5", "a <<= 5", &[yet, "`a`"]);
-    let assigned = "if ready then a = [1] else [2] end";
-    array_error(&format!("x = {assigned}"), assigned, &[yet, "`a`"]);
-    array_error("x = [1] << 2", "[1] << 2", &[yet]);
-    array_error("x = [[1], [2]]", "[[1], [2]]", &[yet]);
-    array_error("x = [a]", "[a]", &[yet]);
-    array_error("ITEMS = [1]", "ITEMS = [1]", &[yet, "`ITEMS`"]);
-    array_error(
+    for code in [
+        "x = a\nx << 5\nputs a, x",
+        "b = a\nb << 5\na[0] = 9\nputs a, b",
+        "b = a << 3\nb << 4\nputs a, b",
+        "a <<= 5\nputs a",
+        "x = if ready then a = [1] else [2] end\nx << 3\nputs a, x",
+        "x = [1] << 2\nputs x",
+        "x = [[1], [2]]\nx[0] << 3\nputs x",
+        "x = [a]\nx[0] << 3\nputs x, a",
+        "ITEMS = [1]\nx = ITEMS\nx << 2\nputs ITEMS",
         "def f : Array(Int)\n  [1]\nend\nputs f().size",
-        "Array(Int)",
-        &[yet],
-    );
-    array_error(
-        "struct Bag\n  items : Array(Int)\nend\nx = Bag.new(items: [1])",
-        "Array(Int)",
-        &[yet],
-    );
+        "struct Bag\n  items : Array(Int)\nend\nx = Bag.new(items: a)\ny = x\ny.items << 4\nputs x, y, a",
+        "x = a\na = [7]\nputs x, a",
+    ] {
+        array_ok(code);
+    }
 }
 
 #[test]
@@ -170,13 +160,18 @@ fn array_methods_that_are_not_supported() {
     for (code, place) in [
         ("puts a.last", "a.last"),
         ("x = a.partition { |n| n > 1 }", "a.partition { |n| n > 1 }"),
-        ("x = a[1..]", "a[1..]"),
-        ("r = 0..1\nx = a[r]", "a[r]"),
-        ("puts a == b", "a == b"),
         ("puts a.hash", "a.hash"),
-        ("x = [0, *a]", "[0, *a]"),
         ("for (x, y) in a\nend", "(x, y)"),
         ("for x, y in a\nend", "a"),
+        (
+            "def plus(x : Int, y : Int) : Int\n  x + y\nend\nputs plus(*a)",
+            "plus(*a)",
+        ),
+        ("def all(x : Int, *y : Int)\nend\nall(*a)", "all(*a)"),
+        (
+            "struct S\n  def all(*y : Int)\n  end\nend\nS.new.all(*a)",
+            "S.new.all(*a)",
+        ),
     ] {
         let found = array_errors(code);
         let known = found
@@ -184,8 +179,6 @@ fn array_methods_that_are_not_supported() {
             .any(|(at, message)| at == place && message.contains("not supported yet"));
         assert!(known, "{code}: {found:?}");
     }
-    let found = array_errors("first, *rest = a");
-    assert!(found[0].1.contains("not supported yet"), "{found:?}");
 }
 
 #[test]
@@ -195,36 +188,41 @@ fn elements_that_are_not_supported() {
         "Car.new",
         &["not supported yet", "`Car`"],
     );
-    let field = "struct Name\n  names : Array(String)\nend\nx : Array(Name) = []";
     array_error(
-        field,
-        "Array(String)",
-        &["not supported yet", "`Array(String)`"],
+        "struct Name\n  ages : Array(Hash(Int, Int))\nend\nx : Array(Name) = []",
+        "Array(Hash(Int, Int))",
+        &["not supported yet", "`Array(Hash(Int, Int))`"],
     );
+    let param = "Array(Hash(Int, Int))";
+    let found = array_errors(&format!("def f(rows : borrow {param})\nend\nf([])"));
+    let expected = (param.into(), format!("not supported yet: type `{param}`"));
+    assert!(found.contains(&expected), "{found:?}");
 }
 
 #[test]
 fn array_with_an_owner_in_a_branch() {
-    let yet = "not supported yet";
-    let found = array_errors("copy(ready ? a : b, a)");
-    let places: Vec<&str> = found.iter().map(|(place, _)| &**place).collect();
-    assert_eq!(places, ["copy(ready ? a : b, a)", "a", "b"], "{found:?}");
-    assert!(found[1].1.contains(yet), "{found:?}");
-    array_error("x = ready ? a : [3]", "a", &[yet, "`a`"]);
-    array_error("x = ready ? [3] : a", "a", &[yet, "`a`"]);
-    array_error("total(ready ? a << 1 : [3])", "a << 1", &[yet, "`a`"]);
-    array_error("total(if ready then a else [3] end)", "a", &[yet, "`a`"]);
-    array_error("total(ready ? [1] : (ready ? a : [3]))", "a", &[yet, "`a`"]);
+    for code in [
+        "c = [0]\ncopy(ready ? a : b, c)\nputs c",
+        "x = ready ? a : [3]\nx << 8\nputs x, a",
+        "x = ready ? [3] : a\nx << 8\nputs x, a",
+        "puts total(ready ? a << 1 : [3]), a",
+        "puts total(if ready then a else [3] end)",
+        "puts total(ready ? [1] : (ready ? a : [3]))",
+    ] {
+        array_ok(code);
+    }
 }
 
 #[test]
 fn array_as_a_default_value() {
-    for call in ["f()", "f([3])"] {
-        array_error(
-            &format!("def f(items : borrow Array(Int) = [1, 2])\nend\n{call}"),
-            "[1, 2]",
-            &["not supported yet"],
-        );
+    for call in ["f()", "f([3])", "f(a)"] {
+        array_ok(&format!(
+            "def f(items : borrow Array(Int) = [1, 2])\n  puts items\nend\n{call}\n{call}"
+        ));
+        array_ok(&format!(
+            "def f(items : Array(Int) = [1, 2], more : Array(Int) = items)\n  more << 3\n  \
+             puts items\nend\n{call}\n{call}\nputs a"
+        ));
     }
     array_ok("def f(items : borrow Array(Int), n : Int = items.size)\nend\nf(a)");
 }
@@ -242,7 +240,7 @@ fn new_array_while_the_old_one_is_needed() {
         "for n in a\n  for m in b\n    if ready\n      a = [9]\n      panic(\"no\")\n    end\n  end\nend",
         "same(a, if ready\n  a = [9]\nelse\n  [1]\nend)",
     ] {
-        array_error(code, "a = [9]", &["not supported yet", "`a`"]);
+        array_ok(&format!("{code}\nputs a"));
     }
     let one = "points = [Point.new]";
     let value = format!("if ready\n  {one}\n  1\nelse\n  2\nend");
@@ -252,14 +250,10 @@ fn new_array_while_the_old_one_is_needed() {
         format!("points[0].move({value})"),
         format!("puts points[0].sum({value})"),
     ] {
-        array_error(&code, one, &["not supported yet", "`points`"]);
+        array_ok(&format!("{code}\nputs points"));
     }
     let lines = "lines[0].from.move(if ready\n  lines = [Line.new]\n  1\nelse\n  2\nend)";
-    array_error(
-        lines,
-        "lines = [Line.new]",
-        &["not supported yet", "`lines`"],
-    );
+    array_ok(&format!("{lines}\nputs lines"));
 }
 
 // Arrays in machine code

@@ -9,7 +9,7 @@ use dzyga_syntax::Span;
 
 use super::structs::Passing;
 use super::{Code, EQUAL_FRAME, Module, llvm};
-use crate::structs::{class, equalities, shown, texts};
+use crate::structs::{class, equalities, shown};
 
 impl Module<'_> {
     /// A string that lies in the file of the program.
@@ -30,14 +30,18 @@ impl Module<'_> {
 
     /// Whether the text of such a value needs an own `to_s`.
     pub fn calls_to_s(&mut self, ty: Ty) -> bool {
-        let program = self.program;
-        let known = self.own_texts.entry(ty);
-        *known.or_insert_with(|| !texts(program, ty).is_empty())
+        self.traits(ty).calls_to_s
     }
 
     /// Parameters of a function that shows such a value and the same as arguments: an own `to_s` is
     /// a call.
     pub fn show_context(&mut self, ty: Ty) -> [&'static str; 2] {
+        if self.deep {
+            return [
+                "ptr %heap, ptr %site, i32 %depth, ptr %around, ",
+                "ptr %heap, ptr %site, i32 %deeper, ptr %inner, ",
+            ];
+        }
         match self.calls_to_s(ty) {
             true => ["ptr %heap, ptr %site, i32 %calls, "; 2],
             false => [""; 2],
@@ -97,11 +101,7 @@ impl Code<'_, '_> {
             return String::new();
         }
         // Showing goes as deep as the values are nested, and an own `to_s` can call us again.
-        let item = match ty {
-            Ty::Array(id) => self.module.program.types.item(id),
-            ty => ty,
-        };
-        let depth = self.module.size(item).depth as u64 + 2;
+        let depth = self.module.size(ty).depth as u64 + 2;
         self.compared_frame = self.compared_frame.max(EQUAL_FRAME * depth);
         let (heap, site) = (self.heap(), self.module.site(span));
         let calls = self.calls();
@@ -149,10 +149,11 @@ impl Code<'_, '_> {
     }
 
     /// Adds the value of a variable to the line.
-    fn show_variable(&mut self, id: VarId, span: Span) {
+    pub fn show_variable(&mut self, id: VarId, span: Span) {
         let (ty, stored) = (self.ty(id), self.stored[id]);
-        if let Ty::Array(_) = ty {
-            return self.show_elements(id, span);
+        if let (Ty::Array(_), Ty::Array(_)) = (ty, stored) {
+            let header = self.header(id);
+            return self.show_whole(ty, &header, span);
         }
         let pointer = self.pointer(id);
         let ty = match stored {
@@ -173,17 +174,11 @@ impl Code<'_, '_> {
     /// `items.join(separator)`
     fn join(&mut self, target: VarId, array: VarId, separator: Option<VarId>, span: Span) {
         self.flush();
-        let item = self.item_ty(array);
-        let elements = self.elements(array);
         let separator = match separator {
             Some(separator) => self.load(separator),
             None => self.module.string(""),
         };
-        let args = self.show_args(item, span);
-        let join = self.module.join_array(item);
-        self.line(&format!(
-            "call void {join}({args}{elements}, ptr {separator})"
-        ));
+        self.show_joined(array, &separator, span);
         let text = self.text_done();
         self.store(target, Ty::Text, &text);
     }

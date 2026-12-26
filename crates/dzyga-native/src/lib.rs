@@ -8,6 +8,7 @@ mod llvm;
 mod optional;
 mod problems;
 mod structs;
+mod touched;
 
 use std::path::Path;
 

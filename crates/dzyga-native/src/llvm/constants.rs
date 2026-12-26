@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use dzyga_ir::{ConstId, InstrKind, Ty, VarId};
+use dzyga_ir::{ConstId, InstrKind, Program, Ty, VarId};
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::no_constant;
 use dzyga_syntax::Span;
@@ -16,6 +16,10 @@ impl Module<'_> {
     pub fn globals(&mut self) {
         for (id, constant) in self.program.constants.iter().enumerate() {
             let global = "internal global";
+            // `check` does not let `ARGS` through.
+            if id == Program::ARGS {
+                continue;
+            }
             if is_stored(constant.ty)
                 || in_memory(constant.ty) && is_compiled(&self.program.types, constant.ty)
             {

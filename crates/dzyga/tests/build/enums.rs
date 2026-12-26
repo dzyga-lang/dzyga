@@ -270,11 +270,11 @@ puts Box.new"##;
 
 #[test]
 fn data_that_is_not_supported() {
-    let source = "enum Name\n  none\n  named(name : Hash(Int, Int))\n  many(all : Array(Int))\nend\n\
+    let source = "enum Name\n  none\n  named(name : Hash(Int, Int))\n  many(all : Array(Hash(Int, Int)))\nend\n\
                   puts Name.none";
     let expected = [
         ("3:16", "not supported yet: type `Hash(Int, Int)`"),
-        ("4:14", "not supported yet: type `Array(Int)`"),
+        ("4:14", "not supported yet: type `Array(Hash(Int, Int))`"),
     ];
     check_errors("enum_data", source, &expected);
     let source = "enum Status\n  ok\nend\ns = Status.ok\nputs s.hash";
@@ -503,9 +503,9 @@ enum Tree(T)
   node(value : T, left : Tree(T))
 end
 a = Option(String).some("x")
-b = Option(Array(Int)).none
+b = Option(Hash(Int, Int)).none
 c = Tree(Int).leaf
-def f(o : Option(Array(String))?)
+def f(o : Option(Hash(Int, Int))?)
 end
 f(nil)"##;
     let expected = [
@@ -513,8 +513,8 @@ f(nil)"##;
             "7:26",
             "not supported yet: type `Tree(T)`: `enum Tree` contains itself",
         ),
-        ("10:5", "not supported yet: `T` is `Array(Int)` here"),
-        ("12:11", "not supported yet: type `Option(Array(String))?`"),
+        ("10:5", "not supported yet: `T` is `Hash(Int, Int)` here"),
+        ("12:11", "not supported yet: type `Option(Hash(Int, Int))?`"),
     ];
     check_errors("generic_enum_types", source, &expected);
     // The type inside has no end.
@@ -526,4 +526,7 @@ c = Tree(Int).leaf
 puts c"##;
     let expected = [("3:26", "not supported yet: type `Tree((T, T))`")];
     check_errors("generic_enum_grows", source, &expected);
+    let source = source.replace("Tree((T, T))", "Array(Tree((T, T)))");
+    let expected = [("3:26", "not supported yet: type `Array(Tree((T, T)))`")];
+    check_errors("generic_enum_grows_in_array", &source, &expected);
 }

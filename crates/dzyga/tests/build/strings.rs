@@ -710,6 +710,10 @@ fn memory_of_long_strings() {
 /// Strings in memory that programs without them do not pay for.
 #[test]
 fn program_without_strings_has_no_heap() {
+    // Then every array is in the heap.
+    if env::var_os("DZYGA_SHARED").is_some() {
+        return;
+    }
     let source = "struct P\n  x : Int\nend\ndef f(n : Int) : Int\n  puts \"n is #{n}, #{[n]}\"\n  \
                   n\nend\nputs \"a #{f(1)} #{P.new(x: 1)}\"\npanic \"b #{1.5}\"";
     for (name, code, expected) in [

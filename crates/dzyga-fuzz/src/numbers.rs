@@ -261,6 +261,88 @@ def longest(items : borrow Array(String)) : String
   found
 end";
 
+/// Arrays with several owners. A program makes few arrays `kids`, or its output would be endless: a
+/// nest can be in many others and in itself.
+const NESTS: &str = "\
+struct Nest
+  n : Int
+  items : Array(Int)
+  names : Array(String)
+  kids : Array(Nest)
+
+  def grow(all : Array(Nest), m : Int) : Int
+    before = n
+    add_kid(all, self)
+    n = n +% m
+    items << before if items.size < 30
+    all[0].n = all[0].n +% 1 if all.size > 0
+    n
+  end
+
+  def look(all : Array(Nest), &block : Int -> nil) : Int
+    block.call(n)
+    all[0] = Nest.new(n: 7, items: [n], names: names, kids: all) if all.size > 0
+    n
+  end
+end
+struct Noisy
+  n : Int
+  log : Array(Int)
+
+  def to_s : String
+    log << n if log.size < 30
+    \"~#{n}\"
+  end
+
+  def ==(other : Noisy) : Bool
+    n == other.n
+  end
+
+  def hash : Int
+    n
+  end
+end
+enum Bunch
+  none
+  some(items : Array(Int), more : Array(Array(Int)))
+end
+SHARED = [1, 2, 3]
+def add_kid(all : Array(Nest), kid : Nest) : nil
+  all << kid if all.size < 3
+  nil
+end
+def give(items : Array(Int)) : Array(Int)
+  items << 1 if items.size < 30
+  items
+end
+def pick_items(b : Bool, x : Array(Int), y : Array(Int)) : Array(Int)
+  b ? x : y
+end
+def at(rows : Array(Array(Int)), n : Int) : Array(Int)
+  return [n] if rows.empty?
+  rows[(n % rows.size).abs]
+end
+def lend(from : borrow Array(Int), to : borrow mut Array(Int)) : Int
+  sum = 0
+  for n in from
+    sum = sum +% n
+    to << n if to.size < 30
+  end
+  sum
+end
+def total(*parts : Int) : Int
+  sum = parts.size
+  for n in parts
+    sum = sum +% n
+  end
+  sum
+end
+def in_bunch(b : Bunch) : Array(Int)
+  in :none then []
+  in :some(items, more) if more.empty? then items
+  in :some(_, more) then more[0]
+end";
+
 #[derive(Clone)]
 struct Var {
     name: String,
@@ -310,6 +392,12 @@ struct Gen {
     texts: Vec<String>,
     /// Whether the program has `STRINGS`.
     strings: bool,
+    /// Variables with `Array(Int)`, `Array(Array(Int))` and `Nest` that can have the same arrays.
+    shared: Vec<String>,
+    rows: Vec<String>,
+    nests: Vec<String>,
+    /// Whether the program has `NESTS`.
+    owners: bool,
     funcs: Vec<Func>,
     names: usize,
     /// Any numbers at all: such a program soon ends with a `panic`.
@@ -341,6 +429,10 @@ pub fn generate(rng: Rng) -> String {
         blocks: false,
         texts: Vec::new(),
         strings: false,
+        shared: Vec::new(),
+        rows: Vec::new(),
+        nests: Vec::new(),
+        owners: false,
         funcs: Vec::new(),
         names: 0,
         wild: false,
@@ -385,6 +477,10 @@ impl Gen {
         if self.strings {
             self.line(STRINGS);
         }
+        self.owners = self.rng.percent(60);
+        if self.owners {
+            self.line(NESTS);
+        }
         for _ in 0..self.rng.below(6) {
             self.function();
         }
@@ -426,6 +522,12 @@ impl Gen {
         }
         for array in self.arrays.clone() {
             self.line(&format!("puts {array}, {array}.sort.first(3)"));
+        }
+        for name in [&self.shared, &self.rows, &self.nests]
+            .map(Clone::clone)
+            .concat()
+        {
+            self.line(&format!("puts {name}, \"#{{{name}}}\""));
         }
         if self.blocks && self.rng.percent(10) {
             let deep = *self
@@ -499,6 +601,7 @@ impl Gen {
         let boxes = std::mem::take(&mut self.boxes);
         let arrays = std::mem::take(&mut self.arrays);
         let strings = std::mem::take(&mut self.texts);
+        let owners = [&mut self.shared, &mut self.rows, &mut self.nests].map(std::mem::take);
         let mut optional = false;
         if recursive {
             texts.push(format!("{} : Int", params[0].0));
@@ -587,6 +690,7 @@ impl Gen {
         self.boxes = boxes;
         self.arrays = arrays;
         self.texts = strings;
+        [self.shared, self.rows, self.nests] = owners;
         (self.cost, self.times, self.budget) = (0, 1, MAIN_BUDGET);
     }
 
@@ -634,6 +738,7 @@ impl Gen {
         let boxes = self.boxes.len();
         let arrays = self.arrays.len();
         let strings = self.texts.len();
+        let owners = [self.shared.len(), self.rows.len(), self.nests.len()];
         self.indent += 1;
         self.block(count);
         self.indent -= 1;
@@ -643,6 +748,9 @@ impl Gen {
         self.boxes.truncate(boxes);
         self.arrays.truncate(arrays);
         self.texts.truncate(strings);
+        self.shared.truncate(owners[0]);
+        self.rows.truncate(owners[1]);
+        self.nests.truncate(owners[2]);
     }
 
     fn statement(&mut self) {
@@ -650,6 +758,9 @@ impl Gen {
         let nested = self.indent > 4;
         if self.strings && self.rng.percent(25) {
             return self.with_string();
+        }
+        if self.owners && self.rng.percent(35) {
+            return self.with_owners();
         }
         if self.nils && self.rng.percent(20) {
             return self.with_nil();
@@ -1521,6 +1632,157 @@ impl Gen {
             _ => {
                 let (a, b) = (self.string(3), self.string(2));
                 self.line(&format!("puts {a}, ({a}, {b}), [{b}], \"#{{{b}}}\""));
+            }
+        }
+    }
+
+    /// An array of `Int` that others can see too.
+    fn shared_items(&mut self, depth: usize) -> String {
+        if !self.shared.is_empty() && self.rng.percent(60) {
+            return self.rng.pick(&self.shared).clone();
+        }
+        let less = depth.saturating_sub(1);
+        match self.rng.below(if depth == 0 { 3 } else { 10 }) {
+            0 | 1 => format!("[{}]", self.small(Ty::Int, 0)),
+            2 => "SHARED".into(),
+            3 => format!("give({})", self.shared_items(less)),
+            4 => format!("at({}, {})", self.shared_rows(less), self.small(Ty::Int, 0)),
+            5 => {
+                let b = self.expr(Ty::Bool, 1);
+                let (x, y) = (self.shared_items(less), self.shared_items(less));
+                match self.rng.percent(50) {
+                    true => format!("({b} ? {x} : {y})"),
+                    false => format!("pick_items({b}, {x}, {y})"),
+                }
+            }
+            6 => format!("{}.items", self.nest()),
+            7 => format!(
+                "[*{}, *{}[..1]]",
+                self.shared_items(less),
+                self.shared_items(less)
+            ),
+            8 => format!(
+                "in_bunch(Bunch.some(items: {}, more: {}))",
+                self.shared_items(less),
+                self.shared_rows(less)
+            ),
+            _ => format!("{}[{}..]", self.shared_items(less), self.rng.below(2)),
+        }
+    }
+
+    fn shared_rows(&mut self, depth: usize) -> String {
+        if !self.rows.is_empty() && self.rng.percent(60) {
+            return self.rng.pick(&self.rows).clone();
+        }
+        let less = depth.saturating_sub(1);
+        format!("[{}, {}]", self.shared_items(less), self.shared_items(less))
+    }
+
+    fn nest(&mut self) -> String {
+        if !self.nests.is_empty() && self.rng.percent(90) {
+            return self.rng.pick(&self.nests).clone();
+        }
+        let (n, items) = (self.small(Ty::Int, 0), self.shared_items(0));
+        format!("Nest.new(n: {n}, items: {items}, names: [\"a#{{{n}}}\"], kids: [])")
+    }
+
+    /// A statement with arrays that have several owners.
+    fn with_owners(&mut self) {
+        self.cost += 40 * self.times;
+        match self.rng.below(16) {
+            0..=2 => {
+                let (name, value) = (self.name("s"), self.shared_items(2));
+                self.line(&format!("{name} = {value}"));
+                self.shared.push(name);
+            }
+            3 => {
+                let (name, value) = (self.name("rows"), self.shared_rows(2));
+                self.line(&format!("{name} = {value}"));
+                self.rows.push(name);
+            }
+            4 | 5 if self.nests.len() < 4 => {
+                let (name, value) = (self.name("nest"), self.nest());
+                self.line(&format!("{name} = {value}"));
+                self.nests.push(name);
+            }
+            6 if !self.shared.is_empty() => {
+                let (name, value) = (self.rng.pick(&self.shared).clone(), self.shared_items(2));
+                self.line(&format!("{name} = {value}"));
+            }
+            7 if !self.rows.is_empty() => {
+                let (rows, items) = (self.rng.pick(&self.rows).clone(), self.shared_items(2));
+                let change = *self.rng.pick(&[" <<", "[0] =", "[1] ="]);
+                self.line(&format!("{rows}{change} {items} if {rows}.size < 9"));
+            }
+            8 if !self.nests.is_empty() => {
+                let (nest, kid) = (self.rng.pick(&self.nests).clone(), self.nest());
+                self.line(&format!("add_kid({nest}.kids, {kid})"));
+                self.line(&format!(
+                    "puts {nest}, {nest}.kids, {nest}.names.join(\"|\")"
+                ));
+            }
+            9 if !self.nests.is_empty() => {
+                let (a, b) = (self.nest(), self.rng.pick(&self.nests).clone());
+                let m = self.small(Ty::Int, 0);
+                let all = self.name("all");
+                self.line(&format!("add_kid({b}.kids, {a})"));
+                self.line(&format!("{all} = {b}.kids"));
+                self.line(&format!("{all}_too = {all}"));
+                self.line(&format!("puts {b}.kids[0].grow({all}, {m}), {b}"));
+                self.line(&format!(
+                    "puts {b}.kids[0].look({all}) {{ |x| {all}_too[0].n = x +% 2 }}"
+                ));
+                self.line(&format!("puts {all}[0].grow({a}.kids, {m}), {b}, {all}"));
+            }
+            10 => {
+                let (a, b) = (self.shared_items(1), self.shared_items(1));
+                let item = self.name("i");
+                let is_wild = self.rng.percent(if self.wild { 30 } else { 5 });
+                self.line(&format!("for {item} in {a}"));
+                self.line(&match is_wild {
+                    true => format!("  {b} << {item}"),
+                    false => format!("  puts {item}, {b}.size"),
+                });
+                self.line("end");
+            }
+            11 => {
+                let (a, b) = (self.shared_items(2), self.shared_items(1));
+                let [first, rest] = [self.name("a"), self.name("s")];
+                self.line(&format!("{first}, *{rest} = [0, *{a}]"));
+                self.line(&format!(
+                    "puts {first}, {rest}, total(*{b}, {first}), total(1, *{rest})"
+                ));
+                self.line(&format!("puts(*{rest})"));
+                self.shared.push(rest);
+            }
+            12 => {
+                let (a, b) = (self.shared_items(2), self.shared_items(2));
+                let c = self.shared_rows(1);
+                self.line(&format!(
+                    "puts {a} == {b}, {c} != [{a}], (1, {a}) == (1, {b}), {a}"
+                ));
+            }
+            13 => {
+                let (a, b) = (self.shared_items(1), self.shared_items(1));
+                self.line(&format!("puts \"#{{{a}}} #{{give({b})}} #{{{a}}}\", {a}"));
+                let from = self.name("s");
+                self.line(&format!("{from} = {a}"));
+                self.line(&format!("puts lend({from}, {b})"));
+            }
+            14 => {
+                let (name, log) = (self.name("noisy"), self.shared_items(1));
+                let n = self.small(Ty::Int, 0);
+                self.line(&format!(
+                    "{name} = [Noisy.new(n: {n}, log: {log}), Noisy.new(n: 1, log: {log})]"
+                ));
+                self.line(&format!(
+                    "puts {name}, {name} == [*{name}], {name}.join(\" \"), {log}"
+                ));
+            }
+            _ => {
+                let items = self.shared_items(2);
+                let value = self.small(Ty::Int, 1);
+                self.line(&format!("{items} << {value} if {items}.size < 30"));
             }
         }
     }

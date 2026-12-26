@@ -575,37 +575,41 @@ fn blocks_that_are_not_supported() {
 
 #[test]
 fn elements_that_the_build_cannot_keep() {
-    let source = "xs = [1]\nputs xs.map { |x| {1 => x} }\nputs xs.map { |x| [x] }\nputs xs.map { |x| nil }\n\
-                  puts xs.flat_map { |x| [[x]] }";
+    let source = "xs = [1]\nputs xs.map { |x| {1 => x} }\nputs xs.map { |x| nil }";
     let folder = save("blocks_elements", source);
     let (code, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
     assert_eq!(code, Some(1), "{errors}");
-    for (place, ty) in [
-        ("2:6", "Hash(Int, Int)"),
-        ("3:6", "Array(Int)"),
-        ("4:6", "nil"),
-    ] {
+    for (place, ty) in [("2:6", "Hash(Int, Int)"), ("3:6", "nil")] {
         let start = format!("a.dzg:{place}: not supported yet: elements of type `{ty}`");
         assert!(errors.contains(&start), "{errors}");
     }
-    assert!(errors.contains("a.dzg:5:"), "{errors}");
 }
 
 #[test]
 fn owners_of_arrays_in_blocks() {
-    check_errors(
-        "blocks_second_owner",
-        "kept = [0]\n[1, 2, 3].each_slice(2) { |part| kept = part }",
-        &[("2:41", "not supported yet: a second owner of array `part`")],
-    );
-    check_errors(
-        "blocks_new_array",
-        "items = [1, 2]\nitems.each { |x| items = [1] }",
-        &[("2:18", "not supported yet: a new array for `items`")],
-    );
+    for (name, source, expected) in [
+        (
+            "second_owner",
+            "kept = [0]\n[1, 2, 3].each_slice(2) { |part| kept = part }\nkept << 4\nputs kept",
+            "[3, 4]\n",
+        ),
+        (
+            "new_array",
+            "items = [1, 2]\nitems.each do |x|\n  items = [x]\n  items << 7\nend\nputs items",
+            "[2, 7]\n",
+        ),
+        (
+            "all_owners",
+            "all : Array(Array(Int)) = []\n[1, 2, 3].each_slice(2) { |part| all << part }\n\
+             all[0] << 9\nputs all, all.map { |x| [x] }, all.flat_map { |x| [x, [0]] }",
+            "[[1, 2, 9], [3]]\n[[[1, 2, 9]], [[3]]]\n[[1, 2, 9], [0], [3], [0]]\n",
+        ),
+    ] {
+        let output = same_with_gc(&format!("blocks_{name}"), source);
+        assert_eq!(output, expected, "{source}");
+    }
 }
 
-/// The code goes into the place of the call, so the array stays with its owner.
 #[test]
 fn array_without_borrow_in_a_function_with_a_block() {
     let source = "def f(items : Array(Int), more : Array(Int), &block : Int -> nil) : nil\n  \
@@ -614,12 +618,10 @@ fn array_without_borrow_in_a_function_with_a_block() {
                   f(a, [3]) { |x| a << x }\nputs a";
     let end = same("blocks_no_borrow", source);
     assert_eq!(end, done("5\n1\n5\n1\n[5, 1, 1, 3]\n"));
-    check_errors(
-        "blocks_no_borrow_new",
-        "def f(items : Array(Int), &block : Int -> nil) : nil\n  items = [9]\n  \
-         block.call(items[0])\nend\na = [5]\nf(a) { |x| puts x }",
-        &[("6:3", "not supported yet: a second owner of array `a`")],
-    );
+    // The parameter gets another array, and the variable of the caller keeps its own.
+    let source = "def f(items : Array(Int), &block : Int -> nil) : nil\n  items = [9]\n  \
+                  block.call(items[0])\nend\na = [5]\nf(a) { |x| puts x }\nputs a";
+    assert_eq!(same_done("blocks_no_borrow_new", source), "9\n[5]\n");
 }
 
 /// The code of such a function has no end.

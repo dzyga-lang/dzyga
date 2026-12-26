@@ -5,8 +5,11 @@
 use std::fmt::Write;
 
 use dzyga_ir::{Access, ClassId, EnumId, InstrKind, Ty, VarId};
+use dzyga_runtime::ARRAY_IN_JOIN;
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Span;
 
+use super::arrays::{DATA, SIZE, stored};
 use super::{Code, Module, llvm};
 use crate::check::is_compiled;
 use crate::optional::{data, part_number};
@@ -138,31 +141,42 @@ impl Module<'_> {
     /// The function that adds a value of this type to the line being printed, as it looks inside
     /// other values.
     pub fn show(&mut self, ty: Ty) -> String {
+        // A range has nothing in it.
+        let suffix = match ty {
+            Ty::Range => "",
+            _ => self.suffix(),
+        };
         let name = match ty {
-            Ty::Struct(id) => format!("@show{id}"),
-            Ty::Optional(id) => format!("@showopt{id}"),
-            Ty::Enum(id) => format!("@showenum{id}"),
-            Ty::Tuple(id) => format!("@showtuple{id}"),
+            Ty::Array(id) => format!("@showarray{id}{suffix}"),
+            Ty::Struct(id) => format!("@show{id}{suffix}"),
+            Ty::Optional(id) => format!("@showopt{id}{suffix}"),
+            Ty::Enum(id) => format!("@showenum{id}{suffix}"),
+            Ty::Tuple(id) => format!("@showtuple{id}{suffix}"),
             _ => "@showrange".into(),
         };
-        if !self.shown.insert(ty) {
+        if !self.shown.insert(name.clone()) {
             return name;
         }
         let body = match ty {
+            Ty::Array(id) => self.show_array(self.program.types.item(id)),
             Ty::Struct(id) => self.show_struct(id),
-            Ty::Optional(_) => self.show_optional(ty),
-            Ty::Enum(id) => self.show_enum(id),
+            Ty::Optional(_) => self.go_inside(false) + &self.show_optional(ty),
+            Ty::Enum(id) => self.go_inside(true) + &self.show_enum(id),
             Ty::Tuple(_) => {
                 let fields = self.fields(ty).into_iter().enumerate();
                 let fields = fields.map(|(i, field)| (i, String::new(), field)).collect();
-                self.show_fields(ty, "(", fields)
+                let start = self.go_inside(true) + &self.check_shown("tuples", "");
+                start + &self.show_fields(ty, "(", fields)
             }
             _ => "  %r = load %range, ptr %x\n  %s = extractvalue %range %r, 0\n  \
                   %e = extractvalue %range %r, 1\n  %k = extractvalue %range %r, 2\n  \
                   call void @dzyga_text_range(i64 %s, i64 %e, i64 %k)\n  ret void\n"
                 .into(),
         };
-        let [params, _] = self.show_context(ty);
+        let [params, _] = match ty {
+            Ty::Range => [""; 2],
+            ty => self.show_context(ty),
+        };
         writeln!(
             self.helpers,
             "define internal void {name}({params}ptr %x) nounwind {{\n{body}}}"
@@ -177,8 +191,17 @@ impl Module<'_> {
             return format!("  call void @dzyga_text({})\n", self.text("nil"));
         }
         if in_memory(ty) {
-            let [_, args] = self.show_context(ty);
+            let [_, args] = match ty {
+                Ty::Range => [""; 2],
+                ty => self.show_context(ty),
+            };
             return format!("  call void {}({args}ptr {pointer})\n", self.show(ty));
+        }
+        if let Ty::Array(_) = ty {
+            let ([_, args], show) = (self.show_context(ty), self.show(ty));
+            return format!(
+                "  {name} = load ptr, ptr {pointer}\n  call void {show}({args}ptr {name})\n"
+            );
         }
         let add = add_value(ty, name);
         format!("  {name} = load {}, ptr {pointer}\n  {add}\n", llvm(ty))
@@ -217,6 +240,9 @@ impl Module<'_> {
     fn show_struct(&mut self, id: ClassId) -> String {
         let class = &self.program.classes[id];
         if let Some(method) = class.method("to_s") {
+            if self.deep {
+                return self.show_later(id, method.func);
+            }
             // It can print something itself.
             let to_s = self.own_to_s(id, method.func);
             return format!(
@@ -229,11 +255,22 @@ impl Module<'_> {
         let fields = class.fields.iter().enumerate();
         let visible = fields.filter(|(_, field)| field.access != Access::Private);
         let fields = visible.map(|(i, field)| (i, format!("{}: ", field.name), field.ty));
-        self.show_fields(
-            Ty::Struct(id),
-            &format!("{}(", class.name),
-            fields.collect(),
-        )
+        let (fields, ty) = (fields.collect(), Ty::Struct(id));
+        if !self.deep {
+            return self.show_fields(ty, &format!("{}(", class.name), fields);
+        }
+        let name = self.text(&class.name);
+        let mut body = if self.looks_around(id) {
+            let around = self.show_around(id);
+            format!(
+                "  %inner = alloca {{ ptr, ptr, i64 }}\n  %deeper = add nuw i32 %depth, 1\n  \
+                 call void @dzyga_text({name})\n{around}"
+            )
+        } else {
+            format!("{}  call void @dzyga_text({name})\n", self.go_inside(true))
+        };
+        body += &self.check_shown("structs", "");
+        body + &self.show_fields(ty, "(", fields)
     }
 
     /// Adds the `T?` at this pointer to the line as in `#{}`: `nil` is an empty text. Goes to the
@@ -242,18 +279,25 @@ impl Module<'_> {
         let bare = self.bare(ty);
         let show = match bare {
             Ty::Text => {
-                format!("  %x = load ptr, ptr {pointer}\n  call void @dzyga_text_string(ptr %x)\n")
+                format!("  %y = load ptr, ptr {pointer}\n  call void @dzyga_text_string(ptr %y)\n")
             }
             Ty::Symbol => {
-                format!("  %x = load i64, ptr {pointer}\n  call void @text_symbol(i64 %x)\n")
+                format!("  %y = load i64, ptr {pointer}\n  call void @text_symbol(i64 %y)\n")
             }
-            _ => self.show_part(bare, pointer, "%x"),
+            Ty::Array(_) => self.join_inside(),
+            _ => self.show_part(bare, pointer, "%y"),
         };
         format!(
             "  %f = getelementptr inbounds {}, ptr {pointer}, i32 0, i32 1\n  \
              %there = load i1, ptr %f\n  br i1 %there, label %some, label %shown\nsome:\n{show}",
             llvm(ty)
         )
+    }
+
+    /// `join` met an array inside the array.
+    pub fn join_inside(&mut self) -> String {
+        let reason = self.text(&ErrorKind::Type.title(ARRAY_IN_JOIN));
+        format!("  call void @dzyga_panic_ready(ptr %site, {reason})\n  unreachable\nnever:\n")
     }
 
     fn show_optional(&mut self, ty: Ty) -> String {
@@ -280,6 +324,7 @@ impl Module<'_> {
                 writeln!(body, "  call void @dzyga_text({name})\n  ret void").unwrap();
                 continue;
             }
+            body += &self.check_shown("variants", &n.to_string());
             let start = self.data_start(id, n);
             let data = variant.data.iter().zip(&variant.types).enumerate();
             let data = data.map(|(i, (name, ty))| (start + i, format!("{name}: "), *ty));
@@ -301,37 +346,110 @@ impl Module<'_> {
     /// The function that compares two values in memory, the types can differ: `(1, 2)` and
     /// `(1, nil)`. `%site` is the place of the comparison, for a `panic` about deep recursion.
     pub fn equal(&mut self, a: Ty, b: Ty) -> String {
-        if let Some(name) = self.compared.get(&(a, b)) {
+        let key = (a, b, self.deep);
+        if let Some(name) = self.compared.get(&key) {
             return name.clone();
         }
         let name = format!("@equal{}", self.compared.len());
-        self.compared.insert((a, b), name.clone());
+        self.compared.insert(key, name.clone());
         let can_be_nil = |ty| is_empty(ty) || matches!(ty, Ty::Optional(_));
         let own = match a {
             Ty::Struct(id) => self.program.classes[id].method("=="),
             _ => None,
         };
         let body = match (a, own) {
-            _ if can_be_nil(a) || can_be_nil(b) => self.equal_optionals([a, b]),
+            _ if can_be_nil(a) || can_be_nil(b) => {
+                self.go_inside_pair(false) + &self.equal_optionals([a, b])
+            }
+            (Ty::Struct(id), Some(_)) if self.deep => self.equal_later(id),
             (Ty::Struct(id), Some(own)) => self.own_equal(id, own.func),
-            (Ty::Enum(id), _) => self.equal_enums(id),
+            (Ty::Enum(id), _) => self.go_inside_pair(true) + &self.equal_enums(id),
+            (Ty::Array(_), _) => self.go_inside_pair(true) + &self.equal_arrays([a, b]),
             _ => {
                 let fields = self.fields(a).into_iter().zip(self.fields(b));
                 let fields: Vec<_> = fields.enumerate().collect();
-                let body = self.equal_fields([a, b], &fields);
+                let mut body = self.go_inside_pair(true);
+                body += &match a {
+                    Ty::Struct(_) => self.check_compared("structs", ""),
+                    Ty::Tuple(_) => self.check_compared("tuples", ""),
+                    _ => String::new(),
+                };
+                body += &self.equal_fields([a, b], &fields);
                 match fields.is_empty() {
                     true => body,
                     false => body + "differ:\n  ret i1 false\n",
                 }
             }
         };
-        let heap = self.equal_context(a);
+        let params = if self.deep {
+            "ptr %heap, ptr %site, i32 %depth, ptr %a, ptr %b".into()
+        } else {
+            let heap = self.equal_context(a);
+            format!("{heap}ptr %a, ptr %b, ptr %site, i32 %calls")
+        };
         writeln!(
             self.helpers,
-            "define internal i1 {name}({heap}ptr %a, ptr %b, ptr %site, i32 %calls) nounwind {{\n{body}}}"
+            "define internal i1 {name}({params}) nounwind {{\n{body}}}"
         )
         .unwrap();
         name
+    }
+
+    /// How deep the parts of these values are.
+    fn go_inside_pair(&self, is_level: bool) -> String {
+        if !self.deep {
+            return String::new();
+        }
+        format!("  %deeper = add nuw i32 %depth, {}\n", u8::from(is_level))
+    }
+
+    /// The call that compares two values at these pointers.
+    fn call_equal(&mut self, [a, b]: [Ty; 2], [left, right]: [&str; 2]) -> String {
+        let equal = self.equal(a, b);
+        if self.deep {
+            return format!(
+                "call i1 {equal}(ptr %heap, ptr %site, i32 %deeper, ptr {left}, ptr {right})"
+            );
+        }
+        let heap = self.equal_context(a);
+        format!("call i1 {equal}({heap}ptr {left}, ptr {right}, ptr %site, i32 %calls)")
+    }
+
+    /// `%a` and `%b` are headers.
+    fn equal_arrays(&mut self, types: [Ty; 2]) -> String {
+        let mut body = self.check_compared("arrays", "");
+        for side in ["a", "b"] {
+            for (part, ty, name) in [(DATA, "ptr", "data"), (SIZE, "i64", "size")] {
+                writeln!(
+                    body,
+                    "  %{side}{name}p = getelementptr inbounds %array, ptr %{side}, i32 0, i32 {part}\n  \
+                     %{side}{name} = load {ty}, ptr %{side}{name}p"
+                )
+                .unwrap();
+            }
+        }
+        body += "  %alike = icmp eq i64 %asize, %bsize\n  br i1 %alike, label %start, label %differ\n\
+                 start:\n  br label %check\n\
+                 check:\n  %i = phi i64 [ 0, %start ], [ %next, %pass ]\n  \
+                 %more = icmp ult i64 %i, %asize\n  br i1 %more, label %look, label %end\nlook:\n";
+        let items = types.map(|ty| match ty {
+            Ty::Array(id) => self.program.types.item(id),
+            _ => unreachable!("types do not let it through"),
+        });
+        for (side, item) in ["a", "b"].into_iter().zip(items) {
+            writeln!(
+                body,
+                "  %{side}i = getelementptr inbounds {}, ptr %{side}data, i64 %i",
+                stored(item)
+            )
+            .unwrap();
+        }
+        let same = self.equal_part(items, "i", &mut body);
+        body + &format!(
+            "  %same = {same}\n  br i1 %same, label %pass, label %differ\n\
+             pass:\n  %next = add nuw i64 %i, 1\n  br label %check\n\
+             end:\n  ret i1 true\ndiffer:\n  ret i1 false\n"
+        )
     }
 
     /// Compares fields left to right and goes to `differ` at the first difference.
@@ -352,15 +470,21 @@ impl Module<'_> {
     /// The instruction that compares the values at `%a{i}` and `%b{i}`.
     fn equal_part(&mut self, [a, b]: [Ty; 2], i: &str, body: &mut String) -> String {
         if in_memory(a) || in_memory(b) {
-            let equal = self.equal(a, b);
-            let heap = self.equal_context(a);
-            return format!("call i1 {equal}({heap}ptr %a{i}, ptr %b{i}, ptr %site, i32 %calls)");
+            return self.call_equal([a, b], [&format!("%a{i}"), &format!("%b{i}")]);
         }
         if is_empty(a) || is_empty(b) {
             return format!("icmp eq i1 {}, {}", is_empty(a), is_empty(b));
         }
         if a != b && [a, b].contains(&Ty::Text) {
             return "icmp eq i1 true, false".into();
+        }
+        if let (Ty::Array(_), Ty::Array(_)) = (a, b) {
+            writeln!(
+                body,
+                "  %av{i} = load ptr, ptr %a{i}\n  %bv{i} = load ptr, ptr %b{i}"
+            )
+            .unwrap();
+            return self.call_equal([a, b], [&format!("%av{i}"), &format!("%bv{i}")]);
         }
         let wide = if a == b { a } else { Ty::Float };
         let mut values = Vec::new();
@@ -425,6 +549,7 @@ impl Module<'_> {
         );
         for (n, variant) in program.enums[id].variants.iter().enumerate() {
             writeln!(body, "variant{n}:").unwrap();
+            body += &self.check_compared("variants", &n.to_string());
             let start = self.data_start(id, n);
             let data = variant.types.iter().enumerate();
             let data: Vec<_> = data.map(|(i, ty)| (start + i, (*ty, *ty))).collect();
@@ -628,7 +753,8 @@ impl Code<'_, '_> {
             before = ", ".into();
             let ty = self.stored[*value];
             // An own `to_s` could end the program with another reason, so `run` does not call it.
-            let is_shown = !matches!(ty, Ty::Array(_)) && !self.module.calls_to_s(ty);
+            let traits = self.module.traits(ty);
+            let is_shown = !traits.has_arrays && !traits.calls_to_s;
             if is_shown && is_compiled(&self.module.program.types, ty) {
                 let pointer = self.pointer(*value);
                 let name = format!("%n{}", self.name());
@@ -646,7 +772,7 @@ impl Code<'_, '_> {
     pub fn compares_parts(&self, sides: [VarId; 2]) -> bool {
         sides.iter().any(|side| {
             let ty = self.module.bare(self.ty(*side));
-            matches!(ty, Ty::Enum(_) | Ty::Tuple(_) | Ty::Range)
+            matches!(ty, Ty::Enum(_) | Ty::Tuple(_) | Ty::Range | Ty::Array(_))
         })
     }
 
