@@ -152,7 +152,7 @@ impl Layout {
                 }
                 InstrKind::Text(value)
                     if module.lazy[&id].contains(&instr.target)
-                        && module.traits(function.vars[*value].ty).has_arrays =>
+                        && module.traits(function.vars[*value].ty).is_shared =>
                 {
                     layout.texts.push(instr.target);
                 }
@@ -425,7 +425,7 @@ impl Code<'_, '_> {
             }
             InstrKind::Spread(spread) => self.spread(target, spread, span),
             InstrKind::CheckParts { value, count } => {
-                let (header, site) = (self.header(*value), self.module.site(span));
+                let (header, site) = (self.header(*value), self.site_of(span));
                 let size = self.get(&header, SIZE);
                 self.flush();
                 self.line(&format!(
@@ -703,7 +703,7 @@ impl Code<'_, '_> {
 
     /// Makes a place for `room` elements in an array that can lie in the heap.
     fn grow_shared(&mut self, header: &str, room: &str, item: Ty, span: Span) {
-        let (site, shape) = (self.module.site(span), self.module.array_shape(item));
+        let (site, shape) = (self.site_of(span), self.module.array_shape(item));
         self.line(&format!(
             "call void @dzyga_array_grow({site}, ptr {header}, i64 {room}, {shape})"
         ));
@@ -726,7 +726,7 @@ impl Code<'_, '_> {
 
     /// Adds everything that `*from` gives to an array that is still new.
     fn add_all(&mut self, header: &str, item: Ty, from: VarId, is_call: bool, span: Span) {
-        let site = self.module.site(span);
+        let site = self.site_of(span);
         match self.ty(from) {
             Ty::Array(_) => {
                 let (other, own) = (self.header(from), self.item_ty(from));
@@ -769,7 +769,7 @@ impl Code<'_, '_> {
             return;
         }
         if own == item {
-            let (site, shape) = (self.module.site(span), self.module.array_shape(item));
+            let (site, shape) = (self.site_of(span), self.module.array_shape(item));
             return self.line(&format!(
                 "call void @dzyga_array_add({site}, ptr {header}, ptr {from}, {shape})"
             ));
@@ -839,7 +839,7 @@ impl Code<'_, '_> {
             let part = self.get(&part, SIZE);
             size = self.value(&format!("add i64 {size}, {part}"));
         }
-        let site = self.module.site(span);
+        let site = self.site_of(span);
         self.line(&format!(
             "call void @dzyga_check_spread({site}, i64 {size})"
         ));
@@ -861,7 +861,7 @@ impl Code<'_, '_> {
     fn slice(&mut self, target: VarId, array: VarId, range: VarId, span: Span) {
         self.flush();
         let (from, range) = (self.header(array), self.range_args(range));
-        let (heap, site) = (self.heap(), self.module.site(span));
+        let (heap, site) = (self.heap(), self.site_of(span));
         let shape = self.module.array_shape(self.item_ty(array));
         let value = self.value(&format!(
             "call ptr @dzyga_array_slice({heap}{site}, {shape}, ptr {from}, {range})"
@@ -882,7 +882,7 @@ impl Code<'_, '_> {
             self.header(value),
             self.module.array_shape(self.item_ty(value)),
         );
-        let (heap, site) = (self.heap(), self.module.site(span));
+        let (heap, site) = (self.heap(), self.site_of(span));
         let value = self.value(&format!(
             "call ptr @dzyga_array_rest({heap}{site}, {shape}, ptr {from}, i64 {before}, i64 {after})"
         ));
@@ -903,7 +903,7 @@ impl Code<'_, '_> {
 
     /// The same elements in a place for `room` of them.
     fn grow(&mut self, data: &str, room: &str, item: Ty, span: Span) -> String {
-        let site = self.module.site(span);
+        let site = self.site_of(span);
         self.value(&format!(
             "call ptr @dzyga_grow({site}, ptr {data}, i64 {room}, i64 {})",
             element_size(item)

@@ -210,10 +210,11 @@ pub fn equalities(program: &Program, ty: Ty) -> Vec<FuncId> {
 fn own_methods(program: &Program, ty: Ty, name: &str) -> Vec<FuncId> {
     let mut found = Vec::new();
     visit(program, ty, |ty| {
-        let class = match ty {
-            Ty::Class(id) => &program.classes[id],
+        let (class, has_fields) = match ty {
+            // Without an own `==` two objects are equal only if this is one object.
+            Ty::Class(id) => (&program.classes[id], name != "=="),
             ty => match class(program, ty) {
-                Some((_, class)) => class,
+                Some((_, class)) => (class, true),
                 None => return true,
             },
         };
@@ -222,7 +223,7 @@ fn own_methods(program: &Program, ty: Ty, name: &str) -> Vec<FuncId> {
                 found.push(method.func);
                 false
             }
-            None => true,
+            None => has_fields,
         }
     });
     found

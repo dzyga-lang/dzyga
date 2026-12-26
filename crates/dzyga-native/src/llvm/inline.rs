@@ -38,7 +38,7 @@ impl Code<'_, '_> {
 
     fn check_items(&mut self, name: &str, items: VarId, count: Option<VarId>, span: Span) {
         self.flush();
-        let site = self.module.site(span);
+        let site = self.site_of(span);
         let name = self.module.text(name);
         if let Some(count) = count {
             let count = self.load(count);

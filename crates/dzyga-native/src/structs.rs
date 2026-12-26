@@ -6,7 +6,7 @@ pub use dzyga_ir::changes::{
     Origins, calls, changing, class, equalities, has_self, inner, method, parts, shown, texts,
     visit, visit_value,
 };
-use dzyga_ir::{Program, Ty};
+use dzyga_ir::{Function, InstrKind, Program, Ty, VarId};
 
 /// How much place a value takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +87,34 @@ fn known_size(program: &Program, ty: Ty, sizes: &Sizes) -> Size {
         size.add(Size::numbers(1));
     }
     size
+}
+
+/// The object of a class whose field this writes, and the type of the field. `None` for an object
+/// that nobody else has seen yet.
+pub fn object_change(
+    program: &Program,
+    function: &Function,
+    kind: &InstrKind,
+) -> Option<(VarId, Ty)> {
+    let InstrKind::SetField {
+        object,
+        class,
+        field,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    if program.classes[*class].is_struct() || is_new(function, *object) {
+        return None;
+    }
+    Some((*object, program.classes[*class].fields[*field].ty))
+}
+
+/// Whether the variable has a value that is being made right here.
+pub fn is_new(function: &Function, id: VarId) -> bool {
+    let mut instrs = function.blocks.iter().flat_map(|block| &block.instrs);
+    instrs.any(|instr| instr.target == id && matches!(instr.kind, InstrKind::New(_)))
 }
 
 /// Whether such a value leads to more and more new types: `node(kids : Array(Tree(Pair(T))))`.

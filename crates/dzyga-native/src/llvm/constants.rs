@@ -48,7 +48,7 @@ impl Code<'_, '_> {
             // The value appears below, so there is nothing to read.
             InstrKind::Const(id) if self.ty(target) == Ty::Never => {
                 self.flush();
-                let site = self.module.site(span);
+                let site = self.site_of(span);
                 let reason = self.no_constant(*id, span);
                 self.line(&format!("call void @dzyga_panic_ready({site}, {reason})"));
                 return true;

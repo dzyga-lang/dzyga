@@ -44,7 +44,7 @@ impl Spot {
 fn has_references(program: &Program, ty: Ty) -> bool {
     let mut found = false;
     visit_value(program, ty, |ty| {
-        found |= matches!(ty, Ty::Text | Ty::Array(_));
+        found |= matches!(ty, Ty::Text | Ty::Array(_) | Ty::Class(_));
         !found
     });
     found
@@ -52,12 +52,12 @@ fn has_references(program: &Program, ty: Ty) -> bool {
 
 /// Whether comparing two such values can need copies in the heap: an own `==` that waits.
 fn keeps_pairs(program: &Program, ty: Ty) -> bool {
-    let mut has_arrays = false;
+    let mut has_references = false;
     visit(program, ty, |ty| {
-        has_arrays |= matches!(ty, Ty::Array(_));
-        !has_arrays
+        has_references |= matches!(ty, Ty::Array(_) | Ty::Class(_));
+        !has_references
     });
-    has_arrays && !equalities(program, ty).is_empty()
+    has_references && !equalities(program, ty).is_empty()
 }
 
 /// Functions that can take memory in the heap, themselves or through others. `lazy` are the texts
@@ -94,6 +94,8 @@ pub fn allocating(
             InstrKind::Index { target, args, .. } => {
                 matches!(ty(target), Ty::Array(_)) && ty(&args[0]) == Ty::Range
             }
+            InstrKind::New(class) => !program.classes[*class].is_struct(),
+            InstrKind::Plain(_) => true,
             InstrKind::Array(_) => !own[id].contains(&instr.target),
             InstrKind::Join(_)
             | InstrKind::Elements(_)
@@ -170,7 +172,7 @@ impl Module<'_> {
         name
     }
 
-    fn mark_helper(&mut self, name: &str, body: &str) {
+    pub fn mark_helper(&mut self, name: &str, body: &str) {
         writeln!(
             self.helpers,
             "define internal void {name}(ptr %marks, ptr %x) nounwind {{\n{body}  ret void\n}}"
@@ -179,7 +181,7 @@ impl Module<'_> {
     }
 
     /// Shows the GC what lies at this pointer. `name` is a free name.
-    fn mark_part(&mut self, ty: Ty, pointer: &str, name: &str) -> String {
+    pub fn mark_part(&mut self, ty: Ty, pointer: &str, name: &str) -> String {
         match ty {
             ty if in_memory(ty) => {
                 format!("  call void {}(ptr %marks, ptr {pointer})\n", self.mark(ty))
@@ -220,12 +222,10 @@ impl Module<'_> {
             let mut mark = "null".to_string();
             if self.has_references(ty) {
                 mark = format!("@markcopy_{kind}");
-                let inside = self.mark(ty);
+                let inside = self.mark_part(ty, "%v", "%y");
                 // The value lies after the word of the GC.
-                let body = format!(
-                    "  %v = getelementptr inbounds i8, ptr %x, i64 8\n  \
-                     call void {inside}(ptr %marks, ptr %v)\n"
-                );
+                let body =
+                    format!("  %v = getelementptr inbounds i8, ptr %x, i64 8\n{inside}");
                 self.mark_helper(&mark, &body);
             }
             writeln!(

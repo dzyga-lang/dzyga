@@ -24,24 +24,31 @@ const MAX_NESTING: usize = 500;
 /// such walks at once, so the reserve of the whole program is enough for the rest.
 const FRAME: u64 = 1 << 10;
 
-/// What is known about arrays in values of one type.
+/// How many types with references a value can lead to while its depth is not counted.
+const MAX_SHARED: usize = 100;
+
+/// What is known about arrays and objects in values of one type.
 #[derive(Clone, Copy)]
 pub struct Traits {
-    /// Whether the value leads to an array.
-    pub has_arrays: bool,
+    /// Whether the value leads to an array or to an object, which can change later.
+    pub is_shared: bool,
     /// Whether the text of the value needs an own `to_s`.
     pub calls_to_s: bool,
     /// Whether comparing needs an own `==`.
     calls_equal: bool,
     /// Whether the value can lead to another one of the same type.
     is_cyclic: bool,
-    /// Whether this is so for something in the value.
+    /// Whether this is so for something in the value, or making its text can end the program.
     has_cycles: bool,
 }
 
 fn is_cyclic(program: &Program, ty: Ty) -> bool {
     let inside = match ty {
         Ty::Array(id) => vec![program.types.item(id)],
+        Ty::Class(id) => {
+            let fields = program.classes[id].fields.iter();
+            fields.map(|field| field.ty).collect()
+        }
         ty => parts(program, ty),
     };
     let mut found = false;
@@ -54,25 +61,37 @@ fn is_cyclic(program: &Program, ty: Ty) -> bool {
     found
 }
 
+/// Whether an object can be shown before all its fields have values.
+fn can_be_empty(program: &Program, ty: Ty) -> bool {
+    let Ty::Class(id) = ty else {
+        return false;
+    };
+    let fields = program.classes[id].fields.iter().enumerate();
+    let mut fields = fields.filter(|(_, field)| field.lazy.is_none());
+    fields.any(|(field, _)| program.tracked.contains(&program.field_key(id, field)))
+}
+
 impl Module<'_> {
     pub fn traits(&mut self, ty: Ty) -> Traits {
         let program = self.program;
         let ty = self.bare(ty);
         *self.traits.entry(ty).or_insert_with(|| {
-            let mut arrays = Vec::new();
+            let mut shared = Vec::new();
             visit(program, ty, |inner| {
-                if let Ty::Array(_) = inner {
-                    arrays.push(inner);
+                if let Ty::Array(_) | Ty::Class(_) = inner {
+                    shared.push(inner);
                 }
                 true
             });
+            let is_special = |ty: &Ty| can_be_empty(program, *ty) || is_cyclic(program, *ty);
             Traits {
-                has_arrays: !arrays.is_empty(),
+                // Nobody may have made such an object.
+                is_shared: !shared.is_empty() || matches!(ty, Ty::Class(_)),
                 calls_to_s: !texts(program, ty).is_empty(),
                 calls_equal: !equalities(program, ty).is_empty(),
-                is_cyclic: !arrays.is_empty() && is_cyclic(program, ty),
-                // Without an array a value cannot lead to itself.
-                has_cycles: arrays.iter().any(|array| is_cyclic(program, *array)),
+                is_cyclic: !shared.is_empty() && is_cyclic(program, ty),
+                // Without an array or an object a value cannot lead to itself.
+                has_cycles: shared.len() > MAX_SHARED || shared.iter().any(is_special),
             }
         })
     }
@@ -80,13 +99,17 @@ impl Module<'_> {
     /// Whether the text of such a value must be made by the functions of this file.
     fn is_deep_text(&mut self, ty: Ty) -> bool {
         let traits = self.traits(ty);
-        traits.has_arrays && (traits.calls_to_s || traits.has_cycles)
+        traits.is_shared && (traits.calls_to_s || traits.has_cycles)
     }
 
     fn is_deep_equal(&mut self, ty: Ty) -> bool {
         let own = class(self.program, ty).and_then(|(_, class)| class.method("=="));
         let traits = self.traits(ty);
-        own.is_none() && traits.has_arrays && (traits.calls_equal || traits.has_cycles)
+        if let Ty::Class(_) = ty {
+            // There is at most one call, right away.
+            return false;
+        }
+        own.is_none() && traits.is_shared && (traits.calls_equal || traits.has_cycles)
     }
 
     /// The end of the name of a function for the way that the code is written now.
@@ -140,7 +163,7 @@ impl Module<'_> {
     }
 
     /// Goes to the end if this struct is being shown already, and adds it to the ones around.
-    pub fn show_around(&mut self, id: ClassId) -> String {
+    pub fn show_around(&mut self, ty: Ty) -> String {
         if self.shown.insert("@around".into()) {
             self.helpers.push_str(
                 "define internal i1 @around(ptr %first, ptr %x, i64 %class) nounwind {\n\
@@ -158,8 +181,20 @@ impl Module<'_> {
             );
         }
         let circle = self.text("(...)");
+        // The runtime knows objects by their negative numbers, see `dzyga_show_later`. An object
+        // is also being shown when a method called for its text shows it again.
+        let (id, again) = match ty {
+            Ty::Class(id) => (
+                -1 - id as i64,
+                "  %fp = getelementptr inbounds i8, ptr %x, i64 12\n  \
+                 %flags = load i32, ptr %fp\n  %is_again = icmp ugt i32 %flags, 1\n  \
+                 %seen = or i1 %is_around, %is_again\n",
+            ),
+            Ty::Struct(id) => (id as i64, "  %seen = or i1 %is_around, false\n"),
+            _ => unreachable!("only these have names"),
+        };
         format!(
-            "  %seen = call i1 @around(ptr %around, ptr %x, i64 {id})\n  \
+            "  %is_around = call i1 @around(ptr %around, ptr %x, i64 {id})\n{again}  \
              br i1 %seen, label %circle, label %new\ncircle:\n  \
              call void @dzyga_text({circle})\n  ret void\nnew:\n  \
              store ptr %around, ptr %inner\n  \
@@ -176,10 +211,10 @@ impl Module<'_> {
             self.copy_shape(Ty::Struct(id)),
             bytes(&llvm(Ty::Struct(id))),
         );
-        let to_s = self.own_to_s(id, func);
+        let to_s = self.own_to_s(Ty::Struct(id), func);
         format!(
-            "  call void @dzyga_show_later(ptr %heap, {shape}, ptr {to_s}, ptr %x, i64 {size})\n  \
-             ret void\n"
+            "  call void @dzyga_show_later(ptr %heap, {shape}, ptr {to_s}, ptr %x, i64 {size}, \
+             ptr %around)\n  ret void\n"
         )
     }
 
@@ -218,7 +253,7 @@ impl Code<'_, '_> {
         } else {
             "ptr null, "
         };
-        format!("{heap}{}, i32 0, ", self.module.site(span))
+        format!("{heap}{}, i32 0, ", self.site_of(span))
     }
 
     /// Adds the value at this pointer to the line as it looks inside other values. For an array this
@@ -264,11 +299,28 @@ impl Code<'_, '_> {
             "call void {show}({args}ptr null, ptr {pointer}{rest})"
         ));
         if calls_to_s {
-            let (heap, site, calls) = (self.heap(), self.module.site(span), self.calls());
+            let (heap, site, calls) = (self.heap(), self.site_of(span), self.calls());
             self.line(&format!(
                 "call void @dzyga_show_waiting({heap}{site}, i32 {calls})"
             ));
         }
+    }
+
+    /// The text of an object as if it had no own `to_s`.
+    pub fn plain_string(&mut self, ty: Ty, object: &str, span: Span) -> String {
+        let Ty::Class(id) = ty else {
+            unreachable!("only a class has a parent");
+        };
+        let args = self.deep_args(true, span);
+        self.module.deep = true;
+        let name = self.module.show_plain(id);
+        self.module.deep = false;
+        self.line(&format!("call void {name}({args}ptr null, ptr {object})"));
+        let (heap, site, calls) = (self.heap(), self.site_of(span), self.calls());
+        self.line(&format!(
+            "call void @dzyga_show_waiting({heap}{site}, i32 {calls})"
+        ));
+        self.text_done()
     }
 
     /// Whether these two values are equal, if this file must do it.
@@ -290,7 +342,7 @@ impl Code<'_, '_> {
         if !calls_equal {
             return Some(same);
         }
-        let (heap, site, calls) = (self.heap(), self.module.site(span), self.calls());
+        let (heap, site, calls) = (self.heap(), self.site_of(span), self.calls());
         Some(self.value(&format!(
             "call zeroext i1 @dzyga_equal_waiting({heap}{site}, i32 {calls}, i1 zeroext {same})"
         )))

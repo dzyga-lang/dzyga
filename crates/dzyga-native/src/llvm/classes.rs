@@ -104,6 +104,29 @@ impl Module<'_> {
         )
     }
 
+    /// An object that is not of any class, for a place without a value.
+    fn nobody(&mut self) {
+        if self.marked.insert("@nobody".into()) {
+            self.constants +=
+                "@nobody = private constant { i64, i32, i32 } { i64 0, i32 -1, i32 0 }, align 8\n";
+        }
+    }
+
+    /// The site for an `invariant` that is checked after this method: the place is the `invariant`
+    /// itself, and it knows where that is.
+    fn after_site(&mut self, method: &str) -> String {
+        let name = format!("@after{}", self.sites.len() + self.marked.len());
+        let method = self.text(method);
+        writeln!(
+            self.constants,
+            "{name} = private constant {{ ptr, i64, ptr, i64, ptr, i64 }} {{ ptr null, i64 0, \
+             {method}, ptr null, i64 0 }}"
+        )
+        .unwrap();
+        self.marked.insert(name.clone());
+        format!("ptr {name}")
+    }
+
     /// The description of an object for the GC.
     fn object_kind(&mut self, id: ClassId) -> String {
         let name = format!("@objectshape_{id}");
@@ -166,19 +189,30 @@ impl Module<'_> {
             let show = self.show_exact(class, is_plain);
             let args = match self.deep {
                 true => "ptr %heap, ptr %site, i32 %depth, ptr %around, ",
-                false => self.show_context(Ty::Class(id))[1],
-            };
-            let own = match self.deep {
-                true => args,
-                false => self.show_context(Ty::Class(class))[1],
+                false => "",
             };
             writeln!(
                 body,
-                "object{class}:\n  call void {show}({own}ptr %x)\n  ret void"
+                "object{class}:\n  call void {show}({args}ptr %x)\n  ret void"
             )
             .unwrap();
         }
         body
+    }
+
+    /// The function that shows an object as if its class had no own `to_s`.
+    pub fn show_plain(&mut self, id: ClassId) -> String {
+        let name = format!("@showplain{id}{}", self.suffix());
+        if self.shown.insert(name.clone()) {
+            let [params, _] = self.show_context(Ty::Class(id));
+            let body = self.show_object(id, true);
+            writeln!(
+                self.helpers,
+                "define internal void {name}({params}ptr %x) nounwind {{\n{body}}}"
+            )
+            .unwrap();
+        }
+        name
     }
 
     fn show_exact(&mut self, id: ClassId, is_plain: bool) -> String {
@@ -220,15 +254,12 @@ impl Module<'_> {
         let name = self.text(&class.name);
         let mut body = String::new();
         if self.deep {
-            let around = self.show_around(id);
-            body = format!(
-                "  %inner = alloca {{ ptr, ptr, i64 }}\n  %deeper = add nuw i32 %depth, 1\n"
-            );
-            writeln!(body, "  call void @dzyga_text({name})").unwrap();
-            body += &around;
+            body += "  %inner = alloca { ptr, ptr, i64 }\n  %deeper = add nuw i32 %depth, 1\n";
+        }
+        writeln!(body, "  call void @dzyga_text({name})").unwrap();
+        if self.deep {
+            body += &self.show_around(Ty::Class(id));
             body += &self.check_shown("objects", "");
-        } else {
-            writeln!(body, "  call void @dzyga_text({name})").unwrap();
         }
         let shape = self.object_shape(id);
         let open = self.text("(");
@@ -251,14 +282,8 @@ impl Module<'_> {
                     "  %s{i} = getelementptr inbounds %c{id}, ptr %x, i32 0, i32 {state}\n  \
                      %r{i} = load i8, ptr %s{i}\n  %e{i} = icmp eq i8 %r{i}, 0\n  \
                      br i1 %e{i}, label %empty{i}, label %full{i}\nempty{i}:\n  \
-                     call void @dzyga_panic_field({}, ptr %x, ptr @classes, {text})\n  \
-                     unreachable\nfull{i}:",
-                    // Without the place no value can be shown before it is ready.
-                    if self.deep || self.show_context(Ty::Class(id))[0].contains("%site") {
-                        "ptr %site"
-                    } else {
-                        "ptr null"
-                    }
+                     call void @dzyga_panic_field(ptr %site, ptr %x, ptr @classes, {text})\n  \
+                     unreachable\nfull{i}:"
                 )
                 .unwrap();
                 last = format!("full{i}");
@@ -458,11 +483,11 @@ impl Code<'_, '_> {
                 let shape = self.module.object_kind(*id);
                 let class = &self.module.program.classes[*id];
                 // While it is being made, nobody checks its `invariant`.
-                let is_open = u64::from(!class.invariants.is_empty());
-                let head = is_open << 32 | self.module.number(*id) as u64;
+                let is_open = u8::from(!class.invariants.is_empty());
+                let number = self.module.number(*id);
                 let (heap, size) = (self.heap(), bytes(&format!("%c{id}")));
                 let object = self.value(&format!(
-                    "call ptr @dzyga_object({heap}ptr {shape}, i64 {size}, i64 {head})"
+                    "call ptr @dzyga_object({heap}ptr {shape}, i64 {size}, i32 {number}, i32 {is_open})"
                 ));
                 self.store(target, Ty::Class(*id), &object);
             }
@@ -489,13 +514,17 @@ impl Code<'_, '_> {
             ObjectOp::Open(object) => {
                 let flags = self.head(*object, FLAGS);
                 let old = self.value(&format!("load i32, ptr {flags}"));
-                self.line(&format!("store i32 1, ptr {flags}"));
-                let is_new = self.value(&format!("icmp eq i32 {old}, 0"));
+                let new = self.value(&format!("or i32 {old}, 1"));
+                self.line(&format!("store i32 {new}, ptr {flags}"));
+                let is_new = self.value(&format!("icmp eq i32 {old}, {new}"));
+                let is_new = self.value(&format!("xor i1 {is_new}, true"));
                 self.store(target, Ty::Bool, &is_new);
             }
             ObjectOp::Shut(object) => {
                 let flags = self.head(*object, FLAGS);
-                self.line(&format!("store i32 0, ptr {flags}"));
+                let old = self.value(&format!("load i32, ptr {flags}"));
+                let new = self.value(&format!("and i32 {old}, -2"));
+                self.line(&format!("store i32 {new}, ptr {flags}"));
             }
             ObjectOp::Invariant {
                 func,
@@ -581,6 +610,29 @@ impl Code<'_, '_> {
         ))
     }
 
+    /// The object whose field is read. If `target` is a place in the object, the program can work
+    /// with it when the variable already has another object, so the GC must see this one.
+    pub fn kept_object(&mut self, target: VarId, object: VarId) -> String {
+        let value = self.load(object);
+        let is_place = self.places.contains(&target);
+        if is_place && self.is_allocating() && self.function.vars[object].name.is_some() {
+            let instrs = self.function.blocks.iter().flat_map(|block| &block.instrs);
+            let writes = instrs.filter(|instr| instr.target == object).count();
+            if writes + usize::from(object < self.function.params) > 1 {
+                let room = self.room(Ty::Class(self.class_of(object)));
+                self.line(&format!("store ptr {value}, ptr {room}"));
+            }
+        }
+        value
+    }
+
+    fn class_of(&self, object: VarId) -> ClassId {
+        let Ty::Class(id) = self.ty(object) else {
+            unreachable!("only objects get here");
+        };
+        id
+    }
+
     /// The byte that says whether the field has a value.
     fn state(&mut self, object: VarId, class: ClassId, field: FieldId) -> String {
         let object = self.load(object);
@@ -615,7 +667,13 @@ impl Code<'_, '_> {
         // The value can be `nil`, so there may be no object to look into.
         let there = self.is_there(value);
         let object = self.load(value);
-        let safe = self.value(&format!("select i1 {there}, ptr {object}, ptr @nobody"));
+        let safe = match &*there {
+            "true" => object,
+            _ => {
+                self.module.nobody();
+                self.value(&format!("select i1 {there}, ptr {object}, ptr @nobody"))
+            }
+        };
         let place = self.value(&format!(
             "getelementptr inbounds {{ i64, i32, i32 }}, ptr {safe}, i32 0, i32 {NUMBER}"
         ));

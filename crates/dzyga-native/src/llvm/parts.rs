@@ -148,6 +148,7 @@ impl Module<'_> {
         };
         let name = match ty {
             Ty::Array(id) => format!("@showarray{id}{suffix}"),
+            Ty::Class(id) => format!("@showobject{id}{suffix}"),
             Ty::Struct(id) => format!("@show{id}{suffix}"),
             Ty::Optional(id) => format!("@showopt{id}{suffix}"),
             Ty::Enum(id) => format!("@showenum{id}{suffix}"),
@@ -160,6 +161,7 @@ impl Module<'_> {
         let body = match ty {
             Ty::Array(id) => self.show_array(self.program.types.item(id)),
             Ty::Struct(id) => self.show_struct(id),
+            Ty::Class(id) => self.show_object(id, false),
             Ty::Optional(_) => self.go_inside(false) + &self.show_optional(ty),
             Ty::Enum(id) => self.go_inside(true) + &self.show_enum(id),
             Ty::Tuple(_) => {
@@ -197,7 +199,7 @@ impl Module<'_> {
             };
             return format!("  call void {}({args}ptr {pointer})\n", self.show(ty));
         }
-        if let Ty::Array(_) = ty {
+        if let Ty::Array(_) | Ty::Class(_) = ty {
             let ([_, args], show) = (self.show_context(ty), self.show(ty));
             return format!(
                 "  {name} = load ptr, ptr {pointer}\n  call void {show}({args}ptr {name})\n"
@@ -244,7 +246,7 @@ impl Module<'_> {
                 return self.show_later(id, method.func);
             }
             // It can print something itself.
-            let to_s = self.own_to_s(id, method.func);
+            let to_s = self.own_to_s(Ty::Struct(id), method.func);
             return format!(
                 "  %line = call ptr @dzyga_text_save()\n  \
                  %text = call ptr {to_s}(ptr %heap, ptr %site, i32 %calls, ptr %x)\n  \
@@ -261,7 +263,7 @@ impl Module<'_> {
         }
         let name = self.text(&class.name);
         let mut body = if self.looks_around(id) {
-            let around = self.show_around(id);
+            let around = self.show_around(Ty::Struct(id));
             format!(
                 "  %inner = alloca {{ ptr, ptr, i64 }}\n  %deeper = add nuw i32 %depth, 1\n  \
                  call void @dzyga_text({name})\n{around}"
@@ -364,6 +366,10 @@ impl Module<'_> {
             (Ty::Struct(id), Some(_)) if self.deep => self.equal_later(id),
             (Ty::Struct(id), Some(own)) => self.own_equal(id, own.func),
             (Ty::Enum(id), _) => self.go_inside_pair(true) + &self.equal_enums(id),
+            (Ty::Class(id), _) => match b {
+                Ty::Class(other) => self.equal_objects(id, other),
+                _ => "  ret i1 false\n".into(),
+            },
             (Ty::Array(_), _) => self.go_inside_pair(true) + &self.equal_arrays([a, b]),
             _ => {
                 let fields = self.fields(a).into_iter().zip(self.fields(b));
@@ -478,7 +484,7 @@ impl Module<'_> {
         if a != b && [a, b].contains(&Ty::Text) {
             return "icmp eq i1 true, false".into();
         }
-        if let (Ty::Array(_), Ty::Array(_)) = (a, b) {
+        if let (Ty::Array(_), Ty::Array(_)) | (Ty::Class(_), Ty::Class(_)) = (a, b) {
             writeln!(
                 body,
                 "  %av{i} = load ptr, ptr %a{i}\n  %bv{i} = load ptr, ptr %b{i}"
@@ -725,10 +731,11 @@ impl Code<'_, '_> {
             InstrKind::IsClass { value, class } => {
                 let types = &self.module.program.types;
                 let same = match self.module.bare(self.ty(*value)) {
-                    Ty::Struct(id) => types.base(id) == types.base(*class),
-                    _ => false,
+                    Ty::Struct(id) => (types.base(id) == types.base(*class)).to_string(),
+                    Ty::Class(id) => self.is_class(*value, id, *class),
+                    _ => "false".into(),
                 };
-                (value, same.to_string())
+                (value, same)
             }
             _ => unreachable!("only patterns get here"),
         };
@@ -754,7 +761,7 @@ impl Code<'_, '_> {
             let ty = self.stored[*value];
             // An own `to_s` could end the program with another reason, so `run` does not call it.
             let traits = self.module.traits(ty);
-            let is_shown = !traits.has_arrays && !traits.calls_to_s;
+            let is_shown = !traits.is_shared && !traits.calls_to_s;
             if is_shown && is_compiled(&self.module.program.types, ty) {
                 let pointer = self.pointer(*value);
                 let name = format!("%n{}", self.name());
@@ -762,7 +769,7 @@ impl Code<'_, '_> {
                 self.text.push_str(&show);
             }
         }
-        let site = self.module.site(span);
+        let site = self.site_of(span);
         self.line(&format!("call void @dzyga_panic_match({site})"));
     }
 
@@ -772,7 +779,10 @@ impl Code<'_, '_> {
     pub fn compares_parts(&self, sides: [VarId; 2]) -> bool {
         sides.iter().any(|side| {
             let ty = self.module.bare(self.ty(*side));
-            matches!(ty, Ty::Enum(_) | Ty::Tuple(_) | Ty::Range | Ty::Array(_))
+            matches!(
+                ty,
+                Ty::Enum(_) | Ty::Tuple(_) | Ty::Range | Ty::Array(_) | Ty::Class(_)
+            )
         })
     }
 

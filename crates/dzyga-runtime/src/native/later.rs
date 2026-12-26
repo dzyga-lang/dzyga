@@ -6,6 +6,7 @@
 
 use std::ffi::c_void;
 
+use super::classes::Instance;
 use super::strings::{Head, get, open};
 use super::{Site, output, panic};
 use crate::error_kind::ErrorKind;
@@ -25,6 +26,17 @@ enum Call {
 struct Waiting {
     call: Call,
     objects: [*mut Object; 2],
+    /// The objects whose text contains this one: shown again, they do not show their fields.
+    around: Vec<*mut Instance>,
+}
+
+/// A value whose text is being made and the one around it.
+#[repr(C)]
+pub struct Around {
+    outer: *const Around,
+    value: *mut c_void,
+    /// Negative for an object, see `show_around` in `dzyga-native`.
+    class: i64,
 }
 
 /// What waits for its turn in one text or in one comparison.
@@ -48,7 +60,10 @@ impl Later {
     pub fn objects(&self) -> impl Iterator<Item = *mut Object> {
         let lists = self.running.iter().chain([&self.next]);
         let calls = lists.flat_map(|list| &list.calls);
-        calls.flat_map(|call| call.objects)
+        calls.flat_map(|call| {
+            let around = call.around.iter().map(|object| object.cast());
+            call.objects.into_iter().chain(around)
+        })
     }
 
     fn start(&mut self) -> usize {
@@ -84,7 +99,7 @@ unsafe fn copy(
 ///
 /// # Safety
 /// `heap` is the heap of the program, and everything that the program needs is in the stack of
-/// references. It is the same for all the functions below.
+/// references. It is the same for all the functions below. `around` is a good list.
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]
 pub unsafe extern "C" fn dzyga_show_later(
     heap: *mut Heap,
@@ -92,15 +107,24 @@ pub unsafe extern "C" fn dzyga_show_later(
     show: Show,
     value: *const c_void,
     size: usize,
+    mut around: *const Around,
 ) {
     // SAFETY: the caller promises this.
     unsafe {
         let heap = open(heap);
         let object = copy(heap, shape, value, size);
+        let mut objects = Vec::new();
+        while let Some(one) = around.as_ref() {
+            if one.class < 0 {
+                objects.push(one.value.cast());
+            }
+            around = one.outer;
+        }
         let place = output().line.len();
         heap.later.next.calls.push(Waiting {
             call: Call::Show(show, place),
             objects: [object, std::ptr::null_mut()],
+            around: objects,
         });
     }
 }
@@ -122,12 +146,16 @@ pub unsafe extern "C" fn dzyga_show_waiting(heap: *mut Heap, site: &Site, calls:
         let line = std::mem::take(&mut output().line);
         let count = (&(*heap).later.running)[list].calls.len();
         for n in 0..count {
-            let waiting = &(&(*heap).later.running)[list].calls[n];
+            let waiting = &mut (&mut (*heap).later.running)[list].calls[n];
             let (call, object) = (waiting.call, waiting.objects[0]);
+            let around = std::mem::take(&mut waiting.around);
+            around.iter().for_each(|one| Instance::wait(*one, true));
+            (&mut (*heap).later.running)[list].calls[n].around.clone_from(&around);
             let Call::Show(show, _) = call else {
                 unreachable!("a text has only `to_s`");
             };
             let text = show(heap, site, calls, inside(object));
+            around.iter().for_each(|one| Instance::wait(*one, false));
             (&mut (*heap).later.running)[list].calls[n].objects[0] = text.cast();
         }
         let list = (*heap).later.running.pop().expect("it was just running");
@@ -166,6 +194,7 @@ pub unsafe extern "C" fn dzyga_equal_later(
         heap.later.next.calls.push(Waiting {
             call: Call::Equal(equal),
             objects,
+            around: Vec::new(),
         });
     }
 }
