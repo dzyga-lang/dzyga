@@ -379,6 +379,21 @@ fn wrong_to_s() {
     );
 }
 
+#[test]
+fn wrong_type_of_the_field_to_s() {
+    let message = "`to_s` returns a string, write `to_s : String`";
+    for (kind, field, place) in [
+        ("class", "to_s : Int", "Int"),
+        ("class", "private to_s : Symbol", "Symbol"),
+        ("class", "lazy to_s : Int = 5", "Int"),
+        ("struct", "to_s : String?", "String?"),
+        ("mixin", "to_s : Int", "Int"),
+        ("error", "to_s : Int", "Int"),
+    ] {
+        check_error(&format!("{kind} A\n  {field}\nend"), place, message);
+    }
+}
+
 // IR
 
 #[test]

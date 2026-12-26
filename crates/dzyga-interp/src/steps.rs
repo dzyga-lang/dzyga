@@ -171,11 +171,7 @@ impl Steps {
             Self::Text { text, rest, waits } => {
                 if let Some((class, _)) = waits.take() {
                     let Value::Str(part) = result else {
-                        let (class, ty) = (program.classes[class].title(), result.type_name());
-                        return Err(Fault::new(
-                            ErrorKind::Type,
-                            format!("`to_s` of {class} returned `{ty}`, expected `String`"),
-                        ));
+                        return Err(not_text(&program.classes[class], &result));
                     };
                     text.push_str(&part);
                 }
@@ -388,7 +384,7 @@ pub fn call_method(
             ));
         }
         return match object.value(id) {
-            Some(value) => value.copy().map(Called::Value),
+            Some(value) => read_text(class, id, value)?.copy().map(Called::Value),
             None => compute(program, object, id),
         };
     }
@@ -426,6 +422,20 @@ pub fn call_method(
         ErrorKind::NoMethod,
         format!("`{}` has no method `{name}`{hint}", class.name),
     ))
+}
+
+/// `to_s` is a string for everybody, but in a dynamic file its field can hold anything.
+fn read_text(class: &Class, field: FieldId, value: Value) -> Result<Value, Fault> {
+    if &*class.fields[field].name == "to_s" && !matches!(value.inner(), Value::Str(_)) {
+        return Err(not_text(class, &value));
+    }
+    Ok(value)
+}
+
+fn not_text(class: &Class, value: &Value) -> Fault {
+    let (class, ty) = (class.title(), value.type_name());
+    let message = format!("`to_s` of {class} returned `{ty}`, expected `String`");
+    Fault::new(ErrorKind::Type, message)
 }
 
 /// The call that will compute `lazy`. Then the read will be repeated.
@@ -510,7 +520,10 @@ pub fn member(
                 }
             });
             return match object.value(id) {
-                Some(value) => Ok(Called::Value(value.at(lock))),
+                Some(value) => {
+                    let value = read_text(class, id, value)?;
+                    Ok(Called::Value(value.at(lock)))
+                }
                 None => compute(program, object, id),
             };
         }

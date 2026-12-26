@@ -409,6 +409,20 @@ fn arguments_are_checked_at_the_call() {
 }
 
 #[test]
+fn field_to_s_of_a_dynamic_class() {
+    for field in ["to_s : String = 5", "lazy to_s : String = 5"] {
+        let lib = format!("# dynamic\nclass B < A\n  {field}\nend\ndef made : A\n  B.new\nend");
+        let main = "class A\nend\ndef text(a : A) : String\n  a.to_s\nend\n\
+                    def size(a : T) : Int forall T\n  a.to_s.size\nend\n";
+        for call in ["text", "size"] {
+            let main = format!("{main}puts {call}((try made).as(A))");
+            let parts = ["`to_s` of class `B`", "Int", "String"];
+            check_panic(&lib, &main, "", "a.to_s", &parts);
+        }
+    }
+}
+
+#[test]
 fn fields_are_checked() {
     let lib = "class User\n  writable age : Int\nend\nclass Setter\n  def age=(n : Int)\n    puts n\n  \
                end\nend\nstruct Point\n  x : Int\nend";
