@@ -23,6 +23,6 @@ pub use parser::{
 pub use ruby::ruby_hint;
 pub use similar::similar;
 pub use sources::{Copied, Expanded, Expansion, Layer, SourceFile, Sources, Spin, without_marks};
-pub use spinfile::{Needed, Spinfile, module_of, parse_spinfile, parse_spinfile_at};
+pub use spinfile::{Needed, RustFolder, Spinfile, module_of, parse_spinfile, parse_spinfile_at};
 pub use style::Style;
 pub use token::{Keyword, Op, Span, StrPart, Token, TokenKind};

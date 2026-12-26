@@ -721,6 +721,7 @@ impl<'a> View<'a> {
             | InstrKind::EnvVar(_)
             | InstrKind::ToJson(_)
             | InstrKind::ParseJson { .. }
+            | InstrKind::Rust { .. }
             | InstrKind::Call { .. }
             | InstrKind::Method { .. }
             | InstrKind::Member { .. }

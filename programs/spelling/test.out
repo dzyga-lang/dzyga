@@ -1,0 +1,7 @@
+tests/spelling_test.dzg
+  Spelling
+    ✓ splits a text into words
+    ✓ suggests the closest words first
+    ✓ knows what is wrong
+
+Tests: 3, all passed

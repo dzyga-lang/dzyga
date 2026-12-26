@@ -168,6 +168,8 @@ pub enum ExprKind {
     Expect(Box<Expect>),
     /// `debugger`, always a separate statement.
     Debugger(Arc<Stop>),
+    /// The whole body of a `rust def`: the code is in the Rust crate. The place is the word `rust`.
+    RustCode,
     /// `test "name" do ... end`, only allowed directly in a file.
     Test(Box<Test>),
     TestSetup(Box<TestSetup>),
@@ -1026,6 +1028,16 @@ pub struct Def {
     /// `requires` and `ensures`, in the order of the file.
     pub contracts: Vec<Contract>,
     pub body: Body,
+}
+
+impl Def {
+    /// Where the word `rust` is, if this is a `rust def`.
+    pub fn rust(&self) -> Option<Span> {
+        match &self.body[..] {
+            [only] if only.kind == ExprKind::RustCode => Some(only.span),
+            _ => None,
+        }
+    }
 }
 
 /// `requires sum > 0`
