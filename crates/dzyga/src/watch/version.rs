@@ -114,8 +114,8 @@ impl Checked {
     pub fn show_warnings(&self) {
         let _ = io::stderr().write_all(&self.log);
         let sources = &self.version.sources;
-        for warning in &self.warnings {
-            eprintln!("{}", sources.explain(warning.clone()).render(sources));
+        for warning in sources.explain_all(self.warnings.clone()) {
+            eprintln!("{}", warning.render(sources));
         }
     }
 }

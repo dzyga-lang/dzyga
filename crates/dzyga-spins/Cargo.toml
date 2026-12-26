@@ -1,0 +1,12 @@
+[package]
+name = "dzyga-spins"
+description = "Spins from git: versions, downloads and Spinfile.lock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dzyga-syntax = { path = "../dzyga-syntax" }

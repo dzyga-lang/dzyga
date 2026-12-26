@@ -10,6 +10,7 @@ use dzyga_syntax::Span;
 
 use super::Copies;
 use super::plan::{Argument, Count, Loaded, Plan, walks_after};
+use crate::borrow::{rivals, same_twice};
 use crate::changes::{after, inner};
 use crate::names::SELF;
 use crate::{
@@ -468,6 +469,7 @@ impl Splice<'_, '_> {
         let loaded = self
             .copies
             .load(plan.func, &plan.known, plan.shape, self.host, site);
+        self.check_shared(plan, frame, span, to);
         let exit = self.exit(frame, target, false, next);
         let block = match &plan.block {
             Some(BlockSource::Code(func)) => Some(Bound {
@@ -513,6 +515,27 @@ impl Splice<'_, '_> {
         };
         let args = &plan.args;
         self.enter(new, args, frame, is_counted, span, to);
+    }
+
+    /// Nobody calls this function any more, so its arguments are checked before its code.
+    fn check_shared(&mut self, plan: &Plan, frame: FrameId, span: Span, to: BlockId) {
+        let program = self.copies.program;
+        let function = &program.functions[plan.func];
+        for (first, second) in rivals(function) {
+            let args = [first, second].map(|param| match plan.args.get(param) {
+                Some(Argument::Given(arg)) => Some(self.frames[frame].vars[*arg]),
+                _ => None,
+            });
+            let [Some(a), Some(b)] = args else { continue };
+            if ![a, b].iter().all(|id| matches!(self.ty(*id), Ty::Array(_))) {
+                continue;
+            }
+            let reason = same_twice(program, plan.func, (first, second), "the same array").into();
+            let args = [a, b];
+            let nil = self.var(Ty::Nil);
+            let check = Inline::Apart { args, reason };
+            self.emit(to, nil, InstrKind::Inline(check), span);
+        }
     }
 
     fn call_block(

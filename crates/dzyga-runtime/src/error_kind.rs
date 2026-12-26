@@ -30,10 +30,12 @@ pub enum ErrorKind {
     NoValue,
     /// An actor is called while it waits for this very call.
     Deadlock,
+    /// A call has got one value twice, and one of the parameters is `borrow mut`.
+    Borrow,
 }
 
 impl ErrorKind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Index,
         Self::Math,
         Self::ZeroDivision,
@@ -53,6 +55,7 @@ impl ErrorKind {
         Self::ReadOnly,
         Self::NoValue,
         Self::Deadlock,
+        Self::Borrow,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -76,6 +79,7 @@ impl ErrorKind {
             Self::ReadOnly => "ReadOnlyError",
             Self::NoValue => "NoValueError",
             Self::Deadlock => "DeadlockError",
+            Self::Borrow => "BorrowError",
         }
     }
 

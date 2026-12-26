@@ -75,6 +75,10 @@ impl Context {
         let unsupported = [
             (method.private, "`private def self.new`"),
             (
+                self.internal_at(method.span).map(|_| method.span),
+                "`internal def self.new`",
+            ),
+            (
                 def.decorators.first().map(|_| method.span),
                 "a decorator of `def self.new`",
             ),

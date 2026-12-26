@@ -20,6 +20,7 @@ mod extensions;
 mod flow;
 mod futures;
 mod generic;
+mod internal;
 mod json;
 mod kernel;
 mod lent;
@@ -66,8 +67,8 @@ use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told, ty
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
     FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Known, Literal,
-    Misses, OuterVar, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types,
-    UnaryOp, Var, VarId, missing_argument, rest_by_name,
+    Misses, OuterVar, Package, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty,
+    Types, UnaryOp, Var, VarId, missing_argument, rest_by_name,
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{
@@ -78,6 +79,7 @@ pub use console::{Added, Console, Opened};
 pub use contracts::old_name;
 use debugger::Point;
 pub use debugger::Stopped;
+pub use decorators::PARAM;
 use decorators::{DecoratorInfo, Wrapped, only_calls};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
@@ -140,7 +142,8 @@ pub fn lower_tests(body: &[Expr]) -> Lowered {
 
 /// The same for a file that the command reads.
 pub fn lower_file_tests(tree: &Tree, sources: &Sources) -> Lowered {
-    lower_as(&[&tree.body], Some(0), Some((sources, None)), true)
+    let trees = std::slice::from_ref(tree);
+    lower_trees(trees, Some(0), Some((sources, None)), true)
 }
 
 /// Lowers all files of a project together. Only commands from `main` are executed, it is its number
@@ -148,13 +151,13 @@ pub fn lower_file_tests(tree: &Tree, sources: &Sources) -> Lowered {
 pub fn lower_files(trees: &[Tree], main: usize, sources: &Sources) -> Lowered {
     let main_name = &sources.file(trees[main].start).name;
     let project = Some((sources, Some(&**main_name)));
-    lower_as(&bodies(trees), Some(main), project, false)
+    lower_trees(trees, Some(main), project, false)
 }
 
 /// Lowers all files of a project for running tests. There is no file being run: commands are
 /// checked in all of them, and the constants of each are computed like those of the other files.
 pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
-    lower_as(&bodies(trees), None, Some((sources, None)), true)
+    lower_trees(trees, None, Some((sources, None)), true)
 }
 
 /// The same as `lower_project_tests`, or as `lower_file_tests` if `is_project` is not set, together
@@ -162,6 +165,7 @@ pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
 pub fn lower_seeing(trees: &[Tree], is_project: bool, sources: &Sources) -> Lowered {
     let new = || Context {
         seen: Some(Vec::new()),
+        internals: internals(trees),
         ..Context::new(Rc::default())
     };
     let main = (!is_project && !trees.is_empty()).then_some(0);
@@ -188,6 +192,25 @@ pub fn is_builtin(name: &str) -> bool {
 
 fn bodies(trees: &[Tree]) -> Vec<&[Expr]> {
     trees.iter().map(|tree| &*tree.body).collect()
+}
+
+/// Where declarations with `internal` before them start in these files.
+fn internals(trees: &[Tree]) -> HashSet<usize> {
+    let all = trees.iter().flat_map(|tree| &tree.internals);
+    all.copied().collect()
+}
+
+fn lower_trees(
+    trees: &[Tree],
+    main: Option<usize>,
+    project: Option<(&Sources, Option<&str>)>,
+    only_constants: bool,
+) -> Lowered {
+    let new = || Context {
+        internals: internals(trees),
+        ..Context::new(Rc::default())
+    };
+    lower_with(new, &bodies(trees), main, project, only_constants)
 }
 
 /// `project` is the files of the project and the name of the one being run, if there is one.
@@ -291,6 +314,7 @@ fn lower_in(
         }
     }
     let items = cx.collect(files, library, main, Program::FIRST_OWN);
+    cx.check_exposed(&items);
     cx.declare_factories();
     if let Some((sources, _)) = project {
         cx.name_other_places(sources);
@@ -334,6 +358,7 @@ fn lower_in(
     let mut tests = Vec::new();
     lower_items(cx, items, &mut functions, &mut tests);
     let configs = cx.lower_configs();
+    cx.check_exposed_constants();
     cx.check()?;
     #[cfg(debug_assertions)]
     cx.no_unknown_types(&functions, 0);
@@ -793,6 +818,12 @@ struct Context {
     /// Bodies with the names that code of each spin sees: its own module and the modules of the
     /// spins it needs. They stand where a file of the project has `Scope::FILE`.
     spin_scopes: Vec<ScopeId>,
+    /// Where declarations with `internal` before them start.
+    internals: HashSet<usize>,
+    /// Types and modules with `internal` before them.
+    closed: HashSet<Named>,
+    /// Public constants whose types are not known yet.
+    exposed: Vec<internal::Exposed>,
     /// Numbers of texts that are the same file as another one.
     same_files: HashMap<usize, usize>,
     /// The texts of the library that are already here, and the ones the program needs too.
@@ -872,6 +903,8 @@ pub struct Signature {
     is_dynamic: bool,
     /// Whether it is what an ordinary file sees of such a function: any argument fits.
     is_loose: bool,
+    /// See `Method::internal`.
+    internal: Option<Package>,
 }
 
 #[derive(Clone)]
@@ -914,6 +947,7 @@ impl Signature {
             block_name: self.block_name.clone(),
             is_dynamic: self.is_dynamic,
             is_loose: self.is_loose,
+            internal: self.internal.clone(),
         }
     }
 }
@@ -1147,7 +1181,8 @@ impl Context {
     }
 
     /// Numbers are given out in the same order as `lower_def` and `lower_class` add functions.
-    fn signature(&mut self, def: &Def, next_id: &mut FuncId) -> Signature {
+    /// `place` is where the declaration starts, without `internal`.
+    fn signature(&mut self, def: &Def, place: Span, next_id: &mut FuncId) -> Signature {
         let mut take_id = || {
             *next_id += 1;
             *next_id - 1
@@ -1208,6 +1243,7 @@ impl Context {
             block_name,
             is_dynamic: self.is_dynamic(def.name_span),
             is_loose: false,
+            internal: self.internal_at(place),
         }
     }
 
@@ -1586,7 +1622,7 @@ impl Code {
         mut self,
         types: &Types,
         name: String,
-        (class, file): (Option<ClassId>, usize),
+        (class, file, package): (Option<ClassId>, usize, Package),
         params: usize,
         outer: Option<FuncId>,
         is_dynamic: bool,
@@ -1613,6 +1649,7 @@ impl Code {
             class,
             wraps: None,
             file,
+            package,
             cells: 0,
             params,
             is_default: false,
@@ -1711,7 +1748,7 @@ impl<'a> Builder<'a> {
         self.settle_empty();
         self.settle_mixed();
         let types = self.cx.types.clone();
-        let text = (self.text_class(), self.file);
+        let text = self.text();
         let seen = std::mem::take(&mut self.f.seen);
         let function = self
             .f
@@ -1725,6 +1762,11 @@ impl<'a> Builder<'a> {
         if self.cx.seen.is_some() {
             self.f.seen.push((span, value));
         }
+    }
+
+    /// What `Function` keeps about the place of the code.
+    fn text(&self) -> (Option<ClassId>, usize, Package) {
+        (self.text_class(), self.file, self.package())
     }
 
     /// The class in whose text the code is written: for the code of a mixin it is the mixin itself,
@@ -2319,7 +2361,7 @@ impl<'a> Builder<'a> {
             });
         }
 
-        let around = self.enter_repeated(place_of(body));
+        let around = self.enter_loop(span.start, place_of(body));
         let known = self.flow_now();
         // The counter is separate from the loop variable: that one can be changed in the body.
         let counter = self.emit(InstrKind::Move(first), items.span);
@@ -3644,6 +3686,11 @@ impl<'a> Builder<'a> {
         self.emit(kind, span)
     }
 
+    /// The package whose code this is.
+    fn package(&self) -> Package {
+        self.cx.package_of(self.file)
+    }
+
     /// The error about a file variable in the value of a constant when tests are run.
     fn file_var(&self, name: &str) -> Option<String> {
         self.file_vars.iter().any(|var| var == name).then(|| {
@@ -3880,6 +3927,11 @@ impl<'a> Builder<'a> {
         let module = &self.cx.scopes[scope];
         let full_name = format!("{}.{written}", module.name);
         if let Some(signature) = module.functions.get(name).cloned() {
+            if let Some(message) = self.closed_function(&module.name, name, &signature) {
+                self.cx.error(span, message);
+                self.check_rest(name, args, block);
+                return self.emit(InstrKind::Nil, span);
+            }
             let signature = self.seen(name, &signature);
             let value = self.call_function(&full_name, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);

@@ -458,6 +458,39 @@ fn log_with_a_panic_prints_nothing() {
     }
 }
 
+/// Nobody reads any of the streams, as after `dzyga --help | true`.
+#[test]
+fn help_into_a_closed_pipe() {
+    let run = |args: &[&str], is_out: bool| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dzyga"));
+        command.args(args).stdin(Stdio::null());
+        if is_out {
+            command.stdout(writer).stderr(Stdio::piped());
+        } else {
+            command.stdout(Stdio::piped()).stderr(writer);
+        }
+        let done = command.output().unwrap();
+        let text = String::from_utf8([done.stdout, done.stderr].concat()).unwrap();
+        (done.status.code(), text)
+    };
+    for args in [&[][..], &["--help"], &["--version"]] {
+        let (code, stderr) = run(args, true);
+        assert_eq!(code, Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains("could not write the output"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+    assert_eq!(run(&["bad"], false), (Some(2), String::new()));
+    let broken = save("closed_errors", "puts nope");
+    let broken = broken.to_str().unwrap();
+    for command in ["run", "check", "test", "expand"] {
+        let (code, stdout) = run(&[command, broken], false);
+        let wanted = if command == "expand" { 0 } else { 1 };
+        assert_eq!(code, Some(wanted), "{command}: {stdout}");
+    }
+}
+
 /// Like `dzyga run a.dzg | head -1`: an error message, not a Rust panic.
 #[test]
 fn closed_output_is_an_error_not_a_crash() {

@@ -61,3 +61,6 @@ end
 
 error DeadlockError < CodeError
 end
+
+error BorrowError < CodeError
+end

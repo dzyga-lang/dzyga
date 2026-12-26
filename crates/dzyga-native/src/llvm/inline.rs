@@ -12,6 +12,10 @@ impl Code<'_, '_> {
             Inline::Enter => self.check_depth(self.depth(), span),
             Inline::Take(from) => self.take_array(target, *from),
             Inline::Check { name, items, count } => self.check_items(name, *items, *count, span),
+            Inline::Apart { args, reason } => {
+                let headers = args.map(|arg| self.header(arg));
+                self.check_apart(&headers, reason, span);
+            }
             Inline::Sort(array) => {
                 let items = self.elements(*array);
                 let ty = match self.item_ty(*array) {

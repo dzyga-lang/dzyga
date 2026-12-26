@@ -454,6 +454,35 @@ fn block_in_the_block_of_update() {
     check_block_error(code, "Names", &["it uses shared table `Names`"]);
 }
 
+/// `invariant` is checked after `new`, after a method and after a change of a field.
+#[test]
+fn invariant_in_the_block_of_update() {
+    let class = "shared Names : Table(String, Int)\nclass Cart\n  writable n : Int\n  invariant n < (Names.size + 9)\n  \
+                 def add : Int\n    self.n += 1\n  end\nend\n\
+                 class Own\n  n : Int\n  invariant n < Names.size\n  def self.new(x : Int) : Own\n    \
+                 super(n: x)\n  end\nend\n\
+                 def make : Int\n  Cart.new(n: 1).n\nend\n\
+                 def add(cart : Cart) : Int\n  Hits.update(\"a\") { |old| cart.add }\nend\n\
+                 cart = Cart.new(n: 1)\n";
+    let block = |code: &str| format!("{class}Hits.update(\"a\") do |old|\n  {code}\n  1\nend");
+    let full = |code: &str| format!("{TABLES}{}", block(code));
+    let words = &["`update`", "`Cart.invariant` uses shared table `Names`"];
+    check_error(&block("Cart.new(n: 1)"), "Cart.new(n: 1)", words);
+    check_error(&block("cart.add"), "cart.add", words);
+    check_error(&block("cart.n = 2"), "cart.n", words);
+    let words = &["`make` calls `Cart.invariant`", "shared table `Names`"];
+    check_error(&block("make"), "make", words);
+    let words = &["`Own.new` calls `Own.invariant`"];
+    check_error(&block("Own.new(1)"), "Own.new(1)", words);
+    // Reading a field checks nothing.
+    check_ok(&full("cart.n"));
+    // A method of the cart can be running here: only the interpreter knows.
+    check_ok(&full("[1].each { |i| cart.add }"));
+    let inside = "shared Names : Table(String, Int)\nclass Box\n  n : Int\n  invariant n < Names.size + 9\n  def one : Int\n    1\n  end\n  \
+                  def go : Int\n    Hits.update(\"a\") { |old| one + self.one }\n  end\nend";
+    check_ok(&format!("{TABLES}{inside}"));
+}
+
 #[test]
 fn lambda_right_in_update() {
     let code = "Hits.update(\"a\", &->(old : Int?) { Hits.size })";

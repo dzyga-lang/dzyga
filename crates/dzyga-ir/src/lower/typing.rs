@@ -175,6 +175,10 @@ impl Context {
                 self.check_raises(scope, raises);
             }
             TypeKind::Named { path, args } => {
+                if let Some(message) = self.closed_path(scope, path) {
+                    self.error(ty.span, message);
+                    return;
+                }
                 let count = args.len();
                 if let Some(message) = self.wrong_type(scope, path, count) {
                     self.type_error(ty.span, message);
@@ -979,8 +983,12 @@ impl Builder<'_> {
     }
 
     /// Types of branches of this value if they have no common type. From now on it goes to a place
-    /// that takes anything.
+    /// that takes anything. A variable keeps its branches, and `settle_mixed` tells about them: it
+    /// needs a type wherever its value goes, as in `each { |n| x = if n > 0 then n else "no" end }`.
     pub fn take_branches(&mut self, value: VarId, span: Span) -> Option<Mixed> {
+        if self.f.vars[value].name.is_some() {
+            return None;
+        }
         let branches = self.f.mixed.remove(&value)?;
         self.f.vars[value].ty = self.cx.any_value(span);
         Some(branches)
@@ -1040,6 +1048,7 @@ impl Builder<'_> {
         let chained = chained.filter(|object| self.after_safe_dot(*object));
         let results = &self.cx.results;
         let constants = &self.cx.constants;
+        let package = self.package();
         let known = Known {
             outer: &|OuterVar { level, var }| self.outer[self.outer.len() - level].vars[var].ty,
             maybe_nil: &self.f.maybe_nil,
@@ -1051,6 +1060,7 @@ impl Builder<'_> {
             empty: &empty,
             vars: &self.f.vars,
             from: self.text_class(),
+            package: &package,
             call: &|func| {
                 let known = self.f.gives.or_else(|| results.get(&func).copied());
                 match func {
@@ -1260,6 +1270,10 @@ impl Builder<'_> {
                 self.put_type(level, id, ty, place, place);
             }
             return;
+        }
+        // Now they are the branches of the variable, wherever this value goes next.
+        if !is_open && let Some(branches) = self.f.mixed.remove(&value) {
+            self.code(level).mixed.entry(id).or_insert(branches);
         }
         let place = self.f.places.get(&value).copied().unwrap_or(span);
         self.put_type(level, id, self.f.vars[value].ty, span, place);

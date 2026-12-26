@@ -240,7 +240,7 @@ impl<'a> Builder<'a> {
         self.place = opened.place;
         self.leave_lambda(span, opened.outside);
         let func = code.id;
-        let text = (self.text_class(), self.file);
+        let text = self.text();
         let seen = std::mem::take(&mut code.seen);
         let types = &self.cx.types;
         let mut function = code.finish(types, name, text, params, None, self.is_dynamic);
@@ -840,7 +840,7 @@ impl Builder<'_> {
         self.leave_repeated(around);
         let id = code.id;
         let name = format!("<block{}>", index + 1);
-        let text = (self.text_class(), self.file);
+        let text = self.text();
         let seen = std::mem::take(&mut code.seen);
         let mut function = code.finish(
             &self.cx.types,

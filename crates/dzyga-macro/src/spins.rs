@@ -1,7 +1,7 @@
 //! What a spin can have directly in its files.
 
 use dzyga_syntax::ast::ExprKind;
-use dzyga_syntax::{Error, Spin, Tree};
+use dzyga_syntax::{Error, Sources, Spin, Tree};
 
 /// Tests and what only they need.
 fn is_for_tests(kind: &ExprKind) -> bool {
@@ -49,6 +49,42 @@ pub fn check(spin: &Spin, trees: &[Tree], is_read: bool) -> Vec<Error> {
                 "spin `{name}` has no `module {module}`: all code of a spin must be in this module"
             ),
         });
+    }
+    errors
+}
+
+/// The files with these numbers and trees that have code without checks. A file with tests alone is
+/// not in the program.
+pub fn dynamic_files<'a>(
+    sources: &'a Sources,
+    files: &'a [usize],
+    trees: &'a [Tree],
+) -> impl Iterator<Item = usize> + 'a {
+    let has_code = |tree: &Tree| tree.body.iter().any(|expr| !is_for_tests(&expr.kind));
+    let files = files.iter().copied().zip(trees);
+    files.filter_map(move |(file, tree)| {
+        let is_dynamic = sources.files()[file].dynamic.is_some();
+        (is_dynamic && has_code(tree)).then_some(file)
+    })
+}
+
+/// What `allow_dynamic false` does not allow: one error for a spin.
+pub fn banned_dynamic(sources: &Sources, files: &[(usize, usize)]) -> Vec<Error> {
+    let mut errors = Vec::new();
+    for files in files.chunk_by(|a, b| a.0 == b.0) {
+        let (spin, file) = files[0];
+        let Some(span) = sources.files()[file].dynamic else {
+            continue;
+        };
+        if !sources.no_dynamic.contains(&spin) {
+            continue;
+        }
+        let name = &sources.spins[spin].name;
+        let message = format!(
+            "spin `{name}` is dynamic, and the `Spinfile` of the project has `allow_dynamic false`. \
+             To allow this one: `allow_dynamic false, except: [\"{name}\"]`"
+        );
+        errors.push(Error { span, message });
     }
     errors
 }

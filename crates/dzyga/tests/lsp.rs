@@ -32,8 +32,14 @@ fn uri(path: &Path) -> String {
 impl Editor {
     /// Without `initialize`.
     fn start() -> Self {
+        Self::start_with(Path::new("no cache"))
+    }
+
+    /// The same with this folder for downloaded spins.
+    fn start_with(cache: &Path) -> Self {
         let mut server = Command::new(env!("CARGO_BIN_EXE_dzyga"))
             .env_remove("DZYGA_ENV")
+            .env("DZYGA_CACHE", cache)
             .arg("lsp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -68,10 +74,14 @@ impl Editor {
     }
 
     fn new() -> Self {
-        let mut editor = Self::start();
+        Self::start().ready()
+    }
+
+    fn ready(mut self) -> Self {
+        let editor = &mut self;
         editor.request("initialize", object([]));
         editor.notify("initialized", object([]));
-        editor
+        self
     }
 
     fn raw(&mut self, text: &str) {
@@ -368,6 +378,11 @@ fn messages_that_are_not_understood() {
     assert_eq!(code(answer), "-32700");
     editor.raw("[1]");
     assert_eq!(code(editor.next()), "-32600");
+    // There is no such number, and an answer with `inf` would not be JSON.
+    editor.raw(r#"{"id":1e999,"method":"shutdown"}"#);
+    let answer = editor.next();
+    assert_eq!(*answer.get("id"), Json::Null);
+    assert_eq!(code(answer), "-32700");
     editor.notify("$/something", Json::Null);
     editor.notify("textDocument/didOpen", Json::from("wrong"));
     editor.notify("textDocument/didChange", object([]));
@@ -491,6 +506,24 @@ fn the_same_errors_as_check() {
 }
 
 #[test]
+fn internal_name_of_a_spin() {
+    let http = b"module Http\n  internal def secret : Int\n    1\n  end\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"http\", path: \"../http\"\n"),
+        ("app/main.dzg", b"puts Http.secret\n"),
+        ("http/Spinfile", b""),
+        ("http/http.dzg", http),
+    ];
+    let path = save_project("lsp_internal", files).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, &read(&path));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let start = "error 0:5-16 `Http.secret` is `internal`";
+    assert!(problems[0].starts_with(start), "{problems:?}");
+}
+
+#[test]
 fn columns_after_other_letters() {
     let (mut editor, path) = one("lsp_columns", "puts \"є😀\" + 1\r\nputs 2 + \"a\"\r\n");
     let problems = editor.problems(&path);
@@ -596,6 +629,30 @@ fn a_closed_file() {
     assert_eq!(editor.problems(&path).len(), 1);
     editor.close(&path);
     assert_eq!(editor.problems(&path), [""; 0]);
+}
+
+/// One of two projects stops being a project. Files of the other one are still not separate.
+#[test]
+fn spinfile_of_another_project_goes_away() {
+    let files: [(&str, &[u8]); 5] = [
+        ("other/Spinfile", SPINFILE.1),
+        ("other/main.dzg", b"puts 1\n"),
+        ("kept/Spinfile", SPINFILE.1),
+        ("kept/lib.dzg", b"def one : Int\n  1\nend\n"),
+        ("kept/main.dzg", b"puts one\n"),
+    ];
+    let folder = save_project("lsp_two_projects", &files);
+    let (other, kept) = (folder.join("other/main.dzg"), folder.join("kept/main.dzg"));
+    let mut editor = Editor::new();
+    editor.open(&other, "puts 1\n");
+    editor.open(&kept, "puts one\n");
+    assert_eq!(editor.problems(&kept), [""; 0]);
+    fs::remove_file(folder.join("other/Spinfile")).unwrap();
+    editor.notify("workspace/didChangeWatchedFiles", object([]));
+    assert_eq!(editor.problems(&kept), [""; 0]);
+    assert_eq!(editor.problems(&other), [""; 0]);
+    editor.change(&other, "puts nope\n");
+    assert_eq!(editor.problems(&other).len(), 1);
 }
 
 /// A folder becomes a project and stops being one.
@@ -1586,6 +1643,47 @@ fn a_spin_without_a_folder() {
     assert!(problems[0].starts_with("error 0:18-"), "{problems:?}");
     editor.change(&spinfile, &read(&spinfile));
     assert_eq!(editor.problems(&spinfile), [""; 0]);
+}
+
+/// A downloaded spin has no `Spinfile.lock` of its own, and this is not a mistake.
+#[test]
+fn a_file_from_the_cache() {
+    let (app, git) = ("app/Spinfile", "git: \"https://example.com");
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let place = |file: &str| format!("cache/spins/http-1.0.0-{commit}/{file}");
+    let text = "puts Http.get(\"a\")\n";
+    let lock = format!(
+        "format 1\nspin http\n  version 1.0.0\n  git https://example.com/http\n  commit {commit}\n"
+    );
+    let (spinfile, code) = (place("Spinfile"), place("http.dzg"));
+    let uses = format!("spin \"http\", {git}/http\"\n");
+    let needs = format!("spin \"money\", {git}/money\"\n");
+    let files = [
+        (app, &*uses),
+        ("app/Spinfile.lock", &*lock),
+        ("app/main.dzg", text),
+        (&*spinfile, ""),
+        (&*code, HTTP),
+    ];
+    let files = files.map(|(name, text)| (name, text.as_bytes()));
+    let folder = fs::canonicalize(save_project("lsp_cache", &files)).unwrap();
+    let mut editor = Editor::start_with(&folder.join("cache")).ready();
+    let main = folder.join("app/main.dzg");
+    editor.open(&main, text);
+    assert_eq!(editor.problems(&main), [""; 0]);
+    assert_eq!(editor.definition(&main, "Http.§get"), ["http.dzg:3:6-9"]);
+
+    let (spinfile, http) = (folder.join(spinfile), folder.join(code));
+    fs::write(&spinfile, needs).unwrap();
+    let mut editor = Editor::start_with(&folder.join("cache")).ready();
+    editor.open(&http, HTTP);
+    assert_eq!(editor.problems(&spinfile), [""; 0]);
+    assert_eq!(editor.definition(&http, "    §url"), ["http.dzg:3:10-13"]);
+    // The project that needs it shows the problem.
+    editor.open(&main, text);
+    let problems = editor.problems(&spinfile);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("run `dzyga install`"), "{problems:?}");
 }
 
 /// The project from `programs/` with two spins.

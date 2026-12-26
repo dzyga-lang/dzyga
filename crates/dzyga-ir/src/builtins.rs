@@ -7,14 +7,17 @@ use dzyga_syntax::Span;
 
 use crate::methods::methods;
 use crate::{
-    BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Kept, Misses, Ty, Var, VarId,
-    Written,
+    BinaryOp, Block, End, Function, Instr, InstrKind, ItemPart, Kept, Misses, Package, Ty, Var,
+    VarId, Written,
 };
 
 /// Everything before `Program::FIRST_OWN`, except `MAIN`.
 pub fn builtins() -> Vec<Function> {
     let mut functions = own();
     functions.extend(methods());
+    for function in &mut functions {
+        function.package = Package::Language;
+    }
     functions
 }
 
@@ -114,6 +117,7 @@ impl Code {
                 class: None,
                 wraps: None,
                 file: usize::MAX,
+                package: Package::Language,
                 cells: 0,
                 params,
                 is_default: false,

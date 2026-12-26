@@ -297,6 +297,7 @@ impl Context {
             is_config: false,
             code: own.code,
             is_dynamic: info.is_dynamic,
+            package: info.package.clone(),
             name: info.name.clone(),
             scope: info.scope,
             parent,
@@ -440,6 +441,14 @@ impl Context {
             return info.method(name).is_some();
         }
         if let Some(method) = info.method(name) {
+            // An `extend` can add the mixin in another package, and its code calls the method.
+            let package = self.package_at(link.place);
+            let owner = method.signature.internal.as_ref();
+            if let Some(owner) = owner.filter(|owner| **owner != package) {
+                let class = self.classes[method.owner].title();
+                self.error(link.place, crate::internal_method(name, &class, owner));
+                return true;
+            }
             let mut written = classes[method.from].methods.iter();
             let written = written.find(|one| !one.on_class && one.def.name == name);
             let written = written.expect("the method is written in this class");
@@ -449,6 +458,9 @@ impl Context {
                 // The rules for operators have already checked it.
             } else if method.private {
                 let message = format!("{title} needs `{name}`, it cannot be `private`");
+                self.error(written.span, message);
+            } else if self.is_narrowed(written.span, link.mixin) {
+                let message = format!("{title} needs `{name}`, it cannot be `internal`");
                 self.error(written.span, message);
             } else {
                 let scope = self.method_scope(method.from, &written.def);

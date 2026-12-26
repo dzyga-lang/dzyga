@@ -3,10 +3,11 @@
 //! parameters by name. Here a call that needs any of this is left to it, errors too.
 
 use dzyga_ir::{
-    BinaryOp, Class, ClassId, FuncId, Instr, InstrKind, Literal, MethodParam, Program, VarId,
-    Wanted,
+    BinaryOp, Class, ClassId, FuncId, Instr, InstrKind, Literal, MethodParam, Package, Program,
+    VarId, Wanted,
 };
 
+use crate::lent;
 use crate::ready;
 use crate::run::{Frame, Stack};
 use crate::steps::{as_self, check_method};
@@ -115,7 +116,8 @@ pub fn call(program: &Program, frames: &mut Stack, methods: &mut Methods, instr:
                     return None;
                 }
                 let class = &program.classes[object.class];
-                let from = program.functions[frame.func].class;
+                let code = &program.functions[frame.func];
+                let from = (code.class, &code.package);
                 let literals = (0..args.len()).map(|i| written.literal(i));
                 method(program, class, name, from, literals)
             });
@@ -134,7 +136,8 @@ pub fn call(program: &Program, frames: &mut Stack, methods: &mut Methods, instr:
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
         ) =>
         {
-            let left = &running(frames).vars[*left];
+            let frame = running(frames);
+            let left = &frame.vars[*left];
             let Some(object) = plain_object(program, left) else {
                 return false;
             };
@@ -142,7 +145,8 @@ pub fn call(program: &Program, frames: &mut Stack, methods: &mut Methods, instr:
                 let class = &program.classes[object.class];
                 let owner = class.method(op.text())?.owner;
                 let literals = std::iter::once(*literal);
-                method(program, class, op.text(), Some(owner), literals)
+                let from = (Some(owner), &program.functions[frame.func].package);
+                method(program, class, op.text(), from, literals)
             });
             let Some(func) = found else {
                 return false;
@@ -161,6 +165,9 @@ pub fn call(program: &Program, frames: &mut Stack, methods: &mut Methods, instr:
     vars.extend(receiver);
     let frame = running(frames);
     vars.extend(args.iter().map(|id| frame.vars[*id].clone()));
+    if lent::are_shared(&program.functions[func], &vars) {
+        return false;
+    }
     frames.push(Frame::new(program, func, vars, instr.target));
     true
 }
@@ -188,7 +195,7 @@ fn method(
     program: &Program,
     class: &Class,
     name: &str,
-    from: Option<ClassId>,
+    from: (Option<ClassId>, &Package),
     literals: impl ExactSizeIterator<Item = Literal>,
 ) -> Option<FuncId> {
     let method = class.method(name)?;
