@@ -46,7 +46,7 @@ x : Int = 1.5      # expected `Int`, but this is `Float`, write `.round`, `.floo
 puts "a" + "b"     # `+` does not work with strings, write `"#{a}#{b}"`
 ```
 
-`dzyga check file.dzg` only looks for errors and runs nothing. Without a file it checks the whole project with its tests. If there are no errors, it lists every call with `!` outside tests: these are the places where the program can stop because of `nil`.
+`dzyga check file.dzg` only looks for errors and runs nothing. Without a file it checks the whole project with its tests. If there are no errors, it lists every call of a name with `!` outside tests: by custom these are the places that raise an error in the code if there is no value.
 
 For now types are known for numbers, `Bool`, strings, symbols, ranges, structs, classes, `enum`, errors, arrays, `Hash`, `Set`, tuples, constants, values that can be `nil` and calls of functions and methods. A typo in a name, a wrong argument and a write to a closed field are errors too, even if this line never runs:
 
