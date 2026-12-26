@@ -506,6 +506,10 @@ fn dynamic_mark() {
     // It does nothing in the second line, and that has to stay so.
     check("\n# dynamic\nx=1\n", "\n# dynamic\nx = 1\n");
     check("\n\n\n# dynamic\nx=1\n", "\n# dynamic\nx = 1\n");
+    // `#!` stays first.
+    let script = "#!/usr/bin/env dzyga run\n";
+    let source = format!("{script}  # dynamic\nputs 1\n");
+    check(&source, &format!("{script}\n# dynamic\nputs 1\n"));
 }
 
 // Strings
