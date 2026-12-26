@@ -214,7 +214,7 @@ fn child_of_an_old_class_is_checked() {
     );
     inputs.check_error(
         "class B < A\n  def name : String\n    \"\"\n  end\nend\n",
-        "the result type of `name` must be the same as in class `A`: `def name : Int`",
+        "the result type of `name` must be `Int` or more precise, as in class `A`: `def name : Int`",
     );
     // The new name hides the earlier one here too, so it is a circle, as in a file.
     inputs.check_error("class A < A\nend\n", "class `A` inherits from itself");

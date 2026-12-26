@@ -430,9 +430,13 @@ fn wrong_result() {
             "class Animal\n  def copy : Animal\n    self\n  end\nend\nclass Dog < Animal\n  {def}\nend"
         )
     };
-    let message =
-        "the result type of `copy` must be the same as in class `Animal`: `def copy : Animal`";
-    check_error(&source("def copy : Dog\n    self\n  end"), "Dog", message);
+    let message = "the result type of `copy` must be `Animal` or more precise, as in class \
+                   `Animal`: `def copy : Animal`";
+    check_error(
+        &source("def copy : String\n    \"\"\n  end"),
+        "String",
+        message,
+    );
     check_error(&source("def copy\n  end"), "def copy\n  end", message);
 }
 

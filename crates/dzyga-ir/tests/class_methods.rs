@@ -225,29 +225,27 @@ fn private_def_self() {
 
 #[test]
 fn wrong_override() {
-    let need = "must be the same as in class `User`: `def self.guest : User`";
     for (def, place, message) in [
         (
-            "def self.guest : Admin\n    new(name: \"a\")\n  end",
-            "Admin",
-            format!("the result type of `guest` {need}"),
+            "def self.guest : String\n    \"a\"\n  end",
+            "String",
+            "the result type of `guest` must be `User` or more precise, as in class `User`: `def \
+             self.guest : User`",
         ),
         (
             "def self.guest(name : String) : User\n    new(name: name)\n  end",
             "",
-            "parameters of `guest` must be the same as in class `User`: `def self.guest : User`"
-                .into(),
+            "parameters of `guest` must be the same as in class `User`: `def self.guest : User`",
         ),
         (
             "def self.create : User\n    guest\n  end",
             "",
-            "`create` is a `private` method of class `User`, choose another name for the method"
-                .into(),
+            "`create` is a `private` method of class `User`, choose another name for the method",
         ),
     ] {
         let place = if place.is_empty() { def } else { place };
         let class = format!("class Admin < User\n  {def}\nend");
-        user("", &class, place, &message);
+        user("", &class, place, message);
     }
     let def = "def self.guest : User\n    new(name: \"a\")\n  end";
     user(
