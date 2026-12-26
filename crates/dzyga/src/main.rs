@@ -1,3 +1,12 @@
+/// Like the one from `std`, but not a Rust panic if nobody reads the error stream any more. It stands
+/// before the modules, so they all use it.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 mod build;
 mod check;
 mod config;
@@ -96,9 +105,9 @@ fn main() -> ExitCode {
     let words: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
     let words: Vec<&str> = words.iter().map(|word| word.as_ref()).collect();
 
-    match words[..] {
-        ["-V" | "--version"] => println!("dzyga {}", env!("CARGO_PKG_VERSION")),
-        [] | ["-h" | "--help"] => println!("{HELP}"),
+    let text = match words[..] {
+        ["-V" | "--version"] => concat!("dzyga ", env!("CARGO_PKG_VERSION")),
+        [] | ["-h" | "--help"] => HELP,
         ["run", ref rest @ ..] => {
             // Options only go before the file name.
             let count = rest.iter().take_while(|word| word.starts_with('-')).count();
@@ -218,8 +227,19 @@ fn main() -> ExitCode {
         }
         [test::PROCESS] => return in_thread(test::process::serve),
         _ => return wrong_usage(&format!("unknown command `{}`", words.join(" "))),
+    };
+    print(text)
+}
+
+/// The output can be closed: `dzyga --help | head -1`.
+fn print(text: &str) -> ExitCode {
+    match writeln!(io::stdout().lock(), "{text}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            wrong_output(error);
+            ExitCode::FAILURE
+        }
     }
-    ExitCode::SUCCESS
 }
 
 /// Options of `dzyga test` before the file name and how many words they take.
