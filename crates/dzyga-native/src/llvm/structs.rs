@@ -400,6 +400,7 @@ impl Code<'_, '_> {
     ) -> Option<Given> {
         let calls = self.depth() + calls;
         self.check_depth(calls, span);
+        self.check_shared(func, args, span);
         let ty = self.module.program.functions[func].result;
         let is_big = self.module.is_big(ty);
         let room = match in_memory(ty) {

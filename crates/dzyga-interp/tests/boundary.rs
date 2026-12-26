@@ -862,7 +862,7 @@ fn one_array_twice() {
         "# dynamic\na = [1].to(Array(Int))\nb = a\ncopy(a, b)",
         "",
         "copy(a, b)",
-        &["`from`", "`to`"],
+        &["BorrowError: ", "`from`", "`to`"],
     );
     check(
         lib,
@@ -1037,7 +1037,7 @@ fn a_dynamic_file_has_nowhere_to_change() {
         for object in ["", "mover."] {
             let call = format!("{object}move_right({value}, 2)");
             let main = format!("# dynamic\nmover = Mover.new.as(Dynamic)\n{call}");
-            let parts = ["`point`", "move_right`", "borrow mut", reason];
+            let parts = ["ReadOnlyError: ", "`point`", "move_right`", reason];
             check_panic(LENT, &main, "", &call, &parts);
         }
     }
@@ -1067,7 +1067,8 @@ fn a_dynamic_file_gives_one_value_twice() {
         ("unite(ids, ids2)", ["`one`", "`two`"], "the same set"),
     ] {
         let main = format!("{start}{call}");
-        check_panic(LENT, &main, "", call, &[names[0], names[1], what]);
+        let parts = ["BorrowError: ", names[0], names[1], what];
+        check_panic(LENT, &main, "", call, &parts);
     }
     let fine = "swap(p, line.from)\nswap(line.from, line.to)\nmerge(ages, {}.to(Hash(String, Int)))\n\
                 merge({\"a\" => 1}.to(Hash(String, Int)), ages)\nunite(Set[1].to(Set(Int)), ids)\nfill(named, p)\n\

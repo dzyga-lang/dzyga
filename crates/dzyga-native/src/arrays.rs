@@ -11,8 +11,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use dzyga_ir::borrow::passed;
 use dzyga_ir::changes::{Place, ended_walks};
 use dzyga_ir::{
-    BinaryOp, BlockId, End, FuncId, Function, Inline, Instr, InstrKind, Program, Ty, Use, VarId,
-    type_name,
+    BinaryOp, BlockId, Borrow, End, FuncId, Function, Inline, Instr, InstrKind, Program, Ty, Use,
+    VarId, type_name,
 };
 use dzyga_syntax::{Error, Span};
 
@@ -56,9 +56,11 @@ pub fn check(
     for (place, instr) in instrs(function) {
         arrays.check_elements(instr, errors);
         arrays.check_owner(place, instr, errors);
-        // `other = ready ? items : [1]` with a borrowed `items` is wrong already.
+        // `other = ready ? items : [1]` with a borrowed `items` and `x[0].grow(x)` are wrong
+        // already.
         let mut found = Vec::new();
         arrays.check_branch(instr, &mut found);
+        arrays.check_moving(instr, &mut found);
         found.retain(|error| type_errors.iter().all(|told| told.span != error.span));
         errors.append(&mut found);
         arrays.check_known(instr, rest);
@@ -302,6 +304,32 @@ impl<'a> Arrays<'a> {
         let span = self.span(value, instr);
         if !self.is_borrowed(&owners) {
             errors.push(self.second_owner(&owners, span));
+        }
+    }
+
+    /// `x[0].grow(y)` with one array under both names: when it grows, the element moves to another
+    /// place, and the method would go on with the old one. `dzyga_ir::borrow` tells about one name.
+    fn check_moving(&self, instr: &Instr, errors: &mut Vec<Error>) {
+        let Some(passed) = passed(self.program, self.function, &instr.kind) else {
+            return;
+        };
+        let around = passed.object.map(|object| self.view_of(object));
+        let Some(around) = around.filter(|around| !around.is_empty()) else {
+            return;
+        };
+        let changed = passed.args.iter();
+        let changed =
+            changed.filter(|arg| arg.borrow == Some(Borrow::Mut) && self.is_array(arg.var));
+        for arg in changed {
+            let owners = self.roots(arg.var).owners;
+            if let Some(owner) = around.intersection(&owners).next() {
+                let what = format!(
+                    "a method of an element that gets its array `{}` as `borrow mut`",
+                    self.name(*owner)
+                );
+                errors.push(unsupported(instr.span, &what));
+                return;
+            }
         }
     }
 

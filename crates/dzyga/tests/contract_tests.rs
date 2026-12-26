@@ -413,6 +413,35 @@ Tests: 2, all passed
     assert_eq!(report, expected);
 }
 
+/// Random arguments are always different arrays, and the same array inside a function is an error in
+/// the code like any other.
+#[test]
+fn borrowed_arguments() {
+    let source = "\
+def copy(from : borrow Array(Int), to : borrow mut Array(Int)) : Int
+  ensures result >= from.size
+
+  from.each { |n| to << n }
+  to.size
+end
+
+def twice(n : Int) : Int
+  ensures result == n
+
+  a = [n]
+  b = a
+  copy(a, b)
+end
+";
+    let (code, report) = report("borrowed", source);
+    assert_eq!(code, 0, "{report}");
+    let expected = [
+        "✓ contract copy",
+        "- contract twice: not checked, almost every call ends with an error",
+    ];
+    assert_eq!(lines(&report), expected);
+}
+
 /// `rescue` does not hide a wrong method, but a wrong call can be caught.
 #[test]
 fn caught_errors() {

@@ -2,8 +2,8 @@
 //! `borrow` is only read, with `borrow mut` it is changed too, and neither can be saved.
 //!
 //! We follow a value by the path to it: a variable and fields after it. Another variable with the
-//! same array is not seen: in `run` it does no harm, and `build` has no such variables. A struct
-//! lies right inside another struct or a collection, so what is around it counts too.
+//! same array is not seen here: the call itself checks its arguments, see `rivals`. A struct lies
+//! right inside another struct or a collection, so what is around it counts too.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -12,6 +12,8 @@ use std::rc::Rc;
 use dzyga_syntax::{Error, Span};
 
 use crate::changes::{change, has_self, inner};
+use crate::contracts::shown_name;
+use crate::lower::PARAM;
 use crate::names::SELF;
 use crate::{
     BinaryOp, BlockSource, Borrow, Class, ClassId, ConstId, End, FuncId, Function, Instr,
@@ -166,6 +168,41 @@ fn deeper(mut paths: Paths, step: &Step) -> Paths {
             path
         })
         .collect()
+}
+
+/// Pairs of parameters that cannot get the same value in one call: both have `borrow`, and at least
+/// one of them has `mut`.
+pub fn rivals(function: &Function) -> impl Iterator<Item = (VarId, VarId)> {
+    let borrows = &function.borrows;
+    borrows.iter().enumerate().flat_map(|(i, (first, kind))| {
+        let others = borrows[i + 1..].iter();
+        let others = others.filter(|(_, other)| [*kind, *other].contains(&Borrow::Mut));
+        others.map(|(second, _)| (*first, *second))
+    })
+}
+
+/// The text of `BorrowError`. `how` is "the same array".
+pub fn same_twice(
+    program: &Program,
+    func: FuncId,
+    (first, second): (VarId, VarId),
+    how: &str,
+) -> String {
+    let name = |id: VarId| {
+        // The code of a decorator calls them `call.0`, and the method itself goes after it.
+        let mut functions = program.functions[func..].iter();
+        let names = functions.find_map(|function| {
+            let name = function.vars.get(id)?.name.as_deref().unwrap_or("_");
+            (!name.starts_with(PARAM)).then_some(name)
+        });
+        names.unwrap_or("_")
+    };
+    format!(
+        "`{}` and `{}` of `{}` are {how}, but one of them is `borrow mut`",
+        name(first),
+        name(second),
+        shown_name(program, func)
+    )
 }
 
 /// Everything that breaks the rules of `borrow` in the functions from this number. `changing` are

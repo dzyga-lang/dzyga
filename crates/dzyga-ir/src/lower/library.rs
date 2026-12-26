@@ -18,7 +18,7 @@ pub const DURATION: &str = "Duration";
 pub const ACTOR_ERRORS: [&str; 3] = ["ActorError", "ActorDown", "ActorTimeout"];
 
 /// The parent of errors in the code itself and its heirs.
-pub const CODE_ERRORS: [&str; 21] = [
+pub const CODE_ERRORS: [&str; 22] = [
     "CodeError",
     "IndexError",
     "MathError",
@@ -40,6 +40,7 @@ pub const CODE_ERRORS: [&str; 21] = [
     "ReadOnlyError",
     "NoValueError",
     "DeadlockError",
+    "BorrowError",
 ];
 
 /// The places of the library are after any file.
