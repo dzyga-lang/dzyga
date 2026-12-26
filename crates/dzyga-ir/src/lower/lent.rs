@@ -40,7 +40,6 @@ fn has_place(value: &Expr) -> bool {
             | ExprKind::Index { .. }
             | ExprKind::Call { .. }
             | ExprKind::Chain(_)
-            | ExprKind::Try { .. }
     )
 }
 

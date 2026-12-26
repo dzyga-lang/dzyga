@@ -45,7 +45,7 @@ pub fn wrong_result(
 const NOTHING: &str = "nothing";
 
 pub struct Failed {
-    /// The condition without `try`.
+    /// The condition.
     span: Span,
     sides: Sides,
     /// The sides or the single value we got.

@@ -322,7 +322,7 @@ fn in_a_timer() {
     with_bytes(&code("gets"), b"\xFF\na\n", "a\n");
 }
 
-// `try`
+// Errors
 
 #[test]
 fn error_of_gets_is_not_named() {

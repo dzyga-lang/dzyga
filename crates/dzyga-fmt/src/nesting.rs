@@ -385,7 +385,6 @@ impl Reader<'_> {
                     | Keyword::Else
                     | Keyword::Do
                     | Keyword::Begin
-                    | Keyword::Try
                     | Keyword::Raise
                     | Keyword::Rescue
                     | Keyword::If

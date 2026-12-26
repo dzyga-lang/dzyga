@@ -330,7 +330,6 @@ impl<'a> Finder<'a> {
                 self.all(args)
             }
             ExprKind::Unary { value, .. }
-            | ExprKind::Try { value, .. }
             | ExprKind::Assert(value)
             | ExprKind::Splat(value)
             | ExprKind::Raise(value)

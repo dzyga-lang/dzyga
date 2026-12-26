@@ -239,7 +239,7 @@ impl Builder<'_> {
                 ..
             } => return self.left_hint(left),
             // `self?.speed` is the same as `self.speed`.
-            ExprKind::Chain(inner) | ExprKind::Try { value: inner, .. } => {
+            ExprKind::Chain(inner) => {
                 return self.left_hint(inner);
             }
             ExprKind::Rescue { value, .. } => return self.left_hint(value),

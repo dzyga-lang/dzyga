@@ -1016,7 +1016,7 @@ impl Parser<'_> {
         }
         let inside = command.then_some(self.pos);
         let outer = std::mem::replace(&mut self.command_at, inside);
-        let value = Box::new(self.try_value()?);
+        let value = Box::new(self.open_range()?);
         self.command_at = outer;
         if let ExprKind::Str(_) = value.kind {
             let message = "only an error can be raised, not a string. For a bug in the code there \
@@ -1039,11 +1039,6 @@ impl Parser<'_> {
 
     fn two_comparisons(&self) -> Parsed<Expr> {
         let message = "two comparisons in a row are not allowed, join them with `&&`";
-        fail(self.span(), message)
-    }
-
-    fn try_inside(&self) -> Parsed<Expr> {
-        let message = "put `try` in the middle of an expression in parentheses: `(try ...)`";
         fail(self.span(), message)
     }
 
@@ -2088,7 +2083,7 @@ impl Parser<'_> {
     fn assert(&mut self) -> Parsed<Expr> {
         let start = self.bump_span().start;
         let outer = self.command_at.replace(self.pos);
-        let condition = Box::new(self.try_value()?);
+        let condition = Box::new(self.open_range()?);
         self.command_at = outer;
         match self.peek() {
             Some(TokenKind::Op(Op::Comma)) => {
@@ -5200,7 +5195,7 @@ impl Parser<'_> {
     fn value(&mut self) -> Parsed<Expr> {
         let start = self.start();
         let outer = self.command_at.replace(self.pos);
-        let value = self.try_value()?;
+        let value = self.open_range()?;
         self.command_at = outer;
         if !self.eat_keyword(Keyword::Rescue) {
             return Ok(value);
@@ -5213,30 +5208,17 @@ impl Parser<'_> {
     /// An argument: a call without parentheses is not allowed inside it.
     fn arg_value(&mut self) -> Parsed<Expr> {
         let outer = self.command_at.take();
-        let value = self.try_value()?;
+        let value = self.open_range()?;
         self.command_at = outer;
         Ok(value)
     }
 
-    fn try_value(&mut self) -> Parsed<Expr> {
+    /// The same as `range`, but a range can have no start: `..5`.
+    fn open_range(&mut self) -> Parsed<Expr> {
         if self.at_range() {
             return self.range_to();
         }
-        if !self.at_keyword(Keyword::Try) {
-            return self.range();
-        }
-        self.enter()?;
-        let start = self.start();
-        let leads = self.command_at == Some(self.pos);
-        self.pos += 1;
-        if leads {
-            self.command_at = Some(self.pos);
-        }
-        let value = Box::new(self.try_value()?);
-        self.depth -= 1;
-        let end = start + "try".len();
-        let word = Span { start, end };
-        Ok(self.expr(start, ExprKind::Try { word, value }))
+        self.range()
     }
 
     /// A range, `?:` or something that binds tighter.
@@ -5324,9 +5306,6 @@ impl Parser<'_> {
     /// The value after `?` or `:`. A call without parentheses is not allowed in it.
     fn ternary_part(&mut self) -> Parsed<Box<Expr>> {
         self.skip_newlines();
-        if self.at_keyword(Keyword::Try) {
-            return self.try_inside().map(Box::new);
-        }
         if self.at_keyword(Keyword::Raise) {
             return self.raise_in_part();
         }
@@ -5504,9 +5483,6 @@ impl Parser<'_> {
             if matches!(op, Op::Coalesce | Op::OrOr | Op::AndAnd) && self.at_keyword(Keyword::Raise)
             {
                 return self.or_raise(op, left);
-            }
-            if self.at_keyword(Keyword::Try) {
-                return self.try_inside();
             }
             let right = Box::new(self.binary(power + 1)?);
             left = self.join(op, left, right);
@@ -5875,6 +5851,29 @@ impl Parser<'_> {
             return self.ruby_call(self.tokens[self.pos - 1].span);
         }
         Ok(())
+    }
+
+    /// `try x` from old code, the word itself is already read. A call `try 5` and a macro with this
+    /// name are not allowed either.
+    fn no_try(&self, name: &str) -> Parsed<()> {
+        let is_old = name == "try"
+            && !self.locals.iter().any(|local| local == name)
+            && !self.is_field(name)
+            && (self.value_follows(self.pos) || self.at_op(Op::At) || self.whole_if_follows());
+        if is_old {
+            return self.ruby_call(self.tokens[self.pos - 1].span);
+        }
+        Ok(())
+    }
+
+    /// `if a then 1 else 2 end` and not `if` at the end of a line.
+    fn whole_if_follows(&self) -> bool {
+        let line = self.tokens[self.pos..].iter().map(|token| &token.kind);
+        let mut line = line.take_while(|kind| **kind != TokenKind::Newline);
+        matches!(
+            line.next(),
+            Some(TokenKind::Keyword(Keyword::If | Keyword::Unless))
+        ) && line.any(|kind| *kind == TokenKind::Keyword(Keyword::Then))
     }
 
     /// `ready and go`: `and` or `or` between a name and a value.
@@ -6612,6 +6611,7 @@ impl Parser<'_> {
         }
         self.pos += 1;
         self.no_hole(&name)?;
+        self.no_try(&name)?;
         if self.contract.is_some()
             && let Some(old) = self.contract_name(start, &name)?
         {
@@ -7431,7 +7431,6 @@ fn starts_expression(kind: &TokenKind) -> bool {
                 | Keyword::Case
                 | Keyword::Begin
                 | Keyword::Raise
-                | Keyword::Try
                 | Keyword::Quote
         ),
         TokenKind::Op(op) => matches!(

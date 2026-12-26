@@ -3037,8 +3037,6 @@ impl<'a> Builder<'a> {
                 end: end.as_ref().map(|end| self.bound(end)),
                 exclusive: *exclusive,
             },
-            // It does nothing: an error goes the same way with it and without it.
-            ExprKind::Try { value, .. } => return self.value_as(value, hint),
             ExprKind::Splat(value) => {
                 let value = self.value(value);
                 let array = self.emit(InstrKind::Splat(value), span);
@@ -3231,8 +3229,6 @@ impl<'a> Builder<'a> {
                 return self.emit(member, span);
             }
             ExprKind::Chain(inner) => return self.chain(inner, Self::place, span),
-            // `try` changes nothing, so the struct stays in place.
-            ExprKind::Try { value, .. } => return self.place_as(value, hint),
             _ => return self.value_as(expr, hint),
         };
         self.emit(InstrKind::Place(Box::new(read)), span)
@@ -4269,13 +4265,12 @@ struct Given {
     written: Vec<VarId>,
 }
 
-/// Whether it is a call, maybe with `try` or in a chain with `?.`.
+/// Whether it is a call, maybe in a chain with `?.`.
 fn is_call(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Call { .. } | ExprKind::Super { .. } | ExprKind::Chain(_) => true,
-        ExprKind::Try { value, .. } => is_call(value),
-        _ => false,
-    }
+    matches!(
+        expr.kind,
+        ExprKind::Call { .. } | ExprKind::Super { .. } | ExprKind::Chain(_)
+    )
 }
 
 /// `super` without parentheses sees the parameters of a method under these names. The real name may
@@ -4305,7 +4300,7 @@ fn path(expr: &Expr) -> String {
             let dot = if *safe { "?." } else { "." };
             format!("{}{dot}{name}", path(receiver))
         }
-        ExprKind::Chain(inner) | ExprKind::Try { value: inner, .. } => path(inner),
+        ExprKind::Chain(inner) => path(inner),
         ExprKind::Index { target, .. } => format!("{}[...]", path(target)),
         _ => "...".into(),
     }

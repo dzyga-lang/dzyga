@@ -88,7 +88,6 @@ spelled! {
         Rescue = "rescue",
         Finally = "finally",
         Raise = "raise",
-        Try = "try",
         Return = "return",
         Break = "break",
         Next = "next",
