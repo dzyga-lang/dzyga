@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use dzyga_ir::borrow::{rivals, same_twice};
 use dzyga_ir::changes::{Place, ended_walks};
 use dzyga_ir::{
     BinaryOp, Borrow, ClassId, End, FieldId, FuncId, Function, Instr, InstrKind, Ty, Use, VarId,
@@ -20,6 +21,7 @@ use dzyga_syntax::Span;
 
 use super::heap::{bytes, zero};
 use super::parts::{add_value, in_memory};
+use super::structs::Given;
 use super::{Code, Module, llvm};
 use crate::structs::{Origins, inner, method};
 
@@ -352,14 +354,43 @@ impl Code<'_, '_> {
         }
     }
 
-    /// The type of a parameter with an array. `arrays::check` has made sure that the function gets
-    /// this header only once, or that nobody changes it during the call.
-    pub fn borrowed_array(&mut self, param: VarId) -> &'static str {
-        let mut borrows = self.function.borrows.iter();
-        match borrows.find(|(id, _)| *id == param) {
-            Some((_, Borrow::Read)) => "ptr noalias readonly",
-            Some((_, Borrow::Mut)) => self.own_pointer(self.ty(param)),
-            None => "ptr",
+    /// One array cannot come to two parameters with `borrow` if one of them can change it. The error
+    /// is at the call, like in `dzyga run`.
+    pub fn check_shared(&mut self, func: FuncId, args: &[Given], span: Span) {
+        let program = self.module.program;
+        let function = &program.functions[func];
+        for (first, second) in rivals(function) {
+            if !matches!(function.vars[first].ty, Ty::Array(_))
+                || !matches!(function.vars[second].ty, Ty::Array(_))
+            {
+                continue;
+            }
+            let headers = [&args[first].code, &args[second].code].map(String::clone);
+            let reason = same_twice(program, func, (first, second), "the same array");
+            self.check_apart(&headers, &reason, span);
+        }
+    }
+
+    /// Panics if both headers are of the same array.
+    pub fn check_apart(&mut self, headers: &[String; 2], reason: &str, span: Span) {
+        let [a, b] = headers;
+        // Variables with headers of their own: `%v1` and `%v2` are never the same place.
+        if a != b && a.starts_with("%v") && b.starts_with("%v") {
+            return;
+        }
+        let same = self.value(&format!("icmp eq ptr {a}, {b}"));
+        let reason = self.module.text(&ErrorKind::Borrow.title(reason));
+        self.panic_if(&same, "dzyga_panic_ready", &reason, span);
+    }
+
+    /// The type of a parameter with an array. There is no `noalias`: two `borrow` can be the same
+    /// array, and the check of a call knows nothing about other ways to it. No program has become
+    /// slower without it.
+    pub fn borrowed_array(&self, param: VarId) -> &'static str {
+        if is_read(self.function, param) {
+            "ptr readonly"
+        } else {
+            "ptr"
         }
     }
 

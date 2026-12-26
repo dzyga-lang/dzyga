@@ -30,6 +30,7 @@ fn named(code: &str) -> String {
         "ReadOnlyError",
         "NoValueError",
         "DeadlockError",
+        "BorrowError",
         "CodeError",
     ];
     let rescues = families.map(|name| {
@@ -96,6 +97,9 @@ fn calls() {
     raises("puts \"x\".to_i!", "ParseError");
     raises("puts \"x\".to_f!", "ParseError");
     raises("panic \"stop\"", "PanicError");
+    let copy =
+        "def copy(from : borrow Array(Int), to : borrow mut Array(Int))\nend\na = [1]\nb = a\n";
+    check(&format!("{copy}{}", named("copy(a, b)")), "BorrowError\n");
     check(
         &format!(
             "def find(n : Int) : Int?\n  nil\nend\n{}",

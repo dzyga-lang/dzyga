@@ -2225,6 +2225,8 @@ pub enum Inline {
         items: VarId,
         count: Option<VarId>,
     },
+    /// These arguments of a call with `borrow mut` cannot be one array.
+    Apart { args: [VarId; 2], reason: Rc<str> },
     /// Sorts numbers in an array right where they lie.
     Sort(VarId),
     /// The last number of a range that is not empty and has an end.
@@ -2237,6 +2239,7 @@ impl Inline {
             Self::Enter => Vec::new(),
             Self::Take(value) | Self::Sort(value) | Self::Last(value) => vec![*value],
             Self::Check { items, count, .. } => std::iter::once(*items).chain(*count).collect(),
+            Self::Apart { args, .. } => args.to_vec(),
         }
     }
 }
@@ -2539,6 +2542,7 @@ impl InstrKind {
                     see(items);
                     count.iter_mut().for_each(see);
                 }
+                Inline::Apart { args, .. } => args.iter_mut().for_each(see),
             },
             Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => {
                 cells.iter_mut().for_each(see);

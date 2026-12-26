@@ -3887,6 +3887,13 @@ fn push_now(
             return leave(program, frames, exit);
         }
     }
+    if called.is_own_code()
+        && let Err(reason) = lent::check_shared(program, called.func, &called.vars)
+    {
+        refuse(frames);
+        let exit = panic(program, frames, reason);
+        return leave(program, frames, exit);
+    }
     if is_served {
         called.target = 0;
         for waiting in &mut frames[first..] {
