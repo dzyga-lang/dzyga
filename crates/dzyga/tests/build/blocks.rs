@@ -449,7 +449,7 @@ fn panics_in_blocks() {
             "constant",
             "def f(&block : Int -> Int) : Int\n  block.call(1) + LIMIT\nend\n\
              puts f { |x| x }\nLIMIT = 5",
-            "2:25",
+            "2:19",
             "",
         ),
     ] {

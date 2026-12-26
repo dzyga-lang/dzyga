@@ -233,7 +233,7 @@ fn first_start_falls() {
                   Tries[id] ?? 0\n    Tries[id] = n + 1\n    puts \"try #{n}\"\n    1 / n\n  end\n  \
                   def go : Int\n    7\n  end\nend\n\
                   puts (A.at(5).go rescue -1)\nputs A.at(5).go";
-    check_source(source, &["0", "-1", "1", "7"]);
+    check_source(source, &["try 0", "-1", "try 1", "7"]);
 }
 
 #[test]

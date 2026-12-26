@@ -21,7 +21,7 @@ fn not_supported_yet() {
         ("exit 1", "1:1", "`exit`"),
         ("puts ARGS", "1:6", "`ARGS`"),
         ("f = ->(x) { 1 }", "1:5", "a lambda"),
-        ("puts gets()", "1:10", "`gets`"),
+        ("puts gets()", "1:6", "`gets`"),
         ("puts dbg(1)", "1:6", "`dbg`"),
         ("Log.info(\"a\")", "1:1", "`Log`"),
         ("puts JSON.parse!(\"1\", Int)", "1:6", "`JSON`"),
@@ -235,12 +235,12 @@ fn dynamic_file_of_a_project() {
     let unused = "def f raises Error\n  puts add(1, 2)\nend\nputs 1";
     assert_eq!(build("unused", lib, unused), done(""));
     for (i, (main, place)) in [
-        ("puts 1\nputs add(1, 2)", "2:10"),
-        ("def f raises Error\n  add(1, 2)\nend\nf", "2:7"),
-        ("p = Pair.new(a: 1)", "1:9"),
+        ("puts 1\nputs add(1, 2)", "2:6"),
+        ("def f raises Error\n  add(1, 2)\nend\nf", "2:3"),
+        ("p = Pair.new(a: 1)", "1:5"),
         ("c = Color.red", "1:5"),
-        ("u = User.new", "1:9"),
-        ("u = User.make", "1:9"),
+        ("u = User.new", "1:5"),
+        ("u = User.make", "1:5"),
     ]
     .into_iter()
     .enumerate()

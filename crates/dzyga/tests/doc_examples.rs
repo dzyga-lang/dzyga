@@ -125,7 +125,7 @@ fn wrong_examples() {
         ("1  # =>", "9:8", &["write the value after `# =>`"]),
         (
             "load(1)  # => raises Bad",
-            "9:18",
+            "9:14",
             &["raises Bad", "got:      1"],
         ),
         ("error_name()  # => raises Bad", "9:5", &["error_name"]),
@@ -134,13 +134,13 @@ fn wrong_examples() {
             "9:5",
             &["ZeroDivisionError", "zero"],
         ),
-        ("load(6)  # => raises Nope", "9:30", &["Nope"]),
+        ("load(6)  # => raises Nope", "9:26", &["Nope"]),
         (
             "load(6)  # => raises bad",
-            "9:30",
+            "9:26",
             &["one name of an error"],
         ),
-        ("load(6)  # => raises", "9:29", &["one name of an error"]),
+        ("load(6)  # => raises", "9:25", &["one name of an error"]),
         ("[1].first(5, 6)  # => raises Bad", "9:5", &["first"]),
         (
             "y = load(6)  # => raises Bad\ny",

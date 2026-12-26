@@ -286,7 +286,7 @@ end
 fn nobody_caught_the_error() {
     let code = "puts 1\nputs Calc.check(\"x\")\n";
     let words = ["RustError", "bad pattern"];
-    check_stops("nobody_caught", code, "1\n", "a.dzg:2:10: ", &words);
+    check_stops("nobody_caught", code, "1\n", "a.dzg:2:6: ", &words);
 }
 
 #[test]
