@@ -346,6 +346,7 @@ impl Builder<'_> {
             LocalKind::Var { .. } => name.to_string(),
             LocalKind::Block { .. } => format!("{name}.call(...)"),
             LocalKind::Call { .. } => format!("{name}.run"),
+            LocalKind::Method => format!("{name}.call(...)"),
         };
         Some(format!(
             "`!` is only allowed in a call, write `{value} ?? panic(\"...\")`"

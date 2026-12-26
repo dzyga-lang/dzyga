@@ -1496,3 +1496,13 @@ all(Float)
     let twice = "def load(text : String, type : Type(T)) : T raises JsonError forall T\n  more\n  JSON.parse(\"[2]\", type)\nend\n";
     check(main, &[load, &format!("{more}{twice}")], "[1.0]\n[2.0]\n");
 }
+
+/// A list from `marks` cannot learn that an heir has its own method now.
+#[test]
+fn override_of_a_marked_method() {
+    let lib = "decorator m\n  mark do |method|\n    method.name\n  end\nend\nclass Page\n  @m\n  def a \
+               : Int\n    1\n  end\n  def b : Int\n    1\n  end\nend\nclass Site < Page\n  \
+               # methods\nend\n";
+    check_edit(lib, "# methods", "def b : Int\n    2\n  end", "done");
+    check_edit(lib, "# methods", "def a : Int\n    2\n  end", "again");
+}

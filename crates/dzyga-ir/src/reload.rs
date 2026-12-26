@@ -71,6 +71,7 @@ impl Version {
         let old = &*self.program;
         let mut merge = Merge {
             old,
+            texts: &self.sources,
             new: &new.program,
             dead: &self.dead,
             map: Map::new(&old.types, &new.program, places),
@@ -84,6 +85,8 @@ impl Version {
 
 struct Merge<'a> {
     old: &'a Program,
+    /// Of the old version.
+    texts: &'a Sources,
     new: &'a Program,
     dead: &'a HashSet<FuncId>,
     map: Map<'a>,
@@ -555,6 +558,11 @@ impl Merge<'_> {
             let timers = class.method(START_TIMERS);
             let has_new_timers = timers.is_some_and(|timers| changed.contains(&timers.func))
                 || hidden_names(&known) != hidden_names(&class);
+            // Nobody can create the marks of a ready list again.
+            let marks = written_marks(self.old, self.texts, place);
+            if marks != written_marks(self.new, self.map.places.new, id) {
+                return None;
+            }
             for one in [&mut known, &mut class] {
                 forget_functions(one);
             }
@@ -849,8 +857,22 @@ fn no_place(setting: &mut crate::Setting) {
     setting.place = dzyga_syntax::Span { start: 0, end: 0 };
 }
 
+/// For each mark that an object of the class has: its method, the line with `@` and the text of the decorator.
+fn written_marks<'a>(
+    program: &'a Program,
+    sources: &'a Sources,
+    id: ClassId,
+) -> Vec<(&'a str, [&'a str; 2])> {
+    let marks = program.marks_of(id).map(|mark| {
+        let name = &*program.functions[mark.func].name;
+        (name, mark.written.map(|span| sources.text(span)))
+    });
+    marks.collect()
+}
+
 /// Numbers of functions are compared separately.
 fn forget_functions(class: &mut Class) {
+    class.marks.clear();
     for method in &mut class.methods {
         method.func = Program::MAIN;
         for param in &mut method.params {

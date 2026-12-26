@@ -1490,6 +1490,94 @@ fn decorator_of_a_spin_and_use() {
     watch.out.expect(&["ready"]);
 }
 
+const MARKED: &str = "\
+class Site
+  @path(\"/a\")
+  def a : String
+    \"old\"
+  end
+  @path(\"/b\")
+  def b : String
+    \"b\"
+  end
+end
+";
+
+const PATH: &str = "\
+class Page
+  path : String
+  code : () -> String
+end
+decorator path(path : String)
+  mark do |method|
+    Page.new(path: path, code: method)
+  end
+end
+";
+
+/// The list of marks is taken once.
+const MARKS: &str = "\
+pages = marks(Site.new, Page)
+puts \"ready\"
+loop do
+  line = gets
+  break if !line
+  puts pages.map { |page| \"#{page.path} #{page.code.call}\" }.join(\", \")
+end
+";
+
+#[cfg(unix)]
+#[test]
+fn marks_of_a_class() {
+    let files = [
+        ("Spinfile", ""),
+        ("main.dzg", MARKS),
+        ("site.dzg", MARKED),
+        ("path.dzg", PATH),
+    ];
+    let mut watch = Watch::start("marks", &files, &["main.dzg"]);
+    watch.out.expect(&["ready"]);
+    let program = watch.program();
+    // The old list runs the new body.
+    let new = MARKED.replace("old", "new");
+    let with_class =
+        new.clone() + "class Other\n  @path(\"/other\")\n  def a : String\n    \"\"\n  end\nend\n";
+    for text in [&new, &with_class] {
+        watch.save("site.dzg", text);
+        watch.errors.expect(&[&reloaded("site.dzg")]);
+        watch.say("a");
+        watch.out.expect(&["/a new, /b b"]);
+    }
+    assert_eq!(watch.program(), program);
+
+    let first = "  @path(\"/a\")\n  def a : String\n    \"new\"\n  end\n";
+    let swapped = new
+        .replace(first, "")
+        .replace("\"b\"\n  end\n", &format!("\"b\"\n  end\n{first}"));
+    let about = "  @path(\"/c\")\n  def c : String\n    \"c\"\n  end\nend\n";
+    let added = format!("{}{about}", new.strip_suffix("end\n").unwrap());
+    for (text, expected) in [
+        (new.replace("/a", "/hi"), "/hi new, /b b"),
+        (new.replace("  @path(\"/a\")\n", ""), "/b b"),
+        (swapped, "/b b, /a new"),
+        (added, "/a new, /b b, /c c"),
+    ] {
+        watch.save("site.dzg", &text);
+        watch.errors.expect(&[&changed("site.dzg")]);
+        watch.out.expect(&["ready"]);
+        watch.say("a");
+        watch.out.expect(&[expected]);
+    }
+    watch.save(
+        "path.dzg",
+        &PATH.replace("path: path,", "path: \"#{path}/\","),
+    );
+    watch.errors.expect(&[&changed("path.dzg")]);
+    watch.out.expect(&["ready"]);
+    watch.say("a");
+    watch.out.expect(&["/a/ new, /b/ b, /c/ c"]);
+}
+
 // Members of a repository
 
 const MEMBER: [(&str, &str); 3] = [

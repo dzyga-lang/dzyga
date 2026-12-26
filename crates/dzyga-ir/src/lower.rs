@@ -27,6 +27,7 @@ mod lent;
 pub mod library;
 mod log;
 mod macros;
+mod marks;
 mod matchers;
 mod nil;
 mod outside;
@@ -92,6 +93,7 @@ use kernel::is_kernel;
 use library::{TextId, is_library};
 use macros::is_file;
 pub use macros::{MacroProgram, lower_macros};
+use marks::not_replaced;
 use nil::Chain;
 pub use nil::split_bang;
 use raises::{Note, Raises, Thrown};
@@ -101,7 +103,9 @@ use tables::{no_assignment, not_a_value};
 use typing::{ConstCode, Late, LetCode};
 use unpack::{is_group, slot_text, slot_texts};
 
-const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop", "debugger"];
+const BUILTINS: &[&str] = &[
+    "puts", "panic", "exit", "gets", "dbg", "loop", "marks", "debugger",
+];
 
 pub struct Lowered {
     /// The program or all errors found, in file order.
@@ -599,13 +603,19 @@ fn lower_method(
     cx.visible
         .extend(forall.iter().flat_map(|params| params.iter()));
     let first = functions.len();
+    let mut marked = Vec::new();
     // After an error the numbers can be wrong, and then nothing is known about this method.
     if cx.decorated.contains_key(&first) {
         if !def.contracts.is_empty() {
             contracts::lower_contracts(cx, def, owner, first, &full_name, functions);
         }
-        for number in 0..def.decorators.len() {
-            decorators::lower_wrapper(cx, def, number, owner, first, &full_name, functions);
+        // A mark is not around the method: its function stands after the body.
+        for (number, decorated) in def.decorators.iter().enumerate() {
+            if cx.is_mark(owner.scope, decorated) {
+                marked.push(number);
+            } else {
+                decorators::lower_wrapper(cx, def, number, owner, first, &full_name, functions);
+            }
         }
     }
     let mut function = Builder::with_params(cx, def, owner, functions.len(), &params, &def.body);
@@ -651,6 +661,9 @@ fn lower_method(
     function.is_dynamic = cx.is_dynamic(def.name_span);
     sign(cx, def, owner, first, &mut function);
     functions.push(function);
+    for number in marked {
+        marks::lower_mark(cx, def, number, owner, first, &full_name, functions);
+    }
 
     // A default value is a separate function of the previous parameters.
     for (i, param) in params.iter().enumerate() {
@@ -1411,6 +1424,8 @@ enum LocalKind {
     },
     /// `call` in `around` of a decorator or `example` in `around` of a test.
     Call { in_lambda: bool, of_test: bool },
+    /// `method` in `mark` of a decorator.
+    Method,
 }
 
 /// Where `break` and `next` lead.
@@ -1433,6 +1448,8 @@ enum Place<'a> {
     Def(&'a Def),
     /// `around` of a decorator before this method. `None` when the decorator is checked by itself.
     Around(Option<&'a Def>),
+    /// `mark` of a decorator.
+    Mark,
     /// The value of a field default or of a constant from a body.
     Value,
     Lambda,
@@ -2495,7 +2512,7 @@ impl<'a> Builder<'a> {
                 let message = "`return` is not allowed in `match`: its value is the last line";
                 (Ty::Unknown, Some(message))
             }
-            Place::Lambda => (self.code(self.outer.len()).wants.place(), None),
+            Place::Lambda | Place::Mark => (self.code(self.outer.len()).wants.place(), None),
             Place::Def(def) => {
                 let problem = match (&def.result, value) {
                     (None, Some(_)) => Some(
@@ -2530,7 +2547,7 @@ impl<'a> Builder<'a> {
             }
             _ => result,
         };
-        if let Place::Lambda = self.place {
+        if let Place::Lambda | Place::Mark = self.place {
             self.gives(self.outer.len(), result, value, span);
         } else {
             self.give_away(result, span);
@@ -2670,6 +2687,10 @@ impl<'a> Builder<'a> {
                 Some((_, LocalKind::Call { of_test, .. })) => {
                     let message = only_calls(name, *of_test);
                     self.cx.error(target.span, message);
+                    return self.value(value);
+                }
+                Some((_, LocalKind::Method)) => {
+                    self.cx.error(target.span, not_replaced(name));
                     return self.value(value);
                 }
                 None => None,
@@ -2918,6 +2939,7 @@ impl<'a> Builder<'a> {
                     self.cx.error(span, message);
                     InstrKind::Nil
                 }
+                Some((_, LocalKind::Method)) => return self.marked_method(name, hint, span),
                 None => self.unknown_name(name, span),
             },
             ExprKind::Name(name) => {
@@ -3204,6 +3226,7 @@ impl<'a> Builder<'a> {
                 block: None,
             } if args.is_empty()
                 && !self.is_around_call(receiver)
+                && !self.is_marked(receiver)
                 && self.may_be_field(receiver, name) =>
             {
                 let object = self.before_call(receiver, *safe);
@@ -3455,6 +3478,9 @@ impl<'a> Builder<'a> {
         let (name, bang) = split_bang(written_name);
         if self.is_around_call(receiver) {
             return self.around_call(receiver, safe, (written_name, args, block), span);
+        }
+        if let Some(value) = self.of_method(receiver, safe, (written_name, args, block), span) {
+            return value;
         }
         let is_by_name = self.cx.is_dynamic(span)
             && is_by_name(name)
@@ -3823,6 +3849,9 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let (name, bang) = split_bang(written);
+        if name == marks::MARKS {
+            return self.marks(bang, args, block, span);
+        }
         if bang
             && BUILTINS.contains(&name)
             && name != "gets"

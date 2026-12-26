@@ -467,6 +467,8 @@ impl Builder<'_> {
             | InstrKind::EnvVar(..)
             | InstrKind::Environment
             | InstrKind::Sequence(..)
+            | InstrKind::Marks { .. }
+            | InstrKind::OnlyMarks { .. }
             | InstrKind::ReadFile(..)
             | InstrKind::Stub { .. }
             | InstrKind::Type(..)
@@ -604,6 +606,8 @@ impl Builder<'_> {
             | InstrKind::EnvVar(..)
             | InstrKind::Environment
             | InstrKind::Sequence(..)
+            | InstrKind::Marks { .. }
+            | InstrKind::OnlyMarks { .. }
             | InstrKind::ReadFile(..)
             | InstrKind::RunExample(..)
             | InstrKind::Stub { .. }

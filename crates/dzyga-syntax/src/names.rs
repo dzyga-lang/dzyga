@@ -15,7 +15,7 @@ pub const ANYWHERE: &str = "\u{E000}0";
 pub const LANGUAGE: &str = "\u{E000}1";
 
 /// The built-in functions that have a full name: `Kernel.puts`.
-pub const KERNEL_FUNCTIONS: &[&str] = &["puts", "gets", "exit", "loop", "dbg"];
+pub const KERNEL_FUNCTIONS: &[&str] = &["puts", "gets", "exit", "loop", "dbg", "marks"];
 /// Other names that mean something without a declaration.
 const WORDS: &[&str] = &[
     "panic",

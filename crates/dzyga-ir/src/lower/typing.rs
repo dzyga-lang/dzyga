@@ -1228,7 +1228,7 @@ impl Builder<'_> {
         let mut locals = code.locals.iter().rev();
         locals.find_map(|local| match &local.kind {
             LocalKind::Block { ty, .. } => ty.clone(),
-            LocalKind::Var { .. } | LocalKind::Call { .. } => None,
+            LocalKind::Var { .. } | LocalKind::Call { .. } | LocalKind::Method => None,
         })
     }
 

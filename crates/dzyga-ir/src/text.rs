@@ -127,6 +127,12 @@ impl Program {
                     let (object, args) = (var(&recall.object), list(function, &recall.args));
                     write!(f, "{object}.@{}[({args})]", recall.slot.func)
                 }
+                InstrKind::Marks { object, ty } => {
+                    write!(f, "marks {}, {}", var(object), var(ty))
+                }
+                InstrKind::OnlyMarks { marks, ty } => {
+                    write!(f, "only marks {}, {}", var(marks), var(ty))
+                }
                 InstrKind::Remember {
                     object,
                     slot,

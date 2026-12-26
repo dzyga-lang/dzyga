@@ -208,6 +208,24 @@ impl<'a> Builder<'a> {
                     in_lambda: true,
                     of_test: *of_test,
                 },
+                LocalKind::Method => {
+                    // The lambda calls the method of the same object.
+                    if let Some(object) = self.marked_object(span) {
+                        let cell = self.emit(InstrKind::NewCell(object), span);
+                        cells.push(cell);
+                        let name = Some(SELF.to_string());
+                        let ty = self.f.vars[cell].ty;
+                        code.vars.push(Var { name, ty });
+                        let kind = LocalKind::Var {
+                            id: code.vars.len() - 1,
+                            cell: true,
+                            hint: Ty::Unknown,
+                        };
+                        let name = SELF.to_string();
+                        code.locals.push(Local { name, kind });
+                    }
+                    LocalKind::Method
+                }
             };
             code.locals.push(Local { name, kind });
         }
@@ -341,7 +359,7 @@ impl Builder<'_> {
                     let hint = *hint;
                     ty = self.cx.types.lambda(hint);
                 }
-                Some((_, LocalKind::Call { .. })) | None => {}
+                Some((_, LocalKind::Call { .. } | LocalKind::Method)) | None => {}
             }
         }
         if let ExprKind::Name(name) = &receiver.kind
@@ -515,7 +533,7 @@ impl Builder<'_> {
                     let hint = *hint;
                     discard = self.gives_nothing(hint);
                 }
-                Some((_, LocalKind::Call { .. })) | None => {}
+                Some((_, LocalKind::Call { .. } | LocalKind::Method)) | None => {}
             }
         }
         if let ExprKind::Name(name) = &value.kind
@@ -905,7 +923,7 @@ impl Builder<'_> {
     }
 
     /// The type of all values the block or the lambda gives. `what` is the name for the error.
-    fn given_type(&mut self, what: &str) -> Ty {
+    pub fn given_type(&mut self, what: &str) -> Ty {
         let Wants::Any(hint) = self.f.wants else {
             return match self.f.wants {
                 Wants::Type(ty) => ty,
