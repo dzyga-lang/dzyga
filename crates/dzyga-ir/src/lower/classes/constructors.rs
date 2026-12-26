@@ -140,11 +140,7 @@ impl Context {
 
 /// `super(...)`
 fn is_super(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Super { .. } => true,
-        ExprKind::Try { value, .. } => matches!(value.kind, ExprKind::Super { .. }),
-        _ => false,
-    }
+    matches!(expr.kind, ExprKind::Super { .. })
 }
 
 /// After this check it is known that `new` gives the object from its `super` and nothing else.

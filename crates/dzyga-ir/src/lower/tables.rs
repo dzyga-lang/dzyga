@@ -278,7 +278,7 @@ impl Builder<'_> {
                     is_whole = false;
                     receiver
                 }
-                ExprKind::Chain(inner) | ExprKind::Try { value: inner, .. } => inner,
+                ExprKind::Chain(inner) => inner,
                 _ => return None,
             };
         }

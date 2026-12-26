@@ -137,7 +137,7 @@ def text(payment : Payment) : String
 ^^^
 ```
 
-A function names in `raises` the errors that can leave it. An error of a call goes further by itself, so inside a function it is either caught with `rescue` or named in `raises`. Directly in a file neither is needed. A `rescue` of an error that the code cannot raise is an error too. The word `try` before a call is still allowed and changes nothing.
+A function names in `raises` the errors that can leave it. An error of a call goes further by itself, so inside a function it is either caught with `rescue` or named in `raises`. Directly in a file neither is needed. A `rescue` of an error that the code cannot raise is an error too.
 
 ```ruby
 error NotFound
