@@ -84,7 +84,7 @@ const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the t
 
 const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
                         `actor` and `def`, directly in a file, a module or a type and never with `private`, \
-                        and before `macro` directly in a file or a module";
+                        and before `macro` and `decorator` directly in a file or a module";
 const ACTOR_NAME: &str = "the name of an actor starts with a capital letter: `actor Account`";
 const ONLY_IN_MIXIN: &str = "`abstract def` is only allowed in a `mixin`";
 const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct`, `mixin`, `extend`, a group \
@@ -1825,6 +1825,9 @@ impl Parser<'_> {
             return Ok(());
         }
         let next = self.tokens.get(self.pos + 1);
+        if next.is_some_and(|next| next.kind == TokenKind::Op(Op::At)) {
+            return fail(self.span(), INTERNAL);
+        }
         let Some(next) = next.filter(|next| {
             let kind = &next.kind;
             next.space_before
@@ -1841,7 +1844,8 @@ impl Parser<'_> {
                 ) || self.is_actor(self.pos + 1)
                     || self.at_rust(self.pos + 1)
                     || self.single(self.pos + 1).is_some()
-                    || *kind == TokenKind::Keyword(Keyword::Macro)
+                    || (*kind == TokenKind::Keyword(Keyword::Macro)
+                        || self.declares_decorator(self.pos + 1))
                         && self.class_fields.is_none()
                         && !self.is_loose())
         }) else {
@@ -1917,10 +1921,15 @@ impl Parser<'_> {
             return fail(self.span(), "`test` is only allowed directly in a file");
         }
         if declares && matches!(word, "extend" | "use" | "decorator") {
-            if word != "use" && self.in_module && !self.in_def {
+            if word == "extend" && self.in_module && !self.in_def {
                 return self.unsupported(&format!("`{word}` inside a module"));
             }
-            let message = format!("`{word}` is only allowed directly in a file");
+            let place = if word == "decorator" {
+                " or a module"
+            } else {
+                ""
+            };
+            let message = format!("`{word}` is only allowed directly in a file{place}");
             return fail(self.span(), message);
         }
         if declares && word == "secret" {
@@ -3075,6 +3084,10 @@ impl Parser<'_> {
         if self.at_shared() {
             return self.shared_table();
         }
+        if self.at_decorator() {
+            let word = self.bump_span();
+            return self.decorator(word);
+        }
         self.reject_declaration()?;
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
@@ -3096,7 +3109,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro`, `decorator` and modules",
             ),
         }
     }
@@ -3312,16 +3325,27 @@ impl Parser<'_> {
         while self.at_op(Op::At) {
             let start = self.start();
             let at = self.bump_span();
+            let path_start = self.start();
+            let path = self.decorator_module()?;
+            // Without the dot.
+            let path_end = match path.is_empty() {
+                true => path_start,
+                false => self.tokens[self.pos - 2].span.end,
+            };
+            let path_span = Span {
+                start: path_start,
+                end: path_end,
+            };
             let name_span = self.span();
             let name = match self.peek() {
                 Some(TokenKind::Name(name)) if !self.space_before() => name.clone(),
-                Some(TokenKind::Const(name)) if !self.space_before() => {
+                Some(TokenKind::Const(name)) if !path.is_empty() => {
                     let message = format!(
-                        "the name of a decorator starts with a small letter and has no path, found \
-                         `@{name}`"
+                        "the name of a decorator starts with a small letter, found `{name}`"
                     );
                     return fail(name_span, message);
                 }
+                _ if !path.is_empty() => return self.expected("name of a decorator"),
                 _ => {
                     let message = "the name of a decorator comes right after `@`: `@logged`";
                     return fail(at, message);
@@ -3332,7 +3356,10 @@ impl Parser<'_> {
             }
             self.pos += 1;
             // `@count += 1`
-            if matches!(self.peek(), Some(TokenKind::Op(_))) && !self.at_op(Op::LParen) {
+            if path.is_empty()
+                && matches!(self.peek(), Some(TokenKind::Op(_)))
+                && !self.at_op(Op::LParen)
+            {
                 return fail(at, field_with_at(&name));
             }
             let args = self.call_args()?.unwrap_or_default();
@@ -3346,8 +3373,12 @@ impl Parser<'_> {
                     return fail(arg.value.span, message);
                 }
             }
+            let (path, is_own) = self.decorator_path(path_start, path, &name, name_span)?;
             last = self.span_from(start);
             self.decorators.push(Decorated {
+                path,
+                path_span,
+                is_own,
                 name,
                 name_span,
                 args: args.list,
@@ -3369,6 +3400,62 @@ impl Parser<'_> {
         // The `def` can still come in the next line.
         self.note_end();
         fail(last, "a decorator is only allowed before `def`")
+    }
+
+    /// `Web::Admin.` between `@` and the name of a decorator. `::Web` has an empty name first.
+    fn decorator_module(&mut self) -> Parsed<Vec<String>> {
+        if self.space_before() {
+            return Ok(Vec::new());
+        }
+        let mut path = Vec::new();
+        if self.at_op(Op::ColonColon) {
+            self.pos += 1;
+            path.push(String::new());
+        }
+        loop {
+            let span = self.span();
+            let Some(TokenKind::Const(name)) = self.peek().cloned() else {
+                return match self.peek() {
+                    Some(TokenKind::Name(name)) if path.iter().any(|name| !name.is_empty()) => {
+                        let module = path.join("::");
+                        let message = format!(
+                            "a decorator stands after its module with a dot: `@{module}.{name}`"
+                        );
+                        fail(span, message)
+                    }
+                    Some(TokenKind::Name(_)) if !path.is_empty() => fail(span, ONLY_CAPITAL),
+                    _ if path.is_empty() => Ok(path),
+                    _ => self.expected("name with a capital letter"),
+                };
+            };
+            self.pos += 1;
+            path.push(name.clone());
+            if self.eat_op(Op::Dot) {
+                return Ok(path);
+            }
+            if !self.eat_op(Op::ColonColon) {
+                let message = format!(
+                    "the name of a decorator starts with a small letter: `@logged`, or \
+                     `@{name}.logged` for a decorator of a module"
+                );
+                return fail(span, message);
+            }
+        }
+    }
+
+    fn at_decorator(&self) -> bool {
+        self.declares_decorator(self.pos)
+    }
+
+    /// Whether `decorator logged` starts at this token. A name with a capital letter is an error
+    /// later.
+    fn declares_decorator(&self, at: usize) -> bool {
+        let next = self.tokens.get(at + 1);
+        let word = self.tokens.get(at).map(|token| &token.kind);
+        matches!(word, Some(TokenKind::Name(word)) if word == "decorator")
+            && next.is_some_and(|t| {
+                t.space_before && matches!(t.kind, TokenKind::Const(_) | TokenKind::Name(_))
+            })
     }
 
     fn decorator(&mut self, word: Span) -> Parsed<Expr> {

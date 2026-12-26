@@ -9,7 +9,8 @@ use std::sync::atomic::AtomicBool;
 use dzyga_interp::{Next, Renewer};
 use dzyga_ir::lower_files;
 use dzyga_ir::reload::{Reload, Version};
-use dzyga_syntax::{Error, Sources};
+use dzyga_syntax::ast::ExprKind;
+use dzyga_syntax::{Error, Sources, Tree};
 
 use super::link::{Answer, Bundle, Desk};
 use crate::as_warnings;
@@ -21,6 +22,8 @@ pub struct Checked {
     pub version: Version,
     /// The texts of all macros.
     macros: Vec<String>,
+    /// `use` of modules, see `uses`.
+    uses: Vec<(String, String)>,
     has_debugger: bool,
     /// What macros have written with `dbg`.
     log: Vec<u8>,
@@ -32,6 +35,27 @@ struct Broken {
     log: Vec<u8>,
     warnings: Vec<Error>,
     errors: Vec<Error>,
+}
+
+/// The files with `use` of a module and the names of these modules.
+fn uses(trees: &[Tree], sources: &Sources) -> Vec<(String, String)> {
+    let all = || trees.iter().flat_map(|tree| &tree.body);
+    let extensions = all().filter_map(|expr| match &expr.kind {
+        ExprKind::Extend(extend) => Some(extend.name.as_ref()?.name.as_str()),
+        _ => None,
+    });
+    let extensions: Vec<&str> = extensions.collect();
+    let uses = all().filter_map(|expr| match &expr.kind {
+        ExprKind::Use(path) => {
+            let name = path.path.join("::");
+            let file = sources.file(sources.place(path.span).0.start);
+            (!extensions.contains(&name.as_str())).then(|| (file.name.clone(), name))
+        }
+        _ => None,
+    });
+    let mut uses: Vec<_> = uses.collect();
+    uses.sort();
+    uses
 }
 
 fn compile(project: &mut Project, main: usize) -> Result<Checked, Broken> {
@@ -66,6 +90,7 @@ fn compile(project: &mut Project, main: usize) -> Result<Checked, Broken> {
         bundle: Bundle::new(project, main),
         version: Version::new(Rc::new(program), Rc::new(sources.clone())),
         macros: macros.collect(),
+        uses: uses(&trees, sources),
         has_debugger,
         log,
         warnings,
@@ -92,7 +117,7 @@ impl Checked {
             return None;
         }
         let has_debugger = self.has_debugger || new.has_debugger;
-        if is_same_text || has_debugger || self.macros != new.macros {
+        if is_same_text || has_debugger || self.macros != new.macros || self.uses != new.uses {
             return None;
         }
         self.version.reload(&new.version)
@@ -104,6 +129,7 @@ impl Checked {
             bundle: self.bundle.clone(),
             version,
             macros: self.macros.clone(),
+            uses: self.uses.clone(),
             has_debugger: self.has_debugger,
             log: Vec::new(),
             warnings: Vec::new(),

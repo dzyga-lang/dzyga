@@ -233,7 +233,7 @@ impl Context {
                 }
                 ExprKind::Use(name) => self.collect_use(name),
                 ExprKind::Decorator(decorator) => {
-                    self.collect_decorator(decorator, statement.span);
+                    self.collect_decorator(scope, decorator, statement.span);
                 }
                 ExprKind::Group(group) => {
                     self.collect_group(group, None, items, next_id);
