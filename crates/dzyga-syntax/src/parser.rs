@@ -2086,7 +2086,15 @@ impl Parser<'_> {
                 self.gone = outer_gone;
                 ExprKind::Group(Box::new(group))
             }
-            "shared_examples" => self.shared_examples()?,
+            "shared_examples" => {
+                // Variables of the file are not visible inside, but are still there after it.
+                let outer = std::mem::take(&mut self.locals);
+                let outer_gone = std::mem::take(&mut self.gone);
+                let shared = self.shared_examples()?;
+                self.locals = outer;
+                self.gone = outer_gone;
+                shared
+            }
             "matcher" => self.matcher()?,
             "factory" => ExprKind::Factory(Box::new(self.factory()?)),
             _ if self.is_loose() => return self.loose_group_line(),
