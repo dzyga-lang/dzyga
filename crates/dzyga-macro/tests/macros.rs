@@ -769,3 +769,16 @@ fn second_names_of_types() {
     let taking = "macro m(type)\n  quote\n    x : $type = [2]\n    puts x\n  end\nend\n";
     check(&with(taking, "type Rows = Array(Int)\nm Rows"), "[2]\n");
 }
+
+/// `use` is for macros, a second name of a type still needs its module.
+#[test]
+fn use_does_not_open_second_names() {
+    let shop = "module Shop\n  type Rows = Array(Int)\n  macro add\n    quote\n      puts 1\n    \
+                end\n  end\nend\nuse Shop\nadd\n";
+    check(&with(shop, "x : Shop::Rows = [2]\nputs x"), "1\n[2]\n");
+    check_error(
+        &with(shop, "x : Rows = [2]"),
+        "Rows",
+        &["there is no type `Rows`"],
+    );
+}
