@@ -231,3 +231,13 @@ fn mixin_from_the_top() {
     let done = (Some(0), "tea\n".to_string(), String::new());
     assert_eq!(dzyga_in(&folder, &["run", "a.dzg"]), done);
 }
+
+/// Scenario "Возврат каретки в строке от макроса"
+#[test]
+fn carriage_return_in_a_string() {
+    let source = "macro ending(x)\n  text = \"a\\r\\n\"\n  quote\n    $text + $x\n  end\nend\n\n\
+                  puts ending(\"b\")\n";
+    let output = expand("carriage_return", source);
+    assert!(output.contains(r#""a\r\n" + "b""#), "{output}");
+    assert!(!output.contains('\r'), "{output:?}");
+}

@@ -760,3 +760,15 @@ puts "@c0 = #{NAME}"
 puts "@c1 = #{NAME.size}""##;
     same_with_gc("strings_like_code_constant", source);
 }
+
+/// Scenarios "Возврат каретки внутри строки" and "Строка с возвратом каретки без массива"
+#[test]
+fn carriage_return() {
+    let source = r##"struct Line
+  text : String
+end
+line = "a\rb#{1}"
+puts line, line.size, Line.new(text: line), "a\r\nb".lines.size"##;
+    let expected = "a\rb1\n4\nLine(text: \"a\\rb1\")\n2\n";
+    assert_eq!(same_done("strings_carriage_return", source), expected);
+}

@@ -389,6 +389,7 @@ fn escaped(text: &str) -> String {
     for c in text.chars() {
         match c {
             '\n' => code.push_str("\\n"),
+            '\r' => code.push_str("\\r"),
             '\t' => code.push_str("\\t"),
             '"' | '\\' | '#' => {
                 code.push('\\');
