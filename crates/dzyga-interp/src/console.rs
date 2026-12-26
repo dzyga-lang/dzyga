@@ -9,7 +9,9 @@ use crate::debugger::Debugger;
 use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
-use crate::run::{Stop, add_shared_tables, execute, no_constants, start_again, stop_actors};
+use crate::run::{
+    Reports, Stop, add_shared_tables, execute, no_constants, start_again, stop_actors,
+};
 use crate::rust::Running;
 use crate::settings::Settings;
 use crate::stopping::Living;
@@ -119,6 +121,7 @@ impl Session {
             clock: None,
             fallen: Some(Vec::new()),
             mail: Mail::default(),
+            reports: Reports::default(),
             team: self.team.clone(),
             living: self.living.clone(),
             rust: self.rust.clone(),

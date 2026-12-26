@@ -188,6 +188,8 @@ pub enum ExprKind {
     TypeName(Box<TypeName>),
     /// `supervisor Root ... end`, only allowed directly in a file.
     Supervisor(Box<Supervisor>),
+    /// `on_error do |e| ... end`, only allowed directly in a file. It is a function with a hidden name.
+    OnError(Box<Def>),
     Timer(Box<Timer>),
 }
 

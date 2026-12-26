@@ -110,7 +110,7 @@ impl Parser<'_> {
     }
 
     /// Reads code that belongs to the actor like a method. It sees no variables.
-    fn as_method<T>(&mut self, read: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
+    pub(super) fn as_method<T>(&mut self, read: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
         let outer = std::mem::take(&mut self.locals);
         let outer_gone = std::mem::take(&mut self.gone);
         self.in_def = true;
@@ -180,7 +180,7 @@ impl Parser<'_> {
     }
 
     /// The code after `do` and `end`.
-    fn handler_body(&mut self, word: Span, what: &'static str) -> Parsed<Body> {
+    pub(super) fn handler_body(&mut self, word: Span, what: &'static str) -> Parsed<Body> {
         let visible = self.locals.len();
         let body = self.with_do(true, Self::statements)?;
         let body = self.guarded(body, visible, what)?;
@@ -298,7 +298,13 @@ impl Parser<'_> {
     }
 }
 
-fn hidden(name: String, name_span: Span, params: Vec<Param>, body: Body, span: Span) -> Method {
+pub(super) fn hidden(
+    name: String,
+    name_span: Span,
+    params: Vec<Param>,
+    body: Body,
+    span: Span,
+) -> Method {
     Method {
         private: None,
         on_class: false,

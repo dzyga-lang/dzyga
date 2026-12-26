@@ -128,6 +128,7 @@ fn talk_with(
                     show(errors, &project.sources, vec![error]);
                     Err(())
                 }
+                Stop::Shown => Err(()),
                 Stop::Output(error) => {
                     wrong_output(error);
                     Err(())
@@ -225,6 +226,7 @@ impl Console<'_> {
                 show(self.errors, &self.sources, vec![error]);
                 Err(())
             }
+            Err(Stop::Shown) => Err(()),
             Err(Stop::Output(error)) => {
                 wrong_output(error);
                 Err(())
@@ -503,6 +505,7 @@ impl Console<'_> {
                 flush(self.out)?;
                 return Ok(Ok(Some(code)));
             }
+            Err(Stop::Shown) => {}
             Err(Stop::Output(error)) => {
                 wrong_output(error);
                 return Err(());

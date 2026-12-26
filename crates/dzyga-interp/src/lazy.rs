@@ -43,7 +43,8 @@ impl Pending {
         match (self, &error) {
             (Self::Field(lazy), Value::Error(raised)) => {
                 let span = raised.place.expect("`raise` has recorded the place");
-                Fault::new(ErrorKind::Panic, lazy.escaped(program, raised)).at(span)
+                let fault = Fault::new(ErrorKind::Panic, lazy.escaped(program, raised));
+                fault.at(span).told(raised.is_told)
             }
             // The program ends the same way as with an uncaught error.
             _ => Broken::raised(program, error),

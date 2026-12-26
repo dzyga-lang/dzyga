@@ -273,7 +273,7 @@ fn no_methods_with_a_bang() {
         let code = format!("ages.{name}!");
         let message = format!(
             "NoMethodError: `Hash` has no method `{name}!`, `!` does not come by itself: write \
-             `{name} ?? panic(\"...\")`, and an error from `raises` goes further without it"
+             `{name} ?? raise ...`, and an error from `raises` goes further without it"
         );
         check_ages_panic(&code, &code, &message);
     }

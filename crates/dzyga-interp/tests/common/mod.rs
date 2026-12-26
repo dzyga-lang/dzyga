@@ -82,6 +82,7 @@ pub fn execute_with<'a>(
     let panic = stop.map(|stop| match stop {
         Stop::Panic(e) | Stop::Raised(e) => (&source[e.span.start..e.span.end], e.message),
         Stop::Exit { code, .. } => panic!("the program called `exit {code}` and printed {out:?}"),
+        Stop::Shown => unreachable!("the program has no `on_error`"),
         Stop::Output(error) => unreachable!("{error}"),
     });
     (out, panic)

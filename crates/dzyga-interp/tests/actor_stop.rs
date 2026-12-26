@@ -95,6 +95,7 @@ fn run_program(program: &Program, source: &str) -> Ran {
         Ok(()) => Ok(0),
         Err(Stop::Exit { code, .. }) => Ok(code),
         Err(Stop::Panic(error) | Stop::Raised(error)) => Err(error.message),
+        Err(Stop::Shown) => unreachable!("the program has no `on_error`"),
         Err(Stop::Output(error)) => panic!("{error}"),
     };
     Ran {

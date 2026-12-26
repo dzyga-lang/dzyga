@@ -28,6 +28,7 @@ use crate::lazy;
 use crate::ops;
 use crate::ready;
 use crate::run::Publish;
+use crate::run::Reporting;
 use crate::run::{Called, Frame, MethodCall, Passed, Step, accept, needs_block, no_block, read};
 use crate::sort::Sorting;
 use crate::stopping::Stopping;
@@ -106,6 +107,8 @@ pub enum Steps {
     Finish(Option<Value>),
     /// Stops the actors.
     Stopping(Stopping),
+    /// Runs `on_error`.
+    Report(Reporting),
     /// Creates what `JSON.parse` has read.
     Json {
         /// The first call, until it is made.
@@ -130,6 +133,7 @@ impl Steps {
             Self::Guard(_) => unreachable!("`go_on` starts the checks itself"),
             Self::Restart(_) => unreachable!("`go_on` starts the actors itself"),
             Self::Stopping(_) => unreachable!("`go_on` stops the actors itself"),
+            Self::Report(_) => unreachable!("`go_on` runs `on_error` itself"),
             Self::Publish(_)
             | Self::Post(_)
             | Self::Wait(_)

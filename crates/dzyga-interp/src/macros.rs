@@ -13,7 +13,7 @@ use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::{Output, ReadFile};
 use crate::random::Watch;
-use crate::run::{Stop, execute, no_constants};
+use crate::run::{Reports, Stop, execute, no_constants};
 use crate::rust::Running;
 use crate::settings::Settings;
 use crate::stopping::Living;
@@ -69,6 +69,7 @@ pub fn run_macro(
         clock: None,
         fallen: None,
         mail: Mail::default(),
+        reports: Reports::default(),
         team: Team::default(),
         living: Living::default(),
         rust: Running::default(),

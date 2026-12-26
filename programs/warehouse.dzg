@@ -24,6 +24,10 @@ error UnknownProduct
   message : String = "unknown product #{code}"
 end
 
+# `check` had to find this before.
+error NotChecked < CodeError
+end
+
 struct Place
   rack : Int
   shelf : Int
@@ -230,14 +234,14 @@ class Warehouse
 
   # For codes that have been checked already.
   def find!(code : String) : Product
-    products[code] ?? panic("there is no product #{code}")
+    products[code] ?? raise NotChecked.new(message: "there is no product #{code}")
   end
 
   # `check` has said that there is enough.
   def ship!(code : String, count : Int, order : Int) : Int
     find!(code).ship(day, count, order)
   rescue e : OutOfStock
-    panic(e.message)
+    raise NotChecked.new(message: e.message)
   end
 
   def check(code : String, count : Int) raises OutOfStock, UnknownProduct

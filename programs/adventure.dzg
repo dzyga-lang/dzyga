@@ -27,6 +27,10 @@ enum Outcome
   left
 end
 
+error NotOver < CodeError
+  message : String = "the game must be over"
+end
+
 # workaround: no String#chars and no way to read one character of a string.
 # Strings can only be compared, so every character is found by a binary search in this table.
 ASCII = [
@@ -177,7 +181,7 @@ end
 def parse(line : String) : Command
   words = split(line.strip.downcase, " ").select { |word| word != "" && word != "the" }
   verb = words.first ?? ""
-  # words[1..] of an empty array is a panic
+  # words[1..] of an empty array is an error
   rest = words.empty? ? "" : join(words[1..], " ")
   case verb
     in "go" | "walk" then direction(rest)
@@ -229,7 +233,7 @@ class Game
       in :won(count)     then "You are free! Moves: #{count}."
       in :lost(reason)   then "The end: #{reason}."
       in :left           then "Come back soon."
-      in :going_on       then panic("the game must be over")
+      in :going_on       then raise NotOver.new
     end
   end
 

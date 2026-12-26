@@ -6,7 +6,7 @@
 pub fn bang_hint(name: &str) -> String {
     name.strip_suffix('!').map_or(String::new(), |plain| {
         format!(
-            ", `!` does not come by itself: write `{plain} ?? panic(\"...\")`, and an error from \
+            ", `!` does not come by itself: write `{plain} ?? raise ...`, and an error from \
              `raises` goes further without it"
         )
     })

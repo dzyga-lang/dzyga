@@ -665,7 +665,7 @@ fn implicit_calls_can_only_panic() {
 
 #[test]
 fn bang() {
-    let words = &["`add!`", "write `add ?? panic"];
+    let words = &["`add!`", "write `add ?? raise ..."];
     check_error(ADD, "puts add!(1, 2)", "add!(1, 2)", words);
     let lib = "# dynamic\ndef add!(a, b) : Int\n  a + b\nend";
     check(lib, "puts add!(1, 2)", "3\n");

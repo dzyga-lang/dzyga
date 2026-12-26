@@ -464,6 +464,7 @@ fn checked_program_never_stops_because_of_nil() {
             Err(Stop::Panic(error)) => {
                 panic!("seed {seed}: {error:?}\n{source}")
             }
+            Err(Stop::Shown) => unreachable!("the program has no `on_error`"),
             Err(Stop::Output(error)) => panic!("{error}"),
         }
     }

@@ -227,6 +227,8 @@ impl Console {
         program.code_errors = cx.code_errors();
         program.duration = cx.known_library_class(super::library::DURATION);
         let root = std::mem::replace(&mut program.root, cx.root());
+        let on_error = cx.on_error.map(|known| known.func);
+        let on_error = std::mem::replace(&mut program.on_error, on_error);
         if checked.is_ok() {
             cx.check_changes(program, first);
             checked = cx.check_types();
@@ -252,6 +254,7 @@ impl Console {
             program.types = types;
             program.constants.truncate(known.2);
             program.root = root;
+            program.on_error = on_error;
             if !wanted.is_empty() {
                 return Err(wanted);
             }
@@ -334,6 +337,7 @@ impl Context {
             constants: self.constants.clone(),
             type_names: self.type_names.clone(),
             root: self.root.clone(),
+            on_error: self.on_error,
             key_params: self.key_params.clone(),
             typed_params: self.typed_params.clone(),
             json_params: self.json_params.clone(),

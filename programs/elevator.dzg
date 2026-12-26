@@ -11,6 +11,11 @@ enum State
   open(seconds : Int)
 end
 
+error TooLong < CodeError
+  seconds : Int
+  message : String = "somebody waits more than #{seconds} seconds"
+end
+
 struct Passenger
   name : String
   from : Int
@@ -169,7 +174,7 @@ class Building
 
   def run : Int
     while trips.size < passengers.size
-      panic "somebody waits too long" if time > 500
+      raise TooLong.new(seconds: time) if time > 500
       appear
       elevators.each { |elevator| serve(elevator) }
       draw if verbose

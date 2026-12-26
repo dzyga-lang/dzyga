@@ -109,7 +109,7 @@ fn name_with_a_bang() {
     stops("\"a\".send(:to_i!)", &["`to_i!` needs a text with `Int`"]);
     stops(
         "calc.send(:none!)",
-        &["`Calc` has no method `none!`", "write `none ?? panic"],
+        &["`Calc` has no method `none!`", "write `none ?? raise ..."],
     );
     stops("calc.send!(:none)", &["`Calc` has no method `send!`"]);
     prints("x = calc.send(:bad) rescue 5\nputs x", "5\n");

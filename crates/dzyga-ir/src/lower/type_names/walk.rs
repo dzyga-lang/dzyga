@@ -556,7 +556,7 @@ impl Full<'_> {
                 }
                 self.some_body(&mut begin.finally, at);
             }
-            ExprKind::Def(def) => self.def(def, at),
+            ExprKind::Def(def) | ExprKind::OnError(def) => self.def(def, at),
             ExprKind::Class(class) => {
                 let inner = self.inner(&class.name, at);
                 self.class(class, at, inner);

@@ -163,6 +163,10 @@ fn expr(e: &Expr) -> String {
             format!("shared({} {key} {value})", table.name)
         }
         ExprKind::Supervisor(supervisor) => show_supervisor(supervisor),
+        ExprKind::OnError(def) => {
+            let params = list(&def.params, param);
+            format!("on_error({params}) {{ {} }}", show(&def.body))
+        }
         ExprKind::Class(class) => show_class(class),
         ExprKind::Enum(declared) => show_enum(declared),
         ExprKind::Module(module) => {
@@ -4097,7 +4101,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 60] = [
+const EXAMPLES: [&str; 61] = [
     "actors",
     "hello",
     "variables",
@@ -4153,6 +4157,7 @@ const EXAMPLES: [&str; 60] = [
     "parallel_map",
     "shared_table",
     "supervisor",
+    "on_error",
     "futures",
     "actor_timeouts",
     "actor_stop",
@@ -6668,6 +6673,64 @@ fn supervisor_is_only_in_a_file() {
 fn supervisor_with_another_name() {
     let source = "supervisor Payments\nend";
     check_error(source, "1:12", &["not supported yet"]);
+}
+
+// `on_error`
+
+#[test]
+fn on_error() {
+    check(
+        "on_error do |e, place, actor|\n  puts e\nend\nputs 1",
+        "on_error(e : Error, place : String, actor : String?) { puts($e) }; puts(1)",
+    );
+    check("on_error do\nend", "on_error() {  }");
+    check(
+        "on_error do |e|\n  1\nrescue Error\n  2\nend",
+        "on_error(e : Error) { begin { 1 } rescue Error { 2 } }",
+    );
+}
+
+#[test]
+fn on_error_is_an_ordinary_name() {
+    check(
+        "on_error = 5\nputs on_error",
+        "on_error = 5; puts($on_error)",
+    );
+    check(
+        "def on_error(x : Int)\nend\non_error(1)",
+        "def on_error(x : Int) {  }; on_error(1)",
+    );
+    check("job.on_error do |e|\n  1\nend", "job.on_error() {|e| 1 }");
+    check(
+        "def f\n  on_error do\n    1\n  end\nend",
+        "def f() { on_error() {|| 1 } }",
+    );
+}
+
+#[test]
+fn on_error_is_only_in_a_file() {
+    for start in ["module A", "class A", "if true", "test \"a\" do", "loop do"] {
+        let source = format!("{start}\n  on_error do |e|\n  end\nend");
+        check_error(&source, "2:3", &["`on_error`", "directly in a file"]);
+    }
+}
+
+#[test]
+fn wrong_parameters_of_on_error() {
+    for (params, place) in [
+        ("a, b, c, d", "1:23"),
+        ("e = 1", "1:16"),
+        ("(a, b)", "1:14"),
+        ("e : Error", "1:16"),
+    ] {
+        let source = format!("on_error do |{params}|\nend");
+        check_error(&source, place, &["`on_error do |e, place, actor|`"]);
+    }
+}
+
+#[test]
+fn on_error_of_an_actor_in_a_file() {
+    check_error("on_error Billing do |e|\nend", "1:10", &["all errors"]);
 }
 
 // `::` before a name
