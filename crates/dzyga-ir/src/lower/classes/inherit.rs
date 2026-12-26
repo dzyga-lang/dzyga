@@ -10,6 +10,7 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::{Span, plain_name};
 
+use super::results::{Family, Written, or_narrower};
 use super::{ClassInfo, FieldInfo, Hidden, MESSAGE, MethodInfo, Turn, is_operator, setter_name};
 use crate::lower::generic::give_types;
 use crate::lower::scopes::{Missing, ScopeId};
@@ -76,6 +77,8 @@ impl Context {
             self.find_kin(*id, classes[*id]);
             self.find_items(*id, classes[*id], &includes[*id]);
         }
+        let family = (0..classes.len()).map(|id| self.classes[id].parent);
+        self.family = Family::new(family.collect(), includes.clone(), first_new);
         self.fill_hints(items);
         // Mixins go before the types that have them.
         let is_type = |id: &ClassId| classes[*id].kind != ClassKind::Mixin;
@@ -102,6 +105,7 @@ impl Context {
                 self.wrong_mixins.insert(id);
             }
         }
+        self.family = Family::default();
         self.check_json(&classes, first_new);
         self.check_setting_mixins(first_new);
         self.check_extensions(items);
@@ -202,6 +206,7 @@ impl Context {
         let class = classes[id];
         let kin = self.classes[id].kin;
         let link = self.classes[id].link.clone();
+        let host = link.as_ref().map_or(id, |link| link.host);
         self.class_mut(id).parent = parent_id;
         let parent = self.above(id).map(|parent| self.classes[parent].clone());
         let own = self.class_mut(id);
@@ -267,7 +272,7 @@ impl Context {
                 Some(_) => class.fields.iter().find(|one| *one.name == *field.name),
             };
             if let (Some(parent), Some(written)) = (&parent, written) {
-                self.check_field_name(parent, info.scope, written, classes);
+                self.check_field_name(host, parent, info.scope, written, classes);
             }
             if let Some(known) = &mut last
                 && known.name == field.name
@@ -324,7 +329,7 @@ impl Context {
             if let Some(parent) = &parent
                 && self.errors.len() == errors
             {
-                self.check_override(parent, info.scope, written, classes);
+                self.check_override(host, parent, info.scope, written, classes);
             }
             // `abstract def` does not hide what is already there.
             let has_field = || parent.as_ref()?.field(field_name(&method.name));
@@ -359,7 +364,7 @@ impl Context {
                 && self.errors.len() == errors
             {
                 let known = &info.class_methods[known];
-                self.check_class_override(known, info.scope, written, classes);
+                self.check_class_override(host, known, info.scope, written, classes);
             }
             add_method(&mut info.class_methods, known, method);
         }
@@ -368,7 +373,6 @@ impl Context {
         }
         *self.class_mut(id) = info;
         drop(parent);
-        let host = link.map_or(id, |link| link.host);
         for name in names {
             self.mark_overridden(parent_id, &name, host);
         }
@@ -423,9 +427,11 @@ impl Context {
 
     // Names the parent already has
 
-    /// Here and below `scope` is the body of the class being checked.
+    /// Here and below `scope` is the body of the class being checked, and `host` is the type that
+    /// gets its fields and methods: for a copy of a mixin it is another one.
     fn check_field_name(
         &mut self,
+        host: ClassId,
         parent: &ClassInfo,
         scope: ScopeId,
         field: &Field,
@@ -461,7 +467,15 @@ impl Context {
             let ty_is = self.explain_params(own, known.owner);
             let types = self.types(self.classes[known.owner].scope, scope);
             let same_marks = mark(first) == mark(field) && first.lazy == field.lazy;
-            if !same_marks || !types.same(&first.ty, &field.ty) {
+            let is_same = types.same(&first.ty, &field.ty);
+            let above = Written::new(self.classes[known.owner].scope, &first.ty);
+            let written = Written::new(scope, &field.ty);
+            if same_marks
+                && !is_same
+                && let Some(message) = self.narrowed_field(host, name, above, written, known.owner)
+            {
+                self.error(field.span, message);
+            } else if !same_marks || !is_same {
                 let word = match known.access {
                     Access::ReadWrite => "writable ",
                     _ if known.lazy => "lazy ",
@@ -496,6 +510,7 @@ impl Context {
 
     fn check_override(
         &mut self,
+        host: ClassId,
         parent: &ClassInfo,
         scope: ScopeId,
         method: &Method,
@@ -505,7 +520,7 @@ impl Context {
         let base = field_name(name);
         // A public method is overridden even if the field behind the getter or setter is `private`.
         if let Some(known) = parent.method(name).filter(|known| !known.private) {
-            self.check_open(known, scope, method, classes);
+            self.check_open(host, known, scope, method, classes);
             return;
         }
         let field = parent.field(base).map(|id| &parent.fields[id]);
@@ -538,8 +553,8 @@ impl Context {
             let mut written = classes[field.owner].fields.iter();
             let written = written.find(|written| written.name == base);
             if let Some(written) = written.map(|written| &written.ty) {
-                let from = self.classes[field.owner].scope;
-                self.check_accessor(method, scope, base, written, from, &owner);
+                let known = Written::new(self.classes[field.owner].scope, written);
+                self.check_accessor(host, method, scope, base, known, &owner);
             }
         }
         // A getter and a setter without a field take its name too.
@@ -567,15 +582,16 @@ impl Context {
         }
     }
 
-    /// A getter or a setter for a field of an ancestor has the same type as the field: code with
-    /// `animal.age` does not know about the subclass. `known` is the type of the field.
+    /// A setter for a field of an ancestor has the same type as the field, and a getter can have a
+    /// more precise one: code with `animal.age` does not know about the subclass. `known` is the
+    /// type of the field.
     fn check_accessor(
         &mut self,
+        host: ClassId,
         method: &Method,
         scope: ScopeId,
         field: &str,
-        known: &Type,
-        known_scope: ScopeId,
+        known: Written,
         owner: &str,
     ) {
         let def = &method.def;
@@ -585,7 +601,7 @@ impl Context {
             let param = def.params.first();
             ("setter", param.and_then(|param| param.ty.as_ref()))
         };
-        if let Some((span, error)) = self.extra_error((scope, &def.raises), (known_scope, &[]))
+        if let Some((span, error)) = self.extra_error((scope, &def.raises), (known.scope, &[]))
             && what == "getter"
         {
             let message = format!(
@@ -593,17 +609,32 @@ impl Context {
             );
             self.type_error(span, message);
         }
-        if ty.is_some_and(|ty| self.types(scope, known_scope).same(ty, known)) {
+        let is_getter = what == "getter";
+        let fits = ty.map_or(Err(String::new()), |ty| {
+            if is_getter {
+                self.check_narrower(host, known, Written::new(scope, ty))
+            } else if self.same_types(scope, ty, known.scope, known.ty) {
+                Ok(())
+            } else {
+                Err(String::new())
+            }
+        });
+        let Err(reason) = fits else {
             return;
-        }
-        let need = show_type(known);
+        };
+        let must = if is_getter {
+            "the same or a more precise type"
+        } else {
+            "the same type"
+        };
+        let need = show_type(known.ty);
         let got = ty.map_or("no type".into(), |ty| format!("`{}`", show_type(ty)));
-        let from = self.scopes[known_scope].class;
-        let ty_is = from.map(|from| self.explain_params(self.scopes[scope].class, from));
+        let from = self.scopes[known.scope].class;
+        let ty_is = from.map(|from| self.explain_params(Some(host), from));
         let ty_is = ty_is.unwrap_or_default();
         let message = format!(
-            "field `{field}` of {owner} is `{need}`, its {what} must have the same type, but here \
-             is {got}{ty_is}"
+            "field `{field}` of {owner} is `{need}`, its {what} must have {must}, but here is \
+             {got}{ty_is}{reason}"
         );
         self.type_error(method.span, message);
     }
@@ -611,6 +642,7 @@ impl Context {
     /// `known` is `def self.` of an ancestor with the same name.
     fn check_class_override(
         &mut self,
+        host: ClassId,
         known: &MethodInfo,
         scope: ScopeId,
         method: &Method,
@@ -625,12 +657,13 @@ impl Context {
             self.error(method.span, message);
             return;
         }
-        self.check_open(known, scope, method, classes);
+        self.check_open(host, known, scope, method, classes);
     }
 
     /// Checks a method against a public method of an ancestor.
     fn check_open(
         &mut self,
+        host: ClassId,
         known: &MethodInfo,
         scope: ScopeId,
         method: &Method,
@@ -671,7 +704,7 @@ impl Context {
         let mut methods = classes[known.from].methods.iter();
         let known = methods.find(|m| m.def.name == *name && m.on_class == method.on_class);
         let known = known.expect("the method is written in this class");
-        self.check_signature(method, scope, known, from_scope, &owner);
+        self.check_signature(host, method, scope, known, from_scope, &owner);
     }
 
     /// Compares types from these two bodies.
@@ -692,6 +725,7 @@ impl Context {
     /// ignored.
     pub fn check_signature(
         &mut self,
+        host: ClassId,
         method: &Method,
         scope: ScopeId,
         known: &Method,
@@ -706,9 +740,10 @@ impl Context {
             params.collect()
         };
         let from = self.scopes[known_scope].class;
-        let ty_is = from.map(|from| self.explain_params(self.scopes[scope].class, from));
+        let ty_is = from.map(|from| self.explain_params(Some(host), from));
         let ty_is = ty_is.unwrap_or_default();
-        let need = format!("the same as in {owner}: `{}`{ty_is}", show_signature(known));
+        let place = format!("in {owner}: `{}`{ty_is}", show_signature(known));
+        let need = format!("the same as {place}");
         let known = &known.def;
         if shape(def) != shape(known) {
             let message = format!("parameters of `{name}` must be {need}");
@@ -727,9 +762,23 @@ impl Context {
                 self.error(span, message);
             }
         }
-        if !same(self, &def.result, &known.result) {
+        let above = Written::result(known_scope, known);
+        let own = Written::result(scope, def);
+        let wrong = match (above, own) {
+            // The method of the type will have to fit each `abstract def`, see `check_abstract`.
+            _ if method.is_abstract => None,
+            (None, None) => None,
+            // Such a method always gives `nil`.
+            (None, Some(_)) => Some(need),
+            (Some(above), None) => Some(format!("{}, as {place}", or_narrower(above.ty))),
+            (Some(above), Some(own)) => {
+                let reason = self.check_narrower(host, above, own).err();
+                reason.map(|reason| format!("{}, as {place}{reason}", or_narrower(above.ty)))
+            }
+        };
+        if let Some(wrong) = wrong {
             let span = def.result.as_ref().map_or(method.span, |ty| ty.span);
-            self.error(span, format!("the result type of `{name}` must be {need}"));
+            self.error(span, format!("the result type of `{name}` must be {wrong}"));
         }
         let extra = self.extra_error((scope, &def.raises), (known_scope, &known.raises));
         if let Some((span, error)) = extra {
@@ -1025,6 +1074,10 @@ impl Builder<'_> {
         let method = method.or_else(|| class.method(name).filter(|_| is_alone));
         if let Some(method) = method {
             let signature = &self.seen(&method.name, &method.signature);
+            if signature.forall.is_empty() {
+                let above = self.super_method(method);
+                self.note_super(def, &class, signature.gives, &above);
+            }
             let object = self.object.then(|| self.object(span));
             if let Some(args) = args {
                 self.f.call_place = Ty::Unknown;
@@ -1122,6 +1175,12 @@ impl Builder<'_> {
                 return self.wrong_super(message, args, block, span);
             }
         };
+        if let Usual::Read(field) = usual {
+            let field = &from.fields[field];
+            let above = self.super_field(field);
+            let gives = self.seen_type(field.ty, field.is_dynamic);
+            self.note_super(def, &class, gives, &above);
+        }
         let object = self.object(span);
         let class = from.id;
         let kind = match (usual, value) {

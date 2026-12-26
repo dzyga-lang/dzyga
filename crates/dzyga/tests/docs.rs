@@ -683,6 +683,17 @@ fn error_from_the_top_in_an_example() {
 }
 
 #[test]
+fn more_precise_result() {
+    let text = "class Animal\n  # One more.\n  def copy : Animal\n    Animal.new\n  end\nend\nclass Dog < \
+                Animal\n  # One more dog.\n  def copy : Dog\n    Dog.new\n  end\nend\n";
+    let folder = save("more_precise", &[("pets.dzg", text)]);
+    let animal = "Animal.copy : Animal\n\nOne more.\n\nFile:     pets.dzg:3\n";
+    check_doc(&folder, "Animal.copy", animal);
+    let dog = "Dog.copy : Dog\n\nOne more dog.\n\nFile:     pets.dzg:9\n";
+    check_doc(&folder, "Dog.copy", dog);
+}
+
+#[test]
 fn struct_of_one_value() {
     let source = "# A number of an order.\nstruct OrderId(Int)\n  invariant value > 0\n\n  \
                   # Where it is on the site.\n  def link : String\n    \"/orders/#{value}\"\n  \

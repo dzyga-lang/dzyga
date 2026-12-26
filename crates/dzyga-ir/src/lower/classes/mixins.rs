@@ -9,6 +9,7 @@ use dzyga_syntax::ast::{Class, ClassKind, Method};
 use dzyga_syntax::{Span, VALUE};
 
 use super::inherit::{field_name, show_signature, show_type};
+use super::results::Written;
 use super::{ClassInfo, FieldInfo, Hidden, MethodInfo, OwnParts, lower_class};
 use crate::lower::scopes::Missing;
 use crate::lower::{Builder, Context, Function};
@@ -48,6 +49,7 @@ pub fn lower_copies(cx: &mut Context, functions: &mut Vec<Function>) {
         let text = cx.mixins[&link.mixin].clone();
         let before = cx.before();
         lower_class(cx, id, &text, functions);
+        cx.blame_supers(id, before.errors, before.type_errors);
         // The mixin has already been checked by itself.
         cx.warnings.truncate(before.warnings);
         if cx.wrong_mixins.contains(&link.mixin) || cx.wrong_lets.contains(&link.host) {
@@ -478,7 +480,7 @@ impl Context {
                 self.error(written.span, message);
             } else {
                 let scope = self.method_scope(method.from, &written.def);
-                self.check_signature(written, scope, need, need_scope, &title);
+                self.check_signature(id, written, scope, need, need_scope, &title);
             }
             if method.from != id && self.has_errors_since(before) {
                 self.errors.truncate(before.errors);
@@ -517,8 +519,17 @@ impl Context {
             let written = written.find(|one| *one.name == *field.name);
             let written = written.expect("the field is written in this class");
             let scope = self.classes[field.owner].scope;
-            let same = ty.is_some_and(|ty| self.same_types(scope, &written.ty, need_scope, ty));
-            if !same {
+            let fits = ty.is_some_and(|ty| {
+                if is_setter {
+                    return self.same_types(scope, &written.ty, need_scope, ty);
+                }
+                let (need, own) = (
+                    Written::new(need_scope, ty),
+                    Written::new(scope, &written.ty),
+                );
+                self.check_narrower(id, need, own).is_ok()
+            });
+            if !fits {
                 let before = self.before();
                 let message = format!(
                     "field `{base}` is `{}`, but {title} needs `{}`",

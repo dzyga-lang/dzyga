@@ -1945,6 +1945,35 @@ fn a_patch_of_a_spin() {
 }
 
 #[test]
+fn more_precise_result() {
+    let text = "\
+class Animal
+  def copy : Animal
+    Animal.new
+  end
+end
+class Dog < Animal
+  def copy : Dog
+    Dog.new
+  end
+end
+dog = Dog.new
+pet : Animal = dog
+puts dog.copy
+puts pet.copy
+";
+    let (mut editor, path) = one("lsp_more_precise", text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    for (part, hover, place) in [
+        ("puts dog.§copy", "Dog.copy : Dog", "a.dzg:7:6-10"),
+        ("puts pet.§copy", "Animal.copy : Animal", "a.dzg:2:6-10"),
+    ] {
+        assert_eq!(editor.code(&path, part), hover, "{part}");
+        assert_eq!(editor.definition(&path, part), [place], "{part}");
+    }
+}
+
+#[test]
 fn struct_of_one_value() {
     let text = "\
 struct OrderId(Int)

@@ -712,7 +712,11 @@ impl Context {
 
     /// Whether a bare name in the text of the class is a field or a method.
     pub fn has_name(&self, class: ClassId, name: &str) -> bool {
-        self.classes[class].has(name) || self.extends_name(class, name)
+        let info = &self.classes[class];
+        // `abstract def` is only in the mixin itself, not in the code for the type.
+        let is_in_mixin =
+            || (info.link.as_ref()).is_some_and(|link| self.classes[link.mixin].has(name));
+        info.has(name) || self.extends_name(class, name) || is_in_mixin()
     }
 
     /// The class or the struct that this hidden class extends.

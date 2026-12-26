@@ -10,6 +10,7 @@ mod inherit;
 mod json;
 mod keyed;
 mod mixins;
+mod results;
 mod singles;
 
 use std::collections::{HashMap, HashSet};
@@ -44,6 +45,7 @@ pub use groups::{Hidden, LetNeed, SetupInfo, list_tests, lower_group, lower_setu
 pub use inherit::{no_text, show_type};
 use keyed::keyed;
 pub use mixins::{Before, Link, lower_copies};
+pub use results::{Family, WideSuper};
 
 /// Types the language has by itself.
 pub use dzyga_syntax::BUILTIN_TYPES;
@@ -2078,7 +2080,7 @@ impl Builder<'_> {
             } else {
                 self.read_field(field, span)
             };
-            return value;
+            return self.as_text_sees(name, value);
         }
         let is_common = name == "to_s" || name == "hash";
         if is_common && plain {
@@ -2228,7 +2230,7 @@ impl Builder<'_> {
         let is_common = common(name, object).is_some() && args.iter().any(Arg::is_splat);
         if !self.is_overridden(name) && !is_common {
             let value = self.call_function(name, signature, Some(object), args, block, span);
-            return value;
+            return self.as_text_sees(name, value);
         }
         let place = std::mem::take(&mut self.f.call_place);
         let mut infer = Infer::new(signature);
@@ -2255,7 +2257,8 @@ impl Builder<'_> {
             )
         };
         let found = infer.map(|infer| self.finish_infer(infer, signature, place, span));
-        self.call_later(name, values, args, block, found, span)
+        let value = self.call_later(name, values, args, block, found, span);
+        self.as_text_sees(name, value)
     }
 
     /// A call on `self` for which the method or getter is chosen at run time. `values` are the

@@ -367,6 +367,37 @@ end
 }
 
 #[test]
+fn more_precise_result() {
+    let http = "module Http
+  class Base
+    def copy : Base
+      Base.new
+    end
+  end
+  class Child < Base
+    def copy : Child
+      Child.new
+    end
+    def name : String
+      \"child\"
+    end
+  end
+end
+";
+    let patch = |ty: &str| {
+        format!(
+            "patch Http::{ty}\n  def copy : {ty}\n    puts \"{ty}\"\n    original\n  end\nend\n"
+        )
+    };
+    let main = "base : Http::Base = Http::Child.new\nputs base.copy, Http::Child.new.copy.name\n";
+    let child = "Child\nChild\nHttp::Child()\nchild\n";
+    patched("precise_child", http, &patch("Child"), main, child);
+    // A patch of the parent does not touch the method of the heir.
+    let base = "Http::Child()\nchild\n";
+    patched("precise_base", http, &patch("Base"), main, base);
+}
+
+#[test]
 fn patched_method_calls_the_parent() {
     let http = "module Http
   class Base
