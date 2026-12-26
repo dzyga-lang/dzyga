@@ -377,6 +377,7 @@ mod tests {
             place: Span { start: 3, end: 5 },
             environments: vec!["test".into()],
             uses,
+            version: None,
         };
         sources.spins = vec![spin("a", vec![]), spin("b", vec![0])];
         sources.uses = vec![1];
