@@ -92,6 +92,13 @@ fn not_supported_yet() {
             "method `hash` of class `A`",
         ),
         (
+            "own_hash",
+            "class A\n  def ==(o : A) : Bool\n    true\n  end\n  def hash : Int\n    1\n  end\nend\n\
+             puts A.new.hash",
+            "9:6",
+            "method `hash` of class `A`",
+        ),
+        (
             "raises",
             "error Bad\nend\nclass A\n  def f raises Bad\n    raise Bad.new\n  end\nend\nA.new.f",
             "5:5",
@@ -181,4 +188,76 @@ for a in [A.new, B.new]
   puts a.id(1), a.id("s")
 end"##;
     same_with_gc("class_forall", source);
+}
+
+#[test]
+fn internal_and_private() {
+    let source = r##"module Shop
+  internal class Till
+    private total : Int = 1
+    internal def add
+      grow(2)
+    end
+    def sum : Int
+      total
+    end
+    private def grow(n : Int)
+      total += n
+    end
+  end
+  def total : Int
+    till = Till.new
+    till.add
+    till.sum
+  end
+end
+puts Shop.total"##;
+    assert_eq!(same_done("class_internal", source), "3\n");
+}
+
+/// Objects can change, so a constant cannot hold them: the error is the same as in `run`.
+#[test]
+fn object_in_a_constant() {
+    let class = "class A\n  n : Int = 1\nend\nstruct S\n  a : A\nend\n";
+    for (i, code) in ["X = A.new", "X = [A.new]", "X = S.new(a: A.new)"]
+        .into_iter()
+        .enumerate()
+    {
+        let folder = save(
+            &format!("class_constant{i}"),
+            &format!("{class}{code}\nputs X"),
+        );
+        let built = dzyga(&folder, &["build", "a.dzg"]);
+        assert_eq!(built, dzyga(&folder, &["run", "a.dzg"]));
+        assert_eq!(built.0, Some(1));
+        let expected = "constant `X` cannot hold an object of class `A`";
+        assert!(built.2.contains(expected), "{}", built.2);
+    }
+}
+
+#[test]
+fn decorators_of_methods() {
+    let source = r##"decorator loud(word : String)
+  around do |call|
+    puts "#{word} #{call.name}"
+    call.run
+  end
+end
+class A
+  n : Int = 2
+  @loud("a")
+  def f(x : Int) : Int
+    x * n
+  end
+end
+class B < A
+  @loud("b")
+  def f(x : Int) : Int
+    super + 1
+  end
+end
+for a in [A.new, B.new]
+  puts a.f(3)
+end"##;
+    same_with_gc("class_decorators", source);
 }
