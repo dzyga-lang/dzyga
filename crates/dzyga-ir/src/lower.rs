@@ -2344,7 +2344,7 @@ impl<'a> Builder<'a> {
             });
         }
 
-        let around = self.enter_repeated(place_of(body));
+        let around = self.enter_loop(span.start, place_of(body));
         let known = self.flow_now();
         // The counter is separate from the loop variable: that one can be changed in the body.
         let counter = self.emit(InstrKind::Move(first), items.span);

@@ -79,6 +79,17 @@ fn collect(body: &[Expr], in_lambda: bool, is_own: &dyn Fn(&str) -> bool) -> Vec
     found.names
 }
 
+/// The place of the code together with everything in it. Empty code takes no place.
+pub fn place_of(body: &[Expr]) -> Span {
+    match (body.first(), body.last()) {
+        (Some(first), Some(last)) => Span {
+            start: first.span.start,
+            end: last.span.end,
+        },
+        _ => Span { start: 0, end: 0 },
+    }
+}
+
 /// An assignment to a variable.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -86,6 +97,17 @@ pub struct Change {
     pub at: usize,
     /// The start of the closest lambda it is written in.
     pub lambda: Option<usize>,
+    /// The body of the `for` whose own variable this is. Outside of it a variable with the same name
+    /// is another one.
+    pub in_loop: Option<Span>,
+}
+
+impl Change {
+    /// Whether code at this place that uses the name means the same variable.
+    pub fn is_seen_at(&self, place: usize) -> bool {
+        self.in_loop
+            .is_none_or(|body| (body.start..body.end).contains(&place))
+    }
 }
 
 /// All assignments in this code, also in its blocks and lambdas, in file order.
@@ -103,6 +125,8 @@ struct Names<'a> {
     names: Vec<String>,
     /// The start of the closest lambda around.
     lambda: Option<usize>,
+    /// The bodies of `for` around and the names of their variables.
+    loops: Vec<(Vec<String>, Span)>,
     changes: Vec<Change>,
     has_debugger: bool,
     olds: Vec<(Span, Expr)>,
@@ -116,6 +140,7 @@ impl<'a> Names<'a> {
             in_lambda,
             names: Vec::new(),
             lambda: None,
+            loops: Vec::new(),
             changes: Vec::new(),
             has_debugger: false,
             olds: Vec::new(),
@@ -135,10 +160,13 @@ impl Names<'_> {
     }
 
     fn change(&mut self, name: &str, span: Span) {
+        let mut loops = self.loops.iter().rev();
+        let own = loops.find(|(names, _)| names.iter().any(|known| known == name));
         self.changes.push(Change {
             name: name.to_string(),
             at: span.start,
             lambda: self.lambda,
+            in_loop: own.map(|(_, body)| *body),
         });
     }
 
@@ -335,7 +363,11 @@ impl Names<'_> {
                 // The name is needed here too: by it a lambda warns that it already exists outside.
                 self.slots(slots);
                 self.expr(items);
+                let names = slots.iter().flat_map(Slot::names);
+                let names = names.map(|(name, _)| name.to_string());
+                self.loops.push((names.collect(), place_of(body)));
                 self.body(body);
+                self.loops.pop();
             }
             ExprKind::Return(value) | ExprKind::Break(value) | ExprKind::Next(value) => {
                 if matches!(expr.kind, ExprKind::Return(_)) && self.lambda.is_none() {
