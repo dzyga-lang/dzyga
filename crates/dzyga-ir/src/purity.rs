@@ -575,6 +575,15 @@ impl<'a> Purity<'a> {
                     self.ask_key(&mut step, ty(arg));
                 }
             }
+            InstrKind::Field { object, field, .. }
+            | InstrKind::ParentPlace { object, field, .. }
+                if self.rule == Rule::Pure =>
+            {
+                for id in self.classes(ty(object)) {
+                    let lazy = self.program.classes[id].fields[*field].lazy;
+                    step.calls.extend(lazy.map(|func| (func, false)));
+                }
+            }
             // The next call will see this field of a decorator.
             InstrKind::SetSlot { cell, .. } => {
                 let name = function.vars[*cell].name.as_deref().unwrap_or_default();

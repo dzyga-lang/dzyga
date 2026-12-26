@@ -72,7 +72,13 @@ fn formatted(
         let mut text = render::render(&plain, style, &locals, care);
         // `# dynamic` marks a file only in its first line, so it must not get there by itself.
         if !is_dynamic && self::is_dynamic(&text) {
-            text.insert(0, '\n');
+            // `#!` works only in the first line of a file.
+            let at = if text.starts_with("#!") {
+                text.find('\n').map_or(text.len(), |end| end + 1)
+            } else {
+                0
+            };
+            text.insert(at, '\n');
         }
         if is_windows {
             text = text.replace('\n', "\r\n");

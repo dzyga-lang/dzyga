@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::check_dynamic;
+use common::{check, check_dynamic};
 use dzyga_ir::lower;
 use dzyga_syntax::parse;
 
@@ -561,4 +561,39 @@ end
 puts f(E(Int).one(4))",
         "4\n",
     );
+}
+
+/// The value by default is computed with the same `T` as the call.
+#[test]
+fn types_in_values_by_default() {
+    let source = "struct Box(T)
+  v : T
+  def self.make(x : T, z : Box(T) = Box(T).new(v: x)) : T
+    z.v
+  end
+end
+def dflt(x : T, z : Box(T) = Box(T).new(v: x)) : T forall T
+  z.v
+end
+def two(x : T, a : Array(T) = [x], b : Array(T) = a) : Array(T) forall T
+  b
+end
+puts dflt(1), Box(Int).make(2), two(1.5), dflt(\"a\")
+";
+    check(source, "1\n2\n[1.5]\na\n");
+}
+
+/// Only the place tells what `T` is, and there is a contract.
+#[test]
+fn type_from_the_place_with_a_contract() {
+    let source = "def none(n : Int) : Array(T) forall T
+  requires n >= 0
+  ensures result.size == 0
+  []
+end
+x : Array(Float) = none(1)
+x << 2
+puts x
+";
+    check(source, "[2.0]\n");
 }
