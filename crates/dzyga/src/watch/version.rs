@@ -14,6 +14,7 @@ use dzyga_syntax::{Error, Sources};
 use super::link::{Answer, Bundle, Desk};
 use crate::as_warnings;
 use crate::project::Project;
+use crate::rust::signatures;
 
 pub struct Checked {
     pub bundle: Bundle,
@@ -85,6 +86,11 @@ impl Checked {
     /// `None` if the program has to start again.
     pub fn reload(&self, new: &Self) -> Option<Reload> {
         let is_same_text = self.bundle == new.bundle;
+        // Another program runs functions in Rust, and it is ready only before the start.
+        let signatures = |of: &Self| signatures(&of.version.program);
+        if signatures(self) != signatures(new) {
+            return None;
+        }
         let has_debugger = self.has_debugger || new.has_debugger;
         if is_same_text || has_debugger || self.macros != new.macros {
             return None;

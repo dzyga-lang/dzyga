@@ -369,6 +369,8 @@ impl Builder<'_> {
                 SpreadCall::Block { level } => ("call".into(), self.own_block_faults(*level)),
                 SpreadCall::Array => nothing(),
             },
+            // It raises only what its `rust def` names, see `rust_call`.
+            InstrKind::Rust { .. } => nothing(),
             InstrKind::Nil
             | InstrKind::Bool(..)
             | InstrKind::Int(..)
@@ -601,6 +603,7 @@ impl Builder<'_> {
             | InstrKind::Stub { .. }
             | InstrKind::Type(..)
             | InstrKind::ToJson(..)
+            | InstrKind::Rust { .. }
             | InstrKind::ParseJson { .. } => None,
         }
     }

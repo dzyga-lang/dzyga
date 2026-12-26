@@ -57,9 +57,9 @@ fn opens_body(tokens: &[Token], at: usize) -> bool {
     let before = at.checked_sub(1).map(|before| &tokens[before].kind);
     let is_first = matches!(before, None | Some(TokenKind::Newline));
     match &tokens[at].kind {
-        // `abstract def` has no body.
+        // `abstract def` and `rust def` have no body.
         TokenKind::Keyword(Keyword::Def) => {
-            !matches!(before, Some(TokenKind::Name(word)) if word == "abstract")
+            !matches!(before, Some(TokenKind::Name(word)) if word == "abstract" || word == "rust")
         }
         TokenKind::Keyword(
             Keyword::Class

@@ -21,6 +21,7 @@ pub fn problem(_: Around, kind: &InstrKind) -> Option<String> {
         InstrKind::Environment => "`Dzyga.env`",
         InstrKind::ReadFile(_) => "`File`",
         InstrKind::Quote { .. } => "`quote`",
+        InstrKind::Rust { .. } => "`rust def`",
         _ => return None,
     };
     Some(what.into())

@@ -8,8 +8,8 @@ use std::sync::mpsc;
 use std::{process, thread};
 
 use dzyga_interp::{
-    Sequences, Settings, TestEnv, Verdict, check_contract, contract_checks, run_before_worker,
-    run_test,
+    RustCrates, Sequences, Settings, TestEnv, Verdict, check_contract, contract_checks,
+    run_before_worker, run_test,
 };
 
 use super::examples;
@@ -26,6 +26,7 @@ pub fn serve() -> Result<u8, ()> {
     let quiet = |_: io::Error| ();
     let mut project = messages::read_project(&mut io::stdin()).map_err(quiet)?;
     let system = messages::read_system(&mut io::stdin()).map_err(quiet)?;
+    let crates = messages::read_crates(&mut io::stdin()).map_err(quiet)?;
     let seed = messages::read_seed(&mut io::stdin()).map_err(quiet)?;
 
     // The input closed, so the command is gone and we end at once: the test may be endless.
@@ -43,6 +44,8 @@ pub fn serve() -> Result<u8, ()> {
     // The command has already reported errors and warnings.
     let mut program = examples::compile(&mut project, Show::Nothing)?;
     let settings = Settings::gather(&program, system).map_err(|_| ())?;
+    // Our own output is for messages, so what Rust prints goes another way.
+    let settings = settings.with_rust(RustCrates::new(crates, true));
     let project = &project;
     let mut out = io::stdout().lock();
     Message::Ready.write(&mut out).map_err(quiet)?;

@@ -19,6 +19,7 @@ use dzyga_macro::Files;
 
 use crate::project::{Project, check_can_reread};
 use crate::run_to;
+use crate::rust;
 pub use link::Desk;
 use link::{Answer, Link};
 use snapshot::{Changes, Snapshot, Watched};
@@ -174,6 +175,11 @@ impl Runner<'_> {
             Err(()) => (None, Files::default()),
             Ok((mut project, main)) => {
                 let checked = Checked::new(&mut project, main);
+                // The new process builds the same crates once more, and there is nothing to do.
+                let checked = checked.and_then(|checked| {
+                    rust::build(&project, &checked.version.program, false)?;
+                    Ok(checked)
+                });
                 (checked.ok(), project.files)
             }
         };

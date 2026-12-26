@@ -19,6 +19,7 @@ use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
 use crate::run::{Stop, execute, no_constants};
+use crate::rust::Running;
 use crate::settings::Settings;
 use crate::stopping::Living;
 use crate::supervisors::Team;
@@ -431,6 +432,7 @@ pub fn check_contract(
         shapes,
         sources,
         settings,
+        rust: Running::default(),
         left: ALL_STEPS,
         constants: 0,
     };
@@ -502,6 +504,8 @@ struct Runner<'a> {
     shapes: Shapes,
     sources: &'a Sources,
     settings: &'a Settings,
+    /// Constants can call Rust, and they are computed for every call.
+    rust: Running,
     /// How many steps are left for all calls.
     left: usize,
     /// How many of them the constants of the program took.
@@ -644,6 +648,7 @@ impl Runner<'_> {
             mail: Mail::default(),
             team: Team::default(),
             living: Living::default(),
+            rust: self.rust.clone(),
             timers: Timers::default(),
             watch: None,
             is_whole: false,

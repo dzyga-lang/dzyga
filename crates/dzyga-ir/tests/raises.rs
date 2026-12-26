@@ -942,3 +942,60 @@ fn actor_timeout() {
     let code = "error ActorTimeout\nend\nbegin\n  acc.total\nrescue ActorTimeout\n  puts 1\nend";
     wrong(&with_actor(code), "rescue ActorTimeout", &["ActorTimeout"]);
 }
+
+// `rust def`
+
+#[test]
+fn rust_def() {
+    let first = |source: &str| {
+        let sources = Sources::one("a.dzg", source);
+        let tree = parse(source).unwrap();
+        let lowered = lower(&tree);
+        let mut errors = lowered.type_errors;
+        errors.extend(lowered.program.err().unwrap_or_default());
+        assert!(!errors.is_empty(), "{source}");
+        let (line, column) = sources.line_col(errors[0].span.start);
+        (format!("{line}:{column}"), errors[0].message.clone())
+    };
+    for (source, place, words) in [
+        (
+            "class User\nend\nrust def f(a : User)",
+            "3:16",
+            "`User` cannot be passed to Rust",
+        ),
+        (
+            "rust def f(a : Hash(String, Int))",
+            "1:16",
+            "`Array(T)`, `T?` and tuples",
+        ),
+        (
+            "rust def f(a : Array(Symbol))",
+            "1:22",
+            "`Symbol` cannot be passed",
+        ),
+        ("rust def f(a : (Int -> Int))", "1:17", "cannot be passed"),
+        ("rust def f : Set(Int)", "1:14", "cannot be passed"),
+        (
+            "# dynamic\nrust def f(a : Symbol)",
+            "2:16",
+            "cannot be passed",
+        ),
+        (
+            "error NotFound\nend\nrust def f : Int raises NotFound",
+            "3:25",
+            "`raises RustError`",
+        ),
+        (
+            "rust def f : Int raises Error",
+            "1:25",
+            "`raises RustError`",
+        ),
+        ("error RustError\nend", "1:7", "`RustError`"),
+        ("class RustError\nend", "1:7", "`RustError`"),
+        ("rust def f : Int raises RustError\nputs f", "2:6", "`try`"),
+    ] {
+        let (found, message) = first(source);
+        assert_eq!(found, place, "{source}: {message}");
+        assert!(message.contains(words), "{source}: {message}");
+    }
+}

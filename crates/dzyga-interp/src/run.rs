@@ -8,9 +8,9 @@ use std::time::Duration;
 use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
     Bang, BinaryOp, Block, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
-    Function, InstrKind, Known, Miss, OuterVar, Program, Region, RegionKind, Spread, SpreadCall,
-    TimerSource, Ty, UPDATE, VarId, Written, Wrong, in_update, is_library, library_method,
-    uses_table,
+    Function, Instr, InstrKind, Known, Miss, OuterVar, Program, Region, RegionKind, Spread,
+    SpreadCall, TimerSource, Ty, UPDATE, VarId, Written, Wrong, in_update, is_library,
+    library_method, uses_table,
 };
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
@@ -44,6 +44,7 @@ use crate::quick;
 use crate::range::Range;
 use crate::ready;
 use crate::renew::{self, Moved, Noting, Renewer};
+use crate::rust::{Given, Running, Ticket};
 use crate::settings::Settings;
 use crate::short;
 use crate::singles;
@@ -210,6 +211,8 @@ struct Rare {
     /// Set if this only stands for the code that has sent a message with `async`: here the answer
     /// goes. The code itself is not running here.
     reply: Option<Rc<Future>>,
+    /// The call of a function in Rust that has not been answered yet, when the actor was put aside.
+    ticket: Option<Rc<Ticket>>,
 }
 
 impl Frame {
@@ -427,6 +430,13 @@ impl Frame {
     /// Whether it is a function from a file, not a built-in one and not a service call.
     fn is_own_code(&self) -> bool {
         self.steps.is_none() && !Program::is_builtin(self.func)
+    }
+
+    /// Whether this is a `rust def`: nothing is written inside it, so errors point at its call.
+    fn is_rust(&self, program: &Program) -> bool {
+        let blocks = &program.functions[self.func].blocks;
+        let mut instrs = blocks[0].instrs.iter();
+        instrs.any(|instr| matches!(instr.kind, InstrKind::Rust { .. }))
     }
 
     /// Whether this service call waits for a method: the call above it is this method.
@@ -855,6 +865,7 @@ fn run_all<'a>(
         mail: Mail::default(),
         team: Team::default(),
         living: Living::default(),
+        rust: Running::default(),
         timers: Timers::default(),
         watch: None,
         is_whole: true,
@@ -1055,6 +1066,93 @@ enum Halt {
     Late,
     /// There is a new version of the code.
     Renews,
+}
+
+/// What a call of a function in Rust has ended with.
+enum FromRust {
+    Value(Value),
+    Exit(Exit),
+    /// The code below does not wait any more, the call with this number was the one that waited.
+    /// When the actor goes on, the same instruction will run again.
+    Aside(usize),
+    /// See `Halt::Late`.
+    Late,
+}
+
+#[inline(never)]
+fn call_rust(
+    program: &Program,
+    frames: &mut Stack,
+    input: &mut Input,
+    output: &mut Output,
+    instr: &Instr,
+) -> Result<FromRust, Stop> {
+    let InstrKind::Rust {
+        function,
+        args,
+        ty,
+        error,
+    } = &instr.kind
+    else {
+        unreachable!("this is a call of Rust");
+    };
+    let crates = output.settings.rust();
+    let top = frames.len() - 1;
+    let frame = &mut frames[top];
+    let ticket = frame.rare.as_mut().and_then(|rare| rare.ticket.take());
+    let ticket = match ticket {
+        Some(ticket) => ticket,
+        None => {
+            // Rust prints right to the terminal or to the file.
+            output.out.flush()?;
+            let args: Vec<&Value> = args.iter().map(|arg| &frame.vars[*arg]).collect();
+            match Ticket::new(crates, function, &args) {
+                Ok(ticket) => ticket,
+                Err(reason) => return Ok(FromRust::Exit(panic(program, frames, reason))),
+            }
+        }
+    };
+    let stop = input.stop_flag();
+    let answer = loop {
+        if let Some(answer) = output.rust.wait(crates, &ticket, output.out)? {
+            break answer;
+        }
+        if stop.swap(false, Ordering::Relaxed) {
+            output.rust.stop(&ticket);
+            return Ok(FromRust::Exit(panic_on_stop(program, frames)));
+        }
+        if let Some(code) = input.signal()
+            && !frames.asked.is_noted()
+        {
+            frames.note_signal(code);
+        }
+        if let Some(exit) = frames.interrupted() {
+            output.rust.stop(&ticket);
+            return Ok(FromRust::Exit(exit));
+        }
+        if frames.is_late() {
+            return Ok(FromRust::Late);
+        }
+        if frames.has_limits()
+            && let Some(call) = frames.expired()
+        {
+            let frame = &mut frames[top];
+            frame.next -= 1;
+            frame.rare_mut().ticket = Some(ticket);
+            return Ok(FromRust::Aside(call));
+        }
+    };
+    let given = output.rust.read(program, &ticket, function, *ty, answer);
+    Ok(match given {
+        Ok(Given::Value(value)) => FromRust::Value(value),
+        Ok(Given::Error(message)) => {
+            let class = error.expect("only a function with `raises` gives an error");
+            let object = json::error(program, class, message);
+            let place = place(program, frames);
+            FromRust::Exit(Exit::raise(Raised::value(object, Some(place))))
+        }
+        Err(reason) => FromRust::Exit(panic(program, frames, reason)),
+    })
 }
 
 fn go_on(
@@ -1638,6 +1736,18 @@ fn go_on(
                 Ok(Value::Type(ty))
             }
             InstrKind::ToJson(value) => json::write(program, &vars[*value]),
+            InstrKind::Rust { .. } => match call_rust(program, frames, input, output, instr)? {
+                FromRust::Value(value) => Ok(value),
+                FromRust::Exit(exit) => {
+                    leave(program, frames, exit)?;
+                    continue;
+                }
+                FromRust::Aside(call) => {
+                    time_out(program, frames, call)?;
+                    continue;
+                }
+                FromRust::Late => return Ok(Halt::Late),
+            },
             InstrKind::ParseJson { text, ty, error } => {
                 let built = match vars[*text].inner() {
                     Value::Str(text) => {
@@ -4107,7 +4217,10 @@ fn place(program: &Program, frames: &[Frame]) -> Span {
             None => near(function, frame.block),
         }
     };
-    while !frames[place].is_own_code() || span(place).is_none_or(is_library) {
+    while !frames[place].is_own_code()
+        || span(place).is_none_or(is_library)
+        || place > 0 && frames[place].is_rust(program)
+    {
         // Nobody has called an actor that starts again, so the place is its `spawn`.
         if let Some(
             Steps::Restart(Restart {

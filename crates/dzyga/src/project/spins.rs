@@ -4,9 +4,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use dzyga_syntax::{Error, Needed, Sources, Span, Spin, Spinfile, module_of, parse_spinfile_at};
+use dzyga_syntax::{
+    Error, Needed, RustFolder, Sources, Span, Spin, Spinfile, module_of, parse_spinfile_at,
+};
 
 use super::{SPINFILE, is_root};
+use crate::rust::{CrateFolder, find_crate};
 
 /// What all `Spinfile`s of a program say.
 #[derive(Default)]
@@ -16,6 +19,8 @@ pub struct Found {
     pub sources: Sources,
     /// Folders of the spins by their numbers. The paths are real.
     pub folders: Vec<PathBuf>,
+    /// The crates in Rust of the project and of the spins.
+    pub crates: Vec<CrateFolder>,
     /// What is wrong in `Spinfile`s, in their order.
     pub errors: Vec<Error>,
     pub unread: Vec<(PathBuf, io::Error)>,
@@ -40,6 +45,7 @@ pub fn find_spins(
         }],
     };
     let (spinfile, uses, _) = search.look(root);
+    search.rust(None, root, &spinfile);
     let Search { mut found, .. } = search;
     found.sources.environments = spinfile.environments;
     found.sources.uses = uses;
@@ -89,6 +95,25 @@ impl Search<'_> {
             }
         }
         (spinfile, uses, file)
+    }
+
+    /// Finds the crate of this `Spinfile`.
+    fn rust(&mut self, spin: Option<usize>, root: &Path, spinfile: &Spinfile) {
+        let Some(RustFolder { path, span }) = &spinfile.rust else {
+            return;
+        };
+        match find_crate(root, path) {
+            Ok(folder) => self.found.crates.push(CrateFolder {
+                spin,
+                root: fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+                folder,
+                place: *span,
+            }),
+            Err(message) => self.found.errors.push(Error {
+                span: *span,
+                message,
+            }),
+        }
     }
 
     /// The number of the spin from the `Spinfile` in the folder `user`.
@@ -142,6 +167,7 @@ impl Search<'_> {
         let (spinfile, uses, file) = self.look(&folder);
         self.around.pop();
         let number = self.found.folders.len();
+        self.rust(Some(number), &folder, &spinfile);
         self.found.folders.push(folder);
         self.found.sources.spins.push(Spin {
             name: name.clone(),

@@ -289,6 +289,7 @@ impl Names<'_> {
             | ExprKind::Chain(value) => self.expr(value),
             ExprKind::Expect(expect) => self.expr(&expect.command),
             ExprKind::Debugger(_) => self.has_debugger = true,
+            ExprKind::RustCode => {}
             ExprKind::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);
