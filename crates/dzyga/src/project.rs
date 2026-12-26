@@ -261,9 +261,7 @@ impl Project {
 
     /// Shows errors found before the start of the program.
     pub fn show(&self, errors: Vec<Error>) {
-        let errors = errors.into_iter();
-        let errors = errors.map(|error| self.sources.explain(error)).collect();
-        show(&self.sources, errors);
+        show(&self.sources, self.sources.explain_all(errors));
     }
 
     /// Shows why the program stopped.

@@ -547,8 +547,7 @@ fn flush(out: &mut dyn Write) -> Result<(), ()> {
 
 /// The same for errors found before the run.
 pub fn explain(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {
-    let errors = errors.into_iter().map(|error| sources.explain(error));
-    show(to, sources, errors.collect());
+    show(to, sources, sources.explain_all(errors));
 }
 
 pub fn show(to: &mut dyn Write, sources: &Sources, errors: Vec<Error>) {

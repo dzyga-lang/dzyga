@@ -172,6 +172,26 @@ fn conditions_are_bool() {
     }
 }
 
+/// Nobody needs what the block gives, but the variable still needs a type.
+#[test]
+fn types_of_branches_at_the_end_of_a_block() {
+    let message = "branches have different types: `Int` and `String`";
+    for code in [
+        "[1].each { |n| x = if n > 0 then 1 else \"a\" end }",
+        "[1].map { |n| x = if n > 0 then 1 else \"a\" end }",
+        "[1].each do |n|\n  x = case n\n    in 1 then 1\n    in other then \"a\"\n  end\nend",
+        "f = ->(n : Int) { x = if n > 0 then 1 else \"a\" end }",
+        "loop { x = if true then 1 else \"a\" end }",
+        "[1].each do |n|\n  x = if n > 0 then 1 else \"a\" end\n  x\nend",
+        "[1].each do |n|\n  x = if n > 0 then 1 else \"a\" end\n  next x\nend",
+        "loop do\n  x = if true then 1 else \"a\" end\n  break x\nend",
+    ] {
+        check_error(code, "\"a\"", message);
+    }
+    check_ok("[1].each { |n| if n > 0 then 1 else \"a\" end }");
+    check_ok("[1].each { |n| x = if n > 0 then 1 else nil end }");
+}
+
 #[test]
 fn types_of_branches() {
     let source = "ready = true\nx = if ready then 1 else 2.5 end";

@@ -159,8 +159,7 @@ fn parse(
         })) => (test.stubs, test.body, Vec::new()),
         Ok(_) => unreachable!("an example is one test"),
         Err(errors) => {
-            let errors = errors.into_iter();
-            let errors = errors.map(|error| project.sources.explain(error)).collect();
+            let errors = project.sources.explain_all(errors);
             (Vec::new(), Vec::new(), errors)
         }
     };
@@ -240,8 +239,7 @@ fn is_working(test: &Test) -> bool {
 }
 
 fn fail(project: &Project, test: &mut Test, errors: Vec<Error>) {
-    let errors = errors.into_iter();
-    let errors = errors.map(|error| project.sources.explain(error)).collect();
+    let errors = project.sources.explain_all(errors);
     test.stubs.clear();
     test.body.clear();
     test.example = Some(Example { errors });

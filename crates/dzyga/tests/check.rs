@@ -69,6 +69,30 @@ fn check_shows_warnings() {
     assert!(stderr.contains("warning: `n` already exists"), "{stderr}");
 }
 
+/// The code stands in the program twice, but the person wrote it once.
+#[test]
+fn check_shows_an_error_from_a_macro_once() {
+    let twice = "macro twice(x, &body)\n  quote\n    puts $x\n    $body\n    puts $x\n    $body\n  \
+                 end\nend\n";
+    let source = format!("{twice}twice(1) do\n  puts nope\nend");
+    let words = &["unknown name `nope`"];
+    check_one("check_macro_once", &source, "check", "a.dzg:10:8: ", words);
+    check_one(
+        "check_macro_once_run",
+        &source,
+        "run",
+        "a.dzg:10:8: ",
+        words,
+    );
+    let source = format!("{twice}twice(lost) do\n  puts nope\nend");
+    let (_, _, stderr) = one("check_macro_two", &source, "check");
+    assert_eq!(places(&stderr).len(), 2, "{stderr}");
+    let warned = "n = 1\ntwice(n) do\n  for n in 1..2\n    puts n\n  end\nend\nputs n";
+    let (code, _, stderr) = one("check_macro_warning", &format!("{twice}{warned}"), "check");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr.matches("warning: ").count(), 1, "{stderr}");
+}
+
 #[test]
 fn check_the_whole_project() {
     let files: &[(&str, &[u8])] = &[

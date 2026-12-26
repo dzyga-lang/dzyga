@@ -258,8 +258,8 @@ fn with_limit<T>(project: &mut Project, code: impl FnOnce(&mut Project) -> T) ->
 }
 
 fn problems(sources: &Sources, errors: Vec<Error>, is_warning: bool) -> Vec<Problem> {
-    let errors = errors.into_iter().map(|error| {
-        let Error { span, message } = sources.explain(error);
+    let errors = sources.explain_all(errors).into_iter().map(|error| {
+        let Error { span, message } = error;
         let file = sources.file(span.start);
         let text = &file.text;
         let start = (span.start - file.start).min(text.len());

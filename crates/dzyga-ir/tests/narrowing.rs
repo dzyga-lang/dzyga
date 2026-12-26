@@ -132,6 +132,41 @@ fn after_a_loop() {
     check_ok("while true\n  x = load\n  break if x\nend\nputs x + 1");
 }
 
+/// The variable of `for` is another one, whatever happens to it.
+#[test]
+fn a_loop_with_a_variable_of_the_same_name() {
+    let after = |code: &str| format!("if x\n  {code}\n  puts x + 1\nend");
+    check_ok(&after("for x in [1, 2]\n    puts x\n  end"));
+    check_ok(&after("for x in [1, 2]\n    x += 1\n  end"));
+    check_ok(&after("for (x, y) in [(1, 2)]\n    x, y = (y, x)\n  end"));
+    check_ok(&after(
+        "while ready\n    for x in [1, 2]\n      x += 1\n    end\n    puts x + 1\n  end",
+    ));
+    check_ok(&after(
+        "[1].each do |i|\n    for x in [1, 2]\n      x += 1\n    end\n    puts x + 1\n  end",
+    ));
+    check_ok(&after(
+        "g = ->() do\n    for x in [1, 2]\n      x += 1\n    end\n  end\n  g.call",
+    ));
+    // Its own changes still matter inside.
+    let inside = |code: &str| format!("for x in [1, nil]\n  next unless x\n  {code}\nend");
+    check_ok(&inside("puts x + 1"));
+    check_nil(
+        &inside("while ready\n    puts x + 1\n    x = load\n  end"),
+        &["x"],
+    );
+    check_nil(
+        &inside("g = ->() { x = nil }\n  g.call\n  puts x + 1"),
+        &["x"],
+    );
+    // And a change of the outer one next to the loop.
+    check_nil(
+        "if x\n  while ready\n    puts x + 1\n    for x in [1]\n      puts x\n    end\n    x = load\n  \
+         end\nend",
+        &["x"],
+    );
+}
+
 #[test]
 fn field_is_not_narrowed() {
     let code = "admin = User.new\nif admin.city\n  puts admin.city.size\nend";
