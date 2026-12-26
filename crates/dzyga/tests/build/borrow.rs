@@ -266,3 +266,129 @@ fn one_writes_or_many_read() {
         array_ok(code);
     }
 }
+
+/// `f` puts one array under two names: its code stands right in the place of the call.
+fn through_a_block(call: &str, args: &str) -> String {
+    format!(
+        "\
+def copy(from : borrow Array(Int), to : borrow mut Array(Int), depth : Int) : Int
+  return copy(from, to, depth - 1) if depth > 0
+  before = from.size
+  to << 7
+  before * 100 + from.size
+end
+def own(from : borrow Array(T), to : borrow mut Array(T)) : Int forall T
+  to << from[0]
+  to.size
+end
+def pour(from : borrow Array(Int), to : borrow mut Array(Int), &block : Int -> nil) : nil
+  puts \"body\"
+  to << from[0]
+  try block.call(to.size)
+end
+struct Pen
+  n : Int = 0
+  def draw(from : borrow Array(Int), to : borrow mut Array(Int)) : Int
+    to << from[0]
+    n
+  end
+  def +(to : borrow mut Array(Int)) : Int
+    to << n
+    n
+  end
+end
+def f(x : Array(Int), y : Array(Int), &block : Int -> nil) : nil
+  puts \"start\"
+  {call}
+  try block.call(x.size)
+end
+a = [1]
+c = [1]
+f({args}) {{ |n| puts n }}
+puts a, c
+"
+    )
+}
+
+#[test]
+fn one_array_under_two_names() {
+    for (i, (call, function, output)) in [
+        ("puts copy(x, y, 3)", "copy", "101\n1\n[1]\n[1, 7]\n"),
+        (
+            "puts copy(to: y, from: x, depth: 0)",
+            "copy",
+            "101\n1\n[1]\n[1, 7]\n",
+        ),
+        ("puts own(x, y)", "own", "2\n1\n[1]\n[1, 1]\n"),
+        ("puts Pen.new.draw(x, y)", "Pen.draw", "0\n1\n[1]\n[1, 1]\n"),
+        (
+            "pour(x, y) { |n| puts n }",
+            "pour",
+            "body\n2\n1\n[1]\n[1, 1]\n",
+        ),
+        (
+            "pour(from: y << 3, to: x << 4) { |n| puts n }",
+            "pour",
+            "body\n3\n3\n[1, 4, 1]\n[1, 3]\n",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let place = match call.strip_prefix("puts ") {
+            Some(_) => "29:8",
+            None => "29:3",
+        };
+        let reason = format!(
+            "`from` and `to` of `{function}` are the same array, but one of them is `borrow mut`"
+        );
+        let source = through_a_block(call, "a, a");
+        same_panic(&format!("borrow_twice_{i}"), &source, place, &reason);
+        let source = through_a_block(call, "a, c");
+        let expected = format!("start\n{output}");
+        assert_eq!(same_done(&format!("borrow_apart_{i}"), &source), expected);
+    }
+}
+
+#[test]
+fn a_second_name_is_not_compiled_yet() {
+    let source = "def copy(from : borrow Array(Int), to : borrow mut Array(Int))\n  to << 1\nend\n\
+                  a = [1]\nb = a\ncopy(a, b)";
+    check_errors("borrow_second", source, &[("5:5", "not supported yet")]);
+}
+
+/// `self` lies in the array that the method gets under another name.
+fn element(body: &str, param: &str) -> String {
+    format!(
+        "\
+struct Point
+  x : Int = 0
+  def go(all : {param} Array(Point), depth : Int) : Int
+    return go(all, depth - 1) if depth > 0
+    {body}
+  end
+end
+def f(a : Array(Point), b : Array(Point), &block : Int -> nil) : nil
+  try block.call(a[0].go(b, 3))
+end
+points = [Point.new(x: 1)]
+f(points, points) {{ |n| puts n }}
+f(points, [Point.new(x: 7)]) {{ |n| puts n }}
+"
+    )
+}
+
+#[test]
+fn a_method_sees_its_struct_in_the_array() {
+    let body = "before = all[0].x\n    x += 5\n    before * 100 + all[0].x";
+    let source = element(body, "borrow");
+    assert_eq!(same_done("borrow_self", &source), "106\n707\n");
+}
+
+#[test]
+fn an_element_cannot_grow_its_array() {
+    // The array would move to another place, and `self` would stay in the old one.
+    let source = element("all << Point.new\n    x += 5\n    x", "borrow mut");
+    let expected = "not supported yet: a method of an element that gets its array `points`";
+    check_errors("borrow_grow", &source, &[("11:18", expected)]);
+}

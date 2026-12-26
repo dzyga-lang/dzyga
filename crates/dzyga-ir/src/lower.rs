@@ -78,6 +78,7 @@ pub use console::{Added, Console, Opened};
 pub use contracts::old_name;
 use debugger::Point;
 pub use debugger::Stopped;
+pub use decorators::PARAM;
 use decorators::{DecoratorInfo, Wrapped, only_calls};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
