@@ -113,8 +113,7 @@ fn operator_cannot_change_its_struct() {
 fn structs_that_are_not_supported() {
     for (i, (ty, value)) in [
         ("Hash(Int, Int)", "{1 => 2}"),
-        ("Array(Int)?", "nil"),
-        ("Array(Int)", "[1]"),
+        ("Array(Hash(Int, Int))", "[]"),
         ("nil", "nil"),
     ]
     .into_iter()

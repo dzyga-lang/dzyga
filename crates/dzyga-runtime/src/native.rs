@@ -1,6 +1,8 @@
 //! The part of a compiled program that is written in Rust. The program calls these functions by
 //! name, so names and parameters here must match `dzyga-native/src/llvm.rs`.
 
+pub mod arrays;
+pub mod later;
 pub mod strings;
 
 use std::cmp::Ordering;
@@ -288,7 +290,19 @@ fn bytes(room: i64, item: usize) -> Option<usize> {
     Some(bytes.max(1))
 }
 
-/// Moves the elements to a place for `room` of them, `item` is the size of one in bytes.
+/// Moves the elements to a place for `room` of them. Null if there is no memory.
+///
+/// # Safety
+/// See `dzyga_grow`.
+unsafe fn realloc_items(data: *mut c_void, room: i64, item: usize) -> *mut c_void {
+    // SAFETY: the caller promises this.
+    bytes(room, item).map_or(std::ptr::null_mut(), |bytes| unsafe {
+        realloc(data, bytes)
+    })
+}
+
+/// Moves the elements to a place for `room` of them, `item` is the size of one in bytes. The array
+/// is on the stack of the program.
 ///
 /// # Safety
 /// `data` must be from this function and not freed, or null.
@@ -300,11 +314,11 @@ pub unsafe extern "C" fn dzyga_grow(
     item: usize,
 ) -> *mut c_void {
     // SAFETY: the caller promises this.
-    let place = bytes(room, item).map(|bytes| unsafe { realloc(data, bytes) });
-    match place {
-        Some(place) if !place.is_null() => place,
-        _ => stop(site, None, &no_memory(room)),
+    let place = unsafe { realloc_items(data, room, item) };
+    if place.is_null() {
+        stop(site, None, &no_memory(room));
     }
+    place
 }
 
 #[cfg_attr(dzyga_native, unsafe(no_mangle))]

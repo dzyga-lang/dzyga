@@ -4,8 +4,11 @@
 //! With `DZYGA_SANITIZE=1` the programs are built with AddressSanitizer: it finds reads of freed
 //! memory and memory that is freed twice.
 //!
-//! With `DZYGA_GC=1` the GC runs before every string: a string that it does not see is lost at once,
-//! and not after a megabyte of others. Both can be set together.
+//! With `DZYGA_GC=1` the GC runs before every string and array: one that it does not see is lost at
+//! once, and not after a megabyte of others.
+//!
+//! With `DZYGA_SHARED=1` the compiler puts every array in the heap, even one with a single owner.
+//! All three can be set together.
 
 use std::env;
 use std::ffi::OsStr;
@@ -44,6 +47,7 @@ mod only_requires;
 mod output;
 mod ranges;
 mod settings;
+mod shared_arrays;
 mod shared_tables;
 mod stack;
 mod strings;
@@ -121,7 +125,7 @@ fn same(name: &str, source: &str) -> Outcome {
     compiled
 }
 
-/// The change of the code that turns on the GC before every string.
+/// The change of the code that turns on the GC before every string and array.
 const ALWAYS: &str = "s/@dzyga_heap(i1 zeroext false)/@dzyga_heap(i1 zeroext true)/";
 
 /// The same as `same_done`, and one more time with the GC before every string.

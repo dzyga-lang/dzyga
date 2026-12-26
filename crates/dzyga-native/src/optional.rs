@@ -10,8 +10,9 @@ use dzyga_ir::{BinaryOp, own_operator};
 use dzyga_ir::{BlockId, ClassId, End, FuncId, Function, InstrKind, Program, Ty, Use, VarId};
 use dzyga_syntax::Error;
 
+use crate::arrays::{borrowed, on_stack};
 use crate::check::unsupported;
-use crate::structs::{calls, has_self, inner, method, parts, visit};
+use crate::structs::{calls, has_self, inner, method, parts, visit_value};
 
 /// What lies in each variable: `T?` also where the IR says `T`, if `nil` gets there.
 pub fn stored(program: &Program, function: &Function) -> Vec<Ty> {
@@ -162,7 +163,7 @@ pub fn check(
                 }
                 _ => continue,
             };
-            let places = places.get_or_insert_with(|| Places::new(program, function));
+            let places = places.get_or_insert_with(|| Places::new(program, id));
             let Some(path) = places.path(object) else {
                 if only_reads {
                     continue;
@@ -195,17 +196,31 @@ fn has_args(kind: &InstrKind) -> bool {
     }
 }
 
-struct Places<'a> {
+/// Whose the struct or the array of a variable is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Root {
+    /// Only this function sees it.
+    Own,
+    /// `self` or a part of it.
+    Itself,
+    Shared,
+}
+
+pub struct Places<'a> {
     program: &'a Program,
     function: &'a Function,
     stored: Vec<Ty>,
     /// Instructions that write each unnamed variable.
     made: HashMap<VarId, Vec<&'a InstrKind>>,
     before: Vec<Vec<BlockId>>,
+    /// Arrays that lie on the stack of this function, and those that it got with `borrow`.
+    own: HashSet<VarId>,
+    borrowed: HashSet<VarId>,
 }
 
 impl<'a> Places<'a> {
-    fn new(program: &'a Program, function: &'a Function) -> Self {
+    pub fn new(program: &'a Program, id: FuncId) -> Self {
+        let function = &program.functions[id];
         let mut made: HashMap<VarId, Vec<&InstrKind>> = HashMap::new();
         for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
             if function.vars[instr.target].name.is_none() {
@@ -218,6 +233,8 @@ impl<'a> Places<'a> {
             stored: stored(program, function),
             made,
             before: blocks_before(function),
+            own: on_stack(program, id),
+            borrowed: borrowed(program, id),
         }
     }
 
@@ -237,24 +254,39 @@ impl<'a> Places<'a> {
     }
 
     /// Whether a change of this struct or array stays inside the function.
-    fn is_local(&self, mut id: VarId) -> bool {
+    fn is_local(&self, id: VarId) -> bool {
+        self.root(id) == Root::Own
+    }
+
+    pub fn root(&self, mut id: VarId) -> Root {
         loop {
+            if let Ty::Array(_) = self.function.vars[id].ty {
+                return match self.own.contains(&id) && !self.borrowed.contains(&id) {
+                    true => Root::Own,
+                    false => Root::Shared,
+                };
+            }
+            if id == 0 && has_self(self.function) {
+                return Root::Itself;
+            }
             if id < self.function.params {
-                let is_self = id == 0 && has_self(self.function);
-                return !is_self && matches!(self.function.vars[id].ty, Ty::Struct(_));
+                return match self.function.vars[id].ty {
+                    Ty::Struct(_) => Root::Own,
+                    _ => Root::Shared,
+                };
             }
             if self.function.vars[id].name.is_some() {
-                return true;
+                return Root::Own;
             }
             let Some([kind]) = self.made.get(&id).map(Vec::as_slice) else {
-                return false;
+                return Root::Shared;
             };
             id = match inner(kind) {
                 InstrKind::Copy(from) | InstrKind::Move(from) => *from,
                 InstrKind::Field { object, .. } | InstrKind::Member { object, .. } => *object,
                 InstrKind::Index { target, .. } => *target,
-                InstrKind::New(_) => return true,
-                _ => return false,
+                InstrKind::New(_) => return Root::Own,
+                _ => return Root::Shared,
             };
         }
     }
@@ -371,7 +403,7 @@ fn holds(program: &Program, ty: Ty, class: ClassId) -> bool {
     let types = &program.types;
     let is_place = |ty| matches!(ty, Ty::Optional(_)) && types.without_nil(ty) == Ty::Struct(class);
     let mut found = is_place(ty);
-    visit(program, ty, |ty| {
+    visit_value(program, ty, |ty| {
         found |= parts(program, ty).into_iter().any(is_place);
         !found
     });
@@ -386,7 +418,7 @@ fn find_clearing(program: &Program) -> Clearing {
     let mut callers: HashMap<FuncId, Vec<FuncId>> = HashMap::new();
     for (id, function) in program.functions.iter().enumerate() {
         let own = found.entry(id).or_default();
-        let places = Places::new(program, function);
+        let places = Places::new(program, id);
         for instr in function.blocks.iter().flat_map(|block| &block.instrs) {
             // The caller does not see variables of this function.
             let called = calls_on(program, function, &instr.kind);

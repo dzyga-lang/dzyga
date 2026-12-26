@@ -3989,7 +3989,8 @@ impl<'a> Builder<'a> {
         let any = infer
             .as_ref()
             .and_then(|infer| self.block_result(infer, whole, place));
-        if args.iter().any(Arg::is_splat) {
+        let spread_rest = self.spread_rest(signature, args, &given.written);
+        if args.iter().any(Arg::is_splat) && spread_rest.is_none() {
             let call = SpreadCall::Function {
                 func: signature.id,
                 name: name.into(),
@@ -4010,6 +4011,10 @@ impl<'a> Builder<'a> {
         let mut defaults = Vec::new();
         for (param, value) in signature.params.iter().zip(given.params) {
             let value = match (value, param.default) {
+                _ if let Some(items) = spread_rest.clone().filter(|_| param.rest) => {
+                    let ty = self.cx.array_of(param.ty);
+                    self.emit_typed(items, ty, span)
+                }
                 _ if param.rest => {
                     let items = rest.take().unwrap_or_default();
                     self.rest_array(items, param.ty, span)
