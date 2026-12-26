@@ -329,19 +329,24 @@ fn in_a_timer() {
 // `try`
 
 #[test]
-fn without_try() {
-    let words = ["`InputError`", "`try gets`"];
-    wrong("line = gets", "gets", &words);
-    wrong("puts gets ?? \"a\"", "gets", &words);
-    wrong("puts gets?.to_i", "gets", &words);
-    wrong("f = ->() { gets }", "gets", &words);
-    wrong("try 5\nx = 1", "try", &[]);
+fn error_of_gets_is_not_named() {
+    let words = ["`gets` can raise", "`raises InputError`", "`f`"];
+    for body in [
+        "line = gets",
+        "puts gets ?? \"a\"",
+        "puts gets?.to_i",
+        "try 5\n  x = gets",
+    ] {
+        wrong(&format!("def f\n  {body}\nend"), "gets", &words);
+    }
 }
 
 #[test]
-fn with_try() {
+fn gets_with_and_without_try() {
     for source in [
         "line = try gets",
+        "puts try gets?.to_i",
+        "f = ->() { try gets }",
         "line = gets rescue nil",
         "puts try [gets, gets]",
         "puts \"#{try gets}\"",
@@ -349,7 +354,10 @@ fn with_try() {
         "begin\n  puts try gets\nrescue Error\nend",
         "e = assert_raises(InputError) { try gets }",
     ] {
-        assert_eq!(lower(&parse(source).unwrap()).type_errors, [], "{source}");
+        for source in [source.to_string(), source.replace("try ", "")] {
+            let lowered = lower(&parse(&source).unwrap());
+            assert_eq!(lowered.type_errors, [], "{source}");
+        }
     }
 }
 

@@ -105,19 +105,21 @@ fn result_is_dynamic_even_with_a_type() {
 }
 
 #[test]
-fn call_needs_try() {
-    check_error(ADD, "puts add(1, 2)", "add(1, 2)", &["`try`"]);
+fn call_can_raise_any_error() {
+    check(ADD, "puts add(1, 2), try add(1, 2)", "3\n3\n");
+    check_error(
+        ADD,
+        "def f\n  puts add(1, 2)\nend\nf",
+        "add(1, 2)",
+        &["`raises Error`"],
+    );
     check_error(
         ADD,
         "def f\n  puts try add(1, 2)\nend\nf",
         "add(1, 2)",
         &["`raises Error`"],
     );
-    check(
-        ADD,
-        "def f raises Error\n  puts try add(1, 2)\nend\ntry f",
-        "3\n",
-    );
+    check(ADD, "def f raises Error\n  puts add(1, 2)\nend\nf", "3\n");
 }
 
 #[test]
@@ -130,26 +132,17 @@ fn objects() {
         "user : User = try User.new(name: \"Anya\")\nputs user.name",
         "Anya\n",
     );
-    check_error(
-        lib,
-        "User.new(name: \"Anya\")",
-        "User.new(name: \"Anya\")",
-        &["`try`"],
-    );
-    check_error(
-        lib,
-        "puts Pair.new(a: 1, b: 2)",
-        "Pair.new(a: 1, b: 2)",
-        &["`try`"],
-    );
+    check(lib, "puts User.new(name: \"Anya\").name", "Anya\n");
+    let words = &["`raises Error`"];
+    let inside = |code: &str| format!("def f\n  {code}\nend");
+    let user = "User.new(name: \"Anya\")";
+    check_error(lib, &inside(user), user, words);
+    let pair = "Pair.new(a: 1, b: 2)";
+    check_error(lib, &inside(pair), pair, words);
     // The parent runs its code too.
     let child = "class Admin < User\nend\n";
-    check_error(
-        lib,
-        &format!("{child}Admin.new(name: \"Anya\")"),
-        "Admin.new(name: \"Anya\")",
-        &["`try`"],
-    );
+    let admin = "Admin.new(name: \"Anya\")";
+    check_error(lib, &format!("{child}{}", inside(admin)), admin, words);
     check(
         lib,
         &format!("{child}admin = try Admin.new(name: \"Anya\")\nputs admin.name"),
@@ -2071,7 +2064,12 @@ class User
 end
 ";
     check(user, "puts try User.new(\"a\")", "User(name: \"a\")\n");
-    check_error(user, "User.new(\"a\")", "User.new(\"a\")", &["`try`"]);
+    check_error(
+        user,
+        "def f\n  User.new(\"a\")\nend",
+        "User.new(\"a\")",
+        &["`raises Error`"],
+    );
     check(
         user,
         "class Admin < User\n  level : Int\nend\nputs try Admin.new(\"a\", level: 5)

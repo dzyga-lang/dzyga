@@ -89,9 +89,9 @@ fn wrong_calls() {
 }
 
 #[test]
-fn useless_try() {
-    check_ok("f = users.async.find(1)");
-    check_error("f = try users.async.find(1)", "try", &["`try`"]);
+fn async_raises_nothing() {
+    check_ok("f = users.async.find(1)\ng = try users.async.find(1)");
+    check_ok("def f(users : Users)\n  x = users.async.find(1)\nend");
 }
 
 #[test]
@@ -150,19 +150,29 @@ fn a_class_can_have_its_own_async() {
 }
 
 #[test]
-fn await_needs_try() {
-    let words = &["`NotFound`", "`try`"];
+fn await_can_raise() {
+    let code = |body: &str| format!("def get(users : Users) : Int\n  {body}\nend");
+    let words = &["`NotFound`", "`get` does not say so"];
     let call = "users.async.find(1).await";
-    check_error(call, call, words);
-    check_error("f = users.async.find(1)\nputs f.await", "f.await", words);
-    check_ok("puts try users.async.find(1).await\nputs (users.async.find(2).await rescue 0)");
-    check_error("puts try users.async.total.await", "try", &["`try`"]);
+    check_error(&code(call), call, words);
+    check_error(&code(&format!("try {call}")), call, words);
+    let two = "f = users.async.find(1)\n  f.await";
+    check_error(&code(two), "f.await", words);
+    check_ok(&code("users.async.find(2).await rescue 0"));
+    check_ok("puts try users.async.find(1).await\nputs users.async.find(1).await");
+    check_ok("puts try users.async.total.await");
 }
 
 #[test]
 fn await_in_a_method_with_raises() {
-    check_ok("def get(users : Users) : Int raises NotFound\n  try users.async.find(1).await\nend");
-    check_ok("def get(users : Users) : Int raises ActorDown\n  try users.async.total.await\nend");
+    for before in ["", "try "] {
+        for (error, call) in [("NotFound", "find(1)"), ("ActorDown", "total")] {
+            check_ok(&format!(
+                "def get(users : Users) : Int raises {error}\n  \
+                 {before}users.async.{call}.await\nend"
+            ));
+        }
+    }
 }
 
 #[test]
@@ -182,16 +192,16 @@ fn the_result_has_its_type() {
 }
 
 #[test]
-fn written_type_needs_try() {
-    let start = "def get(f : Future(Int)) : Int raises Error\n  ";
-    check_error(
-        &format!("{start}f.await\nend"),
-        "f.await",
-        &["`Error`", "`try`"],
-    );
-    let end =
-        "try f.await\nend\nputs try get(users.async.total)\nputs try get(users.async.find(1))";
-    check_ok(&format!("{start}{end}"));
+fn written_type_can_raise() {
+    let code = |raises: &str, call: &str| {
+        format!(
+            "def get(f : Future(Int)) : Int{raises}\n  {call}\nend\n\
+             puts get(users.async.total)\nputs try get(users.async.find(1))"
+        )
+    };
+    check_ok(&code(" raises Error", "f.await"));
+    check_ok(&code(" raises Error", "try f.await"));
+    check_error(&code("", "f.await"), "f.await", &["`raises Error`"]);
 }
 
 #[test]
@@ -241,7 +251,9 @@ fn a_future_is_not_a_key() {
 fn within_is_checked_as_the_call_after_it() {
     check_ok("puts users.within(9.seconds).total, users.within(9.seconds).async.total.await");
     let call = "users.within(9.seconds).find(1)";
-    check_error(call, call, &["`NotFound`", "`try`"]);
+    let code = format!("def get(users : Users) : Int\n  {call}\nend");
+    check_error(&code, call, &["`raises NotFound`"]);
+    check_ok(call);
     let call = "users.within(9.seconds).nope";
     check_error(call, call, &["`nope`"]);
     check_error("users.within(9).total", "9", &["`Duration`", "`Int`"]);

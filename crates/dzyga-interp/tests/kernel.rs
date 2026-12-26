@@ -107,12 +107,13 @@ fn dbg_does_not_hide_its_value() {
 }
 
 #[test]
-fn input_and_try() {
-    let words = ["InputError", "`try Kernel.gets`"];
-    wrong("line = Kernel.gets", "Kernel.gets", &words);
-    // The advice does not touch a call without `Kernel.` inside.
-    wrong("Kernel.puts gets", "gets", &["`try gets`"]);
+fn input() {
+    let words = ["`raises InputError`"];
+    let code = "def f\n  line = Kernel.gets\nend";
+    wrong(code, "Kernel.gets", &words);
+    wrong("def f\n  Kernel.puts gets\nend", "gets", &words);
     for source in [
+        "puts [Kernel.gets]",
         "puts [try Kernel.gets]",
         "puts [(Kernel.gets rescue nil)]",
         "puts [Kernel.gets!]",

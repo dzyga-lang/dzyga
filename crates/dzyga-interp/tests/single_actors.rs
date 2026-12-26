@@ -215,10 +215,10 @@ fn nobody_starts_it_by_hand() {
 #[test]
 fn calls_by_the_name() {
     let code = "puts Metrics[\"abc\"]\nMetrics.limit = 5\nMetrics.limit += 1\nputs Metrics.limit\n\
-                puts try Metrics.find(\"a\")\nputs (Metrics.find(\"\") rescue 0)";
-    check(&metrics(code), "3\n6\n7\n0\n");
-    let source = metrics("x = Metrics.find(\"a\")");
-    check_error(&source, "Metrics.find(\"a\")", &["try"]);
+                puts try Metrics.find(\"a\")\nputs Metrics.find(\"a\")\nputs (Metrics.find(\"\") rescue 0)";
+    check(&metrics(code), "3\n6\n7\n7\n0\n");
+    let source = metrics("def f\n  Metrics.find(\"a\")\nend");
+    check_error(&source, "Metrics.find(\"a\")", &["`raises NotFound`"]);
     let source = metrics("Metrics?.add");
     check_error(&source, "Metrics?.add", &["`Metrics.add`"]);
 }

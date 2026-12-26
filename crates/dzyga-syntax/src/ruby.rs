@@ -5,7 +5,7 @@ pub fn ruby_hint(name: &str) -> Option<String> {
     let advice = match name {
         "until" => "write `while !(...)`",
         "ensure" => "write `finally`",
-        "yield" => "take the block as the parameter `&block` and call it: `try block.call(...)`",
+        "yield" => "take the block as the parameter `&block` and call it: `block.call(...)`",
         "and" => "write `&&`",
         "or" => "write `||`",
         "not" => "write `!`",

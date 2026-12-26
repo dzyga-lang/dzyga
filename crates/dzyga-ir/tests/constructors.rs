@@ -148,23 +148,28 @@ fn only_parameters_are_accepted() {
 }
 
 #[test]
-fn needs_try() {
+fn can_raise() {
     let down = "error Down\nend\n";
     let new = "def self.new(id : Int) : User raises Down\n    raise Down.new if id == 0\n    super(name: \"\", hash: \"\")\n  end";
     let user = format!("{down}{}", user(new));
     let call = "User.new(1)";
-    wrong(&format!("{user}user = {call}"), call, &["Down", "try"]);
+    fine(&format!("{user}user = {call}"));
+    let get = |class: &str| format!("def get : {class}\n  {class}.new(1)\nend");
+    wrong(&format!("{user}{}", get("User")), call, &["raises Down"]);
     let admin = format!("{user}class Admin < User\nend\n");
     let call = "Admin.new(1)";
-    wrong(&format!("{admin}user = {call}"), call, &["Down", "try"]);
+    fine(&format!("{admin}user = {call}"));
+    wrong(&format!("{admin}{}", get("Admin")), call, &["raises Down"]);
     let own = "def self.new : Admin\n    super(1)\n  end";
     wrong(
         &format!("{user}class Admin < User\n  {own}\nend"),
         "super(1)",
         &["Down"],
     );
-    let own = "def self.new : Admin raises Down\n    try super(1)\n  end";
-    fine(&format!("{user}class Admin < User\n  {own}\nend"));
+    for call in ["super(1)", "try super(1)"] {
+        let own = format!("def self.new : Admin raises Down\n    {call}\n  end");
+        fine(&format!("{user}class Admin < User\n  {own}\nend"));
+    }
     wrong(
         &format!("{}User.new!(\"a\")", body(SUPER)),
         "User.new!(\"a\")",

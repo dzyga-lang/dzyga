@@ -1136,9 +1136,12 @@ end
     ] {
         assert_eq!(editor.code(&path, part), want, "{part}");
     }
-    let (mut editor, path) = one("lsp_input_without_try", "line = gets\nputs line\n");
+    let (mut editor, path) = one(
+        "lsp_input_not_named",
+        "def ask\n  line = gets\n  puts line\nend\n",
+    );
     let problems = editor.problems(&path);
-    assert!(problems[0].contains("`try gets`"), "{problems:?}");
+    assert!(problems[0].contains("`raises InputError`"), "{problems:?}");
     assert_eq!(editor.code(&path, "puts §line"), "line : String?");
 }
 

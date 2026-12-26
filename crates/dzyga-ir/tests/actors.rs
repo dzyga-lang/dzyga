@@ -123,14 +123,14 @@ fn own_spawn() {
 }
 
 #[test]
-fn raises_needs_try() {
-    let actor = "a = Account.spawn\na.withdraw(5)";
-    check_error(
-        actor,
-        "a.withdraw(5)",
-        &["`withdraw`", "`NotEnoughMoney`", "`try`"],
-    );
+fn method_that_can_raise() {
+    check_ok("a = Account.spawn\na.withdraw(5)");
     check_ok("a = Account.spawn\ntry a.withdraw(5)");
+    check_error(
+        "def f(a : Account)\n  a.withdraw(5)\nend",
+        "a.withdraw(5)",
+        &["`withdraw`", "`raises NotEnoughMoney`", "`f`"],
+    );
 }
 
 #[test]

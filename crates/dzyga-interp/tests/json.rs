@@ -626,9 +626,9 @@ fn bang_and_try() {
         &["JsonError: line 1"],
     );
     check_error(
+        "def f : Int\n  JSON.parse(\"[\", Int)\nend",
         "JSON.parse(\"[\", Int)",
-        "JSON.parse(\"[\", Int)",
-        &["`JsonError`", "`try`"],
+        &["`raises JsonError`"],
     );
     check(
         "x = JSON.parse(\"[\", Int) rescue 2\nputs x\n\

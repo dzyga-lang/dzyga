@@ -5224,11 +5224,7 @@ fn when_instead_of_in() {
 fn not_and_yield_inside_an_expression() {
     check_error("puts not ready", "1:6", &["`!`"]);
     check_error("a && not b", "1:6", &["`!`"]);
-    check_error(
-        "puts yield 1",
-        "1:6",
-        &["`&block`", "`try block.call(...)`"],
-    );
+    check_error("puts yield 1", "1:6", &["`&block`", "`block.call(...)`"]);
 }
 
 #[test]

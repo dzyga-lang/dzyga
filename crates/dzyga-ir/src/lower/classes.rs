@@ -1189,8 +1189,8 @@ impl Context {
             && !method.on_class
         {
             let message = format!(
-                "`{}` cannot have `raises`: `try` has no place where it is called. Catch the \
-                 error inside",
+                "`{}` cannot have `raises`: nobody expects an error where it is called. \
+                 Catch the error inside",
                 def.name
             );
             self.type_error(raised.span, message);
@@ -1899,7 +1899,7 @@ impl Builder<'_> {
             written: Written::default(),
             block: None,
         };
-        let old = self.emit_compound(read, place);
+        let old = self.emit(read, place);
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, None, |b| {
                 let new = b.value_as(value, hint);
@@ -1942,10 +1942,7 @@ impl Builder<'_> {
             let value = self.lent_value(value, hint, lent);
             return self.write_self(name, setter.as_deref(), field.as_ref(), value, place);
         }
-        let why = self.f.compound.clone();
-        let around = std::mem::replace(&mut self.f.no_try, why);
         let old = self.self_call(name, &[], None, place);
-        self.f.no_try = around;
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, None, |b| {
                 let value = b.value_as(value, hint);

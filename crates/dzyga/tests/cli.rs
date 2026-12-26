@@ -1836,8 +1836,11 @@ fn long_output_is_cut() {
 }
 
 #[test]
-fn gets_in_a_test_needs_try() {
-    let path = save("test_gets", "test \"a\" do\n  puts gets\nend");
+fn error_of_gets_in_a_function_of_tests() {
+    let path = save(
+        "test_gets",
+        "def f\n  puts gets\nend\ntest \"a\" do\n  f\nend",
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")
         .arg("test")
@@ -1848,7 +1851,7 @@ fn gets_in_a_test_needs_try() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains(":2:8: `gets` can raise `InputError`: write `try gets`"),
+        stderr.contains(":2:8: `gets` can raise `InputError`, but `f` does not say so"),
         "{stderr}"
     );
 }
@@ -1857,7 +1860,7 @@ fn gets_in_a_test_needs_try() {
 fn tests_do_not_read_the_input() {
     let path = save(
         "test_input",
-        "test \"a\" do\n  assert try gets == nil && ARGS.empty?\nend",
+        "test \"a\" do\n  assert try gets == nil && ARGS.empty?\n  assert gets == nil\nend",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")

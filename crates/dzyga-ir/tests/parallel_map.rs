@@ -120,15 +120,14 @@ fn errors_of(source: &str) -> Vec<String> {
 // Errors in the block
 
 #[test]
-fn no_try() {
+fn uncaught_errors() {
     let find =
         "error NotFound\nend\ndef find(n : Int) : Int raises NotFound\n  raise NotFound.new\nend\n";
-    let call = |name: &str| format!("{find}[1].{name} {{ |n| try find(n) }}");
-    let place = |name: &str| format!("[1].{name} {{ |n| try find(n) }}");
+    let call = |name: &str| format!("{find}def all\n  [1].{name} {{ |n| find(n) }}\nend");
     let text = |name: &str| {
         let source = call(name);
         let errors = errors(&source);
-        assert_eq!(errors[0].0, place(name));
+        assert_eq!(errors[0].0, "find(n)");
         errors[0].1.replace("parallel_map", "map")
     };
     assert_eq!(text("map"), text("parallel_map(limit: 1)"));
@@ -136,7 +135,8 @@ fn no_try() {
         "{find}[1].parallel_map(limit: 1) {{ |n| find(n) rescue 0 }}"
     ));
     check_ok(&format!(
-        "{find}def all : Array(Int) raises NotFound
+        "{find}puts [1].parallel_map(limit: 1) {{ |n| find(n) }}
+def all : Array(Int) raises NotFound
   try [1].parallel_map(limit: 1) {{ |n| try find(n) }}\nend"
     ));
 }

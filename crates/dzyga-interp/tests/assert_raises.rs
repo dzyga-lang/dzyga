@@ -279,7 +279,7 @@ fn leaving_what_is_inside() {
     );
 }
 
-// `try`
+// Blocks
 
 #[test]
 fn inside_another_block() {

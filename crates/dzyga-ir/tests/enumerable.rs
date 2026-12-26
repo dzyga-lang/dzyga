@@ -239,7 +239,9 @@ class Bag
     raise Broken.new
   end
 end
-puts Bag.new.map { |n| n }";
+def all : Array(Int)
+  Bag.new.map { |n| n }
+end";
     let found = errors(source);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].1.contains("`map` can raise `Broken`"), "{found:?}");

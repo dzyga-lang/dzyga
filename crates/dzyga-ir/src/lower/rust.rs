@@ -122,9 +122,6 @@ impl Builder<'_> {
             signature: "".into(),
             place,
         };
-        if error.is_some() {
-            self.may_raise();
-        }
         let ty = self.cx.result_type(self.scope, def);
         let function = Rc::new(function.signed());
         let kind = InstrKind::Rust {

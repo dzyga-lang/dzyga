@@ -174,7 +174,7 @@ struct Gen<'a> {
     funcs: Vec<Func>,
     /// What `return` gives if it is allowed here.
     result: Option<Ty>,
-    /// Whether `try` is allowed here.
+    /// Whether an error can go further from here.
     raises: bool,
     lines: Vec<String>,
     indent: usize,
@@ -596,7 +596,7 @@ impl Gen<'_> {
             self.line(&format!("while {name} < 3"));
             self.line(&format!("  {name} += 1"));
         } else {
-            // `loop` is a method with a block, it would need its own `try`.
+            // `loop` is a method with a block, no errors leave it.
             self.raises = false;
             self.line("loop do");
             self.line(&format!("  {name} += 1"));

@@ -495,9 +495,7 @@ fn gets_reads_the_next_line() {
         "=> \"Anya\"\n=> \"Anya\"\n",
     );
     check("try gets\n", "=> nil\n");
-    let (out, errors, _) = run("gets\n1\n");
-    assert_eq!(out, "=> 1\n");
-    assert!(errors.contains("`try gets`"), "{errors}");
+    check("gets\n1\n2\n", "=> \"1\"\n=> 2\n");
 }
 
 // Project
