@@ -122,6 +122,17 @@ fn given(program: &Program, function: &Function, kind: &InstrKind, stored: &[Ty]
             "to_f" => Some(program.types.optional(Ty::Float)),
             _ => None,
         },
+        // The only methods of an array here that give its element.
+        InstrKind::Method { receiver, name, .. }
+        | InstrKind::Member {
+            object: receiver,
+            name,
+            ..
+        } if let Ty::Array(id) = ty(receiver)
+            && matches!(&**name, "first" | "last") =>
+        {
+            Some(program.types.optional(program.types.item(id)))
+        }
         kind @ (InstrKind::Method { .. } | InstrKind::Member { .. }) => {
             let (_, class, found) = method(program, function, kind)?;
             match found {

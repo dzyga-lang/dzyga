@@ -467,6 +467,10 @@ impl Code<'_, '_> {
                 name,
                 ..
             } => {
+                if matches!(&**name, "first" | "last") {
+                    self.edge_item(target, *array, &**name == "last");
+                    return false;
+                }
                 let value = self.array_method(*array, name);
                 self.store(target, self.ty(target), &value);
             }
@@ -1120,6 +1124,29 @@ impl Code<'_, '_> {
     fn end_growing(&mut self, ready: usize) {
         self.line(&format!("br label %l{ready}"));
         writeln!(self.text, "l{ready}:").unwrap();
+    }
+
+    /// `first` and `last`: there is `nil` if the array is empty.
+    fn edge_item(&mut self, target: VarId, array: VarId, is_last: bool) {
+        self.flush();
+        let (header, item) = (self.header(array), self.item_ty(array));
+        let size = self.get(&header, SIZE);
+        let empty = self.value(&format!("icmp eq i64 {size}, 0"));
+        let (some, none, end) = (self.name(), self.name(), self.name());
+        self.line(&format!("br i1 {empty}, label %l{none}, label %l{some}"));
+        writeln!(self.text, "l{some}:").unwrap();
+        let index = match is_last {
+            true => self.value(&format!("sub i64 {size}, 1")),
+            false => "0".into(),
+        };
+        let place = self.item_place(&header, item, &index);
+        self.read_item(target, item, &place);
+        self.line(&format!("br label %l{end}"));
+        writeln!(self.text, "l{none}:").unwrap();
+        self.set_nil(target);
+        self.line(&format!("br label %l{end}"));
+        writeln!(self.text, "l{end}:").unwrap();
+        self.known.remove(&target);
     }
 
     /// `size` and `empty?`.

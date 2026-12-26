@@ -559,7 +559,7 @@ fn is_value(ty: Ty) -> bool {
 fn could_be_plain(types: &crate::Types, ty: Ty) -> bool {
     match ty {
         Ty::Param(_) => true,
-        Ty::Struct(_) | Ty::Enum(_) => {
+        Ty::Struct(_) | Ty::Class(_) | Ty::Enum(_) => {
             let args = types.args(ty).unwrap_or_default();
             args.iter().all(|arg| could_be_part(types, *arg))
         }
