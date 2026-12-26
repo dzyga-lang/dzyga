@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dzyga_ir::Console;
-use dzyga_syntax::{Part, Sources, Tree};
+use dzyga_syntax::{Part, Sources, Tree, parse_spinfile};
 
 /// Each text has its own place, as in the console.
 fn parse(text: &str) -> Tree {
@@ -67,6 +67,30 @@ fn all_methods_and_only_them() {
                 "{value}.{name}: {errors:?}"
             );
         }
+    }
+}
+
+/// The syntax crate has its own list of these names. A spin with one of them would hide it.
+#[test]
+fn no_spin_has_a_name_of_the_language() {
+    let console = Console::open(&[], &Sources::default()).console.unwrap();
+    let names = console.names(None).into_iter();
+    let names: Vec<_> = names
+        .filter(|name| name.starts_with(char::is_uppercase))
+        .collect();
+    assert!(names.iter().any(|name| name == "Json"), "{names:?}");
+    for name in names {
+        let mut spin = String::new();
+        for (i, letter) in name.char_indices() {
+            if letter.is_uppercase() && i > 0 {
+                spin.push('_');
+            }
+            spin.push(letter.to_ascii_lowercase());
+        }
+        let source = format!("spin \"{spin}\", path: \"../{spin}\"");
+        let errors = parse_spinfile(&source).expect_err(&name);
+        let message = format!("already has `{name}`");
+        assert!(errors[0].message.contains(&message), "{name}: {errors:?}");
     }
 }
 

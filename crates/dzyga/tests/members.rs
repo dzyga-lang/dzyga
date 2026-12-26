@@ -741,3 +741,27 @@ fn settings_and_console_of_the_root() {
     assert!(out.contains('5'), "{out}{errors}");
     assert!(errors.contains("`Billing`"), "{out}{errors}");
 }
+
+/// `other.dzg` belongs to `apps/web`, so it is in the way only there.
+#[test]
+fn check_of_one_file_is_as_strict_as_run() {
+    let more = [
+        ("apps/web/other.dzg", "puts 5\n"),
+        ("apps/web/lib.dzg", TEST),
+    ];
+    let repo = Repo::new("two_mains", &more);
+    for folder in ["", "apps/web"] {
+        let file = if folder.is_empty() {
+            "apps/web/main.dzg"
+        } else {
+            "main.dzg"
+        };
+        let checked = repo.run(folder, &["check", file]);
+        assert_eq!(checked, repo.run(folder, &["run", file]));
+        assert_eq!((&*checked.0, checked.2), ("", 1), "{}", checked.1);
+        assert!(checked.1.contains("other.dzg:1:1: "), "{}", checked.1);
+    }
+    repo.check("", &["check", "apps/web/lib.dzg"], "");
+    repo.check("", &["check", "apps/cli/main.dzg"], "");
+    repo.check("", &["check"], "");
+}

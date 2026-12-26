@@ -585,6 +585,22 @@ fn panic_in_a_macro() {
 }
 
 #[test]
+fn macro_that_never_ends() {
+    let words = ["macro `m` was stopped", "10000000 steps"];
+    for body in ["while true\n  end", "[1].each { |x| loop { } }"] {
+        check_error(&format!("macro m\n  {body}\nend\nputs 1\nm"), "m", &words);
+    }
+}
+
+#[test]
+fn long_macro() {
+    let source = "macro m\n  i = 0\n  while i < 1000000\n    i += 1\n  end\n  quote\n    puts 1\n  \
+                  end\nend\nm";
+    let outcome = launch(&[("main.dzg", source)]);
+    assert_eq!(outcome.output, "1\n");
+}
+
+#[test]
 fn dbg_and_assert_show_names_as_they_are_written() {
     let source =
         "macro m(x)\n  quote\n    result = $x\n    dbg result + 1\n    result.foo\n  end\nend\nm 5";

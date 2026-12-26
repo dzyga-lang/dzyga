@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dzyga_interp::{Asked, Code, MacroEnv, STOPPED, Stop, TextParts, Value, run_macro};
+use dzyga_interp::{
+    Asked, Code, MACRO_STEPS, MacroEnv, STOPPED, Stop, TOO_LONG, TextParts, Value, run_macro,
+};
 use dzyga_ir::{MacroProgram, lower_macros};
 use dzyga_syntax::ast::{self, ExprKind, Macro, Quote, StrPiece};
 use dzyga_syntax::names::{self, Found, Origins, name_places};
@@ -1021,6 +1023,10 @@ fn stopped(
     // See `Files::stop_with`.
     if error.message == STOPPED {
         let text = format!("macro `{name}` was stopped: it works for too long");
+        return now.error(call.head, text);
+    }
+    if error.message == TOO_LONG {
+        let text = format!("macro `{name}` was stopped: it did not end in {MACRO_STEPS} steps");
         return now.error(call.head, text);
     }
     if let Some((id, needs)) = asked(args) {

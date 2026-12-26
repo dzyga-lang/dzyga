@@ -168,6 +168,16 @@ pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
     lower_trees(trees, None, Some((sources, None)), true)
 }
 
+/// The same, and if the file number `file` has commands, it is checked like the one being run. A
+/// file without them is not a program, so other files can have commands.
+pub fn lower_project_check(trees: &[Tree], file: usize, sources: &Sources) -> Lowered {
+    if trees[file].body.iter().all(is_declaration) {
+        return lower_project_tests(trees, sources);
+    }
+    let name = &sources.file(trees[file].start).name;
+    lower_trees(trees, Some(file), Some((sources, Some(&**name))), true)
+}
+
 /// The same as `lower_project_tests`, or as `lower_file_tests` if `is_project` is not set, together
 /// with the types of all expressions. For an editor.
 pub fn lower_seeing(trees: &[Tree], is_project: bool, sources: &Sources) -> Lowered {
@@ -1844,6 +1854,7 @@ impl<'a> Builder<'a> {
 
     /// Code after `return`, `break`, `next` and `raise` is checked but does not get into the IR.
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
+        let kind = self.ready_hash(kind);
         if self.f.blocks[self.f.current].end.is_none() {
             self.set_type(target, &kind, span);
             if self.is_sent(&kind) {

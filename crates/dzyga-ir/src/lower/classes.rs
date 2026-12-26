@@ -867,6 +867,11 @@ impl Context {
             self.check_struct_fields(class);
         }
         for field in &class.fields {
+            // `x.to_s` is always a string, even if only the parent of `x` is known.
+            if field.name == "to_s" && !is_named(&field.ty, "String") {
+                let message = "`to_s` returns a string, write `: String`";
+                self.error(field.ty.span, message);
+            }
             let is_message = class.kind == ClassKind::Error && field.name == MESSAGE;
             if is_message && !is_named(&field.ty, "String") {
                 let message = "`message` is the text of the error, write `message : String`";
