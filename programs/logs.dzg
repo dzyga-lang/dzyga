@@ -14,6 +14,11 @@ error BadLine
   message : String = "line #{number}: #{reason}"
 end
 
+error NoSummary
+  name : String
+  message : String = "no summary for #{name}"
+end
+
 # workaround: no String#chars and no way to read one character of a string.
 # Strings can only be compared, so every character is found by a binary search in this table.
 ASCII = [
@@ -133,7 +138,7 @@ class LogParser
 
   private
 
-  # Unpacking an array into names would panic on a short line.
+  # Unpacking an array into names would be an error on a short line.
   def padded(fields : Array(String)) : Array(String)
     missing = 5 - fields.size
     [*fields, *(1..missing).map { |_| "" }]
@@ -240,7 +245,7 @@ for request in requests
   summaries[name]?.add(request.duration)
 end
 rows = summaries.keys.sort.map do |name|
-  summary = summaries[name] ?? panic("the key is from the same Hash")
+  summary = summaries[name] ?? raise NoSummary.new(name:)
   [name, "#{summary.count}", "#{summary.average.round}", "#{summary.slowest}"]
 end
 table("Routes", [["route", "count", "average", "slowest"], *rows])

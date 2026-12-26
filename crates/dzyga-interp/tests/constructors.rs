@@ -650,5 +650,8 @@ fn new_with_a_bang() {
         panic!("{errors:?}");
     };
     assert_eq!(&source[error.span.start..error.span.end], "User.new!(1)");
-    assert!(error.message.contains("write `new ?? panic"), "{error:?}");
+    assert!(
+        error.message.contains("write `new ?? raise ..."),
+        "{error:?}"
+    );
 }

@@ -1,4 +1,4 @@
-# When a method of an actor stops with a `panic`, the actor falls. The one who has called it can
+# When a method of an actor stops with an error, the actor falls. The one who has called it can
 # catch that, and the actor starts again from its first state.
 
 actor Printer
@@ -40,6 +40,10 @@ end
 
 puts (twice(printer) rescue 0)
 
+error NoPrinter < CodeError
+  message : String = "there is no own printer"
+end
+
 # This actor creates another one, so it is its owner.
 actor Office
   own : Printer? = nil
@@ -49,7 +53,7 @@ actor Office
   end
 
   def own : Printer
-    own ?? panic("there is no own printer")
+    own ?? raise NoPrinter.new
   end
 
   # Without a `rescue` the one who waits falls too.

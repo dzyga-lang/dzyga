@@ -542,7 +542,7 @@ fn what_a_group_cannot_do() {
         check_error(&source, "balance(5)", message);
     }
     let message = "unknown name `n!`: there is no variable or function called that, `!` does not come \
-                   by itself: write `n ?? panic(\"...\")`, and an error from `raises` goes further \
+                   by itself: write `n ?? raise ...`, and an error from `raises` goes further \
                    without it";
     let source = group("let n : Int = 1\nit \"a\" do\n  puts n!\nend");
     check_error(&source, "n!", message);

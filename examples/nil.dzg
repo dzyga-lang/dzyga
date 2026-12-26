@@ -65,4 +65,9 @@ puts speed ?? "slow"
 empty : Array(Int) = []
 puts empty.first ?? 0
 puts [3, 4].first!
-puts (find(2) ?? panic("there is no user 2")).name
+error NotFound
+  id : Int
+  message : String = "there is no user #{id}"
+end
+
+puts (find(2) ?? raise NotFound.new(id: 2)).name

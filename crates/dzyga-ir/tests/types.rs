@@ -1063,12 +1063,12 @@ fn errors_instead_of_a_panic() {
 
 #[test]
 fn unknown_name_with_bang() {
-    let words = &["`add!`", "`add ?? panic"];
+    let words = &["`add!`", "`add ?? raise ..."];
     shop_error("calc.add!(1)", "calc.add!(1)", words);
     shop_error(
         "user = User.new\nuser.name!",
         "user.name!",
-        &["`name!`", "`name ?? panic"],
+        &["`name!`", "`name ?? raise ..."],
     );
 }
 

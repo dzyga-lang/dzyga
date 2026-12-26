@@ -8,6 +8,11 @@ error NotANumber
   message : String = "`#{text}` is not a number"
 end
 
+error WrongDivisor < CodeError
+  by : Int
+  message : String = "cannot divide by #{by}"
+end
+
 # workaround: no String#chars and no way to read one character of a string.
 # Strings can only be compared, so every character is found by a binary search in this table.
 ASCII = [
@@ -133,7 +138,7 @@ struct BigInt
 
   # Division by a small number: the quotient and the remainder, both without the sign.
   def divide(by : Int) : (BigInt, Int)
-    panic "division by zero" if by <= 0
+    raise WrongDivisor.new(by:) if by <= 0
     rest = 0
     parts = reverse(groups).map do |group|
       value = rest * BASE + group

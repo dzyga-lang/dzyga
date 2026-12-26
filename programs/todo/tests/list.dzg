@@ -1,3 +1,7 @@
+error NotRepeated
+  message : String = "the task does not repeat"
+end
+
 describe TodoList do
   let list = TodoList.new(today: Date.new(year: 2026, month: 12, day: 24))
 
@@ -27,7 +31,7 @@ describe TodoList do
 
   it "repeats a task" do
     list.add("gym @today *weekly")
-    copy = list.finish("1") ?? panic("the task does not repeat")
+    copy = list.finish("1") ?? raise NotRepeated.new
     assert copy.id == 2
     assert copy.due == Date.new(year: 2026, month: 12, day: 31)
     assert list.open.size == 1

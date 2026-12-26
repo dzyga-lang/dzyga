@@ -24,5 +24,7 @@ begin { puts([1, 5].map() {|id| find($id) }) } rescue $e : NotFound { puts($e.me
 puts([1, 5].map() {|id| (find($id) rescue <"guest">) })
 users = [2, 6].map() {|id| begin { find($id) } rescue NotFound { <"nobody"> } }
 puts($users)
-def find!(id : Int) : String { begin { find($id) } rescue $e : NotFound { panic($e.message()) } }
+error UnknownUser < CodeError
+end
+def find!(id : Int) : String { begin { find($id) } rescue $e : NotFound { raise UnknownUser.new(message: $e.message()) } }
 puts(find!(1))
