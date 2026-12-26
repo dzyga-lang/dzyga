@@ -246,7 +246,7 @@ impl<W: Write> Server<W> {
         let uri = document.get("uri").text();
         match (method, uri) {
             ("initialized", _) if self.can_watch => {
-                let watchers = ["**/*.dzg", "**/Spinfile"];
+                let watchers = ["**/*.dzg", "**/Spinfile", "**/Spinfile.lock"];
                 let watchers = watchers.map(|glob| object([("globPattern", glob.into())]));
                 let options = object([("watchers", Json::List(watchers.into()))]);
                 let method = "workspace/didChangeWatchedFiles";

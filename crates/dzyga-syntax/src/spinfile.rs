@@ -1,5 +1,12 @@
 use crate::{BUILTIN_TYPES, Error, Op, Span, StrPart, Style, Token, TokenKind, lex_at};
 
+mod dynamic;
+mod needed;
+mod spinspec;
+
+pub use needed::{Needed, Origin};
+pub use spinspec::{Spinspec, parse_spinspec_at};
+
 /// The language version that the command understands.
 const VERSION: &str = "0.1";
 /// Environments that the commands start programs in, so every project has them.
@@ -9,8 +16,6 @@ const LIST: &str = "write the environments like this: `environments :development
                     :production`, their names have only small letters, digits and `_`";
 
 const RUST: &str = "write the folder of the Rust crate like this: `rust \"rust\"`";
-
-const SPIN: &str = "write a spin like this: `spin \"http\", path: \"../http\"`";
 
 /// Modules of the language besides its types. A spin cannot have such a module.
 const TAKEN: &[&str] = &[
@@ -37,6 +42,8 @@ pub struct Spinfile {
     /// How `dzyga fmt` writes the code.
     pub format: Style,
     pub spins: Vec<Needed>,
+    /// Set by `allow_dynamic false`: spins that can be dynamic anyway and their places.
+    pub no_dynamic: Option<Vec<(String, Span)>>,
     pub rust: Option<RustFolder>,
 }
 
@@ -46,17 +53,6 @@ pub struct RustFolder {
     pub path: String,
     /// Where `"rust"` is.
     pub span: Span,
-}
-
-/// `spin "http", path: "../http"`
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Needed {
-    pub name: String,
-    /// Where `"http"` is.
-    pub name_span: Span,
-    pub path: String,
-    /// Where `"../http"` is.
-    pub path_span: Span,
 }
 
 /// The only module of the spin with this name: `HttpClient` for `http_client`.
@@ -75,6 +71,7 @@ impl Default for Spinfile {
             environments: ENVIRONMENTS.map(String::from).to_vec(),
             format: Style::default(),
             spins: Vec::new(),
+            no_dynamic: None,
             rust: None,
         }
     }
@@ -100,6 +97,7 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
     let mut environments = None;
     let mut format = None;
     let mut spins: Vec<Needed> = Vec::new();
+    let mut no_dynamic = None;
     let mut rust = None;
     while let Some(line) = next_line(&mut rest) {
         let (word, args) = line.split_first().expect("empty lines are skipped");
@@ -116,9 +114,15 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
             TokenKind::Name(name) if name == "format" => {
                 Style::read(line, &mut rest).map(|style| format = Some(style))
             }
-            TokenKind::Name(name) if name == "spin" => read_spin(line, &spins).map(|spin| {
+            TokenKind::Name(name) if name == "spin" => needed::read(line, &spins).map(|spin| {
                 spins.push(spin);
             }),
+            TokenKind::Name(name) if name == "allow_dynamic" && no_dynamic.is_some() => {
+                dynamic::again(line)
+            }
+            TokenKind::Name(name) if name == "allow_dynamic" => {
+                dynamic::read(line).map(|found| no_dynamic = Some(found))
+            }
             TokenKind::Name(name) if name == "rust" && rust.is_some() => {
                 fail(whole(line), "`rust` in `Spinfile` already exists")
             }
@@ -134,6 +138,7 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
         environments: environments.unwrap_or(default.environments),
         format: format.unwrap_or(default.format),
         spins,
+        no_dynamic: no_dynamic.flatten(),
         rust,
     })
 }
@@ -197,75 +202,6 @@ fn read_environments(word: &Token, args: &[Token]) -> Result<Vec<String>, Error>
     Ok(names)
 }
 
-fn read_spin(line: &[Token], known: &[Needed]) -> Result<Needed, Error> {
-    let (word, args) = line.split_first().expect("empty lines are skipped");
-    let args: Vec<&Token> = args
-        .iter()
-        .filter(|t| t.kind != TokenKind::Newline)
-        .collect();
-    let is_op = |token: &Token, op| token.kind == TokenKind::Op(op);
-    let [name, rest @ ..] = &args[..] else {
-        return fail(word.span, SPIN);
-    };
-    let Some(text) = plain_text(name) else {
-        return fail(name.span, SPIN);
-    };
-    let [comma, rest @ ..] = rest else {
-        return fail(name.span, SPIN);
-    };
-    let Some(first) = rest.first().filter(|_| is_op(comma, Op::Comma)) else {
-        return fail(comma.span, SPIN);
-    };
-    let is_git = matches!(&first.kind, TokenKind::Name(key) if key == "git");
-    if is_git || matches!(first.kind, TokenKind::Str { .. }) {
-        let what = if is_git {
-            "a spin from git"
-        } else {
-            "versions of spins"
-        };
-        let message = format!(
-            "not supported yet: {what}, take it from a folder: `spin \"http\", path: \"../http\"`"
-        );
-        return fail(first.span, message);
-    }
-    if !matches!(&first.kind, TokenKind::Name(key) if key == "path") {
-        return fail(first.span, SPIN);
-    }
-    let (colon, path) = match rest {
-        [_, colon, path, ..] => (colon, path),
-        _ => return fail(rest[rest.len() - 1].span, SPIN),
-    };
-    if !is_op(colon, Op::Colon) {
-        return fail(colon.span, SPIN);
-    }
-    let Some(folder) = plain_text(path).filter(|folder| !folder.is_empty()) else {
-        return fail(path.span, SPIN);
-    };
-    if let Some(extra) = rest.get(3) {
-        // Point at the extra value, not at the comma before it.
-        let extra = rest
-            .get(4)
-            .filter(|_| is_op(extra, Op::Comma))
-            .unwrap_or(extra);
-        return fail(extra.span, SPIN);
-    }
-    if let Some(problem) = wrong_name(&text) {
-        return fail(name.span, problem);
-    }
-    if known.iter().any(|spin| spin.name == text) {
-        return fail(
-            whole(line),
-            format!("spin `{text}` is already in this `Spinfile`"),
-        );
-    }
-    Ok(Needed {
-        name: text,
-        name_span: name.span,
-        path: folder,
-        path_span: path.span,
-    })
-}
-
 fn read_rust(line: &[Token]) -> Result<RustFolder, Error> {
     let (word, args) = line.split_first().expect("empty lines are skipped");
     let Some((folder, extra)) = args.split_first() else {
@@ -287,7 +223,7 @@ fn read_rust(line: &[Token]) -> Result<RustFolder, Error> {
 }
 
 /// Different names always give different modules.
-fn wrong_name(name: &str) -> Option<String> {
+pub fn wrong_name(name: &str) -> Option<String> {
     let is_word = |word: &str| {
         word.starts_with(|c: char| c.is_ascii_lowercase())
             && word
@@ -310,8 +246,7 @@ fn wrong_name(name: &str) -> Option<String> {
     })
 }
 
-/// Checks a command that is not `environments`, `format`, `rust` or `spin`. Only the language version
-/// can be correct.
+/// Checks a command that is not one of the others. Only the language version can be correct.
 fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     let (word, args) = line.split_first().expect("empty lines are skipped");
     let name = match &word.kind {
@@ -321,7 +256,7 @@ fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     if name != "dzyga" {
         let message = format!(
             "`Spinfile` can only have the language version, `dzyga \"{VERSION}\"`, \
-             `environments`, `spin`, `format` and `rust`"
+             `environments`, `spin`, `format`, `rust` and `allow_dynamic`"
         );
         return fail(whole(line), message);
     }
@@ -331,7 +266,11 @@ fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
             "the language version in `Spinfile` already exists",
         );
     }
+    language(word, args)
+}
 
+/// Checks the arguments of `dzyga "0.1"`.
+fn language(word: &Token, args: &[Token]) -> Result<(), Error> {
     let wrong = format!("write the language version like this: `dzyga \"{VERSION}\"`");
     let Some((version, rest)) = args.split_first() else {
         return fail(word.span, wrong);

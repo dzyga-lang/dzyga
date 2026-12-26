@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use dzyga_macro::Files;
 
 use crate::project::spins::{Found, find_spins};
-use crate::project::{SPINFILE, current_folder, find_files, find_root, shown_path};
+use crate::project::{LOCK, SPINFILE, current_folder, find_files, find_root, shown_path};
 use crate::settings;
 
 #[cfg(test)]
@@ -85,7 +85,7 @@ pub struct Snapshot {
     root: Option<PathBuf>,
     /// Folders of the spins.
     spins: Vec<PathBuf>,
-    /// `Spinfile`, `.env` files even if there are none, project files and directories that cannot be read. The paths are real.
+    /// `Spinfile`, `Spinfile.lock` and `.env` files even if there are none, project files and directories that cannot be read. The paths are real.
     files: BTreeMap<PathBuf, Mark>,
     /// Files that macros have read.
     read: Marks,
@@ -152,7 +152,8 @@ impl Watched {
         }
         let folder = root.as_deref().or(real.as_deref().and_then(Path::parent));
         let places = folder.map(|folder| settings::files_of(folder, &self.environment));
-        for path in places.into_iter().flatten() {
+        let lock = root.as_ref().map(|root| root.join(LOCK));
+        for path in places.into_iter().flatten().chain(lock) {
             // The program does not read a directory with this name.
             let mark = mark(&path).and_then(|state| {
                 let is_file = path.is_file();
@@ -269,7 +270,7 @@ impl Changed {
             if before == after || only_moved || is_given {
                 continue;
             }
-            let kind = if path.ends_with(SPINFILE) {
+            let kind = if path.ends_with(SPINFILE) || path.ends_with(LOCK) {
                 Kind::Spinfile
             } else if is_rust(path) {
                 Kind::Data

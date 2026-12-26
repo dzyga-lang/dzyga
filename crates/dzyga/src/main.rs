@@ -17,6 +17,7 @@ mod editor;
 mod expand;
 mod fmt;
 mod helper;
+mod install;
 mod lsp;
 mod project;
 mod rust;
@@ -57,6 +58,8 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
        dzyga doc --html [-o PATH]
        dzyga doc --json
        dzyga expand FILE.dzg
+       dzyga install [--update [NAMES]]
+       dzyga add NAME [VERSION] --git ADDRESS
        dzyga console
        dzyga lsp
        dzyga [OPTION]
@@ -87,6 +90,10 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
       --json       print the same as JSON, for editors and other programs
   expand FILE.dzg  show the code of a file after macros. It is for reading: variables of a macro have
                    the names from its text, though they never mix with yours
+  install          download the spins that the Spinfile names with `git:`, and write their exact
+                   versions to Spinfile.lock. The other commands never use the network
+      --update     take new versions of these spins, or of all of them
+  add NAME         add a spin to the Spinfile and install it: dzyga add http \"~> 1.2\" --git ADDRESS
   console          type code line by line and see the answer at once. Project names are visible.
                    Up and Ctrl+R find earlier inputs, they are kept in ~/.dzyga_history. Tab completes
                    names. Ctrl+C stops what is running, to leave: exit or Ctrl+D
@@ -97,8 +104,9 @@ Usage: dzyga run [--watch] FILE.dzg [ARGS]
 
 The project root is the directory with a Spinfile. The .dzg files in it and in nested directories
 see each other, and `spin \"http\", path: \"../http\"` in the Spinfile adds the module Http from another
-directory. The environment is `test` for `dzyga test` and `development` for the others, the
-variable DZYGA_ENV changes it. Variables that the system does not have are taken from .env.<environment>
+directory, and `spin \"http\", \"~> 1.2\", git: \"https://example.com/http\"` from a git repository.
+The environment is `test` for `dzyga test` and `development` for the others, the variable DZYGA_ENV
+changes it. Variables that the system does not have are taken from .env.<environment>
 and .env in the project root.";
 
 fn main() -> ExitCode {
@@ -179,6 +187,17 @@ fn main() -> ExitCode {
             return match project::current_root() {
                 Some(root) => in_thread(|| docs::export::run(&root, &request)),
                 None => wrong_usage("there is no `Spinfile` here or above"),
+            };
+        }
+        ["install" | "add", ..] => {
+            let task = match words[0] {
+                "install" => install::install_task(&args[1..]),
+                _ => install::add_task(&args[1..]),
+            };
+            return match (task, project::current_root()) {
+                (Err(problem), _) => wrong_usage(&problem),
+                (_, None) => wrong_usage("there is no `Spinfile` here or above"),
+                (Ok(task), Some(root)) => in_thread(|| install::run(&root, task)),
             };
         }
         ["check", ref rest @ ..] => {

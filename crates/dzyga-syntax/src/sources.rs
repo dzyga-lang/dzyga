@@ -14,6 +14,8 @@ pub struct Sources {
     pub spins: Vec<Spin>,
     /// Numbers of the spins from the `Spinfile` of the project itself.
     pub uses: Vec<usize>,
+    /// Numbers of the spins that cannot have dynamic code: `allow_dynamic false`.
+    pub no_dynamic: Vec<usize>,
 }
 
 /// A package that the program takes from another folder.
@@ -38,6 +40,7 @@ impl Default for Sources {
             environments: Spinfile::default().environments,
             spins: Vec::new(),
             uses: Vec::new(),
+            no_dynamic: Vec::new(),
         }
     }
 }
